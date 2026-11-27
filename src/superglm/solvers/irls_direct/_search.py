@@ -124,6 +124,8 @@ class _IRLSDirectTrialSearch:
     From a shape-infeasible state, recovery uses a finite feasible QP
     proposal or a phase-one point. It raises proposals into the link's
     domain and lowers them into the mean space when the start is inside it.
+    The mean-space shift keeps the QP slopes and rebuilds the predictor
+    from the shifted coefficients before testing feasibility.
     A proposal still outside that space is rejected. Only a certified full
     step retains the QP certificate. Rejection restores the initial active set.
 
