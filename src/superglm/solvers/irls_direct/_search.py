@@ -120,16 +120,12 @@ class _IRLSDirectTrialSearch:
       (``_IRLSDirectCurvaturePolicy.observed_rows_invalid``).
 
     The binomial/log overlay adds its first halving, a lowered start's
-    budget and, under its Newton steps, its merit
-    (``_IRLSDirectMeanSpaceOverlay.line_search``).  The feasibility contract
-    also accepts a finite feasible QP proposal that an infeasible committed
-    state would otherwise reject (raised into the link's domain when it left
-    it, lowered into a mean space the committed state is inside, and still
-    rejected when the lowered proposal is outside that space), restarts from
-    the phase-one point when the QP gave no such proposal,
-    certifies the retained state's KKT conditions only on a full step
-    (``_IRLSDirectQPStep.retained_converged``) and, on a rejected step,
-    restores the active set the iteration started from.
+    budget and Newton merit (``_IRLSDirectMeanSpaceOverlay.line_search``).
+    From a shape-infeasible state, recovery uses a finite feasible QP
+    proposal or a phase-one point. It raises proposals into the link's
+    domain and lowers them into the mean space when the start is inside it.
+    A proposal still outside that space is rejected. Only a certified full
+    step retains the QP certificate. Rejection restores the initial active set.
 
     ``search(fit, it)`` writes the
     retained state and its ``eta``, ``mu`` and deviance, ``beta`` and

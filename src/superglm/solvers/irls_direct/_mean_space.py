@@ -673,12 +673,9 @@ class _IRLSDirectMeanSpaceOverlay:
     ) -> tuple[bool, TerminationReason]:
         """F04: the retained state's verdict at the mean-space boundary, after the constraints' (F03).
 
-        A returned state with rows at the mean-space boundary is not a mode of
-        the model: their capped mean makes the deviance flat there, and the
-        maximum it approaches is constrained, not stationary.  It is never
-        converged, whatever stopped the loop (``mean_space_boundary_rows``),
-        and a broken shape constraint names its own stop, as it does under the
-        binomial/identity verdict.
+        The capped mean makes the deviance flat at the boundary, so a retained
+        state with capped rows is reported as unconverged. A shape violation
+        keeps its own verdict, as it does for binomial/identity.
         ``eta_unclipped`` is the retained state's own array, which the
         truncated-direction verdict compares by identity.  It returns the
         fit's convergence and reason, and keeps what the fit publishes:
