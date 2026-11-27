@@ -338,8 +338,8 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
         refit = (
             "the final coefficient fit at the selected smoothing parameters keeps every "
             "shape constraint, yet could not confirm that its coefficients are the "
-            "constrained optimum: the inner quadratic program did not finish its optimality "
-            f"(KKT) check (termination_reason={refit_reason!r})"
+            "constrained optimum: the retained state lacks the inner quadratic program's "
+            f"optimality (KKT) certificate (termination_reason={refit_reason!r})"
         )
     # The final refit stopped on the mean-space boundary at the published
     # smoothing parameters, which says where the iterate stopped, not whether

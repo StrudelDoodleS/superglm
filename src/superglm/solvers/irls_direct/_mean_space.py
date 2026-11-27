@@ -676,13 +676,19 @@ class _IRLSDirectMeanSpaceOverlay:
         A returned state with rows at the mean-space boundary is not a mode of
         the model: their capped mean makes the deviance flat there, and the
         maximum it approaches is constrained, not stationary.  It is never
-        converged, whatever stopped the loop (``mean_space_boundary_rows``).
+        converged, whatever stopped the loop (``mean_space_boundary_rows``),
+        and a broken shape constraint names its own stop, as it does under the
+        binomial/identity verdict.
         ``eta_unclipped`` is the retained state's own array, which the
         truncated-direction verdict compares by identity.  It returns the
         fit's convergence and reason, and keeps what the fit publishes:
         ``boundary_rows``, ``published_truncated`` and ``truncated_boundary``.
         """
-        _boundary_rows = mean_space_boundary_rows(fit.family, fit.link, eta_unclipped, fit.weights)
+        _boundary_rows = (
+            0
+            if termination_reason == "constraint_infeasible"
+            else mean_space_boundary_rows(fit.family, fit.link, eta_unclipped, fit.weights)
+        )
         if _boundary_rows:
             converged = False
             termination_reason = "mean_space_boundary"

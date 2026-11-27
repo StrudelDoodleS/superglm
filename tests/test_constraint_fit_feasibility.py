@@ -1576,6 +1576,381 @@ def test_a_feasible_proposal_outside_the_link_domain_has_its_intercept_raised(
     assert result.termination_reason == "constraint_kkt_incomplete"
 
 
+def _binomial_log_shape_repair(
+    intercept_init: float,
+    *,
+    x=(0.0, 1.0),
+    offset=(0.0, 1.05),
+    weights=(10.0, 1.0),
+    beta_init: float = -1.0,
+    floor: float = 0.0,
+    max_iter: int = 1,
+):
+    """From ``beta < floor``, breaking ``beta >= floor``, the QP proposes ``beta = floor``.
+
+    By default the start (``intercept_init = -1``) has both rows inside ``eta
+    < 0`` and the proposal puts the second row at ``eta = +0.30489394``: a
+    probability above one.  Every response is ``1/2``.  Returns the result
+    and its own predictor.
+    """
+    from superglm.distributions import Binomial
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+    from superglm.links import LogLink
+    from superglm.solvers.irls_direct import fit_irls_direct
+    from superglm.solvers.mode_score import linear_predictor
+    from superglm.types import GroupSlice, LinearConstraintSet
+
+    design = DesignMatrix([DenseGroupMatrix(np.array(x)[:, None])], n=len(x), p=1)
+    offset = np.asarray(offset)
+    constraint = LinearConstraintSet(A=np.ones((1, 1)), b=np.array([floor]))
+    result, _ = fit_irls_direct(
+        design,
+        np.full(len(x), 0.5),
+        np.asarray(weights),
+        Binomial(),
+        LogLink(),
+        [GroupSlice("x", 0, 1, constraints=constraint)],
+        lambda2=0.0,
+        offset=offset,
+        beta_init=np.array([beta_init]),
+        intercept_init=intercept_init,
+        max_iter=max_iter,
+        record_diagnostics=True,
+        weight_semantics="frequency",
+        separation="ignore",
+    )
+    return result, linear_predictor(design, result, offset)
+
+
+@pytest.mark.parametrize("centred", [True, False])
+def test_a_feasible_proposal_outside_the_binomial_log_mean_space_has_its_intercept_lowered(
+    monkeypatch: pytest.MonkeyPatch, centred: bool
+) -> None:
+    """From inside ``eta < 0``, a feasible QP proposal above probability one is lowered into it.
+
+    Every trial from the start breaks the constraint or leaves the space, so
+    the line search rejects them all.  The proposal is accepted for its
+    feasibility with its intercept lowered, as a start's is, until the largest
+    ``eta`` is ``log(mean y)``, its predictor formed again from its
+    coefficients on the fit's own route: about the prior-weighted centre, or
+    raw where the fit keeps none.  The slope is the QP's and the state is no
+    longer the QP's solution.  The fit then converges inside the space.
+    Mutation: accepted as it stands, a row keeps ``eta = +0.30489394`` and
+    the fit ends ``mean_space_boundary``.
+    """
+    if not centred:
+        import superglm.solvers.irls_direct._fit as irls_direct_fit
+
+        monkeypatch.setattr(irls_direct_fit, "prior_weighted_centre", lambda *_a, **_k: None)
+    result, eta = _binomial_log_shape_repair(-1.0)
+    assert (result.centred_intercept is not None) == centred
+    assert result.beta[0] == 0.0
+    reach = abs(result.intercept) + 1.05
+    assert abs(float(np.max(eta)) - np.log(0.5)) <= 4 * np.finfo(float).eps * reach
+    step = result.iteration_log[0]
+    assert (step.accepted_alpha, step.step_rejected) == (1.0, False)
+    assert result.termination_reason == "constraint_kkt_incomplete"
+
+    result, eta = _binomial_log_shape_repair(-1.0, max_iter=50)
+    assert result.converged and result.termination_reason == "converged"
+    assert result.beta[0] >= 0.0 and np.all(eta < 0.0)
+
+
+@pytest.mark.parametrize("case", ["rounded_onto_the_wall", "no_op_lowering", "light_top_row"])
+def test_a_binomial_log_shape_repair_still_outside_the_space_keeps_its_constraint_stop(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    """A lowered proposal still outside ``eta < 0`` leaves the fit at its start, named infeasible.
+
+    Each start breaks its constraint inside the space.  ``rounded_onto_the_wall``:
+    the start ``beta = -2^52`` and the second row's offset ``2^52`` cancel, so
+    both rows sit at ``eta = -4``; the QP's ``beta = -2^50``, at the floor,
+    puts that row at ``intercept + 3 * 2^50``, and the predictor formed from
+    the lowered coefficients rounds onto ``eta = 0``.  ``no_op_lowering`` and
+    ``light_top_row``: the lowering is made to move nothing.  The step is
+    rejected at the start and the fit names the broken shape,
+    ``constraint_infeasible``, which both REML routes refuse.  The light top
+    row, weight ``1e-6`` at ``eta = -5e-8``, holds the start at the
+    probability cap: the boundary verdict does not rename the broken shape
+    ``mean_space_boundary``, which a REML fit would publish.
+    Mutations: the lowered proposal accepted regardless commits the QP's
+    slope outside the space; judged on the proposal's predictor plus the
+    shift instead of its coefficients' own, the wall case is committed and
+    published at ``eta = 0``; the boundary verdict run over the
+    constraint's names the light-row start ``mean_space_boundary``.
+    """
+    import superglm.solvers.irls_direct._search as irls_direct_search
+
+    big = 2.0**52
+    start, options = {
+        "rounded_onto_the_wall": (
+            -4.0,
+            {"offset": (0.0, big), "beta_init": -big, "floor": -0.25 * big},
+        ),
+        "no_op_lowering": (-1.0, {}),
+        "light_top_row": (-0.05 - 5e-8, {"weights": (10.0, 1e-6)}),
+    }[case]
+    if case != "rounded_onto_the_wall":
+        monkeypatch.setattr(irls_direct_search, "interior_start_intercept", lambda *a, **k: 0.0)
+    with caplog.at_level(logging.INFO, logger=irls_direct_search.logger.name):
+        result, eta = _binomial_log_shape_repair(start, **options)
+    assert "is still outside the mean space" in caplog.text
+    assert result.iteration_log[0].step_rejected
+    beta_init = options.get("beta_init", -1.0)
+    reach = abs(start) + abs(beta_init) + float(np.max(options.get("offset", (0.0, 1.05))))
+    assert result.beta[0] == beta_init
+    assert abs(result.intercept - start) <= 4 * np.finfo(float).eps * reach
+    assert np.all(eta < 0.0)
+    assert not result.converged and result.termination_reason == "constraint_infeasible"
+    assert result.mean_space_boundary_rows == 0
+    if case == "light_top_row":
+        from superglm.distributions import Binomial
+        from superglm.links import LogLink
+        from superglm.solvers.irls_state import mean_space_boundary_rows
+
+        # the start holds its top row at the cap: only the verdicts' order keeps the stop
+        assert mean_space_boundary_rows(Binomial(), LogLink(), eta, np.ones(2)) == 1
+
+
+@pytest.mark.pins_behaviour
+def test_a_binomial_log_shape_repair_leaves_zero_weight_rows_and_outside_starts_alone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Pins what the lowering leaves as it was: zero-weight rows and starts already outside.
+
+    A zero-weight row above zero is no row of the likelihood: from the start
+    ``beta = -1/2``, which fits both weighted rows exactly, the QP's ``beta =
+    0`` is accepted unmoved and keeps its certificate, so the one iteration
+    ends on its budget.  A start already outside ``eta < 0`` (``+0.5``) keeps
+    the line search's earlier rule when every trial is rejected: the feasible
+    proposal is accepted as it stands, and the fit names the rows it holds at
+    the cap.  Mutations: lowered on every row, the first proposal loses its
+    certificate (``constraint_kkt_incomplete``); lowered from any start, the
+    outside start is moved.
+    """
+    import superglm.solvers.irls_direct._search as irls_direct_search
+    from superglm.solvers.irls_state import _IRLSStepDecision
+
+    with caplog.at_level(logging.INFO, logger=irls_direct_search.logger.name):
+        result, eta = _binomial_log_shape_repair(
+            float(np.log(0.5)),
+            x=(0.0, 1.0, 1.0),
+            offset=(0.0, 0.5, 2.0),
+            weights=(10.0, 1.0, 0.0),
+            beta_init=-0.5,
+        )
+    assert "accepted finite feasible constrained proposal" in caplog.text
+    assert result.beta[0] == 0.0 and np.all(eta[:2] < 0.0) and eta[2] > 0.0
+    assert result.termination_reason == "max_iter"
+
+    lowerings = []
+    real_lowering = irls_direct_search.interior_start_intercept
+    monkeypatch.setattr(
+        irls_direct_search,
+        "interior_start_intercept",
+        lambda *a, **k: lowerings.append(a) or real_lowering(*a, **k),
+    )
+    monkeypatch.setattr(
+        irls_direct_search,
+        "_select_irls_trial",
+        lambda **_k: _IRLSStepDecision(
+            alpha=0.0, step_halvings=20, step_rejected=True, trials_attempted=20
+        ),
+    )
+    result, eta = _binomial_log_shape_repair(0.5)
+    assert not lowerings
+    assert (result.iteration_log[0].accepted_alpha, result.beta[0]) == (1.0, 0.0)
+    assert float(np.max(eta)) > 0.0
+    assert result.termination_reason == "mean_space_boundary"
+
+
+def _seed_binomial_log_fits(monkeypatch, module, eta: float, *, purpose=None) -> None:
+    """Start ``module``'s coefficient fits for one iteration at ``eta`` on every row.
+
+    Only the fits whose ``trace_purpose`` is ``purpose``, when given.  Against
+    the offset, which rises with ``x``, the start's coefficients fall.
+    """
+    real = module.fit_irls_direct
+
+    def seeded(*args, **kwargs):
+        if purpose is not None and kwargs.get("trace_purpose") != purpose:
+            return real(*args, **kwargs)
+        design = kwargs["X"]
+        points = np.column_stack(
+            [np.ones(design.n), *(design.matvec(unit) for unit in np.eye(design.p))]
+        )
+        start = np.linalg.lstsq(points, eta - kwargs["offset"], rcond=None)[0]
+        kwargs.update(beta_init=start[1:], intercept_init=float(start[0]), max_iter=1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "fit_irls_direct", seeded)
+
+
+def _falling_binomial_log_book(slope: float):
+    """Responses at a weighted share near 1/2 against an offset rising with ``slope * x``."""
+    x = np.repeat(np.linspace(0.0, 1.0, 40), 2)
+    y = np.tile([0.0, 1.0], 40)
+    weights = 10.0 ** (1.0 - x) * (1.0 + (2.0 * y - 1.0) * 0.03 * np.sin(17.0 * np.pi * x))
+    return pd.DataFrame({"x": x}), y, weights, slope * x
+
+
+def _increasing_binomial_log_model(tol: float = 1e-6, **spline) -> SuperGLM:
+    shape = BSplineSmooth(n_knots=5, constraint=Constraint.fit.increasing, **spline)
+    return SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        separation="ignore",
+        tol=tol,
+        features={"x": shape},
+    )
+
+
+@pytest.mark.parametrize("start", ["repaired", "inside"])
+@pytest.mark.parametrize("route", ["fit", "refit_unpenalised", "fixed_reml", "terminal_reml"])
+def test_a_binomial_log_shape_repair_is_published_inside_the_space_or_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, route: str, start: str
+) -> None:
+    """A start breaking the shape inside ``eta < 0`` is never published as a boundary fit.
+
+    Each route's final coefficient fit starts, for one iteration, at
+    coefficients that fall where ``x`` rises, every row at ``eta = -3/4``.
+    ``repaired``: the QP's feasible proposal has its intercept lowered into
+    the space and every route publishes it as ``constraint_kkt_incomplete``.
+    ``inside``: the lowering is made to move nothing, so the step is rejected
+    at the start.  ``fit`` and ``refit_unpenalised`` return it unconverged as
+    ``constraint_infeasible`` with the solver's warning, leaving the refitted
+    model unchanged, and both REML routes refuse it before publishing.
+    Mutation: the proposal accepted outside the space publishes every route
+    as ``mean_space_boundary``.
+    """
+    import superglm.solvers.irls_direct._search as irls_direct_search
+    from superglm import LambdaPolicy
+    from superglm.constraints import shape_constraint_is_roundoff_feasible
+    from superglm.model import fit_ops, reml_execute, reml_finalize
+    from superglm.reml.observed_geometry import ObservedModeNotConvergedError
+    from superglm.solvers.mode_score import linear_predictor
+
+    X, y, weights, offset = _falling_binomial_log_book(1.21)
+    fitted = _increasing_binomial_log_model()
+    if route == "refit_unpenalised":
+        # a rising fit, so the refit keeps the smooth
+        x = X["x"].to_numpy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fitted.fit(X, y, sample_weight=np.where(y > 0.0, 0.3 + 0.3 * x, 0.7 - 0.3 * x))
+    before = fitted._result
+    if start == "inside":
+        monkeypatch.setattr(irls_direct_search, "interior_start_intercept", lambda *a, **k: 0.0)
+    if route in ("fit", "refit_unpenalised"):
+        _seed_binomial_log_fits(monkeypatch, fit_ops, -0.75)
+    elif route == "fixed_reml":
+        _seed_binomial_log_fits(monkeypatch, reml_execute, -0.75)
+        fitted = _increasing_binomial_log_model(lambda_policy=LambdaPolicy.fixed(1.0))
+    else:
+        _seed_binomial_log_fits(monkeypatch, reml_finalize, -0.75, purpose="reml_qp_final")
+    options = {"max_reml_iter": 4, "max_pirls_iter": 50} if route == "terminal_reml" else {}
+
+    def run() -> SuperGLM:
+        data = {"sample_weight": weights, "offset": offset}
+        if route == "fit":
+            return fitted.fit(X, y, **data)
+        if route == "refit_unpenalised":
+            return fitted.refit_unpenalised(X, y, **data)
+        return fitted.fit_reml(X, y, **data, **options)
+
+    with caplog.at_level(logging.WARNING), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if start == "inside" and route.endswith("reml"):
+            with pytest.raises(ObservedModeNotConvergedError, match="infeasible coefficient mode"):
+                run()
+            assert fitted._result is None
+            return
+        published = run()
+    result = published.result
+    group = next(group for group in published._groups if group.feature_name == "x")
+    spec = published._specs["x"]
+    beta = result.beta[group.start : group.end]
+    assert bool(shape_constraint_is_roundoff_feasible(spec, beta, spec.constraint_kind)) == (
+        start == "repaired"
+    )
+    eta = linear_predictor(published._dm, result, offset)
+    assert np.all(eta < 0.0)
+    assert not result.converged
+    if start == "repaired":
+        assert result.termination_reason == "constraint_kkt_incomplete"
+        return
+    assert result.termination_reason == "constraint_infeasible"
+    assert result.mean_space_boundary_rows == 0
+    assert "violates hard constraints" in caplog.text
+    if route == "refit_unpenalised":
+        assert fitted._result is before
+
+
+def test_a_reml_shape_refit_breaking_the_binomial_log_mean_space_publishes_the_mode() -> None:
+    """The terminal shape refit at the REML smoothing publishes the mode, inside ``eta < 0``.
+
+    The data fall against an offset rising with slope 2, so the increasing
+    term is held flat and the reference is the intercept-only binomial/log
+    fit with that offset, whose score in the intercept is decreasing, solved
+    by bracketing.  The terminal refit starts at the unconstrained REML mode,
+    which breaks the shape; its feasible QP proposal leaves the mean space and
+    every trial is rejected.  Lowered into the space, the proposal is
+    committed without the QP's certificate, so the refit ends
+    ``constraint_kkt_incomplete`` and the warning says the retained state
+    lacks that certificate.  Agreement is judged at the fit's own stop
+    tolerance ``tol``: the log-likelihood within ``tol`` relative, the
+    probabilities within ``sqrt(tol)``, an error the log-likelihood carries
+    squared at its maximum.
+    Mutation: the proposal committed outside the space publishes 26 rows at
+    the probability cap, ``eta`` up to +0.664 and probabilities 0.478 from
+    the reference (``mean_space_boundary``).
+    """
+    from scipy.optimize import brentq
+
+    from superglm.constraints import shape_constraint_is_roundoff_feasible
+    from superglm.diagnostics.convergence import ConvergenceWarning
+    from superglm.solvers.mode_score import linear_predictor
+
+    tol = 1e-6
+    X, y, weights, offset = _falling_binomial_log_book(2.0)
+    model = _increasing_binomial_log_model(tol)
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always")
+        model.fit_reml(X, y, sample_weight=weights, offset=offset)
+
+    result = model.result
+    group = next(group for group in model._groups if group.feature_name == "x")
+    spec = model._specs["x"]
+    beta = result.beta[group.start : group.end]
+    assert shape_constraint_is_roundoff_feasible(spec, beta, spec.constraint_kind)
+    eta = linear_predictor(model._dm, result, offset)
+    assert float(np.max(eta[weights > 0.0])) < 0.0
+    assert result.mean_space_boundary_rows == 0
+    assert not result.converged and result.termination_reason == "constraint_kkt_incomplete"
+    assert any(
+        issubclass(item.category, ConvergenceWarning)
+        and "the retained state lacks the inner quadratic program's optimality (KKT) certificate"
+        in str(item.message)
+        for item in emitted
+    )
+
+    def intercept_score(a: float) -> float:
+        p = np.exp(a + offset)
+        return float(np.sum(weights * (y - (1.0 - y) * p / (1.0 - p))))
+
+    top = -float(np.max(offset))
+    a_star = brentq(intercept_score, top - 20.0, np.nextafter(top, -np.inf), xtol=1e-15)
+    mu_star = np.exp(a_star + offset)
+    mu = np.exp(eta)
+
+    def loglik(mean: np.ndarray) -> float:
+        return float(np.sum(weights * (y * np.log(mean) + (1.0 - y) * np.log1p(-mean))))
+
+    assert abs(loglik(mu) - loglik(mu_star)) <= tol * abs(loglik(mu_star))
+    assert float(np.max(np.abs(mu - mu_star))) <= np.sqrt(tol)
+
+
 @pytest.mark.parametrize(("n", "n_knots"), [(100, 6), (200, 6), (200, 8)])
 def test_an_identity_link_poisson_fit_at_the_zero_edge_is_returned_unconverged(
     n: int, n_knots: int
