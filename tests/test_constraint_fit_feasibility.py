@@ -1149,6 +1149,10 @@ def test_fixed_lambda_qp_reml_discloses_uncertified_feasible_result(monkeypatch)
     assert diagnostics["terminal_refit_termination"] == "constraint_kkt_incomplete"
     assert messages == [diagnostics["convergence_note"]]
     assert all(word in messages[0] for word in ("shape", "KKT", "predictions", "standard errors"))
+    assert (
+        "the retained state lacks the inner quadratic program's optimality (KKT) certificate"
+        in (messages[0])
+    )
     assert "max_reml_iter" not in messages[0]
     assert np.all(np.isfinite(model.predict(frame)))
 

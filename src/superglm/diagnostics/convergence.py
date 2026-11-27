@@ -922,8 +922,8 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
         return None
     if reason == "constraint_kkt_incomplete":
         return (
-            "The coefficient fit satisfies every shape constraint. Its inner quadratic "
-            "program could not confirm optimality (KKT conditions), so the coefficients, "
+            "The coefficient fit satisfies every shape constraint. Because the retained state "
+            "lacks the inner quadratic program's optimality (KKT) certificate, the coefficients, "
             "predictions and standard errors may be inaccurate "
             "(termination_reason='constraint_kkt_incomplete')."
         )
