@@ -119,7 +119,7 @@ import {
 import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
 import { guideParameter } from "./views/guide_content.js";
-import { bindReadingGuide, lineupSeed } from "./views/reading_guide.js";
+import { bindReadingGuide } from "./views/reading_guide.js";
 import {
   bindKnotBar,
   renderKnotBar,
@@ -240,20 +240,22 @@ const checkNodes = Object.freeze({
   live: document.getElementById("checkReadoutLive")
 });
 // The open graph's reading guide: its kind, the model's second parameter, the edited model's
-// answer, and the lineup's seed for this model; nothing while no graph is drawn large.
+// answer, and the revision that answer was made at, which seeds its lineup; nothing while no
+// graph is drawn large. An ask moves the evidence's revision before its answer lands, so the
+// answer's revision is its payload's own.
 function guideModel() {
   const state = store.getState();
   const view = state.view.activeView;
   if (!isGraphView(view) || checkPanel.hidden) return null;
   const kind = kindOf(view);
-  const payload = checkPayload(evidenceAt(state, view));
+  const evidence = evidenceAt(state, view);
+  const payload = checkPayload(evidence);
   const answered = payload?.report === kind && payload.available && payload.models.edited.available;
-  const snapshot = state.remote.snapshot;
   return {
     kind,
-    param: guideParameter(snapshot),
+    param: guideParameter(state.remote.snapshot),
     body: answered ? payload.models.edited : null,
-    seed: lineupSeed(kind, snapshot?.model_revision ?? 0)
+    revision: payload?.model_revision ?? evidence.revision ?? 0
   };
 }
 // The reading guide opens only from its button or a check's Help link (views/reading_guide.js).

@@ -22,22 +22,24 @@ import { GUIDES, fillParameter } from "./guide_content.js";
 /** @typedef {import('./guide_content.js').Shape} Shape */
 /** @typedef {import('./guide_content.js').SketchPlot} SketchPlot */
 /** @typedef {'closed'|'open'|'lineup'|'revealed'} GuideState */
-/** @typedef {'open'|'close'|'show'|'hide'|'reveal'} GuideEvent */
+/** @typedef {'open'|'close'|'show'|'hide'|'reveal'|'renew'} GuideEvent */
 /**
  * The guide: closed; open on graph `kind`; open with its lineup shown; and with the lineup's
- * own plot revealed.
- * @typedef {{state: GuideState, kind: GraphKind|null}} ReadingGuide
+ * own plot revealed, for the answer of model `revision` (null in every other state).
+ * @typedef {{state: GuideState, kind: GraphKind|null, revision: number|null}} ReadingGuide
  */
 /**
  * What the guide reads of the graph on screen: its kind, the model's second parameter, the
- * edited model's answered body (null until there is one), and the lineup's seed.
- * @typedef {{kind: GraphKind, param: string, body: CheckBody|null, seed: number}} GuideModel
+ * edited model's answered body (null until there is one), and the model revision that body
+ * answers, which seeds the lineup, so the body and its lineup always belong to one model.
+ * @typedef {{kind: GraphKind, param: string, body: CheckBody|null, revision: number}} GuideModel
  */
 
 /**
  * The guide's lifecycle. `open` is its button or its Help link pressed while closed; `close` is
  * the button pressed again, its ×, Escape, or the view leaving the graph; `show` and `hide` the
- * lineup's button, and `reveal` marking this plot among the lineup's.
+ * lineup's button, and `reveal` marking this plot among the lineup's; `renew` a new model's
+ * answer drawn after a reveal, whose lineup is shown again with nothing marked.
  */
 export const READING_GUIDE = defineMachine({
   name: "reading guide",
@@ -46,23 +48,25 @@ export const READING_GUIDE = defineMachine({
     closed: { open: "open" },
     open: { close: "closed", show: "lineup" },
     lineup: { close: "closed", hide: "open", reveal: "revealed" },
-    revealed: { close: "closed", hide: "open" },
+    revealed: { close: "closed", hide: "open", renew: "lineup" },
   },
 });
 
 /** @type {Readonly<ReadingGuide>} */
-export const CLOSED_GUIDE = Object.freeze({ state: "closed", kind: null });
+export const CLOSED_GUIDE = Object.freeze({ state: "closed", kind: null, revision: null });
 
 /**
- * The guide after `event`, opening on `kind`; the same guide where its state does not take it.
+ * The guide after `event`, opening on `kind`, revealing the answer of model `revision`; the same
+ * guide where its state does not take it.
  * @param {ReadingGuide} guide @param {GuideEvent} event @param {GraphKind|null} [kind]
+ * @param {number|null} [revision]
  * @returns {ReadingGuide}
  */
-export function moveGuide(guide, event, kind = guide.kind) {
+export function moveGuide(guide, event, kind = guide.kind, revision = null) {
   const state = READING_GUIDE.next(guide.state, event);
   if (state === null || (event === "open" && kind === null)) return guide;
   if (state === "closed") return CLOSED_GUIDE;
-  return Object.freeze({ state, kind: event === "open" ? kind : guide.kind });
+  return Object.freeze({ state, kind: event === "open" ? kind : guide.kind, revision: state === "revealed" ? revision : null });
 }
 
 // A sketch's box and the part of it the plot takes.
@@ -383,7 +387,8 @@ export function lineupMarkup(kind, state, body, seed) {
  * Own the reading guide: its state, the header's button and the side panel. The button and the
  * Help link open it (`open`), and the button again, its ×, Escape inside it or on the button
  * close it, giving focus back to the button. `sync` is the graph on screen drawn again: the
- * guide follows its body, and closes when the view no longer shows the graph it opened on.
+ * guide follows its body, shows a revealed lineup again unrevealed once another model's answer
+ * is drawn, and closes when the view no longer shows the graph it opened on.
  * Nothing else opens it: no hover, selection or landing on a check.
  * @param {GuideNodes} nodes @param {{read: () => GuideModel|null}} options
  * @returns {{open(kind: GraphKind): void, close(): void, sync(): void, state(): ReadingGuide}}
@@ -396,7 +401,7 @@ export function bindReadingGuide({ button, panel }, { read }) {
 
   /** @param {GuideEvent} event @param {GraphKind|null} [kind] @returns {boolean} whether it moved */
   function move(event, kind) {
-    const next = moveGuide(guide, event, kind);
+    const next = moveGuide(guide, event, kind, read()?.revision ?? null);
     if (next === guide) return false;
     guide = next;
     draw();
@@ -417,7 +422,7 @@ export function bindReadingGuide({ button, panel }, { read }) {
     }
     const slot = panel.querySelector("[data-lineup-slot]");
     if (!slot) return;
-    const markup = lineupMarkup(model.kind, guide.state, model.body, model.seed);
+    const markup = lineupMarkup(model.kind, guide.state, model.body, lineupSeed(model.kind, model.revision));
     if (slot.innerHTML === markup) return;
     // The lineup's buttons are written again; the one that had focus keeps it.
     const focused = slot.contains(panel.ownerDocument?.activeElement ?? null) ? "[data-guide-event]" : null;
@@ -465,6 +470,7 @@ export function bindReadingGuide({ button, panel }, { read }) {
     sync() {
       const model = read();
       if (guide.state !== "closed" && (model === null || model.kind !== guide.kind)) move("close");
+      else if (guide.state === "revealed" && model?.revision !== guide.revision) move("renew");
       else draw();
     },
     state: () => guide,

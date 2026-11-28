@@ -144,21 +144,24 @@ test("the guide's lifecycle: each move in its table and nothing else", () => {
     closed: { open: "open" },
     open: { close: "closed", show: "lineup" },
     lineup: { close: "closed", hide: "open", reveal: "revealed" },
-    revealed: { close: "closed", hide: "open" },
+    revealed: { close: "closed", hide: "open", renew: "lineup" },
   });
   const at = {
     closed: CLOSED_GUIDE,
     open: moveGuide(CLOSED_GUIDE, "open", "check_qq"),
   };
   at.lineup = moveGuide(at.open, "show");
-  at.revealed = moveGuide(at.lineup, "reveal");
+  at.revealed = moveGuide(at.lineup, "reveal", "check_qq", 7);
   for (const state of READING_GUIDE.states) {
     assert.equal(at[state].state, state);
     for (const event of READING_GUIDE.events) {
       const to = READING_GUIDE.next(state, event);
-      const next = moveGuide(at[state], event, "check_qq");
+      const next = moveGuide(at[state], event, "check_qq", 7);
       if (to === null) assert.equal(next, at[state], `${state} --${event}`);
-      else assert.deepEqual(next, to === "closed" ? CLOSED_GUIDE : { state: to, kind: "check_qq" }, `${state} --${event}`);
+      else {
+        const revision = to === "revealed" ? 7 : null;
+        assert.deepEqual(next, to === "closed" ? CLOSED_GUIDE : { state: to, kind: "check_qq", revision }, `${state} --${event}`);
+      }
     }
   }
   // Opening names the graph it opens on; a guide on nothing does not open.
@@ -211,7 +214,7 @@ function mountGuide(model) {
 }
 
 test("the guide opens only on its button or its Help link, never by itself, and Escape or × closes it with focus back", () => {
-  let model = { kind: "check_qq", param: "CV", body: FIXTURE.wrong.check_qq.models.edited, seed: 5 };
+  let model = { kind: "check_qq", param: "CV", body: FIXTURE.wrong.check_qq.models.edited, revision: 5 };
   const dom = mountGuide(() => model);
   const { button, panel, heading, slot, guide, press } = dom;
   // Nothing but a press or a key opens it: no hover, focus or pointer listener anywhere.
@@ -224,7 +227,7 @@ test("the guide opens only on its button or its Help link, never by itself, and 
   assert.equal(panel.hidden, true);
   assert.equal(button.hidden, false);
   button.dispatch("click");
-  assert.deepEqual(guide.state(), { state: "open", kind: "check_qq" });
+  assert.deepEqual(guide.state(), { state: "open", kind: "check_qq", revision: null });
   assert.equal(button.getAttribute("aria-pressed"), "true");
   assert.equal(panel.hidden, false);
   assert.match(panel.innerHTML, /Reading guide.*Q-Q plot/);
@@ -234,7 +237,7 @@ test("the guide opens only on its button or its Help link, never by itself, and 
   assert.equal(guide.state().state, "lineup");
   assert.equal(slot.innerHTML.match(/<figure/g).length, LINEUP_PANELS);
   press("[data-guide-event]", { guideEvent: "reveal" });
-  assert.equal(guide.state().state, "revealed");
+  assert.deepEqual(guide.state(), { state: "revealed", kind: "check_qq", revision: 5 });
   // Escape inside it closes it, and focus goes back to its button.
   panel.dispatch("keydown", { key: "Escape" });
   assert.equal(guide.state().state, "closed");
@@ -258,6 +261,28 @@ test("the guide opens only on its button or its Help link, never by itself, and 
   model = null;
   guide.sync();
   assert.equal(button.hidden, true);
+});
+
+test("the lineup is seeded by the answer it draws, and a revealed lineup is offered again unrevealed on a new model's answer", () => {
+  const body = FIXTURE.wrong.check_qq.models.edited;
+  let model = { kind: "check_qq", param: "CV", body, revision: 7 };
+  const { slot, guide, press } = mountGuide(() => model);
+  guide.open("check_qq");
+  press("[data-guide-event]", { guideEvent: "show" });
+  press("[data-guide-event]", { guideEvent: "reveal" });
+  const named = (rev) => `Plot ${lineupPanels("check_qq", body, lineupSeed("check_qq", rev)).real + 1} is this one.`;
+  assert.ok(slot.innerHTML.includes(named(7)));
+  // Redrawn on the same answer, it stays revealed.
+  guide.sync();
+  assert.equal(guide.state().state, "revealed");
+  // A new model's answer: the nine plots again, at that answer's seed, with Reveal and nothing marked.
+  model = { ...model, body: structuredClone(body), revision: 8 };
+  guide.sync();
+  assert.deepEqual(guide.state(), { state: "lineup", kind: "check_qq", revision: null });
+  assert.match(slot.innerHTML, /data-guide-event="reveal"/);
+  assert.doesNotMatch(slot.innerHTML, /is this one|is-revealed/);
+  press("[data-guide-event]", { guideEvent: "reveal" });
+  assert.ok(slot.innerHTML.includes(named(8)));
 });
 
 test("every large view but Actual over expected labels its band inside the view, beside the band where it covers fewest marks", () => {
