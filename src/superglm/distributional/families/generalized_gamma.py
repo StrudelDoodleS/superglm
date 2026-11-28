@@ -63,6 +63,7 @@ from superglm.distributional.kernels.generalized_gamma import (
     GeneralizedGammaDomainError as GeneralizedGammaDomainError,
 )
 from superglm.distributional.kernels.generalized_gamma import (
+    GeneralizedGammaMeanDomainError,
     generalized_gamma_cdf,
     generalized_gamma_expected_shortfall,
     generalized_gamma_expected_shortfall_from_mean,
@@ -734,7 +735,9 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
     def cdf(self, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
         values = self._theta(theta, None)
         if self.parametrisation == "mean" and not np.all(mean_exists(values[:, 1], values[:, 2])):
-            raise GeneralizedGammaDomainError("generalized gamma mean does not exist for every row")
+            raise GeneralizedGammaMeanDomainError(
+                "generalized gamma mean does not exist for every row"
+            )
         response = np.broadcast_to(np.asarray(y, dtype=np.float64), (len(values),))
         if not np.all(np.isfinite(response)):
             raise GeneralizedGammaDomainError("y must be finite")
@@ -776,7 +779,9 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
         exists = mean_exists(sigma, q)
         mean_form = self.parametrisation == "mean"
         if mean_form and not np.all(exists):
-            raise GeneralizedGammaDomainError("generalized gamma mean does not exist for every row")
+            raise GeneralizedGammaMeanDomainError(
+                "generalized gamma mean does not exist for every row"
+            )
         amount = finite_amounts(v, len(values))
         location = self._location_coordinates(values)
         log_mean = np.full(len(values), np.inf)

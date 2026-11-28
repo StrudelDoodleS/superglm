@@ -71,6 +71,11 @@ class GeneralizedGammaDomainError(ValueError):
     """Raised when a generalized gamma row is outside the numerical domain."""
 
 
+class GeneralizedGammaMeanDomainError(GeneralizedGammaDomainError):
+    """Raised when mean-form parameters leave their joint domain: on some row each parameter
+    lies in its own support but the mean does not exist (``Q < 0`` and ``sigma |Q| >= 1``)."""
+
+
 def _vector(values: object, *, name: str) -> NDArray[np.float64]:
     array = np.asarray(values, dtype=_FLOAT)
     if array.ndim != 1 or array.size == 0:
@@ -865,7 +870,7 @@ def _log_mean_loading_and_stirling(
     if sigma_values.shape != q.shape:
         raise GeneralizedGammaDomainError("generalized gamma row arrays must have the same shape")
     if not np.all(mean_exists(sigma_values, q)):
-        raise GeneralizedGammaDomainError("generalized gamma mean does not exist for every row")
+        raise GeneralizedGammaMeanDomainError("generalized gamma mean does not exist for every row")
     zero = np.abs(q) < _ZERO_SHAPE
     safe = np.where(zero, 1.0, q)
     v = sigma_values * q
@@ -1857,7 +1862,7 @@ def generalized_gamma_expected_shortfall_from_mean(
     if any(values.shape != mean_values.shape for values in (probabilities, sigma_values, q)):
         raise GeneralizedGammaDomainError("generalized gamma row arrays must have the same shape")
     if not np.all(mean_exists(sigma_values, q)):
-        raise GeneralizedGammaDomainError("generalized gamma mean does not exist for every row")
+        raise GeneralizedGammaMeanDomainError("generalized gamma mean does not exist for every row")
 
     _, log_tail_ratio, log_quantile_ratio = _expected_shortfall_factors(
         probabilities, sigma_values, q
@@ -2206,6 +2211,7 @@ def initialize_generalized_gamma(
 __all__ = [
     "GeneralizedGammaDomainError",
     "GeneralizedGammaInitializationWarning",
+    "GeneralizedGammaMeanDomainError",
     "GeneralizedGammaKernelEvaluation",
     "LARGE_GAMMA_SHAPE",
     "generalized_gamma_cdf",

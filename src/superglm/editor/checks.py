@@ -79,6 +79,7 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     VarianceFamily,
 )
+from superglm.distributional.kernels.generalized_gamma import GeneralizedGammaMeanDomainError
 from superglm.distributional.posterior import PosteriorDraws, posterior_draws, posterior_parameters
 from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
@@ -178,6 +179,9 @@ _UNSIMULATED_ROWS = (
 )
 #: The pushforward's refusal of a draw that puts a parameter outside its support on some row.
 _OUTSIDE_SUPPORT = "outside its supported range"
+#: The families' refusals of parameters each in its own support but together outside the joint
+#: domain. Only the generalized gamma's mean form has one: its mean needs ``1 + sigma Q > 0``.
+_JOINT_DOMAIN_REFUSALS = (GeneralizedGammaMeanDomainError,)
 
 
 class CheckUnavailable(Exception):  # noqa: N818 - a reason the page shows, not a fault
@@ -822,8 +826,9 @@ def _simulated_responses(
 
     Each draw is pushed to the occurrences' parameters and each response drawn through the
     family's quantile function at a uniform, as ``posterior_predictive`` draws them. A draw
-    that leaves a parameter without a value or outside its support on some row, or a response
-    that is not finite, is ``_NotSampled``.
+    that leaves a parameter without a value or outside its support on some row, one whose
+    parameters together leave the family's joint domain there, or a response that is not
+    finite, is ``_NotSampled``.
     """
     family = split.fitted.family
     uniforms = _residual_rng(seed, _RESPONSE_STREAM)
@@ -841,13 +846,16 @@ def _simulated_responses(
         count, width, k = theta.shape
         levels = uniforms.uniform(_PROBABILITY_MARGIN, 1.0 - _PROBABILITY_MARGIN, (count, width))
         flat = theta.reshape(-1, k)
-        drawn = (
-            family.quantile(levels.ravel(), flat)
-            if split.prior_law is None
-            else family.quantile_prior_weighted(
-                levels.ravel(), flat, np.tile(split.prior_law[span], count)
+        try:
+            drawn = (
+                family.quantile(levels.ravel(), flat)
+                if split.prior_law is None
+                else family.quantile_prior_weighted(
+                    levels.ravel(), flat, np.tile(split.prior_law[span], count)
+                )
             )
-        )
+        except _JOINT_DOMAIN_REFUSALS as refused:
+            raise _NotSampled(_UNSIMULATED_ROWS) from refused
         responses = np.asarray(drawn, dtype=np.float64).reshape(count, width)
         if not np.all(np.isfinite(responses)):
             raise _NotSampled(_UNSIMULATED_ROWS)
@@ -1144,8 +1152,9 @@ def null_replicates(
     The rows the model was fitted on (the split named ``"train"``) keep the known-parameter
     bands, so nothing is simulated for them, nor for a model or split no check can answer.
     Where the posterior refuses its draws, or the rows have no law a replicate can draw
-    (truncated or censored rows, a draw that leaves a parameter outside its link's domain, a
-    family with no distribution function), nothing is simulated and ``note`` says which.
+    (truncated or censored rows, a draw that leaves a parameter outside its link's domain or
+    the parameters outside the family's joint domain, a family with no distribution function),
+    nothing is simulated and ``note`` says which.
     Beyond the residual sampler's cap a frequency-weighted split draws the occurrences that
     sampler selects, the ones Q-Q, PIT and a randomised quantile calibration read; quantile
     calibration of the response and actual over expected read every occurrence, so they keep
