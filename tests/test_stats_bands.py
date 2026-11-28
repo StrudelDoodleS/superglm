@@ -639,6 +639,26 @@ def test_an_edge_scipy_cannot_invert_at_a_representable_level_is_found_in_logs()
     assert np.any((u < band.lower) | (u > band.upper))
 
 
+def test_a_subnormal_level_given_as_a_probability_is_read_in_logs():
+    """A local level below twice the least normal float, given as a probability, has a half that
+    float64 cannot hold, so it is read in logs as its log is given: every lower edge float64
+    holds has a tail equal to the level's half to a 60-digit oracle's reading, and the level is
+    kept as given. A
+    sample with four points at 1e-100 of 20 has a statistic below the level and crosses the band.
+    Mutation check: reading it on the probability scale gives edges of 0 and 1 and no crossing."""
+    n, level = 20, float(np.nextafter(0.0, 1.0))
+    band = band_at_level(n, level)
+    assert band.local_level == level
+    # Rank 1's edge, about the level over 40, is below the least subnormal float and reads 0.
+    assert band.lower[0] == 0.0 and np.all(band.lower[1:] > 0.0)
+    tails = [log_beta_tail(i, n + 1 - i, band.lower[i - 1]) for i in range(2, n + 1)]
+    np.testing.assert_allclose(tails, math.log(level) - math.log(2.0), rtol=0, atol=64 * n * _U)
+    u = band.median.copy()
+    u[:4] = 1e-100
+    assert order_statistic_level(u, log=True) < math.log(level)
+    assert np.any((u < band.lower) | (u > band.upper))
+
+
 def test_a_finite_edge_scipy_misses_deep_in_a_tail_is_found_again():
     """At local level ``e^-700``, still a normal float, SciPy's inverse returns 6.93e-6 for the
     lower edge of rank 63 of 100, whose quantile is 5.40e-6, so a sample inside the band crossed

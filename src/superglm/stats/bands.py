@@ -314,10 +314,10 @@ def band_at_level(
     stands for. At ``equal_local_levels_band(n, alpha=alpha).local_level`` it is that band.
 
     With ``log``, ``local_level`` is the natural log of the local level, as Barnard's rule
-    reads it from ``order_statistic_level(..., log=True)``. Below twice the least normal float
-    each edge is found in logs, by Newton's method on the log tail. The band's arrays and its
-    ``local_level`` are then float64's roundings: an edge closer to 0 or 1 than float64 resolves
-    reads 0 or 1, and a level below its range reads 0.
+    reads it from ``order_statistic_level(..., log=True)``. Below twice the least normal float,
+    given either way, each edge is found in logs, by Newton's method on the log tail. The band's
+    arrays and its ``local_level`` are then float64's roundings: an edge closer to 0 or 1 than
+    float64 resolves reads 0 or 1, and a level below its range reads 0.
 
     Raises
     ------
@@ -337,12 +337,15 @@ def band_at_level(
         raise ValueError(f"band_at_level: local_level must lie in [0, 1]; got {local_level!r}")
     if not 0.0 < level < 1.0:
         raise ValueError(f"band_at_level: alpha must lie in (0, 1); got {alpha!r}")
-    if log and eta < math.log(_LOG_BELOW):
-        log_lower = _log_band_lower(points, eta)
-        lower, upper, eta = np.exp(log_lower), -np.expm1(log_lower[::-1]), math.exp(eta)
+    # A level below twice the least normal float has a half float64 cannot hold, so it is read
+    # in logs however it is given.
+    deep = eta if log else (math.log(eta) if 0.0 < eta < _LOG_BELOW else 0.0)
+    if deep < math.log(_LOG_BELOW):
+        log_lower = _log_band_lower(points, deep)
+        lower, upper = np.exp(log_lower), -np.expm1(log_lower[::-1])
     else:
-        eta = math.exp(eta) if log else eta
-        lower, upper = _bounds(points, eta)
+        lower, upper = _bounds(points, math.exp(eta) if log else eta)
+    eta = math.exp(eta) if log else eta
     lower.setflags(write=False)
     upper.setflags(write=False)
     return UniformBand(
