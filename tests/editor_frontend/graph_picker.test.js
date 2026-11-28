@@ -65,6 +65,12 @@ test("a graph of inputs lists the model's inputs under Across and Up, with Add o
   assert.deepEqual([taken.inputs.addable, taken.inputs.reason], [false, "Already added"]);
   const worm = pickerModel(movePicker(pick, { type: "pick", kind: WORM }), context());
   assert.deepEqual([worm.inputs.axes, worm.inputs.picked], [["Input"], [""]]);
+  // A picked input the model no longer has: Add waits and says why, and the preview names nothing.
+  const left = pickerModel(two, context(DEFAULT_GRAPH_CHOICE, CHECK_INPUTS.filter((input) => input.name !== "power")));
+  assert.deepEqual([left.inputs.addable, left.inputs.preview, left.inputs.reason],
+    [false, "", "power is no longer in the model. Pick another input."]);
+  assert.match(graphPickerMarkup(left), /data-picker="add" aria-disabled="true"/);
+  assert.deepEqual(neutralCopy(left.inputs.reason), []);
 });
 
 test("choosing in one header select the input the other holds swaps the two", () => {

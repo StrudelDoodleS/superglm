@@ -51,10 +51,10 @@ import { defineMachine } from "./machine.js";
  */
 /**
  * What the choice panel does: open; pick a graph that reads inputs; put `input` in `slot`; add
- * the graph `kind` (from the list, one that reads none) or the one whose inputs are picked; go
- * back to the list; close.
+ * the graph `kind` (from the list, one that reads none) or the one whose inputs are picked, each
+ * of them `among` the model's inputs now; go back to the list; close.
  * @typedef {{type: 'open'} | {type: 'pick', kind: GraphKind} | {type: 'set', slot: number, input: string}
- *   | {type: 'add', kind?: GraphKind} | {type: 'back'} | {type: 'close'}} PickerEvent
+ *   | {type: 'add', kind?: GraphKind, among?: readonly string[]} | {type: 'back'} | {type: 'close'}} PickerEvent
  */
 
 /** The groups the checks are listed under, in list order. */
@@ -295,7 +295,8 @@ export function chooseGraph(choice, move) {
 
 /**
  * The graph `event` adds from `picker`, or null: a graph named in it that reads no input, from
- * the list, or else the picked graph once its inputs are all picked, distinct.
+ * the list, or else the picked graph once its inputs are all picked, distinct, and each still
+ * `among` the model's inputs (none, where the event names none).
  * @param {Picker} picker @param {PickerEvent} event
  * @returns {{kind: GraphKind, inputs: readonly string[]}|null}
  */
@@ -304,12 +305,15 @@ export function pickerAddition(picker, event) {
   if (event.kind !== undefined) return graphKind(event.kind).arity === 0 ? { kind: event.kind, inputs: [] } : null;
   if (picker.state !== "inputs") return null;
   const { kind, picked } = picker;
-  return kind !== null && isInputCheck(kind) && readsInputs(kind, picked) ? { kind, inputs: picked } : null;
+  const among = event.among ?? [];
+  if (kind === null || !isInputCheck(kind) || !readsInputs(kind, picked)) return null;
+  return picked.every((name) => among.includes(name)) ? { kind, inputs: picked } : null;
 }
 
 /**
  * Make one move of the choice panel. Picking reads only a graph of inputs, with every slot
- * empty; a slot takes an input by its place; Add is refused until it adds a graph.
+ * empty; a slot takes an input by its place; Add is refused until it adds a graph, and so for a
+ * pick the model no longer has.
  * @param {Picker} picker @param {PickerEvent} event
  * @returns {Picker} `picker` itself where the panel does not take `event`
  */

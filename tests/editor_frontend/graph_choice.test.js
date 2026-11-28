@@ -25,7 +25,7 @@ import {
   withGraphChoice,
   withPicker,
 } from "../../src/superglm/editor/app/state/graph_choice.js";
-import { evidenceAt, selectShownGraphs, selectVisibleEvidencePanels } from "../../src/superglm/editor/app/state/selectors.js";
+import { evidenceAt, selectCheckInputs, selectShownGraphs, selectVisibleEvidencePanels } from "../../src/superglm/editor/app/state/selectors.js";
 import {
   beginEvidence, commitRemote, completeEvidence, createEditorStore, createInitialEditorState, failEvidence, patchView
 } from "../../src/superglm/editor/app/state/store.js";
@@ -146,7 +146,7 @@ test("the choice panel's table: every state and event, each move landing where i
     for (const event of GRAPH_PICKER.events) {
       const before = into[state]();
       // Add reads a graph of no input from the list, and the picked inputs from a graph's.
-      const message = event === "add" ? { type: "add", kind: state === "kinds" ? "check_qq" : undefined } : send[event];
+      const message = event === "add" ? { type: "add", kind: state === "kinds" ? "check_qq" : undefined, among: INPUTS } : send[event];
       const after = movePicker(before, message);
       const target = GRAPH_PICKER.next(state, event);
       assert.equal(after.state, target ?? state, `${state} --${event}-->`);
@@ -159,12 +159,16 @@ test("the choice panel's table: every state and event, each move landing where i
 test("Add waits for as many different inputs as the graph reads", () => {
   const map = movePicker(movePicker(CLOSED_PICKER, { type: "open" }), { type: "pick", kind: MAP });
   assert.deepEqual([map.state, map.kind, map.picked], ["inputs", MAP, ["", ""]]);
+  const add = { type: "add", among: INPUTS };
   const one = movePicker(map, { type: "set", slot: 0, input: "age" });
-  assert.equal(movePicker(one, { type: "add" }), one);
+  assert.equal(movePicker(one, add), one);
   const twice = movePicker(one, { type: "set", slot: 1, input: "age" });
-  assert.equal(movePicker(twice, { type: "add" }), twice);
+  assert.equal(movePicker(twice, add), twice);
   const two = movePicker(twice, { type: "set", slot: 1, input: "power" });
-  assert.equal(movePicker(two, { type: "add" }).state, "kinds");
+  assert.equal(movePicker(two, add).state, "kinds");
+  // A pick the model no longer has is refused, and so is an Add that names no inputs.
+  assert.equal(movePicker(two, { type: "add", among: ["power", "region"] }), two);
+  assert.equal(movePicker(two, { type: "add" }), two);
   // A slot the graph does not have takes nothing, and a graph of no input is never picked.
   assert.equal(movePicker(map, { type: "set", slot: 2, input: "age" }), map);
   const kinds = movePicker(CLOSED_PICKER, { type: "open" });
@@ -175,7 +179,7 @@ test("Add waits for as many different inputs as the graph reads", () => {
 test("an Add adds the graph and keeps the choice open; Escape closes it with nothing added", () => {
   let state = createInitialEditorState(snapshot());
   for (const event of [{ type: "open" }, { type: "pick", kind: MAP }, { type: "set", slot: 0, input: "age" },
-    { type: "set", slot: 1, input: "power" }, { type: "add" }]) state = withPicker(state, event);
+    { type: "set", slot: 1, input: "power" }, { type: "add", among: INPUTS }]) state = withPicker(state, event);
   assert.deepEqual(state.view.graphChoice.added, [{ kind: MAP, inputs: ["age", "power"] }]);
   assert.equal(state.view.picker.state, "kinds");
   const closed = withPicker(withPicker(state, { type: "pick", kind: WORM }), { type: "close" });
@@ -184,6 +188,20 @@ test("an Add adds the graph and keeps the choice open; Escape closes it with not
   // A hidden default is added back from the list.
   const hidden = withGraphChoice(state, { type: "remove", key: "check_pit" });
   assert.deepEqual(withPicker(hidden, { type: "add", kind: "check_pit" }).view.graphChoice.hidden, []);
+});
+
+test("an Add whose picked input has left the model adds nothing and keeps the inputs open", () => {
+  let state = createInitialEditorState(snapshot());
+  for (const event of [{ type: "open" }, { type: "pick", kind: WORM }, { type: "set", slot: 0, input: "region" }]) {
+    state = withPicker(state, event);
+  }
+  // An Undo takes region out of the model while its pick is held.
+  state = commitRemote(state, snapshot(1, ["age", "power"]));
+  const among = selectCheckInputs(state).map((input) => input.name);
+  const after = withPicker(state, { type: "add", among });
+  assert.equal(after, state);
+  assert.equal(after.view.picker.state, "inputs");
+  assert.deepEqual(after.view.graphChoice.added, []);
 });
 
 test("removing and adding again gives back the choice; a retarget keeps the graph's place", () => {

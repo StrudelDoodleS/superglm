@@ -55,10 +55,14 @@ export function pickerModel(picker, { choice, offered, inputs }) {
   let column = null;
   if (picker.state === "inputs" && picker.kind !== null) {
     const { axes } = graphKind(picker.kind);
-    const adds = pickerAddition(picker, { type: "add" });
+    const among = inputs.map((input) => input.name);
+    const adds = pickerAddition(picker, { type: "add", among });
     const key = adds ? graphKey(adds.kind, adds.inputs) : null;
     const taken = key !== null && choice.added.some((graph) => graphKey(graph.kind, graph.inputs) === key);
-    const reason = taken ? "Already added" : adds ? "" : axes.length === 2 ? "Pick two different inputs" : "Pick an input";
+    const gone = picker.picked.find((name) => name !== "" && !among.includes(name));
+    const reason = taken ? "Already added" : adds ? ""
+      : gone !== undefined ? `${gone} is no longer in the model. Pick another input.`
+        : axes.length === 2 ? "Pick two different inputs" : "Pick an input";
     column = {
       kind: picker.kind, axes, picked: picker.picked, options: inputs,
       preview: adds ? graphLabel(adds.kind, adds.inputs) : "", addable: adds !== null && !taken, reason,
