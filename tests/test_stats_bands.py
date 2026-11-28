@@ -1,4 +1,5 @@
-"""Simultaneous bands: the equal-local-levels Q-Q band and the Bonferroni binomial band."""
+"""Simultaneous bands: the equal-local-levels Q-Q band, the Bonferroni binomial band and the
+null bands of a normal sample's moments."""
 
 import contextlib
 import math
@@ -16,6 +17,8 @@ from superglm.stats.bands import (
     bonferroni_binomial_band,
     equal_local_levels_band,
     monte_carlo_level,
+    normal_moment_bands,
+    normal_moment_levels,
     order_statistic_level,
 )
 from tests._beta_tail_oracle import log_beta_tail, mp
@@ -784,3 +787,123 @@ def test_a_deep_tail_at_a_hundred_trillion_trials_keeps_its_count():
     )
     (lower,), _ = bonferroni_binomial_band([n], [p], cut=-800.0, log=True)
     assert lower <= k
+
+
+# Null bands of a normal sample's mean, SD and skewness (``normal_moment_bands``).
+
+
+def _moments(z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The mean, sample SD and moment-ratio skewness along the last axis, as SciPy defines them."""
+    return z.mean(axis=-1), z.std(axis=-1, ddof=1), stats.skew(z, axis=-1)
+
+
+@pytest.mark.parametrize("cut", [0.025, 2.1e-4, 1e-9])
+def test_mean_and_sd_bands_are_exact(cut):
+    n = np.array([2, 9, 96, 400, 25_000])
+    band = normal_moment_bands(n, cut=cut)
+    np.testing.assert_allclose(band.mean_half, stats.norm.isf(cut) / np.sqrt(n), rtol=1e-13)
+    k = n - 1
+    np.testing.assert_allclose(band.sd_lower, np.sqrt(stats.chi2.ppf(cut, k) / k), rtol=1e-13)
+    np.testing.assert_allclose(band.sd_upper, np.sqrt(stats.chi2.isf(cut, k) / k), rtol=1e-13)
+    assert band.cut == cut and band.log_cut == pytest.approx(math.log(cut), rel=1e-15)
+    # The default cut is Bonferroni over three moments in each cell.
+    assert normal_moment_bands(n, alpha=0.05, cells=40).cut == pytest.approx(0.05 / 240)
+
+
+@pytest.mark.parametrize("n", [20, 96, 400])
+def test_skew_band_against_direct_simulation(n):
+    """The skewness edge at a 120-cell view's cut, ``2.1e-4`` in each tail, is within 3% of the
+    edge read from 200,000 simulated samples of ``n`` normals. D'Agostino's ``Z`` is an
+    approximation, close to normal from 8 rows; at ``n = 96`` it was 1.4% narrow (measured)."""
+    cut = 0.05 / 240
+    rng = np.random.default_rng(n)
+    skews = np.concatenate(
+        [stats.skew(rng.standard_normal((20_000, n)), axis=1) for _ in range(10)]
+    )
+    simulated = np.quantile(np.abs(skews), 1.0 - 2.0 * cut)
+    (edge,) = normal_moment_bands([n], cut=cut).skew_half
+    assert edge == pytest.approx(simulated, rel=0.03)
+
+
+def test_view_flags_a_correct_model_at_most_alpha():
+    """Two thousand views of 40 cells of 50 normals, each read on its mean, SD and skewness: the
+    share with any of the 120 moments outside lies in ``[0.02, 0.07]``. Mutation check: drawn at
+    the pointwise cut ``0.025``, every view of 120 moments is flagged with chance near 1, and the
+    share exceeds 0.3."""
+    rng = np.random.default_rng(20261128)
+    z = rng.standard_normal((2_000, 40, 50))
+    mean, sd, skew = _moments(z)
+    band = normal_moment_bands(np.full(40, 50), alpha=0.05)
+    outside = (
+        (np.abs(mean) > band.mean_half)
+        | (sd < band.sd_lower)
+        | (sd > band.sd_upper)
+        | (np.abs(skew) > band.skew_half)
+    )
+    assert 0.02 <= float(np.mean(np.any(outside, axis=1))) <= 0.07
+
+
+def test_levels_and_bands_agree():
+    """Each cell's level is below the cut exactly when one of its moments leaves its band, on
+    cells of 1 to 300 rows read off a misfit: the values have SD 1.3 and mean 0.2."""
+    rng = np.random.default_rng(7)
+    n = rng.integers(1, 300, 400)
+    rows = [0.2 + 1.3 * rng.standard_normal(count) for count in n]
+    mean = np.array([r.mean() for r in rows])
+    sd = np.array([r.std(ddof=1) if len(r) > 1 else np.nan for r in rows])
+    skew = np.array([stats.skew(r) if len(r) >= 8 else np.nan for r in rows])
+    for cut in (0.05 / 2400, 1e-3, 0.02):
+        band = normal_moment_bands(n, cut=cut)
+        with np.errstate(invalid="ignore"):
+            outside = (
+                (np.abs(mean) > band.mean_half)
+                | (sd < band.sd_lower)
+                | (sd > band.sd_upper)
+                | (np.abs(skew) > band.skew_half)
+            )
+        levels = normal_moment_levels(n, mean, sd, skew)
+        np.testing.assert_array_equal(levels < cut, outside)
+        assert 0 < np.count_nonzero(outside) < len(n)
+        np.testing.assert_allclose(
+            np.exp(normal_moment_levels(n, mean, sd, skew, log=True)), levels, rtol=1e-12
+        )
+
+
+def test_below_eight_rows_has_no_skew_band():
+    band = normal_moment_bands([0, 1, 2, 7, 8], cut=1e-3)
+    assert np.isnan(band.mean_half[0]) and np.all(np.isfinite(band.mean_half[1:]))
+    assert np.all(np.isnan(band.sd_lower[:2])) and np.all(np.isfinite(band.sd_upper[2:]))
+    assert np.all(np.isnan(band.skew_half[:4])) and np.isfinite(band.skew_half[4])
+    # A moment with no band has no tail, and a cell with none has level 1.
+    levels = normal_moment_levels([0, 7], [np.nan, 0.0], [np.nan, 1.0], [np.nan, 5.0])
+    assert levels[0] == 1.0 and levels[1] > 0.1
+
+
+def test_moment_levels_and_sd_edges_below_float64s_range_are_read_in_logs():
+    """A log cut of -2000 and SDs whose chi-square tails lie near ``exp(-2000)``: the levels'
+    logs match a 50-digit incomplete gamma, and each SD edge's own log tail is the cut.
+    Mutation check: reading the tails through SciPy alone leaves both at ``-inf``, and the SD
+    edges at a cut below float64's range are then 0 and inf."""
+    n = np.array([96.0, 400.0, 2_000.0])
+    band = normal_moment_bands(n, cut=-2000.0, log=True)
+    assert band.cut == 0.0 and band.log_cut == -2000.0
+    k = n - 1.0
+    low, high = band.sd_lower**2 * k, band.sd_upper**2 * k
+    with mp.workdps(50):
+        for q_low, q_high, dof in zip(low, high, k, strict=True):
+            a = mp.mpf(dof) / 2
+            lower = mp.log(mp.gammainc(a, 0, mp.mpf(q_low) / 2, regularized=True))
+            upper = mp.log(mp.gammainc(a, mp.mpf(q_high) / 2, mp.inf, regularized=True))
+            assert float(lower) == pytest.approx(-2000.0, abs=1e-9)
+            assert float(upper) == pytest.approx(-2000.0, abs=1e-9)
+    # A cell twice its edge's distance away has a log level near the closed form's reading.
+    sd = np.array([band.sd_upper[0] * 1.5])
+    (level,) = normal_moment_levels(n[:1], [0.0], sd, [np.nan], log=True)
+    with mp.workdps(50):
+        q = mp.mpf(k[0]) * mp.mpf(sd[0]) ** 2 / 2
+        exact = float(mp.log(mp.gammainc(mp.mpf(k[0]) / 2, q, mp.inf, regularized=True)))
+    assert exact < -2000.0 and level == pytest.approx(exact, rel=1e-12)
+    # The mean and skewness read their normal tails in logs too.
+    mean = -special.ndtri_exp(-3000.0) / math.sqrt(96.0)
+    (mean_level,) = normal_moment_levels([96], [mean], [np.nan], [np.nan], log=True)
+    assert mean_level == pytest.approx(-3000.0, rel=1e-12)

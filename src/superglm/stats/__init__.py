@@ -9,12 +9,15 @@ from superglm._lazy import attach
 
 if _typing.TYPE_CHECKING:
     from superglm.stats.bands import (
+        MomentBands,
         UniformBand,
         band_at_level,
         binomial_cell_level,
         bonferroni_binomial_band,
         equal_local_levels_band,
         monte_carlo_level,
+        normal_moment_bands,
+        normal_moment_levels,
         order_statistic_level,
     )
     from superglm.stats.davies import psum_chisq, satterthwaite
@@ -35,12 +38,15 @@ if _typing.TYPE_CHECKING:
 # runs this body never waits on a sibling that thread holds.
 _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.stats.bands": (
+        "MomentBands",
         "UniformBand",
         "band_at_level",
         "binomial_cell_level",
         "bonferroni_binomial_band",
         "equal_local_levels_band",
         "monte_carlo_level",
+        "normal_moment_bands",
+        "normal_moment_levels",
         "order_statistic_level",
     ),
     "superglm.stats.davies": ("psum_chisq", "satterthwaite"),
@@ -61,6 +67,7 @@ __getattr__, __dir__ = attach(__name__, __path__, _LAZY_EXPORTS)
 
 __all__ = [
     "DispersionTestResult",
+    "MomentBands",
     "ScoreTestZIResult",
     "UniformBand",
     "VuongTestResult",
@@ -71,6 +78,8 @@ __all__ = [
     "dispersion_test",
     "equal_local_levels_band",
     "monte_carlo_level",
+    "normal_moment_bands",
+    "normal_moment_levels",
     "order_statistic_level",
     "psum_chisq",
     "satterthwaite",
