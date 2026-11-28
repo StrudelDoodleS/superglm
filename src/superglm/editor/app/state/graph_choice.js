@@ -269,8 +269,9 @@ export function chooseGraph(choice, move) {
     return stored(next) === stored(choice) ? choice : next;
   }
   if (move.type === "restore") {
-    const kept = choice.hidden.filter((kind) => DEFAULT_GRAPH.next("hidden", "restore") !== "shown");
-    return kept.length === choice.hidden.length ? choice : choiceOf(kept, choice.added);
+    // Restore moves every hidden default at once, so one move of the table decides it.
+    if (choice.hidden.length === 0 || DEFAULT_GRAPH.next("hidden", "restore") !== "shown") return choice;
+    return choiceOf([], choice.added);
   }
   const graph = parseGraphKey(move.type === "add" ? graphKey(move.kind, move.inputs ?? []) : move.key);
   if (graph === null) return choice;
