@@ -50,6 +50,7 @@ from superglm.editor import widget as widget_module
 from superglm.editor.checks import (
     CHECK_REPORTS,
     CHECK_SEED,
+    INPUT_CHECKS,
     QQ_DISPLAY_POINTS,
     QUANTILE_GRID,
     check_body,
@@ -1178,7 +1179,8 @@ def test_a_held_out_qq_band_left_open_counts_its_edge_as_infinite():
 
 
 def test_offered_checks_and_inputs(calm, poisson_glm):
-    assert offered_checks(calm.lss) == list(CHECK_REPORTS) and offered_checks(poisson_glm) == []
+    offered = [*CHECK_REPORTS, *INPUT_CHECKS]
+    assert offered_checks(calm.lss) == offered and offered_checks(poisson_glm) == []
     assert check_inputs(calm.lss, ["mean:x", "mean:g", "scale:g"]) == ["x", "g"]
 
 
@@ -1311,7 +1313,7 @@ def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
     replicates = null_replicates(calm.lss, calm.validation, inputs=["x", "g"])
     assert (replicates.n_draws, replicates.seed, replicates.note) == (99, 42, None)
     fields = [field.name for field in dataclasses.fields(replicates)]
-    assert fields == ["levels", "n_draws", "seed", "note", "log_levels"]
+    assert fields == ["levels", "n_draws", "seed", "note", "log_levels", "transforms"]
     assert all(type(replicates.levels[report]) is float for report in CHECK_REPORTS)
     statistics = _replicate_statistics(
         checks._scored_replicates(calm.lss, calm.validation, inputs=["x", "g"])
@@ -1542,6 +1544,8 @@ def test_a_correct_model_is_flagged_at_its_level_on_a_held_out_split(calm):
 # The /report route: each check for the model as edited and, after an edit, as fitted.
 
 FIXTURE = Path(__file__).parent / "editor_frontend" / "fixtures" / "assess_checks.json"
+#: The checks the fixture holds: PR A's four, whose payloads it pins as master gave them.
+FIXTURE_REPORTS = ("check_pit", "check_ae", "check_calibration", "check_qq")
 #: What the widget adds to ``check_report_payload``; the fixture holds the payload alone.
 _WIDGET_FIELDS = ("model_revision", "request_sequence", "in_force")
 _U = 2.0**-53
@@ -1587,7 +1591,7 @@ def _average(session: EditorSession, count: int) -> None:
 
 def test_each_check_report_answers_with_the_model_as_edited(calm_session):
     widget = calm_session.widget()
-    assert widget._state()["checks"] == list(CHECK_REPORTS)
+    assert widget._state()["checks"] == [*CHECK_REPORTS, *INPUT_CHECKS]
     for report in CHECK_REPORTS:
         payload = _ask(widget, report)
         assert payload["report"] == report and payload["request_sequence"] == 5
@@ -2519,7 +2523,7 @@ def test_a_superglm_session_offers_no_checks_and_says_why(glm_session):
 def _reports(session: EditorSession) -> dict[str, Any]:
     widget = session.widget()
     try:
-        answers = {report: _ask(widget, report) for report in CHECK_REPORTS}
+        answers = {report: _ask(widget, report) for report in FIXTURE_REPORTS}
     finally:
         widget.close()
     return {
@@ -2529,7 +2533,7 @@ def _reports(session: EditorSession) -> dict[str, Any]:
 
 
 def _assess_checks_fixture(calm: Case, wrong: Case, wrong_mean: Case) -> dict[str, Any]:
-    """The four check payloads the editor's Assess graphs draw, by case.
+    """PR A's four check payloads the editor's Assess graphs draw, by case.
 
     ``calm``, ``wrong`` and ``wrong_mean`` read the validation split (simulated levels), where
     ``wrong`` flags the distribution and calibration checks and ``wrong_mean`` actual over
@@ -2549,7 +2553,7 @@ def _assess_checks_fixture(calm: Case, wrong: Case, wrong_mean: Case) -> dict[st
             edited=check_body(report, calm.lss, calm.train, inputs=["x", "g"]),
             original=None,
         )
-        for report in CHECK_REPORTS
+        for report in FIXTURE_REPORTS
     }
     cases = {
         "calm": _reports(_session(calm)),
