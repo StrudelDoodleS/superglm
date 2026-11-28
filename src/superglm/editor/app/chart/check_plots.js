@@ -1422,13 +1422,14 @@ const BAND_BASELINE = 5;
 
 /**
  * The band label's group, whose Help is the band's (`data-help-control="band"`): focusable, so
- * its popover opens on focus as on hover.
+ * its popover opens on focus as on hover. Its box and text sit at the group's origin, which its
+ * transform places, so a zoom moves the label with one write.
  * @param {BandLabel} band @returns {string}
  */
 const bandMarkup = (band) => `<g class="check-band-label" tabindex="0" role="img" aria-label="${escapeHTML(band.text)}"`
-  + ` data-help-control="band"><rect class="check-band-label-box" x="${n(band.x)}" y="${n(band.y)}" width="${n(band.width)}"`
-  + ` height="${n(band.height)}" rx="4"></rect><text class="check-band-label-text" x="${n(band.x + band.width / 2)}"`
-  + ` y="${n(band.y + band.height - BAND_BASELINE)}" text-anchor="middle">${escapeHTML(band.text)}</text></g>`;
+  + ` data-help-control="band" transform="translate(${n(band.x)} ${n(band.y)})"><rect class="check-band-label-box"`
+  + ` x="0" y="0" width="${n(band.width)}" height="${n(band.height)}" rx="4"></rect><text class="check-band-label-text"`
+  + ` x="${n(band.width / 2)}" y="${n(band.height - BAND_BASELINE)}" text-anchor="middle">${escapeHTML(band.text)}</text></g>`;
 
 /**
  * A scene as SVG markup: a path per layer, its labels, the band's label, and an empty, hidden
@@ -1470,22 +1471,21 @@ function patchBand(svg, group, band, readout) {
       node.setAttribute(name, value);
     }
     const box = doc.createElementNS(SVG_NS, "rect");
-    box.setAttribute("class", "check-band-label-box");
-    box.setAttribute("rx", "4");
+    for (const [name, value] of [["class", "check-band-label-box"], ["x", "0"], ["y", "0"], ["rx", "4"]]) box.setAttribute(name, value);
     const text = doc.createElementNS(SVG_NS, "text");
     text.setAttribute("class", "check-band-label-text");
     text.setAttribute("text-anchor", "middle");
     node.append(box, text);
   }
+  setAttr(node, "transform", `translate(${n(band.x)} ${n(band.y)})`);
   const [box, text] = Array.from(node.children);
+  if (text.textContent === band.text && node.getAttribute("aria-label") === band.text) return;
   setAttr(node, "aria-label", band.text);
-  setAttr(box, "x", n(band.x));
-  setAttr(box, "y", n(band.y));
   setAttr(box, "width", n(band.width));
   setAttr(box, "height", n(band.height));
-  setAttr(text, "x", n(band.x + band.width / 2));
-  setAttr(text, "y", n(band.y + band.height - BAND_BASELINE));
-  if (text.textContent !== band.text) text.textContent = band.text;
+  setAttr(text, "x", n(band.width / 2));
+  setAttr(text, "y", n(band.height - BAND_BASELINE));
+  text.textContent = band.text;
 }
 
 /**

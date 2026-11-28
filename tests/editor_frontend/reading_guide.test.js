@@ -272,7 +272,8 @@ test("every large view but Actual over expected labels its band inside the view,
     assert.ok(scene.band, kind);
     const { x, y, width, height } = scene.band;
     assert.ok(x >= 0 && y >= 0 && x + width <= scene.width && y + height <= scene.height, `${kind} ${JSON.stringify(scene.band)}`);
-    assert.match(sceneMarkup(scene), /<g class="check-band-label" tabindex="0" role="img" aria-label="95% band[^"]*" data-help-control="band">/);
+    assert.ok(sceneMarkup(scene).includes(`<g class="check-band-label" tabindex="0" role="img" aria-label="${scene.band.text}"`
+      + ` data-help-control="band" transform="translate(${x} ${y})">`), kind);
     assert.equal(checkScene(kind, payload, { width: 160, height: 62, thumb: true }, { compare: false, highlight: false }).band, undefined);
   }
   assert.equal(checkScene("check_ae", FIXTURE.wrong.check_ae, box, { compare: false, highlight: false }).band, undefined);
