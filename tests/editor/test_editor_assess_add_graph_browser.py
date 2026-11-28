@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+import numpy as np
+import pandas as pd
 import pytest
 from tests.editor._editor_waits import hold_requests
 from tests.editor.assess_table import bare_glm_session
@@ -14,6 +16,10 @@ from tests.editor.test_editor_assess_checks_browser import (
     _report_requests,
     _wrong_session,
 )
+from tests.test_editor_checks import LAMBDA, SEED
+
+from superglm import GammaLS, SuperLSS, cat, s
+from superglm.editor import EditorSession
 
 pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.browser
@@ -360,3 +366,59 @@ def test_compare_after_edit_and_undo(graph_page, choose_feature):
         page.unroute("**/report")
         for route in held:
             route.continue_()
+
+
+def _named_inputs_session():
+    """A Gamma fit on ``driver_age`` and ``vehicle_group``: inputs named as a book names them,
+    whose selects widen a graph's header."""
+    rng = np.random.default_rng(SEED)
+    n = 600
+    X = pd.DataFrame(
+        {
+            "driver_age": rng.uniform(18.0, 85.0, n),
+            "vehicle_group": rng.choice(np.array(["A", "B", "C", "D"]), n),
+        }
+    )
+    mean = np.exp(1.0 + 0.01 * X["driver_age"].to_numpy())
+    y = rng.gamma(4.0, mean / 4.0)
+    family = GammaLS()
+    spec = SuperLSS(
+        family,
+        family.mean(s("driver_age", k=6), cat("vehicle_group")),
+        family.scale(cat("vehicle_group")),
+    )
+    lss = spec.fit(X.iloc[:400], y[:400], lambdas={"mean:driver_age#wiggle": LAMBDA})
+    return EditorSession.from_model(
+        lss,
+        train_data=(X.iloc[:400], y[:400]),
+        validation_data=(X.iloc[400:].reset_index(drop=True), y[400:]),
+    )
+
+
+# Each control shown in a graph's header whose content overflows its own box.
+_CLIPPED_TOOLS = """() => [...document.querySelectorAll('#checkPanel .check-header .assess-tools > *')]
+  .filter((node) => !node.hidden && node.getClientRects().length > 0)
+  .filter((node) => node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight)
+  .map((node) => node.id || node.className)"""
+
+
+def test_an_input_graphs_header_shows_every_label_whole(graph_page):
+    """A residual map of two long-named inputs, at 1,278 px and at 900 px, the narrow layout
+    the editor's workspace tests use: every control in its header shows its label whole, and
+    the header itself does not overflow."""
+    with graph_page(_named_inputs_session) as page:
+        _open_choice(page)
+        _add(page, "check_residual_map", "driver_age", "vehicle_group")
+        page.keyboard.press("Escape")
+        key = "check_residual_map:driver_age|vehicle_group"
+        page.locator(f'#assessRows [data-assess-entry="{key}"]').click()
+        page.locator(f'#checkPanel[data-report="{key}"]').wait_for(state="visible")
+        assert page.locator("#checkCompare").is_visible()
+        assert page.locator("#checkHighlight").is_visible()
+        for width in (1278, 900):
+            page.set_viewport_size({"width": width, "height": 860})
+            page.wait_for_function(f"() => window.innerWidth === {width}")
+            assert page.evaluate(_CLIPPED_TOOLS) == [], width
+            assert page.locator("#checkPanel .check-header").evaluate(
+                "node => node.scrollWidth <= node.clientWidth"
+            ), width

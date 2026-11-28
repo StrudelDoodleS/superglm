@@ -554,8 +554,11 @@
   display: none;
 }
 
+/* A graph's header: where its tools do not fit beside the title, they take a line of their own. */
 .check-header {
   max-width: none;
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 
 .check-heading {
@@ -722,14 +725,23 @@
   stroke-width: 2;
 }
 
-/* Compare with the fit: a switch with its name beside it, off and muted until there is an
-   edit to compare. */
+/* Each tool keeps its label on one line at its own width; tools that do not fit on the line wrap
+   to the next, at its end. */
 .assess-tools {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 
+.assess-tools > * {
+  flex: none;
+}
+
+/* Compare with the fit: a switch with its name beside it, off and muted until there is an
+   edit to compare. */
 .assess-compare,
 .assess-compare:hover,
 .assess-compare:active {
@@ -740,6 +752,7 @@
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-sm);
+  white-space: nowrap;
 }
 
 .assess-compare:hover {
