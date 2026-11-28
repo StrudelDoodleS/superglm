@@ -86,6 +86,19 @@ def _gamma_z(lss, X: pd.DataFrame, y: np.ndarray) -> np.ndarray:
     return special.ndtri(np.clip(u, 1e-12, 1 - 1e-12))
 
 
+def _q_reference(values: np.ndarray) -> list[float]:
+    """A group's Q-statistics read through SciPy's nulls: the mean's ``sqrt(n) mean``, the
+    variance's chi-square tail on ``n - 1`` degrees as a normal score, and D'Agostino's and
+    Anscombe and Glynn's tests from the rows each is stated for, 8 and 20."""
+    n = len(values)
+    q = (n - 1) * np.var(values, ddof=1)
+    lower, upper = stats.chi2.cdf(q, n - 1), stats.chi2.sf(q, n - 1)
+    variance = stats.norm.ppf(lower) if lower < upper else stats.norm.isf(upper)
+    skew = stats.skewtest(values).statistic if n >= 8 else np.nan
+    kurtosis = stats.kurtosistest(values).statistic if n >= 20 else np.nan
+    return [np.sqrt(n) * values.mean(), variance, skew, kurtosis]
+
+
 def _moment_rows(body: dict[str, Any]) -> dict[str, dict[str, int]]:
     """For each panel, how many bins each moment reads and how many of them leave the band."""
     rows = {}
@@ -302,22 +315,49 @@ def test_large_split_worm_sends_at_most_200_points_per_panel(calm):
     assert far["outside"] == total and far["cells"] == 20_000
 
 
-def test_worm_q_statistics_hold_one_bound(calm):
-    """The Q-statistics are the library's per group, and a row is flagged when any of its four
-    leaves the Bonferroni bound over every finite entry."""
+def test_worm_q_statistics_read_each_moment_through_its_null(calm):
+    """Each group's Q-statistics, and the overall row's, are its moments read through their
+    nulls under iid N(0, 1), against SciPy (``_q_reference``), and a row is flagged when any of
+    its four leaves the cut. Before, the variance, skewness and kurtosis were their asymptotic
+    z, whose tails are several times too heavy at a table's cut."""
     body = check_body("check_worm", calm.lss, calm.train, inputs=INPUTS, graph_inputs=("g",))
     assert [panel["label"] for panel in body["panels"]] == ["a", "b", "c"]
     table = body["q_statistics"]
     assert [row["group"] for row in table] == ["a", "b", "c", "all"]
-    entries = np.array(
-        [[row[k] for k in ("mean_z", "variance_z", "skewness_z", "kurtosis_z")] for row in table],
-        dtype=np.float64,
-    )
-    assert body["q_band"] == pytest.approx(stats.norm.isf(CHECK_ALPHA / (2 * entries.size)))
-    for row, values in zip(table, entries, strict=True):
-        assert row["flagged"] == bool(np.any(np.abs(values) > body["q_band"]))
-    z = _gamma_z(calm.lss, calm.train.X, calm.train.y)[calm.train.X["g"].to_numpy() == "a"]
-    assert table[0]["mean_z"] == pytest.approx(np.sqrt(len(z)) * z.mean(), abs=1e-8)
+    z = _gamma_z(calm.lss, calm.train.X, calm.train.y)
+    groups = calm.train.X["g"].to_numpy()
+    for row, values in zip(table, [*(z[groups == g] for g in "abc"), z], strict=True):
+        expected = _q_reference(values)
+        assert row["n"] == len(values)
+        np.testing.assert_allclose(
+            [row[k] for k in ("mean_z", "variance_z", "skewness_z", "kurtosis_z")],
+            expected,
+            rtol=1e-9,
+            atol=1e-8,
+        )
+        assert row["flagged"] == bool(np.any(np.abs(expected) > body["q_band"]))
+
+
+@pytest.mark.parametrize(("groups", "rows"), [(4, 100), (10, 100), (20, 50)])
+def test_worm_q_statistics_flag_a_correct_model_in_one_split_in_twenty(groups, rows):
+    """On a correct model, iid N(0, 1) residuals at the panels' sizes, some row of the worm's
+    Q-statistics table is flagged in 5% of 4,000 simulated splits. The cut on the rows the model
+    was fitted on is Barnard's over 999 replicates from one seed, whose level has a standard
+    deviation of about 0.7% over seeds; with the simulation's own 0.34% the tolerance is three
+    of their combined deviation. Before, each moment's asymptotic z against a Bonferroni cut
+    flagged 6.3%, 9.5% and 13.2% of these splits (measured on 20,000 and 8,000)."""
+    sizes = (rows,) * groups
+    codes = np.repeat(np.arange(groups), rows)
+    band = checks._q_known_band(sizes)
+    draws = np.random.default_rng(SEED).standard_normal
+    splits = 4_000
+
+    def block(chosen: slice) -> np.ndarray:
+        return draws((chosen.stop - chosen.start, groups * rows))
+
+    rate = np.mean(checks._q_largest(block, splits, codes, groups) > band)
+    spread = np.hypot(0.007, np.sqrt(CHECK_ALPHA * (1.0 - CHECK_ALPHA) / splits))
+    assert abs(rate - CHECK_ALPHA) <= 3.0 * spread, rate
 
 
 def test_worm_panels_whose_titles_agree_keep_a_row_each():
@@ -540,15 +580,19 @@ def test_a_replicate_reads_residuals_by_input_as_the_split_is_read(calm):
 
 
 def test_the_replicate_blocks_read_every_replicate(calm, monkeypatch):
-    """Residuals by input's statistic, the map's largest ``|z|`` and the worm plot's known level
-    each read replicates in blocks (16, 16 and 100 rows), with a ragged last block. Each is
-    checked here against a reference formed one replicate at a time:
+    """Residuals by input's statistic, the map's largest ``|z|``, the worm plot's known level and
+    its Q-statistics' largest score each read replicates in blocks (16, 16, 100 and 16 rows),
+    with a ragged last block. Each is checked here against a reference formed one replicate at
+    a time:
     - each of 99 replicates' least log level over every bin, from pandas group moments and
       ``normal_moment_levels``;
     - each of 99 replicates' largest ``|z|`` over the map's cells, from a pandas ``groupby``, as
       handed to the Monte Carlo level;
     - Barnard's level over 999 replicates for two panels, from the same uniform stream drawn
-      whole and read by ``order_statistic_level``.
+      whole and read by ``order_statistic_level``;
+    - each of 99 replicates' largest Q-statistic over four groups, two too small for some
+      moments, and every row, from SciPy (``_q_reference``), and the worm's cut on a held-out
+      split, Barnard's level over its replicates' largest.
 
     Mutation check: a loop that stops before its last block leaves those replicates unread."""
     split = calm.validation
@@ -609,6 +653,26 @@ def test_the_replicate_blocks_read_every_replicate(calm, monkeypatch):
     worst = [min(order_statistic_level(block[r]) for block in drawn) for r in range(999)]
     expected = checks.monte_carlo_level(worst, alpha=CHECK_ALPHA)
     assert checks._worm_known_level.__wrapped__(sizes) == pytest.approx(expected, rel=1e-12)
+
+    codes = np.repeat(np.arange(4), (12, 7, 40, 241))
+    z = special.ndtri(rng.uniform(size=(99, 300)))
+    largest = [
+        np.nanmax(np.abs([_q_reference(row[codes == g]) for g in range(4)] + [_q_reference(row)]))
+        for row in z
+    ]
+    np.testing.assert_allclose(
+        checks._q_largest(lambda rows: z[rows], 99, codes, 4), largest, rtol=1e-9
+    )
+    worm = check_body(
+        "check_worm", calm.lss, split, inputs=INPUTS, graph_inputs=("g",), replicates=given
+    )
+    labels = split.X["g"].to_numpy()
+    largest = [
+        np.nanmax(np.abs([_q_reference(row[labels == g]) for g in "abc"] + [_q_reference(row)]))
+        for row in special.ndtri(given.transforms)
+    ]
+    expected = checks.monte_carlo_level(largest, alpha=CHECK_ALPHA, larger_is_extreme=True)
+    assert worm["q_band"] == pytest.approx(expected, rel=1e-9)
 
 
 # ``/report``: the inputs, the keys and the snapshot.

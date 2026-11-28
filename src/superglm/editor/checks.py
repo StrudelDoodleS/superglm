@@ -31,7 +31,8 @@ are the known-parameter levels: the equal local levels band
 (:func:`superglm.stats.equal_local_levels_band`), Bonferroni's binomial band and
 moment bands at ``CHECK_ALPHA / (2 cells)`` in each tail, and ``z = Phi^{-1}(1 -
 CHECK_ALPHA / (2 cells))``; the worm plot's local level over several panels is
-Barnard's rule over seeded replicates of uniforms at the panels' sizes. The fit
+Barnard's rule over seeded replicates of uniforms at the panels' sizes, and its
+Q-statistics' cut the same rule over seeded replicates of normals. The fit
 absorbs part of the noise there, so these are conservative (Durbin 1973; Weine,
 McPeek and Abney 2023).
 
@@ -90,7 +91,6 @@ from superglm.distributional.checks.calibration import (
     calibration_payload,
 )
 from superglm.distributional.checks.pit import pit_payload
-from superglm.distributional.checks.worm import q_statistics
 from superglm.distributional.family import (
     AtomFamily,
     DefaultPredictionFamily,
@@ -125,8 +125,10 @@ from superglm.stats.bands import (
     _LOG_BELOW,
     MOMENT_MIN_ROWS,
     _binomial_cell_levels,
+    _dagostino,
     _frozen,
     _log_band_lower,
+    _log_chi2_tails,
     _monte_carlo_order_statistic_level,
     _monte_carlo_rank,
     _order_statistic_levels,
@@ -165,6 +167,11 @@ WORM_GROUPS = 4
 WORM_DISPLAY_POINTS = 200
 #: Lowest and highest order statistics a worm panel always sends.
 _WORM_ENDS = 5
+#: Rows a worm group needs for its kurtosis to be read: Anscombe and Glynn's transform is stated
+#: from 20 rows (D'Agostino, Belanger and D'Agostino 1990).
+_KURTOSIS_MIN_ROWS = 20
+#: The worm plot's Q-statistics, each a moment's score under its null.
+_Q_COLUMNS = ("mean_z", "variance_z", "skewness_z", "kurtosis_z")
 #: The Q-statistics row of every point, after a row per panel.
 _Q_OVERALL = "all"
 #: Probabilities whose predicted quantiles quantile calibration reads.
@@ -180,6 +187,8 @@ _FIT_ROWS = "train"
 _RESPONSE_STREAM = 6
 #: Stream of the uniforms behind the worm plot's known-parameter level over several panels.
 _WORM_STREAM = 7
+#: Stream of the normals behind the worm plot's known-parameter Q-statistics cut.
+_Q_STREAM = 8
 #: Replicate counts that level may use, most first. Barnard's rule is exact at each over the
 #: seed, and more replicates hold one seed's level closer to ``CHECK_ALPHA``: its standard
 #: deviation over seeds is about 0.7% at 999 replicates and 2.2% at 99.
@@ -956,6 +965,125 @@ def _worm_known_level(sizes: tuple[int, ...]) -> float:
     return monte_carlo_level(least, alpha=CHECK_ALPHA)
 
 
+def _anscombe_glynn(n: NDArray, kurtosis: NDArray) -> NDArray[np.float64]:
+    """Anscombe and Glynn's (1983) normal score of the moment-ratio kurtosis of ``n`` iid normal
+    values, as ``scipy.stats.kurtosistest`` forms it; NaN below ``_KURTOSIS_MIN_ROWS``. Past the
+    pole of its cube root, where a kurtosis near its least value, 1, lies in a group of more
+    than about 30, the transform reads nothing, and the score is its limit there, ``-inf``."""
+    m = np.where(n >= _KURTOSIS_MIN_ROWS, n, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spread = np.sqrt(
+            24.0 * m * (m - 2.0) * (m - 3.0) / ((m + 1.0) ** 2 * (m + 3.0) * (m + 5.0))
+        )
+        x = (kurtosis - 3.0 * (m - 1.0) / (m + 1.0)) / spread
+        # The skewness of the kurtosis's own null, and the shape Anscombe and Glynn match to it.
+        root_beta1 = (
+            6.0
+            * (m * m - 5.0 * m + 2.0)
+            / ((m + 7.0) * (m + 9.0))
+            * np.sqrt(6.0 * (m + 3.0) * (m + 5.0) / (m * (m - 2.0) * (m - 3.0)))
+        )
+        a = 6.0 + 8.0 / root_beta1 * (2.0 / root_beta1 + np.sqrt(1.0 + 4.0 / root_beta1**2))
+        denominator = 1.0 + x * np.sqrt(2.0 / (a - 4.0))
+        z = (1.0 - 2.0 / (9.0 * a) - np.cbrt((1.0 - 2.0 / a) / denominator)) / np.sqrt(
+            2.0 / (9.0 * a)
+        )
+    return np.where(denominator > 0.0, z, np.where(np.isnan(denominator), np.nan, -np.inf))
+
+
+def _q_scores(n, mean, variance, skewness, kurtosis) -> NDArray[np.float64]:
+    """Royston and Wright's (2000) Q-statistics of groups of ``n`` rows: each moment read through
+    its null under iid N(0, 1) as a standard normal score, positive where the moment is too
+    large. The mean's is ``sqrt(n) mean``, exact; the unbiased variance's comes from ``(n - 1)
+    variance`` on chi-square with ``n - 1`` degrees, exact and read in logs below float64's
+    range; the moment-ratio skewness's is D'Agostino's ``Z`` from ``MOMENT_MIN_ROWS`` rows, and
+    the kurtosis's Anscombe and Glynn's from ``_KURTOSIS_MIN_ROWS``. A moment not read is NaN.
+    The arrays broadcast together, and the last axis of the result holds the four scores."""
+    n, mean, variance, skewness, kurtosis = np.broadcast_arrays(
+        np.asarray(n, dtype=np.float64), mean, variance, skewness, kurtosis
+    )
+    spread = np.full(n.shape, np.nan)
+    read = (n >= 2.0) & np.isfinite(variance)
+    if np.any(read):
+        k = n[read] - 1.0
+        below, above = _log_chi2_tails(k * variance[read], k)
+        with np.errstate(divide="ignore"):
+            spread[read] = np.where(
+                below < above, special.ndtri_exp(below), -special.ndtri_exp(above)
+            )
+    scale, delta, alpha = _dagostino(n)
+    with np.errstate(invalid="ignore"):
+        skew = delta * np.arcsinh(skewness * scale / alpha)
+    return np.stack([mean * np.sqrt(n), spread, skew, _anscombe_glynn(n, kurtosis)], axis=-1)
+
+
+def _q_moments(z: NDArray, codes: NDArray[np.intp], width: int) -> tuple[NDArray, ...]:
+    """Each group's count, mean, unbiased variance, and moment-ratio skewness and kurtosis of
+    ``z``'s rows, one row of ``width`` groups per row of ``z``, as ``q_statistics`` forms them.
+    Central moments are summed about each group's mean."""
+    count = len(z)
+    cells = (codes[None, :] + width * np.arange(count)[:, None]).ravel()
+    n = np.bincount(codes, minlength=width).astype(np.float64)
+
+    def sums(values: NDArray) -> NDArray:
+        return np.bincount(cells, weights=values.ravel(), minlength=count * width).reshape(
+            count, width
+        )
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = sums(z) / n
+        centred = z - mean[:, codes]
+        m2, m3, m4 = (sums(centred**power) / n for power in (2, 3, 4))
+        return n, mean, m2 * n / (n - 1.0), m3 / m2**1.5, m4 / m2**2
+
+
+def _q_table(z: NDArray, codes: NDArray[np.intp], width: int) -> NDArray[np.float64]:
+    """The Q-statistics of each row of ``z`` (``_q_scores``): a row per group of ``codes``, then,
+    over several groups, one of every value, ``(rows of z, rows of the table, 4)``."""
+    table = _q_scores(*_q_moments(z, codes, width))
+    if width == 1:
+        return table
+    overall = _q_scores(*_q_moments(z, np.zeros(z.shape[1], dtype=np.intp), 1))
+    return np.concatenate([table, overall], axis=1)
+
+
+def _q_largest(
+    block: Callable[[slice], NDArray], count: int, codes: NDArray[np.intp], width: int
+) -> NDArray[np.float64]:
+    """Each of ``count`` replicates' largest ``|score|`` over its Q-statistics table, read in
+    blocks of ``_REPLICATE_BLOCK``: ``block(rows)`` gives the replicates ``rows``' residuals,
+    one row each, over the occurrences ``codes`` groups."""
+    largest = np.empty(count)
+    for start in range(0, count, _REPLICATE_BLOCK):
+        rows = slice(start, min(start + _REPLICATE_BLOCK, count))
+        largest[rows] = np.nanmax(np.abs(_q_table(block(rows), codes, width)), axis=(1, 2))
+    return largest
+
+
+# The cache belongs to this module and lives for the process. Its key, the panels' sizes, is the
+# whole input, as ``_worm_known_level``'s is: the seed is fixed and no model state enters, so
+# nothing invalidates an entry. It holds one float per entry.
+@functools.lru_cache(maxsize=64)
+def _q_known_band(sizes: tuple[int, ...]) -> float:
+    """The worm plot's Q-statistics cut on ``|score|`` on the rows the model was fitted on, for
+    panels of ``sizes`` points: Barnard's rule at ``CHECK_ALPHA`` over as many replicates of iid
+    N(0, 1) residuals at those sizes as ``_WORM_UNIFORMS`` allows, drawn from ``CHECK_SEED``,
+    each replicate's statistic its largest score over its table. The skewness's and kurtosis's
+    scores are approximate where a Bonferroni cut over a table falls, at tails of about 1e-3 to
+    1e-4, and Anscombe and Glynn's leaves its tail up to twice the nominal there; the rule holds
+    the table at ``CHECK_ALPHA`` exactly, over the seed, whatever its scores' accuracy."""
+    total = sum(sizes)
+    draws = next((b for b in _WORM_KNOWN_DRAWS if b * total <= _WORM_UNIFORMS), CHECK_DRAWS)
+    normals = _residual_rng(CHECK_SEED, _Q_STREAM)
+    codes = np.repeat(np.arange(len(sizes)), sizes)
+
+    def block(rows: slice) -> NDArray[np.float64]:
+        return normals.standard_normal((rows.stop - rows.start, total))
+
+    largest = _q_largest(block, draws, codes, len(sizes))
+    return monte_carlo_level(largest, alpha=CHECK_ALPHA, larger_is_extreme=True)
+
+
 def _interval_labels(intervals: Sequence[tuple[float, float]]) -> list[str]:
     """``low to high`` for each interval, every edge at the fewest significant figures from four
     that print the distinct edges distinctly, so no two panels read alike. Seventeen print every
@@ -985,9 +1113,11 @@ def _worm_body(
         level = _panel_levels(blocks(), log=False)
         return level, _panel_levels(blocks(), log=True) if level < _LOG_BELOW else None
 
-    found = _replicate_level(simulated, least)
+    replicates = simulated()
+    found = _replicate_level(lambda: replicates, least)
+    sizes = tuple(len(rows) for rows in members)
     if found.value is None:
-        local_level, log = _worm_known_level(tuple(len(rows) for rows in members)), False
+        local_level, log = _worm_known_level(sizes), False
     else:
         local_level, log = found.band_level()
     panels, outside = [], 0
@@ -1014,17 +1144,28 @@ def _worm_body(
     # The table is keyed by panel, so panels that print alike keep a row each, and the labels
     # are attached after.
     ordered = np.concatenate(members)
-    panel_of = np.repeat(np.arange(len(members)), [len(rows) for rows in members])
-    table = q_statistics(sample.quantile[ordered], panel_of)
-    statistics = table[["mean_z", "variance_z", "skewness_z", "kurtosis_z"]].to_numpy(np.float64)
-    finite = int(np.count_nonzero(np.isfinite(statistics)))
-    q_band = float(stats.norm.isf(CHECK_ALPHA / (2.0 * max(finite, 1))))
+    codes = np.repeat(np.arange(len(members)), sizes)
+    scores = _q_table(sample.quantile[ordered][None, :], codes, len(members))[0]
+    if found.value is None:
+        q_band = _q_known_band(sizes)
+    else:
+
+        def block(rows: slice) -> NDArray[np.float64]:
+            return special.ndtri(replicates.transforms[rows][:, ordered])
+
+        largest = _q_largest(block, len(replicates.transforms), codes, len(members))
+        q_band = monte_carlo_level(largest, alpha=CHECK_ALPHA, larger_is_extreme=True)
     with np.errstate(invalid="ignore"):
-        flagged = np.any(np.abs(statistics) > q_band, axis=1)
-    names = [*labels, _Q_OVERALL][: len(table)]
+        flagged = np.any(np.abs(scores) > q_band, axis=1)
+    named = [*zip(labels, sizes, strict=True), (_Q_OVERALL, len(ordered))][: len(scores)]
     rows_out = [
-        {**row, "group": str(group), "n": int(row["n"]), "flagged": bool(flag)}
-        for group, row, flag in zip(names, table.to_dict("records"), flagged, strict=True)
+        {
+            "group": str(group),
+            "n": n,
+            **dict(zip(_Q_COLUMNS, row, strict=True)),
+            "flagged": bool(flag),
+        }
+        for (group, n), row, flag in zip(named, scores, flagged, strict=True)
     ]
     body = {
         "input": name,

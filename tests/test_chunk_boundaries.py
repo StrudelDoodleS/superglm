@@ -606,6 +606,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "editor/checks.py::_map_body.largest": (
         "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
     ),
+    "editor/checks.py::_q_largest": (
+        "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
+    ),
     "editor/checks.py::_replicates": (
         "test_editor_checks.py::test_a_split_beyond_the_occurrence_cap_draws_the_sample_the_checks_read"
     ),
