@@ -243,7 +243,9 @@ def test_the_overview_draws_a_thumbnail_and_the_payloads_number_for_each_check(c
     ],
     ids=["wrong", "wrong_mean", "calm"],
 )
-def test_a_flagged_check_is_orange_on_its_card_and_in_the_list(checks_page, build, expected):
+def test_a_flagged_check_has_an_orange_dot_on_its_card_and_in_the_list(
+    checks_page, build, expected
+):
     with checks_page(build) as page:
         _open_overview(page)
         _wait_for_checks(page)
@@ -261,7 +263,8 @@ def test_a_flagged_check_is_orange_on_its_card_and_in_the_list(checks_page, buil
             value_colour = card.locator(".assess-card-value").evaluate(
                 "node => getComputedStyle(node).color"
             )
-            assert (value_colour == orange_text) is on
+            # The dot is the flag; the number keeps the text's colour.
+            assert value_colour != orange_text
             assert row.get_attribute("aria-label") == (
                 f"{LABELS[name]}, flagged" if on else LABELS[name]
             )
@@ -299,13 +302,16 @@ def test_a_row_the_arrows_reached_keeps_the_tab_stop_when_a_flag_lands(checks_pa
         assert current.get_attribute("data-assess-entry") == "check_qq"
 
 
-def test_a_flagged_check_stays_orange_while_its_earlier_result_is_kept(checks_page, choose_feature):
+def test_a_flagged_check_keeps_its_flag_while_its_earlier_result_is_kept(
+    checks_page, choose_feature
+):
     """An edit keeps each check's earlier number on its card while it is asked again, and
-    after the update fails; a flagged one keeps its flag and its orange through both."""
+    after the update fails; a flagged one keeps its flag through both, and its number reads as
+    not current, as any kept number does."""
     with checks_page() as page:
         _open_overview(page)
         _wait_for_checks(page)
-        orange_text = page.evaluate(_TOKEN_COLOUR, "--orange-text")
+        muted = page.evaluate(_TOKEN_COLOUR, "--muted")
         flagged = ("check_qq", "check_pit", "check_calibration")
         held = hold_requests(page, "**/report")
         page.locator("#editorTab").click()
@@ -322,7 +328,7 @@ def test_a_flagged_check_stays_orange_while_its_earlier_result_is_kept(checks_pa
                 break
             held[-1].continue_()
 
-        def assert_kept_and_orange(name: str, shown: str) -> None:
+        def assert_kept_and_flagged(name: str, shown: str) -> None:
             card = page.locator(f'#assessCards [data-card="{name}"]')
             page.locator(f'#assessCards [data-card="{name}"]{shown}').wait_for()
             assert card.get_attribute("data-flagged") == "true"
@@ -330,17 +336,17 @@ def test_a_flagged_check_stays_orange_while_its_earlier_result_is_kept(checks_pa
             colour = card.locator(".assess-card-value").evaluate(
                 "node => getComputedStyle(node).color"
             )
-            assert colour == orange_text
+            assert colour == muted
 
         # The check asked again is updating; the two behind it wait, their numbers out of date.
         for name in flagged:
             freshness = "updating" if name == asking else "stale"
-            assert_kept_and_orange(name, f'[data-freshness="{freshness}"]')
+            assert_kept_and_flagged(name, f'[data-freshness="{freshness}"]')
         page.unroute("**/report")
         page.route("**/report", lambda route: route.abort())
         held[-1].abort()
         for name in flagged:
-            assert_kept_and_orange(name, ':has(.assess-card-note:text-matches("^Update failed"))')
+            assert_kept_and_flagged(name, ':has(.assess-card-note:text-matches("^Update failed"))')
 
 
 def test_a_superglm_session_shows_no_check_groups(checks_page):
