@@ -65,6 +65,7 @@ from superglm.editor.checks import (
 from superglm.editor.cv import InForce
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.evidence import EvidenceKey
+from superglm.editor.lss.validation import lss_dataset_metrics
 from superglm.model.base import NoPredictedMeanError
 from superglm.stats import (
     UniformBand,
@@ -1294,6 +1295,38 @@ def test_every_split_the_fit_refuses_is_unavailable_with_its_reason(calm, groupe
         )
         assert body["available"] is False, report
         assert body["reason"] == reason, report
+
+
+def test_a_label_on_a_zero_weight_row_leaves_the_split_answered(calm):
+    """Scoring omits a zero-weight row before it predicts, so a level the fit never saw on that
+    row alone stops nothing: every check answers as it does with a level the fit saw there, and
+    the Validation scores are those of the split without the row. Before, the split was
+    unavailable everywhere, naming the level."""
+    weights = np.ones(calm.validation.n_obs)
+    weights[0] = 0.0
+    seen = dataclasses.replace(
+        calm.validation, X=calm.validation.X.astype({"g": object}), sample_weight=weights
+    )
+    X = seen.X.copy()
+    X.loc[X.index[0], "g"] = "zz"
+    split = dataclasses.replace(seen, X=X)
+    kept = dataclasses.replace(
+        seen, X=seen.X.iloc[1:], y=np.asarray(seen.y)[1:], sample_weight=weights[1:]
+    )
+    # The same sums over the same rows, added in another order.
+    assert lss_dataset_metrics(calm.lss, split) == pytest.approx(
+        lss_dataset_metrics(calm.lss, kept), rel=1e-12
+    )
+    graphs = {"check_residual_map": ("x", "g"), "check_worm": ("g",)}
+    for report in (*CHECK_REPORTS, *checks.INPUT_CHECKS):
+        body, want = (
+            check_body(
+                report, calm.lss, case, inputs=["x", "g"], graph_inputs=graphs.get(report, ())
+            )
+            for case in (split, seen)
+        )
+        assert body["available"] is not False, (report, body.get("reason"))
+        assert body == want, report
 
 
 def test_rows_without_a_parameter_value_are_named_among_the_split(calm, monkeypatch):

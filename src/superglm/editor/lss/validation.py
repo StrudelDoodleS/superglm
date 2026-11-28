@@ -103,13 +103,18 @@ def lss_rows_reason(model: Any, dataset, fitted: Any = None) -> str | None:
 
     fitted = _fitted(model)._require_fitted() if fitted is None else fitted
     frame = as_eager_frame(dataset.X)
+    # Scoring omits a zero-weight row before it predicts (``_scoring_rows``): only the rows it
+    # keeps are asked.
+    scored = resolve_likelihood_weights(
+        dataset.sample_weight, n_observations=len(frame), contract=fitted.fit_state.weight_contract
+    ).input_positions
     job = f"The {dataset.label} split"
     readers = sorted(
         ((column, read) for column, read in _label_readers(fitted) if column in frame.columns),
         key=lambda pair: str(pair[0]),
     )
     for column, read in readers:
-        refused = _refused_labels(read, np.asarray(frame.column_array(column)).ravel())
+        refused = _refused_labels(read, np.asarray(frame.column_array(column)).ravel()[scored])
         if refused is None:
             continue
         if any(pd.api.types.is_scalar(label) and pd.isna(label) for label in refused):
