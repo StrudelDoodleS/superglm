@@ -495,6 +495,7 @@ def test_editor_browser_report_error_clears_mismatched_report(browser_editor_wid
     def fail_final_report(
         report="validation",
         *,
+        inputs=None,
         model_revision=None,
         request_sequence=None,
         in_force=None,
@@ -503,6 +504,7 @@ def test_editor_browser_report_error_clears_mismatched_report(browser_editor_wid
             raise ValueError("final unavailable")
         return original_report(
             report,
+            inputs=inputs,
             model_revision=model_revision,
             request_sequence=request_sequence,
             in_force=in_force,
