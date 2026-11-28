@@ -55,7 +55,6 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
-import pandas as pd
 import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
@@ -154,11 +153,11 @@ _NO_MEAN = "This model's family names no predicted Mean, so it has no actual ove
 _NO_VARIANCE_LAW = (
     "This model's family has no predicted variance, so actual over expected has no interval."
 )
-_TOTAL_TOO_LARGE = (
-    "A group's observed or predicted total is too large to represent, so actual over expected "
-    "has no ratio. Rescale the response and refit."
+_AE_TOO_LARGE = (
+    "A group's actual over expected, or one of its totals, is too large to represent. "
+    "Rescale the response and refit."
 )
-#: The group of the rows whose label is missing, in a table by level.
+#: The group of the rows whose label is missing, after every level in a table by level.
 _MISSING_GROUP = "(missing)"
 #: What the library's grouped ratio says when a row's weighted sum term is not finite.
 _OVERFLOWED_SUMS = frozenset({"numerator must be finite", "denominator must be finite"})
@@ -395,14 +394,9 @@ def _calibration_body(
 def _ae_covariate(column: NDArray, levelled: bool) -> NDArray:
     """``column``'s retained values as actual over expected groups them, read as the fit reads
     them: by level, as objects, so integer labels sort as numbers and are never cut into
-    ranges, and a missing label, which a fit with an unseen-level rule accepts, is its own
-    group; otherwise as numbers, so text-backed numbers are cut into ranges and never read as
+    ranges; otherwise as numbers, so text-backed numbers are cut into ranges and never read as
     levels."""
-    if not levelled:
-        return np.asarray(column, dtype=np.float64)
-    values = np.asarray(column, dtype=object).copy()
-    values[pd.isna(values)] = _MISSING_GROUP
-    return values
+    return np.asarray(column, dtype=object if levelled else np.float64)
 
 
 def _ae_bins(values: NDArray) -> int:
@@ -426,7 +420,8 @@ class _AETable(NamedTuple):
 
 def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance) -> _AETable:
     """The table of the retained ``rows`` by ``covariate``, one value per retained row."""
-    binning = _covariate_bins(covariate, _ae_bins(covariate))
+    # A missing label, which a fit with an unseen-level rule accepts, is a group of its own.
+    binning = _covariate_bins(covariate, _ae_bins(covariate), missing=_MISSING_GROUP)
     try:
         table = _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
     except NoPredictedMeanError:
@@ -438,7 +433,7 @@ def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance) -> _
         if "finite" in str(exc) and "variance" in str(exc):
             raise CheckUnavailable(_NO_VARIANCE) from None
         if str(exc) in _OVERFLOWED_SUMS:
-            raise CheckUnavailable(_TOTAL_TOO_LARGE) from None
+            raise CheckUnavailable(_AE_TOO_LARGE) from None
         raise
     return _AETable(table, binning.codes, by)
 
@@ -494,12 +489,14 @@ def _ae_body(
     with np.errstate(over="ignore", invalid="ignore"):
         actual = float(np.sum(built[0].check.actual))
         expected = float(np.sum(built[0].check.expected))
-    overflowed = any(
-        np.isinf(t.check.actual).any() or np.isinf(t.check.expected).any() for t in built
-    )
-    # Finite responses can still sum past float64's range, and such a total has no ratio.
-    if overflowed or not (math.isfinite(actual) and math.isfinite(expected)):
-        return _unavailable(_TOTAL_TOO_LARGE)
+    fields = ("actual", "expected", "ratio", "ratio_se")
+    overflowed = any(np.isinf(getattr(t.check, field)).any() for t in built for field in fields)
+    # A zero expected total has no ratio: NaN, as the library's grouped ratios, sent as null.
+    overall = actual / expected if expected != 0.0 else math.nan
+    # Finite responses can still sum past float64's range, and finite totals can still have a
+    # ratio or an SE past it: none of them is a number the page can show or compare.
+    if overflowed or math.isinf(overall) or not (math.isfinite(actual) and math.isfinite(expected)):
+        return _unavailable(_AE_TOO_LARGE)
     tables = [{**table.check.to_json(), "by": table.by} for table in built]
     ratios = [np.asarray(t["ratio"], dtype=np.float64) for t in tables]
     errors = [np.asarray(t["ratio_se"], dtype=np.float64) for t in tables]
@@ -516,12 +513,10 @@ def _ae_body(
             half = np.where(_ae_read(se), np.nan if z is None else z * se, np.nan)
         table["lower"], table["upper"] = ratio - half, ratio + half
         outside += int(np.count_nonzero((ratio - half > 1.0) | (ratio + half < 1.0)))
-    # A zero expected total has no ratio: NaN, as the library's grouped ratios, sent as null.
-    ratio = actual / expected if expected != 0.0 else math.nan
     body = {
         "tables": tables,
         "z": z,
-        "overall": {"actual": actual, "expected": expected, "ratio": ratio},
+        "overall": {"actual": actual, "expected": expected, "ratio": overall},
         **found.fields(),
     }
     return _answered(body, outside=outside, cells=cells)

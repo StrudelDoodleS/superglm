@@ -611,13 +611,14 @@ def test_a_value_in_a_row_the_split_ignores_is_never_read_as_a_number():
 def test_a_missing_label_the_fit_accepts_is_its_own_group():
     """A categorical input fitted with ``unseen="base"`` accepts a missing label on new rows, so
     actual over expected groups those rows by themselves, as it does any label the fit has not
-    seen, and answers as the other three checks do. Integer labels keep their numeric order
-    beside the missing group. Mutation check: grouping the labels as given raises
-    ``ValueError`` on the missing one."""
+    seen, and answers as the other three checks do. The missing group comes after every label,
+    whose order is its own, and stays apart from a fitted level spelled like it. Mutation checks:
+    grouping the labels as given raises ``ValueError`` on the missing one, and grouping them under
+    the missing group's text merges it with that level."""
     family = GaussianLS()
     y = 10.0 + np.random.default_rng(123).normal(size=100)
     for labels, held, levels in (
-        (np.tile(["a", "b"], 50), ["a", pd.NA, "b"], ["(missing)", "a", "b"]),
+        (np.tile(["a", "b"], 50), ["a", pd.NA, "b"], ["a", "b", "(missing)"]),
         (np.tile([2, 10], 50), [2, pd.NA, 10], ["2", "10", "(missing)"]),
     ):
         lss = SuperLSS(family, family.location(cat("g", unseen="base")), family.scale()).fit(
@@ -628,6 +629,14 @@ def test_a_missing_label_the_fit_accepts_is_its_own_group():
         assert all(body["available"] for body in bodies.values()), bodies
         tables = {table["covariate"]: table for table in bodies["check_ae"]["tables"]}
         assert tables["g"]["levels"] == levels
+    lss = SuperLSS(family, family.location(cat("g", unseen="base")), family.scale()).fit(
+        pd.DataFrame({"g": np.tile(["a", "(missing)"], 50)}), y
+    )
+    held = pd.DataFrame({"g": pd.Series([pd.NA, "(missing)"] * 2, dtype=object)})
+    body = check_body("check_ae", lss, _validation(held, np.array([5.0, 15.0] * 2)), inputs=["g"])
+    (table,) = [table for table in body["tables"] if table["covariate"] == "g"]
+    assert table["levels"] == ["(missing)", "(missing)"]
+    assert table["actual"] == [30.0, 10.0]
 
 
 def test_each_rows_variance_is_simulated_once_for_every_table(monkeypatch):
@@ -692,8 +701,10 @@ def test_an_infinite_predicted_mean_has_no_expected_total():
 def test_a_total_too_large_to_represent_has_no_ratio():
     """Four held-out responses of 1e308 are each finite, but their total is not, so actual over
     expected has no ratio and answers unavailable with the page's sentence, as it does when a
-    weight takes one row's own term past the range. Mutation check: without that answer the body
-    reads its null total as available, and the weighted row raises ``ValueError``."""
+    weight takes one row's own term past the range, or when one such response over a Mean below
+    one gives a finite total but no finite ratio. Mutation check: without that answer the body
+    reads its null total as available, the weighted row raises ``ValueError``, and the single row
+    is available with nothing outside."""
     family = GaussianLS()
     y = np.random.default_rng(123).normal(size=30)
     lss = SuperLSS(family, family.location(), family.scale()).fit(
@@ -705,8 +716,8 @@ def test_a_total_too_large_to_represent_has_no_ratio():
     ).fit(pd.DataFrame({"x": np.zeros(40)}), 10.0 + np.random.default_rng(123).normal(size=40))
     unavailable = {
         "available": False,
-        "reason": "A group's observed or predicted total is too large to represent, so actual "
-        "over expected has no ratio. Rescale the response and refit.",
+        "reason": "A group's actual over expected, or one of its totals, is too large to "
+        "represent. Rescale the response and refit.",
         "flagged": False,
         "outside": 0,
         "cells": 0,
@@ -715,6 +726,8 @@ def test_a_total_too_large_to_represent_has_no_ratio():
     # A weight of two takes one row's own term past the range before any total is summed.
     doubled = _validation(X, held, sample_weight=np.array([2.0, 1.0, 1.0, 1.0]))
     assert check_body("check_ae", weighted, doubled, inputs=[]) == unavailable
+    single = _validation(X.iloc[:1], held[:1])
+    assert check_body("check_ae", lss, single, inputs=[]) == unavailable
 
 
 def test_a_family_without_a_predicted_variance_offers_no_ae():

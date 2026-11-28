@@ -48,11 +48,14 @@ class _Binning(NamedTuple):
     centers: NDArray[np.float64]
 
 
-def _covariate_bins(values: Any, n_bins: int, *, name: str = "covariate") -> _Binning:
+def _covariate_bins(
+    values: Any, n_bins: int, *, name: str = "covariate", missing: str | None = None
+) -> _Binning:
     """Split rows into equal-count bins of a numeric covariate, or one bin per level.
 
     Numeric quantile edges are deduplicated, so ties give fewer non-empty
-    bins. Other types group by sorted level; a missing level is refused.
+    bins. Other types group by sorted level; a missing level is refused, or
+    with ``missing`` is one more bin after every level, labelled ``missing``.
     """
     bins = int(n_bins)
     if bins < 1:
@@ -63,9 +66,12 @@ def _covariate_bins(values: Any, n_bins: int, *, name: str = "covariate") -> _Bi
 
     if not np.issubdtype(array.dtype, np.number) or array.dtype.kind == "b":
         codes, uniques = pd.factorize(array, sort=True)
-        if np.any(codes < 0):
-            raise ValueError(f"{name} must not contain missing values")
         levels = tuple(str(level) for level in uniques)
+        if np.any(codes < 0):
+            if missing is None:
+                raise ValueError(f"{name} must not contain missing values")
+            codes = np.where(codes < 0, len(levels), codes)
+            levels += (missing,)
         return _Binning(
             codes=np.asarray(codes, dtype=np.intp),
             n_groups=len(levels),
