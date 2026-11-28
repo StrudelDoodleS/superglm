@@ -840,8 +840,9 @@ def test_a_simulated_row_variance_read_in_blocks_is_the_variance_of_every_draw(
 ):
     """43 rows read seven at a time, the last block one row wide: every quantile call reads at
     most seven rows of draws, the draws are the ones drawn whole, and each row's variance is
-    ``np.var`` of every draw, bit for bit. Mutation checks: drawing each block's uniforms on its
-    own moves the draws; ``np.var`` of each block moves the one-row block's variance."""
+    ``np.var`` of every draw less the row's first, bit for bit. Mutation checks: drawing each
+    block's uniforms on its own moves the draws; ``np.var`` of each block moves the one-row
+    block's variance."""
     rng = np.random.default_rng(11)
     rows = 43
     frame = pd.DataFrame({"mu": rng.uniform(2.0, 4.0, rows), "var": rng.uniform(0.5, 1.5, rows)})
@@ -863,7 +864,22 @@ def test_a_simulated_row_variance_read_in_blocks_is_the_variance_of_every_draw(
 
     assert family.cells == 2 * ([7 * 64] * 6 + [64])
     assert np.array_equal(blocked, whole)
-    assert np.array_equal(variance, np.var(whole, axis=0, ddof=1))
+    assert np.array_equal(variance, np.var(whole - whole[0], axis=0, ddof=1))
+
+
+def test_a_row_variance_keeps_its_spread_at_a_location_far_larger_than_it():
+    """Draws about 1e15 apart from zero and about 1 apart from each other: summed as they are,
+    each sum rounds to a spacing of 8 or more and the mean loses the spread. Each row's draws
+    less 1e15 are exact (Sterbenz), so their ``np.var`` is the reference, and the variance read
+    agrees with it to rounding. Mutation check: summing the draws unshifted reads the variance
+    tens of percent off."""
+    rows, location = 5, 1e15 + 2.0
+    frame = pd.DataFrame({"mu": np.full(rows, location), "var": np.ones(rows)})
+    fitted = _StubFitted(_NormalLikeFamily())
+    whole = posterior.posterior_predictive(fitted, frame, 200, parameter_uncertainty=False, seed=42)
+    reference = np.var(whole - location, axis=0, ddof=1)
+    variance = posterior._predictive_variance(fitted, frame, 200, seed=42)
+    np.testing.assert_allclose(variance, reference, rtol=1e-12)
 
 
 def test_a_simulated_row_variance_holds_one_chunk_of_draws_whatever_the_rows(monkeypatch):

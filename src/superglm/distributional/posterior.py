@@ -1548,18 +1548,21 @@ def posterior_predictive(
 
 
 def _draw_order_variance(simulated: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Each column's ``ddof=1`` variance, its draws summed in draw order.
+    """Each column's ``ddof=1`` variance, its draws less its first summed in draw order.
 
     ``np.var`` sums a block one or two columns wide in another order, so a column's
-    value would depend on its block; this order is ``np.var``'s on a wider one.
+    value would depend on its block; this order is ``np.var``'s on a wider one. The
+    first draw is taken from each before summing, so a location far larger than the
+    spread does not round the spread away.
     """
+    shift = simulated[0]
     total = np.zeros(simulated.shape[1], dtype=np.float64)
     for draw in simulated:
-        total += draw
+        total += draw - shift
     mean = total / len(simulated)
     spread = np.zeros_like(total)
     for draw in simulated:
-        deviation = draw - mean
+        deviation = (draw - shift) - mean
         spread += deviation * deviation
     return spread / (len(simulated) - 1)
 
