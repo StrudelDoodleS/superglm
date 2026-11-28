@@ -237,8 +237,9 @@ _UNSIMULATED_ROWS = (
     "The band treats the fitted parameters as exact, because these rows could not be simulated."
 )
 _UNREPRESENTED_LAW = (
-    "The family cannot compute the predicted distribution at these rows' parameters, "
-    "so this check cannot be read on these rows."
+    "These rows lie where this model's family cannot compute the predicted distribution, so "
+    "this check cannot be read on them. Look for inputs far outside the data the model was "
+    "fitted on."
 )
 #: The pushforward's refusal of a draw that puts a parameter outside its support on some row.
 _OUTSIDE_SUPPORT = "outside its supported range"
