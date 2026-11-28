@@ -75,6 +75,10 @@ fall below. So each statistic and band also takes ``log=True`` and works with na
 A tail SciPy returns below the least normal float is read in logs: the prefix
 ``x^a (1 - x)^b / B(a, b)`` in logs over the continued fraction of DiDonato and Morris (1992,
 *ACM TOMS* 18(3), Algorithm 708), which converges within a few terms that far below the mean.
+So is a normal tail SciPy formed from a float64 power below that range, which kept only an
+absolute error: for whole ``a`` and ``b < 40`` Boost.Math's ``ibeta``, which SciPy calls, sums
+the tail's binomial terms from one whose powers ``x^(a+1) (1 - x)^(b-2)`` can be subnormal
+while the tail is not. Each band reads its tails that way, with or without ``log``.
 A band edge at such a level comes from Newton's method on the concave log tail (Bagnoli and
 Bergstrom 2005, *Economic Theory* 26, theorem 1).
 """
@@ -149,16 +153,14 @@ def _bounds(
 
 
 def _log_lower_tail(a: NDArray, b: NDArray, x: NDArray) -> NDArray[np.float64]:
-    """``log I_x(a, b)`` for ``x`` below the mean: SciPy's tail, in logs by
-    ``_log_fraction`` below ``_LOG_BELOW``; NaN where ``x`` is."""
-    import scipy.linalg
-    from scipy import special
+    """``log I_x(a, b)`` for ``x`` below the mean: SciPy's tail as ``_betainc`` reads it, in logs
+    by ``_log_fraction`` below ``_LOG_BELOW``; NaN where ``x`` is."""
 
     def deep_log(deep: NDArray[np.bool_]) -> NDArray:
         xd = x[deep]
         return _log_fraction(a[deep], b[deep], xd, 1.0 - xd, np.log(xd), np.log1p(-xd))[0]
 
-    return _logs(special.betainc(a, b, x), deep_log)
+    return _logs(_betainc(a, b, x), deep_log)
 
 
 def _tail_slack(a: NDArray, b: NDArray, x: NDArray, log_p: float) -> NDArray[np.float64]:
@@ -359,11 +361,8 @@ def band_at_level(
 
 def _beta_tail_levels(u: NDArray[np.float64], i: NDArray[np.float64], n: int) -> NDArray:
     """``2 min(I_u(i, n + 1 - i), 1 - I_u(i, n + 1 - i))``, each tail read from its own side."""
-    import scipy.linalg
-    from scipy import special
-
     b = n + 1.0 - i
-    return 2.0 * np.minimum(special.betainc(i, b, u), special.betaincc(i, b, u))
+    return 2.0 * np.minimum(_betainc(i, b, u), _betaincc(i, b, u))
 
 
 def _edge_levels(
@@ -371,11 +370,8 @@ def _edge_levels(
 ) -> NDArray[np.float64]:
     """``2 min(I_lower(i, n + 1 - i), 1 - I_upper(i, n + 1 - i))``, the least two-sided tail
     of any value between a band's edges, each tail read at its own edge."""
-    import scipy.linalg
-    from scipy import special
-
     b = n + 1.0 - i
-    return 2.0 * np.minimum(special.betainc(i, b, lower), special.betaincc(i, b, upper))
+    return 2.0 * np.minimum(_betainc(i, b, lower), _betaincc(i, b, upper))
 
 
 #: Order statistics per replicate whose tails an upper bound on its level reads.
@@ -389,6 +385,9 @@ _LEAST_NORMAL = float(np.finfo(np.float64).tiny)
 #: A tail or level below this is read and carried in logs: half of it, the tail a Q-Q band's
 #: edge sits at, is still a normal float.
 _LOG_BELOW = 2.0 * _LEAST_NORMAL
+#: Boost.Math's ``ibeta``, which SciPy's tails call, sums the binomial terms of ``I_x(a, b)`` for
+#: whole ``a`` and ``b`` below this.
+_FINITE_SUM_B = 40.0
 _EPS = float(np.finfo(np.float64).eps)
 #: The unit roundoff ``u``, the relative error of one rounding.
 _U = _EPS / 2.0
@@ -512,6 +511,97 @@ def _logs(tails: NDArray, deep_log: Callable[[NDArray[np.bool_]], NDArray]) -> N
     if np.any(deep):
         logs[deep] = deep_log(deep)
     return logs
+
+
+def _lost_digits(a: NDArray, b: NDArray, log_x: NDArray, log_y: NDArray) -> NDArray[np.bool_]:
+    """Where SciPy's ``I_x(a, b)``, ``a`` and ``b`` whole, may be wrong though it is normal.
+
+    Below ``_FINITE_SUM_B`` Boost.Math sums ``P(Binomial(a + b - 1, x) >= a)`` term by term.
+    Once its last term ``x^(a + b - 1)`` underflows it starts from the term of ``x^(a + 1)``,
+    forming ``x^(a + 1) y^(b - 2)`` in float64 before the binomial coefficient. A product below
+    the least normal float keeps an absolute error of ``2^-1075``, so the tail's relative error
+    is up to ``2^-1075 / (x^(a + 1) y^(b - 2))``. Each ``x`` marked lies below the mean
+    ``a / (a + b)``, where ``_log_fraction`` reads the tail: at or above it, with ``b < 40``,
+    ``x^(a + b - 1)`` is normal.
+    """
+    least = math.log(_LEAST_NORMAL)
+    with np.errstate(invalid="ignore"):
+        return (
+            (a >= 1.0)
+            & (b >= 1.0)
+            & (b < _FINITE_SUM_B)
+            & ((a + b - 1.0) * log_x < least)
+            & ((a + 1.0) * log_x + (b - 2.0) * log_y < least)
+        )
+
+
+def _repaired(
+    tails: ArrayLike,
+    a: ArrayLike,
+    b: ArrayLike,
+    x: ArrayLike,
+    y: ArrayLike,
+    log_x: ArrayLike,
+    log_y: ArrayLike,
+) -> NDArray[np.float64]:
+    """SciPy's ``tails``, each ``I_x(a, b)`` with ``y = 1 - x``: every one ``_lost_digits`` marks
+    is read again as the ``exp`` of ``_log_fraction``, and the others are SciPy's to the bit."""
+    tails, *side = np.broadcast_arrays(
+        *(np.asarray(v, dtype=np.float64) for v in (tails, a, b, x, y, log_x, log_y))
+    )
+    lost = _lost_digits(side[0], side[1], side[4], side[5])
+    if not np.any(lost):
+        return tails
+    out = tails.copy()
+    out[lost] = np.exp(_log_fraction(*(v[lost] for v in side))[0])
+    return out
+
+
+def _betainc(a: ArrayLike, b: ArrayLike, x: ArrayLike) -> NDArray[np.float64]:
+    """SciPy's ``I_x(a, b)`` for whole ``a`` and ``b``, ``_repaired``."""
+    import scipy.linalg
+    from scipy import special
+
+    x = np.asarray(x, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        log_x, log_y = np.log(x), np.log1p(-x)
+    return _repaired(special.betainc(a, b, x), a, b, x, 1.0 - x, log_x, log_y)
+
+
+def _betaincc(a: ArrayLike, b: ArrayLike, x: ArrayLike) -> NDArray[np.float64]:
+    """SciPy's ``1 - I_x(a, b) = I_{1-x}(b, a)`` for whole ``a`` and ``b``, ``_repaired`` as
+    that tail."""
+    import scipy.linalg
+    from scipy import special
+
+    x = np.asarray(x, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        log_x, log_y = np.log(x), np.log1p(-x)
+    return _repaired(special.betaincc(a, b, x), b, a, 1.0 - x, x, log_y, log_x)
+
+
+def _binomial_cdf(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDArray[np.float64]:
+    """SciPy's ``P(X <= k) = I_{1-p}(trials - k, k + 1)``, ``_repaired`` as that tail."""
+    import scipy.spatial
+    from scipy import stats
+
+    tails = stats.binom.cdf(k, trials, p)
+    k, p = np.asarray(k, dtype=np.float64), np.asarray(p, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        log_p, log_q = np.log(p), np.log1p(-p)
+    return _repaired(tails, np.subtract(trials, k), k + 1.0, 1.0 - p, p, log_q, log_p)
+
+
+def _binomial_sf(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDArray[np.float64]:
+    """SciPy's ``P(X > k) = I_p(k + 1, trials - k)``, ``_repaired`` as that tail."""
+    import scipy.spatial
+    from scipy import stats
+
+    tails = stats.binom.sf(k, trials, p)
+    k, p = np.asarray(k, dtype=np.float64), np.asarray(p, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        log_p, log_q = np.log(p), np.log1p(-p)
+    return _repaired(tails, k + 1.0, np.subtract(trials, k), p, 1.0 - p, log_p, log_q)
 
 
 def _log_beta_tail_levels(u: NDArray[np.float64], i: NDArray[np.float64], n: int) -> NDArray:
@@ -808,9 +898,6 @@ def bonferroni_binomial_band(
         lies outside ``[0, 1]``, ``alpha`` is below ``1e-12`` or not below 1, ``cut`` lies
         outside ``[0, 1]`` (with ``log``, outside ``[-inf, 0]``), or ``log`` has no ``cut``.
     """
-    import scipy.spatial
-    from scipy import stats
-
     level = float(alpha)
     if not _LEAST_ALPHA <= level < 1.0:
         raise ValueError(
@@ -827,12 +914,12 @@ def bonferroni_binomial_band(
         return np.zeros(n_trials.shape), np.zeros(n_trials.shape)
     if cut is None:
         tail = level / (2.0 * n_trials.size)
-        lower = _least_count(n_trials, lambda k: stats.binom.cdf(k, n_trials, p) >= tail)
-        upper = _least_count(n_trials, lambda k: stats.binom.sf(k, n_trials, p) <= tail)
+        lower = _least_count(n_trials, lambda k: _binomial_cdf(k, n_trials, p) >= tail)
+        upper = _least_count(n_trials, lambda k: _binomial_sf(k, n_trials, p) <= tail)
         return lower, upper
     given = float(cut)
     at_most, above = (
-        (_log_binomial_at_most, _log_binomial_above) if log else (stats.binom.cdf, stats.binom.sf)
+        (_log_binomial_at_most, _log_binomial_above) if log else (_binomial_cdf, _binomial_sf)
     )
     lower = _least_count(n_trials, lambda k: at_most(k, n_trials, p) >= given)
     # ``P(X > k) < cut`` holds at ``trials`` for any positive cut; at cut 0 every count is in.
@@ -843,9 +930,6 @@ def bonferroni_binomial_band(
 def _log_binomial_at_most(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDArray[np.float64]:
     """``log P(X <= k)`` for ``X ~ Binomial(trials, p)``: SciPy's tail, and below
     ``_LOG_BELOW`` the continued fraction of ``I_{1-p}(trials - k, k + 1)``, its lower tail."""
-    import scipy.spatial
-    from scipy import stats
-
     k, trials, p = np.broadcast_arrays(*(np.asarray(v, dtype=np.float64) for v in (k, trials, p)))
 
     def deep_log(deep: NDArray[np.bool_]) -> NDArray:
@@ -853,16 +937,13 @@ def _log_binomial_at_most(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDAr
         with np.errstate(divide="ignore"):
             return _log_fraction(nd - kd, kd + 1.0, 1.0 - pd, pd, np.log1p(-pd), np.log(pd))[0]
 
-    return _logs(stats.binom.cdf(k, trials, p), deep_log)
+    return _logs(_binomial_cdf(k, trials, p), deep_log)
 
 
 def _log_binomial_at_least(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDArray[np.float64]:
     """``log P(X >= k)`` for ``X ~ Binomial(trials, p)``: SciPy's tail, and below
     ``_LOG_BELOW`` the continued fraction of ``I_p(k, trials - k + 1)``; above ``trials`` the
     chance is 0."""
-    import scipy.spatial
-    from scipy import stats
-
     k, trials, p = np.broadcast_arrays(*(np.asarray(v, dtype=np.float64) for v in (k, trials, p)))
 
     def deep_log(deep: NDArray[np.bool_]) -> NDArray:
@@ -872,7 +953,7 @@ def _log_binomial_at_least(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDA
             logs = _log_fraction(kd, nd - kd + 1.0, pd, 1.0 - pd, np.log(pd), np.log1p(-pd))[0]
         return np.where(k[deep] > nd, -np.inf, logs)
 
-    return _logs(stats.binom.sf(k - 1.0, trials, p), deep_log)
+    return _logs(_binomial_sf(k - 1.0, trials, p), deep_log)
 
 
 def _log_binomial_above(k: ArrayLike, trials: ArrayLike, p: ArrayLike) -> NDArray[np.float64]:
@@ -885,9 +966,6 @@ def _binomial_cell_levels(
 ) -> NDArray[np.float64]:
     """``min(P(X <= k), P(X >= k))`` of every count, its least over the last axis; with
     ``log``, its natural log, exact below float64's range too."""
-    import scipy.spatial
-    from scipy import stats
-
     k = np.asarray(counts, dtype=np.float64)
     if log:
         tails = np.minimum(
@@ -896,7 +974,7 @@ def _binomial_cell_levels(
         )
     else:
         tails = np.minimum(
-            stats.binom.cdf(k, trials, probability), stats.binom.sf(k - 1.0, trials, probability)
+            _binomial_cdf(k, trials, probability), _binomial_sf(k - 1.0, trials, probability)
         )
     return np.min(tails, axis=-1)
 

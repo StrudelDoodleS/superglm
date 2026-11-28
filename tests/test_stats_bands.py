@@ -7,7 +7,7 @@ from math import comb
 
 import numpy as np
 import pytest
-from scipy import stats
+from scipy import special, stats
 
 import superglm.stats.bands as bands
 from superglm.stats.bands import (
@@ -559,6 +559,83 @@ def test_a_cell_level_reads_its_log_below_float64s_range_as_an_oracle_does(count
         terms = (count, trials - count + 1, math.log(p), math.log1p(-p))
     got = binomial_cell_level([count], [trials], [p], log=True)
     assert abs(got - want) <= _log_tail_bound(*terms, want), (got, want)
+
+
+@pytest.mark.parametrize(
+    ("count", "trials", "p", "side"),
+    [
+        (88, 100, 0.00023511506920747736, "at_least"),
+        (30, 40, 3.6456898361820964e-11, "at_least"),
+        (170, 200, 0.012603550518499661, "at_least"),
+        (970, 1000, 0.48270031068723546, "at_least"),
+        (30, 60, 8.734940878962786e-12, "at_least"),
+        (20, 200, 0.9836854398072006, "at_most"),
+        (38, 1000, 0.5198716943653137, "at_most"),
+        (5, 500, 0.7830553682926431, "at_most"),
+    ],
+)
+def test_a_normal_tail_scipy_sums_from_a_subnormal_term_is_read_as_an_oracle_does(
+    count, trials, p, side
+):
+    """Tails within 40 counts of the trials or of none, whose binomial sum SciPy starts from a
+    term with subnormal powers ``x^(a+1) y^(b-2)``: normal tails it reads up to 0.8 off in log
+    (the first, at ``e^-700``, 11% off), and below them the underflowed tails past
+    ``e^-712``. Each level, with and without ``log``, against a 60-digit sum, and the band at a
+    cut 0.05 either side of it. Mutation checks: SciPy's tail wherever it is normal fails each
+    normal case, the first band's upper bound reading 87; dropping ``y^(b-2)`` from the
+    subnormal product fails the fourth and seventh.
+    """
+    if side == "at_most":
+        want = log_beta_tail(trials - count, count + 1, 1 - mp.mpf(p))
+        terms = (trials - count, count + 1, math.log1p(-p), math.log(p))
+    else:
+        want = log_beta_tail(count, trials - count + 1, mp.mpf(p))
+        terms = (count, trials - count + 1, math.log(p), math.log1p(-p))
+    bound = _log_tail_bound(*terms, want)
+    got = binomial_cell_level([count], [trials], [p], log=True)
+    assert abs(got - want) <= bound, (got, want)
+    if want >= math.log(2.0 * np.finfo(np.float64).tiny):
+        got = math.log(binomial_cell_level([count], [trials], [p]))
+        assert abs(got - want) <= bound, (got, want)
+    for cut, inside in ((want - 0.05, True), (want + 0.05, False)):
+        (lower,), (upper,) = bonferroni_binomial_band([trials], [p], cut=cut, log=True)
+        assert bool(lower <= count <= upper) == inside, (cut, lower, upper)
+
+
+@pytest.mark.parametrize("side", ["lower", "upper"])
+def test_an_order_statistic_scipy_sums_from_a_subnormal_term_is_read_as_an_oracle_does(
+    side, monkeypatch
+):
+    """The 30th of 40 order statistics, with the 29 below it, at ``u = 3.6e-11``, where
+    ``I_u(30, 11)`` is ``e^-700.5`` and SciPy reads it 0.64 off in log; mirrored, its upper tail.
+    The level with and without ``log``, and the lower tail and edge level the Q-Q band checks its
+    edges with, against a 60-digit sum. SciPy computes the upper tail in long double, which holds
+    it on Linux x86-64 and not where long double is float64, so here it is doubled below 1e-290.
+    Mutation checks: SciPy's tail wherever it is normal fails both; the upper tail repaired as
+    the lower one's parameters fails the upper.
+    """
+    u, n, i = 3.6456898361820964e-11, 40, 30
+    values = np.array([u] * i + [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.99])
+    read_at = mp.mpf(u)
+    if side == "upper":
+        values = np.sort(1.0 - values)
+        read_at = 1 - mp.mpf(values[n - i])
+        complement = special.betaincc
+
+        def float64_complement(a, b, x):
+            tails = complement(a, b, x)
+            return np.where(tails < 1e-290, 2.0 * tails, tails)
+
+        monkeypatch.setattr(special, "betaincc", float64_complement)
+    want = math.log(2.0) + log_beta_tail(i, n + 1 - i, read_at)
+    bound = _log_tail_bound(i, n + 1 - i, math.log(u), math.log1p(-u), want)
+    assert abs(order_statistic_level(values, log=True) - want) <= bound
+    assert abs(math.log(order_statistic_level(values)) - want) <= bound
+    if side == "lower":
+        a, b, x = np.array([30.0]), np.array([11.0]), np.array([u])
+        assert abs(bands._log_lower_tail(a, b, x)[0] + math.log(2.0) - want) <= bound
+        edge = bands._edge_levels(x, np.array([0.99]), a, n)[0]
+        assert abs(math.log(edge) - want) <= bound
 
 
 @pytest.mark.parametrize("log_tail", _LOG_TAILS[1:5])
