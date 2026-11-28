@@ -1047,6 +1047,16 @@ export function createEditorActions({
     return waiting.filter((panel) => reportAskedAt.get(panel) !== key);
   }
 
+  // A graph the choice no longer holds has lost its evidence, so its last ask goes too: added
+  // again, it is asked afresh.
+  store.subscribe(
+    (state) => state.view.graphChoice,
+    () => {
+      const state = store.getState();
+      for (const panel of reportAskedAt.keys()) if (!choiceHolds(state, panel)) reportAskedAt.delete(panel);
+    }
+  );
+
   // Whatever change left a report the page shows stale with nothing asked (a staged change, an
   // answer or a recovery at the same revision that superseded its request), it joins the queue
   // after the shared debounce, which a change that asks at once overtakes.

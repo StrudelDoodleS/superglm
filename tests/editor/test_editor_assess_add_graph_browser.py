@@ -195,6 +195,24 @@ def test_remove_from_card_and_from_view(graph_page):
         assert page.locator(f'#assessRows [data-assess-entry="{WORM}"]').count() == 0
 
 
+def test_a_graph_removed_and_added_again_is_asked_again(graph_page):
+    """A graph removed and then added again is asked for afresh and drawn current: removing it
+    dropped its evidence. Fails on the unfixed page, where it waited at "Loading check..."."""
+    with graph_page() as page:
+        _open_choice(page)
+        _add(page, "check_worm", "g")
+        page.keyboard.press("Escape")
+        page.locator(f'#assessCards [data-card="{WORM}"]').hover()
+        page.locator(f'#assessCards [data-remove="{WORM}"]').click()
+        asked = _report_requests(page)
+        page.locator("#assessCards [data-plus]").click()
+        _add(page, "check_worm", "g")
+        assert asked == [WORM.split(":")[0]]
+        page.keyboard.press("Escape")
+        page.locator(f'#assessRows [data-assess-entry="{WORM}"]').click()
+        page.locator('#checkFrame[data-freshness="current"] svg.check-plot').wait_for()
+
+
 def test_hidden_default_is_restored(graph_page):
     """× on a default hides it, and the choice, opened from the list's "Add a graph" row,
     offers Restore the default graphs, which brings it back in its place."""
