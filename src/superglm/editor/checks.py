@@ -178,14 +178,15 @@ _UNSIMULATED_ROWS = (
     "The band treats the fitted parameters as exact, because these rows could not be simulated."
 )
 _UNREPRESENTED_LAW = (
-    "The predicted distribution at these rows' parameters lies outside the range the family "
-    "can compute, so this check cannot be read on these rows."
+    "The family cannot compute the predicted distribution at these rows' parameters, "
+    "so this check cannot be read on these rows."
 )
 #: The pushforward's refusal of a draw that puts a parameter outside its support on some row.
 _OUTSIDE_SUPPORT = "outside its supported range"
 #: The families' refusals of a law at parameters each in its own support: together outside the
-#: joint domain (the generalized gamma's mean form needs ``1 + sigma Q > 0``), or a quantile,
-#: distribution function, mean or variance past float64's range. A simulation whose law is so
+#: joint domain (the generalized gamma's mean form needs ``1 + sigma Q > 0``), a quantile,
+#: distribution function, mean or variance past float64's range, or a law whose evaluation
+#: passes the family's work budget (Tweedie's series terms). A simulation whose law is so
 #: refused, at a draw or at the fit on a replicate's rows, has no replicate, as a response that
 #: is not finite has none.
 _UNDRAWN_REFUSALS = UnrepresentableLawError

@@ -16,6 +16,7 @@ from scipy import special, stats
 
 import superglm.distributional.families as families
 from superglm import SuperLSS, bind_predictor
+from superglm.distributional.families import tweedie
 from superglm.distributional.family import DistributionalFamily
 from superglm.distributional.kernels._common import UnrepresentableLawError
 from superglm.distributional.kernels.generalized_gamma import (
@@ -201,8 +202,8 @@ def _spread_responses(name: str, x: np.ndarray, rng: np.random.Generator) -> np.
     return np.where(rng.uniform(size=x.size) < 0.2, 0.0, y) if name == "TweedieLSS" else y
 
 
-def _far_bodies(name: str, options: dict) -> tuple[SuperLSS, dict]:
-    """``name``'s fit, its spread on ``x`` in [-1, 1], and its four bodies at 20 rows at ``_FAR``.
+def _far_bodies(name: str, options: dict, far: float = _FAR) -> tuple[SuperLSS, dict]:
+    """``name``'s fit, its spread on ``x`` in [-1, 1], and its four bodies at 20 rows at ``far``.
 
     Every parameter but the first is on ``x``; Dirichlet's first concentration is.
     """
@@ -217,7 +218,7 @@ def _far_bodies(name: str, options: dict) -> tuple[SuperLSS, dict]:
     else:
         held_y = np.full(20, 0.0 if name in ("GaussianLS", "TwoPieceNormalLSS") else 1.0)
     held = EvaluationDataset(
-        name="validation", label="Validation", X=pd.DataFrame({"x": np.full(20, _FAR)}), y=held_y
+        name="validation", label="Validation", X=pd.DataFrame({"x": np.full(20, far)}), y=held_y
     )
     with warnings.catch_warnings():
         # A start or a stop on these few rows may warn; the checks are what is read here.
@@ -229,19 +230,26 @@ def _far_bodies(name: str, options: dict) -> tuple[SuperLSS, dict]:
 
 
 @pytest.mark.parametrize(
-    ("name", "options"),
-    [pytest.param(name, {}, id=name) for name in _family_names()]
-    + [pytest.param("GeneralizedGammaLSS", {"parametrisation": "location"}, id="location-form")],
+    ("name", "options", "far"),
+    [pytest.param(name, {}, _FAR, id=name) for name in _family_names()]
+    + [
+        pytest.param(
+            "GeneralizedGammaLSS", {"parametrisation": "location"}, _FAR, id="location-form"
+        ),
+        pytest.param("TweedieLSS", {}, -_FAR, id="TweedieLSS-left"),
+    ],
 )
-def test_every_check_answers_or_says_why_far_past_the_fitted_rows(name, options):
+def test_every_check_answers_or_says_why_far_past_the_fitted_rows(name, options, far):
     """Each family's spread on ``x``, fitted on x in [-1, 1] and checked at x = 10: each body
     answers, or is unavailable with a sentence. There some families refuse a law as past
     float64's range: a draw's quantile (Lomax), the fit's quantiles (log-logistic, the
     location-form generalized gamma) and the fit's variance (the mean-form generalized gamma).
+    At x = -10 Tweedie's fitted law needs more series terms than the family's budget.
     Mutation checks: catching only the generalized gamma's two refusals in the simulation,
     Lomax and log-logistic raise; without the fitted law's catches in quantile calibration and
-    in actual over expected's tables, log-logistic and the generalized gamma raise."""
-    lss, bodies = _far_bodies(name, options)
+    in actual over expected's tables, log-logistic and the generalized gamma raise; with
+    Tweedie's budget refusal outside the class, Tweedie raises."""
+    lss, bodies = _far_bodies(name, options, far)
     offered = offered_checks(lss)
     for report, body in bodies.items():
         json.dumps(body, allow_nan=False)
@@ -259,6 +267,17 @@ def test_the_far_row_sweep_needs_the_whole_class(monkeypatch):
     )
     with pytest.raises(UnrepresentableLawError, match="finite quantile is unresolved"):
         _far_bodies("LomaxLSS", {})
+
+
+def test_the_tweedie_budget_refusal_must_be_in_the_class(monkeypatch):
+    """Tweedie's series budget refusal as a plain ``ValueError``, outside the class, escapes
+    every check at x = -10, where the fitted law needs more terms than the budget."""
+    monkeypatch.setattr(
+        tweedie, "TweedieSeriesBudgetError", type("OutsideTheClass", (ValueError,), {})
+    )
+    with pytest.raises(ValueError, match="truncating the series") as refused:
+        _far_bodies("TweedieLSS", {}, -_FAR)
+    assert not isinstance(refused.value, UnrepresentableLawError)
 
 
 def test_a_log_logistic_draw_past_float64s_range_keeps_the_known_level():
@@ -392,13 +411,21 @@ def test_a_fitted_law_the_family_refuses_on_the_rows_is_a_reason(monkeypatch):
             "finite variance is unresolved in the numerical range",
             id="generalized-pareto-variance",
         ),
+        pytest.param(
+            families.TweedieLSS,
+            "cdf",
+            [1.0, 1e-6, 1.5],
+            ValueError,
+            "truncating the series at 20000 terms",
+            id="tweedie-series-budget",
+        ),
     ],
 )
 def test_each_familys_law_refusal_is_one_class_and_keeps_its_own_type(
     make, read, theta, own, message
 ):
     """A built-in family's refusal of its law at parameters each in its own support, outside
-    the joint domain or past float64's range, is an ``UnrepresentableLawError``, the one class
+    the joint domain, past float64's range or past its work budget, is an ``UnrepresentableLawError``, the one class
     the simulation catches, and keeps the type and message it had, which callers may catch."""
     family = make()
     rows = np.array([theta], dtype=np.float64)
@@ -406,6 +433,7 @@ def test_each_familys_law_refusal_is_one_class_and_keeps_its_own_type(
         "quantile": lambda: family.quantile(np.array([0.99]), rows),
         "mean": lambda: family.default_prediction(rows),
         "variance": lambda: family.variance(rows),
+        "cdf": lambda: family.cdf(np.array([1.0]), rows),
     }
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)

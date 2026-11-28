@@ -48,7 +48,10 @@ from superglm.distributional.family import (
     _validated_derivative_order,
     _validated_parameter_matrix,
 )
-from superglm.distributional.kernels._common import _NumericalEvaluationError
+from superglm.distributional.kernels._common import (
+    UnrepresentableLawError,
+    _NumericalEvaluationError,
+)
 from superglm.distributional.kernels._tweedie_windows import (
     TweedieWindowWorkspace,
     _density_anchor,
@@ -330,6 +333,14 @@ def _tail_log_survival(
     return result
 
 
+class TweedieSeriesBudgetError(UnrepresentableLawError):
+    """A Tweedie law's compound Poisson series needs more terms than the family's budget.
+
+    Past ``_MAX_POISSON_TERMS`` terms, or at a rate that is not finite, the omitted Poisson
+    mass cannot be bounded by the tail tolerance, so the law is refused there.
+    """
+
+
 def _poisson_terms(rate_max: float) -> int:
     """The truncation point whose omitted Poisson mass is below the tail tolerance.
 
@@ -337,7 +348,7 @@ def _poisson_terms(rate_max: float) -> int:
     so the tail mass bounds the truncation error of the distribution function.
     """
     if not math.isfinite(rate_max):
-        raise ValueError(
+        raise TweedieSeriesBudgetError(
             f"TweedieLSS refuses a compound Poisson rate of {rate_max:.6g}: the tail "
             f"mass beyond {_MAX_POISSON_TERMS} terms cannot be certified for a "
             "non-finite rate"
@@ -355,7 +366,7 @@ def _poisson_terms(rate_max: float) -> int:
     tail = float(special.gammainc(_MAX_POISSON_TERMS + 1, rate_max))
     if math.isfinite(tail) and tail <= _POISSON_TAIL_TOLERANCE:
         return _MAX_POISSON_TERMS
-    raise ValueError(
+    raise TweedieSeriesBudgetError(
         f"TweedieLSS refuses a compound Poisson rate of {rate_max:.6g}: truncating the "
         f"series at {_MAX_POISSON_TERMS} terms leaves tail mass {tail:.3e}, above the "
         f"{_POISSON_TAIL_TOLERANCE:.0e} tolerance"
