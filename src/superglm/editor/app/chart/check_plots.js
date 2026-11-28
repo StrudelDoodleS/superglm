@@ -981,7 +981,8 @@ function momentDomains(panels) {
 
 /**
  * One moment of one Residuals panel: the band as a step per bin, the reference, and each bin's
- * point at its slot, the fit's beside it when compared.
+ * point at its slot, the fit's beside it when compared. Each model's points sit at its own bins'
+ * slots across the panel, as the predicted Mean's bins are each model's own.
  * @param {Parts} parts @param {Mark[]} marks @param {Rect} rect @param {[number, number]} domain
  * @param {ResidualPanel} panel @param {ResidualPanel|null} original @param {{moment: ResidualMoment, name: string, reference: number}} row
  * @param {Box} box @param {boolean} highlight
@@ -991,8 +992,9 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
   const sy = linear(domain[0], domain[1], rect.bottom, rect.top);
   const k = panel.n.length;
   const slot = (rect.right - rect.left) / Math.max(1, k);
+  const fitSlot = original ? (rect.right - rect.left) / Math.max(1, original.n.length) : slot;
   const r = radius(box);
-  const shift = original ? Math.min(COMPARE_SHIFT, slot * 0.15) : 0;
+  const shift = original ? Math.min(COMPARE_SHIFT, Math.min(slot, fitSlot) * 0.15) : 0;
   const outside = new Set(panel.outside[row.moment]);
   parts.reference.push(hline(rect.left, rect.right, sy(row.reference)));
   // Each run of bins with a band is one stepped polygon: along its upper edges, back along its lower.
@@ -1038,13 +1040,20 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
   if (original) {
     for (const [i, v] of original[row.moment].entries()) {
       if (!finite(v)) continue;
-      const [x, y] = [rect.left + (i + 0.5) * slot - shift, sy(v)];
+      const [x, y] = [rect.left + (i + 0.5) * fitSlot - shift, sy(v)];
       parts.original.push(dot(x, y, r));
       if (!box.thumb) marks.push({ x, y, text: readout(original, i, v, "fitted") });
     }
   }
   return edges;
 }
+
+/**
+ * The fit's panel beside each of `panels`: the one that summarises the same input, or null. The
+ * predicted Mean's panel is in one model and not the other where only one names a finite Mean.
+ * @param {ResidualPanel[]} panels @param {ResidualsStats|null} original @returns {Array<ResidualPanel|null>}
+ */
+const residualFits = (panels, original) => panels.map((panel) => original?.panels.find((fit) => fit.name === panel.name) ?? null);
 
 /**
  * Residuals by input: a column per panel, the predicted Mean's first, and a row per moment, Mean,
@@ -1066,14 +1075,14 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
   if (box.thumb) {
     const panel = edited.panels.reduce((most, each) => (panelOutside(each) > panelOutside(most) ? each : most), edited.panels[0]);
     if (!panel) return finish(box, parts, labels, marks, null, false);
-    const at = edited.panels.indexOf(panel);
-    const fit = original?.panels[at] ?? null;
+    const [fit] = residualFits([panel], original);
     const row = MOMENT_ROWS[2];
     momentRow(parts, marks, plotRect(box), momentDomains(fit ? [panel, fit] : [panel]).skew, panel, fit, row, box, highlight);
     return finish(box, parts, labels, marks, null, fitted);
   }
   const panels = edited.panels;
-  const domains = momentDomains(original ? [...panels, ...original.panels] : panels);
+  const fits = residualFits(panels, original);
+  const domains = momentDomains([...panels, ...fits.filter((fit) => fit !== null)]);
   const outer = { left: MARGIN.left, right: box.width - MARGIN.right, top: MARGIN.top };
   const cols = Math.max(1, Math.min(panels.length, Math.floor((outer.right - outer.left + PANEL_GAP.col) / (RESIDUAL_COLUMN_MIN + PANEL_GAP.col))));
   const blocks = Math.ceil(panels.length / cols);
@@ -1087,10 +1096,11 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
   /** @type {BandLabel|null} */
   let label = null;
   for (const [p, panel] of panels.entries()) {
-    const fit = original?.panels[p] ?? null;
+    const fit = fits[p];
     const left = outer.left + (p % cols) * (colW + PANEL_GAP.col);
     const blockTop = outer.top + Math.floor(p / cols) * (blockH + PANEL_GAP.row);
-    labels.push({ x: left, y: blockTop + RESIDUAL_TITLE - 6, text: panel.name, anchor: "start", axis: true });
+    const title = original && !fit ? `${panel.name} · not in the fitted model` : panel.name;
+    labels.push({ x: left, y: blockTop + RESIDUAL_TITLE - 6, text: title, anchor: "start", axis: true });
     for (const [r, row] of MOMENT_ROWS.entries()) {
       const top = blockTop + RESIDUAL_TITLE + r * (rowRoom + plotH) + RESIDUAL_ROW_TITLE;
       const rect = { left, right: left + colW, top, bottom: top + plotH };
@@ -1153,6 +1163,18 @@ const MAP_BAR_REACH = 1.25;
 const groupCount = (axis) => (axis.levels ? axis.levels.length : Math.max(0, (axis.edges?.length ?? 1) - 1));
 
 /**
+ * The fit's group alike each of `axis`'s groups, by `fit`'s index, or -1: the same level, or the
+ * same edges either side.
+ * @param {{edges?: number[]|null, levels?: string[]|null}} axis @param {{edges?: number[]|null, levels?: string[]|null}} fit
+ * @returns {number[]}
+ */
+const alikeGroups = (axis, fit) => Array.from({ length: groupCount(axis) }, (_, i) => {
+  if (axis.levels) return fit.levels ? fit.levels.indexOf(axis.levels[i]) : -1;
+  const edges = fit.edges ?? [];
+  return edges.findIndex((edge, j) => j + 1 < edges.length && edge === axis.edges?.[i] && edges[j + 1] === axis.edges?.[i + 1]);
+});
+
+/**
  * The residual map: a cell per pair of groups of its two inputs, coloured by its standardised mean
  * on a diverging scale whose deepest step starts at the band, with a colour bar marked at the
  * band. An empty cell is drawn as its outline. The fit's z is read out beside the edit's when
@@ -1186,6 +1208,10 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
   const marks = [];
   const outside = new Set(edited.outside_cells.map(([i, j]) => `${i} ${j}`));
   const [xName, yName] = edited.inputs;
+  // The fit's cell alike each of the edit's, by its own groups along each axis.
+  const [fitX, fitY] = original
+    ? [alikeGroups(across, { edges: original.x_edges, levels: original.x_levels }), alikeGroups(up, { edges: original.y_edges, levels: original.y_levels })]
+    : [[], []];
   for (let i = 0; i < nx; i++) {
     for (let j = 0; j < ny; j++) {
       const [left, top] = [grid.left + i * cw + gap / 2, grid.bottom - (j + 1) * ch + gap / 2];
@@ -1199,10 +1225,12 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
       const where = `${xName} ${binText(across, i)} · ${yName} ${binText(up, j)}`;
       const count = edited.count[i]?.[j] ?? 0;
       const mean = edited.mean[i]?.[j] ?? null;
-      const fit = original?.z[i]?.[j];
+      const alike = original !== null && fitX[i] >= 0 && fitY[j] >= 0;
+      const fit = alike ? original.z[fitX[i]]?.[fitY[j]] : null;
+      const fitText = finite(fit) ? ` · as fitted z ${fmt(fit)}` : original && !alike ? " · no fitted cell alike" : "";
       const text = !finite(z) || !finite(mean)
         ? `${where} · no rows`
-        : `${where} · mean ${fmt(mean)} over ${fmtCount(count)} rows · z ${fmt(z)}${finite(fit) ? ` · as fitted z ${fmt(fit)}` : ""}`;
+        : `${where} · mean ${fmt(mean)} over ${fmtCount(count)} rows · z ${fmt(z)}${fitText}`;
       marks.push({ x: (left + right) / 2, y: (top + bottom) / 2, text });
     }
   }
@@ -1335,7 +1363,8 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   const edited = /** @type {WormStats} */ (/** @type {unknown} */ (editedBody));
   const original = originalBody && /** @type {WormStats} */ (/** @type {unknown} */ (originalBody));
   const panels = box.thumb ? edited.panels.slice(0, 1) : edited.panels;
-  const fits = panels.map((_, p) => original?.panels[p] ?? null);
+  // The fit's panel beside each of the edit's is the one of the same group.
+  const fits = panels.map((panel) => original?.panels.find((fit) => fit.label === panel.label) ?? null);
   /** @type {number[]} */
   const zs = [];
   /** @type {number[]} */
@@ -1385,7 +1414,8 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
       labels.push({ x: rect.left - 6, y: sy(yTicks[i]) + 4, text, anchor: "end" });
     }
     for (const [i, text] of tickTexts(xTicks).entries()) labels.push({ x: sx(xTicks[i]), y: rect.bottom + 16, text, anchor: "middle" });
-    labels.push({ x: rect.left, y: rect.top - 8, text: `${readoutName(panel.label)} · ${fmtCount(panel.n)} rows`, anchor: "start", axis: true });
+    const missing = original && !fits[p] ? " · not in the fitted model" : "";
+    labels.push({ x: rect.left, y: rect.top - 8, text: `${readoutName(panel.label)} · ${fmtCount(panel.n)} rows${missing}`, anchor: "start", axis: true });
     const edges = wormPanel(parts, marks, rect, domain, panel, fits[p], edited.input, box, highlight);
     // The first panel carries the band's label.
     if (p === 0) label = bandLabel(rect, edges.upper, edges.lower, marks);

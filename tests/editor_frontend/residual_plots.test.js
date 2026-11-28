@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { MAP_STEPS, checkScene, mapRole, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { checkFace } from "../../src/superglm/editor/app/views/assess_check.js";
-import { graphPayload } from "./graph_payloads.js";
+import { graphPayload, residualsBody, residualMapBody, wormBody } from "./graph_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
 
 const BOX = { width: 900, height: 560 };
@@ -107,6 +107,99 @@ test("Residuals by input reads out a bin's moment against its band, and its rows
   assert.match(read[0], /^Predicted Mean 0 to 1 · mean/);
   assert.match(read.at(-1), /^group D · skewness/);
   assert.deepEqual([...scene.steps].sort((a, b) => a - b), scene.marks.map((_, i) => i));
+});
+
+/** `panel` cut to its bins `from` to `to`, none outside. */
+const binsOf = (panel, from, to) => ({
+  ...panel,
+  edges: panel.edges ? panel.edges.slice(from, to + 1) : null,
+  levels: panel.levels ? panel.levels.slice(from, to) : null,
+  ...Object.fromEntries(["n", "mean", "sd", "skew", "mean_half", "sd_lower", "sd_upper", "skew_half"].map((key) => [key, panel[key].slice(from, to)])),
+  outside: { mean: [], sd: [], skew: [] },
+});
+/** A compared Residuals payload of `edited` panels beside `original` ones. */
+const comparedResiduals = (edited, original) => ({
+  report: "check_residuals", available: true, reason: null, compares_edit: true,
+  split: { label: "Validation", n_obs: 200, name: "validation" },
+  models: { edited: { ...residualsBody("calm"), panels: edited }, original: { ...residualsBody("calm", 101), panels: original } },
+});
+/** Each panel's column, by its title: its left and right edges, from its grid lines. */
+function columns(scene) {
+  const lines = rects(layer(scene, "grid")?.d);
+  return new Map(scene.labels.filter((l) => l.axis).map((l) => {
+    const right = lines.find((line) => Math.abs(line.left - l.x) < 0.01).right;
+    return [l.text.split(" · ")[0], { left: l.x, right }];
+  }));
+}
+
+test("Residuals by input under Compare: each model's points sit in their own panel, by its own bins", () => {
+  // The edit's predicted Mean is one bin where the fit keeps ten.
+  const [mean, age, group] = residualsBody("calm").panels;
+  const [fitMean, fitAge, fitGroup] = residualsBody("calm", 101).panels;
+  const scene = checkScene("check_residuals", comparedResiduals([binsOf(mean, 4, 5), age, group], [fitMean, fitAge, fitGroup]), BOX, { compare: true, highlight: false });
+  const cols = columns(scene);
+  assert.equal(cols.size, 3);
+  const fitted = scene.marks.filter((m) => m.text.startsWith("As fitted · "));
+  assert.equal(fitted.length, [fitMean, fitAge, fitGroup].reduce((t, p) => t + 3 * p.n.length, 0));
+  for (const mark of fitted) {
+    const name = mark.text.slice("As fitted · ".length).split(" ")[0];
+    const { left, right } = cols.get(name === "Predicted" ? "Predicted Mean" : name);
+    assert.ok(mark.x >= left && mark.x <= right, `${mark.text} at ${mark.x}, not in ${left} to ${right}`);
+    assert.ok(mark.y >= 0 && mark.y <= scene.height);
+  }
+  // Each readout names its own model's bin.
+  assert.ok(fitted.some((m) => m.text.startsWith("As fitted · Predicted Mean 9 to 10 · ")));
+  assert.ok(scene.marks.some((m) => m.text.startsWith("As edited · Predicted Mean 4 to 5 · ")));
+});
+
+test("Residuals by input under Compare pairs panels by input, in the large view and the thumbnail", () => {
+  // The edit names no finite Mean, so it has no predicted Mean panel; the fit does.
+  const [, , group] = residualsBody("calm").panels;
+  const [fitMean, , fitGroup] = residualsBody("calm", 101).panels;
+  const payload = comparedResiduals([group], [fitMean, fitGroup]);
+  const scene = checkScene("check_residuals", payload, BOX, { compare: true, highlight: false });
+  const fitted = scene.marks.filter((m) => m.text.startsWith("As fitted · "));
+  assert.equal(fitted.length, 3 * fitGroup.n.length);
+  assert.ok(fitted.every((m) => m.text.startsWith("As fitted · group ")), fitted[0]?.text);
+  // An edited panel the fit lacks says so.
+  const lone = checkScene("check_residuals", comparedResiduals([fitMean, group], [fitGroup]), BOX, { compare: true, highlight: false });
+  assert.ok(lone.labels.some((l) => l.text === "Predicted Mean · not in the fitted model"));
+  const thumb = checkScene("check_residuals", payload, THUMB, { compare: true, highlight: false });
+  assert.equal(dots(layer(thumb, "original")?.d).length, fitGroup.skew.filter((v) => v !== null).length);
+});
+
+test("the map and the worm under Compare read the fit's cell and panel of the same group", () => {
+  const edited = residualMapBody("calm");
+  const fit = residualMapBody("calm", 101);
+  // The fit's levels up the map in another order, and its last level gone.
+  const order = [4, 2, 0, 1];
+  const original = { ...fit, y_levels: order.map((j) => fit.y_levels[j]), z: fit.z.map((column) => order.map((j) => column[j])) };
+  const mapOf = (fitted) => checkScene("check_residual_map", {
+    report: "check_residual_map", available: true, reason: null, compares_edit: true,
+    split: { label: "Validation", n_obs: 200, name: "validation" }, models: { edited, original: fitted },
+  }, BOX, { compare: true, highlight: false });
+  const readout = (scene, where) => scene.marks.find((m) => m.text.startsWith(where)).text;
+  // Each cell reads as it does beside the fit in the edit's own order.
+  const [map, same] = [mapOf(original), mapOf(fit)];
+  for (const where of ["age 40 to 48 · group C · ", "age 18 to 25 · group E · ", "age 75 to 85 · group B · "]) {
+    assert.match(readout(same, where), / · as fitted z -?[\d.]+$/);
+    assert.equal(readout(map, where), readout(same, where));
+  }
+  assert.ok(readout(map, "age 40 to 48 · group D · ").endsWith(" · no fitted cell alike"));
+  // The worm: the fit's panels in another order, one gone.
+  const worm = wormBody("calm");
+  const fitWorm = wormBody("calm", 101);
+  const scene = checkScene("check_worm", {
+    report: "check_worm", available: true, reason: null, compares_edit: true,
+    split: { label: "Validation", n_obs: 200, name: "validation" },
+    models: { edited: worm, original: { ...fitWorm, panels: [fitWorm.panels[2], fitWorm.panels[0]] } },
+  }, BOX, { compare: true, highlight: false });
+  for (const label of ["A", "C"]) {
+    const n = fitWorm.panels.find((p) => p.label === label).n;
+    assert.equal(scene.marks.filter((m) => m.text.startsWith(`As fitted · group ${label} · `)).length, n, label);
+  }
+  assert.equal(scene.marks.filter((m) => m.text.startsWith("As fitted · group B · ")).length, 0);
+  assert.ok(scene.labels.some((l) => l.text === "B · 60 rows · not in the fitted model"));
 });
 
 test("the map's colour is symmetric in z, and its deepest step starts at the band", () => {
