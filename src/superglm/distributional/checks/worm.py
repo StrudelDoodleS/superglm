@@ -161,13 +161,19 @@ def q_statistics(residual_quantiles: NDArray, groups: NDArray) -> pd.DataFrame:
     """Return the Q-statistics of Royston and Wright (2000) per group.
 
     Each column is a sample moment of the residuals over its asymptotic null
-    standard deviation, so every entry is standard normal under a correct fit:
-    ``mean_z = sqrt(n) mean(r)``, ``variance_z = sqrt(n / 2) (var(r) - 1)``,
+    standard deviation: ``mean_z = sqrt(n) mean(r)``,
+    ``variance_z = sqrt(n / 2) (var(r) - 1)``,
     ``skewness_z = sqrt(n / 6) skew(r)`` and
     ``kurtosis_z = sqrt(n / 24) (kurtosis(r) - 3)`` (moment-ratio skewness and
-    kurtosis, unbiased ``var``). ``flagged`` is any ``|z| > 2``. Groups are in
-    order of first appearance, plus an ``"all"`` row when there is more than
-    one; a statistic a group is too thin to support is ``NaN``.
+    kurtosis, unbiased ``var``). Under a correct fit each entry tends to a
+    standard normal only as its group grows: at the tens to hundreds of rows a
+    group usually holds, the variance and kurtosis scores pass a far normal
+    quantile several times as often as a standard normal would. ``flagged`` is
+    any ``|z| > 2``, a rough guide to where the fit is wrong, as the GAMLSS
+    manual (Rigby and Stasinopoulos, 2010, section 9.1) reads it, not a test at
+    a known level. Groups are in order of first appearance, plus an ``"all"``
+    row when there is more than one; a statistic a group is too thin to
+    support is ``NaN``.
     """
     values = np.asarray(residual_quantiles, dtype=np.float64)
     if values.ndim != 1 or len(values) < 1:
