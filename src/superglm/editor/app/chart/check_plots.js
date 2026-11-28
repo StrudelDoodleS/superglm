@@ -242,18 +242,30 @@ const bandWidth = (text) => Math.round(text.length * BAND_BOX.char + 2 * BAND_BO
 const placedBand = (x, y, text = BAND_TEXT) => ({ x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, width: bandWidth(text), height: BAND_BOX.height, text });
 
 /**
+ * The index of the first point of `edge` at or right of `x`, by a binary search; the length
+ * where none is.
+ * @param {Array<[number, number]>} edge sorted by x @param {number} x @returns {number}
+ */
+function firstAt(edge, x) {
+  let [lo, hi] = [0, edge.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (edge[mid][0] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
  * An edge's y at `x`, by straight lines between its points and level past its ends.
  * @param {Array<[number, number]>} edge sorted by x @param {number} x @returns {number}
  */
 function edgeAt(edge, x) {
-  if (x <= edge[0][0]) return edge[0][1];
-  for (let i = 1; i < edge.length; i++) {
-    const [x1, y1] = edge[i];
-    if (x > x1) continue;
-    const [x0, y0] = edge[i - 1];
-    return x1 > x0 ? y0 + ((y1 - y0) * (x - x0)) / (x1 - x0) : y1;
-  }
-  return edge[edge.length - 1][1];
+  const i = firstAt(edge, x);
+  if (i === 0) return edge[0][1];
+  if (i === edge.length) return edge[i - 1][1];
+  const [[x0, y0], [x1, y1]] = [edge[i - 1], edge[i]];
+  return x1 > x0 ? y0 + ((y1 - y0) * (x - x0)) / (x1 - x0) : y1;
 }
 
 /**
@@ -265,25 +277,45 @@ function edgeAt(edge, x) {
  * @param {Mark[]} marks @returns {BandLabel|null}
  */
 export function bandLabel(rect, upper, lower, marks) {
+  // The points across the plot, sorted by x; their y is clamped to the plot where read.
   /** @param {Array<[number, number]>} edge @returns {Array<[number, number]>} */
-  const shown = (edge) => edge.filter(([x]) => Number.isFinite(x) && x >= rect.left - 1e-6 && x <= rect.right + 1e-6)
-    .map(([x, y]) => /** @type {[number, number]} */ ([x, clamp(y, rect.top, rect.bottom)])).sort((a, b) => a[0] - b[0]);
-  const [top, foot] = [shown(upper), shown(lower)];
+  const across = (edge) => {
+    const kept = edge.filter(([x]) => x >= rect.left - 1e-6 && x <= rect.right + 1e-6);
+    return kept.every(([x], i) => i === 0 || x >= kept[i - 1][0]) ? kept : kept.sort((a, b) => a[0] - b[0]);
+  };
+  const [top, foot] = [across(upper), across(lower)];
   if (top.length === 0 || foot.length === 0) return null;
   const { height, gap, inset } = BAND_BOX;
   const width = bandWidth(BAND_TEXT);
+  /** @param {Array<[number, number]>} edge @param {number} x */
+  const at = (edge, x) => clamp(edgeAt(edge, x), rect.top, rect.bottom);
   const from = Math.max(top[0][0], foot[0][0]);
   const to = Math.min(top[top.length - 1][0], foot[foot.length - 1][0]);
   if (to - from < width + 2 * inset) return null;
-  const spread = (/** @type {number} */ x) => edgeAt(foot, x) - edgeAt(top, x);
+  const spread = (/** @type {number} */ x) => at(foot, x) - at(top, x);
   const starts = spread(to) > spread(from) ? [to - inset - width, from + inset] : [from + inset, to - inset - width];
-  /** @param {Array<[number, number]>} edge @param {number} x @returns {number[]} the edge's y over the box at x */
-  const over = (edge, x) => [edgeAt(edge, x), edgeAt(edge, x + width), ...edge.filter(([ex]) => ex > x && ex < x + width).map(([, y]) => y)];
-  const beside = starts.flatMap((x) => [{ x, y: Math.min(...over(top, x)) - gap - height }, { x, y: Math.max(...over(foot, x)) + gap }]);
+  /**
+   * The edge's highest (`sign` 1) or lowest (-1) y over the box at x, in px.
+   * @param {Array<[number, number]>} edge @param {number} x @param {1|-1} sign
+   */
+  const extreme = (edge, x, sign) => {
+    let most = sign * Math.min(sign * at(edge, x), sign * at(edge, x + width));
+    for (let i = firstAt(edge, x); i < edge.length && edge[i][0] < x + width; i++) {
+      most = sign * Math.min(sign * most, sign * clamp(edge[i][1], rect.top, rect.bottom));
+    }
+    return most;
+  };
+  const beside = starts.flatMap((x) => [{ x, y: extreme(top, x, 1) - gap - height }, { x, y: extreme(foot, x, -1) + gap }]);
   const middle = starts[0] + width / 2;
-  const inside = { x: starts[0], y: clamp((edgeAt(top, middle) + edgeAt(foot, middle) - height) / 2, rect.top, rect.bottom - height) };
-  const covered = (/** @type {{x: number, y: number}} */ box) => marks.reduce((count, mark) => count
-    + (mark.x >= box.x - gap && mark.x <= box.x + width + gap && mark.y >= box.y - gap && mark.y <= box.y + height + gap ? 1 : 0), 0);
+  const inside = { x: starts[0], y: clamp((at(top, middle) + at(foot, middle) - height) / 2, rect.top, rect.bottom - height) };
+  /** @param {{x: number, y: number}} box @returns {number} the marks the box covers */
+  const covered = (box) => {
+    let count = 0;
+    for (const mark of marks) {
+      if (mark.x >= box.x - gap && mark.x <= box.x + width + gap && mark.y >= box.y - gap && mark.y <= box.y + height + gap) count++;
+    }
+    return count;
+  };
   let best = inside;
   let fewest = Infinity;
   for (const box of beside) {
