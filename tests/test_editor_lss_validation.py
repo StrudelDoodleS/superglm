@@ -629,9 +629,8 @@ def test_a_split_with_a_label_the_fit_refuses_is_shown_unavailable(label, reason
     split = dataclasses.replace(holdout_rows(case, 100), sample_weight=None)
     X = split.X.astype({"region": object})
     X.loc[X.index[:3], "region"] = label
-    assert lss_dataset_metrics(case.model, dataclasses.replace(split, X=X)) == {
-        name: pytest.approx(float("nan"), nan_ok=True) for name in LSS_METRIC_LABELS
-    }
+    refused = dataclasses.replace(split, X=X, label="Validation")
+    assert lss_dataset_metrics(case.model, refused) == {"error": reason}
     session = open_case(case, validation_data=(X, split.y))
     widget = session.widget()
     try:

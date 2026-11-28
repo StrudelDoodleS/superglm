@@ -156,13 +156,14 @@ def _reads(read: Callable[[NDArray], object], values: NDArray) -> bool:
 
 def _refused_labels(read: Callable[[NDArray], object], values: NDArray) -> list | None:
     """None where ``read`` takes ``values``; else up to one more than ``_NAMED_LABELS`` of the
-    distinct labels it refuses."""
-    if _reads(read, values):
-        return None
+    distinct labels it refuses. The rule reads each label alone, so it is asked of each distinct
+    label once."""
     try:
         distinct = pd.unique(values)
     except TypeError:  # an unhashable label: read every value
         distinct = values
+    if _reads(read, distinct):
+        return None
     return _refused_among(read, np.asarray(distinct, dtype=object), _NAMED_LABELS + 1)
 
 
@@ -189,15 +190,16 @@ def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
     the rows scoring retains, so a zero-weight row is never predicted. A family
     whose CRPS has no closed form and either no distribution function or an
     integral that cannot be resolved has no CRPS, which is then NaN. A split
-    ``lss_rows_reason`` refuses scores NaN throughout.
+    ``lss_rows_reason`` refuses has no scores: the result is ``{"error": reason}``.
 
     Where a weighted row has no value of a parameter (its predictor outside the
     link's declared domain), the split has no scores: the result is
     ``{"error": reason}``, as a SuperGLM's split with rows that have no quote.
     """
     lss = _fitted(model)
-    if lss_rows_reason(lss, dataset) is not None:
-        return dict.fromkeys(LSS_METRIC_LABELS, float("nan"))
+    reason = lss_rows_reason(lss, dataset)
+    if reason is not None:
+        return {"error": reason}
     weights = dataset.sample_weight
     y = np.asarray(dataset.y, dtype=np.float64).ravel()
     w = np.ones(y.size) if weights is None else np.asarray(weights, dtype=np.float64).ravel()
