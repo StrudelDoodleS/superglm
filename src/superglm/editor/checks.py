@@ -175,6 +175,15 @@ _FIT_ROWS = "train"
 _RESPONSE_STREAM = 6
 #: Stream of the uniforms behind the worm plot's known-parameter level over several panels.
 _WORM_STREAM = 7
+#: Replicate counts that level may use, most first. Barnard's rule is exact at each over the
+#: seed, and more replicates hold one seed's level closer to ``CHECK_ALPHA``: its standard
+#: deviation over seeds is about 0.7% at 999 replicates and 2.2% at 99.
+_WORM_KNOWN_DRAWS = (999, 399, 199)
+#: Uniforms that level draws at most, about a second on one core; past it it keeps
+#: ``CHECK_DRAWS`` replicates.
+_WORM_UNIFORMS = 4_000_000
+#: Replicates of uniforms drawn and sorted at once.
+_UNIFORM_BLOCK = 100
 #: Replicates whose transforms are binned at once, so the moments' temporaries stay a small
 #: block of ``(replicates, occurrences)`` floats.
 _REPLICATE_BLOCK = 16
@@ -874,15 +883,25 @@ def _panel_levels(blocks: Iterable[NDArray[np.float64]], *, log: bool) -> float:
 @functools.lru_cache(maxsize=64)
 def _worm_known_level(sizes: tuple[int, ...]) -> float:
     """The worm plot's local level on the rows the model was fitted on, for panels of ``sizes``
-    points: one panel's equal-local-levels level, and over several Barnard's rule on
-    ``CHECK_DRAWS`` replicates of uniforms at those sizes, drawn from ``CHECK_SEED``. The
-    published local level covers one sample at three global levels; Barnard's rule holds a
-    view of any number of panels at ``CHECK_ALPHA`` exactly, over the seed."""
+    points: one panel's equal-local-levels level, and over several Barnard's rule on as many
+    replicates of uniforms at those sizes as ``_WORM_UNIFORMS`` allows, drawn from
+    ``CHECK_SEED``, each replicate's statistic its least level over its panels. The published
+    local level covers one sample at three global levels; Barnard's rule holds any number of
+    panels at ``CHECK_ALPHA`` exactly, over the seed. Each block of replicates resolves the
+    rank the rule reads, so the level is exact, as in ``_panel_levels``."""
     if len(sizes) == 1:
         return float(equal_local_levels_band(sizes[0], alpha=CHECK_ALPHA).local_level)
+    total = sum(sizes)
+    draws = next((b for b in _WORM_KNOWN_DRAWS if b * total <= _WORM_UNIFORMS), CHECK_DRAWS)
+    rank = _monte_carlo_rank(draws, CHECK_ALPHA)
     uniforms = _residual_rng(CHECK_SEED, _WORM_STREAM)
-    blocks = (np.sort(uniforms.uniform(size=(CHECK_DRAWS, n)), axis=1) for n in sizes)
-    return _panel_levels(blocks, log=False)
+    least = np.full(draws, np.inf)
+    for n in sizes:
+        for start in range(0, draws, _UNIFORM_BLOCK):
+            rows = slice(start, min(start + _UNIFORM_BLOCK, draws))
+            block = np.sort(uniforms.uniform(size=(rows.stop - start, n)), axis=1)
+            least[rows] = np.minimum(least[rows], _order_statistic_levels(block, resolve=rank))
+    return monte_carlo_level(least, alpha=CHECK_ALPHA)
 
 
 def _worm_body(
