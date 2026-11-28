@@ -1,0 +1,223 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { MAP_STEPS, checkScene, mapRole, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
+import { graphPayload } from "./graph_payloads.js";
+import { neutralCopy } from "./neutral_copy.js";
+
+const BOX = { width: 900, height: 560 };
+const THUMB = { width: 160, height: 62, thumb: true };
+const GRAPHS = ["check_residuals", "check_residual_map", "check_worm"];
+const ON = { compare: false, highlight: true };
+
+/** The layer drawn in `role`, or undefined. */
+const layer = (scene, role) => scene.layers.find((l) => l.role === role);
+/** Each subpath's bounding box, from its absolute M, L, H and V commands. */
+const rects = (d) => (d ?? "").split("M").filter((s) => s.trim()).map((piece) => {
+  const xs = [];
+  const ys = [];
+  for (const [, command, args] of `M${piece}`.matchAll(/([MLHVZ])([^MLHVZ]*)/g)) {
+    const v = [...args.matchAll(/-?\d+(?:\.\d+)?/g)].map(Number);
+    if (command === "M" || command === "L") { xs.push(v[0]); ys.push(v[1]); }
+    if (command === "H") xs.push(v[0]);
+    if (command === "V") ys.push(v[0]);
+  }
+  return { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+});
+/** Each subpath's vertices, from its absolute M, L, H and V commands. */
+const polygons = (d) => (d ?? "").split("M").filter((s) => s.trim()).map((piece) => {
+  const points = [];
+  let [x, y] = [0, 0];
+  for (const [, command, args] of `M${piece}`.matchAll(/([MLHVZ])([^MLHVZ]*)/g)) {
+    const v = [...args.matchAll(/-?\d+(?:\.\d+)?/g)].map(Number);
+    if (command === "M" || command === "L") [x, y] = v;
+    else if (command === "H") x = v[0];
+    else if (command === "V") y = v[0];
+    else continue;
+    points.push([x, y]);
+  }
+  return points;
+});
+/**
+ * Whether `point` lies in a polygon or on its edge, within 0.02 px: on an edge, or inside by the
+ * even-odd rule along a horizontal ray.
+ */
+function insidePolygon(points, { x, y }) {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [[xi, yi], [xj, yj]] = [points[i], points[j]];
+    const onEdge = (Math.abs(yi - yj) < 1e-9 && Math.abs(y - yi) <= 0.02 && x >= Math.min(xi, xj) - 0.02 && x <= Math.max(xi, xj) + 0.02)
+      || (Math.abs(xi - xj) < 1e-9 && Math.abs(x - xi) <= 0.02 && y >= Math.min(yi, yj) - 0.02 && y <= Math.max(yi, yj) + 0.02);
+    if (onEdge) return true;
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+/** Each point's centre in a path of dots (two arcs from the left edge, radius r). */
+const dots = (d) => [...(d ?? "").matchAll(/M (-?[\d.]+) (-?[\d.]+) m (-?[\d.]+) 0/g)].map(([, x, y]) => ({ x: Number(x), y: Number(y) }));
+
+test("each scene is a handful of paths, one per role, whatever the rows", () => {
+  for (const report of GRAPHS) {
+    for (const name of ["calm", "wrong", "wrong_mean", "edited"]) {
+      const scene = checkScene(report, graphPayload(report, name), BOX, { compare: true, highlight: true });
+      assert.ok(scene.layers.length <= 12, `${report} ${name}: ${scene.layers.length}`);
+      assert.equal(new Set(scene.layers.map((l) => l.role)).size, scene.layers.length, report);
+    }
+  }
+});
+
+test("Residuals by input: a point is outside exactly when the body says so, and outside its band's step", () => {
+  for (const name of ["calm", "wrong", "wrong_mean"]) {
+    const payload = graphPayload("check_residuals", name);
+    const body = payload.models.edited;
+    const scene = checkScene("check_residuals", payload, BOX, ON);
+    const bands = polygons(layer(scene, "band")?.d);
+    const outside = dots(layer(scene, "outside")?.d);
+    const inside = dots(layer(scene, "edited")?.d);
+    const expected = body.panels.reduce((t, p) => t + p.outside.mean.length + p.outside.sd.length + p.outside.skew.length, 0);
+    assert.equal(outside.length, expected, name);
+    // Rows and bins do not overlap, so a point lies in some band's step exactly when it lies in its
+    // own: every point drawn outside lies in none, and every point drawn inside lies in one unless
+    // its bin has no band.
+    const holds = (point) => bands.some((polygon) => insidePolygon(polygon, point));
+    assert.ok(outside.every((point) => !holds(point)), name);
+    const unbanded = body.panels.reduce((t, p) => t
+      + p.mean.filter((v, i) => v !== null && p.mean_half[i] === null).length
+      + p.sd.filter((v, i) => v !== null && p.sd_lower[i] === null).length
+      + p.skew.filter((v, i) => v !== null && p.skew_half[i] === null).length, 0);
+    assert.equal(inside.filter((point) => !holds(point)).length, unbanded, name);
+    // Off, the same points are drawn as the rest of the edit is.
+    assert.equal(layer(checkScene("check_residuals", payload, BOX, { compare: false, highlight: false }), "outside"), undefined);
+  }
+});
+
+test("Residuals by input reads out a bin's moment against its band, and its rows for the mean", () => {
+  const scene = checkScene("check_residuals", graphPayload("check_residuals", "calm"), BOX, ON);
+  const texts = scene.marks.map((m) => m.text);
+  assert.ok(texts.some((t) => /^age 18 to 22 · mean -?\d[\d.]* against -?\d[\d.]* to \d[\d.]* · \d+ rows$/.test(t)), texts[0]);
+  assert.ok(texts.some((t) => /^age 18 to 22 · SD \d[\d.]* against \d[\d.]* to \d[\d.]*$/.test(t)));
+  assert.ok(texts.some((t) => /^group B · skewness -?\d[\d.]* against -?\d[\d.]* to \d[\d.]*$/.test(t)));
+  // The first bin of 6 rows has no skewness band.
+  assert.ok(texts.some((t) => /^Predicted Mean 0 to 1 · skewness -?\d[\d.]* · no band$/.test(t)));
+  // The keys read panel by panel, moment by moment, bin by bin.
+  const read = scene.steps.map((i) => scene.marks[i].text);
+  assert.match(read[0], /^Predicted Mean 0 to 1 · mean/);
+  assert.match(read.at(-1), /^group D · skewness/);
+  assert.deepEqual([...scene.steps].sort((a, b) => a - b), scene.marks.map((_, i) => i));
+});
+
+test("the map's colour is symmetric in z, and its deepest step starts at the band", () => {
+  const band = 3.36;
+  for (const z of [0, 0.3, 0.6, 1.4, 1.6, 2.4, 2.6, 3.35, 3.36, 5]) {
+    const [up, down] = [mapRole(z, band), mapRole(-z, band)];
+    assert.equal(up.replace("map-p", "map-n"), down, String(z));
+  }
+  assert.equal(mapRole(band * (1 - 1e-9), band), "map-p3");
+  assert.equal(mapRole(band, band), "map-p4");
+  assert.equal(mapRole(-band, band), "map-n4");
+  assert.equal(mapRole(0.1, band), "map-zero");
+  assert.equal(mapRole(null, band), null);
+  assert.deepEqual([...MAP_STEPS], [0.15, 0.45, 0.75, 1]);
+});
+
+test("the map colours each cell by its z, outlines those outside only under the highlight, and outlines an empty cell", () => {
+  const payload = graphPayload("check_residual_map", "wrong_mean");
+  const body = payload.models.edited;
+  assert.ok(body.outside > 0 && body.outside === body.outside_cells.length);
+  const scene = checkScene("check_residual_map", payload, BOX, ON);
+  const filled = scene.layers.filter((l) => l.role.startsWith("map-")).flatMap((l) => rects(l.d));
+  const cells = body.z.flat().filter((z) => z !== null).length;
+  // Every non-empty cell is filled once, and the colour bar's nine steps beside the grid.
+  assert.equal(filled.length, cells + 9);
+  assert.equal(rects(layer(scene, "outside-cell")?.d).length, body.outside);
+  assert.equal(layer(checkScene("check_residual_map", payload, BOX, { compare: false, highlight: false }), "outside-cell"), undefined);
+  assert.equal(rects(layer(scene, "grid")?.d).length, 1);
+  // The deepest steps hold exactly the cells outside the band.
+  const deepest = ["map-n4", "map-p4"].flatMap((role) => rects(layer(scene, role)?.d)).filter((r) => r.right - r.left > 13);
+  assert.equal(deepest.length, body.outside);
+  // The colour bar is labelled with the band, its ends marked.
+  const labels = scene.labels.map((l) => l.text);
+  assert.ok(labels.includes("95% band ±3.23"));
+  assert.ok(labels.includes("+3.23") && labels.includes("-3.23"));
+  assert.ok(labels.includes("age") && labels.includes("group"));
+});
+
+test("hovering a map cell reads out that cell", () => {
+  const payload = graphPayload("check_residual_map", "calm");
+  const body = payload.models.edited;
+  const scene = checkScene("check_residual_map", payload, BOX, ON);
+  const [i, j] = [3, 1];
+  const text = `age 40 to 48 · group B · mean ${String(Number(body.mean[i][j].toFixed(3)))}`;
+  const mark = scene.marks.find((m) => m.text.startsWith("age 40 to 48 · group B"));
+  assert.ok(mark);
+  // A point a few px off the cell's middle reads that cell.
+  assert.equal(scene.marks[nearestMark(scene.marks, mark.x + 3, mark.y - 2)], mark);
+  assert.match(mark.text, new RegExp(`^age 40 to 48 · group B · mean -?[\\d.]+ over ${body.count[i][j]} rows · z -?[\\d.]+$`));
+  assert.ok(text.length > 0);
+  assert.equal(scene.marks.find((m) => m.text.startsWith("age 18 to 25 · group A")).text, "age 18 to 25 · group A · no rows");
+  // Compared, the fit's z is read beside the edit's; the map draws the edit alone.
+  const edited = checkScene("check_residual_map", graphPayload("check_residual_map", "edited"), BOX, { compare: true, highlight: false });
+  assert.ok(edited.marks.some((m) => / · as fitted z -?[\d.]+$/.test(m.text)));
+  assert.equal(layer(edited, "original"), undefined);
+});
+
+test("the worm draws a panel per group with its own band, the points outside it under the highlight", () => {
+  for (const name of ["calm", "wrong"]) {
+    const payload = graphPayload("check_worm", name);
+    const body = payload.models.edited;
+    const scene = checkScene("check_worm", payload, BOX, ON);
+    assert.equal(rects(layer(scene, "band")?.d).length, body.panels.length);
+    const outside = dots(layer(scene, "outside")?.d).length;
+    assert.ok(outside <= body.outside, name);
+    if (name === "calm") assert.equal(outside, body.outside);
+    // The Q-statistics table: a heading and a row per group.
+    for (const heading of ["Group", "Rows", "Mean z", "Variance z", "Skewness z", "Kurtosis z"]) {
+      assert.ok(scene.labels.some((l) => l.text === heading), heading);
+    }
+    assert.ok(scene.labels.some((l) => l.text === "all"));
+    assert.match(scene.marks[0].text, /^group [ABC] · z -?[\d.]+ · deviation -?[\d.]+ · band -?[\d.]+ to -?[\d.]+$/);
+  }
+  const compared = checkScene("check_worm", graphPayload("check_worm", "edited"), BOX, { compare: true, highlight: false });
+  assert.ok(layer(compared, "original"));
+  assert.equal(compared.fitted, true);
+});
+
+test("thumbnails hold no text and stay in their box: residuals the worst panel's skewness, the map its grid, the worm its first panel", () => {
+  for (const report of GRAPHS) {
+    for (const name of ["calm", "wrong", "wrong_mean"]) {
+      const scene = checkScene(report, graphPayload(report, name), THUMB, ON);
+      const markup = sceneMarkup(scene);
+      assert.ok(!/<text/.test(markup), report);
+      assert.ok(markup.startsWith('<svg class="check-plot" viewBox="0 0 160 62" width="160" height="62">'), report);
+      for (const { d } of scene.layers) {
+        for (const v of [...d.matchAll(/[MLHV] (-?[\d.]+)(?: (-?[\d.]+))?/g)]) {
+          const [x, y] = [Number(v[1]), v[2] === undefined ? null : Number(v[2])];
+          assert.ok(x >= -0.5 && x <= 160.5, `${report} x ${x}`);
+          if (y !== null) assert.ok(y >= -0.5 && y <= 62.5, `${report} y ${y}`);
+        }
+      }
+    }
+  }
+  // Residuals draws one row of one panel: the one with the most bins outside, in skewness.
+  const wrong = graphPayload("check_residuals", "wrong");
+  const points = dots(layer(checkScene("check_residuals", wrong, THUMB, { compare: false, highlight: false }), "edited")?.d);
+  const count = (p) => p.outside.mean.length + p.outside.sd.length + p.outside.skew.length;
+  const worst = wrong.models.edited.panels.reduce((most, p) => (count(p) > count(most) ? p : most));
+  assert.equal(points.length, worst.skew.filter((v) => v !== null).length);
+  const grid = checkScene("check_residual_map", graphPayload("check_residual_map", "calm"), THUMB, ON);
+  assert.equal(grid.layers.filter((l) => l.role.startsWith("map-")).flatMap((l) => rects(l.d)).length, 39);
+  const worm = graphPayload("check_worm", "calm");
+  assert.equal(dots(layer(checkScene("check_worm", worm, THUMB, { compare: false, highlight: false }), "edited")?.d).length,
+    worm.models.edited.panels[0].n);
+});
+
+test("axis titles, tables and readouts use neutral words", () => {
+  for (const report of GRAPHS) {
+    for (const name of ["calm", "edited", "wrong"]) {
+      const scene = checkScene(report, graphPayload(report, name), BOX, { compare: true, highlight: true });
+      assert.deepEqual(neutralCopy([...scene.labels.map((l) => l.text), ...scene.marks.map((m) => m.text)].join(" ")), [], report);
+    }
+  }
+});

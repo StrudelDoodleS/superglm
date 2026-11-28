@@ -6,11 +6,12 @@ import test from "node:test";
 
 import { CHECK_REPORTS } from "../../src/superglm/editor/app/api/contracts.js";
 import { fmt } from "../../src/superglm/editor/app/format.js";
-import { checkScene, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
+import { ZOOMING_GRAPHS, checkScene, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { ZOOM_IN, zoomAbout, zoomToBox } from "../../src/superglm/editor/app/chart/check_zoom.js";
+import { CHECK_FIXTURE } from "./check_evidence.js";
 import { neutralCopy } from "./neutral_copy.js";
 
-const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/assess_checks.json", import.meta.url)));
+const FIXTURE = CHECK_FIXTURE;
 const BOX = { width: 820, height: 520 };
 const THUMB = { width: 160, height: 62, thumb: true };
 
@@ -505,9 +506,13 @@ const ticksOf = (scene) => ({
   y: scene.labels.filter((l) => !l.axis && l.anchor === "end"),
 });
 const ZOOMED = { check_qq: [0.55, 0.8], check_pit: [0.3, 0.6], check_ae: [0.35, 0.6], check_calibration: [0.2, 0.7] };
+test("the graphs that zoom are the four with a zoom frame", () => {
+  assert.deepEqual([...ZOOMING_GRAPHS].sort(), Object.keys(ZOOMED).sort());
+  for (const report of CHECK_REPORTS) assert.equal(checkScene(report, FIXTURE.wrong[report], BOX, { compare: false, highlight: false }).zoom !== null, ZOOMING_GRAPHS.includes(report), report);
+});
 
 test("with a domain, every drawn mark lies inside it, and the ticks cover it", () => {
-  for (const report of CHECK_REPORTS) {
+  for (const report of Object.keys(ZOOMED)) {
     const payload = FIXTURE.wrong[report];
     const whole = checkScene(report, payload, BOX, { compare: false, highlight: true });
     const domain = part(whole.zoom.base, ...ZOOMED[report]);

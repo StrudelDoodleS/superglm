@@ -17,7 +17,7 @@ import { defineMachine } from "../state/machine.js";
 import { bindCheckHover, redrawCheckPlot, renderCheckView } from "./assess_check.js";
 import { bindCheckZoom } from "./check_gestures.js";
 
-/** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
+/** @typedef {import('../api/contracts.js').GraphKey} CheckReport a graph's key */
 /** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
 /** @typedef {import('../chart/check_plots.js').Scene} Scene */
 /** @typedef {import('../chart/check_plots.js').Domain} Domain */
