@@ -182,6 +182,12 @@ test("the worm draws a panel per group with its own band, the points outside it 
   const compared = checkScene("check_worm", graphPayload("check_worm", "edited"), BOX, { compare: true, highlight: false });
   assert.ok(layer(compared, "original"));
   assert.equal(compared.fitted, true);
+  // Under Compare each drawn point, the fit's as well as the edit's, reads its own values and names
+  // its model.
+  const named = (prefix) => compared.marks.filter((m) => m.text.startsWith(prefix)).length;
+  assert.equal(named("As fitted · "), dots(layer(compared, "original").d).length);
+  assert.equal(named("As edited · "), dots(layer(compared, "edited").d).length);
+  assert.equal(named("As fitted · ") + named("As edited · "), compared.marks.length);
 });
 
 test("thumbnails hold no text and stay in their box: residuals the worst panel's skewness, the map its grid, the worm its first panel", () => {

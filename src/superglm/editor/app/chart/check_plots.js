@@ -1018,22 +1018,30 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
     edges.lower.push([run[run.length - 1].left, sy(band[0])], [run[run.length - 1].right, sy(band[0])]);
   }
   close();
-  if (original) {
-    for (const [i, v] of original[row.moment].entries()) {
-      if (finite(v)) parts.original.push(dot(rect.left + (i + 0.5) * slot - shift, sy(v), r));
-    }
-  }
+  const word = row.name === "Mean" ? "mean" : row.name === "SD" ? "SD" : "skewness";
+  /** @param {ResidualPanel} from @param {number} i @param {number} v @param {'fitted'|'edited'} model @returns {string} */
+  const readout = (from, i, v, model) => {
+    const band = momentBand(from, row.moment, i);
+    const against = band ? ` against ${fmt(band[0])} to ${fmt(band[1])}` : " · no band";
+    const rows = row.moment === "mean" ? ` · ${fmtCount(from.n[i])} rows` : "";
+    return named(original !== null, model, `${from.name} ${binText(from, i)} · ${word} ${fmt(v)}${against}${rows}`);
+  };
+  // The edit's marks are made before the fit's, as `finish` reads them.
   for (let i = 0; i < k; i++) {
     const v = panel[row.moment][i];
     if (!finite(v)) continue;
     const x = rect.left + (i + 0.5) * slot + shift;
     const y = sy(v);
     parts[highlight && outside.has(i) ? "outside" : "edited"].push(dot(x, y, r));
-    if (box.thumb) continue;
-    const band = momentBand(panel, row.moment, i);
-    const against = band ? ` against ${fmt(band[0])} to ${fmt(band[1])}` : " · no band";
-    const rows = row.moment === "mean" ? ` · ${fmtCount(panel.n[i])} rows` : "";
-    marks.push({ x, y, text: `${panel.name} ${binText(panel, i)} · ${row.name === "Mean" ? "mean" : row.name === "SD" ? "SD" : "skewness"} ${fmt(v)}${against}${rows}` });
+    if (!box.thumb) marks.push({ x, y, text: readout(panel, i, v, "edited") });
+  }
+  if (original) {
+    for (const [i, v] of original[row.moment].entries()) {
+      if (!finite(v)) continue;
+      const [x, y] = [rect.left + (i + 0.5) * slot - shift, sy(v)];
+      parts.original.push(dot(x, y, r));
+      if (!box.thumb) marks.push({ x, y, text: readout(original, i, v, "fitted") });
+    }
   }
   return edges;
 }
@@ -1278,22 +1286,24 @@ function wormPanel(parts, marks, rect, domain, panel, original, input, box, high
   const band = clipPolygon([...upper, ...[...lower].reverse()], rect);
   if (band.length > 0) parts.band.push(`${polyline(band)} Z`);
   if (between(...domain.y)(0)) parts.reference.push(hline(rect.left, rect.right, sy(0)));
-  if (original) {
-    for (const [i, z] of original.z.entries()) {
-      const [x, y] = [sx(z), sy(original.deviation[i])];
-      if (within(rect, x, y)) parts.original.push(dot(x, y, r));
-    }
-  }
+  /** @param {WormPanel} from @param {number} i @param {'fitted'|'edited'} model @returns {string} */
+  const readout = (from, i, model) => named(original !== null, model,
+    `${input} ${readoutName(from.label)} · z ${fmt(from.z[i])} · deviation ${fmt(from.deviation[i])}`
+      + ` · band ${edgeText(openBelow(from.band_lower[i]))} to ${edgeText(openAbove(from.band_upper[i]))}`);
+  // The edit's marks are made before the fit's, as `finish` reads them.
   for (const [i, z] of panel.z.entries()) {
     const [x, y] = [sx(z), sy(panel.deviation[i])];
     if (!within(rect, x, y)) continue;
     parts[highlight && wormOutside(panel, i) ? "outside" : "edited"].push(dot(x, y, r));
-    if (box.thumb) continue;
-    marks.push({
-      x, y,
-      text: `${input} ${readoutName(panel.label)} · z ${fmt(z)} · deviation ${fmt(panel.deviation[i])}`
-        + ` · band ${edgeText(openBelow(panel.band_lower[i]))} to ${edgeText(openAbove(panel.band_upper[i]))}`,
-    });
+    if (!box.thumb) marks.push({ x, y, text: readout(panel, i, "edited") });
+  }
+  if (original) {
+    for (const [i, z] of original.z.entries()) {
+      const [x, y] = [sx(z), sy(original.deviation[i])];
+      if (!within(rect, x, y)) continue;
+      parts.original.push(dot(x, y, r));
+      if (!box.thumb) marks.push({ x, y, text: readout(original, i, "fitted") });
+    }
   }
   return { upper, lower };
 }
