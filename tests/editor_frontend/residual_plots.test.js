@@ -139,7 +139,7 @@ test("the map colours each cell by its z, outlines those outside only under the 
   assert.equal(deepest.length, body.outside);
   // The colour bar is labelled with the band, its ends marked.
   const labels = scene.labels.map((l) => l.text);
-  assert.ok(labels.includes("95% band ±3.23"));
+  assert.equal(scene.band.text, "95% band ±3.23");
   assert.ok(labels.includes("+3.23") && labels.includes("-3.23"));
   assert.ok(labels.includes("age") && labels.includes("group"));
 });

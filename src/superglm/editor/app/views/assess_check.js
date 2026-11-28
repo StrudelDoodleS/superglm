@@ -5,7 +5,7 @@
  * the overview and the large view share it, and so does the large view with its hover readout.
  */
 
-import { checkScene, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
+import { BAND_TEXT, checkScene, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { parseGraphKey } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { countText } from "../reports.js";
@@ -30,10 +30,10 @@ import { defineMachine } from "../state/machine.js";
 /** @typedef {import('../chart/check_plots.js').SceneOptions} SceneOptions */
 /**
  * The large view's nodes: its heading, the Help icon beside it, the split line, the legend
- * chips, the frame the plot is drawn in, and the polite live region that says the point the keys
- * stepped to.
+ * chips, the frame the plot is drawn in, the band's chip under it, and the polite live region
+ * that says the point the keys stepped to.
  * @typedef {{title:HTMLElement, help:HTMLElement, split:HTMLElement, legend:HTMLElement,
- *   frame:HTMLElement, live?:HTMLElement|null}} CheckNodes
+ *   frame:HTMLElement, band?:HTMLElement|null, live?:HTMLElement|null}} CheckNodes
  */
 /** @typedef {{value: string, note: string, flagged: boolean}} CheckFace */
 /**
@@ -298,6 +298,25 @@ const READOUT_ASCENT = 10;
 /** @type {Readonly<Record<string, number>>} */
 const KEY_STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 
+// The band chip's markup as last written, so a redraw keeps its element, its focus and its popover.
+/** @type {WeakMap<Element, string>} */
+const BAND_WRITTEN = new WeakMap();
+
+/**
+ * The band's chip under a plot drawn large, whose Help is the band's: "95% band", and for Actual
+ * over expected, whose band is one interval per group, "95% intervals". Hidden with no plot.
+ * @param {HTMLElement} node @param {GraphKind} kind @param {boolean} shown
+ */
+export function renderBandKey(node, kind, shown) {
+  node.hidden = !shown;
+  const text = kind === "check_ae" ? "95% intervals" : BAND_TEXT;
+  const markup = `<span class="check-chip" tabindex="0" data-help-control="band">`
+    + `<span class="check-swatch check-swatch-band" aria-hidden="true"></span>${text}</span>`;
+  if (BAND_WRITTEN.get(node) === markup) return;
+  node.innerHTML = markup;
+  BAND_WRITTEN.set(node, markup);
+}
+
 /** @param {CheckBody|null|undefined} body @returns {string|null} its fallback sentence, if it has one */
 const levelNote = (body) => (body?.available && typeof body.level_note === "string" && body.level_note ? body.level_note : null);
 
@@ -357,6 +376,7 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
     SPLIT_WRITTEN.set(nodes.split, split);
   }
   const { frame } = nodes;
+  if (nodes.band) renderBandKey(nodes.band, kind, scene !== null);
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
     nodes.legend.hidden = true;

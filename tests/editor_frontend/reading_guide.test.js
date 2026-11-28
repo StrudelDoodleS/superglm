@@ -1,0 +1,289 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { bandLabel, checkScene, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
+import { GRAPH_CATALOGUE } from "../../src/superglm/editor/app/state/graph_choice.js";
+import { ANY_PARAMETER, GUIDES, guideParameter } from "../../src/superglm/editor/app/views/guide_content.js";
+import {
+  CLOSED_GUIDE, LINEUP_PANELS, READING_GUIDE, bindReadingGuide, guideMarkup, lineupMarkup, lineupPanels, lineupSeed,
+  moveGuide, sketchMarkup,
+} from "../../src/superglm/editor/app/views/reading_guide.js";
+import { CHECK_FIXTURE as FIXTURE } from "./check_evidence.js";
+import { graphPayload } from "./graph_payloads.js";
+import { neutralCopy } from "./neutral_copy.js";
+
+const KINDS = GRAPH_CATALOGUE.map((entry) => entry.kind);
+/** A guide's shape by its name. */
+const shape = (kind, name) => GUIDES[kind].shapes.find((s) => s.name === name);
+/** The text a guide's markup shows, its tags dropped. */
+const shownText = (markup) => markup.replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/\s+/g, " ");
+
+test("every graph has a guide: the band first, then at least four shapes, each with its own sketch, then sources", () => {
+  assert.deepEqual(Object.keys(GUIDES).sort(), [...KINDS].sort());
+  for (const kind of KINDS) {
+    const guide = GUIDES[kind];
+    assert.match(guide.band[0], /about 19 times in 20/, kind);
+    assert.ok(guide.band.includes("Outside is evidence of a miss. Inside is no evidence either way."), kind);
+    assert.ok(guide.band.some((line) => /judge how far, not only whether/.test(line)), kind);
+    assert.ok(guide.shapes.length >= 4, kind);
+    const sketches = guide.shapes.map((s) => {
+      assert.ok(s.name && s.means && s.tryText, `${kind} ${s.name}`);
+      const markup = sketchMarkup(guide.plot, s);
+      assert.match(markup, /<path class="check-/, `${kind} ${s.name}`);
+      assert.doesNotMatch(markup, /NaN|Infinity|undefined/, `${kind} ${s.name}`);
+      return markup;
+    });
+    assert.equal(new Set(sketches).size, sketches.length, `${kind}: two shapes share a sketch`);
+    assert.ok(guide.sources.length > 0, kind);
+    const text = shownText(guideMarkup(kind, "CV"));
+    const at = ["The band", "Shapes", "Notes", "Sources"].map((heading) => text.indexOf(` ${heading} `));
+    assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
+  }
+});
+
+test("the directions are the sources': rising PIT bars and a Q-Q or worm above its line mean the Mean is too low", () => {
+  // Säilynoja, Bürkner and Vehtari (2022), section 4.1.1; Gneiting et al. (2007), section 3.1.
+  const rising = shape("check_pit", "Rising to the right");
+  assert.match(rising.means, /the predicted Mean is too low/);
+  assert.ok(rising.sketch(0.95) > rising.sketch(0.05));
+  assert.match(shape("check_pit", "Falling to the right").means, /the predicted Mean is too high/);
+  assert.match(shape("check_pit", "U: both ends high").means, /too narrow, so \{param\} is too low/);
+  assert.match(shape("check_pit", "Hump: the middle high").means, /too wide, so \{param\} is too high/);
+  // van Buuren (2007), Table 1, with deviation = observed - expected.
+  const above = shape("check_qq", "Shifted above the line");
+  assert.match(above.means, /the predicted Mean is too low/);
+  assert.ok(above.sketch(0) > 0);
+  const steeper = shape("check_qq", "Steeper than the line");
+  assert.match(steeper.means, /too narrow, so \{param\} is too low/);
+  assert.ok(steeper.sketch(2) > 2 && steeper.sketch(-2) < -2);
+  assert.match(shape("check_qq", "S: low end below, high end above").means, /tails are heavier/);
+  assert.match(shape("check_qq", "Bowed: both ends above, middle below").means, /Right-skewed/);
+  const worm = shape("check_worm", "Above 0 throughout");
+  assert.match(worm.means, /the predicted Mean is too low/);
+  assert.ok(worm.sketch(0) > 0);
+  assert.match(shape("check_worm", "Rising to the right").means, /too narrow, so \{param\} is too low/);
+  assert.match(shape("check_worm", "A U").means, /more right-skewed/);
+  assert.match(shape("check_worm", "An S, low end down").means, /heavier/);
+  // A residual above 0 is a value above its prediction.
+  assert.match(shape("check_residuals", "Mean row above 0 in some bins").means, /the predicted Mean is too low/);
+});
+
+test("the guides use neutral words and name the model's own second parameter", () => {
+  const snapshot = (labels) => ({
+    terms: Object.fromEntries(labels.map(([role, label], i) => [`t${i}`, { parameter_role: role, parameter_label: label }])),
+  });
+  assert.equal(guideParameter(snapshot([["average", "Mean"], ["spread", "CV"]])), "CV");
+  assert.equal(guideParameter(snapshot([["average", "Mean"], ["spread", "Overdispersion"], ["spread", "Overdispersion"]])), "Overdispersion");
+  assert.equal(guideParameter(snapshot([["average", "Mean"]])), ANY_PARAMETER);
+  assert.equal(guideParameter(snapshot([["spread", "CV"], ["spread", "Shape"]])), ANY_PARAMETER);
+  assert.equal(guideParameter(null), ANY_PARAMETER);
+  for (const param of ["CV", "Overdispersion"]) {
+    for (const kind of KINDS) {
+      const text = shownText(guideMarkup(kind, param));
+      assert.deepEqual(neutralCopy(text), [], `${kind} ${param}`);
+      assert.doesNotMatch(text, /\b(average|spread)\b/i, kind);
+      assert.doesNotMatch(text, /\{param\}/, kind);
+    }
+    assert.match(shownText(guideMarkup("check_pit", param)), new RegExp(`too narrow, so ${param} is too low`));
+    assert.match(shownText(guideMarkup("check_worm", param)), new RegExp(`${param} is too low there`));
+  }
+});
+
+test("the lineup is the same for a seed, and hides this plot at the seeded place among draws from a model that fits", () => {
+  const qq = FIXTURE.wrong.check_qq.models.edited;
+  const seed = lineupSeed("check_qq", 7);
+  assert.equal(lineupSeed("check_qq", 7), seed);
+  assert.notEqual(lineupSeed("check_qq", 8), seed);
+  assert.notEqual(lineupSeed("check_pit", 7), seed);
+  const first = lineupPanels("check_qq", qq, seed);
+  assert.deepEqual(lineupPanels("check_qq", qq, seed), first);
+  assert.equal(first.panels.length, LINEUP_PANELS);
+  assert.deepEqual(first.panels[first.real], qq.observed);
+  for (const [p, values] of first.panels.entries()) {
+    if (p === first.real) continue;
+    assert.equal(values.length, qq.observed.length);
+    // Order statistics at increasing ranks, near their expected values.
+    assert.ok(values.every((v, i) => Number.isFinite(v) && (i === 0 || v >= values[i - 1])), `panel ${p}`);
+    const gaps = values.map((v, i) => Math.abs(v - qq.theoretical[i])).sort((a, b) => a - b);
+    assert.ok(gaps[Math.floor(gaps.length / 2)] < 0.15, `panel ${p}: median gap ${gaps[Math.floor(gaps.length / 2)]}`);
+  }
+  // The place is the seed's, not a fixed one.
+  const places = new Set(Array.from({ length: 200 }, (_, token) => lineupPanels("check_qq", qq, lineupSeed("check_qq", token)).real));
+  assert.equal(places.size, LINEUP_PANELS);
+  const pit = FIXTURE.wrong.check_pit.models.edited;
+  const counts = lineupPanels("check_pit", pit, seed);
+  assert.deepEqual(counts.panels[counts.real], pit.counts);
+  const rows = pit.counts.reduce((a, b) => a + b, 0);
+  for (const panel of counts.panels) assert.equal(panel.reduce((a, b) => a + b, 0), rows);
+  assert.notDeepEqual(counts.panels[(counts.real + 1) % LINEUP_PANELS], pit.counts);
+});
+
+test("the lineup's slot: a button, then nine plots and Reveal, then this plot marked", () => {
+  const body = FIXTURE.wrong.check_qq.models.edited;
+  const seed = lineupSeed("check_qq", 1);
+  const { real } = lineupPanels("check_qq", body, seed);
+  const closed = lineupMarkup("check_qq", "open", body, seed);
+  assert.match(closed, /data-guide-event="show"[^>]*>Show plots from a model that fits</);
+  assert.doesNotMatch(closed, /<figure/);
+  const shown = lineupMarkup("check_qq", "lineup", body, seed);
+  assert.equal(shown.match(/<figure/g).length, LINEUP_PANELS);
+  assert.match(shown, /data-guide-event="reveal"/);
+  assert.match(shown, /its parameters taken as exact/);
+  assert.doesNotMatch(shown, /is-revealed|this plot</);
+  const revealed = lineupMarkup("check_qq", "revealed", body, seed);
+  assert.equal(revealed.match(/is-revealed/g).length, 1);
+  assert.match(revealed, new RegExp(`<figcaption>${real + 1} · this plot</figcaption>`));
+  assert.match(revealed, new RegExp(`Plot ${real + 1} is this one.`));
+  assert.match(lineupMarkup("check_qq", "open", null, seed), /disabled/);
+});
+
+test("the guide's lifecycle: each move in its table and nothing else", () => {
+  assert.deepEqual(READING_GUIDE.moves, {
+    closed: { open: "open" },
+    open: { close: "closed", show: "lineup" },
+    lineup: { close: "closed", hide: "open", reveal: "revealed" },
+    revealed: { close: "closed", hide: "open" },
+  });
+  const at = {
+    closed: CLOSED_GUIDE,
+    open: moveGuide(CLOSED_GUIDE, "open", "check_qq"),
+  };
+  at.lineup = moveGuide(at.open, "show");
+  at.revealed = moveGuide(at.lineup, "reveal");
+  for (const state of READING_GUIDE.states) {
+    assert.equal(at[state].state, state);
+    for (const event of READING_GUIDE.events) {
+      const to = READING_GUIDE.next(state, event);
+      const next = moveGuide(at[state], event, "check_qq");
+      if (to === null) assert.equal(next, at[state], `${state} --${event}`);
+      else assert.deepEqual(next, to === "closed" ? CLOSED_GUIDE : { state: to, kind: "check_qq" }, `${state} --${event}`);
+    }
+  }
+  // Opening names the graph it opens on; a guide on nothing does not open.
+  assert.equal(moveGuide(CLOSED_GUIDE, "open", null), CLOSED_GUIDE);
+});
+
+/** A minimal element: attributes, listeners, focus, and the queries the guide makes. */
+class FakeElement {
+  constructor(attrs = {}) {
+    this.attrs = new Map(Object.entries(attrs));
+    this.listeners = new Map();
+    this.dataset = {};
+    this.hidden = false;
+    this.html = "";
+    this.parts = {};
+    this.focused = 0;
+    this.ownerDocument = { activeElement: null };
+  }
+  get innerHTML() { return this.html; }
+  set innerHTML(value) { this.html = value; }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+  addEventListener(type, listener) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
+  dispatch(type, event = {}) { for (const listener of this.listeners.get(type) ?? []) listener({ target: this, ...event }); }
+  querySelector(selector) { return this.parts[selector] ?? null; }
+  closest(selector) { return this.matches?.(selector) ? this : null; }
+  contains() { return false; }
+  focus() { this.focused += 1; }
+}
+
+/** The header's button and the side panel, bound to a guide that reads `model()`. */
+function mountGuide(model) {
+  globalThis.Element = FakeElement;
+  globalThis.HTMLElement = FakeElement;
+  const button = new FakeElement();
+  const panel = new FakeElement();
+  panel.hidden = true;
+  const heading = new FakeElement();
+  const slot = new FakeElement();
+  panel.parts = { "#readingGuideTitle": heading, "[data-lineup-slot]": slot };
+  /** A press inside the panel on a control matching `selector`, with `data`. */
+  const press = (selector, data = {}) => {
+    const target = new FakeElement();
+    target.matches = (asked) => asked === selector;
+    target.dataset = data;
+    panel.dispatch("click", { target });
+  };
+  const guide = bindReadingGuide({ button, panel }, { read: model });
+  return { button, panel, heading, slot, guide, press };
+}
+
+test("the guide opens only on its button or its Help link, never by itself, and Escape or × closes it with focus back", () => {
+  let model = { kind: "check_qq", param: "CV", body: FIXTURE.wrong.check_qq.models.edited, seed: 5 };
+  const dom = mountGuide(() => model);
+  const { button, panel, heading, slot, guide, press } = dom;
+  // Nothing but a press or a key opens it: no hover, focus or pointer listener anywhere.
+  assert.deepEqual([...button.listeners.keys()].sort(), ["click", "keydown"]);
+  assert.deepEqual([...panel.listeners.keys()].sort(), ["click", "keydown"]);
+  // Landing on a check, and every redraw of it, leaves it closed.
+  guide.sync();
+  guide.sync();
+  assert.equal(guide.state().state, "closed");
+  assert.equal(panel.hidden, true);
+  assert.equal(button.hidden, false);
+  button.dispatch("click");
+  assert.deepEqual(guide.state(), { state: "open", kind: "check_qq" });
+  assert.equal(button.getAttribute("aria-pressed"), "true");
+  assert.equal(panel.hidden, false);
+  assert.match(panel.innerHTML, /Reading guide.*Q-Q plot/);
+  assert.equal(heading.focused, 1);
+  assert.match(slot.innerHTML, /Show plots from a model that fits/);
+  press("[data-guide-event]", { guideEvent: "show" });
+  assert.equal(guide.state().state, "lineup");
+  assert.equal(slot.innerHTML.match(/<figure/g).length, LINEUP_PANELS);
+  press("[data-guide-event]", { guideEvent: "reveal" });
+  assert.equal(guide.state().state, "revealed");
+  // Escape inside it closes it, and focus goes back to its button.
+  panel.dispatch("keydown", { key: "Escape" });
+  assert.equal(guide.state().state, "closed");
+  assert.equal(panel.hidden, true);
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.equal(button.focused, 1);
+  // A press of the button again closes it; so does its ×.
+  button.dispatch("click");
+  button.dispatch("click");
+  assert.equal(guide.state().state, "closed");
+  button.dispatch("click");
+  press("[data-guide-close]");
+  assert.equal(guide.state().state, "closed");
+  assert.equal(button.focused, 2);
+  // The Help link opens it on its check; the view moving to another graph closes it.
+  guide.open("check_qq");
+  assert.equal(guide.state().state, "open");
+  model = { ...model, kind: "check_pit" };
+  guide.sync();
+  assert.equal(guide.state().state, "closed");
+  model = null;
+  guide.sync();
+  assert.equal(button.hidden, true);
+});
+
+test("every large view but Actual over expected labels its band inside the view, beside the band where it covers fewest marks", () => {
+  const box = { width: 900, height: 560 };
+  const payloads = {
+    check_qq: FIXTURE.wrong.check_qq, check_pit: FIXTURE.wrong.check_pit, check_calibration: FIXTURE.wrong.check_calibration,
+    check_residuals: graphPayload("check_residuals", "wrong"), check_residual_map: graphPayload("check_residual_map", "wrong"),
+    check_worm: graphPayload("check_worm", "wrong"),
+  };
+  for (const [kind, payload] of Object.entries(payloads)) {
+    const scene = checkScene(kind, payload, box, { compare: false, highlight: false });
+    assert.ok(scene.band, kind);
+    const { x, y, width, height } = scene.band;
+    assert.ok(x >= 0 && y >= 0 && x + width <= scene.width && y + height <= scene.height, `${kind} ${JSON.stringify(scene.band)}`);
+    assert.match(sceneMarkup(scene), /<g class="check-band-label" tabindex="0" role="img" aria-label="95% band[^"]*" data-help-control="band">/);
+    assert.equal(checkScene(kind, payload, { width: 160, height: 62, thumb: true }, { compare: false, highlight: false }).band, undefined);
+  }
+  assert.equal(checkScene("check_ae", FIXTURE.wrong.check_ae, box, { compare: false, highlight: false }).band, undefined);
+  // A strip of a band across a plot: the label sits above it, unless the marks are there.
+  const rect = { left: 0, top: 0, right: 300, bottom: 200 };
+  const strip = [[[0, 80], [300, 80]], [[0, 120], [300, 120]]];
+  const above = bandLabel(rect, ...strip, []);
+  assert.ok(above.y + above.height <= 80);
+  const marks = Array.from({ length: 30 }, (_, i) => ({ x: 10 * i, y: 70 }));
+  const below = bandLabel(rect, ...strip, marks);
+  assert.ok(below.y >= 120, JSON.stringify(below));
+  // A band too short for the box has none.
+  assert.equal(bandLabel(rect, [[0, 80], [40, 80]], [[0, 120], [40, 120]], []), null);
+});

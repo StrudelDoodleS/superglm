@@ -309,15 +309,245 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A check drawn large: the header as a report's, then the plot. The frame scrolls a scene
-   taller than itself (A/E with many inputs), and keeps its scrollbar's room so a redraw at
-   its width does not change that width. */
+/* A check drawn large: the header as a report's, then the plot with the band's chip under it,
+   and the reading guide beside both when it is open. The frame scrolls a scene taller than
+   itself (A/E with many inputs), and keeps its scrollbar's room so a redraw at its width does
+   not change that width. */
 .check-panel {
   min-height: 0;
   overflow: hidden;
   padding: 2px 4px 4px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  column-gap: 12px;
+}
+
+.check-panel > .check-header {
+  grid-column: 1 / -1;
+}
+
+.check-panel > .check-frame {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.check-band-key {
+  grid-column: 1;
+  grid-row: 3;
+  padding-top: 4px;
+}
+
+.check-band-key .check-chip {
+  cursor: help;
+}
+
+.check-swatch-band {
+  border-radius: var(--radius-sm);
+  background: var(--blue-band);
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent);
+}
+
+/* The band's direct label on a plot: a box on the surface with the band's own stroke. Hovered
+   or focused, it shows the band's Help. */
+.check-band-label {
+  cursor: help;
+  outline: none;
+}
+
+.check-band-label-box {
+  fill: var(--surface);
+  stroke: color-mix(in srgb, var(--blue) 45%, transparent);
+  stroke-width: 1;
+}
+
+.check-band-label:focus-visible .check-band-label-box {
+  stroke: var(--focus);
+  stroke-width: 2;
+}
+
+.check-band-label-text {
+  fill: var(--blue);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+/* Reading guide: its button in the header reads pressed while the guide is open. */
+.check-guide-button .toolbar-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.check-guide-button[aria-pressed="true"],
+.check-guide-button[aria-pressed="true"]:hover {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+/* The guide beside the plot, opened only from its button or a check's Help link
+   (views/reading_guide.js); its body scrolls on its own. */
+.reading-guide {
+  grid-column: 2;
+  grid-row: 2 / span 2;
+  width: min(372px, 40vw);
+  min-height: 0;
+  display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.reading-guide[hidden] {
+  display: none;
+}
+
+.reading-guide-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.reading-guide-head h3 {
+  margin: 0;
+  font-size: var(--font-size-md);
+  outline: none;
+}
+
+.reading-guide-for {
+  flex: 1;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.reading-guide-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 14px 16px;
+  font-size: var(--font-size-sm);
+}
+
+.reading-guide-body h4 {
+  margin: 14px 0 6px;
+  font-size: var(--font-size-sm);
+}
+
+.reading-guide-body ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.reading-guide-body li + li {
+  margin-top: 4px;
+}
+
+.guide-shape {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.guide-shape p {
+  margin: 0;
+}
+
+.guide-shape-name {
+  font-weight: 600;
+}
+
+.guide-shape-try,
+.guide-sources {
+  color: var(--muted);
+}
+
+.guide-sources p {
+  margin: 3px 0;
+}
+
+.guide-sketch {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.guide-sketch-axis {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.guide-sketch-chord {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 1.5 2.5;
+}
+
+.guide-sketch .check-edited,
+.guide-lineup-panel .check-edited {
+  stroke-width: 0.9;
+}
+
+.guide-lineup {
+  margin-top: 10px;
+}
+
+.guide-lineup-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.guide-lineup-panel {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.guide-lineup-panel figcaption {
+  padding: 1px 4px 0;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.guide-lineup-panel svg {
+  display: block;
+}
+
+.guide-lineup-panel.is-revealed {
+  box-shadow: 0 0 0 2px var(--blue);
+}
+
+.guide-lineup-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.guide-lineup-answer {
+  font-weight: 600;
+}
+
+/* A check's Help entry in the Help pane ends with its Reading guide link. */
+.help-guide-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .check-panel[hidden] {

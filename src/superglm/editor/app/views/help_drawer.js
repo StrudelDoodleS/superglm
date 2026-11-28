@@ -10,12 +10,19 @@ import {
 } from "./help_content.js";
 
 /**
- * Render the shared editor help catalog into the inspector Help pane.
+ * Render the shared editor help catalog into the inspector Help pane. A check's entry ends with
+ * its Reading guide link, which a click hands to `onGuide` with the check's name.
  *
  * @param {HTMLElement} root
+ * @param {{onGuide?: (check: string) => void}} [options]
  */
-export function renderHelpDrawer(root) {
+export function renderHelpDrawer(root, { onGuide } = {}) {
   root.replaceChildren(...HELP_SECTIONS.map(sectionNode));
+  if (!onGuide) return;
+  root.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("[data-guide-open]") : null;
+    if (link instanceof HTMLElement && link.dataset.guideOpen) onGuide(link.dataset.guideOpen);
+  });
 }
 
 /** @param {import('./help_content.js').HelpSection} section @returns {HTMLElement} */
@@ -35,6 +42,14 @@ function sectionNode(section) {
     term.textContent = entry.shortcut ? `${entry.title} (${entry.shortcut})` : entry.title;
     const description = document.createElement("dd");
     description.textContent = entry.body;
+    if (entry.guide) {
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "help-guide-link";
+      link.dataset.guideOpen = entry.guide;
+      link.textContent = "Reading guide";
+      description.append(" ", link);
+    }
     list.append(term, description);
   }
   for (const item of section.items || []) {

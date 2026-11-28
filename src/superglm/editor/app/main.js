@@ -118,6 +118,8 @@ import {
 } from "./views/feature_list.js";
 import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
+import { guideParameter } from "./views/guide_content.js";
+import { bindReadingGuide, lineupSeed } from "./views/reading_guide.js";
 import {
   bindKnotBar,
   renderKnotBar,
@@ -234,8 +236,31 @@ const checkNodes = Object.freeze({
   split: document.getElementById("checkSplit"),
   legend: document.getElementById("checkLegend"),
   frame: checkFrame,
+  band: document.getElementById("checkBandKey"),
   live: document.getElementById("checkReadoutLive")
 });
+// The open graph's reading guide: its kind, the model's second parameter, the edited model's
+// answer, and the lineup's seed for this model; nothing while no graph is drawn large.
+function guideModel() {
+  const state = store.getState();
+  const view = state.view.activeView;
+  if (!isGraphView(view) || checkPanel.hidden) return null;
+  const kind = kindOf(view);
+  const payload = checkPayload(evidenceAt(state, view));
+  const answered = payload?.report === kind && payload.available && payload.models.edited.available;
+  const snapshot = state.remote.snapshot;
+  return {
+    kind,
+    param: guideParameter(snapshot),
+    body: answered ? payload.models.edited : null,
+    seed: lineupSeed(kind, snapshot?.model_revision ?? 0)
+  };
+}
+// The reading guide opens only from its button or a check's Help link (views/reading_guide.js).
+const readingGuide = bindReadingGuide(
+  { button: document.getElementById("checkGuide"), panel: document.getElementById("checkGuidePanel") },
+  { read: guideModel }
+);
 const reportPanel = document.getElementById("reportPanel");
 const reportTitle = document.getElementById("reportTitle");
 const reportStatus = document.getElementById("reportStatus");
@@ -549,7 +574,25 @@ let openHelp = () => inspectorToggle.click();
 // The inspector sits beside the chart only where a 600px chart, the tool rail,
 // the collapsed feature strip and the inspector all fit.
 const narrowQuery = window.matchMedia("(max-width: 1085px)");
-renderHelpDrawer(helpPane);
+// A check's Help link opens its reading guide on that check, or on the first graph of its kind
+// shown; a graph of inputs none of which is shown opens its choice of inputs instead.
+renderHelpDrawer(helpPane, { onGuide: (kind) => void openGuide(kind) });
+async function openGuide(kind) {
+  const state = store.getState();
+  const view = state.view.activeView;
+  const target = isGraphView(view) && kindOf(view) === kind ? view
+    : isCheckReport(kind) ? kind : selectShownGraphs(state).find((key) => kindOf(key) === kind);
+  if (target === undefined) {
+    await showView("assess");
+    if (!graphAddable(store.getState()) || !selectOfferedGraphs(store.getState()).includes(kind)) return;
+    store.update((next) => withPicker(next, { type: "open" }));
+    store.update((next) => withPicker(next, { type: "pick", kind }));
+    focusGraphPicker(graphPicker);
+    return;
+  }
+  if (target !== view) await showView(target);
+  readingGuide.open(kind);
+}
 const inspector = bindInspector({
   root: inspectorNode,
   toggle: inspectorToggle,
@@ -1389,6 +1432,7 @@ function renderCheckPanel() {
   const activeView = state.view.activeView;
   if (!isGraphView(activeView) || checkPanel.hidden) {
     checkDrawing.close();
+    readingGuide.sync();
     popovers.anchorUpdated();
     return;
   }
@@ -1422,6 +1466,7 @@ function renderCheckPanel() {
     stale: "Check may be stale.",
     error: "Check unavailable."
   });
+  readingGuide.sync();
   popovers.anchorUpdated();
 }
 

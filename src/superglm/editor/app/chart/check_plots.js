@@ -64,7 +64,12 @@ import { niceTicks } from "./fan.js";
  * their indices in it, as the keys step through them. With `columns` the hover reads the mark
  * whose column the pointer is over, by x alone, as a bar is read anywhere along its height.
  * @typedef {{width:number, height:number, layers:Layer[], labels:Label[], marks:Mark[],
- *   zoom?:ZoomFrame|null, fitted?:boolean, steps?:number[], columns?:boolean}} Scene
+ *   zoom?:ZoomFrame|null, fitted?:boolean, steps?:number[], columns?:boolean, band?:BandLabel}} Scene
+ */
+/**
+ * The band's direct label on a large view: its text and the box it sits in, in px, the box's
+ * top left corner first. A thumbnail has none.
+ * @typedef {{x:number, y:number, width:number, height:number, text:string}} BandLabel
  */
 /** @typedef {{width:number, height:number, thumb?:boolean}} Box */
 /**
@@ -146,6 +151,9 @@ const n = (v) => String(Math.round(v * 100) / 100);
 /** @param {Box} box */
 const radius = (box) => (box.thumb ? 1.3 : 3);
 
+/** @param {number} v @param {number} lo @param {number} hi */
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
 /** @param {number} x @param {number} y @param {number} r a point, as two arcs */
 const dot = (x, y, r) => `M ${n(x)} ${n(y)} m ${-r} 0 a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0`;
 
@@ -208,12 +216,82 @@ function emptyParts() {
  * the hover reads the point drawn on top.
  * @param {Box} box @param {Parts} parts @param {Label[]} labels @param {Mark[]} marks
  * @param {ZoomFrame|null} zoom @param {boolean} fitted whether the fit has a series to draw
+ * @param {BandLabel|null} [band] the band's label; a thumbnail has none
  * @returns {Scene}
  */
-function finish(box, parts, labels, marks, zoom, fitted) {
+function finish(box, parts, labels, marks, zoom, fitted, band = null) {
   const layers = ROLES.filter((role) => parts[role].length > 0).map((role) => ({ role, d: parts[role].join(" ") }));
   marks.sort((a, b) => a.x - b.x);
-  return { width: box.width, height: box.height, layers, labels: box.thumb ? [] : labels, marks, zoom, fitted };
+  const scene = { width: box.width, height: box.height, layers, labels: box.thumb ? [] : labels, marks, zoom, fitted };
+  return band ? { ...scene, band } : scene;
+}
+
+/** The band's label on a large view. */
+export const BAND_TEXT = "95% band";
+// The label's box: its height, the room beside its text, a character's width at the label's
+// 12 px, its gap from the band's edge, and its inset from the band's end.
+const BAND_BOX = Object.freeze({ height: 18, pad: 6, char: 6.8, gap: 4, inset: 6 });
+
+/** @param {string} text @returns {number} the width of the label box that holds `text` */
+const bandWidth = (text) => Math.round(text.length * BAND_BOX.char + 2 * BAND_BOX.pad);
+
+/**
+ * `text`'s label box with its top left corner at (x, y).
+ * @param {number} x @param {number} y @param {string} [text] @returns {BandLabel}
+ */
+const placedBand = (x, y, text = BAND_TEXT) => ({ x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, width: bandWidth(text), height: BAND_BOX.height, text });
+
+/**
+ * An edge's y at `x`, by straight lines between its points and level past its ends.
+ * @param {Array<[number, number]>} edge sorted by x @param {number} x @returns {number}
+ */
+function edgeAt(edge, x) {
+  if (x <= edge[0][0]) return edge[0][1];
+  for (let i = 1; i < edge.length; i++) {
+    const [x1, y1] = edge[i];
+    if (x > x1) continue;
+    const [x0, y0] = edge[i - 1];
+    return x1 > x0 ? y0 + ((y1 - y0) * (x - x0)) / (x1 - x0) : y1;
+  }
+  return edge[edge.length - 1][1];
+}
+
+/**
+ * The band's label, beside it at the end of the plot where the visible band is widest: above
+ * its upper edge or below its lower one at either end, whichever box covers the fewest marks
+ * (ties in that order), and inside the band at its widest end where no box fits in the plot.
+ * The edges are in px, low x first; a band too short for the box has no label.
+ * @param {Rect} rect @param {Array<[number, number]>} upper @param {Array<[number, number]>} lower
+ * @param {Mark[]} marks @returns {BandLabel|null}
+ */
+export function bandLabel(rect, upper, lower, marks) {
+  /** @param {Array<[number, number]>} edge @returns {Array<[number, number]>} */
+  const shown = (edge) => edge.filter(([x]) => Number.isFinite(x) && x >= rect.left - 1e-6 && x <= rect.right + 1e-6)
+    .map(([x, y]) => /** @type {[number, number]} */ ([x, clamp(y, rect.top, rect.bottom)])).sort((a, b) => a[0] - b[0]);
+  const [top, foot] = [shown(upper), shown(lower)];
+  if (top.length === 0 || foot.length === 0) return null;
+  const { height, gap, inset } = BAND_BOX;
+  const width = bandWidth(BAND_TEXT);
+  const from = Math.max(top[0][0], foot[0][0]);
+  const to = Math.min(top[top.length - 1][0], foot[foot.length - 1][0]);
+  if (to - from < width + 2 * inset) return null;
+  const spread = (/** @type {number} */ x) => edgeAt(foot, x) - edgeAt(top, x);
+  const starts = spread(to) > spread(from) ? [to - inset - width, from + inset] : [from + inset, to - inset - width];
+  /** @param {Array<[number, number]>} edge @param {number} x @returns {number[]} the edge's y over the box at x */
+  const over = (edge, x) => [edgeAt(edge, x), edgeAt(edge, x + width), ...edge.filter(([ex]) => ex > x && ex < x + width).map(([, y]) => y)];
+  const beside = starts.flatMap((x) => [{ x, y: Math.min(...over(top, x)) - gap - height }, { x, y: Math.max(...over(foot, x)) + gap }]);
+  const middle = starts[0] + width / 2;
+  const inside = { x: starts[0], y: clamp((edgeAt(top, middle) + edgeAt(foot, middle) - height) / 2, rect.top, rect.bottom - height) };
+  const covered = (/** @type {{x: number, y: number}} */ box) => marks.reduce((count, mark) => count
+    + (mark.x >= box.x - gap && mark.x <= box.x + width + gap && mark.y >= box.y - gap && mark.y <= box.y + height + gap ? 1 : 0), 0);
+  let best = inside;
+  let fewest = Infinity;
+  for (const box of beside) {
+    if (box.y < rect.top || box.y + height > rect.bottom) continue;
+    const count = covered(box);
+    if (count < fewest) [best, fewest] = [box, count];
+  }
+  return placedBand(best.x, best.y);
 }
 
 /**
@@ -428,10 +506,8 @@ function qqScene(editedBody, originalBody, box, { highlight, domain: asked }) {
   const edgeY = (/** @type {number} */ v) => (v === Infinity ? rect.top : v === -Infinity ? rect.bottom : sy(v));
   /** @type {(bound: Array<number|null>, open: (v: number|null) => number) => (i: number) => [number, number]} */
   const along = (bound, open) => (i) => [sx(edited.theoretical[i]), edgeY(open(bound[i]))];
-  const band = clipPolygon([
-    ...shown.map(along(edited.band_upper, openAbove)),
-    ...[...shown].reverse().map(along(edited.band_lower, openBelow))
-  ], rect);
+  const [upper, lower] = [shown.map(along(edited.band_upper, openAbove)), shown.map(along(edited.band_lower, openBelow))];
+  const band = clipPolygon([...upper, ...[...lower].reverse()], rect);
   if (band.length > 0) parts.band.push(`${polyline(band)} Z`);
   const diagonal = clipPolyline([[sx(lo), sy(lo)], [sx(hi), sy(hi)]], rect);
   if (diagonal) parts.reference.push(diagonal);
@@ -464,7 +540,8 @@ function qqScene(editedBody, originalBody, box, { highlight, domain: asked }) {
     frame(parts, labels, rect, xs.map((v, i) => [sx(v), xText[i]]), ys.map((v, i) => [sy(v), yText[i]]),
       { x: "Expected residual", y: "Observed residual", xGrid: true });
   }
-  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain), shownOriginal.length > 0);
+  const label = box.thumb ? null : bandLabel(rect, upper, lower, marks);
+  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain), shownOriginal.length > 0, label);
 }
 
 /**
@@ -541,7 +618,9 @@ function pitScene(editedBody, originalBody, box, { highlight, domain: asked }) {
     frame(parts, labels, rect, xs.map((v, i) => [sx(v), xText[i]]), ys.map((v, i) => [sy(v), yText[i]]),
       { x: "Cumulative probability", y: "Count over expected", xGrid: false });
   }
-  return { ...finish(box, parts, labels, marks, zoomFrame(rect, base, domain), original !== null && original.counts.length > 0), columns: true };
+  const label = box.thumb || bandTop > bandFoot ? null
+    : bandLabel(rect, [[rect.left, bandTop], [rect.right, bandTop]], [[rect.left, bandFoot], [rect.right, bandFoot]], marks);
+  return { ...finish(box, parts, labels, marks, zoomFrame(rect, base, domain), original !== null && original.counts.length > 0, label), columns: true };
 }
 
 /** @param {AETable} table @param {number} i */
@@ -748,10 +827,9 @@ function calibrationScene(editedBody, originalBody, box, { highlight, domain: as
   const indices = [...q.p.keys()];
   // An open edge is drawn at the plot's boundary: above at the top, below at the foot.
   const edgeY = (/** @type {number} */ v) => (v === Infinity ? rect.top : y(Math.max(v, 0)));
-  const band = clipPolygon([
-    ...indices.map((i) => /** @type {[number, number]} */ ([xAt(i), edgeY(bandUpper[i])])),
-    ...[...indices].reverse().map((i) => /** @type {[number, number]} */ ([xAt(i), edgeY(bandLower[i])]))
-  ], rect);
+  const upper = indices.map((i) => /** @type {[number, number]} */ ([xAt(i), edgeY(bandUpper[i])]));
+  const lower = indices.map((i) => /** @type {[number, number]} */ ([xAt(i), edgeY(bandLower[i])]));
+  const band = clipPolygon([...upper, ...[...lower].reverse()], rect);
   if (band.length > 0) parts.band.push(`${polyline(band)} Z`);
   // The shares' own part of the plot, above the zero row: the reference and a zoom's gestures
   // read it, so neither reaches into the row.
@@ -797,7 +875,8 @@ function calibrationScene(editedBody, originalBody, box, { highlight, domain: as
       { x: "Predicted quantile", y: "Share of rows above", xGrid: false });
   }
   const fitted = original !== null && original.quantiles.realised_exceedance.some((v) => v >= 0);
-  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain, [shareFoot, rect.top]), fitted);
+  const label = box.thumb ? null : bandLabel(rect, upper, lower, marks);
+  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain, [shareFoot, rect.top]), fitted, label);
 }
 
 
@@ -873,6 +952,7 @@ function momentDomains(panels) {
  * @param {Parts} parts @param {Mark[]} marks @param {Rect} rect @param {[number, number]} domain
  * @param {ResidualPanel} panel @param {ResidualPanel|null} original @param {{moment: ResidualMoment, name: string, reference: number}} row
  * @param {Box} box @param {boolean} highlight
+ * @returns {{upper: Array<[number, number]>, lower: Array<[number, number]>}} the band's edges, in px
  */
 function momentRow(parts, marks, rect, domain, panel, original, row, box, highlight) {
   const sy = linear(domain[0], domain[1], rect.bottom, rect.top);
@@ -885,6 +965,8 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
   // Each run of bins with a band is one stepped polygon: along its upper edges, back along its lower.
   /** @type {Array<{left: number, right: number, top: number, foot: number}>} */
   let run = [];
+  /** @type {{upper: Array<[number, number]>, lower: Array<[number, number]>}} */
+  const edges = { upper: [], lower: [] };
   const close = () => {
     if (run.length === 0) return;
     const upper = run.flatMap((step) => [`H ${n(step.left)}`, `V ${n(step.top)}`, `H ${n(step.right)}`]).join(" ");
@@ -899,6 +981,8 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
       continue;
     }
     run.push({ left: rect.left + i * slot, right: rect.left + (i + 1) * slot, top: sy(band[1]), foot: sy(band[0]) });
+    edges.upper.push([run[run.length - 1].left, sy(band[1])], [run[run.length - 1].right, sy(band[1])]);
+    edges.lower.push([run[run.length - 1].left, sy(band[0])], [run[run.length - 1].right, sy(band[0])]);
   }
   close();
   if (original) {
@@ -918,6 +1002,7 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
     const rows = row.moment === "mean" ? ` · ${fmtCount(panel.n[i])} rows` : "";
     marks.push({ x, y, text: `${panel.name} ${binText(panel, i)} · ${row.name === "Mean" ? "mean" : row.name === "SD" ? "SD" : "skewness"} ${fmt(v)}${against}${rows}` });
   }
+  return edges;
 }
 
 /**
@@ -958,6 +1043,8 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
   const plotH = Math.max(RESIDUAL_PLOT_MIN, fill);
   const blockH = blockFixed + 3 * plotH;
   const height = Math.max(box.height, outer.top + blocks * blockH + PANEL_GAP.row * (blocks - 1) + AE_FOOT);
+  /** @type {BandLabel|null} */
+  let label = null;
   for (const [p, panel] of panels.entries()) {
     const fit = original?.panels[p] ?? null;
     const left = outer.left + (p % cols) * (colW + PANEL_GAP.col);
@@ -973,7 +1060,9 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
         parts.grid.push(hline(rect.left, rect.right, sy(ticks[i])));
         if (p % cols === 0) labels.push({ x: rect.left - 6, y: sy(ticks[i]) + 4, text, anchor: "end" });
       }
-      momentRow(parts, marks, rect, domains[row.moment], panel, fit, row, box, highlight);
+      const edges = momentRow(parts, marks, rect, domains[row.moment], panel, fit, row, box, highlight);
+      // The first panel's Mean row carries the band's label.
+      if (p === 0 && r === 0) label = bandLabel(rect, edges.upper, edges.lower, marks);
       if (r < MOMENT_ROWS.length - 1) continue;
       const k = panel.n.length;
       const slot = colW / Math.max(1, k);
@@ -990,7 +1079,7 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  return { ...finish({ ...box, height }, parts, labels, marks, null, fitted), steps };
+  return { ...finish({ ...box, height }, parts, labels, marks, null, fitted, label), steps };
 }
 
 /**
@@ -1092,7 +1181,10 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
     parts.reference.push(hline(bar0 - 3, bar0 + MAP_BAR + 3, zy(z)));
     labels.push({ x: bar0 + MAP_BAR + 6, y: zy(z) + 4, text: z > 0 ? `+${fmt(z)}` : z < 0 ? fmt(z) : "0", anchor: "start" });
   }
-  labels.push({ x: bar0 - 4, y: rect.top - 14, text: banded ? `95% band ±${fmt(zBand)}` : "z", anchor: "start", axis: true });
+  // The colour bar's title is the band's label, and names its edge.
+  const barText = `${BAND_TEXT} ±${fmt(zBand)}`;
+  const label = banded ? placedBand(Math.min(bar0 - 4, box.width - 4 - bandWidth(barText)), rect.top - 14 - BAND_BOX.height + 5, barText) : null;
+  if (!banded) labels.push({ x: bar0 - 4, y: rect.top - 14, text: "z", anchor: "start", axis: true });
   // The groups along each axis: a numeric axis's edges at the cells' sides, levels at their middles.
   const xEvery = Math.max(1, Math.ceil(56 / cw));
   for (let i = 0; i <= nx; i++) {
@@ -1117,7 +1209,7 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  return { ...finish(box, parts, labels, marks, null, false), steps };
+  return { ...finish(box, parts, labels, marks, null, false, label), steps };
 }
 
 // A worm plot's panels: at most this many across, the least plot height, and the room for the
@@ -1139,6 +1231,7 @@ const wormOutside = (panel, i) => panel.deviation[i] < openBelow(panel.band_lowe
  * @param {Parts} parts @param {Mark[]} marks @param {Rect} rect @param {Domain} domain
  * @param {WormPanel} panel @param {WormPanel|null} original @param {string} input @param {Box} box
  * @param {boolean} highlight
+ * @returns {{upper: Array<[number, number]>, lower: Array<[number, number]>}} the band's edges, in px
  */
 function wormPanel(parts, marks, rect, domain, panel, original, input, box, highlight) {
   const [x0, x1] = /** @type {[number, number]} */ (domain.x);
@@ -1147,10 +1240,9 @@ function wormPanel(parts, marks, rect, domain, panel, original, input, box, high
   const r = radius(box);
   const edgeY = (/** @type {number} */ v) => (v === Infinity ? rect.top : v === -Infinity ? rect.bottom : sy(v));
   const order = panel.z.map((_, i) => i).sort((a, b) => panel.z[a] - panel.z[b]);
-  const band = clipPolygon([
-    ...order.map((i) => /** @type {[number, number]} */ ([sx(panel.z[i]), edgeY(openAbove(panel.band_upper[i]))])),
-    ...[...order].reverse().map((i) => /** @type {[number, number]} */ ([sx(panel.z[i]), edgeY(openBelow(panel.band_lower[i]))])),
-  ], rect);
+  const upper = order.map((i) => /** @type {[number, number]} */ ([sx(panel.z[i]), edgeY(openAbove(panel.band_upper[i]))]));
+  const lower = order.map((i) => /** @type {[number, number]} */ ([sx(panel.z[i]), edgeY(openBelow(panel.band_lower[i]))]));
+  const band = clipPolygon([...upper, ...[...lower].reverse()], rect);
   if (band.length > 0) parts.band.push(`${polyline(band)} Z`);
   if (between(...domain.y)(0)) parts.reference.push(hline(rect.left, rect.right, sy(0)));
   if (original) {
@@ -1170,6 +1262,7 @@ function wormPanel(parts, marks, rect, domain, panel, original, input, box, high
         + ` · band ${edgeText(openBelow(panel.band_lower[i]))} to ${edgeText(openAbove(panel.band_upper[i]))}`,
     });
   }
+  return { upper, lower };
 }
 
 /** The Q-statistics table's columns: its heading, and each row's value. */
@@ -1229,6 +1322,8 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   const panelsBottom = outer.top + rows * cellH + PANEL_GAP.row * (rows - 1);
   const height = Math.max(box.height, panelsBottom + table + AE_FOOT);
   const yTicks = niceTicks(domain.y[0], domain.y[1], 4);
+  /** @type {BandLabel|null} */
+  let label = null;
   const xTicks = niceTicks(...(/** @type {[number, number]} */ (domain.x)), 4);
   for (const [p, panel] of panels.entries()) {
     const left = outer.left + (p % cols) * (cellW + PANEL_GAP.col);
@@ -1242,7 +1337,9 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
     }
     for (const [i, text] of tickTexts(xTicks).entries()) labels.push({ x: sx(xTicks[i]), y: rect.bottom + 16, text, anchor: "middle" });
     labels.push({ x: rect.left, y: rect.top - 8, text: `${readoutName(panel.label)} · ${fmtCount(panel.n)} rows`, anchor: "start", axis: true });
-    wormPanel(parts, marks, rect, domain, panel, fits[p], edited.input, box, highlight);
+    const edges = wormPanel(parts, marks, rect, domain, panel, fits[p], edited.input, box, highlight);
+    // The first panel carries the band's label.
+    if (p === 0) label = bandLabel(rect, edges.upper, edges.lower, marks);
   }
   labels.push({ x: 8, y: MARGIN.top - 14, text: `Deviation by group of ${edited.input}`, anchor: "start", axis: true });
   // The Q-statistics table, a row per group under a heading row.
@@ -1260,7 +1357,7 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  return { ...finish({ ...box, height }, parts, labels, marks, null, fitted), steps };
+  return { ...finish({ ...box, height }, parts, labels, marks, null, fitted, label), steps };
 }
 
 /** The graphs a large view zooms and pans; the others are drawn whole, with no zoom frame. */
@@ -1288,9 +1385,22 @@ export function checkScene(report, payload, box, options) {
     { highlight: options.highlight, domain: options.domain ?? null });
 }
 
+// The band label's text sits this far above its box's foot.
+const BAND_BASELINE = 5;
+
 /**
- * A scene as SVG markup: a path per layer, its labels, and an empty, hidden readout group the
- * view writes into on hover.
+ * The band label's group, whose Help is the band's (`data-help-control="band"`): focusable, so
+ * its popover opens on focus as on hover.
+ * @param {BandLabel} band @returns {string}
+ */
+const bandMarkup = (band) => `<g class="check-band-label" tabindex="0" role="img" aria-label="${escapeHTML(band.text)}"`
+  + ` data-help-control="band"><rect class="check-band-label-box" x="${n(band.x)}" y="${n(band.y)}" width="${n(band.width)}"`
+  + ` height="${n(band.height)}" rx="4"></rect><text class="check-band-label-text" x="${n(band.x + band.width / 2)}"`
+  + ` y="${n(band.y + band.height - BAND_BASELINE)}" text-anchor="middle">${escapeHTML(band.text)}</text></g>`;
+
+/**
+ * A scene as SVG markup: a path per layer, its labels, the band's label, and an empty, hidden
+ * readout group the view writes into on hover.
  * @param {Scene} scene @returns {string}
  */
 export function sceneMarkup(scene) {
@@ -1300,7 +1410,7 @@ export function sceneMarkup(scene) {
   const w = n(scene.width);
   const h = n(scene.height);
   return `<svg class="check-plot" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${paths}${texts}`
-    + `<g class="check-readout" hidden></g></svg>`;
+    + `${scene.band ? bandMarkup(scene.band) : ""}<g class="check-readout" hidden></g></svg>`;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -1311,10 +1421,47 @@ const setAttr = (node, name, value) => {
 };
 
 /**
+ * Write the band's label into `group`, made with its box and text when null, before `readout`;
+ * no label removes the group.
+ * @param {Element} svg @param {Element|null} group @param {BandLabel|null} band @param {Element|null} readout
+ */
+function patchBand(svg, group, band, readout) {
+  if (!band) {
+    group?.remove();
+    return;
+  }
+  const doc = svg.ownerDocument;
+  let node = group;
+  if (!node) {
+    node = svg.insertBefore(doc.createElementNS(SVG_NS, "g"), readout);
+    for (const [name, value] of [["class", "check-band-label"], ["tabindex", "0"], ["role", "img"], ["data-help-control", "band"]]) {
+      node.setAttribute(name, value);
+    }
+    const box = doc.createElementNS(SVG_NS, "rect");
+    box.setAttribute("class", "check-band-label-box");
+    box.setAttribute("rx", "4");
+    const text = doc.createElementNS(SVG_NS, "text");
+    text.setAttribute("class", "check-band-label-text");
+    text.setAttribute("text-anchor", "middle");
+    node.append(box, text);
+  }
+  const [box, text] = Array.from(node.children);
+  setAttr(node, "aria-label", band.text);
+  setAttr(box, "x", n(band.x));
+  setAttr(box, "y", n(band.y));
+  setAttr(box, "width", n(band.width));
+  setAttr(box, "height", n(band.height));
+  setAttr(text, "x", n(band.x + band.width / 2));
+  setAttr(text, "y", n(band.y + band.height - BAND_BASELINE));
+  if (text.textContent !== band.text) text.textContent = band.text;
+}
+
+/**
  * Write `scene` into `svg`, an svg `sceneMarkup` drew, in place: the svg's size, each layer's
- * role and `d`, and each label's place, anchor and text, reusing the nodes there and adding or
- * removing only as the counts differ, so the browser parses no markup. The readout group and what
- * follows it are left as they are. What it leaves reads as `sceneMarkup(scene)` does.
+ * role and `d`, each label's place, anchor and text, and the band's label, reusing the nodes
+ * there and adding or removing only as the counts differ, so the browser parses no markup. The
+ * readout group and what follows it are left as they are. What it leaves reads as
+ * `sceneMarkup(scene)` does.
  * @param {Element} svg @param {Scene} scene
  */
 export function patchScene(svg, scene) {
@@ -1325,16 +1472,17 @@ export function patchScene(svg, scene) {
   const nodes = Array.from(svg.children);
   const paths = nodes.filter((node) => node.localName === "path");
   const texts = nodes.filter((node) => node.localName === "text");
-  const readout = nodes.find((node) => node.localName === "g") ?? null;
+  const band = nodes.find((node) => node.localName === "g" && node.getAttribute("class") === "check-band-label") ?? null;
+  const readout = nodes.find((node) => node.localName === "g" && node.getAttribute("class") === "check-readout") ?? null;
   const doc = svg.ownerDocument;
   for (const [i, layer] of scene.layers.entries()) {
-    const path = paths[i] ?? svg.insertBefore(doc.createElementNS(SVG_NS, "path"), texts[0] ?? readout);
+    const path = paths[i] ?? svg.insertBefore(doc.createElementNS(SVG_NS, "path"), texts[0] ?? band ?? readout);
     setAttr(path, "class", `check-${layer.role}`);
     setAttr(path, "d", layer.d);
   }
   for (const path of paths.slice(scene.layers.length)) path.remove();
   for (const [i, label] of scene.labels.entries()) {
-    const text = texts[i] ?? svg.insertBefore(doc.createElementNS(SVG_NS, "text"), readout);
+    const text = texts[i] ?? svg.insertBefore(doc.createElementNS(SVG_NS, "text"), band ?? readout);
     setAttr(text, "class", label.axis ? "check-title" : "check-tick");
     setAttr(text, "x", n(label.x));
     setAttr(text, "y", n(label.y));
@@ -1342,6 +1490,7 @@ export function patchScene(svg, scene) {
     if (text.textContent !== label.text) text.textContent = label.text;
   }
   for (const text of texts.slice(scene.labels.length)) text.remove();
+  patchBand(svg, band, scene.band ?? null, readout);
 }
 
 /**

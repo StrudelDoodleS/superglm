@@ -132,12 +132,14 @@ const SHARED_ENDING = "Orange marks a check with something outside its band. Che
   + "Click the chart and the wheel zooms it; click outside and the wheel scrolls the page. Ctrl or Cmd with the wheel, "
   + "or a pinch, zooms at any time. Shift and drag: zoom to a box. Drag: pan. Double-click or Home: reset.";
 
+const GUIDE_ENDING = "Reading guide shows each shape the plot can take and what it says about the model.";
+
 /** A check's or a control's Help entry, as the Help pane shows it. */
 const helpEntry = (id) => CHECK_HELP[id] ?? CONTROL_HELP[id];
 const helpText = (id) => `${helpEntry(id).title} ${helpEntry(id).body}`;
 
 test("Help for every check is in neutral words", () => {
-  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "compare_original", "highlight_outside"]) {
+  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "compare_original", "highlight_outside", "band", "reading_guide"]) {
     assert.deepEqual(neutralCopy(helpText(id)), [], id);
   }
 });
@@ -164,15 +166,21 @@ test("each check has its Help entry ending the same way, and each switch its own
     check_calibration: "Quantile calibration", compare_original: "Compare with the fit",
     highlight_outside: "Highlight outside the band" };
   for (const [id, body] of Object.entries(bodies)) {
-    const ending = id in CONTROL_HELP ? "" : ` ${SHARED_ENDING}`;
-    assert.deepEqual({ ...helpEntry(id) }, { title: titles[id], body: `${body}${ending}` }, id);
+    const check = !(id in CONTROL_HELP);
+    // A check's entry ends with its Reading guide: a sentence here, a link in the Help pane.
+    const ending = check ? ` ${SHARED_ENDING} ${GUIDE_ENDING}` : "";
+    assert.deepEqual({ ...helpEntry(id) }, { title: titles[id], body: `${body}${ending}`, ...(check ? { guide: id } : {}) }, id);
+  }
+  for (const id of ["check_residuals", "check_residual_map", "check_worm"]) {
+    assert.ok(CHECK_HELP[id].body.endsWith(GUIDE_ENDING), id);
+    assert.equal(CHECK_HELP[id].guide, id);
   }
   // Each Help title is the entry's list label.
   for (const entry of ASSESS_GROUPS.slice(1).flatMap((group) => group.entries)) assert.equal(CHECK_HELP[entry.id].title, entry.label);
   const section = HELP_SECTIONS.find((s) => s.title === "Checks");
   assert.deepEqual(section?.keys,
     ["check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals", "check_residual_map", "check_worm",
-      "compare_original", "highlight_outside"]);
+      "compare_original", "highlight_outside", "band", "reading_guide"]);
   assert.deepEqual(neutralCopy(JSON.stringify(section)), []);
 });
 

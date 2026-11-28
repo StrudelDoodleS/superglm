@@ -284,6 +284,8 @@ const SVG_TEXT_ON_GROUND = {
   "dist-muted": ["--surface"],
   "dist-readout": ["--surface"],
   "dist-pill-label": ["--text"],
+  // A check's band label, in its own box on --surface over the plot.
+  "check-band-label-text": ["--surface"],
 };
 
 test("every SVG text fill keeps 4.5:1 on the ground it is drawn on, in both themes", () => {

@@ -793,7 +793,13 @@
                 <path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13M10.5 11v5.5M13.5 11v5.5"></path>
               </svg>
             </button>
-            <span id="checkGuideSlot" class="check-guide-slot" data-guide-slot></span>
+            <button id="checkGuide" class="assess-compare check-guide-button" type="button" aria-pressed="false"
+              aria-controls="checkGuidePanel" data-help-control="reading_guide" hidden>
+              <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 5.5c2.7-1 5.3-1 8 .7 2.7-1.7 5.3-1.7 8-.7V19c-2.7-1-5.3-1-8 .7-2.7-1.7-5.3-1.7-8-.7Z"></path>
+                <path d="M12 6.2v13.5"></path>
+              </svg>Reading guide
+            </button>
             <button id="checkCompare" class="assess-compare" type="button" role="switch"
               aria-checked="false" aria-disabled="true" data-help-control="compare_original"
               data-popover-title="Compare with the fit"
@@ -825,6 +831,8 @@
           </div>
         </div>
         <div id="checkFrame" class="check-frame" aria-busy="true" data-freshness="idle"></div>
+        <div id="checkBandKey" class="check-legend check-band-key" hidden></div>
+        <aside id="checkGuidePanel" class="reading-guide" aria-labelledby="readingGuideTitle" hidden></aside>
         <p id="checkReadoutLive" class="check-readout-live" aria-live="polite"></p>
       </section>
       <section id="reportPanel" class="report-panel" hidden>
