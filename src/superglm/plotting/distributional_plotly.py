@@ -659,7 +659,7 @@ def plotly_binned_2d(payload: Any) -> go.Figure:
     y_hover = "%{y:.4g}" if payload.y_levels is None else "%{y}"
     fig = go.Figure(
         go.Heatmap(
-            # An axis by level is drawn on its levels, which plotly spaces as categories.
+            # An axis by level is drawn on its levels, each a category (below).
             x=_centers(payload.x_edges) if payload.x_levels is None else list(payload.x_levels),
             y=_centers(payload.y_edges) if payload.y_levels is None else list(payload.y_levels),
             z=mean.T,
@@ -674,6 +674,12 @@ def plotly_binned_2d(payload: Any) -> go.Figure:
         )
     )
     _axis_titles(fig, x=payload.covariates[0], y=payload.covariates[1])
+    # Levels that read as numbers (``01`` and ``1``) would share a coordinate on an axis whose
+    # type plotly infers, so an axis by level is set to its categories.
+    if payload.x_levels is not None:
+        fig.update_xaxes(type="category")
+    if payload.y_levels is not None:
+        fig.update_yaxes(type="category")
     return _finalise(
         fig,
         title=f"Mean residual over {payload.covariates[0]} and {payload.covariates[1]}",

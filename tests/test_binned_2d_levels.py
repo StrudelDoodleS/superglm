@@ -141,3 +141,21 @@ def test_an_axis_by_level_draws_in_both_plotting_backends():
 
     (heatmap,) = plotly_binned_2d(payload).data
     assert list(heatmap.y) == ["east", "north", "south"]
+
+
+def test_levels_that_read_as_numbers_are_categories_in_plotly():
+    """Levels ``01``, ``1`` and ``10`` across and ``2``, ``02`` up are each a category of their
+    axis, so ``01`` and ``1`` keep a coordinate each; an inferred axis read them as numbers and
+    drew ``01`` and ``1`` on one coordinate. A numeric axis keeps its inferred type."""
+    pytest.importorskip("plotly")
+    from superglm.plotting.distributional_plotly import plotly_binned_2d
+
+    i = np.arange(ROWS)
+    across = np.array(["01", "1", "10"], dtype=object)[i % 3]
+    up = np.array(["2", "02"], dtype=object)[i % 2]
+    payload = binned_check_2d(_dyadic_residuals(), across, up, names=("code", "band"))
+    layout = plotly_binned_2d(payload).layout
+    assert layout.xaxis.type == "category" and layout.yaxis.type == "category"
+    x, _ = _axes()
+    numeric = plotly_binned_2d(binned_check_2d(_dyadic_residuals(), x, up, names=("x", "band")))
+    assert numeric.layout.xaxis.type is None and numeric.layout.yaxis.type == "category"
