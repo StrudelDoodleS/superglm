@@ -433,14 +433,21 @@ def plot_binned(payload: BinnedCheck, *, fig: Figure | None = None) -> Figure:
         return _finish(fig, axes)
 
 
+def _grid_edges(edges: Any, levels: Sequence[str] | None) -> NDArray[np.float64]:
+    """An axis's cell edges: its bin edges, or for an axis by level, unit cells about ``0..L-1``."""
+    if levels is not None:
+        return np.arange(len(levels) + 1, dtype=np.float64) - 0.5
+    return np.asarray(edges, dtype=np.float64)
+
+
 def plot_binned_2d(payload: BinnedCheck2D, *, ax: Axes | None = None) -> Figure:
     """Draw the binned mean residual over two covariates, centred at zero."""
     mean = np.asarray(payload.mean, dtype=np.float64)
     counts = np.asarray(payload.count)
     finite = np.abs(mean[np.isfinite(mean)])
     limit = float(finite.max()) if finite.size and finite.max() > 0.0 else 1.0
-    x_edges = np.asarray(payload.x_edges, dtype=np.float64)
-    y_edges = np.asarray(payload.y_edges, dtype=np.float64)
+    x_edges = _grid_edges(payload.x_edges, payload.x_levels)
+    y_edges = _grid_edges(payload.y_edges, payload.y_levels)
     with matplotlib_context():
         fig, ax = _single_panel(ax)
         mesh = ax.pcolormesh(
@@ -457,6 +464,9 @@ def plot_binned_2d(payload: BinnedCheck2D, *, ax: Axes | None = None) -> Figure:
             for j, y_value in enumerate(y_centers):
                 if counts[i, j] > 0:
                     _label(ax, x_value, y_value, str(int(counts[i, j])), ha="center", va="center")
+        _level_ticks(ax, x_centers, payload.x_levels)
+        if payload.y_levels is not None:
+            ax.set_yticks(y_centers, [str(level) for level in payload.y_levels])
         fig.colorbar(mesh, ax=ax, label="mean quantile residual")
         ax.set_title(f"mean residual by {payload.covariates[0]} and {payload.covariates[1]}")
         ax.set_xlabel(payload.covariates[0])

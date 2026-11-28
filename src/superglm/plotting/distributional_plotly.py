@@ -655,17 +655,20 @@ def plotly_binned_2d(payload: Any) -> go.Figure:
     """The signed mean residual over a grid of two covariates, centred at zero."""
     mean = np.asarray(payload.mean, dtype=np.float64)
     count = np.asarray(payload.count, dtype=np.float64)
+    x_hover = "%{x:.4g}" if payload.x_levels is None else "%{x}"
+    y_hover = "%{y:.4g}" if payload.y_levels is None else "%{y}"
     fig = go.Figure(
         go.Heatmap(
-            x=_centers(payload.x_edges),
-            y=_centers(payload.y_edges),
+            # An axis by level is drawn on its levels, which plotly spaces as categories.
+            x=_centers(payload.x_edges) if payload.x_levels is None else list(payload.x_levels),
+            y=_centers(payload.y_edges) if payload.y_levels is None else list(payload.y_levels),
             z=mean.T,
             customdata=count.T,
             zmid=0.0,
             colorscale=_DIVERGING_SCALE,
             colorbar=dict(title=dict(text="mean", font=dict(size=LABEL_PT)), thickness=12),
             hovertemplate=(
-                f"{payload.covariates[0]} %{{x:.4g}}<br>{payload.covariates[1]} %{{y:.4g}}"
+                f"{payload.covariates[0]} {x_hover}<br>{payload.covariates[1]} {y_hover}"
                 "<br>mean %{z:.4f}<br>n = %{customdata:,.0f}<extra></extra>"
             ),
         )

@@ -165,13 +165,21 @@ class BinnedCheck:
 
 @dataclass(frozen=True)
 class BinnedCheck2D:
-    """The binned mean residual over a grid of two covariates, with cell counts."""
+    """The binned mean residual over a grid of two covariates, with cell counts.
+
+    Each axis is numeric, with its bin edges in ``x_edges`` or ``y_edges`` and its levels
+    ``None``, or read by level, with its sorted levels in ``x_levels`` or ``y_levels`` and its
+    edges ``None``. Row ``i`` and column ``j`` of ``mean`` and ``count`` are the ``i``-th bin of
+    the first covariate and the ``j``-th of the second.
+    """
 
     covariates: tuple[str, str]
-    x_edges: NDArray[np.float64]
-    y_edges: NDArray[np.float64]
+    x_edges: NDArray[np.float64] | None
+    y_edges: NDArray[np.float64] | None
     mean: NDArray[np.float64]
     count: NDArray[np.int64]
+    x_levels: tuple[str, ...] | None = None
+    y_levels: tuple[str, ...] | None = None
     kind: str = "binned2d"
     schema_version: int = SCHEMA_VERSION
 
@@ -180,10 +188,12 @@ class BinnedCheck2D:
             "kind": self.kind,
             "schema_version": int(self.schema_version),
             "covariates": [str(name) for name in self.covariates],
-            "x_edges": _json_vector(self.x_edges),
-            "y_edges": _json_vector(self.y_edges),
+            "x_edges": None if self.x_edges is None else _json_vector(self.x_edges),
+            "y_edges": None if self.y_edges is None else _json_vector(self.y_edges),
             "mean": _json_matrix(self.mean),
             "count": _json_matrix(self.count),
+            "x_levels": None if self.x_levels is None else [str(level) for level in self.x_levels],
+            "y_levels": None if self.y_levels is None else [str(level) for level in self.y_levels],
         }
 
 
@@ -270,6 +280,21 @@ def binned_check(
     )
 
 
+def _cell_means(
+    values: NDArray[np.float64], x_bins: _Binning, y_bins: _Binning
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """The mean of ``values`` and their count in each cell of the two binnings' grid, a cell no
+    value falls into ``nan`` beside a zero count; both ``(x groups, y groups)``."""
+    cells = x_bins.codes * y_bins.n_groups + y_bins.codes
+    size = x_bins.n_groups * y_bins.n_groups
+    count = np.bincount(cells, minlength=size).astype(np.int64)
+    total = np.bincount(cells, weights=values, minlength=size)
+    mean = np.full(size, np.nan)
+    np.divide(total, count, out=mean, where=count > 0)
+    shape = (x_bins.n_groups, y_bins.n_groups)
+    return mean.reshape(shape), count.reshape(shape)
+
+
 def binned_check_2d(
     residuals: ResidualSet,
     x: NDArray,
@@ -278,35 +303,27 @@ def binned_check_2d(
     names: tuple[str, str],
     n_bins: tuple[int, int] = (12, 12),
 ) -> BinnedCheck2D:
-    """Return the mean residual and the row count over a grid of two numeric covariates.
+    """Return the mean residual and the row count over a grid of two covariates.
 
-    Both axes are cut into equal-count bins, so the grid is dense where the data
-    are.  A cell no row falls into reports a ``nan`` mean beside a zero count
-    rather than a zero, which on a heatmap would read as a well-fitting cell.
+    A numeric axis is cut into equal-count bins, so the grid is dense where the
+    data are; any other axis has one bin per level, sorted as ``binned_check``
+    sorts them, and its ``n_bins`` entry is not read. A cell no row falls into
+    reports a ``nan`` mean beside a zero count rather than a zero, which on a
+    heatmap would read as a well-fitting cell.
     """
     x_count, y_count = (int(value) for value in n_bins)
     values, x_values, y_values = _replicated(residuals, (x, y_cov))
     x_bins = _covariate_bins(x_values, x_count, name="x")
     y_bins = _covariate_bins(y_values, y_count, name="y_cov")
-    if x_bins.edges is None:
-        raise ValueError("a two-dimensional binned check needs a numeric x covariate")
-    if y_bins.edges is None:
-        raise ValueError("a two-dimensional binned check needs a numeric y_cov covariate")
-
-    cells = x_bins.codes * y_bins.n_groups + y_bins.codes
-    size = x_bins.n_groups * y_bins.n_groups
-    count = np.bincount(cells, minlength=size).astype(np.int64)
-    total = np.bincount(cells, weights=values, minlength=size)
-    mean = np.full(size, np.nan)
-    np.divide(total, count, out=mean, where=count > 0)
-
-    shape = (x_bins.n_groups, y_bins.n_groups)
+    mean, count = _cell_means(values, x_bins, y_bins)
     return BinnedCheck2D(
         covariates=(str(names[0]), str(names[1])),
-        x_edges=readonly(x_bins.edges),
-        y_edges=readonly(y_bins.edges),
-        mean=readonly(mean.reshape(shape)),
-        count=readonly(count.reshape(shape)),
+        x_edges=None if x_bins.edges is None else readonly(x_bins.edges),
+        y_edges=None if y_bins.edges is None else readonly(y_bins.edges),
+        mean=readonly(mean),
+        count=readonly(count),
+        x_levels=x_bins.levels,
+        y_levels=y_bins.levels,
     )
 
 
