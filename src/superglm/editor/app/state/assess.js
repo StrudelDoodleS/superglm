@@ -144,6 +144,20 @@ export function assessGroups(choice, offered, inputs) {
 }
 
 /**
+ * The graph a check's Help link opens its reading guide on: the one on screen where it is of
+ * `kind`, or else the first of `kind` shown, a default the choice hides or the model does not
+ * offer being none; null where no graph of `kind` is shown.
+ * @param {string} view @param {readonly GraphKey[]} shown @param {GraphKind} kind
+ * @returns {GraphKey|null}
+ */
+export function guideView(view, shown, kind) {
+  /** @param {string} key */
+  const ofKind = (key) => parseGraphKey(key)?.kind === kind;
+  if (ofKind(view)) return /** @type {GraphKey} */ (view);
+  return shown.find(ofKind) ?? null;
+}
+
+/**
  * The view to open for a requested one: an unknown view is the Editor, and a
  * window that holds Assess alone opens its overview for the Editor or Explain.
  * @param {string} view

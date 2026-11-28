@@ -264,3 +264,21 @@ def test_a_help_link_for_a_graph_not_added_opens_its_inputs(graph_page):
         )
         assert page.locator("#graphPicker .graph-input-head").all_inner_texts() == ["Input"]
         assert not _guide_open(page)
+
+
+def test_a_help_link_for_a_default_removed_opens_the_choice_where_it_offers_add(graph_page):
+    """The Q-Q plot's Help link, with its card removed, opens the choice at its list, where the
+    Q-Q plot reads Add, and no large view of a graph that is not shown."""
+    with graph_page() as page:
+        _open_overview(page)
+        page.locator('#assessCards [data-card="check_qq"][data-freshness="current"]').wait_for()
+        page.locator('#assessCards [data-card="check_qq"]').hover()
+        page.locator('#assessCards [data-remove="check_qq"]').click()
+        page.locator('#assessCards [data-card="check_qq"]').wait_for(state="detached")
+        _open_help_link(page, "check_qq")
+        page.locator("#graphPicker").wait_for(state="visible")
+        assert page.locator("#graphPicker .graph-input-head").count() == 0
+        row = page.locator('#graphPicker [data-pick-kind="check_qq"]')
+        assert row.locator(".graph-status-add").inner_text() == "Add"
+        assert page.locator("#checkPanel").is_hidden()
+        assert not _guide_open(page)

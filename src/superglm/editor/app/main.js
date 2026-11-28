@@ -23,7 +23,7 @@ import { renderMetricGrid } from "./metrics.js";
 import { renderReport } from "./reports.js";
 import { shapeButtonState, shapeRangeForSelection } from "./shapes.js";
 import { createEditorActions } from "./state/actions.js";
-import { assessEntry, assessGroups, openableView, overviewReports, tabOf } from "./state/assess.js";
+import { assessEntry, assessGroups, guideView, openableView, overviewReports, tabOf } from "./state/assess.js";
 import {
   canAddGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
 } from "./state/graph_choice.js";
@@ -580,14 +580,14 @@ let openHelp = () => inspectorToggle.click();
 // the collapsed feature strip and the inspector all fit.
 const narrowQuery = window.matchMedia("(max-width: 1085px)");
 // A check's Help link opens its reading guide on that check, or on the first graph of its kind
-// shown; a graph of inputs none of which is shown opens its choice of inputs instead.
+// shown; where none is shown, the choice of graphs opens instead, at the graph's inputs, or at
+// its list, where a hidden default offers Add.
 renderHelpDrawer(helpPane, { onGuide: (kind) => void openGuide(kind) });
 async function openGuide(kind) {
   const state = store.getState();
   const view = state.view.activeView;
-  const target = isGraphView(view) && kindOf(view) === kind ? view
-    : isCheckReport(kind) ? kind : selectShownGraphs(state).find((key) => kindOf(key) === kind);
-  if (target === undefined) {
+  const target = guideView(view, selectShownGraphs(state), kind);
+  if (target === null) {
     await showView("assess");
     if (!graphAddable(store.getState()) || !selectOfferedGraphs(store.getState()).includes(kind)) return;
     store.update((next) => withPicker(next, { type: "open" }));

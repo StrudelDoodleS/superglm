@@ -16,6 +16,7 @@ import {
   OVERVIEW_ENTRY,
   OVERVIEW_REPORTS,
   assessEntry,
+  guideView,
   openableView,
   overviewReports,
   tabOf,
@@ -47,6 +48,18 @@ test("each view has its tab, and an unknown or Editor view in an Assess window i
   assert.equal(openableView("cv", { assessWindow: false }), "cv");
   assert.equal(openableView("editor", { assessWindow: true }), "assess");
   assert.equal(openableView("risk", { assessWindow: true }), "assess");
+});
+
+test("a Help link's reading guide opens on a graph of its kind on screen or shown, and else on none", () => {
+  const shown = ["check_pit", "check_residuals", "check_worm:age", "check_worm:region"];
+  // A default the choice hides is not shown, so its guide opens on no graph.
+  assert.equal(guideView("assess", shown, "check_qq"), null);
+  assert.equal(guideView("editor", shown, "check_pit"), "check_pit");
+  assert.equal(guideView("assess", shown, "check_worm"), "check_worm:age");
+  assert.equal(guideView("check_worm:region", shown, "check_worm"), "check_worm:region");
+  // The large view on screen keeps its guide, held or not.
+  assert.equal(guideView("check_qq", shown, "check_qq"), "check_qq");
+  assert.equal(guideView("check_pit", shown, "check_qq"), null);
 });
 
 test("an entry is found by its view, and a view outside Assess has none", () => {
