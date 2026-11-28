@@ -237,22 +237,34 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
 }
 
 /**
- * An added graph's inputs in its large view's header: a select per input, Across and Up for two
- * or Input for one, each listing the model's inputs; a default graph has none. Built when the
- * graph or the inputs change, and its selects then set to the graph's own.
- * @param {HTMLElement} node @param {{kind: GraphKind, inputs: readonly string[]}|null} graph
- * @param {readonly CheckInput[]} options
+ * The markup of an added graph's input selects: a select per input, Across and Up for two or
+ * Input for one, each listing the model's inputs; a default graph has none. A window that may
+ * not change the graphs draws each select disabled.
+ * @param {{kind: GraphKind, inputs: readonly string[]}|null} graph
+ * @param {readonly CheckInput[]} options @param {boolean} editable
+ * @returns {string}
  */
-export function renderGraphInputs(node, graph, options) {
+export function graphInputsMarkup(graph, options, editable) {
   const axes = graph ? graphKind(graph.kind).axes : [];
-  if (node.hidden !== (axes.length === 0)) node.hidden = axes.length === 0;
   const names = options.map((input) => input.name);
   // An input the model lacks stays listed, so the select can show the graph's own.
   const listed = graph ? [...names, ...graph.inputs.filter((name) => !names.includes(name))] : [];
-  const markup = axes.map((axis, slot) => `<label class="check-input">${escapeHTML(axis)} `
-    + `<select data-slot="${slot}" aria-label="${escapeHTML(axis)}">`
+  return axes.map((axis, slot) => `<label class="check-input">${escapeHTML(axis)} `
+    + `<select data-slot="${slot}" aria-label="${escapeHTML(axis)}"${editable ? "" : " disabled"}>`
     + listed.map((name) => `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join("")
     + "</select></label>").join("");
+}
+
+/**
+ * An added graph's inputs in its large view's header (`graphInputsMarkup`). Built when the graph,
+ * the inputs or `editable` change, and its selects then set to the graph's own.
+ * @param {HTMLElement} node @param {{kind: GraphKind, inputs: readonly string[]}|null} graph
+ * @param {readonly CheckInput[]} options @param {boolean} editable
+ */
+export function renderGraphInputs(node, graph, options, editable) {
+  const axes = graph ? graphKind(graph.kind).axes : [];
+  if (node.hidden !== (axes.length === 0)) node.hidden = axes.length === 0;
+  const markup = graphInputsMarkup(graph, options, editable);
   if (DRAWN.get(node) !== markup) {
     node.innerHTML = markup;
     DRAWN.set(node, markup);

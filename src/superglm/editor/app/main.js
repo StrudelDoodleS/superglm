@@ -188,7 +188,7 @@ const notebookHost = globalThis.superglmEditorHost?.kind === "notebook";
 const assessWindowView = notebookHost ? null : readAssessWindow(window.location.search);
 const assessWindow = assessWindowView !== null;
 // Whether this window may change the graphs Assess shows: "+", the list's Add a graph row, the
-// large view's Remove and a card's × all read it. The second window follows the main one's.
+// large view's Remove and input selects and a card's × all read it. The second window follows the main one's.
 const canChangeGraphs = !assessWindow;
 if (assessWindow) {
   document.documentElement.dataset.window = "assess";
@@ -1444,7 +1444,7 @@ function renderCheckPanel() {
   const compare = compareSwitch({ [activeView]: evidence }, shown, state.view.compareOriginal, state.remote.snapshot);
   // An added graph's inputs are selects in the header. Any graph the choice holds can be removed
   // here, an added one whose input the model lacks too; a default the model does not offer cannot.
-  renderGraphInputs(checkInputs, isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null, selectCheckInputs(state));
+  renderGraphInputs(checkInputs, isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null, selectCheckInputs(state), canChangeGraphs);
   const removable = holdsGraph(state.view.graphChoice, activeView) && (isAddedGraphKey(activeView) || held);
   checkRemove.hidden = !removable || !canChangeGraphs;
   renderCompareSwitch(checkCompare, compare);
@@ -2907,6 +2907,11 @@ bindGraphInputs(checkInputs, (selected) => {
   const key = store.getState().view.activeView;
   const graph = isAddedGraphKey(key) ? parseGraphKey(key) : null;
   if (!graph) return;
+  // The selects are disabled where the graphs cannot change; one moved anyway is set back.
+  if (!canChangeGraphs) {
+    renderCheckPanel();
+    return;
+  }
   const inputs = retargetedInputs(graph.inputs, selected);
   const before = store.getState().view.graphChoice;
   // The retarget moves the view with the graph (state/graph_choice.js); showView asks for it.

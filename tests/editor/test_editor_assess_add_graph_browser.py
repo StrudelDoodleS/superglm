@@ -259,7 +259,8 @@ def test_choice_survives_reload(graph_page):
 
 def test_second_window_follows_an_added_graph(graph_page):
     """A second (Assess) window shows a graph added and removed in the first, with no reload,
-    and offers no "+", no "Add a graph" row, no Remove and no remove button on a card."""
+    and offers no "+", no "Add a graph" row, no Remove and no remove button on a card; an added
+    graph's input selects are disabled there, and a change forced past them is set back."""
     with graph_page() as page:
         _open_overview(page)
         _wait_for_defaults(page)
@@ -282,6 +283,17 @@ def test_second_window_follows_an_added_graph(graph_page):
         popup.locator(f'#assessCards [data-card="{MAP}"]').click()
         popup.locator(f'#checkPanel[data-report="{MAP}"]').wait_for(state="visible")
         assert popup.locator("#checkRemove").is_hidden()
+        selects = popup.locator("#checkInputs select")
+        assert selects.count() == 2
+        assert selects.nth(0).is_disabled() and selects.nth(1).is_disabled()
+        forced = selects.nth(0).evaluate(
+            """(select) => {
+                select.value = "g";
+                select.dispatchEvent(new Event("change", { bubbles: true }));
+                return select.value;
+            }"""
+        )
+        assert forced == "x"
         page.keyboard.press("Escape")
         page.locator(f'#assessCards [data-card="{MAP}"]').hover()
         page.locator(f'#assessCards [data-remove="{MAP}"]').click()

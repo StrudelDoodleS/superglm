@@ -7,7 +7,7 @@ import { CHECK_REPORTS } from "../../src/superglm/editor/app/api/contracts.js";
 import {
   CLOSED_PICKER, DEFAULT_GRAPH_CHOICE, chooseGraph, movePicker,
 } from "../../src/superglm/editor/app/state/graph_choice.js";
-import { graphPickerMarkup, pickerModel, retargetedInputs } from "../../src/superglm/editor/app/views/graph_picker.js";
+import { graphInputsMarkup, graphPickerMarkup, pickerModel, retargetedInputs } from "../../src/superglm/editor/app/views/graph_picker.js";
 import { neutralCopy } from "./neutral_copy.js";
 
 const MAP = "check_residual_map";
@@ -79,4 +79,15 @@ test("choosing in one header select the input the other holds swaps the two", ()
   assert.deepEqual(retargetedInputs(["x", "g"], ["z", "g"]), ["z", "g"]);
   assert.deepEqual(retargetedInputs(["x"], ["z"]), ["z"]);
   assert.deepEqual(retargetedInputs(["x", "g"], ["x", "g"]), ["x", "g"]);
+});
+
+test("an added graph's input selects are disabled in a window that may not change the graphs", () => {
+  const graph = { kind: MAP, inputs: ["age", "region"] };
+  const selects = (markup) => markup.match(/<select [^>]*>/g);
+  const editable = selects(graphInputsMarkup(graph, CHECK_INPUTS, true));
+  const watching = selects(graphInputsMarkup(graph, CHECK_INPUTS, false));
+  assert.equal(editable.length, 2);
+  assert.equal(watching.length, 2);
+  assert.ok(editable.every((tag) => !/\bdisabled\b/.test(tag)));
+  assert.ok(watching.every((tag) => /\bdisabled\b/.test(tag)));
 });
