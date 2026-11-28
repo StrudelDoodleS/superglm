@@ -999,6 +999,15 @@ export function createEditorActions({
   }
 
   /**
+   * Ask at once every report and graph the page shows, an added graph's as a default check's: one
+   * the page holds for this model is skipped by its turn.
+   * @returns {void}
+   */
+  function askVisibleReports() {
+    scheduleReports(selectVisibleEvidencePanels(store.getState()).filter(isReportKey), { immediate: true });
+  }
+
+  /**
    * `panel`'s queued turn, queued now when it has none.
    * @param {ReportKey} panel @returns {ReportTurn}
    */
@@ -1141,6 +1150,7 @@ export function createEditorActions({
     refreshEvidence,
     schedulePanelEvidence,
     scheduleReports,
+    askVisibleReports,
     lapseReports,
     retryMutation,
     retryEvidence,

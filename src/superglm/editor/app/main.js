@@ -1071,8 +1071,7 @@ async function refreshSummaryView() {
 // A report the page holds for this model is drawn again from the page; one it
 // lacks, or holds lapsed or failed, is asked of Python.
 function refreshVisibleReports() {
-  const reports = selectVisibleEvidencePanels(store.getState()).filter(isReportName);
-  actions.scheduleReports(reports, { immediate: true });
+  actions.askVisibleReports();
 }
 
 function scheduleVisibleEvidence(
@@ -1326,7 +1325,8 @@ function formatMilliseconds(value) {
   return `${(number / 1000).toFixed(2)} s`;
 }
 
-// The one writer of the view on screen. Leaving the overview closes its choice of graphs.
+// The one writer of the view on screen, beside a retarget, which takes the view of the graph it
+// moves along (state/graph_choice.js). Leaving the overview closes its choice of graphs.
 async function showView(view) {
   const activeView = openableView(view, { assessWindow });
   actions.patchView({ activeView });
@@ -2903,6 +2903,7 @@ bindGraphInputs(checkInputs, (selected) => {
   if (!graph) return;
   const inputs = retargetedInputs(graph.inputs, selected);
   const before = store.getState().view.graphChoice;
+  // The retarget moves the view with the graph (state/graph_choice.js); showView asks for it.
   store.update((state) => withGraphChoice(state, { type: "retarget", key, inputs }));
   if (store.getState().view.graphChoice !== before) void showView(graphKey(graph.kind, inputs));
   else renderCheckPanel();

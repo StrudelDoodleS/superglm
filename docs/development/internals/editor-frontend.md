@@ -90,7 +90,8 @@ debounces evidence per panel, and rejects stale responses. Each report (`validat
 
 `view.activeView` holds the single tagged value for the view on screen (`"editor"`, `"assess"` for
 the Assess overview, a report name, or `"risk"` for Explain), written only by `showView` in
-`main.js`. `state/assess.js` defines `ASSESS_GROUPS`, the table of Assess groups and entries to
+`main.js`, and by a retarget of the graph on screen, which `withGraphChoice` moves with the view in
+one update. `state/assess.js` defines `ASSESS_GROUPS`, the table of Assess groups and entries to
 which later check groups are appended, together with `tabOf`, `assessEntry` and `openableView`.
 `views/window_sync.js` keeps the second Assess window (`?assess=<view>`) in step with the main
 window over a per-port, per-token `BroadcastChannel`, coalescing bursts of updates into one

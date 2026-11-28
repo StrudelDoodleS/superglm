@@ -1519,6 +1519,7 @@ test("action module exposes only the controller factory, paint helper, and exact
 
   assert.deepEqual(Object.keys(actionsModule).sort(), ["createEditorActions", "nextPaint"]);
   assert.deepEqual(Object.keys(actions).sort(), [
+    "askVisibleReports",
     "dismissRecovery",
     "executeStateMutation",
     "executeStructuralMutation",

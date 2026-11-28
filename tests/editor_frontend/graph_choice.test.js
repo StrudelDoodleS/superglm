@@ -27,7 +27,7 @@ import {
 } from "../../src/superglm/editor/app/state/graph_choice.js";
 import { evidenceAt, selectShownGraphs, selectVisibleEvidencePanels } from "../../src/superglm/editor/app/state/selectors.js";
 import {
-  beginEvidence, commitRemote, completeEvidence, createEditorStore, createInitialEditorState, patchView
+  beginEvidence, commitRemote, completeEvidence, createEditorStore, createInitialEditorState, failEvidence, patchView
 } from "../../src/superglm/editor/app/state/store.js";
 import { followGraphChoice } from "../../src/superglm/editor/app/views/window_sync.js";
 import { neutralCopy } from "./neutral_copy.js";
@@ -315,6 +315,57 @@ test("the report queue asks an added graph by its kind and inputs, and skips one
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(sent.length, 1);
   assert.equal(evidenceAt(store.getState(), worm).status, "current");
+});
+
+test("a retarget of the graph on screen moves the view in the same update, and asks the new graph at once", async () => {
+  const sent = [];
+  const client = {
+    postJSON: (_path, body) => { sent.push(body); return new Promise(() => {}); },
+    getState: async () => snapshot(),
+  };
+  const worm = graphKey(WORM, ["region"]);
+  const store = createEditorStore(patchView(withGraphChoice(createInitialEditorState(snapshot()),
+    { type: "add", kind: WORM, inputs: ["region"] }), { activeView: worm }));
+  const actions = createEditorActions({ store, client });
+  // No subscriber ever sees the view on a graph the choice lacks, so nothing sends it to the overview.
+  const views = [];
+  store.subscribe((state) => state.view.activeView, (view) => {
+    const held = store.getState().view.graphChoice.added.some((graph) => graphKey(graph.kind, graph.inputs) === view);
+    views.push([view, held]);
+  });
+  store.update((state) => withGraphChoice(state, { type: "retarget", key: worm, inputs: ["age"] }));
+  const moved = graphKey(WORM, ["age"]);
+  assert.deepEqual(views, [[moved, true]]);
+  // A retarget of a graph not on screen leaves the view where it is.
+  const map = withGraphChoice(store.getState(), { type: "add", kind: MAP, inputs: ["age", "power"] });
+  const elsewhere = withGraphChoice(map, { type: "retarget", key: graphKey(MAP, ["age", "power"]), inputs: ["power", "region"] });
+  assert.equal(elsewhere.view.activeView, moved);
+  // Opening it asks the graph the page now shows.
+  actions.askVisibleReports();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.map((body) => [body.report, body.inputs]), [[WORM, ["age"]]]);
+});
+
+test("an added graph on screen whose last ask failed is asked again at once, as a default check is", async () => {
+  const sent = [];
+  const client = {
+    postJSON: async (_path, body) => {
+      sent.push(body);
+      return { report: body.report, model_revision: 0, request_sequence: body.request_sequence };
+    },
+    getState: async () => snapshot(),
+  };
+  const worm = graphKey(WORM, ["region"]);
+  let state = withGraphChoice(createInitialEditorState(snapshot()), { type: "add", kind: WORM, inputs: ["region"] });
+  for (const key of ["check_qq", worm]) state = failEvidence(beginEvidence(state, key, 0, 1, RETRY), key, 0, 1, "Python was busy.");
+  const store = createEditorStore(state);
+  const actions = createEditorActions({ store, client });
+  for (const view of ["check_qq", worm]) {
+    store.update((next) => patchView(next, { activeView: view }));
+    actions.askVisibleReports();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(sent.map((body) => body.report), ["check_qq", WORM]);
 });
 
 test("another window's choice is followed through the storage event on its key alone", () => {

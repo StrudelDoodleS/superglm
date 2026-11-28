@@ -292,7 +292,8 @@ def test_second_window_follows_an_added_graph(graph_page):
 
 def test_retarget_changes_the_pair_in_place(graph_page):
     """Across and Up in an added map's header point it at other inputs, in its place in the
-    list; choosing the other's input swaps them. A hover over a cell reads its readout."""
+    list; choosing the other's input swaps them, with its reading guide still open. A hover
+    over a cell reads its readout."""
     with graph_page() as page:
         _open_choice(page)
         _add(page, "check_residual_map", "x", "g")
@@ -310,9 +311,12 @@ def test_retarget_changes_the_pair_in_place(graph_page):
         readout.wait_for(state="visible")
         text = readout.text_content()
         assert " · mean " in text and " rows · z " in text, text
+        page.locator("#checkGuide").click()
+        page.locator("#checkGuidePanel").wait_for(state="visible")
         selects.nth(0).select_option("g")
         swapped = "check_residual_map:g|x"
         page.locator(f'#checkPanel[data-report="{swapped}"]').wait_for(state="visible")
+        assert page.locator("#checkGuidePanel").is_visible()
         assert page.locator("#checkTitle").inner_text() == "Residual map · g × x"
         assert selects.nth(0).input_value() == "g" and selects.nth(1).input_value() == "x"
         entries = page.locator('#assessRows [data-assess-group="residuals"] [data-assess-entry]')

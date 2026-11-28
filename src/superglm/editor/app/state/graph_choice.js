@@ -448,10 +448,17 @@ function withChoice(state, choice, picker) {
 }
 
 /**
- * Make one move of the editor's graph choice (`chooseGraph`).
+ * Make one move of the editor's graph choice (`chooseGraph`). A retarget of the graph on screen
+ * takes the view with it in the same update, so the view never names a graph the choice lacks.
  * @param {EditorState} state @param {GraphMove} move @returns {EditorState} `state` where nothing moves
  */
-export const withGraphChoice = (state, move) => withChoice(state, chooseGraph(state.view.graphChoice, move), state.view.picker);
+export function withGraphChoice(state, move) {
+  const next = withChoice(state, chooseGraph(state.view.graphChoice, move), state.view.picker);
+  if (next === state || move.type !== "retarget" || state.view.activeView !== move.key) return next;
+  const graph = parseGraphKey(move.key);
+  if (graph === null) return next;
+  return { ...next, view: { ...next.view, activeView: graphKey(graph.kind, move.inputs) } };
+}
 
 /**
  * Make one move of the editor's choice panel (`movePicker`); an Add it takes adds its graph.
