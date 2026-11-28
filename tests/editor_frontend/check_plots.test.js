@@ -176,6 +176,18 @@ test("A/E draws a panel per table with its interval around each ratio", () => {
   for (const name of ["1", "10", "a", "b", "c"]) assert.ok(texts.includes(name), name);
 });
 
+test("A/E keeps a finite domain and draws a ratio near the largest float", () => {
+  const payload = structuredClone(FIXTURE.edited.check_ae);
+  const table = payload.models.edited.tables[0];
+  [table.ratio[0], table.lower[0], table.upper[0]] = [1.75e308, 1.7e308, Number.MAX_VALUE];
+  const scene = checkScene("check_ae", payload, BOX, { compare: false, highlight: true });
+  for (const v of scene.zoom.domain.y) assert.ok(Number.isFinite(v), `domain ${scene.zoom.domain.y}`);
+  for (const { role, d } of scene.layers) assert.doesNotMatch(d, /NaN|Infinity/, role);
+  const mark = scene.marks.find((m) => m.text.startsWith(`${table.covariate} `));
+  const { rect } = scene.zoom.plots[0];
+  assert.ok(Number.isFinite(mark.y) && rect.top - 1e-6 <= mark.y && mark.y <= rect.bottom + 1e-6, `mark at ${mark.y}`);
+});
+
 /** The first `k` groups of an A/E table. */
 const firstGroups = (table, k) => ({
   ...table,

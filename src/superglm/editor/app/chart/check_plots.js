@@ -149,17 +149,19 @@ const vline = (x, from, to) => `M ${n(x)} ${n(from)} V ${n(to)}`;
 const polyline = (points) => points.map(([x, y], i) => `${i ? "L" : "M"} ${n(x)} ${n(y)}`).join(" ");
 
 /**
- * The linear map sending `d0` to `r0` and `d1` to `r1`.
+ * The linear map sending `d0` to `r0` and `d1` to `r1`. Differences are taken at half scale, so a
+ * finite domain wider than the largest float still maps each finite value to a finite px.
  * @param {number} d0 @param {number} d1 @param {number} r0 @param {number} r1
  * @returns {(v: number) => number}
  */
 function linear(d0, d1, r0, r1) {
-  const k = (r1 - r0) / (d1 - d0);
-  return (v) => r0 + (v - d0) * k;
+  const k = (r1 - r0) / (d1 / 2 - d0 / 2);
+  return (v) => r0 + (v / 2 - d0 / 2) * k;
 }
 
 /**
- * The range of the finite `values`, widened by `share` of itself on each side.
+ * The range of the finite `values`, widened by `share` of itself on each side and kept within
+ * the finite floats; the width is taken at half scale, so it never overflows.
  * @param {Iterable<number>} values @param {number} [share] @returns {[number, number]}
  */
 function span(values, share = PAD_SHARE) {
@@ -172,8 +174,8 @@ function span(values, share = PAD_SHARE) {
   }
   if (!(hi >= lo)) return [0, 1];
   if (hi === lo) return [lo - 0.5, hi + 0.5];
-  const room = (hi - lo) * share;
-  return [lo - room, hi + room];
+  const room = (hi / 2 - lo / 2) * (2 * share);
+  return [Math.max(lo - room, -Number.MAX_VALUE), Math.min(hi + room, Number.MAX_VALUE)];
 }
 
 /** @param {Box} box @returns {Rect} */
