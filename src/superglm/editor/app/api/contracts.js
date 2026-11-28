@@ -546,7 +546,8 @@
  *   band_upper:Array<number|null>, outside:number}} WormPanel
  */
 /**
- * A group's Q-statistics (Royston and Wright 2000), as `worm.q_statistics` gives them.
+ * A group's Q-statistics (Royston and Wright 2000), as `worm.q_statistics` gives them. A worm
+ * body holds a row per panel, in order, then the overall row.
  * @typedef {{group:string, n:number, mean_z:number|null, variance_z:number|null,
  *   skewness_z:number|null, kurtosis_z:number|null, flagged:boolean}} QStatisticsRow
  */

@@ -165,6 +165,8 @@ WORM_GROUPS = 4
 WORM_DISPLAY_POINTS = 200
 #: Lowest and highest order statistics a worm panel always sends.
 _WORM_ENDS = 5
+#: The Q-statistics row of every point, after a row per panel.
+_Q_OVERALL = "all"
 #: Probabilities whose predicted quantiles quantile calibration reads.
 QUANTILE_GRID = (0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.975, 0.99, 0.995)
 #: Order statistics a Q-Q body sends evenly spaced, beside its ends; it sends at most as many
@@ -954,6 +956,15 @@ def _worm_known_level(sizes: tuple[int, ...]) -> float:
     return monte_carlo_level(least, alpha=CHECK_ALPHA)
 
 
+def _interval_labels(intervals: Sequence[tuple[float, float]]) -> list[str]:
+    """``low to high`` for each interval, every edge at the fewest significant figures from four
+    that print the distinct edges distinctly, so no two panels read alike. Seventeen print every
+    float64 distinctly."""
+    edges = {edge for interval in intervals for edge in interval}
+    digits = next(d for d in range(4, 18) if len({f"{e:.{d}g}" for e in edges}) >= len(edges))
+    return [f"{low:.{digits}g} to {high:.{digits}g}" for low, high in intervals]
+
+
 def _worm_body(
     fitted, frame: EagerFrame, sample: _ResidualSample, name: str, simulated
 ) -> dict[str, Any]:
@@ -963,7 +974,7 @@ def _worm_body(
     members = [np.flatnonzero(groups.codes == p) for p in kept]
     if groups.levels is None:
         intervals = [(float(groups.edges[p]), float(groups.edges[p + 1])) for p in kept]
-        labels = [f"{low:.4g} to {high:.4g}" for low, high in intervals]
+        labels = _interval_labels(intervals)
     else:
         intervals, labels = [None] * len(kept), [groups.levels[p] for p in kept]
 
@@ -1000,17 +1011,20 @@ def _worm_body(
                 "outside": int(np.count_nonzero(leaves)),
             }
         )
+    # The table is keyed by panel, so panels that print alike keep a row each, and the labels
+    # are attached after.
     ordered = np.concatenate(members)
-    named = np.repeat(np.asarray(labels, dtype=object), [len(rows) for rows in members])
-    table = q_statistics(sample.quantile[ordered], named)
+    panel_of = np.repeat(np.arange(len(members)), [len(rows) for rows in members])
+    table = q_statistics(sample.quantile[ordered], panel_of)
     statistics = table[["mean_z", "variance_z", "skewness_z", "kurtosis_z"]].to_numpy(np.float64)
     finite = int(np.count_nonzero(np.isfinite(statistics)))
     q_band = float(stats.norm.isf(CHECK_ALPHA / (2.0 * max(finite, 1))))
     with np.errstate(invalid="ignore"):
         flagged = np.any(np.abs(statistics) > q_band, axis=1)
+    names = [*labels, _Q_OVERALL][: len(table)]
     rows_out = [
-        {**row, "group": str(row["group"]), "n": int(row["n"]), "flagged": bool(flag)}
-        for row, flag in zip(table.to_dict("records"), flagged, strict=True)
+        {**row, "group": str(group), "n": int(row["n"]), "flagged": bool(flag)}
+        for group, row, flag in zip(names, table.to_dict("records"), flagged, strict=True)
     ]
     body = {
         "input": name,

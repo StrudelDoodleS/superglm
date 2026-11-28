@@ -229,6 +229,15 @@ test("axis titles, tables and readouts use neutral words", () => {
   }
 });
 
+test("the worm card counts a flagged group named all, and not the overall row", () => {
+  const payload = graphPayload("check_worm", "wrong");
+  const body = payload.models.edited;
+  body.panels[0].label = body.q_statistics[0].group = "all";
+  for (const row of body.q_statistics) row.flagged = false;
+  body.q_statistics[0].flagged = body.q_statistics.at(-1).flagged = true;
+  assert.equal(checkFace("check_worm", payload, "current").note, `Q-statistics outside in 1 of ${body.panels.length} groups`);
+});
+
 test("the Residuals card counts the bins its worst moment is read in, not every bin", () => {
   const payload = graphPayload("check_residuals", "wrong");
   const body = payload.models.edited;

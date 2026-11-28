@@ -320,6 +320,46 @@ def test_worm_q_statistics_hold_one_bound(calm):
     assert table[0]["mean_z"] == pytest.approx(np.sqrt(len(z)) * z.mean(), abs=1e-8)
 
 
+def test_worm_panels_whose_titles_agree_keep_a_row_each():
+    """Panels whose edges agree to four significant figures, and a level named "all", keep a
+    Q-statistics row each, of their own rows, before the overall row; interval titles carry the
+    figures that tell their edges apart. Before, the rows were keyed by title: four panels
+    titled "1013 to 1013" were one row of every point, and the level "all" joined the overall
+    row."""
+    rng = np.random.default_rng(SEED)
+    n = 800
+    X = pd.DataFrame(
+        {
+            "x": rng.uniform(0.0, 1.0, n),
+            "p": 1013.0 + rng.uniform(0.0, 0.4, n),
+            "h": rng.choice(["all", "other"], n),
+        }
+    )
+    mean = np.exp(1.0 + 0.5 * np.sin(2.0 * np.pi * X["x"].to_numpy()))
+    y = rng.gamma(1.0 / 0.09, mean * 0.09)
+    family = GammaLS()
+    lss = SuperLSS(family, family.mean(s("x", k=5), s("p", k=4), cat("h")), family.scale()).fit(
+        X, y, lambdas={"mean:x#wiggle": LAMBDA, "mean:p#wiggle": LAMBDA}
+    )
+    by_p, by_h = (
+        check_body("check_worm", lss, _fit_rows(X, y), inputs=["x", "p", "h"], graph_inputs=(name,))
+        for name in ("p", "h")
+    )
+    for body in (by_p, by_h):
+        assert [(row["group"], row["n"]) for row in body["q_statistics"]] == [
+            *((panel["label"], panel["n"]) for panel in body["panels"]),
+            ("all", n),
+        ]
+    assert [panel["label"] for panel in by_h["panels"]] == ["all", "other"]
+    titles = [panel["label"] for panel in by_p["panels"]]
+    assert len(set(titles)) == len(titles) == 4
+    # Each printed edge is its edge correctly rounded to the figures it shows.
+    for title, panel in zip(titles, by_p["panels"], strict=True):
+        for printed, edge in zip(title.split(" to "), panel["interval"], strict=True):
+            figures = len(printed.replace(".", "").lstrip("0"))
+            assert printed == f"{edge:.{figures}g}"
+
+
 # Every body, on any rows.
 
 

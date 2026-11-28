@@ -140,8 +140,9 @@ function answeredFace(report, payload, body) {
     }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
-      const flagged = rows.filter((row) => row.flagged && row.group !== "all").length;
+      // The table holds a row per panel, in order, then the overall row.
       const groups = panels.length;
+      const flagged = rows.slice(0, groups).filter((row) => row.flagged).length;
       return {
         value: `${outside} of ${cells} points outside the band`,
         note: `Q-statistics outside in ${countText(flagged)} of ${countText(groups)} groups`,
