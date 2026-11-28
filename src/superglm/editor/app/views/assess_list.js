@@ -70,12 +70,15 @@ function currentEntry(view) {
 }
 
 /**
- * Whether the row of entry `id` is hidden: a check the model does not offer. Where the list is
- * given its groups, only the rows they hold are drawn, and none is hidden.
+ * Whether the row of entry `id` is not shown: a check the model does not offer. Where the list
+ * is given its groups, only the rows they hold are drawn, the Overview and the Add a graph row
+ * beside them, and an entry they do not hold has no row.
  * @param {string} id @param {ListChecks} checks
  */
 function rowHidden(id, checks) {
-  return !checks.groups && isCheckReport(id) && !checks.offered.includes(id);
+  if (!checks.groups) return isCheckReport(id) && !checks.offered.includes(id);
+  if (id === OVERVIEW_ENTRY.id || (checks.addable && id === ADD_ENTRY)) return false;
+  return !checks.groups.some((group) => group.entries.some((entry) => entry.id === id));
 }
 
 /**
