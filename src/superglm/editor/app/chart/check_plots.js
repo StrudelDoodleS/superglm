@@ -50,9 +50,10 @@ import { niceTicks } from "./fan.js";
  * A scene, and whether it draws the fitted model beside the edit: `fitted` says the fit is
  * compared and has something to draw on the whole plot, whatever part of it a zoom shows. Its
  * marks are sorted by x, for the hover's search; `steps`, where the reading order differs, lists
- * their indices in it, as the keys step through them.
+ * their indices in it, as the keys step through them. With `columns` the hover reads the mark
+ * whose column the pointer is over, by x alone, as a bar is read anywhere along its height.
  * @typedef {{width:number, height:number, layers:Layer[], labels:Label[], marks:Mark[],
- *   zoom?:ZoomFrame|null, fitted?:boolean, steps?:number[]}} Scene
+ *   zoom?:ZoomFrame|null, fitted?:boolean, steps?:number[], columns?:boolean}} Scene
  */
 /** @typedef {{width:number, height:number, thumb?:boolean}} Box */
 /**
@@ -192,14 +193,25 @@ function emptyParts() {
 }
 
 /**
+ * The scene, its marks sorted by x; the sort is stable, so marks at one x keep the order made. A
+ * scene makes the edit's marks before the fit's, so where a fitted point lies under an edited one
+ * the hover reads the point drawn on top.
  * @param {Box} box @param {Parts} parts @param {Label[]} labels @param {Mark[]} marks
  * @param {ZoomFrame|null} zoom @param {boolean} fitted whether the fit has a series to draw
  * @returns {Scene}
  */
 function finish(box, parts, labels, marks, zoom, fitted) {
   const layers = ROLES.filter((role) => parts[role].length > 0).map((role) => ({ role, d: parts[role].join(" ") }));
+  marks.sort((a, b) => a.x - b.x);
   return { width: box.width, height: box.height, layers, labels: box.thumb ? [] : labels, marks, zoom, fitted };
 }
+
+/**
+ * A readout's text with the model it reads named, when the fit is drawn beside the edit: under
+ * Compare every series a reader can point at says whose values it shows.
+ * @param {boolean} compared @param {'fitted'|'edited'} model @param {string} text @returns {string}
+ */
+const named = (compared, model, text) => (compared ? `${model === "fitted" ? "As fitted" : "As edited"} · ${text}` : text);
 
 /** @param {Rect} rect @param {number} x @param {number} y whether px (x, y) lies in `rect` */
 const within = (rect, x, y) => x >= rect.left - 1e-6 && x <= rect.right + 1e-6 && y >= rect.top - 1e-6 && y <= rect.bottom + 1e-6;
@@ -406,24 +418,25 @@ function qqScene(editedBody, originalBody, box, { highlight, domain: asked }) {
   if (band.length > 0) parts.band.push(`${polyline(band)} Z`);
   const diagonal = clipPolyline([[sx(lo), sy(lo)], [sx(hi), sy(hi)]], rect);
   if (diagonal) parts.reference.push(diagonal);
-  if (original) {
-    for (const i of shownOriginal) {
-      const [x, y] = [sx(original.theoretical[i]), sy(original.observed[i])];
-      if (within(rect, x, y)) parts.original.push(dot(x, y, r));
-    }
-  }
+  /** @param {QQStats} s @param {number} i @param {'fitted'|'edited'} model */
+  const readout = (s, i, model) => named(original !== null, model,
+    `Rank ${fmtCount(s.index[i] + 1)} of ${fmtCount(s.n)} · expected ${fmt(s.theoretical[i])}`
+      + ` · observed ${fmt(s.observed[i])} · band ${edgeText(openBelow(s.band_lower[i]))}`
+      + ` to ${edgeText(openAbove(s.band_upper[i]))}`);
   for (const i of shown) {
     const x = sx(edited.theoretical[i]);
     const y = sy(edited.observed[i]);
     if (!within(rect, x, y)) continue;
     parts[highlight && qqOutside(edited, i) ? "outside" : "edited"].push(dot(x, y, r));
-    marks.push({
-      x,
-      y,
-      text: `Rank ${fmtCount(edited.index[i] + 1)} of ${fmtCount(edited.n)} · expected ${fmt(edited.theoretical[i])}`
-        + ` · observed ${fmt(edited.observed[i])} · band ${edgeText(openBelow(edited.band_lower[i]))}`
-        + ` to ${edgeText(openAbove(edited.band_upper[i]))}`
-    });
+    marks.push({ x, y, text: readout(edited, i, "edited") });
+  }
+  if (original) {
+    for (const i of shownOriginal) {
+      const [x, y] = [sx(original.theoretical[i]), sy(original.observed[i])];
+      if (!within(rect, x, y)) continue;
+      parts.original.push(dot(x, y, r));
+      marks.push({ x, y, text: readout(original, i, "fitted") });
+    }
   }
   /** @type {Label[]} */
   const labels = [];
@@ -471,28 +484,36 @@ function pitScene(editedBody, originalBody, box, { highlight, domain: asked }) {
     if (cut) parts[role].push(bar(cut.left, cut.right, cut.base, cut.top));
     return cut;
   };
+  /**
+   * A bar is read out at the middle of the part of its slot in view, at its top or the plot's:
+   * its bin, or under Compare its half of it.
+   * @param {ReturnType<typeof clipBar>} cut @param {number} from @param {number} to
+   * @param {PITStats} s @param {number} i @param {'fitted'|'edited'} model
+   */
+  const readout = (cut, from, to, s, i, model) => {
+    const [inLeft, inRight] = [Math.max(from, rect.left), Math.min(to, rect.right)];
+    if (!cut || inRight < inLeft) return;
+    const [lo, hi] = [openBelow(s.band_lower), openAbove(s.band_upper)];
+    marks.push({
+      x: (inLeft + inRight) / 2,
+      y: cut.top,
+      text: named(original !== null, model, `${fmt(s.edges[i])} to ${fmt(s.edges[i + 1])} · ${fmtCount(s.counts[i])} values`
+        + ` · band ${edgeText(lo, fmtCount)} to ${edgeText(hi, fmtCount)}`)
+    });
+  };
   for (const [i, count] of edited.counts.entries()) {
     const left = sx(edges[i]);
     const right = sx(edges[i + 1]);
     const gap = ((right - left) * (1 - BAR_SHARE)) / 2;
-    let start = left + gap;
+    let [start, from] = [left + gap, left];
     // The fitted model's bar takes the left half of its bin's.
     if (original) {
       const middle = (left + right) / 2;
-      draw("original", start, middle, share(original, i));
-      start = middle;
+      readout(draw("original", start, middle, share(original, i)), left, middle, original, i, "fitted");
+      [start, from] = [middle, middle];
     }
     const outside = count < bandLower || count > bandUpper;
-    const cut = draw(highlight && outside ? "outside" : "edited", start, right - gap, share(edited, i));
-    // A bar is read out at the middle of the part of its bin in view, at its top or the plot's.
-    const [inLeft, inRight] = [Math.max(left, rect.left), Math.min(right, rect.right)];
-    if (!cut || inRight < inLeft) continue;
-    marks.push({
-      x: (inLeft + inRight) / 2,
-      y: cut.top,
-      text: `${fmt(edges[i])} to ${fmt(edges[i + 1])} · ${fmtCount(count)} values`
-        + ` · band ${edgeText(bandLower, fmtCount)} to ${edgeText(bandUpper, fmtCount)}`
-    });
+    readout(draw(highlight && outside ? "outside" : "edited", start, right - gap, share(edited, i)), from, right, edited, i, "edited");
   }
   /** @type {Label[]} */
   const labels = [];
@@ -503,7 +524,7 @@ function pitScene(editedBody, originalBody, box, { highlight, domain: asked }) {
     frame(parts, labels, rect, xs.map((v, i) => [sx(v), xText[i]]), ys.map((v, i) => [sy(v), yText[i]]),
       { x: "Cumulative probability", y: "Count over expected", xGrid: false });
   }
-  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain), original !== null && original.counts.length > 0);
+  return { ...finish(box, parts, labels, marks, zoomFrame(rect, base, domain), original !== null && original.counts.length > 0), columns: true };
 }
 
 /** @param {AETable} table @param {number} i */
@@ -526,7 +547,7 @@ const aeDrawn = (table, i) => [table.ratio[i], table.lower[i], table.upper[i]].e
 /**
  * One A/E panel: the reference at 1, the weight bars along its foot, and each group's ratio
  * with its interval; the fitted model's beside it when compared. A ratio outside `domain` is not
- * drawn, and an interval is cut to the panel.
+ * drawn, and an interval is cut to the panel. Its marks are added left to right.
  * @param {Parts} parts @param {Label[]} labels @param {Mark[]} marks @param {Rect} rect
  * @param {[number, number]} domain @param {AETable} table @param {AETable|null} original @param {Box} box
  * @param {boolean} highlight
@@ -547,6 +568,17 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
   // A table can hold more groups than a call takes arguments, so its maxima are folded.
   const heaviest = table.weight.reduce((most, w) => (Number.isFinite(w) && w > most ? w : most), 0);
   const r = radius(box);
+  /** @type {Mark[]} */
+  const own = [];
+  /** @param {AETable} t @param {number} i @param {number} x @param {'fitted'|'edited'} model */
+  const readout = (t, i, x, model) => {
+    const group = aeGroup(t, i);
+    const values = ` · ${fmt(t.ratio[i])} · interval ${fmt(t.lower[i])} to ${fmt(t.upper[i])}`
+      + ` · ${fmtCount(t.n[i])} rows`;
+    const shown = readoutName(group);
+    const mark = { x, y: sy(t.ratio[i]), text: named(original !== null, model, `${t.covariate} ${shown}${values}`) };
+    own.push(shown === group ? mark : { ...mark, aria: named(original !== null, model, `${t.covariate} ${group}${values}`) });
+  };
   if (inDomain(1)) parts.reference.push(hline(rect.left, rect.right, sy(1)));
   if (original) {
     for (const i of original.ratio.keys()) {
@@ -554,7 +586,9 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
       const x = at(original, i) - shift(original);
       const line = interval(x, original.lower[i], original.upper[i]);
       if (line) parts["original-interval"].push(line);
-      if (inDomain(original.ratio[i])) parts.original.push(dot(x, sy(original.ratio[i]), r));
+      if (!inDomain(original.ratio[i])) continue;
+      parts.original.push(dot(x, sy(original.ratio[i]), r));
+      readout(original, i, x, "fitted");
     }
   }
   for (let i = 0; i < k; i++) {
@@ -571,13 +605,11 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
     if (line) parts.interval.push(line);
     if (!inDomain(table.ratio[i])) continue;
     parts[highlight && outside ? "outside" : "edited"].push(dot(x, y, r));
-    const group = aeGroup(table, i);
-    const values = ` · ${fmt(table.ratio[i])} · interval ${fmt(table.lower[i])} to ${fmt(table.upper[i])}`
-      + ` · ${fmtCount(table.n[i])} rows`;
-    const shown = readoutName(group);
-    const mark = { x, y, text: `${table.covariate} ${shown}${values}` };
-    marks.push(shown === group ? mark : { ...mark, aria: `${table.covariate} ${group}${values}` });
+    readout(table, i, x, "edited");
   }
+  // Both models' groups, left to right, so the keys read a panel's groups in the order drawn.
+  // A table can hold more marks than a call takes arguments, so they are added one by one.
+  for (const mark of own.sort((a, b) => a.x - b.x)) marks.push(mark);
   if (box.thumb) return;
   const ticks = niceTicks(domain[0], domain[1], 4);
   for (const [i, text] of tickTexts(ticks).entries()) {
@@ -709,25 +741,32 @@ function calibrationScene(editedBody, originalBody, box, { highlight, domain: as
   const shareRect = { ...rect, bottom: shareFoot };
   const reference = clipPolyline(indices.map((i) => [xAt(i), y(q.expected[i])]), shareRect);
   if (reference) parts.reference.push(reference);
-  // Both models' points sit at their quantile; the style alone tells them apart.
-  if (original) {
-    for (const i of indices) {
-      const v = original.quantiles.realised_exceedance[i];
-      if (inView(xAt(i), v)) parts.original.push(dot(xAt(i), y(v), r));
-    }
-  }
+  /** @param {CalibrationStats} s @param {number} i @param {'fitted'|'edited'} model */
+  const readout = (s, i, model) => {
+    const realised = s.quantiles.realised_exceedance[i];
+    marks.push({
+      x: xAt(i),
+      y: y(realised),
+      text: named(original !== null, model, `Quantile ${fmtPercent(s.quantiles.p[i])} · exceeded by ${fmtPercent(realised)}`
+        + ` · band ${edgeText(openBelow(s.band_lower[i]), fmtPercent)} to ${edgeText(openAbove(s.band_upper[i]), fmtPercent)}`)
+    });
+  };
   for (const i of indices) {
     const realised = q.realised_exceedance[i];
     const outside = realised < bandLower[i] || realised > bandUpper[i];
     const x = xAt(i);
     if (!inView(x, realised)) continue;
     parts[highlight && outside ? "outside" : "edited"].push(dot(x, y(realised), r));
-    marks.push({
-      x,
-      y: y(realised),
-      text: `Quantile ${fmtPercent(q.p[i])} · exceeded by ${fmtPercent(realised)}`
-        + ` · band ${edgeText(bandLower[i], fmtPercent)} to ${edgeText(bandUpper[i], fmtPercent)}`
-    });
+    readout(edited, i, "edited");
+  }
+  // Both models' points sit at their quantile; the style alone tells them apart.
+  if (original) {
+    for (const i of indices) {
+      const v = original.quantiles.realised_exceedance[i];
+      if (!inView(xAt(i), v)) continue;
+      parts.original.push(dot(xAt(i), y(v), r));
+      readout(original, i, "fitted");
+    }
   }
   /** @type {Label[]} */
   const labels = [];
@@ -821,7 +860,8 @@ export function patchScene(svg, scene) {
 
 /**
  * The index of the mark nearest `x`, by a binary search of `marks` sorted by x; with `y`, the
- * nearest in the plane, swept out from there. -1 when there are no marks.
+ * nearest in the plane, swept out from there. Of marks equally near, the first is read. -1 when
+ * there are no marks.
  * @param {Mark[]} marks sorted by x @param {number} x px @param {number} [y] px
  * @returns {number}
  */
@@ -837,12 +877,15 @@ export function nearestMark(marks, x, y) {
   if (y === undefined) return lo > 0 && x - marks[lo - 1].x <= marks[lo].x - x ? lo - 1 : lo;
   let best = lo;
   let bestSq = (marks[lo].x - x) ** 2 + (marks[lo].y - y) ** 2;
-  // Marks further than the best so far along x alone cannot be nearer in the plane.
-  for (const step of [-1, 1]) {
-    for (let i = lo + step; i >= 0 && i < marks.length && (marks[i].x - x) ** 2 < bestSq; i += step) {
-      const sq = (marks[i].x - x) ** 2 + (marks[i].y - y) ** 2;
-      if (sq < bestSq) [best, bestSq] = [i, sq];
-    }
+  // Marks further than the best so far along x alone cannot be nearer in the plane; to the left,
+  // one as far along x may tie it, and is earlier.
+  for (let i = lo - 1; i >= 0 && (marks[i].x - x) ** 2 <= bestSq; i--) {
+    const sq = (marks[i].x - x) ** 2 + (marks[i].y - y) ** 2;
+    if (sq <= bestSq) [best, bestSq] = [i, sq];
+  }
+  for (let i = lo + 1; i < marks.length && (marks[i].x - x) ** 2 < bestSq; i++) {
+    const sq = (marks[i].x - x) ** 2 + (marks[i].y - y) ** 2;
+    if (sq < bestSq) [best, bestSq] = [i, sq];
   }
   return best;
 }

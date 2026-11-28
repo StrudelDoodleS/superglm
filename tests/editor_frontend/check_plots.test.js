@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { CHECK_REPORTS } from "../../src/superglm/editor/app/api/contracts.js";
+import { fmt } from "../../src/superglm/editor/app/format.js";
 import { checkScene, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { ZOOM_IN, zoomAbout, zoomToBox } from "../../src/superglm/editor/app/chart/check_zoom.js";
 import { neutralCopy } from "./neutral_copy.js";
@@ -215,11 +216,18 @@ test("A/E compare draws every band of both models when they bin predicted Mean d
     // Each series sits at its own ordinals, the middle of k equal slots across the panel.
     const ordinal = (i, k) => left + ((i + 0.5) * (right - left)) / k;
     const case_ = `${ke} against ${kf}`;
-    assert.equal(scene.marks.length, ke, case_);
-    for (const [i, mark] of scene.marks.entries()) {
+    // Each model's points read its own groups, named as its own.
+    const marks = (model) => scene.marks.filter((m) => m.text.startsWith(`${model} · `));
+    assert.equal(marks("As edited").length, ke, case_);
+    assert.equal(marks("As fitted").length, kf, case_);
+    for (const [i, mark] of marks("As edited").entries()) {
       assert.ok(Math.abs(mark.x - ordinal(i, ke)) <= 4.011, case_);
       near(mark.y, y(payload.models.edited.tables[0].ratio[i]), 0.02);
-      assert.ok(mark.text.startsWith(`predicted Mean band ${i + 1} `), mark.text);
+      assert.ok(mark.text.startsWith(`As edited · predicted Mean band ${i + 1} `), mark.text);
+    }
+    for (const [i, mark] of marks("As fitted").entries()) {
+      near(mark.y, y(fitted.ratio[i]), 0.02);
+      assert.ok(mark.text.startsWith(`As fitted · predicted Mean band ${i + 1} · ${fmt(fitted.ratio[i])} `), mark.text);
     }
     // The fit's points and its intervals are drawn in their own roles, so each takes its own stroke.
     const dots = subpaths(layer(scene, "original").d);
@@ -327,10 +335,12 @@ test("compare keeps both models' quantile points at their quantile, inside the b
   const band = absolutePoints(layer(scene, "band").d).map(([x]) => x).filter((x) => x !== null);
   const [left, right] = [Math.min(...band), Math.max(...band)];
   const fitted = subpaths(layer(scene, "original").d).map(([x]) => x);
-  assert.equal(scene.marks.length, q.p.length);
+  const edited = scene.marks.filter((m) => m.text.startsWith("As edited · "));
+  assert.equal(edited.length, q.p.length);
+  assert.equal(scene.marks.length, 2 * q.p.length);
   assert.equal(fitted.length, q.p.length);
   for (const [i, x] of columns.entries()) {
-    near(scene.marks[i].x, x);
+    near(edited[i].x, x);
     near(fitted[i], x);
     assert.ok(left - 0.011 <= x && x <= right + 0.011, `${x} outside ${left} to ${right}`);
   }
@@ -456,6 +466,14 @@ test("nearestMark is the closest mark by x, or in the plane when given y", () =>
     assert.equal(distance(grid[nearestMark(grid, x, y)], x, y), distance(grid[brute], x, y));
   }
   assert.equal(nearestMark([], 10), -1);
+  // Of two marks at one spot, the first is read, from either side: a scene makes the edit's first,
+  // so a fitted point exactly under an edited one reads as the point drawn on top.
+  for (const x of [0.996, 1.004]) assert.equal(nearestMark([{ x: 1, y: 1 }, { x: 1, y: 1 }], x, 1), 0);
+  const calibration = checkScene("check_calibration", FIXTURE.edited.check_calibration, BOX, { compare: true, highlight: true });
+  const median = calibration.marks.filter((m) => m.text.includes("Quantile 50%"));
+  assert.equal(median.length, 2);
+  assert.deepEqual([median[1].x, median[1].y], [median[0].x, median[0].y], "the fixture's two medians share a spot");
+  assert.match(calibration.marks[nearestMark(calibration.marks, median[0].x + 0.004, median[0].y)].text, /^As edited · /);
 });
 
 test("axis titles and readouts use neutral words", () => {

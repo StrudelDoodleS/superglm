@@ -596,7 +596,8 @@ export function bindCheckHover(frame, getScene, { live = null } = {}) {
     const { pointer } = readout;
     const x = ((pointer.x - box.left) * scene.width) / box.width;
     const y = ((pointer.y - box.top) * scene.height) / box.height;
-    show(scene, nearestMark(scene.marks, x, y));
+    // A bar is read wherever the pointer is over its column; a point, nearest in the plane.
+    show(scene, nearestMark(scene.marks, x, scene.columns ? undefined : y));
   }
 
   // A frame's work: the pointer's point read out, or the stepped point placed again in the view

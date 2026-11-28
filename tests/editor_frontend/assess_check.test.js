@@ -243,6 +243,60 @@ test("the arrow keys step through the points while the plot has focus", () => {
   assert.equal(dom.key("a").defaultPrevented, undefined);
 });
 
+/** Each `M` subpath of the layer drawn in `role` as its numbers: a point's centre comes first, a bar's left, foot, top and right. */
+const drawn = (scene, role) => (scene.layers.find((l) => l.role === role)?.d ?? "").split("M").filter((s) => s.trim())
+  .map((s) => [...s.matchAll(/-?\d+(?:\.\d+)?/g)].map(Number));
+/** The centre of a subpath `drawn` gives: a point's, or a bar's middle. */
+const centreOf = (path, bars) => (bars ? { x: (path[0] + path[3]) / 2, y: (path[1] + path[2]) / 2 } : { x: path[0], y: path[1] });
+
+test("under Compare a fitted bar reads the model as fitted, and an edited bar the edit", () => {
+  const dom = fakeFrame({ width: 640, height: 420 });
+  const payload = FIXTURE.edited.check_pit;
+  const scene = renderCheckView(dom.nodes, "check_pit", payload, { ...VIEW, compare: true, width: 640, height: 420 });
+  bindCheckHover(dom.nodes.frame, () => scene);
+  const band = "band 2 to 20";
+  const [fitted] = drawn(scene, "original");
+  const [edited] = drawn(scene, "edited");
+  for (const [path, text] of [[fitted, `As fitted · 0 to 0.05 · 10 values · ${band}`], [edited, `As edited · 0 to 0.05 · 8 values · ${band}`]]) {
+    const { x, y } = centreOf(path, true);
+    dom.pointerMove(x, y); dom.flushFrame();
+    assert.equal(dom.readoutText(), text);
+  }
+});
+
+test("under Compare every point or bar of either model reads its own values and names its model", () => {
+  for (const report of CHECK_REPORTS) {
+    const dom = fakeFrame();
+    const payload = FIXTURE.edited[report];
+    const scene = renderCheckView(dom.nodes, report, payload, { ...VIEW, compare: true });
+    bindCheckHover(dom.nodes.frame, () => scene);
+    const bars = report === "check_pit";
+    for (const [role, name] of [["original", "As fitted · "], ["edited", "As edited · "]]) {
+      const paths = drawn(scene, role);
+      assert.ok(paths.length > 0, `${report} ${role}`);
+      for (const path of paths) {
+        const { x, y } = centreOf(path, bars);
+        dom.pointerMove(x, y); dom.flushFrame();
+        const mark = scene.marks.find((m) => m.text === dom.readoutText());
+        // Where the two models' points share a spot, to the 0.01 px a path is written to, the
+        // point read is one of them.
+        const other = drawn(scene, role === "original" ? "edited" : "original").map((p) => centreOf(p, bars));
+        const shared = !bars && other.some((p) => Math.hypot(p.x - x, p.y - y) < 0.02);
+        if (!shared) assert.ok(dom.readoutText().startsWith(name), `${report}: ${dom.readoutText()}`);
+        // Read where it is drawn: a point's readout sits on it, a bar's over its own column.
+        const on = bars ? path[0] <= mark.x && mark.x <= path[3] : Math.abs(mark.x - x) < 0.02 && Math.abs(mark.y - y) < 0.02;
+        assert.ok(on, `${report}: ${mark.text}`);
+      }
+    }
+    assert.equal(scene.marks.length, drawn(scene, "original").length + drawn(scene, "edited").length, report);
+    // The keys step through both models' points, each read once.
+    dom.pointerLeave();
+    const read = new Set();
+    for (const _ of scene.marks) dom.key("ArrowRight"), read.add(dom.readoutText());
+    assert.equal(read.size, scene.marks.length, report);
+  }
+});
+
 test("the readout table: hidden, pointed, stepped by the keys, or suspended through a gesture", () => {
   assert.deepEqual([...CHECK_READOUT.states], ["hidden", "pointed", "keyboard", "suspended"]);
   assert.equal(CHECK_READOUT.initial, "hidden");
