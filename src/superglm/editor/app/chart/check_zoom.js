@@ -5,6 +5,11 @@
  * The scene is drawn again at that domain, so its axes, ticks and band are redrawn at the new
  * range; nothing is scaled. A domain stays inside the scene's whole one, and an axis is never
  * narrower than a 200th of it, as on the Editor chart.
+ *
+ * Zoom works for any finite domain a scene draws. Its arithmetic is done at half scale, on
+ * ranges halved (`halve`) and doubled back (`double`), both exact, so the difference of any two
+ * finite values is finite; and each px is turned into a share of its axis before it multiplies a
+ * width, so no product of two values is formed.
  */
 
 import { defineMachine } from "../state/machine.js";
@@ -32,6 +37,12 @@ const axesOf = (zoom) => (zoom.base.x ? ["x", "y"] : ["y"]);
 /** @param {[number, number]} range */
 const widthOf = (range) => range[1] - range[0];
 
+/** @param {[number, number]} range @returns {[number, number]} the range at half scale */
+const halve = (range) => [range[0] / 2, range[1] / 2];
+
+/** @param {[number, number]} range @returns {[number, number]} a half-scale range at full scale */
+const double = (range) => [range[0] * 2, range[1] * 2];
+
 /**
  * The px `plot` spans along `axis`, low then high: its domain's ends where the axis zooms, else
  * its rect's. Quantile calibration keeps its zero row out of the y span.
@@ -43,17 +54,24 @@ function pxSpan(plot, axis) {
 }
 
 /**
+ * `range` moved, not cut, to lie inside `whole`, and no wider than it, both at half scale and the
+ * result at full scale; a range that is not one is the whole.
+ * @param {[number, number]} range @param {[number, number]} whole @returns {[number, number]}
+ */
+function fitHalf(range, whole) {
+  const [a, b] = range;
+  if (!(Number.isFinite(a) && Number.isFinite(b) && b > a)) return double(whole);
+  const width = Math.min(b - a, widthOf(whole));
+  const start = Math.min(Math.max(a, whole[0]), whole[1] - width);
+  return double([start, start + width]);
+}
+
+/**
  * `range` moved, not cut, to lie inside `whole`, and no wider than it; a range that is not one
  * is the whole.
  * @param {[number, number]} range @param {[number, number]} whole @returns {[number, number]}
  */
-function fitAxis(range, whole) {
-  const [a, b] = range;
-  if (!(Number.isFinite(a) && Number.isFinite(b) && b > a)) return [whole[0], whole[1]];
-  const width = Math.min(b - a, widthOf(whole));
-  const start = Math.min(Math.max(a, whole[0]), whole[1] - width);
-  return [start, start + width];
-}
+const fitAxis = (range, whole) => fitHalf(halve(range), halve(whole));
 
 /**
  * The domain a scene draws: `domain` fitted inside `base`, or `base` when there is none.
@@ -73,8 +91,11 @@ export function fitDomain(domain, base) {
  */
 export function isWhole(domain, base) {
   /** @param {[number, number]|null} range @param {[number, number]|null} whole */
-  const same = (range, whole) => !whole || !range
-    || (Math.abs(range[0] - whole[0]) <= SAME * widthOf(whole) && Math.abs(range[1] - whole[1]) <= SAME * widthOf(whole));
+  const same = (range, whole) => {
+    if (!whole || !range) return true;
+    const [[a, b], [lo, hi]] = [halve(range), halve(whole)];
+    return Math.abs(a - lo) <= SAME * (hi - lo) && Math.abs(b - hi) <= SAME * (hi - lo);
+  };
   return same(domain.x, base.x) && same(domain.y, base.y);
 }
 
@@ -93,14 +114,17 @@ export function plotAt(zoom, point) {
 }
 
 /**
- * The value at `px` along `axis` of `plot`, drawn at `domain`.
+ * The value at `px` along `axis` of `plot` drawn at `domain`, at half scale.
  * @param {Plot} plot @param {Domain} domain @param {Axis} axis @param {number} px @returns {number}
  */
-function valueAt(plot, domain, axis, px) {
+function halfValueAt(plot, domain, axis, px) {
   const [p0, p1] = /** @type {[number, number]} */ (plot[axis]);
-  const [d0, d1] = /** @type {[number, number]} */ (domain[axis]);
-  return d0 + ((px - p0) * (d1 - d0)) / (p1 - p0);
+  const [d0, d1] = halve(/** @type {[number, number]} */ (domain[axis]));
+  return d0 + ((px - p0) / (p1 - p0)) * (d1 - d0);
 }
+
+/** @param {Domain} domain @param {Axis} axis @returns {[number, number]} its range on `axis` at half scale */
+const halfRange = (domain, axis) => halve(/** @type {[number, number]} */ (domain[axis]));
 
 /**
  * The domain after zooming by `factor` about `point`, which keeps its value; below 1 zooms in.
@@ -111,8 +135,8 @@ function valueAt(plot, domain, axis, px) {
 export function zoomAbout(zoom, point, factor) {
   const { base, domain } = zoom;
   const axes = axesOf(zoom);
-  const tightest = Math.max(...axes.map((axis) => (NARROWEST * widthOf(/** @type {[number, number]} */ (base[axis])))
-    / widthOf(/** @type {[number, number]} */ (domain[axis]))));
+  const tightest = Math.max(...axes.map((axis) => (NARROWEST * widthOf(halfRange(base, axis)))
+    / widthOf(halfRange(domain, axis))));
   if (factor < tightest) {
     if (tightest >= 1) return settle(domain, zoom);
     factor = tightest;
@@ -121,12 +145,11 @@ export function zoomAbout(zoom, point, factor) {
   /** @type {Domain} */
   const next = { ...domain };
   for (const axis of axes) {
-    const range = /** @type {[number, number]} */ (domain[axis]);
-    const whole = /** @type {[number, number]} */ (base[axis]);
-    const at = valueAt(plot, domain, axis, point[axis]);
+    const [range, whole] = [halfRange(domain, axis), halfRange(base, axis)];
+    const at = halfValueAt(plot, domain, axis, point[axis]);
     const width = Math.min(widthOf(range) * factor, widthOf(whole));
-    const start = at - ((at - range[0]) * width) / widthOf(range);
-    next[axis] = fitAxis([start, start + width], whole);
+    const start = at - ((at - range[0]) / widthOf(range)) * width;
+    next[axis] = fitHalf([start, start + width], whole);
   }
   return settle(next, zoom);
 }
@@ -163,11 +186,11 @@ export function zoomToBox(zoom, a, b) {
   /** @type {Domain} */
   const next = { ...domain };
   for (const axis of axes) {
-    const whole = /** @type {[number, number]} */ (base[axis]);
-    const ends = [a[axis], b[axis]].map((px) => valueAt(plot, domain, axis, inPlot(axis, px)));
+    const whole = halfRange(base, axis);
+    const ends = [a[axis], b[axis]].map((px) => halfValueAt(plot, domain, axis, inPlot(axis, px)));
     const middle = (ends[0] + ends[1]) / 2;
     const width = Math.max(Math.abs(ends[1] - ends[0]), NARROWEST * widthOf(whole));
-    next[axis] = fitAxis([middle - width / 2, middle + width / 2], whole);
+    next[axis] = fitHalf([middle - width / 2, middle + width / 2], whole);
   }
   return settle(next, zoom);
 }
@@ -183,9 +206,9 @@ export function panBy(zoom, from, to) {
   /** @type {Domain} */
   const next = { ...domain };
   for (const axis of axesOf(zoom)) {
-    const range = /** @type {[number, number]} */ (domain[axis]);
-    const shift = valueAt(plot, domain, axis, to[axis]) - valueAt(plot, domain, axis, from[axis]);
-    next[axis] = fitAxis([range[0] - shift, range[1] - shift], /** @type {[number, number]} */ (base[axis]));
+    const range = halfRange(domain, axis);
+    const shift = halfValueAt(plot, domain, axis, to[axis]) - halfValueAt(plot, domain, axis, from[axis]);
+    next[axis] = fitHalf([range[0] - shift, range[1] - shift], halfRange(base, axis));
   }
   return settle(next, zoom);
 }

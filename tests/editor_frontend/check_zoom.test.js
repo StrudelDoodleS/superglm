@@ -1,7 +1,10 @@
 // @ts-nocheck
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+
+import { checkScene } from "../../src/superglm/editor/app/chart/check_plots.js";
 
 import {
   CHECK_VIEWPORT,
@@ -119,6 +122,71 @@ test("a held domain is fitted inside a scene's whole one, moved rather than cut"
   assert.deepEqual(fitDomain({ x: [-50, 50], y: [Number.NaN, 1] }, base), base);
   assert.ok(isWhole(fitDomain({ x: [-50, 50], y: [-3, 3] }, base), base));
   assert.ok(!isWhole({ x: [0, 9], y: [-1, 1] }, base));
+});
+
+const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/assess_checks.json", import.meta.url)));
+
+test("zoom works on any finite domain a scene draws, up to the largest float", () => {
+  const MAX = Number.MAX_VALUE;
+  // An A/E ratio of 1e155: a product of two of its values overflows, its domain does not.
+  const payload = structuredClone(FIXTURE.edited.check_ae);
+  const table = payload.models.edited.tables[0];
+  [table.ratio[0], table.lower[0], table.upper[0]] = [1e155, 9.9e154, 1.01e155];
+  const scene = checkScene("check_ae", payload, { width: 820, height: 520 }, { compare: false, highlight: true });
+  const whole = scene.zoom.base.y;
+  const stepped = stepZoom(scene.zoom, ZOOM_IN);
+  assert.ok(stepped, "the keys zoom in");
+  close((stepped.y[1] - stepped.y[0]) / (whole[1] - whole[0]), ZOOM_IN, 1e-12);
+  // An A/E ratio near the largest float, and frames whose whole domain spans most of the floats,
+  // or all of them on both sides of zero.
+  [table.ratio[0], table.lower[0], table.upper[0]] = [1.75e308, 1.7e308, MAX];
+  const largest = checkScene("check_ae", payload, { width: 820, height: 520 }, { compare: false, highlight: true });
+  // With one on each side of zero, the whole domain is wider than the largest float. Zoomed in,
+  // a ratio outside the domain is not drawn, and every drawn path is finite.
+  const both = structuredClone(payload);
+  const second = both.models.edited.tables[0];
+  [second.ratio[1], second.lower[1], second.upper[1]] = [-1.75e308, -MAX, -1.7e308];
+  const opts = { compare: false, highlight: true };
+  const wide = checkScene("check_ae", both, { width: 820, height: 520 }, opts);
+  const near = zoomAbout(wide.zoom, { x: 100, y: wide.zoom.plots[0].rect.top + 10 }, ZOOM_IN);
+  const zoomedIn = checkScene("check_ae", both, { width: 820, height: 520 }, { ...opts, domain: near });
+  assert.ok(near.y[0] > -1.75e308 && zoomedIn.marks.length > 0);
+  for (const mark of zoomedIn.marks) {
+    assert.ok(zoomedIn.zoom.plots.some(({ rect }) => rect.top - 1e-6 <= mark.y && mark.y <= rect.bottom + 1e-6), mark.text);
+  }
+  for (const { role, d } of zoomedIn.layers) assert.doesNotMatch(d, /NaN|Infinity/, role);
+  const frames = [scene.zoom, largest.zoom, wide.zoom, square({ x: [0, MAX], y: [0, MAX] }), square({ x: [-MAX, MAX], y: [-MAX, MAX] })]
+    .map((frame) => (frame.base.x ? { ...frame, base: frame.domain } : frame));
+  for (const frame of frames) {
+    const half = (range) => range[1] / 2 - range[0] / 2;
+    const plot = frame.plots[0];
+    const middle = { x: (plot.rect.left + plot.rect.right) / 2, y: (plot.rect.top + plot.rect.bottom) / 2 };
+    const zoomed = zoomAbout(frame, middle, ZOOM_IN);
+    assert.ok(zoomed, `a wheel zooms ${JSON.stringify(frame.base)}`);
+    for (const axis of frame.base.x ? ["x", "y"] : ["y"]) {
+      close(half(zoomed[axis]) / half(frame.base[axis]), ZOOM_IN, 1e-12);
+      // The value under the pointer stays under it, read at half scale so no width overflows.
+      const halfAt = (domain) => {
+        const [[p0, p1], [d0, d1]] = [plot[axis], domain[axis].map((v) => v / 2)];
+        return d0 + ((middle[axis] - p0) / (p1 - p0)) * (d1 - d0);
+      };
+      close(halfAt(zoomed) / half(frame.base[axis]), halfAt(frame.domain) / half(frame.base[axis]), 1e-12);
+    }
+    assert.ok(!isWhole(zoomed, frame.base), "a zoomed domain is not the whole");
+    const inside = { ...frame, domain: zoomed };
+    assert.equal(zoomAbout(inside, middle, ZOOM_OUT ** 2), null, "zoomed back out, the whole plot");
+    const box = zoomToBox(frame, { x: plot.rect.left + 40, y: plot.rect.bottom - 40 }, { x: plot.rect.left + 200, y: plot.rect.bottom - 200 });
+    assert.ok(box, "a box zooms");
+    const panned = panBy(inside, { x: middle.x, y: middle.y }, { x: middle.x + 30, y: middle.y + 30 });
+    assert.ok(panned, "a drag pans");
+    for (const domain of [box, panned]) {
+      for (const axis of frame.base.x ? ["x", "y"] : ["y"]) {
+        const [a, b] = domain[axis];
+        assert.ok(Number.isFinite(a) && Number.isFinite(b) && a < b && a >= frame.base[axis][0] && b <= frame.base[axis][1],
+          `${axis} ${domain[axis]} inside ${frame.base[axis]}`);
+      }
+    }
+  }
 });
 
 // The viewport's events, each made on the Q-Q check.

@@ -216,8 +216,15 @@ const named = (compared, model, text) => (compared ? `${model === "fitted" ? "As
 /** @param {Rect} rect @param {number} x @param {number} y whether px (x, y) lies in `rect` */
 const within = (rect, x, y) => x >= rect.left - 1e-6 && x <= rect.right + 1e-6 && y >= rect.top - 1e-6 && y <= rect.bottom + 1e-6;
 
-/** @param {number} lo @param {number} hi @returns {(v: number) => boolean} whether a value is in [lo, hi] */
-const between = (lo, hi) => (v) => v >= lo - 1e-9 * (hi - lo) && v <= hi + 1e-9 * (hi - lo);
+/**
+ * Whether a value is in [lo, hi], to a billionth of its width; the width is taken at half scale,
+ * so it is finite for any finite range.
+ * @param {number} lo @param {number} hi @returns {(v: number) => boolean}
+ */
+const between = (lo, hi) => {
+  const room = 2e-9 * (hi / 2 - lo / 2);
+  return (v) => v >= lo - room && v <= hi + room;
+};
 
 /**
  * The part of the segment from `a` to `b` inside `rect`, or null (Liang and Barsky, "A new
