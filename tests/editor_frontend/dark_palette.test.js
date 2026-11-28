@@ -414,3 +414,31 @@ test("the exposure strip is more opaque on the dark ground only", () => {
   const rule = dark.slice(dark.indexOf(':root[data-theme="dark"] .exposure,'));
   assert.match(rule, /^:root\[data-theme="dark"\] \.exposure,\s*:root\[data-theme="dark"\] \.exposure-density,\s*:root\[data-theme="dark"\] \.legend-swatch \{\s*fill-opacity: 0\.8;\s*\}/);
 });
+
+test("the residual map's two scales: edges 3:1 on the grounds, steps deepening away from the ground, the hues apart under CVD", () => {
+  /** @type {string[]} */
+  const failures = [];
+  for (const [name, theme] of THEMES) {
+    for (const side of ["n", "p"]) {
+      const edge = `--map-${side}-edge`;
+      for (const ground of ["--surface", "--surface-subtle"]) {
+        const ratio = contrast(theme, edge, ground);
+        if (!(ratio >= 3)) failures.push(`${name} ${edge} on ${ground}: ${ratio.toFixed(2)}:1`);
+      }
+      // Each step lies further from the ground in lightness than the one before it.
+      const ground = oklab(linearRgb(theme, "--surface"))[0];
+      const steps = [1, 2, 3, 4].map((k) => Math.abs(oklab(linearRgb(theme, `--map-${side}${k}`))[0] - ground));
+      for (let k = 1; k < steps.length; k++) {
+        if (!(steps[k] > steps[k - 1])) failures.push(`${name} --map-${side}${k + 1} is no deeper than --map-${side}${k}`);
+      }
+    }
+    // Below and above zero stay apart at every depth, with a colour-vision deficiency too.
+    for (const k of [2, 3, 4]) {
+      const p = linearRgb(theme, `--map-n${k}`);
+      const q = linearRgb(theme, `--map-p${k}`);
+      const deficient = Math.min(...Object.values(DEFICIENCIES).map((m) => distance(oklab(simulate(m, p)), oklab(simulate(m, q)))));
+      if (!(deficient >= 6)) failures.push(`${name} --map-n${k}/--map-p${k}: ${deficient.toFixed(1)} apart under CVD`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});

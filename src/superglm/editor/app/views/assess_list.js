@@ -1,6 +1,6 @@
 // @ts-check
 
-import { isCheckReport } from "../api/contracts.js";
+import { isAddedGraphKey, isCheckReport } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { ASSESS_GROUPS, OVERVIEW_ENTRY, assessEntry } from "../state/assess.js";
 import { defineMachine } from "../state/machine.js";
@@ -9,13 +9,38 @@ import { defineMachine } from "../state/machine.js";
 /** @typedef {import('../state/assess.js').AssessEntry} AssessEntry */
 /** @typedef {import('../state/assess.js').OverviewEntry} OverviewEntry */
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
+/** @typedef {import('../state/assess.js').AssessGroup} AssessGroup */
 /**
  * The checks the model offers, and those of them flagged; a check it does not offer is hidden.
- * @typedef {{offered: readonly CheckReport[], flagged: readonly CheckReport[]}} ListChecks
+ * Given the groups with the graphs shown (state/assess.js `assessGroups`), the list draws those
+ * entries instead, added graphs included, and with `addable` an Add a graph row at its foot.
+ * @typedef {{offered: readonly CheckReport[], flagged: readonly string[],
+ *   groups?: readonly Readonly<AssessGroup>[], addable?: boolean}} ListChecks
  */
+
+/** A row's entry: a view's, or the Add a graph row's. @typedef {{id: string, label: string, hint: string, icon: string}} RowEntry */
 
 /** @type {ListChecks} */
 const NO_CHECKS = Object.freeze({ offered: Object.freeze([]), flagged: Object.freeze([]) });
+
+/** The Add a graph row's entry id, which no view takes. */
+export const ADD_ENTRY = "add-graph";
+/** @type {Readonly<RowEntry>} */
+const ADD_ROW = Object.freeze({
+  id: ADD_ENTRY,
+  label: "Add a graph",
+  hint: "Opens the overview with the choice of graphs open below its cards.",
+  icon: "M12 5v14M5 12h14",
+});
+// A row names its graph by at most this many characters, the last an ellipsis; its accessible
+// name and popover keep the whole name.
+const ROW_LABEL = 40;
+
+/** @param {string} label @returns {string} */
+const shortLabel = (label) => {
+  const chars = Array.from(label);
+  return chars.length > ROW_LABEL ? `${chars.slice(0, ROW_LABEL - 1).join("")}…` : label;
+};
 
 const STEP_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
 
@@ -45,11 +70,12 @@ function currentEntry(view) {
 }
 
 /**
- * Whether the row of entry `id` is hidden: a check the model does not offer.
+ * Whether the row of entry `id` is hidden: a check the model does not offer. Where the list is
+ * given its groups, only the rows they hold are drawn, and none is hidden.
  * @param {string} id @param {ListChecks} checks
  */
 function rowHidden(id, checks) {
-  return isCheckReport(id) && !checks.offered.includes(id);
+  return !checks.groups && isCheckReport(id) && !checks.offered.includes(id);
 }
 
 /**
@@ -57,14 +83,28 @@ function rowHidden(id, checks) {
  * @param {string} id @param {ListChecks} checks
  */
 function rowFlagged(id, checks) {
-  return isCheckReport(id) && checks.flagged.includes(id);
+  return (isCheckReport(id) || isAddedGraphKey(id)) && checks.flagged.includes(id);
 }
+
+/**
+ * The list's groups and their entries, as given or as the Assess list holds them.
+ * @param {ListChecks} checks @returns {readonly Readonly<AssessGroup>[]}
+ */
+const listGroups = (checks) => checks.groups ?? ASSESS_GROUPS;
+
+/**
+ * Every row's entry id in list order: the Overview, each group's entries, and the Add a graph
+ * row where it is offered. The list is built again when these change.
+ * @param {ListChecks} checks @returns {string}
+ */
+const rowIds = (checks) => [OVERVIEW_ENTRY.id, ...listGroups(checks).flatMap((group) => group.entries.map((entry) => entry.id)),
+  ...(checks.addable ? [ADD_ENTRY] : [])].join("\n");
 
 /** A row's accessible name, which says when its check is flagged. @param {string} label @param {boolean} flagged */
 const rowName = (label, flagged) => (flagged ? `${label}, flagged` : label);
 
 /**
- * @param {Readonly<AssessEntry>|Readonly<OverviewEntry>} entry
+ * @param {Readonly<RowEntry>} entry
  * @param {string} current
  * @param {ListChecks} checks
  */
@@ -72,13 +112,14 @@ function rowMarkup(entry, current, checks) {
   const open = entry.id === current;
   const flagged = rowFlagged(entry.id, checks);
   const label = escapeHTML(entry.label);
-  return `<button class="assess-row" type="button" data-assess-entry="${entry.id}" data-flagged="${flagged}"` +
+  const extra = entry.id === ADD_ENTRY ? " assess-add-row" : "";
+  return `<button class="assess-row${extra}" type="button" data-assess-entry="${escapeHTML(entry.id)}" data-flagged="${flagged}"` +
     `${rowHidden(entry.id, checks) ? " hidden" : ""}` +
     `${open ? ' aria-current="true"' : ""} tabindex="${open ? 0 : -1}" aria-label="${escapeHTML(rowName(entry.label, flagged))}"` +
     ` data-popover-title="${label}" data-popover-body="${escapeHTML(entry.hint)}">` +
     '<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">' +
     `<path d="${entry.icon}"></path></svg>` +
-    `<span class="assess-row-label">${label}</span><span class="assess-flag" aria-hidden="true"></span></button>`;
+    `<span class="assess-row-label">${escapeHTML(shortLabel(entry.label))}</span><span class="assess-flag" aria-hidden="true"></span></button>`;
 }
 
 /**
@@ -90,13 +131,14 @@ function rowMarkup(entry, current, checks) {
  */
 export function assessListMarkup(view, checks = NO_CHECKS) {
   const current = currentEntry(view);
-  const groups = ASSESS_GROUPS.map((group) =>
+  const groups = listGroups(checks).map((group) =>
     `<div class="assess-group" data-assess-group="${group.key}"` +
     `${group.entries.every((entry) => rowHidden(entry.id, checks)) ? " hidden" : ""}>` +
     `<h3 class="assess-group-title">${escapeHTML(group.name)}</h3>` +
     group.entries.map((entry) => rowMarkup(entry, current, checks)).join("") +
     "</div>");
-  return rowMarkup(OVERVIEW_ENTRY, current, checks) + groups.join("");
+  const add = checks.addable ? `<div class="assess-group assess-add">${rowMarkup(ADD_ROW, current, checks)}</div>` : "";
+  return rowMarkup(OVERVIEW_ENTRY, current, checks) + groups.join("") + add;
 }
 
 /** The entries shown, in list order. @param {HTMLElement} root @returns {HTMLElement[]} */
@@ -126,12 +168,22 @@ function currentStop(view, checks) {
  * @param {ListChecks} checks
  */
 function renderAssessList(root, view, checks) {
-  if (!root.querySelector("[data-assess-entry]")) root.innerHTML = assessListMarkup(view, checks);
+  const drawn = Array.from(root.querySelectorAll("[data-assess-entry]"), (row) => (row instanceof HTMLElement ? row.dataset.assessEntry : ""));
+  // Without its groups the list holds every row, drawn once; with them, it is built again when
+  // its rows change, and a row that had focus and is still drawn keeps it.
+  if (drawn.length === 0 || (checks.groups && drawn.join("\n") !== rowIds(checks))) {
+    const active = root.ownerDocument?.activeElement;
+    const focused = active instanceof HTMLElement && root.contains(active) ? active.dataset.assessEntry : undefined;
+    root.innerHTML = assessListMarkup(view, checks);
+    const again = Array.from(root.querySelectorAll("[data-assess-entry]"));
+    const keep = again.find((row) => row instanceof HTMLElement && row.dataset.assessEntry === focused);
+    if (keep instanceof HTMLElement) keep.focus();
+  }
   const current = currentEntry(view);
   for (const row of root.querySelectorAll("[data-assess-entry]")) {
     if (!(row instanceof HTMLElement)) continue;
     const id = row.dataset.assessEntry ?? "";
-    const entry = assessEntry(id);
+    const entry = id === ADD_ENTRY ? ADD_ROW : assessEntry(id);
     const flagged = rowFlagged(id, checks);
     row.hidden = rowHidden(id, checks);
     row.dataset.flagged = String(flagged);
@@ -166,11 +218,12 @@ export function stepEntry(ids, from, key) {
  * it offers and flags, and the list's tab stop is this owner's alone (`LIST_STOP`). An entry is a
  * button, so a click, Enter or Space opens it; the arrows, Home and End move focus and the tab
  * stop with it.
+ * The Add a graph row calls `onAdd` with itself.
  * @param {HTMLElement} root
- * @param {{onOpen: (view: AppView) => unknown}} handlers
+ * @param {{onOpen: (view: AppView) => unknown, onAdd?: (row: HTMLElement) => unknown}} handlers
  * @returns {{render(view: AppView, checks?: ListChecks): void, stop(): Readonly<ListStop>, destroy(): void}}
  */
-export function bindAssessList(root, { onOpen }) {
+export function bindAssessList(root, { onOpen, onAdd = () => {} }) {
   /** @type {Readonly<ListStop>} */
   let stop = AT_CURRENT;
   /** @type {AppView|null} */
@@ -212,6 +265,10 @@ export function bindAssessList(root, { onOpen }) {
   function onClick(event) {
     const row = rowOf(event.target);
     const entry = row?.dataset.assessEntry;
+    if (row && entry === ADD_ENTRY) {
+      onAdd(row);
+      return;
+    }
     if (!entry || !assessEntry(entry)) return;
     // Opening the entry already open draws nothing new, so the stop comes back to it here.
     if (entry === view) move("open", AT_CURRENT);

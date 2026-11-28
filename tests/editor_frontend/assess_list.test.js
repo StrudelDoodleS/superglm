@@ -34,7 +34,7 @@ test("the list hides checks the model does not offer and marks flagged ones", ()
   // A row neither hidden nor flagged keeps its own name.
   assert.match(markup, /data-assess-entry="validation"[^>]*data-flagged="false"[^>]*aria-label="Validation"/);
   const none = assessListMarkup("assess");
-  assert.equal((none.match(/ hidden/g) ?? []).length, 6);
+  assert.equal((none.match(/ hidden/g) ?? []).length, 8);
 });
 
 // The list on a minimal tree of its rows and groups, which records the row that took focus.
@@ -146,4 +146,23 @@ test("the list's tab stop table: every state and event, each move landing where 
       assert.equal(stop().length, 1);
     }
   }
+});
+
+test("given its groups, the list draws the graphs shown, added ones by name, and an Add a graph row at its foot", async () => {
+  const { assessGroups } = await import("../../src/superglm/editor/app/state/assess.js");
+  const { DEFAULT_GRAPH_CHOICE, chooseGraph } = await import("../../src/superglm/editor/app/state/graph_choice.js");
+  const long = "a_very_long_input_name_that_runs_on";
+  const choice = chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "add", kind: "check_residual_map", inputs: ["age", long] });
+  const groups = assessGroups(choice, ["check_qq", "check_residuals", "check_residual_map"], ["age", long]);
+  const markup = assessListMarkup("assess", { offered: ["check_qq", "check_residuals"], flagged: [], groups, addable: true });
+  // Only what is shown is drawn: no row is hidden, and a group with none shown is.
+  assert.doesNotMatch(markup, /data-assess-entry="[^"]*"[^>]* hidden/);
+  assert.match(markup, /data-assess-group="calibration" hidden/);
+  assert.doesNotMatch(markup, /data-assess-entry="check_pit"/);
+  assert.match(markup, /data-assess-group="residuals"[^]*data-assess-entry="check_residuals"[^]*data-assess-entry="check_residual_map:age\|a_very/);
+  // The row's label is cut at 40 characters with an ellipsis; its name and popover keep it whole.
+  assert.match(markup, />Residual map · age × a_very_long_input_…</);
+  assert.match(markup, new RegExp(`aria-label="Residual map · age × ${long}"`));
+  assert.ok(markup.endsWith('<span class="assess-row-label">Add a graph</span><span class="assess-flag" aria-hidden="true"></span></button></div>'));
+  assert.doesNotMatch(assessListMarkup("assess", { offered: [], flagged: [], groups, addable: false }), /Add a graph/);
 });

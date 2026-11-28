@@ -623,3 +623,340 @@
     border-top: 1px solid var(--border);
   }
 }
+
+/* A graph's card holds its remove button beside the card's own, shown on hover or on focus
+   within; the "+" card is last, dashed, and solid while its choice is open. */
+.assess-card-slot {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.assess-card-slot .assess-card-title {
+  padding-right: 24px;
+}
+
+.assess-card-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.assess-card-remove .toolbar-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.assess-card-slot:hover .assess-card-remove,
+.assess-card-slot:focus-within .assess-card-remove {
+  display: grid;
+}
+
+.assess-plus-grid {
+  margin-top: 10px;
+}
+
+.assess-plus {
+  min-height: 120px;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  border: 1.5px dashed var(--border-strong);
+  background: transparent;
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.assess-plus .toolbar-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.assess-plus[aria-expanded="true"] {
+  border-style: solid;
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.assess-add {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.assess-add-row {
+  color: var(--blue);
+}
+
+/* The choice of graphs, in place below the cards: never over the page. */
+.graph-picker {
+  margin-top: 10px;
+  border: 1px solid var(--blue);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.graph-picker[hidden] {
+  display: none;
+}
+
+.graph-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--surface-subtle);
+}
+
+.graph-picker-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+}
+
+.graph-picker-col {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 10px 12px 12px;
+}
+
+.graph-picker-col + .graph-picker-col {
+  border-left: 1px solid var(--border);
+}
+
+.graph-col-head,
+.graph-group {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.graph-group {
+  margin: 8px 0 2px;
+  font-weight: 400;
+}
+
+.graph-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.graph-row:hover:not([aria-disabled="true"]) {
+  background: var(--surface-hover);
+}
+
+.graph-row[aria-pressed="true"] {
+  background: var(--blue-soft);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.graph-row[aria-disabled="true"] {
+  cursor: default;
+}
+
+.graph-sketch {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.graph-text {
+  display: grid;
+  min-width: 0;
+}
+
+.graph-name {
+  font-weight: 600;
+}
+
+.graph-line,
+.graph-status {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.graph-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.graph-status .toolbar-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.graph-status-add {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.graph-input-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.graph-input-list {
+  display: grid;
+  align-content: start;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.graph-input-head {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.graph-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.graph-input[aria-pressed="true"] {
+  background: var(--blue-soft);
+  font-weight: 600;
+}
+
+.graph-input-kind {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+
+.graph-preview {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  min-height: 1.3em;
+}
+
+.graph-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.graph-action {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.graph-action-primary {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.graph-action[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.graph-picker-foot {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* An added graph's inputs in its large view's header. */
+.check-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.check-inputs[hidden] {
+  display: none;
+}
+
+.check-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.check-input select {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* The residual map's diverging scale: pastel blue below zero, plum above, each step stroked in
+   its hue's dark edge; orange stays for the highlight's outline. */
+.check-map-zero {
+  fill: var(--surface-subtle);
+  stroke: var(--border);
+  stroke-width: 0.75;
+}
+
+.check-map-n1 { fill: var(--map-n1); }
+.check-map-n2 { fill: var(--map-n2); }
+.check-map-n3 { fill: var(--map-n3); }
+.check-map-n4 { fill: var(--map-n4); }
+.check-map-p1 { fill: var(--map-p1); }
+.check-map-p2 { fill: var(--map-p2); }
+.check-map-p3 { fill: var(--map-p3); }
+.check-map-p4 { fill: var(--map-p4); }
+
+:is(.check-map-n1, .check-map-n2, .check-map-n3, .check-map-n4) {
+  stroke: var(--map-n-edge);
+  stroke-width: 0.75;
+}
+
+:is(.check-map-p1, .check-map-p2, .check-map-p3, .check-map-p4) {
+  stroke: var(--map-p-edge);
+  stroke-width: 0.75;
+}
+
+.check-outside-cell {
+  fill: none;
+  stroke: var(--orange);
+  stroke-width: 2;
+}

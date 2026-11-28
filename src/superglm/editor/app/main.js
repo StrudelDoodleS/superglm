@@ -1,6 +1,8 @@
 import { canShowContributions, showsRelativity } from "./chart/display.js";
 import { EditorAPIError, editorClient } from "./api/client.js";
-import { CHECK_REPORTS, REPORT_NAMES, isCheckReport, isReportName, isReportView } from "./api/contracts.js";
+import {
+  CHECK_REPORTS, REPORT_NAMES, graphKey, isAddedGraphKey, isCheckReport, isReportName, isReportView, parseGraphKey
+} from "./api/contracts.js";
 import {
   bindPointLens,
   bindPointTooltip,
@@ -14,24 +16,32 @@ import { chartSize } from "./chart/geometry.js";
 import { drawKnotBasis } from "./chart/basis_overlay.js";
 import { NO_KNOT_GESTURE, drawKnotLayer } from "./chart/knot_marks.js";
 import { bindKnotGestures } from "./knot_gestures.js";
+import { ZOOMING_GRAPHS } from "./chart/check_plots.js";
 import { CHANGE_RUNNING, knotToolState } from "./knots.js";
 import { bindHistory, renderHistory } from "./history.js";
 import { renderMetricGrid } from "./metrics.js";
 import { renderReport } from "./reports.js";
 import { shapeButtonState, shapeRangeForSelection } from "./shapes.js";
 import { createEditorActions } from "./state/actions.js";
-import { assessEntry, openableView, overviewReports, tabOf } from "./state/assess.js";
+import { assessEntry, assessGroups, openableView, overviewReports, tabOf } from "./state/assess.js";
 import {
+  canAddGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
+} from "./state/graph_choice.js";
+import {
+  evidenceAt,
   selectActiveTermName,
+  selectCheckInputs,
   selectCurrentSelection,
   selectCurrentTerm,
   selectEvidenceNeedsRefresh,
   selectGroupDisplayMode,
   selectModelRevision,
   selectOfferedChecks,
+  selectOfferedGraphs,
   selectPendingSteps,
   selectRenderableTerm,
   selectReportNeedsAsk,
+  selectShownGraphs,
   selectSnapshot,
   selectSummaryLevelDisplay,
   selectVisibleEvidencePanels,
@@ -85,9 +95,13 @@ import {
   compareSwitch,
   differsFromFit,
   flaggedChecks,
+  kindOf,
   renderCompareSwitch,
   renderHighlightSwitch
 } from "./views/assess_check.js";
+import {
+  bindGraphInputs, bindGraphPicker, focusGraphPicker, pickerModel, renderGraphInputs, renderGraphPicker, retargetedInputs
+} from "./views/graph_picker.js";
 import {
   placeTermViewToggle,
   renderContextBar,
@@ -159,6 +173,7 @@ import {
   assessWindowUrl,
   coalesce,
   createSessionPeer,
+  followGraphChoice,
   readAssessWindow,
   sessionKey,
   syncChannelName
@@ -201,6 +216,7 @@ const assessView = document.getElementById("assessView");
 const assessRows = document.getElementById("assessRows");
 const assessOverview = document.getElementById("assessOverview");
 const assessCards = document.getElementById("assessCards");
+const graphPicker = document.getElementById("graphPicker");
 const overviewCompare = document.getElementById("overviewCompare");
 const overviewHighlight = document.getElementById("overviewHighlight");
 const checkPanel = document.getElementById("checkPanel");
@@ -210,6 +226,8 @@ const checkCompare = document.getElementById("checkCompare");
 const checkHighlight = document.getElementById("checkHighlight");
 const checkFrame = document.getElementById("checkFrame");
 const checkHome = document.getElementById("checkHome");
+const checkInputs = document.getElementById("checkInputs");
+const checkRemove = document.getElementById("checkRemove");
 const checkNodes = Object.freeze({
   title: document.getElementById("checkTitle"),
   help: document.getElementById("checkHelp"),
@@ -373,6 +391,11 @@ let latestTransitionTiming = null;
 let latestTimingNote = "";
 
 const store = createEditorStore(createInitialEditorState());
+// The graphs chosen in Assess are this browser's, kept beside the Settings; another window's
+// change arrives through the storage event (state/graph_choice.js, views/window_sync.js).
+store.update((state) => withGraphChoice(state, { type: "load", value: loadGraphChoice() }));
+store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice));
+followGraphChoice(window, (value) => store.update((state) => withGraphChoice(state, { type: "load", value })));
 const actions = createEditorActions({
   store,
   client: editorClient,
@@ -1260,10 +1283,11 @@ function formatMilliseconds(value) {
   return `${(number / 1000).toFixed(2)} s`;
 }
 
-// The one writer of the view on screen.
+// The one writer of the view on screen. Leaving the overview closes its choice of graphs.
 async function showView(view) {
   const activeView = openableView(view, { assessWindow });
   actions.patchView({ activeView });
+  if (activeView !== "assess") store.update((state) => withPicker(state, { type: "close" }));
   if (activeView === "editor") {
     scheduleVisibleEvidenceCatchUp();
     return;
@@ -1278,28 +1302,71 @@ function renderAppView(activeView) {
   assessView.hidden = tab !== "assess";
   assessOverview.hidden = activeView !== "assess";
   reportPanel.hidden = !isReportView(activeView);
-  checkPanel.hidden = !isCheckReport(activeView);
+  checkPanel.hidden = !isGraphView(activeView);
   assessView.dataset.view = activeView;
   // Cross-validation and Smoothing search lay the panel out their own way (cv.css).
   reportPanel.dataset.report = activeView;
   assessList.render(activeView, assessListChecks(store.getState()));
 }
 
-// The checks the model offers, and those of them flagged, as the Assess list shows them.
+// Whether `view` is a graph's large view: a default check's, or an added graph's.
+function isGraphView(view) {
+  return isCheckReport(view) || isAddedGraphKey(view);
+}
+
+// Each report's and graph's evidence, by its key, as the cards and the list read it.
+function evidenceByKey(state) {
+  return { ...state.request.evidence, ...state.request.graphEvidence };
+}
+
+// The Assess list's groups with the graphs shown, and the model's inputs by name.
+function listGroups(state) {
+  const inputs = selectCheckInputs(state).map((input) => input.name);
+  return assessGroups(state.view.graphChoice, selectOfferedGraphs(state), inputs);
+}
+
+// The graphs shown that left their band, read from their own evidence alone.
+function flaggedGraphs(state) {
+  const shown = selectShownGraphs(state);
+  return flaggedChecks(Object.fromEntries(shown.map((key) => [key, evidenceAt(state, key)])), shown);
+}
+
+// Whether "+" and the list's Add a graph row are offered.
+function graphAddable(state) {
+  const inputs = selectCheckInputs(state).map((input) => input.name);
+  return !assessWindow && canAddGraph(state.view.graphChoice, selectOfferedGraphs(state), inputs);
+}
+
+// The checks the model offers, the graphs shown and those of them flagged, and whether a graph
+// can be added, as the Assess list shows them.
 function assessListChecks(state) {
-  const offered = selectOfferedChecks(state);
-  return { offered, flagged: flaggedChecks(state.request.evidence, offered) };
+  return {
+    offered: selectOfferedChecks(state),
+    flagged: flaggedGraphs(state),
+    groups: listGroups(state),
+    addable: graphAddable(state)
+  };
+}
+
+// What the list draws from, as a short key that every store update can afford to compare.
+function assessListKey(state) {
+  return [selectShownGraphs(state).join("\n"), flaggedGraphs(state).join("\n"), graphAddable(state)].join("|");
 }
 
 function renderOverview() {
   const state = store.getState();
   const offered = selectOfferedChecks(state);
-  const evidence = state.request.evidence;
-  const compare = compareSwitch(evidence, offered, state.view.compareOriginal, state.remote.snapshot);
+  const shown = selectShownGraphs(state);
+  const evidence = evidenceByKey(state);
+  const compare = compareSwitch(evidence, shown, state.view.compareOriginal, state.remote.snapshot);
   renderCompareSwitch(overviewCompare, compare);
   const highlight = state.view.highlightOutside;
-  renderHighlightSwitch(overviewHighlight, highlight, offered.length > 0);
-  drawOverview(assessCards, overviewGroups(evidence, { offered, compare: compare.checked, highlight }));
+  renderHighlightSwitch(overviewHighlight, highlight, shown.length > 0);
+  const graphs = selectOfferedGraphs(state);
+  const inputs = selectCheckInputs(state);
+  const plus = { shown: graphAddable(state), open: state.view.picker.state !== "closed" };
+  drawOverview(assessCards, overviewGroups(evidence, { offered, groups: listGroups(state), compare: compare.checked, highlight }), plus);
+  renderGraphPicker(graphPicker, pickerModel(state.view.picker, { choice: state.view.graphChoice, offered: graphs, inputs }));
   popovers.anchorUpdated();
 }
 
@@ -1307,8 +1374,10 @@ function checkFrameSize() {
   return { width: checkFrame.clientWidth, height: checkFrame.clientHeight };
 }
 
-// The domain `report` is drawn at: its viewport, on the rows its evidence reads.
+// The domain `report` is drawn at: its viewport, on the rows its evidence reads. An added graph
+// is drawn whole.
 function checkDomain(state, report) {
+  if (!isCheckReport(report)) return null;
   return viewportDomain(state.view.checkViewport[report], splitOf(checkPayload(state.request.evidence[report])));
 }
 
@@ -1318,27 +1387,33 @@ function checkDomain(state, report) {
 function renderCheckPanel() {
   const state = store.getState();
   const activeView = state.view.activeView;
-  if (!isCheckReport(activeView) || checkPanel.hidden) {
+  if (!isGraphView(activeView) || checkPanel.hidden) {
     checkDrawing.close();
     popovers.anchorUpdated();
     return;
   }
   // The switch reads the check on screen: only it is asked again after an edit or an Undo here.
-  const shown = selectOfferedChecks(state).includes(activeView) ? [activeView] : [];
-  const evidence = state.request.evidence[activeView];
-  const compare = compareSwitch(state.request.evidence, shown, state.view.compareOriginal, state.remote.snapshot);
+  const held = isCheckReport(activeView) ? selectOfferedChecks(state).includes(activeView) : selectShownGraphs(state).includes(activeView);
+  const shown = held ? [activeView] : [];
+  const evidence = evidenceAt(state, activeView);
+  const compare = compareSwitch({ [activeView]: evidence }, shown, state.view.compareOriginal, state.remote.snapshot);
+  // An added graph's inputs are selects in the header, and any graph shown can be removed here.
+  renderGraphInputs(checkInputs, isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null, selectCheckInputs(state));
+  checkRemove.hidden = !held || assessWindow;
   renderCompareSwitch(checkCompare, compare);
   const highlight = state.view.highlightOutside;
   renderHighlightSwitch(checkHighlight, highlight, shown.length > 0);
-  checkHome.hidden = shown.length === 0;
+
   checkPanel.dataset.report = activeView;
   checkFrame.setAttribute("aria-busy", evidence.status === "updating" ? "true" : "false");
   checkFrame.dataset.freshness = evidence.status;
   const payload = checkPayload(evidence);
   const { width, height } = checkFrameSize();
-  const drawn = payload?.report === activeView ? payload : null;
+  const drawn = payload?.report === kindOf(activeView) ? payload : null;
   const domain = checkDomain(state, activeView);
   checkDrawing.draw(activeView, drawn, { compare: compare.checked, highlight, width, height, domain });
+  // Home shows a zoomed check whole; a graph that does not zoom has none.
+  checkHome.hidden = shown.length === 0 || !ZOOMING_GRAPHS.includes(kindOf(activeView));
   renderEvidenceFreshness(evidence, {
     statusNode: checkFreshness,
     retryButton: checkRetry,
@@ -2705,7 +2780,15 @@ bindFeatureList(featureListNodes, {
 renderFeatureListState();
 
 // The Assess list, and its tab stop, have one owner.
-const assessList = bindAssessList(assessRows, { onOpen: showView });
+// Its Add a graph row opens the overview with the choice open, and focus in it.
+const assessList = bindAssessList(assessRows, {
+  onOpen: showView,
+  onAdd: async () => {
+    await showView("assess");
+    if (store.getState().view.picker.state === "closed") store.update((state) => withPicker(state, { type: "open" }));
+    focusGraphPicker(graphPicker);
+  }
+});
 // Open in new window shows the open Assess view in one second window; a click
 // again moves that window to the view now open. A notebook cell cannot offer
 // it, and the second window does not offer it again.
@@ -2720,12 +2803,71 @@ for (const button of document.querySelectorAll("[data-assess-window]")) {
     );
   });
 }
-// A card opens its report, and focus goes to the report's entry in the list.
+// A card opens its report, and focus goes to the report's entry in the list. A graph's ×
+// removes it, and "+" opens the choice of graphs below the cards, or closes it.
 bindOverview(assessCards, {
   onOpen: (id) => {
     void showView(id);
     assessRows.querySelector(`[data-assess-entry="${id}"]`)?.focus();
+  },
+  onRemove: (id) => {
+    store.update((state) => withGraphChoice(state, { type: "remove", key: id }));
+    focusPlusCard();
+  },
+  onPlus: () => {
+    const open = store.getState().view.picker.state !== "closed";
+    store.update((state) => withPicker(state, { type: open ? "close" : "open" }));
+    if (!open) focusGraphPicker(graphPicker);
   }
+});
+// Focus on "+", or on the overview's entry in the list where no graph can be added.
+function focusPlusCard() {
+  const plus = assessCards.querySelector("[data-plus]");
+  const target = plus ?? assessRows.querySelector('[data-assess-entry="assess"]');
+  target?.focus();
+}
+// The choice of graphs: its clicks and keys move the panel, an Add adds the graph and leaves the
+// choice open, and closing it gives focus back to "+".
+bindGraphPicker(graphPicker, {
+  onEvent: (event) => {
+    const kind = event.kind ?? store.getState().view.picker.kind;
+    store.update((state) => withPicker(state, event));
+    if (event.type === "close") focusPlusCard();
+    else if (event.type === "pick") focusGraphPicker(graphPicker);
+    else if (!graphPicker.contains(document.activeElement)) {
+      // Back, or an Add that took the inputs away: focus goes to the graph's own row.
+      const rows = Array.from(graphPicker.querySelectorAll("[data-pick-kind]"));
+      (rows.find((node) => node instanceof HTMLElement && node.dataset.pickKind === kind) ?? rows[0])?.focus();
+    }
+  },
+  onRestore: () => store.update((state) => withGraphChoice(state, { type: "restore" }))
+});
+// A press outside the open choice, other than on what opens it, closes it, and leaves focus where
+// the press put it.
+document.addEventListener("pointerdown", (event) => {
+  if (store.getState().view.picker.state === "closed") return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target || graphPicker.contains(target) || target.closest("[data-plus]") || target.closest('[data-assess-entry="add-graph"]')) return;
+  store.update((state) => withPicker(state, { type: "close" }));
+}, true);
+// An added graph's header selects point it at other inputs, in its place in the list; Remove
+// takes the graph on screen out of Assess and goes back to the overview.
+bindGraphInputs(checkInputs, (selected) => {
+  const key = store.getState().view.activeView;
+  const graph = isAddedGraphKey(key) ? parseGraphKey(key) : null;
+  if (!graph) return;
+  const inputs = retargetedInputs(graph.inputs, selected);
+  const before = store.getState().view.graphChoice;
+  store.update((state) => withGraphChoice(state, { type: "retarget", key, inputs }));
+  if (store.getState().view.graphChoice !== before) void showView(graphKey(graph.kind, inputs));
+  else renderCheckPanel();
+});
+checkRemove.addEventListener("click", () => {
+  const key = store.getState().view.activeView;
+  if (!isGraphView(key)) return;
+  store.update((state) => withGraphChoice(state, { type: "remove", key }));
+  void showView("assess");
+  assessRows.querySelector('[data-assess-entry="assess"]')?.focus();
 });
 // Compare with the fit draws the fitted model beside the edit; it asks Python for nothing.
 // The large view's switch is the same one view flag.
@@ -2898,7 +3040,7 @@ if (reportRetry) {
 }
 checkRetry.addEventListener("click", () => {
   const activeView = store.getState().view.activeView;
-  if (isCheckReport(activeView)) void actions.retryEvidence(activeView);
+  if (isGraphView(activeView)) void actions.retryEvidence(activeView);
 });
 summarySource.addEventListener("change", refreshSummaryView);
 refitOffset.addEventListener("click", async () => {
@@ -3086,7 +3228,11 @@ store.subscribe(
     state.view.highlightOutside,
     differsFromFit(state.remote.snapshot),
     selectOfferedChecks(state).join(),
-    ...overviewReports(selectOfferedChecks(state)).map((name) => state.request.evidence[name])
+    state.view.graphChoice,
+    state.view.picker,
+    selectOfferedGraphs(state),
+    selectCheckInputs(state),
+    ...overviewReports(selectShownGraphs(state)).map((name) => evidenceAt(state, name))
   ],
   renderOverview,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
@@ -3100,7 +3246,9 @@ store.subscribe(
     state.view.highlightOutside,
     differsFromFit(state.remote.snapshot),
     selectOfferedChecks(state).join(),
-    isCheckReport(state.view.activeView) ? state.request.evidence[state.view.activeView] : null
+    selectShownGraphs(state),
+    selectCheckInputs(state),
+    isGraphView(state.view.activeView) ? evidenceAt(state, state.view.activeView) : null
   ],
   renderCheckPanel,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
@@ -3130,9 +3278,18 @@ store.subscribe(
   (state) => `${state.view.activeView} ${state.view.termView}`,
   () => queueMicrotask(chartFocus.sync)
 );
+// An added graph's view whose graph the choice no longer holds, removed here or in another
+// window, gives way to the overview.
+store.subscribe(
+  (state) => isAddedGraphKey(state.view.activeView)
+    && !state.view.graphChoice.added.some((graph) => graphKey(graph.kind, graph.inputs) === state.view.activeView),
+  (gone) => {
+    if (gone) void showView("assess");
+  }
+);
 // The list hides the checks the model does not offer and flags those that left their band.
 store.subscribe(
-  (state) => JSON.stringify(assessListChecks(state)),
+  assessListKey,
   () => assessList.render(store.getState().view.activeView, assessListChecks(store.getState()))
 );
 for (const name of REPORT_NAMES) {
