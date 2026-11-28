@@ -139,6 +139,25 @@ test("the lineup's slot: a button, then nine plots and Reveal, then this plot ma
   assert.match(lineupMarkup("check_qq", "open", null, seed), /disabled/);
 });
 
+test("a split of one row draws all nine lineup plots on finite coordinates", () => {
+  // The Q-Q body of one residual of 0.5, as qq_from_residuals sends it: one point at 0.
+  const qq = {
+    n: 1, alpha: 0.05, local_level: 0.05, index: [0], theoretical: [0], observed: [0.5],
+    band_lower: [-1.9599639845400545], band_upper: [1.959963984540054], available: true, reason: null, flagged: false, outside: 0, cells: 1,
+  };
+  const markup = lineupMarkup("check_qq", "lineup", qq, lineupSeed("check_qq", 3));
+  const plots = [...markup.matchAll(/<svg[^>]*>(.*?)<\/svg>/g)].map((m) => m[1]);
+  assert.equal(plots.length, LINEUP_PANELS);
+  for (const plot of plots) {
+    const numbers = [...plot.matchAll(/ d="([^"]*)"/g)].flatMap((m) => m[1].match(/[^MLHVZaz\s]+/g) ?? []);
+    assert.ok(numbers.length > 0);
+    assert.ok(numbers.every((v) => Number.isFinite(Number(v))), plot);
+    // The one point is drawn inside its panel's box.
+    const [x, y] = plot.match(/class="check-edited" d="M([^ ]+) ([^a]+)a/).slice(1).map(Number);
+    assert.ok(x > 0 && x < 104 && y > 0 && y < 78, plot);
+  }
+});
+
 test("the guide's lifecycle: each move in its table and nothing else", () => {
   assert.deepEqual(READING_GUIDE.moves, {
     closed: { open: "open" },

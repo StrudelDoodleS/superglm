@@ -312,6 +312,13 @@ export function lineupPanels(kind, body, seed) {
 const extent = (values) => values.reduce(
   (/** @type {[number, number]} */ [lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], /** @type {[number, number]} */ ([Infinity, -Infinity]));
 
+/**
+ * `range` as a scale's domain: a single value, such as one row's point, widened by half a unit
+ * either side, and an empty one read as 0 to 1, so no coordinate divides by a zero width.
+ * @param {[number, number]} range @returns {[number, number]}
+ */
+const widened = ([lo, hi]) => (!(hi >= lo) ? [0, 1] : hi === lo ? [lo - 0.5, hi + 0.5] : [lo, hi]);
+
 // A lineup panel's box and the room inside its edge.
 const PANEL = Object.freeze({ width: 104, height: 78, pad: 3 });
 
@@ -325,8 +332,8 @@ function panelPlots(kind, body, panels) {
   if (kind === "check_qq") {
     const xs = /** @type {number[]} */ (stats.theoretical);
     const values = [...xs, ...panels.flat()].filter(Number.isFinite);
-    const [lo, hi] = extent(values);
-    const [x0, x1] = extent(xs);
+    const [lo, hi] = widened(extent(values));
+    const [x0, x1] = widened(extent(xs));
     const sx = linear(x0, x1, left, right);
     const sy = (/** @type {number} */ v) => linear(lo, hi, bottom, top)(clamp(v, lo, hi));
     const upper = xs.map((x, i) => /** @type {[number, number]} */ ([sx(x), stats.band_upper[i] === null ? top : sy(stats.band_upper[i])]));
