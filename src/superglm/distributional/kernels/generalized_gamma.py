@@ -71,6 +71,11 @@ class GeneralizedGammaDomainError(ValueError):
     """Raised when a generalized gamma row is outside the numerical domain."""
 
 
+class GeneralizedGammaRangeError(GeneralizedGammaDomainError):
+    """Raised when a generalized gamma value lies past float64's range, as a quantile beyond the
+    largest float does."""
+
+
 class GeneralizedGammaMeanDomainError(GeneralizedGammaDomainError):
     """Raised when mean-form parameters leave their joint domain: on some row each parameter
     lies in its own support but the mean does not exist (``Q < 0`` and ``sigma |Q| >= 1``)."""
@@ -414,7 +419,7 @@ def _stirling_d1_d2(k: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArra
 
 def _finite_or_raise(name: str, values: NDArray | None) -> None:
     if values is not None and not np.all(np.isfinite(values)):
-        raise GeneralizedGammaDomainError(f"generalized gamma {name} is not representable")
+        raise GeneralizedGammaRangeError(f"generalized gamma {name} is not representable")
 
 
 _DEDUPE_MIN_ROWS = 1024
@@ -2212,6 +2217,7 @@ __all__ = [
     "GeneralizedGammaDomainError",
     "GeneralizedGammaInitializationWarning",
     "GeneralizedGammaMeanDomainError",
+    "GeneralizedGammaRangeError",
     "GeneralizedGammaKernelEvaluation",
     "LARGE_GAMMA_SHAPE",
     "generalized_gamma_cdf",

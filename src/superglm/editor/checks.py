@@ -79,7 +79,10 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     VarianceFamily,
 )
-from superglm.distributional.kernels.generalized_gamma import GeneralizedGammaMeanDomainError
+from superglm.distributional.kernels.generalized_gamma import (
+    GeneralizedGammaMeanDomainError,
+    GeneralizedGammaRangeError,
+)
 from superglm.distributional.posterior import PosteriorDraws, posterior_draws, posterior_parameters
 from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
@@ -179,9 +182,10 @@ _UNSIMULATED_ROWS = (
 )
 #: The pushforward's refusal of a draw that puts a parameter outside its support on some row.
 _OUTSIDE_SUPPORT = "outside its supported range"
-#: The families' refusals of parameters each in its own support but together outside the joint
-#: domain. Only the generalized gamma's mean form has one: its mean needs ``1 + sigma Q > 0``.
-_JOINT_DOMAIN_REFUSALS = (GeneralizedGammaMeanDomainError,)
+#: The families' refusals to draw a replicate from a draw's parameters: each in its own support
+#: but together outside the joint domain (the generalized gamma's mean form needs
+#: ``1 + sigma Q > 0``), or a quantile past float64's range, a response that is not finite.
+_UNDRAWN_REFUSALS = (GeneralizedGammaMeanDomainError, GeneralizedGammaRangeError)
 
 
 class CheckUnavailable(Exception):  # noqa: N818 - a reason the page shows, not a fault
@@ -854,7 +858,7 @@ def _simulated_responses(
                     levels.ravel(), flat, np.tile(split.prior_law[span], count)
                 )
             )
-        except _JOINT_DOMAIN_REFUSALS as refused:
+        except _UNDRAWN_REFUSALS as refused:
             raise _NotSampled(_UNSIMULATED_ROWS) from refused
         responses = np.asarray(drawn, dtype=np.float64).reshape(count, width)
         if not np.all(np.isfinite(responses)):

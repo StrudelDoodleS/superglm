@@ -17,7 +17,10 @@ from scipy import stats
 import superglm.distributional.families as families
 from superglm import SuperLSS, bind_predictor
 from superglm.distributional.family import DistributionalFamily
-from superglm.distributional.kernels.generalized_gamma import GeneralizedGammaDomainError
+from superglm.distributional.kernels.generalized_gamma import (
+    GeneralizedGammaDomainError,
+    GeneralizedGammaRangeError,
+)
 from superglm.distributional.posterior import PosteriorDraws
 from superglm.editor import checks
 from superglm.editor.checks import CHECK_REPORTS, check_body, null_replicates, offered_checks
@@ -133,10 +136,42 @@ def test_a_draw_outside_the_generalized_gammas_joint_domain_keeps_the_known_leve
     def refusing(self, p, theta):
         # A refusal of the Weibull rows only the first draw has, inside the joint domain.
         if np.any(np.asarray(theta)[:, 2] == 1.0):
-            raise GeneralizedGammaDomainError("generalized gamma quantile is not representable")
+            raise GeneralizedGammaDomainError("generalized gamma row is outside the domain")
         return quantile(self, p, theta)
 
     monkeypatch.setattr(checks, "posterior_draws", drawing(lambda sigma: 1.0))
     monkeypatch.setattr(type(family), "quantile", refusing)
-    with pytest.raises(GeneralizedGammaDomainError, match="not representable"):
+    with pytest.raises(GeneralizedGammaDomainError, match="outside the domain"):
         null_replicates(lss, held, inputs=["x"])
+
+
+def test_a_replicate_past_float64s_range_keeps_the_known_level():
+    """A location-form fit whose scale grows with ``x``, checked far past its rows at ``x = 5``:
+    some posterior draws put a replicate's quantile past the largest float, which the family
+    refuses as not representable. Such a replicate is a response that is not finite, so the three
+    bodies that read the law answer at the known level and say why, as they do for a draw outside
+    the joint domain; actual over expected says the law has no finite Mean there. Mutation check:
+    without the catch ``check_pit`` raises the family's refusal."""
+    family = families.GeneralizedGammaLSS(parametrisation="location")
+    x = np.linspace(-1.0, 1.0, 300)
+    y = np.exp(np.exp(x) * np.random.default_rng(123).normal(size=300))
+    lss = SuperLSS(family, family.location(), family.scale("x"), family.shape()).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    held = EvaluationDataset(
+        name="validation",
+        label="Validation",
+        X=pd.DataFrame({"x": np.full(20, 5.0)}),
+        y=np.ones(20),
+    )
+    with pytest.raises(GeneralizedGammaRangeError):
+        family.quantile(np.array([1.0 - 1e-12]), np.array([[0.0, 1e3, 1.0]]))
+    bodies = {report: check_body(report, lss, held, inputs=["x"]) for report in CHECK_REPORTS}
+    json.dumps(bodies, allow_nan=False)
+    assert bodies.pop("check_ae")["reason"] == checks._NO_FINITE_MEAN
+    for report, body in bodies.items():
+        assert (body["level_source"], body["n_draws"], body["level_note"]) == (
+            "known",
+            0,
+            _UNSIMULATED_ROWS,
+        ), report
