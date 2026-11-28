@@ -390,7 +390,7 @@ def test_unknown_input_is_unavailable_with_reason(calm):
     )
     assert dropped["available"] is False and dropped["reason"] == (
         "This graph reads bonus_malus, which the model no longer uses. "
-        "Remove it, or add the input back."
+        "Add the input back to read it."
     )
     twice = check_body(
         "check_residual_map", calm.lss, calm.train, inputs=INPUTS, graph_inputs=("x", "x")

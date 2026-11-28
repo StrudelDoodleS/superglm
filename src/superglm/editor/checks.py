@@ -205,7 +205,7 @@ _LABELS = {
 }
 _NOT_LSS = "This check is available for SuperLSS models."
 _DROPPED_INPUT = (
-    "This graph reads {name}, which the model no longer uses. Remove it, or add the input back."
+    "This graph reads {name}, which the model no longer uses. Add the input back to read it."
 )
 _REPEATED_INPUT = "This graph reads {name} twice. Choose two different inputs."
 _NO_INPUT = "This model has no input that reads one column, so it has no {label}."
