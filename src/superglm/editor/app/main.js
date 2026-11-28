@@ -188,6 +188,9 @@ const notebookHost = globalThis.superglmEditorHost?.kind === "notebook";
 // script marks it before the first paint; a notebook cell strips that script.
 const assessWindowView = notebookHost ? null : readAssessWindow(window.location.search);
 const assessWindow = assessWindowView !== null;
+// Whether this window may change the graphs Assess shows: "+", the list's Add a graph row, the
+// large view's Remove and a card's × all read it. The second window follows the main one's.
+const canChangeGraphs = !assessWindow;
 if (assessWindow) {
   document.documentElement.dataset.window = "assess";
   document.title = "Assess · SuperGLM Editor";
@@ -1379,7 +1382,7 @@ function flaggedGraphs(state) {
 // Whether "+" and the list's Add a graph row are offered.
 function graphAddable(state) {
   const inputs = selectCheckInputs(state).map((input) => input.name);
-  return !assessWindow && canAddGraph(state.view.graphChoice, selectOfferedGraphs(state), inputs);
+  return canChangeGraphs && canAddGraph(state.view.graphChoice, selectOfferedGraphs(state), inputs);
 }
 
 // The checks the model offers, the graphs shown and those of them flagged, and whether a graph
@@ -1410,7 +1413,8 @@ function renderOverview() {
   const graphs = selectOfferedGraphs(state);
   const inputs = selectCheckInputs(state);
   const plus = { shown: graphAddable(state), open: state.view.picker.state !== "closed" };
-  drawOverview(assessCards, overviewGroups(evidence, { offered, groups: listGroups(state), compare: compare.checked, highlight }), plus);
+  const options = { offered, groups: listGroups(state), compare: compare.checked, highlight, removable: canChangeGraphs };
+  drawOverview(assessCards, overviewGroups(evidence, options), plus);
   renderGraphPicker(graphPicker, pickerModel(state.view.picker, { choice: state.view.graphChoice, offered: graphs, inputs }));
   popovers.anchorUpdated();
 }
@@ -1445,7 +1449,7 @@ function renderCheckPanel() {
   const compare = compareSwitch({ [activeView]: evidence }, shown, state.view.compareOriginal, state.remote.snapshot);
   // An added graph's inputs are selects in the header, and any graph shown can be removed here.
   renderGraphInputs(checkInputs, isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null, selectCheckInputs(state));
-  checkRemove.hidden = !held || assessWindow;
+  checkRemove.hidden = !held || !canChangeGraphs;
   renderCompareSwitch(checkCompare, compare);
   const highlight = state.view.highlightOutside;
   renderHighlightSwitch(checkHighlight, highlight, shown.length > 0);
@@ -2858,6 +2862,7 @@ bindOverview(assessCards, {
     assessRows.querySelector(`[data-assess-entry="${id}"]`)?.focus();
   },
   onRemove: (id) => {
+    if (!canChangeGraphs) return;
     store.update((state) => withGraphChoice(state, { type: "remove", key: id }));
     focusPlusCard();
   },
@@ -2914,7 +2919,7 @@ bindGraphInputs(checkInputs, (selected) => {
 });
 checkRemove.addEventListener("click", () => {
   const key = store.getState().view.activeView;
-  if (!isGraphView(key)) return;
+  if (!isGraphView(key) || !canChangeGraphs) return;
   store.update((state) => withGraphChoice(state, { type: "remove", key }));
   void showView("assess");
   assessRows.querySelector('[data-assess-entry="assess"]')?.focus();

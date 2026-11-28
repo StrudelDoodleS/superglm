@@ -259,7 +259,7 @@ def test_choice_survives_reload(graph_page):
 
 def test_second_window_follows_an_added_graph(graph_page):
     """A second (Assess) window shows a graph added and removed in the first, with no reload,
-    and offers no "+", no "Add a graph" row and no Remove."""
+    and offers no "+", no "Add a graph" row, no Remove and no remove button on a card."""
     with graph_page() as page:
         _open_overview(page)
         _wait_for_defaults(page)
@@ -271,12 +271,14 @@ def test_second_window_follows_an_added_graph(graph_page):
         popup.locator('#assessCards [data-card="check_residuals"]').wait_for()
         assert popup.locator("#assessCards [data-plus]").count() == 0
         assert popup.locator('#assessRows [data-assess-entry="add-graph"]').is_hidden()
+        assert popup.locator("#assessCards [data-remove]").count() == 0
         navigations = []
         popup.on("framenavigated", lambda frame: navigations.append(frame.url))
         page.locator("#assessCards [data-plus]").click()
         _add(page, "check_residual_map", "x", "g")
         popup.locator(f'#assessCards [data-card="{MAP}"][data-freshness="current"]').wait_for()
         popup.locator(f'#assessRows [data-assess-entry="{MAP}"]').wait_for()
+        assert popup.locator("#assessCards [data-remove]").count() == 0
         popup.locator(f'#assessCards [data-card="{MAP}"]').click()
         popup.locator(f'#checkPanel[data-report="{MAP}"]').wait_for(state="visible")
         assert popup.locator("#checkRemove").is_hidden()

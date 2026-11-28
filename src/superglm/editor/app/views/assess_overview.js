@@ -21,10 +21,12 @@ import { verdictParts } from "./diagnose_tab.js";
  * line under it, and the state of the evidence the number comes from. A number
  * from an earlier report carries a `marker` saying so, in words: shown where the
  * update failed, and read only by a screen reader while it is asked again. A check's
- * card adds its thumbnail's markup (empty for a report), whether it is flagged, and its kind,
- * which gives it a remove button; a report's kind is null.
+ * card adds its thumbnail's markup (empty for a report), whether it is flagged, and its kind; a
+ * report's kind is null. `removable` gives a graph's card its remove button, where this window
+ * may change the choice.
  * @typedef {{id: ReportName|GraphKey, title: string, value: string, note: string, freshness: EvidenceStatus,
- *   marker: string, markerShown: boolean, thumbnail: string, flagged: boolean, kind: GraphKind|null}} CardModel
+ *   marker: string, markerShown: boolean, thumbnail: string, flagged: boolean, kind: GraphKind|null,
+ *   removable: boolean}} CardModel
  */
 /** @typedef {{name: string, cards: CardModel[]}} CardGroup */
 /** @typedef {import('../api/contracts.js').CVReportPayload} CVReportPayload */
@@ -33,9 +35,10 @@ import { verdictParts } from "./diagnose_tab.js";
 /**
  * What the overview draws: the checks the model offers, or the groups with the graphs shown
  * (state/assess.js `assessGroups`), which then decide; whether to draw the fit beside an edit,
- * and whether to colour what left a band (off unless given).
+ * whether to colour what left a band (off unless given), and whether a graph's card can be
+ * removed (unless given false).
  * @typedef {{offered: readonly CheckReport[], groups?: readonly Readonly<AssessGroup>[], compare: boolean,
- *   highlight?: boolean}} OverviewOptions
+ *   highlight?: boolean, removable?: boolean}} OverviewOptions
  */
 /**
  * The "+" card's state: whether it is drawn, and whether the choice it opens is open.
@@ -168,15 +171,18 @@ function cardFace(id, payload) {
  * graph reads its own payload and draws its thumbnail. An added graph not yet asked has no
  * evidence in `evidence`.
  * @param {Readonly<AssessEntry>} entry @param {Readonly<Partial<Record<string, EvidenceState>>>} evidence
- * @param {import('../chart/check_plots.js').SceneOptions} options
+ * @param {import('../chart/check_plots.js').SceneOptions} options @param {boolean} removable
  * @returns {CardModel}
  */
-function overviewCard(entry, evidence, options) {
+function overviewCard(entry, evidence, options, removable) {
   const { id } = entry;
   const kind = entry.kind ?? null;
   const held = evidence[id === "final" ? "cv" : id] ?? NOT_ASKED;
   const { status, payload, error } = held;
-  const card = { id, title: entry.label, freshness: status, marker: "", markerShown: false, thumbnail: "", flagged: false, kind };
+  const card = {
+    id, title: entry.label, freshness: status, marker: "", markerShown: false, thumbnail: "", flagged: false, kind,
+    removable: kind !== null && removable,
+  };
   /** @type {CardFace} */
   let face;
   if (kind !== null) {
@@ -241,7 +247,7 @@ function cardMarkup(card) {
     plot +
     '<span class="assess-card-value"></span><span class="assess-card-marker"></span><span class="assess-card-note"></span>' +
     "</button>";
-  if (card.kind === null) return button;
+  if (!card.removable) return button;
   // A graph's card holds its remove button beside the card's own, never inside it.
   return `<div class="assess-card-slot">${button}` +
     `<button class="assess-card-remove" type="button" data-remove="${id}" aria-label="Remove ${escapeHTML(card.title)}">` +
@@ -330,7 +336,7 @@ export function overviewGroups(evidence, options = NO_CHECKS) {
   const scene = { compare: options.compare, highlight: options.highlight ?? false };
   return cardGroups(options).map((group) => ({
     name: group.name,
-    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene)),
+    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene, options.removable ?? true)),
   })).filter((group) => group.cards.length > 0);
 }
 

@@ -383,6 +383,10 @@ test("a graph's card carries its remove button beside it, an added graph's card 
   }
   assert.ok(markup.endsWith('<span>Add a graph</span></button></div>'));
   assert.doesNotMatch(overviewMarkup(cards), /data-plus/);
+  // A window that may not change the choice draws no remove button on any card.
+  const fixed = overviewGroups(evidence, { offered: [...CHECK_REPORTS], groups, compare: false, removable: false });
+  assert.doesNotMatch(overviewMarkup(fixed), /data-remove|assess-card-remove/);
+  assert.equal(fixed.flatMap((group) => group.cards).length, cards.flatMap((group) => group.cards).length);
   // An answered map's card reads its cells and its largest z against the band.
   const { graphPayload } = await import("./graph_payloads.js");
   const answered = overviewGroups({ ...evidence, [key]: { ...evidence.check_qq, status: "current", payload: graphPayload("check_residual_map", "wrong_mean") } },
