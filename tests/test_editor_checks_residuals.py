@@ -499,6 +499,78 @@ def test_a_replicate_reads_residuals_by_input_as_the_split_is_read(calm):
     assert replicates.levels["check_residuals"] == np.sort(statistics["check_residuals"])[4]
 
 
+def test_the_replicate_blocks_read_every_replicate(calm, monkeypatch):
+    """Residuals by input's statistic, the map's largest ``|z|`` and the worm plot's known level
+    each read replicates in blocks (16, 16 and 100 rows), with a ragged last block. Each is
+    checked here against a reference formed one replicate at a time:
+    - each of 99 replicates' least log level over every bin, from pandas group moments and
+      ``normal_moment_levels``;
+    - each of 99 replicates' largest ``|z|`` over the map's cells, from a pandas ``groupby``, as
+      handed to the Monte Carlo level;
+    - Barnard's level over 999 replicates for two panels, from the same uniform stream drawn
+      whole and read by ``order_statistic_level``.
+
+    Mutation check: a loop that stops before its last block leaves those replicates unread."""
+    split = calm.validation
+    transforms = np.random.default_rng(SEED + 8).uniform(size=(99, len(split.y)))
+    handed, level = [], checks.monte_carlo_level
+
+    def spy(values, *, alpha, larger_is_extreme=False):
+        if larger_is_extreme:
+            handed.append(np.array(values))
+        return level(values, alpha=alpha, larger_is_extreme=larger_is_extreme)
+
+    monkeypatch.setattr(checks, "monte_carlo_level", spy)
+    given = checks.NullReplicates(levels={}, n_draws=99, seed=42, transforms=transforms)
+    grid = check_body(
+        "check_residual_map",
+        calm.lss,
+        split,
+        inputs=INPUTS,
+        graph_inputs=("x", "g"),
+        replicates=given,
+    )
+    monkeypatch.undo()
+    x = split.X["x"].to_numpy()
+    i = np.searchsorted(np.asarray(grid["x_edges"])[1:-1], x, side="right")
+    j = pd.Series(split.X["g"]).map({level: k for k, level in enumerate(grid["y_levels"])})
+    largest = []
+    for row in special.ndtri(transforms):
+        cells = pd.DataFrame({"i": i, "j": j, "z": row}).groupby(["i", "j"])["z"]
+        largest.append(np.max(np.abs(cells.mean()) * np.sqrt(cells.size())))
+    assert len(handed) == 1
+    np.testing.assert_allclose(handed[0], largest, rtol=1e-12)
+
+    rng = np.random.default_rng(SEED + 9)
+    transforms = rng.uniform(size=(99, 300))
+    panels = [(rng.integers(0, 7, 300).astype(np.intp), 7), (rng.integers(0, 3, 300), 3)]
+    least = []
+    for row in special.ndtri(transforms):
+        levels = []
+        for codes, width in panels:
+            grouped = (
+                pd.Series(row)
+                .groupby(codes)
+                .agg(["size", "mean", "std", lambda z: stats.skew(z, bias=True)])
+            )
+            grouped = grouped.reindex(range(width))
+            n = grouped["size"].fillna(0).to_numpy(dtype=np.float64)
+            few = n < checks.MOMENT_MIN_ROWS
+            sd = np.where(few, np.nan, grouped["std"].to_numpy(dtype=np.float64))
+            skew = np.where(few, np.nan, grouped.iloc[:, 3].to_numpy(dtype=np.float64))
+            mean = grouped["mean"].to_numpy(dtype=np.float64)
+            levels.append(np.min(normal_moment_levels(n, mean, sd, skew, log=True)))
+        least.append(min(levels))
+    np.testing.assert_allclose(checks._residual_statistics(transforms, panels), least, rtol=1e-9)
+
+    sizes = (30, 47)
+    stream = checks._residual_rng(checks.CHECK_SEED, checks._WORM_STREAM)
+    drawn = [np.sort(stream.uniform(size=(999, n)), axis=1) for n in sizes]
+    worst = [min(order_statistic_level(block[r]) for block in drawn) for r in range(999)]
+    expected = checks.monte_carlo_level(worst, alpha=CHECK_ALPHA)
+    assert checks._worm_known_level.__wrapped__(sizes) == pytest.approx(expected, rel=1e-12)
+
+
 # ``/report``: the inputs, the keys and the snapshot.
 
 
