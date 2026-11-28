@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import stats
+from scipy import special, stats
 
 import superglm.distributional.families as families
 from superglm import SuperLSS, bind_predictor
@@ -179,6 +179,142 @@ def test_a_replicate_past_float64s_range_keeps_the_known_level():
             0,
             _UNSIMULATED_ROWS,
         ), report
+
+
+#: Where the far-row sweep checks each fit: ten times past the edge of its rows in [-1, 1].
+_FAR = 10.0
+
+
+def _spread_responses(name: str, x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Responses whose spread grows with ``x``, in each family's support."""
+    if name == "DirichletLSS":
+        alpha = np.exp(np.stack([0.5 + 0.3 * k + x for k in range(3)], axis=1))
+        return np.stack([rng.dirichlet(a) for a in alpha])
+    if name == "NegativeBinomialLS":
+        size, mean = np.exp(-2.0 * x), np.exp(x)
+        return stats.nbinom.rvs(size, size / (size + mean), random_state=rng).astype(np.float64)
+    if name in ("GaussianLS", "TwoPieceNormalLSS"):
+        return x + np.exp(x) * rng.normal(size=x.size)
+    if name == "LogLogisticLSS":
+        return np.exp(np.exp(x) * special.logit(rng.uniform(size=x.size)))
+    y = np.exp(np.exp(x) * rng.normal(size=x.size))
+    return np.where(rng.uniform(size=x.size) < 0.2, 0.0, y) if name == "TweedieLSS" else y
+
+
+def _far_bodies(name: str, options: dict) -> tuple[SuperLSS, dict]:
+    """``name``'s fit, its spread on ``x`` in [-1, 1], and its four bodies at 20 rows at ``_FAR``.
+
+    Every parameter but the first is on ``x``; Dirichlet's first concentration is.
+    """
+    family = getattr(families, name)(*_ARGUMENTS.get(name, ()), **options)
+    names = [parameter.name for parameter in family.parameters]
+    on_x = names[:1] if name == "DirichletLSS" else names[1:]
+    predictors = [bind_predictor(family, p, *(["x"] if p in on_x else [])) for p in names]
+    x = np.linspace(-1.0, 1.0, N_FIT)
+    y = _spread_responses(name, x, np.random.default_rng(123))
+    if name == "DirichletLSS":
+        held_y = np.full((20, 3), 1.0 / 3.0)
+    else:
+        held_y = np.full(20, 0.0 if name in ("GaussianLS", "TwoPieceNormalLSS") else 1.0)
+    held = EvaluationDataset(
+        name="validation", label="Validation", X=pd.DataFrame({"x": np.full(20, _FAR)}), y=held_y
+    )
+    with warnings.catch_warnings():
+        # A start or a stop on these few rows may warn; the checks are what is read here.
+        warnings.simplefilter("ignore")
+        lss = SuperLSS(family, *predictors).fit(pd.DataFrame({"x": x}), y)
+        return lss, {
+            report: check_body(report, lss, held, inputs=["x"]) for report in CHECK_REPORTS
+        }
+
+
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [pytest.param(name, {}, id=name) for name in _family_names()]
+    + [pytest.param("GeneralizedGammaLSS", {"parametrisation": "location"}, id="location-form")],
+)
+def test_every_check_answers_or_says_why_far_past_the_fitted_rows(name, options):
+    """Each family's spread on ``x``, fitted on x in [-1, 1] and checked at x = 10: each body
+    answers, or is unavailable with a sentence. There some families refuse a law as past
+    float64's range: a draw's quantile (Lomax), the fit's quantiles (log-logistic, the
+    location-form generalized gamma) and the fit's variance (the mean-form generalized gamma).
+    Mutation checks: catching only the generalized gamma's two refusals in the simulation,
+    Lomax and log-logistic raise; without the fitted law's catches in quantile calibration and
+    in actual over expected's tables, log-logistic and the generalized gamma raise."""
+    lss, bodies = _far_bodies(name, options)
+    offered = offered_checks(lss)
+    for report, body in bodies.items():
+        json.dumps(body, allow_nan=False)
+        if not body["available"]:
+            assert isinstance(body["reason"], str) and body["reason"], (name, report)
+        else:
+            assert report in offered, (name, report)
+
+
+def test_the_far_row_sweep_needs_the_whole_class(monkeypatch):
+    """The simulation catching only the generalized gamma's two refusals, as it did, lets
+    Lomax's quantile past float64's range escape a draw at the sweep's far rows."""
+    monkeypatch.setattr(
+        checks, "_UNDRAWN_REFUSALS", (GeneralizedGammaMeanDomainError, GeneralizedGammaRangeError)
+    )
+    with pytest.raises(UnrepresentableLawError, match="finite quantile is unresolved"):
+        _far_bodies("LomaxLSS", {})
+
+
+def test_a_log_logistic_draw_past_float64s_range_keeps_the_known_level():
+    """A log-logistic fit whose shape falls with ``x``, checked at x = 4: some posterior draws
+    put a replicate's quantile past the largest float, which the family refuses with the
+    ``ValueError`` it always raised, now an ``UnrepresentableLawError``. Q-Q, PIT and quantile
+    calibration answer at the known level and say why. Mutation check: catching only the
+    generalized gamma's two refusals, each of the three raises the family's refusal."""
+    family = families.LogLogisticLSS()
+    x = np.linspace(-1.0, 1.0, 200)
+    y = np.exp(np.exp(x) * special.logit(np.random.default_rng(123).uniform(size=200)))
+    lss = SuperLSS(family, family.scale(), family.shape("x")).fit(pd.DataFrame({"x": x}), y)
+    held = EvaluationDataset(
+        name="validation",
+        label="Validation",
+        X=pd.DataFrame({"x": np.full(20, 4.0)}),
+        y=np.ones(20),
+    )
+    for report in ("check_qq", "check_pit", "check_calibration"):
+        body = check_body(report, lss, held, inputs=["x"])
+        json.dumps(body, allow_nan=False)
+        assert (body["level_source"], body["n_draws"], body["level_note"]) == (
+            "known",
+            0,
+            _UNSIMULATED_ROWS,
+        ), report
+
+
+def test_a_fitted_law_the_family_refuses_on_the_rows_is_a_reason(monkeypatch):
+    """The family refusing the fitted law on a held-out split's rows, forced here: when it
+    refuses the distribution function, Q-Q, PIT and quantile calibration, which read it, are
+    unavailable and say why, and actual over expected, which reads it only to simulate, answers
+    at the known level; when it refuses the Mean, actual over expected says it has none.
+    Mutation checks: without the residuals' catch the first three raise; without the
+    simulation's catch, and without the Mean's, actual over expected raises."""
+    family = families.GammaLS()
+    rng = np.random.default_rng(SEED)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, N_FIT + N_HELD)})
+    y = _responses("GammaLS", rng)
+    lss = SuperLSS(family, family.mean("x"), family.scale()).fit(X.iloc[:N_FIT], y[:N_FIT])
+    held = EvaluationDataset(
+        name="validation", label="Validation", X=X.iloc[N_FIT:].reset_index(drop=True), y=y[N_FIT:]
+    )
+
+    def refusing(self, *args, **kwargs):
+        raise UnrepresentableLawError("forced refusal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(family), "cdf", refusing)
+        for report in ("check_qq", "check_pit", "check_calibration"):
+            body = check_body(report, lss, held, inputs=["x"])
+            assert body["reason"] == checks._UNREPRESENTED_LAW, report
+        body = check_body("check_ae", lss, held, inputs=["x"])
+        assert (body["level_source"], body["level_note"]) == ("known", _UNSIMULATED_ROWS)
+    monkeypatch.setattr(type(family), "default_prediction", refusing)
+    assert check_body("check_ae", lss, held, inputs=["x"])["reason"] == checks._NO_FINITE_MEAN
 
 
 @pytest.mark.parametrize(

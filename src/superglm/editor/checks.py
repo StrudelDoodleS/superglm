@@ -79,10 +79,7 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     VarianceFamily,
 )
-from superglm.distributional.kernels.generalized_gamma import (
-    GeneralizedGammaMeanDomainError,
-    GeneralizedGammaRangeError,
-)
+from superglm.distributional.kernels._common import UnrepresentableLawError
 from superglm.distributional.posterior import PosteriorDraws, posterior_draws, posterior_parameters
 from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
@@ -180,12 +177,18 @@ _UNSAMPLED_FIT = (
 _UNSIMULATED_ROWS = (
     "The band treats the fitted parameters as exact, because these rows could not be simulated."
 )
+_UNREPRESENTED_LAW = (
+    "The predicted distribution at these rows' parameters lies outside the range the family "
+    "can compute, so this check cannot be read on these rows."
+)
 #: The pushforward's refusal of a draw that puts a parameter outside its support on some row.
 _OUTSIDE_SUPPORT = "outside its supported range"
-#: The families' refusals to draw a replicate from a draw's parameters: each in its own support
-#: but together outside the joint domain (the generalized gamma's mean form needs
-#: ``1 + sigma Q > 0``), or a quantile past float64's range, a response that is not finite.
-_UNDRAWN_REFUSALS = (GeneralizedGammaMeanDomainError, GeneralizedGammaRangeError)
+#: The families' refusals of a law at parameters each in its own support: together outside the
+#: joint domain (the generalized gamma's mean form needs ``1 + sigma Q > 0``), or a quantile,
+#: distribution function, mean or variance past float64's range. A simulation whose law is so
+#: refused, at a draw or at the fit on a replicate's rows, has no replicate, as a response that
+#: is not finite has none.
+_UNDRAWN_REFUSALS = UnrepresentableLawError
 
 
 class CheckUnavailable(Exception):  # noqa: N818 - a reason the page shows, not a fault
@@ -357,21 +360,40 @@ def _pit_body(residuals: Any, level: _Level) -> dict[str, Any]:
     return _answered({**body, **level.fields()}, outside=outside, cells=PIT_BINS)
 
 
+def _residuals(fitted: Any, dataset: EvaluationDataset, y) -> ResidualSet:
+    """The split's residuals; the family's refusal of the fitted law on its rows is a reason."""
+    try:
+        return compute_residuals(
+            fitted,
+            dataset.X,
+            y,
+            sample_weight=dataset.sample_weight,
+            offsets=dataset.offset,
+            seed=CHECK_SEED,
+        )
+    except UnrepresentableLawError:
+        raise CheckUnavailable(_UNREPRESENTED_LAW) from None
+
+
 def _calibration_body(
     fitted: Any, dataset: EvaluationDataset, y, residuals, level: _Level
 ) -> dict[str, Any]:
-    payload = calibration_payload(
-        fitted,
-        dataset.X,
-        y,
-        residuals=residuals,
-        thresholds=(),
-        quantile_grid=QUANTILE_GRID,
-        by_parameter_deciles=False,
-        sample_weight=dataset.sample_weight,
-        offsets=dataset.offset,
-        seed=CHECK_SEED,
-    )
+    try:
+        payload = calibration_payload(
+            fitted,
+            dataset.X,
+            y,
+            residuals=residuals,
+            thresholds=(),
+            quantile_grid=QUANTILE_GRID,
+            by_parameter_deciles=False,
+            sample_weight=dataset.sample_weight,
+            offsets=dataset.offset,
+            seed=CHECK_SEED,
+        )
+    except UnrepresentableLawError:
+        # The fitted law's quantiles at the grid's levels are what the check reads.
+        raise CheckUnavailable(_UNREPRESENTED_LAW) from None
     table = payload.quantiles
     p = table["p"].to_numpy(dtype=np.float64)
     trials = np.rint(table["weight"].to_numpy(dtype=np.float64))
@@ -434,6 +456,9 @@ def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance) -> _
         table = _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
     except NoPredictedMeanError:
         raise
+    except UnrepresentableLawError:
+        # Each row's Mean is read before the tables, so the law refused here is the variance.
+        raise CheckUnavailable(_NO_VARIANCE) from None
     except ValueError as exc:
         # A law without finite variance is a reason, and so is a row's weighted response or
         # Mean past float64's range: both are finite, so only their product can overflow.
@@ -455,7 +480,11 @@ def _ae_tables(fitted, dataset: EvaluationDataset, y, inputs: Sequence[str]) -> 
         fitted.parameters_from_eta(fitted.predict_eta(rows.frame, offsets=rows.offsets)),
         dtype=np.float64,
     )
-    band = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
+    try:
+        band = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
+    except UnrepresentableLawError:
+        # A Mean past float64's range is not a finite Mean.
+        raise CheckUnavailable(_NO_FINITE_MEAN) from None
     if not np.all(np.isfinite(band)):
         raise CheckUnavailable(_NO_FINITE_MEAN)
     # Each input is grouped as the fit reads it, by level or as a number, whatever its dtype.
@@ -611,14 +640,7 @@ def _body(
     try:
         if report == "check_ae":
             return _ae_body(fitted, dataset, y, inputs, level)
-        residuals = compute_residuals(
-            fitted,
-            dataset.X,
-            y,
-            sample_weight=dataset.sample_weight,
-            offsets=dataset.offset,
-            seed=CHECK_SEED,
-        )
+        residuals = _residuals(fitted, dataset, y)
         if report == "check_qq":
             found = level()
             quantile = _sample_residuals(residuals, seed=CHECK_SEED).quantile
@@ -830,9 +852,8 @@ def _simulated_responses(
 
     Each draw is pushed to the occurrences' parameters and each response drawn through the
     family's quantile function at a uniform, as ``posterior_predictive`` draws them. A draw
-    that leaves a parameter without a value or outside its support on some row, one whose
-    parameters together leave the family's joint domain there, or a response that is not
-    finite, is ``_NotSampled``.
+    that leaves a parameter without a value or outside its support on some row, or a response
+    that is not finite, is ``_NotSampled``; the family's refusal of a draw's law propagates.
     """
     family = split.fitted.family
     uniforms = _residual_rng(seed, _RESPONSE_STREAM)
@@ -850,16 +871,13 @@ def _simulated_responses(
         count, width, k = theta.shape
         levels = uniforms.uniform(_PROBABILITY_MARGIN, 1.0 - _PROBABILITY_MARGIN, (count, width))
         flat = theta.reshape(-1, k)
-        try:
-            drawn = (
-                family.quantile(levels.ravel(), flat)
-                if split.prior_law is None
-                else family.quantile_prior_weighted(
-                    levels.ravel(), flat, np.tile(split.prior_law[span], count)
-                )
+        drawn = (
+            family.quantile(levels.ravel(), flat)
+            if split.prior_law is None
+            else family.quantile_prior_weighted(
+                levels.ravel(), flat, np.tile(split.prior_law[span], count)
             )
-        except _UNDRAWN_REFUSALS as refused:
-            raise _NotSampled(_UNSIMULATED_ROWS) from refused
+        )
         responses = np.asarray(drawn, dtype=np.float64).reshape(count, width)
         if not np.all(np.isfinite(responses)):
             raise _NotSampled(_UNSIMULATED_ROWS)
@@ -1156,9 +1174,9 @@ def null_replicates(
     The rows the model was fitted on (the split named ``"train"``) keep the known-parameter
     bands, so nothing is simulated for them, nor for a model or split no check can answer.
     Where the posterior refuses its draws, or the rows have no law a replicate can draw
-    (truncated or censored rows, a draw that leaves a parameter outside its link's domain or
-    the parameters outside the family's joint domain, a family with no distribution function),
-    nothing is simulated and ``note`` says which.
+    (truncated or censored rows, a draw that leaves a parameter outside its link's domain, a
+    law the family refuses at a draw or at the fit on these rows, a family with no distribution
+    function), nothing is simulated and ``note`` says which.
     Beyond the residual sampler's cap a frequency-weighted split draws the occurrences that
     sampler selects, the ones Q-Q, PIT and a randomised quantile calibration read; quantile
     calibration of the response and actual over expected read every occurrence, so they keep
@@ -1186,6 +1204,8 @@ def null_replicates(
         return nothing
     except _NotSampled as unsampled:
         return NullReplicates(levels={}, n_draws=0, seed=int(seed), note=unsampled.note)
+    except _UNDRAWN_REFUSALS:
+        return NullReplicates(levels={}, n_draws=0, seed=int(seed), note=_UNSIMULATED_ROWS)
     levels, log_levels, refused = scores.levels()
     return NullReplicates(
         levels=levels,
