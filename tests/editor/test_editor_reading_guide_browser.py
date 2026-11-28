@@ -148,7 +148,8 @@ def test_band_label_moves_with_a_zoom_and_keeps_its_popover(graph_page):
     with graph_page() as page:
         _open_check(page, "check_qq")
         label = page.locator("#checkFrame .check-band-label")
-        before = label.get_attribute("transform")
+        place = "document.querySelector('#checkFrame .check-band-label-box')"
+        before = page.evaluate(f"() => {place}.getAttribute('x') + ' ' + {place}.getAttribute('y')")
         frame = page.locator("#checkFrame")
         frame.click()
         box = frame.bounding_box()
@@ -157,9 +158,10 @@ def test_band_label_moves_with_a_zoom_and_keeps_its_popover(graph_page):
         page.mouse.wheel(0, -400)
         page.keyboard.up("Control")
         page.wait_for_function(
-            "before => document.querySelector('#checkFrame .check-band-label')?.getAttribute('transform') !== before",
+            f"before => {place}.getAttribute('x') + ' ' + {place}.getAttribute('y') !== before",
             arg=before,
         )
+        assert label.get_attribute("transform") is None
         label.hover()
         page.locator("#uiPopover").wait_for(state="visible")
         assert page.locator("#uiPopover [data-popover-description]").inner_text() == BAND

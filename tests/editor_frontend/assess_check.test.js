@@ -604,8 +604,11 @@ test("a zoom's redraw writes the plot's svg in place, as its scene draws it", ()
     const band = svg.children.find((node) => node.getAttribute("class") === "check-band-label");
     if (scene.band) {
       const [box, text] = band.children;
-      assert.deepEqual([band.getAttribute("transform"), box.getAttribute("width"), text.textContent],
-        [`translate(${round(scene.band.x)} ${round(scene.band.y)})`, round(scene.band.width), "95% band"]);
+      // The box and the text carry the label's place; the group has no transform.
+      assert.equal(band.getAttribute("transform"), null);
+      assert.deepEqual([["x", "y", "width", "height"].map((name) => box.getAttribute(name)), text.getAttribute("x"), text.getAttribute("y"), text.textContent],
+        [[scene.band.x, scene.band.y, scene.band.width, scene.band.height].map(round), round(scene.band.x + scene.band.width / 2),
+          round(scene.band.y + scene.band.height - 5), "95% band"]);
       assert.equal(band.getAttribute("data-help-control"), "band");
     } else {
       assert.equal(band, undefined);
