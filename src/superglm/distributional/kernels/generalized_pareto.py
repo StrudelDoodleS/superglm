@@ -32,7 +32,12 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.kernels._common import readonly, readonly_bool, stacked_direction
+from superglm.distributional.kernels._common import (
+    UnrepresentableLawError,
+    readonly,
+    readonly_bool,
+    stacked_direction,
+)
 from superglm.distributional.kernels._declared import channels, density_rows
 from superglm.distributional.kernels._declared import generalized_pareto as _declared_pareto
 from superglm.distributional.kernels._weighted import weighted_natural_channel
@@ -46,6 +51,11 @@ _FALLBACK_SHAPE = 0.25
 
 class GeneralizedParetoDomainError(ValueError):
     """Raised when a generalized Pareto row is outside the numerical domain."""
+
+
+class GeneralizedParetoRangeError(GeneralizedParetoDomainError, UnrepresentableLawError):
+    """Raised when a generalized Pareto value lies past float64's range, as a variance beyond
+    the largest float does."""
 
 
 class GeneralizedParetoInitializationWarning(UserWarning):

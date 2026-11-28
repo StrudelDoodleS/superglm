@@ -66,6 +66,7 @@ from superglm.distributional.kernels.generalized_pareto import (
 )
 from superglm.distributional.kernels.generalized_pareto import (
     GeneralizedParetoInitializationWarning,
+    GeneralizedParetoRangeError,
     expected_information,
     generalized_pareto_cdf,
     generalized_pareto_expected_shortfall,
@@ -689,10 +690,10 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
             # A subnormal square loses precision that the later division
             # can magnify even when the final variance would be normal.
             if np.any(squared_mean < np.finfo(np.float64).tiny):
-                raise GeneralizedParetoDomainError(refusal)
+                raise GeneralizedParetoRangeError(refusal)
             result[finite] = squared_mean / (1.0 - 2.0 * shape[finite])
         if np.any(~np.isfinite(result[finite]) | (result[finite] <= 0.0)):
-            raise GeneralizedParetoDomainError(refusal)
+            raise GeneralizedParetoRangeError(refusal)
         return readonly(result)
 
     def log_window_probability(self, lower, upper, theta, weights=None) -> NDArray[np.float64]:

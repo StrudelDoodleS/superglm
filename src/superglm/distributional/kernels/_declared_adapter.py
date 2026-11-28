@@ -12,7 +12,7 @@ from typing import Protocol, SupportsIndex, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.kernels._common import readonly
+from superglm.distributional.kernels._common import UnrepresentableLawError, readonly
 from superglm.distributional.kernels._declared import _column, law_jets
 from superglm.distributional.kernels._declared_bounds import declared_window_jets
 from superglm.distributional.kernels._response_tails import NARROW_WINDOW, quadrature_window_jets
@@ -172,7 +172,7 @@ def finite_positive_exp(log_value, quantity):
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         values = np.exp(log_value)
     if np.any(~np.isfinite(values) | (values <= 0)):
-        raise ValueError(f"finite {quantity} is unresolved in the numerical range")
+        raise UnrepresentableLawError(f"finite {quantity} is unresolved in the numerical range")
     return readonly(values)
 
 

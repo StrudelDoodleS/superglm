@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 from scipy import optimize, special
 
 from superglm.distributional.kernels._common import (
+    UnrepresentableLawError,
     readonly,
     readonly_bool,
     stacked_direction,
@@ -59,6 +60,11 @@ _SKEW_INVERSION_MARGIN = 1.0e-6
 
 class TwoPieceDomainError(ValueError):
     """A two-piece row argument left the family's support."""
+
+
+class TwoPieceRangeError(TwoPieceDomainError, UnrepresentableLawError):
+    """A two-piece value lies past float64's range, as a mean loading beyond the largest float
+    does."""
 
 
 class TwoPieceInitializationWarning(UserWarning):
@@ -338,7 +344,7 @@ def log_mean_loading(scale: NDArray, skew: NDArray) -> tuple[NDArray[np.float64]
     k_ee = p_left * (d1ee + d1e * d1e) + p_right * (d2ee + d2e * d2e) - k_e * k_e
     values = (logk, k_s, k_e, k_ss, k_se, k_ee)
     if not all(np.all(np.isfinite(value)) for value in values):
-        raise TwoPieceDomainError("two-piece mean loading is not representable")
+        raise TwoPieceRangeError("two-piece mean loading is not representable")
     return values
 
 

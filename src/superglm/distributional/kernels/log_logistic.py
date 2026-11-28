@@ -6,7 +6,7 @@ import numpy as np
 import scipy.linalg
 from scipy.special import expit
 
-from superglm.distributional.kernels._common import readonly
+from superglm.distributional.kernels._common import UnrepresentableLawError, readonly
 from superglm.distributional.kernels._declared import log_logistic as generated
 from superglm.distributional.kernels._declared_adapter import (
     ScalarJetResult,
@@ -198,7 +198,7 @@ def quantile(p, theta):
         value[near] = scale[near] + scale[near] * np.expm1(shift[near])
         value[~near] = finite_positive_exp(np.log(scale[~near]) + shift[~near], "quantile")
     if np.any(~np.isfinite(value) | (value <= 0)):
-        raise ValueError("finite quantile is unresolved in the numerical range")
+        raise UnrepresentableLawError("finite quantile is unresolved in the numerical range")
     return readonly(value)
 
 

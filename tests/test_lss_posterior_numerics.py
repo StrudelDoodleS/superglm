@@ -104,6 +104,36 @@ def test_correlated_sampling_is_invariant_to_exact_diagonal_unit_changes():
     )
 
 
+@pytest.mark.pins_behaviour
+def test_the_refusal_reads_the_eigensolver_factor_not_the_symmetric_root(monkeypatch):
+    """Pins master's refusal rule, which the symmetric root briefly broke within this change.
+
+    The reconstruction check reads the eigensolver's factor ``F = Q L^(1/2)``, as master's
+    did, so the decision never turns on the symmetric root's one further product:
+    OpenBLAS's SkylakeX kernel reconstructed ``S S'`` for a well-conditioned 3 x 3 covariance at
+    4.15e-15 against a target of 4.00e-15 and refused it. Eigenvectors 10u from orthogonal force
+    that event on any kernel: ``F F'`` misses by about twice that and ``S S'`` by four times. At
+    14u ``F F'`` misses too, and the covariance is refused. Mutation check: checking ``S S'``
+    refuses the 10u case."""
+    eigen = np.linalg.eigh
+
+    def skewed(by):
+        def solve(matrix):
+            values, vectors = eigen(matrix)
+            pair = np.zeros_like(vectors)
+            pair[0, 1] = pair[1, 0] = by * 2.0**-53
+            return values, vectors + pair
+
+        return solve
+
+    monkeypatch.setattr(np.linalg, "eigh", skewed(10))
+    root = posterior._posterior_covariance_factor(np.eye(3))
+    np.testing.assert_allclose(root @ root.T, np.eye(3), rtol=0, atol=64 * np.finfo(float).eps)
+    monkeypatch.setattr(np.linalg, "eigh", skewed(14))
+    with pytest.raises(ValueError, match="not positive semidefinite"):
+        posterior._posterior_covariance_factor(np.eye(3))
+
+
 def test_sampling_keeps_a_resolved_positive_correlated_mode():
     gap = 2.0**-30
     covariance = np.array([[1.0, 1.0 - gap], [1.0 - gap, 1.0]])
