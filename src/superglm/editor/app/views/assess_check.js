@@ -5,7 +5,7 @@
  * the overview and the large view share it, and so does the large view with its hover readout.
  */
 
-import { BAND_TEXT, checkScene, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
+import { BAND_TEXT, checkScene, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { parseGraphKey } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { countText } from "../reports.js";
@@ -125,7 +125,8 @@ function answeredFace(report, payload, body) {
     }
     case "check_residuals": {
       const { panels, worst } = /** @type {CheckBody & ResidualsStats} */ (body);
-      const bins = panels.reduce((total, panel) => total + panel.n.length, 0);
+      // The bins read for the worst moment: a bin too small for its SD or skewness has no band.
+      const bins = worst ? panels.reduce((total, panel) => total + panel.n.filter((_, i) => momentBand(panel, worst, i) !== null).length, 0) : 0;
       const off = worst ? panels.reduce((total, panel) => total + panel.outside[worst].length, 0) : 0;
       return {
         value: `${outside} of ${cells} cells outside the band`,

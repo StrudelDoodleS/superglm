@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { MAP_STEPS, checkScene, mapRole, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
+import { checkFace } from "../../src/superglm/editor/app/views/assess_check.js";
 import { graphPayload } from "./graph_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
 
@@ -226,4 +227,18 @@ test("axis titles, tables and readouts use neutral words", () => {
       assert.deepEqual(neutralCopy([...scene.labels.map((l) => l.text), ...scene.marks.map((m) => m.text)].join(" ")), [], report);
     }
   }
+});
+
+test("the Residuals card counts the bins its worst moment is read in, not every bin", () => {
+  const payload = graphPayload("check_residuals", "wrong");
+  const body = payload.models.edited;
+  assert.equal(body.worst, "skew");
+  // Bins too small for a skewness band: every one no bin left, in the first panel.
+  const [first] = body.panels;
+  const unread = first.skew_half.map((_, i) => i).filter((i) => !first.outside.skew.includes(i)).slice(0, 3);
+  for (const i of unread) first.skew_half[i] = null;
+  const read = body.panels.reduce((total, panel) => total + panel.skew_half.filter((v) => v !== null).length, 0);
+  const off = body.panels.reduce((total, panel) => total + panel.outside.skew.length, 0);
+  assert.ok(unread.length > 0 && off > 0);
+  assert.equal(checkFace("check_residuals", payload, "current").note, `Skewness off in ${off} of ${read} bins`);
 });

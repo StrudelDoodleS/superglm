@@ -945,7 +945,7 @@ const RESIDUAL_FOOT = 22;
  * @param {ResidualPanel} panel @param {ResidualMoment} moment @param {number} i
  * @returns {[number, number]|null}
  */
-function momentBand(panel, moment, i) {
+export function momentBand(panel, moment, i) {
   if (moment === "sd") {
     const [lo, hi] = [panel.sd_lower[i], panel.sd_upper[i]];
     return finite(lo) && finite(hi) ? [lo, hi] : null;
@@ -1167,7 +1167,7 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
   const up = { edges: edited.y_edges, levels: edited.y_levels };
   const [nx, ny] = [groupCount(across), groupCount(up)];
   const zs = edited.z.flat().filter(finite).map(Math.abs);
-  const zBand = finite(edited.z_band) && edited.z_band > 0 ? edited.z_band : Math.max(1, ...zs);
+  const zBand = finite(edited.z_band) && edited.z_band > 0 ? edited.z_band : zs.reduce((most, v) => Math.max(most, v), 1);
   const rect = box.thumb
     ? plotRect(box)
     : { left: MAP_MARGIN.left, top: MAP_MARGIN.top, right: Math.max(MAP_MARGIN.left + 1, box.width - MAP_MARGIN.right), bottom: Math.max(MAP_MARGIN.top + 1, box.height - MAP_MARGIN.bottom) };
@@ -1208,7 +1208,7 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
   }
   if (box.thumb) return finish(box, parts, labels, marks, null, false);
   // The colour bar: the scale's steps from -reach to +reach, the band's ends and zero marked.
-  const reach = Math.max(zBand * MAP_BAR_REACH, ...zs);
+  const reach = zs.reduce((most, v) => Math.max(most, v), zBand * MAP_BAR_REACH);
   const bar0 = rect.right + 24;
   const zy = linear(-reach, reach, rect.bottom, rect.top);
   const edges = [-reach, ...[...MAP_STEPS].reverse().map((share) => -share * zBand), ...MAP_STEPS.map((share) => share * zBand), reach];

@@ -238,8 +238,8 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
     body: "The mean, SD and skewness of the quantile residuals in each bin of the predicted Mean and of each "
       + "input. A model that fits gives 0, 1 and 0, and each band is where it keeps every bin of the plot at "
       + "once. A Mean row off 0 points at that input's Mean curve, an SD row off 1 at its CV or Overdispersion "
-      + "curve, and skewness off 0 in every bin at the family. A bin with fewer than 8 rows has no skewness "
-      + "band. Bands: the exact null of a normal sample's mean and SD, and D'Agostino's transform of its "
+      + "curve, and skewness off 0 in every bin at the family. A bin with fewer than 8 rows has no SD or "
+      + "skewness band. Bands: the exact null of a normal sample's mean and SD, and D'Agostino's transform of its "
       + `skewness (D'Agostino, Belanger and D'Agostino 1990). ${CHECKS_END}`,
   }),
   check_residual_map: Object.freeze({
