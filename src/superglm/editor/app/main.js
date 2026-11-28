@@ -40,7 +40,6 @@ import {
   selectOfferedGraphs,
   selectPendingSteps,
   selectRenderableTerm,
-  selectReportNeedsAsk,
   selectShownGraphs,
   selectSnapshot,
   selectSummaryLevelDisplay,
@@ -1086,12 +1085,8 @@ function scheduleVisibleEvidence(
   const state = store.getState();
   if (state.remote.snapshot?.model_revision !== revision) return;
   if (!onlyStale) resetSummarySourceAfterInvalidatingEdit();
-  const reports = [];
   for (const panel of selectVisibleEvidencePanels(state, { summaryCommitted })) {
-    if (isReportName(panel)) {
-      if (!onlyStale || selectReportNeedsAsk(state, panel)) reports.push(panel);
-      continue;
-    }
+    if (isReportName(panel) || isAddedGraphKey(panel)) continue;
     if (onlyStale && !selectEvidenceNeedsRefresh(state, panel)) continue;
     if (panel === "metrics") {
       actions.schedulePanelEvidence(
@@ -1109,7 +1104,7 @@ function scheduleVisibleEvidence(
       );
     }
   }
-  if (reports.length > 0) actions.scheduleReports(reports, { immediate });
+  actions.askVisibleReports({ immediate, onlyStale });
 }
 
 function scheduleVisibleEvidenceCatchUp() {

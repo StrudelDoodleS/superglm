@@ -399,6 +399,39 @@ test("an added graph on screen whose last ask failed is asked again at once, as 
   assert.deepEqual(sent.map((body) => body.report), ["check_qq", WORM]);
 });
 
+test("after an edit, an added graph on screen is asked as a default check is: a failed one too, and after the debounce", async () => {
+  const sent = [];
+  const client = {
+    postJSON: async (_path, body) => {
+      sent.push(body);
+      return { report: body.report, model_revision: 0, request_sequence: body.request_sequence };
+    },
+    getState: async () => snapshot(),
+  };
+  const timers = [];
+  const worm = graphKey(WORM, ["region"]);
+  let state = withGraphChoice(createInitialEditorState(snapshot()), { type: "add", kind: WORM, inputs: ["region"] });
+  for (const key of ["check_qq", worm]) state = failEvidence(beginEvidence(state, key, 0, 1, RETRY), key, 0, 1, "Python was busy.");
+  const store = createEditorStore(state);
+  const actions = createEditorActions({ store, client, setTimer: (fn) => timers.push(fn), clearTimer: () => {} });
+  // An Undo of a waiting change asks only what is stale, at once.
+  for (const view of ["check_qq", worm]) {
+    store.update((next) => patchView(next, { activeView: view }));
+    actions.askVisibleReports({ onlyStale: true });
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(sent.map((body) => body.report), ["check_qq", WORM]);
+  // An edit asks after the shared debounce.
+  store.update((next) => failEvidence(beginEvidence(next, worm, 0, 2, RETRY), worm, 0, 2, "Python was busy."));
+  actions.askVisibleReports({ immediate: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 2);
+  assert.equal(timers.length, 1);
+  timers[0]();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.map((body) => body.report), ["check_qq", WORM, WORM]);
+});
+
 test("another window's choice is followed through the storage event on its key alone", () => {
   const listeners = new Map();
   const target = { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };

@@ -1000,12 +1000,19 @@ export function createEditorActions({
   }
 
   /**
-   * Ask at once every report and graph the page shows, an added graph's as a default check's: one
-   * the page holds for this model is skipped by its turn.
+   * Ask every report and graph the page shows, an added graph's as a default check's, at once or
+   * after the shared debounce: one the page holds for this model is skipped by its turn. With
+   * `onlyStale`, only those `selectReportNeedsAsk` names are queued, a failed one among them.
+   * @param {{immediate?:boolean, onlyStale?:boolean}} [options]
    * @returns {void}
    */
-  function askVisibleReports() {
-    scheduleReports(selectVisibleEvidencePanels(store.getState()).filter(isReportKey), { immediate: true });
+  function askVisibleReports({ immediate = true, onlyStale = false } = {}) {
+    const state = store.getState();
+    const reports = selectVisibleEvidencePanels(state)
+      .filter(isReportKey)
+      .filter((panel) => !onlyStale || selectReportNeedsAsk(state, panel));
+    // An empty ask at once still drains the queue now; an empty debounced one leaves its timer.
+    if (reports.length > 0 || immediate) scheduleReports(reports, { immediate });
   }
 
   /**
