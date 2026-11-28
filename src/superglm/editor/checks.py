@@ -697,12 +697,16 @@ def _residual_binnings(
 ) -> list[tuple[str, _Binning]]:
     """The panels of residuals by input over the retained rows, one bin code per row: the
     predicted Mean's bins where the family names a Mean finite on every row, then each input's,
-    cut as actual over expected cuts them."""
+    cut as actual over expected cuts them. A Mean the family refuses past float64's range is not
+    finite, and has no panel."""
     family = fitted.family
     covariates: list[tuple[str, NDArray]] = []
     if isinstance(family, DefaultPredictionFamily) and not response_spec(family).shape:
-        mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
-        if np.all(np.isfinite(mean)):
+        try:
+            mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+        except UnrepresentableLawError:
+            mean = None
+        if mean is not None and np.all(np.isfinite(mean)):
             covariates.append(("predicted Mean", mean))
     levelled = _levelled(fitted)
     covariates += [
