@@ -1123,6 +1123,8 @@ def _worm_body(
         "panels": panels,
         "q_statistics": rows_out,
         "q_band": q_band,
+        # A row of this many rows whose kurtosis score is null (JSON's -inf) lies past the pole.
+        "kurtosis_min_rows": _KURTOSIS_MIN_ROWS,
         "alpha": CHECK_ALPHA,
         **stated,
         **found.fields(),

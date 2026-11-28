@@ -552,8 +552,11 @@
  *   skewness_z:number|null, kurtosis_z:number|null, flagged:boolean}} QStatisticsRow
  */
 /**
- * Worm plot's body: its input, a panel per group, the Q-statistics and their band on |z|.
- * @typedef {{input:string, panels:WormPanel[], q_statistics:QStatisticsRow[], q_band:number|null}} WormStats
+ * Worm plot's body: its input, a panel per group, the Q-statistics and their band on |z|. A
+ * kurtosis score is null in a row of fewer than `kurtosis_min_rows` rows, which it is not read
+ * from, and in a larger row whose kurtosis lies past Anscombe and Glynn's pole, where it is -inf.
+ * @typedef {{input:string, panels:WormPanel[], q_statistics:QStatisticsRow[], q_band:number|null,
+ *   kurtosis_min_rows:number}} WormStats
  */
 /**
  * What Undo and Redo would take next, edits and structural steps alike; null

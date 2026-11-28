@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 from scipy import special, stats
 
-from superglm import GammaLS, SuperLSS, cat, s
+from superglm import GammaLS, GaussianLS, SuperLSS, cat, s
 from superglm.editor import checks
 from superglm.editor import widget as widget_module
 from superglm.editor.checks import (
@@ -336,6 +336,30 @@ def test_worm_q_statistics_read_each_moment_through_its_null(calm):
             atol=1e-8,
         )
         assert row["flagged"] == bool(np.any(np.abs(expected) > body["q_band"]))
+
+
+def test_a_worm_kurtosis_past_the_pole_is_told_from_one_of_too_few_rows():
+    """Two-humped residuals (a Gaussian fit that lacks an input worth 4.4 against noise 0.5)
+    have a kurtosis past Anscombe and Glynn's pole in every group: the score there is -inf, so
+    the page receives null in a row of at least ``kurtosis_min_rows`` rows, which it reads as
+    extremely low. The row is flagged with every score it can show inside the cut. Before,
+    nothing in the body told that null from one of a group too small to read."""
+    rng = np.random.default_rng(SEED)
+    n = 3_000
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(["a", "b", "c"], n)})
+    humps = 4.4 * (rng.integers(0, 2, n) - 0.5)
+    y = np.sin(2.0 * np.pi * X["x"].to_numpy()) + humps + 0.5 * rng.standard_normal(n)
+    family = GaussianLS()
+    lss = SuperLSS(family, family.location(s("x", k=6), cat("g")), family.scale()).fit(
+        X, y, lambdas={"location:x#wiggle": LAMBDA}
+    )
+    body = check_body("check_worm", lss, _fit_rows(X, y), inputs=["x", "g"], graph_inputs=("g",))
+    sent = json.loads(json.dumps(checks._json_clean(body)))
+    assert sent["kurtosis_min_rows"] == 20
+    shown = ("mean_z", "variance_z", "skewness_z")
+    for row in sent["q_statistics"]:
+        assert row["kurtosis_z"] is None and row["n"] >= sent["kurtosis_min_rows"], row
+        assert row["flagged"] and all(abs(row[k]) <= sent["q_band"] for k in shown), row
 
 
 @pytest.mark.parametrize(("groups", "rows"), [(4, 100), (10, 100), (20, 50)])

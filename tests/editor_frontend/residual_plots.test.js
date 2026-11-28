@@ -238,6 +238,17 @@ test("the worm card counts a flagged group named all, and not the overall row", 
   assert.equal(checkFace("check_worm", payload, "current").note, `Q-statistics outside in 1 of ${body.panels.length} groups`);
 });
 
+test("the worm table reads a kurtosis past the pole as extremely low, and one of too few rows as a dash", () => {
+  const payload = graphPayload("check_worm", "wrong");
+  const [past, few] = payload.models.edited.q_statistics;
+  past.kurtosis_z = null; // -inf, which JSON sends as null, in a group of 40 rows
+  few.n = 19;
+  few.kurtosis_z = null; // not read below 20 rows
+  const texts = checkScene("check_worm", payload, BOX, ON).labels.map((l) => l.text);
+  assert.equal(texts.filter((t) => t === "extremely low").length, 1);
+  assert.equal(texts.filter((t) => t === "—").length, 1);
+});
+
 test("the Residuals card counts the bins its worst moment is read in, not every bin", () => {
   const payload = graphPayload("check_residuals", "wrong");
   const body = payload.models.edited;

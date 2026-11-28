@@ -128,7 +128,7 @@ export function wormBody(name, seed = 13) {
   const outside = panels.reduce((t, p) => t + p.outside, 0);
   return {
     available: true, reason: null, flagged: outside > 0, outside, cells: panels.reduce((t, p) => t + p.n, 0),
-    input: "group", panels, q_statistics, q_band: 2.8, level_note: null,
+    input: "group", panels, q_statistics, q_band: 2.8, kurtosis_min_rows: 20, level_note: null,
   };
 }
 
