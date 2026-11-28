@@ -717,15 +717,13 @@ def _posterior_symmetric_matrix(matrix: NDArray) -> NDArray:
 def _posterior_covariance_factor(matrix: NDArray) -> NDArray:
     """The draw factor ``D S``, ``S`` the principal square root of ``G = D^-1 V D^-1``.
 
-    ``D`` is the exact power-of-two scaling of the variances. The PSD square root
-    is unique (Higham, *Functions of Matrices*, 2008, Thm 1.29), so it ignores the
-    eigenvectors' signs and bases that differ between LAPACK builds: one seed draws
-    alike on every platform, to rounding where ``G`` is definite. A null eigenvalue's
-    rounding sign can still differ between builds, and the root turns that into about
-    ``sqrt(u ||G||)`` along its direction. Every positive eigenvalue is kept, however
-    small: a mode near ``u ||G||`` can carry the whole variance of a prediction, as on
-    a nearly constant input. A negative mode is clipped only if the factor reconstructs
-    ``G`` within ``gamma_(6n+8)`` times ``max(||G||_F, || |S| |S'| ||_F)``.
+    ``D`` is the exact power-of-two scaling of the variances. The PSD root is unique
+    (Higham, *Functions of Matrices*, 2008, Thm 1.29), so one seed draws alike whatever
+    eigenvector signs or bases a LAPACK build returns, to rounding where ``G`` is
+    definite; a null eigenvalue's rounding sign can still move a draw by about
+    ``sqrt(u ||G||)``. Every positive eigenvalue is kept, however small. A negative
+    mode is clipped only if the eigensolver's ``F = Q L^(1/2)`` reconstructs ``G``
+    within ``gamma_(4n+8) max(||G||_F, || |F| |F'| ||_F)``; then ``S = F Q'``.
     """
     resolved = _posterior_symmetric_matrix(matrix)
     diagonal = np.diag(resolved)
@@ -740,13 +738,10 @@ def _posterior_covariance_factor(matrix: NDArray) -> NDArray:
     try:
         scaled, scaling_error, powers = _binary_congruence(resolved[np.ix_(active, active)])
         values, vectors = np.linalg.eigh(scaled)
-        root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
-        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-            original_root = np.ldexp(root, powers[:, None])
-            restored = np.ldexp(original_root, -powers[:, None])
-        if not np.all(np.isfinite(original_root)) or not np.array_equal(restored, root):
-            raise ValueError("the posterior covariance root scaling is unresolved")
-        reconstruction, reconstruction_error = _matmul_enclosed(root, root.T)
+        # The eigensolver's own factor is checked, so the decision is the same whatever the
+        # symmetric root's one further product rounds to; the root is formed from it after.
+        factor = vectors * np.sqrt(np.maximum(values, 0.0))
+        reconstruction, reconstruction_error = _matmul_enclosed(factor, factor.T)
         error = _norm_upper(
             _posterior_bound_sum(
                 np.abs(reconstruction - scaled),
@@ -756,14 +751,20 @@ def _posterior_covariance_factor(matrix: NDArray) -> NDArray:
         )
         operation_scale = max(
             _norm_upper(scaled),
-            _norm_upper(_positive_product(np.abs(root), np.abs(root.T))),
+            _norm_upper(_positive_product(np.abs(factor), np.abs(factor.T))),
         )
-        target = _gamma(6 * len(active) + 8) * operation_scale
+        target = _gamma(4 * len(active) + 8) * operation_scale
         if not error <= target:
             raise ValueError(
                 "the posterior covariance is not positive semidefinite at arithmetic resolution; "
                 "its square root reconstruction is unresolved"
             )
+        root = factor @ vectors.T
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            original_root = np.ldexp(root, powers[:, None])
+            restored = np.ldexp(original_root, -powers[:, None])
+        if not np.all(np.isfinite(original_root)) or not np.array_equal(restored, root):
+            raise ValueError("the posterior covariance root scaling is unresolved")
     except (np.linalg.LinAlgError, PenaltyNumericalError) as exc:
         raise ValueError("the posterior covariance square root is numerically unresolved") from exc
     result[np.ix_(active, active)] = original_root
