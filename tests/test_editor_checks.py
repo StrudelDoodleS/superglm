@@ -32,7 +32,9 @@ from superglm import (
     TwoPieceNormalLSS,
     bind_predictor,
     cat,
+    collapse_levels,
     s,
+    term,
     ti,
 )
 from superglm.distributional.checks import calibration
@@ -1234,6 +1236,64 @@ def test_a_split_with_a_missing_label_is_unavailable_on_every_check(calm):
             "The Validation split's rows hold missing values of 'g'; code them as a level of "
             "their own, or leave those rows out."
         )
+
+
+def _grouped_calm() -> SuperLSS:
+    """The calm case's fit with ``g`` grouped, sending new levels to the base."""
+    rng = np.random.default_rng(SEED)
+    X, mean, cv = _rows(600, rng)
+    y = rng.gamma(1.0 / cv**2, mean * cv**2)
+    family = GammaLS()
+    g = Categorical(grouping=collapse_levels(X["g"], groups={"ab": ["a", "b"]}), unseen="base")
+    return SuperLSS(family, family.mean(s("x", k=6), term("g", g)), family.scale()).fit(
+        X, y, lambdas={"mean:x#wiggle": LAMBDA}
+    )
+
+
+_NEVER_SAW = (
+    "The Validation split's rows hold levels of 'g' the fit never saw, {}; fit the model on "
+    "rows that hold them, or leave those rows out."
+)
+_MISSING = (
+    "The Validation split's rows hold missing values of 'g'; code them as a level of their own, "
+    "or leave those rows out."
+)
+
+
+@pytest.mark.parametrize(
+    ("grouped", "labels", "reason"),
+    [
+        (False, ["zz"], _NEVER_SAW.format("['zz']")),
+        (
+            False,
+            [f"n{i}" for i in range(7)],
+            _NEVER_SAW.format("['n0', 'n1', 'n2', 'n3', 'n4'] and others"),
+        ),
+        (False, [pd.NA], _MISSING),
+        (True, [pd.NA], _MISSING),
+    ],
+    ids=["unseen", "many-unseen", "na-as-unseen", "na-grouped"],
+)
+def test_every_split_the_fit_refuses_is_unavailable_with_its_reason(calm, grouped, labels, reason):
+    """A held-out split holding a label the fit refuses to predict gives every check, the three a
+    user adds among them, a sentence naming the column, the labels where there are few, and what
+    to do, and simulates nothing: a level the fit never saw under ``unseen="error"``, ``pd.NA``,
+    which such a term reads as a level it never saw, and ``pd.NA`` in a grouped categorical,
+    whose grouping refuses it even where ``unseen="base"`` takes a new level. Before, each check
+    raised the library's refusal, which the page shows as an internal editor error."""
+    lss = _grouped_calm() if grouped else calm.lss
+    X = calm.validation.X.astype({"g": object})
+    for start, label in enumerate(labels):
+        X.loc[start :: 3 * len(labels), "g"] = label
+    split = dataclasses.replace(calm.validation, X=X)
+    assert checks.null_replicates(lss, split, inputs=["x", "g"]).n_draws == 0
+    graphs = {"check_residual_map": ("x", "g"), "check_worm": ("g",)}
+    for report in (*CHECK_REPORTS, *checks.INPUT_CHECKS):
+        body = check_body(
+            report, lss, split, inputs=["x", "g"], graph_inputs=graphs.get(report, ())
+        )
+        assert body["available"] is False, report
+        assert body["reason"] == reason, report
 
 
 def test_rows_without_a_parameter_value_are_named_among_the_split(calm, monkeypatch):

@@ -72,7 +72,6 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
-import pandas as pd
 import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
@@ -111,13 +110,11 @@ from superglm.distributional.residuals import (
 )
 from superglm.distributional.response import response_spec
 from superglm.distributional.weights import resolve_likelihood_weights
-from superglm.editor.cv import MISSING_LEVELS
 from superglm.editor.errors import no_quote_message
 from superglm.editor.evaluation import EvaluationDataset
-from superglm.editor.lss.validation import lss_split_reason
+from superglm.editor.lss.validation import lss_rows_reason
 from superglm.editor.lss.view import LSSModelView, column_of, is_lss, lss_key
-from superglm.features.categorical import Categorical, _validate_missing_only
-from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
 from superglm.model.base import NoPredictedMeanError
@@ -345,52 +342,6 @@ def _levelled(fitted: Any) -> frozenset[str]:
         for name, spec in predictor.compiled.specs.items()
         if isinstance(spec, Categorical | OrderedCategorical | RandomEffect)
     )
-
-
-def _refuses_missing(spec: Any, values: NDArray) -> bool:
-    """Whether ``spec``, a term reading ``values`` as labels, refuses a missing value among them
-    when it predicts: a random effect or a factor smooth's group any value ``pd.isna`` finds, and
-    a categorical or ordered term ``None`` or a float NaN, whatever its ``unseen=``, which takes
-    any other missing marker as a label it has not seen."""
-    if isinstance(spec, RandomEffect | FactorSmooth):
-        return bool(np.any(pd.isna(values)))
-    try:
-        _validate_missing_only(values)
-    except ValueError:
-        return True
-    return False
-
-
-def _split_reason(lss: SuperLSS, fitted: Any, dataset: EvaluationDataset) -> str | None:
-    """Why the checks cannot read ``dataset``'s rows; ``None`` when they can. Beside
-    ``lss_split_reason``'s, a missing value that a term of ``fitted`` reading its column as
-    labels refuses to predict gives Run CV's sentence, naming the first such column by name."""
-    reason = lss_split_reason(lss, dataset)
-    if reason is not None:
-        return reason
-    terms = [
-        *(
-            (name, spec)
-            for predictor in fitted.compiled_predictors
-            for name, spec in predictor.compiled.specs.items()
-            if isinstance(spec, Categorical | OrderedCategorical | RandomEffect)
-        ),
-        *(
-            (spec.group, spec)
-            for predictor in fitted.compiled_predictors
-            for spec in predictor.compiled.interaction_specs.values()
-            if isinstance(spec, FactorSmooth)
-        ),
-    ]
-    frame = as_eager_frame(dataset.X)
-    refused = {
-        name
-        for name, spec in terms
-        if name in frame.columns and _refuses_missing(spec, np.asarray(frame.column_array(name)))
-    }
-    if refused:
-        return MISSING_LEVELS.format(job=f"The {dataset.label} split", term=min(refused, key=str))
-    return None
 
 
 def _json_clean(value: Any) -> Any:
@@ -1284,7 +1235,7 @@ def _body(
     fitted = lss._require_fitted() if fitted is None else fitted
     reason = (
         _unsupported(report, fitted.family)
-        or _split_reason(lss, fitted, dataset)
+        or lss_rows_reason(lss, dataset, fitted)
         or _graph_reason(report, graph_inputs, inputs)
     )
     if reason is not None:
@@ -1901,7 +1852,7 @@ def null_replicates(
     if lss is None or dataset.name == _FIT_ROWS:
         return nothing
     fitted = lss._require_fitted() if fitted is None else fitted
-    if _split_reason(lss, fitted, dataset) is not None:
+    if lss_rows_reason(lss, dataset, fitted) is not None:
         return nothing
     family = fitted.family
     if not isinstance(family, DistributionFunctionFamily) or response_spec(family).shape:

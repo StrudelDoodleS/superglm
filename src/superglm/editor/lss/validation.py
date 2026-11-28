@@ -8,12 +8,15 @@ alone.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from numpy.typing import NDArray
 
+from superglm._frame import as_eager_frame
 from superglm.distributional.checks.scores import _scoring_rows, has_closed_form_crps
 from superglm.distributional.family import COMPLETE_OBSERVATION, DistributionFunctionFamily
 from superglm.distributional.weights import (
@@ -23,6 +26,10 @@ from superglm.distributional.weights import (
 )
 from superglm.editor.errors import no_quote_message
 from superglm.editor.lss.view import LSSModelView
+from superglm.features.categorical import Categorical
+from superglm.features.factor_smooth import FactorSmooth
+from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.random_effect import RandomEffect
 from superglm.model.base import NoPredictedMeanError
 
 LSS_METRIC_LABELS = {
@@ -30,6 +37,12 @@ LSS_METRIC_LABELS = {
     "crps": "CRPS",
     "actual_expected": "Actual / expected",
 }
+UNSEEN_LEVELS = (
+    "{job}'s rows hold levels of {term!r} the fit never saw, {levels}; fit the model on rows "
+    "that hold them, or leave those rows out."
+)
+# A refusal names at most this many labels.
+_NAMED_LABELS = 5
 
 
 def _fitted(model: Any):
@@ -72,6 +85,94 @@ def lss_split_reason(model: Any, dataset) -> str | None:
     return None
 
 
+def lss_rows_reason(model: Any, dataset, fitted: Any = None) -> str | None:
+    """Why a SuperLSS (or the editor's view of one) cannot read ``dataset``'s rows as fitted; None
+    if it can.
+
+    Beside ``lss_split_reason``'s weights and responses, a term reading its column as labels may
+    refuse a value when it predicts: a missing one, or a level the fit never saw that its
+    ``unseen=`` does not take. Each such term of ``fitted`` (the model's own fit by default) is
+    asked by its own prediction rule, so a label a fit's ``unseen=`` takes is read. The first
+    refusing column, by name, gives the sentence; a refit that covers the split's levels, as
+    Final fit does, reads ``lss_split_reason`` alone.
+    """
+    reason = lss_split_reason(model, dataset)
+    if reason is not None:
+        return reason
+    from superglm.editor.cv import MISSING_LEVELS  # cv imports this module
+
+    fitted = _fitted(model)._require_fitted() if fitted is None else fitted
+    frame = as_eager_frame(dataset.X)
+    job = f"The {dataset.label} split"
+    readers = sorted(
+        ((column, read) for column, read in _label_readers(fitted) if column in frame.columns),
+        key=lambda pair: str(pair[0]),
+    )
+    for column, read in readers:
+        refused = _refused_labels(read, np.asarray(frame.column_array(column)).ravel())
+        if refused is None:
+            continue
+        if any(pd.api.types.is_scalar(label) and pd.isna(label) for label in refused):
+            return MISSING_LEVELS.format(job=job, term=column)
+        named = sorted({str(label) for label in refused})[:_NAMED_LABELS]
+        levels = f"{named} and others" if len(refused) > _NAMED_LABELS else str(named)
+        return UNSEEN_LEVELS.format(job=job, term=column, levels=levels)
+    return None
+
+
+def _label_readers(fitted: Any) -> Iterator[tuple[Any, Callable[[NDArray], object]]]:
+    """Each column ``fitted`` reads as labels, with the prediction rule that refuses a label
+    (a ``ValueError``): a level term's, and a factor smooth's for its groups."""
+    for predictor in fitted.compiled_predictors:
+        for name, spec in predictor.compiled.specs.items():
+            if isinstance(spec, Categorical):
+                yield name, spec._scored_codes
+            elif isinstance(spec, OrderedCategorical):
+                yield name, spec._resolved_labels
+            elif isinstance(spec, RandomEffect):
+                yield name, spec._prediction_codes
+        for spec in predictor.compiled.interaction_specs.values():
+            if isinstance(spec, FactorSmooth):
+                yield spec.group, partial(_read_groups, spec)
+
+
+def _read_groups(spec: FactorSmooth, values: NDArray) -> object:
+    """``spec``'s rule for the groups ``values``, read beside a numeric value every group takes."""
+    return spec.validate_prediction_values(np.zeros(len(values)), values)
+
+
+def _reads(read: Callable[[NDArray], object], values: NDArray) -> bool:
+    try:
+        read(values)
+    except ValueError:
+        return False
+    return True
+
+
+def _refused_labels(read: Callable[[NDArray], object], values: NDArray) -> list | None:
+    """None where ``read`` takes ``values``; else up to one more than ``_NAMED_LABELS`` of the
+    distinct labels it refuses."""
+    if _reads(read, values):
+        return None
+    try:
+        distinct = pd.unique(values)
+    except TypeError:  # an unhashable label: read every value
+        distinct = values
+    return _refused_among(read, np.asarray(distinct, dtype=object), _NAMED_LABELS + 1)
+
+
+def _refused_among(read: Callable[[NDArray], object], values: NDArray, limit: int) -> list:
+    """Up to ``limit`` of ``values`` that ``read`` refuses, found by halving: the rule reads each
+    label alone, so a part it takes holds none."""
+    if limit <= 0 or len(values) == 0 or _reads(read, values):
+        return []
+    if len(values) == 1:
+        return [values[0]]
+    half = len(values) // 2
+    head = _refused_among(read, values[:half], limit)
+    return [*head, *_refused_among(read, values[half:], limit - len(head))]
+
+
 def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
     """Score ``dataset`` with a SuperLSS (or the editor's view of one).
 
@@ -83,14 +184,14 @@ def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
     the rows scoring retains, so a zero-weight row is never predicted. A family
     whose CRPS has no closed form and either no distribution function or an
     integral that cannot be resolved has no CRPS, which is then NaN. A split
-    ``lss_split_reason`` refuses scores NaN throughout.
+    ``lss_rows_reason`` refuses scores NaN throughout.
 
     Where a weighted row has no value of a parameter (its predictor outside the
     link's declared domain), the split has no scores: the result is
     ``{"error": reason}``, as a SuperGLM's split with rows that have no quote.
     """
     lss = _fitted(model)
-    if lss_split_reason(lss, dataset) is not None:
+    if lss_rows_reason(lss, dataset) is not None:
         return dict.fromkeys(LSS_METRIC_LABELS, float("nan"))
     weights = dataset.sample_weight
     y = np.asarray(dataset.y, dtype=np.float64).ravel()

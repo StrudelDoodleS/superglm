@@ -11,7 +11,7 @@ from superglm.editor.cv import FINAL_NOT_RUN, cv_report_payload, diagnose_report
 from superglm.editor.diagnose import fit_trace
 from superglm.editor.display import fold_chart_display
 from superglm.editor.evaluation import edited_statistics_dataset, evaluation_datasets
-from superglm.editor.lss.validation import LSS_METRIC_LABELS, lss_split_reason
+from superglm.editor.lss.validation import LSS_METRIC_LABELS, lss_rows_reason
 from superglm.editor.lss.view import is_lss
 from superglm.editor.metrics import METRIC_LABELS, compute_dataset_metrics
 from superglm.editor.summaries import summary_payload
@@ -230,9 +230,7 @@ def split_metrics_payload(
             "n_obs": dataset.n_obs,
             "source": dataset.source,
         }
-        reason = (lss_split_reason(model, dataset) if is_lss(model) else None) or edited.get(
-            "error"
-        )
+        reason = (lss_rows_reason(model, dataset) if is_lss(model) else None) or edited.get("error")
         if reason is not None:
             rows.append({**identity, "available": False, "error": reason})
             continue
