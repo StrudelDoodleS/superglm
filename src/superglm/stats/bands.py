@@ -1160,6 +1160,7 @@ def _chi2_edges(k: NDArray[np.float64], cut: float, log_cut: float) -> tuple[NDA
     the upper edge, and ``q = 4 (k + |log cut|)`` above that, as ``log Q(a, t) <= log cut``
     there. The upper bracket still doubles until its tail holds the cut.
     """
+    import scipy.linalg
     import scipy.spatial
     from scipy import special, stats
 
