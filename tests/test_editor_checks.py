@@ -608,6 +608,28 @@ def test_a_value_in_a_row_the_split_ignores_is_never_read_as_a_number():
         assert body["available"] and body == check_body(report, lss, kept, inputs=["x"]), report
 
 
+def test_a_missing_label_the_fit_accepts_is_its_own_group():
+    """A categorical input fitted with ``unseen="base"`` accepts a missing label on new rows, so
+    actual over expected groups those rows by themselves, as it does any label the fit has not
+    seen, and answers as the other three checks do. Integer labels keep their numeric order
+    beside the missing group. Mutation check: grouping the labels as given raises
+    ``ValueError`` on the missing one."""
+    family = GaussianLS()
+    y = 10.0 + np.random.default_rng(123).normal(size=100)
+    for labels, held, levels in (
+        (np.tile(["a", "b"], 50), ["a", pd.NA, "b"], ["(missing)", "a", "b"]),
+        (np.tile([2, 10], 50), [2, pd.NA, 10], ["2", "10", "(missing)"]),
+    ):
+        lss = SuperLSS(family, family.location(cat("g", unseen="base")), family.scale()).fit(
+            pd.DataFrame({"g": labels}), y
+        )
+        split = _validation(pd.DataFrame({"g": pd.Series(held, dtype=object)}), np.full(3, 10.0))
+        bodies = {report: check_body(report, lss, split, inputs=["g"]) for report in CHECK_REPORTS}
+        assert all(body["available"] for body in bodies.values()), bodies
+        tables = {table["covariate"]: table for table in bodies["check_ae"]["tables"]}
+        assert tables["g"]["levels"] == levels
+
+
 def test_each_rows_variance_is_simulated_once_for_every_table(monkeypatch):
     """A two-piece normal has a quantile function but no closed-form variance, so actual over
     expected simulates each row's predictive variance. Every table reads the same rows at the

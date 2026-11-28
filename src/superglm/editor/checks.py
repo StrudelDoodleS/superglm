@@ -55,6 +55,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
+import pandas as pd
 import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
@@ -157,6 +158,8 @@ _TOTAL_TOO_LARGE = (
     "A group's observed or predicted total is too large to represent, so actual over expected "
     "has no ratio. Rescale the response and refit."
 )
+#: The group of the rows whose label is missing, in a table by level.
+_MISSING_GROUP = "(missing)"
 #: What the library's grouped ratio says when a row's weighted sum term is not finite.
 _OVERFLOWED_SUMS = frozenset({"numerator must be finite", "denominator must be finite"})
 _NO_FINITE_MEAN = (
@@ -392,9 +395,14 @@ def _calibration_body(
 def _ae_covariate(column: NDArray, levelled: bool) -> NDArray:
     """``column``'s retained values as actual over expected groups them, read as the fit reads
     them: by level, as objects, so integer labels sort as numbers and are never cut into
-    ranges; otherwise as numbers, so text-backed numbers are cut into ranges and never read as
+    ranges, and a missing label, which a fit with an unseen-level rule accepts, is its own
+    group; otherwise as numbers, so text-backed numbers are cut into ranges and never read as
     levels."""
-    return np.asarray(column, dtype=object if levelled else np.float64)
+    if not levelled:
+        return np.asarray(column, dtype=np.float64)
+    values = np.asarray(column, dtype=object).copy()
+    values[pd.isna(values)] = _MISSING_GROUP
+    return values
 
 
 def _ae_bins(values: NDArray) -> int:
