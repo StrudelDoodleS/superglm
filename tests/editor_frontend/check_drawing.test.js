@@ -46,7 +46,7 @@ function mounted({ width = 820, height = 520 } = {}) {
   return { dom, frame, doc, focus, drawing, page, draw, zoomed, scene: () => drawing.current().scene ?? null };
 }
 
-test("the drawing table: a message or a plot drawn from anywhere, a plot zoomed in place, and closed", () => {
+test("the drawing table: a message or a plot drawn from anywhere, a plot zoomed or stepped in place, and closed", () => {
   assert.equal(CHECK_DRAWING.initial, "closed");
   const walked = CHECK_DRAWING.states.flatMap((state) => CHECK_DRAWING.events.map((event) => [state, event, CHECK_DRAWING.next(state, event)]));
   assert.deepEqual(walked, [
@@ -54,14 +54,26 @@ test("the drawing table: a message or a plot drawn from anywhere, a plot zoomed 
     ["closed", "plot", "plot"],
     ["closed", "close", null],
     ["closed", "zoom", null],
+    ["closed", "step", null],
+    ["closed", "rest", null],
     ["message", "message", "message"],
     ["message", "plot", "plot"],
     ["message", "close", "closed"],
     ["message", "zoom", null],
+    ["message", "step", null],
+    ["message", "rest", null],
     ["plot", "message", "message"],
     ["plot", "plot", "plot"],
     ["plot", "close", "closed"],
     ["plot", "zoom", "plot"],
+    ["plot", "step", "moving"],
+    ["plot", "rest", null],
+    ["moving", "message", "message"],
+    ["moving", "plot", "plot"],
+    ["moving", "close", "closed"],
+    ["moving", "zoom", "plot"],
+    ["moving", "step", "moving"],
+    ["moving", "rest", "plot"],
   ]);
 });
 
@@ -146,6 +158,92 @@ test("a zoom drawn in place is no replacement: the pan making it goes on", () =>
   m.dom.pointerUp(440, 250);
   m.dom.flushFrame();
   assert.equal(m.page.published.length, 2);
+  m.drawing.destroy();
+});
+
+/** The band's label on `m`'s plot, or null; and whether it is where the scene on screen places it. */
+function bandLabelOf(m) {
+  const node = () => m.frame.querySelector(".check-band-label");
+  const placed = () => {
+    const box = node()?.querySelector(".check-band-label-box");
+    const { band } = m.scene();
+    return Boolean(band) && box?.getAttribute("x") === String(Math.round(band.x * 100) / 100)
+      && box?.getAttribute("y") === String(Math.round(band.y * 100) / 100);
+  };
+  return { node, placed };
+}
+
+/** The writes since `writes` began that touched the band's label, as text. */
+const labelWrites = (writes) => writes().filter(({ node }) => node.closest(".check-band-label"))
+  .map(({ node, what }) => `${node.tag}.${node.getAttribute("class")}: ${what}`);
+
+test("a wheel's steps leave the band's label off the plot and write nothing of it, and its rest places it once", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const m = mounted();
+  m.zoomed("check_qq");
+  const label = bandLabelOf(m);
+  // A step by the keys is no gesture: it draws the label at once.
+  m.dom.key("+");
+  m.dom.flushFrame();
+  assert.equal(m.page.published.length, 1);
+  assert.equal(m.drawing.current().state, "plot");
+  assert.ok(label.placed());
+  // The wheel's first step takes the label off; its next steps write nothing of it.
+  m.dom.wheel(400, 260);
+  m.dom.flushFrame();
+  assert.equal(m.drawing.current().state, "moving");
+  assert.ok(label.node() === null);
+  assert.ok(!m.scene().band);
+  const writes = m.dom.recordWrites();
+  for (const x of [380, 360]) {
+    m.dom.wheel(x, 260);
+    m.dom.flushFrame();
+    assert.ok(label.node() === null);
+  }
+  assert.equal(m.page.published.length, 4);
+  assert.deepEqual(labelWrites(writes), []);
+  // At rest, one frame places it where the plot now is, and asks for no other.
+  t.mock.timers.tick(160);
+  assert.ok(label.node() === null, "placed in the frame after the rest");
+  assert.equal(m.dom.pendingFrames(), 1);
+  m.dom.flushFrame();
+  assert.equal(m.drawing.current().state, "plot");
+  assert.ok(label.placed());
+  assert.equal(m.dom.pendingFrames(), 0);
+  assert.equal(m.page.published.length, 4, "the placement zooms nothing");
+  m.drawing.destroy();
+});
+
+test("a pan's last move, queued at its release, is drawn, and the label is placed with it", () => {
+  const m = mounted();
+  m.zoomed("check_qq");
+  const label = bandLabelOf(m);
+  m.dom.pointerDown(400, 260);
+  m.dom.pointerMove(420, 250);
+  m.dom.flushFrame();
+  assert.equal(m.drawing.current().state, "moving");
+  assert.ok(label.node() === null);
+  m.dom.pointerMove(440, 250);
+  m.dom.pointerUp(440, 250);
+  assert.ok(label.node() === null, "the release leaves the plot to its queued move");
+  m.dom.flushFrame();
+  assert.equal(m.page.published.length, 2, "the release's last move is drawn");
+  assert.equal(m.drawing.current().options.domain, m.page.published[1]);
+  assert.equal(m.drawing.current().state, "plot");
+  assert.ok(label.placed());
+  m.dom.flushFrame();
+  assert.equal(m.dom.pendingFrames(), 0, "the rest asks for no frame after its own");
+  // A drag the browser takes away moves nothing more, and its rest still places the label.
+  m.dom.pointerDown(440, 250);
+  m.dom.pointerMove(460, 240);
+  m.dom.flushFrame();
+  assert.ok(label.node() === null);
+  m.frame.dispatch("pointercancel", { pointerId: 1 });
+  m.dom.flushFrame();
+  assert.equal(m.page.published.length, 3);
+  assert.ok(label.placed());
+  m.dom.flushFrame();
+  assert.equal(m.dom.pendingFrames(), 0);
   m.drawing.destroy();
 });
 

@@ -75,7 +75,8 @@ import { niceTicks } from "./fan.js";
 /**
  * What a scene draws beside the edit: the fitted model when `compare`, and what lies outside its
  * band in its own role when `highlight`; and at `domain`, when given, the part of each axis drawn.
- * @typedef {{compare:boolean, highlight:boolean, domain?:Domain|null}} SceneOptions
+ * With `label` false, a plot that zooms leaves out its band's label, as a gesture's step does.
+ * @typedef {{compare:boolean, highlight:boolean, domain?:Domain|null, label?:boolean}} SceneOptions
  */
 /** @typedef {Record<Role, string[]>} Parts */
 
@@ -502,14 +503,14 @@ function qqShown(s, box, budget) {
 /**
  * What a scene function reads from its options: whether to colour what left the band, and the
  * domain asked for, which it fits inside its whole one.
- * @typedef {{highlight:boolean, domain:Domain|null}} Draw
+ * @typedef {{highlight:boolean, domain:Domain|null, label:boolean}} Draw
  */
 
 /**
  * @param {CheckBody} editedBody @param {CheckBody|null} originalBody @param {Box} box
  * @param {Draw} draw @returns {Scene}
  */
-function qqScene(editedBody, originalBody, box, { highlight, domain: asked }) {
+function qqScene(editedBody, originalBody, box, { highlight, domain: asked, label: placed }) {
   const edited = /** @type {QQStats} */ (/** @type {unknown} */ (editedBody));
   const original = originalBody && /** @type {QQStats} */ (/** @type {unknown} */ (originalBody));
   const budget = original ? THUMB_QQ_POINTS / 2 : THUMB_QQ_POINTS;
@@ -572,7 +573,7 @@ function qqScene(editedBody, originalBody, box, { highlight, domain: asked }) {
     frame(parts, labels, rect, xs.map((v, i) => [sx(v), xText[i]]), ys.map((v, i) => [sy(v), yText[i]]),
       { x: "Expected residual", y: "Observed residual", xGrid: true });
   }
-  const label = box.thumb ? null : bandLabel(rect, upper, lower, marks);
+  const label = box.thumb || !placed ? null : bandLabel(rect, upper, lower, marks);
   return finish(box, parts, labels, marks, zoomFrame(rect, base, domain), shownOriginal.length > 0, label);
 }
 
@@ -580,7 +581,7 @@ function qqScene(editedBody, originalBody, box, { highlight, domain: asked }) {
  * @param {CheckBody} editedBody @param {CheckBody|null} originalBody @param {Box} box
  * @param {Draw} draw @returns {Scene}
  */
-function pitScene(editedBody, originalBody, box, { highlight, domain: asked }) {
+function pitScene(editedBody, originalBody, box, { highlight, domain: asked, label: placed }) {
   const edited = /** @type {PITStats} */ (/** @type {unknown} */ (editedBody));
   const original = originalBody && /** @type {PITStats} */ (/** @type {unknown} */ (originalBody));
   const share = (/** @type {PITStats} */ s, /** @type {number} */ i) => s.counts[i] / s.expected;
@@ -650,7 +651,7 @@ function pitScene(editedBody, originalBody, box, { highlight, domain: asked }) {
     frame(parts, labels, rect, xs.map((v, i) => [sx(v), xText[i]]), ys.map((v, i) => [sy(v), yText[i]]),
       { x: "Cumulative probability", y: "Count over expected", xGrid: false });
   }
-  const label = box.thumb || bandTop > bandFoot ? null
+  const label = box.thumb || !placed || bandTop > bandFoot ? null
     : bandLabel(rect, [[rect.left, bandTop], [rect.right, bandTop]], [[rect.left, bandFoot], [rect.right, bandFoot]], marks);
   return { ...finish(box, parts, labels, marks, zoomFrame(rect, base, domain), original !== null && original.counts.length > 0, label), columns: true };
 }
@@ -827,7 +828,7 @@ function logTicks(lo, hi) {
  * @param {CheckBody} editedBody @param {CheckBody|null} originalBody @param {Box} box
  * @param {Draw} draw @returns {Scene}
  */
-function calibrationScene(editedBody, originalBody, box, { highlight, domain: asked }) {
+function calibrationScene(editedBody, originalBody, box, { highlight, domain: asked, label: placed }) {
   const edited = /** @type {CalibrationStats} */ (/** @type {unknown} */ (editedBody));
   const original = originalBody && /** @type {CalibrationStats} */ (/** @type {unknown} */ (originalBody));
   const q = edited.quantiles;
@@ -907,7 +908,7 @@ function calibrationScene(editedBody, originalBody, box, { highlight, domain: as
       { x: "Predicted quantile", y: "Share of rows above", xGrid: false });
   }
   const fitted = original !== null && original.quantiles.realised_exceedance.some((v) => v >= 0);
-  const label = box.thumb ? null : bandLabel(rect, upper, lower, marks);
+  const label = box.thumb || !placed ? null : bandLabel(rect, upper, lower, marks);
   return finish(box, parts, labels, marks, zoomFrame(rect, base, domain, [shareFoot, rect.top]), fitted, label);
 }
 
@@ -1414,7 +1415,7 @@ export function checkScene(report, payload, box, options) {
   const { edited, original } = payload.models;
   if (!payload.available || !edited.available) return finish(box, emptyParts(), [], [], null, false);
   return SCENES[report](edited, options.compare && original?.available ? original : null, box,
-    { highlight: options.highlight, domain: options.domain ?? null });
+    { highlight: options.highlight, domain: options.domain ?? null, label: options.label ?? true });
 }
 
 // The band label's text sits this far above its box's foot.

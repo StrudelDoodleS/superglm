@@ -6,7 +6,10 @@
  * replaces the plot's svg, which ends every gesture on the one it replaced (check_gestures.js);
  * the readout hears that the same check was drawn again, or that it was closed or another opened
  * (assess_check.js); and the wheel focus hears which check the frame now draws (chart_focus.js).
- * A zoom draws the same plot again in place, which keeps the gesture making it.
+ * A zoom draws the same plot again in place, which keeps the gesture making it. While a gesture
+ * runs, its steps draw the plot without the band's label, which is placed once, in the frame after
+ * the gesture rests, as the Editor chart leaves out its hidden points until the wheel rests. A
+ * step by the keys is no gesture, and draws the label at once.
  *
  * A frame whose plot runs past its foot, or was scrolled down, says so: `data-overflow` names
  * the edges with more of the plot beyond them, which an inactive frame, one the wheel does not
@@ -26,16 +29,18 @@ import { bindCheckZoom } from "./check_gestures.js";
 /** @typedef {{compare: boolean, highlight: boolean, domain?: Domain|null, width: number, height: number}} DrawOptions */
 /**
  * What the frame holds: nothing; `report`'s message, drawn at `size`; or `report`'s plot of
- * `payload`, drawn at `size` with `options`, whose scene the hover and the gestures read.
+ * `payload`, drawn at `size` with `options`, whose scene the hover and the gestures read: with its
+ * band's label (`plot`), or by a gesture's step, without it (`moving`).
  * @typedef {{state: 'closed'}
  *   | {state: 'message', report: CheckReport, size: string}
- *   | {state: 'plot', report: CheckReport, size: string, payload: CheckPayload, options: DrawOptions,
- *     scene: Scene}} Drawing
+ *   | {state: 'plot'|'moving', report: CheckReport, size: string, payload: CheckPayload,
+ *     options: DrawOptions, scene: Scene}} Drawing
  */
 
 /**
- * The drawing's lifecycle: a full draw, of a message or a plot, from any state; a zoom, in place,
- * of a plot alone; and closing what is open.
+ * The drawing's lifecycle: a full draw, of a message or a plot, from any state; a plot drawn again
+ * in place, by a zoom with its band's label or by a gesture's step without it (`step`), which the
+ * plot drawn with it once the gesture rests ends (`rest`); and closing what is open.
  */
 export const CHECK_DRAWING = defineMachine({
   name: "check drawing",
@@ -43,9 +48,13 @@ export const CHECK_DRAWING = defineMachine({
   moves: {
     closed: { message: "message", plot: "plot" },
     message: { message: "message", plot: "plot", close: "closed" },
-    plot: { message: "message", plot: "plot", zoom: "plot", close: "closed" },
+    plot: { message: "message", plot: "plot", zoom: "plot", step: "moving", close: "closed" },
+    moving: { message: "message", plot: "plot", zoom: "plot", step: "moving", rest: "plot", close: "closed" },
   },
 });
+
+/** @param {Drawing} drawing @returns {drawing is Extract<Drawing, {scene: Scene}>} whether a plot is drawn */
+export const plotted = (drawing) => drawing.state === "plot" || drawing.state === "moving";
 
 /** @type {Readonly<Drawing>} */
 const CLOSED = Object.freeze({ state: "closed" });
@@ -67,29 +76,44 @@ export function bindCheckDrawing(nodes, { focus, onZoom }) {
   const { frame } = nodes;
   /** @type {Drawing} */
   let drawing = CLOSED;
-  const scene = () => (drawing.state === "plot" ? drawing.scene : null);
+  const scene = () => (plotted(drawing) ? drawing.scene : null);
+  /** @type {number} the frame asked for to place the band's label; 0 when none is */
+  let placing = 0;
   const readout = bindCheckHover(frame, scene, { live: nodes.live ?? null });
   const gestures = bindCheckZoom(frame, {
     getScene: scene,
     isActive: () => focus.isActive(frame),
     onZoom,
     onStart: readout.suspend,
-    onRest: readout.rest,
+    onRest() {
+      readout.rest();
+      if (drawing.state === "moving" && !placing) placing = requestAnimationFrame(place);
+    },
   });
+
+  // The plot a gesture's steps drew without its band's label, drawn again with it, once. It runs
+  // in the frame after the rest, after the move a released drag queued for that frame, whose
+  // zoom, drawn at rest, may already have placed it; a gesture begun since waits for its own rest.
+  function place() {
+    placing = 0;
+    if (drawing.state !== "moving" || gestures.busy()) return;
+    const drawn = redrawCheckPlot(frame, drawing.report, drawing.payload, drawing.options);
+    move("rest", { ...drawing, state: "plot", scene: drawn });
+  }
 
   /**
    * The one writer of the drawing: `event` moves it to `value`, when the table takes `event` to
    * `value`'s state, and tells the frame's other owners. A full draw or a close ends every gesture
    * first; then another check, or none, is a close to the readout and a new chart to the focus,
    * and the same one drawn again a redraw to the readout.
-   * @param {'message'|'plot'|'zoom'|'close'} event @param {Drawing} value
+   * @param {'message'|'plot'|'zoom'|'step'|'rest'|'close'} event @param {Drawing} value
    */
   function move(event, value) {
     if (CHECK_DRAWING.next(drawing.state, event) !== value.state) return;
     const before = drawing;
     drawing = value;
     const report = value.state === "closed" ? null : value.report;
-    if (event !== "zoom") {
+    if (event === "message" || event === "plot" || event === "close") {
       gestures.cancel();
       markOverflow();
       focus.drawn(frame, report);
@@ -100,8 +124,8 @@ export function bindCheckDrawing(nodes, { focus, onZoom }) {
 
   // The edges of the frame with more of the plot beyond them, on the frame. Its one writer.
   function markOverflow() {
-    const above = drawing.state === "plot" && frame.scrollTop > 0;
-    const below = drawing.state === "plot" && frame.scrollTop + frame.clientHeight < frame.scrollHeight - 1;
+    const above = plotted(drawing) && frame.scrollTop > 0;
+    const below = plotted(drawing) && frame.scrollTop + frame.clientHeight < frame.scrollHeight - 1;
     const value = above && below ? "above below" : above ? "above" : below ? "below" : "";
     if ((frame.dataset.overflow ?? "") === value) return;
     if (value) frame.dataset.overflow = value;
@@ -117,11 +141,14 @@ export function bindCheckDrawing(nodes, { focus, onZoom }) {
       else move("message", { state: "message", report, size });
     },
     zoom(report, domain) {
-      if (drawing.state !== "plot" || drawing.report !== report) return false;
+      if (!plotted(drawing) || drawing.report !== report) return false;
       if ((drawing.options.domain ?? null) === domain) return true;
       const options = { ...drawing.options, domain };
-      const drawn = redrawCheckPlot(frame, report, drawing.payload, options);
-      move("zoom", { ...drawing, options, scene: drawn });
+      // A gesture's step leaves the label out; a zoom at rest, by the keys or a drag's last move
+      // after its release, draws it.
+      const step = gestures.busy();
+      const drawn = redrawCheckPlot(frame, report, drawing.payload, { ...options, label: !step });
+      move(step ? "step" : "zoom", { ...drawing, state: step ? "moving" : "plot", options, scene: drawn });
       return true;
     },
     close: () => move("close", CLOSED),
@@ -130,6 +157,8 @@ export function bindCheckDrawing(nodes, { focus, onZoom }) {
     reset: gestures.reset,
     cancel: gestures.cancel,
     destroy() {
+      if (placing) cancelAnimationFrame(placing);
+      placing = 0;
       frame.removeEventListener("scroll", markOverflow);
       gestures.destroy();
       readout.destroy();

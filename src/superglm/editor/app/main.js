@@ -87,7 +87,7 @@ import { defaultRiskLine, renderRiskPanel, riskPlotsHost } from "./views/risk_pa
 import { bindAppBar, renderAppBar, revertAvailable } from "./views/app_bar.js";
 import { bindAssessList } from "./views/assess_list.js";
 import { bindChartFocus } from "./views/chart_focus.js";
-import { bindCheckDrawing } from "./views/check_drawing.js";
+import { bindCheckDrawing, plotted } from "./views/check_drawing.js";
 import { moveViewport, splitOf, viewportDomain } from "./chart/check_zoom.js";
 import { bindOverview, drawOverview, overviewGroups } from "./views/assess_overview.js";
 import {
@@ -2946,7 +2946,7 @@ function setCheckZoom(domain) {
     return;
   }
   const drawing = checkDrawing.current();
-  if (drawing.state !== "plot" || drawing.report !== report) return;
+  if (!plotted(drawing) || drawing.report !== report) return;
   moveCheckViewport(report, { type: "zoom", split: splitOf(drawing.payload), domain });
 }
 // The open check as drawn, with its hover readout, zoom and pan.

@@ -400,13 +400,14 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
  * Draw the plot renderCheckView drew again at another domain, and nothing else: a zoom's
  * redraw, which leaves the heading, split line, legend and switches as they are. They read
  * `Scene.fitted`, which a domain does not change. The svg on screen is written in place; its
- * readout is the hover's to place on the new scene.
+ * readout is the hover's to place on the new scene. With `label` false, the band's label is
+ * taken off the plot.
  * @param {HTMLElement} frame @param {GraphKey} report @param {CheckPayload} payload
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
  */
-export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, width, height }) {
-  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain });
+export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, width, height }) {
+  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label });
   frame.dataset.zoomed = String(domain !== null);
   const svg = frame.querySelector("svg");
   if (!svg) {

@@ -148,8 +148,21 @@ def test_band_label_moves_with_a_zoom_and_keeps_its_popover(graph_page):
     with graph_page() as page:
         _open_check(page, "check_qq")
         label = page.locator("#checkFrame .check-band-label")
-        place = "document.querySelector('#checkFrame .check-band-label-box')"
-        before = page.evaluate(f"() => {place}.getAttribute('x') + ' ' + {place}.getAttribute('y')")
+        place = (
+            "(() => { const box = document.querySelector('#checkFrame .check-band-label-box');"
+            " return box && box.getAttribute('x') + ' ' + box.getAttribute('y'); })()"
+        )
+        before = page.evaluate(f"() => {place}")
+        # The wheel's steps take the label off the plot, and its rest puts it back.
+        page.evaluate(
+            """() => {
+              window.__bandLabelLeft = false;
+              new MutationObserver((records) => {
+                for (const record of records) for (const node of record.removedNodes)
+                  if (node.classList?.contains("check-band-label")) window.__bandLabelLeft = true;
+              }).observe(document.querySelector("#checkFrame"), { childList: true, subtree: true });
+            }"""
+        )
         frame = page.locator("#checkFrame")
         frame.click()
         box = frame.bounding_box()
@@ -158,9 +171,9 @@ def test_band_label_moves_with_a_zoom_and_keeps_its_popover(graph_page):
         page.mouse.wheel(0, -400)
         page.keyboard.up("Control")
         page.wait_for_function(
-            f"before => {place}.getAttribute('x') + ' ' + {place}.getAttribute('y') !== before",
-            arg=before,
+            f"before => {{ const at = {place}; return at !== null && at !== before; }}", arg=before
         )
+        assert page.evaluate("() => window.__bandLabelLeft")
         assert label.get_attribute("transform") is None
         label.hover()
         page.locator("#uiPopover").wait_for(state="visible")
