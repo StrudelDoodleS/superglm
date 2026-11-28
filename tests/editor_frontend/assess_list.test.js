@@ -73,8 +73,9 @@ function fakeList() {
   const list = bindAssessList(root, { onOpen: () => {} });
   const row = (id) => rows.find((each) => each.dataset.assessEntry === id);
   const key = (id, name) => listeners.get("keydown")({ key: name, target: row(id), preventDefault() {} });
+  const click = (id) => listeners.get("click")({ target: row(id) });
   const stop = () => rows.filter((each) => each.tabIndex === 0).map((each) => each.dataset.assessEntry);
-  return { list, row, key, stop, focused };
+  return { list, row, key, click, stop, focused };
 }
 
 const ALL = { offered: ["check_qq", "check_pit", "check_ae", "check_calibration"], flagged: [] };
@@ -97,6 +98,18 @@ test("a row the arrows reached keeps the tab stop while a check's flag lands", (
   assert.deepEqual(stop(), ["diagnose"]);
   key("diagnose", "ArrowDown");
   list.render("diagnose", ALL);
+  assert.deepEqual(stop(), ["check_qq"]);
+});
+
+test("opening the entry already open gives it back the tab stop the arrows took", () => {
+  // A click (or Enter or Space, which a button turns into one) on the open entry draws nothing
+  // new, so the list's owner moves the stop itself. Mutation check: leaving the stop on the
+  // row the arrows reached keeps it on Smoothing search.
+  const { list, key, click, stop } = fakeList();
+  list.render("check_qq", ALL);
+  key("check_qq", "ArrowUp");
+  assert.deepEqual(stop(), ["diagnose"]);
+  click("check_qq");
   assert.deepEqual(stop(), ["check_qq"]);
 });
 

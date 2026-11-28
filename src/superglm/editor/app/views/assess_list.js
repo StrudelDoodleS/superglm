@@ -211,8 +211,11 @@ export function bindAssessList(root, { onOpen }) {
   /** @param {MouseEvent} event */
   function onClick(event) {
     const row = rowOf(event.target);
-    const view = row?.dataset.assessEntry;
-    if (view && assessEntry(view)) onOpen(/** @type {AppView} */ (view));
+    const entry = row?.dataset.assessEntry;
+    if (!entry || !assessEntry(entry)) return;
+    // Opening the entry already open draws nothing new, so the stop comes back to it here.
+    if (entry === view) move("open", AT_CURRENT);
+    onOpen(/** @type {AppView} */ (entry));
   }
 
   /** @param {KeyboardEvent} event */
