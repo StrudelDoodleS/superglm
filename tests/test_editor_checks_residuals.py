@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import threading
+import urllib.error
+import urllib.request
 from typing import Any
 
 import numpy as np
@@ -14,13 +17,16 @@ from scipy import special, stats
 
 from superglm import GammaLS, SuperLSS, cat, s
 from superglm.editor import checks
+from superglm.editor import widget as widget_module
 from superglm.editor.checks import (
     CHECK_ALPHA,
     MAP_BINS,
     WORM_DISPLAY_POINTS,
     check_body,
+    check_input_kinds,
     null_replicates,
 )
+from superglm.editor.errors import EditorValueError
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.stats import (
     band_at_level,
@@ -33,9 +39,12 @@ from tests.test_editor_checks import (
     LAMBDA,
     SEED,
     Case,
+    _ask,
     _calm_case,
+    _close_widgets,
     _gamma_spec,
     _rows,
+    _session,
     _validation,
 )
 
@@ -488,3 +497,152 @@ def test_a_replicate_reads_residuals_by_input_as_the_split_is_read(calm):
     replicates = null_replicates(calm.lss, calm.validation, inputs=INPUTS)
     statistics = checks._scored_replicates(calm.lss, calm.validation, inputs=INPUTS).statistics
     assert replicates.levels["check_residuals"] == np.sort(statistics["check_residuals"])[4]
+
+
+# ``/report``: the inputs, the keys and the snapshot.
+
+
+@pytest.fixture
+def calm_session(calm):
+    session = _session(calm)
+    yield session
+    _close_widgets(session)
+
+
+def test_report_inputs_round_trip(calm_session):
+    """The reply names the inputs it read, and its body is the check's over them, for the model
+    in force and, after an edit, the fitted model; each pair keeps its own fitted body."""
+    widget = calm_session.widget()
+    split = calm_session._evaluation_data["validation"]
+    payload = _ask(widget, "check_residual_map", inputs=["x", "g"])
+    assert payload["report"] == "check_residual_map" and payload["inputs"] == ["x", "g"]
+    assert payload["models"]["edited"] == check_body(
+        "check_residual_map", calm_session.model, split, inputs=INPUTS, graph_inputs=("x", "g")
+    )
+    worm = _ask(widget, "check_worm", inputs=["g"])
+    assert worm["inputs"] == ["g"] and worm["models"]["edited"]["input"] == "g"
+    curve = calm_session.terms["mean:x"].edited_log_effect
+    calm_session.set_values("mean:x", np.arange(curve.size), 0.5 * curve)
+    one, other = (
+        _ask(widget, "check_residual_map", inputs=pair) for pair in (["x", "g"], ["g", "x"])
+    )
+    assert one["compares_edit"] and other["compares_edit"]
+    assert one["models"]["original"]["inputs"] == ["x", "g"]
+    assert other["models"]["original"]["inputs"] == ["g", "x"]
+    assert one["models"]["original"] == payload["models"]["edited"]
+
+
+def _post_report(widget, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    request = urllib.request.Request(
+        f"{widget.url}/report",
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "X-SuperGLM-Editor-Token": widget._token},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            return reply.status, json.loads(reply.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def test_inputs_on_a_check_without_inputs_are_refused_with_a_reason(calm_session):
+    widget = calm_session.widget()
+    with pytest.raises(EditorValueError, match="check_pit report reads no inputs"):
+        _ask(widget, "check_pit", inputs=["x"])
+    with pytest.raises(EditorValueError, match="check_worm report reads 1 inputs"):
+        _ask(widget, "check_worm", inputs=["x", "g"])
+    status, reply = _post_report(widget, {"report": "check_qq", "inputs": ["x"]})
+    assert status == 400 and reply["error"] == (
+        "The check_qq report reads no inputs; the request named ['x']."
+    )
+    status, reply = _post_report(widget, {"report": "check_worm", "inputs": "x"})
+    assert status == 400 and reply["error"] == "inputs must be a list of text."
+    status, reply = _post_report(widget, {"report": "check_worm", "inputs": ["g"]})
+    assert status == 200 and reply["inputs"] == ["g"]
+
+
+def test_snapshot_lists_input_kinds(calm_session, poisson_glm_session):
+    state = calm_session.widget()._state()
+    assert state["check_inputs"] == [
+        {"name": "x", "kind": "number"},
+        {"name": "g", "kind": "levels"},
+    ]
+    assert state["checks"][-2:] == ["check_residual_map", "check_worm"]
+    assert poisson_glm_session.widget()._state()["check_inputs"] == []
+    assert check_input_kinds(calm_session.model, ["scale:g"]) == [{"name": "g", "kind": "levels"}]
+
+
+@pytest.fixture
+def poisson_glm_session():
+    from superglm import Categorical, Spline, SuperGLM
+    from superglm.editor import EditorSession
+
+    rng = np.random.default_rng(SEED)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 300), "g": rng.choice(["a", "b"], 300)})
+    y = rng.poisson(np.exp(0.5 + np.sin(2.0 * np.pi * X["x"]))).astype(np.float64)
+    features = {"x": Spline(n_knots=6), "g": Categorical(base="first")}
+    glm = SuperGLM(family="poisson", selection_penalty=0.0, features=features).fit(X, y)
+    session = EditorSession.from_model(glm)
+    yield session
+    _close_widgets(session)
+
+
+@pytest.mark.pins_behaviour
+def test_pr_a_reports_unchanged(calm_session):
+    """Pins PR A's four check replies: they name no inputs, and carry the keys and bodies they
+    did before graphs could be added. Their values on the frontend's fixture are pinned by
+    ``test_the_assess_checks_fixture_is_current``."""
+    widget = calm_session.widget()
+    split = calm_session._evaluation_data["validation"]
+    for report in ("check_pit", "check_ae", "check_calibration", "check_qq"):
+        payload = _ask(widget, report)
+        assert set(payload) == {
+            "report",
+            "available",
+            "reason",
+            "split",
+            "compares_edit",
+            "models",
+            "model_revision",
+            "request_sequence",
+            "in_force",
+        }
+        assert payload["models"]["edited"] == check_body(
+            report, calm_session.model, split, inputs=INPUTS
+        )
+
+
+def test_inputs_join_the_job_key(calm_session, monkeypatch):
+    """Forced: the map over ``x`` and ``g`` is held running on the check lane while the map over
+    ``g`` and ``x`` is asked. Each reply carries its own pair. Mutation check: a job key without
+    the inputs hands the second request the first's running job, and its reply reads ``x``
+    across."""
+    real = widget_module.check_body
+    started, release = threading.Event(), threading.Event()
+
+    def held(report, *args, **kwargs):
+        if tuple(kwargs.get("graph_inputs", ())) == ("x", "g"):
+            started.set()
+            assert release.wait(60)
+        return real(report, *args, **kwargs)
+
+    monkeypatch.setattr(widget_module, "check_body", held)
+    widget = calm_session.widget()
+    replies: dict[str, Any] = {}
+
+    def ask(name, pair):
+        replies[name] = _ask(widget, "check_residual_map", inputs=pair)
+
+    first = threading.Thread(target=ask, args=("first", ["x", "g"]))
+    first.start()
+    assert started.wait(60)
+    second = threading.Thread(target=ask, args=("second", ["g", "x"]))
+    second.start()
+    second.join(0.5)
+    release.set()
+    first.join(60)
+    second.join(60)
+    assert replies["first"]["models"]["edited"]["inputs"] == ["x", "g"]
+    assert replies["second"]["models"]["edited"]["inputs"] == ["g", "x"]
+    assert replies["second"]["inputs"] == ["g", "x"]
