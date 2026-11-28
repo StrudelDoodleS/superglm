@@ -26,6 +26,7 @@ from scipy import optimize, special
 import superglm.distributional.kernels._generalized_gamma_numba as _compiled
 from superglm._roundoff import EPS as _EPS
 from superglm.distributional.kernels._common import (
+    UnrepresentableLawError,
     pooled_rows,
     readonly,
     readonly_bool,
@@ -71,12 +72,12 @@ class GeneralizedGammaDomainError(ValueError):
     """Raised when a generalized gamma row is outside the numerical domain."""
 
 
-class GeneralizedGammaRangeError(GeneralizedGammaDomainError):
+class GeneralizedGammaRangeError(GeneralizedGammaDomainError, UnrepresentableLawError):
     """Raised when a generalized gamma value lies past float64's range, as a quantile beyond the
     largest float does."""
 
 
-class GeneralizedGammaMeanDomainError(GeneralizedGammaDomainError):
+class GeneralizedGammaMeanDomainError(GeneralizedGammaDomainError, UnrepresentableLawError):
     """Raised when mean-form parameters leave their joint domain: on some row each parameter
     lies in its own support but the mean does not exist (``Q < 0`` and ``sigma |Q| >= 1``)."""
 
@@ -948,15 +949,15 @@ def _log_variance_loading(sigma: float, q: float) -> float:
         v = sigma * q
         q2 = q * q
         if not math.isfinite(v) or not math.isfinite(q2) or q2 == 0.0:
-            raise GeneralizedGammaDomainError(refusal)
+            raise GeneralizedGammaRangeError(refusal)
         x = (1.0 + v) / q2
         r = abs(v) / (1.0 + v)
         if not math.isfinite(x) or x <= 0.0 or not 0.0 <= r < 1.0:
-            raise GeneralizedGammaDomainError(refusal)
+            raise GeneralizedGammaRangeError(refusal)
         if r <= 0.125:
             z2 = float(special.zeta(2, x))
             if not math.isfinite(z2) or z2 <= 0.0:
-                raise GeneralizedGammaDomainError(refusal)
+                raise GeneralizedGammaRangeError(refusal)
             logh = math.log(sigma) - math.log(abs(q))
             logfirst = 2.0 * logh + math.log(z2)
             correction = 1.0
@@ -965,7 +966,7 @@ def _log_variance_loading(sigma: float, q: float) -> float:
                     break
                 z = float(special.zeta(2 * (j + 1), x))
                 if not math.isfinite(z) or z <= 0.0:
-                    raise GeneralizedGammaDomainError(refusal)
+                    raise GeneralizedGammaRangeError(refusal)
                 correction += math.exp(
                     2 * (j + 1) * logh + math.log(z) - math.log(j + 1) - logfirst
                 )
@@ -995,14 +996,14 @@ def _log_variance_loading(sigma: float, q: float) -> float:
             d = float(loading[1] - 2.0 * loading[0])
             error = 128 * _EPS * float(budget[1] + 2.0 * budget[0])
             if not math.isfinite(d) or d <= 0.0 or not math.isfinite(error):
-                raise GeneralizedGammaDomainError(refusal)
+                raise GeneralizedGammaRangeError(refusal)
             if error / -math.expm1(-d) > 1e-10:
-                raise GeneralizedGammaDomainError(refusal)
+                raise GeneralizedGammaRangeError(refusal)
             logd = math.log(d)
     if logd < math.log(_EPS):
         return logd  # expm1(D)/D differs from one by less than epsilon.
     if logd > math.log(np.finfo(_FLOAT).max):
-        raise GeneralizedGammaDomainError(refusal)
+        raise GeneralizedGammaRangeError(refusal)
     d = math.exp(logd)
     # An O(eps) log-D error is amplified by D/(1-exp(-D)) in
     # log(expm1(D)). Include the log-scaled inputs, not just the final D.
@@ -1010,7 +1011,7 @@ def _log_variance_loading(sigma: float, q: float) -> float:
     if q != 0.0:
         log_error_scale += abs(math.log(abs(q)))
     if 128 * _EPS * log_error_scale * (d / -math.expm1(-d)) > 1e-10:
-        raise GeneralizedGammaDomainError(refusal)
+        raise GeneralizedGammaRangeError(refusal)
     return d + math.log(-math.expm1(-d))
 
 
@@ -1060,13 +1061,13 @@ def generalized_gamma_variance(
         # This conservative estimate is a refusal policy, not a universal
         # special-function certificate; finite cancellation alone is unsafe.
         if not math.isfinite(assembly_scale) or 128 * _EPS * assembly_scale > 1e-10:
-            raise GeneralizedGammaDomainError(
+            raise GeneralizedGammaRangeError(
                 "generalized gamma variance is unresolved in the numerical range"
             )
         with np.errstate(over="ignore", under="ignore"):
             result[i] = np.exp(2.0 * logmean + logfactor)
         if not np.isfinite(result[i]) or result[i] <= 0.0:
-            raise GeneralizedGammaDomainError(
+            raise GeneralizedGammaRangeError(
                 "generalized gamma finite variance is outside representable range"
             )
     return readonly(result)

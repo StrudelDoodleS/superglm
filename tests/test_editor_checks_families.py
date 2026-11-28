@@ -17,10 +17,14 @@ from scipy import stats
 import superglm.distributional.families as families
 from superglm import SuperLSS, bind_predictor
 from superglm.distributional.family import DistributionalFamily
+from superglm.distributional.kernels._common import UnrepresentableLawError
 from superglm.distributional.kernels.generalized_gamma import (
     GeneralizedGammaDomainError,
+    GeneralizedGammaMeanDomainError,
     GeneralizedGammaRangeError,
 )
+from superglm.distributional.kernels.generalized_pareto import GeneralizedParetoDomainError
+from superglm.distributional.kernels.two_piece import TwoPieceDomainError
 from superglm.distributional.posterior import PosteriorDraws
 from superglm.editor import checks
 from superglm.editor.checks import CHECK_REPORTS, check_body, null_replicates, offered_checks
@@ -175,3 +179,100 @@ def test_a_replicate_past_float64s_range_keeps_the_known_level():
             0,
             _UNSIMULATED_ROWS,
         ), report
+
+
+@pytest.mark.parametrize(
+    ("make", "read", "theta", "own", "message"),
+    [
+        pytest.param(
+            families.GeneralizedGammaLSS,
+            "quantile",
+            [1.0, 0.5, -4.0],
+            GeneralizedGammaMeanDomainError,
+            "mean does not exist",
+            id="generalized-gamma-joint-domain",
+        ),
+        pytest.param(
+            lambda: families.GeneralizedGammaLSS(parametrisation="location"),
+            "quantile",
+            [0.0, 1e3, 1.0],
+            GeneralizedGammaRangeError,
+            "quantile is not representable",
+            id="generalized-gamma-quantile",
+        ),
+        pytest.param(
+            lambda: families.GeneralizedGammaLSS(parametrisation="location"),
+            "variance",
+            [0.0, 3e3, 0.0],
+            GeneralizedGammaDomainError,
+            "variance is unresolved in the numerical range",
+            id="generalized-gamma-variance",
+        ),
+        pytest.param(
+            families.LogLogisticLSS,
+            "quantile",
+            [1.0, 1e-3],
+            ValueError,
+            "finite quantile is unresolved in the numerical range",
+            id="log-logistic-quantile",
+        ),
+        pytest.param(
+            families.LogLogisticLSS,
+            "mean",
+            [1e308, 1.5],
+            ValueError,
+            "finite mean is unresolved in the numerical range",
+            id="log-logistic-mean",
+        ),
+        pytest.param(
+            families.LomaxLSS,
+            "quantile",
+            [1.0, 1e-3],
+            ValueError,
+            "finite quantile is unresolved in the numerical range",
+            id="lomax-quantile",
+        ),
+        pytest.param(
+            families.LomaxLSS,
+            "mean",
+            [1e308, 1.5],
+            ValueError,
+            "finite mean is unresolved in the numerical range",
+            id="lomax-mean",
+        ),
+        pytest.param(
+            families.TwoPieceLogNormalLSS,
+            "quantile",
+            [1.0, 7.2e10, 0.0],
+            TwoPieceDomainError,
+            "mean loading is not representable",
+            id="two-piece-mean-loading",
+        ),
+        pytest.param(
+            families.GeneralizedParetoLSS,
+            "variance",
+            [1e-160, 0.1],
+            GeneralizedParetoDomainError,
+            "finite variance is unresolved in the numerical range",
+            id="generalized-pareto-variance",
+        ),
+    ],
+)
+def test_each_familys_law_refusal_is_one_class_and_keeps_its_own_type(
+    make, read, theta, own, message
+):
+    """A built-in family's refusal of its law at parameters each in its own support, outside
+    the joint domain or past float64's range, is an ``UnrepresentableLawError``, the one class
+    the simulation catches, and keeps the type and message it had, which callers may catch."""
+    family = make()
+    rows = np.array([theta], dtype=np.float64)
+    reads = {
+        "quantile": lambda: family.quantile(np.array([0.99]), rows),
+        "mean": lambda: family.default_prediction(rows),
+        "variance": lambda: family.variance(rows),
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.raises(own, match=message) as refused:
+            reads[read]()
+    assert isinstance(refused.value, UnrepresentableLawError)

@@ -31,6 +31,16 @@ class _NumericalEvaluationError(ValueError):
     """Valid primitive inputs have no representable numerical result."""
 
 
+class UnrepresentableLawError(ValueError):
+    """A family refuses its law at parameters each inside its own support.
+
+    Together they leave the family's joint domain, so no law exists there, or a value of the
+    law (a quantile, distribution function, mean or variance) lies past float64's range. Each
+    family's refusal of either kind is a subclass and keeps its own type and message; no other
+    refusal is one.
+    """
+
+
 def readonly(
     values: object,
     *,

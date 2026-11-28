@@ -4,7 +4,7 @@ from math import factorial
 
 import numpy as np
 
-from superglm.distributional.kernels._common import readonly
+from superglm.distributional.kernels._common import UnrepresentableLawError, readonly
 from superglm.distributional.kernels._declared import lomax as generated
 from superglm.distributional.kernels._declared_adapter import (
     ScalarJetResult,
@@ -143,7 +143,7 @@ def mean(theta):
     with np.errstate(over="ignore", under="ignore", divide="ignore"):
         values = theta[finite, 0] / (theta[finite, 1] - 1.0)
     if np.any(~np.isfinite(values) | (values <= 0)):
-        raise ValueError("finite mean is unresolved in the numerical range")
+        raise UnrepresentableLawError("finite mean is unresolved in the numerical range")
     result[finite] = values
     return readonly(result)
 
