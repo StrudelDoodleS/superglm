@@ -157,11 +157,19 @@ AE_BINS = 10
 RESIDUAL_BINS = AE_BINS
 #: Bins of each numeric axis of the residual map; an axis by level has one per level.
 MAP_BINS = (8, 8)
+#: Cells the residual map draws at most: a 256 by 256 grid, whose cells are 4 px a side, the
+#: least a colour can be told and a pointer land on, in a 1,024 px square, the plot of a
+#: full-HD window. A grid of two inputs by level past it is refused before it is allocated.
+MAP_MAX_CELLS = 256 * 256
 #: Equal-count groups of a numeric input in the worm plot; an input by level has one per level.
 WORM_GROUPS = 4
 #: Order statistics a worm panel sends evenly spaced, beside its ends; it sends at most as many
 #: of those outside its band, beside the farthest beyond each edge.
 WORM_DISPLAY_POINTS = 200
+#: Panels the worm plot draws at most: ten rows of three at the least panel height, a page of
+#: about 1,700 px with the Q-statistics table, past which its panels are no longer compared. An
+#: input of more levels is refused before its panels are cut.
+WORM_MAX_PANELS = 30
 #: Lowest and highest order statistics a worm panel always sends.
 _WORM_ENDS = 5
 #: Rows a worm group needs for its kurtosis to be read: Anscombe and Glynn's transform is stated
@@ -219,6 +227,14 @@ _DROPPED_INPUT = (
     "This graph reads {name}, which the model no longer uses. Add the input back to read it."
 )
 _REPEATED_INPUT = "This graph reads {name} twice. Choose two different inputs."
+_MAP_TOO_LARGE = (
+    "The residual map of {x} by {y} would have {cells:,} cells, more than the {limit:,} it can "
+    "draw. Choose inputs with fewer levels."
+)
+_WORM_TOO_LARGE = (
+    "The worm plot of {name} would have {panels:,} panels, one per group, more than the "
+    "{limit} it can draw. Choose an input with fewer levels."
+)
 _NO_INPUT = "This model has no input that reads one column, so it has no {label}."
 _NO_MEAN = "This model's family names no predicted Mean, so it has no actual over expected."
 _NO_VARIANCE_LAW = (
@@ -834,6 +850,12 @@ def _map_body(
         _input_axis(frame, sample, name, levelled, bins)
         for name, bins in zip(names, MAP_BINS, strict=True)
     )
+    if x_bins.n_groups * y_bins.n_groups > MAP_MAX_CELLS:
+        raise CheckUnavailable(
+            _MAP_TOO_LARGE.format(
+                x=names[0], y=names[1], cells=x_bins.n_groups * y_bins.n_groups, limit=MAP_MAX_CELLS
+            )
+        )
     mean, count = _cell_means(sample.quantile, x_bins, y_bins)
     with np.errstate(invalid="ignore"):
         z = mean * np.sqrt(count)
@@ -1049,7 +1071,11 @@ def _worm_body(
 ) -> dict[str, Any]:
     groups = _input_axis(frame, sample, name, _levelled(fitted), WORM_GROUPS)
     # A group no occurrence falls in has no panel.
-    kept = [p for p in range(groups.n_groups) if np.any(groups.codes == p)]
+    kept = np.flatnonzero(np.bincount(groups.codes, minlength=groups.n_groups)).tolist()
+    if len(kept) > WORM_MAX_PANELS:
+        raise CheckUnavailable(
+            _WORM_TOO_LARGE.format(name=name, panels=len(kept), limit=WORM_MAX_PANELS)
+        )
     members = [np.flatnonzero(groups.codes == p) for p in kept]
     if groups.levels is None:
         intervals = [(float(groups.edges[p]), float(groups.edges[p + 1])) for p in kept]
@@ -1955,12 +1981,14 @@ __all__ = [
     "CHECK_SEED",
     "INPUT_CHECKS",
     "MAP_BINS",
+    "MAP_MAX_CELLS",
     "PIT_BINS",
     "QQ_DISPLAY_POINTS",
     "QUANTILE_GRID",
     "RESIDUAL_BINS",
     "WORM_DISPLAY_POINTS",
     "WORM_GROUPS",
+    "WORM_MAX_PANELS",
     "CheckUnavailable",
     "NullReplicates",
     "SimulationCancelled",

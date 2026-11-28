@@ -4,6 +4,7 @@ them, against independent references: SciPy's laws, the planted truth and direct
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import threading
 import urllib.error
@@ -242,6 +243,64 @@ def test_map_categorical_axis(calm):
         assert body["mean"][i][j] == pytest.approx(row["mean"], abs=1e-9)
         assert body["z"][i][j] == pytest.approx(row["mean"] * np.sqrt(row["size"]), abs=1e-8)
     assert body["cells"] == len(grouped)
+
+
+def test_a_map_past_its_cells_is_refused_before_its_grid_is_allocated(calm, monkeypatch):
+    """``x`` in eight bins by ``g``'s three levels is 24 cells: at a bound of 24 the map
+    answers, at 23 it is unavailable with a sentence naming its inputs and cells, and its
+    cells are never counted. The bound is patched down, so no huge frame is built."""
+    counted = []
+
+    def cell_means(*args):
+        counted.append(args)
+        return cell_means_of(*args)
+
+    cell_means_of = checks._cell_means
+    monkeypatch.setattr(checks, "_cell_means", cell_means)
+    ask = functools.partial(
+        check_body,
+        "check_residual_map",
+        calm.lss,
+        calm.train,
+        inputs=INPUTS,
+        graph_inputs=("x", "g"),
+    )
+    monkeypatch.setattr(checks, "MAP_MAX_CELLS", 24)
+    assert ask()["available"] and len(counted) == 1
+    monkeypatch.setattr(checks, "MAP_MAX_CELLS", 23)
+    body = ask()
+    assert not body["available"]
+    assert body["reason"] == (
+        "The residual map of x by g would have 24 cells, more than the 23 it can draw. "
+        "Choose inputs with fewer levels."
+    )
+    assert len(counted) == 1
+
+
+def test_a_worm_past_its_panels_is_refused_before_its_panels_are_cut(calm, monkeypatch):
+    """``g``'s three levels are three panels: at a bound of three the worm answers, at two it is
+    unavailable with a sentence naming its input and panels, and no panel's band is formed."""
+    banded = []
+
+    def normal_band(*args, **kwargs):
+        banded.append(args)
+        return normal_band_of(*args, **kwargs)
+
+    normal_band_of = checks._normal_band
+    monkeypatch.setattr(checks, "_normal_band", normal_band)
+    ask = functools.partial(
+        check_body, "check_worm", calm.lss, calm.train, inputs=INPUTS, graph_inputs=("g",)
+    )
+    monkeypatch.setattr(checks, "WORM_MAX_PANELS", 3)
+    assert ask()["available"] and len(banded) == 3
+    monkeypatch.setattr(checks, "WORM_MAX_PANELS", 2)
+    body = ask()
+    assert not body["available"]
+    assert body["reason"] == (
+        "The worm plot of g would have 3 panels, one per group, more than the 2 it can draw. "
+        "Choose an input with fewer levels."
+    )
+    assert len(banded) == 3
 
 
 # The worm plot.
