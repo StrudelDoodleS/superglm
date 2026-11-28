@@ -108,8 +108,8 @@ def test_correlated_sampling_is_invariant_to_exact_diagonal_unit_changes():
 def test_the_refusal_reads_the_eigensolver_factor_not_the_symmetric_root(monkeypatch):
     """Pins master's refusal rule, which the symmetric root briefly broke within this change.
 
-    The reconstruction check reads the eigensolver's factor ``F = Q L^(1/2)``, as the
-    parent's did, so the decision never turns on the symmetric root's one further product:
+    The reconstruction check reads the eigensolver's factor ``F = Q L^(1/2)``, as master's
+    did, so the decision never turns on the symmetric root's one further product:
     OpenBLAS's SkylakeX kernel reconstructed ``S S'`` for a well-conditioned 3 x 3 covariance at
     4.15e-15 against a target of 4.00e-15 and refused it. Eigenvectors 10u from orthogonal force
     that event on any kernel: ``F F'`` misses by about twice that and ``S S'`` by four times. At
