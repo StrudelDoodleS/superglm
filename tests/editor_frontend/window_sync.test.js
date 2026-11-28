@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { REPORT_NAMES } from "../../src/superglm/editor/app/api/contracts.js";
+import { INPUT_CHECKS, REPORT_NAMES, graphKey } from "../../src/superglm/editor/app/api/contracts.js";
 import { createEditorActions } from "../../src/superglm/editor/app/state/actions.js";
 import { selectReportNeedsAsk } from "../../src/superglm/editor/app/state/selectors.js";
 import {
@@ -73,6 +73,12 @@ test("the page's head script marks an Assess window for exactly the views readAs
   const views = JSON.parse(page.match(/const ASSESS_WINDOW_VIEWS = (\[[^\]]*\]);/)[1]);
   assert.deepEqual(views, ["assess", ...REPORT_NAMES]);
   for (const view of views) assert.equal(readAssessWindow(`?assess=${view}`), view);
+  const graphs = JSON.parse(page.match(/const ASSESS_WINDOW_GRAPHS = (\[[^\]]*\]);/)[1]);
+  assert.deepEqual(graphs, Object.keys(INPUT_CHECKS).map((kind) => `${kind}:`));
+  const key = graphKey("check_residual_map", ["a:b", "c|d"]);
+  assert.equal(readAssessWindow(`?${new URLSearchParams({ assess: key })}`), key);
+  // A key no graph has opens no Assess window: two inputs for a graph of one.
+  assert.equal(readAssessWindow(`?${new URLSearchParams({ assess: "check_worm:a|b" })}`), null);
 });
 
 test("windows of one editor share a channel, and another editor's windows do not hear it", () => {

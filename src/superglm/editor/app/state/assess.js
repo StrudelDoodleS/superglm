@@ -1,16 +1,21 @@
 // @ts-check
 
-import { CHECK_REPORTS, isReportName } from "../api/contracts.js";
+import { CHECK_REPORTS, graphKey, isAddedGraphKey, isReportName, parseGraphKey } from "../api/contracts.js";
+import { GRAPH_CATALOGUE, GRAPH_GROUPS, graphKind, graphLabel, shownGraphs } from "./graph_choice.js";
 
 /** @typedef {import('../api/contracts.js').AppView} AppView */
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
 /** @typedef {import('../api/contracts.js').ReportView} ReportView */
+/** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
+/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('./graph_choice.js').GraphChoice} GraphChoice */
 /**
- * One report or check in the Assess list: its view, its name (which also heads
+ * One report or graph in the Assess list: its view, its name (which also heads
  * its large view), the sentence its popover gives, and its icon's path in the
- * 24-unit toolbar box.
- * @typedef {{id: ReportName, label: string, hint: string, icon: string}} AssessEntry
+ * 24-unit toolbar box. A graph's entry adds its kind and the inputs it reads.
+ * @typedef {{id: ReportName|GraphKey, label: string, hint: string, icon: string,
+ *   kind?: GraphKind, inputs?: readonly string[]}} AssessEntry
  */
 /** @typedef {{id: "assess", label: string, hint: string, icon: string}} OverviewEntry */
 /** @typedef {{key: string, name: string, entries: readonly AssessEntry[]}} AssessGroup */
@@ -22,13 +27,13 @@ import { CHECK_REPORTS, isReportName } from "../api/contracts.js";
 export const OVERVIEW_REPORTS = Object.freeze(/** @type {ReportView[]} */ (["validation", "cv", "diagnose"]));
 
 /**
- * What the overview asks of Python, in turn: its reports, then each check the model offers,
- * cheapest first.
- * @param {readonly CheckReport[]} offered
- * @returns {ReportName[]}
+ * What the overview asks of Python, in turn: its reports, then each default graph it shows,
+ * cheapest first, then each added graph it shows, in list order.
+ * @param {readonly GraphKey[]} shown the graphs shown (state/graph_choice.js `shownGraphs`)
+ * @returns {Array<ReportName|GraphKey>}
  */
-export function overviewReports(offered) {
-  return [...OVERVIEW_REPORTS, ...CHECK_REPORTS.filter((name) => offered.includes(name))];
+export function overviewReports(shown) {
+  return [...OVERVIEW_REPORTS, ...CHECK_REPORTS.filter((name) => shown.includes(name)), ...shown.filter(isAddedGraphKey)];
 }
 
 /** @type {Readonly<OverviewEntry>} */
@@ -38,6 +43,16 @@ export const OVERVIEW_ENTRY = Object.freeze({
   hint: "One card per report, each with its headline number.",
   icon: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
 });
+
+/**
+ * A graph's entry, from its key's kind and inputs.
+ * @param {{kind: GraphKind, inputs?: readonly string[]}} graph @returns {Readonly<AssessEntry>}
+ */
+function graphEntryOf({ kind, inputs = [] }) {
+  const { hint, icon } = graphKind(kind);
+  const id = graphKey(kind, inputs);
+  return Object.freeze({ id, label: graphLabel(kind, inputs), hint, icon, kind, inputs: Object.freeze([...inputs]) });
+}
 
 /**
  * The Assess list below its Overview: one group per heading, its entries in
@@ -77,42 +92,11 @@ export const ASSESS_GROUPS = Object.freeze([
       }),
     ]),
   }),
-  Object.freeze({
-    key: "distribution",
-    name: "Distribution",
-    entries: Object.freeze([
-      Object.freeze({
-        id: /** @type {ReportName} */ ("check_qq"),
-        label: "Q-Q plot",
-        hint: "Sorted quantile residuals against their expected values, with a 95% band that holds for every point at once.",
-        icon: "M4 20 20 4M6 17l2-1M10 14l2-1M14 10l2-2",
-      }),
-      Object.freeze({
-        id: /** @type {ReportName} */ ("check_pit"),
-        label: "PIT histogram",
-        hint: "Where each observed value falls in its own predicted distribution, in 20 bins, with a 95% band that holds for every bin at once.",
-        icon: "M4 20V9h3v11M10.5 20V7h3v13M17 20V10h3v10M3 20h18",
-      }),
-    ]),
-  }),
-  Object.freeze({
-    key: "calibration",
-    name: "Calibration",
-    entries: Object.freeze([
-      Object.freeze({
-        id: /** @type {ReportName} */ ("check_ae"),
-        label: "Actual over expected",
-        hint: "Observed total over predicted total, by band of predicted Mean and by each input, with 95% intervals that hold for every group at once.",
-        icon: "M3 12h18M6 8v8M12 5v8M18 10v6",
-      }),
-      Object.freeze({
-        id: /** @type {ReportName} */ ("check_calibration"),
-        label: "Quantile calibration",
-        hint: "How often each predicted quantile is exceeded against how often it should be, with a 95% band that holds for every quantile at once.",
-        icon: "M4 20h16M4 20V4M7 17l3-4 3 1 3-5 2-3",
-      }),
-    ]),
-  }),
+  ...GRAPH_GROUPS.map((group) => Object.freeze({
+    key: group.key,
+    name: group.name,
+    entries: Object.freeze(GRAPH_CATALOGUE.filter((entry) => entry.byDefault && entry.group === group.key).map(graphEntryOf)),
+  })),
 ]);
 
 /**
@@ -121,12 +105,13 @@ export const ASSESS_GROUPS = Object.freeze([
  * @returns {'editor'|'assess'|'risk'}
  */
 export function tabOf(view) {
-  if (view === "assess" || isReportName(view)) return "assess";
+  if (view === "assess" || isReportName(view) || isAddedGraphKey(view)) return "assess";
   return view === "risk" ? "risk" : "editor";
 }
 
 /**
- * The list entry of `view`, or null for a view outside Assess.
+ * The list entry of `view`, or null for a view outside Assess; an added graph's entry is made
+ * from its key.
  * @param {string} view
  * @returns {Readonly<AssessEntry>|Readonly<OverviewEntry>|null}
  */
@@ -136,7 +121,26 @@ export function assessEntry(view) {
     const entry = group.entries.find((candidate) => candidate.id === view);
     if (entry) return entry;
   }
-  return null;
+  const graph = isAddedGraphKey(view) ? parseGraphKey(view) : null;
+  return graph ? graphEntryOf(graph) : null;
+}
+
+/**
+ * The Assess list's groups with the entries shown: the reports, then each group of graphs with
+ * the graphs `shownGraphs` shows of it, in list order; a group with none shown has no entries.
+ * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
+ * @returns {Readonly<AssessGroup>[]}
+ */
+export function assessGroups(choice, offered, inputs) {
+  const shown = shownGraphs(choice, offered, inputs);
+  return ASSESS_GROUPS.map((group) => {
+    if (group.key === "reports") return group;
+    const entries = shown.flatMap((key) => {
+      const graph = /** @type {{kind: GraphKind, inputs: string[]}} */ (parseGraphKey(key));
+      return graphKind(graph.kind).group === group.key ? [graphEntryOf(graph)] : [];
+    });
+    return Object.freeze({ key: group.key, name: group.name, entries: Object.freeze(entries) });
+  });
 }
 
 /**

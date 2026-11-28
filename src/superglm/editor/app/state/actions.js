@@ -15,8 +15,9 @@ import {
   waitingListChanged
 } from "./store.js";
 import { isHeld, moveMutation } from "./mutation.js";
-import { isCheckReport, isReportName } from "../api/contracts.js";
+import { graphKey, isAddedGraphKey, isCheckReport, isReportName, parseGraphKey } from "../api/contracts.js";
 import {
+  evidenceAt,
   selectModelRevision,
   selectReportNeedsAsk,
   selectVisibleEvidencePanels
@@ -34,6 +35,11 @@ import {
 /** @typedef {import('../api/contracts.js').EvidencePanel} EvidencePanel */
 /** @typedef {import('../api/contracts.js').MutationDescriptor} MutationDescriptor */
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
+/** @typedef {import('../api/contracts.js').EvidenceKey} EvidenceKey */
+/**
+ * What the report queue asks: a report or default check by its name, or an added graph by its key.
+ * @typedef {ReportName|import('../api/contracts.js').AddedGraphKey} ReportKey
+ */
 /**
  * A report's turn in the queue: who waits for it to end, and how many times the check lane
  * gave its request away to another window's check.
@@ -212,6 +218,31 @@ function reconciledSummaryPayload() {
   };
 }
 
+/** @param {unknown} panel @returns {panel is import('../api/contracts.js').GraphKey} a check, asked in the report queue */
+const isCheckKey = (panel) => isCheckReport(panel) || isAddedGraphKey(panel);
+
+/** @param {unknown} panel @returns {panel is ReportKey} a panel asked through /report */
+const isReportKey = (panel) => isReportName(panel) || isAddedGraphKey(panel);
+
+/**
+ * What /report is asked for `panel`: a report or default check by its name, an added graph by
+ * its kind and its inputs.
+ * @param {ReportKey} panel @returns {Record<string, unknown>}
+ */
+function reportRequest(panel) {
+  const graph = isAddedGraphKey(panel) ? parseGraphKey(panel) : null;
+  return graph ? { report: graph.kind, inputs: graph.inputs } : { report: panel };
+}
+
+/**
+ * Whether `panel` is one the page still has: every report and default check, and an added
+ * graph while the choice holds it.
+ * @param {EditorState} state @param {ReportKey} panel
+ */
+function choiceHolds(state, panel) {
+  return !isAddedGraphKey(panel) || state.view.graphChoice.added.some((graph) => graphKey(graph.kind, graph.inputs) === panel);
+}
+
 /** @param {EditorActionOptions} options */
 export function createEditorActions({
   store,
@@ -225,12 +256,12 @@ export function createEditorActions({
   // Reports wait here in the order asked, and Python answers them one at a time. Each queued
   // turn holds who waits for it to end; a turn taken from the queue is in flight, and a report
   // asked again meanwhile queues a turn of its own.
-  /** @type {Map<ReportName, ReportTurn>} */
+  /** @type {Map<ReportKey, ReportTurn>} */
   const reportQueue = new Map();
   /** @type {any} */
   let reportTimer = null;
   let reportsDraining = false;
-  /** The session key each report was last asked at. @type {Map<ReportName, string>} */
+  /** The session key each report was last asked at. @type {Map<ReportKey, string>} */
   const reportAskedAt = new Map();
 
   /** @returns {boolean} whether a change is running and the next must wait for it */
@@ -713,13 +744,13 @@ export function createEditorActions({
    * Errors and stale responses resolve false and never throw. A check takes its turn in the
    * report queue, asked as `/report` names it, so Python answers one check at a time.
    *
-   * @param {EvidencePanel} panel
+   * @param {EvidenceKey} panel
    * @param {string} path
    * @param {Record<string, unknown>} payload
    * @returns {Promise<boolean>}
    */
   function refreshEvidence(panel, path, payload) {
-    return isCheckReport(panel) ? queueReport(panel) : askEvidence(panel, path, payload).then(accepted);
+    return isCheckKey(panel) ? queueReport(panel) : askEvidence(panel, path, payload).then(accepted);
   }
 
   /**
@@ -727,7 +758,7 @@ export function createEditorActions({
    * check the lane gave away to another window's check (`displaced`) is left waiting, for the
    * queue to ask again.
    *
-   * @param {EvidencePanel} panel
+   * @param {EvidenceKey} panel
    * @param {string} path
    * @param {Record<string, unknown>} payload
    * @returns {Promise<'accepted'|'refused'|'displaced'>}
@@ -774,7 +805,7 @@ export function createEditorActions({
           : response.in_force !== inForce
       );
       if (
-        isCheckReport(panel) && isRecord(response) && response.status === "displaced" &&
+        isCheckKey(panel) && isRecord(response) && response.status === "displaced" &&
         !forAnotherModel && Number(response.request_sequence) === sequence
       ) {
         return "displaced";
@@ -815,13 +846,13 @@ export function createEditorActions({
    * Debounce cacheable evidence independently for each panel. A check joins the report queue
    * after its shared debounce instead.
    *
-   * @param {EvidencePanel} panel
+   * @param {EvidenceKey} panel
    * @param {string} path
    * @param {Record<string, unknown>} payload
    * @param {{immediate?:boolean}} [options]
    */
   function schedulePanelEvidence(panel, path, payload, { immediate = false } = {}) {
-    if (isCheckReport(panel)) {
+    if (isCheckKey(panel)) {
       scheduleReports([panel], { immediate });
       return;
     }
@@ -855,15 +886,16 @@ export function createEditorActions({
         const [[panel, turn]] = reportQueue;
         reportQueue.delete(panel);
         const state = store.getState();
-        const waiting = turn.displaced > 0 && state.request.evidence[panel].status === "updating";
-        if (!waiting && !selectReportNeedsAsk(state, panel)) {
+        const waiting = turn.displaced > 0 && evidenceAt(state, panel).status === "updating";
+        // An added graph the choice no longer holds has nothing left to ask for.
+        if ((!waiting && !selectReportNeedsAsk(state, panel)) || !choiceHolds(state, panel)) {
           settleTurn(panel, turn);
           continue;
         }
         reportAskedAt.set(panel, sessionKey(state.remote.snapshot));
         // askEvidence gives its request the next sequence as it begins.
         const sequence = state.request.nextSequence;
-        const outcome = await askEvidence(panel, "/report", { report: panel });
+        const outcome = await askEvidence(panel, "/report", reportRequest(panel));
         if (outcome === "displaced") deferTurn(panel, turn, sequence);
         else settleTurn(panel, turn);
       }
@@ -877,27 +909,27 @@ export function createEditorActions({
 
   /**
    * Answer each caller waiting on `panel`'s `turn` once it is over: whether it is now current.
-   * @param {ReportName} panel @param {ReportTurn} turn
+   * @param {ReportKey} panel @param {ReportTurn} turn
    */
   function settleTurn(panel, turn) {
-    const current = store.getState().request.evidence[panel].status === "current";
+    const current = evidenceAt(store.getState(), panel).status === "current";
     for (const resolve of turn.waiters.splice(0)) resolve(current);
   }
 
   /**
    * Whether request `sequence` is still `panel`'s and still waits: no answer, failure, lapse or
    * newer request has ended it.
-   * @param {ReportName} panel @param {number} sequence
+   * @param {ReportKey} panel @param {number} sequence
    */
   function stillOwned(panel, sequence) {
-    const { status, sequence: held } = store.getState().request.evidence[panel];
+    const { status, sequence: held } = evidenceAt(store.getState(), panel);
     return held === sequence && status === "updating";
   }
 
   /**
    * Whether `panel`, whose request `sequence` the check lane gave away, is still to be asked: the
    * request is still the panel's and the page shows it.
-   * @param {ReportName} panel @param {number} sequence
+   * @param {ReportKey} panel @param {number} sequence
    */
   function stillWaiting(panel, sequence) {
     return stillOwned(panel, sequence) && selectVisibleEvidencePanels(store.getState()).includes(panel);
@@ -911,19 +943,19 @@ export function createEditorActions({
    * is shown. A request something else ended (a lapse, an answer, a newer request) leaves the
    * check to whatever ended it. What a snapshot changes beside the model (a staged change, a job)
    * does not end the request, so the check is never left waiting with nothing to ask it.
-   * @param {ReportName} panel @param {ReportTurn} turn @param {number} sequence
+   * @param {ReportKey} panel @param {ReportTurn} turn @param {number} sequence
    */
   function deferTurn(panel, turn, sequence) {
     const leave = () => {
       if (stillOwned(panel, sequence)) {
-        const { revision } = store.getState().request.evidence[panel];
+        const { revision } = evidenceAt(store.getState(), panel);
         store.update((state) => deferEvidence(state, panel, revision ?? -1, sequence));
       }
       settleTurn(panel, turn);
     };
     if (!stillWaiting(panel, sequence)) return leave();
     if (turn.displaced >= DISPLACED_ASKS) {
-      const { revision } = store.getState().request.evidence[panel];
+      const { revision } = evidenceAt(store.getState(), panel);
       store.update((state) => failEvidence(state, panel, revision ?? -1, sequence, DISPLACED_GAVE_UP));
       return settleTurn(panel, turn);
     }
@@ -946,7 +978,7 @@ export function createEditorActions({
    * Queue reports to ask of Python, after one shared debounce unless `immediate`. A report
    * already queued keeps its place, and one queued while others are asked waits its turn.
    *
-   * @param {readonly ReportName[]} panels
+   * @param {readonly ReportKey[]} panels
    * @param {{immediate?:boolean}} [options]
    */
   function scheduleReports(panels, { immediate = false } = {}) {
@@ -968,7 +1000,7 @@ export function createEditorActions({
 
   /**
    * `panel`'s queued turn, queued now when it has none.
-   * @param {ReportName} panel @returns {ReportTurn}
+   * @param {ReportKey} panel @returns {ReportTurn}
    */
   function queuedTurn(panel) {
     const held = reportQueue.get(panel);
@@ -981,7 +1013,7 @@ export function createEditorActions({
 
   /**
    * Queue `panel` at once and answer, when its queued turn is over, whether it is current.
-   * @param {ReportName} panel @returns {Promise<boolean>}
+   * @param {ReportKey} panel @returns {Promise<boolean>}
    */
   function queueReport(panel) {
     return new Promise((resolve) => {
@@ -1001,13 +1033,13 @@ export function createEditorActions({
    * yet asked at the session's key. A report whose request failed (an error, or a payload kept
    * over one) is left to Retry, so a failing report is never asked in a loop.
    * @param {EditorState} state
-   * @returns {ReportName[]}
+   * @returns {ReportKey[]}
    */
   function reportsLeftStale(state) {
     const snapshot = state.remote.snapshot;
     if (snapshot === null) return [];
-    const waiting = selectVisibleEvidencePanels(state).filter(isReportName).filter((panel) => {
-      const { status, error } = state.request.evidence[panel];
+    const waiting = selectVisibleEvidencePanels(state).filter(isReportKey).filter((panel) => {
+      const { status, error } = evidenceAt(state, panel);
       return (status === "idle" || (status === "stale" && error === null)) && !reportQueue.has(panel);
     });
     if (waiting.length === 0) return waiting;
@@ -1023,7 +1055,7 @@ export function createEditorActions({
     (panels) => {
       if (panels.length > 0) scheduleReports(panels);
     },
-    (/** @type {ReportName[]} */ next, /** @type {ReportName[]} */ previous) =>
+    (/** @type {ReportKey[]} */ next, /** @type {ReportKey[]} */ previous) =>
       next.join() === previous.join()
   );
 
@@ -1060,12 +1092,12 @@ export function createEditorActions({
    * Ask a failed or lapsed panel again. A report takes its turn in the queue, so Python
    * still answers one report at a time.
    *
-   * @param {EvidencePanel} panel @returns {Promise<boolean>}
+   * @param {EvidenceKey} panel @returns {Promise<boolean>}
    */
   function retryEvidence(panel) {
-    const retry = store.getState().request.evidence[panel].retry;
+    const retry = evidenceAt(store.getState(), panel).retry;
     if (!retry) return Promise.resolve(false);
-    return isReportName(panel) ? queueReport(panel) : askEvidence(panel, retry.path, retry.payload).then(accepted);
+    return isReportKey(panel) ? queueReport(panel) : askEvidence(panel, retry.path, retry.payload).then(accepted);
   }
 
   /** @returns {void} */

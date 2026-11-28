@@ -1,14 +1,26 @@
 // @ts-check
 
-/** @typedef {'editor'|'assess'|ReportName|'risk'} AppView */
+/** @typedef {'editor'|'assess'|ReportName|AddedGraphKey|'risk'} AppView */
 /** @typedef {'select'|'move'|'zoom'|'handles'|'knots'} EditorMode */
 /** @typedef {'chart'|'table'} TermView */
 /** @typedef {'idle'|'running'|'error'} MutationStatus */
 /** @typedef {'idle'|'updating'|'current'|'stale'|'error'} EvidenceStatus */
 /** @typedef {'validation'|'cv'|'final'|'diagnose'} ReportView a report drawn by renderReport */
-/** @typedef {'check_pit'|'check_ae'|'check_calibration'|'check_qq'} CheckReport a check, drawn by its own view */
-/** @typedef {ReportView|CheckReport} ReportName every panel asked through /report */
+/**
+ * A check shown by default, with an evidence panel of its own, drawn by its own view.
+ * @typedef {'check_pit'|'check_ae'|'check_residuals'|'check_calibration'|'check_qq'} CheckReport
+ */
+/** @typedef {'check_residual_map'|'check_worm'} InputCheck a check of inputs the analyst picks, added from "+" */
+/** @typedef {CheckReport|InputCheck} GraphKind every check a graph in Assess draws */
+/**
+ * An added graph: its kind and its inputs, each URI-encoded and joined by "|" (`graphKey`).
+ * @typedef {`${InputCheck}:${string}`} AddedGraphKey
+ */
+/** @typedef {CheckReport|AddedGraphKey} GraphKey a graph in Assess: a default check by its name, an added one by its key */
+/** @typedef {ReportView|CheckReport} ReportName every panel asked through /report by its name alone */
 /** @typedef {'metrics'|'summary'|ReportName} EvidencePanel */
+/** @typedef {EvidencePanel|AddedGraphKey} EvidenceKey a panel's evidence or an added graph's */
+/** @typedef {{name:string, kind:"number"|"levels"}} CheckInput an input a check can read, as the snapshot lists it */
 /** @typedef {'expanded'|'grouped'} SummaryLevelDisplay */
 /**
  * @typedef {Object} SummaryPayload
@@ -505,6 +517,44 @@
  * @property {string|null} [in_force]
  */
 /**
+ * One panel of Residuals by input: the predicted Mean's bins or an input's, by `edges` (a number)
+ * or `levels`, with each bin's rows and moments, each moment's null band, and the bins outside
+ * it. A band edge is null where the bin has too few rows to have one.
+ * @typedef {{name:string, edges?:number[]|null, levels?:string[]|null, n:number[],
+ *   mean:Array<number|null>, sd:Array<number|null>, skew:Array<number|null>,
+ *   mean_half:Array<number|null>, sd_lower:Array<number|null>, sd_upper:Array<number|null>,
+ *   skew_half:Array<number|null>, outside:{mean:number[], sd:number[], skew:number[]}}} ResidualPanel
+ */
+/** @typedef {'mean'|'sd'|'skew'} ResidualMoment */
+/**
+ * Residuals by input's body: its panels, the predicted Mean first; `worst` is the moment with
+ * the most bins outside.
+ * @typedef {{panels:ResidualPanel[], worst:ResidualMoment|null}} ResidualsStats
+ */
+/**
+ * Residual map's body: the two inputs, each axis by `edges` or `levels`, and per cell, indexed
+ * [across][up], its rows, mean residual and z = mean · √rows (null in an empty cell); the
+ * band on |z|, and the cells outside it as [across, up] (`outside` counts them).
+ * @typedef {{inputs:[string, string], x_edges?:number[]|null, x_levels?:string[]|null,
+ *   y_edges?:number[]|null, y_levels?:string[]|null, count:number[][], mean:Array<Array<number|null>>,
+ *   z:Array<Array<number|null>>, z_band:number|null, outside_cells:Array<[number, number]>}} ResidualMapStats
+ */
+/**
+ * One panel of a worm plot: a group's label and rows, its points (thinned), and its detrended
+ * band at each point.
+ * @typedef {{label:string, n:number, z:number[], deviation:number[], band_lower:Array<number|null>,
+ *   band_upper:Array<number|null>, outside:number}} WormPanel
+ */
+/**
+ * A group's Q-statistics (Royston and Wright 2000), as `worm.q_statistics` gives them.
+ * @typedef {{group:string, n:number, mean_z:number|null, variance_z:number|null,
+ *   skewness_z:number|null, kurtosis_z:number|null, flagged:boolean}} QStatisticsRow
+ */
+/**
+ * Worm plot's body: its input, a panel per group, the Q-statistics and their band on |z|.
+ * @typedef {{input:string, panels:WormPanel[], q_statistics:QStatisticsRow[], q_band:number|null}} WormStats
+ */
+/**
  * What Undo and Redo would take next, edits and structural steps alike; null
  * when there is nothing.
  * @typedef {Object} UndoRedo
@@ -535,7 +585,9 @@
  *   failed or cancelled: it moves when a job ends
  * @property {number} [fit_token] changes only when the fitted model in force is replaced
  * @property {Record<string, string>} [unavailable] SuperLSS sessions only: the reason for each session tool that is off
- * @property {CheckReport[]} [checks] the checks the model's family supports; none for a SuperGLM
+ * @property {GraphKind[]} [checks] the checks the model's family supports, those of inputs
+ *   included; none for a SuperGLM
+ * @property {CheckInput[]} [check_inputs] the inputs a check of inputs can read, in term order
  */
 /**
  * @typedef {Object} StructuralTransitionTiming
@@ -604,6 +656,9 @@
  * @property {SummaryLevelDisplay} summaryLevelDisplay
  * @property {Record<string, unknown>} zoomByTerm
  * @property {Record<string, string>} groupModeByTerm
+ * @property {import('../state/graph_choice.js').GraphChoice} graphChoice the graphs chosen in
+ *   Assess, kept in this browser (state/graph_choice.js)
+ * @property {import('../state/graph_choice.js').Picker} picker the choice panel below the cards
  * @property {'summary'|'history'|'settings'|'help'} inspectorPane
  * @property {boolean} inspectorOpen
  * @property {{term:string, payload:TermPayload, selection:number[]}|null} preview
@@ -632,6 +687,8 @@
  * @typedef {Object} EditorRequestState
  * @property {MutationRequestState} mutation
  * @property {Record<EvidencePanel, EvidenceState>} evidence
+ * @property {Partial<Record<AddedGraphKey, EvidenceState>>} graphEvidence each added graph's
+ *   evidence, made on its first ask and dropped when the graph is removed
  * @property {RecoveryRequestState|null} recovery
  * @property {number} nextSequence
  */
@@ -739,9 +796,14 @@ export const REPORT_VIEWS = Object.freeze(
   /** @type {const} */ (["validation", "cv", "final", "diagnose"])
 );
 
-/** The checks, in the order the overview asks them: cheapest first. */
+/** The checks shown by default, in the order the overview asks them: cheapest first. */
 export const CHECK_REPORTS = Object.freeze(
-  /** @type {const} */ (["check_pit", "check_ae", "check_calibration", "check_qq"])
+  /** @type {const} */ (["check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq"])
+);
+
+/** The checks of inputs, each with how many distinct inputs it reads. */
+export const INPUT_CHECKS = Object.freeze(
+  /** @type {const} */ ({ check_residual_map: 2, check_worm: 1 })
 );
 
 /** Every panel asked through /report, each with its own evidence. */
@@ -766,6 +828,59 @@ export function isReportView(value) {
 /** @param {unknown} value @returns {value is CheckReport} */
 export function isCheckReport(value) {
   return typeof value === "string" && /** @type {readonly string[]} */ (CHECK_REPORTS).includes(value);
+}
+
+/** @param {unknown} value @returns {value is InputCheck} */
+export function isInputCheck(value) {
+  return typeof value === "string" && Object.hasOwn(INPUT_CHECKS, value);
+}
+
+/** @param {unknown} value @returns {value is GraphKind} */
+export function isGraphKind(value) {
+  return isCheckReport(value) || isInputCheck(value);
+}
+
+const KEY_KIND = ":";
+const KEY_INPUTS = "|";
+
+/**
+ * A graph's key: a default check's name, or an added graph's kind and inputs, each input
+ * URI-encoded so a name holding ":" or "|" keeps its place.
+ * @param {GraphKind} kind @param {readonly string[]} inputs
+ * @returns {GraphKey}
+ */
+export function graphKey(kind, inputs) {
+  if (isCheckReport(kind)) return kind;
+  return /** @type {AddedGraphKey} */ (`${kind}${KEY_KIND}${inputs.map(encodeURIComponent).join(KEY_INPUTS)}`);
+}
+
+/**
+ * The graph a key names, or null for a key no graph has: an unknown kind, the wrong number of
+ * inputs, an input given twice or empty, or an encoding `graphKey` does not write.
+ * @param {unknown} key
+ * @returns {{kind:GraphKind, inputs:string[]}|null}
+ */
+export function parseGraphKey(key) {
+  if (typeof key !== "string") return null;
+  if (isCheckReport(key)) return { kind: key, inputs: [] };
+  const at = key.indexOf(KEY_KIND);
+  const kind = key.slice(0, at);
+  if (at < 0 || !isInputCheck(kind)) return null;
+  /** @type {string[]} */
+  let inputs;
+  try {
+    inputs = key.slice(at + 1).split(KEY_INPUTS).map(decodeURIComponent);
+  } catch {
+    return null;
+  }
+  const distinct = new Set(inputs).size === inputs.length && inputs.every((name) => name !== "");
+  if (inputs.length !== INPUT_CHECKS[kind] || !distinct || graphKey(kind, inputs) !== key) return null;
+  return { kind, inputs };
+}
+
+/** @param {unknown} value @returns {value is AddedGraphKey} */
+export function isAddedGraphKey(value) {
+  return typeof value === "string" && !isCheckReport(value) && parseGraphKey(value) !== null;
 }
 
 /** @returns {EvidenceState} */

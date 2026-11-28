@@ -1,0 +1,355 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import test from "node:test";
+
+import { CHECK_REPORTS, graphKey, isAddedGraphKey, parseGraphKey } from "../../src/superglm/editor/app/api/contracts.js";
+import { createEditorActions } from "../../src/superglm/editor/app/state/actions.js";
+import { assessEntry, assessGroups, openableView, tabOf } from "../../src/superglm/editor/app/state/assess.js";
+import {
+  ADDED_GRAPH,
+  CLOSED_PICKER,
+  DEFAULT_GRAPH,
+  DEFAULT_GRAPH_CHOICE,
+  GRAPH_CATALOGUE,
+  GRAPH_CHOICE_KEY,
+  GRAPH_PICKER,
+  canAddGraph,
+  chooseGraph,
+  graphLabel,
+  loadGraphChoice,
+  movePicker,
+  saveGraphChoice,
+  shownGraphs,
+  withGraphChoice,
+  withPicker,
+} from "../../src/superglm/editor/app/state/graph_choice.js";
+import { evidenceAt, selectShownGraphs, selectVisibleEvidencePanels } from "../../src/superglm/editor/app/state/selectors.js";
+import {
+  beginEvidence, commitRemote, completeEvidence, createEditorStore, createInitialEditorState, patchView
+} from "../../src/superglm/editor/app/state/store.js";
+import { followGraphChoice } from "../../src/superglm/editor/app/views/window_sync.js";
+import { neutralCopy } from "./neutral_copy.js";
+
+const MAP = "check_residual_map";
+const WORM = "check_worm";
+const OFFERED = [...CHECK_REPORTS, MAP, WORM];
+const INPUTS = ["age", "power", "region"];
+const RETRY = { path: "/report", payload: {} };
+
+/** A snapshot of a model offering every graph, with three inputs. */
+function snapshot(revision = 0, inputs = INPUTS) {
+  return {
+    model_revision: revision, selected_term: "", terms: {}, selection: {}, undo_redo: { undo: null, redo: null },
+    timeline: [], in_force_is_original: true, checks: OFFERED,
+    check_inputs: inputs.map((name, i) => ({ name, kind: i === 2 ? "levels" : "number" })),
+  };
+}
+
+/** A storage over a map, which counts its writes; `fail` makes every call throw. */
+function memoryStorage(initial = {}, { fail = false } = {}) {
+  const items = new Map(Object.entries(initial));
+  const writes = [];
+  return {
+    items, writes,
+    getItem: (key) => { if (fail) throw new Error("blocked"); return items.has(key) ? items.get(key) : null; },
+    setItem: (key, value) => { if (fail) throw new Error("blocked"); writes.push(key); items.set(key, String(value)); },
+  };
+}
+
+const added = (choice, kind, inputs) => chooseGraph(choice, { type: "add", kind, inputs });
+
+test("a graph's key names its kind and inputs, and only a key graphKey writes parses", () => {
+  for (const inputs of [["a:b", "c|d"], ["50%", "x y"], ["é", "ü"]]) {
+    const key = graphKey(MAP, inputs);
+    assert.deepEqual(parseGraphKey(key), { kind: MAP, inputs });
+    assert.equal(isAddedGraphKey(key), true);
+  }
+  assert.equal(graphKey("check_qq", []), "check_qq");
+  assert.deepEqual(parseGraphKey("check_qq"), { kind: "check_qq", inputs: [] });
+  for (const key of ["check_qq:a", "check_residual_map:a", "check_residual_map:a|a", "check_residual_map:a|", "check_worm:a|b",
+    "check_worm:", "check_worm:%61", "check_worm:%E0", "bogus:a", "check_residual_map", "", null, 4]) {
+    assert.equal(parseGraphKey(key), null, String(key));
+  }
+});
+
+test("the catalogue lists every graph once, with its group, inputs and neutral words", () => {
+  assert.deepEqual(GRAPH_CATALOGUE.map((entry) => [entry.kind, entry.group, entry.arity, entry.byDefault]), [
+    ["check_qq", "distribution", 0, true], ["check_pit", "distribution", 0, true],
+    ["check_ae", "calibration", 0, true], ["check_calibration", "calibration", 0, true],
+    ["check_residuals", "residuals", 0, true], [MAP, "residuals", 2, false], [WORM, "residuals", 1, false],
+  ]);
+  for (const entry of GRAPH_CATALOGUE) assert.equal(entry.axes.length, entry.arity, entry.kind);
+  assert.deepEqual(neutralCopy(JSON.stringify(GRAPH_CATALOGUE)), []);
+  assert.equal(graphLabel(MAP, ["age", "power"]), "Residual map · age × power");
+  assert.equal(graphLabel(WORM, ["region"]), "Worm plot · region");
+});
+
+test("a default graph's table: every state and event, each move landing where it says", () => {
+  assert.deepEqual([...DEFAULT_GRAPH.states], ["shown", "hidden"]);
+  const into = { shown: () => DEFAULT_GRAPH_CHOICE, hidden: () => chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "remove", key: "check_qq" }) };
+  const send = {
+    remove: (choice) => chooseGraph(choice, { type: "remove", key: "check_qq" }),
+    restore: (choice) => chooseGraph(choice, { type: "restore" }),
+    add: (choice) => chooseGraph(choice, { type: "add", kind: "check_qq" }),
+  };
+  const stateOf = (choice) => (choice.hidden.includes("check_qq") ? "hidden" : "shown");
+  for (const state of DEFAULT_GRAPH.states) {
+    for (const event of DEFAULT_GRAPH.events) {
+      const before = into[state]();
+      const after = send[event](before);
+      const target = DEFAULT_GRAPH.next(state, event);
+      assert.equal(stateOf(after), target ?? state, `${state} --${event}-->`);
+      if (target === null) assert.equal(after, before, `${state} takes no ${event}`);
+    }
+  }
+  // A default has no inputs to point elsewhere.
+  assert.equal(chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "retarget", key: "check_qq", inputs: ["age"] }), DEFAULT_GRAPH_CHOICE);
+});
+
+test("an added graph's table: every state and event, each move landing where it says", () => {
+  assert.deepEqual([...ADDED_GRAPH.states], ["absent", "added"]);
+  const key = graphKey(MAP, ["age", "power"]);
+  const into = { absent: () => DEFAULT_GRAPH_CHOICE, added: () => added(DEFAULT_GRAPH_CHOICE, MAP, ["age", "power"]) };
+  const send = {
+    add: (choice) => added(choice, MAP, ["age", "power"]),
+    remove: (choice) => chooseGraph(choice, { type: "remove", key }),
+    retarget: (choice) => chooseGraph(choice, { type: "retarget", key, inputs: ["age", "region"] }),
+  };
+  const stateOf = (choice) => (choice.added.length > 0 ? "added" : "absent");
+  for (const state of ADDED_GRAPH.states) {
+    for (const event of ADDED_GRAPH.events) {
+      const before = into[state]();
+      const after = send[event](before);
+      const target = ADDED_GRAPH.next(state, event);
+      assert.equal(stateOf(after), target ?? state, `${state} --${event}-->`);
+      if (target === null || (state === "added" && event === "add")) assert.equal(after, before, `${state} takes no ${event}`);
+    }
+  }
+});
+
+test("the choice panel's table: every state and event, each move landing where it says", () => {
+  assert.deepEqual([...GRAPH_PICKER.states], ["closed", "kinds", "inputs"]);
+  const open = movePicker(CLOSED_PICKER, { type: "open" });
+  const into = {
+    closed: () => CLOSED_PICKER,
+    kinds: () => open,
+    inputs: () => [{ type: "pick", kind: MAP }, { type: "set", slot: 0, input: "age" }, { type: "set", slot: 1, input: "power" }]
+      .reduce(movePicker, open),
+  };
+  const send = {
+    open: { type: "open" }, pick: { type: "pick", kind: MAP }, set: { type: "set", slot: 1, input: "region" },
+    back: { type: "back" }, close: { type: "close" },
+  };
+  for (const state of GRAPH_PICKER.states) {
+    for (const event of GRAPH_PICKER.events) {
+      const before = into[state]();
+      // Add reads a graph of no input from the list, and the picked inputs from a graph's.
+      const message = event === "add" ? { type: "add", kind: state === "kinds" ? "check_qq" : undefined } : send[event];
+      const after = movePicker(before, message);
+      const target = GRAPH_PICKER.next(state, event);
+      assert.equal(after.state, target ?? state, `${state} --${event}-->`);
+      if (target === null) assert.equal(after, before, `${state} takes no ${event}`);
+    }
+  }
+  assert.deepEqual(into.inputs().picked, ["age", "power"]);
+});
+
+test("Add waits for as many different inputs as the graph reads", () => {
+  const map = movePicker(movePicker(CLOSED_PICKER, { type: "open" }), { type: "pick", kind: MAP });
+  assert.deepEqual([map.state, map.kind, map.picked], ["inputs", MAP, ["", ""]]);
+  const one = movePicker(map, { type: "set", slot: 0, input: "age" });
+  assert.equal(movePicker(one, { type: "add" }), one);
+  const twice = movePicker(one, { type: "set", slot: 1, input: "age" });
+  assert.equal(movePicker(twice, { type: "add" }), twice);
+  const two = movePicker(twice, { type: "set", slot: 1, input: "power" });
+  assert.equal(movePicker(two, { type: "add" }).state, "kinds");
+  // A slot the graph does not have takes nothing, and a graph of no input is never picked.
+  assert.equal(movePicker(map, { type: "set", slot: 2, input: "age" }), map);
+  const kinds = movePicker(CLOSED_PICKER, { type: "open" });
+  assert.equal(movePicker(kinds, { type: "pick", kind: "check_qq" }), kinds);
+  assert.equal(movePicker(kinds, { type: "add", kind: MAP }), kinds);
+});
+
+test("an Add adds the graph and keeps the choice open; Escape closes it with nothing added", () => {
+  let state = createInitialEditorState(snapshot());
+  for (const event of [{ type: "open" }, { type: "pick", kind: MAP }, { type: "set", slot: 0, input: "age" },
+    { type: "set", slot: 1, input: "power" }, { type: "add" }]) state = withPicker(state, event);
+  assert.deepEqual(state.view.graphChoice.added, [{ kind: MAP, inputs: ["age", "power"] }]);
+  assert.equal(state.view.picker.state, "kinds");
+  const closed = withPicker(withPicker(state, { type: "pick", kind: WORM }), { type: "close" });
+  assert.equal(closed.view.picker, CLOSED_PICKER);
+  assert.equal(closed.view.graphChoice, state.view.graphChoice);
+  // A hidden default is added back from the list.
+  const hidden = withGraphChoice(state, { type: "remove", key: "check_pit" });
+  assert.deepEqual(withPicker(hidden, { type: "add", kind: "check_pit" }).view.graphChoice.hidden, []);
+});
+
+test("removing and adding again gives back the choice; a retarget keeps the graph's place", () => {
+  const three = [[MAP, ["age", "power"]], [WORM, ["region"]], [MAP, ["power", "region"]]]
+    .reduce((choice, [kind, inputs]) => added(choice, kind, inputs), DEFAULT_GRAPH_CHOICE);
+  const removed = chooseGraph(three, { type: "remove", key: graphKey(WORM, ["region"]) });
+  assert.deepEqual(removed.added.map((g) => g.kind), [MAP, MAP]);
+  const back = added(removed, WORM, ["region"]);
+  assert.deepEqual(back.added.map((g) => graphKey(g.kind, g.inputs)).sort(), three.added.map((g) => graphKey(g.kind, g.inputs)).sort());
+  const moved = chooseGraph(three, { type: "retarget", key: graphKey(WORM, ["region"]), inputs: ["age"] });
+  assert.deepEqual(moved.added.map((g) => graphKey(g.kind, g.inputs)),
+    [graphKey(MAP, ["age", "power"]), graphKey(WORM, ["age"]), graphKey(MAP, ["power", "region"])]);
+  // Onto a pair already added, or inputs the graph cannot read, a retarget is refused.
+  for (const inputs of [["power", "region"], ["age"], ["age", "age"], ["age", ""]]) {
+    assert.equal(chooseGraph(three, { type: "retarget", key: graphKey(MAP, ["age", "power"]), inputs }), three, inputs.join());
+  }
+  // Restore shows every hidden default, and with none hidden changes nothing.
+  const hidden = ["check_qq", "check_ae"].reduce((c, key) => chooseGraph(c, { type: "remove", key }), three);
+  assert.deepEqual(chooseGraph(hidden, { type: "restore" }).hidden, []);
+  assert.equal(chooseGraph(three, { type: "restore" }), three);
+});
+
+test("storage that throws, a bad version or an unknown kind loads the defaults, keeping valid entries", () => {
+  assert.equal(loadGraphChoice(memoryStorage({}, { fail: true })), DEFAULT_GRAPH_CHOICE);
+  assert.equal(loadGraphChoice(memoryStorage()), DEFAULT_GRAPH_CHOICE);
+  for (const text of ["{", "null", "[]", JSON.stringify({ version: 2, hidden: ["check_qq"], added: [] })]) {
+    assert.equal(loadGraphChoice(memoryStorage({ [GRAPH_CHOICE_KEY]: text })), DEFAULT_GRAPH_CHOICE, text);
+  }
+  const stored = {
+    version: 1,
+    hidden: ["check_qq", "check_bogus", "check_qq", MAP],
+    added: [{ kind: MAP, inputs: ["age", "power"] }, { kind: "check_bogus", inputs: ["age"] }, { kind: WORM, inputs: ["a", "b"] },
+      { kind: MAP, inputs: ["age", "power"] }, { kind: WORM, inputs: ["region"] }, null, "x", { kind: MAP, inputs: ["age", 3] }],
+  };
+  const choice = loadGraphChoice(memoryStorage({ [GRAPH_CHOICE_KEY]: JSON.stringify(stored) }));
+  assert.deepEqual(choice, { version: 1, hidden: ["check_qq"], added: [{ kind: MAP, inputs: ["age", "power"] }, { kind: WORM, inputs: ["region"] }] });
+});
+
+test("the choice is kept in this browser, written only when it changes, and blocked storage never throws", () => {
+  const storage = memoryStorage();
+  const choice = added(DEFAULT_GRAPH_CHOICE, MAP, ["age", "power"]);
+  saveGraphChoice(choice, storage);
+  saveGraphChoice(chooseGraph(choice, { type: "restore" }), storage);
+  assert.deepEqual(storage.writes, [GRAPH_CHOICE_KEY]);
+  assert.deepEqual(loadGraphChoice(storage), choice);
+  assert.doesNotThrow(() => saveGraphChoice(choice, memoryStorage({}, { fail: true })));
+  // A load of what is already held moves nothing.
+  assert.equal(chooseGraph(choice, { type: "load", value: JSON.parse(storage.items.get(GRAPH_CHOICE_KEY)) }), choice);
+});
+
+test("an added graph whose input the model lacks is hidden, kept, and shown again when it returns", () => {
+  const choice = added(added(chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "remove", key: "check_pit" }), MAP, ["age", "power"]), WORM, ["region"]);
+  const map = graphKey(MAP, ["age", "power"]);
+  const worm = graphKey(WORM, ["region"]);
+  assert.deepEqual(shownGraphs(choice, OFFERED, INPUTS),
+    ["check_qq", "check_ae", "check_calibration", "check_residuals", map, worm]);
+  assert.deepEqual(shownGraphs(choice, OFFERED, ["age", "region"]), ["check_qq", "check_ae", "check_calibration", "check_residuals", worm]);
+  assert.deepEqual(shownGraphs(choice, OFFERED, INPUTS).includes(map), true);
+  // A kind the model does not offer shows nothing of it.
+  assert.deepEqual(shownGraphs(choice, ["check_qq", WORM], INPUTS), ["check_qq", worm]);
+  assert.deepEqual(shownGraphs(choice, [], INPUTS), []);
+  // "+" is offered while a graph of inputs fits the model's inputs, or a default is hidden.
+  assert.equal(canAddGraph(DEFAULT_GRAPH_CHOICE, OFFERED, INPUTS), true);
+  assert.equal(canAddGraph(DEFAULT_GRAPH_CHOICE, CHECK_REPORTS, INPUTS), false);
+  assert.equal(canAddGraph(choice, CHECK_REPORTS, []), true);
+  assert.equal(canAddGraph(DEFAULT_GRAPH_CHOICE, [], []), false);
+});
+
+test("the list's groups carry each shown graph under its own, by name", () => {
+  const choice = added(DEFAULT_GRAPH_CHOICE, MAP, ["age", "power"]);
+  const groups = assessGroups(choice, OFFERED, INPUTS);
+  assert.deepEqual(groups.map((g) => [g.key, g.entries.map((e) => e.label)]), [
+    ["reports", ["Validation", "Cross-validation", "Final fit", "Smoothing search"]],
+    ["distribution", ["Q-Q plot", "PIT histogram"]],
+    ["calibration", ["Actual over expected", "Quantile calibration"]],
+    ["residuals", ["Residuals by input", "Residual map · age × power"]],
+  ]);
+  const key = graphKey(MAP, ["age", "power"]);
+  assert.deepEqual([assessEntry(key)?.label, tabOf(key), openableView(key, { assessWindow: true })],
+    ["Residual map · age × power", "assess", key]);
+});
+
+test("the overview asks an added graph after the defaults; its own view asks it alone", () => {
+  let state = createInitialEditorState(snapshot());
+  state = withGraphChoice(state, { type: "add", kind: WORM, inputs: ["region"] });
+  state = patchView(state, { activeView: "assess" });
+  const worm = graphKey(WORM, ["region"]);
+  assert.deepEqual(selectVisibleEvidencePanels(state).slice(-3), ["check_calibration", "check_qq", worm]);
+  assert.equal(selectShownGraphs(state), selectShownGraphs({ ...state }));
+  assert.deepEqual(selectVisibleEvidencePanels(patchView(state, { activeView: worm })), [worm]);
+});
+
+test("an added graph's evidence is made on its first ask, lapses with the model, and goes with the graph", () => {
+  const key = graphKey(MAP, ["age", "power"]);
+  let state = createInitialEditorState(snapshot());
+  // A graph the choice does not hold takes no evidence.
+  assert.equal(beginEvidence(state, key, 0, 1, RETRY), state);
+  state = withGraphChoice(state, { type: "add", kind: MAP, inputs: ["age", "power"] });
+  assert.equal(evidenceAt(state, key).status, "idle");
+  state = completeEvidence(beginEvidence(state, key, 0, 1, RETRY), key, 0, 1, { report: MAP });
+  assert.equal(evidenceAt(state, key).status, "current");
+  const next = commitRemote(state, snapshot(1));
+  assert.equal(evidenceAt(next, key).status, "stale");
+  const removed = withGraphChoice(next, { type: "remove", key });
+  assert.deepEqual(removed.request.graphEvidence, {});
+  assert.equal(evidenceAt(removed, key).status, "idle");
+});
+
+test("the report queue asks an added graph by its kind and inputs, and skips one removed meanwhile", async () => {
+  const sent = [];
+  const replies = [];
+  const client = {
+    postJSON: (_path, body) => {
+      sent.push(body);
+      return new Promise((resolve) => replies.push(() => resolve({ report: body.report, model_revision: 0, request_sequence: body.request_sequence })));
+    },
+    getState: async () => snapshot(),
+  };
+  const store = createEditorStore(withGraphChoice(withGraphChoice(createInitialEditorState(snapshot()),
+    { type: "add", kind: WORM, inputs: ["region"] }), { type: "add", kind: MAP, inputs: ["age", "power"] }));
+  const actions = createEditorActions({ store, client });
+  const worm = graphKey(WORM, ["region"]);
+  const map = graphKey(MAP, ["age", "power"]);
+  actions.scheduleReports([worm, map], { immediate: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.map((body) => [body.report, body.inputs]), [[WORM, ["region"]]]);
+  store.update((state) => withGraphChoice(state, { type: "remove", key: map }));
+  replies.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 1);
+  assert.equal(evidenceAt(store.getState(), worm).status, "current");
+});
+
+test("another window's choice is followed through the storage event on its key alone", () => {
+  const listeners = new Map();
+  const target = { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };
+  const heard = [];
+  const stop = followGraphChoice(target, (value) => heard.push(value));
+  const value = { version: 1, hidden: ["check_qq"], added: [] };
+  listeners.get("storage")({ key: GRAPH_CHOICE_KEY, newValue: JSON.stringify(value) });
+  listeners.get("storage")({ key: "superglm.editor.settings", newValue: "{}" });
+  listeners.get("storage")({ key: GRAPH_CHOICE_KEY, newValue: "{" });
+  listeners.get("storage")({ key: null, newValue: null });
+  assert.deepEqual(heard, [value, null, null]);
+  assert.deepEqual(chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "load", value: heard[0] }).hidden, ["check_qq"]);
+  stop();
+  assert.equal(listeners.has("storage"), false);
+});
+
+/** Every editor module's source, by its path under app/. */
+function appSources(dir = new URL("../../src/superglm/editor/app/", import.meta.url), prefix = "") {
+  return readdirSync(dir).flatMap((name) => {
+    const url = new URL(name, dir);
+    if (statSync(url).isDirectory()) return appSources(new URL(`${name}/`, dir), `${prefix}${name}/`);
+    return name.endsWith(".js") ? [[`${prefix}${name}`, readFileSync(url, "utf8")]] : [];
+  });
+}
+
+test("one writer: only state/graph_choice.js writes the choice and the panel, and only it and the store an added graph's evidence", () => {
+  const writes = /\b(?:graphChoice|picker)\s*:(?!:)|\.(?:graphChoice|picker)\s*=(?!=)/;
+  const evidence = /\bgraphEvidence\s*:|\.graphEvidence\s*=(?!=)|\.graphEvidence\[[^\]]+\]\s*=(?!=)/;
+  const sources = appSources();
+  assert.ok(sources.length > 50);
+  for (const [path, source] of sources) {
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    if (path !== "state/graph_choice.js") assert.doesNotMatch(code, writes, path);
+    if (path !== "state/graph_choice.js" && path !== "state/store.js") assert.doesNotMatch(code, evidence, path);
+  }
+});
