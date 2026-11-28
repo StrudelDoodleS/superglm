@@ -1,8 +1,8 @@
 // @ts-check
 import {
-  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, graphKey, isAddedGraphKey
+  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isAddedGraphKey
 } from "../api/contracts.js";
-import { initialGraphView } from "./graph_choice.js";
+import { holdsGraph, initialGraphView } from "./graph_choice.js";
 import { defineMachine } from "./machine.js";
 import { createRiskProfiles } from "./risk.js";
 import { evidenceAt, selectActiveTermName } from "./selectors.js";
@@ -557,7 +557,7 @@ function movePanel(state, panel, event) {
   if (!isAddedGraphKey(panel)) {
     return { ...state, request: { ...state.request, evidence: { ...state.request.evidence, [panel]: next } } };
   }
-  if (!state.view.graphChoice.added.some((graph) => graphKey(graph.kind, graph.inputs) === panel)) return state;
+  if (!holdsGraph(state.view.graphChoice, panel)) return state;
   return { ...state, request: { ...state.request, graphEvidence: { ...state.request.graphEvidence, [panel]: next } } };
 }
 

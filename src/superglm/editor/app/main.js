@@ -3339,7 +3339,7 @@ store.subscribe(
 // window, gives way to the overview.
 store.subscribe(
   (state) => isAddedGraphKey(state.view.activeView)
-    && !state.view.graphChoice.added.some((graph) => graphKey(graph.kind, graph.inputs) === state.view.activeView),
+    && !holdsGraph(state.view.graphChoice, state.view.activeView),
   (gone) => {
     if (gone) void showView("assess");
   }

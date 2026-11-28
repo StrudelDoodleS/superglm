@@ -14,8 +14,9 @@ import {
   sessionKey,
   waitingListChanged
 } from "./store.js";
+import { holdsGraph } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
-import { graphKey, isAddedGraphKey, isCheckReport, isReportName, parseGraphKey } from "../api/contracts.js";
+import { isAddedGraphKey, isCheckReport, isReportName, parseGraphKey } from "../api/contracts.js";
 import {
   evidenceAt,
   selectModelRevision,
@@ -240,7 +241,7 @@ function reportRequest(panel) {
  * @param {EditorState} state @param {ReportKey} panel
  */
 function choiceHolds(state, panel) {
-  return !isAddedGraphKey(panel) || state.view.graphChoice.added.some((graph) => graphKey(graph.kind, graph.inputs) === panel);
+  return !isAddedGraphKey(panel) || holdsGraph(state.view.graphChoice, panel);
 }
 
 /** @param {EditorActionOptions} options */
