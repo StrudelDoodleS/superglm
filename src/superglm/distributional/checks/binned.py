@@ -46,6 +46,16 @@ class _Binning(NamedTuple):
     edges: NDArray[np.float64] | None
     levels: tuple[str, ...] | None
     centers: NDArray[np.float64]
+    #: Each level's identity, its type and its text, so levels that print alike, such as ``1``
+    #: and ``"1"``, stay apart; the missing group's is ``missing``.
+    keys: tuple[str, ...] | None = None
+
+
+def _level_key(level: Any) -> str:
+    """``level``'s type and text. A NumPy scalar reads as its Python value, so a level that holds
+    both has one identity whichever comes first."""
+    value = level.item() if isinstance(level, np.generic) else level
+    return f"{type(value).__name__}:{value}"
 
 
 def _covariate_bins(
@@ -74,17 +84,20 @@ def _covariate_bins(
             codes = np.where(codes < 0, codes, np.argsort(order)[codes])
             uniques = uniques[order]
         levels = tuple(str(level) for level in uniques)
+        keys = tuple(_level_key(level) for level in uniques)
         if np.any(codes < 0):
             if missing is None:
                 raise ValueError(f"{name} must not contain missing values")
             codes = np.where(codes < 0, len(levels), codes)
             levels += (missing,)
+            keys += ("missing",)
         return _Binning(
             codes=np.asarray(codes, dtype=np.intp),
             n_groups=len(levels),
             edges=None,
             levels=levels,
             centers=np.arange(len(levels), dtype=np.float64),
+            keys=keys,
         )
 
     numeric = array.astype(np.float64, copy=False)

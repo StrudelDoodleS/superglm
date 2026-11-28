@@ -888,8 +888,10 @@ def _map_body(
         "inputs": list(names),
         "x_edges": x_bins.edges,
         "x_levels": x_bins.levels,
+        "x_keys": x_bins.keys,
         "y_edges": y_bins.edges,
         "y_levels": y_bins.levels,
+        "y_keys": y_bins.keys,
         "count": count,
         "mean": mean,
         "z": z,
@@ -1086,6 +1088,8 @@ def _worm_body(
         labels = _interval_labels(intervals)
     else:
         intervals, labels = [None] * len(kept), [groups.levels[p] for p in kept]
+    # Compare pairs a panel with the fit's by its identity: its level's, or its distinct title.
+    keys = labels if groups.keys is None else [groups.keys[p] for p in kept]
 
     def least(transforms: NDArray[np.float64]) -> tuple[float, float | None]:
         def blocks():
@@ -1102,7 +1106,7 @@ def _worm_body(
     else:
         local_level, log = found.band_level()
     panels, outside = [], 0
-    for label, interval, rows in zip(labels, intervals, members, strict=True):
+    for label, key, interval, rows in zip(labels, keys, intervals, members, strict=True):
         z = np.sort(sample.quantile[rows])
         lower, upper, median, stated = _normal_band(len(z), local_level, log=log)
         leaves = (z < lower) | (z > upper)
@@ -1112,6 +1116,7 @@ def _worm_body(
         panels.append(
             {
                 "label": label,
+                "key": key,
                 "n": len(z),
                 "interval": interval,
                 "index": index,

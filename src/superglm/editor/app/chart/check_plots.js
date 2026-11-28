@@ -1163,13 +1163,14 @@ const MAP_BAR_REACH = 1.25;
 const groupCount = (axis) => (axis.levels ? axis.levels.length : Math.max(0, (axis.edges?.length ?? 1) - 1));
 
 /**
- * The fit's group alike each of `axis`'s groups, by `fit`'s index, or -1: the same level, or the
- * same edges either side.
- * @param {{edges?: number[]|null, levels?: string[]|null}} axis @param {{edges?: number[]|null, levels?: string[]|null}} fit
+ * The fit's group alike each of `axis`'s groups, by `fit`'s index, or -1: the level of the same
+ * identity (`keys`), as levels such as 1 and "1" print alike, or the same edges either side.
+ * @param {{edges?: number[]|null, levels?: string[]|null, keys?: string[]|null}} axis
+ * @param {{edges?: number[]|null, levels?: string[]|null, keys?: string[]|null}} fit
  * @returns {number[]}
  */
 const alikeGroups = (axis, fit) => Array.from({ length: groupCount(axis) }, (_, i) => {
-  if (axis.levels) return fit.levels ? fit.levels.indexOf(axis.levels[i]) : -1;
+  if (axis.levels) return fit.keys && axis.keys ? fit.keys.indexOf(axis.keys[i]) : -1;
   const edges = fit.edges ?? [];
   return edges.findIndex((edge, j) => j + 1 < edges.length && edge === axis.edges?.[i] && edges[j + 1] === axis.edges?.[i + 1]);
 });
@@ -1185,8 +1186,8 @@ const alikeGroups = (axis, fit) => Array.from({ length: groupCount(axis) }, (_, 
 function residualMapScene(editedBody, originalBody, box, { highlight }) {
   const edited = /** @type {ResidualMapStats} */ (/** @type {unknown} */ (editedBody));
   const original = originalBody && /** @type {ResidualMapStats} */ (/** @type {unknown} */ (originalBody));
-  const across = { edges: edited.x_edges, levels: edited.x_levels };
-  const up = { edges: edited.y_edges, levels: edited.y_levels };
+  const across = { edges: edited.x_edges, levels: edited.x_levels, keys: edited.x_keys };
+  const up = { edges: edited.y_edges, levels: edited.y_levels, keys: edited.y_keys };
   const [nx, ny] = [groupCount(across), groupCount(up)];
   const zs = edited.z.flat().filter(finite).map(Math.abs);
   const zBand = finite(edited.z_band) && edited.z_band > 0 ? edited.z_band : zs.reduce((most, v) => Math.max(most, v), 1);
@@ -1210,7 +1211,10 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
   const [xName, yName] = edited.inputs;
   // The fit's cell alike each of the edit's, by its own groups along each axis.
   const [fitX, fitY] = original
-    ? [alikeGroups(across, { edges: original.x_edges, levels: original.x_levels }), alikeGroups(up, { edges: original.y_edges, levels: original.y_levels })]
+    ? [
+      alikeGroups(across, { edges: original.x_edges, levels: original.x_levels, keys: original.x_keys }),
+      alikeGroups(up, { edges: original.y_edges, levels: original.y_levels, keys: original.y_keys }),
+    ]
     : [[], []];
   for (let i = 0; i < nx; i++) {
     for (let j = 0; j < ny; j++) {
@@ -1363,8 +1367,9 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   const edited = /** @type {WormStats} */ (/** @type {unknown} */ (editedBody));
   const original = originalBody && /** @type {WormStats} */ (/** @type {unknown} */ (originalBody));
   const panels = box.thumb ? edited.panels.slice(0, 1) : edited.panels;
-  // The fit's panel beside each of the edit's is the one of the same group.
-  const fits = panels.map((panel) => original?.panels.find((fit) => fit.label === panel.label) ?? null);
+  // The fit's panel beside each of the edit's is the one of the same group, by its identity, as
+  // levels such as 1 and "1" print alike.
+  const fits = panels.map((panel) => original?.panels.find((fit) => fit.key === panel.key) ?? null);
   /** @type {number[]} */
   const zs = [];
   /** @type {number[]} */

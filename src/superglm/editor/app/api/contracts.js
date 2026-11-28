@@ -532,17 +532,18 @@
  * @typedef {{panels:ResidualPanel[], worst:ResidualMoment|null}} ResidualsStats
  */
 /**
- * Residual map's body: the two inputs, each axis by `edges` or `levels`, and per cell, indexed
- * [across][up], its rows, mean residual and z = mean · √rows (null in an empty cell); the
- * band on |z|, and the cells outside it as [across, up] (`outside` counts them).
+ * Residual map's body: the two inputs, each axis by `edges` or `levels`, each level's identity in
+ * `keys` (levels such as 1 and "1" print alike), and per cell, indexed [across][up], its rows,
+ * mean residual and z = mean · √rows (null in an empty cell); the band on |z|, and the cells
+ * outside it as [across, up] (`outside` counts them).
  * @typedef {{inputs:[string, string], x_edges?:number[]|null, x_levels?:string[]|null,
- *   y_edges?:number[]|null, y_levels?:string[]|null, count:number[][], mean:Array<Array<number|null>>,
- *   z:Array<Array<number|null>>, z_band:number|null, outside_cells:Array<[number, number]>}} ResidualMapStats
+ *   x_keys?:string[]|null, y_edges?:number[]|null, y_levels?:string[]|null, y_keys?:string[]|null,
+ *   count:number[][], mean:Array<Array<number|null>>, z:Array<Array<number|null>>, z_band:number|null, outside_cells:Array<[number, number]>}} ResidualMapStats
  */
 /**
- * One panel of a worm plot: a group's label and rows, its points (thinned), and its detrended
- * band at each point.
- * @typedef {{label:string, n:number, z:number[], deviation:number[], band_lower:Array<number|null>,
+ * One panel of a worm plot: a group's label, its identity (`key`: its level's type and text, or
+ * its label), its rows, its points (thinned), and its detrended band at each point.
+ * @typedef {{label:string, key:string, n:number, z:number[], deviation:number[], band_lower:Array<number|null>,
  *   band_upper:Array<number|null>, outside:number}} WormPanel
  */
 /**

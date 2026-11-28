@@ -88,7 +88,8 @@ export function residualMapBody(name, seed = 11) {
   return {
     available: true, reason: null, flagged: outside.length > 0, outside: outside.length, outside_cells: outside,
     cells: (x_edges.length - 1) * y_levels.length - 1,
-    inputs: ["age", "group"], x_edges, x_levels: null, y_edges: null, y_levels, count, mean, z, z_band: zBand, level_note: null,
+    inputs: ["age", "group"], x_edges, x_levels: null, x_keys: null, y_edges: null, y_levels, y_keys: y_levels.map((level) => `str:${level}`),
+    count, mean, z, z_band: zBand, level_note: null,
   };
 }
 
@@ -119,7 +120,7 @@ export function wormBody(name, seed = 13) {
     const band_lower = half.map((h) => -h);
     const band_upper = half;
     const outside = deviation.filter((v, i) => v < band_lower[i] || v > band_upper[i]).length;
-    return { label, n: rows, z, deviation, band_lower, band_upper, outside };
+    return { label, key: `str:${label}`, n: rows, z, deviation, band_lower, band_upper, outside };
   });
   const q_statistics = [...panels.map((panel) => ({
     group: panel.label, n: panel.n, mean_z: normal(u), variance_z: normal(u), skewness_z: normal(u),

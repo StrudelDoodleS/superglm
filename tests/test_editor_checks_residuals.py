@@ -483,6 +483,41 @@ def test_worm_panels_whose_titles_agree_keep_a_row_each():
             assert printed == f"{edge:.{figures}g}"
 
 
+def test_levels_that_print_alike_keep_an_identity_each():
+    """An input holding the levels ``1`` and ``"1"`` titles both groups "1". Each worm panel and
+    each residual map level carries an identity that tells them apart, and that names the same
+    group's rows when the split's rows come in another order, so Compare pairs a group with the
+    fit's own. Before, the worm paired panels by title and the map levels by text, so both "1"
+    groups read the fit's first."""
+    rng = np.random.default_rng(SEED)
+    labels = np.array([1, "1", "a"], dtype=object)
+    g = labels[np.repeat([0, 1, 2], [40, 60, 50])]
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, len(g)), "g": pd.Series(g, dtype=object)})
+    y = rng.normal(np.where(g == "1", 1.0, 0.0), 1.0)
+    family = GaussianLS()
+    lss = SuperLSS(family, family.location(s("x", k=5), cat("g")), family.scale()).fit(
+        X, y, lambdas={"location:x#wiggle": LAMBDA}
+    )
+
+    def read(order: np.ndarray) -> tuple[dict[str, Any], dict[str, Any]]:
+        split = _fit_rows(X.iloc[order].reset_index(drop=True), y[order])
+        return tuple(
+            check_body(report, lss, split, inputs=["x", "g"], graph_inputs=graph)
+            for report, graph in (("check_worm", ("g",)), ("check_residual_map", ("x", "g")))
+        )
+
+    reads = [read(order) for order in (np.arange(len(g)), np.arange(len(g))[::-1])]
+    sizes = {"int:1": 40, "str:1": 60, "str:a": 50}
+    for worm, grid in reads:
+        assert sorted(panel["label"] for panel in worm["panels"]) == ["1", "1", "a"]
+        assert {panel["key"]: panel["n"] for panel in worm["panels"]} == sizes
+        assert sorted(grid["y_levels"]) == ["1", "1", "a"]
+        assert grid["x_keys"] is None and sorted(grid["y_keys"]) == sorted(sizes)
+        # Each level's identity names its own rows' count down the map.
+        counts = np.asarray(grid["count"]).sum(axis=0)
+        assert dict(zip(grid["y_keys"], counts.tolist(), strict=True)) == sizes
+
+
 # Every body, on any rows.
 
 

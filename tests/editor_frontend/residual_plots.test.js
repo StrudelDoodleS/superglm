@@ -173,7 +173,9 @@ test("the map and the worm under Compare read the fit's cell and panel of the sa
   const fit = residualMapBody("calm", 101);
   // The fit's levels up the map in another order, and its last level gone.
   const order = [4, 2, 0, 1];
-  const original = { ...fit, y_levels: order.map((j) => fit.y_levels[j]), z: fit.z.map((column) => order.map((j) => column[j])) };
+  const original = {
+    ...fit, y_levels: order.map((j) => fit.y_levels[j]), y_keys: order.map((j) => fit.y_keys[j]), z: fit.z.map((column) => order.map((j) => column[j])),
+  };
   const mapOf = (fitted) => checkScene("check_residual_map", {
     report: "check_residual_map", available: true, reason: null, compares_edit: true,
     split: { label: "Validation", n_obs: 200, name: "validation" }, models: { edited, original: fitted },
@@ -200,6 +202,37 @@ test("the map and the worm under Compare read the fit's cell and panel of the sa
   }
   assert.equal(scene.marks.filter((m) => m.text.startsWith("As fitted · group B · ")).length, 0);
   assert.ok(scene.labels.some((l) => l.text === "B · 60 rows · not in the fitted model"));
+});
+
+test("Compare pairs levels that print alike, such as 1 and \"1\", by their identity, in the worm and the map", () => {
+  const compared = (report, edited, original) => checkScene(report, {
+    report, available: true, reason: null, compares_edit: true,
+    split: { label: "Validation", n_obs: 200, name: "validation" }, models: { edited, original },
+  }, BOX, { compare: true, highlight: false });
+  // The worm: both groups titled "1", the fit's in the other order and of other sizes.
+  const one = (panel, key) => ({ ...panel, label: "1", key });
+  const [a, b] = wormBody("calm").panels;
+  const [fitA, fitB] = wormBody("calm", 101).panels;
+  const worm = { ...wormBody("calm"), panels: [one(a, "int:1"), one(b, "str:1")] };
+  const scene = compared("check_worm", worm, { ...wormBody("calm", 101), panels: [one(fitB, "str:1"), one(fitA, "int:1")] });
+  // Each fitted point lies in the panel whose title is the nearest to its left.
+  const lefts = scene.labels.filter((l) => l.axis && l.text.startsWith("1 · ")).map((l) => l.x);
+  assert.equal(lefts.length, 2);
+  const counts = lefts.map(() => 0);
+  for (const mark of scene.marks.filter((m) => m.text.startsWith("As fitted · "))) counts[lefts.findLastIndex((x) => x <= mark.x)] += 1;
+  assert.deepEqual(counts, [fitA.n, fitB.n]);
+  assert.ok(!scene.labels.some((l) => l.text.endsWith("not in the fitted model")));
+  // The map: two levels "1" up it, the fit's two swapped.
+  const relabel = (body) => ({ ...body, y_levels: ["1", "1", "C", "D", "E"], y_keys: ["int:1", "str:1", "str:C", "str:D", "str:E"] });
+  const [edited, fit] = [relabel(residualMapBody("calm")), relabel(residualMapBody("calm", 101))];
+  const swap = (list) => [list[1], list[0], ...list.slice(2)];
+  const swapped = { ...fit, y_levels: swap(fit.y_levels), y_keys: swap(fit.y_keys), z: fit.z.map(swap) };
+  const [map, same] = [compared("check_residual_map", edited, swapped), compared("check_residual_map", edited, fit)];
+  assert.deepEqual(map.marks.map((m) => m.text), same.marks.map((m) => m.text));
+  // The two "1" cells of a column read two fitted cells, not one twice.
+  const ones = same.marks.filter((m) => m.text.startsWith("age 40 to 48 · group 1 · ")).map((m) => m.text.split(" · as fitted ")[1]);
+  assert.equal(ones.length, 2);
+  assert.notEqual(ones[0], ones[1]);
 });
 
 test("the map's colour is symmetric in z, and its deepest step starts at the band", () => {
