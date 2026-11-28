@@ -1895,6 +1895,43 @@ test("a displaced check whose model moved on is asked once, for the new model", 
   assert.equal(store.getState().request.evidence.check_qq.status, "current");
 });
 
+/** Revision 0 again, now waiting for a staged change: the model and the one in force are the same. */
+function pendingSnapshot() {
+  return { ...snapshot(0), checks: [...CHECK_REPORTS], pending: [{ id: "step-1" }] };
+}
+
+test("a displaced check still shown is asked again after a staged change at the same model", async () => {
+  const { sent, held, timers, store, displace, answer } = lanePage();
+  store.update((state) => commitRemote(state, /** @type {any} */ (pendingSnapshot())));
+  await displace(0);
+  // It waits out the lane's back-off, as a displaced check does, and then asks for the model in force.
+  assert.equal(store.getState().request.evidence.check_qq.status, "updating");
+  assert.deepEqual(sent, ["check_qq"]);
+  assert.deepEqual(timers.delays, [150]);
+  timers.fire();
+  assert.deepEqual(sent, ["check_qq", "check_qq"]);
+  assert.equal(held[1].body.model_revision, 0);
+  await answer(1, 0);
+  assert.equal(store.getState().request.evidence.check_qq.status, "current");
+});
+
+test("a displaced check hidden after a staged change is deferred, and asked when shown again", async () => {
+  const { sent, timers, store, actions, displace, answer } = lanePage();
+  store.update((state) => commitRemote(state, /** @type {any} */ (pendingSnapshot())));
+  actions.patchView({ activeView: "editor" });
+  await displace(0);
+  timers.fire();
+  const left = store.getState().request.evidence.check_qq;
+  assert.equal(left.status, "stale");
+  assert.equal(left.error, null);
+  assert.equal(selectReportNeedsAsk(store.getState(), "check_qq"), true);
+  actions.patchView({ activeView: "check_qq" });
+  actions.scheduleReports(["check_qq"], { immediate: true });
+  assert.deepEqual(sent, ["check_qq", "check_qq"]);
+  await answer(1, 0);
+  assert.equal(store.getState().request.evidence.check_qq.status, "current");
+});
+
 test("a check request that fails still waits for Retry, and the lane's displacement does not", async () => {
   const { sent, held, timers, store } = lanePage();
   held[0].reply.reject(new Error("offline"));

@@ -860,10 +860,11 @@ export function createEditorActions({
           settleTurn(panel, turn);
           continue;
         }
-        const key = sessionKey(state.remote.snapshot);
-        reportAskedAt.set(panel, key);
+        reportAskedAt.set(panel, sessionKey(state.remote.snapshot));
+        // askEvidence gives its request the next sequence as it begins.
+        const sequence = state.request.nextSequence;
         const outcome = await askEvidence(panel, "/report", { report: panel });
-        if (outcome === "displaced") deferTurn(panel, turn, key);
+        if (outcome === "displaced") deferTurn(panel, turn, sequence);
         else settleTurn(panel, turn);
       }
       if (store.getState().remote.snapshot === null) {
@@ -884,41 +885,51 @@ export function createEditorActions({
   }
 
   /**
-   * Whether `panel`, whose request the check lane gave away, is still to be asked: the page shows
-   * it, for the model asked at `key`, and nothing else has ended its request.
-   * @param {ReportName} panel @param {string} key
+   * Whether request `sequence` is still `panel`'s and still waits: no answer, failure, lapse or
+   * newer request has ended it.
+   * @param {ReportName} panel @param {number} sequence
    */
-  function stillWaiting(panel, key) {
-    const state = store.getState();
-    return sessionKey(state.remote.snapshot) === key && state.request.evidence[panel].status === "updating"
-      && selectVisibleEvidencePanels(state).includes(panel);
+  function stillOwned(panel, sequence) {
+    const { status, sequence: held } = store.getState().request.evidence[panel];
+    return held === sequence && status === "updating";
   }
 
   /**
-   * The check lane gave `panel`'s request, asked at `key`, to another window's check: its turn is
-   * queued again after a wait that doubles each time, while the page still shows the check for
-   * that model, and after `DISPLACED_ASKS` waits the check waits for Retry. A check the page no
-   * longer shows is deferred, to be asked once it is shown; one whose model moved on is the new
-   * model's to ask.
-   * @param {ReportName} panel @param {ReportTurn} turn @param {string} key
+   * Whether `panel`, whose request `sequence` the check lane gave away, is still to be asked: the
+   * request is still the panel's and the page shows it.
+   * @param {ReportName} panel @param {number} sequence
    */
-  function deferTurn(panel, turn, key) {
+  function stillWaiting(panel, sequence) {
+    return stillOwned(panel, sequence) && selectVisibleEvidencePanels(store.getState()).includes(panel);
+  }
+
+  /**
+   * The check lane gave `panel`'s request `sequence` to another window's check. While that
+   * request is still the panel's and the page shows the check, its turn is queued again, for the
+   * model then in force, after a wait that doubles each time, and after `DISPLACED_ASKS` waits
+   * the check waits for Retry. A check the page no longer shows is deferred, to be asked once it
+   * is shown. A request something else ended (a lapse, an answer, a newer request) leaves the
+   * check to whatever ended it. What a snapshot changes beside the model (a staged change, a job)
+   * does not end the request, so the check is never left waiting with nothing to ask it.
+   * @param {ReportName} panel @param {ReportTurn} turn @param {number} sequence
+   */
+  function deferTurn(panel, turn, sequence) {
     const leave = () => {
-      if (sessionKey(store.getState().remote.snapshot) === key) {
-        const { revision, sequence } = store.getState().request.evidence[panel];
+      if (stillOwned(panel, sequence)) {
+        const { revision } = store.getState().request.evidence[panel];
         store.update((state) => deferEvidence(state, panel, revision ?? -1, sequence));
       }
       settleTurn(panel, turn);
     };
-    if (!stillWaiting(panel, key)) return leave();
+    if (!stillWaiting(panel, sequence)) return leave();
     if (turn.displaced >= DISPLACED_ASKS) {
-      const { revision, sequence } = store.getState().request.evidence[panel];
+      const { revision } = store.getState().request.evidence[panel];
       store.update((state) => failEvidence(state, panel, revision ?? -1, sequence, DISPLACED_GAVE_UP));
       return settleTurn(panel, turn);
     }
     const wait = Math.min(EVIDENCE_DEBOUNCE_MS * 2 ** turn.displaced, DISPLACED_WAIT_MAX_MS);
     setTimer(() => {
-      if (!stillWaiting(panel, key)) return leave();
+      if (!stillWaiting(panel, sequence)) return leave();
       const queued = reportQueue.get(panel);
       const displaced = turn.displaced + 1;
       if (queued) {
