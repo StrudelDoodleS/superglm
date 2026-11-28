@@ -608,18 +608,24 @@ def test_a_value_in_a_row_the_split_ignores_is_never_read_as_a_number():
         assert body["available"] and body == check_body(report, lss, kept, inputs=["x"]), report
 
 
-def test_a_missing_label_the_fit_accepts_is_its_own_group():
+def test_any_label_the_fit_accepts_is_grouped():
     """A categorical input fitted with ``unseen="base"`` accepts a missing label on new rows, so
     actual over expected groups those rows by themselves, as it does any label the fit has not
     seen, and answers as the other three checks do. The missing group comes after every label,
-    whose order is its own, and stays apart from a fitted level spelled like it. Mutation checks:
-    grouping the labels as given raises ``ValueError`` on the missing one, and grouping them under
-    the missing group's text merges it with that level."""
+    whose order is its own, and stays apart from a fitted level spelled like it. Labels of types
+    with no common order are ordered by their text. Mutation checks: grouping the labels as given
+    raises ``ValueError`` on the missing one, grouping them under the missing group's text merges
+    it with that level, and sorting labels of no common order raises ``TypeError``."""
     family = GaussianLS()
     y = 10.0 + np.random.default_rng(123).normal(size=100)
     for labels, held, levels in (
         (np.tile(["a", "b"], 50), ["a", pd.NA, "b"], ["a", "b", "(missing)"]),
         (np.tile([2, 10], 50), [2, pd.NA, 10], ["2", "10", "(missing)"]),
+        (
+            np.tile(["a", "b"], 50),
+            [1, pd.Timestamp("2020-01-01"), pd.NA],
+            ["1", "2020-01-01 00:00:00", "(missing)"],
+        ),
     ):
         lss = SuperLSS(family, family.location(cat("g", unseen="base")), family.scale()).fit(
             pd.DataFrame({"g": labels}), y

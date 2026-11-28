@@ -54,8 +54,9 @@ def _covariate_bins(
     """Split rows into equal-count bins of a numeric covariate, or one bin per level.
 
     Numeric quantile edges are deduplicated, so ties give fewer non-empty
-    bins. Other types group by sorted level; a missing level is refused, or
-    with ``missing`` is one more bin after every level, labelled ``missing``.
+    bins. Other types group by sorted level, or by their text where the levels
+    have no common order; a missing level is refused, or with ``missing`` is
+    one more bin after every level, labelled ``missing``.
     """
     bins = int(n_bins)
     if bins < 1:
@@ -65,7 +66,13 @@ def _covariate_bins(
         raise ValueError(f"{name} must be a one-dimensional array with at least one row")
 
     if not np.issubdtype(array.dtype, np.number) or array.dtype.kind == "b":
-        codes, uniques = pd.factorize(array, sort=True)
+        try:
+            codes, uniques = pd.factorize(array, sort=True)
+        except TypeError:
+            codes, uniques = pd.factorize(array)
+            order = np.argsort([str(level) for level in uniques], kind="stable")
+            codes = np.where(codes < 0, codes, np.argsort(order)[codes])
+            uniques = uniques[order]
         levels = tuple(str(level) for level in uniques)
         if np.any(codes < 0):
             if missing is None:

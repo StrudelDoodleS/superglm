@@ -542,7 +542,8 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
   // Each model bins its own predicted Mean, so each series sits at its own groups' ordinals.
   const at = (/** @type {AETable} */ t, /** @type {number} */ i) => rect.left + ((i + 0.5) * (rect.right - rect.left)) / t.ratio.length;
   const shift = (/** @type {AETable} */ t) => (original ? Math.min(COMPARE_SHIFT, ((rect.right - rect.left) / t.ratio.length) * 0.15) : 0);
-  const heaviest = Math.max(0, ...table.weight.filter(Number.isFinite));
+  // A table can hold more groups than a call takes arguments, so its maxima are folded.
+  const heaviest = table.weight.reduce((most, w) => (Number.isFinite(w) && w > most ? w : most), 0);
   const r = radius(box);
   if (inDomain(1)) parts.reference.push(hline(rect.left, rect.right, sy(1)));
   if (original) {
@@ -583,7 +584,8 @@ function aePanel(parts, labels, marks, rect, domain, table, original, box, highl
   }
   const names = Array.from({ length: k }, (_, i) => (table.levels ? String(table.levels[i]) : String(i + 1)));
   // Every `every`-th group is named, so the names do not run into each other.
-  const every = Math.max(1, Math.ceil((Math.max(...names.map((s) => s.length)) * 6.5 + 8) / slot));
+  const longest = names.reduce((most, name) => Math.max(most, name.length), 0);
+  const every = Math.max(1, Math.ceil((longest * 6.5 + 8) / slot));
   for (const [i, name] of names.entries()) {
     if (i % every === 0) labels.push({ x: rect.left + (i + 0.5) * slot, y: rect.bottom + 16, text: name, anchor: "middle" });
   }

@@ -489,13 +489,11 @@ def _ae_body(
     with np.errstate(over="ignore", invalid="ignore"):
         actual = float(np.sum(built[0].check.actual))
         expected = float(np.sum(built[0].check.expected))
-    fields = ("actual", "expected", "ratio", "ratio_se")
+    fields = ("actual", "expected", "ratio")
     overflowed = any(np.isinf(getattr(t.check, field)).any() for t in built for field in fields)
-    # A zero expected total has no ratio: NaN, as the library's grouped ratios, sent as null.
-    overall = actual / expected if expected != 0.0 else math.nan
     # Finite responses can still sum past float64's range, and finite totals can still have a
-    # ratio or an SE past it: none of them is a number the page can show or compare.
-    if overflowed or math.isinf(overall) or not (math.isfinite(actual) and math.isfinite(expected)):
+    # ratio past it: neither is a number the page can show or compare.
+    if overflowed or not (math.isfinite(actual) and math.isfinite(expected)):
         return _unavailable(_AE_TOO_LARGE)
     tables = [{**table.check.to_json(), "by": table.by} for table in built]
     ratios = [np.asarray(t["ratio"], dtype=np.float64) for t in tables]
@@ -513,10 +511,12 @@ def _ae_body(
             half = np.where(_ae_read(se), np.nan if z is None else z * se, np.nan)
         table["lower"], table["upper"] = ratio - half, ratio + half
         outside += int(np.count_nonzero((ratio - half > 1.0) | (ratio + half < 1.0)))
+    # A zero expected total has no ratio: NaN, as the library's grouped ratios, sent as null.
+    ratio = actual / expected if expected != 0.0 else math.nan
     body = {
         "tables": tables,
         "z": z,
-        "overall": {"actual": actual, "expected": expected, "ratio": overall},
+        "overall": {"actual": actual, "expected": expected, "ratio": ratio},
         **found.fields(),
     }
     return _answered(body, outside=outside, cells=cells)

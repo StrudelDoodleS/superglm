@@ -250,6 +250,23 @@ test("A/E keeps each panel 120 px tall when there are many inputs, and the view 
   assert.equal(subpaths(layer(checkScene("check_ae", payload, THUMB, { compare: false, highlight: true }), "reference").d).length, 1);
 });
 
+test("A/E draws a table of 200,000 groups, more than a call takes as arguments", () => {
+  const payload = structuredClone(FIXTURE.edited.check_ae);
+  const [band, , input] = payload.models.edited.tables;
+  const k = 200_000;
+  const n = input.levels.length;
+  const many = Object.fromEntries(
+    Object.entries(input).map(([key, value]) => [key, Array.isArray(value) ? Array.from({ length: k }, (_, i) => value[i % n]) : value])
+  );
+  many.levels = Array.from({ length: k }, (_, i) => `g${i}`);
+  payload.models.edited.tables = [band, many];
+  const scene = checkScene("check_ae", payload, BOX, { compare: false, highlight: true });
+  // The weight bars scale to the heaviest group, and the names are thinned to fit.
+  assert.ok(layer(scene, "weight").d.length > 0);
+  const names = scene.labels.filter((label) => label.anchor === "middle" && label.text.startsWith("g"));
+  assert.ok(names.length > 0 && names.length < 100, String(names.length));
+});
+
 test("quantile calibration reads shares on a log axis against 1 - p", () => {
   const payload = FIXTURE.wrong.check_calibration, body = payload.models.edited, q = body.quantiles;
   const scene = checkScene("check_calibration", payload, BOX, { compare: false, highlight: true });
