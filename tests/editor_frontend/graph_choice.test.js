@@ -18,6 +18,7 @@ import {
   canAddGraph,
   chooseGraph,
   graphLabel,
+  holdsGraph,
   loadGraphChoice,
   movePicker,
   saveGraphChoice,
@@ -268,6 +269,18 @@ test("an added graph whose input the model lacks is hidden, kept, and shown agai
   assert.equal(canAddGraph(DEFAULT_GRAPH_CHOICE, CHECK_REPORTS, INPUTS), false);
   assert.equal(canAddGraph(choice, CHECK_REPORTS, []), true);
   assert.equal(canAddGraph(DEFAULT_GRAPH_CHOICE, [], []), false);
+});
+
+test("the choice holds an added graph whose input the model lacks, so its view can remove it", () => {
+  const choice = added(chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "remove", key: "check_pit" }), MAP, ["age", "power"]);
+  const map = graphKey(MAP, ["age", "power"]);
+  assert.equal(shownGraphs(choice, OFFERED, ["age", "region"]).includes(map), false);
+  assert.equal(holdsGraph(choice, map), true);
+  assert.equal(holdsGraph(chooseGraph(choice, { type: "remove", key: map }), map), false);
+  assert.equal(holdsGraph(choice, graphKey(WORM, ["age"])), false);
+  // A default is held until it is removed.
+  assert.equal(holdsGraph(choice, "check_qq"), true);
+  assert.equal(holdsGraph(choice, "check_pit"), false);
 });
 
 test("the list's groups carry each shown graph under its own, by name", () => {

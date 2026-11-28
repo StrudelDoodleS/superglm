@@ -25,7 +25,7 @@ import { shapeButtonState, shapeRangeForSelection } from "./shapes.js";
 import { createEditorActions } from "./state/actions.js";
 import { assessEntry, assessGroups, guideView, openableView, overviewReports, tabOf } from "./state/assess.js";
 import {
-  canAddGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
+  canAddGraph, holdsGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
 } from "./state/graph_choice.js";
 import {
   evidenceAt,
@@ -1447,9 +1447,11 @@ function renderCheckPanel() {
   const shown = held ? [activeView] : [];
   const evidence = evidenceAt(state, activeView);
   const compare = compareSwitch({ [activeView]: evidence }, shown, state.view.compareOriginal, state.remote.snapshot);
-  // An added graph's inputs are selects in the header, and any graph shown can be removed here.
+  // An added graph's inputs are selects in the header. Any graph the choice holds can be removed
+  // here, an added one whose input the model lacks too; a default the model does not offer cannot.
   renderGraphInputs(checkInputs, isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null, selectCheckInputs(state));
-  checkRemove.hidden = !held || !canChangeGraphs;
+  const removable = holdsGraph(state.view.graphChoice, activeView) && (isAddedGraphKey(activeView) || held);
+  checkRemove.hidden = !removable || !canChangeGraphs;
   renderCompareSwitch(checkCompare, compare);
   const highlight = state.view.highlightOutside;
   renderHighlightSwitch(checkHighlight, highlight, shown.length > 0);

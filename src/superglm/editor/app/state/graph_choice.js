@@ -366,6 +366,15 @@ export function shownGraphs(choice, offered, inputs) {
 }
 
 /**
+ * Whether the choice holds the graph `key`, shown or not: a default it does not hide, or a graph
+ * it has added, whatever inputs the model has now.
+ * @param {GraphChoice} choice @param {GraphKey} key
+ */
+export function holdsGraph(choice, key) {
+  return isCheckReport(key) ? !choice.hidden.includes(key) : choice.added.some((graph) => keyOf(graph) === key);
+}
+
+/**
  * The defaults the model offers that the choice hides, which Restore shows again.
  * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @returns {CheckReport[]}
  */
