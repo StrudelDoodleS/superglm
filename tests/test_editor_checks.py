@@ -1215,6 +1215,27 @@ def test_a_superglm_and_a_split_the_model_cannot_score_are_unavailable(calm, poi
         )
 
 
+def test_a_split_with_a_missing_label_is_unavailable_on_every_check(calm):
+    """A held-out split whose level column holds a missing value, which the fit refuses to
+    predict, gives every check, the three a user adds among them, Run CV's sentence naming the
+    column, and simulates nothing. Before, each check raised the library's refusal, which the
+    page shows as an internal editor error."""
+    X = calm.validation.X.astype({"g": object})
+    X.loc[::5, "g"] = None
+    split = dataclasses.replace(calm.validation, X=X)
+    assert checks.null_replicates(calm.lss, split, inputs=["x", "g"]).n_draws == 0
+    graphs = {"check_residual_map": ("x", "g"), "check_worm": ("g",)}
+    for report in (*CHECK_REPORTS, *checks.INPUT_CHECKS):
+        body = check_body(
+            report, calm.lss, split, inputs=["x", "g"], graph_inputs=graphs.get(report, ())
+        )
+        assert body["available"] is False, report
+        assert body["reason"] == (
+            "The Validation split's rows hold missing values of 'g'; code them as a level of "
+            "their own, or leave those rows out."
+        )
+
+
 def test_rows_without_a_parameter_value_are_named_among_the_split(calm, monkeypatch):
     """Mutation check: a refused row is the page's sentence, its position among the split's rows."""
     refusal = NoPredictedMeanError(
