@@ -1342,7 +1342,7 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
       for (const edge of [panel.band_lower[i], panel.band_upper[i]]) if (finite(edge)) ys.push(edge);
     }
   }
-  const reach = Math.max(...ys.map(Math.abs)) * (1 + PAD_SHARE) || 1;
+  const reach = ys.reduce((most, v) => Math.max(most, Math.abs(v)), 0) * (1 + PAD_SHARE) || 1;
   /** @type {Domain} */
   const domain = { x: span(zs, QQ_PAD_SHARE), y: [-reach, reach] };
   const parts = emptyParts();

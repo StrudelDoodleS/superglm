@@ -300,6 +300,14 @@ export function lineupPanels(kind, body, seed) {
   return { real, panels };
 }
 
+/**
+ * The least and greatest of `values`, folded rather than spread, so a long array cannot exceed
+ * the engine's argument limit.
+ * @param {number[]} values @returns {[number, number]}
+ */
+const extent = (values) => values.reduce(
+  (/** @type {[number, number]} */ [lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], /** @type {[number, number]} */ ([Infinity, -Infinity]));
+
 // A lineup panel's box and the room inside its edge.
 const PANEL = Object.freeze({ width: 104, height: 78, pad: 3 });
 
@@ -313,17 +321,18 @@ function panelPlots(kind, body, panels) {
   if (kind === "check_qq") {
     const xs = /** @type {number[]} */ (stats.theoretical);
     const values = [...xs, ...panels.flat()].filter(Number.isFinite);
-    const [lo, hi] = [Math.min(...values), Math.max(...values)];
-    const sx = linear(Math.min(...xs), Math.max(...xs), left, right);
+    const [lo, hi] = extent(values);
+    const [x0, x1] = extent(xs);
+    const sx = linear(x0, x1, left, right);
     const sy = (/** @type {number} */ v) => linear(lo, hi, bottom, top)(clamp(v, lo, hi));
     const upper = xs.map((x, i) => /** @type {[number, number]} */ ([sx(x), stats.band_upper[i] === null ? top : sy(stats.band_upper[i])]));
     const lower = xs.map((x, i) => /** @type {[number, number]} */ ([sx(x), stats.band_lower[i] === null ? bottom : sy(stats.band_lower[i])]));
     const frame = path("band", band(upper, lower))
-      + path("reference", line([[sx(Math.max(lo, Math.min(...xs))), sy(Math.max(lo, Math.min(...xs)))], [sx(Math.min(hi, Math.max(...xs))), sy(Math.min(hi, Math.max(...xs)))]]));
+      + path("reference", line([[sx(Math.max(lo, x0)), sy(Math.max(lo, x0))], [sx(Math.min(hi, x1)), sy(Math.min(hi, x1))]]));
     return panels.map((ys) => frame + path("edited", dots(xs.map((x, i) => [sx(x), sy(ys[i])]), 1)));
   }
   const edges = /** @type {number[]} */ (stats.edges);
-  const highest = Math.max(...panels.flat(), Number.isFinite(stats.band_upper) ? stats.band_upper : 0) * 1.05 || 1;
+  const highest = panels.flat().reduce((most, v) => Math.max(most, v), Number.isFinite(stats.band_upper) ? stats.band_upper : 0) * 1.05 || 1;
   const sx = linear(edges[0], edges[edges.length - 1], left, right);
   const sy = linear(0, highest, bottom, top);
   const frame = Number.isFinite(stats.band_upper) && Number.isFinite(stats.band_lower)
