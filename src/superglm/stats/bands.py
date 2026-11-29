@@ -1125,18 +1125,13 @@ def _log_gamma_series(a: NDArray, t: NDArray) -> NDArray[np.float64]:
 
 
 def _log_gamma_fraction(a: NDArray, t: NDArray) -> NDArray[np.float64]:
-    """``log Q(a, t)`` less its prefix ``log(t^a e^-t / Gamma(a))``: the log of the regularised
-    upper incomplete gamma's continued fraction, Legendre's ``1 / (t + 1 - a - 1 (1 - a) / (t + 3
-    - a - 2 (2 - a) / ...))`` (DLMF 8.9.2), by the modified Lentz method as *Numerical Recipes*
-    (section 6.2) evaluates it, for ``t`` above ``a``, where it converges within a few terms.
-    From ``t + 1 - a = 1 / _LEAST_NORMAL`` on, where Lentz's ``1 / b`` would be subnormal, it is
-    its first convergent ``1 / (t + 1 - a)``, whose relative error ``|1 - a| / (t + 1 - a)^2`` is
-    far below ``u``.
-
-    Raises
-    ------
-    FloatingPointError
-        If the fraction has not converged within ``_GAMMA_TERMS`` terms.
+    """``log Q(a, t)`` less its prefix ``log(t^a e^-t / Gamma(a))``: the log of Legendre's continued
+    fraction ``1 / (t + 1 - a - 1 (1 - a) / (t + 3 - a - 2 (2 - a) / ...))`` (DLMF 8.9.2), by the
+    modified Lentz method (*Numerical Recipes*, section 6.2), for ``t`` above ``a``, where it
+    converges within a few terms. From ``t + 1 - a = 1 / _LEAST_NORMAL`` on, where Lentz's ``1 /
+    b`` would be subnormal, it is its first convergent ``1 / (t + 1 - a)``, whose relative error
+    ``|1 - a| / (t + 1 - a)^2`` is far below ``u``. It raises ``FloatingPointError`` if the
+    fraction has not converged within ``_GAMMA_TERMS`` terms.
     """
     floor = _LEAST_NORMAL / _EPS
     b = t + 1.0 - a
