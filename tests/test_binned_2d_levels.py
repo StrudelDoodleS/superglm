@@ -123,8 +123,8 @@ def test_empty_cell_is_nan_beside_zero():
 
 
 def test_an_axis_by_level_draws_in_both_plotting_backends():
-    """Matplotlib draws unit cells about each level with the levels as ticks, and plotly puts
-    the levels on its axis; before levels were read, both read the edges alone."""
+    """Matplotlib draws unit cells about each level with the levels as ticks, and plotly labels
+    each level's cell on its axis; before levels were read, both read the edges alone."""
     pytest.importorskip("matplotlib")
     from superglm.plotting.distributional import plot_binned_2d
 
@@ -139,14 +139,17 @@ def test_an_axis_by_level_draws_in_both_plotting_backends():
     del plotly
     from superglm.plotting.distributional_plotly import plotly_binned_2d
 
-    (heatmap,) = plotly_binned_2d(payload).data
-    assert list(heatmap.y) == ["east", "north", "south"]
+    figure = plotly_binned_2d(payload)
+    (heatmap,) = figure.data
+    assert list(heatmap.y) == [0.0, 1.0, 2.0]
+    assert list(figure.layout.yaxis.ticktext) == ["east", "north", "south"]
 
 
-def test_levels_that_read_as_numbers_are_categories_in_plotly():
-    """Levels ``01``, ``1`` and ``10`` across and ``2``, ``02`` up are each a category of their
-    axis, so ``01`` and ``1`` keep a coordinate each; an inferred axis read them as numbers and
-    drew ``01`` and ``1`` on one coordinate. A numeric axis keeps its inferred type."""
+def test_levels_that_read_as_numbers_keep_a_cell_each_in_plotly():
+    """Levels ``01``, ``1`` and ``10`` across and ``2``, ``02`` up each sit at their own place
+    on their axis, labelled with their text, so ``01`` and ``1`` keep a coordinate each; an
+    inferred axis read them as numbers and drew ``01`` and ``1`` on one coordinate. A numeric
+    axis keeps its inferred type."""
     pytest.importorskip("plotly")
     from superglm.plotting.distributional_plotly import plotly_binned_2d
 
@@ -154,8 +157,31 @@ def test_levels_that_read_as_numbers_are_categories_in_plotly():
     across = np.array(["01", "1", "10"], dtype=object)[i % 3]
     up = np.array(["2", "02"], dtype=object)[i % 2]
     payload = binned_check_2d(_dyadic_residuals(), across, up, names=("code", "band"))
-    layout = plotly_binned_2d(payload).layout
-    assert layout.xaxis.type == "category" and layout.yaxis.type == "category"
+    figure = plotly_binned_2d(payload)
+    (heatmap,) = figure.data
+    assert list(heatmap.x) == [0.0, 1.0, 2.0] and list(heatmap.y) == [0.0, 1.0]
+    assert list(figure.layout.xaxis.ticktext) == list(payload.x_levels)
+    assert list(figure.layout.yaxis.ticktext) == list(payload.y_levels)
     x, _ = _axes()
     numeric = plotly_binned_2d(binned_check_2d(_dyadic_residuals(), x, up, names=("x", "band")))
-    assert numeric.layout.xaxis.type is None and numeric.layout.yaxis.type == "category"
+    assert numeric.layout.xaxis.type is None and numeric.layout.xaxis.ticktext is None
+
+
+def test_levels_that_print_alike_keep_a_cell_each_in_plotly():
+    """An input alternating ``1`` and ``"1"`` has two cells, both printed "1". Each sits at its
+    own coordinate, labelled "1", with its own mean and count in the hover. Before, both cells'
+    coordinate was "1", which plotly maps to one place even on a category axis."""
+    pytest.importorskip("plotly")
+    from superglm.plotting.distributional_plotly import plotly_binned_2d
+
+    i = np.arange(ROWS)
+    across = np.array([1, "1"], dtype=object)[i % 2]
+    up = np.array(["p", "q"], dtype=object)[i // 48]
+    payload = binned_check_2d(_dyadic_residuals(), across, up, names=("code", "half"))
+    assert payload.x_levels == ("1", "1") and payload.count.sum(axis=1).tolist() == [48, 48]
+    (heatmap,) = plotly_binned_2d(payload).data
+    assert len(set(heatmap.x)) == 2
+    np.testing.assert_array_equal(np.asarray(heatmap.z, dtype=np.float64), payload.mean.T)
+    data = np.asarray(heatmap.customdata, dtype=object)
+    assert data[..., 0].astype(np.float64).tolist() == payload.count.T.tolist()
+    assert set(data[..., 1].ravel()) == {"1"} and data[:, 0, 2].tolist() == ["p", "q"]
