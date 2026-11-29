@@ -168,6 +168,19 @@ test("Residuals by input under Compare pairs panels by input, in the large view 
   assert.equal(dots(layer(thumb, "original")?.d).length, fitGroup.skew.filter((v) => v !== null).length);
 });
 
+test("Residuals by input under Compare pairs an input named Predicted Mean with the fit's input, not the predicted Mean", () => {
+  const [mean, , group] = residualsBody("calm").panels;
+  const [fitMean, , fitGroup] = residualsBody("calm", 101).panels;
+  const named = (panel) => ({ ...panel, name: "Predicted Mean" });
+  const scene = checkScene("check_residuals", comparedResiduals([mean, named(group)], [fitMean, named(fitGroup)]), BOX, { compare: true, highlight: false });
+  const fitted = scene.marks.filter((m) => m.text.startsWith("As fitted · Predicted Mean "));
+  // Each fitted point names a bin of its own panel: the fit's ten predicted Mean bins, and its
+  // four levels.
+  const levels = fitted.filter((m) => /^As fitted · Predicted Mean [A-D] · /.test(m.text));
+  assert.equal(levels.length, 3 * fitGroup.n.length);
+  assert.equal(fitted.length - levels.length, 3 * fitMean.n.length);
+});
+
 test("the map and the worm under Compare read the fit's cell and panel of the same group", () => {
   const edited = residualMapBody("calm");
   const fit = residualMapBody("calm", 101);

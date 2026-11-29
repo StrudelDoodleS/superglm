@@ -1049,11 +1049,14 @@ function momentRow(parts, marks, rect, domain, panel, original, row, box, highli
 }
 
 /**
- * The fit's panel beside each of `panels`: the one that summarises the same input, or null. The
- * predicted Mean's panel is in one model and not the other where only one names a finite Mean.
+ * The fit's panel beside each of `panels`: the one of the same role that summarises the same
+ * input, or null, as an input may be named "predicted Mean" too. The predicted Mean's panel is in
+ * one model and not the other where only one names a finite Mean.
  * @param {ResidualPanel[]} panels @param {ResidualsStats|null} original @returns {Array<ResidualPanel|null>}
  */
-const residualFits = (panels, original) => panels.map((panel) => original?.panels.find((fit) => fit.name === panel.name) ?? null);
+const residualFits = (panels, original) => panels.map((panel) => (
+  original?.panels.find((fit) => fit.role === panel.role && fit.name === panel.name) ?? null
+));
 
 /**
  * Residuals by input: a column per panel, the predicted Mean's first, and a row per moment, Mean,

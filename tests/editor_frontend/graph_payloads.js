@@ -19,8 +19,11 @@ const normal = (u) => Math.sqrt(-2 * Math.log(u())) * Math.cos(2 * Math.PI * u()
 const Z_CUT = 3.0;
 const MOMENT_MIN_ROWS = 8;
 
-/** One Residuals panel of `bins` bins, from `u`, with `shift` added to each moment named. */
-function residualPanel(u, name, axis, shift) {
+/**
+ * One Residuals panel of `bins` bins, from `u`, with `shift` added to each moment named: the
+ * predicted Mean's (`role` "prediction") or an input's.
+ */
+function residualPanel(u, name, axis, shift, role = "input") {
   const k = axis.levels ? axis.levels.length : axis.edges.length - 1;
   const n = Array.from({ length: k }, (_, i) => (i === 0 ? 6 : 30 + Math.floor(u() * 90)));
   const mean = n.map((rows) => normal(u) / Math.sqrt(rows) + (shift.mean ?? 0));
@@ -32,7 +35,7 @@ function residualPanel(u, name, axis, shift) {
   const skew_half = n.map((rows) => (rows < MOMENT_MIN_ROWS ? null : Z_CUT * Math.sqrt(6 / rows)));
   const out = (values, lo, hi) => values.flatMap((v, i) => (v !== null && lo[i] !== null && (v < lo[i] || v > hi[i]) ? [i] : []));
   return {
-    name, ...axis, n, mean, sd, skew, mean_half, sd_lower, sd_upper, skew_half,
+    role, name, ...axis, n, mean, sd, skew, mean_half, sd_lower, sd_upper, skew_half,
     outside: {
       mean: out(mean, mean_half.map((h) => -h), mean_half),
       sd: out(sd, sd_lower, sd_upper),
@@ -46,7 +49,7 @@ export function residualsBody(name, seed = 7) {
   const u = generator(seed);
   const shift = name === "wrong" ? { skew: 1.6 } : name === "wrong_mean" ? { mean: 0.45 } : {};
   const panels = [
-    residualPanel(u, "Predicted Mean", { edges: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], levels: null }, shift),
+    residualPanel(u, "Predicted Mean", { edges: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], levels: null }, shift, "prediction"),
     residualPanel(u, "age", { edges: [18, 22, 26, 30, 35, 40, 47, 55, 63, 72, 85], levels: null }, shift),
     residualPanel(u, "group", { edges: null, levels: ["A", "B", "C", "D"] }, {}),
   ];

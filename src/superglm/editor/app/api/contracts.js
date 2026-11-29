@@ -517,10 +517,11 @@
  * @property {string|null} [in_force]
  */
 /**
- * One panel of Residuals by input: the predicted Mean's bins or an input's, by `edges` (a number)
- * or `levels`, with each bin's rows and moments, each moment's null band, and the bins outside
- * it. A band edge is null where the bin has too few rows to have one.
- * @typedef {{name:string, edges?:number[]|null, levels?:string[]|null, n:number[],
+ * One panel of Residuals by input: the predicted Mean's bins (`role` "prediction") or an input's
+ * ("input", as an input may be named "predicted Mean" too), by `edges` (a number) or `levels`,
+ * with each bin's rows and moments, each moment's null band, and the bins outside it. A band edge
+ * is null where the bin has too few rows to have one.
+ * @typedef {{role:'prediction'|'input', name:string, edges?:number[]|null, levels?:string[]|null, n:number[],
  *   mean:Array<number|null>, sd:Array<number|null>, skew:Array<number|null>,
  *   mean_half:Array<number|null>, sd_lower:Array<number|null>, sd_upper:Array<number|null>,
  *   skew_half:Array<number|null>, outside:{mean:number[], sd:number[], skew:number[]}}} ResidualPanel

@@ -518,6 +518,28 @@ def test_levels_that_print_alike_keep_an_identity_each():
         assert dict(zip(grid["y_keys"], counts.tolist(), strict=True)) == sizes
 
 
+def test_an_input_named_predicted_mean_is_told_from_the_predicted_mean():
+    """A GaussianLS with an input named ``predicted Mean`` has two residuals panels of that
+    name: the predicted Mean's bins and the input's levels. Each says its role, so Compare pairs
+    the input with the fit's input. Before, nothing in the body told them apart, and Compare
+    drew the fit's predicted Mean bins on the input's panel."""
+    rng = np.random.default_rng(SEED)
+    n = 400
+    name = "predicted Mean"
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), name: rng.choice(["A", "B"], n)})
+    y = np.sin(2.0 * np.pi * X["x"].to_numpy()) + rng.standard_normal(n)
+    family = GaussianLS()
+    lss = SuperLSS(family, family.location(s("x", k=5), cat(name)), family.scale()).fit(
+        X, y, lambdas={"location:x#wiggle": LAMBDA}
+    )
+    body = check_body("check_residuals", lss, _fit_rows(X, y), inputs=["x", name])
+    panels = [(panel["role"], panel["name"]) for panel in body["panels"]]
+    assert panels == [("prediction", name), ("input", "x"), ("input", name)]
+    prediction, _, levelled = body["panels"]
+    assert prediction["levels"] is None and prediction["edges"] is not None
+    assert list(levelled["levels"]) == ["A", "B"] and levelled["edges"] is None
+
+
 # Every body, on any rows.
 
 

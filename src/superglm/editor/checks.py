@@ -694,27 +694,28 @@ _MOMENTS = ("mean", "sd", "skew")
 
 def _residual_binnings(
     fitted: Any, frame: EagerFrame, theta: NDArray, inputs: Sequence[str]
-) -> list[tuple[str, _Binning]]:
-    """The panels of residuals by input over the retained rows, one bin code per row: the
-    predicted Mean's bins where the family names a Mean finite on every row, then each input's,
-    cut as actual over expected cuts them. A Mean the family refuses past float64's range is not
-    finite, and has no panel."""
+) -> list[tuple[str, str, _Binning]]:
+    """The panels of residuals by input over the retained rows, each its role, its name and one
+    bin code per row: the predicted Mean's bins (role ``prediction``) where the family names a
+    Mean finite on every row, then each input's (role ``input``), cut as actual over expected
+    cuts them. An input may be named ``predicted Mean`` too, so the role tells them apart. A
+    Mean the family refuses past float64's range is not finite, and has no panel."""
     family = fitted.family
-    covariates: list[tuple[str, NDArray]] = []
+    covariates: list[tuple[str, str, NDArray]] = []
     if isinstance(family, DefaultPredictionFamily) and not response_spec(family).shape:
         try:
             mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
         except UnrepresentableLawError:
             mean = None
         if mean is not None and np.all(np.isfinite(mean)):
-            covariates.append(("predicted Mean", mean))
+            covariates.append(("prediction", "predicted Mean", mean))
     levelled = _levelled(fitted)
     covariates += [
-        (name, _ae_covariate(frame.column_array(name), name in levelled))
+        ("input", name, _ae_covariate(frame.column_array(name), name in levelled))
         for name in inputs
         if name in frame.columns
     ]
-    return [(name, _binning(values, RESIDUAL_BINS)) for name, values in covariates]
+    return [(role, name, _binning(values, RESIDUAL_BINS)) for role, name, values in covariates]
 
 
 def _bin_moments(z: NDArray, codes: NDArray[np.intp], width: int) -> tuple[NDArray, ...]:
@@ -765,19 +766,19 @@ def _residuals_body(
         raise CheckUnavailable(_NO_INPUT.format(label=_LABELS["check_residuals"]))
     found = level()
     read = []
-    for name, binning in binnings:
+    for role, name, binning in binnings:
         moments = _bin_moments(sample.quantile, binning.codes[sample.rows], binning.n_groups)
-        read.append((name, binning, *(values.ravel() for values in moments)))
+        read.append((role, name, binning, *(values.ravel() for values in moments)))
     # Each bin reads its mean from one row, and its SD and skewness from MOMENT_MIN_ROWS.
     cells = sum(
         int(np.count_nonzero(n >= 1) + 2 * np.count_nonzero(n >= MOMENT_MIN_ROWS))
-        for _, _, n, *_ in read
+        for _, _, _, n, *_ in read
     )
     cut, log = found.band_level()
     if cut is None:
         cut, log = CHECK_ALPHA / (2.0 * max(cells, 1)), False
     panels, counts = [], dict.fromkeys(_MOMENTS, 0)
-    for name, binning, n, mean, sd, skew in read:
+    for role, name, binning, n, mean, sd, skew in read:
         band = normal_moment_bands(n, cut=cut, log=log)
         few = n < MOMENT_MIN_ROWS
         sd_lower, sd_upper = (
@@ -793,6 +794,7 @@ def _residuals_body(
             counts[moment] += len(outside[moment])
         panels.append(
             {
+                "role": role,
                 "name": name,
                 "edges": binning.edges,
                 "levels": binning.levels,
@@ -1830,7 +1832,7 @@ def _replicates(
     binnings: list[_Binning] = []
     with contextlib.suppress(ValueError):
         found = _residual_binnings(fitted, split.retained, split.residuals.theta, inputs)
-        binnings = [binning for _, binning in found]
+        binnings = [binning for _, _, binning in found]
     if responses is None:
         draws = _draws(fitted, n_draws, seed)
         count, blocks = draws.n_draws, _simulated_responses(split, draws, seed)
