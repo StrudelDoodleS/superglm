@@ -439,12 +439,19 @@ test("another window's choice is followed through the storage event on its key a
   const listeners = new Map();
   const target = { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };
   const heard = [];
-  const stop = followGraphChoice(target, (value) => heard.push(value));
+  const storage = memoryStorage();
+  const stop = followGraphChoice(target, (value) => heard.push(value), storage);
+  // Another window's write, as the browser delivers it: storage holds the value, then the event comes.
+  const write = (key, newValue) => {
+    if (key === null) storage.items.clear();
+    else storage.items.set(key, newValue);
+    listeners.get("storage")({ key, newValue });
+  };
   const value = { version: 1, hidden: ["check_qq"], added: [] };
-  listeners.get("storage")({ key: GRAPH_CHOICE_KEY, newValue: JSON.stringify(value) });
-  listeners.get("storage")({ key: "superglm.editor.settings", newValue: "{}" });
-  listeners.get("storage")({ key: GRAPH_CHOICE_KEY, newValue: "{" });
-  listeners.get("storage")({ key: null, newValue: null });
+  write(GRAPH_CHOICE_KEY, JSON.stringify(value));
+  write("superglm.editor.settings", "{}");
+  write(GRAPH_CHOICE_KEY, "{");
+  write(null, null);
   assert.deepEqual(heard, [value, null, null]);
   assert.deepEqual(chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "load", value: heard[0] }).hidden, ["check_qq"]);
   stop();
@@ -499,6 +506,43 @@ test("two windows whose storage events come late settle on the last choice, with
   for (const { name, store } of windows) assert.deepEqual(store.getState().view.graphChoice.hidden, ["check_qq", "check_pit"], name);
   assert.deepEqual(JSON.parse(items.get(GRAPH_CHOICE_KEY)).hidden, ["check_qq", "check_pit"]);
   assert.equal(assess.store.getState().view.graphChoice.origin, "stored");
+});
+
+test("two windows that each change the choice before hearing the other settle on the last one written", () => {
+  // One storage between two windows, each following the other through followGraphChoice; a write
+  // queues a storage event carrying the value written for the other window alone, delivered first
+  // in, first out, after both windows have changed the choice.
+  const items = new Map();
+  const queue = [];
+  const windows = ["opener", "assess"].map((name) => {
+    const listeners = new Map();
+    const target = { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };
+    return { name, listeners, target, store: createEditorStore(createInitialEditorState(snapshot())) };
+  });
+  const storage = { getItem: (key) => (items.has(key) ? items.get(key) : null) };
+  for (const self of windows) {
+    const other = windows.find((each) => each !== self);
+    const writer = {
+      getItem: storage.getItem,
+      setItem: (key, newValue) => {
+        items.set(key, newValue);
+        queue.push(() => other.listeners.get("storage")({ key, newValue }));
+      },
+    };
+    self.store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice, writer));
+    followGraphChoice(self.target, (value) => self.store.update((state) => withGraphChoice(state, { type: "load", value })), storage);
+  }
+  const [opener, assess] = windows;
+  opener.store.update((state) => withGraphChoice(state, { type: "remove", key: "check_qq" }));
+  assess.store.update((state) => withGraphChoice(state, { type: "remove", key: "check_pit" }));
+  let delivered = 0;
+  while (queue.length > 0 && delivered < 50) {
+    queue.shift()();
+    delivered += 1;
+  }
+  assert.equal(queue.length, 0, "the storage events stop");
+  assert.deepEqual(JSON.parse(items.get(GRAPH_CHOICE_KEY)).hidden, ["check_pit"]);
+  for (const { name, store } of windows) assert.deepEqual(store.getState().view.graphChoice.hidden, ["check_pit"], name);
 });
 
 /** Every editor module's source, by its path under app/. */

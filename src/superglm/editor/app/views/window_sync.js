@@ -42,18 +42,30 @@ export function readAssessWindow(search) {
 
 /**
  * Follow the graph choice another window keeps: `onLoad` hears the value this browser's storage
- * now holds under the choice's key, each time another window writes it (the `storage` event,
- * which the window that wrote it does not hear). Returns the unbinding.
+ * (localStorage when omitted) now holds under the choice's key, each time another window writes
+ * it (the `storage` event, which the window that wrote it does not hear). The value is read when
+ * the event arrives, not taken from it: an event can arrive after this window or a third has
+ * written a later choice, and storage holds the last one written, so every window settles on it.
+ * Returns the unbinding.
  * @param {Pick<Window, 'addEventListener'|'removeEventListener'>} target
  * @param {(value: unknown) => unknown} onLoad
+ * @param {Pick<Storage, 'getItem'>} [storage]
  * @returns {() => void}
  */
-export function followGraphChoice(target, onLoad) {
+export function followGraphChoice(target, onLoad, storage) {
   /** @param {Event} event */
   const onStorage = (event) => {
     const { key, newValue } = /** @type {StorageEvent} */ (event);
     // A null key is storage cleared, which takes the choice back to the defaults.
-    if (key === GRAPH_CHOICE_KEY || key === null) onLoad(parseStoredChoice(newValue));
+    if (key !== GRAPH_CHOICE_KEY && key !== null) return;
+    /** @type {string|null} */
+    let text = newValue;
+    try {
+      text = (storage ?? localStorage).getItem(GRAPH_CHOICE_KEY);
+    } catch {
+      // Storage that cannot be read now leaves the event's value.
+    }
+    onLoad(parseStoredChoice(text));
   };
   target.addEventListener("storage", onStorage);
   return () => target.removeEventListener("storage", onStorage);
