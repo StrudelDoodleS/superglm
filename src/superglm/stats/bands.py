@@ -1021,9 +1021,24 @@ def binomial_cell_level(
 
 #: Rows a cell needs for its skewness band: D'Agostino's transform is stated from 8 rows.
 MOMENT_MIN_ROWS = 8
-#: Terms of the incomplete gamma's series or continued fraction at most. Below float64's range,
-#: where they are read, each term is a small fraction of the one before.
+#: Terms of the incomplete gamma's series or continued fraction at most. Where they are read,
+#: below float64's range and outside the uniform expansion's region, each series term is at most
+#: 0.3 of the one before, so the series ends within 31 terms, and the fraction within 6
+#: (measured); one that has not converged by this many raises.
 _GAMMA_TERMS = 200
+#: Where the incomplete gamma's deep tails are read by the uniform expansion, and the terms of
+#: its series in ``eta``: from shape 12 for ``0.3 <= t / a <= 2.35``, where ``|eta|`` is at most
+#: about 1, Gil, Segura and Temme's (2012, section 2.5 and figure 2.1) region, in which they give
+#: 25 terms for float64 accuracy.
+_UNIFORM_FROM = 12.0
+_UNIFORM_RATIOS = (0.3, 2.35)
+_UNIFORM_TERMS = 25
+#: The least shape at which the series' and the fraction's prefix is read in the ``Gamma*``
+#: form, and the first five coefficients of Stirling's series ``log Gamma*(a) = sum_k B_2k /
+#: (2k (2k - 1) a^(2k - 1))`` (DLMF 5.11.1), whose first omitted term is below ``1e-24`` there.
+#: Below it the plain form's terms in a deep tail are at most 3 times the tail's log (measured).
+_PREFIX_FROM = 100.0
+_STIRLING = (1 / 12, -1 / 360, 1 / 1260, -1 / 1680, 1 / 1188)
 #: Bisection steps of a chi-square edge in logs: 80 halvings narrow a bracket of ``log q`` a
 #: million wide below ``1e-18``.
 _EDGE_STEPS = 80
@@ -1082,12 +1097,16 @@ def _dagostino(n: NDArray[np.float64]) -> tuple[NDArray, NDArray, NDArray]:
 
 
 def _log_gamma_series(a: NDArray, t: NDArray) -> NDArray[np.float64]:
-    """``log P(a, t)``, the regularised lower incomplete gamma, by its series ``t^a e^-t /
-    Gamma(a) sum_j t^j / (a (a + 1) ... (a + j))`` (DLMF 8.7.1; Press et al., *Numerical
-    Recipes*, section 6.2), for ``t`` below ``a``, where each term falls by ``t / (a + j)``."""
-    import scipy.linalg
-    from scipy import special
+    """``log P(a, t)`` less its prefix ``log(t^a e^-t / Gamma(a))``: the log of the regularised
+    lower incomplete gamma's series ``sum_j t^j / (a (a + 1) ... (a + j))`` (DLMF 8.7.1; Press et
+    al., *Numerical Recipes*, section 6.2), for ``t`` below ``a``, where each term falls by ``t /
+    (a + j)``.
 
+    Raises
+    ------
+    FloatingPointError
+        If the series has not converged within ``_GAMMA_TERMS`` terms.
+    """
     term = 1.0 / a
     total = term.copy()
     live = np.arange(a.size)
@@ -1097,18 +1116,25 @@ def _log_gamma_series(a: NDArray, t: NDArray) -> NDArray[np.float64]:
         live = live[term[live] > _EPS * total[live]]
         if not live.size:
             break
-    with np.errstate(divide="ignore"):
-        return a * np.log(t) - t - special.gammaln(a) + np.log(total)
+    else:
+        raise FloatingPointError(
+            f"log P(a, t): the series did not converge in {_GAMMA_TERMS} terms at "
+            f"a={a[live[0]]!r}, t={t[live[0]]!r}"
+        )
+    return np.log(total)
 
 
 def _log_gamma_fraction(a: NDArray, t: NDArray) -> NDArray[np.float64]:
-    """``log Q(a, t)``, the regularised upper incomplete gamma, by Legendre's continued fraction
-    ``t^a e^-t / Gamma(a) / (t + 1 - a - 1 (1 - a) / (t + 3 - a - 2 (2 - a) / ...))`` (DLMF
-    8.9.2), by the modified Lentz method as *Numerical Recipes* (section 6.2) evaluates it, for
-    ``t`` above ``a``, where it converges within a few terms."""
-    import scipy.linalg
-    from scipy import special
+    """``log Q(a, t)`` less its prefix ``log(t^a e^-t / Gamma(a))``: the log of the regularised
+    upper incomplete gamma's continued fraction, Legendre's ``1 / (t + 1 - a - 1 (1 - a) / (t + 3
+    - a - 2 (2 - a) / ...))`` (DLMF 8.9.2), by the modified Lentz method as *Numerical Recipes*
+    (section 6.2) evaluates it, for ``t`` above ``a``, where it converges within a few terms.
 
+    Raises
+    ------
+    FloatingPointError
+        If the fraction has not converged within ``_GAMMA_TERMS`` terms.
+    """
     floor = _LEAST_NORMAL / _EPS
     b = t + 1.0 - a
     c = np.full(a.shape, 1.0 / floor)
@@ -1127,14 +1153,135 @@ def _log_gamma_fraction(a: NDArray, t: NDArray) -> NDArray[np.float64]:
         live = live[np.abs(step - 1.0) > _EPS]
         if not live.size:
             break
-    return a * np.log(t) - t - special.gammaln(a) + np.log(h)
+    else:
+        raise FloatingPointError(
+            f"log Q(a, t): the continued fraction did not converge in {_GAMMA_TERMS} terms at "
+            f"a={a[live[0]]!r}, t={t[live[0]]!r}"
+        )
+    return np.log(h)
+
+
+def _log_gamma_prefix(a: NDArray, t: NDArray) -> NDArray[np.float64]:
+    """``log(t^a e^-t / Gamma(a))``, the series' and the fraction's prefix. From shape
+    ``_PREFIX_FROM`` it is ``log(a / (2 pi)) / 2 - a eta^2 / 2 - log Gamma*(a)`` (Gil, Segura
+    and Temme 2012, eq. 2.4), with ``a eta^2 / 2 = _gamma_exponent(a, t)`` and ``log Gamma*(a)``
+    by ``_STIRLING``: the plain form's terms are near ``a log a`` there, and their cancellation
+    to the tail's log loses about ``u a log a``."""
+    import scipy.linalg
+    from scipy import special
+
+    large = a >= _PREFIX_FROM
+    if np.all(large):
+        inverse = 1.0 / a
+        square = inverse * inverse
+        stirling = np.full(a.shape, _STIRLING[-1])
+        for coefficient in reversed(_STIRLING[:-1]):
+            stirling = stirling * square + coefficient
+        return 0.5 * np.log(a / (2.0 * np.pi)) - _gamma_exponent(a, t) - stirling * inverse
+    with np.errstate(divide="ignore"):
+        out = a * np.log(t) - t - special.gammaln(a)
+    if np.any(large):
+        out[large] = _log_gamma_prefix(a[large], t[large])
+    return out
+
+
+@functools.cache
+def _uniform_coefficients() -> NDArray[np.float64]:
+    """``d_0, ..., d_(N+1)`` at ``N = _UNIFORM_TERMS``, the coefficients of ``eta / (lambda - 1)
+    = sum_n d_n eta^n`` (Gil, Segura and Temme 2012, eq. 2.36), ``eta`` as in
+    ``_gamma_exponent``.
+
+    With ``lambda - 1 = sum_n alpha_n eta^n`` (DLMF 8.12.13), ``d_0 = 1``, ``d_1 = -1/3`` and
+    ``d_n = (n + 1) alpha_(n+1)`` from ``n = 2`` (DLMF 8.12.12, whose ``d_(0,n)`` is ``d_(n+1)``
+    here). ``(lambda - 1) d lambda / d eta = eta lambda`` (DLMF 8.12.2) gives the ``alpha_n`` term
+    by term from ``alpha_1 = 1``: ``(n + 1) alpha_n = alpha_(n-1) - sum_(i=2)^(n-1) (n + 1 - i)
+    alpha_i alpha_(n+1-i)``.
+    """
+    alpha = [0.0, 1.0]
+    for n in range(2, _UNIFORM_TERMS + 3):
+        rest = sum((n + 1 - i) * alpha[i] * alpha[n + 1 - i] for i in range(2, n))
+        alpha.append((alpha[n - 1] - rest) / (n + 1))
+    return np.array(
+        [1.0, -1.0 / 3.0] + [(n + 1) * alpha[n + 1] for n in range(2, _UNIFORM_TERMS + 2)]
+    )
+
+
+def _gamma_exponent(a: NDArray, t: NDArray) -> NDArray[np.float64]:
+    """``a (lambda - 1 - log lambda)`` at ``lambda = t / a``, which is ``a eta^2 / 2`` (DLMF
+    8.12.1): Loader's deviance ``_deviance(a, t)`` near ``t = a``, where the direct form
+    cancels, and ``a (sigma - log lambda)``, ``sigma = (t - a) / a``, away from it. There ``log
+    lambda`` is ``log1p(sigma)`` from ``lambda = 1/2``, and below it ``log(t / a)``, or ``log t -
+    log a`` where ``t / a`` is not a normal float, so ``lambda`` keeps its digits; each form is
+    within a few roundings of exact."""
+    sigma = (t - a) / a
+    ratio = t / a
+    with np.errstate(divide="ignore", invalid="ignore"):
+        below = np.where(ratio >= _LEAST_NORMAL, np.log(ratio), np.log(t) - np.log(a))
+        out = a * (sigma - np.where(sigma >= -0.5, np.log1p(sigma), below))
+    near = np.abs(t - a) < 0.1 * (t + a)
+    if np.any(near):
+        out[near] = _deviance(a[near], t[near], np.log(t[near]))
+    return out
+
+
+def _log_gamma_uniform(
+    a: NDArray, t: NDArray, exponent: NDArray, upper: bool
+) -> NDArray[np.float64]:
+    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, by Temme's uniform expansion, for
+    ``a`` and ``t / a`` in its region (``_UNIFORM_FROM``), with ``exponent = _gamma_exponent(a,
+    t)``.
+
+    ``Q = erfc(eta sqrt(a / 2)) / 2 + e^(-a eta^2 / 2) S_a(eta) / sqrt(2 pi a)`` and ``P =
+    erfc(-eta sqrt(a / 2)) / 2 - e^(-a eta^2 / 2) S_a(eta) / sqrt(2 pi a)`` (DLMF 8.12.3-8.12.7;
+    Temme 1979), so with ``erfcx`` carrying ``erfc``'s exponent, ``log Q = -a eta^2 / 2 - log(2 pi
+    a) / 2 + log(sqrt(pi a / 2) erfcx(eta sqrt(a / 2)) + S_a)``, and ``log P`` the same with
+    ``-eta`` and ``-S_a``. ``S_a`` is Gil, Segura and Temme's (2012, section 2.5) series ``sum_n
+    beta_n eta^n / Gamma*(a)``: ``beta_n = (n + 2) beta_(n+2) / a + d_(n+1)`` backward from
+    ``beta_(N+1) = beta_(N+2) = 0``, and ``Gamma*(a) = 1 + beta_1 / a``.
+
+    Below the transition both terms of the sum are positive; above it they differ by a factor
+    of about ``(lambda - 1) / eta``, at most 1.36, so the sum does not cancel.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    eta = np.sign(t - a) * np.sqrt(2.0 * exponent / a)
+    d = _uniform_coefficients()
+    later, last, total = np.zeros(a.shape), np.zeros(a.shape), np.zeros(a.shape)
+    for n in range(_UNIFORM_TERMS, -1, -1):
+        beta = (n + 2) * later / a + d[n + 1]
+        total = total * eta + beta
+        later, last = last, beta
+    # The recursion ends with ``last = beta_0`` and ``later = beta_1``.
+    series = a / (a + later) * total
+    sign = 1.0 if upper else -1.0
+    head = np.sqrt(0.5 * np.pi * a) * special.erfcx(sign * eta * np.sqrt(0.5 * a))
+    return -exponent - 0.5 * np.log(2.0 * np.pi * a) + np.log(head + sign * series)
+
+
+def _log_gamma_tail(a: NDArray, t: NDArray, upper: bool) -> NDArray[np.float64]:
+    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, for a tail below float64's range,
+    by Gil, Segura and Temme's (2012) choice of method: the uniform expansion in its region
+    (``_UNIFORM_FROM``), and the fraction or the series elsewhere. Near ``t = a`` the series
+    needs terms in proportion to ``sqrt(a)``."""
+    low, high = _UNIFORM_RATIOS
+    ratio = t / a
+    uniform = (a >= _UNIFORM_FROM) & (ratio >= low) & (ratio <= high)
+    out = np.empty(a.shape)
+    if np.any(uniform):
+        au, tu = a[uniform], t[uniform]
+        out[uniform] = _log_gamma_uniform(au, tu, _gamma_exponent(au, tu), upper)
+    if np.any(other := ~uniform):
+        form = _log_gamma_fraction if upper else _log_gamma_series
+        out[other] = _log_gamma_prefix(a[other], t[other]) + form(a[other], t[other])
+    return out
 
 
 def _log_chi2_tails(q: ArrayLike, k: ArrayLike) -> tuple[NDArray, NDArray]:
     """``log P(X <= q)`` and ``log P(X >= q)`` for ``X`` chi-square on ``k`` degrees: SciPy's
-    tails, and each below ``_LOG_BELOW`` read again in logs, the lower by its series and the
-    upper by its continued fraction, at ``a = k / 2`` and ``t = q / 2``. A tail that small
-    lies on its own side of the mean, where its form converges."""
+    tails, and each below ``_LOG_BELOW`` read again in logs by ``_log_gamma_tail``, at ``a = k /
+    2`` and ``t = q / 2``. A tail that small lies on its own side of the mean, where its form
+    converges."""
     import scipy.linalg
     from scipy import special
 
@@ -1142,10 +1289,10 @@ def _log_chi2_tails(q: ArrayLike, k: ArrayLike) -> tuple[NDArray, NDArray]:
     a, t = k / 2.0, q / 2.0
 
     def lower(deep: NDArray[np.bool_]) -> NDArray:
-        return _log_gamma_series(a[deep], t[deep])
+        return _log_gamma_tail(a[deep], t[deep], upper=False)
 
     def upper(deep: NDArray[np.bool_]) -> NDArray:
-        return _log_gamma_fraction(a[deep], t[deep])
+        return _log_gamma_tail(a[deep], t[deep], upper=True)
 
     return _logs(special.gammainc(a, t), lower), _logs(special.gammaincc(a, t), upper)
 

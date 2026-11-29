@@ -8,7 +8,7 @@ from math import comb
 
 import numpy as np
 import pytest
-from scipy import special, stats
+from scipy import optimize, special, stats
 
 import superglm.stats.bands as bands
 from superglm.stats.bands import (
@@ -907,3 +907,89 @@ def test_moment_levels_and_sd_edges_below_float64s_range_are_read_in_logs():
     mean = -special.ndtri_exp(-3000.0) / math.sqrt(96.0)
     (mean_level,) = normal_moment_levels([96], [mean], [np.nan], [np.nan], log=True)
     assert mean_level == pytest.approx(-3000.0, rel=1e-12)
+
+
+def _log_gamma_tail_oracle(a: float, t: float, upper: bool) -> float:
+    """``log Q(a, t)`` if ``upper``, else ``log P(a, t)``, at 40 digits by tanh-sinh quadrature,
+    apart from the series, fraction and uniform expansion it checks. ``Gamma(a, t) = t^a e^-t
+    int_1^inf v^(a-1) e^(-t (v - 1)) dv``, and ``gamma(a, t)`` is the same over ``[0, 1]`` with
+    ``e^(t (1 - v))``. On a deep tail's own side of the mean the integrand falls away from ``v =
+    1`` at rate ``|a - 1 - t|`` with curvature ``a``; the breakpoints follow both scales."""
+    with mp.workdps(40):
+        a, t = mp.mpf(a), mp.mpf(t)
+        scales = (1 / max(abs(a - 1 - t), mp.sqrt(a)), 1 / mp.sqrt(a))
+        offsets = sorted({c * s for s in scales for c in (1, 4, 16, 64, 256, 1024)})
+        if upper:
+            points = [mp.mpf(1)] + [1 + o for o in offsets] + [mp.inf]
+            exponent = lambda v: (a - 1) * mp.log(v) - t * (v - 1)  # noqa: E731
+        else:
+            points = [mp.mpf(0)] + [1 - o for o in reversed(offsets) if o < 1] + [mp.mpf(1)]
+            exponent = lambda v: (a - 1) * mp.log(v) + t * (1 - v)  # noqa: E731
+        integral = mp.quad(lambda v: mp.exp(exponent(v)), points)
+        return float(a * mp.log(t) - t - mp.loggamma(a) + mp.log(integral))
+
+
+@pytest.mark.parametrize("upper", [False, True], ids=["lower", "upper"])
+def test_deep_gamma_tails_hold_their_log_from_shape_ten_to_a_hundred_million(upper):
+    """Each incomplete gamma tail at shape ``a`` below float64's range, the chi-square's on
+    ``2a`` degrees, read at ``t / a`` across the transition (``a (lambda - 1 - log lambda)``
+    from 720 to ``3a``), matches the quadrature to 32 ``u`` of its log; measured, at most 3.1.
+    Mutation check: the 200-term series read the lower tail 0.63 low at ``a = 10^8`` and
+    ``4.7e-4`` low at ``10^6``, and the plain prefix ``a log t - t - log Gamma(a)`` put the
+    tails ``5e-12`` and ``1e-11`` off at ``a = 10^4``, past the tolerance, and ``2e-7`` at
+    ``10^8``."""
+    checked = 0
+    for a in (10.0, 100.0, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8):
+        for depth in sorted({720.0, 2000.0, 0.45 * a, 0.55 * a, 3.0 * a}):
+            if depth < 720.0:
+                continue
+            # lambda = e^s solves a (lambda - 1 - log lambda) = depth on the tail's side of 1.
+            gap = lambda s: a * (math.expm1(s) - s) - depth  # noqa: B023, E731
+            bracket = (1e-17, 700.0) if upper else (-700.0, -1e-17)
+            t = a * math.exp(optimize.brentq(gap, *bracket, xtol=1e-300, rtol=1e-15))
+            tails = bands._log_chi2_tails(2.0 * t, 2.0 * a)
+            assert (special.gammaincc if upper else special.gammainc)(a, t) < bands._LOG_BELOW
+            exact = _log_gamma_tail_oracle(a, t, upper)
+            assert tails[int(upper)] == pytest.approx(exact, rel=32 * 2.0**-53, abs=0)
+            checked += 1
+    assert checked >= 30
+
+
+def test_an_sd_at_a_hundred_million_rows_keeps_its_side_of_a_log_cut():
+    """At ``10^8`` rows the SD's deep tails lie within 0.4% of ``t = a``, where the series
+    needs about 5700 terms. Capped at 200 it read the SD 0.997337999298786's log level as
+    -714.220, where the quadrature reads -713.801, and at log cut -714 put that SD outside its
+    band. Now the level matches the quadrature, the SD lies inside, each edge's own tail is the
+    cut, and an SD a part in ``10^7`` either side of the lower edge takes that side. Mutation
+    check: with the 200-term series every one of these fails."""
+    n, sd = 100_000_000, 0.997337999298786
+    k = n - 1.0
+    (level,) = normal_moment_levels([n], [0.0], [sd], [np.nan], log=True)
+    exact = _log_gamma_tail_oracle(k / 2.0, k * sd**2 / 2.0, upper=False)
+    assert exact == pytest.approx(-713.80135662, abs=1e-8)
+    assert level == pytest.approx(exact, rel=32 * 2.0**-53, abs=0)
+    band = normal_moment_bands([n], cut=-714.0, log=True)
+    assert band.sd_lower[0] < sd < band.sd_upper[0]
+    for edge, upper in ((band.sd_lower[0], False), (band.sd_upper[0], True)):
+        # The log tail moves by about 5e5 times the SD's relative change here, so the edge's
+        # bisection and rounding move it by well under 1e-6.
+        assert _log_gamma_tail_oracle(k / 2.0, k * edge**2 / 2.0, upper) == pytest.approx(
+            -714.0, abs=1e-6
+        )
+    near = band.sd_lower[0] * np.array([1.0 - 1e-7, 1.0 + 1e-7])
+    levels = normal_moment_levels([n, n], [0.0, 0.0], near, [np.nan, np.nan], log=True)
+    assert levels[0] < -714.0 < levels[1]
+
+
+def test_an_incomplete_gamma_form_that_has_not_converged_raises(monkeypatch):
+    """The series and the fraction raise rather than return a truncated tail: the series at
+    ``a = 5e7`` within 0.6% of the mean, where it needs thousands of terms, and the fraction
+    when held to two terms. The tails read the first point by the uniform expansion. Mutation
+    check: the 200-term series returned a log tail 0.354 too low there, without a word."""
+    a, t = np.array([5e7]), np.array([5e7 * 0.994])
+    with pytest.raises(FloatingPointError, match="did not converge"):
+        bands._log_gamma_series(a, t)
+    monkeypatch.setattr(bands, "_GAMMA_TERMS", 2)
+    with pytest.raises(FloatingPointError, match="did not converge"):
+        bands._log_gamma_fraction(np.array([50.0]), np.array([400.0]))
+    assert np.isfinite(bands._log_chi2_tails(2.0 * t, 2.0 * a)[0][0])
