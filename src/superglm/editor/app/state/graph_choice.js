@@ -18,7 +18,9 @@
  * into the editor's state, and nothing else writes `view.graphChoice` or `view.picker`.
  */
 
-import { CHECK_REPORTS, INPUT_CHECKS, graphKey, isCheckReport, isInputCheck, parseGraphKey } from "../api/contracts.js";
+import {
+  CHECK_REPORTS, INPUT_CHECKS, graphKey, isAddedGraphKey, isCheckReport, isInputCheck, parseGraphKey
+} from "../api/contracts.js";
 import { defineMachine } from "./machine.js";
 
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
@@ -397,6 +399,17 @@ export function shownGraphs(choice, offered, inputs) {
  */
 export function holdsGraph(choice, key) {
   return isCheckReport(key) ? !choice.hidden.includes(key) : choice.added.some((graph) => keyOf(graph) === key);
+}
+
+/**
+ * Whether the view on screen is a graph's large view, a default's or an added graph's, whose
+ * graph the choice no longer holds (`holdsGraph`): removed here or in another window, it gives
+ * way to the overview.
+ * @param {EditorState} state
+ */
+export function graphViewGone(state) {
+  const view = state.view.activeView;
+  return (isCheckReport(view) || isAddedGraphKey(view)) && !holdsGraph(state.view.graphChoice, view);
 }
 
 /**

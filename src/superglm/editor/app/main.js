@@ -25,7 +25,7 @@ import { shapeButtonState, shapeRangeForSelection } from "./shapes.js";
 import { createEditorActions } from "./state/actions.js";
 import { assessEntry, assessGroups, guideView, openableView, overviewReports, tabOf } from "./state/assess.js";
 import {
-  canAddGraph, holdsGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
+  canAddGraph, graphViewGone, holdsGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
 } from "./state/graph_choice.js";
 import {
   evidenceAt,
@@ -3337,11 +3337,10 @@ store.subscribe(
   (state) => `${state.view.activeView} ${state.view.termView}`,
   () => queueMicrotask(chartFocus.sync)
 );
-// An added graph's view whose graph the choice no longer holds, removed here or in another
-// window, gives way to the overview.
+// A graph's view whose graph the choice no longer holds, removed here or in another window,
+// gives way to the overview.
 store.subscribe(
-  (state) => isAddedGraphKey(state.view.activeView)
-    && !holdsGraph(state.view.graphChoice, state.view.activeView),
+  graphViewGone,
   (gone) => {
     if (gone) void showView("assess");
   }

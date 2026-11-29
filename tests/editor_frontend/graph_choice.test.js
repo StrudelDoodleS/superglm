@@ -19,6 +19,7 @@ import {
   canAddGraph,
   chooseGraph,
   graphLabel,
+  graphViewGone,
   holdsGraph,
   loadGraphChoice,
   movePicker,
@@ -543,6 +544,31 @@ test("two windows that each change the choice before hearing the other settle on
   assert.equal(queue.length, 0, "the storage events stop");
   assert.deepEqual(JSON.parse(items.get(GRAPH_CHOICE_KEY)).hidden, ["check_pit"]);
   for (const { name, store } of windows) assert.deepEqual(store.getState().view.graphChoice.hidden, ["check_pit"], name);
+});
+
+test("a graph removed in the main window takes an Assess window open on it back to the overview", () => {
+  // The Assess window as main.js wires it: its store, its fall-back to the overview, and
+  // followGraphChoice over the storage the main window writes.
+  const listeners = new Map();
+  const target = { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };
+  const storage = memoryStorage();
+  const popup = createEditorStore(patchView(createInitialEditorState(snapshot()), { activeView: "check_qq" }));
+  popup.subscribe(graphViewGone, (gone) => {
+    if (gone) popup.update((state) => patchView(state, { activeView: "assess" }));
+  });
+  followGraphChoice(target, (value) => popup.update((state) => withGraphChoice(state, { type: "load", value })), storage);
+  const main = createEditorStore(createInitialEditorState(snapshot()));
+  main.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice, storage));
+  const remove = (key) => {
+    main.update((state) => withGraphChoice(state, { type: "remove", key }));
+    listeners.get("storage")({ key: GRAPH_CHOICE_KEY, newValue: storage.items.get(GRAPH_CHOICE_KEY) });
+  };
+  // Another graph removed leaves Q-Q's view open; Q-Q removed takes it back to the overview.
+  remove("check_pit");
+  assert.deepEqual([popup.getState().view.activeView, selectVisibleEvidencePanels(popup.getState())], ["check_qq", ["check_qq"]]);
+  remove("check_qq");
+  assert.equal(popup.getState().view.activeView, "assess");
+  assert.equal(selectVisibleEvidencePanels(popup.getState()).includes("check_qq"), false);
 });
 
 /** Every editor module's source, by its path under app/. */
