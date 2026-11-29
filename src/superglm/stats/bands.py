@@ -402,7 +402,8 @@ _U = _EPS / 2.0
 #: Terms of the continued fraction at most. Below the mean it converges within about 80 terms
 #: in float64 (Boost.Math's measurement); below float64's range, within a handful.
 _FRACTION_TERMS = 100
-#: Newton steps of a log band edge at most: measured, at most 8 up to a million order statistics.
+#: Newton steps of a log band edge at most: measured, at most 8 up to a million order statistics,
+#: and 3 for a lower SD edge from ``2e5`` to ``9e15`` degrees.
 _NEWTON_STEPS = 16
 #: Terms of the deviance's series at most: each is below ``1/100`` of the one before.
 _DEVIANCE_TERMS = 16
@@ -1022,9 +1023,9 @@ def binomial_cell_level(
 #: Rows a cell needs for its skewness band: D'Agostino's transform is stated from 8 rows.
 MOMENT_MIN_ROWS = 8
 #: Terms of the incomplete gamma's series or continued fraction at most. Where they are read,
-#: below float64's range and outside the uniform expansion's region, each series term is at most
-#: 0.3 of the one before, so the series ends within 31 terms, and the fraction within 6
-#: (measured); one that has not converged by this many raises.
+#: below float64's range or from shape ``_OWN_LOWER_FROM`` and outside the uniform expansion's
+#: region, each series term is at most 0.3 of the one before, so the series ends within 31 terms,
+#: and the fraction within 6 (measured); one that has not converged by this many raises.
 _GAMMA_TERMS = 200
 #: Where the incomplete gamma's deep tails are read by the uniform expansion, and the terms of
 #: its series in ``eta``: from shape 12 for ``0.3 <= t / a <= 2.35``, where ``|eta|`` is at most
@@ -1042,6 +1043,16 @@ _STIRLING = (1 / 12, -1 / 360, 1 / 1260, -1 / 1680, 1 / 1188)
 #: Bisection steps of a chi-square edge in logs: 80 halvings narrow a bracket of ``log q`` a
 #: million wide below ``1e-18``.
 _EDGE_STEPS = 80
+#: From shape ``_OWN_LOWER_FROM``, more than ``_OWN_LOWER_SDS`` standard deviations below the
+#: mean, the lower incomplete gamma tail is ``_log_gamma_tail``'s, not SciPy's, and from that shape
+#: so is every lower chi-square quantile. Against 40 digits SciPy 1.18's lower tail holds its log
+#: to ``5e-15`` from 4.49 SDs below the mean up, at every shape from ``1e5`` to ``1e12``. Below 4.51
+#: SDs it holds ``1.4e-14`` up to shape ``2e5`` and loses digits from ``2.5e5``: a relative
+#: ``3e-8`` at ``5e5``, 25% at ``5e7`` and about a factor of 100 at ``1e12``, as its quantile does
+#: (measured). ``_log_gamma_tail`` holds within ``3e-13`` across all of it. SciPy's upper tail and
+#: upper quantile hold at every shape.
+_OWN_LOWER_FROM = 1e5
+_OWN_LOWER_SDS = 4.0
 
 
 @dataclass(frozen=True)
@@ -1253,8 +1264,9 @@ def _log_gamma_uniform(
 
 
 def _log_gamma_tail(a: NDArray, t: NDArray, log_t: NDArray, upper: bool) -> NDArray[np.float64]:
-    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, for a tail below float64's range,
-    ``log_t`` the log of ``t``, by Gil, Segura and Temme's (2012) choice of method: the uniform
+    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, for a tail below float64's range or a
+    lower tail below the mean from shape ``_OWN_LOWER_FROM``, ``log_t`` the log of ``t``, by Gil,
+    Segura and Temme's (2012) choice of method: the uniform
     expansion in its region (``_UNIFORM_FROM``), and the fraction or the series elsewhere. Near
     ``t = a`` the series needs terms in proportion to ``sqrt(a)``. At ``t = inf``, past
     float64's range, the upper tail's log is ``-inf``."""
@@ -1278,7 +1290,9 @@ def _log_chi2_tails(
     """``log P(X <= q)`` and ``log P(X >= q)`` for ``X`` chi-square on ``k`` degrees: SciPy's
     tails, and each below ``_LOG_BELOW`` read again in logs by ``_log_gamma_tail``, at ``a = k /
     2`` and ``t = q / 2``. A tail that small lies on its own side of the mean, where its form
-    converges.
+    converges. From shape ``_OWN_LOWER_FROM``, more than ``_OWN_LOWER_SDS`` SDs below the mean,
+    the lower tail is ``_log_gamma_tail``'s at every size, and the upper tail, near 1 there, its
+    complement.
 
     ``log_q``, where given, is ``log q``, and gives ``t`` wherever ``q / 2`` is not a normal
     float, as when ``q`` was formed from an SD whose square leaves float64's range: ``log t =
@@ -1304,16 +1318,52 @@ def _log_chi2_tails(
     def upper(deep: NDArray[np.bool_]) -> NDArray:
         return _log_gamma_tail(a[deep], t[deep], log_t[deep], upper=True)
 
-    below = np.where(t < _LEAST_NORMAL, 0.0, special.gammainc(a, t))
-    return _logs(below, lower), _logs(special.gammaincc(a, t), upper)
+    own = (a >= _OWN_LOWER_FROM) & (t < a - _OWN_LOWER_SDS * np.sqrt(a))
+    scipy_read = ~own
+    lower_read = scipy_read & ~(t < _LEAST_NORMAL)
+    # A lower tail of 0 is read in logs; an upper tail of 1 is not, and is its complement here.
+    below, above = np.zeros(a.shape), np.ones(a.shape)
+    below[lower_read] = special.gammainc(a[lower_read], t[lower_read])
+    above[scipy_read] = special.gammaincc(a[scipy_read], t[scipy_read])
+    log_below, log_above = _logs(below, lower), _logs(above, upper)
+    log_above[own] = np.log(-np.expm1(log_below[own]))
+    return log_below, log_above
+
+
+def _log_chi2_lower_quantile(k: NDArray, log_cut: float) -> NDArray[np.float64]:
+    """``log q`` at which ``_log_chi2_tails``'s lower tail on ``k`` degrees is ``log_cut``, for a
+    cut float64 holds as a normal float, at most 1/2, and ``k / 2`` from ``_OWN_LOWER_FROM``, by
+    Newton's method in ``log q``.
+
+    The log of a chi-square variable has a log-concave density, so its log CDF is concave in
+    ``log q`` (Bagnoli and Bergstrom 2005, theorem 1): each Newton step lands at or below the root,
+    and from there the steps rise to it. The start is Wilson and Hilferty's (1931) cube-root
+    normal approximation, positive at these degrees for every such cut, and the slope is ``d log
+    P / d log t = t^a e^-t / (Gamma(a) P)``, the prefix over the tail. Gil, Segura and Temme
+    (2012, section 3) invert from a close start the same way.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    a, h = k / 2.0, 2.0 / (9.0 * k)
+    s = np.log(k) + 3.0 * np.log1p(special.ndtri_exp(log_cut) * np.sqrt(h) - h)
+    for _ in range(_NEWTON_STEPS):
+        log_t = s - math.log(2.0)
+        log_p = _log_chi2_tails(np.exp(s), k, s)[0]
+        step = (log_cut - log_p) * np.exp(log_p - _log_gamma_prefix(a, np.exp(log_t), log_t))
+        s = s + step
+        if np.all(np.abs(step) <= _EPS * np.abs(s)):
+            break
+    return s
 
 
 def _sd_edges(k: NDArray[np.float64], cut: float, log_cut: float) -> tuple[NDArray, NDArray]:
     """The SD's edges ``sqrt(q / k)``, ``q`` the ``cut`` and ``1 - cut`` quantiles of chi-square
     on each ``k`` degrees and ``log_cut`` the cut's natural log: from SciPy's inverse while the
     cut and ``q`` are normal floats, and otherwise ``exp((log q - log k) / 2)``, ``log q`` found
-    by bisection on ``_log_chi2_tails``, as float64 can hold an edge whose ``q`` it cannot; at
-    cut 0 they are 0 and inf.
+    by bisection on ``_log_chi2_tails``, as float64 can hold an edge whose ``q`` it cannot; at cut
+    0 they are 0 and inf. From shape ``k / 2 = _OWN_LOWER_FROM`` a lower edge at a normal cut is
+    ``_log_chi2_lower_quantile``'s.
 
     Each bracket holds its root. ``P(a, t) <= t^a / Gamma(a + 1)`` puts the lower edge above
     ``t = (cut Gamma(a + 1))^(1 / a)``, and a cut below 1/2 puts it below the median, so below
@@ -1342,10 +1392,15 @@ def _sd_edges(k: NDArray[np.float64], cut: float, log_cut: float) -> tuple[NDArr
     with np.errstate(over="ignore"):
         low = math.log(2.0) + (log_cut + special.gammaln(a + 1.0)) / a
     if cut >= _LOG_BELOW:
-        q = stats.chi2.ppf(cut, k)
+        own = k >= 2.0 * _OWN_LOWER_FROM
+        q = np.zeros(k.shape)
+        q[~own] = stats.chi2.ppf(cut, k[~own])
         lower = np.sqrt(q / k)
-        if np.any(lost := q < _LEAST_NORMAL):
+        if np.any(lost := ~own & (q < _LEAST_NORMAL)):
             lower[lost] = edge(low[lost], np.log(4.0 * k[lost]), 0, lost)
+        if np.any(own):
+            log_q = _log_chi2_lower_quantile(k[own], log_cut)
+            lower[own] = np.exp(0.5 * (log_q - np.log(k[own])))
         return lower, np.sqrt(stats.chi2.isf(cut, k) / k)
     high = math.log(4.0) + np.log(k - log_cut)
     with np.errstate(over="ignore"):
@@ -1374,7 +1429,8 @@ def normal_moment_bands(
     ``normal_moment_levels``, replaces it; a moment then leaves its band exactly when its level
     is below ``cut``. With ``log``, ``cut`` is the cut's natural log, and below twice the least
     normal float each SD edge is found in logs, as is any SD edge whose chi-square quantile
-    float64 cannot hold as a normal float.
+    float64 cannot hold as a normal float, and the lower SD edge from 200,001 rows, where SciPy's
+    chi-square quantile loses digits.
 
     Raises
     ------
@@ -1467,14 +1523,8 @@ def normal_moment_levels(
         # read where it is not, holds every finite SD.
         q = k[read] * sd[read] * sd[read]
         log_q = np.log(k[read]) + 2.0 * np.log(np.abs(sd[read]))
-        if log:
-            below, above = _log_chi2_tails(q, k[read], log_q)
-        else:
-            below, above = special.chdtr(k[read], q), special.chdtrc(k[read], q)
-            if np.any(lost := q < _LOG_BELOW):
-                deep = _log_chi2_tails(q[lost], k[read][lost], log_q[lost])
-                below[lost], above[lost] = np.exp(deep[0]), np.exp(deep[1])
-        spread[read] = np.minimum(below, above)
+        least_sd = np.minimum(*_log_chi2_tails(q, k[read], log_q))
+        spread[read] = least_sd if log else np.exp(least_sd)
         tails.append(spread)
         scale, delta, alpha_d = _dagostino(rows)
         tails.append(normal_tail(-np.abs(delta * np.arcsinh(skew * scale / alpha_d))))

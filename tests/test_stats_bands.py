@@ -1074,3 +1074,43 @@ def test_an_incomplete_gamma_form_that_has_not_converged_raises(monkeypatch):
     with pytest.raises(FloatingPointError, match="did not converge"):
         bands._log_gamma_fraction(np.array([50.0]), np.array([400.0]))
     assert np.isfinite(bands._log_chi2_tails(2.0 * t, 2.0 * a)[0][0])
+
+
+def test_an_sd_keeps_its_side_of_an_ordinary_cut_up_to_a_hundred_million_rows():
+    """At ``10^8`` rows the SD 0.9996463840855315 has the lower tail ``2.8497357477e-7`` by the
+    quadrature, so a band at cut ``2.5e-7`` holds it. From 1,000 to ``10^8`` rows at cuts 0.02,
+    ``2.5e-7`` and ``1e-100``, each SD edge's own tail is the cut, the level at each edge is the
+    quadrature's, and an SD a part in ``10^8`` either side of an edge takes that side in the band
+    and the level, with and without logs. The log tail moves by up to about ``3e5`` times a relative
+    change in the SD here, so an edge and a level a few ``u`` off hold the log within ``1e-8``.
+    Mutation check: with SciPy's lower tail and quantile at every shape, the level read
+    ``2.2182782803e-7`` and put that SD outside its band, and the lower edge's log tail missed the
+    cut ``2.5e-7`` by 0.0064 at ``10^7`` rows and 0.25 at ``10^8``."""
+    n, sd, cut = 100_000_000, 0.9996463840855315, 2.5e-7
+    k = n - 1.0
+    exact = _log_gamma_tail_oracle(k / 2.0, k * sd * sd / 2.0, upper=False)
+    assert math.exp(exact) == pytest.approx(2.8497357477e-7, rel=1e-10)
+    (level,) = normal_moment_levels([n], [0.0], [sd], [np.nan])
+    assert math.log(level) == pytest.approx(exact, rel=0, abs=1e-9)
+    band = normal_moment_bands([n], cut=cut)
+    assert band.sd_lower[0] < sd < band.sd_upper[0]
+    nothing = [np.nan] * 4
+    for n in (1_000, 100_000, 200_001, 1_000_000, 10_000_000, 100_000_000):
+        k = n - 1.0
+        for cut in (0.02, 2.5e-7, 1e-100):
+            for log in (False, True):
+                given = math.log(cut) if log else cut
+                band = normal_moment_bands([n], cut=given, log=log)
+                lower, upper = band.sd_lower[0], band.sd_upper[0]
+                near = np.array([lower, lower, upper, upper]) * (
+                    1.0 + 1e-8 * np.array([-1, 1, -1, 1])
+                )
+                outside = (near < lower) | (near > upper)
+                assert outside.tolist() == [True, False, False, True]
+                levels = normal_moment_levels(np.full(4, n), nothing, near, nothing, log=log)
+                np.testing.assert_array_equal(levels < given, outside)
+            for edge, side in ((lower, False), (upper, True)):
+                exact = _log_gamma_tail_oracle(k / 2.0, k * edge * edge / 2.0, side)
+                assert exact == pytest.approx(math.log(cut), rel=0, abs=1e-8), (n, cut, side)
+                (level,) = normal_moment_levels([n], [np.nan], [edge], [np.nan], log=True)
+                assert level == pytest.approx(exact, rel=0, abs=1e-8), (n, cut, side)
