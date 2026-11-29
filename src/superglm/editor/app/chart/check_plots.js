@@ -1201,7 +1201,10 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
     : rect;
   const cw = (grid.right - grid.left) / Math.max(1, nx);
   const ch = (grid.bottom - grid.top) / Math.max(1, ny);
+  // The gap between cells is at most a quarter of a cell's width or height, so a narrow cell keeps
+  // its colour.
   const gap = box.thumb ? 0.5 : 1;
+  const [gapX, gapY] = [Math.min(gap, cw / 4), Math.min(gap, ch / 4)];
   const parts = emptyParts();
   /** @type {Label[]} */
   const labels = [];
@@ -1218,8 +1221,8 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
     : [[], []];
   for (let i = 0; i < nx; i++) {
     for (let j = 0; j < ny; j++) {
-      const [left, top] = [grid.left + i * cw + gap / 2, grid.bottom - (j + 1) * ch + gap / 2];
-      const [right, bottom] = [left + cw - gap, top + ch - gap];
+      const [left, top] = [grid.left + i * cw + gapX / 2, grid.bottom - (j + 1) * ch + gapY / 2];
+      const [right, bottom] = [left + cw - gapX, top + ch - gapY];
       const z = edited.z[i]?.[j] ?? null;
       const role = mapRole(z, zBand);
       const cell = `M ${n(left)} ${n(top)} H ${n(right)} V ${n(bottom)} H ${n(left)} Z`;

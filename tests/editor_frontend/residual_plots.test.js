@@ -271,6 +271,20 @@ test("the map colours each cell by its z, outlines those outside only under the 
   assert.ok(labels.includes("age") && labels.includes("group"));
 });
 
+test("a thumbnail of a map with 116 levels across colours every cell, none erased by the gap", () => {
+  const levels = Array.from({ length: 116 }, (_, i) => `L${i}`);
+  const body = {
+    ...residualMapBody("calm"), x_edges: null, x_levels: levels, x_keys: levels.map((level) => `str:${level}`),
+    y_edges: null, y_levels: ["A", "B"], y_keys: ["str:A", "str:B"],
+    count: levels.map(() => [30, 30]), mean: levels.map(() => [1, 1]), z: levels.map(() => [5.5, 5.5]),
+    outside_cells: levels.flatMap((_, i) => [[i, 0], [i, 1]]),
+  };
+  const payload = { ...graphPayload("check_residual_map", "calm"), models: { edited: body, original: null } };
+  const cells = rects(layer(checkScene("check_residual_map", payload, THUMB, ON), "map-p4")?.d);
+  assert.equal(cells.length, 232);
+  for (const cell of cells) assert.ok(cell.right > cell.left && cell.bottom > cell.top, JSON.stringify(cell));
+});
+
 test("hovering a map cell reads out that cell", () => {
   const payload = graphPayload("check_residual_map", "calm");
   const body = payload.models.edited;
