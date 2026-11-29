@@ -981,6 +981,87 @@ def test_an_sd_at_a_hundred_million_rows_keeps_its_side_of_a_log_cut():
     assert levels[0] < -714.0 < levels[1]
 
 
+def _log_sd_tail_oracle(n: int, sd: float) -> tuple[float, float]:
+    """The lesser log chi-square tail of ``(n - 1) sd^2`` on ``n - 1`` degrees at 40 digits, and
+    ``log t``, ``t = (n - 1) sd^2 / 2``. mpmath's exponent range holds the square of every float64
+    SD, and a log below float64's range converts to ``-inf``."""
+    with mp.workdps(40):
+        k = mp.mpf(n - 1)
+        t = k * mp.mpf(sd) ** 2 / 2
+        lower = mp.gammainc(k / 2, 0, t, regularized=True)
+        upper = mp.gammainc(k / 2, t, mp.inf, regularized=True)
+        return float(mp.log(min(lower, upper))), float(mp.log(t))
+
+
+def test_an_sd_whose_square_leaves_float64s_range_keeps_its_tail():
+    """At 8 rows an SD of ``1e160`` has a square float64 cannot hold, and an upper tail whose log,
+    about ``-3.5e320``, lies below float64's range: its level is ``-inf``, 0 as a probability. At
+    2 rows an SD of ``1e-200`` has the lower tail ``7.97885e-201``, log ``-460.74281``. Mutation
+    check: with the square formed directly, the first cell read only its mean's tail, ``log 1/2``,
+    and the second read 0, ``-inf`` in logs."""
+    (overflow,) = normal_moment_levels([8], [0.0], [1e160], [0.0], log=True)
+    assert overflow == -math.inf
+    assert normal_moment_levels([8], [0.0], [1e160], [0.0])[0] == 0.0
+    exact, _ = _log_sd_tail_oracle(2, 1e-200)
+    assert exact == pytest.approx(-460.74281, abs=1e-5)
+    (level,) = normal_moment_levels([2], [np.nan], [1e-200], [np.nan], log=True)
+    assert level == pytest.approx(exact, rel=8 * 2.0**-53, abs=0)
+    # The probability is the exponential of its log, which keeps the log's absolute error.
+    (tail,) = normal_moment_levels([2], [np.nan], [1e-200], [np.nan])
+    assert tail == pytest.approx(math.exp(exact), rel=8 * 2.0**-53 * abs(exact), abs=0)
+
+
+@pytest.mark.parametrize("n", [2, 3, 8, 1000])
+def test_every_finite_sd_has_its_tail_from_1e_minus_300_to_1e300(n):
+    """SDs from ``3e-300`` to ``3e300`` a decade apart, the lower tail the lesser below the bulk
+    and the upper above it, and four beside ``sqrt(2^1024 / (n - 1))``, where ``(n - 1) sd^2``
+    overflows while the upper tail's log, about ``-t``, may not: each level's log is mpmath's,
+    and ``-inf`` exactly where mpmath's lies below float64's range. ``log q`` carries an absolute
+    error of a few ``u |log t|``, which a tail's log keeps in proportion, so each is held to ``4 u
+    (1 + |log t|)`` of its own; measured, at most ``0.67``. Mutation check: with the square formed
+    directly every SD up to ``3e-170`` read ``-inf``, ``3e-160`` was a relative ``1.5e-8`` off,
+    and every SD whose square overflows had no tail at all; without the fraction's first
+    convergent past ``t + 1 - a = 2^1022``, the SDs beside the overflow at 3 rows raised."""
+    sds = np.concatenate(
+        [3.0 * 10.0 ** np.arange(-300, 301, 10), [9.5e153, 1.1e154, 1.4e154, 1.9e154]]
+    )
+    nothing = np.full(sds.shape, np.nan)
+    levels = normal_moment_levels(np.full(sds.shape, n), nothing, sds, nothing, log=True)
+    for sd, level in zip(sds, levels, strict=True):
+        exact, log_t = _log_sd_tail_oracle(n, float(sd))
+        if math.isinf(exact):
+            assert level == -math.inf, sd
+        else:
+            assert level == pytest.approx(exact, rel=4 * 2.0**-53 * (1.0 + abs(log_t)), abs=0), sd
+
+
+def test_an_sd_edge_whose_square_float64_cannot_hold_keeps_its_side_of_a_cut():
+    """The bands and the levels agree on each side of an SD edge whose chi-square quantile ``(n -
+    1) edge^2`` lies outside float64's range: at 2 rows and log cut -460 the lower edge, about
+    ``2.1e-200``; at 3 rows and log cut ``-1.2e308`` the upper edge, about ``1.1e154``; and at 2
+    rows and a cut of ``1e-200`` given as a probability the lower edge, about ``1.25e-200``. Each
+    edge's own log tail is the cut, and an SD a part in a million either side of it lies on that
+    side in both. An edge read as ``exp`` of a log keeps about ``u |log q|`` of relative error,
+    which its tail's log keeps in proportion, so the cut is held to ``1e-12``. Mutation check: with
+    the quantile formed before its square root, the two lower edges were 0 and the upper edge
+    inf, and with the square formed directly the cells beside the upper edge had no tail."""
+    for n, cut, log, side in ((2, -460.0, True, 0), (3, -1.2e308, True, 1), (2, 1e-200, False, 0)):
+        band = normal_moment_bands([n], cut=cut, log=log)
+        edge = float((band.sd_lower, band.sd_upper)[side][0])
+        log_cut = cut if log else math.log(cut)
+        with mp.workdps(40):
+            q = (n - 1) * mp.mpf(edge) ** 2
+            assert not np.finfo(np.float64).tiny <= q <= np.finfo(np.float64).max
+            a, t = mp.mpf(n - 1) / 2, q / 2
+            tail = mp.gammainc(a, t, mp.inf) if side else mp.gammainc(a, 0, t)
+            assert float(mp.log(tail / mp.gamma(a))) == pytest.approx(log_cut, rel=1e-12)
+        near = edge * np.array([1.0 - 1e-6, 1.0 + 1e-6])
+        levels = normal_moment_levels([n, n], [np.nan] * 2, near, [np.nan] * 2, log=log)
+        outside = (near < band.sd_lower[0]) | (near > band.sd_upper[0])
+        assert outside.tolist() == ([True, False] if side == 0 else [False, True])
+        np.testing.assert_array_equal(levels < cut, outside)
+
+
 def test_an_incomplete_gamma_form_that_has_not_converged_raises(monkeypatch):
     """The series and the fraction raise rather than return a truncated tail: the series at
     ``a = 5e7`` within 0.6% of the mean, where it needs thousands of terms, and the fraction
