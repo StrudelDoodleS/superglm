@@ -1146,11 +1146,18 @@ def _worm_body(
     with np.errstate(invalid="ignore"):
         flagged = np.any(np.abs(scores) > q_band, axis=1)
     named = [*zip(labels, sizes, strict=True), (_Q_OVERALL, len(ordered))][: len(scores)]
+    # JSON sends an infinite score and a moment not read alike, as null, so each row names its
+    # infinite scores, low or high: a variance of zero's, or a kurtosis past its transform's pole.
     rows_out = [
         {
             "group": str(group),
             "n": n,
             **dict(zip(_Q_COLUMNS, row, strict=True)),
+            "extreme": {
+                column: "low" if score < 0 else "high"
+                for column, score in zip(_Q_COLUMNS, row, strict=True)
+                if np.isinf(score)
+            },
             "flagged": bool(flag),
         }
         for (group, n), row, flag in zip(named, scores, flagged, strict=True)
@@ -1160,8 +1167,6 @@ def _worm_body(
         "panels": panels,
         "q_statistics": rows_out,
         "q_band": q_band,
-        # A row of this many rows whose kurtosis score is null (JSON's -inf) lies past the pole.
-        "kurtosis_min_rows": _KURTOSIS_MIN_ROWS,
         "alpha": CHECK_ALPHA,
         **stated,
         **found.fields(),

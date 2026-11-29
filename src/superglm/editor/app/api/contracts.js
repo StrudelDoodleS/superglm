@@ -549,16 +549,17 @@
  */
 /**
  * A group's Q-statistics (Royston and Wright 2000): each moment's score under its null. A worm
- * body holds a row per panel, in order, then the overall row.
+ * body holds a row per panel, in order, then the overall row. A score is null where its moment
+ * is not read, or where it is infinite, which `extreme` names as low or high: a variance of zero's
+ * is -inf, and so is a kurtosis's past Anscombe and Glynn's pole.
  * @typedef {{group:string, n:number, mean_z:number|null, variance_z:number|null,
- *   skewness_z:number|null, kurtosis_z:number|null, flagged:boolean}} QStatisticsRow
+ *   skewness_z:number|null, kurtosis_z:number|null,
+ *   extreme:Partial<Record<'mean_z'|'variance_z'|'skewness_z'|'kurtosis_z', 'low'|'high'>>,
+ *   flagged:boolean}} QStatisticsRow
  */
 /**
- * Worm plot's body: its input, a panel per group, the Q-statistics and their band on |z|. A
- * kurtosis score is null in a row of fewer than `kurtosis_min_rows` rows, which it is not read
- * from, and in a larger row whose kurtosis lies past Anscombe and Glynn's pole, where it is -inf.
- * @typedef {{input:string, panels:WormPanel[], q_statistics:QStatisticsRow[], q_band:number|null,
- *   kurtosis_min_rows:number}} WormStats
+ * Worm plot's body: its input, a panel per group, the Q-statistics and their band on |z|.
+ * @typedef {{input:string, panels:WormPanel[], q_statistics:QStatisticsRow[], q_band:number|null}} WormStats
  */
 /**
  * What Undo and Redo would take next, edits and structural steps alike; null

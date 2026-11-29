@@ -400,9 +400,9 @@ def test_worm_q_statistics_read_each_moment_through_its_null(calm):
 def test_a_worm_kurtosis_past_the_pole_is_told_from_one_of_too_few_rows():
     """Two-humped residuals (a Gaussian fit that lacks an input worth 4.4 against noise 0.5)
     have a kurtosis past Anscombe and Glynn's pole in every group: the score there is -inf, so
-    the page receives null in a row of at least ``kurtosis_min_rows`` rows, which it reads as
-    extremely low. The row is flagged with every score it can show inside the cut. Before,
-    nothing in the body told that null from one of a group too small to read."""
+    the page receives null, and the row names it extremely low. The row is flagged with every
+    score it can show inside the cut. Before, nothing in the body told that null from one of a
+    group too small to read."""
     rng = np.random.default_rng(SEED)
     n = 3_000
     X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(["a", "b", "c"], n)})
@@ -414,11 +414,38 @@ def test_a_worm_kurtosis_past_the_pole_is_told_from_one_of_too_few_rows():
     )
     body = check_body("check_worm", lss, _fit_rows(X, y), inputs=["x", "g"], graph_inputs=("g",))
     sent = json.loads(json.dumps(checks._json_clean(body)))
-    assert sent["kurtosis_min_rows"] == 20
     shown = ("mean_z", "variance_z", "skewness_z")
     for row in sent["q_statistics"]:
-        assert row["kurtosis_z"] is None and row["n"] >= sent["kurtosis_min_rows"], row
+        assert row["kurtosis_z"] is None and row["extreme"] == {"kurtosis_z": "low"}, row
         assert row["flagged"] and all(abs(row[k]) <= sent["q_band"] for k in shown), row
+
+
+def test_a_worm_group_of_equal_residuals_names_its_variance_extreme():
+    """A Validation group of 20 responses equal to their predicted location has residuals all
+    zero: its variance's score is -inf, and its skewness and kurtosis are not read. JSON sends
+    all three as null; the row names the variance alone extremely low, so the page puts the flag
+    on the variance. Before, the page read the kurtosis's null as extremely low and the
+    variance's as unread."""
+    rng = np.random.default_rng(SEED)
+    n = 300
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(["a", "b", "c"], n)})
+    y = np.sin(2.0 * np.pi * X["x"].to_numpy()) + rng.standard_normal(n)
+    family = GaussianLS()
+    lss = SuperLSS(family, family.location(s("x", k=5), cat("g")), family.scale()).fit(
+        X, y, lambdas={"location:x#wiggle": LAMBDA}
+    )
+    held = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 60), "g": np.repeat(["a", "b", "c"], 20)})
+    location = lss.predict_parameters(held)["location"].to_numpy()
+    held_y = location + rng.standard_normal(60)
+    held_y[:20] = location[:20]
+    body = check_body(
+        "check_worm", lss, _validation(held, held_y), inputs=["x", "g"], graph_inputs=("g",)
+    )
+    still = json.loads(json.dumps(checks._json_clean(body)))["q_statistics"][0]
+    assert still["group"] == "a" and still["n"] == 20 and still["flagged"]
+    assert still["mean_z"] == 0.0
+    assert [still[k] for k in ("variance_z", "skewness_z", "kurtosis_z")] == [None] * 3
+    assert still["extreme"] == {"variance_z": "low"}
 
 
 @pytest.mark.parametrize(("groups", "rows"), [(4, 100), (10, 100), (20, 50)])

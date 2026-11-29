@@ -395,11 +395,22 @@ test("the worm table reads a kurtosis past the pole as extremely low, and one of
   const payload = graphPayload("check_worm", "wrong");
   const [past, few] = payload.models.edited.q_statistics;
   past.kurtosis_z = null; // -inf, which JSON sends as null, in a group of 40 rows
+  past.extreme = { kurtosis_z: "low" };
   few.n = 19;
   few.kurtosis_z = null; // not read below 20 rows
   const texts = checkScene("check_worm", payload, BOX, ON).labels.map((l) => l.text);
   assert.equal(texts.filter((t) => t === "extremely low").length, 1);
   assert.equal(texts.filter((t) => t === "—").length, 1);
+});
+
+test("the worm table puts a variance of zero's score on the variance, the moments it leaves unread a dash", () => {
+  const payload = graphPayload("check_worm", "wrong");
+  const [still] = payload.models.edited.q_statistics;
+  // Twenty equal residuals: the variance's score is -inf, the skewness and kurtosis are not read.
+  Object.assign(still, { n: 20, mean_z: 0, variance_z: null, skewness_z: null, kurtosis_z: null, extreme: { variance_z: "low" } });
+  const labels = checkScene("check_worm", payload, BOX, ON).labels;
+  const row = labels.filter((l) => Math.abs(l.y - labels.find((each) => each.text === still.group && !each.axis).y) < 0.01);
+  assert.deepEqual(row.map((l) => l.text).slice(2), ["0", "extremely low", "—", "—"]);
 });
 
 test("the Residuals card counts the bins its worst moment is read in, not every bin", () => {

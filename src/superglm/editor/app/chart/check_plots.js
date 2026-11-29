@@ -1346,22 +1346,28 @@ function wormPanel(parts, marks, rect, domain, panel, original, input, box, high
   return { upper, lower };
 }
 
+/** @typedef {import('../api/contracts.js').QStatisticsRow} QStatisticsRow */
 /**
- * The Q-statistics table's columns: its heading, and each row's value. A null kurtosis score in a
- * row of enough rows lies past the transform's pole (`WormStats`), and reads as extremely low.
+ * A score's text: its value; "extremely low" or "extremely high" where the row names it
+ * infinite (`extreme`); and a dash where the moment is not read.
+ * @param {QStatisticsRow} row @param {'mean_z'|'variance_z'|'skewness_z'|'kurtosis_z'} column
  */
+const qScore = (row, column) => {
+  const score = row[column];
+  if (finite(score)) return fmt(score);
+  const extreme = row.extreme[column];
+  return extreme ? `extremely ${extreme}` : MISSING_TEXT;
+};
+/** The Q-statistics table's columns: its heading, and each row's value. */
 const Q_COLUMNS = /** @type {const} */ ([
-  ["Group", (/** @type {import('../api/contracts.js').QStatisticsRow} */ row) => readoutName(String(row.group)).slice(0, 18)],
-  ["Rows", (/** @type {import('../api/contracts.js').QStatisticsRow} */ row) => fmtCount(row.n)],
-  ["Mean z", (/** @type {import('../api/contracts.js').QStatisticsRow} */ row) => (finite(row.mean_z) ? fmt(row.mean_z) : MISSING_TEXT)],
-  ["Variance z", (/** @type {import('../api/contracts.js').QStatisticsRow} */ row) => (finite(row.variance_z) ? fmt(row.variance_z) : MISSING_TEXT)],
-  ["Skewness z", (/** @type {import('../api/contracts.js').QStatisticsRow} */ row) => (finite(row.skewness_z) ? fmt(row.skewness_z) : MISSING_TEXT)],
-  ["Kurtosis z", (/** @type {import('../api/contracts.js').QStatisticsRow} */ row, /** @type {WormStats} */ stats) => (
-    finite(row.kurtosis_z) ? fmt(row.kurtosis_z) : row.n >= stats.kurtosis_min_rows ? PAST_POLE_TEXT : MISSING_TEXT
-  )],
+  ["Group", (/** @type {QStatisticsRow} */ row) => readoutName(String(row.group)).slice(0, 18)],
+  ["Rows", (/** @type {QStatisticsRow} */ row) => fmtCount(row.n)],
+  ["Mean z", (/** @type {QStatisticsRow} */ row) => qScore(row, "mean_z")],
+  ["Variance z", (/** @type {QStatisticsRow} */ row) => qScore(row, "variance_z")],
+  ["Skewness z", (/** @type {QStatisticsRow} */ row) => qScore(row, "skewness_z")],
+  ["Kurtosis z", (/** @type {QStatisticsRow} */ row) => qScore(row, "kurtosis_z")],
 ]);
 const MISSING_TEXT = "—";
-const PAST_POLE_TEXT = "extremely low";
 
 /**
  * The worm plot: a detrended Q-Q panel per group of its input, each with its own band, on one
@@ -1435,7 +1441,7 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   // The Q-statistics table, a row per group under a heading row.
   const tableTop = panelsBottom + WORM_TABLE_GAP;
   const colW = (outer.right - outer.left) / Q_COLUMNS.length;
-  const lines = [{ cells: Q_COLUMNS.map(([name]) => name), axis: true }, ...edited.q_statistics.map((row) => ({ cells: Q_COLUMNS.map(([, value]) => value(row, edited)), axis: false }))];
+  const lines = [{ cells: Q_COLUMNS.map(([name]) => name), axis: true }, ...edited.q_statistics.map((row) => ({ cells: Q_COLUMNS.map(([, value]) => value(row)), axis: false }))];
   for (const [r, line] of lines.entries()) {
     const y = tableTop + r * WORM_TABLE_ROW;
     parts.grid.push(hline(outer.left, outer.right, y + 5));

@@ -127,12 +127,12 @@ export function wormBody(name, seed = 13) {
   });
   const q_statistics = [...panels.map((panel) => ({
     group: panel.label, n: panel.n, mean_z: normal(u), variance_z: normal(u), skewness_z: normal(u),
-    kurtosis_z: panel.outside > 0 ? 3.4 : normal(u), flagged: panel.outside > 0,
-  })), { group: "all", n: panels.reduce((t, p) => t + p.n, 0), mean_z: 0.1, variance_z: -0.2, skewness_z: 0.3, kurtosis_z: 0.4, flagged: false }];
+    kurtosis_z: panel.outside > 0 ? 3.4 : normal(u), extreme: {}, flagged: panel.outside > 0,
+  })), { group: "all", n: panels.reduce((t, p) => t + p.n, 0), mean_z: 0.1, variance_z: -0.2, skewness_z: 0.3, kurtosis_z: 0.4, extreme: {}, flagged: false }];
   const outside = panels.reduce((t, p) => t + p.outside, 0);
   return {
     available: true, reason: null, flagged: outside > 0, outside, cells: panels.reduce((t, p) => t + p.n, 0),
-    input: "group", panels, q_statistics, q_band: 2.8, kurtosis_min_rows: 20, level_note: null,
+    input: "group", panels, q_statistics, q_band: 2.8, level_note: null,
   };
 }
 
