@@ -396,3 +396,18 @@ test("every large view but Actual over expected labels its band inside the view,
   // A band too short for the box has none.
   assert.equal(bandLabel(rect, [[0, 80], [40, 80]], [[0, 120], [40, 120]], []), null);
 });
+
+test("a zoomed Q-Q plot labels its band exactly when the band shows", () => {
+  const box = { width: 820, height: 520 };
+  const bandDrawn = (scene) => scene.layers.some((layer) => layer.role === "band" && layer.d !== "");
+  // Zoomed between two of the band's points, the band fills the view's width: it has its label.
+  const between = checkScene("check_qq", FIXTURE.calm.check_qq, box, { compare: false, highlight: false, domain: { x: [2.337, 2.447], y: null } });
+  assert.ok(bandDrawn(between));
+  assert.ok(between.band, "a band across the view is labelled");
+  const { x, y, width, height } = between.band;
+  assert.ok(x >= 0 && y >= 0 && x + width <= between.width && y + height <= between.height, JSON.stringify(between.band));
+  // Zoomed above the band, no band shows, and no label does.
+  const above = checkScene("check_qq", FIXTURE.wrong.check_qq, box, { compare: false, highlight: false, domain: { x: [-1, 1], y: [2, 3] } });
+  assert.equal(bandDrawn(above), false);
+  assert.equal(above.band, undefined, "no label without a band");
+});

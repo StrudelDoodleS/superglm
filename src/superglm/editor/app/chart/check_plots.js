@@ -273,19 +273,26 @@ function edgeAt(edge, x) {
  * The band's label, beside it at the end of the plot where the visible band is widest: above
  * its upper edge or below its lower one at either end, whichever box covers the fewest marks
  * (ties in that order), and inside the band at its widest end where no box fits in the plot.
- * The edges are in px, low x first; a band too short for the box has no label.
+ * The edges are in px; the band is read as drawn, cut at the plot's sides, so a band out of
+ * view, or too short for the box, has no label.
  * @param {Rect} rect @param {Array<[number, number]>} upper @param {Array<[number, number]>} lower
  * @param {Mark[]} marks @returns {BandLabel|null}
  */
 export function bandLabel(rect, upper, lower, marks) {
-  // The points across the plot, sorted by x; their y is clamped to the plot where read.
+  // The edge across the plot, sorted by x and cut where it runs past a side; its y is clamped
+  // to the plot where read.
   /** @param {Array<[number, number]>} edge @returns {Array<[number, number]>} */
   const across = (edge) => {
-    const kept = edge.filter(([x]) => x >= rect.left - 1e-6 && x <= rect.right + 1e-6);
-    return kept.every(([x], i) => i === 0 || x >= kept[i - 1][0]) ? kept : kept.sort((a, b) => a[0] - b[0]);
+    const sorted = edge.every(([x], i) => i === 0 || x >= edge[i - 1][0]) ? edge : [...edge].sort((a, b) => a[0] - b[0]);
+    if (sorted.length === 0) return [];
+    const [first, last] = [sorted[0][0], sorted[sorted.length - 1][0]];
+    /** @type {(x: number) => Array<[number, number]>} */
+    const cut = (x) => (first <= x && x <= last ? [[x, edgeAt(sorted, x)]] : []);
+    return [...cut(rect.left), ...sorted.filter(([x]) => x > rect.left && x < rect.right), ...cut(rect.right)];
   };
   const [top, foot] = [across(upper), across(lower)];
   if (top.length === 0 || foot.length === 0) return null;
+  if (clipPolygon([...top, ...[...foot].reverse()], rect).length === 0) return null;
   const { height, gap, inset } = BAND_BOX;
   const width = bandWidth(BAND_TEXT);
   /** @param {Array<[number, number]>} edge @param {number} x */
