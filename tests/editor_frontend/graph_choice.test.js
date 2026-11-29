@@ -9,6 +9,7 @@ import { createEditorActions } from "../../src/superglm/editor/app/state/actions
 import { assessEntry, assessGroups, openableView, tabOf } from "../../src/superglm/editor/app/state/assess.js";
 import {
   ADDED_GRAPH,
+  CHOICE_ORIGIN,
   CLOSED_PICKER,
   DEFAULT_GRAPH,
   DEFAULT_GRAPH_CHOICE,
@@ -238,7 +239,9 @@ test("storage that throws, a bad version or an unknown kind loads the defaults, 
       { kind: MAP, inputs: ["age", "power"] }, { kind: WORM, inputs: ["region"] }, null, "x", { kind: MAP, inputs: ["age", 3] }],
   };
   const choice = loadGraphChoice(memoryStorage({ [GRAPH_CHOICE_KEY]: JSON.stringify(stored) }));
-  assert.deepEqual(choice, { version: 1, hidden: ["check_qq"], added: [{ kind: MAP, inputs: ["age", "power"] }, { kind: WORM, inputs: ["region"] }] });
+  assert.deepEqual(choice, {
+    version: 1, hidden: ["check_qq"], added: [{ kind: MAP, inputs: ["age", "power"] }, { kind: WORM, inputs: ["region"] }], origin: "stored",
+  });
 });
 
 test("the choice is kept in this browser, written only when it changes, and blocked storage never throws", () => {
@@ -247,7 +250,7 @@ test("the choice is kept in this browser, written only when it changes, and bloc
   saveGraphChoice(choice, storage);
   saveGraphChoice(chooseGraph(choice, { type: "restore" }), storage);
   assert.deepEqual(storage.writes, [GRAPH_CHOICE_KEY]);
-  assert.deepEqual(loadGraphChoice(storage), choice);
+  assert.deepEqual(loadGraphChoice(storage), { ...choice, origin: "stored" });
   assert.doesNotThrow(() => saveGraphChoice(choice, memoryStorage({}, { fail: true })));
   // A load of what is already held moves nothing.
   assert.equal(chooseGraph(choice, { type: "load", value: JSON.parse(storage.items.get(GRAPH_CHOICE_KEY)) }), choice);
@@ -446,6 +449,56 @@ test("another window's choice is followed through the storage event on its key a
   assert.deepEqual(chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "load", value: heard[0] }).hidden, ["check_qq"]);
   stop();
   assert.equal(listeners.has("storage"), false);
+});
+
+test("the choice's origin table: a load's choice is from storage, every other move's made here", () => {
+  assert.deepEqual([...CHOICE_ORIGIN.states], ["stored", "local"]);
+  const into = { stored: () => DEFAULT_GRAPH_CHOICE, local: () => added(DEFAULT_GRAPH_CHOICE, MAP, ["age", "power"]) };
+  const send = {
+    load: (choice) => chooseGraph(choice, { type: "load", value: { version: 1, hidden: ["check_pit"], added: [] } }),
+    change: (choice) => chooseGraph(choice, { type: "remove", key: "check_qq" }),
+  };
+  for (const state of CHOICE_ORIGIN.states) {
+    for (const event of CHOICE_ORIGIN.events) {
+      assert.equal(send[event](into[state]()).origin, CHOICE_ORIGIN.next(state, event), `${state} --${event}-->`);
+    }
+  }
+  const storage = memoryStorage();
+  saveGraphChoice(send.load(DEFAULT_GRAPH_CHOICE), storage);
+  assert.deepEqual(storage.writes, []);
+});
+
+test("two windows whose storage events come late settle on the last choice, with nothing echoed", () => {
+  // One storage between two windows, each with the editor's store and its subscription; a write
+  // queues a storage event for the other window alone, delivered first in, first out.
+  const items = new Map();
+  const writes = [];
+  const queue = [];
+  const windows = ["opener", "assess"].map((name) => ({ name, store: createEditorStore(createInitialEditorState(snapshot())) }));
+  for (const self of windows) {
+    const other = windows.find((each) => each !== self);
+    const storage = {
+      getItem: (key) => (items.has(key) ? items.get(key) : null),
+      setItem: (key, value) => {
+        writes.push(self.name);
+        items.set(key, value);
+        queue.push(() => other.store.update((state) => withGraphChoice(state, { type: "load", value: JSON.parse(value) })));
+      },
+    };
+    self.store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice, storage));
+  }
+  const [opener, assess] = windows;
+  for (const key of ["check_qq", "check_pit"]) opener.store.update((state) => withGraphChoice(state, { type: "remove", key }));
+  let delivered = 0;
+  while (queue.length > 0 && delivered < 50) {
+    queue.shift()();
+    delivered += 1;
+  }
+  assert.equal(queue.length, 0, "the storage events stop");
+  assert.deepEqual(writes, ["opener", "opener"]);
+  for (const { name, store } of windows) assert.deepEqual(store.getState().view.graphChoice.hidden, ["check_qq", "check_pit"], name);
+  assert.deepEqual(JSON.parse(items.get(GRAPH_CHOICE_KEY)).hidden, ["check_qq", "check_pit"]);
+  assert.equal(assess.store.getState().view.graphChoice.origin, "stored");
 });
 
 /** Every editor module's source, by its path under app/. */

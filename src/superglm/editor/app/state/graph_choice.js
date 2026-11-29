@@ -3,14 +3,17 @@
  * The graphs Assess shows, as the analyst chose them: the catalogue of every graph, the choice
  * kept in this browser beside the Settings, and the choice panel below the overview's cards.
  *
- * The choice is one versioned object, `{version: 1, hidden, added}`. A default graph shows
+ * The choice is one versioned object, `{version: 1, hidden, added}`, tagged with its origin: a
+ * change made here, which is kept in storage, or one read from storage, which is not written back,
+ * so a window that follows another's change never sends it back. A default graph shows
  * unless hidden, so a default a later page adds appears for everyone; an added graph is a kind
  * and its inputs, kept in the order added. An added graph whose inputs the model lacks is kept
  * and not shown. Storage that is blocked, or holds what this page cannot read, never stops the
  * page: a read keeps what it can, and a change lasts for the page.
  *
- * Three lifecycles live here, each with its one writer: a default graph's (`DEFAULT_GRAPH`) and
- * an added graph's (`ADDED_GRAPH`), moved by `chooseGraph`, and the choice panel's
+ * Four lifecycles live here, each with its one writer: a default graph's (`DEFAULT_GRAPH`), an
+ * added graph's (`ADDED_GRAPH`) and the choice's origin (`CHOICE_ORIGIN`), moved by
+ * `chooseGraph`, and the choice panel's
  * (`GRAPH_PICKER`), moved by `movePicker`. `withGraphChoice` and `withPicker` put their moves
  * into the editor's state, and nothing else writes `view.graphChoice` or `view.picker`.
  */
@@ -33,7 +36,12 @@ import { defineMachine } from "./machine.js";
  *   line: string, hint: string, icon: string, axes: readonly string[]}} GraphKindEntry
  */
 /** @typedef {{kind: InputCheck, inputs: readonly string[]}} AddedGraph */
-/** @typedef {Readonly<{version: 1, hidden: readonly CheckReport[], added: readonly Readonly<AddedGraph>[]}>} GraphChoice */
+/** @typedef {'local'|'stored'} ChoiceOrigin */
+/**
+ * The choice: the defaults it hides and the graphs it adds, and its origin (`CHOICE_ORIGIN`).
+ * @typedef {Readonly<{version: 1, hidden: readonly CheckReport[], added: readonly Readonly<AddedGraph>[],
+ *   origin: ChoiceOrigin}>} GraphChoice
+ */
 /**
  * How the choice moves: show a graph again or add one; remove one; restore every hidden
  * default; point an added graph at other inputs, in its place; or take what storage holds.
@@ -192,8 +200,20 @@ export const GRAPH_PICKER = defineMachine({
   },
 });
 
+/**
+ * Where the choice came from: storage, as it starts, where a load takes it, or a change made in
+ * this window. Only a change made here is kept in storage.
+ */
+export const CHOICE_ORIGIN = defineMachine({
+  name: "graph choice origin",
+  initial: "stored",
+  moves: { stored: { load: "stored", change: "local" }, local: { load: "stored", change: "local" } },
+});
+
 /** @type {GraphChoice} */
-export const DEFAULT_GRAPH_CHOICE = Object.freeze({ version: 1, hidden: Object.freeze([]), added: Object.freeze([]) });
+export const DEFAULT_GRAPH_CHOICE = Object.freeze({
+  version: 1, hidden: Object.freeze([]), added: Object.freeze([]), origin: CHOICE_ORIGIN.initial,
+});
 
 /** @type {Picker} */
 export const CLOSED_PICKER = Object.freeze({ state: "closed", kind: null, picked: Object.freeze([]) });
@@ -218,20 +238,22 @@ function readsInputs(kind, inputs) {
 
 /**
  * @param {readonly CheckReport[]} hidden @param {readonly Readonly<AddedGraph>[]} added
+ * @param {ChoiceOrigin} origin
  * @returns {GraphChoice}
  */
-const choiceOf = (hidden, added) => Object.freeze({
+const choiceOf = (hidden, added, origin) => Object.freeze({
   version: /** @type {1} */ (1),
   hidden: Object.freeze([...hidden]),
   added: Object.freeze(added.map((graph) => Object.freeze({ kind: graph.kind, inputs: Object.freeze([...graph.inputs]) }))),
+  origin,
 });
 
 /** @param {Readonly<AddedGraph>} graph @returns {GraphKey} */
 const keyOf = (graph) => graphKey(graph.kind, graph.inputs);
 
 /**
- * The choice a stored value holds: the defaults for anything not a version 1 choice, and of
- * one, each hidden default and added graph this page knows, once each, in order.
+ * The choice a stored value holds, its origin storage: the defaults for anything not a version 1
+ * choice, and of one, each hidden default and added graph this page knows, once each, in order.
  * @param {unknown} value @returns {GraphChoice}
  */
 export function normaliseGraphChoice(value) {
@@ -251,7 +273,7 @@ export function normaliseGraphChoice(value) {
     seen.add(key);
     added.push({ kind, inputs });
   }
-  return hidden.length === 0 && added.length === 0 ? DEFAULT_GRAPH_CHOICE : choiceOf(hidden, added);
+  return hidden.length === 0 && added.length === 0 ? DEFAULT_GRAPH_CHOICE : choiceOf(hidden, added, "stored");
 }
 
 /** @param {GraphChoice} choice @returns {string} the choice as stored */
@@ -260,10 +282,12 @@ const stored = (choice) => JSON.stringify({ version: 1, hidden: choice.hidden, a
 /**
  * Make one move of the choice. A default graph moves by `DEFAULT_GRAPH`, an added one by
  * `ADDED_GRAPH`; Retarget is refused onto inputs the graph cannot read or a graph already added.
+ * A load's choice is from storage, and every other move's a change made here (`CHOICE_ORIGIN`).
  * @param {GraphChoice} choice @param {GraphMove} move
  * @returns {GraphChoice} `choice` itself where nothing moves
  */
 export function chooseGraph(choice, move) {
+  const origin = /** @type {ChoiceOrigin} */ (CHOICE_ORIGIN.next(choice.origin, move.type === "load" ? "load" : "change"));
   if (move.type === "load") {
     const next = normaliseGraphChoice(move.value);
     return stored(next) === stored(choice) ? choice : next;
@@ -271,7 +295,7 @@ export function chooseGraph(choice, move) {
   if (move.type === "restore") {
     // Restore moves every hidden default at once, so one move of the table decides it.
     if (choice.hidden.length === 0 || DEFAULT_GRAPH.next("hidden", "restore") !== "shown") return choice;
-    return choiceOf([], choice.added);
+    return choiceOf([], choice.added, origin);
   }
   const graph = parseGraphKey(move.type === "add" ? graphKey(move.kind, move.inputs ?? []) : move.key);
   if (graph === null) return choice;
@@ -281,17 +305,17 @@ export function chooseGraph(choice, move) {
     const from = choice.hidden.includes(kind) ? "hidden" : "shown";
     const to = DEFAULT_GRAPH.next(from, move.type);
     if (to === null) return choice;
-    return choiceOf(to === "hidden" ? [...choice.hidden, kind] : choice.hidden.filter((each) => each !== kind), choice.added);
+    return choiceOf(to === "hidden" ? [...choice.hidden, kind] : choice.hidden.filter((each) => each !== kind), choice.added, origin);
   }
   const key = graphKey(kind, graph.inputs);
   const at = choice.added.findIndex((each) => keyOf(each) === key);
   if (ADDED_GRAPH.next(at < 0 ? "absent" : "added", move.type) === null) return choice;
-  if (move.type === "add") return choiceOf(choice.hidden, [...choice.added, { kind, inputs: graph.inputs }]);
-  if (move.type === "remove") return choiceOf(choice.hidden, choice.added.filter((_, i) => i !== at));
+  if (move.type === "add") return choiceOf(choice.hidden, [...choice.added, { kind, inputs: graph.inputs }], origin);
+  if (move.type === "remove") return choiceOf(choice.hidden, choice.added.filter((_, i) => i !== at), origin);
   if (!readsInputs(kind, move.inputs) || choice.added.some((each) => keyOf(each) === graphKey(kind, move.inputs))) {
     return choice;
   }
-  return choiceOf(choice.hidden, choice.added.map((each, i) => (i === at ? { kind, inputs: move.inputs } : each)));
+  return choiceOf(choice.hidden, choice.added.map((each, i) => (i === at ? { kind, inputs: move.inputs } : each)), origin);
 }
 
 /**
@@ -420,11 +444,14 @@ export function loadGraphChoice(storage) {
 }
 
 /**
- * Keep `choice` in `storage` (localStorage when omitted), writing only what differs; where
- * storage refuses it, the choice lasts for the page.
+ * Keep `choice` in `storage` (localStorage when omitted) where it is a change made here, writing
+ * only what differs; a choice read from storage is never written back, so a window following
+ * another's changes, whose events can come late, never sends an older one back. Where storage
+ * refuses it, the choice lasts for the page.
  * @param {GraphChoice} choice @param {ChoiceStorage} [storage]
  */
 export function saveGraphChoice(choice, storage) {
+  if (choice.origin !== "local") return;
   try {
     const target = storage ?? localStorage;
     const text = stored(choice);

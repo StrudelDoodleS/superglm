@@ -421,7 +421,8 @@ let latestTimingNote = "";
 
 const store = createEditorStore(createInitialEditorState());
 // The graphs chosen in Assess are this browser's, kept beside the Settings; another window's
-// change arrives through the storage event (state/graph_choice.js, views/window_sync.js).
+// change arrives through the storage event and is not written back (state/graph_choice.js,
+// views/window_sync.js).
 store.update((state) => withGraphChoice(state, { type: "load", value: loadGraphChoice() }));
 store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice));
 followGraphChoice(window, (value) => store.update((state) => withGraphChoice(state, { type: "load", value })));
