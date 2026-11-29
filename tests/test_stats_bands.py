@@ -1114,3 +1114,56 @@ def test_an_sd_keeps_its_side_of_an_ordinary_cut_up_to_a_hundred_million_rows():
                 assert exact == pytest.approx(math.log(cut), rel=0, abs=1e-8), (n, cut, side)
                 (level,) = normal_moment_levels([n], [np.nan], [edge], [np.nan], log=True)
                 assert level == pytest.approx(exact, rel=0, abs=1e-8), (n, cut, side)
+
+
+def test_a_moment_probability_below_float64s_normal_range_keeps_its_subnormal_value():
+    """``normal_moment_levels(100, 3.8, 1, 0)`` is the mean's tail ``Phi(-38)``,
+    ``2.88542835e-316``, and a band at cut ``1e-318`` holds all three moments, its mean half-width
+    3.8149. Each moment's probability from ``1e-300`` to ``1e-320`` at 100 rows, and the SD's at 3,
+    is mpmath's to ``1e-11`` of itself or one subnormal spacing: a tail near ``Phi(-38)`` moves by
+    ``38^2`` times a relative change in its argument, which a few roundings make about ``1e-12``.
+    At cut ``1e-318`` a moment a part in a million either side of its edge takes that side in the
+    band and the level. Mutation check: with a probability below the least normal float floored to
+    0, Sol's cell read 0, outside the band, and so did every tail here below ``2.2e-308``."""
+    spacing = 2.0**-1074
+
+    def close(level: float, exact: float) -> bool:
+        return abs(level - exact) <= max(spacing, 1e-11 * exact)
+
+    with mp.workdps(40):
+        assert close(normal_moment_levels(100, 3.8, 1.0, 0.0), float(mp.ncdf(-38)))
+    band = normal_moment_bands([100], cut=1e-318)
+    assert band.mean_half[0] == pytest.approx(3.814868137, abs=1e-9)
+    assert band.sd_lower[0] < 1.0 < band.sd_upper[0] and band.skew_half[0] > 0.0
+    assert normal_moment_levels(100, 3.8, 1.0, 0.0) >= 1e-318
+    log_cuts = -np.log(10.0) * np.array([300.0, 307.0, 308.0, 310.0, 315.0, 320.0])
+    scale, delta, alpha_d = (float(v[0]) for v in bands._dagostino(np.array([100.0])))
+    for log_cut in log_cuts:
+        mean = -special.ndtri_exp(log_cut) / 10.0
+        skew = float(normal_moment_bands([100], cut=log_cut, log=True).skew_half[0])
+        mean_level, skew_level = normal_moment_levels(
+            [100, 100], [mean, np.nan], [np.nan] * 2, [np.nan, skew]
+        )
+        with mp.workdps(40):
+            assert close(mean_level, float(mp.ncdf(-mp.mpf(mean) * 10)))
+            z = delta * mp.asinh(mp.mpf(skew) * scale / alpha_d)
+            assert close(skew_level, float(mp.ncdf(-z)))
+        for n, side in ((100, 0), (100, 1), (3, 0)):
+            edges = normal_moment_bands([n], cut=log_cut, log=True)
+            sd = float((edges.sd_lower, edges.sd_upper)[side][0])
+            (level,) = normal_moment_levels([n], [np.nan], [sd], [np.nan])
+            with mp.workdps(40):
+                a, t = mp.mpf(n - 1) / 2, mp.mpf(n - 1) * mp.mpf(sd) ** 2 / 2
+                tail = mp.gammainc(a, t, mp.inf) if side else mp.gammainc(a, 0, t)
+                assert close(level, float(tail / mp.gamma(a))), (log_cut, n, side)
+    cut, step = 1e-318, np.array([1.0 - 1e-6, 1.0 + 1e-6])
+    for column, edge, outside in (
+        (0, band.mean_half[0], [False, True]),
+        (1, band.sd_lower[0], [True, False]),
+        (1, band.sd_upper[0], [False, True]),
+        (2, band.skew_half[0], [False, True]),
+    ):
+        moments = np.full((3, 2), np.nan)
+        moments[column] = edge * step
+        levels = normal_moment_levels([100, 100], *moments)
+        assert (levels < cut).tolist() == outside, column

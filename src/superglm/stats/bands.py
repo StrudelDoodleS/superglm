@@ -1502,9 +1502,11 @@ def normal_moment_levels(
     reads a view's cut from. The arrays broadcast together; the result takes their shape.
 
     With ``log`` it is the natural log of each, exact below float64's range: ``log_ndtr`` for
-    the mean and the skewness, and the chi-square's tails read in logs for the SD. Either way,
-    where ``(n - 1) sd^2`` leaves float64's normal range its log carries it, so every finite SD
-    has its tail, which is 0, ``-inf`` in logs, only where it lies below float64's range.
+    the mean and the skewness, and the chi-square's tails read in logs for the SD. Without it
+    each level is its log's exponential, so a level below float64's normal range keeps the value
+    float64 holds, subnormal ones included. Either way, where ``(n - 1) sd^2`` leaves float64's
+    normal range its log carries it, so every finite SD has its tail, which is 0, ``-inf`` in
+    logs, only where it lies below float64's range.
     """
     import scipy.linalg
     from scipy import special
@@ -1513,9 +1515,8 @@ def normal_moment_levels(
     rows, mean, sd, skew = np.broadcast_arrays(
         rows, *(np.asarray(value, dtype=np.float64) for value in (mean, sd, skew))
     )
-    normal_tail = special.log_ndtr if log else special.ndtr
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        tails = [np.where(rows >= 1.0, normal_tail(-np.abs(mean) * np.sqrt(rows)), np.nan)]
+        tails = [np.where(rows >= 1.0, special.log_ndtr(-np.abs(mean) * np.sqrt(rows)), np.nan)]
         k = np.where(rows >= 2.0, rows - 1.0, np.nan)
         read = np.isfinite(k) & np.isfinite(sd)
         spread = np.full(rows.shape, np.nan)
@@ -1523,15 +1524,15 @@ def normal_moment_levels(
         # read where it is not, holds every finite SD.
         q = k[read] * sd[read] * sd[read]
         log_q = np.log(k[read]) + 2.0 * np.log(np.abs(sd[read]))
-        least_sd = np.minimum(*_log_chi2_tails(q, k[read], log_q))
-        spread[read] = least_sd if log else np.exp(least_sd)
+        spread[read] = np.minimum(*_log_chi2_tails(q, k[read], log_q))
         tails.append(spread)
         scale, delta, alpha_d = _dagostino(rows)
-        tails.append(normal_tail(-np.abs(delta * np.arcsinh(skew * scale / alpha_d))))
+        tails.append(special.log_ndtr(-np.abs(delta * np.arcsinh(skew * scale / alpha_d))))
     stacked = np.stack(tails)
     # A moment with no tail is not read; a cell with none at all has level 1.
     least = np.min(np.where(np.isnan(stacked), np.inf, stacked), axis=0)
-    return np.where(np.isinf(least) & (least > 0), 0.0 if log else 1.0, least)
+    least = np.where(np.isinf(least) & (least > 0), 0.0, least)
+    return least if log else np.exp(least)
 
 
 __all__ = [
