@@ -1227,20 +1227,16 @@ def _gamma_exponent(a: NDArray, t: NDArray) -> NDArray[np.float64]:
 def _log_gamma_uniform(
     a: NDArray, t: NDArray, exponent: NDArray, upper: bool
 ) -> NDArray[np.float64]:
-    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, by Temme's uniform expansion, for
-    ``a`` and ``t / a`` in its region (``_UNIFORM_FROM``), with ``exponent = _gamma_exponent(a,
-    t)``.
+    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, by Temme's uniform expansion in its
+    region (``_UNIFORM_FROM``), with ``exponent = _gamma_exponent(a, t)``.
 
-    ``Q = erfc(eta sqrt(a / 2)) / 2 + e^(-a eta^2 / 2) S_a(eta) / sqrt(2 pi a)`` and ``P =
-    erfc(-eta sqrt(a / 2)) / 2 - e^(-a eta^2 / 2) S_a(eta) / sqrt(2 pi a)`` (DLMF 8.12.3-8.12.7;
-    Temme 1979), so with ``erfcx`` carrying ``erfc``'s exponent, ``log Q = -a eta^2 / 2 - log(2 pi
-    a) / 2 + log(sqrt(pi a / 2) erfcx(eta sqrt(a / 2)) + S_a)``, and ``log P`` the same with
-    ``-eta`` and ``-S_a``. ``S_a`` is Gil, Segura and Temme's (2012, section 2.5) series ``sum_n
-    beta_n eta^n / Gamma*(a)``: ``beta_n = (n + 2) beta_(n+2) / a + d_(n+1)`` backward from
-    ``beta_(N+1) = beta_(N+2) = 0``, and ``Gamma*(a) = 1 + beta_1 / a``.
-
-    Below the transition both terms of the sum are positive; above it they differ by a factor
-    of about ``(lambda - 1) / eta``, at most 1.36, so the sum does not cancel.
+    ``Q = erfc(eta sqrt(a / 2)) / 2 + e^(-a eta^2 / 2) S_a(eta) / sqrt(2 pi a)`` (DLMF 8.12.3-8.12.7;
+    Temme 1979), so ``log Q = -a eta^2 / 2 - log(2 pi a) / 2 + log(sqrt(pi a / 2) erfcx(eta
+    sqrt(a / 2)) + S_a)``, and ``log P`` the same with ``-eta`` and ``-S_a``. ``S_a`` is Gil,
+    Segura and Temme's (2012, section 2.5) series ``sum_n beta_n eta^n / Gamma*(a)``, with
+    ``beta_n = (n + 2) beta_(n+2) / a + d_(n+1)`` backward from zero and ``Gamma*(a) = 1 + beta_1
+    / a``. Below the transition both terms are positive; above it they differ by a factor of
+    about ``(lambda - 1) / eta``, at most 1.36, so the sum does not cancel.
     """
     import scipy.linalg
     from scipy import special
