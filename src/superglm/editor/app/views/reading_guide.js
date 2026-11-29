@@ -20,6 +20,7 @@ import { GUIDES, fillParameter } from "./guide_content.js";
 /** @typedef {import('../api/contracts.js').CheckBody} CheckBody */
 /** @typedef {import('./guide_content.js').Guide} Guide */
 /** @typedef {import('./guide_content.js').Shape} Shape */
+/** @typedef {import('./guide_content.js').GuideDirection} GuideDirection */
 /** @typedef {import('./guide_content.js').SketchPlot} SketchPlot */
 /** @typedef {'closed'|'open'|'lineup'|'revealed'} GuideState */
 /** @typedef {'open'|'close'|'show'|'hide'|'reveal'|'renew'} GuideEvent */
@@ -29,10 +30,12 @@ import { GUIDES, fillParameter } from "./guide_content.js";
  * @typedef {{state: GuideState, kind: GraphKind|null, revision: number|null}} ReadingGuide
  */
 /**
- * What the guide reads of the graph on screen: its kind, the model's second parameter, the
- * edited model's answered body (null until there is one), and the model revision that body
- * answers, which seeds the lineup, so the body and its lineup always belong to one model.
- * @typedef {{kind: GraphKind, param: string, body: CheckBody|null, revision: number}} GuideModel
+ * What the guide reads of the graph on screen: its kind, the model's second parameter and which
+ * way it moves the spread, the edited model's answered body (null until there is one), and the
+ * model revision that body answers, which seeds the lineup, so the body and its lineup always
+ * belong to one model.
+ * @typedef {{kind: GraphKind, param: string, direction: GuideDirection, body: CheckBody|null,
+ *   revision: number}} GuideModel
  */
 
 /**
@@ -189,13 +192,14 @@ export function sketchMarkup(plot, shape) {
 const list = (lines) => `<ul>${lines.map((text) => `<li>${escapeHTML(text)}</li>`).join("")}</ul>`;
 
 /**
- * The guide to `kind`'s plot naming `param`, with a slot for the lineup where it has one: its
- * heading and ×, the band section, the shapes, the notes and the sources.
- * @param {GraphKind} kind @param {string} param @returns {string}
+ * The guide to `kind`'s plot naming `param`, its advice turned the way `direction` says, with a
+ * slot for the lineup where it has one: its heading and ×, the band section, the shapes, the
+ * notes and the sources.
+ * @param {GraphKind} kind @param {string} param @param {GuideDirection} direction @returns {string}
  */
-export function guideMarkup(kind, param) {
+export function guideMarkup(kind, param, direction) {
   const guide = GUIDES[kind];
-  const fill = (/** @type {string} */ text) => escapeHTML(fillParameter(text, param));
+  const fill = (/** @type {string} */ text) => escapeHTML(fillParameter(text, param, direction));
   const calm = guide.shapes[0];
   const shapes = guide.shapes.map((shape) => `<div class="guide-shape">${sketchMarkup(guide.plot, shape)}<div>`
     + `<p class="guide-shape-name">${fill(shape.name)}</p><p class="guide-shape-means">${fill(shape.means)}</p>`
@@ -205,10 +209,10 @@ export function guideMarkup(kind, param) {
     + `<button class="icon-button" type="button" data-guide-close aria-label="Close the reading guide">`
     + `<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>`
     + `<div class="reading-guide-body"><h4>The band</h4>`
-    + `<div class="guide-shape">${sketchMarkup(guide.plot, calm)}${list(guide.band.slice(0, 2).map((t) => fillParameter(t, param)))}</div>`
-    + list(guide.band.slice(2).map((t) => fillParameter(t, param)))
+    + `<div class="guide-shape">${sketchMarkup(guide.plot, calm)}${list(guide.band.slice(0, 2).map((t) => fillParameter(t, param, direction)))}</div>`
+    + list(guide.band.slice(2).map((t) => fillParameter(t, param, direction)))
     + (guide.lineup ? `<div class="guide-lineup" data-lineup-slot></div>` : "")
-    + `<h4>Shapes</h4>${shapes}<h4>Notes</h4>${list(guide.also.map((t) => fillParameter(t, param)))}`
+    + `<h4>Shapes</h4>${shapes}<h4>Notes</h4>${list(guide.also.map((t) => fillParameter(t, param, direction)))}`
     + `<h4>Sources</h4><div class="guide-sources">${guide.sources.map((s) => `<p>${escapeHTML(s)}</p>`).join("")}</div></div>`;
 }
 
@@ -403,7 +407,7 @@ export function lineupMarkup(kind, state, body, seed) {
 export function bindReadingGuide({ button, panel }, { read }) {
   /** @type {ReadingGuide} */
   let guide = CLOSED_GUIDE;
-  // The guide drawn in the panel: its kind and parameter.
+  // The guide drawn in the panel: its kind, parameter and direction.
   let drawnFor = "";
 
   /** @param {GuideEvent} event @param {GraphKind|null} [kind] @returns {boolean} whether it moved */
@@ -422,9 +426,9 @@ export function bindReadingGuide({ button, panel }, { read }) {
     if (button.getAttribute("aria-pressed") !== String(open)) button.setAttribute("aria-pressed", String(open));
     panel.hidden = !open;
     if (!open || model === null || guide.kind !== model.kind) return;
-    const key = `${model.kind}|${model.param}`;
+    const key = `${model.kind}|${model.param}|${model.direction}`;
     if (drawnFor !== key) {
-      panel.innerHTML = guideMarkup(model.kind, model.param);
+      panel.innerHTML = guideMarkup(model.kind, model.param, model.direction);
       drawnFor = key;
     }
     const slot = panel.querySelector("[data-lineup-slot]");

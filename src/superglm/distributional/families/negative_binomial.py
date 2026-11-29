@@ -314,6 +314,7 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
                 label="Overdispersion",
                 description="Overdispersion (1/θ): variance = mean + mean²/θ.",
                 quantity="overdispersion",
+                raising="narrows",
             ),
         )
 

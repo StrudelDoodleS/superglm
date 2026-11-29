@@ -117,7 +117,7 @@ import {
 } from "./views/feature_list.js";
 import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
-import { guideParameter } from "./views/guide_content.js";
+import { guideDirection, guideParameter } from "./views/guide_content.js";
 import { bindReadingGuide } from "./views/reading_guide.js";
 import {
   bindKnotBar,
@@ -256,6 +256,7 @@ function guideModel() {
   return {
     kind,
     param: guideParameter(state.remote.snapshot),
+    direction: guideDirection(state.remote.snapshot),
     body: answered ? payload.models.edited : null,
     revision: payload?.model_revision ?? evidence.revision ?? 0
   };

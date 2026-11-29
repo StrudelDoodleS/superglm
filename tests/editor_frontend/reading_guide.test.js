@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { bandLabel, checkScene, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { GRAPH_CATALOGUE } from "../../src/superglm/editor/app/state/graph_choice.js";
-import { ANY_PARAMETER, GUIDES, guideParameter } from "../../src/superglm/editor/app/views/guide_content.js";
+import { ANY_PARAMETER, GUIDES, guideDirection, guideParameter } from "../../src/superglm/editor/app/views/guide_content.js";
 import {
   CLOSED_GUIDE, LINEUP_PANELS, READING_GUIDE, bindReadingGuide, guideMarkup, lineupMarkup, lineupPanels, lineupSeed,
   moveGuide, sketchMarkup,
@@ -37,7 +37,7 @@ test("every graph has a guide: the band first, then at least four shapes, each w
     });
     assert.equal(new Set(sketches).size, sketches.length, `${kind}: two shapes share a sketch`);
     assert.ok(guide.sources.length > 0, kind);
-    const text = shownText(guideMarkup(kind, "CV"));
+    const text = shownText(guideMarkup(kind, "CV", "widens"));
     const at = ["The band", "Shapes", "Notes", "Sources"].map((heading) => text.indexOf(` ${heading} `));
     assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
   }
@@ -49,21 +49,21 @@ test("the directions are the sources': rising PIT bars and a Q-Q or worm above i
   assert.match(rising.means, /the predicted Mean is too low/);
   assert.ok(rising.sketch(0.95) > rising.sketch(0.05));
   assert.match(shape("check_pit", "Falling to the right").means, /the predicted Mean is too high/);
-  assert.match(shape("check_pit", "U: both ends high").means, /too narrow, so \{param\} is too low/);
-  assert.match(shape("check_pit", "Hump: the middle high").means, /too wide, so \{param\} is too high/);
+  assert.match(shape("check_pit", "U: both ends high").means, /too narrow, so \{param\} is \{low\}/);
+  assert.match(shape("check_pit", "Hump: the middle high").means, /too wide, so \{param\} is \{high\}/);
   // van Buuren (2007), Table 1, with deviation = observed - expected.
   const above = shape("check_qq", "Shifted above the line");
   assert.match(above.means, /the predicted Mean is too low/);
   assert.ok(above.sketch(0) > 0);
   const steeper = shape("check_qq", "Steeper than the line");
-  assert.match(steeper.means, /too narrow, so \{param\} is too low/);
+  assert.match(steeper.means, /too narrow, so \{param\} is \{low\}/);
   assert.ok(steeper.sketch(2) > 2 && steeper.sketch(-2) < -2);
   assert.match(shape("check_qq", "S: low end below, high end above").means, /tails are heavier/);
   assert.match(shape("check_qq", "Bowed: both ends above, middle below").means, /Right-skewed/);
   const worm = shape("check_worm", "Above 0 throughout");
   assert.match(worm.means, /the predicted Mean is too low/);
   assert.ok(worm.sketch(0) > 0);
-  assert.match(shape("check_worm", "Rising to the right").means, /too narrow, so \{param\} is too low/);
+  assert.match(shape("check_worm", "Rising to the right").means, /too narrow, so \{param\} is \{low\}/);
   assert.match(shape("check_worm", "A U").means, /more right-skewed/);
   assert.match(shape("check_worm", "An S, low end down").means, /heavier/);
   // A residual above 0 is a value above its prediction.
@@ -81,14 +81,78 @@ test("the guides use neutral words and name the model's own second parameter", (
   assert.equal(guideParameter(null), ANY_PARAMETER);
   for (const param of ["CV", "Overdispersion"]) {
     for (const kind of KINDS) {
-      const text = shownText(guideMarkup(kind, param));
+      const text = shownText(guideMarkup(kind, param, "widens"));
       assert.deepEqual(neutralCopy(text), [], `${kind} ${param}`);
       assert.doesNotMatch(text, /\b(average|spread)\b/i, kind);
       assert.doesNotMatch(text, /\{param\}/, kind);
     }
-    assert.match(shownText(guideMarkup("check_pit", param)), new RegExp(`too narrow, so ${param} is too low`));
-    assert.match(shownText(guideMarkup("check_worm", param)), new RegExp(`${param} is too low there`));
+    assert.match(shownText(guideMarkup("check_pit", param, "widens")), new RegExp(`too narrow, so ${param} is too low`));
+    assert.match(shownText(guideMarkup("check_worm", param, "widens")), new RegExp(`${param} is too low there`));
   }
+});
+
+// What each guide says when the distributions are too narrow or too wide, written out for a parameter that widens
+// them as it rises (CV), one that narrows them (LogLogistic's Shape: with scale 1 and shape 2 the residual SD is 1.72
+// under a predicted shape of 4, and 2.02 under 5), and a model whose spread parameters state no one way.
+const TURNED = [
+  ["check_pit", [
+    ["too narrow, so CV is too low.", "too narrow, so Shape is too high.", "too narrow, so Skew is off."],
+    ["Raise CV, or give CV the input whose SD row is above 1.", "Lower Shape, or give Shape the input whose SD row is above 1.",
+      "Change Skew, or give Skew the input whose SD row is above 1."],
+    ["too wide, so CV is too high.", "too wide, so Shape is too low.", "too wide, so Skew is off."],
+    ["Lower CV, or give CV the input whose SD row is below 1.", "Raise Shape, or give Shape the input whose SD row is below 1.",
+      "Change Skew, or give Skew the input whose SD row is below 1."],
+  ]],
+  ["check_qq", [
+    ["too narrow, so CV is too low.", "too narrow, so Shape is too high.", "too narrow, so Skew is off."],
+    ["Raise CV, or give it the input", "Lower Shape, or give it the input", "Change Skew, or give it the input"],
+    ["too wide, so CV is too high.", "too wide, so Shape is too low.", "too wide, so Skew is off."],
+    ["Lower CV, or give it the input", "Raise Shape, or give it the input", "Change Skew, or give it the input"],
+  ]],
+  ["check_calibration", [
+    ["too narrow, so CV is too low.", "too narrow, so Shape is too high.", "too narrow, so Skew is off."],
+    ["too wide, so CV is too high.", "too wide, so Shape is too low.", "too wide, so Skew is off."],
+  ]],
+  ["check_residuals", [
+    ["in those bins: CV is too low there.", "in those bins: Shape is too high there.", "in those bins: Skew is off there."],
+    ["or raise its CV curve over those bins.", "or lower its Shape curve over those bins.", "or change its Skew curve over those bins."],
+    ["in those bins: CV is too high there.", "in those bins: Shape is too low there.", "in those bins: Skew is off there."],
+    ["Lower that input's CV curve", "Raise that input's Shape curve", "Change that input's Skew curve"],
+  ]],
+  ["check_worm", [
+    ["so CV is too low there. Falling: too wide, CV too high.", "so Shape is too high there. Falling: too wide, Shape too low.",
+      "so Skew is off there. Falling: too wide, Skew off."],
+  ]],
+];
+
+test("each guide's advice turns with the way its parameter moves the spread, and names none where no one way holds", () => {
+  const cases = [["CV", "widens"], ["Shape", "narrows"], ["Skew", null]];
+  for (const [kind, lines] of TURNED) {
+    for (const [c, [param, direction]] of cases.entries()) {
+      const text = shownText(guideMarkup(kind, param, direction));
+      assert.doesNotMatch(text, /\{\w+\}/, `${kind} ${direction}`);
+      for (const line of lines) assert.ok(text.includes(line[c]), `${kind} ${direction}: ${line[c]}`);
+    }
+  }
+  // Every guide that gives this advice is covered.
+  const advising = KINDS.filter((kind) => GUIDES[kind].shapes.some((s) => /\{(low|high|raise|lower|Raise|Lower)\}/.test(s.means + s.tryText)));
+  assert.deepEqual(advising.sort(), TURNED.map(([kind]) => kind).sort());
+});
+
+test("the way the second parameter moves the spread is the one its terms state", () => {
+  const snapshot = (terms) => ({
+    terms: Object.fromEntries(terms.map(([role, raising], i) => [`t${i}`, { parameter_role: role, parameter_raising: raising }])),
+  });
+  assert.equal(guideDirection(snapshot([["average", null], ["spread", "widens"], ["spread", "widens"]])), "widens");
+  assert.equal(guideDirection(snapshot([["average", null], ["spread", "narrows"]])), "narrows");
+  // Spread parameters that disagree, or state no one way, give advice with no direction.
+  assert.equal(guideDirection(snapshot([["spread", "widens"], ["spread", "narrows"]])), null);
+  assert.equal(guideDirection(snapshot([["spread", "widens"], ["spread", "neither"]])), null);
+  assert.equal(guideDirection(snapshot([["spread", "neither"]])), null);
+  assert.equal(guideDirection(snapshot([["spread", undefined]])), null);
+  // With no term of it the guide names CV or Overdispersion, which both widen.
+  assert.equal(guideDirection(snapshot([["average", null]])), "widens");
+  assert.equal(guideDirection(null), "widens");
 });
 
 test("the lineup is the same for a seed, and hides this plot at the seeded place among draws from a model that fits", () => {
@@ -233,7 +297,7 @@ function mountGuide(model) {
 }
 
 test("the guide opens only on its button or its Help link, never by itself, and Escape or × closes it with focus back", () => {
-  let model = { kind: "check_qq", param: "CV", body: FIXTURE.wrong.check_qq.models.edited, revision: 5 };
+  let model = { kind: "check_qq", param: "CV", direction: "widens", body: FIXTURE.wrong.check_qq.models.edited, revision: 5 };
   const dom = mountGuide(() => model);
   const { button, panel, heading, slot, guide, press } = dom;
   // Nothing but a press or a key opens it: no hover, focus or pointer listener anywhere.
@@ -284,7 +348,7 @@ test("the guide opens only on its button or its Help link, never by itself, and 
 
 test("the lineup is seeded by the answer it draws, and a revealed lineup is offered again unrevealed on a new model's answer", () => {
   const body = FIXTURE.wrong.check_qq.models.edited;
-  let model = { kind: "check_qq", param: "CV", body, revision: 7 };
+  let model = { kind: "check_qq", param: "CV", direction: "widens", body, revision: 7 };
   const { slot, guide, press } = mountGuide(() => model);
   guide.open("check_qq");
   press("[data-guide-event]", { guideEvent: "show" });

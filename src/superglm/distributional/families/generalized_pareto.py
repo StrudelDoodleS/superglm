@@ -281,6 +281,7 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
                 "observed",
                 label="Tail index",
                 description="Tail index (ξ): the larger it is, the heavier the tail.",
+                raising="widens",
             ),
         )
 

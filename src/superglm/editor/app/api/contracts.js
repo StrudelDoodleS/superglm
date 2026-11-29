@@ -346,6 +346,8 @@
  * @property {string} [parameter]
  * @property {string} [parameter_label]
  * @property {string} [parameter_role]
+ * @property {'widens'|'narrows'|'neither'|null} [parameter_raising] what raising the term's
+ *   shown curve does to the response's spread; null where its parameter states nothing
  * @property {string} [term_label]
  * @property {Record<string, string>} [unavailable] SuperLSS terms only: the reason for each term tool that is off
  */

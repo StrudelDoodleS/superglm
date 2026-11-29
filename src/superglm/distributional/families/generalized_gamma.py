@@ -313,6 +313,7 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
                 label="σ",
                 description="σ: how widely the log response spreads around its location.",
                 quantity="σ",
+                raising="widens",
             ),
             ParameterSpec(
                 "shape",
@@ -324,6 +325,7 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
                 description=(
                     "Shape (Q): 0 gives the log-normal, 1 the Weibull and Q = σ the gamma."
                 ),
+                raising="neither",
             ),
         )
 

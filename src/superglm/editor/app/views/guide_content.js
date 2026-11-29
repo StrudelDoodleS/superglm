@@ -3,7 +3,8 @@
  * Each check's reading guide: what its band means, the shapes its plot can take with what each
  * says about the model and what to try, what the check cannot show, and the sources the
  * directions are taken from. `{param}` in a line is the model's own second parameter (CV,
- * Overdispersion), filled by `fillParameter`.
+ * Overdispersion), and `{low}`, `{high}`, `{raise}` and `{lower}` the way its advice turns, both
+ * filled by `fillParameter`.
  *
  * The directions are sourced, not reasoned:
  * - PIT slope: bars rising to the right mean the predicted Mean is too low (Säilynoja, Bürkner
@@ -18,6 +19,7 @@ import { normQuantile, normSf } from "../distribution/math.js";
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
 /** @typedef {'qq'|'pit'|'ae'|'calibration'|'residuals'|'map'|'worm'} SketchPlot */
+/** Which way the spread moves as the second parameter rises; null where no one way holds. @typedef {'widens'|'narrows'|null} GuideDirection */
 /**
  * A shape a plot can take: its name, what it means, what to try, and its sketch, the value the
  * plot shows at `x` (and for the map at `y`) on the plot's own axes: a normal quantile on the Q-Q
@@ -52,8 +54,44 @@ export function guideParameter(snapshot) {
   return labels.size === 1 ? [...labels][0] : ANY_PARAMETER;
 }
 
-/** @param {string} text @param {string} param @returns {string} `text` naming `param` */
-export const fillParameter = (text, param) => text.replaceAll(PARAM, param);
+/**
+ * Which way the model's second parameter moves the spread of the response as it rises: the one
+ * way its terms state, `'widens'` where no term is of it (the CV and Overdispersion that
+ * `ANY_PARAMETER` names both widen), and null where its terms state none or disagree.
+ * @param {EditorSnapshot|null} snapshot @returns {GuideDirection}
+ */
+export function guideDirection(snapshot) {
+  const spread = Object.values(snapshot?.terms ?? {}).filter((term) => term.parameter_role === "spread");
+  if (spread.length === 0) return "widens";
+  const ways = new Set(spread.map((term) => term.parameter_raising ?? null));
+  const [way] = ways;
+  return ways.size === 1 && (way === "widens" || way === "narrows") ? way : null;
+}
+
+// A line's advice is written for a parameter that widens the distributions as it rises (CV,
+// Overdispersion). One that narrows them (LogLogistic's Shape) turns it round, and with no one
+// way the advice names none.
+const TURNS = Object.freeze({
+  widens: [["low", "too low"], ["high", "too high"], ["raise", "raise"], ["lower", "lower"]],
+  narrows: [["low", "too high"], ["high", "too low"], ["raise", "lower"], ["lower", "raise"]],
+  none: [["low", "off"], ["high", "off"], ["raise", "change"], ["lower", "change"]],
+});
+
+/** @param {string} word @returns {string} `word` with a capital */
+const capital = (word) => word[0].toUpperCase() + word.slice(1);
+
+/**
+ * `text` naming `param`, its advice turned the way `direction` says: `{Raise}` and `{Lower}`
+ * start a sentence.
+ * @param {string} text @param {string} param @param {GuideDirection} direction @returns {string}
+ */
+export function fillParameter(text, param, direction) {
+  let out = text;
+  for (const [token, word] of TURNS[direction ?? "none"]) {
+    out = out.replaceAll(`{${token}}`, word).replaceAll(`{${capital(token)}}`, capital(word));
+  }
+  return out.replaceAll(PARAM, param);
+}
 
 // The band section's closing lines, the same on every check.
 const BAND_EVIDENCE = "Outside is evidence of a miss. Inside is no evidence either way.";
@@ -105,11 +143,11 @@ export const GUIDES = Object.freeze({
         means: "Values land low in their predicted distributions: the predicted Mean is too high.",
         tryText: "Lower the Mean where its Mean row is below 0." },
       { name: "U: both ends high", sketch: bars([1.65, 1.25, 0.95, 0.8, 0.72, 0.72, 0.8, 0.95, 1.25, 1.65]),
-        means: "Too many values in both tails: the predicted distributions are too narrow, so {param} is too low.",
-        tryText: "Raise {param}, or give {param} the input whose SD row is above 1." },
+        means: "Too many values in both tails: the predicted distributions are too narrow, so {param} is {low}.",
+        tryText: "{Raise} {param}, or give {param} the input whose SD row is above 1." },
       { name: "Hump: the middle high", sketch: bars([0.45, 0.75, 1.05, 1.25, 1.35, 1.35, 1.25, 1.05, 0.75, 0.45]),
-        means: "Too few values in the tails: the predicted distributions are too wide, so {param} is too high.",
-        tryText: "Lower {param}, or give {param} the input whose SD row is below 1." },
+        means: "Too few values in the tails: the predicted distributions are too wide, so {param} is {high}.",
+        tryText: "{Lower} {param}, or give {param} the input whose SD row is below 1." },
       { name: "The last bar alone high", sketch: bars([1, 0.97, 1.02, 0.98, 1, 0.96, 0.98, 0.97, 0.95, 1.7]),
         means: "More very large values than the family allows: its upper tail is too light.",
         tryText: "Try a family with a heavier upper tail." },
@@ -147,11 +185,11 @@ export const GUIDES = Object.freeze({
           + "too high.",
         tryText: "Rebalance the Mean; Residuals by input shows where." },
       { name: "Steeper than the line", sketch: (z) => 1.4 * z,
-        means: "More variation than predicted: the distributions are too narrow, so {param} is too low.",
-        tryText: "Raise {param}, or give it the input whose SD row is above 1." },
+        means: "More variation than predicted: the distributions are too narrow, so {param} is {low}.",
+        tryText: "{Raise} {param}, or give it the input whose SD row is above 1." },
       { name: "Flatter than the line", sketch: (z) => 0.62 * z,
-        means: "Less variation than predicted: the distributions are too wide, so {param} is too high.",
-        tryText: "Lower {param}, or give it the input whose SD row is below 1." },
+        means: "Less variation than predicted: the distributions are too wide, so {param} is {high}.",
+        tryText: "{Lower} {param}, or give it the input whose SD row is below 1." },
       { name: "S: low end below, high end above", sketch: (z) => z + 0.11 * z ** 3,
         means: "Both tails are heavier than the family allows.",
         tryText: "Try a family with heavier tails." },
@@ -233,11 +271,11 @@ export const GUIDES = Object.freeze({
         tryText: "Read Residuals by input too: shares can match overall and miss in groups." },
       { name: "Above the reference at the high quantiles", sketch: (p) => normSf(normQuantile(p) - 0.6),
         means: "The top quantiles are exceeded too often: the predicted Mean is too low, or the distributions are "
-          + "too narrow, so {param} is too low.",
+          + "too narrow, so {param} is {low}.",
         tryText: "The Q-Q plot tells which: shifted above the line, the Mean; steeper, {param}." },
       { name: "Below the reference at the high quantiles", sketch: (p) => normSf(normQuantile(p) + 0.6),
         means: "The top quantiles are exceeded too rarely: the predicted Mean is too high, or the distributions "
-          + "are too wide, so {param} is too high.",
+          + "are too wide, so {param} is {high}.",
         tryText: "The Q-Q plot tells which: shifted below the line, the Mean; flatter, {param}." },
       { name: "Only the top quantile or two above", sketch: (p) => (1 - p) * (p >= 0.985 ? 3.5 : p >= 0.94 ? 1.8 : 1),
         means: "Only the most extreme quantiles are exceeded too often: the family's upper tail is too light.",
@@ -265,11 +303,11 @@ export const GUIDES = Object.freeze({
           + "too high.",
         tryText: "Raise that input's Mean curve over those bins; lower it where the row is below 0." },
       { name: "SD row above 1", sketch: (x) => 1 + 0.7 * x, reference: 1,
-        means: "More variation than predicted in those bins: {param} is too low there.",
-        tryText: "Give {param} that input, or raise its {param} curve over those bins." },
+        means: "More variation than predicted in those bins: {param} is {low} there.",
+        tryText: "Give {param} that input, or {raise} its {param} curve over those bins." },
       { name: "SD row below 1", sketch: (x) => 1 - 0.6 * x, reference: 1,
-        means: "Less variation than predicted in those bins: {param} is too high there.",
-        tryText: "Lower that input's {param} curve over those bins." },
+        means: "Less variation than predicted in those bins: {param} is {high} there.",
+        tryText: "{Lower} that input's {param} curve over those bins." },
       { name: "Skewness off 0 in every bin", sketch: (x) => 0.7 + 0.05 * Math.sin(11 * x),
         means: "The family's shape is wrong for every value: above 0, values are more right-skewed than it allows; "
           + "below 0, less.",
@@ -335,8 +373,8 @@ export const GUIDES = Object.freeze({
           + "too high.",
         tryText: "Move the Mean for this group; Residuals by input shows how far." },
       { name: "Rising to the right", sketch: (z) => 0.3 * z,
-        means: "More variation than predicted in this group: the distributions are too narrow, so {param} is too low "
-          + "there. Falling: too wide, {param} too high.",
+        means: "More variation than predicted in this group: the distributions are too narrow, so {param} is {low} "
+          + "there. Falling: too wide, {param} {high}.",
         tryText: "Give {param} this input." },
       { name: "A U", sketch: (z) => 0.16 * (z * z - 1),
         means: "Values in this group are more right-skewed than the family allows. An upside-down U: less.",

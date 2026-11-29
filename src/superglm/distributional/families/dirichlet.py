@@ -152,6 +152,7 @@ class DirichletLSS:
                 "fisher",
                 label=component,
                 description=f"The concentration of the {component} share.",
+                raising="neither",
             )
             for j, component in enumerate(self.components)
         )

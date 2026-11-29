@@ -21,6 +21,7 @@ from superglm.distributional.weights import (
 from superglm.links import Link
 
 CurvatureKind = Literal["observed", "fisher", "hybrid"]
+SpreadDirection = Literal["widens", "narrows", "neither"]
 
 
 ObservationKind = Literal["complete", "censored_truncated"]
@@ -247,6 +248,12 @@ class ParameterSpec:
     parameter is, and ``quantity`` what the link acts on when that is not the label
     (the log-normal's scale reads "CV" and its link acts on σ). Each is ``None`` or
     non-empty text; a model pickled before they existed loads with the defaults.
+
+    ``raising`` is what raising the parameter, the family's other parameters held,
+    does to the spread of the response: ``"widens"``, ``"narrows"``, or ``"neither"``
+    where it has no single direction (it moves skew or a tail, or its effect on the
+    width turns with the other parameters). ``None`` states nothing, which the
+    average parameter needs; a reading guide then names no direction.
     """
 
     name: str
@@ -257,6 +264,7 @@ class ParameterSpec:
     label: str | None = None
     description: str | None = None
     quantity: str | None = None
+    raising: SpreadDirection | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -275,6 +283,11 @@ class ParameterSpec:
             text = getattr(self, field)
             if text is not None and (not isinstance(text, str) or not text.strip()):
                 raise ValueError(f"parameter {field} must be None or a non-empty string")
+        if self.raising not in (None, "widens", "narrows", "neither"):
+            raise ValueError(
+                f"parameter raising must be None, 'widens', 'narrows' or 'neither', "
+                f"not {self.raising!r}"
+            )
         if isinstance(self.default_link, str):
             if not self.default_link.strip():
                 raise ValueError("default_link string must not be empty")

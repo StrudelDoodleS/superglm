@@ -18,11 +18,12 @@ from superglm.distributional.families import (
     TweedieLSS,
 )
 from superglm.distributional.family import ParameterSpec, ParameterSupport
+from superglm.editor.display import average_parameter
 from superglm.editor.payloads import session_payload
 from superglm.links import LogLink
 from tests._lss_editor_fixtures import gamma_case, open_case
 
-_NEW_FIELDS = ("label", "description", "quantity")
+_NEW_FIELDS = ("label", "description", "quantity", "raising")
 
 
 def _exported_families():
@@ -49,6 +50,18 @@ def test_every_built_in_parameter_has_a_label():
             assert isinstance(parameter.label, str) and parameter.label.strip(), where
             assert isinstance(parameter.description, str), where
             assert parameter.description.endswith("."), where
+
+
+def test_every_spread_parameter_states_which_way_it_moves_the_spread():
+    """Every built-in parameter beside its family's average states ``raising``, which the
+    reading guides word their advice from; ``tests/test_lss_spread_direction.py`` checks each
+    stated direction against the law."""
+    for family in _exported_families():
+        average = average_parameter(family)
+        for parameter in family.parameters:
+            if parameter.name != average:
+                where = f"{type(family).__name__}.{parameter.name}"
+                assert parameter.raising in ("widens", "narrows", "neither"), where
 
 
 def test_today_s_editor_labels_are_declared():
@@ -98,6 +111,7 @@ def test_parameter_spec_pickled_without_labels_loads():
     assert loaded.label is None
     assert loaded.description is None
     assert loaded.quantity is None
+    assert loaded.raising is None
     assert loaded.name == "scale"
 
     case = gamma_case()
@@ -111,3 +125,5 @@ def test_label_must_be_text():
         ParameterSpec("scale", LogLink(), "scale", ParameterSupport(lower=0.0), label="")
     with pytest.raises(ValueError, match="quantity"):
         ParameterSpec("scale", LogLink(), "scale", ParameterSupport(lower=0.0), quantity=" ")
+    with pytest.raises(ValueError, match="raising"):
+        ParameterSpec("scale", LogLink(), "scale", ParameterSupport(lower=0.0), raising="wider")

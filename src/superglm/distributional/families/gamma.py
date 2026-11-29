@@ -302,6 +302,7 @@ class GammaLS(MeanPredictor, ScalePredictor):
                 "fisher",
                 label="CV",
                 description="Coefficient of variation (CV): standard deviation ÷ mean.",
+                raising="widens",
             ),
         )
 

@@ -787,6 +787,7 @@ class TweedieLSS(TweediePredictors):
                 "observed",
                 label="Dispersion",
                 description="Dispersion (φ): the variance is φ times the mean to the power p.",
+                raising="widens",
             ),
             ParameterSpec(
                 "power",
@@ -798,6 +799,7 @@ class TweedieLSS(TweediePredictors):
                 description=(
                     "Power (p): the variance is the dispersion times the mean to the power p."
                 ),
+                raising="neither",
             ),
         )
 

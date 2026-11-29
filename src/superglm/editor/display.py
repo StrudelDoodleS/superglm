@@ -325,6 +325,24 @@ def term_y_label(model: Any, key: str) -> str:
     return y_label_for(transform, _quantity(spec, transform))
 
 
+_REVERSED_SPREAD = {"widens": "narrows", "narrows": "widens"}
+
+
+def shown_raising(model: Any, key: str) -> str | None:
+    """What raising the SuperLSS term ``key``'s shown curve does to the response's spread.
+
+    Its parameter's declared ``raising``, reversed on a curve that falls as its effect
+    rises: raising the overdispersion 1/θ widens what raising θ narrows.
+    """
+    lss = _superlss(model)
+    if lss is None:
+        return None
+    raising = parameter_spec(lss.family, _split(key)[0]).raising
+    if raising is None or display_for(model, key).increasing:
+        return raising
+    return _REVERSED_SPREAD.get(raising, raising)
+
+
 @dataclass(frozen=True)
 class FoldTermDisplay:
     """How the Cross-validation tab shows a term.

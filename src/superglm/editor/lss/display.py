@@ -18,6 +18,7 @@ from superglm.editor.display import (
     fold_chart_display,
     parameter_display,
     parameter_display_for,
+    shown_raising,
     term_y_label,
     y_label_for,
 )
@@ -68,6 +69,7 @@ def lss_term_fields(view: LSSModelView, key: str) -> dict[str, object]:
         "parameter": parameter,
         "parameter_label": shown.label,
         "parameter_role": shown.role,
+        "parameter_raising": shown_raising(view, key),
         "term_label": label,
         "display": display_for(view, key).to_payload(),
         "y_label": term_y_label(view, key),

@@ -43,10 +43,15 @@ _SPEC = DeclaredScalarSpec(
             "observed",
             label=name.capitalize(),
             description=description,
+            raising=raising,
         )
-        for name, description in (
-            ("scale", "Scale: the median of the response."),
-            ("shape", "Shape: the larger it is, the tighter the response around its median."),
+        for name, description, raising in (
+            ("scale", "Scale: the median of the response.", None),
+            (
+                "shape",
+                "Shape: the larger it is, the tighter the response around its median.",
+                "narrows",
+            ),
         )
     ),
     response_lower=0.0,
