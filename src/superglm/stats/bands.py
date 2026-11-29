@@ -1363,9 +1363,7 @@ def _sd_edges(k: NDArray[np.float64], cut: float, log_cut: float) -> tuple[NDArr
     cut and ``q`` are normal floats, and otherwise ``exp((log q - log k) / 2)``, ``log q`` found
     by bisection on ``_log_chi2_tails``, as float64 can hold an edge whose ``q`` it cannot; at cut
     0 they are 0 and inf. From shape ``k / 2 = _OWN_LOWER_FROM`` a lower edge at a normal cut is
-    ``_log_chi2_lower_quantile``'s.
-
-    Each bracket holds its root. ``P(a, t) <= t^a / Gamma(a + 1)`` puts the lower edge above
+    ``_log_chi2_lower_quantile``'s. Each bracket holds its root. ``P(a, t) <= t^a / Gamma(a + 1)`` puts the lower edge above
     ``t = (cut Gamma(a + 1))^(1 / a)``, and a cut below 1/2 puts it below the median, so below
     ``4 k``. Below ``_LOG_BELOW`` ``k / 4`` lies below the upper edge, and ``q = 4 (k + |log
     cut|)`` above that, as ``log Q(a, t) <= log cut`` there. The upper bracket still doubles
