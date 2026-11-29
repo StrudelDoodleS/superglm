@@ -571,6 +571,11 @@
  * @property {string|null} redo
  */
 /**
+ * A SuperLSS family's parameter beside its average: its name, its label, and what raising its
+ * shown curve does to the response's spread (null where its family states nothing).
+ * @typedef {{parameter: string, label: string, raising: 'widens'|'narrows'|'neither'|null}} SpreadParameter
+ */
+/**
  * @typedef {Object} EditorSnapshot
  * @property {number} model_revision
  * @property {string} [in_force] names the model in force: two snapshots hold one model exactly
@@ -594,6 +599,8 @@
  *   failed or cancelled: it moves when a job ends
  * @property {number} [fit_token] changes only when the fitted model in force is replaced
  * @property {Record<string, string>} [unavailable] SuperLSS sessions only: the reason for each session tool that is off
+ * @property {SpreadParameter[]} [spread_parameters] SuperLSS sessions only: the family's parameters
+ *   beside its average, whether or not a term shows them
  * @property {GraphKind[]} [checks] the checks the model's family supports, those of inputs
  *   included; none for a SuperGLM
  * @property {CheckInput[]} [check_inputs] the inputs a check of inputs can read, in term order

@@ -53,7 +53,7 @@ from superglm.editor.cv import (
     run_cv,
     run_final_fit,
 )
-from superglm.editor.display import directed_operation, display_for
+from superglm.editor.display import directed_operation, display_for, spread_parameters
 from superglm.editor.errors import EditorClientError, EditorKeyError, EditorValueError
 from superglm.editor.evaluation import (
     default_metrics_dataset,
@@ -369,6 +369,7 @@ class EditorWidget:
             }
             if is_lss(self.session.model):
                 state["unavailable"] = session_availability(self.session)
+                state["spread_parameters"] = spread_parameters(self.session.model)
             state["checks"] = offered_checks(self.session.model)
             state["check_inputs"] = check_input_kinds(self.session.model, self.session.terms)
             self._state_generation += 1

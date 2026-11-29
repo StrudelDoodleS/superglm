@@ -328,19 +328,45 @@ def term_y_label(model: Any, key: str) -> str:
 _REVERSED_SPREAD = {"widens": "narrows", "narrows": "widens"}
 
 
-def shown_raising(model: Any, key: str) -> str | None:
-    """What raising the SuperLSS term ``key``'s shown curve does to the response's spread.
+def _raising_shown(lss: SuperLSS, parameter: str) -> str | None:
+    """What raising ``parameter``'s shown curve does to the response's spread.
 
-    Its parameter's declared ``raising``, reversed on a curve that falls as its effect
-    rises: raising the overdispersion 1/θ widens what raising θ narrows.
+    Its declared ``raising``, reversed on a curve that falls as its effect rises:
+    raising the overdispersion 1/θ widens what raising θ narrows.
+    """
+    spec = parameter_spec(lss.family, parameter)
+    shown = transform_for_link(_fitted_link(lss, parameter), reciprocal=spec.role == "size")
+    if spec.raising is None or shown.increasing:
+        return spec.raising
+    return _REVERSED_SPREAD.get(spec.raising, spec.raising)
+
+
+def shown_raising(model: Any, key: str) -> str | None:
+    """What raising the SuperLSS term ``key``'s shown curve does to the response's spread."""
+    lss = _superlss(model)
+    return None if lss is None else _raising_shown(lss, _split(key)[0])
+
+
+def spread_parameters(model: Any) -> list[dict[str, str | None]]:
+    """The SuperLSS ``model``'s parameters beside its average, in its family's order.
+
+    Each has its name, its label and what raising its shown curve does to the spread,
+    whether or not a term shows it: an intercept-only parameter is one too. A SuperGLM
+    has none.
     """
     lss = _superlss(model)
     if lss is None:
-        return None
-    raising = parameter_spec(lss.family, _split(key)[0]).raising
-    if raising is None or display_for(model, key).increasing:
-        return raising
-    return _REVERSED_SPREAD.get(raising, raising)
+        return []
+    average = average_parameter(lss.family)
+    return [
+        {
+            "parameter": spec.name,
+            "label": parameter_display(spec, average=False).label,
+            "raising": _raising_shown(lss, spec.name),
+        }
+        for spec in lss.family.parameters
+        if spec.name != average
+    ]
 
 
 @dataclass(frozen=True)

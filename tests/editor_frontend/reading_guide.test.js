@@ -71,13 +71,12 @@ test("the directions are the sources': rising PIT bars and a Q-Q or worm above i
 });
 
 test("the guides use neutral words and name the model's own second parameter", () => {
-  const snapshot = (labels) => ({
-    terms: Object.fromEntries(labels.map(([role, label], i) => [`t${i}`, { parameter_role: role, parameter_label: label }])),
-  });
-  assert.equal(guideParameter(snapshot([["average", "Mean"], ["spread", "CV"]])), "CV");
-  assert.equal(guideParameter(snapshot([["average", "Mean"], ["spread", "Overdispersion"], ["spread", "Overdispersion"]])), "Overdispersion");
-  assert.equal(guideParameter(snapshot([["average", "Mean"]])), ANY_PARAMETER);
-  assert.equal(guideParameter(snapshot([["spread", "CV"], ["spread", "Shape"]])), ANY_PARAMETER);
+  const snapshot = (labels) => ({ terms: {}, spread_parameters: labels.map((label) => ({ parameter: label, label, raising: "widens" })) });
+  assert.equal(guideParameter(snapshot(["CV"])), "CV");
+  assert.equal(guideParameter(snapshot(["CV", "Shape"])), "CV or Shape");
+  // A SuperGLM's snapshot names none.
+  assert.equal(guideParameter(snapshot([])), ANY_PARAMETER);
+  assert.equal(guideParameter({ terms: {} }), ANY_PARAMETER);
   assert.equal(guideParameter(null), ANY_PARAMETER);
   for (const param of ["CV", "Overdispersion"]) {
     for (const kind of KINDS) {
@@ -139,20 +138,30 @@ test("each guide's advice turns with the way its parameter moves the spread, and
   assert.deepEqual(advising.sort(), TURNED.map(([kind]) => kind).sort());
 });
 
-test("the way the second parameter moves the spread is the one its terms state", () => {
-  const snapshot = (terms) => ({
-    terms: Object.fromEntries(terms.map(([role, raising], i) => [`t${i}`, { parameter_role: role, parameter_raising: raising }])),
-  });
-  assert.equal(guideDirection(snapshot([["average", null], ["spread", "widens"], ["spread", "widens"]])), "widens");
-  assert.equal(guideDirection(snapshot([["average", null], ["spread", "narrows"]])), "narrows");
+test("the way the second parameter moves the spread is the one its family's parameters state", () => {
+  const snapshot = (ways) => ({ terms: {}, spread_parameters: ways.map((raising, i) => ({ parameter: `p${i}`, label: `P${i}`, raising })) });
+  assert.equal(guideDirection(snapshot(["widens", "widens"])), "widens");
+  assert.equal(guideDirection(snapshot(["narrows"])), "narrows");
   // Spread parameters that disagree, or state no one way, give advice with no direction.
-  assert.equal(guideDirection(snapshot([["spread", "widens"], ["spread", "narrows"]])), null);
-  assert.equal(guideDirection(snapshot([["spread", "widens"], ["spread", "neither"]])), null);
-  assert.equal(guideDirection(snapshot([["spread", "neither"]])), null);
-  assert.equal(guideDirection(snapshot([["spread", undefined]])), null);
-  // With no term of it the guide names CV or Overdispersion, which both widen.
-  assert.equal(guideDirection(snapshot([["average", null]])), "widens");
+  assert.equal(guideDirection(snapshot(["widens", "narrows"])), null);
+  assert.equal(guideDirection(snapshot(["widens", "neither"])), null);
+  assert.equal(guideDirection(snapshot(["neither"])), null);
+  assert.equal(guideDirection(snapshot([null])), null);
+  // Where the snapshot names none (a SuperGLM) the guide names CV or Overdispersion, which both widen.
+  assert.equal(guideDirection(snapshot([])), "widens");
   assert.equal(guideDirection(null), "widens");
+});
+
+test("a Shape no term shows still names the advice: LogLogistic's PIT U says Shape is too high, lower it", () => {
+  // A LogLogisticLSS with scale('x') and an intercept-only shape(): its one term is the Scale's.
+  const snapshot = {
+    terms: { "scale:x": { parameter: "scale", parameter_label: "Scale", parameter_role: "average", parameter_raising: null } },
+    spread_parameters: [{ parameter: "shape", label: "Shape", raising: "narrows" }],
+  };
+  const text = shownText(guideMarkup("check_pit", guideParameter(snapshot), guideDirection(snapshot)));
+  assert.ok(text.includes("too narrow, so Shape is too high."), text);
+  assert.ok(text.includes("Lower Shape, or give Shape the input whose SD row is above 1."), text);
+  assert.doesNotMatch(text, /CV or Overdispersion/);
 });
 
 test("the lineup is the same for a seed, and hides this plot at the seeded place among draws from a model that fits", () => {

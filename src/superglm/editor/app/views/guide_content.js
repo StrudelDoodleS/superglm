@@ -43,27 +43,27 @@ export const PARAM = "{param}";
 export const ANY_PARAMETER = "CV or Overdispersion";
 
 /**
- * The model's second parameter, as its terms name it (CV, Overdispersion): the label of the one
- * parameter its terms put beside the Mean, and `ANY_PARAMETER` where none or several do.
+ * The model's second parameter (CV, Overdispersion, Shape), as its family names it whether or
+ * not a term shows it: the labels of the parameters beside the Mean, joined by "or" where there
+ * are several, and `ANY_PARAMETER` where the snapshot names none (a SuperGLM).
  * @param {EditorSnapshot|null} snapshot @returns {string}
  */
 export function guideParameter(snapshot) {
-  const labels = new Set(Object.values(snapshot?.terms ?? {})
-    .filter((term) => term.parameter_role === "spread" && term.parameter_label)
-    .map((term) => /** @type {string} */ (term.parameter_label)));
-  return labels.size === 1 ? [...labels][0] : ANY_PARAMETER;
+  const labels = [...new Set((snapshot?.spread_parameters ?? []).map((spread) => spread.label))];
+  return labels.length === 0 ? ANY_PARAMETER : labels.join(" or ");
 }
 
 /**
  * Which way the model's second parameter moves the spread of the response as it rises: the one
- * way its terms state, `'widens'` where no term is of it (the CV and Overdispersion that
- * `ANY_PARAMETER` names both widen), and null where its terms state none or disagree.
+ * way its family's parameters beside the Mean state, `'widens'` where the snapshot names none
+ * (the CV and Overdispersion that `ANY_PARAMETER` names both widen), and null where they state
+ * none or disagree.
  * @param {EditorSnapshot|null} snapshot @returns {GuideDirection}
  */
 export function guideDirection(snapshot) {
-  const spread = Object.values(snapshot?.terms ?? {}).filter((term) => term.parameter_role === "spread");
+  const spread = snapshot?.spread_parameters ?? [];
   if (spread.length === 0) return "widens";
-  const ways = new Set(spread.map((term) => term.parameter_raising ?? null));
+  const ways = new Set(spread.map((parameter) => parameter.raising ?? null));
   const [way] = ways;
   return ways.size === 1 && (way === "widens" || way === "narrows") ? way : null;
 }

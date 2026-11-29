@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 from superglm import GammaLS, Numeric, OrderedCategorical, Spline, SuperLSS, term
 from superglm.distributional.terms import _resolve_term, _term_design
@@ -280,6 +281,39 @@ def test_a_term_says_which_way_raising_its_shown_curve_moves_the_spread():
     assert lognormal["mean:age"]["parameter_raising"] is None
     nb = session_payload(open_case(nb_case()))
     assert nb["theta:age"]["parameter_raising"] == "widens"
+
+
+def test_the_snapshot_names_each_spread_parameter_a_term_shows_or_not():
+    """A LogLogisticLSS with ``scale(s("x"))`` and an intercept-only ``shape()`` has no Shape
+    term, yet its snapshot names Shape, which narrows the law as it rises, so the reading guides
+    say "lower Shape" where the distributions are too narrow. The negative binomial's θ term
+    shows the overdispersion 1/θ, which widens: the snapshot names it as its term does."""
+    from superglm import s
+    from superglm.distributional.families import LogLogisticLSS
+
+    rng = np.random.default_rng(20261129)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 400)})
+    y = stats.fisk.rvs(3.0, scale=np.exp(0.5 + X["x"].to_numpy()), random_state=rng)
+    family = LogLogisticLSS()
+    model = SuperLSS(family, family.scale(s("x", k=5)), family.shape()).fit_reml(X, y)
+    widget = edit(model, train_data=(X, y)).widget()
+    try:
+        state = widget._state()
+    finally:
+        widget.close()
+    assert [term["parameter_role"] for term in state["terms"].values()] == ["average"]
+    assert state["spread_parameters"] == [
+        {"parameter": "shape", "label": "Shape", "raising": "narrows"}
+    ]
+    nb = open_case(nb_case()).widget()
+    try:
+        state = nb._state()
+    finally:
+        nb.close()
+    term = state["terms"]["theta:age"]
+    assert state["spread_parameters"] == [
+        {"parameter": "theta", "label": term["parameter_label"], "raising": "widens"}
+    ]
 
 
 def _transforms():
