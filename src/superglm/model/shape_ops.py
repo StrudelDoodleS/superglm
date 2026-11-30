@@ -26,6 +26,7 @@ from superglm.model.fit_state import (
     move_public_intercept,
     publish_revised_coefficients,
 )
+from superglm.model.runtime_canonicalize import recorded_centring_rows
 from superglm.solvers.dispersion import (
     model_weight_semantics,
     pearson_residual_degrees_of_freedom,
@@ -1144,9 +1145,12 @@ def _validate_repair_for_publication(
         candidate_beta,
         groups,
     )
-    mean_shift = float(np.mean(candidate_eta_delta))
+    # The centre a published term keeps is its mean over the rows its recorded centre averages.
+    rows = recorded_centring_rows(model)
+    centred_delta = candidate_eta_delta if rows is None else candidate_eta_delta[rows]
+    mean_shift = float(np.mean(centred_delta))
     centering_tolerance = shape_sum_tolerance(
-        float(np.max(np.abs(candidate_eta_delta))), candidate_eta_delta.size
+        float(np.max(np.abs(centred_delta))), centred_delta.size
     )
     if not np.isfinite(mean_shift):
         raise RuntimeError(

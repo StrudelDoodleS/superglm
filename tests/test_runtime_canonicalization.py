@@ -61,11 +61,11 @@ def test_runtime_feature_means_evaluate_repeated_values_once() -> None:
 def test_training_basis_mean_is_the_runtime_shift(discrete) -> None:
     """The stored basis mean ``m`` gives the shift canonicalization removes: ``m @ c``.
 
-    The shift is an unweighted mean over every stored training row, zero-weight
-    rows included, so the public basis ``B @ R_inv`` has zero mean under ``m``.
-    Mutation: a weighted mean, one over the positive-weight rows, or one that
-    counts each distinct value once leaves ``m @ R_inv`` of the order of
-    ``R_inv`` itself.
+    The shift is an unweighted mean over the training rows of positive weight,
+    so the public basis ``B @ R_inv`` has zero mean under ``m``. Mutation: a
+    weighted mean, one over every row with the zero-weight rows (issue #791),
+    or one that counts each distinct value once leaves ``m @ R_inv`` of the
+    order of ``R_inv`` itself.
     """
     rng = np.random.default_rng(3)
     x = np.round(rng.uniform(0.0, 10.0, 4000), 1)  # repeated values: counts matter
@@ -79,7 +79,7 @@ def test_training_basis_mean_is_the_runtime_shift(discrete) -> None:
     ).fit(pd.DataFrame({"x": x}), y, sample_weight=weight)
     spec = model._specs["x"]
     m = spec._training_basis_mean
-    reference = np.asarray(spec._basis_matrix(x).toarray().mean(axis=0))
+    reference = np.asarray(spec._basis_matrix(x[weight > 0.0]).toarray().mean(axis=0))
     np.testing.assert_allclose(m, reference, rtol=0.0, atol=1e3 * 2.0**-53)
     public = np.asarray(spec._R_inv)
     assert np.max(np.abs(m @ public)) <= 1e3 * 2.0**-53 * np.max(np.abs(public))
@@ -421,3 +421,73 @@ class TestRuntimeCanonicalization:
         assert abs(recomputed["term_means_after"][interaction_name]) > 1e-6
         assert recomputed["max_abs_eta_delta"] < 1e-10
         assert recomputed["max_abs_mu_delta"] < 1e-10
+
+    def test_a_zero_weight_row_enters_no_recorded_centre(self):
+        """Issue #791: every term's recorded centre leaves out a row of weight zero.
+
+        The main effects' means (``_runtime_training_feature_column_means``) and the deferred
+        interaction's (``_group_column_means``) move together, so the row, inside the range
+        here, moved them by 5e-4 to 3e-3 and the printed intercept by 1.5e-3. Means are
+        compared at ``1e-8`` of their block's largest entry, the padding suite's tolerance: the
+        fits sum over one more row. Under prior weights a main effect's mean is the solver's
+        centring constraint, so it is zero to rounding and is no scale of its own.
+        """
+        X, y, sample_weight = _make_tensor_poisson_data()
+
+        def fitted(X, y, sample_weight) -> SuperGLM:
+            model = SuperGLM(
+                family="poisson",
+                selection_penalty=0.0,
+                features={
+                    "x": Spline(kind="cr", n_knots=4, penalty="ssp"),
+                    "z": Spline(kind="cr", n_knots=4, penalty="ssp"),
+                },
+            )
+            model._add_interaction("x", "z", decompose=True)
+            return model.fit(X, y, sample_weight=sample_weight)
+
+        clean = fitted(X, y, sample_weight)
+        row = pd.DataFrame({"x": [0.95], "z": [0.9]})
+        padded = fitted(
+            pd.concat([X, row], ignore_index=True), np.r_[y, 0.0], np.r_[sample_weight, 0.0]
+        )
+
+        terms = clean._runtime_canonical_state["terms"]
+        for name, state in terms.items():
+            other = padded._runtime_canonical_state["terms"][name]
+            for want, got in zip(state["groups"], other["groups"], strict=True):
+                scale = np.max(np.abs(clean._dm.group_matrices[want["group_index"]].toarray()))
+                np.testing.assert_allclose(
+                    got["column_means"], want["column_means"], rtol=0.0, atol=1e-8 * scale
+                )
+        assert padded.result.intercept == pytest.approx(clean.result.intercept, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_a_shape_repair_keeps_the_centre_a_saved_state_records(monkeypatch) -> None:
+    """Pins a saved model's centre: a postfit repair keeps the centre its state records.
+
+    A model saved before the printed centre left out rows of weight zero averaged every stored
+    row and records no ``"centre_rows"``; it is built here by fitting with every row in the
+    centre and removing that entry, which is what unpickling such a model gives. Its repair
+    publishes, as it did when the model was saved. Mutation: the repair's centring guard on the
+    fit's own rows (``_centring_rows``) refuses it, "fitted centering changed".
+    """
+    from superglm.model import runtime_canonicalize
+
+    rng = np.random.default_rng(7)
+    x = rng.uniform(0.0, 10.0, 800)
+    y = 0.25 * x + 0.35 * np.sin(x) + 0.2 * rng.standard_normal(800) + 3.0
+    rows = pd.DataFrame({"x": np.r_[x, 5.0]})
+    weights = np.r_[np.ones(x.size), 0.0]
+    spline = Spline(kind="ps", k=10, constraint=Constraint.postfit.increasing)
+    model = SuperGLM(family="gaussian", features={"x": spline})
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime_canonicalize, "_centring_rows", lambda model: None)
+        model.fit(rows, np.r_[y, 1.0], sample_weight=weights)
+    del model._runtime_canonical_state["centre_rows"]
+    unrepaired = model.predict(rows)
+
+    model.apply_shape_postfit(rows, sample_weight=weights)
+
+    assert not np.array_equal(model.predict(rows), unrepaired), "the repair must bind"

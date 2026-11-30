@@ -170,7 +170,8 @@ curve.min(), curve.max()  # inside 0.6 and 1.8, to solver tolerance
 
 - A cap is measured on the printed curve, not on the raw coefficients.
 - For a spline, the printed curve is the native one. Its log relativity
-  averages to 0 over the training rows, so its geometric mean is 1.
+  averages to 0 over the training rows of positive weight, so its geometric
+  mean over them is 1.
 - For a categorical or an ordered categorical, the cap is measured against the
   base level, whose relativity is 1.
 - A cap needs a log link and is refused under any other link, because only
