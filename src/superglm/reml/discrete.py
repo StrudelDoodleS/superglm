@@ -499,6 +499,75 @@ def bootstrap_seed_lambdas(
     return seeds
 
 
+def plateau_start_lambdas(
+    penalties: list[PenaltyComponent],
+    estimated_mask: NDArray,
+    group_matrices: Sequence[Any],
+    *,
+    coefficient_count: int,
+    distribution: Any,
+    link: Any,
+    y: NDArray,
+    sample_weight: NDArray,
+    offset: NDArray,
+    weight_semantics: str,
+    box: LambdaBox,
+) -> dict[str, float]:
+    """Where an exact search starts if its cold seeds lie on the REML plateau; else empty.
+
+    With the scale profiled out and ``coefficient_count`` (intercept included) at least
+    the positive-weight rows, the almost unpenalized seeds reproduce every row, and
+    scaling every lambda by ``c`` moves the criterion by (n - M_p) + (p - n) - (p - M_p)
+    = 0 times log c: it is flat there. Every estimated component then starts where its
+    term's typical penalized coefficient has about half a degree of freedom (Wood, Pya &
+    Saefken 2016, sec. 3.1; mgcv's ``initial.sp``): ``(tr A_g / p_g) / (tr S_j / rank
+    S_j)``, ``A_g`` the term's intercept-centred Fisher Gram at the intercept-only fit,
+    which is ``random_effect_seed_lambda`` for ``S = I``. Empty if any is not positive.
+    """
+    weights = np.asarray(sample_weight, dtype=np.float64)
+    if scale_is_known(distribution) or coefficient_count < np.count_nonzero(weights > 0.0):
+        return {}
+    eta = null_fit_eta(
+        distribution=distribution,
+        link=link,
+        y=y,
+        sample_weight=sample_weight,
+        offset=offset,
+        weight_semantics=weight_semantics,
+    )
+    if eta is None:
+        return {}
+    information = fisher_working_weights(
+        distribution=distribution,
+        link=link,
+        mu=clip_mu(link.inverse(eta), distribution),
+        eta=eta,
+        sample_weight=weights,
+    )
+    total = float(np.sum(information))
+    per_coefficient: dict[int, float] = {}
+    start: dict[str, float] = {}
+    for index, pc in enumerate(penalties):
+        if not estimated_mask[index]:
+            continue
+        gm = group_matrices[pc.group_index]
+        if isinstance(gm, RandomEffectGroupMatrix):
+            seed = random_effect_seed_lambda(gm, information, box)
+        elif pc.eigvals_omega is None or pc.rank <= 0:
+            seed = None
+        else:
+            if pc.group_index not in per_coefficient:
+                moments = np.asarray(gm.rmatvec(information), dtype=np.float64)
+                trace = float(np.trace(gm.gram(information))) - float(moments @ moments) / total
+                per_coefficient[pc.group_index] = trace / gm.shape[1]
+            value = per_coefficient[pc.group_index] * pc.rank / float(np.sum(pc.eigvals_omega))
+            seed = box.clip(value) if math.isfinite(value) and value > 0.0 else None
+        if seed is None:
+            return {}
+        start[pc.name] = seed
+    return start
+
+
 def optimize_discrete_reml_cached_w(
     dm: DesignMatrix,
     distribution: Any,

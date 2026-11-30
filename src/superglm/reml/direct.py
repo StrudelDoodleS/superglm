@@ -61,7 +61,11 @@ from superglm.reml.convergence import (
     revalidate_stop,
     trial_counts_as_precision_evidence,
 )
-from superglm.reml.discrete import bootstrap_seed_lambdas, optimize_discrete_reml_cached_w
+from superglm.reml.discrete import (
+    bootstrap_seed_lambdas,
+    optimize_discrete_reml_cached_w,
+    plateau_start_lambdas,
+)
 from superglm.reml.gradient import isolated_penalties, reml_direct_gradient, reml_direct_hessian
 from superglm.reml.identified import IdentifiedLaplace, dense_hessian
 from superglm.reml.objective import (
@@ -482,6 +486,26 @@ def optimize_direct_reml(
     # Once a binomial solve ends on a row the working clip holds against its
     # outcome, later solves read the likelihood's rows there (``solvers.clip_rows``).
     clip_rows = ClipRows()
+
+    # Seeds on the criterion's plateau are replaced by the published start,
+    # taken as a warm start: no pre-solve and no Fellner-Schall step from it.
+    plateau_start = plateau_start_lambdas(
+        penalties,
+        estimated_mask,
+        dm.group_matrices,
+        coefficient_count=1 + dm.p,
+        distribution=distribution,
+        link=link,
+        y=y,
+        sample_weight=sample_weight,
+        offset=offset_arr,
+        weight_semantics=weight_semantics,
+        box=box,
+    )
+    if plateau_start:
+        warm_lambdas = {**plateau_start, **(warm_lambdas or {})}
+        if profile is not None:
+            profile["reml_plateau_start"] = sorted(plateau_start)
 
     # === Pre-solve: cached-W performance iteration on this same design ===
     # The cheap cached-W loop covers the far-from-optimum phase; its fixed
