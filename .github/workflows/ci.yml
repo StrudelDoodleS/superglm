@@ -79,6 +79,12 @@ jobs:
           - group: 4
             label: D
 
+    # A Python process killed by a native fault (a segmentation fault, a bus error, a Windows
+    # access violation) prints each thread's Python stack first. pytest does this for its own
+    # workers; this does it for every process a test starts.
+    env:
+      PYTHONFAULTHANDLER: "1"
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -168,6 +174,17 @@ jobs:
           name: pytest-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-${{ matrix.group }}
           path: pytest-results*.xml
           if-no-files-found: warn
+          retention-days: 7
+
+      # macOS writes a crash report, with every thread's native frames, for a process a fault
+      # kills; faulthandler on Python 3.13 prints the Python frames only.
+      - name: Upload native crash reports
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crash-reports-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-${{ matrix.group }}
+          path: ~/Library/Logs/DiagnosticReports/python*
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload coverage database
