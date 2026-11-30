@@ -3097,10 +3097,10 @@ def test_the_repaired_frame_is_found_under_a_non_string_feature_label():
 # -- publication refusals: fault injection at the producer, nothing published --------------
 
 
-def _fitted_for_publication_refusal(family="gaussian", scale=1.0):
+def _fitted_for_publication_refusal(family="gaussian", scale=1.0, **options):
     """A fitted model whose convex post-fit repair binds (the data are concave).
 
-    ``scale`` is the unit of a Gaussian response.
+    ``scale`` is the unit of a Gaussian response; ``options`` go to the model.
     """
     rng = np.random.default_rng(20261024)
     x = np.linspace(0.0, 1.0, 240)
@@ -3113,6 +3113,7 @@ def _fitted_for_publication_refusal(family="gaussian", scale=1.0):
         family=family,
         selection_penalty=0.0,
         features={"x": PSpline(n_knots=9, constraint=Constraint.postfit.convex)},
+        **options,
     ).fit(X, y)
     return model, X
 
@@ -4110,6 +4111,127 @@ def test_repair_that_moves_the_mean_by_a_relative_amount_is_refused_in_any_units
     monkeypatch, scale
 ):
     model, X = _fitted_for_publication_refusal(scale=scale)
+    snapshot = _publication_snapshot(model, X)
+    real_delta = shape_ops._shape_term_eta_delta
+    calls = []
+
+    def candidate_mean_moved(*args, **kwargs):
+        delta = real_delta(*args, **kwargs)
+        calls.append(None)
+        return delta + 1e-6 * np.max(np.abs(delta)) if len(calls) == 1 else delta
+
+    monkeypatch.setattr(shape_ops, "_shape_term_eta_delta", candidate_mean_moved)
+
+    with pytest.raises(RuntimeError, match="Unsafe shape repair rejected.*centering changed"):
+        model.apply_shape_postfit(X)
+
+    _assert_nothing_published(model, X, snapshot)
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("family", ["gaussian", "poisson"])
+def test_a_binned_fit_is_repaired_with_its_public_centre_and_its_level_on_the_bins(family, method):
+    """A binned fit's post-fit repair publishes, as the exact fit's does.
+
+    The public centre is the exact basis's mean over the training rows; the binned
+    design the repair scores on has its own mean, off by the binning, so the change
+    it scores carries that level. Judged against zero, every binned repair was
+    refused as "fitted centering changed".
+    """
+    rng = np.random.default_rng(8)
+    x = rng.uniform(0.0, 10.0, 500)
+    X = pd.DataFrame({"x": x})
+    wiggle = 0.15 * x + 0.6 * np.sin(x)
+    if family == "poisson":
+        y = rng.poisson(np.exp(0.3 + 0.6 * wiggle)).astype(np.float64)
+    else:
+        y = 3.0 + wiggle + 0.15 * rng.normal(size=x.size)
+    model = SuperGLM(
+        family=family,
+        discrete=True,
+        selection_penalty=0.0,
+        features={"x": PSpline(n_knots=8, constraint=Constraint.postfit.increasing)},
+    )
+    getattr(model, method)(X, y)
+    assert type(model._dm.group_matrices[0]).__name__.startswith("Discretized")
+
+    model.apply_shape_postfit(X)
+
+    assert "x" in getattr(model, "_shape_repairs", {}), "the fit must break the rule"
+    (group,) = [group for group in model._groups if group.feature_name == "x"]
+    beta = model.result.beta[group.sl]
+    # Each value is a k-term inner product, within gamma_k of its absolute sum.
+    grid_basis = model._specs["x"].transform(np.linspace(x.min(), x.max(), 2001))
+    curve_rounding = 2.0 * gamma(beta.size) * np.max(np.abs(grid_basis) @ np.abs(beta))
+    assert np.min(np.diff(grid_basis @ beta)) >= -curve_rounding
+    # The public centre is the exact basis's: the term still averages zero on the rows.
+    row_basis = model._specs["x"].transform(x)
+    centre_rounding = gamma(beta.size + x.size) * np.max(np.abs(row_basis) @ np.abs(beta))
+    assert abs(np.mean(row_basis @ beta)) <= centre_rounding
+    # The intercept carries the level on the bins: its (canonical) score is zero on the
+    # binned design the repair scored, as the binned fit's own intercept's is.
+    from superglm.solvers.mode_score import linear_predictor
+
+    mu = model._link.inverse(linear_predictor(model._dm, model._solver_result, None))
+    level_rounding = gamma(_ROW_STEPS * x.size) * float(np.sum(np.abs(y) + np.abs(mu)))
+    assert abs(float(np.sum(y - mu))) <= level_rounding
+
+
+@pytest.mark.parametrize("same_frame", [True, False], ids=["retained-frame", "equal-copy"])
+def test_a_binned_repair_reports_its_fit_statistics_on_the_bins(same_frame):
+    """A repaired binned fit reports deviance and fitted means on its bins, as unrepaired.
+
+    ``summary()`` reads the fitting design, which for a binned fit is the bins; the repair
+    verified the rows were the training rows, a copy of the frame included, so it refreshes
+    the statistics there. Read through exact predictions instead, the deviance moved by
+    about a tenth and the fitted means stopped balancing the intercept. ``metrics(X, y)``
+    stays the exact-prediction reading.
+    """
+    from superglm.solvers.mode_score import linear_predictor
+
+    rng = np.random.default_rng(8)
+    x = rng.uniform(0.0, 10.0, 500)
+    X = pd.DataFrame({"x": x})
+    y = 3.0 + 0.25 * x + 0.6 * np.sin(x) + 0.15 * rng.normal(size=x.size)
+    model = SuperGLM(
+        family="gaussian",
+        discrete=True,
+        n_bins=16,
+        selection_penalty=0.0,
+        features={"x": PSpline(n_knots=8, constraint=Constraint.postfit.increasing)},
+    ).fit(X, y)
+
+    model.apply_shape_postfit(X if same_frame else X.copy())
+
+    assert "x" in model._shape_repairs, "the fit must break the rule"
+    mu_bins = linear_predictor(model._dm, model._solver_result, None)
+    mu_rows = model.predict(X)
+    rounding = gamma(_ROW_STEPS * x.size) * float(np.sum((np.abs(y) + np.abs(mu_bins)) ** 2))
+    deviance_bins = float(np.sum((y - mu_bins) ** 2))
+    deviance_rows = float(np.sum((y - mu_rows) ** 2))
+    assert abs(deviance_bins - deviance_rows) > 1e3 * rounding, "the bins must matter here"
+    assert abs(model.summary()["deviance"]["deviance"] - deviance_bins) <= rounding
+    assert abs(model.metrics(X, y).deviance - deviance_rows) <= rounding
+    # The fitted means are the bins', so the intercept's score balances on them.
+    balance = gamma(_ROW_STEPS * x.size) * float(np.sum(np.abs(y) + np.abs(mu_bins)))
+    assert np.max(np.abs(model._fit_mu - mu_bins)) <= balance
+    assert abs(float(np.sum(y - model._fit_mu))) <= balance
+
+
+def test_a_binned_repair_publishes_and_the_same_repair_moved_past_its_binning_is_refused(
+    monkeypatch,
+):
+    """The centring guard reads a binned design against its own centre, not past it.
+
+    The scored change carries the binning of the public centre (about 1e-3 of its
+    size here) and publishes; moved by 1e-6 of its size beyond that, it is refused,
+    as on the exact design. A guard loosened to absorb the binning lets that through.
+    """
+    clean, X = _fitted_for_publication_refusal(discrete=True, n_bins=32)
+    clean.apply_shape_postfit(X)
+    assert "x" in clean._shape_repairs
+
+    model, X = _fitted_for_publication_refusal(discrete=True, n_bins=32)
     snapshot = _publication_snapshot(model, X)
     real_delta = shape_ops._shape_term_eta_delta
     calls = []

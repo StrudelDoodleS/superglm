@@ -747,12 +747,14 @@ def _refresh_fit_statistics(
 ) -> ScoredRows | None:
     """Refresh fitted means and statistics; ``frame`` is the caller's adapter of ``X``.
 
-    ``statistics=False`` leaves ``_fit_stats`` empty for a caller that forms them from the
-    ``ScoredRows`` returned; ``None`` when no rows were scored. A positive-weight row with no
-    mean (NaN, as ``predict`` gives it) is refused with ``NoPredictedMeanError`` before
-    anything is refreshed; a zero-weight one adds nothing. Rows the working clip holds are
-    read as a fit ending on these coefficients reads them (``clip_rows.rescored_held_rows``):
-    from the likelihood where one is held against its outcome, else at the clipped mean.
+    ``use_fitted_design`` says the caller has verified ``X``, ``y``, weights and offset are
+    the fitted rows, so they are scored on the fitting design. ``statistics=False`` leaves
+    ``_fit_stats`` empty for a caller that forms them from the ``ScoredRows`` returned;
+    ``None`` when no rows were scored. A positive-weight row with no mean (NaN, as
+    ``predict`` gives it) is refused with ``NoPredictedMeanError`` before anything is
+    refreshed; a zero-weight one adds nothing. Rows the working clip holds are read as a
+    fit ending on these coefficients reads them (``clip_rows.rescored_held_rows``): from
+    the likelihood where one is held against its outcome, else at the clipped mean.
     """
     from superglm.model.base import (
         clipped_rows,
@@ -866,10 +868,7 @@ def _refresh_fit_statistics(
         raise ValueError(f"offset has length {offset_arr.size}, expected {y_arr.size}.")
 
     can_use_fitted_design = (
-        use_fitted_design
-        and getattr(model, "_dm", None) is not None
-        and model._dm.n == y_arr.size
-        and (X_ref is retained_X_ref or X_ref is None)
+        use_fitted_design and getattr(model, "_dm", None) is not None and model._dm.n == y_arr.size
     )
     if X_ref is not None and not can_use_fitted_design:
         # The check below names any row without a mean, so predict's warning would repeat it.

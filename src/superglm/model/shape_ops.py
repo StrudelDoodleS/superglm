@@ -984,26 +984,57 @@ def _shape_candidate_objective(
     return deviance, merit
 
 
+def _term_kernels(model, groups):
+    """The retained group kernels of one term, with their groups, in fitted order."""
+    keys = {(group.name, group.start, group.end) for group in groups}
+    return [
+        (group_matrix, group)
+        for group_matrix, group in zip(model._dm.group_matrices, model._groups, strict=True)
+        if (group.name, group.start, group.end) in keys
+    ]
+
+
 def _shape_term_eta_delta(model, current_beta, candidate_beta, groups) -> np.ndarray:
     """Evaluate one public-term coefficient change through retained group kernels."""
     current = np.asarray(current_beta, dtype=np.float64)
     candidate = np.asarray(candidate_beta, dtype=np.float64)
     delta = candidate - current
-    group_keys = {(group.name, group.start, group.end) for group in groups}
     contribution = np.zeros(model._dm.n, dtype=np.float64)
-    for group_matrix, group in zip(
-        model._dm.group_matrices,
-        model._groups,
-        strict=True,
-    ):
-        if (group.name, group.start, group.end) in group_keys:
-            contribution += np.asarray(group_matrix.matvec(delta[group.sl]), dtype=np.float64)
+    for group_matrix, group in _term_kernels(model, groups):
+        contribution += np.asarray(group_matrix.matvec(delta[group.sl]), dtype=np.float64)
     contribution -= canonical_intercept_shift(model, delta)
     if not np.all(np.isfinite(contribution)):
         raise RuntimeError(
             "Unsafe shape repair rejected before publication: non-finite term predictor"
         )
     return contribution
+
+
+def _binned(group_matrix) -> bool:
+    """Whether a fitted kernel reads its rows at bin representatives, a lossy binned route."""
+    from superglm.model.design_summary import _representation_metadata
+
+    return _representation_metadata(group_matrix).specialised_discrete_route is not None
+
+
+def _scored_centre_level(model, delta, groups, rows) -> float:
+    """``(mean(X) - m)' delta``: the level the recorded centre ``m`` leaves on a binned term.
+
+    ``m`` is the public centre, recorded on the exact basis (``runtime_canonicalize``);
+    ``mean(X)`` is the same mean of the binned kernels the repair scores on, off by the
+    binning, so a centred change ``X delta - m' delta`` carries this level there. On an
+    exact term the level is zero: the guard then compares ``mean(X)`` with ``m`` itself.
+    """
+    from superglm.model.runtime_canonicalize import _group_column_means
+
+    kernels = _term_kernels(model, groups)
+    if not any(_binned(group_matrix) for group_matrix, _ in kernels):
+        return 0.0
+    design_level = sum(
+        float(_group_column_means(group_matrix, model._dm.n, rows) @ delta[group.sl])
+        for group_matrix, group in kernels
+    )
+    return design_level - canonical_intercept_shift(model, delta)
 
 
 def _certified_curve_scale(target: NDArray, weights: NDArray) -> float:
@@ -1145,10 +1176,13 @@ def _validate_repair_for_publication(
         candidate_beta,
         groups,
     )
-    # The centre a published term keeps is its mean over the rows its recorded centre averages.
+    # The centre a published term keeps is its mean over the rows its recorded centre averages,
+    # judged on the design it was scored on: a binned design's own centre is not the exact one.
     rows = recorded_centring_rows(model)
     centred_delta = candidate_eta_delta if rows is None else candidate_eta_delta[rows]
-    mean_shift = float(np.mean(centred_delta))
+    mean_shift = float(np.mean(centred_delta)) - _scored_centre_level(
+        model, candidate_beta - current_beta, groups, rows
+    )
     centering_tolerance = shape_sum_tolerance(
         float(np.max(np.abs(centred_delta))), centred_delta.size
     )
@@ -1952,7 +1986,9 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         y=y_ref,
         sample_weight=scoring_weight,
         offset=scoring_offset,
-        use_fitted_design=True,
+        # The rows are the fitted ones, verified above. A binned fit's statistics are its
+        # bins', as unrepaired; an exact fit's are read through its predictions.
+        use_fitted_design=any(_binned(matrix) for matrix in work_model._dm.group_matrices),
         frame=frame,
         # Formed once the repaired scale is (_refresh_repaired_scale_and_statistics).
         statistics=False,
