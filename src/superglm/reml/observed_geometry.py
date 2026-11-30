@@ -85,6 +85,7 @@ from superglm.solvers.centered_system import (
     _InitialDataReuse,
     build_centered_system,
     grouped_augmented_factor,
+    null_column_error,
     serves_initial_data,
 )
 from superglm.solvers.clip_rows import likelihood_observed_curvature, on_likelihood_rows
@@ -1264,7 +1265,8 @@ def build_observed_reml_geometry(
             "observed REML coefficient Hessian is indefinite; "
             "the fitted coefficients do not define a valid Laplace mode"
         ) from error
-    if nonnegative and needs_factor_certification(decomposition):
+    column_error = null_column_error(dm, sum_w, hessian) if nonnegative else None
+    if nonnegative and (column_error is not None or needs_factor_certification(decomposition)):
         # As above: the inputs are validated, so a refusal is the iterate's.
         from superglm.inference.covariance import declared_penalty_factor
 
@@ -1282,7 +1284,8 @@ def build_observed_reml_geometry(
                     center=centre,
                     center_lo=centre_lo,
                     smooth_factor=None if rows is None else rows(),
-                )
+                ),
+                column_error=column_error,
             )
         except ValueError as error:
             raise ObservedGeometryInfeasibleError(

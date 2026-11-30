@@ -65,7 +65,6 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
     "screening/_pair_factor.py::_profiled_rank_scale": (28, PR571),
     "solvers/irls_direct/_fit.py::_IRLSDirectCurvaturePolicy": (22, PR571),
     "solvers/irls_direct/_fit.py::_IRLSDirectFit": (129, PR571),
-    "solvers/irls_direct/_fit.py::_authoritative_gram_rank": (17, PR571),
     "solvers/irls_direct/_mean_space.py::_IRLSDirectMeanSpaceOverlay": (28, PR571),
     "solvers/irls_direct/_mean_space.py::_IRLSDirectMeanSpaceOverlay.certify": (55, PR571),
     "solvers/irls_direct/_mean_space.py::_IRLSDirectMeanSpaceOverlay.line_search": (14, PR571),

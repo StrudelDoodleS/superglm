@@ -587,6 +587,69 @@ def test_precision_weights_decide_whether_a_null_direction_is_visible():
     assert model.result.reml_hessian_rank == 3
 
 
+def _log_linear_cluster(*, offset: float, right: float, numeric: bool, **options):
+    """The #729 fit: 80 rows within 1e-9 of 0.5 and two rows the fitted slope drives to zero weight.
+
+    Returns the fit's rank and its predictions on the cluster beside nonlinear
+    least squares there, in the cluster's own well-conditioned coordinate.
+    """
+    from scipy.optimize import least_squares
+
+    a = np.linspace(-1, 1, 80)
+    x = np.r_[0.5 + 1e-9 * a, 0.0, right]
+    frame = pd.DataFrame({"x": x, "u": x})
+    y = np.r_[np.exp(1 + 0.4 * a + 0.1 * np.cos(np.arange(a.size))), 0, 0]
+    offsets = np.r_[np.zeros_like(a), offset, offset]
+    features = {"x": Spline(kind="bs", n_knots=0, degree=2, boundary=(-1, 2))}
+    if numeric:
+        features["u"] = Numeric()
+    method = options.pop("method", "fit")
+    kwargs = {"selection_penalty": 0, "discrete": False, "spline_penalty": 1e-6, **options}
+    model = SuperGLM(family="gaussian", link="log", features=features, **kwargs)
+    getattr(model, method)(frame, y, offset=offsets)
+    design = np.column_stack([np.ones_like(a), (x[: a.size] - 0.5) / 1e-9])
+    reference = least_squares(
+        lambda b: np.exp(design @ b) - y[: a.size],
+        [1.0, 0.4],
+        jac=lambda b: np.exp(design @ b)[:, None] * design,
+    )
+    prediction = model.predict(frame, offset=offsets)[: a.size]
+    return model.result.reml_hessian_rank, prediction, np.exp(design @ reference.x)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"offset": -1e10, "right": 1.0},
+        {"offset": -1e10, "right": 1.0, "direct_solve": "qr"},
+        {"offset": -1e10, "right": 1.0, "discrete": True},
+        {"offset": -1e10, "right": 1.0, "method": "fit_reml"},
+        {"offset": -10.0, "right": 0.1},
+    ],
+    ids=["gram", "qr", "binned", "observed-reml", "moderate-offset"],
+)
+def test_working_weights_decide_whether_a_null_direction_is_visible(case):
+    """Pin rank 3 and the log-linear mean once IRLS gives the endpoints zero weight.
+
+    On the cluster the spline's line and ``u`` are one direction, and the
+    spline column's basis rounding, ``u`` of its terms, is ``1e-7`` of its
+    centred size there. The cluster's ``x`` carries ``u / 1e-9`` relative
+    resolution, about ``1e-7``; ``rtol`` allows ten times that.
+    """
+    rank, prediction, reference = _log_linear_cluster(numeric=True, **case)
+    np.testing.assert_allclose(prediction, reference, rtol=1e-6)
+    assert rank == 3
+
+
+@pytest.mark.pins_behaviour
+def test_a_null_direction_the_working_rows_resolve_alone_stays_fitted():
+    """Control: without ``u`` the spline's line is the only slope; its rounding does not remove it."""
+    rank, prediction, reference = _log_linear_cluster(numeric=False, offset=-1e10, right=1.0)
+    np.testing.assert_allclose(prediction, reference, rtol=1e-6)
+    assert rank == 3
+
+
 @pytest.mark.pins_behaviour
 def test_high_order_difference_preserves_a_curve_in_its_null_space():
     """Pin the exact-fit curve whose coefficient vector is orthogonal to the difference row."""

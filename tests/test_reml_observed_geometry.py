@@ -4196,7 +4196,7 @@ def test_dense_geometry_retypes_an_uncertifiable_terminal_factor(monkeypatch):
     # With certification demanded and the real factor available, the build is fine.
     assert np.isfinite(build_observed_reml_geometry(**inputs).log_det_H)
 
-    def refuse(_factor):
+    def refuse(_factor, **_options):
         raise ValueError("synthetic retained basis that will not resolve")
 
     monkeypatch.setattr(observed_geometry, "decompose_factor", refuse)

@@ -12,6 +12,7 @@ DesignMatrix holds the list and provides full-matrix matvec/rmatvec.
 
 from __future__ import annotations
 
+from functools import cached_property
 from time import perf_counter
 from typing import Any, cast
 
@@ -59,6 +60,7 @@ from ._group_matrix._group_matrix_tabmat import (
     _is_tabmat_centering_candidate,
     _tabmat_vector,
 )
+from ._roundoff import gamma_up
 
 DenseGroupMatrix.__module__ = __name__
 SparseGroupMatrix.__module__ = __name__
@@ -153,6 +155,39 @@ class _LazyRawSplineTabmatPlan:
     def clear(self) -> None:
         self.plan = None
         self.built = False
+
+
+def _null_column_rounding(gm: GroupMatrix) -> NDArray | None:
+    """``gamma_(4K) max_i |b_i| |r_j|`` for each unpenalised column ``B r_j`` of a spline block, else 0.
+
+    In term coordinates (``term_roots``) column ``j`` is unpenalised when
+    ``R_inv_local`` holds it on the axes every penalty root leaves at zero;
+    only the rows identify it. Each row of it rounds by ``gamma_K |b_i| |r_j|``
+    in the product with ``r_j``, by at most as much again in the ``K`` basis
+    values (Cox's bound for the recurrence grows with the degree, below
+    ``K``), and its centre, an average of the same rows, by as much as a row:
+    ``gamma_(4K)`` in all, whatever the column's own value (Higham 2002, 3.1).
+    ``None`` for any other block.
+    """
+    if not isinstance(gm, SparseSSPGroupMatrix | DiscretizedSSPGroupMatrix) or isinstance(
+        gm, DiscretizedTensorGroupMatrix
+    ):
+        return None
+    roots, local = gm.term_roots, gm.R_inv_local
+    if not roots or local is None:
+        return None
+    reached = np.any(np.vstack(list(roots.values())) != 0.0, axis=0)
+    null = ~np.any(local[reached] != 0.0, axis=0)
+    if not np.any(null):
+        return None
+    transform = np.abs(gm.R_inv[:, null])
+    if isinstance(gm, SparseSSPGroupMatrix):
+        rows = abs(gm.B) @ transform
+    else:
+        rows = np.abs(gm.B_unique) @ transform
+    rounding = np.zeros(gm.shape[1])
+    rounding[null] = gamma_up(4 * gm.R_inv.shape[0]) * np.max(rows, axis=0)
+    return rounding
 
 
 class DesignMatrix:
@@ -257,6 +292,23 @@ class DesignMatrix:
     def _tabmat_built(self) -> bool:
         """Compatibility view of whether split construction was attempted."""
         return self._tabmat_holder.built
+
+    @cached_property
+    def null_column_rounding(self) -> NDArray | None:
+        """Each column's ``_null_column_rounding``, 0 off a spline's unpenalised columns; ``None`` if none.
+
+        A block's rows and maps are fixed at construction, so one evaluation
+        serves every fit of this design.
+        """
+        parts = [_null_column_rounding(gm) for gm in self.group_matrices]
+        if all(part is None for part in parts):
+            return None
+        return np.concatenate(
+            [
+                np.zeros(gm.shape[1]) if part is None else part
+                for gm, part in zip(self.group_matrices, parts, strict=True)
+            ]
+        )
 
     @property
     def tabmat_split(self):
