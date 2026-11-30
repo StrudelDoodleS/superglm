@@ -111,6 +111,7 @@ from superglm.solvers.dispersion import lazy_likelihood_size
 from superglm.solvers.hessian_factor import DenseHessianFactor, as_hessian_factor
 from superglm.solvers.irls_direct import StructuredSolverError, fit_irls_direct
 from superglm.solvers.mode_score import centred_warm_start, mode_certification_bar
+from superglm.solvers.pirls import PIRLSResult
 from superglm.types import GroupSlice, PenaltyComponent
 
 # The solve ceiling lives in observed_geometry, shared with the terminal
@@ -282,9 +283,10 @@ def optimize_direct_reml(
     exact loop starts from its smoothing parameters and coefficients.
     ``presolve`` overrides the rule for tests only.
 
-    On the REML plateau (``discrete.on_reml_plateau``), where the cold fit or
-    the pre-solve's end point leaves no residual degree of freedom, the cold
-    components start from ``discrete.plateau_start_lambdas`` instead (#759).
+    On the REML plateau (``discrete.on_reml_plateau``), where the cold fit
+    (with fixed components at their values) or the pre-solve's last candidate
+    leaves no residual degree of freedom, the cold components start from
+    ``discrete.plateau_start_lambdas`` instead (#759).
 
     ``lambda_box`` is the search box (``_lambda_box``); None reads it from
     the data, as every fit does.
@@ -580,35 +582,18 @@ def optimize_direct_reml(
             for key, value in presolve_profile.items():
                 if key.startswith(("irls_", "reml_", "dm_")) and isinstance(value, int | float):
                     profile[f"presolve_{key}"] = value
-        # A pre-solve can end on the plateau (``on_reml_plateau``; near its stationary
-        # point the scale's count matches the leverage's), which needs N - 1 < EDF <=
-        # 1 + p; the exact search then starts cold, where the plateau start applies.
-        if not scale_known and 1 + dm.p > _contract_size() - 1.0:
-            end_fit = fit_irls_direct(
-                X=dm,
-                y=y,
-                weights=sample_weight,
-                family=distribution,
-                link=link,
-                groups=groups,
-                lambda2={**lambdas, **warm_lambdas},
-                offset=offset_arr,
-                beta_init=presolve_beta,
-                intercept_init=presolve_intercept,
-                _centred_init=presolve_centred,
-                max_iter=max_pirls_iter,
-                tol=pirls_tol,
-                direct_solve=direct_solve,
-                reml_penalties=penalties,
-                compute_rank_info=False,
-                separation="record",
-                weight_semantics=weight_semantics,
-            )[0]
-            if on_reml_plateau(_contract_size() - end_fit.effective_df):
-                warm_lambdas = caller_warm_lambdas
-                presolve_beta = presolve_intercept = presolve_centred = None
-                if profile is not None:
-                    profile["reml_presolve_on_plateau"] = True
+        # A pre-solve can end on the plateau (``on_reml_plateau``, read at its last
+        # candidate), which needs N - 1 < EDF <= 1 + p; the exact search then starts
+        # cold, where the plateau start applies.
+        if (
+            not scale_known
+            and 1 + dm.p > _contract_size() - 1.0
+            and on_reml_plateau(*presolve_start["residual_dfs"])
+        ):
+            warm_lambdas = caller_warm_lambdas
+            presolve_beta = presolve_intercept = presolve_centred = None
+            if profile is not None:
+                profile["reml_presolve_on_plateau"] = True
 
     # === Bootstrap: one FP step from the seeds ===
     # Seeds from ``bootstrap_seed_lambdas``.
@@ -691,40 +676,38 @@ def optimize_direct_reml(
         warm_intercept = float(boot_result.intercept)
         warm_centred = centred_warm_start(boot_result)
 
+    def scale_reading(
+        fit: PIRLSResult, at: dict[str, float], S: NDArray | None, scale_data: Any
+    ) -> tuple[float, float, float]:
+        """A fit's profiled ``phi``, ``1 / phi`` and the residual d.f. that scale counts.
+
+        The last is ``N - M_p - P / phi`` (``on_reml_plateau``), read at the
+        smoothing parameters ``at`` the fit was taken at; ``S`` is their
+        penalty matrix where one was built. ``scale_data`` profiles the scale
+        and keeps its warm starts (``prepare_reml_scale_data``).
+        """
+        pq = total_penalty_quadratic(fit.beta, at, penalties, dm.group_matrices)
+        rank = 1 + dm.p if fit.reml_hessian_rank is None else fit.reml_hessian_rank
+        nullity = compute_penalty_nullity(
+            S, hessian_rank=rank, penalties=penalties, lambdas=at, coefficient_width=dm.p
+        )
+        penalized_deviance = float(fit.deviance + pq)
+        if scale_data is not None:
+            scale = scale_data.profile(penalized_deviance, nullity)
+            phi, inverse_phi = scale.phi, scale.inverse_phi
+        else:
+            phi = max(penalized_deviance / max(_contract_size() - nullity, 1.0), 1e-10)
+            inverse_phi = 1.0 / max(phi, 1e-10)
+        return phi, inverse_phi, _contract_size() - nullity - inverse_phi * pq
+
     boot_phi = 1.0
     boot_inv_phi = 1.0
     boot_scale_residual_df = math.nan  # a known scale: no plateau
     if not scale_known and not skip_bootstrap:
         assert boot_result is not None
-        pq_boot = total_penalty_quadratic(
-            boot_result.beta,
-            boot_lambdas,
-            penalties,
-            dm.group_matrices,
+        boot_phi, boot_inv_phi, boot_scale_residual_df = scale_reading(
+            boot_result, boot_lambdas, S_boot, scale_profile
         )
-        boot_hessian_rank = boot_result.reml_hessian_rank
-        if boot_hessian_rank is None:
-            boot_hessian_rank = 1 + dm.p
-        boot_penalty_nullity = compute_penalty_nullity(
-            S_boot,
-            hessian_rank=boot_hessian_rank,
-            penalties=penalties,
-            lambdas=boot_lambdas,
-            coefficient_width=dm.p,
-        )
-        penalized_deviance = float(boot_result.deviance + pq_boot)
-        if scale_profile is not None:
-            boot_scale = scale_profile.profile(penalized_deviance, boot_penalty_nullity)
-            boot_phi = boot_scale.phi
-            boot_inv_phi = boot_scale.inverse_phi
-        else:
-            boot_phi = max(
-                penalized_deviance / max(_contract_size() - boot_penalty_nullity, 1.0),
-                1e-10,
-            )
-            boot_inv_phi = 1.0 / max(boot_phi, 1e-10)
-        # the residual degrees of freedom the profiled scale counts (``on_reml_plateau``)
-        boot_scale_residual_df = _contract_size() - boot_penalty_nullity - boot_inv_phi * pq_boot
     bootstrap_log_step_cap = 4.0
 
     # Store original fixed lambda values so they can be restored exactly
@@ -780,9 +763,49 @@ def optimize_direct_reml(
         for pc, free in zip(penalties, estimated_mask, strict=True)
         if free and pc.name not in (warm_lambdas or {})
     ]
-    if cold and on_reml_plateau(
+    on_plateau = bool(cold) and on_reml_plateau(
         _contract_size() - boot_result.effective_df, boot_scale_residual_df
-    ):
+    )
+    held = {name: value for name, value in fixed_lambdas.items() if boot_lambdas[name] != value}
+    if on_plateau and held:
+        # A cold bootstrap takes fixed components at their seeds
+        # (``bootstrap_seed_lambdas``); the criterion holds them at their
+        # values, so the plateau is read there, by one fit from the bootstrap's.
+        at_held = {**boot_lambdas, **held}
+        _t0 = _time.perf_counter()
+        held_fit = fit_irls_direct(
+            X=dm,
+            y=y,
+            weights=sample_weight,
+            family=distribution,
+            link=link,
+            groups=groups,
+            lambda2=at_held,
+            offset=offset_arr,
+            beta_init=boot_result.beta,
+            intercept_init=float(boot_result.intercept),
+            max_iter=max_pirls_iter,
+            tol=pirls_tol,
+            profile=profile,
+            direct_solve=direct_solve,
+            reml_penalties=penalties,
+            compute_rank_info=loop_fit_statistics,
+            trace_run=trace_run,
+            trace_purpose="reml_plateau_check",
+            separation="record",
+            weight_semantics=weight_semantics,
+        )[0]
+        _t_pirls += _time.perf_counter() - _t0
+        # Profiled on scale data of its own: the search's scale warm starts
+        # (``profile_gamma_reml_scale``) belong to the search's own fits.
+        held_scale = prepare_reml_scale_data(
+            distribution, y, sample_weight, weight_semantics=weight_semantics
+        )
+        on_plateau = on_reml_plateau(
+            _contract_size() - held_fit.effective_df,
+            scale_reading(held_fit, at_held, None, held_scale)[2],
+        )
+    if on_plateau:
         plateau_start = plateau_start_lambdas(
             cold,
             dm.group_matrices,

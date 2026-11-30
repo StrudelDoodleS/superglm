@@ -500,20 +500,24 @@ def bootstrap_seed_lambdas(
     return seeds
 
 
-def on_reml_plateau(*residual_dfs: float) -> bool:
+def on_reml_plateau(leverage_df: float, scale_df: float) -> bool:
     """Whether a fit with an estimated scale lies on the REML plateau, from its residual d.f.
 
-    With the scale profiled, the criterion's slope along a common scale ``c`` of the
-    smoothing parameters is ``(nu_H - nu_phi) / 2``: ``nu_H = N - EDF`` the residual
-    degrees of freedom by leverage, ``nu_phi = N - M_p - P / phi`` those the profiled
-    scale counts (``D / phi`` for a Gaussian), with ``N`` the likelihood's size, ``P``
-    the penalty and ``M_p`` its null space. Both tend to 0 as ``c -> 0`` exactly when
-    the design's rank on the rows carrying weight is ``N``: there the criterion is
-    flat and a Fellner-Schall step only rescales the seeds. Since ``EDF <= rank``,
-    ``nu_H < 1`` forces that rank; ``nu_phi < 1`` puts less than one degree of freedom
-    in the residuals. On the plateau when every reading given is below 1 (NaN is not).
+    With the scale profiled and the working weights ``W`` held, the criterion's slope
+    along a common scale ``c`` of the smoothing parameters is ``(nu_H - nu_phi) / 2``:
+    ``nu_H = N - EDF`` (``leverage_df``) the residual degrees of freedom by leverage,
+    ``nu_phi = N - M_p - P / phi`` (``scale_df``) those the profiled scale counts
+    (``D / phi`` for a Gaussian), with ``N`` the likelihood's size, ``P`` the penalty
+    and ``M_p`` its null space. That is the whole slope for a Gaussian with the
+    identity link. Where ``W`` moves with the fit (Gamma, Tweedie) the slope also has
+    ``tr[H^-1 X' (dW / d log c) X] / 2``, which the readings leave out: there they are a
+    heuristic. Both tend to 0 as ``c -> 0`` exactly when the design's rank on the rows
+    carrying weight is ``N``: there the criterion is flat and a Fellner-Schall step
+    only rescales the seeds. Since ``EDF <= rank``, ``nu_H < 1`` forces that rank;
+    ``nu_phi < 1`` puts less than one degree of freedom in the residuals. On the
+    plateau when both are below 1 (NaN is not).
     """
-    return all(value < 1.0 for value in residual_dfs)
+    return leverage_df < 1.0 and scale_df < 1.0
 
 
 def _weighted_gram_trace(group_matrix: Any, weights: NDArray) -> float:
@@ -628,8 +632,10 @@ def optimize_discrete_reml_cached_w(
     path's ``presolve``): the final full refit is skipped, and the last
     working-model mode is written into ``start_out`` as ``beta``,
     ``intercept`` and ``centred``, read in the coordinates of the ``dm``
-    passed in.  The returned result then carries that last candidate, not a
-    converged refit.  ``start_objective_tol`` (with ``start_out``) also ends
+    passed in, with ``residual_dfs``, that candidate's two plateau readings
+    (``on_reml_plateau``; NaN where the scale is known or nothing was read).
+    The returned result then carries that last candidate, not a converged
+    refit.  ``start_objective_tol`` (with ``start_out``) also ends
     the run once one working-model update moves the objective by less than
     that fraction of its scale. ``lambda_box`` is the search box
     (``_lambda_box``); None reads it from the data.
@@ -1097,7 +1103,9 @@ def optimize_discrete_reml_cached_w(
     stop_criterion_frozen_d = None
     previous_step = np.inf
     previous_idx: NDArray | None = None
+    end_residual_dfs = (math.nan, math.nan)
     for poi_iter in range(max_reml_iter):
+        end_residual_dfs = (math.nan, math.nan)
         rho_clipped = np.clip(rho, log_lo, log_hi)
         # The shared-tensor trust region: coordinates within base_cap, shared
         # pairs' half-differences within cap_v, widened after one accepted full
@@ -1323,6 +1331,11 @@ def optimize_discrete_reml_cached_w(
             tensor_pair_evaluations=cand_tensor_pair_evals,
             penalty_fit_out=penalty_fit,
         )
+        if start_out is not None and not scale_known and penalty_nullity is not None:
+            # By the profiled scale N - M_p - P / phi; by leverage, that plus
+            # twice the slope along a common lambda scale, the gradient's sum.
+            scale_df = _contract_size() - penalty_nullity - float(np.sum(penalty_fit))
+            end_residual_dfs = (scale_df + 2.0 * float(np.sum(grad)), scale_df)
         # Decide whether these lambdas are terminal before any new Newton step.
         proj_grad_d = project_reml_gradient(
             grad,
@@ -2041,6 +2054,7 @@ def optimize_discrete_reml_cached_w(
             groups,
         )
         start_out["intercept"] = float(pirls_result.intercept)
+        start_out["residual_dfs"] = end_residual_dfs
         if profile is not None:
             profile["reml_optimizer_s"] = _time.perf_counter() - _t_reml_start
             profile["reml_n_outer_iter"] = poi_iter + 1

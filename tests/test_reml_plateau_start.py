@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 import superglm.reml.direct as direct
-from superglm import FactorSmooth, RandomEffect, SuperGLM
+from superglm import FactorSmooth, LambdaPolicy, RandomEffect, SuperGLM
 from superglm.features.spline import Spline
 from superglm.group_matrix import FactorSmoothGroupMatrix
 from superglm.model.reml_execute import NEWTON_REML_TOL_DEFAULT
@@ -34,6 +34,21 @@ def _features(select: bool = True) -> dict[str, Spline]:
 
 def _model(family: str = "gaussian", select: bool = True, **kwargs) -> SuperGLM:
     return SuperGLM(family=family, features=_features(select), discrete=False, **kwargs)
+
+
+def _held_model(family: str, select: bool, held: int, value: float) -> SuperGLM:
+    """The nine splines with the last ``held`` fixed at ``value`` (``LambdaPolicy.fixed``)."""
+    features = {
+        f"x{j}": Spline(
+            kind="ps",
+            k=10,
+            knot_strategy="quantile_tempered",
+            select=select,
+            lambda_policy=LambdaPolicy.fixed(value) if j >= _INPUTS - held else None,
+        )
+        for j in range(_INPUTS)
+    }
+    return SuperGLM(family=family, features=features, discrete=False)
 
 
 def _gamma_rows(seed: int, n: int = 50) -> tuple[pd.DataFrame, np.ndarray]:
@@ -193,17 +208,37 @@ def test_a_random_effect_the_rows_do_not_inform_keeps_its_seed_beside_the_spline
     assert model.training_telemetry()["edf"]["total"] < 25
 
 
-def test_a_pre_solve_that_leaves_the_plateau_keeps_its_end_point():
+def test_a_pre_solve_that_leaves_the_plateau_keeps_its_end_point(monkeypatch):
     """Gamma, 50 rows, 82 coefficients: the pre-solve starts on the plateau and
-    leaves it (its end point has 33 residual degrees of freedom), so the exact
-    search starts there, as before #759. Unfixed (a count of rows) the pre-solve
-    was skipped for the plateau start, which ends higher: 81.28 against 80.69.
+    leaves it (its end point has about 33 residual degrees of freedom), so the
+    exact search starts there, as before #759. Unfixed (a count of rows) the
+    pre-solve was skipped for the plateau start, which ends higher: 81.28 against
+    80.69. The end point is judged as the cold fit is, by both counts, read off the
+    pre-solve's last candidate, so the judgement costs no PIRLS solve: unfixed, a
+    side refit judged it by leverage alone and made 13 solves against 12, outside
+    the search's PIRLS time and trace. Mutations: a leverage-only gate; the refit.
     """
     X, y = _gamma_rows(1016)
+    judged: list[tuple[float, ...]] = []
+    solves: list[str | None] = []
+    real_judge, real_fit = direct.on_reml_plateau, direct.fit_irls_direct
+
+    def judge(*readings):
+        judged.append(readings)
+        return real_judge(*readings)
+
+    def solve(**kwargs):
+        solves.append(kwargs.get("trace_purpose"))
+        return real_fit(**kwargs)
+
+    monkeypatch.setattr(direct, "on_reml_plateau", judge)
+    monkeypatch.setattr(direct, "fit_irls_direct", solve)
     fit = _quiet_fit(_model("gamma"), X, y)
     assert fit["n_presolve_iter"] > 0
     assert "reml_plateau_start" not in fit["profile"]
     assert "reml_presolve_on_plateau" not in fit["profile"]
+    assert len(judged) == 1 and len(judged[0]) == 2 and min(judged[0]) > 1.0, judged
+    assert set(solves) <= {"reml_candidate", "reml_line_search"}, solves
 
 
 def test_a_pre_solve_that_ends_on_the_plateau_hands_over_to_the_plateau_start():
@@ -220,6 +255,49 @@ def test_a_pre_solve_that_ends_on_the_plateau_hands_over_to_the_plateau_start():
     assert fit["converged"], fit["termination_reason"]
     assert fit["profile"].get("reml_presolve_on_plateau") is True
     assert fit["profile"]["reml_plateau_start"]
+
+
+@pytest.mark.parametrize(
+    ("family", "seed", "select", "value"),
+    [("gaussian", 1008, True, 1000.0), ("gamma", 1003, False, 1.0)],
+)
+def test_fixed_smoothing_is_read_at_its_value_not_at_the_bootstrap_seed(
+    family, seed, select, value, monkeypatch
+):
+    """Nine splines on 50 rows, the last five held by ``LambdaPolicy.fixed``. The
+    cold bootstrap takes every penalty at its 1e-4 seed and goes through the rows,
+    but the criterion holds the five at their values. There the Gaussian fit keeps
+    13.5 residual degrees of freedom by leverage and 43.8 by the profiled scale, and
+    the criterion falls along the free penalties (slope -15.6): no plateau, so the
+    search runs exactly as with the rule switched off (77.3901). Unfixed, the check
+    read the seeds and took the plateau start (77.2007). Mutation: profiling the
+    reading on the search's own scale data joins the Gamma warm starts and moves
+    this Gamma fit's objectives in their last bits.
+    """
+    X, y = _rows(seed, 50) if family == "gaussian" else _gamma_rows(seed)
+
+    def fit() -> tuple[dict, np.ndarray]:
+        model = _held_model(family, select, held=5, value=value)
+        return _quiet_fit(model, X, y), model.predict(X)
+
+    with_rule, predicted = fit()
+    monkeypatch.setattr(direct, "on_reml_plateau", lambda *readings: False)
+    without_rule, predicted_without = fit()
+    assert "reml_plateau_start" not in with_rule["profile"]
+    assert with_rule["objective_history"] == without_rule["objective_history"]
+    np.testing.assert_array_equal(predicted, predicted_without)
+
+
+def test_fixed_smoothing_that_keeps_the_fit_on_the_plateau_keeps_the_start():
+    """With one of nine splines held at 10, the eight free ones still reproduce the
+    50 rows at their seeds, read at the held value: 0.05 residual degrees of
+    freedom by leverage and 0.3 by the scale. The free components, and only they,
+    take the plateau start. Mutation: no start wherever a component is fixed.
+    """
+    X, y = _rows(1000, 50)
+    fit = _quiet_fit(_held_model("gaussian", True, held=1, value=10.0), X, y)
+    free = sorted(name for name in fit["lambdas"] if not name.startswith("x8:"))
+    assert fit["profile"].get("reml_plateau_start") == free
 
 
 def _factor_smooth_rows() -> tuple[pd.DataFrame, np.ndarray]:
