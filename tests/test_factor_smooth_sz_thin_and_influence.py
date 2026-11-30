@@ -4107,6 +4107,52 @@ def test_sz_thin_levels_beside_a_random_effect_keep_the_dense_rank() -> None:
     assert certificate.deflated == 2
 
 
+@pytest.mark.parametrize("random_effect", [True, False])
+def test_sz_weightless_level_offers_no_rounding_alias(random_effect: bool) -> None:
+    """A weightless level under first-order ``sz``: its rounding-dust alias is not deflated.
+
+    The level's curved border part is the rounding of a constant that the
+    intercept holds whole (share about 1e-13 of its representation), which the
+    share test against the form's resolution keeps out (``_penalized_aliases``,
+    #730; harness case ``inv-b018``).  Admitted, it is deflated as curvature:
+    beside a random effect it displaces the effect's block-sum deflation (count 0,
+    not 1); alone it publishes rank 54 against gram's 53, ``log|H|`` 60 low and a
+    different fit.  Mutation: the share test removed, or the joint pivoted
+    selection of #730's probe in its place.
+    """
+    rng = np.random.default_rng(0)
+    level = np.repeat(np.arange(9), [4] + [10] * 8)
+    x = rng.uniform(size=len(level))
+    eta = 0.3 + 0.3 * np.sin(2 * np.pi * x) + rng.normal(0, 0.3, 9)[level]
+    y = rng.poisson(np.exp(eta)).astype(np.float64)
+    weight = np.where(level == 0, 0.0, 1.0)
+    frame = pd.DataFrame(
+        {"x": x, "g": [f"g{v}" for v in level], "h": [f"h{v // 2}" for v in level]}
+    )
+    fixed = LambdaPolicy.fixed
+
+    def model(direct_solve: str) -> SuperGLM:
+        features = {"h": RandomEffect(lambda_policy=fixed(16.0))} if random_effect else {}
+        features["x"] = Spline(
+            "cr", n_knots=4, select=True, lambda_policy={"wiggle": fixed(6e4), "null": fixed(2e10)}
+        )
+        smooth = FactorSmooth("x", group="g", basis="sz", k=6, m=1, lambda_policy=fixed(45.0))
+        return SuperGLM(
+            family="poisson",
+            features=features,
+            interactions=[smooth],
+            selection_penalty=0,
+            direct_solve=direct_solve,
+        )
+
+    models = {solve: _fit(model(solve), frame, y, weight) for solve in ("structured", "gram")}
+    tree = models["structured"]
+    assert tree._reml_profile["direct_backend"] == "structured"
+    assert int(tree.result.reml_hessian_rank) == int(models["gram"].result.reml_hessian_rank)
+    certificate = tree._linear_system_state.augmented_factor.border_certificate
+    assert certificate.deflated == int(random_effect)
+
+
 def test_gram_counts_no_rounding_curvature_along_an_sz_alias() -> None:
     """gram's factor route on two one-row levels: the exact alias stays a null.
 
