@@ -396,6 +396,9 @@ def _centered_leaf_pass(
     columns = np.concatenate((np.flatnonzero(~sparse), np.flatnonzero(sparse)))
     q, width, center = len(columns), int(np.count_nonzero(~sparse)), border_center[~sparse]
     data_pass = mean is None
+    # A data pass centres a leaf-level border's weighted rows on their own value, to
+    # exact zeros: with finite weights the dense scatter is exactly zero, not formed.
+    flat = data_pass and layout.leaf_level_border and bool(np.all(np.isfinite(weights)))
     given_mean = None
     if mean is None:
         mean = np.zeros((len(leaf_magnitude), q))
@@ -463,7 +466,11 @@ def _centered_leaf_pass(
         positive, negatives = _center_rows(
             centered, weighted, split, a, error_chunk, bounds, means, absolute, sums, negative
         )
-        dense = _root_scatter(split[:positive], split[len(split) - negatives :])
+        dense = (
+            np.zeros((width, width))
+            if flat
+            else _root_scatter(split[:positive], split[len(split) - negatives :])
+        )
         scatter, owner, column, pair_deviation, mass = _indicator_pairs(
             indicators, mean, width, lo, leaves, bounds, a, error_chunk, weighted
         )
@@ -548,12 +555,16 @@ def _root_scatter(positive: NDArray, negative: NDArray) -> NDArray:
     |x_rj|`` of the exact scatter (Higham 2002, Lemma 3.1 and eq. 3.4). A
     column zero on every weighted row keeps an exactly zero row and column.
     With no dense column no BLAS call is made (``syrk`` rejects a zero
-    leading dimension).
+    leading dimension); an operand without rows adds the exact zero and is
+    not formed.
     """
-    if not positive.shape[1]:
+    width = positive.shape[1]
+    if not width:
         return np.zeros((0, 0))
     syrk = scipy.linalg.get_blas_funcs("syrk", (positive,))
-    upper = syrk(1.0, positive.T) - syrk(1.0, negative.T)
+    upper = syrk(1.0, positive.T) if positive.shape[0] else np.zeros((width, width))
+    if negative.shape[0]:
+        upper = upper - syrk(1.0, negative.T)
     return upper + np.triu(upper, 1).T
 
 

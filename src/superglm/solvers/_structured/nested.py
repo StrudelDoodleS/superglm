@@ -75,6 +75,8 @@ if TYPE_CHECKING:
 # are sparse indicators by type (``NestedStructuredLayout.sparse_indicators``).
 _TABLE_TYPES = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
 _ONE_HOT_TYPES = (CategoricalGroupMatrix,)
+# Rows the leaf-level border scan forms at a time (``leaf_level_border``).
+_LEAF_SCAN_ROWS = 8192
 # Saved-model format of the nested factors. A factor pickled by another build
 # keeps the inputs it factored and is rebuilt from them on first use, with a
 # notice; a state written by this format is restored as is.
@@ -518,6 +520,39 @@ class NestedStructuredLayout:
         unchanged, come from the lineage cache (``_lineage_entry``).
         """
         return _border_leaf_rows(self, _ONE_HOT_TYPES, sparse_indicators=True)
+
+    @cached_property
+    def leaf_level_border(self) -> bool:
+        """Whether every dense border column is finite and constant within every leaf.
+
+        Each row as the pass forms it (``moments._leaf_rows`` about a zero centre;
+        a centre moves equal rows alike) is compared exactly with the row before
+        it in its leaf, a chunk at a time, stopping at the first that differs.
+        On such a border a data pass forms no dense scatter: it is exactly zero
+        (``moments._centered_leaf_pass``).  A ``generic`` block's rows are a product
+        over the pass's chunk, whose rounding may depend on the chunk, so a border
+        with one is never leaf-level.  Cache contract: owned by this
+        immutable layout and living as long as it; design-only.
+        """
+        from superglm.solvers._structured.moments import _leaf_rows
+
+        if self.leaf_rows.generic:
+            return False
+        n, chunk = len(self.leaf_order), _LEAF_SCAN_ROWS
+        width = int(np.count_nonzero(~self.indicator_columns))
+        first = np.zeros(n + 1, dtype=bool)
+        first[self.leaf_starts] = True
+        block, zero = np.empty((min(chunk, n) + 1, width)), np.zeros(width)
+        for lo in range(0, n, chunk):
+            hi = min(lo + chunk, n)
+            # block[0] holds the previous chunk's last row; a leaf's first row is not compared
+            _leaf_rows(self, block[1 : hi - lo + 1], lo, hi, zero)
+            rows = block[: hi - lo + 1]
+            same = (rows[1:] == rows[:-1]) | first[lo:hi, None]
+            if not (np.all(same) and np.all(np.isfinite(rows[1:]))):
+                return False
+            block[0] = rows[-1]
+        return True
 
 
 @dataclass(frozen=True, eq=False)
