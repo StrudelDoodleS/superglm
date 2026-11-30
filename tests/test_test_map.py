@@ -422,6 +422,27 @@ def test_a_recorded_run_maps_fixtures_and_subprocesses_to_their_test_file(tmp_pa
     assert contexts == {"tests/test_recorded.py", *fixtures}
 
 
+def test_a_child_stops_following_its_parents_context_before_it_exits(tmp_path):
+    """A child's context follower ends when it saves, so no thread runs as the interpreter exits."""
+    context = tmp_path / "out" / "contexts" / "parent"
+    context.parent.mkdir(parents=True)
+    context.write_text("tests/test_a.py", encoding="utf-8")
+    variables = test_map.recording_environment(tmp_path / "out", tmp_path)
+    variables["SUPERGLM_TEST_MAP_CONTEXT_FILE"] = str(context)
+    code = (
+        "import threading, test_map_recorder as recorder; recorder.save(); "
+        "print(sum(thread.is_alive() for thread in threading.enumerate()))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, **variables},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert run.stdout.split() == ["1"]  # the main thread alone
+
+
 SESSION_CONFTEST = """from superglm import recorded
 
 
