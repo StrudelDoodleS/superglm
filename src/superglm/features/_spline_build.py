@@ -474,16 +474,19 @@ def _rows_identify_null_products(
     rows2: NDArray,
     nullities: tuple[int, int],
     weights: NDArray | None,
+    *,
+    intercept: bool,
 ) -> bool:
-    """Whether the weighted rows identify a tensor's null coordinates beside the intercept.
+    """Whether the weighted rows identify a tensor's null coordinates beside any intercept.
 
     ``rows1``/``rows2`` are the margins' bases on the rows (or occupied cells) the fit reads,
     null coordinates first, with the solver's precision ``weights``. The tensor's null
     coordinates are the margins' row-wise products; each margin's own are identified
     (``_rows_identify``), but a product is not centred, and on rows where it is constant
     (``x z = 1``) its weighted centring leaves only rounding, of order ``u`` times the design's
-    weighted Frobenius norm. Below ``sqrt(u)`` of that norm in the centred products' smallest
-    weighted singular value, more than half the digits are lost, as for a margin.
+    weighted Frobenius norm. Below ``sqrt(u)`` of that norm in the (with an ``intercept``)
+    centred products' smallest weighted singular value, more than half the digits are lost, as
+    for a margin; a genuine spread below it is lost with them.
     """
     if weights is None:
         scale = np.ones(rows1.shape[0])
@@ -492,7 +495,8 @@ def _rows_identify_null_products(
     products = np.einsum(
         "i,ij,ik->ijk", scale, rows1[:, : nullities[0]], rows2[:, : nullities[1]]
     ).reshape(scale.size, -1)
-    products -= np.outer(scale, (scale @ products) / (scale @ scale))
+    if intercept:
+        products -= np.outer(scale, (scale @ products) / (scale @ scale))
     row_squares = np.einsum("ij,ij->i", rows1, rows1) * np.einsum("ij,ij->i", rows2, rows2)
     smallest = np.linalg.svd(products, compute_uv=False)[-1]
     return bool(smallest >= np.sqrt(2.0**-53) * np.sqrt((scale * scale) @ row_squares))

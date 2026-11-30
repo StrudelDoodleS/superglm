@@ -106,6 +106,7 @@ from superglm.distributional.prediction_design import (
     build_predictor_design,
 )
 from superglm.features.categorical import Categorical
+from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
 from superglm.links import _is_shifted_log_link
 from superglm.stats.wood_pvalue import term_test_basis, wood_test_smooth
@@ -347,11 +348,28 @@ def _resolve_term(fitted: Any, parameter: str, term: str) -> tuple[str, Any, sli
     try:
         term_slice = fitted.layout.term_slices[qualified]
     except KeyError:
+        absent = _unfitted_group_note(fitted, parameter, term)
+        if absent:
+            raise KeyError(f"{qualified!r} has no coefficients: {absent}") from None
         known = sorted(
             name for name in fitted.layout.term_slices if name.startswith(f"{parameter}:")
         )
         raise KeyError(f"unknown term {qualified!r}; predictor {parameter!r} has {known}") from None
     return qualified, state, term_slice
+
+
+def _unfitted_group_note(fitted: Any, parameter: str, term: str) -> str:
+    """Why a group the predictor declares has no coefficients, or ``""`` for any other name."""
+    if f"{parameter}:{term}" in fitted.layout.term_slices:
+        return ""
+    specs = _compiled_predictor(fitted, parameter).compiled.interaction_specs
+    if str(term) not in declared_group_names(specs):
+        return ""
+    name = str(term).rpartition(":")[0]
+    return (
+        f"{str(term)!r} was not fitted, because the training rows do not identify a "
+        f"bilinear direction for {name!r}; {name + ':wiggly'!r} holds the whole term."
+    )
 
 
 def repaired_terms(fitted: Any) -> tuple[str, ...]:
@@ -1086,8 +1104,21 @@ def term_test(
     is modelled here, so the reference is never an F.  An interaction has no
     such grid and is evaluated on the training design instead, which is the
     construction of section 2.4 without the subsample.  A term with levels gets
-    the chi-square Wald test of its level block.
+    the chi-square Wald test of its level block.  A group the predictor declares
+    but its rows left out has no test: EDF 0 and no statistic, with a note.
     """
+    absent = _unfitted_group_note(fitted, parameter, term)
+    if absent:
+        nan = float("nan")
+        return TermTest(
+            parameter=parameter,
+            term=str(term),
+            statistic=nan,
+            rank=0.0,
+            p_value=nan,
+            edf=0.0,
+            note=absent,
+        )
     prepared = _prepare_term_test(
         fitted,
         X_train,

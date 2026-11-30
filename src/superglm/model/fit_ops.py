@@ -29,6 +29,7 @@ from superglm.distributions import (
     scale_is_known,
     weighted_log_likelihood,
 )
+from superglm.features.interaction import declared_group_names
 from superglm.links import Link, stabilize_eta
 from superglm.model import path_ops, runtime_canonicalize
 from superglm.model.fit_state import (
@@ -2391,7 +2392,10 @@ def _fit_reml_in_workspace(
         reml_penalties,
         lambda2_init,
         estimated_names,
-        other_names=[group.name for group in model._groups],
+        other_names=[
+            *(group.name for group in model._groups),
+            *declared_group_names(model._interaction_specs),
+        ],
     )
     lambdas.update(warm_lambdas)
     _refuse_aliased_level_constants(

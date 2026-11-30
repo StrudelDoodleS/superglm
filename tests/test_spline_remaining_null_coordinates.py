@@ -10,7 +10,7 @@ import scipy.linalg
 import scipy.optimize
 
 import superglm._lambda_box as lambda_box
-from superglm import Categorical, LambdaPolicy, Numeric, Spline, SuperGLM, SuperLSS, s
+from superglm import Categorical, LambdaPolicy, Numeric, Spline, SuperGLM, SuperLSS, s, ti
 from superglm._group_matrix import _group_matrix_range as group_ranges
 from superglm.distributional import GaussianLS
 from superglm.dm_builder import rebuild_design_matrix_with_lambdas
@@ -157,21 +157,27 @@ def _reciprocal_rows():
     return x, z, y
 
 
-def _stiff_tensor_fit(kind, discrete, x, z, y, weights=None):
-    return SuperGLM(
+def _stiff_tensor_fit(kind, discrete, x, z, y, weights=None, decompose=False):
+    model = SuperGLM(
         family="gaussian",
         selection_penalty=0,
         spline_penalty=1e13,
         discrete=discrete,
         features={"x": Spline(kind=kind, n_knots=3), "z": Spline(kind=kind, n_knots=3)},
-        interactions=[("x", "z")],
-    ).fit(pd.DataFrame({"x": x, "z": z}), y, sample_weight=weights)
+        interactions=None if decompose else [("x", "z")],
+    )
+    if decompose:
+        model._add_interaction("x", "z", decompose=True)
+    return model.fit(pd.DataFrame({"x": x, "z": z}), y, sample_weight=weights)
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.parametrize("decompose", [False, True])
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("weightless_rows", [False, True])
-def test_tensor_null_product_the_intercept_takes_is_not_fitted(discrete, weightless_rows):
+def test_tensor_null_product_the_intercept_takes_is_not_fitted(
+    decompose, discrete, weightless_rows
+):
     """Pin the rank, EDF and least-squares line where the margins' lines multiply to a constant.
 
     Each ``cr`` margin's rows identify its line, but the tensor's bilinear
@@ -180,7 +186,10 @@ def test_tensor_null_product_the_intercept_takes_is_not_fitted(discrete, weightl
     direction with a coefficient near 1e15 and fitted values up to 8e-2 off.
     Such a tensor keeps the data's coordinates and its formed penalty, where
     the fit's rank drops the direction as it did before those coordinates.
-    Two rows off the curve at weight zero identify nothing more.
+    Decomposed, it has no bilinear direction to split off, and the fit says
+    so: split off, that rounding was a column of its own, which no rank cut
+    can tell from data (#746). Two rows off the curve at weight zero identify
+    nothing more.
     """
     x, z, y = _reciprocal_rows()
     rows = pd.DataFrame({"x": x, "z": z})
@@ -190,10 +199,135 @@ def test_tensor_null_product_the_intercept_takes_is_not_fitted(discrete, weightl
     if weightless_rows:
         x, z, y = np.r_[x, -2.0, 3.0], np.r_[z, 0.75, 0.5], np.r_[y, 0.0, 5.0]
         weights = np.r_[np.ones(72), 0.0, 0.0]
-    model = _stiff_tensor_fit("cr", discrete, x, z, y, weights)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        model = _stiff_tensor_fit("cr", discrete, x, z, y, weights, decompose)
     np.testing.assert_allclose(model.predict(rows), line, atol=1e-9, rtol=0)
     assert model.result.reml_hessian_rank == 24
     assert model.result.effective_df == pytest.approx(3, abs=1e-7)
+    assert [g.name for g in model._groups if g.name.startswith("x:z")] == (
+        ["x:z:wiggly"] if decompose else ["x:z"]
+    )
+    disclosed = [str(w.message) for w in seen if "'x:z:bilinear'" in str(w.message)]
+    assert len(disclosed) == decompose
+
+
+def _reciprocal_terms():
+    return [
+        s("x", kind="cr", n_knots=3),
+        s("z", kind="cr", n_knots=3),
+        ti("x", "z", decompose=True),
+    ]
+
+
+def _reciprocal_location_fit(discrete, intercept):
+    """GaussianLS with the decomposed tensor in ``location``, every smooth stiff."""
+    x, z, y = _reciprocal_rows()
+    family = GaussianLS()
+    model = SuperLSS(
+        family,
+        family.location(*_reciprocal_terms(), intercept=intercept),
+        family.scale(),
+        discrete=discrete,
+    )
+    stiff = ("x#wiggle", "z#wiggle", "x:z:wiggly#margin_x", "x:z:wiggly#margin_z")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(
+            pd.DataFrame({"x": x, "z": z}),
+            y,
+            lambdas={f"location:{name}": 1e7 for name in stiff},
+        )
+    return model, x, z, y
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True])
+def test_without_an_intercept_a_constant_tensor_product_is_its_bilinear_group(discrete):
+    """Pin the bilinear group of a location predictor with no intercept, on rows with ``x z = 1``.
+
+    The product of the margins' lines is the constant an intercept would carry. Without one,
+    the product alone spans it: the bilinear group fits it (EDF 1) and the stiff wiggly group
+    holds no unpenalised direction, so the fit is least squares on ``[1, x, z]``.
+    """
+    model, x, z, y = _reciprocal_location_fit(discrete, intercept=False)
+    names = [group.name for group in model._require_fitted().layout.predictor("location").groups]
+    assert names == ["x", "z", "x:z:bilinear", "x:z:wiggly"]
+    assert model.term_test("location", "x:z:bilinear").edf == pytest.approx(1, abs=1e-9)
+    assert model.term_test("location", "x:z:wiggly").edf < 1e-3
+    design = np.column_stack([np.ones_like(x), x, z])
+    line = design @ np.linalg.lstsq(design, y, rcond=None)[0]
+    frame = pd.DataFrame({"x": x, "z": z})
+    np.testing.assert_allclose(model.predict(frame), line, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_tensor_group_its_rows_do_not_identify_tests_as_absent(discrete):
+    """``term_test`` on a declared bilinear group the rows left out reports no test, and why.
+
+    With an intercept, rows with ``x z = 1`` identify no bilinear direction, so the location
+    predictor fits no ``x:z:bilinear`` group. Its name is still the model's: the test has no
+    coefficients, EDF 0 and no statistic, and its note says the group was not fitted.
+    """
+    model, *_ = _reciprocal_location_fit(discrete, intercept=True)
+    test = model.term_test("location", "x:z:bilinear")
+    assert (test.edf, test.rank) == (0.0, 0.0)
+    assert np.isnan(test.statistic) and np.isnan(test.p_value)
+    assert "not fitted" in test.note
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_tensor_group_its_rows_do_not_identify_stays_a_known_name(discrete):
+    """Pin ``x:z:bilinear`` as a name ``lambda2_init`` and ``penalty_features`` accept.
+
+    On rows with ``x z = 1`` the decomposed tensor fits no bilinear group, but the name is one
+    the model declares: ``lambda2_init`` reads it without the unknown-name warning, as a group
+    with no smoothing parameter, and a selection penalty filtered by it fits.
+    """
+    x, z, y = _reciprocal_rows()
+    frame = pd.DataFrame({"x": x, "z": z})
+
+    def model(**options):
+        return SuperGLM(
+            family="gaussian",
+            terms=_reciprocal_terms(),
+            spline_penalty=1e13,
+            discrete=discrete,
+            n_jobs=1,
+            **options,
+        )
+
+    for method in ("fit_reml",) if discrete else ("fit_reml", "fit_ncv"):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            fit = getattr(model(selection_penalty=0), method)
+            fit(frame, y, lambda2_init={"x:z:bilinear": 1.0})
+        assert not [w for w in seen if "names no smoothing parameter" in str(w.message)]
+    filtered = model(selection_penalty=0.01, penalty_features=["x", "x:z:bilinear"]).fit(frame, y)
+    assert filtered.result.converged
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True])
+def test_decompose_refuses_a_tensor_with_more_than_one_null_product(discrete):
+    """Pin the refusal of ``decompose=True`` on margins with two null curves each.
+
+    ``ps`` margins of order 3 leave a line and a parabola unpenalised, so the tensor has
+    four null products, where a split takes one. On rows with ``z = x`` the rows do not
+    identify them either; the split is still refused, as for rows that do.
+    """
+    x, _, y = _reciprocal_rows()
+    margins = [s(name, kind="ps", n_knots=4, m=3) for name in ("x", "z")]
+    model = SuperGLM(
+        family="gaussian",
+        terms=[*margins, ti("x", "z", decompose=True)],
+        spline_penalty=100,
+        discrete=discrete,
+        n_jobs=1,
+    )
+    with pytest.raises(ValueError, match="Expected 1 null eigenvalue .* got 4"):
+        model.fit(pd.DataFrame({"x": x, "z": x}), y)
 
 
 @pytest.mark.parametrize("discrete", [False, True])

@@ -59,6 +59,7 @@ from superglm.diagnostics.convergence import (
 )
 from superglm.diagnostics.separation import refuses_on_publication
 from superglm.distributions import resolve_distribution, scale_is_known
+from superglm.features.interaction import declared_group_names
 from superglm.links import resolve_link
 from superglm.model import fit_method, runtime_canonicalize
 from superglm.model.fit_ops import (
@@ -416,7 +417,14 @@ def _fit_ncv_in_workspace(
         problem_of(penalties),
         nb,
         configured={name: value for name, value in lambdas.items() if name in estimated},
-        start=_start_map(lambda2_init, penalties, model._groups),
+        start=_start_map(
+            lambda2_init,
+            penalties,
+            [
+                *(group.name for group in model._groups),
+                *declared_group_names(model._interaction_specs),
+            ],
+        ),
         tol=tol,
         max_iter=max_iter,
     )
@@ -447,16 +455,17 @@ def _fit_ncv_in_workspace(
     _maybe_release_fit_state(model)
 
 
-def _start_map(lambda2_init, penalties, groups) -> dict[str, float]:
+def _start_map(lambda2_init, penalties, group_names) -> dict[str, float]:
     """``lambda2_init`` by penalty component: its own entry, else its term's.
 
-    A name that is no component or term of the model is ignored with a warning.  The search
-    reads the estimated components only, so a fixed component keeps its value.
+    A name that is no component or ``group_names`` entry of the model is ignored with a
+    warning.  The search reads the estimated components only, so a fixed component keeps its
+    value.
     """
     if lambda2_init is None:
         return {}
     known = {name for component in penalties for name in (component.name, component.group_name)}
-    known.update(group.name for group in groups)
+    known.update(group_names)
     unknown = sorted(str(name) for name in lambda2_init if name not in known)
     if unknown:
         warn_caller(
