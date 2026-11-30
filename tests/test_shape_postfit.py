@@ -4177,6 +4177,47 @@ def test_a_binned_fit_is_repaired_with_its_public_centre_and_its_level_on_the_bi
     assert abs(float(np.sum(y - mu))) <= level_rounding
 
 
+@pytest.mark.parametrize("same_frame", [True, False], ids=["retained-frame", "equal-copy"])
+def test_a_binned_repair_reports_its_fit_statistics_on_the_bins(same_frame):
+    """A repaired binned fit reports deviance and fitted means on its bins, as unrepaired.
+
+    ``summary()`` reads the fitting design, which for a binned fit is the bins; the repair
+    verified the rows were the training rows, a copy of the frame included, so it refreshes
+    the statistics there. Read through exact predictions instead, the deviance moved by
+    about a tenth and the fitted means stopped balancing the intercept. ``metrics(X, y)``
+    stays the exact-prediction reading.
+    """
+    from superglm.solvers.mode_score import linear_predictor
+
+    rng = np.random.default_rng(8)
+    x = rng.uniform(0.0, 10.0, 500)
+    X = pd.DataFrame({"x": x})
+    y = 3.0 + 0.25 * x + 0.6 * np.sin(x) + 0.15 * rng.normal(size=x.size)
+    model = SuperGLM(
+        family="gaussian",
+        discrete=True,
+        n_bins=16,
+        selection_penalty=0.0,
+        features={"x": PSpline(n_knots=8, constraint=Constraint.postfit.increasing)},
+    ).fit(X, y)
+
+    model.apply_shape_postfit(X if same_frame else X.copy())
+
+    assert "x" in model._shape_repairs, "the fit must break the rule"
+    mu_bins = linear_predictor(model._dm, model._solver_result, None)
+    mu_rows = model.predict(X)
+    rounding = gamma(_ROW_STEPS * x.size) * float(np.sum((np.abs(y) + np.abs(mu_bins)) ** 2))
+    deviance_bins = float(np.sum((y - mu_bins) ** 2))
+    deviance_rows = float(np.sum((y - mu_rows) ** 2))
+    assert abs(deviance_bins - deviance_rows) > 1e3 * rounding, "the bins must matter here"
+    assert abs(model.summary()["deviance"]["deviance"] - deviance_bins) <= rounding
+    assert abs(model.metrics(X, y).deviance - deviance_rows) <= rounding
+    # The fitted means are the bins', so the intercept's score balances on them.
+    balance = gamma(_ROW_STEPS * x.size) * float(np.sum(np.abs(y) + np.abs(mu_bins)))
+    assert np.max(np.abs(model._fit_mu - mu_bins)) <= balance
+    assert abs(float(np.sum(y - model._fit_mu))) <= balance
+
+
 def test_a_binned_repair_publishes_and_the_same_repair_moved_past_its_binning_is_refused(
     monkeypatch,
 ):
