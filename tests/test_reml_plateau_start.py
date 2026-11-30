@@ -36,14 +36,14 @@ def _model(family: str = "gaussian", select: bool = True, **kwargs) -> SuperGLM:
     return SuperGLM(family=family, features=_features(select), discrete=False, **kwargs)
 
 
-def _held_model(family: str, select: bool, held: int, value: float) -> SuperGLM:
-    """The nine splines with the last ``held`` fixed at ``value`` (``LambdaPolicy.fixed``)."""
+def _held_model(family: str, held: int, value: float) -> SuperGLM:
+    """The nine selected splines with the last ``held`` fixed at ``value`` (``LambdaPolicy.fixed``)."""
     features = {
         f"x{j}": Spline(
             kind="ps",
             k=10,
             knot_strategy="quantile_tempered",
-            select=select,
+            select=True,
             lambda_policy=LambdaPolicy.fixed(value) if j >= _INPUTS - held else None,
         )
         for j in range(_INPUTS)
@@ -258,46 +258,42 @@ def test_a_pre_solve_that_ends_on_the_plateau_hands_over_to_the_plateau_start():
 
 
 @pytest.mark.parametrize(
-    ("family", "seed", "select", "value"),
-    [("gaussian", 1008, True, 1000.0), ("gamma", 1003, False, 1.0)],
+    ("family", "seed", "held", "value"),
+    [("gamma", 1007, 2, 1e-4), ("gaussian", 1008, 5, 1000.0)],
 )
-def test_fixed_smoothing_is_read_at_its_value_not_at_the_bootstrap_seed(
-    family, seed, select, value, monkeypatch
+def test_a_fit_with_fixed_smoothing_keeps_the_ordinary_start(
+    family, seed, held, value, monkeypatch
 ):
-    """Nine splines on 50 rows, the last five held by ``LambdaPolicy.fixed``. The
-    cold bootstrap takes every penalty at its 1e-4 seed and goes through the rows,
-    but the criterion holds the five at their values. There the Gaussian fit keeps
-    13.5 residual degrees of freedom by leverage and 43.8 by the profiled scale, and
-    the criterion falls along the free penalties (slope -15.6): no plateau, so the
-    search runs exactly as with the rule switched off (77.3901). Unfixed, the check
-    read the seeds and took the plateau start (77.2007). Mutation: profiling the
-    reading on the search's own scale data joins the Gamma warm starts and moves
-    this Gamma fit's objectives in their last bits.
+    """Nine selected splines on 50 rows, the last ``held`` fixed by
+    ``LambdaPolicy.fixed``. The plateau start serves fits that estimate every
+    component, so these search exactly as with the rule switched off, by the same
+    PIRLS solves. Unfixed, the Gamma fit with two terms at 1e-4, whose pre-solve
+    ends on the plateau, took the start and ended at 143.92 against 106.42; the
+    Gaussian fit with five at 1000 judged the plateau by a side fit at the fixed
+    values, 18 PIRLS solves against 17 for the same result.
     """
     X, y = _rows(seed, 50) if family == "gaussian" else _gamma_rows(seed)
+    solves: list[str | None] = []
+    real_fit = direct.fit_irls_direct
 
-    def fit() -> tuple[dict, np.ndarray]:
-        model = _held_model(family, select, held=5, value=value)
-        return _quiet_fit(model, X, y), model.predict(X)
+    def solve(**kwargs):
+        solves.append(kwargs.get("trace_purpose"))
+        return real_fit(**kwargs)
 
-    with_rule, predicted = fit()
+    def fit() -> tuple[dict, np.ndarray, list[str | None]]:
+        solves.clear()
+        model = _held_model(family, held=held, value=value)
+        return _quiet_fit(model, X, y), model.predict(X), list(solves)
+
+    monkeypatch.setattr(direct, "fit_irls_direct", solve)
+    with_rule, predicted, with_solves = fit()
     monkeypatch.setattr(direct, "on_reml_plateau", lambda *readings: False)
-    without_rule, predicted_without = fit()
-    assert "reml_plateau_start" not in with_rule["profile"]
+    without_rule, predicted_without, without_solves = fit()
     assert with_rule["objective_history"] == without_rule["objective_history"]
+    assert with_solves == without_solves
     np.testing.assert_array_equal(predicted, predicted_without)
-
-
-def test_fixed_smoothing_that_keeps_the_fit_on_the_plateau_keeps_the_start():
-    """With one of nine splines held at 10, the eight free ones still reproduce the
-    50 rows at their seeds, read at the held value: 0.05 residual degrees of
-    freedom by leverage and 0.3 by the scale. The free components, and only they,
-    take the plateau start. Mutation: no start wherever a component is fixed.
-    """
-    X, y = _rows(1000, 50)
-    fit = _quiet_fit(_held_model("gaussian", True, held=1, value=10.0), X, y)
-    free = sorted(name for name in fit["lambdas"] if not name.startswith("x8:"))
-    assert fit["profile"].get("reml_plateau_start") == free
+    assert "reml_plateau_start" not in with_rule["profile"]
+    assert "reml_presolve_on_plateau" not in with_rule["profile"]
 
 
 def _factor_smooth_rows() -> tuple[pd.DataFrame, np.ndarray]:
