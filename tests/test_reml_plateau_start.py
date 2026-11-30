@@ -145,13 +145,14 @@ def test_the_plateau_start_runs_only_where_the_cold_fit_has_no_residual_df(
             assert returned[1][name] == pytest.approx(2.0**8 * value, rel=n * np.finfo(float).eps)
 
 
+@pytest.mark.pins_behaviour
 def test_frequency_weights_start_and_step_as_their_expanded_rows_do():
-    """Frequency weights of 3 on 50 rows are 150 likelihood units on a design of
-    rank 50: the criterion falls toward lambda = 0 by 50 per unit of log lambda,
-    there is no plateau, and the compact fit starts and steps as the expanded copy
-    does, to rounding through the start's Hessian factor (sqrt(u) relative).
-    Unfixed (a count of positive-weight rows) the compact fit took the plateau
-    start: 182.5 after one step against -403.7 expanded.
+    """Control (pins): frequency weights of 3 on 50 rows are 150 likelihood units
+    on a design of rank 50: the criterion falls toward lambda = 0 by 50 per unit of
+    log lambda, there is no plateau, and the compact fit starts and steps as the
+    expanded copy does, to rounding through the start's Hessian factor (sqrt(u)
+    relative), as before the plateau start. Mutation: a count of positive-weight
+    rows takes the start, 182.5 after one step against -403.7 expanded.
     """
     X, y = _rows(1008, 50)
     rows = np.repeat(np.arange(50), 3)
@@ -359,13 +360,14 @@ def test_caller_values_win_and_the_profile_names_only_the_starts_it_set():
     assert {k: some["lambda_history"][0][k] for k in partial} == partial
 
 
+@pytest.mark.pins_behaviour
 def test_a_cold_fit_whose_residuals_keep_a_degree_of_freedom_keeps_its_seeds():
-    """With 10 basis functions per spline, the factor smooth's seeds at lambda = 1
-    leave the cold fit under one residual degree of freedom by leverage (about
-    0.5) but about 4 by the profiled scale: the residuals are not negligible, the
-    criterion is not flat (its slope along the common scale is about -1.7), and
-    the Fellner-Schall step from the seeds is kept. Mutation: reading leverage
-    alone starts it.
+    """Control (pins): with 10 basis functions per spline, the factor smooth's
+    seeds at lambda = 1 leave the cold fit under one residual degree of freedom
+    by leverage (about 0.5) but about 4 by the profiled scale: the residuals are
+    not negligible, the criterion is not flat (its slope along the common scale
+    is about -1.7), and the Fellner-Schall step from the seeds is kept, as before
+    the plateau start. Mutation: reading leverage alone starts it.
     """
     X, y = _factor_smooth_rows()
     fit = _quiet_fit(_factor_smooth_model("fs", spline_k=10), X, y, max_reml_iter=1)
