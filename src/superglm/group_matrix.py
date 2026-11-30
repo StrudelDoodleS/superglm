@@ -177,13 +177,19 @@ def _null_column_rounding(gm: GroupMatrix, W: NDArray | None) -> tuple[NDArray, 
     null = ~np.any(local[reached] != 0.0, axis=0)
     if not np.any(null):
         return None
-    transform = np.abs(gm.R_inv[:, null])
+    # each coefficient's largest magnitude among itself and its two neighbours
+    near = np.pad(np.abs(gm.R_inv[:, null]), ((1, 1), (0, 0)))
+    reach = np.maximum(near[1:-1], np.maximum(near[:-2], near[2:]))
     if isinstance(gm, SparseSSPGroupMatrix):
-        terms, weight = abs(gm.B) @ transform, W
+        terms, weight = abs(gm.B) @ reach, W
     else:
-        terms = np.abs(gm.B_unique) @ transform
+        terms = np.abs(gm.B_unique) @ reach
         weight = None if W is None else np.bincount(gm.bin_idx, weights=W, minlength=gm.n_bins)
-    size = np.max(terms, axis=0) if weight is None else np.sqrt(weight @ np.square(terms))
+    if weight is None:
+        size = np.max(terms, axis=0)
+    else:
+        kept = weight > 0  # a row of zero weight adds nothing, though its square overflows
+        size = np.sqrt(weight[kept] @ np.square(terms[kept]))
     return null, gamma_up(4 * gm.R_inv.shape[0]) * size
 
 
@@ -292,7 +298,7 @@ class DesignMatrix:
 
     @cached_property
     def null_column_rounding(self) -> NDArray | None:
-        """``gamma_(4K) max_i |b_i| |r_j|`` on each spline's unpenalised columns, 0 elsewhere; ``None`` if none.
+        """``gamma_(4K) max_i |b_i| r+_j`` on each spline's unpenalised columns, 0 elsewhere; ``None`` if none.
 
         The largest stored row's rounding (``null_column_weighted_rounding``)
         per unit weight, so ``sqrt(sum W)`` times it bounds that rounding for
@@ -302,16 +308,23 @@ class DesignMatrix:
         return self._null_column_bound(None)
 
     def null_column_weighted_rounding(self, W: NDArray) -> NDArray:
-        """``gamma_(4K) sqrt(sum_i W_i (|b_i| |r_j|)^2)`` on the same columns: the rows ``W`` keeps.
+        """``gamma_(4K) sqrt(sum_i W_i (|b_i| r+_j)^2)`` on the same columns: the rows ``W`` keeps.
 
-        Row ``i`` of column ``B r_j`` rounds by ``gamma_K |b_i| |r_j|`` in the
-        product with ``r_j`` and by at most as much again in the ``K`` basis
-        values (Cox's bound for the recurrence grows with the degree, below
-        ``K``); its weighted centre, by at most the rows' weighted root mean
-        square (Cauchy-Schwarz): ``gamma_(4K)`` in all (Higham 2002, 3.1).
-        Weighted by ``sqrt(W_i)``, a row of zero weight adds nothing. One pass.
-        The stored map ``r_j`` is taken as given: its own distance from the
-        declared polynomials is part of the design, a spline, not rounding.
+        ``r+_j`` holds each coefficient's largest magnitude among itself and
+        its two neighbours in ``r_j``. Row ``i`` of column ``B r_j`` rounds by
+        ``gamma_K |b_i| |r_j|`` in the product with ``r_j`` and by about as
+        much again in its basis values. A B-spline value adds nonnegative
+        terms within the knots, so it rounds by ``u`` of itself (Cox's bound
+        grows with the degree, below ``K``). A cardinal value just below knot
+        ``k`` is ``1 - t`` after ``t`` rounds: it rounds by ``u`` of the row,
+        not of itself, and meets ``r_j`` at ``k - 1``, which ``r+`` holds
+        beside the row's entry of about one at ``k``; its cubic terms'
+        rounding meets an unpenalised map, which is affine, as ``M r_j = 0``.
+        The weighted centre rounds by at most the rows' weighted root mean
+        square (Cauchy-Schwarz): ``gamma_(4K)`` in all (Higham 2002, 3.1). A
+        row of zero weight adds nothing, however large. One pass. The stored
+        map ``r_j`` is taken as given: its own distance from the declared
+        polynomials is part of the design, a spline, not rounding.
         """
         bound = self._null_column_bound(np.asarray(W, dtype=np.float64))
         return np.zeros(self.p) if bound is None else bound

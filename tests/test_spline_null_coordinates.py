@@ -587,11 +587,12 @@ def test_precision_weights_decide_whether_a_null_direction_is_visible():
     assert model.result.reml_hessian_rank == 3
 
 
-def _log_linear_cluster(*, offset: float, right: float, numeric: bool, **options):
+def _log_linear_cluster(*, offset: float, right: float, numeric: bool, spline=None, **options):
     """The #729 fit: 80 rows within 1e-9 of 0.5 and two rows the fitted slope drives to zero weight.
 
-    Returns the fit's rank and its predictions on the cluster beside nonlinear
-    least squares there, in the cluster's own well-conditioned coordinate.
+    ``spline`` replaces the quadratic B-spline. Returns the fit's rank and its
+    predictions on the cluster beside nonlinear least squares there, in the
+    cluster's own well-conditioned coordinate.
     """
     from scipy.optimize import least_squares
 
@@ -600,7 +601,7 @@ def _log_linear_cluster(*, offset: float, right: float, numeric: bool, **options
     frame = pd.DataFrame({"x": x, "u": x})
     y = np.r_[np.exp(1 + 0.4 * a + 0.1 * np.cos(np.arange(a.size))), 0, 0]
     offsets = np.r_[np.zeros_like(a), offset, offset]
-    features = {"x": Spline(kind="bs", n_knots=0, degree=2, boundary=(-1, 2))}
+    features = {"x": spline or Spline(kind="bs", n_knots=0, degree=2, boundary=(-1, 2))}
     if numeric:
         features["u"] = Numeric()
     method = options.pop("method", "fit")
@@ -648,6 +649,62 @@ def test_a_null_direction_the_working_rows_resolve_alone_stays_fitted():
     rank, prediction, reference = _log_linear_cluster(numeric=False, offset=-1e10, right=1.0)
     np.testing.assert_allclose(prediction, reference, rtol=1e-6)
     assert rank == 3
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"direct_solve": "qr"}, {"discrete": True}, {"method": "fit_reml"}],
+    ids=["gram", "qr", "binned", "observed-reml"],
+)
+def test_a_cardinal_rows_rounding_reaches_the_neighbouring_coefficient(options):
+    """Pin rank 3 and the log-linear mean on the #729 rows with a cardinal spline.
+
+    Just below the interior knot a cardinal row's entry is ``1 - t`` after
+    ``t`` rounds: ``1e-9``, rounded by ``u``. Read from its entries, the
+    line's rounding was ``2.7e-22`` beside ``1.5e-14``, and the line came
+    apart from ``u`` (rank 4, coefficient ``-7.7e13``). ``rtol`` as above.
+    """
+    spline = Spline(kind="cr_cardinal", n_knots=1, boundary=(-1, 2))
+    rank, prediction, reference = _log_linear_cluster(
+        numeric=True, offset=-1e10, right=1.0, spline=spline, **options
+    )
+    np.testing.assert_allclose(prediction, reference, rtol=1e-6)
+    assert rank == 3
+
+
+def test_a_zero_weight_row_too_far_out_to_square_sets_no_part_of_the_bound():
+    """Pin the #729 fit's rank and coefficients beside a zero-weight row extrapolated to ``x = 1e78``.
+
+    That row's quadratic terms reach ``1e156``. Squared before its weight of
+    zero, they overflowed and made the bound NaN, which no column exceeds:
+    the line came apart from ``u`` (rank 4, unconverged, a coefficient
+    ``5e13``). Without the row the fit is rank 3; the coefficients agree
+    normwise to ten times the cluster's ``x`` resolution, as above.
+    """
+    a = np.linspace(-1, 1, 80)
+    x = np.r_[0.5 + 1e-9 * a, 0.0, 1.0, 1e78]
+    frame = pd.DataFrame({"x": x, "u": np.r_[x[:-1], 0.0]})
+    y = np.r_[np.exp(1 + 0.4 * a + 0.1 * np.cos(np.arange(a.size))), 0, 0, 0]
+    offset = np.r_[np.zeros_like(a), -1e10, -1e10, 0.0]
+    weight = np.r_[np.ones(a.size + 2), 0.0]
+    results = []
+    for rows in (slice(None), slice(-1)):
+        spline = Spline(kind="bs", n_knots=0, degree=2, boundary=(-1, 2), extrapolation="extend")
+        model = SuperGLM(
+            family="gaussian",
+            link="log",
+            selection_penalty=0,
+            discrete=False,
+            spline_penalty=1e-6,
+            features={"x": spline, "u": Numeric()},
+        )
+        model.fit(frame[rows], y[rows], offset=offset[rows], sample_weight=weight[rows])
+        results.append(model.result)
+    remote, plain = results
+    assert remote.reml_hessian_rank == plain.reml_hessian_rank == 3
+    assert remote.converged
+    distance = np.linalg.norm(remote.beta - plain.beta)
+    assert distance <= 1e-6 * np.linalg.norm(plain.beta)
 
 
 @pytest.mark.pins_behaviour
