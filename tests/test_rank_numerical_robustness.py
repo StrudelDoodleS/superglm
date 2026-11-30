@@ -19,8 +19,43 @@ from superglm.solvers.rank import (
     decompose_gram,
     decompose_gram_if_authoritative,
     decompose_symmetric,
+    error_scaled_floor,
     needs_factor_certification,
 )
+
+
+def _rounded_copy(rounding: float, independent: float) -> tuple[np.ndarray, np.ndarray]:
+    """Columns ``t`` and ``3 t + e + d`` of size ``1e-7``: ``e`` is rounding, ``d`` an independent part."""
+    rng = np.random.default_rng(729)
+    basis = np.linalg.qr(rng.standard_normal((40, 3)))[0]
+    column = 1e-7 * basis[:, 0]
+    factor = np.column_stack(
+        (column, 3 * column + rounding * basis[:, 1] + independent * basis[:, 2])
+    )
+    return factor, np.full(2, 4 * rounding)
+
+
+def test_a_column_within_its_error_bound_of_another_is_one_direction() -> None:
+    """``e`` is ``1e-7`` of the columns, so unit scaling keeps it; scaled by its bound it drops.
+
+    Both columns are floored, so the largest singular value is below one and
+    only the absolute cut ``factor_rcond`` removes the rounding (Weyl).
+    """
+    factor, error = _rounded_copy(3e-14, 0.0)
+    assert decompose_factor(factor).rank == 2
+    assert np.all(error_scaled_floor(error) > np.linalg.norm(factor, axis=0))
+    assert decompose_factor(factor, column_error=error).rank == 1
+
+
+def test_an_error_bound_keeps_a_part_far_above_it_and_changes_nothing_it_does_not_bind() -> None:
+    """A part ``10^3`` times the bound stays; a bound below the floor leaves the decision bit for bit."""
+    factor, error = _rounded_copy(3e-14, 1e3 * 1.2e-13)
+    assert decompose_factor(factor, column_error=error).rank == 2
+    plain = decompose_factor(factor)
+    unbound = decompose_factor(factor, column_error=np.full(2, 1e-30))
+    assert (plain.rank, plain.cutoff) == (unbound.rank, unbound.cutoff)
+    assert np.array_equal(plain.column_scale, unbound.column_scale)
+    assert np.array_equal(plain.solution_basis, unbound.solution_basis)
 
 
 @pytest.mark.parametrize("exponent", [-1074, -1050, -1000, -60, 0, 60, 1023])

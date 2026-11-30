@@ -45,7 +45,7 @@ class _IRLSDirectDenseStep(_IRLSDirectStep):
         fit._last_working_centered = centered
         fit.recorder.t_gram += time.perf_counter() - _t0
         _t0 = time.perf_counter()
-        iteration_rank = fit.authoritative_gram_rank(centered.hessian)
+        iteration_rank = fit.authoritative_gram_rank(centered, W)
         iteration_factor_rhs = None
         if iteration_rank is None:
             certification = fit.certify_centered_factor(

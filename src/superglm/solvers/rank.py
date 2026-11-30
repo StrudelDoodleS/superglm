@@ -3577,13 +3577,31 @@ def decompose_symmetric(
     )
 
 
+def error_scaled_floor(column_error: NDArray, policy: RankPolicy = SHARED_RANK_POLICY) -> NDArray:
+    """The scale at which each column's error bound is ``factor_rcond / sqrt(k)``, k of them nonzero.
+
+    Scaled by at least this, the errors' Frobenius norm, and so the scaled
+    factor's distance from the exact one, is at most ``factor_rcond``: a
+    singular value within it may be rounding (Golub, Klema & Stewart 1976).
+    """
+    return math.sqrt(np.count_nonzero(column_error)) * column_error / policy.factor_rcond
+
+
 def decompose_factor(
     factor: NDArray,
     *,
     policy: RankPolicy = SHARED_RANK_POLICY,
     retain_factor_solve: bool = False,
+    column_error: NDArray | None = None,
 ) -> RankDecomposition:
-    """Decompose a weighted/augmented factor using the factor-space rule."""
+    """Decompose a weighted/augmented factor using the factor-space rule.
+
+    Each column is scaled to unit norm, which assumes its error is ``u`` of
+    that norm. ``column_error`` bounds a column's error where it is not: a
+    column formed by cancellation rounds in proportion to its terms. Such a
+    column is scaled by at least ``error_scaled_floor``, scaling the errors
+    alike (Stewart 1984), and the cut stays at least ``factor_rcond``.
+    """
     factor = np.asarray(factor, dtype=float)
     if factor.ndim != 2 or not np.all(np.isfinite(factor)):
         raise ValueError("factor must be a finite matrix")
@@ -3598,6 +3616,12 @@ def decompose_factor(
                 factor_rhs_left_basis=_freeze(np.zeros((factor.shape[0], 0))),
             )
         return decomposition
+    floored = False
+    if column_error is not None:
+        floor = error_scaled_floor(column_error, policy)[active_columns]
+        floored = bool(np.any(floor > column_scale[active_columns]))
+        if floored:
+            column_scale[active_columns] = np.maximum(column_scale[active_columns], floor)
     active_scale = column_scale[active_columns]
     equilibrated = factor[:, active_columns] / active_scale
     # A tall observation factor needs only its thin left singular vectors;
@@ -3608,7 +3632,7 @@ def decompose_factor(
         equilibrated,
         full_matrices=full_matrices,
     )
-    cutoff = policy.factor_rcond * singular_values[0]
+    cutoff = policy.factor_rcond * (max(singular_values[0], 1.0) if floored else singular_values[0])
     retained_mask = singular_values > cutoff
     rank = int(np.count_nonzero(retained_mask))
     retained_vectors = Vh[: len(singular_values), :].T[:, retained_mask]

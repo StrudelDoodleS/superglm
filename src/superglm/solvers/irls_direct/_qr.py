@@ -14,7 +14,7 @@ from superglm.group_matrix import (
     DiscretizedSSPGroupMatrix,
     GroupMatrix,
 )
-from superglm.solvers.centered_system import CenteredSystem
+from superglm.solvers.centered_system import CenteredSystem, null_column_error
 from superglm.solvers.irls_direct._centred import _commit_centred_slopes
 from superglm.solvers.irls_direct._finalise import _finalise_centred
 from superglm.solvers.irls_direct._step import _IRLSDirectStep
@@ -94,7 +94,11 @@ class _IRLSDirectQRStep(_IRLSDirectStep):
         rhs_qr = np.concatenate(
             [sqrtW * (z_off - centered.mean_z), np.zeros(len(self._penalty_root))]
         )
-        iteration_rank = decompose_factor(A, retain_factor_solve=True)
+        iteration_rank = decompose_factor(
+            A,
+            retain_factor_solve=True,
+            column_error=null_column_error(fit.dm, centered, W),
+        )
         beta = iteration_rank.solve_factor_rhs(rhs_qr)
         _commit_centred_slopes(fit, centered, beta, iteration_rank, _t0)
         self._held_rank = iteration_rank

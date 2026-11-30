@@ -4185,7 +4185,12 @@ def test_dense_geometry_retypes_a_centered_system_refusal(monkeypatch):
     assert isinstance(excinfo.value.__cause__, ValueError)
 
 
+@pytest.mark.pins_behaviour
 def test_dense_geometry_retypes_an_uncertifiable_terminal_factor(monkeypatch):
+    """Control: a factor that will not certify is retyped as an infeasible geometry, as before.
+
+    Only the double changed: ``decompose_factor`` now takes keyword options.
+    """
     import superglm.reml.observed_geometry as observed_geometry
     from superglm.reml.observed_geometry import ObservedGeometryInfeasibleError
 
@@ -4196,7 +4201,7 @@ def test_dense_geometry_retypes_an_uncertifiable_terminal_factor(monkeypatch):
     # With certification demanded and the real factor available, the build is fine.
     assert np.isfinite(build_observed_reml_geometry(**inputs).log_det_H)
 
-    def refuse(_factor):
+    def refuse(_factor, **_options):
         raise ValueError("synthetic retained basis that will not resolve")
 
     monkeypatch.setattr(observed_geometry, "decompose_factor", refuse)

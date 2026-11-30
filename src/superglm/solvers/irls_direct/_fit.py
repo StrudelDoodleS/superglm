@@ -56,6 +56,7 @@ from superglm.solvers.centered_system import (
     centered_penalty_factor,
     grouped_augmented_factor,
     grouped_augmented_factor_rhs,
+    null_column_error,
     refresh_centered_rhs,
     serves_initial_data,
 )
@@ -364,6 +365,7 @@ def _certify_centered_factor(
     factor_decomposition = decompose_factor(
         factor,
         retain_factor_solve=transformed_rhs is not None,
+        column_error=null_column_error(dm, system, W_current),
     )
     cached = _CenteredFactorCertification(
         system=system,
@@ -376,25 +378,25 @@ def _certify_centered_factor(
 
 
 def _authoritative_gram_rank(
-    memo: list[tuple[NDArray, RankDecomposition | None] | None], matrix: NDArray
+    dm: DesignMatrix,
+    memo: list[tuple[NDArray, RankDecomposition | None] | None],
+    system: CenteredSystem,
+    W: NDArray,
 ) -> RankDecomposition | None:
-    """``decompose_gram_if_authoritative(matrix)``, taken once per immutable matrix.
+    """``decompose_gram_if_authoritative`` of the system's Hessian, taken once per immutable matrix.
 
-    The last Gram decomposition this fit took, with the matrix it was taken
-    of.  ``decompose_gram_if_authoritative`` under the default policy is a
-    pure function of the matrix's values, and a read-only array that owns its
-    data (every ``CenteredSystem`` Hessian, ``centered_system._freeze``) is
-    never reopened: nothing in superglm calls ``setflags(write=True)`` on a
-    Hessian it holds, though NumPy would allow it.  That is the invalidation
-    rule this memo rests on, so the same object has the same decomposition
-    and the same authority verdict.  The dense step's iteration and the centred
-    finaliser's REML slope read it: a finaliser that takes the system its
-    last step solved (``_return_working_system``), or a Hessian object the
-    fit kept across iterations, reads that step's decomposition.  Owner and
-    lifetime: this solve (``memo`` is the fit's one-entry list); it holds
-    one matrix, replaced by the next decomposition of another.  A matrix
-    that is writeable or a view is never held.
+    ``None`` where an unpenalised spline column's rounding may decide the rank
+    (``null_column_error``): the weighted factor decides. Otherwise a pure
+    function of the matrix's values. A read-only array that owns its data
+    (every ``CenteredSystem`` Hessian) is never reopened, so the same object
+    has the same verdict: the step and the finaliser's REML slope share it.
+    Owner and lifetime: this solve (``memo`` is the fit's one-entry list); it
+    holds one matrix, replaced by the next. A writeable matrix or a view is
+    never held.
     """
+    if null_column_error(dm, system, W) is not None:
+        return None
+    matrix = system.hessian
     held = memo[0]
     if held is not None and held[0] is matrix:
         return held[1]
@@ -1458,7 +1460,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             _certify_centered_factor, dm, _fisher_data_reuse, [None]
         )
         # the last Gram decomposition and the matrix it was taken of (``_authoritative_gram_rank``)
-        self.authoritative_gram_rank = partial(_authoritative_gram_rank, [None])
+        self.authoritative_gram_rank = partial(_authoritative_gram_rank, dm, [None])
         _initial_data_pending = (
             self._initial_data_reuse is not None
             and type(family) is Poisson

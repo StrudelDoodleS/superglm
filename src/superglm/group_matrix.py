@@ -12,6 +12,7 @@ DesignMatrix holds the list and provides full-matrix matvec/rmatvec.
 
 from __future__ import annotations
 
+from functools import cached_property
 from time import perf_counter
 from typing import Any, cast
 
@@ -59,6 +60,7 @@ from ._group_matrix._group_matrix_tabmat import (
     _is_tabmat_centering_candidate,
     _tabmat_vector,
 )
+from ._roundoff import gamma_up
 
 DenseGroupMatrix.__module__ = __name__
 SparseGroupMatrix.__module__ = __name__
@@ -153,6 +155,42 @@ class _LazyRawSplineTabmatPlan:
     def clear(self) -> None:
         self.plan = None
         self.built = False
+
+
+def _null_column_rounding(gm: GroupMatrix, W: NDArray | None) -> tuple[NDArray, NDArray] | None:
+    """``(null, bound)``: a spline block's unpenalised columns ``B r_j`` and ``null_column_weighted_rounding``'s.
+
+    In term coordinates (``term_roots``) column ``j`` is unpenalised when
+    ``R_inv_local`` holds it on the axes every penalty root leaves at zero;
+    only the rows identify it. A sparse block stores its data rows, a
+    discretized one its bins, which carry their rows' summed weight. With
+    ``W`` ``None``, the largest stored row's bound. ``None`` for any other block.
+    """
+    if not isinstance(gm, SparseSSPGroupMatrix | DiscretizedSSPGroupMatrix) or isinstance(
+        gm, DiscretizedTensorGroupMatrix
+    ):
+        return None
+    roots, local = gm.term_roots, gm.R_inv_local
+    if not roots or local is None:
+        return None
+    reached = np.any(np.vstack(list(roots.values())) != 0.0, axis=0)
+    null = ~np.any(local[reached] != 0.0, axis=0)
+    if not np.any(null):
+        return None
+    # each coefficient's largest magnitude among itself and its two neighbours
+    near = np.pad(np.abs(gm.R_inv[:, null]), ((1, 1), (0, 0)))
+    reach = np.maximum(near[1:-1], np.maximum(near[:-2], near[2:]))
+    if isinstance(gm, SparseSSPGroupMatrix):
+        terms, weight = abs(gm.B) @ reach, W
+    else:
+        terms = np.abs(gm.B_unique) @ reach
+        weight = None if W is None else np.bincount(gm.bin_idx, weights=W, minlength=gm.n_bins)
+    if weight is None:
+        size = np.max(terms, axis=0)
+    else:
+        kept = weight > 0  # a row of zero weight adds nothing, though its square overflows
+        size = np.sqrt(weight[kept] @ np.square(terms[kept]))
+    return null, gamma_up(4 * gm.R_inv.shape[0]) * size
 
 
 class DesignMatrix:
@@ -257,6 +295,50 @@ class DesignMatrix:
     def _tabmat_built(self) -> bool:
         """Compatibility view of whether split construction was attempted."""
         return self._tabmat_holder.built
+
+    @cached_property
+    def null_column_rounding(self) -> NDArray | None:
+        """``gamma_(4K) max_i |b_i| r+_j`` on each spline's unpenalised columns, 0 elsewhere; ``None`` if none.
+
+        The largest stored row's rounding (``null_column_weighted_rounding``)
+        per unit weight, so ``sqrt(sum W)`` times it bounds that rounding for
+        any ``W >= 0``. A block's rows and maps are fixed at construction, so
+        one evaluation serves every fit of this design.
+        """
+        return self._null_column_bound(None)
+
+    def null_column_weighted_rounding(self, W: NDArray) -> NDArray:
+        """``gamma_(4K) sqrt(sum_i W_i (|b_i| r+_j)^2)`` on the same columns: the rows ``W`` keeps.
+
+        ``r+_j`` holds each coefficient's largest magnitude among itself and
+        its two neighbours in ``r_j``. Row ``i`` of column ``B r_j`` rounds by
+        ``gamma_K |b_i| |r_j|`` in the product with ``r_j`` and by about as
+        much again in its basis values. A B-spline value adds nonnegative
+        terms within the knots, so it rounds by ``u`` of itself (Cox's bound
+        grows with the degree, below ``K``). A cardinal value just below knot
+        ``k`` is ``1 - t`` after ``t`` rounds: it rounds by ``u`` of the row,
+        not of itself, and meets ``r_j`` at ``k - 1``, which ``r+`` holds
+        beside the row's entry of about one at ``k``; its cubic terms'
+        rounding meets an unpenalised map, which is affine, as ``M r_j = 0``.
+        The weighted centre rounds by at most the rows' weighted root mean
+        square (Cauchy-Schwarz): ``gamma_(4K)`` in all (Higham 2002, 3.1). A
+        row of zero weight adds nothing, however large. One pass. The stored
+        map ``r_j`` is taken as given: its own distance from the declared
+        polynomials is part of the design, a spline, not rounding.
+        """
+        bound = self._null_column_bound(np.asarray(W, dtype=np.float64))
+        return np.zeros(self.p) if bound is None else bound
+
+    def _null_column_bound(self, W: NDArray | None) -> NDArray | None:
+        """``null_column_weighted_rounding(W)``, or with ``W`` ``None`` the per-unit-weight maximum."""
+        bound, found = np.zeros(self.p), False
+        starts = np.cumsum([0] + [gm.shape[1] for gm in self.group_matrices])[:-1]
+        for gm, start in zip(self.group_matrices, starts, strict=True):
+            part = _null_column_rounding(gm, W)
+            if part is not None:
+                bound[start + np.flatnonzero(part[0])] = part[1]
+                found = True
+        return bound if found else None
 
     @property
     def tabmat_split(self):

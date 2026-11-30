@@ -26,6 +26,7 @@ from superglm.solvers.centered_system import (
     grouped_projected_factor,
     grouped_structural_nulls,
     grouped_weighted_factor,
+    null_column_error,
 )
 from superglm.solvers.irls_direct._centred import _system_offset_mean
 from superglm.solvers.pirls import REMLGeometrySummary
@@ -384,6 +385,16 @@ def _final_centred_system(fit: _IRLSDirectFit) -> tuple[CenteredSystem, NDArray,
         cache_out["centered_rhs"] = centered_final.rhs
         cache_out["mean_x"] = centered_final.mean_x
         cache_out["mean_z"] = centered_final.mean_z
+        # Where a spline column's rounding may decide the rank, its bound and the
+        # weighted rows' compact factor: a cached trial's rank is then this
+        # factor's beside the trial penalty's, as the fit's is (``null_column_error``).
+        column_error = null_column_error(dm, centered_final, W)
+        hi, lo = centered_final.centre_pair()
+        cache_out["null_column_factor"] = (
+            None
+            if column_error is None
+            else (column_error, grouped_weighted_factor(dm, W, center=hi, center_lo=lo))
+        )
     return centered_final, XtWX, XtW1
 
 
@@ -407,7 +418,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
     XtWX_beta = XtWX
     reml_slope_rank: RankDecomposition | None
     if fit._compute_reml_geometry:
-        reml_slope_rank = fit.authoritative_gram_rank(centered_final.hessian)
+        reml_slope_rank = fit.authoritative_gram_rank(centered_final, W)
         if reml_slope_rank is None:
             certification = fit.certify_centered_factor(
                 centered_final,

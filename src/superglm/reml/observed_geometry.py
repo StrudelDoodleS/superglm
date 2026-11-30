@@ -85,6 +85,7 @@ from superglm.solvers.centered_system import (
     _InitialDataReuse,
     build_centered_system,
     grouped_augmented_factor,
+    null_column_error,
     serves_initial_data,
 )
 from superglm.solvers.clip_rows import likelihood_observed_curvature, on_likelihood_rows
@@ -1243,7 +1244,9 @@ def build_observed_reml_geometry(
         centre, centre_lo = centered.centre_pair()
         data_gram = centered.data_gram
         hessian = centered.hessian
+        column_error = null_column_error(dm, centered, observed_w)
     else:
+        column_error = None
         if penalty is None:  # pragma: no cover - dense branch invariant
             raise RuntimeError("Dense observed geometry is missing its penalty.")
         mean_x, centre, centre_lo = _stable_signed_mean_pair(dm, observed_w, sum_w)
@@ -1257,14 +1260,18 @@ def build_observed_reml_geometry(
         )
         hessian = 0.5 * (data_gram + data_gram.T) + penalty
 
-    try:
-        decomposition = decompose_gram(hessian)
-    except ValueError as error:
-        raise ObservedGeometryInfeasibleError(
-            "observed REML coefficient Hessian is indefinite; "
-            "the fitted coefficients do not define a valid Laplace mode"
-        ) from error
-    if nonnegative and needs_factor_certification(decomposition):
+    # Where a spline column's rounding may decide the rank, the weighted factor
+    # decides it; the Gram is not consulted, as its rounding may read indefinite.
+    decomposition = None
+    if column_error is None:
+        try:
+            decomposition = decompose_gram(hessian)
+        except ValueError as error:
+            raise ObservedGeometryInfeasibleError(
+                "observed REML coefficient Hessian is indefinite; "
+                "the fitted coefficients do not define a valid Laplace mode"
+            ) from error
+    if decomposition is None or (nonnegative and needs_factor_certification(decomposition)):
         # As above: the inputs are validated, so a refusal is the iterate's.
         from superglm.inference.covariance import declared_penalty_factor
 
@@ -1282,7 +1289,8 @@ def build_observed_reml_geometry(
                     center=centre,
                     center_lo=centre_lo,
                     smooth_factor=None if rows is None else rows(),
-                )
+                ),
+                column_error=column_error,
             )
         except ValueError as error:
             raise ObservedGeometryInfeasibleError(
