@@ -84,6 +84,7 @@ from superglm.reml.penalty_algebra import (
     penalty_component_quadratic,
     total_penalty_quadratic,
 )
+from superglm.reml.penalty_support import PenaltyNumericalError
 from superglm.reml.result import (
     REMLResult,
     _map_beta_between_bases,
@@ -1852,25 +1853,32 @@ def optimize_discrete_reml_cached_w(
             trial_tensor_pair_evals = evaluate_tensor_pair_logdet_summaries(
                 tensor_pair_summaries, trial_lambdas
             )
-            trial_obj = reml_laml_objective(
-                dm,
-                distribution,
-                link,
-                groups,
-                y,
-                trial_pirls,
-                trial_lambdas,
-                sample_weight,
-                offset_arr,
-                XtWX=XtWX,
-                penalty_caches=penalty_caches,
-                log_det_H=log_det_H_trial,
-                S_override=S_trial,
-                reml_penalties=penalties,
-                tensor_pair_evaluations=trial_tensor_pair_evals,
-                scale_profile=scale_profile,
-                weight_semantics=weight_semantics,
-            )
+            try:
+                trial_obj = reml_laml_objective(
+                    dm,
+                    distribution,
+                    link,
+                    groups,
+                    y,
+                    trial_pirls,
+                    trial_lambdas,
+                    sample_weight,
+                    offset_arr,
+                    XtWX=XtWX,
+                    penalty_caches=penalty_caches,
+                    log_det_H=log_det_H_trial,
+                    S_override=S_trial,
+                    reml_penalties=penalties,
+                    tensor_pair_evaluations=trial_tensor_pair_evals,
+                    scale_profile=scale_profile,
+                    weight_semantics=weight_semantics,
+                )
+            except PenaltyNumericalError:
+                # A trial whose penalty geometry is refused has no objective:
+                # try a shorter step, as the exact engine does.
+                step *= 0.5
+                halving_count += 1
+                continue
             if isinstance(trial_obj, REMLObjectiveEvaluation):
                 raise TypeError("Trial objective must be scalar when return_evaluation=False")
             _n_linesearch_full_evals += 1
