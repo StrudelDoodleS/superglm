@@ -529,11 +529,15 @@ class NestedStructuredLayout:
         a centre moves equal rows alike) is compared exactly with the row before
         it in its leaf, a chunk at a time, stopping at the first that differs.
         On such a border a data pass forms no dense scatter: it is exactly zero
-        (``moments._centered_leaf_pass``).  Cache contract: owned by this
+        (``moments._centered_leaf_pass``).  A ``generic`` block's rows are a product
+        over the pass's chunk, whose rounding may depend on the chunk, so a border
+        with one is never leaf-level.  Cache contract: owned by this
         immutable layout and living as long as it; design-only.
         """
         from superglm.solvers._structured.moments import _leaf_rows
 
+        if self.leaf_rows.generic:
+            return False
         n, chunk = len(self.leaf_order), _LEAF_SCAN_ROWS
         width = int(np.count_nonzero(~self.indicator_columns))
         first = np.zeros(n + 1, dtype=bool)

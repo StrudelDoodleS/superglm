@@ -28,6 +28,7 @@ from superglm.group_matrix import (
     DenseGroupMatrix,
     DesignMatrix,
     DiscretizedSSPGroupMatrix,
+    DiscretizedTensorGroupMatrix,
     FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
     SparseGroupMatrix,
@@ -637,6 +638,35 @@ def test_the_leaf_level_scan_reads_across_chunk_edges(monkeypatch, rows) -> None
     changed = dense.copy()
     changed[layout.leaf_order[edge:stop], 1] += 1.0
     assert not _leaf_level_layout(case, changed)[1].leaf_level_border
+
+
+@pytest.mark.pins_behaviour
+def test_a_projected_border_keeps_its_scatter_at_any_chunk_size() -> None:
+    """A control: rows a block projects by a product over the chunk are not judged leaf-level.
+
+    One tensor basis row repeated in a single leaf: BLAS may round a chunk's last
+    product rows differently, so a 5-row chunk can hold two values the scan never
+    saw.  The pass's statistics equal, bit for bit, a pass that forms the scatter,
+    as they did before the leaf-level skip; it guards the skip's scan.
+    """
+    rng = np.random.default_rng(0)
+    left, right = rng.random((1, 6)), rng.random((1, 3))
+    joint, codes = np.kron(left, right), np.zeros(8, dtype=np.intp)
+    rotation = rng.normal(size=(joint.shape[1], 10))
+    matrices = [
+        DiscretizedTensorGroupMatrix(
+            left, right, codes, codes, joint, rotation, codes, tensor_id=0
+        ),
+        RandomEffectGroupMatrix(codes, 1),
+    ]
+    groups = [GroupSlice(name="tensor", start=0, end=10), GroupSlice(name="leaf", start=10, end=11)]
+    layout = build_nested_structured_layout(matrices, groups, chain_group_indices=(1,))
+    formed = replace(layout)
+    formed.__dict__["leaf_level_border"] = False
+    ours = build_nested_leaf_statistics(layout, matrices, np.ones(8), chunk_size=5)
+    theirs = build_nested_leaf_statistics(formed, matrices, np.ones(8), chunk_size=5)
+    for name in ("weight", "mean", "within", "absolute"):
+        assert getattr(ours, name).tobytes() == getattr(theirs, name).tobytes(), name
 
 
 def test_leaf_means_are_shifted_about_a_weighted_row() -> None:
