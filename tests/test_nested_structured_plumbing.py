@@ -19,6 +19,7 @@ import pytest
 import scipy.linalg
 import scipy.sparse as sp
 
+import superglm.solvers._structured.nested as nested_module
 import superglm.solvers._structured.selection as selection
 from superglm import LambdaPolicy, Numeric, RandomEffect, SuperGLM
 from superglm.distributions import Gaussian, Poisson
@@ -549,6 +550,93 @@ def test_leaf_constant_columns_give_exact_means_and_zero_scatter(weight_scale, c
     )
     np.testing.assert_array_equal(signed.deviation[:, columns], 0.0)
     np.testing.assert_array_equal(signed.within[columns, :], 0.0)
+
+
+def _record_syrk(monkeypatch) -> list[tuple[int, ...]]:
+    """The operand shape ``(columns, rows)`` of every BLAS ``syrk`` asked for from now on."""
+    shapes, blas = [], scipy.linalg.get_blas_funcs
+
+    def recorded(names, arrays=(), *args, **kwargs):
+        function = blas(names, arrays, *args, **kwargs)
+        if names != "syrk":
+            return function
+
+        def call(alpha, a, *rest, **options):
+            shapes.append(a.shape)
+            return function(alpha, a, *rest, **options)
+
+        return call
+
+    monkeypatch.setattr(scipy.linalg, "get_blas_funcs", recorded)
+    return shapes
+
+
+def _leaf_level_layout(case: NestedCase, dense: np.ndarray) -> tuple[list, NestedStructuredLayout]:
+    """The chain and the crossed random effect beside the dense columns ``dense`` alone."""
+    keep = (MAKE, MODEL, CROSSED, VARIANT)
+    matrices = [DenseGroupMatrix(dense), *(case.matrices[index] for index in keep)]
+    groups, start = [], 0
+    for name, matrix in zip(("numeric", *(NAMES[i] for i in keep)), matrices, strict=True):
+        groups.append(GroupSlice(name=name, start=start, end=start + matrix.shape[1]))
+        start += matrix.shape[1]
+    dm = DesignMatrix(matrices, n=case.dm.n, p=start)
+    layout = get_structured_layout(
+        dm, groups, dominant_group_index=4, chain_group_indices=(1, 2, 4)
+    )
+    return matrices, layout
+
+
+@pytest.mark.parametrize("chunk_size", [7, 97, 8192])
+def test_a_leaf_level_border_forms_no_dense_scatter(monkeypatch, chunk_size) -> None:
+    """A data pass on a border constant within every leaf asks BLAS for no ``syrk``.
+
+    Its weighted rows centre to exact zeros (§3.4), so the scatter it skips is the
+    exact zero: every statistic equals, bit for bit, a pass that forms it. A border
+    varying within leaves forms ``P'P`` and ``N'N`` only for the signs a chunk holds.
+    """
+    case = _nested_case()
+    rng = np.random.default_rng(3)
+    weights = case.weights * np.where(rng.random(case.dm.n) < 0.3, -1.0, 1.0)
+    dense = case.matrices[0].M[:, LEAF_CONSTANT_COLUMNS]
+    matrices, layout = _leaf_level_layout(case, dense)
+    formed = replace(layout)
+    formed.__dict__["leaf_level_border"] = False
+    shapes = _record_syrk(monkeypatch)
+    skipped = build_nested_leaf_statistics(layout, matrices, weights, chunk_size=chunk_size)
+    assert shapes == [] and layout.leaf_level_border
+    reference = build_nested_leaf_statistics(formed, matrices, weights, chunk_size=chunk_size)
+    assert shapes
+    for name in ("weight", "mean", "within", "absolute", "deviation"):
+        ours, theirs = getattr(skipped, name), getattr(reference, name)
+        assert (ours is None and theirs is None) or ours.tobytes() == theirs.tobytes(), name
+
+    varying = _layout(case)
+    shapes.clear()
+    build_nested_leaf_statistics(varying, case.matrices, weights, chunk_size=chunk_size)
+    ordered, n = weights[varying.leaf_order], case.dm.n
+    signs = [ordered[lo : lo + chunk_size] for lo in range(0, n, chunk_size)]
+    assert len(shapes) == sum(int(np.any(a > 0)) + int(np.any(a < 0)) for a in signs)
+    assert all(rows for _, rows in shapes) and not varying.leaf_level_border
+
+
+@pytest.mark.parametrize("rows", [1, 7, 61])
+def test_the_leaf_level_scan_reads_across_chunk_edges(monkeypatch, rows) -> None:
+    """A leaf whose value changes only at a scan chunk's edge makes the border vary.
+
+    The scan compares each chunk's first row with the last row of the chunk before
+    when both are in one leaf; the unchanged border stays leaf-level at every size.
+    """
+    monkeypatch.setattr(nested_module, "_LEAF_SCAN_ROWS", rows)
+    case = _nested_case()
+    dense = case.matrices[0].M[:, LEAF_CONSTANT_COLUMNS]
+    _, layout = _leaf_level_layout(case, dense)
+    assert layout.leaf_level_border
+    starts = set(layout.leaf_starts.tolist())
+    edge = next(lo for lo in range(rows, case.dm.n, rows) if lo not in starts)
+    stop = layout.leaf_starts[np.searchsorted(layout.leaf_starts, edge, side="right")]
+    changed = dense.copy()
+    changed[layout.leaf_order[edge:stop], 1] += 1.0
+    assert not _leaf_level_layout(case, changed)[1].leaf_level_border
 
 
 def test_leaf_means_are_shifted_about_a_weighted_row() -> None:

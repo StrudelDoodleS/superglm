@@ -60,6 +60,7 @@ _ROW_KNOBS = (
     ("superglm.inference._metrics_design", "_MAX_DESIGN_CHUNK_ROWS", ROWS),
     ("superglm._group_matrix._lookup_tables", "_BLOCK_ROWS", ROWS),
     ("superglm._nb2_deviance", "_CHUNK", ROWS),
+    ("superglm.solvers._structured.nested", "_LEAF_SCAN_ROWS", ROWS),
 )
 # Functions whose chunk is a keyword default rather than a module constant.
 _DEFAULT_KNOBS = (
@@ -716,6 +717,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "solvers/_structured/moments.py::_prior_center": (
         "test_chunk_boundaries.py::test_the_structured_layouts_prior_centres_read_every_chunk"
+    ),
+    "solvers/_structured/nested.py::NestedStructuredLayout.leaf_level_border": (
+        "test_nested_structured_plumbing.py::test_the_leaf_level_scan_reads_across_chunk_edges"
     ),
     "solvers/_structured/nested.py::_square_diagonal_by_columns": (
         "test_chunk_boundaries_design.py::test_square_diagonal_fills_every_column_block"
