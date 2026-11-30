@@ -365,7 +365,7 @@ def _certify_centered_factor(
     factor_decomposition = decompose_factor(
         factor,
         retain_factor_solve=transformed_rhs is not None,
-        column_error=null_column_error(dm, system.sum_w, system.hessian),
+        column_error=null_column_error(dm, system, W_current),
     )
     cached = _CenteredFactorCertification(
         system=system,
@@ -381,6 +381,7 @@ def _authoritative_gram_rank(
     dm: DesignMatrix,
     memo: list[tuple[NDArray, RankDecomposition | None] | None],
     system: CenteredSystem,
+    W: NDArray,
 ) -> RankDecomposition | None:
     """``decompose_gram_if_authoritative`` of the system's Hessian, taken once per immutable matrix.
 
@@ -393,7 +394,7 @@ def _authoritative_gram_rank(
     holds one matrix, replaced by the next. A writeable matrix or a view is
     never held.
     """
-    if null_column_error(dm, system.sum_w, system.hessian) is not None:
+    if null_column_error(dm, system, W) is not None:
         return None
     matrix = system.hessian
     held = memo[0]

@@ -105,6 +105,7 @@ from superglm.solvers._structured.selection import (
     record_auto_backend_decision,
     resolve_structured_backend,
 )
+from superglm.solvers.centered_system import penalty_factor
 from superglm.solvers.clip_rows import ClipRows, likelihood_deviance
 from superglm.solvers.dispersion import lazy_likelihood_size
 from superglm.solvers.hessian_factor import as_hessian_factor
@@ -119,7 +120,7 @@ from superglm.solvers.mode_score import (
     prior_weighted_centre,
 )
 from superglm.solvers.pirls import PIRLSResult
-from superglm.solvers.rank import SHARED_RANK_POLICY, decompose_gram
+from superglm.solvers.rank import SHARED_RANK_POLICY, decompose_factor, decompose_gram
 from superglm.solvers.working_rows import fisher_working_weights, null_fit_eta
 from superglm.types import GroupSlice, PenaltyComponent
 
@@ -161,6 +162,7 @@ def _solve_cached_profiled_system(
     *,
     n_rows: int | None = None,
     disclosure: dict | None = None,
+    null_factor: tuple[NDArray, NDArray] | None = None,
 ) -> tuple[NDArray, float, float, int]:
     """Solve one cached trial in the authoritative intercept-profiled geometry.
 
@@ -169,10 +171,21 @@ def _solve_cached_profiled_system(
     applies the retained-rank policy and gives ``log(sum(W)) + log|H_c|_+``.
     With ``n_rows``, a negative eigenvalue within formation rounding
     (``_profiled_formation_error``) is taken as semidefinite and counted in
-    ``disclosure["formation_limited"]``.
+    ``disclosure["formation_limited"]``. ``null_factor``, a spline column's
+    rounding bound and the weighted rows' compact factor ``F`` where that
+    rounding may decide the rank, decomposes ``[F; sqrt(S)]`` under it, as
+    the fit does: ``S`` leaves those columns, and so the verdict, unchanged.
     """
     if not np.isfinite(sum_W) or sum_W <= 0.0:
         raise ValueError("cached sum_W must be positive and finite")
+    if null_factor is not None:
+        column_error, data_factor = null_factor
+        decomposition = decompose_factor(
+            np.vstack((data_factor, penalty_factor(S))), column_error=column_error
+        )
+        beta = decomposition.solve(centered_XtWz)
+        log_det_H = float(np.log(sum_W) + decomposition.log_pdet)
+        return beta, float(mean_z - mean_x @ beta), log_det_H, 1 + decomposition.rank
     hessian = np.asarray(centered_XtWX + S, dtype=np.float64)
     diagonal = np.diag(hessian)
     beta = None
@@ -1092,6 +1105,7 @@ def optimize_discrete_reml_cached_w(
         c_mean_x = cache["mean_x"]
         c_mean_z = cache["mean_z"]
         c_sum_W = cache["sum_W"]
+        c_null_factor = cache.get("null_column_factor")
         # The cached trials hold the candidate PIRLS's centred state: its
         # centre and its means' offset from it (``mode_score.centre_offset_mean``).
         cand_centre = (
@@ -1644,6 +1658,7 @@ def optimize_discrete_reml_cached_w(
                         c_mean_z,
                         n_rows=dm.n,
                         disclosure=_cached_solve_disclosure,
+                        null_factor=c_null_factor,
                     )
                 )
                 centred_intercept_trial = _cached_centred_intercept(

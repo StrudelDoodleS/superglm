@@ -97,7 +97,7 @@ class _IRLSDirectQRStep(_IRLSDirectStep):
         iteration_rank = decompose_factor(
             A,
             retain_factor_solve=True,
-            column_error=null_column_error(fit.dm, centered.sum_w, centered.hessian),
+            column_error=null_column_error(fit.dm, centered, W),
         )
         beta = iteration_rank.solve_factor_rhs(rhs_qr)
         _commit_centred_slopes(fit, centered, beta, iteration_rank, _t0)

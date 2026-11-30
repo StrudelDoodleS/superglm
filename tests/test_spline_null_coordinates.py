@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import FactorSmooth, LambdaPolicy, Numeric, Spline, SuperGLM
+from superglm import Constraint, FactorSmooth, LambdaPolicy, Numeric, Spline, SuperGLM
 from superglm.features._spline_penalties import _polynomial_coefficients
 from superglm.features.spline import PSpline
 from superglm.reml.scale import profile_gaussian_reml_scale
@@ -648,6 +648,148 @@ def test_a_null_direction_the_working_rows_resolve_alone_stays_fitted():
     rank, prediction, reference = _log_linear_cluster(numeric=False, offset=-1e10, right=1.0)
     np.testing.assert_allclose(prediction, reference, rtol=1e-6)
     assert rank == 3
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"direct_solve": "qr"}, {"method": "fit_reml"}, {"increasing": True}],
+    ids=["gram", "qr", "observed-reml", "qp"],
+)
+def test_a_row_only_predicted_sets_no_part_of_a_null_columns_rounding(options):
+    """Pin the line on 80 timestamps over 10 to 10.001 s beside a zero-weight row at 110 s.
+
+    Extrapolated ``1e5`` spans out, that row's basis terms reach ``1e15`` and
+    cancel to its value; its rounding, charged to the weighted rows, removed
+    the line's slope (rank 3, error 1). The timestamps place a row within the
+    span to ``spacing(10.001) / 1e-3`` of it; the line rises 2 over the span,
+    and ``1e3`` of that allows for the cubic basis' conditioning there.
+    """
+    a = np.linspace(0.0, 1.0, 80)
+    z = np.r_[np.random.default_rng(729).permutation(a), 0.0]
+    frame = pd.DataFrame({"t": np.r_[10.0 + 1e-3 * a, 110.0], "z": z})
+    features = {"t": Spline(kind="bs", n_knots=0, boundary=(10.0, 10.001), extrapolation="extend")}
+    y = np.r_[1.0 + 2.0 * a, 0.0]
+    if options.pop("increasing", False):
+        y += z
+        features["z"] = Spline(
+            kind="bs", n_knots=0, degree=2, constraint=Constraint.fit.increasing, shape_engine="qp"
+        )
+    method = options.pop("method", "fit")
+    if method == "fit":
+        options["spline_penalty"] = 1.0
+    model = SuperGLM(
+        family="gaussian", selection_penalty=0.0, discrete=False, features=features, **options
+    )
+    getattr(model, method)(frame, y, sample_weight=np.r_[np.ones_like(a), 0.0])
+    atol = 1e3 * 2.0 * np.spacing(10.001) / 1e-3
+    np.testing.assert_allclose(model.predict(frame.iloc[:-1]), y[:-1], rtol=0, atol=atol)
+    # the intercept, the cubic's three columns and the quadratic's two
+    assert model.result.reml_hessian_rank == 4 + (2 if "z" in features else 0)
+
+
+def test_the_observed_mode_takes_the_rank_a_null_columns_rounding_decides(monkeypatch):
+    """Pin rank 3 at a frozen #729 mode, binned, where the Gram's rounding reads indefinite.
+
+    Rows within ``1e-10`` of 0.5 leave the spline's line within its rounding
+    floor of ``u``; the Gram's smallest eigenvalue there is rounding, which
+    one BLAS kernel reads as ``-8e-8`` and refuses. The double refuses on
+    every kernel: the weighted factor decides that rank, so the Gram is not
+    consulted and the mode stands.
+    """
+    from dataclasses import replace
+
+    from superglm.links import LogLink
+    from superglm.reml import observed_geometry
+
+    a = np.linspace(-1.0, 1.0, 80)
+    x = np.r_[0.5 + 1e-10 * a, 0.0, 1.0]
+    features = {"x": Spline(kind="bs", n_knots=0, degree=2, boundary=(-1, 2)), "u": Numeric()}
+    model = SuperGLM(
+        family="gaussian",
+        selection_penalty=0,
+        spline_penalty=1e-6,
+        discrete=True,
+        features=features,
+    )
+    model.fit(pd.DataFrame({"x": x, "u": x}), x)
+    gm = model._dm.group_matrices[0]
+    root = np.vstack(list(gm.term_roots.values())) @ gm.R_inv_local
+    penalty = np.zeros((model._dm.p, model._dm.p))
+    penalty[:-1, :-1] = 1e-6 * root.T @ root
+    # beta 0: unit weight on the cluster, none on the two rows the offset drives to zero
+    mode = replace(
+        model.result,
+        beta=np.zeros_like(model.result.beta),
+        intercept=0.0,
+        state_center=None,
+        centred_intercept=None,
+    )
+    offset = np.r_[np.zeros_like(a), -1e3, -1e3]
+
+    validated, decompose_gram = 0.5 * (penalty + penalty.T), observed_geometry.decompose_gram
+
+    def hessian_reads_indefinite(matrix, **options):
+        if np.array_equal(matrix, validated):  # the penalty's own check
+            return decompose_gram(matrix, **options)
+        raise ValueError("matrix is materially indefinite")
+
+    monkeypatch.setattr(observed_geometry, "decompose_gram", hessian_reads_indefinite)
+    geometry = observed_geometry.build_observed_reml_geometry(
+        dm=model._dm,
+        distribution=model._distribution,
+        link=LogLink(),
+        y=np.exp(offset),
+        sample_weight=np.ones_like(x),
+        offset_arr=offset,
+        result=mode,
+        groups=model._groups,
+        penalty=penalty,
+    )
+    assert geometry.hessian_rank == 3
+
+
+@pytest.mark.parametrize("degree", [2, 3])
+def test_cached_smoothing_trials_take_the_rank_the_fit_takes(monkeypatch, degree):
+    """Pin each cached REML trial at the fit's rank on the #729 rows, binned, beside a second smooth.
+
+    The trials re-solve the fit's weighted rows at each trial lambda. With the
+    spline's line within its rounding floor of ``u``, the fit's rank is the
+    floored factor's: the intercept and every slope but one of that pair. The
+    trials had re-equilibrated the Gram unfloored, counting one direction
+    more (cubic) or refusing it as indefinite (quadratic).
+    """
+    from superglm.reml import discrete
+
+    ranks, solve = [], discrete._solve_cached_profiled_system
+
+    def recorded(*args, **kwargs):
+        solution = solve(*args, **kwargs)
+        ranks.append(solution[3])
+        return solution
+
+    monkeypatch.setattr(discrete, "_solve_cached_profiled_system", recorded)
+    a = np.linspace(-1.0, 1.0, 120)
+    z = np.random.default_rng(21).permutation(a)
+    x = np.r_[0.5 + 1e-9 * a, 0.0, 1.0]
+    frame = pd.DataFrame({"x": x, "u": x, "z": np.r_[z, -1.0, 1.0]})
+    y = np.r_[np.exp(0.8 + 0.4 * a + 0.48 * np.sin(5 * z) + 0.1 * np.cos(np.arange(a.size))), 0, 0]
+    spline = Spline(
+        kind="bs",
+        degree=degree,
+        n_knots=0,
+        boundary=(-1, 2),
+        lambda_policy=LambdaPolicy.fixed(1e-6),
+    )
+    features = {"x": spline, "u": Numeric(), "z": Spline(kind="bs", n_knots=4, boundary=(-1, 1))}
+    model = SuperGLM(
+        family="gaussian", link="log", features=features, selection_penalty=0, discrete=True
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(frame, y, offset=np.r_[np.zeros_like(a), -1e12, -1e12], max_reml_iter=6)
+    assert ranks
+    assert set(ranks) == {model.result.reml_hessian_rank} == {model._dm.p}
 
 
 @pytest.mark.pins_behaviour

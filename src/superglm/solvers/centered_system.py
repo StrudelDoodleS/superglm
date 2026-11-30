@@ -810,22 +810,27 @@ def _equilibrated_block_root(block: NDArray) -> NDArray | None:
     return np.sqrt(eigenvalues[kept])[:, None] * eigenvectors[:, kept].T * scale[None, :]
 
 
-def null_column_error(dm: DesignMatrix, sum_w: float, hessian: NDArray) -> NDArray | None:
+def null_column_error(dm: DesignMatrix, system: CenteredSystem, W: NDArray) -> NDArray | None:
     """Each unpenalised spline column's rounding in a weighted factor, where it may decide the rank.
 
-    A row's rounding (``DesignMatrix.null_column_rounding``) weighted by
-    ``sqrt(W_i >= 0)`` sums to at most ``sqrt(sum W)`` times it. Rows clustered
-    where such a column is nearly constant leave its centred norm, read off
-    the Hessian's diagonal, within ``error_scaled_floor`` of that bound (#729);
-    elsewhere it cannot bind, and this is ``None``.
+    The rows ``W >= 0`` keeps round such a column by at most
+    ``dm.null_column_weighted_rounding(W)``, and so by at most ``sqrt(sum W)``
+    times the largest stored row's (``dm.null_column_rounding``): an O(p)
+    screen before the pass over the rows. Rows clustered where the column is
+    nearly constant leave its centred norm, read off the Hessian's diagonal,
+    within ``error_scaled_floor`` of that bound (#729); elsewhere it cannot
+    bind, and this is ``None``. A row of zero weight, such as one only
+    predicted, sets no part of it.
     """
     from superglm.solvers.rank import error_scaled_floor
 
     rounding = dm.null_column_rounding
     if rounding is None:
         return None
-    error = math.sqrt(sum_w) * rounding
-    scale = np.sqrt(np.maximum(np.diagonal(hessian), 0.0))
+    scale = np.sqrt(np.maximum(np.diagonal(system.hessian), 0.0))
+    if not np.any(error_scaled_floor(math.sqrt(system.sum_w) * rounding) > scale):
+        return None
+    error = dm.null_column_weighted_rounding(W)
     return error if np.any(error_scaled_floor(error) > scale) else None
 
 
