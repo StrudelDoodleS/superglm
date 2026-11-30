@@ -82,6 +82,18 @@ _WATCH_FRAME = """() => {
   }).observe(document.getElementById("checkFrame"),
     { subtree: true, attributes: true, childList: true, characterData: true });
 }"""
+# The legend Compare shows can wrap the check's header, and the frame's new size then draws the
+# plot again in a new svg (main.js, its ResizeObserver); a path of the svg it replaced has no
+# computed style. So a test waits for the plot drawn at the frame's size, and reads the paths
+# from the frame, which is never replaced, in one call.
+_DRAWN_AT_FRAME_SIZE = """() => {
+  const frame = document.getElementById("checkFrame");
+  const svg = frame.querySelector("svg.check-plot");
+  return svg !== null && Number(svg.getAttribute("width")) === frame.clientWidth
+    && Number(svg.getAttribute("height")) === frame.clientHeight;
+}"""
+_STROKE_WIDTHS = """frame => Object.fromEntries(["original", "original-interval", "interval"].map((role) =>
+  [role, parseFloat(getComputedStyle(frame.querySelector(`svg.check-plot path.check-${role}`)).strokeWidth)]))"""
 _NO_EDIT = "The model is as fitted; there is no edit to compare."
 _WAITING = "Waiting for the edited model's answer; the comparison is ready once it has loaded."
 _COMPARES = (
@@ -536,10 +548,8 @@ def test_compare_draws_the_fit_without_asking_python(checks_page, choose_feature
         assert page.locator("#checkLegend").is_visible()
         assert page.locator("#checkLegend").inner_text().split() == ["As", "edited", "As", "fitted"]
         # The fit's intervals are as thin as the edit's; only its rings are wider.
-        widths = page.locator("#checkFrame svg.check-plot").evaluate(
-            """svg => Object.fromEntries(["original", "original-interval", "interval"].map((role) =>
-                [role, parseFloat(getComputedStyle(svg.querySelector(`path.check-${role}`)).strokeWidth)]))"""
-        )
+        page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
+        widths = page.locator("#checkFrame").evaluate(_STROKE_WIDTHS)
         assert widths["original-interval"] == widths["interval"] < widths["original"]
         # One flag: the overview's switch reads it too.
         page.locator('[data-assess-entry="assess"]').click()
