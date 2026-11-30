@@ -2106,7 +2106,6 @@ function renderActiveViewState({ ready, activeView }) {
   if (!ready) return;
   renderAppView(activeView);
   renderPill();
-  renderCheckPanel();
   const evidence = openReportEvidence(store.getState());
   if (evidence) renderReportEvidence(evidence, activeView);
 }
@@ -3300,10 +3299,13 @@ store.subscribe(
   renderOverview,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
 );
-// The open check redraws when its evidence moves, the offer changes, a switch is turned, or
-// the model in force comes to differ from the fit or stops differing.
+// The open check is drawn when the page becomes ready or the view changes, and redrawn when its
+// evidence moves, the offer changes, a switch is turned, or the model in force comes to differ
+// from the fit or stops differing. It is subscribed after renderActiveViewState, so a new view's
+// panel is shown before it is drawn, once.
 store.subscribe(
   (state) => [
+    state.remote.snapshot !== null,
     state.view.activeView,
     state.view.compareOriginal,
     state.view.highlightOutside,

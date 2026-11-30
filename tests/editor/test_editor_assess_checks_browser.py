@@ -594,6 +594,24 @@ def test_compare_draws_the_check_once_at_the_size_the_legend_leaves(checks_page,
         assert heights[0] < heights[1]
 
 
+def test_opening_a_check_draws_it_once(checks_page):
+    """Opening a check from the list, from the overview or from another check, draws its plot
+    once. The unfixed page drew it twice on the one view change: once as the view was shown,
+    once more as the open check's own listener saw the view move."""
+    with checks_page() as page:
+        _open_check(page, "check_qq")
+        page.locator('[data-assess-entry="assess"]').click()
+        page.locator("#assessOverview").wait_for(state="visible")
+        page.evaluate(_COUNT_DRAWS)
+        for name in ("check_ae", "check_qq"):
+            page.evaluate("() => { window.__checkDraws = 0; }")
+            page.locator(f'#assessList [data-assess-entry="{name}"]').click()
+            page.locator(f'#checkPanel[data-report="{name}"]').wait_for(state="visible")
+            page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
+            page.evaluate(_TWO_FRAMES)
+            assert page.evaluate("() => window.__checkDraws") == 1, name
+
+
 def test_compare_waits_for_the_edited_models_check_after_an_edit(checks_page, choose_feature):
     """Right after an edit, while the open check is asked again about it, Compare is off and
     its popover says the edit's answer is loading, not that there is no edit; once the answer
