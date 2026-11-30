@@ -984,26 +984,47 @@ def _shape_candidate_objective(
     return deviance, merit
 
 
+def _term_kernels(model, groups):
+    """The retained group kernels of one term, with their groups, in fitted order."""
+    keys = {(group.name, group.start, group.end) for group in groups}
+    return [
+        (group_matrix, group)
+        for group_matrix, group in zip(model._dm.group_matrices, model._groups, strict=True)
+        if (group.name, group.start, group.end) in keys
+    ]
+
+
 def _shape_term_eta_delta(model, current_beta, candidate_beta, groups) -> np.ndarray:
     """Evaluate one public-term coefficient change through retained group kernels."""
     current = np.asarray(current_beta, dtype=np.float64)
     candidate = np.asarray(candidate_beta, dtype=np.float64)
     delta = candidate - current
-    group_keys = {(group.name, group.start, group.end) for group in groups}
     contribution = np.zeros(model._dm.n, dtype=np.float64)
-    for group_matrix, group in zip(
-        model._dm.group_matrices,
-        model._groups,
-        strict=True,
-    ):
-        if (group.name, group.start, group.end) in group_keys:
-            contribution += np.asarray(group_matrix.matvec(delta[group.sl]), dtype=np.float64)
+    for group_matrix, group in _term_kernels(model, groups):
+        contribution += np.asarray(group_matrix.matvec(delta[group.sl]), dtype=np.float64)
     contribution -= canonical_intercept_shift(model, delta)
     if not np.all(np.isfinite(contribution)):
         raise RuntimeError(
             "Unsafe shape repair rejected before publication: non-finite term predictor"
         )
     return contribution
+
+
+def _scored_centre_level(model, delta, groups, rows) -> float:
+    """``(mean(X) - m)' delta``: the level the recorded centre ``m`` leaves on the scored design.
+
+    ``m`` is the public centre, recorded on the exact basis (``runtime_canonicalize``);
+    ``mean(X)`` is the same mean of the retained kernels the repair scores on. The two
+    agree to rounding on an exact design and differ by the binning on a binned one, so a
+    centred change ``X delta - m' delta`` carries this level there and no other.
+    """
+    from superglm.model.runtime_canonicalize import _group_column_means
+
+    design_level = sum(
+        float(_group_column_means(group_matrix, model._dm.n, rows) @ delta[group.sl])
+        for group_matrix, group in _term_kernels(model, groups)
+    )
+    return design_level - canonical_intercept_shift(model, delta)
 
 
 def _certified_curve_scale(target: NDArray, weights: NDArray) -> float:
@@ -1145,10 +1166,13 @@ def _validate_repair_for_publication(
         candidate_beta,
         groups,
     )
-    # The centre a published term keeps is its mean over the rows its recorded centre averages.
+    # The centre a published term keeps is its mean over the rows its recorded centre averages,
+    # judged on the design it was scored on: a binned design's own centre is not the exact one.
     rows = recorded_centring_rows(model)
     centred_delta = candidate_eta_delta if rows is None else candidate_eta_delta[rows]
-    mean_shift = float(np.mean(centred_delta))
+    mean_shift = float(np.mean(centred_delta)) - _scored_centre_level(
+        model, candidate_beta - current_beta, groups, rows
+    )
     centering_tolerance = shape_sum_tolerance(
         float(np.max(np.abs(centred_delta))), centred_delta.size
     )
