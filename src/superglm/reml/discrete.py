@@ -36,6 +36,7 @@ from superglm.dm_builder import rebuild_design_matrix_with_lambdas
 from superglm.group_matrix import (
     DesignMatrix,
     DiscretizedTensorGroupMatrix,
+    FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
 from superglm.links import stabilize_eta
@@ -499,12 +500,40 @@ def bootstrap_seed_lambdas(
     return seeds
 
 
+def on_reml_plateau(*residual_dfs: float) -> bool:
+    """Whether a fit with an estimated scale lies on the REML plateau, from its residual d.f.
+
+    With the scale profiled, the criterion's slope along a common scale ``c`` of the
+    smoothing parameters is ``(nu_H - nu_phi) / 2``: ``nu_H = N - EDF`` the residual
+    degrees of freedom by leverage, ``nu_phi = N - M_p - P / phi`` those the profiled
+    scale counts (``D / phi`` for a Gaussian), with ``N`` the likelihood's size, ``P``
+    the penalty and ``M_p`` its null space. Both tend to 0 as ``c -> 0`` exactly when
+    the design's rank on the rows carrying weight is ``N``: there the criterion is
+    flat and a Fellner-Schall step only rescales the seeds. Since ``EDF <= rank``,
+    ``nu_H < 1`` forces that rank; ``nu_phi < 1`` puts less than one degree of freedom
+    in the residuals. On the plateau when every reading given is below 1 (NaN is not).
+    """
+    return all(value < 1.0 for value in residual_dfs)
+
+
+def _weighted_gram_trace(group_matrix: Any, weights: NDArray) -> float:
+    """``tr(X' W X)`` of one term, from per-level blocks where a factor smooth keeps them."""
+    if not isinstance(group_matrix, FactorSmoothGroupMatrix):
+        return float(np.trace(group_matrix.gram(weights)))
+    rows = np.zeros(group_matrix.shape[0], dtype=np.float64)
+    local_gram = group_matrix.factor_smooth_sufficient_stats(weights, rows)[0]
+    traces = np.trace(local_gram, axis1=1, axis2=2)
+    if group_matrix.factor_basis == "fs":
+        return float(np.sum(traces))
+    # sum-to-zero coordinates add the last level's block to every diagonal block
+    levels = group_matrix.coefficient_levels
+    return float(np.sum(traces[:levels]) + levels * traces[-1])
+
+
 def plateau_start_lambdas(
-    penalties: list[PenaltyComponent],
-    estimated_mask: NDArray,
+    penalties: Sequence[PenaltyComponent],
     group_matrices: Sequence[Any],
     *,
-    coefficient_count: int,
     distribution: Any,
     link: Any,
     y: NDArray,
@@ -513,20 +542,15 @@ def plateau_start_lambdas(
     weight_semantics: str,
     box: LambdaBox,
 ) -> dict[str, float]:
-    """Where an exact search starts if its cold seeds lie on the REML plateau; else empty.
+    """Where an exact search starts these components when its cold fit is on the plateau.
 
-    With the scale profiled out and ``coefficient_count`` (intercept included) at least
-    the positive-weight rows, the almost unpenalized seeds reproduce every row, and
-    scaling every lambda by ``c`` moves the criterion by (n - M_p) + (p - n) - (p - M_p)
-    = 0 times log c: it is flat there. Every estimated component then starts where its
-    term's typical penalized coefficient has about half a degree of freedom (Wood, Pya &
-    Saefken 2016, sec. 3.1; mgcv's ``initial.sp``): ``(tr A_g / p_g) / (tr S_j / rank
-    S_j)``, ``A_g`` the term's intercept-centred Fisher Gram at the intercept-only fit,
-    which is ``random_effect_seed_lambda`` for ``S = I``. Empty if any is not positive.
+    Each starts where its term's typical penalized coefficient has about half a
+    degree of freedom (Wood, Pya & Saefken 2016, sec. 3.1; mgcv's ``initial.sp``):
+    ``(tr A_g / p_g) / (tr S_j / rank S_j)``, ``A_g`` the term's intercept-centred
+    Fisher Gram at the intercept-only fit, which is ``random_effect_seed_lambda``
+    for ``S = I``. A component whose value is not positive and finite (a term the
+    weighted rows do not inform) is left out and keeps its own start.
     """
-    weights = np.asarray(sample_weight, dtype=np.float64)
-    if scale_is_known(distribution) or coefficient_count < np.count_nonzero(weights > 0.0):
-        return {}
     eta = null_fit_eta(
         distribution=distribution,
         link=link,
@@ -542,14 +566,12 @@ def plateau_start_lambdas(
         link=link,
         mu=clip_mu(link.inverse(eta), distribution),
         eta=eta,
-        sample_weight=weights,
+        sample_weight=np.asarray(sample_weight, dtype=np.float64),
     )
     total = float(np.sum(information))
     per_coefficient: dict[int, float] = {}
     start: dict[str, float] = {}
-    for index, pc in enumerate(penalties):
-        if not estimated_mask[index]:
-            continue
+    for pc in penalties:
         gm = group_matrices[pc.group_index]
         if isinstance(gm, RandomEffectGroupMatrix):
             seed = random_effect_seed_lambda(gm, information, box)
@@ -558,13 +580,12 @@ def plateau_start_lambdas(
         else:
             if pc.group_index not in per_coefficient:
                 moments = np.asarray(gm.rmatvec(information), dtype=np.float64)
-                trace = float(np.trace(gm.gram(information))) - float(moments @ moments) / total
+                trace = _weighted_gram_trace(gm, information) - float(moments @ moments) / total
                 per_coefficient[pc.group_index] = trace / gm.shape[1]
             value = per_coefficient[pc.group_index] * pc.rank / float(np.sum(pc.eigvals_omega))
             seed = box.clip(value) if math.isfinite(value) and value > 0.0 else None
-        if seed is None:
-            return {}
-        start[pc.name] = seed
+        if seed is not None:
+            start[pc.name] = seed
     return start
 
 

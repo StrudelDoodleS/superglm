@@ -63,6 +63,7 @@ from superglm.reml.convergence import (
 )
 from superglm.reml.discrete import (
     bootstrap_seed_lambdas,
+    on_reml_plateau,
     optimize_discrete_reml_cached_w,
     plateau_start_lambdas,
 )
@@ -281,6 +282,10 @@ def optimize_direct_reml(
     exact loop starts from its smoothing parameters and coefficients.
     ``presolve`` overrides the rule for tests only.
 
+    On the REML plateau (``discrete.on_reml_plateau``), where the cold fit or
+    the pre-solve's end point leaves no residual degree of freedom, the cold
+    components start from ``discrete.plateau_start_lambdas`` instead (#759).
+
     ``lambda_box`` is the search box (``_lambda_box``); None reads it from
     the data, as every fit does.
 
@@ -487,26 +492,6 @@ def optimize_direct_reml(
     # outcome, later solves read the likelihood's rows there (``solvers.clip_rows``).
     clip_rows = ClipRows()
 
-    # Seeds on the criterion's plateau are replaced by the published start,
-    # taken as a warm start: no pre-solve and no Fellner-Schall step from it.
-    plateau_start = plateau_start_lambdas(
-        penalties,
-        estimated_mask,
-        dm.group_matrices,
-        coefficient_count=1 + dm.p,
-        distribution=distribution,
-        link=link,
-        y=y,
-        sample_weight=sample_weight,
-        offset=offset_arr,
-        weight_semantics=weight_semantics,
-        box=box,
-    )
-    if plateau_start:
-        warm_lambdas = {**plateau_start, **(warm_lambdas or {})}
-        if profile is not None:
-            profile["reml_plateau_start"] = sorted(plateau_start)
-
     # === Pre-solve: cached-W performance iteration on this same design ===
     # The cheap cached-W loop covers the far-from-optimum phase; its fixed
     # point is a start, and the exact loop decides from there.
@@ -522,6 +507,7 @@ def optimize_direct_reml(
             and max_reml_iter >= _PRESOLVE_MIN_REML_ITER
         )
     if presolve and not all_lambdas_fixed:
+        caller_warm_lambdas = warm_lambdas
         presolve_profile: dict = {}
         presolve_start: dict = {}
         _t0 = _time.perf_counter()
@@ -594,6 +580,35 @@ def optimize_direct_reml(
             for key, value in presolve_profile.items():
                 if key.startswith(("irls_", "reml_", "dm_")) and isinstance(value, int | float):
                     profile[f"presolve_{key}"] = value
+        # A pre-solve can end on the plateau (``on_reml_plateau``; near its stationary
+        # point the scale's count matches the leverage's), which needs N - 1 < EDF <=
+        # 1 + p; the exact search then starts cold, where the plateau start applies.
+        if not scale_known and 1 + dm.p > _contract_size() - 1.0:
+            end_fit = fit_irls_direct(
+                X=dm,
+                y=y,
+                weights=sample_weight,
+                family=distribution,
+                link=link,
+                groups=groups,
+                lambda2={**lambdas, **warm_lambdas},
+                offset=offset_arr,
+                beta_init=presolve_beta,
+                intercept_init=presolve_intercept,
+                _centred_init=presolve_centred,
+                max_iter=max_pirls_iter,
+                tol=pirls_tol,
+                direct_solve=direct_solve,
+                reml_penalties=penalties,
+                compute_rank_info=False,
+                separation="record",
+                weight_semantics=weight_semantics,
+            )[0]
+            if on_reml_plateau(_contract_size() - end_fit.effective_df):
+                warm_lambdas = caller_warm_lambdas
+                presolve_beta = presolve_intercept = presolve_centred = None
+                if profile is not None:
+                    profile["reml_presolve_on_plateau"] = True
 
     # === Bootstrap: one FP step from the seeds ===
     # Seeds from ``bootstrap_seed_lambdas``.
@@ -678,6 +693,7 @@ def optimize_direct_reml(
 
     boot_phi = 1.0
     boot_inv_phi = 1.0
+    boot_scale_residual_df = math.nan  # a known scale: no plateau
     if not scale_known and not skip_bootstrap:
         assert boot_result is not None
         pq_boot = total_penalty_quadratic(
@@ -707,6 +723,8 @@ def optimize_direct_reml(
                 1e-10,
             )
             boot_inv_phi = 1.0 / max(boot_phi, 1e-10)
+        # the residual degrees of freedom the profiled scale counts (``on_reml_plateau``)
+        boot_scale_residual_df = _contract_size() - boot_penalty_nullity - boot_inv_phi * pq_boot
     bootstrap_log_step_cap = 4.0
 
     # Store original fixed lambda values so they can be restored exactly
@@ -754,6 +772,33 @@ def optimize_direct_reml(
                 log_prev + bootstrap_log_step_cap,
             )
         rho[i] = np.clip(log_target, log_lo, log_hi)
+
+    # On the REML plateau the step above only rescales the cold seeds
+    # (``on_reml_plateau``); those components take the published start.
+    cold = [
+        pc
+        for pc, free in zip(penalties, estimated_mask, strict=True)
+        if free and pc.name not in (warm_lambdas or {})
+    ]
+    if cold and on_reml_plateau(
+        _contract_size() - boot_result.effective_df, boot_scale_residual_df
+    ):
+        plateau_start = plateau_start_lambdas(
+            cold,
+            dm.group_matrices,
+            distribution=distribution,
+            link=link,
+            y=y,
+            sample_weight=sample_weight,
+            offset=offset_arr,
+            weight_semantics=weight_semantics,
+            box=box,
+        )
+        for i, pc in enumerate(penalties):
+            if pc.name in plateau_start:
+                rho[i] = np.log(plateau_start[pc.name])
+        if profile is not None and plateau_start:
+            profile["reml_plateau_start"] = sorted(plateau_start)
 
     def fit_candidate(
         candidate_lambdas: dict[str, float],
