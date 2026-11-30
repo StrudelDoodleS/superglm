@@ -35,7 +35,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from pathlib import Path
 
@@ -69,6 +68,8 @@ _paths: dict[str, str | None] = {}
 _caches: list = []
 _cache_modules = -1
 _context_file: Path | None = None  # set in the process that names the contexts
+_follower: threading.Thread | None = None
+_stop_following = threading.Event()
 _started = False
 _saved = False
 
@@ -201,9 +202,8 @@ def own_contexts() -> None:
 
 
 def _follow(path: Path) -> None:
-    """Switch to the context the parent's file names until this process names its own."""
-    while _context_file is None:
-        time.sleep(POLL_SECONDS)
+    """Switch to the context the parent's file names until this process names its own or saves."""
+    while _context_file is None and not _stop_following.wait(POLL_SECONDS):
         try:
             context = path.read_text(encoding="utf-8")
         except OSError:
@@ -244,7 +244,7 @@ def _traced_popen_init(self, args, *positional, **keywords):
 
 def start() -> None:
     """Begin recording in this process, under the context its environment names."""
-    global _root, _src, _context, _started
+    global _root, _src, _context, _started, _follower
     if _started:
         return
     try:
@@ -261,9 +261,10 @@ def start() -> None:
     atexit.register(save)
     _started = True
     if os.environ.get(CONTEXT_FILE_ENV):
-        threading.Thread(
+        _follower = threading.Thread(
             target=_follow, args=(Path(os.environ[CONTEXT_FILE_ENV]),), daemon=True
-        ).start()
+        )
+        _follower.start()
 
 
 def _listing(records: dict[str, set[str]]) -> dict[str, list[str]]:
@@ -276,6 +277,11 @@ def save() -> None:
     if _saved or not _started:
         return
     _saved = True
+    # The follower ends here, at exit, before the interpreter finalises: CPython stops a daemon
+    # thread that is still running then abruptly, without unwinding it.
+    _stop_following.set()
+    if _follower is not None and _follower is not threading.current_thread():
+        _follower.join()
     sys.monitoring.set_events(TOOL_ID, 0)
     record = {
         "reached": {
