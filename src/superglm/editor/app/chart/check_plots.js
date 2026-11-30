@@ -58,13 +58,12 @@ import { niceTicks } from "./fan.js";
  * @typedef {{base:Domain, domain:Domain, plots:Plot[]}} ZoomFrame
  */
 /**
- * A scene, and whether it draws the fitted model beside the edit: `fitted` says the fit is
- * compared and has something to draw on the whole plot, whatever part of it a zoom shows. Its
- * marks are sorted by x, for the hover's search; `steps`, where the reading order differs, lists
- * their indices in it, as the keys step through them. With `columns` the hover reads the mark
- * whose column the pointer is over, by x alone, as a bar is read anywhere along its height.
+ * A scene. Its marks are sorted by x, for the hover's search; `steps`, where the reading order
+ * differs, lists their indices in it, as the keys step through them. With `columns` the hover
+ * reads the mark whose column the pointer is over, by x alone, as a bar is read anywhere along
+ * its height.
  * @typedef {{width:number, height:number, layers:Layer[], labels:Label[], marks:Mark[],
- *   zoom?:ZoomFrame|null, fitted?:boolean, steps?:number[], columns?:boolean, band?:BandLabel}} Scene
+ *   zoom?:ZoomFrame|null, steps?:number[], columns?:boolean, band?:BandLabel}} Scene
  */
 /**
  * The band's direct label on a large view: its text and the box it sits in, in px, the box's
@@ -216,14 +215,14 @@ function emptyParts() {
  * scene makes the edit's marks before the fit's, so where a fitted point lies under an edited one
  * the hover reads the point drawn on top.
  * @param {Box} box @param {Parts} parts @param {Label[]} labels @param {Mark[]} marks
- * @param {ZoomFrame|null} zoom @param {boolean} fitted whether the fit has a series to draw
+ * @param {ZoomFrame|null} zoom
  * @param {BandLabel|null} [band] the band's label; a thumbnail has none
  * @returns {Scene}
  */
-function finish(box, parts, labels, marks, zoom, fitted, band = null) {
+function finish(box, parts, labels, marks, zoom, band = null) {
   const layers = ROLES.filter((role) => parts[role].length > 0).map((role) => ({ role, d: parts[role].join(" ") }));
   marks.sort((a, b) => a.x - b.x);
-  const scene = { width: box.width, height: box.height, layers, labels: box.thumb ? [] : labels, marks, zoom, fitted };
+  const scene = { width: box.width, height: box.height, layers, labels: box.thumb ? [] : labels, marks, zoom };
   return band ? { ...scene, band } : scene;
 }
 
@@ -581,7 +580,7 @@ function qqScene(editedBody, originalBody, box, { highlight, domain: asked, labe
       { x: "Expected residual", y: "Observed residual", xGrid: true });
   }
   const label = box.thumb || !placed ? null : bandLabel(rect, upper, lower, marks);
-  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain), shownOriginal.length > 0, label);
+  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain), label);
 }
 
 /**
@@ -660,7 +659,7 @@ function pitScene(editedBody, originalBody, box, { highlight, domain: asked, lab
   }
   const label = box.thumb || !placed || bandTop > bandFoot ? null
     : bandLabel(rect, [[rect.left, bandTop], [rect.right, bandTop]], [[rect.left, bandFoot], [rect.right, bandFoot]], marks);
-  return { ...finish(box, parts, labels, marks, zoomFrame(rect, base, domain), original !== null && original.counts.length > 0, label), columns: true };
+  return { ...finish(box, parts, labels, marks, zoomFrame(rect, base, domain), label), columns: true };
 }
 
 /** @param {AETable} table @param {number} i */
@@ -814,8 +813,7 @@ function aeScene(editedBody, originalBody, box, { highlight, domain: asked }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  const fitted = pairs.some(({ original: t }) => t !== null && t.ratio.some((_, i) => aeDrawn(t, i)));
-  return { ...finish({ ...box, height }, parts, labels, marks, { base, domain, plots }, fitted), steps };
+  return { ...finish({ ...box, height }, parts, labels, marks, { base, domain, plots }), steps };
 }
 
 /**
@@ -914,9 +912,8 @@ function calibrationScene(editedBody, originalBody, box, { highlight, domain: as
     frame(parts, labels, rect, columns.map((i) => [xAt(i), fmtPercent(q.p[i])]), rows,
       { x: "Predicted quantile", y: "Share of rows above", xGrid: false });
   }
-  const fitted = original !== null && original.quantiles.realised_exceedance.some((v) => v >= 0);
   const label = box.thumb || !placed ? null : bandLabel(rect, upper, lower, marks);
-  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain, [shareFoot, rect.top]), fitted, label);
+  return finish(box, parts, labels, marks, zoomFrame(rect, base, domain, [shareFoot, rect.top]), label);
 }
 
 
@@ -1081,14 +1078,13 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
   const labels = [];
   /** @type {Mark[]} */
   const marks = [];
-  const fitted = Boolean(original?.panels.some((panel) => panel.mean.some(finite)));
   if (box.thumb) {
     const panel = edited.panels.reduce((most, each) => (panelOutside(each) > panelOutside(most) ? each : most), edited.panels[0]);
-    if (!panel) return finish(box, parts, labels, marks, null, false);
+    if (!panel) return finish(box, parts, labels, marks, null);
     const [fit] = residualFits([panel], original);
     const row = MOMENT_ROWS[2];
     momentRow(parts, marks, plotRect(box), momentDomains(fit ? [panel, fit] : [panel]).skew, panel, fit, row, box, highlight);
-    return finish(box, parts, labels, marks, null, fitted);
+    return finish(box, parts, labels, marks, null);
   }
   const panels = edited.panels;
   const fits = residualFits(panels, original);
@@ -1140,7 +1136,7 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  return { ...finish({ ...box, height }, parts, labels, marks, null, fitted, label), steps };
+  return { ...finish({ ...box, height }, parts, labels, marks, null, label), steps };
 }
 
 /**
@@ -1251,7 +1247,7 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
       marks.push({ x: (left + right) / 2, y: (top + bottom) / 2, text });
     }
   }
-  if (box.thumb) return finish(box, parts, labels, marks, null, false);
+  if (box.thumb) return finish(box, parts, labels, marks, null);
   // The colour bar: the scale's steps from -reach to +reach, the band's ends and zero marked.
   const reach = zs.reduce((most, v) => Math.max(most, v), zBand * MAP_BAR_REACH);
   const bar0 = rect.right + 24;
@@ -1295,7 +1291,7 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  return { ...finish(box, parts, labels, marks, null, false, label), steps };
+  return { ...finish(box, parts, labels, marks, null, label), steps };
 }
 
 // A worm plot's panels: at most this many across, the least plot height, and the room for the
@@ -1409,10 +1405,9 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   const labels = [];
   /** @type {Mark[]} */
   const marks = [];
-  const fitted = fits.some((fit) => fit !== null && fit.z.length > 0);
   if (box.thumb) {
     if (panels[0]) wormPanel(parts, marks, plotRect(box), domain, panels[0], fits[0], edited.input, box, highlight);
-    return finish(box, parts, labels, marks, null, fitted);
+    return finish(box, parts, labels, marks, null);
   }
   const cols = Math.max(1, Math.min(WORM_COLUMNS, panels.length));
   const rows = Math.ceil(panels.length / cols);
@@ -1460,7 +1455,7 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
   marks.sort((a, b) => a.x - b.x);
   const steps = new Array(marks.length);
   for (const [i, mark] of marks.entries()) steps[/** @type {number} */ (read.get(mark))] = i;
-  return { ...finish({ ...box, height }, parts, labels, marks, null, fitted, label), steps };
+  return { ...finish({ ...box, height }, parts, labels, marks, null, label), steps };
 }
 
 /** The graphs a large view zooms and pans; the others are drawn whole, with no zoom frame. */
@@ -1483,9 +1478,38 @@ const SCENES = {
  */
 export function checkScene(report, payload, box, options) {
   const { edited, original } = payload.models;
-  if (!payload.available || !edited.available) return finish(box, emptyParts(), [], [], null, false);
+  if (!payload.available || !edited.available) return finish(box, emptyParts(), [], [], null);
   return SCENES[report](edited, options.compare && original?.available ? original : null, box,
     { highlight: options.highlight, domain: options.domain ?? null, label: options.label ?? true });
+}
+
+// Whether a check's fit has a series to draw on its large plot, from the fit's answer and the
+// edit's; the fit's A/E table beside each of the edit's is the one at its place, and its worm
+// panel the one of the same group, as the scenes pair them.
+const FIT_DRAWN = /** @type {Record<GraphKind, (fit: CheckBody, edited: CheckBody) => boolean>} */ (/** @type {unknown} */ ({
+  check_qq: (/** @type {QQStats} */ fit) => fit.index.length > 0,
+  check_pit: (/** @type {PITStats} */ fit) => fit.counts.length > 0,
+  check_ae: (/** @type {AEStats} */ fit, /** @type {AEStats} */ edited) =>
+    edited.tables.some((_, k) => k < fit.tables.length && fit.tables[k].ratio.some((_, i) => aeDrawn(fit.tables[k], i))),
+  check_calibration: (/** @type {CalibrationStats} */ fit) => fit.quantiles.realised_exceedance.some((v) => v >= 0),
+  check_residuals: (/** @type {ResidualsStats} */ fit) => fit.panels.some((panel) => panel.mean.some(finite)),
+  check_residual_map: () => false,
+  check_worm: (/** @type {WormStats} */ fit, /** @type {WormStats} */ edited) =>
+    edited.panels.some((panel) => (fit.panels.find((each) => each.key === panel.key)?.z.length ?? 0) > 0),
+}));
+
+/**
+ * Whether a check drawn large draws the fitted model beside the edit: compared, both answered, and
+ * the fit with a series to draw on the whole plot, whatever part of it a zoom shows. It reads the
+ * answers alone, not a scene, so a view lays out what it shows for the fit before it measures the
+ * plot's size.
+ * @param {GraphKind} report @param {CheckPayload} payload @param {boolean} compare
+ * @returns {boolean}
+ */
+export function drawsFit(report, payload, compare) {
+  const { edited, original } = payload.models;
+  if (!compare || !payload.available || !edited.available || !original?.available) return false;
+  return FIT_DRAWN[report](original, edited);
 }
 
 // The band label's text sits this far above its box's foot.

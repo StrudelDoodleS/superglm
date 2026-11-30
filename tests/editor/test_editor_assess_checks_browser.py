@@ -82,6 +82,28 @@ _WATCH_FRAME = """() => {
   }).observe(document.getElementById("checkFrame"),
     { subtree: true, attributes: true, childList: true, characterData: true });
 }"""
+# The legend Compare shows can wrap the check's header, and the frame's new size then draws the
+# plot again in a new svg (main.js, its ResizeObserver); a path of the svg it replaced has no
+# computed style. So a test waits for the plot drawn at the frame's size, and reads the paths
+# from the frame, which is never replaced, in one call.
+_DRAWN_AT_FRAME_SIZE = """() => {
+  const frame = document.getElementById("checkFrame");
+  const svg = frame.querySelector("svg.check-plot");
+  return svg !== null && Number(svg.getAttribute("width")) === frame.clientWidth
+    && Number(svg.getAttribute("height")) === frame.clientHeight;
+}"""
+_STROKE_WIDTHS = """frame => Object.fromEntries(["original", "original-interval", "interval"].map((role) =>
+  [role, parseFloat(getComputedStyle(frame.querySelector(`svg.check-plot path.check-${role}`)).strokeWidth)]))"""
+# Count each svg written into #checkFrame from now on: one per draw of the plot.
+_COUNT_DRAWS = """() => {
+  window.__checkDraws = 0;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) if (node.nodeName === "svg") window.__checkDraws += 1;
+    }
+  }).observe(document.getElementById("checkFrame"), { childList: true });
+}"""
+_TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
 _NO_EDIT = "The model is as fitted; there is no edit to compare."
 _WAITING = "Waiting for the edited model's answer; the comparison is ready once it has loaded."
 _COMPARES = (
@@ -536,10 +558,8 @@ def test_compare_draws_the_fit_without_asking_python(checks_page, choose_feature
         assert page.locator("#checkLegend").is_visible()
         assert page.locator("#checkLegend").inner_text().split() == ["As", "edited", "As", "fitted"]
         # The fit's intervals are as thin as the edit's; only its rings are wider.
-        widths = page.locator("#checkFrame svg.check-plot").evaluate(
-            """svg => Object.fromEntries(["original", "original-interval", "interval"].map((role) =>
-                [role, parseFloat(getComputedStyle(svg.querySelector(`path.check-${role}`)).strokeWidth)]))"""
-        )
+        page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
+        widths = page.locator("#checkFrame").evaluate(_STROKE_WIDTHS)
         assert widths["original-interval"] == widths["interval"] < widths["original"]
         # One flag: the overview's switch reads it too.
         page.locator('[data-assess-entry="assess"]').click()
@@ -550,6 +570,46 @@ def test_compare_draws_the_fit_without_asking_python(checks_page, choose_feature
         assert page.locator("#checkFrame path.check-original").count() == 0
         assert page.locator("#checkLegend").is_hidden()
         assert asked == []
+
+
+def test_compare_draws_the_check_once_at_the_size_the_legend_leaves(checks_page, choose_feature):
+    """Turning Compare on, then off, draws the open check once each time, at the frame's final
+    size. Here the legend it shows wraps the header and shrinks the frame; the unfixed page
+    measured the frame before the legend moved it, so its ResizeObserver drew the plot again."""
+    with checks_page() as page:
+        _average_mean_x(page, choose_feature)
+        _open_check(page, "check_ae")
+        page.locator('#checkCompare[aria-disabled="false"]').wait_for()
+        page.evaluate(_COUNT_DRAWS)
+        heights = []
+        for checked in ("true", "false"):
+            page.evaluate("() => { window.__checkDraws = 0; }")
+            page.locator("#checkCompare").click()
+            page.locator(f'#checkCompare[aria-checked="{checked}"]').wait_for()
+            page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
+            page.evaluate(_TWO_FRAMES)
+            assert page.evaluate("() => window.__checkDraws") == 1
+            heights.append(page.locator("#checkFrame").evaluate("frame => frame.clientHeight"))
+        # The legend moves the frame at this size, or the test shows nothing.
+        assert heights[0] < heights[1]
+
+
+def test_opening_a_check_draws_it_once(checks_page):
+    """Opening a check from the list, from the overview or from another check, draws its plot
+    once. The unfixed page drew it twice on the one view change: once as the view was shown,
+    once more as the open check's own listener saw the view move."""
+    with checks_page() as page:
+        _open_check(page, "check_qq")
+        page.locator('[data-assess-entry="assess"]').click()
+        page.locator("#assessOverview").wait_for(state="visible")
+        page.evaluate(_COUNT_DRAWS)
+        for name in ("check_ae", "check_qq"):
+            page.evaluate("() => { window.__checkDraws = 0; }")
+            page.locator(f'#assessList [data-assess-entry="{name}"]').click()
+            page.locator(f'#checkPanel[data-report="{name}"]').wait_for(state="visible")
+            page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
+            page.evaluate(_TWO_FRAMES)
+            assert page.evaluate("() => window.__checkDraws") == 1, name
 
 
 def test_compare_waits_for_the_edited_models_check_after_an_edit(checks_page, choose_feature):

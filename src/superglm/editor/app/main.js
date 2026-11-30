@@ -95,6 +95,7 @@ import {
   differsFromFit,
   flaggedChecks,
   kindOf,
+  renderCheckHeading,
   renderCompareSwitch,
   renderHighlightSwitch
 } from "./views/assess_check.js";
@@ -1457,10 +1458,7 @@ function renderCheckPanel() {
   checkFrame.setAttribute("aria-busy", evidence.status === "updating" ? "true" : "false");
   checkFrame.dataset.freshness = evidence.status;
   const payload = checkPayload(evidence);
-  const { width, height } = checkFrameSize();
   const drawn = payload?.report === kindOf(activeView) ? payload : null;
-  const domain = checkDomain(state, activeView);
-  checkDrawing.draw(activeView, drawn, { compare: compare.checked, highlight, width, height, domain });
   // Home shows a zoomed check whole; a graph that does not zoom has none.
   checkHome.hidden = shown.length === 0 || !ZOOMING_GRAPHS.includes(kindOf(activeView));
   renderEvidenceFreshness(evidence, {
@@ -1472,6 +1470,12 @@ function renderCheckPanel() {
     error: "Check unavailable."
   });
   readingGuide.sync();
+  // Everything around the frame is written before the frame is measured, so the plot is drawn
+  // once, at the size they leave it.
+  renderCheckHeading(checkNodes, activeView, drawn, compare.checked);
+  const { width, height } = checkFrameSize();
+  const domain = checkDomain(state, activeView);
+  checkDrawing.draw(activeView, drawn, { compare: compare.checked, highlight, width, height, domain });
   popovers.anchorUpdated();
 }
 
@@ -2102,7 +2106,6 @@ function renderActiveViewState({ ready, activeView }) {
   if (!ready) return;
   renderAppView(activeView);
   renderPill();
-  renderCheckPanel();
   const evidence = openReportEvidence(store.getState());
   if (evidence) renderReportEvidence(evidence, activeView);
 }
@@ -3296,10 +3299,13 @@ store.subscribe(
   renderOverview,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
 );
-// The open check redraws when its evidence moves, the offer changes, a switch is turned, or
-// the model in force comes to differ from the fit or stops differing.
+// The open check is drawn when the page becomes ready or the view changes, and redrawn when its
+// evidence moves, the offer changes, a switch is turned, or the model in force comes to differ
+// from the fit or stops differing. It is subscribed after renderActiveViewState, so a new view's
+// panel is shown before it is drawn, once.
 store.subscribe(
   (state) => [
+    state.remote.snapshot !== null,
     state.view.activeView,
     state.view.compareOriginal,
     state.view.highlightOutside,

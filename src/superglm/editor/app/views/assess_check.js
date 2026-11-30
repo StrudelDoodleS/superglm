@@ -5,7 +5,7 @@
  * the overview and the large view share it, and so does the large view with its hover readout.
  */
 
-import { BAND_TEXT, checkScene, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
+import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { parseGraphKey } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { countText } from "../reports.js";
@@ -350,25 +350,23 @@ export function splitLine(payload, fitDrawn) {
 }
 
 /**
- * Draw a check large: its label and its Help icon, its split line, the legend when the fit is
- * drawn beside the edit, and the plot at `width` by `height` (a taller A/E grows past it, and the
- * frame scrolls), at `domain` when it is zoomed. A check with no answer for this model says why in
- * the frame. The svg is written once per call.
+ * What surrounds a check drawn large: its label and its Help icon, its split line, the legend when
+ * the fit is drawn beside the edit, and the band's chip when a plot is. It reads the answer alone,
+ * so a caller writes it before measuring the frame, and the plot is drawn once, at the size it
+ * leaves. Writing it again unchanged moves nothing.
  * @param {CheckNodes} nodes @param {GraphKey} report @param {CheckPayload|null} payload
- * @param {SceneOptions & {width: number, height: number}} options
- * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
+ * @param {boolean} compare
  */
-export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, width, height }) {
+export function renderCheckHeading(nodes, report, payload, compare) {
   const label = assessEntry(report)?.label ?? "";
   const kind = kindOf(report);
   if (nodes.title.textContent !== label) nodes.title.textContent = label;
   nodes.help.dataset.helpCheck = kind;
   nodes.help.setAttribute("aria-label", `About the ${assessEntry(kind)?.label ?? label}`);
-  const scene = payload === null || answered(payload) === null ? null
-    : checkScene(kind, payload, { width, height }, { compare, highlight, domain });
-  // As the legend does, the split line counts the fit when the scene has a fitted series to draw:
+  const plotted = payload !== null && answered(payload) !== null;
+  // As the legend does, the split line counts the fit when the plot has a fitted series to draw:
   // compared, available and drawable on the whole plot, so a zoom never changes either.
-  const fitDrawn = scene?.fitted === true;
+  const fitDrawn = plotted && drawsFit(kind, payload, compare);
   const line = splitLine(payload, fitDrawn);
   const split = escapeHTML(line.text) + (line.level === null || line.note === null ? ""
     : ` · <span class="check-level" tabindex="0" data-popover-title="${LEVEL_TITLE}"`
@@ -377,33 +375,46 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
     nodes.split.innerHTML = split;
     SPLIT_WRITTEN.set(nodes.split, split);
   }
+  if (nodes.band) renderBandKey(nodes.band, kind, plotted);
+  nodes.legend.hidden = !fitDrawn;
+}
+
+/**
+ * Draw a check large: what surrounds it (renderCheckHeading), and the plot at `width` by `height`
+ * (a taller A/E grows past it, and the frame scrolls), at `domain` when it is zoomed. A check with
+ * no answer for this model says why in the frame. The svg is written once per call.
+ * @param {CheckNodes} nodes @param {GraphKey} report @param {CheckPayload|null} payload
+ * @param {SceneOptions & {width: number, height: number}} options
+ * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
+ */
+export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, width, height }) {
+  renderCheckHeading(nodes, report, payload, compare);
+  const scene = payload === null || answered(payload) === null ? null
+    : checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain });
   const { frame } = nodes;
-  if (nodes.band) renderBandKey(nodes.band, kind, scene !== null);
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
-    nodes.legend.hidden = true;
     for (const name of ["role", "aria-roledescription", "tabindex", "aria-label"]) frame.removeAttribute(name);
     const reason = payload === null ? null : (payload.available ? payload.models.edited.reason : payload.reason);
     frame.innerHTML = reason ? `<p class="check-reason">${escapeHTML(reason)}</p>` : "";
     return null;
   }
-  nodes.legend.hidden = !fitDrawn;
   // A plot that takes its own keys, whose readout a screen reader can reach: an img's children
   // would be presentational.
   frame.setAttribute("role", "application");
   frame.setAttribute("aria-roledescription", "chart");
   frame.setAttribute("tabindex", "0");
-  frame.setAttribute("aria-label", label);
+  frame.setAttribute("aria-label", nodes.title.textContent ?? "");
   frame.innerHTML = sceneMarkup(scene);
   return scene;
 }
 
 /**
  * Draw the plot renderCheckView drew again at another domain, and nothing else: a zoom's
- * redraw, which leaves the heading, split line, legend and switches as they are. They read
- * `Scene.fitted`, which a domain does not change. The svg on screen is written in place; its
- * readout is the hover's to place on the new scene. With `label` false, the band's label is
- * taken off the plot.
+ * redraw, which leaves the heading, split line, legend and switches as they are: whether the fit
+ * is drawn, which they read, does not change with the domain. The svg on screen is written in
+ * place; its readout is the hover's to place on the new scene. With `label` false, the band's
+ * label is taken off the plot.
  * @param {HTMLElement} frame @param {GraphKey} report @param {CheckPayload} payload
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
