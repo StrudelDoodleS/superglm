@@ -157,21 +157,27 @@ def _reciprocal_rows():
     return x, z, y
 
 
-def _stiff_tensor_fit(kind, discrete, x, z, y, weights=None):
-    return SuperGLM(
+def _stiff_tensor_fit(kind, discrete, x, z, y, weights=None, decompose=False):
+    model = SuperGLM(
         family="gaussian",
         selection_penalty=0,
         spline_penalty=1e13,
         discrete=discrete,
         features={"x": Spline(kind=kind, n_knots=3), "z": Spline(kind=kind, n_knots=3)},
-        interactions=[("x", "z")],
-    ).fit(pd.DataFrame({"x": x, "z": z}), y, sample_weight=weights)
+        interactions=None if decompose else [("x", "z")],
+    )
+    if decompose:
+        model._add_interaction("x", "z", decompose=True)
+    return model.fit(pd.DataFrame({"x": x, "z": z}), y, sample_weight=weights)
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.parametrize("decompose", [False, True])
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("weightless_rows", [False, True])
-def test_tensor_null_product_the_intercept_takes_is_not_fitted(discrete, weightless_rows):
+def test_tensor_null_product_the_intercept_takes_is_not_fitted(
+    decompose, discrete, weightless_rows
+):
     """Pin the rank, EDF and least-squares line where the margins' lines multiply to a constant.
 
     Each ``cr`` margin's rows identify its line, but the tensor's bilinear
@@ -180,7 +186,9 @@ def test_tensor_null_product_the_intercept_takes_is_not_fitted(discrete, weightl
     direction with a coefficient near 1e15 and fitted values up to 8e-2 off.
     Such a tensor keeps the data's coordinates and its formed penalty, where
     the fit's rank drops the direction as it did before those coordinates.
-    Two rows off the curve at weight zero identify nothing more.
+    Decomposed, it has no bilinear direction to split off: split off, that
+    rounding was a column of its own, which no rank cut can tell from data
+    (#746). Two rows off the curve at weight zero identify nothing more.
     """
     x, z, y = _reciprocal_rows()
     rows = pd.DataFrame({"x": x, "z": z})
@@ -190,10 +198,13 @@ def test_tensor_null_product_the_intercept_takes_is_not_fitted(discrete, weightl
     if weightless_rows:
         x, z, y = np.r_[x, -2.0, 3.0], np.r_[z, 0.75, 0.5], np.r_[y, 0.0, 5.0]
         weights = np.r_[np.ones(72), 0.0, 0.0]
-    model = _stiff_tensor_fit("cr", discrete, x, z, y, weights)
+    model = _stiff_tensor_fit("cr", discrete, x, z, y, weights, decompose)
     np.testing.assert_allclose(model.predict(rows), line, atol=1e-9, rtol=0)
     assert model.result.reml_hessian_rank == 24
     assert model.result.effective_df == pytest.approx(3, abs=1e-7)
+    assert [g.name for g in model._groups if g.name.startswith("x:z")] == (
+        ["x:z:wiggly"] if decompose else ["x:z"]
+    )
 
 
 @pytest.mark.parametrize("discrete", [False, True])
