@@ -4,10 +4,13 @@ name: Rerun runner-starved shards
 # was not acquired by Runner of type hosted even after multiple attempts" (most often a macOS ARM64
 # shard when that pool is short). The shard then reports no tests, so "Every test runs on some
 # platform" and the version floor fail although no test did. When the CI workflow's first attempt
-# fails with such a job, this reruns its failed jobs once, as `gh run rerun --failed` by hand did.
-# It reruns nothing else and changes no check: a second attempt with a starved shard fails as
-# before. It reads the run's jobs through the API, checks out no code and runs none from the pull
-# request, and holds `actions: write` only, which a rerun needs.
+# fails with such a job, and every other job that failed is one of those two checks, this reruns
+# its failed jobs once, as `gh run rerun --failed` by hand did. A job that failed on its own (a
+# test, a crashed worker, a shard over its time limit) stops the rerun, since `--failed` would rerun
+# it too and a crash that passes the second time would leave no failed check; it is rerun by hand,
+# once read. A second attempt with a starved shard fails as before. It reads the run's jobs through
+# the API, checks out no code and runs none from the pull request, and holds `actions: write`
+# only, which a rerun needs.
 on:
   workflow_run:
     workflows: [CI]
@@ -37,6 +40,8 @@ jobs:
           import subprocess
 
           STARVED = "was not acquired by Runner"
+          # The jobs in ci.yml that judge every shard's report, and so fail with a starved shard.
+          JUDGES = {"Python 3.12 · non-browser suite · version floor", "Every test runs on some platform"}
           repo, run = os.environ["GH_REPO"], os.environ["RUN_ID"]
 
 
@@ -46,18 +51,24 @@ jobs:
               ).stdout)
 
 
-          # The CI workflow has 26 jobs; one page holds 100.
-          jobs = api(f"repos/{repo}/actions/runs/{run}/attempts/1/jobs?per_page=100")["jobs"]
-          starved = []
-          for job in jobs:
+          def starved(job):
               if job["conclusion"] != "cancelled":
-                  continue
+                  return False
               notes = api(f"repos/{repo}/check-runs/{job['id']}/annotations")
               never_started = not job["steps"] and not job["runner_name"]
-              if never_started or any(STARVED in note["message"] for note in notes):
-                  starved.append(job["name"])
-          if not starved:
+              return never_started or any(STARVED in note["message"] for note in notes)
+
+
+          # The CI workflow has 26 jobs; one page holds 100.
+          jobs = api(f"repos/{repo}/actions/runs/{run}/attempts/1/jobs?per_page=100")["jobs"]
+          not_passed = [job for job in jobs if job["conclusion"] not in ("success", "skipped", "neutral")]
+          never_ran = [job["name"] for job in not_passed if starved(job)]
+          failed = [job["name"] for job in not_passed if job["name"] not in {*never_ran, *JUDGES}]
+          if not never_ran:
               print("No job was cancelled for want of a runner; nothing to rerun.")
+          elif failed:
+              print("::warning::Not rerunning: besides the shards that never got a runner, these "
+                    "failed on their own, and a rerun would rerun them too: " + "; ".join(failed))
           else:
-              print("Cancelled without a runner:", *starved, sep="\n  ")
+              print("Cancelled without a runner:", *never_ran, sep="\n  ")
               subprocess.run(["gh", "run", "rerun", run, "--failed"], check=True)

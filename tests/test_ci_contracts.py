@@ -1293,6 +1293,9 @@ _RERUN_FIXTURES = _ROOT / "tests/fixtures/ci_rerun"
 # cancelled without a runner, and run 44482549977's, which failed on a test.
 _STARVED_RUN, _STARVED_JOB = "44552382922", 135659280345
 _FAILED_RUN = "44482549977"
+# Run 45383368232's first attempt: macOS ARM64 shard D got no runner, and shard C hit its
+# 15-minute limit in the middle of its tests.
+_TIMED_OUT_RUN, _TIMED_OUT_JOB = "45383368232", 138407881658
 
 
 def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code() -> None:
@@ -1309,6 +1312,14 @@ def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code(
     # The check it unblocks stays strict: every shard must still report.
     (never_run,) = [step["run"] for step in ci["jobs"]["never-run"]["steps"] if "run" in step]
     assert "--shards 20" in never_run
+    # The only failures it reruns beside a starved shard are those of the jobs that judge every shard.
+    judges = [
+        ci_job["name"]
+        for ci_job in ci["jobs"].values()
+        if ci_job.get("if") == "${{ always() }}" and "test-compatibility" in ci_job.get("needs", ())
+    ]
+    ((step,),) = [workflow_job["steps"] for workflow_job in workflow["jobs"].values()]
+    assert len(judges) == 2 and all(f'"{name}"' in step["run"] for name in judges)
 
 
 _FAKE_GH = """#!{python}
@@ -1364,6 +1375,25 @@ def test_the_rerun_filter_reruns_a_run_whose_shard_never_got_a_runner(tmp_path: 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in gh is a script with a #! line")
 def test_the_rerun_filter_leaves_a_run_that_failed_on_a_test(tmp_path: Path) -> None:
     calls = _rerun_calls(tmp_path, _FAILED_RUN, _recorded("jobs_failed.json"), {})
+    assert not any(call[:2] == ["run", "rerun"] for call in calls)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in gh is a script with a #! line")
+@pytest.mark.parametrize("other", ["a shard over its time limit", "a shard that failed a test"])
+def test_the_rerun_filter_leaves_a_starved_run_where_another_job_failed_on_its_own(
+    tmp_path: Path, other: str
+) -> None:
+    # Rerunning the failed jobs would rerun that job too: a crash or hang that passes the second
+    # time would leave no failed check.
+    if other == "a shard over its time limit":
+        run, jobs = _TIMED_OUT_RUN, _recorded("jobs_timed_out.json")
+        annotations = {_TIMED_OUT_JOB: _recorded("annotations_timed_out.json")}
+    else:
+        run, jobs = _STARVED_RUN, _recorded("jobs_starved.json")
+        annotations = {_STARVED_JOB: _recorded("annotations_starved.json")}
+        (shard,) = [job for job in jobs["jobs"] if job["name"].endswith("balanced A · Windows")]
+        shard["conclusion"] = "failure"
+    calls = _rerun_calls(tmp_path, run, jobs, annotations)
     assert not any(call[:2] == ["run", "rerun"] for call in calls)
 
 

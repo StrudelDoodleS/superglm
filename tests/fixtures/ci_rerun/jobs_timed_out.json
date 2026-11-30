@@ -1,0 +1,473 @@
+{
+ "total_count": 26,
+ "jobs": [
+  {
+   "id": 138407881223,
+   "name": "Python 3.12 \u00b7 non-browser regression suite \u00b7 balanced A",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068640",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881356,
+   "name": "Python 3.14 \u00b7 non-browser regression suite \u00b7 balanced A",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068607",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881362,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced C \u00b7 Linux ARM64",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068626",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881387,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced B \u00b7 Linux ARM64",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068615",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881399,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced D \u00b7 Windows",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068606",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881432,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced A \u00b7 macOS ARM64",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068669",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881456,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced D \u00b7 Linux ARM64",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068619",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881459,
+   "name": "Python 3.14 \u00b7 non-browser regression suite \u00b7 balanced C",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068655",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881472,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced D \u00b7 macOS ARM64",
+   "conclusion": "cancelled",
+   "runner_name": "",
+   "steps": []
+  },
+  {
+   "id": 138407881500,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced A \u00b7 Linux ARM64",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068636",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881522,
+   "name": "Python 3.12 \u00b7 non-browser regression suite \u00b7 balanced C",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068656",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881542,
+   "name": "Python 3.12 \u00b7 non-browser regression suite \u00b7 balanced B",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068659",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881563,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced B \u00b7 Windows",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068613",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881593,
+   "name": "Python 3.12 \u00b7 non-browser regression suite \u00b7 balanced D",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068657",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881599,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced A \u00b7 Windows",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068611",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881658,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced C \u00b7 macOS ARM64",
+   "conclusion": "cancelled",
+   "runner_name": "GitHub Actions 1000068641",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881753,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced B \u00b7 macOS ARM64",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068667",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881757,
+   "name": "Python 3.14 \u00b7 non-browser regression suite \u00b7 balanced D",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068621",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407881929,
+   "name": "Python 3.14 \u00b7 non-browser regression suite \u00b7 balanced B",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068663",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407882166,
+   "name": "Python 3.13 \u00b7 non-browser regression suite \u00b7 balanced C \u00b7 Windows",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068614",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138407882790,
+   "name": "lint",
+   "conclusion": "skipped",
+   "runner_name": null,
+   "steps": []
+  },
+  {
+   "id": 138407883561,
+   "name": "frontend-browser",
+   "conclusion": "skipped",
+   "runner_name": null,
+   "steps": []
+  },
+  {
+   "id": 138407886180,
+   "name": "Polars 1.42.1 floor \u00b7 Polars-touching tests",
+   "conclusion": "success",
+   "runner_name": "GitHub Actions 1000068664",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Install uv",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138424266402,
+   "name": "Every test runs on some platform",
+   "conclusion": "failure",
+   "runner_name": "GitHub Actions 1000068676",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "conclusion": "success"
+    },
+    {
+     "name": "Download every shard's results",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 138424269053,
+   "name": "Python 3.12 \u00b7 combined branch coverage",
+   "conclusion": "skipped",
+   "runner_name": null,
+   "steps": []
+  },
+  {
+   "id": 138424364692,
+   "name": "Python 3.12 \u00b7 non-browser suite \u00b7 version floor",
+   "conclusion": "failure",
+   "runner_name": "GitHub Actions 1000068677",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    },
+    {
+     "name": "Require every compatibility shard, the Polars floor and the run check to pass",
+     "conclusion": "failure"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success"
+    }
+   ]
+  }
+ ]
+}
