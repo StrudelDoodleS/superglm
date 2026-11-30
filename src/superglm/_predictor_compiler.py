@@ -876,9 +876,9 @@ def _disclose_unidentified_bilinear(build: _Build, iname: str, term: _BuiltInter
         return
     bilinear, wiggly = f"{iname}:bilinear", f"{iname}:wiggly"
     held = (
-        "constant on the training rows, which the intercept already carries"
+        "constant on the training rows up to rounding, which the intercept already carries"
         if build.intercept
-        else "zero on the training rows"
+        else "zero on the training rows up to rounding"
     )
     warn_caller(
         f"Interaction {iname!r} (decompose=True) has no {bilinear!r} group in this fit: the "
