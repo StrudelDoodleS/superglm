@@ -20,6 +20,7 @@ from superglm.solvers.irls_state import (
     _stable_penalized_deviance_delta,
     _state_is_finite,
     interior_start_intercept,
+    mean_space_intercept_shift,
 )
 from superglm.solvers.working_rows import coefficient_initial_intercept
 
@@ -120,14 +121,14 @@ class _IRLSDirectTrialSearch:
       (``_IRLSDirectCurvaturePolicy.observed_rows_invalid``).
 
     The binomial/log overlay adds its first halving, a lowered start's
-    budget and, under its Newton steps, its merit
-    (``_IRLSDirectMeanSpaceOverlay.line_search``).  The feasibility contract
-    also accepts a finite feasible QP proposal that an infeasible committed
-    state would otherwise reject (raised into the link's domain when it left
-    it), restarts from the phase-one point when the QP gave no such proposal,
-    certifies the retained state's KKT conditions only on a full step
-    (``_IRLSDirectQPStep.retained_converged``) and, on a rejected step,
-    restores the active set the iteration started from.
+    budget and Newton merit (``_IRLSDirectMeanSpaceOverlay.line_search``).
+    From a shape-infeasible state, recovery uses a finite feasible QP
+    proposal or a phase-one point. It raises proposals into the link's
+    domain and, from a start inside the mean space, lowers them into it: to
+    the intercept's own maximum, else as a start is, with the QP slopes and
+    the predictor formed from the coefficients; the overlay certifies later stops.
+    A proposal still outside is rejected. Only a certified full step retains
+    the QP certificate. Rejection restores the initial active set.
 
     ``search(fit, it)`` writes the
     retained state and its ``eta``, ``mu`` and deviance, ``beta`` and
@@ -274,50 +275,101 @@ class _IRLSDirectTrialSearch:
             # this proposal is committed, convexity of A beta >= b and the
             # invalid-state predicate above preserve feasibility on every
             # subsequent accepted line-search segment.
-            outside_link_domain = pair_of(family, link).link_domain_violation
-            if outside_link_domain is not None and outside_link_domain(
-                proposal.eta_unclipped, weights
+            pair = pair_of(family, link)
+            outside_link_domain = pair.link_domain_violation
+            # the mean space holds the proposal when it holds the committed
+            # state, as it holds a trial (``trial_refusal``)
+            outside_mean_space = pair.mean_space_violation
+            if outside_mean_space is not None and outside_mean_space(
+                committed.eta_unclipped, weights
             ):
-                # Outside the link's domain the proposal is no state of
-                # the model. No constraint row holds the intercept, so it
-                # is raised as a start is; the state is then not the QP's
-                # solution.
-                raise_by = interior_start_intercept(
-                    family,
-                    link,
-                    proposal.eta_unclipped,
-                    weights,
-                    0.0,
-                    level=coefficient_initial_intercept(
-                        distribution=family, link=link, y=y, sample_weight=weights
-                    ),
+                outside_mean_space = None
+            lowered = False
+            if any(
+                outside is not None and outside(proposal.eta_unclipped, weights)
+                for outside in (outside_link_domain, outside_mean_space)
+            ):
+                # Outside the link's domain, or the mean space the committed
+                # state is inside, the proposal is no state of the model. No
+                # constraint row holds the intercept, so it is moved: below
+                # the mean space's edge to its own likelihood's maximum there,
+                # else, or when that state's predictor formed again from its
+                # coefficients is still outside, as a start's is.  The state
+                # is then not the QP's solution.
+                unmoved = proposal
+
+                def moved(raise_by: float) -> _IRLSState:
+                    return evaluate_state(
+                        unmoved.beta,
+                        unmoved.intercept + raise_by,
+                        phase="proposal",
+                        iteration=it + 1,
+                        alpha=1.0,
+                        eta_unclipped=(
+                            None
+                            if outside_mean_space is not None
+                            else unmoved.eta_unclipped + raise_by
+                        ),
+                        centred_intercept=(
+                            None
+                            if unmoved.centred_intercept is None
+                            else unmoved.centred_intercept + raise_by
+                        ),
+                    )
+
+                raise_by = (
+                    None
+                    if outside_mean_space is None
+                    else mean_space_intercept_shift(y, weights, unmoved.eta_unclipped)
                 )
-                proposal = evaluate_state(
-                    proposal.beta,
-                    proposal.intercept + raise_by,
-                    phase="proposal",
-                    iteration=it + 1,
-                    alpha=1.0,
-                    eta_unclipped=proposal.eta_unclipped + raise_by,
-                    centred_intercept=(
-                        None
-                        if proposal.centred_intercept is None
-                        else proposal.centred_intercept + raise_by
-                    ),
-                )
+                if raise_by is not None:
+                    proposal = moved(raise_by)
+                if raise_by is None or not (
+                    _state_is_finite(proposal)
+                    and not outside_mean_space(proposal.eta_unclipped, weights)
+                ):
+                    proposal = moved(
+                        interior_start_intercept(
+                            family,
+                            link,
+                            unmoved.eta_unclipped,
+                            weights,
+                            0.0,
+                            level=coefficient_initial_intercept(
+                                distribution=family, link=link, y=y, sample_weight=weights
+                            ),
+                        )
+                    )
                 trial_cache[1.0] = proposal
                 qp.proposal_converged = False
-            decision = _IRLSStepDecision(
-                alpha=1.0,
-                step_halvings=0,
-                step_rejected=False,
-                trials_attempted=decision.trials_attempted,
-            )
-            logger.info(
-                "  irls_direct iter=%d: accepted finite feasible constrained "
-                "proposal after objective line search found no admissible trial",
-                it + 1,
-            )
+                lowered = outside_mean_space is not None
+            if outside_mean_space is None or (
+                _state_is_finite(proposal)
+                and not outside_mean_space(proposal.eta_unclipped, weights)
+            ):
+                if lowered and mean_space is not None:
+                    # the fit's stops are then certified on the model's own score
+                    mean_space.repair_lowered = True
+                decision = _IRLSStepDecision(
+                    alpha=1.0,
+                    step_halvings=0,
+                    step_rejected=False,
+                    trials_attempted=decision.trials_attempted,
+                )
+                logger.info(
+                    "  irls_direct iter=%d: accepted finite feasible constrained "
+                    "proposal after objective line search found no admissible trial",
+                    it + 1,
+                )
+            else:
+                # One lowering cannot show that no state is inside both the
+                # feasible set and the space: the step stays rejected at the
+                # committed state, which the fit names by its broken constraint.
+                logger.info(
+                    "  irls_direct iter=%d: feasible constrained proposal, its intercept "
+                    "lowered, is still outside the mean space; step rejected",
+                    it + 1,
+                )
         retained = committed if decision.step_rejected else trial_cache[decision.alpha]
         if qp is not None:
             # Rejection retains coefficients from the preceding working

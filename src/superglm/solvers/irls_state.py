@@ -259,6 +259,73 @@ def mean_space_log_likelihood_rows(y: NDArray, weights: NDArray, eta_unclipped: 
     return rows
 
 
+# The intercept search's bracket moves at most this many halvings or doublings
+# from one unit below the mean space's edge: a maximum within 2^-60 of the
+# edge is the boundary's in float64.
+_INTERCEPT_BRACKET_STEPS = 60
+# Brent's method reads a finite score: past this bound it keeps only its sign.
+_INTERCEPT_SCORE_BOUND = 2.0**1000
+_FLOAT64 = np.finfo(np.float64)
+
+
+def mean_space_intercept_shift(
+    y: NDArray, weights: NDArray, eta_unclipped: NDArray
+) -> float | None:
+    """The shift of every row's ``eta`` to the binomial/log likelihood's maximum along the intercept.
+
+    Along ``eta + t`` each row's log-likelihood is concave, so the
+    intercept's score ``s(t)``, the sum of ``mean_space_score_rows``, falls:
+    from ``sum w y > 0`` as ``t -> -inf`` to ``-inf`` at the mean space's
+    edge ``t_e = -max eta`` when a non-event row tops the predictor.  Its one
+    root below ``t_e`` is the maximum: the intercept-only fit with ``eta`` as
+    its offset, the fit R's ``glm`` makes for its null deviance.  Brent's
+    method (1973, *Algorithms for Minimization without Derivatives*, ch. 4)
+    finds it to ``4 eps`` relative, as ``clip_rows.likelihood_intercept``
+    does for the other binomial links, in a one-sided bracket: ``t_e - h``
+    from ``h = 1``, halved toward the edge until the score is negative or
+    doubled away from it until it is positive.  Every trial is strictly
+    inside the space, ``t < t_e``.
+
+    ``None`` with no positive-weight event (the supremum is at ``t -> -inf``),
+    a non-finite ``eta``, or a score still positive at the last trial below
+    the edge, within ``2^-60`` or one float64 spacing of it: a boundary supremum.
+    """
+    from scipy.optimize import brentq
+
+    carried = np.asarray(weights, dtype=np.float64) > 0.0
+    eta = np.asarray(eta_unclipped, dtype=np.float64)[carried]
+    response = np.asarray(y, dtype=np.float64)[carried]
+    prior = np.asarray(weights, dtype=np.float64)[carried]
+    if not (eta.size and np.all(np.isfinite(eta)) and np.any(response > 0.0)):
+        return None
+    edge = -float(np.max(eta))
+
+    def score(shift: float) -> float:
+        total = float(np.sum(mean_space_score_rows(response, prior, eta + shift)[0]))
+        return min(max(total, -_INTERCEPT_SCORE_BOUND), _INTERCEPT_SCORE_BOUND)
+
+    reach = 1.0
+    value = score(edge - reach) if edge - reach < edge else math.nan
+    falling = value < 0.0
+    for _ in range(_INTERCEPT_BRACKET_STEPS):
+        if math.isnan(value):
+            return None
+        if value == 0.0:
+            return edge - reach
+        step = 2.0 * reach if falling else 0.5 * reach
+        if not edge - step < edge:
+            return None
+        value = score(edge - step)
+        if (value > 0.0) if falling else (value < 0.0):
+            lower, upper = sorted((edge - reach, edge - step))
+            root = brentq(
+                score, lower, upper, xtol=_FLOAT64.tiny, rtol=4.0 * _FLOAT64.eps, disp=False
+            )
+            return float(root)
+        reach = step
+    return None
+
+
 def interior_start_intercept(
     family: Distribution,
     link: Link,
