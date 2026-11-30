@@ -4185,7 +4185,12 @@ def test_dense_geometry_retypes_a_centered_system_refusal(monkeypatch):
     assert isinstance(excinfo.value.__cause__, ValueError)
 
 
+@pytest.mark.pins_behaviour
 def test_dense_geometry_retypes_an_uncertifiable_terminal_factor(monkeypatch):
+    """Control: a factor that will not certify is retyped as an infeasible geometry, as before.
+
+    Only the double changed: ``decompose_factor`` now takes keyword options.
+    """
     import superglm.reml.observed_geometry as observed_geometry
     from superglm.reml.observed_geometry import ObservedGeometryInfeasibleError
 

@@ -618,7 +618,6 @@ def _log_linear_cluster(*, offset: float, right: float, numeric: bool, spline=No
     return model.result.reml_hessian_rank, prediction, np.exp(design @ reference.x)
 
 
-@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "case",
     [
