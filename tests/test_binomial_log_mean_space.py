@@ -323,6 +323,61 @@ def test_reml_returns_a_maximum_on_the_boundary_and_says_why(discrete: bool) -> 
     assert np.isfinite(model.predict(X)).all()
 
 
+def test_binned_reml_scores_no_smoothing_trial_outside_the_mean_space(monkeypatch) -> None:
+    """The binned search refuses a cached trial whose predictor crosses ``eta >= 0``.
+
+    Two smooths and a factor, with fitted probabilities up to about 0.99 where
+    ``x`` is large: the cached working-model solutions at a smoothing trial
+    cross the mean-space wall. A predictor outside it has no binomial
+    likelihood, so its REML score would be read on ``clip_mu``'s capped means;
+    the search refuses it, as it refuses one outside the link's domain.
+
+    Mutation: refusing only the link's domain scores 14 objectives outside the
+    space here and drives both penalties to the 1e10 ceiling.
+    """
+    import superglm.reml.discrete as discrete_reml
+    from superglm.solvers.mode_score import linear_predictor
+
+    rng = np.random.default_rng(3)
+    n = 2000
+    grid = np.linspace(0.0, 1.0, 50)
+    x, z = grid[rng.integers(0, 50, n)], grid[rng.integers(0, 50, n)]
+    region = rng.choice(["A", "B", "C", "D"], n)
+    shift = pd.Series(region).map({"A": 0.0, "B": -0.4, "C": -0.8, "D": -0.1}).to_numpy()
+    eta = np.minimum(-0.31 - 2.5 * (1.0 - x) ** 2 + 0.3 * np.sin(6.0 * z) + shift, -0.005)
+    y = (rng.random(n) < np.exp(eta)).astype(float)
+    frame = pd.DataFrame({"x": x, "z": z, "region": region})
+
+    objective = discrete_reml.reml_laml_objective
+    largest_scored_eta: list[float] = []
+
+    def spy(dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs):
+        scored = linear_predictor(dm, result, offset)
+        largest_scored_eta.append(float(np.max(scored[weights > 0.0])))
+        return objective(
+            dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs
+        )
+
+    monkeypatch.setattr(discrete_reml, "reml_laml_objective", spy)
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        features={
+            "x": Spline(kind="cr", n_knots=8),
+            "z": Spline(kind="cr", n_knots=8),
+            "region": Categorical(base="first"),
+        },
+        discrete=True,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+
+    assert model._reml_profile["reml_n_domain_refused_trials"] > 0
+    assert largest_scored_eta
+    assert max(largest_scored_eta) < 0.0
+
+
 def _ceiling_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Sol on #461: five grouped binomial rows with an interior mode at a moderate penalty.
 

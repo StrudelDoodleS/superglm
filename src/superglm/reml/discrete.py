@@ -787,11 +787,11 @@ def optimize_discrete_reml_cached_w(
     _n_linesearch_full_evals = 0
     _n_dead_line_searches = 0
     _n_refused_structured_trials = 0
-    # A trial whose unclipped predictor leaves the link's domain has no REML
-    # objective (it would be scored on clipped means) and is refused. No trial
-    # state warm-starts a solve.
+    # A trial whose unclipped predictor leaves the link's domain or the family's
+    # mean space has no REML objective (it would be scored on clipped means) and
+    # is refused. No trial state warm-starts a solve.
     pair = pair_of(distribution, link)
-    domain_violation = pair.link_domain_violation
+    domain_violation = pair.predictor_violation
     _n_domain_refused_trials = 0
     # score-test stops refused because a concave shoulder was live
     _n_concave_stop_refusals = 0
