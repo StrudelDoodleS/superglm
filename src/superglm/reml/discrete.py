@@ -533,6 +533,22 @@ def on_reml_plateau(leverage_df: float, scale_df: float) -> bool:
     return leverage_df < 1.0 and scale_df < 1.0
 
 
+def require_finite_structured_outer_step(gradient: NDArray, hessian: NDArray) -> None:
+    """Raise the structured solver's clear error unless the REML outer gradient and Hessian are finite.
+
+    Prior weights near float64's range edge can make the structured trace
+    terms non-finite, and then no Newton step on the smoothing parameters
+    exists.
+    """
+    if not (np.all(np.isfinite(hessian)) and np.all(np.isfinite(gradient))):
+        raise StructuredSolverError(
+            "The structured solver cannot proceed: the REML outer gradient or Hessian "
+            "is not finite at these smoothing parameters. This should not happen for a "
+            "model its data identify; direct_solve='gram' fits it with the dense solver "
+            "instead."
+        )
+
+
 def _weighted_gram_trace(group_matrix: Any, weights: NDArray) -> float:
     """``tr(X' W X)`` of one term, from per-level blocks where a factor smooth keeps them."""
     if not isinstance(group_matrix, FactorSmoothGroupMatrix):
@@ -1437,6 +1453,8 @@ def optimize_discrete_reml_cached_w(
                 _t_newton += _time.perf_counter() - _t0
                 break
         prev_obj = obj
+        if use_structured:
+            require_finite_structured_outer_step(grad, hess)
 
         # Active-set: freeze components with negligible gradient and Hessian
         # (bars in reml/convergence.py).

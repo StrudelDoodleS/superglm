@@ -405,12 +405,13 @@ def test_a_refusals_notes_reach_the_clear_error() -> None:
     assert "direct_solve='gram'" in message
 
 
-def test_a_non_finite_outer_hessian_is_the_clear_error(monkeypatch) -> None:
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_non_finite_outer_hessian_is_the_clear_error(monkeypatch, discrete: bool) -> None:
     """A structured REML outer Hessian out of float64 range has no Newton step
-    (Opus review of #425: a uniform prior weight of 1e-200 does it): the fit
-    raises the structured path's one clear error, naming the gram escape,
-    instead of numpy's "Eigenvalues did not converge" or a later non-finite
-    smoothing parameter.
+    (Opus review of #425: a uniform prior weight of 1e-200 does it): either
+    search raises the structured path's one clear error, naming the gram
+    escape, instead of numpy's "Eigenvalues did not converge", a later
+    non-finite smoothing parameter, or a fit that runs to ``max_reml_iter``.
 
     The Hessian is made non-finite directly, so the test pins the guard
     whatever the factor does at extreme weights.  Fails without the
@@ -419,14 +420,16 @@ def test_a_non_finite_outer_hessian_is_the_clear_error(monkeypatch) -> None:
     import pandas as pd
 
     import superglm.reml.direct as direct_reml
+    import superglm.reml.discrete as discrete_reml
     from superglm import Numeric, RandomEffect, SuperGLM
 
-    hessian = direct_reml.reml_direct_hessian
+    driver = discrete_reml if discrete else direct_reml
+    hessian = driver.reml_direct_hessian
 
     def overflowing(*args, **kwargs):
         return np.full_like(hessian(*args, **kwargs), np.inf)
 
-    monkeypatch.setattr(direct_reml, "reml_direct_hessian", overflowing)
+    monkeypatch.setattr(driver, "reml_direct_hessian", overflowing)
     rng = np.random.default_rng(0)
     n = 600
     codes = rng.integers(0, 60, n)
@@ -437,6 +440,7 @@ def test_a_non_finite_outer_hessian_is_the_clear_error(monkeypatch) -> None:
         features={"x": Numeric(), "g": RandomEffect()},
         selection_penalty=0,
         direct_solve="structured",
+        discrete=discrete,
     )
     with pytest.raises(irls_structured.StructuredSolverError, match="direct_solve='gram'"):
         model.fit_reml(frame, y)

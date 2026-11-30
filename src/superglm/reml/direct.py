@@ -66,6 +66,7 @@ from superglm.reml.discrete import (
     on_reml_plateau,
     optimize_discrete_reml_cached_w,
     plateau_start_lambdas,
+    require_finite_structured_outer_step,
 )
 from superglm.reml.gradient import isolated_penalties, reml_direct_gradient, reml_direct_hessian
 from superglm.reml.identified import IdentifiedLaplace, dense_hessian
@@ -1477,15 +1478,8 @@ def optimize_direct_reml(
 
         _t0 = _time.perf_counter()
         hess = revalidated_hess if revalidated_hess is not None else outer_hessian()
-        if use_structured and not (np.all(np.isfinite(hess)) and np.all(np.isfinite(grad))):
-            # Prior weights near float64's range edge can make the trace terms
-            # non-finite; no Newton step exists, so raise a clear error.
-            raise StructuredSolverError(
-                "The structured solver cannot proceed: the REML outer gradient or Hessian "
-                "is not finite at these smoothing parameters. This should not happen for a "
-                "model its data identify; direct_solve='gram' fits it with the dense solver "
-                "instead."
-            )
+        if use_structured:
+            require_finite_structured_outer_step(grad, hess)
 
         # Active-set: freeze components with negligible gradient and Hessian.
         # The gradient/curvature bars live with the classifier's calibration
