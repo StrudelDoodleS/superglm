@@ -1,4 +1,5 @@
-"""Simultaneous bands: the equal-local-levels Q-Q band and the Bonferroni binomial band."""
+"""Simultaneous bands: the equal-local-levels Q-Q band, the Bonferroni binomial band and the
+null bands of a normal sample's moments."""
 
 import contextlib
 import math
@@ -7,7 +8,7 @@ from math import comb
 
 import numpy as np
 import pytest
-from scipy import special, stats
+from scipy import optimize, special, stats
 
 import superglm.stats.bands as bands
 from superglm.stats.bands import (
@@ -16,6 +17,8 @@ from superglm.stats.bands import (
     bonferroni_binomial_band,
     equal_local_levels_band,
     monte_carlo_level,
+    normal_moment_bands,
+    normal_moment_levels,
     order_statistic_level,
 )
 from tests._beta_tail_oracle import log_beta_tail, mp
@@ -784,3 +787,383 @@ def test_a_deep_tail_at_a_hundred_trillion_trials_keeps_its_count():
     )
     (lower,), _ = bonferroni_binomial_band([n], [p], cut=-800.0, log=True)
     assert lower <= k
+
+
+# Null bands of a normal sample's mean, SD and skewness (``normal_moment_bands``).
+
+
+def _moments(z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The mean, sample SD and moment-ratio skewness along the last axis, as SciPy defines them."""
+    return z.mean(axis=-1), z.std(axis=-1, ddof=1), stats.skew(z, axis=-1)
+
+
+@pytest.mark.parametrize("cut", [0.025, 2.1e-4, 1e-9])
+def test_mean_and_sd_bands_are_exact(cut):
+    n = np.array([2, 9, 96, 400, 25_000])
+    band = normal_moment_bands(n, cut=cut)
+    np.testing.assert_allclose(band.mean_half, stats.norm.isf(cut) / np.sqrt(n), rtol=1e-13)
+    k = n - 1
+    np.testing.assert_allclose(band.sd_lower, np.sqrt(stats.chi2.ppf(cut, k) / k), rtol=1e-13)
+    np.testing.assert_allclose(band.sd_upper, np.sqrt(stats.chi2.isf(cut, k) / k), rtol=1e-13)
+    assert band.cut == cut and band.log_cut == pytest.approx(math.log(cut), rel=1e-15)
+    # The default cut is Bonferroni over three moments in each cell.
+    assert normal_moment_bands(n, alpha=0.05, cells=40).cut == pytest.approx(0.05 / 240)
+
+
+@pytest.mark.parametrize("n", [20, 96, 400])
+def test_skew_band_against_direct_simulation(n):
+    """The skewness edge at a 120-cell view's cut, ``2.1e-4`` in each tail, is within 3% of the
+    edge read from 200,000 simulated samples of ``n`` normals. D'Agostino's ``Z`` is an
+    approximation, close to normal from 8 rows; at ``n = 96`` it was 1.4% narrow (measured)."""
+    cut = 0.05 / 240
+    rng = np.random.default_rng(n)
+    skews = np.concatenate(
+        [stats.skew(rng.standard_normal((20_000, n)), axis=1) for _ in range(10)]
+    )
+    simulated = np.quantile(np.abs(skews), 1.0 - 2.0 * cut)
+    (edge,) = normal_moment_bands([n], cut=cut).skew_half
+    assert edge == pytest.approx(simulated, rel=0.03)
+
+
+def test_view_flags_a_correct_model_at_most_alpha():
+    """Two thousand views of 40 cells of 50 normals, each read on its mean, SD and skewness: the
+    share with any of the 120 moments outside lies in ``[0.02, 0.07]``. Mutation check: drawn at
+    the pointwise cut ``0.025``, every view of 120 moments is flagged with chance near 1, and the
+    share exceeds 0.3."""
+    rng = np.random.default_rng(20261128)
+    z = rng.standard_normal((2_000, 40, 50))
+    mean, sd, skew = _moments(z)
+    band = normal_moment_bands(np.full(40, 50), alpha=0.05)
+    outside = (
+        (np.abs(mean) > band.mean_half)
+        | (sd < band.sd_lower)
+        | (sd > band.sd_upper)
+        | (np.abs(skew) > band.skew_half)
+    )
+    assert 0.02 <= float(np.mean(np.any(outside, axis=1))) <= 0.07
+
+
+def test_levels_and_bands_agree():
+    """Each cell's level is below the cut exactly when one of its moments leaves its band, on
+    cells of 1 to 300 rows read off a misfit: the values have SD 1.3 and mean 0.2."""
+    rng = np.random.default_rng(7)
+    n = rng.integers(1, 300, 400)
+    rows = [0.2 + 1.3 * rng.standard_normal(count) for count in n]
+    mean = np.array([r.mean() for r in rows])
+    sd = np.array([r.std(ddof=1) if len(r) > 1 else np.nan for r in rows])
+    skew = np.array([stats.skew(r) if len(r) >= 8 else np.nan for r in rows])
+    for cut in (0.05 / 2400, 1e-3, 0.02):
+        band = normal_moment_bands(n, cut=cut)
+        with np.errstate(invalid="ignore"):
+            outside = (
+                (np.abs(mean) > band.mean_half)
+                | (sd < band.sd_lower)
+                | (sd > band.sd_upper)
+                | (np.abs(skew) > band.skew_half)
+            )
+        levels = normal_moment_levels(n, mean, sd, skew)
+        np.testing.assert_array_equal(levels < cut, outside)
+        assert 0 < np.count_nonzero(outside) < len(n)
+        np.testing.assert_allclose(
+            np.exp(normal_moment_levels(n, mean, sd, skew, log=True)), levels, rtol=1e-12
+        )
+
+
+def test_below_eight_rows_has_no_skew_band():
+    band = normal_moment_bands([0, 1, 2, 7, 8], cut=1e-3)
+    assert np.isnan(band.mean_half[0]) and np.all(np.isfinite(band.mean_half[1:]))
+    assert np.all(np.isnan(band.sd_lower[:2])) and np.all(np.isfinite(band.sd_upper[2:]))
+    assert np.all(np.isnan(band.skew_half[:4])) and np.isfinite(band.skew_half[4])
+    # A moment with no band has no tail, and a cell with none has level 1.
+    levels = normal_moment_levels([0, 7], [np.nan, 0.0], [np.nan, 1.0], [np.nan, 5.0])
+    assert levels[0] == 1.0 and levels[1] > 0.1
+
+
+def test_moment_levels_and_sd_edges_below_float64s_range_are_read_in_logs():
+    """A log cut of -2000 and SDs whose chi-square tails lie near ``exp(-2000)``: the levels'
+    logs match a 50-digit incomplete gamma, and each SD edge's own log tail is the cut.
+    Mutation check: reading the tails through SciPy alone leaves both at ``-inf``, and the SD
+    edges at a cut below float64's range are then 0 and inf."""
+    n = np.array([96.0, 400.0, 2_000.0])
+    band = normal_moment_bands(n, cut=-2000.0, log=True)
+    assert band.cut == 0.0 and band.log_cut == -2000.0
+    k = n - 1.0
+    low, high = band.sd_lower**2 * k, band.sd_upper**2 * k
+    with mp.workdps(50):
+        for q_low, q_high, dof in zip(low, high, k, strict=True):
+            a = mp.mpf(dof) / 2
+            lower = mp.log(mp.gammainc(a, 0, mp.mpf(q_low) / 2, regularized=True))
+            upper = mp.log(mp.gammainc(a, mp.mpf(q_high) / 2, mp.inf, regularized=True))
+            assert float(lower) == pytest.approx(-2000.0, abs=1e-9)
+            assert float(upper) == pytest.approx(-2000.0, abs=1e-9)
+    # A cell twice its edge's distance away has a log level near the closed form's reading.
+    sd = np.array([band.sd_upper[0] * 1.5])
+    (level,) = normal_moment_levels(n[:1], [0.0], sd, [np.nan], log=True)
+    with mp.workdps(50):
+        q = mp.mpf(k[0]) * mp.mpf(sd[0]) ** 2 / 2
+        exact = float(mp.log(mp.gammainc(mp.mpf(k[0]) / 2, q, mp.inf, regularized=True)))
+    assert exact < -2000.0 and level == pytest.approx(exact, rel=1e-12)
+    # The mean and skewness read their normal tails in logs too.
+    mean = -special.ndtri_exp(-3000.0) / math.sqrt(96.0)
+    (mean_level,) = normal_moment_levels([96], [mean], [np.nan], [np.nan], log=True)
+    assert mean_level == pytest.approx(-3000.0, rel=1e-12)
+
+
+def _log_gamma_tail_oracle(a: float, t: float, upper: bool) -> float:
+    """``log Q(a, t)`` if ``upper``, else ``log P(a, t)``, at 40 digits by tanh-sinh quadrature,
+    apart from the series, fraction and uniform expansion it checks. ``Gamma(a, t) = t^a e^-t
+    int_1^inf v^(a-1) e^(-t (v - 1)) dv``, and ``gamma(a, t)`` is the same over ``[0, 1]`` with
+    ``e^(t (1 - v))``. On a deep tail's own side of the mean the integrand falls away from ``v =
+    1`` at rate ``|a - 1 - t|`` with curvature ``a``; the breakpoints follow both scales."""
+    with mp.workdps(40):
+        a, t = mp.mpf(a), mp.mpf(t)
+        scales = (1 / max(abs(a - 1 - t), mp.sqrt(a)), 1 / mp.sqrt(a))
+        offsets = sorted({c * s for s in scales for c in (1, 4, 16, 64, 256, 1024)})
+        if upper:
+            points = [mp.mpf(1)] + [1 + o for o in offsets] + [mp.inf]
+            exponent = lambda v: (a - 1) * mp.log(v) - t * (v - 1)  # noqa: E731
+        else:
+            points = [mp.mpf(0)] + [1 - o for o in reversed(offsets) if o < 1] + [mp.mpf(1)]
+            exponent = lambda v: (a - 1) * mp.log(v) + t * (1 - v)  # noqa: E731
+        integral = mp.quad(lambda v: mp.exp(exponent(v)), points)
+        return float(a * mp.log(t) - t - mp.loggamma(a) + mp.log(integral))
+
+
+@pytest.mark.parametrize("upper", [False, True], ids=["lower", "upper"])
+def test_deep_gamma_tails_hold_their_log_from_shape_ten_to_a_hundred_million(upper):
+    """Each incomplete gamma tail at shape ``a`` below float64's range, the chi-square's on
+    ``2a`` degrees, read at ``t / a`` across the transition (``a (lambda - 1 - log lambda)``
+    from 720 to ``3a``), matches the quadrature to 32 ``u`` of its log; measured, at most 3.1.
+    Mutation check: the 200-term series read the lower tail 0.63 low at ``a = 10^8`` and
+    ``4.7e-4`` low at ``10^6``, and the plain prefix ``a log t - t - log Gamma(a)`` put the
+    tails ``5e-12`` and ``1e-11`` off at ``a = 10^4``, past the tolerance, and ``2e-7`` at
+    ``10^8``."""
+    checked = 0
+    for a in (10.0, 100.0, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8):
+        for depth in sorted({720.0, 2000.0, 0.45 * a, 0.55 * a, 3.0 * a}):
+            if depth < 720.0:
+                continue
+            # lambda = e^s solves a (lambda - 1 - log lambda) = depth on the tail's side of 1.
+            gap = lambda s: a * (math.expm1(s) - s) - depth  # noqa: B023, E731
+            bracket = (1e-17, 700.0) if upper else (-700.0, -1e-17)
+            t = a * math.exp(optimize.brentq(gap, *bracket, xtol=1e-300, rtol=1e-15))
+            tails = bands._log_chi2_tails(2.0 * t, 2.0 * a)
+            assert (special.gammaincc if upper else special.gammainc)(a, t) < bands._LOG_BELOW
+            exact = _log_gamma_tail_oracle(a, t, upper)
+            assert tails[int(upper)] == pytest.approx(exact, rel=32 * 2.0**-53, abs=0)
+            checked += 1
+    assert checked >= 30
+
+
+def test_an_sd_at_a_hundred_million_rows_keeps_its_side_of_a_log_cut():
+    """At ``10^8`` rows the SD's deep tails lie within 0.4% of ``t = a``, where the series
+    needs about 5700 terms. Capped at 200 it read the SD 0.997337999298786's log level as
+    -714.220, where the quadrature reads -713.801, and at log cut -714 put that SD outside its
+    band. Now the level matches the quadrature, the SD lies inside, each edge's own tail is the
+    cut, and an SD a part in ``10^7`` either side of the lower edge takes that side. Mutation
+    check: with the 200-term series every one of these fails."""
+    n, sd = 100_000_000, 0.997337999298786
+    k = n - 1.0
+    (level,) = normal_moment_levels([n], [0.0], [sd], [np.nan], log=True)
+    exact = _log_gamma_tail_oracle(k / 2.0, k * sd**2 / 2.0, upper=False)
+    assert exact == pytest.approx(-713.80135662, abs=1e-8)
+    assert level == pytest.approx(exact, rel=32 * 2.0**-53, abs=0)
+    band = normal_moment_bands([n], cut=-714.0, log=True)
+    assert band.sd_lower[0] < sd < band.sd_upper[0]
+    for edge, upper in ((band.sd_lower[0], False), (band.sd_upper[0], True)):
+        # The log tail moves by about 5e5 times the SD's relative change here, so the edge's
+        # bisection and rounding move it by well under 1e-6.
+        assert _log_gamma_tail_oracle(k / 2.0, k * edge**2 / 2.0, upper) == pytest.approx(
+            -714.0, abs=1e-6
+        )
+    near = band.sd_lower[0] * np.array([1.0 - 1e-7, 1.0 + 1e-7])
+    levels = normal_moment_levels([n, n], [0.0, 0.0], near, [np.nan, np.nan], log=True)
+    assert levels[0] < -714.0 < levels[1]
+
+
+def _log_sd_tail_oracle(n: int, sd: float) -> tuple[float, float]:
+    """The lesser log chi-square tail of ``(n - 1) sd^2`` on ``n - 1`` degrees at 40 digits, and
+    ``log t``, ``t = (n - 1) sd^2 / 2``. mpmath's exponent range holds the square of every float64
+    SD, and a log below float64's range converts to ``-inf``."""
+    with mp.workdps(40):
+        k = mp.mpf(n - 1)
+        t = k * mp.mpf(sd) ** 2 / 2
+        lower = mp.gammainc(k / 2, 0, t, regularized=True)
+        upper = mp.gammainc(k / 2, t, mp.inf, regularized=True)
+        return float(mp.log(min(lower, upper))), float(mp.log(t))
+
+
+def test_an_sd_whose_square_leaves_float64s_range_keeps_its_tail():
+    """At 8 rows an SD of ``1e160`` has a square float64 cannot hold, and an upper tail whose log,
+    about ``-3.5e320``, lies below float64's range: its level is ``-inf``, 0 as a probability. At
+    2 rows an SD of ``1e-200`` has the lower tail ``7.97885e-201``, log ``-460.74281``. Mutation
+    check: with the square formed directly, the first cell read only its mean's tail, ``log 1/2``,
+    and the second read 0, ``-inf`` in logs."""
+    (overflow,) = normal_moment_levels([8], [0.0], [1e160], [0.0], log=True)
+    assert overflow == -math.inf
+    assert normal_moment_levels([8], [0.0], [1e160], [0.0])[0] == 0.0
+    exact, _ = _log_sd_tail_oracle(2, 1e-200)
+    assert exact == pytest.approx(-460.74281, abs=1e-5)
+    (level,) = normal_moment_levels([2], [np.nan], [1e-200], [np.nan], log=True)
+    assert level == pytest.approx(exact, rel=8 * 2.0**-53, abs=0)
+    # The probability is the exponential of its log, which keeps the log's absolute error.
+    (tail,) = normal_moment_levels([2], [np.nan], [1e-200], [np.nan])
+    assert tail == pytest.approx(math.exp(exact), rel=8 * 2.0**-53 * abs(exact), abs=0)
+
+
+@pytest.mark.parametrize("n", [2, 3, 8, 1000])
+def test_every_finite_sd_has_its_tail_from_1e_minus_300_to_1e300(n):
+    """SDs from ``3e-300`` to ``3e300`` a decade apart, the lower tail the lesser below the bulk
+    and the upper above it, and four beside ``sqrt(2^1024 / (n - 1))``, where ``(n - 1) sd^2``
+    overflows while the upper tail's log, about ``-t``, may not: each level's log is mpmath's,
+    and ``-inf`` exactly where mpmath's lies below float64's range. ``log q`` carries an absolute
+    error of a few ``u |log t|``, which a tail's log keeps in proportion, so each is held to ``4 u
+    (1 + |log t|)`` of its own; measured, at most ``0.67``. Mutation check: with the square formed
+    directly every SD up to ``3e-170`` read ``-inf``, ``3e-160`` was a relative ``1.5e-8`` off,
+    and every SD whose square overflows had no tail at all; without the fraction's first
+    convergent past ``t + 1 - a = 2^1022``, the SDs beside the overflow at 3 rows raised."""
+    sds = np.concatenate(
+        [3.0 * 10.0 ** np.arange(-300, 301, 10), [9.5e153, 1.1e154, 1.4e154, 1.9e154]]
+    )
+    nothing = np.full(sds.shape, np.nan)
+    levels = normal_moment_levels(np.full(sds.shape, n), nothing, sds, nothing, log=True)
+    for sd, level in zip(sds, levels, strict=True):
+        exact, log_t = _log_sd_tail_oracle(n, float(sd))
+        if math.isinf(exact):
+            assert level == -math.inf, sd
+        else:
+            assert level == pytest.approx(exact, rel=4 * 2.0**-53 * (1.0 + abs(log_t)), abs=0), sd
+
+
+def test_an_sd_edge_whose_square_float64_cannot_hold_keeps_its_side_of_a_cut():
+    """The bands and the levels agree on each side of an SD edge whose chi-square quantile ``(n -
+    1) edge^2`` lies outside float64's range: at 2 rows and log cut -460 the lower edge, about
+    ``2.1e-200``; at 3 rows and log cut ``-1.2e308`` the upper edge, about ``1.1e154``; and at 2
+    rows and a cut of ``1e-200`` given as a probability the lower edge, about ``1.25e-200``. Each
+    edge's own log tail is the cut, and an SD a part in a million either side of it lies on that
+    side in both. An edge read as ``exp`` of a log keeps about ``u |log q|`` of relative error,
+    which its tail's log keeps in proportion, so the cut is held to ``1e-12``. Mutation check: with
+    the quantile formed before its square root, the two lower edges were 0 and the upper edge
+    inf, and with the square formed directly the cells beside the upper edge had no tail."""
+    for n, cut, log, side in ((2, -460.0, True, 0), (3, -1.2e308, True, 1), (2, 1e-200, False, 0)):
+        band = normal_moment_bands([n], cut=cut, log=log)
+        edge = float((band.sd_lower, band.sd_upper)[side][0])
+        log_cut = cut if log else math.log(cut)
+        with mp.workdps(40):
+            q = (n - 1) * mp.mpf(edge) ** 2
+            assert not np.finfo(np.float64).tiny <= q <= np.finfo(np.float64).max
+            a, t = mp.mpf(n - 1) / 2, q / 2
+            tail = mp.gammainc(a, t, mp.inf) if side else mp.gammainc(a, 0, t)
+            assert float(mp.log(tail / mp.gamma(a))) == pytest.approx(log_cut, rel=1e-12)
+        near = edge * np.array([1.0 - 1e-6, 1.0 + 1e-6])
+        levels = normal_moment_levels([n, n], [np.nan] * 2, near, [np.nan] * 2, log=log)
+        outside = (near < band.sd_lower[0]) | (near > band.sd_upper[0])
+        assert outside.tolist() == ([True, False] if side == 0 else [False, True])
+        np.testing.assert_array_equal(levels < cut, outside)
+
+
+def test_an_incomplete_gamma_form_that_has_not_converged_raises(monkeypatch):
+    """The series and the fraction raise rather than return a truncated tail: the series at
+    ``a = 5e7`` within 0.6% of the mean, where it needs thousands of terms, and the fraction
+    when held to two terms. The tails read the first point by the uniform expansion. Mutation
+    check: the 200-term series returned a log tail 0.354 too low there, without a word."""
+    a, t = np.array([5e7]), np.array([5e7 * 0.994])
+    with pytest.raises(FloatingPointError, match="did not converge"):
+        bands._log_gamma_series(a, t)
+    monkeypatch.setattr(bands, "_GAMMA_TERMS", 2)
+    with pytest.raises(FloatingPointError, match="did not converge"):
+        bands._log_gamma_fraction(np.array([50.0]), np.array([400.0]))
+    assert np.isfinite(bands._log_chi2_tails(2.0 * t, 2.0 * a)[0][0])
+
+
+def test_an_sd_keeps_its_side_of_an_ordinary_cut_up_to_a_hundred_million_rows():
+    """At ``10^8`` rows the SD 0.9996463840855315 has the lower tail ``2.8497357477e-7`` by the
+    quadrature, so a band at cut ``2.5e-7`` holds it. From 1,000 to ``10^8`` rows at cuts 0.02,
+    ``2.5e-7`` and ``1e-100``, each SD edge's own tail is the cut, the level at each edge is the
+    quadrature's, and an SD a part in ``10^8`` either side of an edge takes that side in the band
+    and the level, with and without logs. The log tail moves by up to about ``3e5`` times a relative
+    change in the SD here, so an edge and a level a few ``u`` off hold the log within ``1e-8``.
+    Mutation check: with SciPy's lower tail and quantile at every shape, the level read
+    ``2.2182782803e-7`` and put that SD outside its band, and the lower edge's log tail missed the
+    cut ``2.5e-7`` by 0.0064 at ``10^7`` rows and 0.25 at ``10^8``."""
+    n, sd, cut = 100_000_000, 0.9996463840855315, 2.5e-7
+    k = n - 1.0
+    exact = _log_gamma_tail_oracle(k / 2.0, k * sd * sd / 2.0, upper=False)
+    assert math.exp(exact) == pytest.approx(2.8497357477e-7, rel=1e-10)
+    (level,) = normal_moment_levels([n], [0.0], [sd], [np.nan])
+    assert math.log(level) == pytest.approx(exact, rel=0, abs=1e-9)
+    band = normal_moment_bands([n], cut=cut)
+    assert band.sd_lower[0] < sd < band.sd_upper[0]
+    nothing = [np.nan] * 4
+    for n in (1_000, 100_000, 200_001, 1_000_000, 10_000_000, 100_000_000):
+        k = n - 1.0
+        for cut in (0.02, 2.5e-7, 1e-100):
+            for log in (False, True):
+                given = math.log(cut) if log else cut
+                band = normal_moment_bands([n], cut=given, log=log)
+                lower, upper = band.sd_lower[0], band.sd_upper[0]
+                near = np.array([lower, lower, upper, upper]) * (
+                    1.0 + 1e-8 * np.array([-1, 1, -1, 1])
+                )
+                outside = (near < lower) | (near > upper)
+                assert outside.tolist() == [True, False, False, True]
+                levels = normal_moment_levels(np.full(4, n), nothing, near, nothing, log=log)
+                np.testing.assert_array_equal(levels < given, outside)
+            for edge, side in ((lower, False), (upper, True)):
+                exact = _log_gamma_tail_oracle(k / 2.0, k * edge * edge / 2.0, side)
+                assert exact == pytest.approx(math.log(cut), rel=0, abs=1e-8), (n, cut, side)
+                (level,) = normal_moment_levels([n], [np.nan], [edge], [np.nan], log=True)
+                assert level == pytest.approx(exact, rel=0, abs=1e-8), (n, cut, side)
+
+
+def test_a_moment_probability_below_float64s_normal_range_keeps_its_subnormal_value():
+    """``normal_moment_levels(100, 3.8, 1, 0)`` is the mean's tail ``Phi(-38)``,
+    ``2.88542835e-316``, and a band at cut ``1e-318`` holds all three moments, its mean half-width
+    3.8149. Each moment's probability from ``1e-300`` to ``1e-320`` at 100 rows, and the SD's at 3,
+    is mpmath's to ``1e-11`` of itself or one subnormal spacing: a tail near ``Phi(-38)`` moves by
+    ``38^2`` times a relative change in its argument, which a few roundings make about ``1e-12``.
+    At cut ``1e-318`` a moment a part in a million either side of its edge takes that side in the
+    band and the level. Mutation check: with a probability below the least normal float floored to
+    0, Sol's cell read 0, outside the band, and so did every tail here below ``2.2e-308``."""
+    spacing = 2.0**-1074
+
+    def close(level: float, exact: float) -> bool:
+        return abs(level - exact) <= max(spacing, 1e-11 * exact)
+
+    with mp.workdps(40):
+        assert close(normal_moment_levels(100, 3.8, 1.0, 0.0), float(mp.ncdf(-38)))
+    band = normal_moment_bands([100], cut=1e-318)
+    assert band.mean_half[0] == pytest.approx(3.814868137, abs=1e-9)
+    assert band.sd_lower[0] < 1.0 < band.sd_upper[0] and band.skew_half[0] > 0.0
+    assert normal_moment_levels(100, 3.8, 1.0, 0.0) >= 1e-318
+    log_cuts = -np.log(10.0) * np.array([300.0, 307.0, 308.0, 310.0, 315.0, 320.0])
+    scale, delta, alpha_d = (float(v[0]) for v in bands._dagostino(np.array([100.0])))
+    for log_cut in log_cuts:
+        mean = -special.ndtri_exp(log_cut) / 10.0
+        skew = float(normal_moment_bands([100], cut=log_cut, log=True).skew_half[0])
+        mean_level, skew_level = normal_moment_levels(
+            [100, 100], [mean, np.nan], [np.nan] * 2, [np.nan, skew]
+        )
+        with mp.workdps(40):
+            assert close(mean_level, float(mp.ncdf(-mp.mpf(mean) * 10)))
+            z = delta * mp.asinh(mp.mpf(skew) * scale / alpha_d)
+            assert close(skew_level, float(mp.ncdf(-z)))
+        for n, side in ((100, 0), (100, 1), (3, 0)):
+            edges = normal_moment_bands([n], cut=log_cut, log=True)
+            sd = float((edges.sd_lower, edges.sd_upper)[side][0])
+            (level,) = normal_moment_levels([n], [np.nan], [sd], [np.nan])
+            with mp.workdps(40):
+                a, t = mp.mpf(n - 1) / 2, mp.mpf(n - 1) * mp.mpf(sd) ** 2 / 2
+                tail = mp.gammainc(a, t, mp.inf) if side else mp.gammainc(a, 0, t)
+                assert close(level, float(tail / mp.gamma(a))), (log_cut, n, side)
+    cut, step = 1e-318, np.array([1.0 - 1e-6, 1.0 + 1e-6])
+    for column, edge, outside in (
+        (0, band.mean_half[0], [False, True]),
+        (1, band.sd_lower[0], [True, False]),
+        (1, band.sd_upper[0], [False, True]),
+        (2, band.skew_half[0], [False, True]),
+    ):
+        moments = np.full((3, 2), np.nan)
+        moments[column] = edge * step
+        levels = normal_moment_levels([100, 100], *moments)
+        assert (levels < cut).tolist() == outside, column

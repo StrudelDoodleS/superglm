@@ -1,8 +1,10 @@
-"""The editor's four checks of a SuperLSS's predicted distribution on one split.
+"""The editor's checks of a SuperLSS's predicted distribution on one split.
 
 Each check reads the split through the library's own builders and holds its
 flag to one band for the whole check, so its chance does not grow with the
-points or cells read:
+points or cells read. Every band is a consistency band: where a model that
+fits keeps the whole check (Dimitriadis, Gneiting and Jordan 2021). The five
+the overview shows by default:
 
 * ``check_qq``: the sorted randomised quantile residuals (Dunn and Smyth 1996)
   against the equal local levels band, mapped to the normal scale;
@@ -10,14 +12,29 @@ points or cells read:
 * ``check_calibration``: the realised exceedance of each predicted quantile
   against its binomial band, over the grid;
 * ``check_ae``: actual over expected by band of the predicted Mean and by each
-  input, each interval ``ratio -/+ z ratio_se``.
+  input, each interval ``ratio -/+ z ratio_se``;
+* ``check_residuals``: the mean, SD and skewness of the quantile residuals in
+  each bin of the predicted Mean and of each input (Fasiolo, Nedellec, Goude
+  and Wood 2020), each against its exact null law
+  (:func:`superglm.stats.normal_moment_bands`).
+
+Two more read inputs a user picks (``INPUT_CHECKS``):
+
+* ``check_residual_map``: the mean residual over a grid of two inputs, each
+  cell's ``z = mean sqrt(n)`` against one bound for every cell;
+* ``check_worm``: one detrended Q-Q plot per group of one input (van Buuren
+  and Fredriks 2001), each against the equal local levels band at one local
+  level for every panel, beside the groups' Q-statistics.
 
 The bands' levels depend on the rows. On the rows the model was fitted on they
 are the known-parameter levels: the equal local levels band
-(:func:`superglm.stats.equal_local_levels_band`), Bonferroni's binomial band at
-``CHECK_ALPHA / (2 cells)`` in each tail, and ``z = Phi^{-1}(1 - CHECK_ALPHA /
-(2 cells))``. The fit absorbs part of the noise there, so these are
-conservative (Durbin 1973; Weine, McPeek and Abney 2023).
+(:func:`superglm.stats.equal_local_levels_band`), Bonferroni's binomial band and
+moment bands at ``CHECK_ALPHA / (2 cells)`` in each tail, and ``z = Phi^{-1}(1 -
+CHECK_ALPHA / (2 cells))``; the worm plot's local level over several panels is
+Barnard's rule over seeded replicates of uniforms at the panels' sizes, and its
+Q-statistics' cut the same rule over seeded replicates of normals. The fit
+absorbs part of the noise there, so these are conservative (Durbin 1973; Weine,
+McPeek and Abney 2023).
 
 On any other split the fit's own noise is shared by every row, so the
 known-parameter bands flag a correct model more often than ``CHECK_ALPHA``, by
@@ -62,7 +79,7 @@ from scipy import special, stats
 
 from superglm._frame import EagerFrame, as_eager_frame
 from superglm.distributional.api import SuperLSS
-from superglm.distributional.checks.binned import _covariate_bins
+from superglm.distributional.checks.binned import _Binning, _cell_means, _covariate_bins
 from superglm.distributional.checks.calibration import (
     _VARIANCE_DRAWS,
     ActualExpected,
@@ -86,6 +103,7 @@ from superglm.distributional.residuals import (
     _PROBABILITY_FLOOR,
     ResidualSet,
     _residual_rng,
+    _ResidualSample,
     _sample_residuals,
     compute_residuals,
     replication_sample,
@@ -94,7 +112,7 @@ from superglm.distributional.response import response_spec
 from superglm.distributional.weights import resolve_likelihood_weights
 from superglm.editor.errors import no_quote_message
 from superglm.editor.evaluation import EvaluationDataset
-from superglm.editor.lss.validation import lss_split_reason
+from superglm.editor.lss.validation import lss_rows_reason
 from superglm.editor.lss.view import LSSModelView, column_of, is_lss, lss_key
 from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
@@ -102,19 +120,28 @@ from superglm.features.random_effect import RandomEffect
 from superglm.model.base import NoPredictedMeanError
 from superglm.stats.bands import (
     _LOG_BELOW,
+    MOMENT_MIN_ROWS,
     _binomial_cell_levels,
+    _dagostino,
     _frozen,
     _log_band_lower,
+    _log_chi2_tails,
     _monte_carlo_order_statistic_level,
+    _monte_carlo_rank,
+    _order_statistic_levels,
     _stored_median,
     band_at_level,
     bonferroni_binomial_band,
     equal_local_levels_band,
     monte_carlo_level,
+    normal_moment_bands,
+    normal_moment_levels,
 )
 
-#: The checks, cheapest first.
-CHECK_REPORTS = ("check_pit", "check_ae", "check_calibration", "check_qq")
+#: The checks the overview shows by default, cheapest first.
+CHECK_REPORTS = ("check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq")
+#: The checks a user adds, each with the number of the model's inputs it reads.
+INPUT_CHECKS: Mapping[str, int] = MappingProxyType({"check_residual_map": 2, "check_worm": 1})
 #: Global level of each check: a calibrated model is flagged with chance at most this.
 CHECK_ALPHA = 0.05
 #: Seed of the randomised residuals, any simulated variance and the replicates, for every model.
@@ -125,6 +152,33 @@ CHECK_DRAWS = 99
 PIT_BINS = 20
 #: Bins of the predicted Mean and of each numeric input in actual over expected.
 AE_BINS = 10
+#: Bins of the predicted Mean and of each numeric input in residuals by input: actual over
+#: expected's, so the two views read bin for bin.
+RESIDUAL_BINS = AE_BINS
+#: Bins of each numeric axis of the residual map; an axis by level has one per level.
+MAP_BINS = (8, 8)
+#: Cells the residual map draws at most: a 256 by 256 grid, whose cells are 4 px a side, the
+#: least a colour can be told and a pointer land on, in a 1,024 px square, the plot of a
+#: full-HD window. A grid of two inputs by level past it is refused before it is allocated.
+MAP_MAX_CELLS = 256 * 256
+#: Equal-count groups of a numeric input in the worm plot; an input by level has one per level.
+WORM_GROUPS = 4
+#: Order statistics a worm panel sends evenly spaced, beside its ends; it sends at most as many
+#: of those outside its band, beside the farthest beyond each edge.
+WORM_DISPLAY_POINTS = 200
+#: Panels the worm plot draws at most: ten rows of three at the least panel height, a page of
+#: about 1,700 px with the Q-statistics table, past which its panels are no longer compared. An
+#: input of more levels is refused before its panels are cut.
+WORM_MAX_PANELS = 30
+#: Lowest and highest order statistics a worm panel always sends.
+_WORM_ENDS = 5
+#: Rows a worm group needs for its kurtosis to be read: Anscombe and Glynn's transform is stated
+#: from 20 rows (D'Agostino, Belanger and D'Agostino 1990).
+_KURTOSIS_MIN_ROWS = 20
+#: The worm plot's Q-statistics, each a moment's score under its null.
+_Q_COLUMNS = ("mean_z", "variance_z", "skewness_z", "kurtosis_z")
+#: The Q-statistics row of every point, after a row per panel.
+_Q_OVERALL = "all"
 #: Probabilities whose predicted quantiles quantile calibration reads.
 QUANTILE_GRID = (0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.975, 0.99, 0.995)
 #: Order statistics a Q-Q body sends evenly spaced, beside its ends; it sends at most as many
@@ -136,6 +190,22 @@ _QQ_ENDS = 10
 _FIT_ROWS = "train"
 #: Stream of the replicates' uniforms; the residuals' own streams are domains 0 to 5.
 _RESPONSE_STREAM = 6
+#: Stream of the uniforms behind the worm plot's known-parameter level over several panels.
+_WORM_STREAM = 7
+#: Stream of the normals behind the worm plot's known-parameter Q-statistics cut.
+_Q_STREAM = 8
+#: Replicate counts that level may use, most first. Barnard's rule is exact at each over the
+#: seed, and more replicates hold one seed's level closer to ``CHECK_ALPHA``: its standard
+#: deviation over seeds is about 0.7% at 999 replicates and 2.2% at 99.
+_WORM_KNOWN_DRAWS = (999, 399, 199)
+#: Uniforms that level draws at most, about a second on one core; past it it keeps
+#: ``CHECK_DRAWS`` replicates.
+_WORM_UNIFORMS = 4_000_000
+#: Replicates of uniforms drawn and sorted at once.
+_UNIFORM_BLOCK = 100
+#: Replicates whose transforms are binned at once, so the moments' temporaries stay a small
+#: block of ``(replicates, occurrences)`` floats.
+_REPLICATE_BLOCK = 16
 #: Rows simulated at once: the posterior pushforward and the responses hold this many rows of
 #: ``(draws, rows, parameters)`` floats at a time; the transforms kept are one ``(draws, read)``
 #: array over the occurrences Q-Q and PIT read, at most the residual sampler's cap.
@@ -148,8 +218,24 @@ _LABELS = {
     "check_pit": "PIT histogram",
     "check_ae": "actual over expected",
     "check_calibration": "quantile calibration",
+    "check_residuals": "residuals by input",
+    "check_residual_map": "residual map",
+    "check_worm": "worm plot",
 }
 _NOT_LSS = "This check is available for SuperLSS models."
+_DROPPED_INPUT = (
+    "This graph reads {name}, which the model no longer uses. Add the input back to read it."
+)
+_REPEATED_INPUT = "This graph reads {name} twice. Choose two different inputs."
+_MAP_TOO_LARGE = (
+    "The residual map of {x} by {y} would have {cells:,} cells, more than the {limit:,} it can "
+    "draw. Choose inputs with fewer levels."
+)
+_WORM_TOO_LARGE = (
+    "The worm plot of {name} would have {panels:,} panels, one per group, more than the "
+    "{limit} it can draw. Choose an input with fewer levels."
+)
+_NO_INPUT = "This model has no input that reads one column, so it has no {label}."
 _NO_MEAN = "This model's family names no predicted Mean, so it has no actual over expected."
 _NO_VARIANCE_LAW = (
     "This model's family has no predicted variance, so actual over expected has no interval."
@@ -178,8 +264,9 @@ _UNSIMULATED_ROWS = (
     "The band treats the fitted parameters as exact, because these rows could not be simulated."
 )
 _UNREPRESENTED_LAW = (
-    "The family cannot compute the predicted distribution at these rows' parameters, "
-    "so this check cannot be read on these rows."
+    "These rows lie where this model's family cannot compute the predicted distribution, so "
+    "this check cannot be read on them. Look for inputs far outside the data the model was "
+    "fitted on."
 )
 #: The pushforward's refusal of a draw that puts a parameter outside its support on some row.
 _OUTSIDE_SUPPORT = "outside its supported range"
@@ -223,11 +310,13 @@ def _unsupported(report: str, family: Any) -> str | None:
 
 
 def offered_checks(model: Any) -> list[str]:
-    """The checks ``model``'s family supports, in ``CHECK_REPORTS`` order; none for a SuperGLM."""
+    """The checks ``model``'s family supports: ``CHECK_REPORTS`` in order, then the checks a
+    user adds (``INPUT_CHECKS``); none for a SuperGLM."""
     lss = _lss(model)
     if lss is None:
         return []
-    return [report for report in CHECK_REPORTS if _unsupported(report, lss.family) is None]
+    reports = (*CHECK_REPORTS, *INPUT_CHECKS)
+    return [report for report in reports if _unsupported(report, lss.family) is None]
 
 
 def check_inputs(model: Any, terms: Iterable[str]) -> list[str]:
@@ -245,6 +334,30 @@ def check_inputs(model: Any, terms: Iterable[str]) -> list[str]:
             for feature in predictor.compiled.feature_order
         }
     return list(dict.fromkeys(column_of(model, term) for term in terms if term in single))
+
+
+def check_input_kinds(model: Any, terms: Iterable[str]) -> list[dict[str, str]]:
+    """Each of ``check_inputs``, with how the checks bin it: ``"levels"``, one bin per level, for
+    an input the fit reads by level, and ``"number"`` for any other. None for a SuperGLM, which
+    no check reads."""
+    lss = _lss(model)
+    if lss is None:
+        return []
+    levelled = _levelled(lss._require_fitted())
+    return [
+        {"name": name, "kind": "levels" if name in levelled else "number"}
+        for name in check_inputs(model, terms)
+    ]
+
+
+def _levelled(fitted: Any) -> frozenset[str]:
+    """The inputs ``fitted`` reads by level: its categorical, ordered and random-effect terms."""
+    return frozenset(
+        name
+        for predictor in fitted.compiled_predictors
+        for name, spec in predictor.compiled.specs.items()
+        if isinstance(spec, Categorical | OrderedCategorical | RandomEffect)
+    )
 
 
 def _json_clean(value: Any) -> Any:
@@ -304,25 +417,9 @@ def qq_from_residuals(
     """
     z = np.sort(np.asarray(quantile, dtype=np.float64).ravel())
     n = len(z)
-    if log and local_level is not None and local_level < math.log(_LOG_BELOW):
-        lower = special.ndtri_exp(_log_band_lower(n, local_level))
-        upper, median = -lower[::-1], _frozen(_stored_median(n))
-        stated = _level_fields(local_level, log=True)
-    else:
-        band = (
-            equal_local_levels_band(n, alpha=CHECK_ALPHA)
-            if local_level is None
-            else band_at_level(n, math.exp(local_level) if log else local_level, alpha=CHECK_ALPHA)
-        )
-        lower, upper, median = special.ndtri(band.lower), special.ndtri(band.upper), band.median
-        stated = _level_fields(float(band.local_level), log=False)
+    lower, upper, median, stated = _normal_band(n, local_level, log=log)
     outside = (z < lower) | (z > upper)
-    spaced = _evenly(np.arange(n))
-    ends = np.r_[np.arange(min(_QQ_ENDS, n)), np.arange(max(n - _QQ_ENDS, 0), n)]
-    # The farthest beyond each edge, on the sides some point leaves.
-    farthest = [np.argmax(gap) for gap in (lower - z, z - upper) if np.any(gap > 0.0)]
-    shown = np.r_[_evenly(np.flatnonzero(outside)), np.asarray(farthest, dtype=np.intp)]
-    index = np.union1d(np.union1d(spaced, ends), shown).astype(np.intp)
+    index = _shown(z, lower, upper, outside, budget=QQ_DISPLAY_POINTS, ends=_QQ_ENDS)
     body = {
         "n": n,
         "alpha": CHECK_ALPHA,
@@ -336,11 +433,42 @@ def qq_from_residuals(
     return _answered(body, outside=int(np.count_nonzero(outside)), cells=n)
 
 
-def _evenly(positions: NDArray[np.intp]) -> NDArray[np.intp]:
-    """``positions``, or ``QQ_DISPLAY_POINTS`` of them evenly by rank, the first and last kept."""
-    if len(positions) <= QQ_DISPLAY_POINTS:
+def _normal_band(
+    n: int, local_level: float | None, *, log: bool
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], dict[str, Any]]:
+    """The equal local levels band of ``n`` order statistics on the normal scale, its Beta
+    medians and its level's body fields, at ``local_level`` (with ``log``, its natural log) or
+    by default at the known-parameter level; below twice the least normal float each edge is
+    found in logs and mapped from its log (``ndtri_exp``)."""
+    if log and local_level is not None and local_level < math.log(_LOG_BELOW):
+        lower = special.ndtri_exp(_log_band_lower(n, local_level))
+        median = _frozen(_stored_median(n))
+        return lower, -lower[::-1], median, _level_fields(local_level, log=True)
+    band = (
+        equal_local_levels_band(n, alpha=CHECK_ALPHA)
+        if local_level is None
+        else band_at_level(n, math.exp(local_level) if log else local_level, alpha=CHECK_ALPHA)
+    )
+    lower, upper = special.ndtri(band.lower), special.ndtri(band.upper)
+    return lower, upper, band.median, _level_fields(float(band.local_level), log=False)
+
+
+def _shown(z, lower, upper, outside, *, budget: int, ends: int) -> NDArray[np.intp]:
+    """The order statistics a body sends of ``z``, sorted: ``budget`` evenly spaced, the
+    ``ends`` lowest and highest, and those ``outside`` the band, ``budget`` of them evenly by
+    rank beside the farthest beyond each edge, on the sides some point leaves."""
+    n = len(z)
+    tails = np.r_[np.arange(min(ends, n)), np.arange(max(n - ends, 0), n)]
+    farthest = [np.argmax(gap) for gap in (lower - z, z - upper) if np.any(gap > 0.0)]
+    shown = np.r_[_evenly(np.flatnonzero(outside), budget), np.asarray(farthest, dtype=np.intp)]
+    return np.union1d(np.union1d(_evenly(np.arange(n), budget), tails), shown).astype(np.intp)
+
+
+def _evenly(positions: NDArray[np.intp], budget: int = QQ_DISPLAY_POINTS) -> NDArray[np.intp]:
+    """``positions``, or ``budget`` of them evenly by rank, the first and last kept."""
+    if len(positions) <= budget:
         return positions
-    return positions[np.rint(np.linspace(0, len(positions) - 1, QQ_DISPLAY_POINTS)).astype(np.intp)]
+    return positions[np.rint(np.linspace(0, len(positions) - 1, budget)).astype(np.intp)]
 
 
 def _level_fields(level: float, *, log: bool) -> dict[str, Any]:
@@ -430,15 +558,21 @@ def _ae_covariate(column: NDArray, levelled: bool) -> NDArray:
     return np.asarray(column, dtype=object if levelled else np.float64)
 
 
-def _ae_bins(values: NDArray) -> int:
-    """``AE_BINS``, or fewer for a numeric covariate with fewer distinct values.
+def _ae_bins(values: NDArray, bins: int = AE_BINS) -> int:
+    """``bins``, or fewer for a numeric covariate with fewer distinct values.
 
     Equal-count edges interpolated between fewer values than bins would leave bins empty.
     """
     array = np.asarray(values)
     if not np.issubdtype(array.dtype, np.number) or array.dtype.kind == "b":
-        return AE_BINS
-    return max(1, min(AE_BINS, np.unique(array).size))
+        return bins
+    return max(1, min(bins, np.unique(array).size))
+
+
+def _binning(values: NDArray, bins: int) -> _Binning:
+    """``values`` cut as the checks cut a covariate: ``bins`` equal-count bins of a number, or
+    fewer when it has fewer distinct values; one bin per level, a missing label last."""
+    return _covariate_bins(values, _ae_bins(values, bins), missing=_MISSING_GROUP)
 
 
 class _AETable(NamedTuple):
@@ -452,7 +586,7 @@ class _AETable(NamedTuple):
 def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance) -> _AETable:
     """The table of the retained ``rows`` by ``covariate``, one value per retained row."""
     # A missing label, which a fit with an unseen-level rule accepts, is a group of its own.
-    binning = _covariate_bins(covariate, _ae_bins(covariate), missing=_MISSING_GROUP)
+    binning = _binning(covariate, AE_BINS)
     try:
         table = _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
     except NoPredictedMeanError:
@@ -489,12 +623,7 @@ def _ae_tables(fitted, dataset: EvaluationDataset, y, inputs: Sequence[str]) -> 
     if not np.all(np.isfinite(band)):
         raise CheckUnavailable(_NO_FINITE_MEAN)
     # Each input is grouped as the fit reads it, by level or as a number, whatever its dtype.
-    levelled = {
-        name
-        for predictor in fitted.compiled_predictors
-        for name, spec in predictor.compiled.specs.items()
-        if isinstance(spec, Categorical | OrderedCategorical | RandomEffect)
-    }
+    levelled = _levelled(fitted)
     # Only the retained rows are read, so a value in a row the split ignores is never parsed.
     covariates = [(band, "predicted Mean", "band")] + [
         (_ae_covariate(rows.frame.column_array(name), name in levelled), name, "input")
@@ -560,6 +689,491 @@ def _ae_body(
     return _answered(body, outside=outside, cells=cells)
 
 
+_MOMENTS = ("mean", "sd", "skew")
+
+
+def _residual_binnings(
+    fitted: Any, frame: EagerFrame, theta: NDArray, inputs: Sequence[str]
+) -> list[tuple[str, str, _Binning]]:
+    """The panels of residuals by input over the retained rows, each its role, its name and one
+    bin code per row: the predicted Mean's bins (role ``prediction``) where the family names a
+    Mean finite on every row, then each input's (role ``input``), cut as actual over expected
+    cuts them. An input may be named ``predicted Mean`` too, so the role tells them apart. A
+    Mean the family refuses past float64's range is not finite, and has no panel."""
+    family = fitted.family
+    covariates: list[tuple[str, str, NDArray]] = []
+    if isinstance(family, DefaultPredictionFamily) and not response_spec(family).shape:
+        try:
+            mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+        except UnrepresentableLawError:
+            mean = None
+        if mean is not None and np.all(np.isfinite(mean)):
+            covariates.append(("prediction", "predicted Mean", mean))
+    levelled = _levelled(fitted)
+    covariates += [
+        ("input", name, _ae_covariate(frame.column_array(name), name in levelled))
+        for name in inputs
+        if name in frame.columns
+    ]
+    return [(role, name, _binning(values, RESIDUAL_BINS)) for role, name, values in covariates]
+
+
+def _bin_moments(z: NDArray, codes: NDArray[np.intp], width: int) -> tuple[NDArray, ...]:
+    """Each bin's count, mean, sample SD and moment-ratio skewness of ``z``'s rows, one row of
+    bins per row of ``z``; the mean NaN in an empty bin, the SD and skewness below
+    ``MOMENT_MIN_ROWS``. Central moments are summed about each bin's mean."""
+    z = np.atleast_2d(z)
+    count = len(z)
+    cells = (codes[None, :] + width * np.arange(count)[:, None]).ravel()
+    n = np.bincount(codes, minlength=width).astype(np.float64)
+
+    def sums(values: NDArray) -> NDArray:
+        return np.bincount(cells, weights=values.ravel(), minlength=count * width).reshape(
+            count, width
+        )
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = sums(z) / n
+        centred = z - mean[:, codes]
+        m2, m3 = sums(centred**2) / n, sums(centred**3) / n
+        read = n >= MOMENT_MIN_ROWS
+        sd = np.where(read, np.sqrt(m2 * n / (n - 1.0)), np.nan)
+        skew = np.where(read, m3 / m2**1.5, np.nan)
+    return n, np.where(n >= 1.0, mean, np.nan), sd, skew
+
+
+def _residual_statistics(
+    transforms: NDArray[np.float64], panels: Sequence[tuple[NDArray[np.intp], int]]
+) -> NDArray[np.float64]:
+    """Each replicate's least log level over every cell of residuals by input: ``transforms``
+    is ``(replicates, occurrences)``, and each panel the bin of every occurrence and its
+    count of bins."""
+    least = np.full(len(transforms), np.inf)
+    for start in range(0, len(transforms), _REPLICATE_BLOCK):
+        z = special.ndtri(transforms[start : start + _REPLICATE_BLOCK])
+        for codes, width in panels:
+            n, mean, sd, skew = _bin_moments(z, codes, width)
+            levels = normal_moment_levels(n, mean, sd, skew, log=True)
+            least[start : start + len(z)] = np.minimum(least[start : start + len(z)], levels.min(1))
+    return least
+
+
+def _residuals_body(
+    fitted, frame: EagerFrame, theta, sample: _ResidualSample, inputs, level: Callable[[], _Level]
+) -> dict[str, Any]:
+    binnings = _residual_binnings(fitted, frame, theta, inputs)
+    if not binnings:
+        raise CheckUnavailable(_NO_INPUT.format(label=_LABELS["check_residuals"]))
+    found = level()
+    read = []
+    for role, name, binning in binnings:
+        moments = _bin_moments(sample.quantile, binning.codes[sample.rows], binning.n_groups)
+        read.append((role, name, binning, *(values.ravel() for values in moments)))
+    # Each bin reads its mean from one row, and its SD and skewness from MOMENT_MIN_ROWS.
+    cells = sum(
+        int(np.count_nonzero(n >= 1) + 2 * np.count_nonzero(n >= MOMENT_MIN_ROWS))
+        for _, _, _, n, *_ in read
+    )
+    cut, log = found.band_level()
+    if cut is None:
+        cut, log = CHECK_ALPHA / (2.0 * max(cells, 1)), False
+    panels, counts = [], dict.fromkeys(_MOMENTS, 0)
+    for role, name, binning, n, mean, sd, skew in read:
+        band = normal_moment_bands(n, cut=cut, log=log)
+        few = n < MOMENT_MIN_ROWS
+        sd_lower, sd_upper = (
+            np.where(few, np.nan, edge) for edge in (band.sd_lower, band.sd_upper)
+        )
+        with np.errstate(invalid="ignore"):
+            outside = {
+                "mean": np.flatnonzero(np.abs(mean) > band.mean_half),
+                "sd": np.flatnonzero((sd < sd_lower) | (sd > sd_upper)),
+                "skew": np.flatnonzero(np.abs(skew) > band.skew_half),
+            }
+        for moment in _MOMENTS:
+            counts[moment] += len(outside[moment])
+        panels.append(
+            {
+                "role": role,
+                "name": name,
+                "edges": binning.edges,
+                "levels": binning.levels,
+                "n": n,
+                "mean": mean,
+                "sd": sd,
+                "skew": skew,
+                "mean_half": band.mean_half,
+                "sd_lower": sd_lower,
+                "sd_upper": sd_upper,
+                "skew_half": band.skew_half,
+                "outside": outside,
+            }
+        )
+    outside = sum(counts.values())
+    # The moment with the most cells outside, the first in order on a tie, names the card's note.
+    worst = max(_MOMENTS, key=counts.__getitem__) if outside else None
+    body = {
+        "panels": panels,
+        "worst": worst,
+        "alpha": CHECK_ALPHA,
+        **_level_fields(cut, log=log),
+        **found.fields(),
+    }
+    return _answered(body, outside=outside, cells=cells)
+
+
+def _input_axis(frame: EagerFrame, sample: _ResidualSample, name: str, levelled, bins: int):
+    """The bins of input ``name`` over the occurrences ``sample`` reads, as the fit reads it."""
+    return _binning(_ae_covariate(frame.column_array(name), name in levelled)[sample.rows], bins)
+
+
+def _replicate_level(
+    simulated: Callable[[], NullReplicates | None],
+    statistic: Callable[[NDArray[np.float64]], tuple[float, float | None]],
+) -> _Level:
+    """The level ``statistic`` reads from the split's replicates' transforms, as ``(level, log
+    level or None)``; the known-parameter level on the rows the model was fitted on, and with
+    the replicates' note where none were simulated or the level cannot be formed."""
+    replicates = simulated()
+    if replicates is None:
+        return _Level(None, 0, None)
+    if replicates.transforms is None:
+        return _Level(None, replicates.n_draws, replicates.note)
+    try:
+        value, log_value = statistic(replicates.transforms)
+    except ValueError:
+        return _Level(None, replicates.n_draws, _UNSIMULATED_ROWS)
+    if not math.isfinite(value):
+        return _Level(None, replicates.n_draws, _UNSIMULATED_ROWS)
+    return _Level(value, replicates.n_draws, None, log_value)
+
+
+def _map_body(
+    fitted, frame: EagerFrame, sample: _ResidualSample, names: Sequence[str], simulated
+) -> dict[str, Any]:
+    levelled = _levelled(fitted)
+    x_bins, y_bins = (
+        _input_axis(frame, sample, name, levelled, bins)
+        for name, bins in zip(names, MAP_BINS, strict=True)
+    )
+    if x_bins.n_groups * y_bins.n_groups > MAP_MAX_CELLS:
+        raise CheckUnavailable(
+            _MAP_TOO_LARGE.format(
+                x=names[0], y=names[1], cells=x_bins.n_groups * y_bins.n_groups, limit=MAP_MAX_CELLS
+            )
+        )
+    mean, count = _cell_means(sample.quantile, x_bins, y_bins)
+    with np.errstate(invalid="ignore"):
+        z = mean * np.sqrt(count)
+    cells = int(np.count_nonzero(count))
+    flat = x_bins.codes * y_bins.n_groups + y_bins.codes
+    size, rows = x_bins.n_groups * y_bins.n_groups, count.ravel()
+
+    def largest(transforms: NDArray[np.float64]) -> tuple[float, None]:
+        # Each replicate's largest |z| over the cells some row falls in, read as the split's.
+        values = np.empty(len(transforms))
+        for start in range(0, len(transforms), _REPLICATE_BLOCK):
+            block = special.ndtri(transforms[start : start + _REPLICATE_BLOCK])
+            offsets = flat[None, :] + size * np.arange(len(block))[:, None]
+            totals = np.bincount(offsets.ravel(), block.ravel(), minlength=size * len(block))
+            totals = totals.reshape(len(block), size)[:, rows > 0]
+            values[start : start + len(block)] = np.max(np.abs(totals) / np.sqrt(rows[rows > 0]), 1)
+        return monte_carlo_level(values, alpha=CHECK_ALPHA, larger_is_extreme=True), None
+
+    found = _replicate_level(simulated, largest)
+    z_band = found.value
+    if z_band is None:
+        z_band = float(stats.norm.isf(CHECK_ALPHA / (2.0 * max(cells, 1))))
+    with np.errstate(invalid="ignore"):
+        outside = np.argwhere(np.abs(z) > z_band)
+    body = {
+        "inputs": list(names),
+        "x_edges": x_bins.edges,
+        "x_levels": x_bins.levels,
+        "x_keys": x_bins.keys,
+        "y_edges": y_bins.edges,
+        "y_levels": y_bins.levels,
+        "y_keys": y_bins.keys,
+        "count": count,
+        "mean": mean,
+        "z": z,
+        "z_band": z_band,
+        "outside_cells": outside,
+        "alpha": CHECK_ALPHA,
+        **found.fields(),
+    }
+    return _answered(body, outside=len(outside), cells=cells)
+
+
+def _panel_levels(blocks: Iterable[NDArray[np.float64]], *, log: bool) -> float:
+    """Barnard's level at ``CHECK_ALPHA`` of each replicate's least equal-local-levels statistic
+    over its panels, each block one panel's ``(replicates, n)`` sorted values; with ``log``, of
+    their logs. Exact: each panel resolves the rank Barnard's rule reads, and a row a panel
+    leaves at a floor stands above every resolved row of the least."""
+    levels = [
+        _order_statistic_levels(
+            block, resolve=max(_monte_carlo_rank(len(block), CHECK_ALPHA), 1), log=log
+        )
+        for block in blocks
+    ]
+    return monte_carlo_level(np.min(levels, axis=0), alpha=CHECK_ALPHA)
+
+
+# The cache belongs to this module and lives for the process. Its key, the panels' sizes, is the
+# whole input: the seed is fixed and no model state enters, so nothing invalidates an entry. It
+# holds one float per entry.
+@functools.lru_cache(maxsize=64)
+def _worm_known_level(sizes: tuple[int, ...]) -> float:
+    """The worm plot's local level on the rows the model was fitted on, for panels of ``sizes``
+    points: one panel's equal-local-levels level, and over several Barnard's rule on as many
+    replicates of uniforms at those sizes as ``_WORM_UNIFORMS`` allows, drawn from
+    ``CHECK_SEED``, each replicate's statistic its least level over its panels. The published
+    local level covers one sample at three global levels; Barnard's rule holds any number of
+    panels at ``CHECK_ALPHA`` exactly, over the seed. Each block of replicates resolves the
+    rank the rule reads, so the level is exact, as in ``_panel_levels``."""
+    if len(sizes) == 1:
+        return float(equal_local_levels_band(sizes[0], alpha=CHECK_ALPHA).local_level)
+    total = sum(sizes)
+    draws = next((b for b in _WORM_KNOWN_DRAWS if b * total <= _WORM_UNIFORMS), CHECK_DRAWS)
+    rank = _monte_carlo_rank(draws, CHECK_ALPHA)
+    uniforms = _residual_rng(CHECK_SEED, _WORM_STREAM)
+    least = np.full(draws, np.inf)
+    for n in sizes:
+        for start in range(0, draws, _UNIFORM_BLOCK):
+            rows = slice(start, min(start + _UNIFORM_BLOCK, draws))
+            block = np.sort(uniforms.uniform(size=(rows.stop - start, n)), axis=1)
+            least[rows] = np.minimum(least[rows], _order_statistic_levels(block, resolve=rank))
+    return monte_carlo_level(least, alpha=CHECK_ALPHA)
+
+
+def _anscombe_glynn(n: NDArray, kurtosis: NDArray) -> NDArray[np.float64]:
+    """Anscombe and Glynn's (1983) normal score of the moment-ratio kurtosis of ``n`` iid normal
+    values, as ``scipy.stats.kurtosistest`` forms it; NaN below ``_KURTOSIS_MIN_ROWS``. Past the
+    pole of its cube root, where a kurtosis near its least value, 1, lies in a group of more
+    than about 30, the transform reads nothing, and the score is its limit there, ``-inf``."""
+    m = np.where(n >= _KURTOSIS_MIN_ROWS, n, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spread = np.sqrt(
+            24.0 * m * (m - 2.0) * (m - 3.0) / ((m + 1.0) ** 2 * (m + 3.0) * (m + 5.0))
+        )
+        x = (kurtosis - 3.0 * (m - 1.0) / (m + 1.0)) / spread
+        # The skewness of the kurtosis's own null, and the shape Anscombe and Glynn match to it.
+        root_beta1 = (
+            6.0
+            * (m * m - 5.0 * m + 2.0)
+            / ((m + 7.0) * (m + 9.0))
+            * np.sqrt(6.0 * (m + 3.0) * (m + 5.0) / (m * (m - 2.0) * (m - 3.0)))
+        )
+        a = 6.0 + 8.0 / root_beta1 * (2.0 / root_beta1 + np.sqrt(1.0 + 4.0 / root_beta1**2))
+        denominator = 1.0 + x * np.sqrt(2.0 / (a - 4.0))
+        z = (1.0 - 2.0 / (9.0 * a) - np.cbrt((1.0 - 2.0 / a) / denominator)) / np.sqrt(
+            2.0 / (9.0 * a)
+        )
+    return np.where(denominator > 0.0, z, np.where(np.isnan(denominator), np.nan, -np.inf))
+
+
+def _q_scores(n, mean, variance, skewness, kurtosis) -> NDArray[np.float64]:
+    """Royston and Wright's (2000) Q-statistics of groups of ``n`` rows: each moment read through
+    its null under iid N(0, 1) as a standard normal score, positive where the moment is too
+    large. The mean's is ``sqrt(n) mean``, exact; the unbiased variance's comes from ``(n - 1)
+    variance`` on chi-square with ``n - 1`` degrees, exact and read in logs below float64's
+    range; the moment-ratio skewness's is D'Agostino's ``Z`` from ``MOMENT_MIN_ROWS`` rows, and
+    the kurtosis's Anscombe and Glynn's from ``_KURTOSIS_MIN_ROWS``. A moment not read is NaN.
+    The arrays broadcast together, and the last axis of the result holds the four scores."""
+    n, mean, variance, skewness, kurtosis = np.broadcast_arrays(
+        np.asarray(n, dtype=np.float64), mean, variance, skewness, kurtosis
+    )
+    spread = np.full(n.shape, np.nan)
+    read = (n >= 2.0) & np.isfinite(variance)
+    if np.any(read):
+        k = n[read] - 1.0
+        below, above = _log_chi2_tails(k * variance[read], k)
+        with np.errstate(divide="ignore"):
+            spread[read] = np.where(
+                below < above, special.ndtri_exp(below), -special.ndtri_exp(above)
+            )
+    scale, delta, alpha = _dagostino(n)
+    with np.errstate(invalid="ignore"):
+        skew = delta * np.arcsinh(skewness * scale / alpha)
+    return np.stack([mean * np.sqrt(n), spread, skew, _anscombe_glynn(n, kurtosis)], axis=-1)
+
+
+def _q_moments(z: NDArray, codes: NDArray[np.intp], width: int) -> tuple[NDArray, ...]:
+    """Each group's count, mean, unbiased variance, and moment-ratio skewness and kurtosis of
+    ``z``'s rows, one row of ``width`` groups per row of ``z``, as ``q_statistics`` forms them.
+    Central moments are summed about each group's mean."""
+    count = len(z)
+    cells = (codes[None, :] + width * np.arange(count)[:, None]).ravel()
+    n = np.bincount(codes, minlength=width).astype(np.float64)
+
+    def sums(values: NDArray) -> NDArray:
+        return np.bincount(cells, weights=values.ravel(), minlength=count * width).reshape(
+            count, width
+        )
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = sums(z) / n
+        centred = z - mean[:, codes]
+        m2, m3, m4 = (sums(centred**power) / n for power in (2, 3, 4))
+        return n, mean, m2 * n / (n - 1.0), m3 / m2**1.5, m4 / m2**2
+
+
+def _q_table(z: NDArray, codes: NDArray[np.intp], width: int) -> NDArray[np.float64]:
+    """The Q-statistics of each row of ``z`` (``_q_scores``): a row per group of ``codes``, then,
+    over several groups, one of every value, ``(rows of z, rows of the table, 4)``."""
+    table = _q_scores(*_q_moments(z, codes, width))
+    if width == 1:
+        return table
+    overall = _q_scores(*_q_moments(z, np.zeros(z.shape[1], dtype=np.intp), 1))
+    return np.concatenate([table, overall], axis=1)
+
+
+def _q_largest(
+    block: Callable[[slice], NDArray], count: int, codes: NDArray[np.intp], width: int
+) -> NDArray[np.float64]:
+    """Each of ``count`` replicates' largest ``|score|`` over its Q-statistics table, read in
+    blocks of ``_REPLICATE_BLOCK``: ``block(rows)`` gives the replicates ``rows``' residuals,
+    one row each, over the occurrences ``codes`` groups."""
+    largest = np.empty(count)
+    for start in range(0, count, _REPLICATE_BLOCK):
+        rows = slice(start, min(start + _REPLICATE_BLOCK, count))
+        largest[rows] = np.nanmax(np.abs(_q_table(block(rows), codes, width)), axis=(1, 2))
+    return largest
+
+
+# The cache belongs to this module and lives for the process. Its key, the panels' sizes, is the
+# whole input, as ``_worm_known_level``'s is: the seed is fixed and no model state enters, so
+# nothing invalidates an entry. It holds one float per entry.
+@functools.lru_cache(maxsize=64)
+def _q_known_band(sizes: tuple[int, ...]) -> float:
+    """The worm plot's Q-statistics cut on ``|score|`` on the rows the model was fitted on, for
+    panels of ``sizes`` points: Barnard's rule at ``CHECK_ALPHA`` over as many replicates of iid
+    N(0, 1) residuals at those sizes as ``_WORM_UNIFORMS`` allows, drawn from ``CHECK_SEED``,
+    each replicate's statistic its largest score over its table. The skewness's and kurtosis's
+    scores are approximate where a Bonferroni cut over a table falls, at tails of about 1e-3 to
+    1e-4, and Anscombe and Glynn's leaves its tail up to twice the nominal there; the rule holds
+    the table at ``CHECK_ALPHA`` exactly, over the seed, whatever its scores' accuracy."""
+    total = sum(sizes)
+    draws = next((b for b in _WORM_KNOWN_DRAWS if b * total <= _WORM_UNIFORMS), CHECK_DRAWS)
+    normals = _residual_rng(CHECK_SEED, _Q_STREAM)
+    codes = np.repeat(np.arange(len(sizes)), sizes)
+
+    def block(rows: slice) -> NDArray[np.float64]:
+        return normals.standard_normal((rows.stop - rows.start, total))
+
+    largest = _q_largest(block, draws, codes, len(sizes))
+    return monte_carlo_level(largest, alpha=CHECK_ALPHA, larger_is_extreme=True)
+
+
+def _interval_labels(intervals: Sequence[tuple[float, float]]) -> list[str]:
+    """``low to high`` for each interval, every edge at the fewest significant figures from four
+    that print the distinct edges distinctly, so no two panels read alike. Seventeen print every
+    float64 distinctly."""
+    edges = {edge for interval in intervals for edge in interval}
+    digits = next(d for d in range(4, 18) if len({f"{e:.{d}g}" for e in edges}) >= len(edges))
+    return [f"{low:.{digits}g} to {high:.{digits}g}" for low, high in intervals]
+
+
+def _worm_body(
+    fitted, frame: EagerFrame, sample: _ResidualSample, name: str, simulated
+) -> dict[str, Any]:
+    groups = _input_axis(frame, sample, name, _levelled(fitted), WORM_GROUPS)
+    # A group no occurrence falls in has no panel.
+    kept = np.flatnonzero(np.bincount(groups.codes, minlength=groups.n_groups)).tolist()
+    if len(kept) > WORM_MAX_PANELS:
+        raise CheckUnavailable(
+            _WORM_TOO_LARGE.format(name=name, panels=len(kept), limit=WORM_MAX_PANELS)
+        )
+    members = [np.flatnonzero(groups.codes == p) for p in kept]
+    if groups.levels is None:
+        intervals = [(float(groups.edges[p]), float(groups.edges[p + 1])) for p in kept]
+        labels = _interval_labels(intervals)
+    else:
+        intervals, labels = [None] * len(kept), [groups.levels[p] for p in kept]
+    # Compare pairs a panel with the fit's by its identity: its level's, or its distinct title.
+    keys = labels if groups.keys is None else [groups.keys[p] for p in kept]
+
+    def least(transforms: NDArray[np.float64]) -> tuple[float, float | None]:
+        def blocks():
+            return (np.sort(transforms[:, rows], axis=1) for rows in members)
+
+        level = _panel_levels(blocks(), log=False)
+        return level, _panel_levels(blocks(), log=True) if level < _LOG_BELOW else None
+
+    replicates = simulated()
+    found = _replicate_level(lambda: replicates, least)
+    sizes = tuple(len(rows) for rows in members)
+    if found.value is None:
+        local_level, log = _worm_known_level(sizes), False
+    else:
+        local_level, log = found.band_level()
+    panels, outside = [], 0
+    for label, key, interval, rows in zip(labels, keys, intervals, members, strict=True):
+        z = np.sort(sample.quantile[rows])
+        lower, upper, median, stated = _normal_band(len(z), local_level, log=log)
+        leaves = (z < lower) | (z > upper)
+        index = _shown(z, lower, upper, leaves, budget=WORM_DISPLAY_POINTS, ends=_WORM_ENDS)
+        theoretical = special.ndtri(median)
+        outside += int(np.count_nonzero(leaves))
+        panels.append(
+            {
+                "label": label,
+                "key": key,
+                "n": len(z),
+                "interval": interval,
+                "index": index,
+                "z": theoretical[index],
+                "deviation": (z - theoretical)[index],
+                "band_lower": (lower - theoretical)[index],
+                "band_upper": (upper - theoretical)[index],
+                "outside": int(np.count_nonzero(leaves)),
+            }
+        )
+    # The table is keyed by panel, so panels that print alike keep a row each, and the labels
+    # are attached after.
+    ordered = np.concatenate(members)
+    codes = np.repeat(np.arange(len(members)), sizes)
+    scores = _q_table(sample.quantile[ordered][None, :], codes, len(members))[0]
+    if found.value is None:
+        q_band = _q_known_band(sizes)
+    else:
+
+        def block(rows: slice) -> NDArray[np.float64]:
+            return special.ndtri(replicates.transforms[rows][:, ordered])
+
+        largest = _q_largest(block, len(replicates.transforms), codes, len(members))
+        q_band = monte_carlo_level(largest, alpha=CHECK_ALPHA, larger_is_extreme=True)
+    with np.errstate(invalid="ignore"):
+        flagged = np.any(np.abs(scores) > q_band, axis=1)
+    named = [*zip(labels, sizes, strict=True), (_Q_OVERALL, len(ordered))][: len(scores)]
+    # JSON sends an infinite score and a moment not read alike, as null, so each row names its
+    # infinite scores, low or high: a variance of zero's, or a kurtosis past its transform's pole.
+    rows_out = [
+        {
+            "group": str(group),
+            "n": n,
+            **dict(zip(_Q_COLUMNS, row, strict=True)),
+            "extreme": {
+                column: "low" if score < 0 else "high"
+                for column, score in zip(_Q_COLUMNS, row, strict=True)
+                if np.isinf(score)
+            },
+            "flagged": bool(flag),
+        }
+        for (group, n), row, flag in zip(named, scores, flagged, strict=True)
+    ]
+    body = {
+        "input": name,
+        "panels": panels,
+        "q_statistics": rows_out,
+        "q_band": q_band,
+        "alpha": CHECK_ALPHA,
+        **stated,
+        **found.fields(),
+    }
+    return _answered(body, outside=outside, cells=len(ordered))
+
+
 def _no_quote(fitted, dataset: EvaluationDataset, y, refused: NoPredictedMeanError) -> str:
     """The page's sentence for ``refused``, its rows named among the split's own."""
     positions = resolve_likelihood_weights(
@@ -620,11 +1234,42 @@ def _level(
     )
 
 
+def _graph_reason(report: str, graph_inputs: Sequence[str], inputs: Sequence[str]) -> str | None:
+    """Why the inputs a user picked for ``report`` cannot be read; ``None`` when they can."""
+    if report not in INPUT_CHECKS:
+        return None
+    picked = list(graph_inputs)
+    repeated = [name for name in dict.fromkeys(picked) if picked.count(name) > 1]
+    if repeated:
+        return _REPEATED_INPUT.format(name=repeated[0])
+    if not inputs:
+        return _NO_INPUT.format(label=_LABELS[report])
+    dropped = [name for name in picked if name not in inputs]
+    return _DROPPED_INPUT.format(name=dropped[0]) if dropped else None
+
+
+def _replicates_of(
+    model: Any,
+    dataset: EvaluationDataset,
+    inputs: Sequence[str],
+    replicates: NullReplicates | None,
+    fitted: Any,
+) -> NullReplicates | None:
+    """``dataset``'s replicates, simulated here when none are given; ``None`` on the rows the
+    model was fitted on, whose bands keep their known level."""
+    if dataset.name == _FIT_ROWS:
+        return None
+    if replicates is None:
+        return null_replicates(model, dataset, inputs=inputs, fitted=fitted)
+    return replicates
+
+
 def _body(
     report: str,
     model: Any,
     dataset: EvaluationDataset,
     inputs: Sequence[str],
+    graph_inputs: Sequence[str],
     replicates: NullReplicates | None,
     fitted: Any,
 ):
@@ -632,12 +1277,17 @@ def _body(
     if lss is None:
         raise CheckUnavailable(_NOT_LSS)
     fitted = lss._require_fitted() if fitted is None else fitted
-    reason = _unsupported(report, fitted.family) or lss_split_reason(lss, dataset)
+    reason = (
+        _unsupported(report, fitted.family)
+        or lss_rows_reason(lss, dataset, fitted)
+        or _graph_reason(report, graph_inputs, inputs)
+    )
     if reason is not None:
         raise CheckUnavailable(reason)
     y = np.asarray(dataset.y, dtype=np.float64).ravel()
     # The level is read once the body's own rows are known to be scorable.
     level = functools.partial(_level, report, model, dataset, inputs, replicates, fitted)
+    simulated = functools.partial(_replicates_of, model, dataset, inputs, replicates, fitted)
     try:
         if report == "check_ae":
             return _ae_body(fitted, dataset, y, inputs, level)
@@ -649,7 +1299,17 @@ def _body(
             return {**qq_from_residuals(quantile, local_level=cut, log=log), **found.fields()}
         if report == "check_pit":
             return _pit_body(residuals, level())
-        return _calibration_body(fitted, dataset, y, residuals, level())
+        if report == "check_calibration":
+            return _calibration_body(fitted, dataset, y, residuals, level())
+        frame = _retained_rows(
+            fitted, dataset.X, y, sample_weight=dataset.sample_weight, offsets=dataset.offset
+        ).frame
+        sample = _sample_residuals(residuals, seed=CHECK_SEED)
+        if report == "check_residuals":
+            return _residuals_body(fitted, frame, residuals.theta, sample, inputs, level)
+        if report == "check_residual_map":
+            return _map_body(fitted, frame, sample, graph_inputs, simulated)
+        return _worm_body(fitted, frame, sample, graph_inputs[0], simulated)
     except NoPredictedMeanError as refused:
         raise CheckUnavailable(_no_quote(fitted, dataset, y, refused)) from None
 
@@ -660,10 +1320,15 @@ def check_body(
     dataset: EvaluationDataset,
     *,
     inputs: Sequence[str],
+    graph_inputs: Sequence[str] = (),
     replicates: NullReplicates | None = None,
     fitted: Any = None,
 ) -> dict[str, Any]:
-    """One model's body of ``report`` on ``dataset``; ``inputs`` are the columns A/E groups by.
+    """One model's body of ``report`` on ``dataset``; ``inputs`` are the model's inputs that
+    read one column (:func:`check_inputs`), which actual over expected and residuals by input
+    group by. ``graph_inputs`` are the inputs a check of ``INPUT_CHECKS`` reads, as many as it
+    takes: the residual map's two axes, or the worm plot's one. One given twice, or one
+    ``inputs`` lacks, gives the unavailable body with its sentence.
 
     On the rows the model was fitted on (the split named ``"train"``) the band
     has its known-parameter level. On any other split the level is read from ``replicates``,
@@ -677,10 +1342,15 @@ def check_body(
     when omitted), is the fit scored, as :func:`null_replicates` simulates it: a refit in place
     replaces ``model``'s, so a body read against a captured fit's levels reads that fit too.
     """
-    if report not in CHECK_REPORTS:
-        raise ValueError(f"report must be one of {CHECK_REPORTS}; got {report!r}")
+    reports = (*CHECK_REPORTS, *INPUT_CHECKS)
+    if report not in reports:
+        raise ValueError(f"report must be one of {reports}; got {report!r}")
+    if len(graph_inputs) != INPUT_CHECKS.get(report, 0):
+        raise ValueError(
+            f"{report} reads {INPUT_CHECKS.get(report, 0)} inputs; got {list(graph_inputs)!r}"
+        )
     try:
-        return _body(report, model, dataset, inputs, replicates, fitted)
+        return _body(report, model, dataset, inputs, graph_inputs, replicates, fitted)
     except CheckUnavailable as unavailable:
         return _unavailable(unavailable.reason)
 
@@ -736,10 +1406,17 @@ class NullReplicates:
     that answers was simulated, when the known level is the right one (the rows the model was
     fitted on), or when no check can answer. Nothing simulated leaves ``n_draws`` 0.
 
-    ``log_levels`` maps Q-Q, PIT and quantile calibration to the natural log of their level
-    where it lies below twice the least normal float, read by Barnard's rule from the
-    statistics' logs. ``levels`` then holds float64's rounding of it, zero or a subnormal, and
-    the band is drawn at the log. Every other check maps to ``None``.
+    ``log_levels`` maps Q-Q, PIT, quantile calibration and residuals by input to the natural log
+    of their level where it lies below twice the least normal float, read by Barnard's rule from
+    the statistics' logs. ``levels`` then holds float64's rounding of it, zero or a subnormal,
+    and the band is drawn at the log. Every other check maps to ``None``.
+
+    ``transforms`` are each replicate's transforms of the occurrences Q-Q and PIT read, a
+    read-only ``(n_draws, occurrences)`` block in the order of the split's residual sample
+    (``_sample_residuals`` at ``CHECK_SEED``), or ``None`` when nothing was simulated. The
+    checks of ``INPUT_CHECKS`` read their levels from them, binned as their own view bins the
+    split. They hold ``8 n_draws`` bytes per occurrence: 1.6 MB at 2,000 rows, 79 MB at the
+    sampler's cap of 100,000.
     """
 
     levels: Mapping[str, float | None]
@@ -747,6 +1424,7 @@ class NullReplicates:
     seed: int
     note: str | None = None
     log_levels: Mapping[str, float | None] = field(default_factory=dict)
+    transforms: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         for name in ("levels", "log_levels"):
@@ -756,6 +1434,10 @@ class NullReplicates:
                 for report in CHECK_REPORTS
             }
             object.__setattr__(self, name, MappingProxyType(floats))
+        if self.transforms is not None:
+            transforms = np.asarray(self.transforms, dtype=np.float64)
+            transforms.setflags(write=False)
+            object.__setattr__(self, "transforms", transforms)
 
 
 class _Split(NamedTuple):
@@ -769,11 +1451,12 @@ class _Split(NamedTuple):
     calibration of the response and actual over expected read. ``rows`` is each occurrence's
     retained row, ``prior_law`` its prior weight where the row law carries one, and
     ``total_weights`` each retained row's weight on one occurrence's response in an actual
-    total: its prior weight, or one under frequency weights.
+    total: its prior weight, or one under frequency weights. ``retained`` is the retained rows.
     """
 
     fitted: Any
     residuals: ResidualSet
+    retained: EagerFrame
     frame: EagerFrame
     offsets: Mapping[str, NDArray] | None
     rows: NDArray[np.intp]
@@ -827,6 +1510,7 @@ def _split(fitted: Any, dataset: EvaluationDataset) -> _Split:
     return _Split(
         fitted=fitted,
         residuals=residuals,
+        retained=retained.frame,
         frame=frame,
         offsets=offsets,
         rows=rows,
@@ -982,14 +1666,15 @@ class _Scores(NamedTuple):
     """What the replicates give: each replicate's sorted transforms the Q-Q plot reads, a
     ``(replicates, n)`` block; each other check's statistic per replicate, or ``None`` where it
     has none; each replicate's PIT histogram; each actual-over-expected table's
-    ``(replicates, cells)`` actual totals by name; and the natural logs of the PIT and quantile
-    calibration statistics."""
+    ``(replicates, cells)`` actual totals by name; the natural logs of the PIT, quantile
+    calibration and residual statistics; and the transforms unsorted, in the sample's order."""
 
     transforms: NDArray[np.float64]
     statistics: dict[str, NDArray[np.float64] | None]
     counts: NDArray[np.int64]
     totals: dict[str, NDArray[np.float64]]
     log_statistics: dict[str, NDArray[np.float64] | None]
+    occurrences: NDArray[np.float64] | None = None
 
     def levels(self) -> tuple[dict[str, float | None], dict[str, float], bool]:
         """Each check's level by Barnard's rule at ``CHECK_ALPHA``, Q-Q's read exactly; the
@@ -1038,6 +1723,7 @@ def _scores(
     blocks: Iterable[tuple[slice, NDArray[np.float64]]],
     count: int,
     tables: list[_AETable],
+    binnings: Sequence[_Binning] = (),
 ) -> _Scores:
     """Each check's statistic on every replicate, each scored as the split's rows are.
 
@@ -1046,7 +1732,8 @@ def _scores(
     actual-over-expected cell totals; Q-Q and PIT then read the transforms of the occurrences
     they read. Quantile calibration of the response and actual over expected read every
     occurrence, so they have no statistic unless the split's are all simulated, and ``tables``
-    are empty unless they are.
+    are empty unless they are. ``binnings`` are residuals by input's panels over the retained
+    rows, whose statistic reads the transforms Q-Q and PIT read.
     """
     occurrences = len(split.rows)
     randomised = isinstance(split.fitted.family, AtomFamily)
@@ -1086,19 +1773,29 @@ def _scores(
         calibration, log_calibration = _cell_statistics(exceeded, read.shape[1], 1.0 - grid)
     elif thresholds is not None:
         calibration, log_calibration = _cell_statistics(exceeded, occurrences, 1.0 - grid)
+    # Residuals by input reads each occurrence read in the bins of its retained row.
+    retained = split.rows[chosen]
+    panels = [(binning.codes[retained], binning.n_groups) for binning in binnings]
+    occurrences = read.copy()
+    residual = _residual_statistics(occurrences, panels) if panels else None
     read.sort(axis=1)
     pit_levels, log_pit_levels = _cell_statistics(pit, read.shape[1], 1.0 / PIT_BINS)
     statistics = {
         "check_pit": pit_levels,
         "check_calibration": calibration,
         "check_ae": _ae_statistics(tables, totals) if tables else None,
+        "check_residuals": None if residual is None else np.exp(residual),
     }
     by_table = {
         table.check.covariate: totals[:, start:end]
         for table, start, end in zip(tables, starts[:-1], starts[1:], strict=True)
     }
-    log_statistics = {"check_pit": log_pit_levels, "check_calibration": log_calibration}
-    return _Scores(read, statistics, pit, by_table, log_statistics)
+    log_statistics = {
+        "check_pit": log_pit_levels,
+        "check_calibration": log_calibration,
+        "check_residuals": residual,
+    }
+    return _Scores(read, statistics, pit, by_table, log_statistics, occurrences)
 
 
 def _cell_statistics(
@@ -1136,6 +1833,11 @@ def _replicates(
     if split.complete and _unsupported("check_ae", fitted.family) is None:
         with contextlib.suppress(CheckUnavailable, ValueError):
             tables = _ae_tables(fitted, dataset, y, inputs)
+    # So do residuals by input's panels: bins the rows refuse leave it without a statistic.
+    binnings: list[_Binning] = []
+    with contextlib.suppress(ValueError):
+        found = _residual_binnings(fitted, split.retained, split.residuals.theta, inputs)
+        binnings = [binning for _, _, binning in found]
     if responses is None:
         draws = _draws(fitted, n_draws, seed)
         count, blocks = draws.n_draws, _simulated_responses(split, draws, seed)
@@ -1148,7 +1850,7 @@ def _replicates(
             for start in range(0, given.shape[1], _SIMULATION_ROWS)
         )
         count, blocks = len(given), ((span, given[:, span]) for span in spans)
-    return split, _scores(split, blocks, count, tables), count
+    return split, _scores(split, blocks, count, tables, binnings), count
 
 
 def null_replicates(
@@ -1191,9 +1893,11 @@ def null_replicates(
     """
     nothing = NullReplicates(levels={}, n_draws=0, seed=int(seed))
     lss = _lss(model)
-    if lss is None or dataset.name == _FIT_ROWS or lss_split_reason(lss, dataset) is not None:
+    if lss is None or dataset.name == _FIT_ROWS:
         return nothing
     fitted = lss._require_fitted() if fitted is None else fitted
+    if lss_rows_reason(lss, dataset, fitted) is not None:
+        return nothing
     family = fitted.family
     if not isinstance(family, DistributionFunctionFamily) or response_spec(family).shape:
         return NullReplicates(levels={}, n_draws=0, seed=int(seed), note=_UNSIMULATED_ROWS)
@@ -1214,6 +1918,7 @@ def null_replicates(
         seed=int(seed),
         note=_UNSIMULATED_ROWS if refused or not split.complete else None,
         log_levels=log_levels,
+        transforms=scores.occurrences,
     )
 
 
@@ -1253,11 +1958,14 @@ def check_report_payload(
     compares_edit: bool,
     edited: dict[str, Any],
     original: dict[str, Any] | None,
+    inputs: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """The ``/report`` payload of ``report``: the edited model's body and the fitted one's.
 
     ``split`` is ``None`` for a session with no rows to read, whose bodies are unavailable; its
     ``rows_id`` names the rows (``EvaluationDataset.rows_id``), which the page's zoom is kept on.
+    A check of ``INPUT_CHECKS`` names the ``inputs`` it read, so the page files the reply under
+    its graph.
     """
     split = (
         None
@@ -1269,8 +1977,10 @@ def check_report_payload(
             "rows_id": dataset.rows_id,
         }
     )
+    named = {} if inputs is None else {"inputs": list(inputs)}
     return {
         "report": report,
+        **named,
         "available": edited["available"],
         "reason": edited["reason"],
         "split": split,
@@ -1285,13 +1995,21 @@ __all__ = [
     "CHECK_DRAWS",
     "CHECK_REPORTS",
     "CHECK_SEED",
+    "INPUT_CHECKS",
+    "MAP_BINS",
+    "MAP_MAX_CELLS",
     "PIT_BINS",
     "QQ_DISPLAY_POINTS",
     "QUANTILE_GRID",
+    "RESIDUAL_BINS",
+    "WORM_DISPLAY_POINTS",
+    "WORM_GROUPS",
+    "WORM_MAX_PANELS",
     "CheckUnavailable",
     "NullReplicates",
     "SimulationCancelled",
     "check_body",
+    "check_input_kinds",
     "check_inputs",
     "check_report_payload",
     "null_replicates",

@@ -1,12 +1,17 @@
 // @ts-check
-import { EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState } from "../api/contracts.js";
+import {
+  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isAddedGraphKey
+} from "../api/contracts.js";
+import { holdsGraph, initialGraphView } from "./graph_choice.js";
 import { defineMachine } from "./machine.js";
 import { createRiskProfiles } from "./risk.js";
-import { selectActiveTermName } from "./selectors.js";
+import { evidenceAt, selectActiveTermName } from "./selectors.js";
 
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../api/contracts.js').EvidencePanel} EvidencePanel */
+/** @typedef {import('../api/contracts.js').EvidenceKey} EvidenceKey */
+/** @typedef {import('../api/contracts.js').AddedGraphKey} AddedGraphKey */
 /** @typedef {import('../api/contracts.js').EvidenceState} EvidenceState */
 /** @typedef {import('../api/contracts.js').EvidenceStatus} EvidenceStatus */
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
@@ -39,13 +44,15 @@ export function createInitialEditorState(snapshot = null) {
       inspectorOpen: true,
       preview: null,
       selectionAnchor: null,
-      selectionSpan: null
+      selectionSpan: null,
+      ...initialGraphView()
     },
     request: {
       mutation: { status: "idle", operation: null, error: null },
       evidence: /** @type {Record<EvidencePanel, EvidenceState>} */ (Object.fromEntries(
         EVIDENCE_PANELS.map((panel) => [panel, createEmptyEvidenceState()])
       )),
+      graphEvidence: {},
       recovery: null,
       nextSequence: 1
     }
@@ -228,15 +235,22 @@ function clearRemotePreviews(state) {
 /** @param {EditorState} state @param {number} revision */
 function invalidatePriorEvidence(state, revision) {
   const evidence = { ...state.request.evidence };
+  const graphEvidence = { ...state.request.graphEvidence };
   let changed = false;
   for (const panel of EVIDENCE_PANELS) {
     const current = evidence[panel];
     evidence[panel] = moveEvidence(current, { type: "lapse", revision }, state.remote.snapshot);
     changed ||= evidence[panel] !== current;
   }
+  for (const key of /** @type {AddedGraphKey[]} */ (Object.keys(graphEvidence))) {
+    const current = /** @type {EvidenceState} */ (graphEvidence[key]);
+    graphEvidence[key] = moveEvidence(current, { type: "lapse", revision }, state.remote.snapshot);
+    changed ||= graphEvidence[key] !== current;
+  }
   if (!changed) return state.request;
-  return { ...state.request, evidence };
+  return { ...state.request, evidence, graphEvidence };
 }
+
 
 /**
  * Whether two snapshots wait for different changes. Undo and Redo of a
@@ -531,25 +545,25 @@ export function moveEvidence(evidence, event, snapshot) {
 }
 
 /**
- * @param {EditorState} state @param {EvidencePanel} panel @param {EvidenceEvent} event
+ * Move one panel's evidence, or an added graph's, which is made on its first ask; an added
+ * graph the choice no longer holds takes no move (state/graph_choice.js drops its evidence).
+ * @param {EditorState} state @param {EvidenceKey} panel @param {EvidenceEvent} event
  * @returns {EditorState} `state` itself where the panel does not move
  */
 function movePanel(state, panel, event) {
-  const current = state.request.evidence[panel];
+  const current = evidenceAt(state, panel);
   const next = moveEvidence(current, event, state.remote.snapshot);
   if (next === current) return state;
-  return {
-    ...state,
-    request: {
-      ...state.request,
-      evidence: { ...state.request.evidence, [panel]: next }
-    }
-  };
+  if (!isAddedGraphKey(panel)) {
+    return { ...state, request: { ...state.request, evidence: { ...state.request.evidence, [panel]: next } } };
+  }
+  if (!holdsGraph(state.view.graphChoice, panel)) return state;
+  return { ...state, request: { ...state.request, graphEvidence: { ...state.request.graphEvidence, [panel]: next } } };
 }
 
 /**
  * @param {EditorState} state
- * @param {EvidencePanel} panel
+ * @param {EvidenceKey} panel
  * @param {number} revision
  * @param {number} sequence
  * @param {{path:string, payload:Record<string, unknown>}} retry
@@ -561,7 +575,7 @@ export function beginEvidence(state, panel, revision, sequence, retry, inForce =
 
 /**
  * @param {EditorState} state
- * @param {EvidencePanel} panel
+ * @param {EvidenceKey} panel
  * @param {number} revision the revision the request was made at
  * @param {number} sequence
  * @param {unknown} payload
@@ -573,7 +587,7 @@ export function completeEvidence(state, panel, revision, sequence, payload, inFo
 
 /**
  * @param {EditorState} state
- * @param {EvidencePanel} panel
+ * @param {EvidenceKey} panel
  * @param {number} revision the revision the request was made at
  * @param {number} sequence
  * @param {unknown} error
@@ -585,7 +599,7 @@ export function failEvidence(state, panel, revision, sequence, error) {
 /**
  * End the request `sequence`, which the check lane gave away, with nothing failed: the panel
  * holds what it held, and is asked again once shown.
- * @param {EditorState} state @param {EvidencePanel} panel
+ * @param {EditorState} state @param {EvidenceKey} panel
  * @param {number} revision the revision the request was made at @param {number} sequence
  */
 export function deferEvidence(state, panel, revision, sequence) {

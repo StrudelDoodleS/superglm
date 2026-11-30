@@ -161,6 +161,7 @@ def create_editor_app(widget: Any) -> FastAPI:
         return _guarded_json(
             lambda: widget._report(
                 str(payload.get("report", "validation")),
+                inputs=_optional_texts(payload.get("inputs"), "inputs"),
                 model_revision=_optional_int(payload.get("model_revision"), "model_revision"),
                 request_sequence=_optional_int(payload.get("request_sequence"), "request_sequence"),
                 in_force=_optional_text(payload.get("in_force"), "in_force"),
@@ -514,6 +515,14 @@ def _optional_text(value: Any, name: str) -> str | None:
         return None
     if not isinstance(value, str):
         raise EditorValueError(f"{name} must be text.")
+    return value
+
+
+def _optional_texts(value: Any, name: str) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise EditorValueError(f"{name} must be a list of text.")
     return value
 
 

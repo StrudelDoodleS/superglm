@@ -2,8 +2,8 @@
 
 Run ``uv run python -m tests.editor.assess_table`` to print one Markdown row per
 model: the top bar, the Assess list, the overview cards, the check groups and the
-check cards with their value, note and flag, each report's heading, and where
-Open in new window is offered. It reads whatever page the head
+check cards with their value, note and flag, the graphs "+" offers, each report's
+heading, and where Open in new window is offered. It reads whatever page the head
 serves, so on a page without Assess the Assess columns read "—".
 
 The session builders and the ``open_report`` / ``wait_for_report`` /
@@ -28,7 +28,16 @@ from superglm.editor import EditorSession
 
 MISSING = "—"
 REPORTS = ("validation", "cv", "final", "diagnose")
-COLUMNS = ("top bar", "list", "cards", "check groups", "check cards", "reports", "new window")
+COLUMNS = (
+    "top bar",
+    "list",
+    "cards",
+    "check groups",
+    "check cards",
+    "add",
+    "reports",
+    "new window",
+)
 REPORTS_GROUP = "Reports"
 CHECK_PREFIX = "check_"
 _STATUS_CHARS = 60
@@ -209,16 +218,18 @@ def _list_groups(root) -> list[tuple[str, list[str]]] | None:
     """The list as shown: (heading, entries) per group, the Overview under ""; None without a list."""
     if not _present(root, "#assessList"):
         return None
-    # A shown heading starts a group.
+    # A shown heading starts a group, and so does the untitled one that holds Add a graph.
     # Entries and headings the page does not show (display, visibility, ``hidden``, a hidden
     # ancestor: no box) are skipped, and so is a heading that shows no text.
     groups: list[tuple[str, list[str]]] = [("", [])]
     for item in root.locator(
-        "#assessList .assess-group-title, #assessList [data-assess-entry]"
+        "#assessList .assess-group-title, #assessList .assess-add, #assessList [data-assess-entry]"
     ).all():
         if not item.is_visible():
             continue
-        if item.get_attribute("data-assess-entry") is not None:
+        if "assess-add" in (item.get_attribute("class") or "").split():
+            groups.append(("", []))
+        elif item.get_attribute("data-assess-entry") is not None:
             groups[-1][1].append(_label(item))
         elif heading := _text(item):
             groups.append((heading, []))
@@ -315,6 +326,25 @@ def _read_check_cards(cards) -> str:
     return "; ".join(read) or "None"
 
 
+def _read_add(root) -> str:
+    """The choice "+" opens: each graph and its status, "None" with no "+", closed again."""
+    if not _present(root, "#assessOverview"):
+        return MISSING
+    plus = root.locator("#assessCards [data-plus]")
+    if plus.count() == 0:
+        return "None"
+    plus.click()
+    picker = root.locator("#graphPicker")
+    picker.wait_for(state="visible")
+    rows = [
+        f"{_text(row.locator('.graph-name'))}: {_text(row.locator('.graph-status'))}"
+        for row in picker.locator(".graph-row").all()
+    ]
+    picker.locator('[data-picker="close"]').click()
+    picker.wait_for(state="hidden")
+    return "; ".join(rows)
+
+
 def _window_button_shown(root) -> bool:
     return root.locator("[data-assess-window]:visible").count() > 0
 
@@ -338,6 +368,7 @@ def read_page(page_or_frame) -> dict[str, str]:
         "cards": _read_cards(shown_cards),
         "check groups": _read_check_groups(groups),
         "check cards": _read_check_cards(shown_cards),
+        "add": _read_add(root),
     }
     has_window_button = _present(root, "[data-assess-window]")
     window_shown = []
@@ -441,6 +472,7 @@ def _table(rows: list[tuple[str, dict[str, str] | str]]) -> str:
         "Overview cards",
         "Check groups",
         "Check cards: value / note / flag",
+        "Add a graph",
         "Each report",
         "New window",
     ]

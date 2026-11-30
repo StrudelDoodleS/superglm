@@ -336,6 +336,35 @@ def test_a_fitted_law_the_family_refuses_on_the_rows_is_a_reason(monkeypatch):
     assert check_body("check_ae", lss, held, inputs=["x"])["reason"] == checks._NO_FINITE_MEAN
 
 
+def test_a_mean_the_family_refuses_leaves_residuals_by_input_its_input_panels(monkeypatch):
+    """A Mean past float64's range, which Lomax refuses at scale ``exp(709.5)`` and shape 1.1
+    where its parameters and residuals are finite, forced here: residuals by input drops the
+    predicted Mean's panel and keeps the input's bins and moments, as it reads them without the
+    refusal (its band may move, as it is read over fewer cells). Mutation check: without the
+    catch the refusal escapes the body."""
+    family = families.GammaLS()
+    rng = np.random.default_rng(SEED)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, N_FIT + N_HELD)})
+    y = _responses("GammaLS", rng)
+    lss = SuperLSS(family, family.mean("x"), family.scale()).fit(X.iloc[:N_FIT], y[:N_FIT])
+    held = EvaluationDataset(
+        name="validation", label="Validation", X=X.iloc[N_FIT:].reset_index(drop=True), y=y[N_FIT:]
+    )
+    reads = check_body("check_residuals", lss, held, inputs=["x"])
+    assert [panel["name"] for panel in reads["panels"]] == ["predicted Mean", "x"]
+
+    def refusing(self, *args, **kwargs):
+        raise UnrepresentableLawError("finite mean is unresolved in the numerical range")
+
+    monkeypatch.setattr(type(family), "default_prediction", refusing)
+    body = check_body("check_residuals", lss, held, inputs=["x"])
+    assert body["available"]
+    fields = ("name", "edges", "levels", "n", "mean", "sd", "skew")
+    assert [{key: panel[key] for key in fields} for panel in body["panels"]] == [
+        {key: reads["panels"][1][key] for key in fields}
+    ]
+
+
 @pytest.mark.parametrize(
     ("make", "read", "theta", "own", "message"),
     [

@@ -651,26 +651,48 @@ def plotly_binned(payload: Any) -> go.Figure:
     return _finalise(fig, rows=2, cols=2, title=f"Binned residual check on {payload.covariate}")
 
 
+def _grid_axis(edges: Any, levels: Sequence[str] | None) -> tuple[np.ndarray, list[str] | None]:
+    """A grid axis's cell coordinates, and its levels' labels where it is read by level. A level's
+    coordinate is its place, so levels that print alike, such as ``1`` and ``"1"``, keep a cell
+    each, and its label is the axis's tick text."""
+    if levels is None:
+        return _centers(edges), None
+    return np.arange(len(levels), dtype=np.float64), [str(level) for level in levels]
+
+
 def plotly_binned_2d(payload: Any) -> go.Figure:
     """The signed mean residual over a grid of two covariates, centred at zero."""
     mean = np.asarray(payload.mean, dtype=np.float64)
     count = np.asarray(payload.count, dtype=np.float64)
+    x, x_labels = _grid_axis(payload.x_edges, payload.x_levels)
+    y, y_labels = _grid_axis(payload.y_edges, payload.y_levels)
+    # Each cell's count, and its levels' labels where an axis is read by level, for the hover.
+    customdata = np.empty((len(y), len(x), 3), dtype=object)
+    customdata[..., 0] = count.T
+    customdata[..., 1] = np.asarray(x_labels or [""] * len(x), dtype=object)[None, :]
+    customdata[..., 2] = np.asarray(y_labels or [""] * len(y), dtype=object)[:, None]
+    x_hover = "%{x:.4g}" if x_labels is None else "%{customdata[1]}"
+    y_hover = "%{y:.4g}" if y_labels is None else "%{customdata[2]}"
     fig = go.Figure(
         go.Heatmap(
-            x=_centers(payload.x_edges),
-            y=_centers(payload.y_edges),
+            x=x,
+            y=y,
             z=mean.T,
-            customdata=count.T,
+            customdata=customdata,
             zmid=0.0,
             colorscale=_DIVERGING_SCALE,
             colorbar=dict(title=dict(text="mean", font=dict(size=LABEL_PT)), thickness=12),
             hovertemplate=(
-                f"{payload.covariates[0]} %{{x:.4g}}<br>{payload.covariates[1]} %{{y:.4g}}"
-                "<br>mean %{z:.4f}<br>n = %{customdata:,.0f}<extra></extra>"
+                f"{payload.covariates[0]} {x_hover}<br>{payload.covariates[1]} {y_hover}"
+                "<br>mean %{z:.4f}<br>n = %{customdata[0]:,.0f}<extra></extra>"
             ),
         )
     )
     _axis_titles(fig, x=payload.covariates[0], y=payload.covariates[1])
+    if x_labels is not None:
+        _categorical_ticks(fig, x, x_labels)
+    if y_labels is not None:
+        fig.update_yaxes(tickmode="array", tickvals=y, ticktext=y_labels)
     return _finalise(
         fig,
         title=f"Mean residual over {payload.covariates[0]} and {payload.covariates[1]}",

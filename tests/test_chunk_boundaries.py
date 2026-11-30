@@ -603,8 +603,20 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/solver/chunks.py::iter_row_chunks": (
         "test_declared_scalar_vertical_slice.py::test_fixed_penalty_independent_objective_chunk_replay_and_offsets"
     ),
+    "editor/checks.py::_map_body.largest": (
+        "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
+    ),
+    "editor/checks.py::_q_largest": (
+        "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
+    ),
     "editor/checks.py::_replicates": (
         "test_editor_checks.py::test_a_split_beyond_the_occurrence_cap_draws_the_sample_the_checks_read"
+    ),
+    "editor/checks.py::_residual_statistics": (
+        "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
+    ),
+    "editor/checks.py::_worm_known_level": (
+        "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
     ),
     "features/_spline_runtime.py::score": (
         "test_chunk_boundaries.py::test_a_reml_fit_reads_the_same_across_chunk_boundaries"

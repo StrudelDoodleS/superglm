@@ -5,13 +5,19 @@
  * the overview and the large view share it, and so does the large view with its hover readout.
  */
 
-import { checkScene, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
+import { BAND_TEXT, checkScene, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
+import { parseGraphKey } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { defineMachine } from "../state/machine.js";
 
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
+/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
+/** @typedef {import('../api/contracts.js').ResidualsStats} ResidualsStats */
+/** @typedef {import('../api/contracts.js').ResidualMapStats} ResidualMapStats */
+/** @typedef {import('../api/contracts.js').WormStats} WormStats */
 /** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
 /** @typedef {import('../api/contracts.js').CheckBody} CheckBody */
 /** @typedef {import('../api/contracts.js').EvidenceStatus} EvidenceStatus */
@@ -24,10 +30,10 @@ import { defineMachine } from "../state/machine.js";
 /** @typedef {import('../chart/check_plots.js').SceneOptions} SceneOptions */
 /**
  * The large view's nodes: its heading, the Help icon beside it, the split line, the legend
- * chips, the frame the plot is drawn in, and the polite live region that says the point the keys
- * stepped to.
+ * chips, the frame the plot is drawn in, the band's chip under it, and the polite live region
+ * that says the point the keys stepped to.
  * @typedef {{title:HTMLElement, help:HTMLElement, split:HTMLElement, legend:HTMLElement,
- *   frame:HTMLElement, live?:HTMLElement|null}} CheckNodes
+ *   frame:HTMLElement, band?:HTMLElement|null, live?:HTMLElement|null}} CheckNodes
  */
 /** @typedef {{value: string, note: string, flagged: boolean}} CheckFace */
 /**
@@ -75,9 +81,15 @@ function answered(payload) {
   return payload?.available && payload.models.edited.available ? payload.models.edited : null;
 }
 
+/** The name of each moment of Residuals by input, as its card's note gives it. */
+const MOMENT_NAMES = Object.freeze({ mean: "Mean", sd: "SD", skew: "Skewness" });
+
+/** @param {unknown} value a z @param {number} digits its decimals */
+const zText = (value, digits) => (typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : MISSING);
+
 /**
  * The number and figure of an answered check.
- * @param {CheckReport} report @param {CheckPayload} payload @param {CheckBody} body
+ * @param {GraphKind} report @param {CheckPayload} payload @param {CheckBody} body
  * @returns {{value: string, note: string}}
  */
 function answeredFace(report, payload, body) {
@@ -111,13 +123,38 @@ function answeredFace(report, payload, body) {
         note: `99th percentile exceeded by ${shareText(at < 0 ? null : share[at])}`,
       };
     }
+    case "check_residuals": {
+      const { panels, worst } = /** @type {CheckBody & ResidualsStats} */ (body);
+      // The bins read for the worst moment: a bin too small for its SD or skewness has no band.
+      const bins = worst ? panels.reduce((total, panel) => total + panel.n.filter((_, i) => momentBand(panel, worst, i) !== null).length, 0) : 0;
+      const off = worst ? panels.reduce((total, panel) => total + panel.outside[worst].length, 0) : 0;
+      return {
+        value: `${outside} of ${cells} cells outside the band`,
+        note: worst && off > 0 ? `${MOMENT_NAMES[worst]} off in ${countText(off)} of ${countText(bins)} bins` : "No bin outside its band",
+      };
+    }
+    case "check_residual_map": {
+      const { z, z_band: band } = /** @type {CheckBody & ResidualMapStats} */ (body);
+      const largest = z.flat().reduce((/** @type {number} */ most, v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(most, Math.abs(v)) : most), 0);
+      return { value: `${outside} of ${cells} cells outside the band`, note: `Largest |z| ${zText(largest, 1)} against ${zText(band, 2)}` };
+    }
+    case "check_worm": {
+      const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
+      // The table holds a row per panel, in order, then the overall row.
+      const groups = panels.length;
+      const flagged = rows.slice(0, groups).filter((row) => row.flagged).length;
+      return {
+        value: `${outside} of ${cells} points outside the band`,
+        note: `Q-statistics outside in ${countText(flagged)} of ${countText(groups)} groups`,
+      };
+    }
   }
 }
 
 /**
  * A check's card face: what left its band, one figure, and whether to flag it. A check with no
  * answer for this model says why, and one not yet answered that it is loading or failed.
- * @param {CheckReport} report @param {CheckPayload|null} payload @param {EvidenceStatus} status
+ * @param {GraphKind} report @param {CheckPayload|null} payload @param {EvidenceStatus} status
  * @returns {CheckFace}
  */
 export function checkFace(report, payload, status) {
@@ -141,8 +178,14 @@ export function checkPayload(evidence) {
 }
 
 /**
+ * The kind of graph a key draws.
+ * @param {GraphKey} key @returns {GraphKind}
+ */
+export const kindOf = (key) => /** @type {{kind: GraphKind}} */ (parseGraphKey(key)).kind;
+
+/**
  * A card's thumbnail: the check's scene at the card's size, an empty plot until it is answered.
- * @param {CheckReport} report @param {CheckPayload|null} payload @param {SceneOptions} options
+ * @param {GraphKind} report @param {CheckPayload|null} payload @param {SceneOptions} options
  * @returns {string}
  */
 export function checkThumbnail(report, payload, options) {
@@ -151,12 +194,17 @@ export function checkThumbnail(report, payload, options) {
 }
 
 /**
- * The offered checks whose model as edited left its band, in the order given.
- * @param {Readonly<Record<CheckReport, EvidenceState>>} evidence @param {readonly CheckReport[]} offered
- * @returns {CheckReport[]}
+ * The offered checks whose model as edited left its band, in the order given; `evidence` holds
+ * each one's, by its key.
+ * @template {string} Key
+ * @param {Readonly<Partial<Record<Key, EvidenceState>>>} evidence @param {readonly Key[]} offered
+ * @returns {Key[]}
  */
 export function flaggedChecks(evidence, offered) {
-  return offered.filter((name) => Boolean(answered(checkPayload(evidence[name]))?.flagged));
+  return offered.filter((name) => {
+    const held = evidence[name];
+    return held !== undefined && Boolean(answered(checkPayload(held))?.flagged);
+  });
 }
 
 /**
@@ -176,6 +224,9 @@ export function differsFromFit(snapshot) {
  */
 const comparable = (payload) => Boolean(payload?.compares_edit && answered(payload) && payload.models.original?.available);
 
+/** @type {Readonly<EvidenceState>} */
+const NOT_ASKED = Object.freeze({ status: "idle", revision: null, inForce: null, sequence: 0, payload: null, error: null, retry: null });
+
 /**
  * Whether a check's evidence is still to be answered: never asked, being asked, or lapsed with
  * nothing failed, which the page asks again.
@@ -188,17 +239,20 @@ const stillAsked = ({ status, error }) => status === "idle" || status === "updat
  * (`COMPARE_CONTROL`): ready while the model in force differs from the fit and an offered check
  * draws the fit beside it, and on when the analyst turned it on while ready. A payload kept from
  * an edit since undone draws no fit. The on/off preference is the store's alone.
- * @param {Readonly<Record<CheckReport, EvidenceState>>} evidence @param {readonly CheckReport[]} offered
+ * @template {string} Key
+ * @param {Readonly<Partial<Record<Key, EvidenceState>>>} evidence @param {readonly Key[]} offered
  * @param {boolean} compareOriginal @param {EditorSnapshot|null} snapshot
  * @returns {CompareSwitch}
  */
 export function compareSwitch(evidence, offered, compareOriginal, snapshot) {
+  /** @param {Key} name @returns {EvidenceState} an added graph not yet asked has none */
+  const of = (name) => evidence[name] ?? NOT_ASKED;
   /** @type {CompareState} */
   let state = "comparisonUnavailable";
   if (offered.length === 0) state = "hidden";
   else if (!differsFromFit(snapshot)) state = "asFitted";
-  else if (offered.some((name) => comparable(checkPayload(evidence[name])))) state = "ready";
-  else if (offered.some((name) => stillAsked(evidence[name]))) state = "waitingForComparison";
+  else if (offered.some((name) => comparable(checkPayload(of(name))))) state = "ready";
+  else if (offered.some((name) => stillAsked(of(name)))) state = "waitingForComparison";
   return { state, ...COMPARE_CONTROL[state], checked: state === "ready" && compareOriginal };
 }
 
@@ -246,6 +300,25 @@ const READOUT_ASCENT = 10;
 /** @type {Readonly<Record<string, number>>} */
 const KEY_STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 
+// The band chip's markup as last written, so a redraw keeps its element, its focus and its popover.
+/** @type {WeakMap<Element, string>} */
+const BAND_WRITTEN = new WeakMap();
+
+/**
+ * The band's chip under a plot drawn large, whose Help is the band's: "95% band", and for Actual
+ * over expected, whose band is one interval per group, "95% intervals". Hidden with no plot.
+ * @param {HTMLElement} node @param {GraphKind} kind @param {boolean} shown
+ */
+export function renderBandKey(node, kind, shown) {
+  node.hidden = !shown;
+  const text = kind === "check_ae" ? "95% intervals" : BAND_TEXT;
+  const markup = `<span class="check-chip" tabindex="0" data-help-control="band">`
+    + `<span class="check-swatch check-swatch-band" aria-hidden="true"></span>${text}</span>`;
+  if (BAND_WRITTEN.get(node) === markup) return;
+  node.innerHTML = markup;
+  BAND_WRITTEN.set(node, markup);
+}
+
 /** @param {CheckBody|null|undefined} body @returns {string|null} its fallback sentence, if it has one */
 const levelNote = (body) => (body?.available && typeof body.level_note === "string" && body.level_note ? body.level_note : null);
 
@@ -281,17 +354,18 @@ export function splitLine(payload, fitDrawn) {
  * drawn beside the edit, and the plot at `width` by `height` (a taller A/E grows past it, and the
  * frame scrolls), at `domain` when it is zoomed. A check with no answer for this model says why in
  * the frame. The svg is written once per call.
- * @param {CheckNodes} nodes @param {CheckReport} report @param {CheckPayload|null} payload
+ * @param {CheckNodes} nodes @param {GraphKey} report @param {CheckPayload|null} payload
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
  */
 export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, width, height }) {
   const label = assessEntry(report)?.label ?? "";
-  nodes.title.textContent = label;
-  nodes.help.dataset.helpCheck = report;
-  nodes.help.setAttribute("aria-label", `About the ${label}`);
+  const kind = kindOf(report);
+  if (nodes.title.textContent !== label) nodes.title.textContent = label;
+  nodes.help.dataset.helpCheck = kind;
+  nodes.help.setAttribute("aria-label", `About the ${assessEntry(kind)?.label ?? label}`);
   const scene = payload === null || answered(payload) === null ? null
-    : checkScene(report, payload, { width, height }, { compare, highlight, domain });
+    : checkScene(kind, payload, { width, height }, { compare, highlight, domain });
   // As the legend does, the split line counts the fit when the scene has a fitted series to draw:
   // compared, available and drawable on the whole plot, so a zoom never changes either.
   const fitDrawn = scene?.fitted === true;
@@ -304,6 +378,7 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
     SPLIT_WRITTEN.set(nodes.split, split);
   }
   const { frame } = nodes;
+  if (nodes.band) renderBandKey(nodes.band, kind, scene !== null);
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
     nodes.legend.hidden = true;
@@ -327,13 +402,14 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
  * Draw the plot renderCheckView drew again at another domain, and nothing else: a zoom's
  * redraw, which leaves the heading, split line, legend and switches as they are. They read
  * `Scene.fitted`, which a domain does not change. The svg on screen is written in place; its
- * readout is the hover's to place on the new scene.
- * @param {HTMLElement} frame @param {CheckReport} report @param {CheckPayload} payload
+ * readout is the hover's to place on the new scene. With `label` false, the band's label is
+ * taken off the plot.
+ * @param {HTMLElement} frame @param {GraphKey} report @param {CheckPayload} payload
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
  */
-export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, width, height }) {
-  const scene = checkScene(report, payload, { width, height }, { compare, highlight, domain });
+export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, width, height }) {
+  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label });
   frame.dataset.zoomed = String(domain !== null);
   const svg = frame.querySelector("svg");
   if (!svg) {

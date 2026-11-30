@@ -309,23 +309,256 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A check drawn large: the header as a report's, then the plot. The frame scrolls a scene
-   taller than itself (A/E with many inputs), and keeps its scrollbar's room so a redraw at
-   its width does not change that width. */
+/* A check drawn large: the header as a report's, then the plot with the band's chip under it,
+   and the reading guide beside both when it is open. The frame scrolls a scene taller than
+   itself (A/E with many inputs), and keeps its scrollbar's room so a redraw at its width does
+   not change that width. */
 .check-panel {
   min-height: 0;
   overflow: hidden;
   padding: 2px 4px 4px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  column-gap: 12px;
+}
+
+.check-panel > .check-header {
+  grid-column: 1 / -1;
+}
+
+.check-panel > .check-frame {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.check-band-key {
+  grid-column: 1;
+  grid-row: 3;
+  padding-top: 4px;
+}
+
+.check-band-key .check-chip {
+  cursor: help;
+}
+
+.check-swatch-band {
+  border-radius: var(--radius-sm);
+  background: var(--blue-band);
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent);
+}
+
+/* The band's direct label on a plot: a box on the surface with the band's own stroke. Hovered
+   or focused, it shows the band's Help. */
+.check-band-label {
+  cursor: help;
+  outline: none;
+}
+
+.check-band-label-box {
+  fill: var(--surface);
+  stroke: color-mix(in srgb, var(--blue) 45%, transparent);
+  stroke-width: 1;
+}
+
+.check-band-label:focus-visible .check-band-label-box {
+  stroke: var(--focus);
+  stroke-width: 2;
+}
+
+.check-band-label-text {
+  fill: var(--blue);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+/* Reading guide: its button in the header reads pressed while the guide is open. */
+.check-guide-button .toolbar-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.check-guide-button[aria-pressed="true"],
+.check-guide-button[aria-pressed="true"]:hover {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+/* The guide beside the plot, opened only from its button or a check's Help link
+   (views/reading_guide.js); its body scrolls on its own. */
+.reading-guide {
+  grid-column: 2;
+  grid-row: 2 / span 2;
+  width: min(372px, 40vw);
+  min-height: 0;
+  display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.reading-guide[hidden] {
+  display: none;
+}
+
+.reading-guide-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.reading-guide-head h3 {
+  margin: 0;
+  font-size: var(--font-size-md);
+  outline: none;
+}
+
+.reading-guide-for {
+  flex: 1;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.reading-guide-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 14px 16px;
+  font-size: var(--font-size-sm);
+}
+
+.reading-guide-body h4 {
+  margin: 14px 0 6px;
+  font-size: var(--font-size-sm);
+}
+
+.reading-guide-body ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.reading-guide-body li + li {
+  margin-top: 4px;
+}
+
+.guide-shape {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.guide-shape p {
+  margin: 0;
+}
+
+.guide-shape-name {
+  font-weight: 600;
+}
+
+.guide-shape-try,
+.guide-sources {
+  color: var(--muted);
+}
+
+.guide-sources p {
+  margin: 3px 0;
+}
+
+.guide-sketch {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.guide-sketch-axis {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.guide-sketch-chord {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 1.5 2.5;
+}
+
+.guide-sketch .check-edited,
+.guide-lineup-panel .check-edited {
+  stroke-width: 0.9;
+}
+
+.guide-lineup {
+  margin-top: 10px;
+}
+
+.guide-lineup-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.guide-lineup-panel {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.guide-lineup-panel figcaption {
+  padding: 1px 4px 0;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.guide-lineup-panel svg {
+  display: block;
+}
+
+.guide-lineup-panel.is-revealed {
+  box-shadow: 0 0 0 2px var(--blue);
+}
+
+.guide-lineup-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.guide-lineup-answer {
+  font-weight: 600;
+}
+
+/* A check's Help entry in the Help pane ends with its Reading guide link. */
+.help-guide-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .check-panel[hidden] {
   display: none;
 }
 
+/* A graph's header: where its tools do not fit beside the title, they take a line of their own. */
 .check-header {
   max-width: none;
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 
 .check-heading {
@@ -492,14 +725,23 @@
   stroke-width: 2;
 }
 
-/* Compare with the fit: a switch with its name beside it, off and muted until there is an
-   edit to compare. */
+/* Each tool keeps its label on one line at its own width; tools that do not fit on the line wrap
+   to the next, at its end. */
 .assess-tools {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 
+.assess-tools > * {
+  flex: none;
+}
+
+/* Compare with the fit: a switch with its name beside it, off and muted until there is an
+   edit to compare. */
 .assess-compare,
 .assess-compare:hover,
 .assess-compare:active {
@@ -510,6 +752,7 @@
   background: transparent;
   color: var(--text);
   font-size: var(--font-size-sm);
+  white-space: nowrap;
 }
 
 .assess-compare:hover {
@@ -622,4 +865,341 @@
     padding-top: 6px;
     border-top: 1px solid var(--border);
   }
+}
+
+/* A graph's card holds its remove button beside the card's own, shown on hover or on focus
+   within; the "+" card is last, dashed, and solid while its choice is open. */
+.assess-card-slot {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.assess-card-slot .assess-card-title {
+  padding-right: 24px;
+}
+
+.assess-card-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.assess-card-remove .toolbar-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.assess-card-slot:hover .assess-card-remove,
+.assess-card-slot:focus-within .assess-card-remove {
+  display: grid;
+}
+
+.assess-plus-grid {
+  margin-top: 10px;
+}
+
+.assess-plus {
+  min-height: 120px;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  border: 1.5px dashed var(--border-strong);
+  background: transparent;
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.assess-plus .toolbar-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.assess-plus[aria-expanded="true"] {
+  border-style: solid;
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.assess-add {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.assess-add-row {
+  color: var(--blue);
+}
+
+/* The choice of graphs, in place below the cards: never over the page. */
+.graph-picker {
+  margin-top: 10px;
+  border: 1px solid var(--blue);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.graph-picker[hidden] {
+  display: none;
+}
+
+.graph-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--surface-subtle);
+}
+
+.graph-picker-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+}
+
+.graph-picker-col {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 10px 12px 12px;
+}
+
+.graph-picker-col + .graph-picker-col {
+  border-left: 1px solid var(--border);
+}
+
+.graph-col-head,
+.graph-group {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.graph-group {
+  margin: 8px 0 2px;
+  font-weight: 400;
+}
+
+.graph-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.graph-row:hover:not([aria-disabled="true"]) {
+  background: var(--surface-hover);
+}
+
+.graph-row[aria-pressed="true"] {
+  background: var(--blue-soft);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.graph-row[aria-disabled="true"] {
+  cursor: default;
+}
+
+.graph-sketch {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.graph-text {
+  display: grid;
+  min-width: 0;
+}
+
+.graph-name {
+  font-weight: 600;
+}
+
+.graph-line,
+.graph-status {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.graph-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.graph-status .toolbar-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.graph-status-add {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.graph-input-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.graph-input-list {
+  display: grid;
+  align-content: start;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.graph-input-head {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.graph-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.graph-input[aria-pressed="true"] {
+  background: var(--blue-soft);
+  font-weight: 600;
+}
+
+.graph-input-kind {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+
+.graph-preview {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  min-height: 1.3em;
+}
+
+.graph-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.graph-action {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.graph-action-primary {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.graph-action[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.graph-picker-foot {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* An added graph's inputs in its large view's header. */
+.check-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.check-inputs[hidden] {
+  display: none;
+}
+
+.check-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.check-input select {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* The residual map's diverging scale: pastel blue below zero, plum above, each step stroked in
+   its hue's dark edge; orange stays for the highlight's outline. */
+.check-map-zero {
+  fill: var(--surface-subtle);
+  stroke: var(--border);
+  stroke-width: 0.75;
+}
+
+.check-map-n1 { fill: var(--map-n1); }
+.check-map-n2 { fill: var(--map-n2); }
+.check-map-n3 { fill: var(--map-n3); }
+.check-map-n4 { fill: var(--map-n4); }
+.check-map-p1 { fill: var(--map-p1); }
+.check-map-p2 { fill: var(--map-p2); }
+.check-map-p3 { fill: var(--map-p3); }
+.check-map-p4 { fill: var(--map-p4); }
+
+:is(.check-map-n1, .check-map-n2, .check-map-n3, .check-map-n4) {
+  stroke: var(--map-n-edge);
+  stroke-width: 0.75;
+}
+
+:is(.check-map-p1, .check-map-p2, .check-map-p3, .check-map-p4) {
+  stroke: var(--map-p-edge);
+  stroke-width: 0.75;
+}
+
+.check-outside-cell {
+  fill: none;
+  stroke: var(--orange);
+  stroke-width: 2;
 }

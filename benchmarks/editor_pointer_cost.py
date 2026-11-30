@@ -26,7 +26,12 @@ renderer main thread's busy time, over its gestures:
   before the next, as ms per step; then, zoomed in, panning it with a 60-move drag, as
   ms per move (a page with no check zoom reads "—");
 - switching Validation and Cross-validation 20 times after each has been visited
-  once, as ms per switch, with the ``/report`` requests those switches send.
+  once, as ms per switch, with the ``/report`` requests those switches send;
+- hovering across Residuals by input, 120 moves (a page without it reads "—");
+- hovering across a residual map of the first two inputs, added from "+", 120 moves
+  (a page or model that cannot add one reads "—");
+- opening the choice of graphs with "+" and closing it with Escape 20 times, as ms
+  per open or close (a page with no "+" reads "—").
 
 For each CPU rate, the runs go old, new, old again, ``--pairs`` times. The table
 gives the median old and new figures and the old-against-old drift, the median
@@ -74,6 +79,9 @@ SCENARIOS = (
     ("zoom_wheel", "Zoom a check plot (Q-Q), per wheel step", "ms/step"),
     ("zoom_pan", "Pan a zoomed check plot (Q-Q), per drag move", "ms/move"),
     ("switch", "Switch Validation ↔ Cross-validation", "ms/switch"),
+    ("residuals", "Hover across Residuals by input", "ms/move"),
+    ("map", "Hover across a residual map", "ms/move"),
+    ("choice", 'Open and close the choice of graphs ("+", Escape)', "ms/toggle"),
 )
 
 CHECK_PLOTS = ("check_qq", "check_ae")
@@ -282,6 +290,69 @@ def measure_zoom(page, cdp) -> tuple[float | None, float | None]:
     return wheel, pan
 
 
+def measure_residuals(page, cdp) -> float | None:
+    """ms per move over Residuals by input, where the page offers it."""
+    if page.locator('[data-assess-entry="check_residuals"]').count() == 0:
+        return None
+    open_check(page, "check_residuals")
+    cost = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    return cost
+
+
+def _open_overview(page) -> None:
+    if page.locator("#assessView").is_hidden():
+        page.locator("#assessTab").click()
+    page.locator('[data-assess-entry="assess"]').click()
+    page.locator("#assessOverview").wait_for(state="visible")
+
+
+def measure_map(page, cdp) -> float | None:
+    """ms per move over a residual map of the model's first two inputs, added from "+"."""
+    if page.locator("#assessTab").count() == 0:
+        return None
+    _open_overview(page)
+    plus = page.locator("#assessCards [data-plus]")
+    if plus.count() == 0:
+        return None
+    plus.click()
+    picker = page.locator("#graphPicker")
+    row = picker.locator('[data-pick-kind="check_residual_map"]')
+    if row.count() == 0 or row.get_attribute("aria-disabled") == "true":
+        page.keyboard.press("Escape")
+        return None
+    row.click()
+    for slot, index in ((0, 0), (1, 1)):
+        picker.locator(f'.graph-input[data-slot="{slot}"]').nth(index).click()
+    picker.locator('[data-picker="add"]').click()
+    page.keyboard.press("Escape")
+    entry = page.locator('#assessList [data-assess-entry^="check_residual_map:"]').first
+    open_check(page, entry.get_attribute("data-assess-entry"))
+    cost = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    return cost
+
+
+def measure_choice(page, cdp) -> float | None:
+    """ms per open or close of the choice of graphs, ``SWITCHES`` times each."""
+    if page.locator("#assessTab").count() == 0:
+        return None
+    _open_overview(page)
+    plus = page.locator("#assessCards [data-plus]")
+    if plus.count() == 0:
+        return None
+    picker = page.locator("#graphPicker")
+    settle(page)
+    before = task_seconds(cdp)
+    for _ in range(SWITCHES):
+        plus.click()
+        picker.wait_for(state="visible")
+        page.keyboard.press("Escape")
+        picker.wait_for(state="hidden")
+    settle(page)
+    return (task_seconds(cdp) - before) * 1000.0 / (2 * SWITCHES)
+
+
 def measure_switch(page, cdp) -> tuple[float, int]:
     """ms per switch, and the ``/report`` requests the switches sent."""
     for name in ("validation", "cv"):
@@ -382,6 +453,9 @@ def run_once(browser, urls: dict[str, str], rate: float) -> dict[str, float | in
     with throttled(page, rate) as cdp:
         check = measure_check(page, cdp)
         zoom_wheel, zoom_pan = measure_zoom(page, cdp)
+        residuals = measure_residuals(page, cdp)
+        added_map = measure_map(page, cdp)
+        choice = measure_choice(page, cdp)
     return {
         "drag": drag,
         "legend": legend,
@@ -390,6 +464,9 @@ def run_once(browser, urls: dict[str, str], rate: float) -> dict[str, float | in
         "zoom_wheel": zoom_wheel,
         "zoom_pan": zoom_pan,
         "switch": switch,
+        "residuals": residuals,
+        "map": added_map,
+        "choice": choice,
         "reports": reports,
         "drags": drags,
     }
@@ -424,7 +501,7 @@ def table(
         for rate, runs in results.items():
             old, new, again = runs["old"], runs["new"], runs["old again"]
             new_median = _median(new, key)
-            if unit == "ms/switch":
+            if unit in ("ms/switch", "ms/toggle"):
                 within = "n/a, one click"
             elif new_median is None:
                 within = MISSING

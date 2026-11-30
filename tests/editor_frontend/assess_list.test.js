@@ -34,7 +34,7 @@ test("the list hides checks the model does not offer and marks flagged ones", ()
   // A row neither hidden nor flagged keeps its own name.
   assert.match(markup, /data-assess-entry="validation"[^>]*data-flagged="false"[^>]*aria-label="Validation"/);
   const none = assessListMarkup("assess");
-  assert.equal((none.match(/ hidden/g) ?? []).length, 6);
+  assert.equal((none.match(/ hidden/g) ?? []).length, 8);
 });
 
 // The list on a minimal tree of its rows and groups, which records the row that took focus.
@@ -146,4 +146,77 @@ test("the list's tab stop table: every state and event, each move landing where 
       assert.equal(stop().length, 1);
     }
   }
+});
+
+test("given its groups, the list draws the graphs shown, added ones by name, and an Add a graph row at its foot", async () => {
+  const { assessGroups } = await import("../../src/superglm/editor/app/state/assess.js");
+  const { DEFAULT_GRAPH_CHOICE, chooseGraph } = await import("../../src/superglm/editor/app/state/graph_choice.js");
+  const long = "a_very_long_input_name_that_runs_on";
+  const choice = chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "add", kind: "check_residual_map", inputs: ["age", long] });
+  const groups = assessGroups(choice, ["check_qq", "check_residuals", "check_residual_map"], ["age", long]);
+  const markup = assessListMarkup("assess", { offered: ["check_qq", "check_residuals"], flagged: [], groups, addable: true });
+  // Only what is shown is drawn: no row is hidden, and a group with none shown is.
+  assert.doesNotMatch(markup, /data-assess-entry="[^"]*"[^>]* hidden/);
+  assert.match(markup, /data-assess-group="calibration" hidden/);
+  assert.doesNotMatch(markup, /data-assess-entry="check_pit"/);
+  assert.match(markup, /data-assess-group="residuals"[^]*data-assess-entry="check_residuals"[^]*data-assess-entry="check_residual_map:age\|a_very/);
+  // The row's label is cut at 40 characters with an ellipsis; its name and popover keep it whole.
+  assert.match(markup, />Residual map · age × a_very_long_input_…</);
+  assert.match(markup, new RegExp(`aria-label="Residual map · age × ${long}"`));
+  assert.ok(markup.endsWith('<span class="assess-row-label">Add a graph</span><span class="assess-flag" aria-hidden="true"></span></button></div>'));
+  assert.doesNotMatch(assessListMarkup("assess", { offered: [], flagged: [], groups, addable: false }), /Add a graph/);
+});
+
+test("an open graph that leaves the groups hands the tab stop to a row that is shown", async () => {
+  // Opened on the worm plot of region, the list then loses region by Undo or a refit: the view
+  // stays open with no row, so the Overview holds the stop, as it does for a check not offered,
+  // and a stop the arrows left on that row goes back there too. Mutation check: reading every
+  // entry as shown under the groups left every row at -1.
+  const { assessGroups } = await import("../../src/superglm/editor/app/state/assess.js");
+  const { DEFAULT_GRAPH_CHOICE, chooseGraph } = await import("../../src/superglm/editor/app/state/graph_choice.js");
+  globalThis.Element = ListNode;
+  globalThis.HTMLElement = ListNode;
+  const focused = [];
+  let rows = [];
+  let groups = [];
+  const listeners = new Map();
+  // A root whose markup is read back into its rows and groups, as a page's would be.
+  const root = {
+    set innerHTML(markup) {
+      groups = [];
+      rows = [];
+      for (const [, attrs, inner] of markup.matchAll(/<div class="assess-group[^"]*"([^>]*)>([^]*?)<\/div>/g)) {
+        const key = /data-assess-group="([^"]*)"/.exec(attrs)?.[1];
+        const own = [...inner.matchAll(/data-assess-entry="([^"]*)"/g)].map(([, id]) => Object.assign(new ListNode({ assessEntry: id }), { focusedRows: focused }));
+        if (key) groups.push(Object.assign(new ListNode({ assessGroup: key }), { children: own }));
+        rows.push(...own);
+      }
+      const overview = /^<button[^>]*data-assess-entry="([^"]*)"/.exec(markup)?.[1];
+      rows.unshift(Object.assign(new ListNode({ assessEntry: overview }), { focusedRows: focused }));
+    },
+    querySelectorAll: (selector) => (selector === "[data-assess-entry]" ? rows : selector === "[data-assess-group]" ? groups : []),
+    contains: (node) => rows.includes(node),
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const list = bindAssessList(root, { onOpen: () => {} });
+  const stop = () => rows.filter((each) => each.tabIndex === 0).map((each) => each.dataset.assessEntry);
+  const key = (id, name) => listeners.get("keydown")({ key: name, target: rows.find((each) => each.dataset.assessEntry === id), preventDefault() {} });
+  const choice = chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "add", kind: "check_worm", inputs: ["region"] });
+  const offered = ["check_qq", "check_worm"];
+  const withRegion = { offered, flagged: [], groups: assessGroups(choice, offered, ["region"]), addable: true };
+  const without = { ...withRegion, groups: assessGroups(choice, offered, []) };
+  const worm = withRegion.groups.flatMap((group) => group.entries).find((entry) => entry.id.startsWith("check_worm:")).id;
+  list.render(worm, withRegion);
+  assert.deepEqual(stop(), [worm]);
+  list.render(worm, without);
+  assert.ok(!rows.some((row) => row.dataset.assessEntry === worm));
+  assert.deepEqual(stop(), ["assess"]);
+  // A stop the arrows moved onto the worm's row goes back to the open entry once the row is gone.
+  list.render("check_qq", withRegion);
+  key("check_qq", "End");
+  key("add-graph", "ArrowUp");
+  assert.deepEqual(stop(), [worm]);
+  list.render("check_qq", without);
+  assert.deepEqual(stop(), ["check_qq"]);
 });

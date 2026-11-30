@@ -218,7 +218,7 @@ def test_the_overview_draws_a_thumbnail_and_the_payloads_number_for_each_check(c
         _open_overview(page)
         _wait_for_checks(page)
         titles = page.locator("#assessCards .assess-section-title").all_inner_texts()
-        assert titles == ["Reports", "Distribution", "Calibration"]
+        assert titles == ["Reports", "Distribution", "Calibration", "Residuals"]
         for name in CHECKS:
             card = page.locator(f'#assessCards [data-card="{name}"]')
             assert card.locator(".assess-card-title").inner_text() == LABELS[name]
@@ -382,7 +382,7 @@ def test_the_report_cards_keep_their_place_and_focus_while_the_checks_land(check
         cards = page.locator("#assessCards [data-card]").evaluate_all(
             "nodes => nodes.map((node) => node.dataset.card)"
         )
-        assert cards == ["validation", "cv", "final", "diagnose", *CHECKS]
+        assert cards == ["validation", "cv", "final", "diagnose", *CHECKS, "check_residuals"]
 
 
 def test_compare_is_off_and_says_why_until_there_is_an_edit(checks_page):
@@ -648,12 +648,18 @@ def test_the_icon_by_a_checks_title_shows_its_help_entry(checks_page):
         icon = page.locator("#checkHelp")
         assert icon.get_attribute("data-help-check") == "check_pit"
         assert icon.get_attribute("aria-label") == "About the PIT histogram"
+        # The Help pane's entry, without the Reading guide link that only the pane carries.
         entry = page.evaluate(
             """() => { const term = [...document.querySelectorAll("#helpPane dt")]
                 .find((dt) => dt.textContent === "PIT histogram");
-              return [term?.textContent, term?.nextElementSibling?.textContent]; }"""
+              const entry = term?.nextElementSibling?.cloneNode(true);
+              entry?.querySelector(".help-guide-link")?.remove();
+              return [term?.textContent, entry?.textContent.trimEnd()]; }"""
         )
         assert entry[1] and entry[1].startswith("Each observed value is placed")
+        assert entry[1].endswith(
+            "Reading guide shows each shape the plot can take and what it says about the model."
+        )
         asked = _report_requests(page)
         popover = page.locator("#uiPopover")
         heading = popover.locator("[data-popover-heading]")
@@ -716,7 +722,8 @@ def test_highlight_outside_the_band_colours_without_asking_python(checks_page):
         )
         switch.click()
         assert switch.get_attribute("aria-checked") == "true"
-        assert page.locator("#assessCards path.check-outside").count() == 3
+        # One path of marks outside per flagged card: the three checks and residuals by input.
+        assert page.locator("#assessCards path.check-outside").count() == 4
         assert faces() == before
         # One flag: the large view's switch reads it too.
         _open_check(page, "check_qq")

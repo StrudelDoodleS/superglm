@@ -16,6 +16,7 @@ import {
   OVERVIEW_ENTRY,
   OVERVIEW_REPORTS,
   assessEntry,
+  guideView,
   openableView,
   overviewReports,
   tabOf,
@@ -30,11 +31,11 @@ import { BANNED_WORDS, neutralCopy } from "./neutral_copy.js";
 
 test("every entry is a report the page can ask for, once, in list order", () => {
   const ids = ASSESS_GROUPS.flatMap((group) => group.entries.map((entry) => entry.id));
-  assert.deepEqual(ids, [...REPORT_VIEWS, "check_qq", "check_pit", "check_ae", "check_calibration"]);
+  assert.deepEqual(ids, [...REPORT_VIEWS, "check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals"]);
   assert.deepEqual([...ids].sort(), [...REPORT_NAMES].sort());
   assert.deepEqual(ASSESS_GROUPS.flatMap((g) => g.entries.map((e) => e.label)),
     ["Validation", "Cross-validation", "Final fit", "Smoothing search",
-      "Q-Q plot", "PIT histogram", "Actual over expected", "Quantile calibration"]);
+      "Q-Q plot", "PIT histogram", "Actual over expected", "Quantile calibration", "Residuals by input"]);
   for (const entry of [OVERVIEW_ENTRY, ...ASSESS_GROUPS.flatMap((g) => g.entries)]) {
     assert.match(entry.icon, /^M/); assert.ok(entry.hint.endsWith("."));
   }
@@ -47,6 +48,18 @@ test("each view has its tab, and an unknown or Editor view in an Assess window i
   assert.equal(openableView("cv", { assessWindow: false }), "cv");
   assert.equal(openableView("editor", { assessWindow: true }), "assess");
   assert.equal(openableView("risk", { assessWindow: true }), "assess");
+});
+
+test("a Help link's reading guide opens on a graph of its kind on screen or shown, and else on none", () => {
+  const shown = ["check_pit", "check_residuals", "check_worm:age", "check_worm:region"];
+  // A default the choice hides is not shown, so its guide opens on no graph.
+  assert.equal(guideView("assess", shown, "check_qq"), null);
+  assert.equal(guideView("editor", shown, "check_pit"), "check_pit");
+  assert.equal(guideView("assess", shown, "check_worm"), "check_worm:age");
+  assert.equal(guideView("check_worm:region", shown, "check_worm"), "check_worm:region");
+  // The large view on screen keeps its guide, held or not.
+  assert.equal(guideView("check_qq", shown, "check_qq"), "check_qq");
+  assert.equal(guideView("check_pit", shown, "check_qq"), null);
 });
 
 test("an entry is found by its view, and a view outside Assess has none", () => {
@@ -64,7 +77,7 @@ test("Help names Assess and no removed tab", () => {
 });
 
 test("check reports are asked like reports and drawn by their own view", () => {
-  assert.deepEqual([...CHECK_REPORTS], ["check_pit", "check_ae", "check_calibration", "check_qq"]);
+  assert.deepEqual([...CHECK_REPORTS], ["check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq"]);
   assert.deepEqual([...REPORT_VIEWS], ["validation", "cv", "final", "diagnose"]);
   for (const name of CHECK_REPORTS) {
     assert.ok(isReportName(name)); assert.ok(isCheckReport(name)); assert.ok(!isReportView(name));
@@ -77,13 +90,17 @@ test("the overview asks the reports, then each offered check, cheapest first", (
   assert.deepEqual([...OVERVIEW_REPORTS], ["validation", "cv", "diagnose"]);
   assert.deepEqual(overviewReports(["check_qq", "check_pit"]), ["validation", "cv", "diagnose", "check_pit", "check_qq"]);
   assert.deepEqual(overviewReports([...CHECK_REPORTS].reverse()),
-    ["validation", "cv", "diagnose", "check_pit", "check_ae", "check_calibration", "check_qq"]);
+    ["validation", "cv", "diagnose", "check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq"]);
   assert.deepEqual(overviewReports([]), ["validation", "cv", "diagnose"]);
+  // An added graph is asked after the defaults, in the order the list shows it.
+  assert.deepEqual(overviewReports(["check_qq", "check_worm:b", "check_residual_map:x|y", "check_pit"]),
+    ["validation", "cv", "diagnose", "check_pit", "check_qq", "check_worm:b", "check_residual_map:x|y"]);
 });
 
 test("Distribution and Calibration follow Reports, in neutral words", () => {
-  assert.deepEqual(ASSESS_GROUPS.map((group) => group.name), ["Reports", "Distribution", "Calibration"]);
-  assert.deepEqual(ASSESS_GROUPS.map((group) => group.key), ["reports", "distribution", "calibration"]);
+  assert.deepEqual(ASSESS_GROUPS.map((group) => group.name), ["Reports", "Distribution", "Calibration", "Residuals"]);
+  assert.deepEqual(ASSESS_GROUPS.map((group) => group.key), ["reports", "distribution", "calibration", "residuals"]);
+  assert.deepEqual(ASSESS_GROUPS[3].entries.map((e) => [e.id, e.label]), [["check_residuals", "Residuals by input"]]);
   assert.deepEqual(ASSESS_GROUPS[1].entries.map((e) => [e.id, e.label]), [["check_qq", "Q-Q plot"], ["check_pit", "PIT histogram"]]);
   assert.deepEqual(ASSESS_GROUPS[2].entries.map((e) => [e.id, e.label]), [["check_ae", "Actual over expected"], ["check_calibration", "Quantile calibration"]]);
   assert.deepEqual(neutralCopy(JSON.stringify(ASSESS_GROUPS)), []);
@@ -96,15 +113,21 @@ test("each check's popover says what it shows, and its large view is headed by i
     check_pit: "Where each observed value falls in its own predicted distribution, in 20 bins, with a 95% band that holds for every bin at once.",
     check_ae: "Observed total over predicted total, by band of predicted Mean and by each input, with 95% intervals that hold for every group at once.",
     check_calibration: "How often each predicted quantile is exceeded against how often it should be, with a 95% band that holds for every quantile at once.",
+    check_residuals: "The mean, SD and skewness of the quantile residuals in bins of the predicted Mean and of each input, with 95% bands that hold for the whole plot at once.",
   });
   assert.deepEqual(Object.fromEntries(checks.map((e) => [e.id, e.icon])), {
     check_qq: "M4 20 20 4M6 17l2-1M10 14l2-1M14 10l2-2",
     check_pit: "M4 20V9h3v11M10.5 20V7h3v13M17 20V10h3v10M3 20h18",
     check_ae: "M3 12h18M6 8v8M12 5v8M18 10v6",
     check_calibration: "M4 20h16M4 20V4M7 17l3-4 3 1 3-5 2-3",
+    check_residuals: "M3 7h18M3 17h18M6 6v2M10 6.5v1M14 6v2M18 6.5v1M6 16v2M10 15.5v3M14 16.5v1M18 16v2",
   });
-  // A heading is a plain noun label: no entry carries a second, longer title.
-  for (const entry of checks) assert.deepEqual(Object.keys(entry).sort(), ["hint", "icon", "id", "label"]);
+  // A heading is a plain noun label: no entry carries a second, longer title. A graph's entry
+  // names its kind and the inputs it reads, none for a default.
+  for (const entry of checks) {
+    assert.deepEqual(Object.keys(entry).sort(), ["hint", "icon", "id", "inputs", "kind", "label"]);
+    assert.deepEqual([entry.kind, entry.inputs], [entry.id, []]);
+  }
   assert.equal(assessEntry("check_ae")?.label, "Actual over expected");
 });
 
@@ -122,12 +145,16 @@ const SHARED_ENDING = "Orange marks a check with something outside its band. Che
   + "Click the chart and the wheel zooms it; click outside and the wheel scrolls the page. Ctrl or Cmd with the wheel, "
   + "or a pinch, zooms at any time. Shift and drag: zoom to a box. Drag: pan. Double-click or Home: reset.";
 
+const GUIDE_ENDING = "Reading guide shows each shape the plot can take and what it says about the model.";
+
 /** A check's or a control's Help entry, as the Help pane shows it. */
 const helpEntry = (id) => CHECK_HELP[id] ?? CONTROL_HELP[id];
 const helpText = (id) => `${helpEntry(id).title} ${helpEntry(id).body}`;
 
 test("Help for every check is in neutral words", () => {
-  for (const id of [...CHECK_REPORTS, "compare_original", "highlight_outside"]) assert.deepEqual(neutralCopy(helpText(id)), [], id);
+  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "compare_original", "highlight_outside", "band", "reading_guide"]) {
+    assert.deepEqual(neutralCopy(helpText(id)), [], id);
+  }
 });
 
 test("each check has its Help entry ending the same way, and each switch its own two sentences", () => {
@@ -152,14 +179,21 @@ test("each check has its Help entry ending the same way, and each switch its own
     check_calibration: "Quantile calibration", compare_original: "Compare with the fit",
     highlight_outside: "Highlight outside the band" };
   for (const [id, body] of Object.entries(bodies)) {
-    const ending = id in CONTROL_HELP ? "" : ` ${SHARED_ENDING}`;
-    assert.deepEqual({ ...helpEntry(id) }, { title: titles[id], body: `${body}${ending}` }, id);
+    const check = !(id in CONTROL_HELP);
+    // A check's entry ends with its Reading guide: a sentence here, a link in the Help pane.
+    const ending = check ? ` ${SHARED_ENDING} ${GUIDE_ENDING}` : "";
+    assert.deepEqual({ ...helpEntry(id) }, { title: titles[id], body: `${body}${ending}`, ...(check ? { guide: id } : {}) }, id);
+  }
+  for (const id of ["check_residuals", "check_residual_map", "check_worm"]) {
+    assert.ok(CHECK_HELP[id].body.endsWith(GUIDE_ENDING), id);
+    assert.equal(CHECK_HELP[id].guide, id);
   }
   // Each Help title is the entry's list label.
   for (const entry of ASSESS_GROUPS.slice(1).flatMap((group) => group.entries)) assert.equal(CHECK_HELP[entry.id].title, entry.label);
   const section = HELP_SECTIONS.find((s) => s.title === "Checks");
   assert.deepEqual(section?.keys,
-    ["check_qq", "check_pit", "check_ae", "check_calibration", "compare_original", "highlight_outside"]);
+    ["check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals", "check_residual_map", "check_worm",
+      "compare_original", "highlight_outside", "band", "reading_guide"]);
   assert.deepEqual(neutralCopy(JSON.stringify(section)), []);
 });
 

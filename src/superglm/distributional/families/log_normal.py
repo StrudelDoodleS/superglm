@@ -311,6 +311,7 @@ class LogNormalLS(MeanPredictor, LocationPredictor, ScalePredictor):
                 label="CV",
                 description="Coefficient of variation (CV): standard deviation ÷ mean.",
                 quantity="σ",
+                raising="widens",
             ),
         )
 

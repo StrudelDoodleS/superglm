@@ -599,8 +599,20 @@ test("a zoom's redraw writes the plot's svg in place, as its scene draws it", ()
     assert.equal(dom.nodes.frame.querySelector("svg"), svg, "the svg is kept");
     assert.equal(dom.nodes.frame.html.length > 0, true);
     const kinds = svg.children.map((node) => node.tag);
-    // The paths, then the labels, then the readout, as sceneMarkup lays them out.
-    assert.deepEqual(kinds, [...scene.layers.map(() => "path"), ...scene.labels.map(() => "text"), "g"]);
+    // The paths, then the labels, then the band's label, then the readout, as sceneMarkup lays them out.
+    assert.deepEqual(kinds, [...scene.layers.map(() => "path"), ...scene.labels.map(() => "text"), ...(scene.band ? ["g"] : []), "g"]);
+    const band = svg.children.find((node) => node.getAttribute("class") === "check-band-label");
+    if (scene.band) {
+      const [box, text] = band.children;
+      // The box and the text carry the label's place; the group has no transform.
+      assert.equal(band.getAttribute("transform"), null);
+      assert.deepEqual([["x", "y", "width", "height"].map((name) => box.getAttribute(name)), text.getAttribute("x"), text.getAttribute("y"), text.textContent],
+        [[scene.band.x, scene.band.y, scene.band.width, scene.band.height].map(round), round(scene.band.x + scene.band.width / 2),
+          round(scene.band.y + scene.band.height - 5), "95% band"]);
+      assert.equal(band.getAttribute("data-help-control"), "band");
+    } else {
+      assert.equal(band, undefined);
+    }
     const paths = svg.children.filter((node) => node.tag === "path");
     assert.deepEqual(paths.map((p) => [p.getAttribute("class"), p.getAttribute("d")]),
       scene.layers.map((l) => [`check-${l.role}`, l.d]));

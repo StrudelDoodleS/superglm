@@ -1,12 +1,19 @@
 // @ts-check
-import { isCheckReport, isReportName } from "../api/contracts.js";
+import {
+  createEmptyEvidenceState, isAddedGraphKey, isCheckReport, isGraphKind, isReportName
+} from "../api/contracts.js";
 import { overviewReports } from "./assess.js";
+import { shownGraphs } from "./graph_choice.js";
 
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../api/contracts.js').EvidencePanel} EvidencePanel */
 /** @typedef {import('../api/contracts.js').EvidenceState} EvidenceState */
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
+/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
+/** @typedef {import('../api/contracts.js').EvidenceKey} EvidenceKey */
+/** @typedef {import('../api/contracts.js').CheckInput} CheckInput */
 
 /** @type {number[]} */
 const EMPTY_SELECTION = [];
@@ -67,6 +74,70 @@ export function selectOfferedChecks(state) {
   return checks.every(isCheckReport) ? checks : checks.filter(isCheckReport);
 }
 
+/** @type {readonly GraphKind[]} */
+const NO_GRAPHS = Object.freeze([]);
+/** @type {readonly CheckInput[]} */
+const NO_INPUTS = Object.freeze([]);
+
+/**
+ * Every graph kind the model in force offers, the checks of inputs included, as the snapshot
+ * names them.
+ * @param {EditorState} state
+ * @returns {readonly GraphKind[]}
+ */
+export function selectOfferedGraphs(state) {
+  const checks = /** @type {unknown} */ (selectSnapshot(state)?.checks);
+  if (!Array.isArray(checks) || checks.length === 0) return NO_GRAPHS;
+  return checks.every(isGraphKind) ? checks : checks.filter(isGraphKind);
+}
+
+/** @param {unknown} value @returns {value is CheckInput} */
+const isCheckInput = (value) => value !== null && typeof value === "object"
+  && typeof (/** @type {CheckInput} */ (value)).name === "string"
+  && ["number", "levels"].includes((/** @type {CheckInput} */ (value)).kind);
+
+/**
+ * The inputs a check of inputs can read, in term order, as the snapshot lists them.
+ * @param {EditorState} state
+ * @returns {readonly CheckInput[]}
+ */
+export function selectCheckInputs(state) {
+  const inputs = /** @type {unknown} */ (selectSnapshot(state)?.check_inputs);
+  if (!Array.isArray(inputs) || inputs.length === 0) return NO_INPUTS;
+  return inputs.every(isCheckInput) ? inputs : inputs.filter(isCheckInput);
+}
+
+/** @type {{choice: unknown, offered: unknown, inputs: unknown, keys: readonly GraphKey[]}} */
+let shownMemo = { choice: null, offered: null, inputs: null, keys: Object.freeze([]) };
+
+/**
+ * The graphs Assess shows, by key in list order (state/graph_choice.js), the same array for as
+ * long as the choice, the offer and the inputs are the same.
+ * @param {EditorState} state
+ * @returns {readonly GraphKey[]}
+ */
+export function selectShownGraphs(state) {
+  const choice = state.view.graphChoice;
+  const offered = selectOfferedGraphs(state);
+  const inputs = selectCheckInputs(state);
+  if (shownMemo.choice !== choice || shownMemo.offered !== offered || shownMemo.inputs !== inputs) {
+    const keys = Object.freeze(shownGraphs(choice, offered, inputs.map((input) => input.name)));
+    shownMemo = { choice, offered, inputs, keys };
+  }
+  return shownMemo.keys;
+}
+
+/** @type {Readonly<EvidenceState>} */
+const NEVER_ASKED = Object.freeze(createEmptyEvidenceState());
+
+/**
+ * The evidence of a panel or an added graph; an added graph never asked has none yet.
+ * @param {EditorState} state @param {EvidenceKey} key @returns {EvidenceState}
+ */
+export function evidenceAt(state, key) {
+  return isAddedGraphKey(key) ? state.request.graphEvidence[key] ?? NEVER_ASKED : state.request.evidence[key];
+}
+
 /**
  * The structural changes waiting for Refit, oldest first.
  * @param {EditorState} state
@@ -116,12 +187,12 @@ export function selectEvidenceNeedsRefresh(state, panel) {
  * for this model, or the one it holds lapsed or failed. A failure is asked again here,
  * where `selectEvidenceNeedsRefresh` leaves it for Retry.
  *
- * @param {EditorState} state @param {ReportName} panel
+ * @param {EditorState} state @param {ReportName|GraphKey} panel
  */
 export function selectReportNeedsAsk(state, panel) {
   const revision = state.remote.snapshot?.model_revision;
   if (revision === undefined) return false;
-  const { revision: held, status } = state.request.evidence[panel];
+  const { revision: held, status } = evidenceAt(state, panel);
   return held !== revision || status === "idle" || status === "stale" || status === "error";
 }
 
@@ -130,17 +201,17 @@ export function selectReportNeedsAsk(state, panel) {
  *
  * @param {EditorState} state
  * @param {{summaryCommitted?:boolean}} [options]
- * @returns {EvidencePanel[]}
+ * @returns {EvidenceKey[]}
  */
 export function selectVisibleEvidencePanels(state, { summaryCommitted = false } = {}) {
   const view = state.view.activeView;
   // A report or check shows its own evidence, the overview the reports its cards read and
-  // each check the model offers; the Explain tab asks for its own risks and shows none.
-  if (view === "assess") return overviewReports(selectOfferedChecks(state));
-  if (view !== "editor") return isReportName(view) ? [view] : [];
+  // each graph it shows; the Explain tab asks for its own risks and shows none.
+  if (view === "assess") return overviewReports(selectShownGraphs(state));
+  if (view !== "editor") return isReportName(view) || isAddedGraphKey(view) ? [view] : [];
   // A panel whose tool the session does not offer is never requested.
   const off = state.remote.snapshot?.unavailable ?? {};
-  const panels = /** @type {EvidencePanel[]} */ (off.metrics ? [] : ["metrics"]);
+  const panels = /** @type {EvidenceKey[]} */ (off.metrics ? [] : ["metrics"]);
   if (
     !summaryCommitted &&
     !off.summary &&

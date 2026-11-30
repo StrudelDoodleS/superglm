@@ -39,6 +39,7 @@ function request(status, recovery = status === "error" ? { message: "network dow
     evidence: /** @type {EditorRequestState['evidence']} */ (Object.fromEntries(
       EVIDENCE_PANELS.map((panel) => [panel, createEmptyEvidenceState()])
     )),
+    graphEvidence: {},
     recovery,
     nextSequence: 1
   };

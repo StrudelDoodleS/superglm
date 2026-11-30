@@ -32,7 +32,9 @@ from superglm import (
     TwoPieceNormalLSS,
     bind_predictor,
     cat,
+    collapse_levels,
     s,
+    term,
     ti,
 )
 from superglm.distributional.checks import calibration
@@ -50,6 +52,7 @@ from superglm.editor import widget as widget_module
 from superglm.editor.checks import (
     CHECK_REPORTS,
     CHECK_SEED,
+    INPUT_CHECKS,
     QQ_DISPLAY_POINTS,
     QUANTILE_GRID,
     check_body,
@@ -62,6 +65,7 @@ from superglm.editor.checks import (
 from superglm.editor.cv import InForce
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.evidence import EvidenceKey
+from superglm.editor.lss.validation import lss_dataset_metrics
 from superglm.model.base import NoPredictedMeanError
 from superglm.stats import (
     UniformBand,
@@ -1178,7 +1182,8 @@ def test_a_held_out_qq_band_left_open_counts_its_edge_as_infinite():
 
 
 def test_offered_checks_and_inputs(calm, poisson_glm):
-    assert offered_checks(calm.lss) == list(CHECK_REPORTS) and offered_checks(poisson_glm) == []
+    offered = [*CHECK_REPORTS, *INPUT_CHECKS]
+    assert offered_checks(calm.lss) == offered and offered_checks(poisson_glm) == []
     assert check_inputs(calm.lss, ["mean:x", "mean:g", "scale:g"]) == ["x", "g"]
 
 
@@ -1211,6 +1216,117 @@ def test_a_superglm_and_a_split_the_model_cannot_score_are_unavailable(calm, poi
             "The Validation split cannot be scored: its responses include values the model's "
             "family does not take. Remove those rows from the split to score it."
         )
+
+
+def test_a_split_with_a_missing_label_is_unavailable_on_every_check(calm):
+    """A held-out split whose level column holds a missing value, which the fit refuses to
+    predict, gives every check, the three a user adds among them, Run CV's sentence naming the
+    column, and simulates nothing. Before, each check raised the library's refusal, which the
+    page shows as an internal editor error."""
+    X = calm.validation.X.astype({"g": object})
+    X.loc[::5, "g"] = None
+    split = dataclasses.replace(calm.validation, X=X)
+    assert checks.null_replicates(calm.lss, split, inputs=["x", "g"]).n_draws == 0
+    graphs = {"check_residual_map": ("x", "g"), "check_worm": ("g",)}
+    for report in (*CHECK_REPORTS, *checks.INPUT_CHECKS):
+        body = check_body(
+            report, calm.lss, split, inputs=["x", "g"], graph_inputs=graphs.get(report, ())
+        )
+        assert body["available"] is False, report
+        assert body["reason"] == (
+            "The Validation split's rows hold missing values of 'g'; code them as a level of "
+            "their own, or leave those rows out."
+        )
+
+
+def _grouped_calm() -> SuperLSS:
+    """The calm case's fit with ``g`` grouped, sending new levels to the base."""
+    rng = np.random.default_rng(SEED)
+    X, mean, cv = _rows(600, rng)
+    y = rng.gamma(1.0 / cv**2, mean * cv**2)
+    family = GammaLS()
+    g = Categorical(grouping=collapse_levels(X["g"], groups={"ab": ["a", "b"]}), unseen="base")
+    return SuperLSS(family, family.mean(s("x", k=6), term("g", g)), family.scale()).fit(
+        X, y, lambdas={"mean:x#wiggle": LAMBDA}
+    )
+
+
+_NEVER_SAW = (
+    "The Validation split's rows hold levels of 'g' the fit never saw, {}; fit the model on "
+    "rows that hold them, or leave those rows out."
+)
+_MISSING = (
+    "The Validation split's rows hold missing values of 'g'; code them as a level of their own, "
+    "or leave those rows out."
+)
+
+
+@pytest.mark.parametrize(
+    ("grouped", "labels", "reason"),
+    [
+        (False, ["zz"], _NEVER_SAW.format("['zz']")),
+        (
+            False,
+            [f"n{i}" for i in range(7)],
+            _NEVER_SAW.format("['n0', 'n1', 'n2', 'n3', 'n4'] and others"),
+        ),
+        (False, [pd.NA], _MISSING),
+        (True, [pd.NA], _MISSING),
+    ],
+    ids=["unseen", "many-unseen", "na-as-unseen", "na-grouped"],
+)
+def test_every_split_the_fit_refuses_is_unavailable_with_its_reason(calm, grouped, labels, reason):
+    """A held-out split holding a label the fit refuses to predict gives every check, the three a
+    user adds among them, a sentence naming the column, the labels where there are few, and what
+    to do, and simulates nothing: a level the fit never saw under ``unseen="error"``, ``pd.NA``,
+    which such a term reads as a level it never saw, and ``pd.NA`` in a grouped categorical,
+    whose grouping refuses it even where ``unseen="base"`` takes a new level. Before, each check
+    raised the library's refusal, which the page shows as an internal editor error."""
+    lss = _grouped_calm() if grouped else calm.lss
+    X = calm.validation.X.astype({"g": object})
+    for start, label in enumerate(labels):
+        X.loc[start :: 3 * len(labels), "g"] = label
+    split = dataclasses.replace(calm.validation, X=X)
+    assert checks.null_replicates(lss, split, inputs=["x", "g"]).n_draws == 0
+    graphs = {"check_residual_map": ("x", "g"), "check_worm": ("g",)}
+    for report in (*CHECK_REPORTS, *checks.INPUT_CHECKS):
+        body = check_body(
+            report, lss, split, inputs=["x", "g"], graph_inputs=graphs.get(report, ())
+        )
+        assert body["available"] is False, report
+        assert body["reason"] == reason, report
+
+
+def test_a_label_on_a_zero_weight_row_leaves_the_split_answered(calm):
+    """Scoring omits a zero-weight row before it predicts, so a level the fit never saw on that
+    row alone stops nothing: every check answers as it does with a level the fit saw there, and
+    the Validation scores are those of the split without the row. Before, the split was
+    unavailable everywhere, naming the level."""
+    weights = np.ones(calm.validation.n_obs)
+    weights[0] = 0.0
+    seen = dataclasses.replace(
+        calm.validation, X=calm.validation.X.astype({"g": object}), sample_weight=weights
+    )
+    X = seen.X.copy()
+    X.loc[X.index[0], "g"] = "zz"
+    split = dataclasses.replace(seen, X=X)
+    kept = dataclasses.replace(
+        seen, X=seen.X.iloc[1:], y=np.asarray(seen.y)[1:], sample_weight=weights[1:]
+    )
+    # The same sums over the same rows, added in another order.
+    assert lss_dataset_metrics(calm.lss, split) == pytest.approx(
+        lss_dataset_metrics(calm.lss, kept), rel=1e-12
+    )
+    graphs = {"check_residual_map": ("x", "g"), "check_worm": ("g",)}
+    for report in (*CHECK_REPORTS, *checks.INPUT_CHECKS):
+        body, want = (
+            check_body(
+                report, calm.lss, case, inputs=["x", "g"], graph_inputs=graphs.get(report, ())
+            )
+            for case in (split, seen)
+        )
+        assert body["available"] is not False, (report, body.get("reason"))
+        assert body == want, report
 
 
 def test_rows_without_a_parameter_value_are_named_among_the_split(calm, monkeypatch):
@@ -1311,7 +1427,7 @@ def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
     replicates = null_replicates(calm.lss, calm.validation, inputs=["x", "g"])
     assert (replicates.n_draws, replicates.seed, replicates.note) == (99, 42, None)
     fields = [field.name for field in dataclasses.fields(replicates)]
-    assert fields == ["levels", "n_draws", "seed", "note", "log_levels"]
+    assert fields == ["levels", "n_draws", "seed", "note", "log_levels", "transforms"]
     assert all(type(replicates.levels[report]) is float for report in CHECK_REPORTS)
     statistics = _replicate_statistics(
         checks._scored_replicates(calm.lss, calm.validation, inputs=["x", "g"])
@@ -1542,6 +1658,8 @@ def test_a_correct_model_is_flagged_at_its_level_on_a_held_out_split(calm):
 # The /report route: each check for the model as edited and, after an edit, as fitted.
 
 FIXTURE = Path(__file__).parent / "editor_frontend" / "fixtures" / "assess_checks.json"
+#: The checks the fixture holds: PR A's four, whose payloads it pins as master gave them.
+FIXTURE_REPORTS = ("check_pit", "check_ae", "check_calibration", "check_qq")
 #: What the widget adds to ``check_report_payload``; the fixture holds the payload alone.
 _WIDGET_FIELDS = ("model_revision", "request_sequence", "in_force")
 _U = 2.0**-53
@@ -1587,7 +1705,7 @@ def _average(session: EditorSession, count: int) -> None:
 
 def test_each_check_report_answers_with_the_model_as_edited(calm_session):
     widget = calm_session.widget()
-    assert widget._state()["checks"] == list(CHECK_REPORTS)
+    assert widget._state()["checks"] == [*CHECK_REPORTS, *INPUT_CHECKS]
     for report in CHECK_REPORTS:
         payload = _ask(widget, report)
         assert payload["report"] == report and payload["request_sequence"] == 5
@@ -2519,7 +2637,7 @@ def test_a_superglm_session_offers_no_checks_and_says_why(glm_session):
 def _reports(session: EditorSession) -> dict[str, Any]:
     widget = session.widget()
     try:
-        answers = {report: _ask(widget, report) for report in CHECK_REPORTS}
+        answers = {report: _ask(widget, report) for report in FIXTURE_REPORTS}
     finally:
         widget.close()
     return {
@@ -2529,7 +2647,7 @@ def _reports(session: EditorSession) -> dict[str, Any]:
 
 
 def _assess_checks_fixture(calm: Case, wrong: Case, wrong_mean: Case) -> dict[str, Any]:
-    """The four check payloads the editor's Assess graphs draw, by case.
+    """PR A's four check payloads the editor's Assess graphs draw, by case.
 
     ``calm``, ``wrong`` and ``wrong_mean`` read the validation split (simulated levels), where
     ``wrong`` flags the distribution and calibration checks and ``wrong_mean`` actual over
@@ -2549,7 +2667,7 @@ def _assess_checks_fixture(calm: Case, wrong: Case, wrong_mean: Case) -> dict[st
             edited=check_body(report, calm.lss, calm.train, inputs=["x", "g"]),
             original=None,
         )
-        for report in CHECK_REPORTS
+        for report in FIXTURE_REPORTS
     }
     cases = {
         "calm": _reports(_session(calm)),

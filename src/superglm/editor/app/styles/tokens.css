@@ -47,6 +47,18 @@
   --risk-f: #a46bf5;
   --risk-g: #1f6708;
   --risk-h: #dd92c4;
+  /* The residual map's diverging scale: four pastel steps of blue below zero and of plum above,
+     each with its hue's dark edge for strokes, 3:1 on the ground. Orange is kept for flags. */
+  --map-n1: #e3ebfa;
+  --map-n2: #c0d6fa;
+  --map-n3: #93b3f1;
+  --map-n4: #6f93e4;
+  --map-n-edge: #2457c5;
+  --map-p1: #f7e3ef;
+  --map-p2: #f1bfcc;
+  --map-p3: #e39bbf;
+  --map-p4: #d277b0;
+  --map-p-edge: #8a2b60;
   --fan-blue-1: #8fb0ec;
   --fan-blue-2: #6b93e0;
   --fan-blue-3: #4a75d4;

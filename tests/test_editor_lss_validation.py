@@ -604,6 +604,47 @@ def test_a_split_with_responses_outside_the_family_is_shown_unavailable(report):
         widget.close()
 
 
+@pytest.mark.parametrize(
+    ("label", "reason"),
+    [
+        (
+            "R9",
+            "The Validation split's rows hold levels of 'region' the fit never saw, ['R9']; fit "
+            "the model on rows that hold them, or leave those rows out.",
+        ),
+        (
+            None,
+            "The Validation split's rows hold missing values of 'region'; code them as a level "
+            "of their own, or leave those rows out.",
+        ),
+    ],
+    ids=["unseen", "missing"],
+)
+def test_a_split_with_a_label_the_fit_refuses_is_shown_unavailable(label, reason):
+    """Validation scores show a split holding a label the fit refuses to predict as unavailable,
+    with the sentence the checks give, and score the other splits. Before, the scores raised the
+    library's refusal, which the page shows as an internal editor error. Final fit refits on
+    every split's rows, so a level only the split holds does not stop it."""
+    case = lognormal_case()
+    split = dataclasses.replace(holdout_rows(case, 100), sample_weight=None)
+    X = split.X.astype({"region": object})
+    X.loc[X.index[:3], "region"] = label
+    refused = dataclasses.replace(split, X=X, label="Validation")
+    assert lss_dataset_metrics(case.model, refused) == {"error": reason}
+    session = open_case(case, validation_data=(X, split.y))
+    widget = session.widget()
+    try:
+        rows = {row["name"]: row for row in widget._report("validation")["splits"]}
+        refused = rows["validation"]
+        assert refused["available"] is False and "metrics" not in refused
+        assert refused["error"] == reason
+        assert np.isfinite(rows["train"]["metrics"]["edited"]["log_score"])
+    finally:
+        widget.close()
+    if label is not None:
+        assert final_fit_reason(session) is None
+
+
 @pytest.mark.parametrize("make", [lognormal_case, nb_case])
 @pytest.mark.parametrize("report", ["validation", "final"])
 def test_a_split_whose_weights_the_family_refuses_is_shown_unavailable(make, report):

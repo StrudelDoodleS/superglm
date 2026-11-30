@@ -1,0 +1,533 @@
+// @ts-check
+/**
+ * The graphs Assess shows, as the analyst chose them: the catalogue of every graph, the choice
+ * kept in this browser beside the Settings, and the choice panel below the overview's cards.
+ *
+ * The choice is one versioned object, `{version: 1, hidden, added}`, tagged with its origin: a
+ * change made here, which is kept in storage, or one read from storage, which is not written back,
+ * so a window that follows another's change never sends it back. A default graph shows
+ * unless hidden, so a default a later page adds appears for everyone; an added graph is a kind
+ * and its inputs, kept in the order added. An added graph whose inputs the model lacks is kept
+ * and not shown. Storage that is blocked, or holds what this page cannot read, never stops the
+ * page: a read keeps what it can, and a change lasts for the page.
+ *
+ * Four lifecycles live here, each with its one writer: a default graph's (`DEFAULT_GRAPH`), an
+ * added graph's (`ADDED_GRAPH`) and the choice's origin (`CHOICE_ORIGIN`), moved by
+ * `chooseGraph`, and the choice panel's
+ * (`GRAPH_PICKER`), moved by `movePicker`. `withGraphChoice` and `withPicker` put their moves
+ * into the editor's state, and nothing else writes `view.graphChoice` or `view.picker`.
+ */
+
+import {
+  CHECK_REPORTS, INPUT_CHECKS, graphKey, isAddedGraphKey, isCheckReport, isInputCheck, parseGraphKey
+} from "../api/contracts.js";
+import { defineMachine } from "./machine.js";
+
+/** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
+/** @typedef {import('../api/contracts.js').InputCheck} InputCheck */
+/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
+/** @typedef {import('../api/contracts.js').AddedGraphKey} AddedGraphKey */
+/** @typedef {import('../api/contracts.js').EditorState} EditorState */
+/** @typedef {"distribution"|"calibration"|"residuals"} GraphGroup */
+/**
+ * A graph Assess can draw: its kind, its name (which heads its large view), its group, how many
+ * inputs it reads, whether it is shown by default, the choice panel's one line, the list's
+ * popover sentence, its icon's path in the 24-unit toolbar box, and the names of its inputs.
+ * @typedef {{kind: GraphKind, label: string, group: GraphGroup, arity: 0|1|2, byDefault: boolean,
+ *   line: string, hint: string, icon: string, axes: readonly string[]}} GraphKindEntry
+ */
+/** @typedef {{kind: InputCheck, inputs: readonly string[]}} AddedGraph */
+/** @typedef {'local'|'stored'} ChoiceOrigin */
+/**
+ * The choice: the defaults it hides and the graphs it adds, and its origin (`CHOICE_ORIGIN`).
+ * @typedef {Readonly<{version: 1, hidden: readonly CheckReport[], added: readonly Readonly<AddedGraph>[],
+ *   origin: ChoiceOrigin}>} GraphChoice
+ */
+/**
+ * How the choice moves: show a graph again or add one; remove one; restore every hidden
+ * default; point an added graph at other inputs, in its place; or take what storage holds.
+ * @typedef {{type: 'add', kind: GraphKind, inputs?: readonly string[]}
+ *   | {type: 'remove', key: GraphKey}
+ *   | {type: 'restore'}
+ *   | {type: 'retarget', key: GraphKey, inputs: readonly string[]}
+ *   | {type: 'load', value: unknown}} GraphMove
+ */
+/** @typedef {'closed'|'kinds'|'inputs'} PickerState */
+/**
+ * The choice panel: closed, its list of graphs, or the inputs of `kind`, one slot per input with
+ * the input picked in it ("" until one is).
+ * @typedef {Readonly<{state: PickerState, kind: GraphKind|null, picked: readonly string[]}>} Picker
+ */
+/**
+ * What the choice panel does: open; pick a graph that reads inputs; put `input` in `slot`; add
+ * the graph `kind` (from the list, one that reads none) or the one whose inputs are picked, each
+ * of them `among` the model's inputs now; go back to the list; close.
+ * @typedef {{type: 'open'} | {type: 'pick', kind: GraphKind} | {type: 'set', slot: number, input: string}
+ *   | {type: 'add', kind?: GraphKind, among?: readonly string[]} | {type: 'back'} | {type: 'close'}} PickerEvent
+ */
+
+/** The groups the checks are listed under, in list order. */
+export const GRAPH_GROUPS = Object.freeze(/** @type {const} */ ([
+  Object.freeze({ key: "distribution", name: "Distribution" }),
+  Object.freeze({ key: "calibration", name: "Calibration" }),
+  Object.freeze({ key: "residuals", name: "Residuals" }),
+]));
+
+/**
+ * Every graph Assess can draw, in list order within each group.
+ * @type {readonly Readonly<GraphKindEntry>[]}
+ */
+export const GRAPH_CATALOGUE = Object.freeze([
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_qq"),
+    label: "Q-Q plot",
+    group: /** @type {GraphGroup} */ ("distribution"),
+    arity: /** @type {0} */ (0),
+    byDefault: true,
+    line: "Sorted residuals against their expected values",
+    hint: "Sorted quantile residuals against their expected values, with a 95% band that holds for every point at once.",
+    icon: "M4 20 20 4M6 17l2-1M10 14l2-1M14 10l2-2",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_pit"),
+    label: "PIT histogram",
+    group: /** @type {GraphGroup} */ ("distribution"),
+    arity: /** @type {0} */ (0),
+    byDefault: true,
+    line: "Where each value falls in its predicted distribution",
+    hint: "Where each observed value falls in its own predicted distribution, in 20 bins, with a 95% band that holds for every bin at once.",
+    icon: "M4 20V9h3v11M10.5 20V7h3v13M17 20V10h3v10M3 20h18",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_ae"),
+    label: "Actual over expected",
+    group: /** @type {GraphGroup} */ ("calibration"),
+    arity: /** @type {0} */ (0),
+    byDefault: true,
+    line: "Observed total over predicted total, by group",
+    hint: "Observed total over predicted total, by band of predicted Mean and by each input, with 95% intervals that hold for every group at once.",
+    icon: "M3 12h18M6 8v8M12 5v8M18 10v6",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_calibration"),
+    label: "Quantile calibration",
+    group: /** @type {GraphGroup} */ ("calibration"),
+    arity: /** @type {0} */ (0),
+    byDefault: true,
+    line: "How often each predicted quantile is exceeded",
+    hint: "How often each predicted quantile is exceeded against how often it should be, with a 95% band that holds for every quantile at once.",
+    icon: "M4 20h16M4 20V4M7 17l3-4 3 1 3-5 2-3",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_residuals"),
+    label: "Residuals by input",
+    group: /** @type {GraphGroup} */ ("residuals"),
+    arity: /** @type {0} */ (0),
+    byDefault: true,
+    line: "Mean, SD and skewness of the residuals, by input",
+    hint: "The mean, SD and skewness of the quantile residuals in bins of the predicted Mean and of each input, with 95% bands that hold for the whole plot at once.",
+    icon: "M3 7h18M3 17h18M6 6v2M10 6.5v1M14 6v2M18 6.5v1M6 16v2M10 15.5v3M14 16.5v1M18 16v2",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_residual_map"),
+    label: "Residual map",
+    group: /** @type {GraphGroup} */ ("residuals"),
+    arity: /** @type {2} */ (2),
+    byDefault: false,
+    line: "Mean residual over a grid of two inputs",
+    hint: "The mean quantile residual in each cell of a grid of two inputs, standardised, with a 95% band that holds for every cell at once.",
+    icon: "M4 4h16v16H4zM4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16",
+    axes: Object.freeze(["Across", "Up"]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_worm"),
+    label: "Worm plot",
+    group: /** @type {GraphGroup} */ ("residuals"),
+    arity: /** @type {1} */ (1),
+    byDefault: false,
+    line: "One detrended Q-Q plot per group of an input",
+    hint: "A detrended Q-Q plot for each group of an input, each with a 95% band that holds for its whole panel, and each group's Q-statistics.",
+    icon: "M3 12c2-3 4-3 6 0s4 3 6 0 4-3 6 0M3 18h18",
+    axes: Object.freeze(["Input"]),
+  }),
+]);
+
+/** @type {ReadonlyMap<GraphKind, Readonly<GraphKindEntry>>} */
+const BY_KIND = new Map(GRAPH_CATALOGUE.map((entry) => [entry.kind, entry]));
+
+/** @param {GraphKind} kind @returns {Readonly<GraphKindEntry>} */
+export const graphKind = (kind) => /** @type {Readonly<GraphKindEntry>} */ (BY_KIND.get(kind));
+
+/**
+ * A graph's name: its kind's, with its inputs after a middle dot, two of them joined by ×.
+ * @param {GraphKind} kind @param {readonly string[]} inputs
+ */
+export function graphLabel(kind, inputs) {
+  const { label } = graphKind(kind);
+  return inputs.length === 0 ? label : `${label} · ${inputs.join(" × ")}`;
+}
+
+/** A default graph: shown, or hidden by Remove until Restore or Add shows it again. */
+export const DEFAULT_GRAPH = defineMachine({
+  name: "default graph",
+  initial: "shown",
+  moves: { shown: { remove: "hidden" }, hidden: { restore: "shown", add: "shown" } },
+});
+
+/** An added graph: absent, or added, when Retarget points it at other inputs in its place. */
+export const ADDED_GRAPH = defineMachine({
+  name: "added graph",
+  initial: "absent",
+  moves: { absent: { add: "added" }, added: { remove: "absent", retarget: "added" } },
+});
+
+/**
+ * The choice panel: closed; its list of graphs, where a graph that reads no input is added
+ * at once; or a graph's inputs, set one slot at a time, which Add takes back to the list.
+ * Picking another graph while one's inputs show starts on that graph's, empty.
+ */
+export const GRAPH_PICKER = defineMachine({
+  name: "graph picker",
+  initial: "closed",
+  moves: {
+    closed: { open: "kinds" },
+    kinds: { pick: "inputs", add: "kinds", close: "closed" },
+    inputs: { pick: "inputs", set: "inputs", add: "kinds", back: "kinds", close: "closed" },
+  },
+});
+
+/**
+ * Where the choice came from: storage, as it starts, where a load takes it, or a change made in
+ * this window. Only a change made here is kept in storage.
+ */
+export const CHOICE_ORIGIN = defineMachine({
+  name: "graph choice origin",
+  initial: "stored",
+  moves: { stored: { load: "stored", change: "local" }, local: { load: "stored", change: "local" } },
+});
+
+/** @type {GraphChoice} */
+export const DEFAULT_GRAPH_CHOICE = Object.freeze({
+  version: 1, hidden: Object.freeze([]), added: Object.freeze([]), origin: CHOICE_ORIGIN.initial,
+});
+
+/** @type {Picker} */
+export const CLOSED_PICKER = Object.freeze({ state: "closed", kind: null, picked: Object.freeze([]) });
+
+/** @type {Picker} */
+const AT_KINDS = Object.freeze({ state: "kinds", kind: null, picked: Object.freeze([]) });
+
+/** The browser storage key the choice is kept under. */
+export const GRAPH_CHOICE_KEY = "superglm.editor.graphs";
+
+/**
+ * Whether `inputs` are inputs a graph of `kind` can read: as many as it reads, each a name
+ * given once.
+ * @param {InputCheck} kind @param {readonly unknown[]} inputs
+ * @returns {inputs is readonly string[]}
+ */
+function readsInputs(kind, inputs) {
+  return inputs.length === INPUT_CHECKS[kind]
+    && inputs.every((name) => typeof name === "string" && name !== "")
+    && new Set(inputs).size === inputs.length;
+}
+
+/**
+ * @param {readonly CheckReport[]} hidden @param {readonly Readonly<AddedGraph>[]} added
+ * @param {ChoiceOrigin} origin
+ * @returns {GraphChoice}
+ */
+const choiceOf = (hidden, added, origin) => Object.freeze({
+  version: /** @type {1} */ (1),
+  hidden: Object.freeze([...hidden]),
+  added: Object.freeze(added.map((graph) => Object.freeze({ kind: graph.kind, inputs: Object.freeze([...graph.inputs]) }))),
+  origin,
+});
+
+/** @param {Readonly<AddedGraph>} graph @returns {GraphKey} */
+const keyOf = (graph) => graphKey(graph.kind, graph.inputs);
+
+/**
+ * The choice a stored value holds, its origin storage: the defaults for anything not a version 1
+ * choice, and of one, each hidden default and added graph this page knows, once each, in order.
+ * @param {unknown} value @returns {GraphChoice}
+ */
+export function normaliseGraphChoice(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return DEFAULT_GRAPH_CHOICE;
+  const source = /** @type {Record<string, unknown>} */ (value);
+  if (source.version !== 1) return DEFAULT_GRAPH_CHOICE;
+  const hidden = Array.isArray(source.hidden) ? [...new Set(source.hidden.filter(isCheckReport))] : [];
+  /** @type {AddedGraph[]} */
+  const added = [];
+  const seen = new Set();
+  for (const item of Array.isArray(source.added) ? source.added : []) {
+    if (item === null || typeof item !== "object") continue;
+    const { kind, inputs } = /** @type {Record<string, unknown>} */ (item);
+    if (!isInputCheck(kind) || !Array.isArray(inputs) || !readsInputs(kind, inputs)) continue;
+    const key = graphKey(kind, inputs);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    added.push({ kind, inputs });
+  }
+  return hidden.length === 0 && added.length === 0 ? DEFAULT_GRAPH_CHOICE : choiceOf(hidden, added, "stored");
+}
+
+/** @param {GraphChoice} choice @returns {string} the choice as stored */
+const stored = (choice) => JSON.stringify({ version: 1, hidden: choice.hidden, added: choice.added });
+
+/**
+ * Make one move of the choice. A default graph moves by `DEFAULT_GRAPH`, an added one by
+ * `ADDED_GRAPH`; Retarget is refused onto inputs the graph cannot read or a graph already added.
+ * A load's choice is from storage, and every other move's a change made here (`CHOICE_ORIGIN`).
+ * @param {GraphChoice} choice @param {GraphMove} move
+ * @returns {GraphChoice} `choice` itself where nothing moves
+ */
+export function chooseGraph(choice, move) {
+  const origin = /** @type {ChoiceOrigin} */ (CHOICE_ORIGIN.next(choice.origin, move.type === "load" ? "load" : "change"));
+  if (move.type === "load") {
+    const next = normaliseGraphChoice(move.value);
+    return stored(next) === stored(choice) ? choice : next;
+  }
+  if (move.type === "restore") {
+    // Restore moves every hidden default at once, so one move of the table decides it.
+    if (choice.hidden.length === 0 || DEFAULT_GRAPH.next("hidden", "restore") !== "shown") return choice;
+    return choiceOf([], choice.added, origin);
+  }
+  const graph = parseGraphKey(move.type === "add" ? graphKey(move.kind, move.inputs ?? []) : move.key);
+  if (graph === null) return choice;
+  const { kind } = graph;
+  if (isCheckReport(kind)) {
+    if (move.type === "retarget") return choice;
+    const from = choice.hidden.includes(kind) ? "hidden" : "shown";
+    const to = DEFAULT_GRAPH.next(from, move.type);
+    if (to === null) return choice;
+    return choiceOf(to === "hidden" ? [...choice.hidden, kind] : choice.hidden.filter((each) => each !== kind), choice.added, origin);
+  }
+  const key = graphKey(kind, graph.inputs);
+  const at = choice.added.findIndex((each) => keyOf(each) === key);
+  if (ADDED_GRAPH.next(at < 0 ? "absent" : "added", move.type) === null) return choice;
+  if (move.type === "add") return choiceOf(choice.hidden, [...choice.added, { kind, inputs: graph.inputs }], origin);
+  if (move.type === "remove") return choiceOf(choice.hidden, choice.added.filter((_, i) => i !== at), origin);
+  if (!readsInputs(kind, move.inputs) || choice.added.some((each) => keyOf(each) === graphKey(kind, move.inputs))) {
+    return choice;
+  }
+  return choiceOf(choice.hidden, choice.added.map((each, i) => (i === at ? { kind, inputs: move.inputs } : each)), origin);
+}
+
+/**
+ * The graph `event` adds from `picker`, or null: a graph named in it that reads no input, from
+ * the list, or else the picked graph once its inputs are all picked, distinct, and each still
+ * `among` the model's inputs (none, where the event names none).
+ * @param {Picker} picker @param {PickerEvent} event
+ * @returns {{kind: GraphKind, inputs: readonly string[]}|null}
+ */
+export function pickerAddition(picker, event) {
+  if (event.type !== "add" || GRAPH_PICKER.next(picker.state, "add") === null) return null;
+  if (event.kind !== undefined) return graphKind(event.kind).arity === 0 ? { kind: event.kind, inputs: [] } : null;
+  if (picker.state !== "inputs") return null;
+  const { kind, picked } = picker;
+  const among = event.among ?? [];
+  if (kind === null || !isInputCheck(kind) || !readsInputs(kind, picked)) return null;
+  return picked.every((name) => among.includes(name)) ? { kind, inputs: picked } : null;
+}
+
+/**
+ * Make one move of the choice panel. Picking reads only a graph of inputs, with every slot
+ * empty; a slot takes an input by its place; Add is refused until it adds a graph, and so for a
+ * pick the model no longer has.
+ * @param {Picker} picker @param {PickerEvent} event
+ * @returns {Picker} `picker` itself where the panel does not take `event`
+ */
+export function movePicker(picker, event) {
+  const to = GRAPH_PICKER.next(picker.state, event.type);
+  if (to === null) return picker;
+  switch (event.type) {
+    case "open":
+    case "back":
+      return AT_KINDS;
+    case "close":
+      return CLOSED_PICKER;
+    case "pick": {
+      const { arity } = graphKind(event.kind);
+      if (arity === 0 || picker.kind === event.kind) return picker;
+      return Object.freeze({ state: to, kind: event.kind, picked: Object.freeze(Array(arity).fill("")) });
+    }
+    case "set": {
+      if (!Number.isInteger(event.slot) || event.slot < 0 || event.slot >= picker.picked.length) return picker;
+      if (picker.picked[event.slot] === event.input) return picker;
+      const picked = picker.picked.map((name, i) => (i === event.slot ? event.input : name));
+      return Object.freeze({ ...picker, picked: Object.freeze(picked) });
+    }
+    case "add":
+      return pickerAddition(picker, event) === null || picker.state === "kinds" ? picker : AT_KINDS;
+  }
+}
+
+/**
+ * The graphs shown, by key, in list order: each group's offered defaults not hidden, then its
+ * added graphs in the order added, those of a kind not offered or of an input the model lacks
+ * left out but kept.
+ * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
+ * @returns {GraphKey[]}
+ */
+export function shownGraphs(choice, offered, inputs) {
+  /** @type {GraphKey[]} */
+  const keys = [];
+  for (const group of GRAPH_GROUPS) {
+    for (const entry of GRAPH_CATALOGUE) {
+      const { kind } = entry;
+      if (entry.group === group.key && isCheckReport(kind) && offered.includes(kind) && !choice.hidden.includes(kind)) keys.push(kind);
+    }
+    for (const graph of choice.added) {
+      if (graphKind(graph.kind).group !== group.key || !offered.includes(graph.kind)) continue;
+      if (graph.inputs.every((name) => inputs.includes(name))) keys.push(keyOf(graph));
+    }
+  }
+  return keys;
+}
+
+/**
+ * Whether the choice holds the graph `key`, shown or not: a default it does not hide, or a graph
+ * it has added, whatever inputs the model has now.
+ * @param {GraphChoice} choice @param {GraphKey} key
+ */
+export function holdsGraph(choice, key) {
+  return isCheckReport(key) ? !choice.hidden.includes(key) : choice.added.some((graph) => keyOf(graph) === key);
+}
+
+/**
+ * Whether the view on screen is a graph's large view, a default's or an added graph's, whose
+ * graph the choice no longer holds (`holdsGraph`): removed here or in another window, it gives
+ * way to the overview.
+ * @param {EditorState} state
+ */
+export function graphViewGone(state) {
+  const view = state.view.activeView;
+  return (isCheckReport(view) || isAddedGraphKey(view)) && !holdsGraph(state.view.graphChoice, view);
+}
+
+/**
+ * The defaults the model offers that the choice hides, which Restore shows again.
+ * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @returns {CheckReport[]}
+ */
+export const hiddenDefaults = (choice, offered) => CHECK_REPORTS.filter((kind) => offered.includes(kind) && choice.hidden.includes(kind));
+
+/**
+ * Whether the choice panel has anything to give: a graph of inputs the model has enough inputs
+ * for, or a hidden default.
+ * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
+ */
+export function canAddGraph(choice, offered, inputs) {
+  const addable = GRAPH_CATALOGUE.some((entry) => entry.arity > 0 && offered.includes(entry.kind) && inputs.length >= entry.arity);
+  return addable || hiddenDefaults(choice, offered).length > 0;
+}
+
+/** @typedef {Pick<Storage, 'getItem'|'setItem'>} ChoiceStorage */
+
+/**
+ * The value a stored text holds, or null where it does not parse.
+ * @param {string|null} text @returns {unknown}
+ */
+export function parseStoredChoice(text) {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The choice this browser keeps, from `storage` (localStorage when omitted): the defaults where
+ * storage is blocked or holds nothing this page reads.
+ * @param {ChoiceStorage} [storage] @returns {GraphChoice}
+ */
+export function loadGraphChoice(storage) {
+  try {
+    return normaliseGraphChoice(parseStoredChoice((storage ?? localStorage).getItem(GRAPH_CHOICE_KEY)));
+  } catch {
+    return DEFAULT_GRAPH_CHOICE;
+  }
+}
+
+/**
+ * Keep `choice` in `storage` (localStorage when omitted) where it is a change made here, writing
+ * only what differs; a choice read from storage is never written back, so a window following
+ * another's changes, whose events can come late, never sends an older one back. Where storage
+ * refuses it, the choice lasts for the page.
+ * @param {GraphChoice} choice @param {ChoiceStorage} [storage]
+ */
+export function saveGraphChoice(choice, storage) {
+  if (choice.origin !== "local") return;
+  try {
+    const target = storage ?? localStorage;
+    const text = stored(choice);
+    if (target.getItem(GRAPH_CHOICE_KEY) !== text) target.setItem(GRAPH_CHOICE_KEY, text);
+  } catch {
+    // Blocked or full storage: the choice lasts for the page.
+  }
+}
+
+/**
+ * The evidence of the added graphs `choice` holds: a graph removed, or pointed at other inputs,
+ * leaves its evidence behind.
+ * @param {EditorState['request']['graphEvidence']} evidence @param {GraphChoice} choice
+ */
+function keptEvidence(evidence, choice) {
+  /** @type {Set<string>} */
+  const keys = new Set(choice.added.map(keyOf));
+  const kept = Object.entries(evidence).filter(([key]) => keys.has(key));
+  return kept.length === Object.keys(evidence).length ? evidence : Object.fromEntries(kept);
+}
+
+/**
+ * `state` with `choice` as its graph choice and only that choice's added graphs' evidence.
+ * @param {EditorState} state @param {GraphChoice} choice @param {Picker} picker
+ * @returns {EditorState}
+ */
+function withChoice(state, choice, picker) {
+  if (choice === state.view.graphChoice && picker === state.view.picker) return state;
+  const graphEvidence = keptEvidence(state.request.graphEvidence, choice);
+  return {
+    ...state,
+    view: { ...state.view, graphChoice: choice, picker },
+    request: graphEvidence === state.request.graphEvidence ? state.request : { ...state.request, graphEvidence },
+  };
+}
+
+/**
+ * Make one move of the editor's graph choice (`chooseGraph`). A retarget of the graph on screen
+ * takes the view with it in the same update, so the view never names a graph the choice lacks.
+ * @param {EditorState} state @param {GraphMove} move @returns {EditorState} `state` where nothing moves
+ */
+export function withGraphChoice(state, move) {
+  const next = withChoice(state, chooseGraph(state.view.graphChoice, move), state.view.picker);
+  if (next === state || move.type !== "retarget" || state.view.activeView !== move.key) return next;
+  const graph = parseGraphKey(move.key);
+  if (graph === null) return next;
+  return { ...next, view: { ...next.view, activeView: graphKey(graph.kind, move.inputs) } };
+}
+
+/**
+ * Make one move of the editor's choice panel (`movePicker`); an Add it takes adds its graph.
+ * @param {EditorState} state @param {PickerEvent} event @returns {EditorState} `state` where nothing moves
+ */
+export function withPicker(state, event) {
+  const adds = pickerAddition(state.view.picker, event);
+  const choice = adds === null ? state.view.graphChoice : chooseGraph(state.view.graphChoice, { type: "add", ...adds });
+  return withChoice(state, choice, movePicker(state.view.picker, event));
+}
+
+/**
+ * The graph view's starting fields: the choice as given (the defaults where none is) and the
+ * panel closed.
+ * @param {GraphChoice} [choice]
+ * @returns {{graphChoice: GraphChoice, picker: Picker}}
+ */
+export const initialGraphView = (choice = DEFAULT_GRAPH_CHOICE) => ({ graphChoice: choice, picker: CLOSED_PICKER });

@@ -238,11 +238,11 @@ test("the overview shows a check group only for checks the model offers", () => 
   const evidence = evidenceFrom(FIXTURE.calm);  // every report current
   assert.deepEqual(overviewGroups(evidence, { offered: [], compare: false }).map((g) => g.name), ["Reports"]);
   const groups = overviewGroups(evidence, { offered: [...CHECK_REPORTS], compare: false });
-  assert.deepEqual(groups.map((g) => g.name), ["Reports", "Distribution", "Calibration"]);
+  assert.deepEqual(groups.map((g) => g.name), ["Reports", "Distribution", "Calibration", "Residuals"]);
   assert.ok(groups[1].cards.every((card) => card.thumbnail.startsWith("<svg")));
   // The cards are titled as the list names them, a check outside the offer has none.
   assert.deepEqual(groups.slice(1).flatMap((g) => g.cards.map((card) => card.title)),
-    ["Q-Q plot", "PIT histogram", "Actual over expected", "Quantile calibration"]);
+    ["Q-Q plot", "PIT histogram", "Actual over expected", "Quantile calibration", "Residuals by input"]);
   const one = overviewGroups(evidence, { offered: ["check_ae"], compare: false });
   assert.deepEqual(one.map((g) => [g.name, g.cards.map((card) => card.id)]),
     [["Reports", ["validation", "cv", "final", "diagnose"]], ["Calibration", ["check_ae"]]]);
@@ -286,7 +286,7 @@ test("Highlight outside the band moves a thumbnail's colours, never a card's fla
   }
   const wrong = overviewGroups(evidenceFrom(FIXTURE.wrong), { offered, compare: false, highlight: true })
     .flatMap((g) => g.cards).filter((card) => card.thumbnail.includes('class="check-outside"'));
-  assert.deepEqual(wrong.map((card) => card.id).sort(), ["check_calibration", "check_pit", "check_qq"]);
+  assert.deepEqual(wrong.map((card) => card.id).sort(), ["check_calibration", "check_pit", "check_qq", "check_residuals"]);
   // Off unless given, as the view flag is.
   const plain = overviewGroups(evidenceFrom(FIXTURE.wrong), { offered, compare: false }).flatMap((g) => g.cards);
   assert.ok(plain.every((card) => !card.thumbnail.includes("check-outside")));
@@ -358,4 +358,40 @@ test("each check card holds its plot for good, and its one renderer draws what l
   writes.length = 0;
   drawOverview(root, overviewGroups(evidenceFrom(FIXTURE.calm), { offered, compare: false }));
   assert.deepEqual(writes, []);
+});
+
+test("a graph's card carries its remove button beside it, an added graph's card its name, and \"+\" comes last", async () => {
+  const { assessGroups } = await import("../../src/superglm/editor/app/state/assess.js");
+  const { DEFAULT_GRAPH_CHOICE, chooseGraph } = await import("../../src/superglm/editor/app/state/graph_choice.js");
+  const { graphKey } = await import("../../src/superglm/editor/app/api/contracts.js");
+  const offered = [...CHECK_REPORTS, "check_residual_map", "check_worm"];
+  const choice = chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "add", kind: "check_residual_map", inputs: ["age", "group"] });
+  const groups = assessGroups(choice, offered, ["age", "group"]);
+  const key = graphKey("check_residual_map", ["age", "group"]);
+  const evidence = { ...evidenceFrom(FIXTURE.calm) };
+  const cards = overviewGroups(evidence, { offered: [...CHECK_REPORTS], groups, compare: false });
+  assert.deepEqual(cards.at(-1).cards.map((card) => [card.id, card.title, card.value]),
+    [["check_residuals", "Residuals by input", cards.at(-1).cards[0].value], [key, "Residual map · age × group", "—"]]);
+  assert.equal(cards.at(-1).cards[1].note, "Loading check...");
+  const markup = overviewMarkup(cards, { shown: true, open: false });
+  assert.match(markup, new RegExp(`data-remove="${key.replace(/[|]/g, "\\|")}" aria-label="Remove Residual map · age × group"`));
+  assert.match(markup, /data-remove="check_qq" aria-label="Remove Q-Q plot"/);
+  assert.doesNotMatch(markup, /data-remove="validation"/);
+  // The remove button is beside the card's own button, never inside it.
+  for (const piece of markup.split('<button class="assess-card"').slice(1)) {
+    assert.ok(piece.indexOf("</button>") < (piece.indexOf("<button") === -1 ? Infinity : piece.indexOf("<button")));
+  }
+  assert.ok(markup.endsWith('<span>Add a graph</span></button></div>'));
+  assert.doesNotMatch(overviewMarkup(cards), /data-plus/);
+  // A window that may not change the choice draws no remove button on any card.
+  const fixed = overviewGroups(evidence, { offered: [...CHECK_REPORTS], groups, compare: false, removable: false });
+  assert.doesNotMatch(overviewMarkup(fixed), /data-remove|assess-card-remove/);
+  assert.equal(fixed.flatMap((group) => group.cards).length, cards.flatMap((group) => group.cards).length);
+  // An answered map's card reads its cells and its largest z against the band.
+  const { graphPayload } = await import("./graph_payloads.js");
+  const answered = overviewGroups({ ...evidence, [key]: { ...evidence.check_qq, status: "current", payload: graphPayload("check_residual_map", "wrong_mean") } },
+    { offered: [...CHECK_REPORTS], groups, compare: false }).at(-1).cards[1];
+  assert.match(answered.value, /^\d+ of 39 cells outside the band$/);
+  assert.match(answered.note, /^Largest \|z\| \d+\.\d against 3\.23$/);
+  assert.equal(answered.flagged, true);
 });

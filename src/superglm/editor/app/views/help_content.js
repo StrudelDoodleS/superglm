@@ -7,6 +7,7 @@ import { UNSMOOTHED_HELP } from "../unsmoothed.js";
  * @property {string} title
  * @property {string} body
  * @property {string} [shortcut]
+ * @property {string} [guide] the check whose Reading guide the entry ends with a link to
  */
 
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
@@ -194,11 +195,15 @@ const CHECK_ZOOM = "Click the chart and the wheel zooms it; click outside and th
   + "Cmd with the wheel, or a pinch, zooms at any time. Shift and drag: zoom to a box. Drag: pan. Double-click or "
   + "Home: reset.";
 
+// And where its reading guide is.
+const GUIDE_END = "Reading guide shows each shape the plot can take and what it says about the model.";
+
 /**
- * Each check's Help, under its list label.
+ * Each check's Help, under its list label, ending with its Reading guide: a sentence in the
+ * popover, and in the Help pane a link that opens the guide.
  * @type {Readonly<Record<string, Readonly<HelpEntry>>>}
  */
-export const CHECK_HELP = Object.freeze({
+export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
   check_qq: Object.freeze({
     title: "Q-Q plot",
     body: "Each point is a sorted quantile residual against the value it would have if each row's predicted "
@@ -228,7 +233,32 @@ export const CHECK_HELP = Object.freeze({
       + "quantile should be exceeded by 1% of rows. The band is exact binomial and holds for all 11 quantiles "
       + `at once. ${CHECKS_END} ${CHECK_ZOOM}`,
   }),
-});
+  check_residuals: Object.freeze({
+    title: "Residuals by input",
+    body: "The mean, SD and skewness of the quantile residuals in each bin of the predicted Mean and of each "
+      + "input. A model that fits gives 0, 1 and 0, and each band is where it keeps every bin of the plot at "
+      + "once. A Mean row off 0 points at that input's Mean curve, an SD row off 1 at its CV or Overdispersion "
+      + "curve, and skewness off 0 in every bin at the family. A bin with fewer than 8 rows has no SD or "
+      + "skewness band. Bands: the exact null of a normal sample's mean and SD, and D'Agostino's transform of its "
+      + `skewness (D'Agostino, Belanger and D'Agostino 1990). ${CHECKS_END}`,
+  }),
+  check_residual_map: Object.freeze({
+    title: "Residual map",
+    body: "The mean quantile residual in each cell of a grid of two inputs, standardised as z = mean × √rows, "
+      + "which a model that fits keeps standard normal. The colour's deepest step starts at the band, which "
+      + "holds for every cell at once, so a cell outside shows without the highlight. A patch in one corner "
+      + "suggests the two inputs act together where the model has no interaction; stripes along one axis "
+      + `point at that input's own curve. Across and Up pick the inputs. ${CHECKS_END}`,
+  }),
+  check_worm: Object.freeze({
+    title: "Worm plot",
+    body: "A detrended Q-Q plot for each group of an input: each point is a sorted residual's distance from "
+      + "its expected value, so a model that fits keeps every point near 0, inside its panel's band, which "
+      + "holds for the whole panel at once. A slope, a U or an S in one panel says the distribution's shape is "
+      + "wrong in that group. The table gives each group's Q-statistics. Worm plots: van Buuren and Fredriks "
+      + `(2001); Q-statistics: Royston and Wright (2000). ${CHECKS_END}`,
+  }),
+}).map(([check, entry]) => [check, Object.freeze({ ...entry, body: `${entry.body} ${GUIDE_END}`, guide: check })])));
 
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
 export const CONTROL_HELP = Object.freeze({
@@ -253,6 +283,16 @@ export const CONTROL_HELP = Object.freeze({
     title: "Highlight outside the band",
     body: "Colours the points, bars and groups that lie outside their band. The count on each card is the same "
       + "either way.",
+  }),
+  band: Object.freeze({
+    title: "Band",
+    body: "A model that fits keeps the whole plot inside, about 19 times in 20. Outside is evidence of a miss; "
+      + "it does not say whether the miss matters.",
+  }),
+  reading_guide: Object.freeze({
+    title: "Reading guide",
+    body: "Opens this check's guide beside the plot: what its band means, each shape the plot can take, and what "
+      + "that says about the model. It opens only from here or from the check's Help.",
   }),
 });
 
@@ -448,7 +488,8 @@ export const HELP_SECTIONS = Object.freeze([
   Object.freeze({
     title: "Checks",
     keys: Object.freeze([
-      "check_qq", "check_pit", "check_ae", "check_calibration", "compare_original", "highlight_outside",
+      "check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals", "check_residual_map", "check_worm",
+      "compare_original", "highlight_outside", "band", "reading_guide",
     ]),
     items: Object.freeze([
       "Hover over a check's plot to read out the nearest point. With the plot focused, the arrow keys step from point to point, + and - zoom about its middle, and 0 shows it whole.",

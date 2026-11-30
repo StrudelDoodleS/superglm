@@ -19,10 +19,12 @@
 <script>
   // A second window, opened from Assess, holds Assess alone: the rest is hidden
   // before the first paint. These are the views readAssessWindow
-  // (views/window_sync.js) takes.
+  // (views/window_sync.js) takes, and an added graph by its kind's prefix.
   {
-    const ASSESS_WINDOW_VIEWS = ["assess", "validation", "cv", "final", "diagnose", "check_pit", "check_ae", "check_calibration", "check_qq"];
-    if (ASSESS_WINDOW_VIEWS.includes(new URLSearchParams(location.search).get("assess"))) {
+    const ASSESS_WINDOW_VIEWS = ["assess", "validation", "cv", "final", "diagnose", "check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq"];
+    const ASSESS_WINDOW_GRAPHS = ["check_residual_map:", "check_worm:"];
+    const view = new URLSearchParams(location.search).get("assess") ?? "";
+    if (ASSESS_WINDOW_VIEWS.includes(view) || ASSESS_WINDOW_GRAPHS.some((prefix) => view.startsWith(prefix))) {
       document.documentElement.dataset.window = "assess";
     }
   }
@@ -761,6 +763,7 @@
           </div>
         </div>
         <div id="assessCards" class="assess-cards"></div>
+        <section id="graphPicker" class="graph-picker" aria-label="Add a graph" hidden></section>
       </section>
       <section id="checkPanel" class="check-panel" aria-labelledby="checkTitle" hidden>
         <div class="report-header check-header">
@@ -782,6 +785,21 @@
             </div>
           </div>
           <div class="assess-tools">
+            <span id="checkInputs" class="check-inputs" hidden></span>
+            <button id="checkRemove" class="icon-button" type="button" aria-label="Remove"
+              data-popover-title="Remove"
+              data-popover-body="Takes this graph out of Assess. Add a graph on the overview brings it back." hidden>
+              <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13M10.5 11v5.5M13.5 11v5.5"></path>
+              </svg>
+            </button>
+            <button id="checkGuide" class="assess-compare check-guide-button" type="button" aria-pressed="false"
+              aria-controls="checkGuidePanel" data-help-control="reading_guide" hidden>
+              <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 5.5c2.7-1 5.3-1 8 .7 2.7-1.7 5.3-1.7 8-.7V19c-2.7-1-5.3-1-8 .7-2.7-1.7-5.3-1.7-8-.7Z"></path>
+                <path d="M12 6.2v13.5"></path>
+              </svg>Reading guide
+            </button>
             <button id="checkCompare" class="assess-compare" type="button" role="switch"
               aria-checked="false" aria-disabled="true" data-help-control="compare_original"
               data-popover-title="Compare with the fit"
@@ -813,6 +831,8 @@
           </div>
         </div>
         <div id="checkFrame" class="check-frame" aria-busy="true" data-freshness="idle"></div>
+        <div id="checkBandKey" class="check-legend check-band-key" hidden></div>
+        <aside id="checkGuidePanel" class="reading-guide" aria-labelledby="readingGuideTitle" hidden></aside>
         <p id="checkReadoutLive" class="check-readout-live" aria-live="polite"></p>
       </section>
       <section id="reportPanel" class="report-panel" hidden>

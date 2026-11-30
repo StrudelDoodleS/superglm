@@ -377,17 +377,6 @@ def test_binned_check_2d_counts_sum_to_the_rows_and_empty_cells_are_nan(
     assert check.count.sum() > 0 and np.any(check.count == 0)
 
 
-def test_binned_check_2d_refuses_a_non_numeric_axis(
-    gaussian_residuals: ResidualSet,
-    gaussian_case: tuple[DenseDistributionalModel, pd.DataFrame, NDArray],
-) -> None:
-    _fitted, X, _y = gaussian_case
-    with pytest.raises(ValueError, match="numeric y_cov"):
-        binned_check_2d(gaussian_residuals, X["x"].to_numpy(), X["g"].to_numpy(), names=("x", "g"))
-    with pytest.raises(ValueError, match="numeric x"):
-        binned_check_2d(gaussian_residuals, X["g"].to_numpy(), X["x"].to_numpy(), names=("g", "x"))
-
-
 def test_covariate_bins_refuses_a_shapeless_covariate() -> None:
     with pytest.raises(ValueError, match="one-dimensional"):
         _covariate_bins(np.zeros((2, 2)), 2)

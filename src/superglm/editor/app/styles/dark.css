@@ -30,6 +30,18 @@
   /* gruvbox's orange already reads as text on the ground, at 6.5:1. */
   --orange-text: #fe8019;
   --orange-soft: #3a2a1c;
+  /* The residual map's steps rise from the dark ground, the deepest the lightest, with light
+     edges for strokes. */
+  --map-n1: #26324a;
+  --map-n2: #334a72;
+  --map-n3: #44649c;
+  --map-n4: #5b80c6;
+  --map-n-edge: #83a8e8;
+  --map-p1: #3b2433;
+  --map-p2: #55314b;
+  --map-p3: #764068;
+  --map-p4: #9c5389;
+  --map-p-edge: #e39acb;
   --param-average: #6b93d9;
   --param-spread: #dd6a12;
   /* The distribution panel: the ridges' lines follow the parameter pair,

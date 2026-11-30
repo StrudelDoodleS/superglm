@@ -81,6 +81,14 @@ the tail's binomial terms from one whose powers ``x^(a+1) (1 - x)^(b-2)`` can be
 while the tail is not. Each band reads its tails that way, with or without ``log``.
 A band edge at such a level comes from Newton's method on the concave log tail (Bagnoli and
 Bergstrom 2005, *Economic Theory* 26, theorem 1).
+
+``normal_moment_bands`` bounds the mean, standard deviation and skewness of cells of iid
+``N(0, 1)`` values, as quantile residuals are under a model with known parameters (Dunn and
+Smyth 1996, *JCGS* 5(3)). Their null laws are known, so no resample is drawn: a cell's mean is
+``N(0, 1 / n)``, ``(n - 1) sd^2`` is chi-square on ``n - 1`` degrees of freedom, and its
+skewness enters through the transform of D'Agostino, Belanger and D'Agostino (1990, *Am.
+Stat.* 44(4), 316-321) that ``scipy.stats.skewtest`` computes, whose ``Z`` is close to
+``N(0, 1)`` from 8 rows. ``normal_moment_levels`` is the statistic each cell leaves its band by.
 """
 
 from __future__ import annotations
@@ -394,7 +402,8 @@ _U = _EPS / 2.0
 #: Terms of the continued fraction at most. Below the mean it converges within about 80 terms
 #: in float64 (Boost.Math's measurement); below float64's range, within a handful.
 _FRACTION_TERMS = 100
-#: Newton steps of a log band edge at most: measured, at most 8 up to a million order statistics.
+#: Newton steps of a log band edge at most: measured, at most 8 up to a million order statistics,
+#: and 3 for a lower SD edge from ``2e5`` to ``9e15`` degrees.
 _NEWTON_STEPS = 16
 #: Terms of the deviance's series at most: each is below ``1/100`` of the one before.
 _DEVIANCE_TERMS = 16
@@ -1011,12 +1020,529 @@ def binomial_cell_level(
     return float(np.min(_binomial_cell_levels(k.ravel(), n_trials.ravel(), p.ravel(), log=log)))
 
 
+#: Rows a cell needs for its skewness band: D'Agostino's transform is stated from 8 rows.
+MOMENT_MIN_ROWS = 8
+#: Terms of the incomplete gamma's series or continued fraction at most. Where they are read,
+#: below float64's range or from shape ``_OWN_LOWER_FROM`` and outside the uniform expansion's
+#: region, each series term is at most 0.3 of the one before, so the series ends within 31 terms,
+#: and the fraction within 6 (measured); one that has not converged by this many raises.
+_GAMMA_TERMS = 200
+#: Where the incomplete gamma's deep tails are read by the uniform expansion, and the terms of
+#: its series in ``eta``: from shape 12 for ``0.3 <= t / a <= 2.35``, where ``|eta|`` is at most
+#: about 1, Gil, Segura and Temme's (2012, section 2.5 and figure 2.1) region, in which they give
+#: 25 terms for float64 accuracy.
+_UNIFORM_FROM = 12.0
+_UNIFORM_RATIOS = (0.3, 2.35)
+_UNIFORM_TERMS = 25
+#: The least shape at which the series' and the fraction's prefix is read in the ``Gamma*``
+#: form, and the first five coefficients of Stirling's series ``log Gamma*(a) = sum_k B_2k /
+#: (2k (2k - 1) a^(2k - 1))`` (DLMF 5.11.1), whose first omitted term is below ``1e-24`` there.
+#: Below it the plain form's terms in a deep tail are at most 3 times the tail's log (measured).
+_PREFIX_FROM = 100.0
+_STIRLING = (1 / 12, -1 / 360, 1 / 1260, -1 / 1680, 1 / 1188)
+#: Bisection steps of a chi-square edge in logs: 80 halvings narrow a bracket of ``log q`` a
+#: million wide below ``1e-18``.
+_EDGE_STEPS = 80
+#: From shape ``_OWN_LOWER_FROM``, more than ``_OWN_LOWER_SDS`` standard deviations below the
+#: mean, the lower incomplete gamma tail is ``_log_gamma_tail``'s, not SciPy's, and from that shape
+#: so is every lower chi-square quantile. Against 40 digits SciPy 1.18's lower tail holds its log
+#: to ``5e-15`` from 4.49 SDs below the mean up, at every shape from ``1e5`` to ``1e12``. Below 4.51
+#: SDs it holds ``1.4e-14`` up to shape ``2e5`` and loses digits from ``2.5e5``: a relative
+#: ``3e-8`` at ``5e5``, 25% at ``5e7`` and about a factor of 100 at ``1e12``, as its quantile does
+#: (measured). ``_log_gamma_tail`` holds within ``3e-13`` across all of it. SciPy's upper tail and
+#: upper quantile hold at every shape.
+_OWN_LOWER_FROM = 1e5
+_OWN_LOWER_SDS = 4.0
+
+
+@dataclass(frozen=True)
+class MomentBands:
+    """Where the mean, SD and skewness of each cell's ``n`` iid ``N(0, 1)`` values lie.
+
+    Each edge holds its own tail at ``cut``: ``|mean| <= mean_half``, ``sd_lower <= sd <=
+    sd_upper`` and ``|skew| <= skew_half`` each fail on either side with chance ``cut`` (the
+    skewness's to the accuracy of D'Agostino's transform). ``sd`` is the sample SD, with the
+    ``n - 1`` divisor, and ``skew`` the moment ratio ``m3 / m2^(3/2)`` that
+    ``scipy.stats.skew`` computes. An edge is NaN where its moment is not read: the mean below
+    one row, the SD below two, the skewness below ``MOMENT_MIN_ROWS``. ``cut`` is float64's
+    rounding of the per-tail level and ``log_cut`` its natural log, exact when the cut was given
+    in logs. The arrays are read-only.
+    """
+
+    n: NDArray[np.int64]
+    cut: float
+    mean_half: NDArray[np.float64]
+    sd_lower: NDArray[np.float64]
+    sd_upper: NDArray[np.float64]
+    skew_half: NDArray[np.float64]
+    log_cut: float
+
+
+def _moment_rows(caller: str, n: ArrayLike) -> NDArray[np.float64]:
+    """``n`` as float64, once it names whole numbers of rows from 0 to ``2**53 - 1``."""
+    rows = np.asarray(n, dtype=np.float64)
+    whole = np.isfinite(rows) & (rows == np.floor(rows))
+    if not np.all(whole & (rows >= 0.0) & (rows < 2.0**53)):
+        raise ValueError(f"{caller}: n must be whole numbers of rows from 0 to 2**53 - 1")
+    return rows
+
+
+def _dagostino(n: NDArray[np.float64]) -> tuple[NDArray, NDArray, NDArray]:
+    """The constants of D'Agostino's skewness transform at ``n`` rows, NaN below
+    ``MOMENT_MIN_ROWS``: ``Z = delta asinh(g1 scale / alpha)``, with ``scale``, ``delta`` and
+    ``alpha`` as ``scipy.stats.skewtest`` forms them (D'Agostino et al. 1990)."""
+    m = np.where(n >= MOMENT_MIN_ROWS, n, np.nan)
+    with np.errstate(invalid="ignore"):
+        scale = np.sqrt((m + 1.0) * (m + 3.0) / (6.0 * (m - 2.0)))
+        beta2 = (
+            3.0
+            * (m**2 + 27.0 * m - 70.0)
+            * (m + 1.0)
+            * (m + 3.0)
+            / ((m - 2.0) * (m + 5.0) * (m + 7.0) * (m + 9.0))
+        )
+        w2 = np.sqrt(2.0 * (beta2 - 1.0)) - 1.0
+        delta = 1.0 / np.sqrt(0.5 * np.log(w2))
+        alpha = np.sqrt(2.0 / (w2 - 1.0))
+    return scale, delta, alpha
+
+
+def _log_gamma_series(a: NDArray, t: NDArray) -> NDArray[np.float64]:
+    """``log P(a, t)`` less its prefix ``log(t^a e^-t / Gamma(a))``: the log of the regularised
+    lower incomplete gamma's series ``sum_j t^j / (a (a + 1) ... (a + j))`` (DLMF 8.7.1; Press et
+    al., *Numerical Recipes*, section 6.2), for ``t`` below ``a``, where each term falls by ``t /
+    (a + j)``.
+
+    Raises
+    ------
+    FloatingPointError
+        If the series has not converged within ``_GAMMA_TERMS`` terms.
+    """
+    term = 1.0 / a
+    total = term.copy()
+    live = np.arange(a.size)
+    for j in range(1, _GAMMA_TERMS + 1):
+        term[live] *= t[live] / (a[live] + j)
+        total[live] += term[live]
+        live = live[term[live] > _EPS * total[live]]
+        if not live.size:
+            break
+    else:
+        raise FloatingPointError(
+            f"log P(a, t): the series did not converge in {_GAMMA_TERMS} terms at "
+            f"a={a[live[0]]!r}, t={t[live[0]]!r}"
+        )
+    return np.log(total)
+
+
+def _log_gamma_fraction(a: NDArray, t: NDArray) -> NDArray[np.float64]:
+    """``log Q(a, t)`` less its prefix ``log(t^a e^-t / Gamma(a))``: the log of Legendre's continued
+    fraction ``1 / (t + 1 - a - 1 (1 - a) / (t + 3 - a - 2 (2 - a) / ...))`` (DLMF 8.9.2), by the
+    modified Lentz method (*Numerical Recipes*, section 6.2), for ``t`` above ``a``, where it
+    converges within a few terms. From ``t + 1 - a = 1 / _LEAST_NORMAL`` on, where Lentz's ``1 /
+    b`` would be subnormal, it is its first convergent ``1 / (t + 1 - a)``, whose relative error
+    ``|1 - a| / (t + 1 - a)^2`` is far below ``u``. It raises ``FloatingPointError`` if the
+    fraction has not converged within ``_GAMMA_TERMS`` terms.
+    """
+    floor = _LEAST_NORMAL / _EPS
+    b = t + 1.0 - a
+    c = np.full(a.shape, 1.0 / floor)
+    d = 1.0 / b
+    h = d.copy()
+    live = np.flatnonzero(b < 1.0 / _LEAST_NORMAL)
+    for i in range(1, _GAMMA_TERMS + 1):
+        an = -i * (i - a[live])
+        b[live] += 2.0
+        dl = an * d[live] + b[live]
+        cl = b[live] + an / c[live]
+        d[live] = 1.0 / np.where(np.abs(dl) < floor, floor, dl)
+        c[live] = np.where(np.abs(cl) < floor, floor, cl)
+        step = d[live] * c[live]
+        h[live] *= step
+        live = live[np.abs(step - 1.0) > _EPS]
+        if not live.size:
+            break
+    else:
+        raise FloatingPointError(
+            f"log Q(a, t): the continued fraction did not converge in {_GAMMA_TERMS} terms at "
+            f"a={a[live[0]]!r}, t={t[live[0]]!r}"
+        )
+    return np.log(h)
+
+
+def _log_gamma_prefix(a: NDArray, t: NDArray, log_t: NDArray) -> NDArray[np.float64]:
+    """``log(t^a e^-t / Gamma(a))``, the series' and the fraction's prefix, ``log_t`` the log of
+    ``t``. From shape ``_PREFIX_FROM`` it is ``log(a / (2 pi)) / 2 - a eta^2 / 2 - log
+    Gamma*(a)`` (Gil, Segura and Temme 2012, eq. 2.4), with ``a eta^2 / 2 = _gamma_exponent(a, t,
+    log_t)`` and ``log Gamma*(a)`` by ``_STIRLING``: the plain form's terms are near ``a log a``
+    there, and their cancellation to the tail's log loses about ``u a log a``."""
+    import scipy.linalg
+    from scipy import special
+
+    large = a >= _PREFIX_FROM
+    if np.all(large):
+        inverse = 1.0 / a
+        square = inverse * inverse
+        stirling = np.full(a.shape, _STIRLING[-1])
+        for coefficient in reversed(_STIRLING[:-1]):
+            stirling = stirling * square + coefficient
+        return 0.5 * np.log(a / (2.0 * np.pi)) - _gamma_exponent(a, t, log_t) - stirling * inverse
+    out = a * log_t - t - special.gammaln(a)
+    if np.any(large):
+        out[large] = _log_gamma_prefix(a[large], t[large], log_t[large])
+    return out
+
+
+@functools.cache
+def _uniform_coefficients() -> NDArray[np.float64]:
+    """``d_0, ..., d_(N+1)`` at ``N = _UNIFORM_TERMS``, the coefficients of ``eta / (lambda - 1)
+    = sum_n d_n eta^n`` (Gil, Segura and Temme 2012, eq. 2.36), ``eta`` as in
+    ``_gamma_exponent``.
+
+    With ``lambda - 1 = sum_n alpha_n eta^n`` (DLMF 8.12.13), ``d_0 = 1``, ``d_1 = -1/3`` and
+    ``d_n = (n + 1) alpha_(n+1)`` from ``n = 2`` (DLMF 8.12.12, whose ``d_(0,n)`` is ``d_(n+1)``
+    here). ``(lambda - 1) d lambda / d eta = eta lambda`` (DLMF 8.12.2) gives the ``alpha_n`` term
+    by term from ``alpha_1 = 1``: ``(n + 1) alpha_n = alpha_(n-1) - sum_(i=2)^(n-1) (n + 1 - i)
+    alpha_i alpha_(n+1-i)``.
+    """
+    alpha = [0.0, 1.0]
+    for n in range(2, _UNIFORM_TERMS + 3):
+        rest = sum((n + 1 - i) * alpha[i] * alpha[n + 1 - i] for i in range(2, n))
+        alpha.append((alpha[n - 1] - rest) / (n + 1))
+    return np.array(
+        [1.0, -1.0 / 3.0] + [(n + 1) * alpha[n + 1] for n in range(2, _UNIFORM_TERMS + 2)]
+    )
+
+
+def _gamma_exponent(a: NDArray, t: NDArray, log_t: NDArray) -> NDArray[np.float64]:
+    """``a (lambda - 1 - log lambda)`` at ``lambda = t / a``, which is ``a eta^2 / 2`` (DLMF
+    8.12.1), ``log_t`` the log of ``t``: Loader's deviance ``_deviance(a, t)`` near ``t = a``,
+    where the direct form cancels, and ``a (sigma - log lambda)``, ``sigma = (t - a) / a``, away
+    from it. There ``log lambda`` is ``log1p(sigma)`` from ``lambda = 1/2``, and below it ``log(t
+    / a)``, or ``log t - log a`` where ``t / a`` is not a normal float, so ``lambda`` keeps its
+    digits; each form is within a few roundings of exact."""
+    sigma = (t - a) / a
+    ratio = t / a
+    with np.errstate(divide="ignore", invalid="ignore"):
+        below = np.where(ratio >= _LEAST_NORMAL, np.log(ratio), log_t - np.log(a))
+        out = a * (sigma - np.where(sigma >= -0.5, np.log1p(sigma), below))
+    near = np.abs(t - a) < 0.1 * (t + a)
+    if np.any(near):
+        out[near] = _deviance(a[near], t[near], log_t[near])
+    return out
+
+
+def _log_gamma_uniform(
+    a: NDArray, t: NDArray, exponent: NDArray, upper: bool
+) -> NDArray[np.float64]:
+    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, by Temme's uniform expansion in its
+    region (``_UNIFORM_FROM``), with ``exponent = _gamma_exponent(a, t)``.
+
+    ``Q = erfc(eta sqrt(a / 2)) / 2 + e^(-a eta^2 / 2) S_a(eta) / sqrt(2 pi a)`` (DLMF 8.12.3-8.12.7;
+    Temme 1979), so ``log Q = -a eta^2 / 2 - log(2 pi a) / 2 + log(sqrt(pi a / 2) erfcx(eta
+    sqrt(a / 2)) + S_a)``, and ``log P`` the same with ``-eta`` and ``-S_a``. ``S_a`` is Gil,
+    Segura and Temme's (2012, section 2.5) series ``sum_n beta_n eta^n / Gamma*(a)``, with
+    ``beta_n = (n + 2) beta_(n+2) / a + d_(n+1)`` backward from zero and ``Gamma*(a) = 1 + beta_1
+    / a``. Below the transition both terms are positive; above it they differ by a factor of
+    about ``(lambda - 1) / eta``, at most 1.36, so the sum does not cancel.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    eta = np.sign(t - a) * np.sqrt(2.0 * exponent / a)
+    d = _uniform_coefficients()
+    later, last, total = np.zeros(a.shape), np.zeros(a.shape), np.zeros(a.shape)
+    for n in range(_UNIFORM_TERMS, -1, -1):
+        beta = (n + 2) * later / a + d[n + 1]
+        total = total * eta + beta
+        later, last = last, beta
+    # The recursion ends with ``last = beta_0`` and ``later = beta_1``.
+    series = a / (a + later) * total
+    sign = 1.0 if upper else -1.0
+    head = np.sqrt(0.5 * np.pi * a) * special.erfcx(sign * eta * np.sqrt(0.5 * a))
+    return -exponent - 0.5 * np.log(2.0 * np.pi * a) + np.log(head + sign * series)
+
+
+def _log_gamma_tail(a: NDArray, t: NDArray, log_t: NDArray, upper: bool) -> NDArray[np.float64]:
+    """``log Q(a, t)`` when ``upper``, else ``log P(a, t)``, for a tail below float64's range or a
+    lower tail below the mean from shape ``_OWN_LOWER_FROM``, ``log_t`` the log of ``t``, by Gil,
+    Segura and Temme's (2012) choice of method: the uniform
+    expansion in its region (``_UNIFORM_FROM``), and the fraction or the series elsewhere. Near
+    ``t = a`` the series needs terms in proportion to ``sqrt(a)``. At ``t = inf``, past
+    float64's range, the upper tail's log is ``-inf``."""
+    low, high = _UNIFORM_RATIOS
+    ratio = t / a
+    uniform = (a >= _UNIFORM_FROM) & (ratio >= low) & (ratio <= high)
+    out = np.full(a.shape, -np.inf)
+    if np.any(uniform):
+        au, tu = a[uniform], t[uniform]
+        out[uniform] = _log_gamma_uniform(au, tu, _gamma_exponent(au, tu, log_t[uniform]), upper)
+    if np.any(other := ~uniform & np.isfinite(t)):
+        form = _log_gamma_fraction if upper else _log_gamma_series
+        prefix = _log_gamma_prefix(a[other], t[other], log_t[other])
+        out[other] = prefix + form(a[other], t[other])
+    return out
+
+
+def _log_chi2_tails(
+    q: ArrayLike, k: ArrayLike, log_q: ArrayLike | None = None
+) -> tuple[NDArray, NDArray]:
+    """``log P(X <= q)`` and ``log P(X >= q)`` for ``X`` chi-square on ``k`` degrees: SciPy's
+    tails, and each below ``_LOG_BELOW`` read again in logs by ``_log_gamma_tail``, at ``a = k /
+    2`` and ``t = q / 2``. A tail that small lies on its own side of the mean, where its form
+    converges. From shape ``_OWN_LOWER_FROM``, more than ``_OWN_LOWER_SDS`` SDs below the mean,
+    the lower tail is ``_log_gamma_tail``'s at every size, and the upper tail, near 1 there, its
+    complement.
+
+    ``log_q``, where given, is ``log q``, and gives ``t`` wherever ``q / 2`` is not a normal
+    float, as when ``q`` was formed from an SD whose square leaves float64's range: ``log t =
+    log_q - log 2`` and ``t = exp(log t)``. A ``t`` below the least normal float has its lower
+    tail read in logs, from ``log t``, and one past float64's range an upper tail of 0.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    q, k = np.broadcast_arrays(np.asarray(q, dtype=np.float64), np.asarray(k, dtype=np.float64))
+    a, t = k / 2.0, q / 2.0
+    with np.errstate(divide="ignore"):
+        log_t = np.log(t)
+    if log_q is not None:
+        lost = (t < _LEAST_NORMAL) | np.isinf(t)
+        log_t = np.where(lost, np.asarray(log_q, dtype=np.float64) - math.log(2.0), log_t)
+        with np.errstate(over="ignore"):
+            t = np.where(lost, np.exp(log_t), t)
+
+    def lower(deep: NDArray[np.bool_]) -> NDArray:
+        return _log_gamma_tail(a[deep], t[deep], log_t[deep], upper=False)
+
+    def upper(deep: NDArray[np.bool_]) -> NDArray:
+        return _log_gamma_tail(a[deep], t[deep], log_t[deep], upper=True)
+
+    own = (a >= _OWN_LOWER_FROM) & (t < a - _OWN_LOWER_SDS * np.sqrt(a))
+    scipy_read = ~own
+    lower_read = scipy_read & ~(t < _LEAST_NORMAL)
+    # A lower tail of 0 is read in logs; an upper tail of 1 is not, and is its complement here.
+    below, above = np.zeros(a.shape), np.ones(a.shape)
+    below[lower_read] = special.gammainc(a[lower_read], t[lower_read])
+    above[scipy_read] = special.gammaincc(a[scipy_read], t[scipy_read])
+    log_below, log_above = _logs(below, lower), _logs(above, upper)
+    log_above[own] = np.log(-np.expm1(log_below[own]))
+    return log_below, log_above
+
+
+def _log_chi2_lower_quantile(k: NDArray, log_cut: float) -> NDArray[np.float64]:
+    """``log q`` at which ``_log_chi2_tails``'s lower tail on ``k`` degrees is ``log_cut``, for a
+    cut float64 holds as a normal float, at most 1/2, and ``k / 2`` from ``_OWN_LOWER_FROM``, by
+    Newton's method in ``log q``.
+
+    The log of a chi-square variable has a log-concave density, so its log CDF is concave in
+    ``log q`` (Bagnoli and Bergstrom 2005, theorem 1): each Newton step lands at or below the root,
+    and from there the steps rise to it. The start is Wilson and Hilferty's (1931) cube-root
+    normal approximation, positive at these degrees for every such cut, and the slope is ``d log
+    P / d log t = t^a e^-t / (Gamma(a) P)``, the prefix over the tail. Gil, Segura and Temme
+    (2012, section 3) invert from a close start the same way.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    a, h = k / 2.0, 2.0 / (9.0 * k)
+    s = np.log(k) + 3.0 * np.log1p(special.ndtri_exp(log_cut) * np.sqrt(h) - h)
+    for _ in range(_NEWTON_STEPS):
+        log_t = s - math.log(2.0)
+        log_p = _log_chi2_tails(np.exp(s), k, s)[0]
+        step = (log_cut - log_p) * np.exp(log_p - _log_gamma_prefix(a, np.exp(log_t), log_t))
+        s = s + step
+        if np.all(np.abs(step) <= _EPS * np.abs(s)):
+            break
+    return s
+
+
+def _sd_edges(k: NDArray[np.float64], cut: float, log_cut: float) -> tuple[NDArray, NDArray]:
+    """The SD's edges ``sqrt(q / k)``, ``q`` the ``cut`` and ``1 - cut`` quantiles of chi-square
+    on each ``k`` degrees and ``log_cut`` the cut's natural log: from SciPy's inverse while the
+    cut and ``q`` are normal floats, and otherwise ``exp((log q - log k) / 2)``, ``log q`` found
+    by bisection on ``_log_chi2_tails``, as float64 can hold an edge whose ``q`` it cannot; at cut
+    0 they are 0 and inf. From shape ``k / 2 = _OWN_LOWER_FROM`` a lower edge at a normal cut is
+    ``_log_chi2_lower_quantile``'s. Each bracket holds its root. ``P(a, t) <= t^a / Gamma(a + 1)`` puts the lower edge above
+    ``t = (cut Gamma(a + 1))^(1 / a)``, and a cut below 1/2 puts it below the median, so below
+    ``4 k``. Below ``_LOG_BELOW`` ``k / 4`` lies below the upper edge, and ``q = 4 (k + |log
+    cut|)`` above that, as ``log Q(a, t) <= log cut`` there. The upper bracket still doubles
+    until its tail holds the cut.
+    """
+    import scipy.linalg
+    import scipy.spatial
+    from scipy import special, stats
+
+    def edge(start: NDArray, stop: NDArray, side: int, rows=slice(None)) -> NDArray:
+        for _ in range(_EDGE_STEPS):
+            middle = 0.5 * start + 0.5 * stop
+            with np.errstate(over="ignore"):
+                tail = _log_chi2_tails(np.exp(middle), k[rows], middle)[side]
+            # The lower tail rises with q, the upper falls: each keeps the half that holds the cut.
+            past = tail > log_cut if side == 0 else tail < log_cut
+            start, stop = np.where(past, start, middle), np.where(past, middle, stop)
+        return np.exp(0.5 * (0.5 * start + 0.5 * stop - np.log(k[rows])))
+
+    if log_cut == -math.inf:
+        return np.zeros(k.shape), np.full(k.shape, np.inf)
+    a = k / 2.0
+    # A bracket below float64's range is -inf, where the edge is 0.
+    with np.errstate(over="ignore"):
+        low = math.log(2.0) + (log_cut + special.gammaln(a + 1.0)) / a
+    if cut >= _LOG_BELOW:
+        own = k >= 2.0 * _OWN_LOWER_FROM
+        q = np.zeros(k.shape)
+        q[~own] = stats.chi2.ppf(cut, k[~own])
+        lower = np.sqrt(q / k)
+        if np.any(lost := ~own & (q < _LEAST_NORMAL)):
+            lower[lost] = edge(low[lost], np.log(4.0 * k[lost]), 0, lost)
+        if np.any(own):
+            log_q = _log_chi2_lower_quantile(k[own], log_cut)
+            lower[own] = np.exp(0.5 * (log_q - np.log(k[own])))
+        return lower, np.sqrt(stats.chi2.isf(cut, k) / k)
+    high = math.log(4.0) + np.log(k - log_cut)
+    with np.errstate(over="ignore"):
+        while np.any(stuck := _log_chi2_tails(np.exp(high), k, high)[1] > log_cut):
+            high = np.where(stuck, high + math.log(2.0), high)
+    return edge(low, np.log(4.0 * k), 0), edge(np.log(k / 4.0), high, 1)
+
+
+def normal_moment_bands(
+    n: ArrayLike,
+    *,
+    alpha: float = 0.05,
+    cells: int | None = None,
+    cut: float | None = None,
+    log: bool = False,
+) -> MomentBands:
+    """Return the null bands of the mean, SD and skewness of cells of iid ``N(0, 1)`` values.
+
+    Cell ``k`` holds ``n[k]`` values. Each edge is its moment's ``cut`` quantile on either side:
+    the mean's ``Phi^{-1}(1 - cut) / sqrt(n)``, the SD's ``sqrt(q / (n - 1))`` at the ``cut`` and
+    ``1 - cut`` quantiles ``q`` of chi-square on ``n - 1`` degrees, and the skewness's
+    ``alpha_d sinh(z / delta) / scale`` at ``z = Phi^{-1}(1 - cut)``, D'Agostino's transform
+    inverted. ``cut`` defaults to ``alpha / (2 cells 3)``, Bonferroni over three moments in each
+    of ``cells`` cells (``n``'s size by default), so a view of them all is left with chance at
+    most ``alpha``. A given ``cut``, such as ``monte_carlo_level`` reads from replicates of
+    ``normal_moment_levels``, replaces it; a moment then leaves its band exactly when its level
+    is below ``cut``. With ``log``, ``cut`` is the cut's natural log, and below twice the least
+    normal float each SD edge is found in logs, as is any SD edge whose chi-square quantile
+    float64 cannot hold as a normal float, and the lower SD edge from 200,001 rows, where SciPy's
+    chi-square quantile loses digits.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is not whole numbers of rows, ``alpha`` lies outside ``[1e-12, 1)``, ``cells``
+        is below one, ``cut`` lies outside ``[0, 0.5]`` (with ``log``, its log outside
+        ``[-inf, log 0.5]``), or ``log`` has no ``cut``.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    rows = _moment_rows("normal_moment_bands", n)
+    level = float(alpha)
+    if not _LEAST_ALPHA <= level < 1.0:
+        raise ValueError(f"normal_moment_bands: alpha must lie in [1e-12, 1); got {alpha!r}")
+    if cut is None:
+        if log:
+            raise ValueError("normal_moment_bands: log needs a cut")
+        count = rows.size if cells is None else operator.index(cells)
+        if count < 1:
+            raise ValueError(f"normal_moment_bands needs at least one cell; got cells={cells!r}")
+        value = level / (2.0 * count * 3.0)
+        log_cut = math.log(value)
+    else:
+        given = float(cut)
+        bounds = (-math.inf, math.log(0.5)) if log else (0.0, 0.5)
+        if not bounds[0] <= given <= bounds[1]:
+            raise ValueError(
+                f"normal_moment_bands: cut must lie in [0, 0.5], with log its log; got {cut!r}"
+            )
+        with np.errstate(divide="ignore"):
+            log_cut = given if log else float(np.log(given))
+        value = math.exp(given) if log else given
+    # A cut float64 holds as a normal float is read as given; below that, from its log.
+    z = -special.ndtri(value) if value >= _LOG_BELOW else -special.ndtri_exp(log_cut)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean_half = np.where(rows >= 1.0, z / np.sqrt(rows), np.nan)
+        k = np.where(rows >= 2.0, rows - 1.0, np.nan)
+        read = np.isfinite(k)
+        sd_lower, sd_upper = np.full(rows.shape, np.nan), np.full(rows.shape, np.nan)
+        if np.any(read):
+            sd_lower[read], sd_upper[read] = _sd_edges(k[read], value, log_cut)
+        scale, delta, alpha_d = _dagostino(rows)
+        skew_half = alpha_d * np.sinh(z / delta) / scale
+    counts = rows.astype(np.int64)
+    for array in (counts, mean_half, sd_lower, sd_upper, skew_half):
+        array.setflags(write=False)
+    return MomentBands(
+        n=counts,
+        cut=value,
+        mean_half=mean_half,
+        sd_lower=sd_lower,
+        sd_upper=sd_upper,
+        skew_half=skew_half,
+        log_cut=log_cut,
+    )
+
+
+def normal_moment_levels(
+    n: ArrayLike, mean: ArrayLike, sd: ArrayLike, skew: ArrayLike, *, log: bool = False
+) -> NDArray[np.float64]:
+    """Return each cell's least one-sided tail over its mean, SD and skewness, under iid N(0, 1).
+
+    The tails are ``Phi(-|mean| sqrt(n))``, the lesser chi-square tail of ``(n - 1) sd^2`` on
+    ``n - 1`` degrees, and ``Phi(-|Z|)`` of the skewness's D'Agostino ``Z``. A moment
+    ``normal_moment_bands`` does not read (too few rows, or a NaN moment) has no tail, and a cell
+    without one is 1. A moment leaves ``normal_moment_bands(n, cut=c)`` exactly when its tail is
+    below ``c``, so the least over a view's cells is the statistic whose replicates Barnard's rule
+    reads a view's cut from. The arrays broadcast together; the result takes their shape.
+
+    With ``log`` it is the natural log of each, exact below float64's range: ``log_ndtr`` for
+    the mean and the skewness, and the chi-square's tails read in logs for the SD. Without it
+    each level is its log's exponential, so a level below float64's normal range keeps the value
+    float64 holds, subnormal ones included. Either way, where ``(n - 1) sd^2`` leaves float64's
+    normal range its log carries it, so every finite SD has its tail, which is 0, ``-inf`` in
+    logs, only where it lies below float64's range.
+    """
+    import scipy.linalg
+    from scipy import special
+
+    rows = _moment_rows("normal_moment_levels", n)
+    rows, mean, sd, skew = np.broadcast_arrays(
+        rows, *(np.asarray(value, dtype=np.float64) for value in (mean, sd, skew))
+    )
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        tails = [np.where(rows >= 1.0, special.log_ndtr(-np.abs(mean) * np.sqrt(rows)), np.nan)]
+        k = np.where(rows >= 2.0, rows - 1.0, np.nan)
+        read = np.isfinite(k) & np.isfinite(sd)
+        spread = np.full(rows.shape, np.nan)
+        # (n - 1) sd^2 as (k sd) sd keeps its digits wherever it is a normal float, and its log,
+        # read where it is not, holds every finite SD.
+        q = k[read] * sd[read] * sd[read]
+        log_q = np.log(k[read]) + 2.0 * np.log(np.abs(sd[read]))
+        spread[read] = np.minimum(*_log_chi2_tails(q, k[read], log_q))
+        tails.append(spread)
+        scale, delta, alpha_d = _dagostino(rows)
+        tails.append(special.log_ndtr(-np.abs(delta * np.arcsinh(skew * scale / alpha_d))))
+    stacked = np.stack(tails)
+    # A moment with no tail is not read; a cell with none at all has level 1.
+    least = np.min(np.where(np.isnan(stacked), np.inf, stacked), axis=0)
+    least = np.where(np.isinf(least) & (least > 0), 0.0, least)
+    return least if log else np.exp(least)
+
+
 __all__ = [
+    "MOMENT_MIN_ROWS",
+    "MomentBands",
     "UniformBand",
     "band_at_level",
     "binomial_cell_level",
     "bonferroni_binomial_band",
     "equal_local_levels_band",
     "monte_carlo_level",
+    "normal_moment_bands",
+    "normal_moment_levels",
     "order_statistic_level",
 ]

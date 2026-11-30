@@ -1,13 +1,15 @@
 // @ts-check
 
-import { isReportName } from "../api/contracts.js";
+import { isAddedGraphKey, isReportName } from "../api/contracts.js";
+import { GRAPH_CHOICE_KEY, parseStoredChoice } from "../state/graph_choice.js";
 import { sessionKey } from "../state/store.js";
 
 export { sessionKey };
 
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
-/** @typedef {'assess'|ReportName} AssessView */
+/** @typedef {import('../api/contracts.js').AddedGraphKey} AddedGraphKey */
+/** @typedef {'assess'|ReportName|AddedGraphKey} AssessView */
 /**
  * A job's start or end, as one window tells the others of it.
  * @typedef {{id: string, phase: "started"|"settled"}} JobNotice
@@ -35,7 +37,38 @@ const ASSESS_PARAM = "assess";
  */
 export function readAssessWindow(search) {
   const view = new URLSearchParams(search).get(ASSESS_PARAM);
-  return view === "assess" || isReportName(view) ? view : null;
+  return view === "assess" || isReportName(view) || isAddedGraphKey(view) ? view : null;
+}
+
+/**
+ * Follow the graph choice another window keeps: `onLoad` hears the value this browser's storage
+ * (localStorage when omitted) now holds under the choice's key, each time another window writes
+ * it (the `storage` event, which the window that wrote it does not hear). The value is read when
+ * the event arrives, not taken from it: an event can arrive after this window or a third has
+ * written a later choice, and storage holds the last one written, so every window settles on it.
+ * Returns the unbinding.
+ * @param {Pick<Window, 'addEventListener'|'removeEventListener'>} target
+ * @param {(value: unknown) => unknown} onLoad
+ * @param {Pick<Storage, 'getItem'>} [storage]
+ * @returns {() => void}
+ */
+export function followGraphChoice(target, onLoad, storage) {
+  /** @param {Event} event */
+  const onStorage = (event) => {
+    const { key, newValue } = /** @type {StorageEvent} */ (event);
+    // A null key is storage cleared, which takes the choice back to the defaults.
+    if (key !== GRAPH_CHOICE_KEY && key !== null) return;
+    /** @type {string|null} */
+    let text = newValue;
+    try {
+      text = (storage ?? localStorage).getItem(GRAPH_CHOICE_KEY);
+    } catch {
+      // Storage that cannot be read now leaves the event's value.
+    }
+    onLoad(parseStoredChoice(text));
+  };
+  target.addEventListener("storage", onStorage);
+  return () => target.removeEventListener("storage", onStorage);
 }
 
 /**

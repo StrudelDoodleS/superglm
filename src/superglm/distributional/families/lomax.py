@@ -44,10 +44,11 @@ _SPEC = DeclaredScalarSpec(
             "observed",
             label=name.capitalize(),
             description=description,
+            raising=raising,
         )
-        for name, description in (
-            ("scale", "Scale: stretches every response by the same factor."),
-            ("shape", "Shape: the larger it is, the lighter the tail."),
+        for name, description, raising in (
+            ("scale", "Scale: stretches every response by the same factor.", None),
+            ("shape", "Shape: the larger it is, the lighter the tail.", "narrows"),
         )
     ),
     response_lower=0.0,

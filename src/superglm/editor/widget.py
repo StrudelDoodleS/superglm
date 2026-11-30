@@ -16,7 +16,7 @@ import secrets
 import threading
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -28,9 +28,11 @@ from superglm.editor import persistence, rating_preview, staging
 from superglm.editor.apply import materialize_edit_request, model_for_split_scoring
 from superglm.editor.checks import (
     CHECK_REPORTS,
+    INPUT_CHECKS,
     NullReplicates,
     SimulationCancelled,
     check_body,
+    check_input_kinds,
     check_inputs,
     check_report_payload,
     null_replicates,
@@ -51,7 +53,7 @@ from superglm.editor.cv import (
     run_cv,
     run_final_fit,
 )
-from superglm.editor.display import directed_operation, display_for
+from superglm.editor.display import directed_operation, display_for, spread_parameters
 from superglm.editor.errors import EditorClientError, EditorKeyError, EditorValueError
 from superglm.editor.evaluation import (
     default_metrics_dataset,
@@ -269,10 +271,13 @@ class EditorWidget:
         # one at a time; it lives as long as the widget. Each entry keeps its fit's
         # ``_check_signature`` and inputs, and the fit and the split it was read from, both
         # compared by identity: two fits can hold the same arrays and read other designs. The
-        # entries are the fitted model's body of each check on a split, and on a split one
-        # simulation for the fitted model and one for a refit in force, which the hand edits on
-        # each read.
-        self._original_checks: dict[tuple[str, str], tuple[tuple[Any, ...], Any, Any, dict]] = {}
+        # entries are the fitted model's body of each check, with the inputs it reads, on a
+        # split, and on a split one simulation for the fitted model and one for a refit in
+        # force, which the hand edits on each read. A body is kept only while its fit is the
+        # opened model's, so a new fit's first body drops the bodies of the fit before.
+        self._original_checks: dict[
+            tuple[str, tuple[str, ...], str], tuple[tuple[Any, ...], Any, Any, dict]
+        ] = {}
         self._check_replicates: dict[
             tuple[str, str], tuple[tuple[Any, ...], Any, Any, NullReplicates]
         ] = {}
@@ -364,7 +369,9 @@ class EditorWidget:
             }
             if is_lss(self.session.model):
                 state["unavailable"] = session_availability(self.session)
+                state["spread_parameters"] = spread_parameters(self.session.model)
             state["checks"] = offered_checks(self.session.model)
+            state["check_inputs"] = check_input_kinds(self.session.model, self.session.terms)
             self._state_generation += 1
             state["state_generation"] = self._state_generation
             state["chart_generation"] = self._chart_generation
@@ -797,18 +804,23 @@ class EditorWidget:
         self,
         report: str = "validation",
         *,
+        inputs: Sequence[str] | None = None,
         model_revision: int | None = None,
         request_sequence: int | None = None,
         in_force: str | None = None,
     ) -> dict[str, Any]:
+        """The ``/report`` payload of ``report``. ``inputs`` are the inputs a check of
+        ``INPUT_CHECKS`` reads, as many as it takes; any other report takes none."""
+        graph_inputs = _graph_inputs(report, inputs)
         with self._lock:
             revision = self.session.model_revision
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
-        if report in CHECK_REPORTS:
+        if report in CHECK_REPORTS or report in INPUT_CHECKS:
             return self._check_report(
                 report,
+                graph_inputs=graph_inputs,
                 model_revision=model_revision,
                 request_sequence=request_sequence,
                 in_force=in_force,
@@ -873,9 +885,7 @@ class EditorWidget:
             if edited is None:
                 return _superseded_payload(revision, request_sequence, source.token)
             metric_pairs[eval_dataset.name] = (original, edited)
-        splits = split_metrics_payload(
-            datasets, metric_pairs, report_metrics(reference_model), reference_model
-        )
+        splits = split_metrics_payload(datasets, metric_pairs, report_metrics(reference_model))
         payload = report_payload(
             self,
             report,
@@ -897,12 +907,15 @@ class EditorWidget:
         self,
         report: str,
         *,
+        graph_inputs: tuple[str, ...],
         model_revision: int | None,
         request_sequence: int | None,
         in_force: str | None,
     ) -> dict[str, Any]:
-        """``report``, one of ``CHECK_REPORTS``, for the model in force and, after an edit, the
-        fitted model, on the default split."""
+        """``report``, one of ``CHECK_REPORTS`` or ``INPUT_CHECKS`` with the ``graph_inputs`` it
+        reads, for the model in force and, after an edit, the fitted model, on the default
+        split."""
+        named = graph_inputs if report in INPUT_CHECKS else None
         with self._lock:
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
@@ -918,13 +931,16 @@ class EditorWidget:
             if not is_lss(asked.model):
                 # No check reads a SuperGLM: its body says so without a model or a split. It is
                 # built under the lock that captured the revision, so no edit can come between.
-                body = check_body(report, asked.model, dataset, inputs=inputs)
+                body = check_body(
+                    report, asked.model, dataset, inputs=inputs, graph_inputs=graph_inputs
+                )
                 payload = check_report_payload(
                     report,
                     dataset=dataset,
                     compares_edit=compares_edit,
                     edited=body,
                     original=body if compares_edit else None,
+                    inputs=named,
                 )
                 return {
                     **payload,
@@ -943,12 +959,19 @@ class EditorWidget:
                 asked.model, asked.fit, reference_fit, dataset, inputs
             )
             bodies = {
-                "edited": check_body(report, edited, dataset, inputs=inputs, replicates=replicates),
+                "edited": check_body(
+                    report,
+                    edited,
+                    dataset,
+                    inputs=inputs,
+                    graph_inputs=graph_inputs,
+                    replicates=replicates,
+                ),
                 "original": None,
             }
             if compares_edit:
                 bodies["original"] = self._fitted_check(
-                    report, reference, reference_fit, dataset, inputs
+                    report, graph_inputs, reference, reference_fit, dataset, inputs
                 )
             return bodies
 
@@ -958,7 +981,10 @@ class EditorWidget:
         fitted = repr(_check_signature(reference_fit)).encode()
         fitted = hashlib.blake2b(fitted, digest_size=16).hexdigest()
         fitted = f"{_fit_serial(reference_fit)}-{fitted}"
-        key = EvidenceKey(source.token, "check", f"{report}:{dataset.name}:{fitted}")
+        # The inputs join the key: two graphs of one check read other inputs.
+        key = EvidenceKey(
+            source.token, "check", f"{report}:{list(graph_inputs)!r}:{dataset.name}:{fitted}"
+        )
         # Admitted only while its model is in force: a request that fell behind an edit on its
         # way here would otherwise take the lane's one waiting place from the newer request.
         with self._lock:
@@ -989,6 +1015,7 @@ class EditorWidget:
             compares_edit=compares_edit,
             edited=outcome.payload["edited"],
             original=outcome.payload["original"],
+            inputs=named,
         )
         return {
             **payload,
@@ -1024,13 +1051,20 @@ class EditorWidget:
         return replicates
 
     def _fitted_check(
-        self, report: str, reference, reference_fit, dataset, inputs: tuple[str, ...]
+        self,
+        report: str,
+        graph_inputs: tuple[str, ...],
+        reference,
+        reference_fit,
+        dataset,
+        inputs: tuple[str, ...],
     ) -> dict[str, Any]:
-        """The fitted model's body of ``report`` on ``dataset``, read from ``reference_fit``,
-        that model's fit as captured under the lock, statistics and band alike, and kept while
-        that fit, the split and the inputs stand. Run only inside a check job."""
+        """The fitted model's body of ``report`` on ``dataset`` over ``graph_inputs``, read from
+        ``reference_fit``, that model's fit as captured under the lock, statistics and band
+        alike, and kept while that fit, the split and the inputs stand. Run only inside a check
+        job."""
         fitted = _check_signature(reference_fit)
-        held = self._original_checks.get((report, dataset.name))
+        held = self._original_checks.get((report, graph_inputs, dataset.name))
         if held is not None:
             key, held_fit, held_dataset, body = held
             if key == (fitted, inputs) and held_fit is reference_fit and held_dataset is dataset:
@@ -1039,13 +1073,25 @@ class EditorWidget:
             reference, reference_fit, reference_fit, dataset, inputs
         )
         body = check_body(
-            report, reference, dataset, inputs=inputs, replicates=replicates, fitted=reference_fit
+            report,
+            reference,
+            dataset,
+            inputs=inputs,
+            graph_inputs=graph_inputs,
+            replicates=replicates,
+            fitted=reference_fit,
         )
         if self._closing.is_set():
             raise SimulationCancelled
-        # Kept under the captured fit's key only while that is still the model's fit.
+        # Kept under the captured fit's key only while that is still the model's fit; the
+        # bodies of any other fit are dropped then, so the cache holds one fit's bodies.
         if _fit_in_force(reference) is reference_fit:
-            self._original_checks[(report, dataset.name)] = (
+            self._original_checks = {
+                key: entry
+                for key, entry in self._original_checks.items()
+                if entry[1] is reference_fit
+            }
+            self._original_checks[(report, graph_inputs, dataset.name)] = (
                 (fitted, inputs),
                 reference_fit,
                 dataset,
@@ -1764,6 +1810,17 @@ def _superseded_payload(
         "request_sequence": request_sequence,
         "in_force": in_force,
     }
+
+
+def _graph_inputs(report: str, inputs: Sequence[str] | None) -> tuple[str, ...]:
+    """The inputs a ``/report`` request names for ``report``: as many as a check of
+    ``INPUT_CHECKS`` reads, and none for any other report."""
+    given = () if inputs is None else tuple(inputs)
+    takes = INPUT_CHECKS.get(report, 0)
+    if len(given) != takes:
+        reads = f"reads {takes} inputs" if takes else "reads no inputs"
+        raise EditorValueError(f"The {report} report {reads}; the request named {list(given)!r}.")
+    return given
 
 
 def _check_signature(fit) -> tuple[Any, ...]:

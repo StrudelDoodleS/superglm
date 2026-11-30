@@ -1,6 +1,6 @@
 // @ts-check
 
-import { isCheckReport, isReportName, isReportView } from "../api/contracts.js";
+import { isAddedGraphKey, isCheckReport, isReportName, isReportView } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { countText, deltaText, metricColumns, metricText } from "../reports.js";
 import { ASSESS_GROUPS } from "../state/assess.js";
@@ -11,6 +11,9 @@ import { verdictParts } from "./diagnose_tab.js";
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
 /** @typedef {import('../api/contracts.js').ReportView} ReportView */
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
+/** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
+/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../state/assess.js').AssessGroup} AssessGroup */
 /** @typedef {import('../api/contracts.js').EvidenceStatus} EvidenceStatus */
 /** @typedef {import('../api/contracts.js').EvidenceState} EvidenceState */
 /**
@@ -18,18 +21,28 @@ import { verdictParts } from "./diagnose_tab.js";
  * line under it, and the state of the evidence the number comes from. A number
  * from an earlier report carries a `marker` saying so, in words: shown where the
  * update failed, and read only by a screen reader while it is asked again. A check's
- * card adds its thumbnail's markup (empty for a report) and whether it is flagged.
- * @typedef {{id: ReportName, title: string, value: string, note: string, freshness: EvidenceStatus,
- *   marker: string, markerShown: boolean, thumbnail: string, flagged: boolean}} CardModel
+ * card adds its thumbnail's markup (empty for a report), whether it is flagged, and its kind; a
+ * report's kind is null. `removable` gives a graph's card its remove button, where this window
+ * may change the choice.
+ * @typedef {{id: ReportName|GraphKey, title: string, value: string, note: string, freshness: EvidenceStatus,
+ *   marker: string, markerShown: boolean, thumbnail: string, flagged: boolean, kind: GraphKind|null,
+ *   removable: boolean}} CardModel
  */
 /** @typedef {{name: string, cards: CardModel[]}} CardGroup */
 /** @typedef {import('../api/contracts.js').CVReportPayload} CVReportPayload */
 /** @typedef {import('./diagnose_tab.js').DiagnosePayload} DiagnosePayload */
 /** @typedef {import('../state/assess.js').AssessEntry} AssessEntry */
 /**
- * What the overview draws: the checks the model offers, whether to draw the fit beside an edit,
- * and whether to colour what left a band (off unless given).
- * @typedef {{offered: readonly CheckReport[], compare: boolean, highlight?: boolean}} OverviewOptions
+ * What the overview draws: the checks the model offers, or the groups with the graphs shown
+ * (state/assess.js `assessGroups`), which then decide; whether to draw the fit beside an edit,
+ * whether to colour what left a band (off unless given), and whether a graph's card can be
+ * removed (unless given false).
+ * @typedef {{offered: readonly CheckReport[], groups?: readonly Readonly<AssessGroup>[], compare: boolean,
+ *   highlight?: boolean, removable?: boolean}} OverviewOptions
+ */
+/**
+ * The "+" card's state: whether it is drawn, and whether the choice it opens is open.
+ * @typedef {{shown: boolean, open: boolean}} PlusCard
  */
 /**
  * The parts of a validation report a card reads.
@@ -46,6 +59,14 @@ const MISSING = "—";
 const EARLIER = "Earlier result";
 /** @type {OverviewOptions} */
 const NO_CHECKS = Object.freeze({ offered: Object.freeze([]), compare: false });
+/** @type {Readonly<EvidenceState>} */
+const NOT_ASKED = Object.freeze({ status: "idle", revision: null, inForce: null, sequence: 0, payload: null, error: null, retry: null });
+/** @type {Readonly<PlusCard>} */
+const NO_PLUS = Object.freeze({ shown: false, open: false });
+/** The "+" card's id in the drawn cards, which no report or graph takes. */
+const PLUS = "+";
+const REMOVE_ICON = "M6 6l12 12M18 6 6 18";
+const PLUS_ICON = "M12 5v14M5 12h14";
 /** The thumbnail each check card's plot was last drawn from, so a redraw writes only one that moved. */
 /** @type {WeakMap<Element, string>} */
 const DRAWN_PLOTS = new WeakMap();
@@ -147,21 +168,27 @@ function cardFace(id, payload) {
 
 /**
  * An entry's card. Final fit reads the cv report, whose `final_fit` says whether one ran; a
- * check reads its own payload and draws its thumbnail.
- * @param {Readonly<AssessEntry>} entry @param {Record<ReportName, EvidenceState>} evidence
- * @param {import('../chart/check_plots.js').SceneOptions} options
+ * graph reads its own payload and draws its thumbnail. An added graph not yet asked has no
+ * evidence in `evidence`.
+ * @param {Readonly<AssessEntry>} entry @param {Readonly<Partial<Record<string, EvidenceState>>>} evidence
+ * @param {import('../chart/check_plots.js').SceneOptions} options @param {boolean} removable
  * @returns {CardModel}
  */
-function overviewCard(entry, evidence, options) {
+function overviewCard(entry, evidence, options, removable) {
   const { id } = entry;
-  const { status, payload, error } = evidence[id === "final" ? "cv" : id];
-  const card = { id, title: entry.label, freshness: status, marker: "", markerShown: false, thumbnail: "", flagged: false };
+  const kind = entry.kind ?? null;
+  const held = evidence[id === "final" ? "cv" : id] ?? NOT_ASKED;
+  const { status, payload, error } = held;
+  const card = {
+    id, title: entry.label, freshness: status, marker: "", markerShown: false, thumbnail: "", flagged: false, kind,
+    removable: kind !== null && removable,
+  };
   /** @type {CardFace} */
   let face;
-  if (isCheckReport(id)) {
-    const check = checkPayload(evidence[id]);
-    card.thumbnail = checkThumbnail(id, check, options);
-    face = checkFace(id, check, status);
+  if (kind !== null) {
+    const check = checkPayload(held);
+    card.thumbnail = checkThumbnail(kind, check, options);
+    face = checkFace(kind, check, status);
     if (check === null) return { ...card, ...face };
   } else if (payload === null) {
     return { ...card, value: MISSING, note: status === "error" ? "Report unavailable." : "Loading report..." };
@@ -187,14 +214,24 @@ function carded(group, offered) {
 }
 
 /**
- * A card per Assess report, in list order; a check's when the model offers it.
- * @param {Record<ReportName, EvidenceState>} evidence
+ * The groups the overview draws, each with its entries that have a card: as given, or else
+ * from the Assess list and the checks the model offers.
+ * @param {OverviewOptions} options @returns {{name: string, entries: readonly AssessEntry[]}[]}
+ */
+function cardGroups({ offered, groups }) {
+  if (groups) return groups.map((group) => ({ name: group.name, entries: group.entries }));
+  return ASSESS_GROUPS.map((group) => ({ name: group.name, entries: carded(group, offered) }));
+}
+
+/**
+ * A card per Assess report, in list order; a check's when the model offers it, or when given
+ * the groups, a card per graph they show.
+ * @param {Readonly<Partial<Record<string, EvidenceState>>>} evidence
  * @param {OverviewOptions} [options]
  * @returns {CardModel[]}
  */
-export function overviewCards(evidence, { offered, compare, highlight = false } = NO_CHECKS) {
-  const options = { compare, highlight };
-  return ASSESS_GROUPS.flatMap((group) => carded(group, offered).map((entry) => overviewCard(entry, evidence, options)));
+export function overviewCards(evidence, options = NO_CHECKS) {
+  return overviewGroups(evidence, options).flatMap((group) => group.cards);
 }
 
 /**
@@ -203,13 +240,25 @@ export function overviewCards(evidence, { offered, compare, highlight = false } 
  * @param {CardModel} card
  */
 function cardMarkup(card) {
-  const plot = isCheckReport(card.id) ? '<span class="assess-card-plot" aria-hidden="true"></span>' : "";
-  return `<button class="assess-card" type="button" data-card="${card.id}">` +
+  const id = escapeHTML(card.id);
+  const plot = card.kind !== null ? '<span class="assess-card-plot" aria-hidden="true"></span>' : "";
+  const button = `<button class="assess-card" type="button" data-card="${id}">` +
     `<span class="assess-card-title"><span class="assess-flag" aria-hidden="true"></span>${escapeHTML(card.title)}</span>` +
     plot +
     '<span class="assess-card-value"></span><span class="assess-card-marker"></span><span class="assess-card-note"></span>' +
     "</button>";
+  if (!card.removable) return button;
+  // A graph's card holds its remove button beside the card's own, never inside it.
+  return `<div class="assess-card-slot">${button}` +
+    `<button class="assess-card-remove" type="button" data-remove="${id}" aria-label="Remove ${escapeHTML(card.title)}">` +
+    `<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${REMOVE_ICON}"></path></svg></button></div>`;
 }
+
+/** The "+" card, last, in a grid of its own with no heading. */
+const PLUS_MARKUP = '<div class="assess-card-grid assess-plus-grid">' +
+  `<button class="assess-card assess-plus" type="button" data-plus aria-expanded="false" aria-controls="graphPicker">` +
+  `<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${PLUS_ICON}"></path></svg>` +
+  "<span>Add a graph</span></button></div>";
 
 /**
  * Write `card` onto its node, the one writer of what a built card shows: its freshness, its flag,
@@ -239,59 +288,84 @@ function renderCard(node, card) {
  * The overview's cards as built, a section per group under its heading; each card's renderer
  * then writes what it shows.
  * @param {CardGroup[]} groups
+ * @param {Readonly<PlusCard>} [plus] the "+" card, last when shown
  * @returns {string}
  */
-export function overviewMarkup(groups) {
+export function overviewMarkup(groups, plus = NO_PLUS) {
   return groups.map((group) =>
     '<section class="assess-card-group">' +
     `<h3 class="assess-section-title">${escapeHTML(group.name)}</h3>` +
     `<div class="assess-card-grid">${group.cards.map(cardMarkup).join("")}</div>` +
-    "</section>").join("");
+    "</section>").join("") + (plus.shown ? PLUS_MARKUP : "");
 }
 
 /**
  * Draw the cards into `root`: built when the set of cards changes, and each card then written in
  * place by its renderer, so a card being pressed or holding focus stays the same element while
- * another report lands.
+ * another report lands. The "+" card, when shown, is last, and says whether its choice is open.
  * @param {HTMLElement} root
  * @param {CardGroup[]} groups
+ * @param {Readonly<PlusCard>} [plus]
  */
-export function drawOverview(root, groups) {
+export function drawOverview(root, groups, plus = NO_PLUS) {
   const cards = groups.flatMap((group) => group.cards);
-  const drawn = Array.from(root.querySelectorAll("[data-card]"), (node) => node instanceof HTMLElement ? node.dataset.card : "");
-  if (drawn.join() !== cards.map((card) => card.id).join()) root.innerHTML = overviewMarkup(groups);
-  for (const card of cards) {
-    const node = root.querySelector(`[data-card="${card.id}"]`);
-    if (node instanceof HTMLElement) renderCard(node, card);
+  const ids = [...cards.map((card) => card.id), ...(plus.shown ? [PLUS] : [])];
+  /** @returns {Map<string, HTMLElement>} the drawn cards by id, the "+" card last */
+  const drawn = () => new Map([...root.querySelectorAll("[data-card]"), ...root.querySelectorAll("[data-plus]")]
+    .flatMap((node) => (node instanceof HTMLElement ? [[node.dataset.card ?? PLUS, node]] : [])));
+  let nodes = drawn();
+  if ([...nodes.keys()].join("\n") !== ids.join("\n")) {
+    root.innerHTML = overviewMarkup(groups, plus);
+    nodes = drawn();
   }
+  for (const card of cards) {
+    const node = nodes.get(card.id);
+    if (node) renderCard(node, card);
+  }
+  const button = nodes.get(PLUS);
+  if (button && button.getAttribute("aria-expanded") !== String(plus.open)) button.setAttribute("aria-expanded", String(plus.open));
 }
 
 /**
- * The cards under their group headings; a group with no card the model offers is left out.
- * @param {Record<ReportName, EvidenceState>} evidence
+ * The cards under their group headings; a group with no card is left out.
+ * @param {Readonly<Partial<Record<string, EvidenceState>>>} evidence each report's and graph's, by its key
  * @param {OverviewOptions} [options]
  * @returns {CardGroup[]}
  */
-export function overviewGroups(evidence, { offered, compare, highlight = false } = NO_CHECKS) {
-  const options = { compare, highlight };
-  return ASSESS_GROUPS.map((group) => ({
+export function overviewGroups(evidence, options = NO_CHECKS) {
+  const scene = { compare: options.compare, highlight: options.highlight ?? false };
+  return cardGroups(options).map((group) => ({
     name: group.name,
-    cards: carded(group, offered).map((entry) => overviewCard(entry, evidence, options)),
+    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene, options.removable ?? true)),
   })).filter((group) => group.cards.length > 0);
 }
 
 /**
- * Wire the cards once: a click opens the card's report.
+ * Wire the cards once: a click on a card opens its report or graph, on a graph's remove button
+ * removes it, and on the "+" card turns its choice open or closed.
  * @param {HTMLElement} root
- * @param {{onOpen: (id: ReportName) => unknown}} handlers
+ * @param {{onOpen: (id: ReportName|GraphKey) => unknown, onRemove?: (id: GraphKey) => unknown,
+ *   onPlus?: (button: HTMLElement) => unknown}} handlers
  * @returns {{destroy(): void}}
  */
-export function bindOverview(root, { onOpen }) {
+export function bindOverview(root, { onOpen, onRemove = () => {}, onPlus = () => {} }) {
   /** @param {MouseEvent} event */
   function onClick(event) {
-    const card = event.target instanceof Element ? event.target.closest("[data-card]") : null;
+    const target = event.target instanceof Element ? event.target : null;
+    const remove = target?.closest("[data-remove]");
+    const removed = remove instanceof HTMLElement ? remove.dataset.remove : undefined;
+    if (isCheckReport(removed) || isAddedGraphKey(removed)) {
+      onRemove(removed);
+      return;
+    }
+    const plus = target?.closest("[data-plus]");
+    if (plus instanceof HTMLElement) {
+      onPlus(plus);
+      return;
+    }
+    const card = target?.closest("[data-card]");
     const id = card instanceof HTMLElement ? card.dataset.card : undefined;
-    if (isReportName(id)) onOpen(id);
+    if (isReportName(id) || isAddedGraphKey(id)) onOpen(id);
   }
 
   root.addEventListener("click", onClick);

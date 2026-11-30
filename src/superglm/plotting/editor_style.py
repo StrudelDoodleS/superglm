@@ -64,6 +64,18 @@ TOKENS: dict[str, str] = {
     "yellow": "#f4b942",
     "yellow_border": "#d9a12c",
     "danger": "#b42318",
+    # The residual map's diverging scale: pastel blue below zero, plum above, each with a
+    # darker same-hue edge.
+    "map_n1": "#e3ebfa",
+    "map_n2": "#c0d6fa",
+    "map_n3": "#93b3f1",
+    "map_n4": "#6f93e4",
+    "map_n_edge": "#2457c5",
+    "map_p1": "#f7e3ef",
+    "map_p2": "#f1bfcc",
+    "map_p3": "#e39bbf",
+    "map_p4": "#d277b0",
+    "map_p_edge": "#8a2b60",
 }
 
 # ── The chart grammar: the SVG classes in editor/app/styles.css ────
