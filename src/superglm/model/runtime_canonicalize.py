@@ -92,14 +92,48 @@ def _feature_group_indices(model, feature_name: str) -> tuple[int, ...]:
     return tuple(i for i, group in enumerate(model._groups) if group.feature_name == feature_name)
 
 
-def _group_column_means(group_matrix, n_rows: int) -> NDArray[np.float64]:
-    """Compute unweighted training-row column means for one fitted block."""
-    ones = np.ones(n_rows, dtype=np.float64)
-    return np.asarray(group_matrix.rmatvec(ones), dtype=np.float64) / float(n_rows)
+# The rows a recorded centre averages; a state saved without this entry averaged every row.
+_CENTRE_ROWS = "positive_weight"
 
 
-def _term_group_metadata(model, group_indices: tuple[int, ...]) -> list[dict[str, Any]]:
-    """Collect blockwise group metadata for one term."""
+def _centring_rows(model) -> NDArray[np.bool_] | None:
+    """The training rows the printed centre averages: those of positive weight, None for all.
+
+    A row of weight zero carries no likelihood: the fit's knots, bins and
+    centring constraint leave it out (``dm_builder.knot_geometry_weight``), and
+    so does the printed centre, which each row of positive weight enters once.
+    """
+    weights = model._fit_weights
+    if weights is None:
+        return None
+    positive = np.asarray(weights, dtype=np.float64).ravel() > 0.0
+    return None if positive.all() else positive
+
+
+def recorded_centring_rows(model) -> NDArray[np.bool_] | None:
+    """The rows the model's recorded centre averages, None for every row.
+
+    A state saved before the centre left out rows of weight zero records no
+    ``"centre_rows"`` and averaged every stored row; the model keeps that centre.
+    """
+    state = model._runtime_canonical_state
+    if not isinstance(state, dict) or state.get("centre_rows") != _CENTRE_ROWS:
+        return None
+    return _centring_rows(model)
+
+
+def _group_column_means(
+    group_matrix, n_rows: int, rows: NDArray[np.bool_] | None
+) -> NDArray[np.float64]:
+    """Unweighted column means of one fitted block over its training ``rows`` (all when None)."""
+    kept = np.ones(n_rows, dtype=np.float64) if rows is None else rows.astype(np.float64)
+    return np.asarray(group_matrix.rmatvec(kept), dtype=np.float64) / float(kept.sum())
+
+
+def _term_group_metadata(
+    model, group_indices: tuple[int, ...], rows: NDArray[np.bool_] | None
+) -> list[dict[str, Any]]:
+    """Collect blockwise group metadata for one term, its means over ``rows``."""
     groups: list[dict[str, Any]] = []
     for idx in group_indices:
         group = model._groups[idx]
@@ -108,7 +142,9 @@ def _term_group_metadata(model, group_indices: tuple[int, ...]) -> list[dict[str
                 "group_index": idx,
                 "group_name": group.name,
                 "solver_slice": (group.start, group.end),
-                "column_means": _group_column_means(model._dm.group_matrices[idx], model._dm.n),
+                "column_means": _group_column_means(
+                    model._dm.group_matrices[idx], model._dm.n, rows
+                ),
             }
         )
     return groups
@@ -119,8 +155,9 @@ def _runtime_training_feature_column_means(
     feature_name: str,
     spec: Any,
     frame: EagerFrame | None = None,
+    rows: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.float64]:
-    """Compute exact public runtime column means on the stored training rows."""
+    """Exact public runtime column means on the stored training ``rows`` (all when None)."""
     X_ref = model._fit_X_ref
     if X_ref is None:
         raise RuntimeError("Training feature reference is required for runtime canonicalization")
@@ -128,6 +165,8 @@ def _runtime_training_feature_column_means(
     if frame is None:
         frame = as_eager_frame(X_ref)
     values = frame.column_array(feature_name, dtype=np.float64)
+    if rows is not None:
+        values = values[rows]
     support, counts = np.unique(values, return_counts=True)
     total: NDArray[np.float64] | None = None
     compensation: NDArray[np.float64] | None = None
@@ -241,13 +280,14 @@ def _compile_runtime_terms(
     term_states: dict[str, dict[str, Any]] = {}
     public_intercept_shift = 0.0
     fit_frame: EagerFrame | None = None
+    rows = _centring_rows(model)
 
     for term_name, spec, term_kind in _iter_spline_backed_terms(model):
         group_indices = _feature_group_indices(model, term_name)
         if not group_indices:
             continue
 
-        groups = _term_group_metadata(model, group_indices)
+        groups = _term_group_metadata(model, group_indices, rows)
         mode = _group_mode(model, group_indices, spec)
         can_materialize = _can_materialize_public_term(term_kind, spec, mode, groups)
         if can_materialize:
@@ -260,6 +300,7 @@ def _compile_runtime_terms(
                     term_name,
                     spec,
                     fit_frame,
+                    rows,
                 ),
             )
 
@@ -413,6 +454,7 @@ def canonicalize_fitted_model(model) -> None:
         "intercept_shift": float(public_intercept_shift),
         "solver_to_public": solver_to_public,
         "solver_to_public_complete": solver_to_public_complete,
+        "centre_rows": _CENTRE_ROWS,
     }
     base.freeze_prediction_plan(model)
 

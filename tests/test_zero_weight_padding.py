@@ -14,9 +14,12 @@ rounding paths to the same optimum.
 The differences that remain are real, each pinned where it is read:
 
 * SuperGLM prints its intercept and term curves centred on the unweighted mean of the basis over
-  every stored row, so they move when rows are added, and with them the standard errors read off
-  the centred curve (the ``centering_*`` strict xfails, which say what each moves);
-* ``n_obs`` and ``n_observations`` count the rows handed in (243 against 240) and are left out;
+  the rows of positive weight, so rows of weight zero leave them as they are, but a frequency
+  weight counts once there where its replicated rows count each, and with the centre move the
+  standard errors read off the centred curve and the cross-validation's fold curves (the
+  ``CENTERING`` strict xfails under frequency weights, which say what each moves);
+* ``n_obs`` and ``n_observations`` count the rows handed in (243 against 240) and are left out,
+  and the workbook's model summary prints that count (``EXPORT``);
 * a label seen only at weight zero is a known level of the padded fit (``zzz``), which its
   tables show and ``test_a_label_seen_only_at_weight_zero_is_a_known_level_pinned_at_one`` pins;
 * SuperGLM's rating-table export refuses the padded frame itself, whose zero-weight rows saturate
@@ -44,10 +47,12 @@ import pytest
 
 from superglm import (
     Categorical,
+    Constraint,
     GammaLS,
     GaussianLS,
     Numeric,
     PSpline,
+    Spline,
     SuperGLM,
     SuperLSS,
     cat,
@@ -78,42 +83,36 @@ _STOP_MEASUREMENTS = {
 
 _CONVENTION = (
     "the printed intercept and term curve are centred on the unweighted mean of the basis over "
-    "every stored row, zero-weight rows included and a frequency weight counted once "
-    "(features/_spline_build.py training_basis_mean), so adding such rows moves them and the "
+    "the rows of positive weight, a frequency weight counted once "
+    "(features/_spline_build.py training_basis_mean), so replicating rows moves them and the "
     "standard errors read off the centred curve; the owner decides whether the convention "
     "should read weights"
 )
-#: Per case: what moves under the centring convention, measured on this fixture, first with
-#: rows added at weight zero and then under frequency weights (the rating table and workbook run
-#: on padding only).
+#: Per case: what moves under the centring convention under frequency weights, measured on this
+#: fixture (the rating table and workbook run on padding only, where the centre does not move).
 CENTERING = {
-    "centering_intercept": "the intercept moves by 0.0025 on 0.79; 0.019 on 0.82 under frequency weights",
+    "centering_intercept": "the intercept moves by 0.019 on 0.82",
     "centering_term_curve": (
-        "log relativity moves by 0.0025 on 0.72, its standard error by 0.0013 on 0.17 and the "
-        "upper confidence limit by 0.0059 on 1.7; under frequency weights 0.019 on 0.54, "
-        "0.0020 on 0.14 and 0.039 on 1.7"
+        "log relativity moves by 0.019 on 0.54, its standard error by 0.0020 on 0.14 and the "
+        "upper confidence limit by 0.039 on 1.7"
     ),
-    "centering_intercept_se": (
-        "the intercept's standard error moves by 7.6e-5 on 0.065; 3.2e-4 on 0.047 under "
-        "frequency weights"
-    ),
-    "centering_feature_se": (
-        "the term's standard error moves by 0.0014 on 0.17; 0.0019 on 0.14 under frequency weights"
-    ),
+    "centering_intercept_se": "the intercept's standard error moves by 3.2e-4 on 0.047",
+    "centering_feature_se": "the term's standard error moves by 0.0019 on 0.14",
     "centering_relativities": (
-        "relativity moves by 0.0039 on 1.5 and its standard error by 0.0013 on 0.17; 0.030 on 1.6 "
-        "and 0.0020 on 0.14 under frequency weights"
+        "relativity moves by 0.030 on 1.6 and its standard error by 0.0020 on 0.14"
     ),
     "centering_reconstruct": (
-        "original-scale coefficients move by 0.0025 on 1.0 and relativity by 0.0039 on 1.5; "
-        "0.019 on 0.88 and 0.030 on 1.6 under frequency weights"
+        "original-scale coefficients move by 0.019 on 0.88 and relativity by 0.030 on 1.6"
     ),
-    "centering_rating_table": "the base relativity moves by 0.0056 on 2.2, the x relativities by 0.0039",
-    "centering_export": (
-        "the workbook carries the base relativity (0.0056 on 2.2), the intercept and its standard "
-        "error, the term's confidence limits, the row count (243 for 240) and the level zzz"
+    "curve_similarity": (
+        "each fold's curve moves by up to 0.031 on 0.58, and two folds' largest gap by 0.017 "
+        "on 0.17"
     ),
 }
+EXPORT = (
+    "the workbook's model summary prints the rows handed in (243 for 240), and its tables the "
+    "level zzz"
+)
 BINNING = (
     "actual_expected bins the covariate into equal counts of physical rows, so a frequency "
     "weight does not move the bin edges the way a replicated row does"
@@ -461,19 +460,35 @@ def _glm_metric_rows(model, data):
     return {name: np.asarray(getattr(metrics, name))[:_RETAINED] for name in rows}
 
 
+_GLM_CROSS_VALIDATED = {}
+
+
+def _glm_cross_validated(model, data):
+    """One cross-validation per fitted model, shared by the outputs that read it."""
+    if id(model) not in _GLM_CROSS_VALIDATED:
+        X, y, weight, offset = data
+        result = cross_validate(
+            model,
+            X,
+            y,
+            cv=_FeatureFolds(),
+            sample_weight=weight,
+            offset=offset,
+            fit_mode="fit_reml",
+            error_score="raise",
+            return_estimators=True,
+        )
+        _GLM_CROSS_VALIDATED[id(model)] = (model, result)  # the model, so its id is never reused
+    return _GLM_CROSS_VALIDATED[id(model)][1]
+
+
 def _glm_cv(model, data):
-    X, y, weight, offset = data
-    result = cross_validate(
-        model,
-        X,
-        y,
-        cv=_FeatureFolds(),
-        sample_weight=weight,
-        offset=offset,
-        fit_mode="fit_reml",
-        error_score="raise",
-    )
-    return _cv_numbers(result)
+    return _cv_numbers(_glm_cross_validated(model, data))
+
+
+def _glm_curve_similarity(model, data):
+    """The fold curves, read on the range and levels of the rows of positive weight."""
+    return _glm_cross_validated(model, data).curve_similarity
 
 
 def _cv_numbers(result):
@@ -508,6 +523,8 @@ GLM_OUTPUTS = {
     "diagnostics": _glm_diagnostics,
     "drop1": lambda m, d: m.drop1(d[0], d[1], sample_weight=d[2], offset=d[3]),
     "cross_validation": _glm_cv,
+    "curve_similarity": _glm_curve_similarity,
+    "term_importance": lambda m, d: m.term_importance(d[0], sample_weight=d[2]),
     "editor_payload": _glm_editor,
     "centering_intercept": lambda m, d: m.result.intercept,
     "centering_term_curve": lambda m, d: m.term_inference("x").to_dataframe(),
@@ -637,9 +654,11 @@ def _cases(frequency):
             if name == "editor_payload" and case.startswith("lss_gaussian"):
                 continue  # the editor opens GammaLS, LogNormalLS and NegativeBinomialLS models
             marks = []
-            if name in CENTERING:
+            if frequency and name in CENTERING:
                 reason = f"{_CONVENTION}: {CENTERING[name]}"
                 marks = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)]
+            if name == "centering_export":
+                marks = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=EXPORT)]
             if frequency and name == "actual_expected":
                 marks = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=BINNING)]
             yield pytest.param(case, name, call, marks=marks, id=f"{case}-{name}")
@@ -731,3 +750,60 @@ def test_a_label_seen_only_at_weight_zero_is_a_known_level_pinned_at_one(case):
     # its standard error reads 0.0 ("known exactly") where nothing is known about it.  Changing
     # that, say to mark the level unestimated, changes this assertion.
     assert table.loc["zzz", ["log_relativity", "se_log_relativity"]].tolist() == [0.0, 0.0]
+
+
+# ---- the printed centre and a cap's centre leave rows of weight zero out ----------------------
+
+
+def _zero_weight_row_moves(spline, distances):
+    """What one row of weight zero at each distance moves: the printed intercept and predictions.
+
+    The fit has 500 Poisson rows on ``[0, 10]``; the row is added at ``x = far``. Returns the
+    differences from the fit without it, by distance, for the distances that have any.
+    """
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0.0, 10.0, 500)
+    y = rng.poisson(np.exp(0.1 + 0.08 * x)).astype(float)
+    X = pd.DataFrame({"x": x})
+
+    def fit(rows):
+        weight = (np.arange(rows.size) < x.size).astype(float)
+        response = np.r_[y, np.zeros(rows.size - x.size)]
+        model = SuperGLM(family="poisson", features={"x": spline()})
+        return model.fit(pd.DataFrame({"x": rows}), response, sample_weight=weight)
+
+    clean = fit(x)
+    want = [clean.result.intercept, clean.predict(X)]
+    found = {}
+    for far in distances:
+        padded = fit(np.r_[x, far])
+        found[far] = _differences([padded.result.intercept, padded.predict(X)], want, PADDING_RTOL)
+    return {far: problems for far, problems in found.items() if problems}
+
+
+@pytest.mark.parametrize("kind", ["bs", "cr"])
+def test_a_zero_weight_row_far_past_the_knots_moves_no_intercept_or_prediction(kind):
+    """Issue #791: the printed centre was the mean over every stored row, this one included.
+
+    Under ``extrapolation="extend"`` the row's basis value grows like ``x**3`` (``bs``) or ``x``
+    (``cr``), so the centre moved the printed intercept by about ``f(far) / n`` (by 0.0025 at
+    ``far = 12``) and every prediction by ``u`` times that, by O(1) from ``far = 1e6`` with
+    ``bs``. The distances run to 1e100, short of the cubic continuation's overflow near 1e102.
+    """
+    spline = functools.partial(Spline, kind=kind, extrapolation="extend")
+
+    assert _zero_weight_row_moves(spline, (12.0, 1e3, 1e6, 1e20, 1e100)) == {}
+
+
+@pytest.mark.filterwarnings("ignore:.*the tails beyond the training range are not capped")
+def test_a_zero_weight_row_leaves_a_capped_fit_as_it_is_without_the_row():
+    """Issue #791: a cap is stated against the printed centre, which counted the row of weight zero.
+
+    The row then moved the capped fit itself: its predictions by 1.9e-4 from ``x = 5``, inside the
+    range, and by 1.3e-2 from ``x = 30``.
+    """
+    spline = functools.partial(
+        Spline, kind="ps", constraint=Constraint.fit.cap(0.6, 1.8), extrapolation="extend"
+    )
+
+    assert _zero_weight_row_moves(spline, (5.0, 12.0, 30.0)) == {}

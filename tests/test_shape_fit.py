@@ -1,3 +1,4 @@
+import functools
 import re
 import warnings
 
@@ -386,10 +387,15 @@ def _cap_fit(
     family="poisson",
     discrete=False,
     extrapolation="clip",
+    weight_semantics="prior",
 ):
     spline = Spline(kind=kind, k=10, constraint=constraint, extrapolation=extrapolation)
     model = SuperGLM(
-        family=family, selection_penalty=0.0, discrete=discrete, features={"x": spline}
+        family=family,
+        selection_penalty=0.0,
+        discrete=discrete,
+        weight_semantics=weight_semantics,
+        features={"x": spline},
     )
     return getattr(model, method)(X, y, sample_weight=sample_weight)
 
@@ -447,13 +453,15 @@ def test_cap_with_monotone_uses_endpoint_rows():
     assert np.min(np.diff(printed)) >= -1e3 * U * np.max(printed)
 
 
+@pytest.mark.pins_behaviour
 def test_cap_rows_include_centring_shift(monkeypatch):
-    """The printed curve is centred unweighted over every training row, zero weights included.
+    """Pins the cap's centre to the printed curve's: unweighted over the rows of positive weight.
 
-    Half the rows below 5 carry zero weight. The solver centres its basis on
-    the observed (positive-weight) rows, the printed curve on every row, so
-    the two centres differ. Mutation: rows built on the raw coefficients (no
-    mean) print outside the cap.
+    Under frequency weights the solver centres its basis on the weighted rows,
+    the printed curve on each row of positive weight once, so the two centres
+    differ; half the rows below 5 carry zero weight, which neither reads. Under
+    prior weights the two centres are one (issue #791) and the shift is zero.
+    Mutation: rows built on the raw coefficients (no mean) print outside the cap.
     """
     from superglm.features import _spline_build
 
@@ -461,14 +469,16 @@ def test_cap_rows_include_centring_shift(monkeypatch):
     x = X["x"].to_numpy()
     rng = np.random.default_rng(5)
     unobserved = (x < 5.0) & (rng.uniform(size=x.size) < 0.5)
-    weight = np.where(unobserved, 0.0, 0.05 + (x / 10.0) ** 4)
-    model = _cap_fit(X, y, C.cap(0.6, 1.8), sample_weight=weight)
-    _assert_inside(_printed(model), 0.6, 1.8)
+    weight = np.where(unobserved, 0.0, np.round(1.0 + 4.0 * (x / 10.0) ** 4))
+    fit = functools.partial(
+        _cap_fit, X, y, C.cap(0.6, 1.8), sample_weight=weight, weight_semantics="frequency"
+    )
+    _assert_inside(_printed(fit()), 0.6, 1.8)
 
     monkeypatch.setattr(
         _spline_build, "training_basis_mean", lambda spec, x: np.zeros(spec._n_basis)
     )
-    unshifted = _cap_fit(X, y, C.cap(0.6, 1.8), sample_weight=weight)
+    unshifted = fit()
     printed = _printed(unshifted)
     assert np.max(printed) > 1.8 * (1.0 + 1e-3) or np.min(printed) < 0.6 * (1.0 - 1e-3)
 
