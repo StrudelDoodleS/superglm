@@ -31,6 +31,18 @@ def test_fit_reml_rejects_zero_max_iter() -> None:
         model.fit_reml(df, y)
 
 
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("bad_reml_tol", [0.0, -1e-9, float("nan"), float("inf")])
+def test_fit_reml_rejects_a_reml_tol_that_is_not_a_positive_number(
+    bad_reml_tol: float, discrete: bool
+) -> None:
+    """A stop at ``reml_tol (1 + |V|)`` needs a positive tolerance; both searches refuse others."""
+    df, y = _tiny_frame()
+    model = SuperGLM(family="poisson", features={"x0": Numeric()}, discrete=discrete)
+    with pytest.raises(ValueError, match="reml_tol must be a positive number.*reml_tol=None"):
+        model.fit_reml(df, y, reml_tol=bad_reml_tol)
+
+
 def test_selection_path_rejects_zero_max_iter() -> None:
     df, y = _tiny_frame()
     model = SuperGLM(family="poisson", selection_penalty=0.1)

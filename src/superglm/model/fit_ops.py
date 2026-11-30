@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import os
 import time
 import uuid
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +45,7 @@ from superglm.model.fit_state import (
 from superglm.model.fit_workspace import FitWorkspace
 from superglm.model.input_validation import validate_fit_input
 from superglm.model.reml_execute import (
+    NEWTON_REML_TOL_DEFAULT,
     optimize_reml_best,
     record_reml_terminal,
     resolve_max_reml_iter,
@@ -759,6 +762,17 @@ def _validate_pirls_iteration_limit(max_iter) -> None:
     """Preserve the public solver-control error before model-shape validation."""
     if max_iter < 1:
         raise ValueError(f"max_iter must be at least 1, got {max_iter}")
+
+
+def _validate_reml_tol(reml_tol) -> None:
+    """Refuse a smoothing-search tolerance that is not a positive number (``None`` is the default)."""
+    if reml_tol is None:
+        return
+    if not (isinstance(reml_tol, Real) and math.isfinite(reml_tol) and reml_tol > 0.0):
+        raise ValueError(
+            f"reml_tol must be a positive number, got {reml_tol!r}; pass reml_tol=None "
+            f"for the default {NEWTON_REML_TOL_DEFAULT:g}."
+        )
 
 
 def _clear_profile_results(model) -> None:
@@ -2114,6 +2128,7 @@ def fit_reml(
     from superglm.reml.w_derivatives import validate_w_correction_order
 
     _validate_pirls_iteration_limit(max_pirls_iter)
+    _validate_reml_tol(reml_tol)
     w_correction_order = validate_w_correction_order(w_correction_order)
     X_ref = X
     y_ref = y
