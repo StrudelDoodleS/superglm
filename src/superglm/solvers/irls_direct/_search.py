@@ -124,11 +124,11 @@ class _IRLSDirectTrialSearch:
     budget and Newton merit (``_IRLSDirectMeanSpaceOverlay.line_search``).
     From a shape-infeasible state, recovery uses a finite feasible QP
     proposal or a phase-one point. It raises proposals into the link's
-    domain, and lowers them to the intercept's own maximum inside the mean
-    space when the start is inside it; the shift keeps the QP slopes and
-    rebuilds the predictor from the coefficients before testing feasibility.
-    A proposal still outside that space is rejected. Only a certified full
-    step retains the QP certificate. Rejection restores the initial active set.
+    domain and, from a start inside the mean space, lowers them into it: to
+    the intercept's own maximum, else as a start is, with the QP slopes and
+    the predictor formed from the coefficients; the overlay certifies later stops.
+    A proposal still outside is rejected. Only a certified full step retains
+    the QP certificate. Rejection restores the initial active set.
 
     ``search(fit, it)`` writes the
     retained state and its ``eta``, ``mu`` and deviance, ``beta`` and
@@ -284,6 +284,7 @@ class _IRLSDirectTrialSearch:
                 committed.eta_unclipped, weights
             ):
                 outside_mean_space = None
+            lowered = False
             if any(
                 outside is not None and outside(proposal.eta_unclipped, weights)
                 for outside in (outside_link_domain, outside_mean_space)
@@ -292,48 +293,63 @@ class _IRLSDirectTrialSearch:
                 # state is inside, the proposal is no state of the model. No
                 # constraint row holds the intercept, so it is moved: below
                 # the mean space's edge to its own likelihood's maximum there,
-                # else as a start's is; the state is then not the QP's
-                # solution.  A mean-space proposal's predictor is formed again
-                # from its coefficients, the predictor the space is judged on.
+                # else, or when that state's predictor formed again from its
+                # coefficients is still outside, as a start's is.  The state
+                # is then not the QP's solution.
+                unmoved = proposal
+
+                def moved(raise_by: float) -> _IRLSState:
+                    return evaluate_state(
+                        unmoved.beta,
+                        unmoved.intercept + raise_by,
+                        phase="proposal",
+                        iteration=it + 1,
+                        alpha=1.0,
+                        eta_unclipped=(
+                            None
+                            if outside_mean_space is not None
+                            else unmoved.eta_unclipped + raise_by
+                        ),
+                        centred_intercept=(
+                            None
+                            if unmoved.centred_intercept is None
+                            else unmoved.centred_intercept + raise_by
+                        ),
+                    )
+
                 raise_by = (
                     None
                     if outside_mean_space is None
-                    else mean_space_intercept_shift(y, weights, proposal.eta_unclipped)
+                    else mean_space_intercept_shift(y, weights, unmoved.eta_unclipped)
                 )
-                if raise_by is None:
-                    raise_by = interior_start_intercept(
-                        family,
-                        link,
-                        proposal.eta_unclipped,
-                        weights,
-                        0.0,
-                        level=coefficient_initial_intercept(
-                            distribution=family, link=link, y=y, sample_weight=weights
-                        ),
+                if raise_by is not None:
+                    proposal = moved(raise_by)
+                if raise_by is None or not (
+                    _state_is_finite(proposal)
+                    and not outside_mean_space(proposal.eta_unclipped, weights)
+                ):
+                    proposal = moved(
+                        interior_start_intercept(
+                            family,
+                            link,
+                            unmoved.eta_unclipped,
+                            weights,
+                            0.0,
+                            level=coefficient_initial_intercept(
+                                distribution=family, link=link, y=y, sample_weight=weights
+                            ),
+                        )
                     )
-                proposal = evaluate_state(
-                    proposal.beta,
-                    proposal.intercept + raise_by,
-                    phase="proposal",
-                    iteration=it + 1,
-                    alpha=1.0,
-                    eta_unclipped=(
-                        None
-                        if outside_mean_space is not None
-                        else proposal.eta_unclipped + raise_by
-                    ),
-                    centred_intercept=(
-                        None
-                        if proposal.centred_intercept is None
-                        else proposal.centred_intercept + raise_by
-                    ),
-                )
                 trial_cache[1.0] = proposal
                 qp.proposal_converged = False
+                lowered = outside_mean_space is not None
             if outside_mean_space is None or (
                 _state_is_finite(proposal)
                 and not outside_mean_space(proposal.eta_unclipped, weights)
             ):
+                if lowered and mean_space is not None:
+                    # the fit's stops are then certified on the model's own score
+                    mean_space.repair_lowered = True
                 decision = _IRLSStepDecision(
                     alpha=1.0,
                     step_halvings=0,

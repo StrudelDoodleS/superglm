@@ -122,7 +122,7 @@ class _IRLSDirectMeanSpaceOverlay:
     """
 
     __slots__ = (
-        "available engaged start_lowered _committed_rows _true_ratios true_stop"
+        "available engaged start_lowered repair_lowered _committed_rows _true_ratios true_stop"
         " true_confirmed true_stop_ratio last_true_residual _judged_truncated"
         " _last_truncated _row_set_curvature boundary_rows published_truncated"
         " truncated_boundary"
@@ -134,6 +134,10 @@ class _IRLSDirectMeanSpaceOverlay:
         # (``_IRLSDirectFit._setup_design``): its line search may halve past
         # the ordinary budget, and its stop is certified.
         self.start_lowered = start_lowered
+        # Whether the shape repair lowered a QP proposal into the mean space
+        # (``_IRLSDirectTrialSearch``): the state is no QP solution, so every
+        # later stop is certified as a lowered start's is.
+        self.repair_lowered = False
         # Newton steps on the observed information once the certificate refused
         # a stop near the mode or its refused score stalled (``judge``)
         self.engaged = False
@@ -350,14 +354,17 @@ class _IRLSDirectMeanSpaceOverlay:
         )
         _true_confirmed = False
         if not at_boundary and (
-            newton_stop or (converged_this_iter and (clipped_rows or self.start_lowered))
+            newton_stop
+            or (converged_this_iter and (clipped_rows or self.start_lowered or self.repair_lowered))
         ):
             # On a row whose mean leaves clip_mu's band the clipped deviance
             # is flat and the step's score is not the binomial/log score, and
             # a lowered start can sit far below that band: a stop read off
             # the clipped objective, or off a step taken from it, is accepted
             # only where the model's own penalized score certifies it
-            # (``certify``).  A refused stop goes on.  Each refused
+            # (``certify``), as is one after a repair lowered the state into
+            # the space, whose QP certificate is for its working quadratic
+            # alone.  A refused stop goes on.  Each refused
             # stop sits where the iteration's own rule passed, so a score that
             # has stopped contracting across them (``stagnation_window``) will
             # not reach the bar: the fit ends uncertified, as under
