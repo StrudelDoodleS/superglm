@@ -371,6 +371,7 @@ class _Build:
     alias_prune: bool
     eigenbasis_turn: bool
     term_coordinates: bool
+    intercept: bool = True
 
     @property
     def scan_curves(self) -> bool:
@@ -719,7 +720,13 @@ def _exact_interaction_build(
     if build_method is _TENSOR_BUILD:
         # The product on its occupied cells, never over every row when it repeats.
         return cast(TensorInteraction, ispec)._build_exact(
-            x1, x2, parent_specs, on_cells=True, precision_weight=build.sample_weight, **kwargs
+            x1,
+            x2,
+            parent_specs,
+            on_cells=True,
+            precision_weight=build.sample_weight,
+            intercept=build.intercept,
+            **kwargs,
         )
     if build_method is _SPLINE_BY_LEVEL_BUILD:
         return ispec.build(x1, x2, parent_specs, precision_weight=build.sample_weight, **kwargs)
@@ -824,7 +831,13 @@ def _build_interaction(
             resolve_discrete_n_bins(p2, specs[p2], n_bins_config),
         )
         tensor_build: DiscreteTensorBuildResult = ispec.build_discrete(
-            x1, x2, parent_specs, n_bins_pair, sample_weight=weight, precision_weight=sample_weight
+            x1,
+            x2,
+            parent_specs,
+            n_bins_pair,
+            sample_weight=weight,
+            precision_weight=sample_weight,
+            intercept=build.intercept,
         )
         result = tensor_build.infos
         exposure_agg = np.bincount(
@@ -852,6 +865,27 @@ def _build_interaction(
     records.extend(_built_separation_records(build, iname, ispec, x1, x2))
     blocks = _interaction_blocks(build, iname, ispec, result, binned)
     return _BuiltInteraction(ispec, result, blocks, records)
+
+
+def _disclose_unidentified_bilinear(build: _Build, iname: str, term: _BuiltInteraction) -> None:
+    """Warn that a decomposed tensor's rows left its bilinear group out (``_build_group_infos``)."""
+    spec = term.spec
+    if not (isinstance(spec, TensorInteraction) and spec._decompose):
+        return
+    if any(info.subgroup_name == "bilinear" for info in term.result):
+        return
+    bilinear, wiggly = f"{iname}:bilinear", f"{iname}:wiggly"
+    held = (
+        "constant on the training rows, which the intercept already carries"
+        if build.intercept
+        else "zero on the training rows"
+    )
+    warn_caller(
+        f"Interaction {iname!r} (decompose=True) has no {bilinear!r} group in this fit: the "
+        f"product of its margins' lines is {held}, so the rows do not identify it. "
+        f"{wiggly!r} holds the whole term, and {bilinear!r} stays a known name "
+        "that selects nothing. To fit a bilinear part, train on rows where that product varies."
+    )
 
 
 def _hold_interaction_transform(term: _BuiltInteraction) -> None:
@@ -906,6 +940,7 @@ def compile_predictor_design(
     separation_response: NDArray | None = None,
     eigenbasis_turn: bool = True,
     term_coordinates: bool = False,
+    intercept: bool = True,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -929,7 +964,9 @@ def compile_predictor_design(
     keeps every raw block in its declared coordinates (``_process_info``).
     ``term_coordinates=True`` holds each main effect that declares its
     penalty's null basis in null-explicit term coordinates (``_process_info``);
-    scalar SuperGLM's penalty algebra reads them.
+    scalar SuperGLM's penalty algebra reads them.  ``intercept=False`` says the
+    predictor has none: a tensor's null products are not centred against one
+    (``_rows_identify_null_products``).
 
     ``first_tensor_id`` numbers this design's discrete tensors from that
     value; equal ids share marginals, so a caller pairing two compiled designs
@@ -986,6 +1023,7 @@ def compile_predictor_design(
         alias_prune=alias_prune,
         eigenbasis_turn=eigenbasis_turn,
         term_coordinates=term_coordinates,
+        intercept=intercept,
     )
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}
@@ -1032,6 +1070,7 @@ def compile_predictor_design(
             for block in term.blocks:
                 assembly.place(block, iname)
             _hold_interaction_transform(term)
+            _disclose_unidentified_bilinear(build, iname, term)
     finally:
         # A raise in the loop leaves the generator parked inside the pool's
         # BLAS scope; closing it restores the BLAS policy and stops the pool.

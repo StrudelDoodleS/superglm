@@ -17,7 +17,7 @@ import copy
 import inspect
 import itertools
 import warnings
-from collections.abc import Hashable, Iterator
+from collections.abc import Hashable, Iterator, Mapping
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -2137,6 +2137,21 @@ def _require_one_tensor_null(n_null: int) -> None:
         raise ValueError(f"Expected 1 null eigenvalue for centered tensor penalty, got {n_null}.")
 
 
+def declared_group_names(interaction_specs: Mapping[str, Any]) -> set[str]:
+    """The group names the interactions declare, fitted or not.
+
+    A decomposed tensor declares its bilinear and wiggly groups. Rows that do not identify
+    the bilinear direction leave that group out of the fit (``_build_group_infos``), and its
+    name stays one the model knows, which selects nothing.
+    """
+    return {
+        f"{name}:{subgroup}"
+        for name, spec in interaction_specs.items()
+        if isinstance(spec, TensorInteraction) and spec._decompose
+        for subgroup in ("bilinear", "wiggly")
+    }
+
+
 def _normalize_tensor_penalty(S: NDArray) -> NDArray:
     """Scale a marginal tensor penalty to unit leading eigenvalue.
 
@@ -2701,14 +2716,15 @@ class TensorInteraction:
         omega_2: NDArray,
         projection: NDArray | None = None,
         *,
-        split: bool = True,
+        unidentified: int = 0,
     ) -> GroupInfo | list[GroupInfo]:
         """The term's group, or with ``decompose=True`` its bilinear and wiggly subgroups.
 
-        ``split=False`` says the rows do not identify the margins' null products beside the
-        intercept (``_rows_identify_null_products``): there is no bilinear direction to split
-        off, so a decomposed tensor is one wiggly subgroup holding every coordinate under both
-        margin penalties, the undecomposed tensor's group.
+        ``unidentified`` counts the margins' null products when the rows do not identify them
+        (``_rows_identify_null_products``). A split takes exactly one, so with that one
+        unidentified there is no bilinear direction to split off: a decomposed tensor is one
+        wiggly subgroup holding every coordinate under both margin penalties, the undecomposed
+        tensor's group. A split of more than one is refused, identified or not.
         """
         omega = omega_1 + omega_2
         n_cols = omega.shape[0]
@@ -2719,7 +2735,9 @@ class TensorInteraction:
             if m1.penalty_nullity is None or m2.penalty_nullity is None
             else m1.penalty_nullity * m2.penalty_nullity
         )
-        if self._decompose and split:
+        if self._decompose and unidentified:
+            _require_one_tensor_null(unidentified)
+        elif self._decompose:
             if nullity is not None:
                 # The joint null space is the product of the marginal null
                 # spaces. A bilinear split removes the first coordinate.
@@ -2796,6 +2814,7 @@ class TensorInteraction:
         *,
         on_cells: bool,
         precision_weight: NDArray | None = None,
+        intercept: bool = True,
     ) -> GroupInfo | list[GroupInfo]:
         """``build``; ``on_cells`` also finds the row support on the occupied cells.
 
@@ -2803,9 +2822,10 @@ class TensorInteraction:
         support found, ``columns`` stays ``None`` and the product over every
         row is never formed. It passes the fit's ``precision_weight`` where
         that is not ``sample_weight``, the weight the margins' knots and
-        centring follow. Margins whose null coordinates' products those rows
-        do not identify (``_rows_identify_null_products``) keep the data's
-        coordinates and their formed penalties.
+        centring follow, and whether the predictor has an ``intercept``.
+        Margins whose null coordinates' products those rows do not identify
+        (``_rows_identify_null_products``) keep the data's coordinates and
+        their formed penalties.
         """
 
         def centred_margins(root_coordinates: bool):
@@ -2818,8 +2838,13 @@ class TensorInteraction:
         assert m1 is not None and m2 is not None
         n1, n2 = m1.penalty_nullity, m2.penalty_nullity
         weights = sample_weight if precision_weight is None else precision_weight
-        identified = not (n1 and n2) or _rows_identify_null_products(B1, B2, (n1, n2), weights)
-        if not identified:
+        unidentified = 0
+        if (
+            n1
+            and n2
+            and not _rows_identify_null_products(B1, B2, (n1, n2), weights, intercept=intercept)
+        ):
+            unidentified = n1 * n2
             B1, B2, S1, S2, distinct1, distinct2 = centred_margins(False)
         support = _tensor_cell_support(B1, distinct1, B2, distinct2) if on_cells else None
         # The row-wise Kronecker product, unless the support stands in for it.
@@ -2828,7 +2853,7 @@ class TensorInteraction:
         # Tensor product penalty on the centered marginal spaces.
         omega_1 = np.kron(S1, np.eye(self._p2))
         omega_2 = np.kron(np.eye(self._p1), S2)
-        infos = self._build_group_infos(omega_1, omega_2, split=identified)
+        infos = self._build_group_infos(omega_1, omega_2, unidentified=unidentified)
         for info in infos if isinstance(infos, list) else [infos]:
             info.columns = T
             info.row_support = support
@@ -2843,12 +2868,13 @@ class TensorInteraction:
         sample_weight: NDArray | None = None,
         *,
         precision_weight: NDArray | None = None,
+        intercept: bool = True,
     ) -> DiscreteTensorBuildResult:
         """Build a discretized tensor basis on observed joint support pairs.
 
         Margins whose null coordinates' products the occupied cells do not
-        identify (``_rows_identify_null_products``) keep the data's coordinates
-        and their formed penalties.
+        identify beside any ``intercept`` (``_rows_identify_null_products``)
+        keep the data's coordinates and their formed penalties.
         """
 
         def margins(root_coordinates: bool):
@@ -2875,13 +2901,13 @@ class TensorInteraction:
         observed_i1 = (observed_codes // n_support2).astype(np.intp)
         observed_i2 = (observed_codes % n_support2).astype(np.intp)
         n1, n2 = m1.penalty_nullity, m2.penalty_nullity
-        identified = True
+        unidentified = 0
         if n1 and n2:
             weights = sample_weight if precision_weight is None else precision_weight
             cells = np.bincount(pair_idx, weights=weights, minlength=observed_codes.size)
             rows = m1.basis[observed_i1], m2.basis[observed_i2]
-            identified = _rows_identify_null_products(*rows, (n1, n2), cells)
-            if not identified:
+            if not _rows_identify_null_products(*rows, (n1, n2), cells, intercept=intercept):
+                unidentified = n1 * n2
                 m1, m2, _ = margins(False)
         S1 = _normalize_tensor_penalty(m1.penalty) if m1.normalize_penalty else m1.penalty
         S2 = _normalize_tensor_penalty(m2.penalty) if m2.normalize_penalty else m2.penalty
@@ -2893,7 +2919,7 @@ class TensorInteraction:
         )
         omega_1 = np.kron(S1, np.eye(self._p2))
         omega_2 = np.kron(np.eye(self._p1), S2)
-        infos = self._build_group_infos(omega_1, omega_2, split=identified)
+        infos = self._build_group_infos(omega_1, omega_2, unidentified=unidentified)
         return DiscreteTensorBuildResult(
             infos=infos,
             B_joint=B_joint,

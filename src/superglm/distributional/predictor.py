@@ -726,6 +726,7 @@ def compile_predictors(
                     # interactions met the pair refusals, and keeps fitting it.
                     ranged_margins=True,
                     term_coordinates=True,
+                    intercept=predictor.intercept,
                 )
                 break
             except ValueError as exc:

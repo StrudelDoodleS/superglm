@@ -27,6 +27,7 @@ from superglm.dm_builder import (
     rebuild_design_matrix_with_lambdas,
     validate_term_name_namespace,
 )
+from superglm.features.interaction import declared_group_names
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
@@ -1749,7 +1750,9 @@ def model_build_design_matrix(
     model._pending_interactions = ()
     model._groups = list(result.compiled.groups)
     _validate_group_feature_names(model, result.groups)
-    validate_penalty_features(configured_penalty(model), result.groups)
+    validate_penalty_features(
+        configured_penalty(model), result.groups, declared_group_names(model._interaction_specs)
+    )
     model._dm = result.dm
     # Every fit path funnels through here, so this is the first point the
     # design width is known: wide designs the structured backend can take

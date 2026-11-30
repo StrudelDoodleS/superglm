@@ -46,12 +46,17 @@ def penalty_targets_group(penalty: object, group: GroupSlice) -> bool:
 def validate_penalty_features(
     penalty: object,
     groups: list[GroupSlice],
+    declared: Iterable[str] = (),
 ) -> None:
-    """Raise on unknown penalty feature/group filters after DM construction."""
+    """Raise on unknown penalty feature/group filters after DM construction.
+
+    ``declared`` adds group names the model declares that its rows left out of
+    the fit; such a filter selects nothing.
+    """
     features = getattr(penalty, "features", None)
     if features is None:
         return
-    available = {g.feature_name for g in groups} | {g.name for g in groups}
+    available = {g.feature_name for g in groups} | {g.name for g in groups} | set(declared)
     missing = sorted(features - available, key=repr)
     if missing:
         available_names = sorted(available, key=repr)
