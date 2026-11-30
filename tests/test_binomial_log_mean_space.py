@@ -378,6 +378,102 @@ def test_binned_reml_scores_no_smoothing_trial_outside_the_mean_space(monkeypatc
     assert max(largest_scored_eta) < 0.0
 
 
+def test_binned_reml_scores_no_state_that_stopped_on_the_boundary(monkeypatch) -> None:
+    """The binned search scores no coefficient state that PIRLS stopped on the mean-space boundary.
+
+    Here the search runs to ``max_reml_iter`` near the wall and its terminal
+    refit stops on the boundary, where the maximum is constrained and the
+    Laplace criterion does not exist. Like the exact route's boundary stop,
+    the refit gets no score, and the fit publishes none.
+
+    Mutation: scoring that refit evaluates the criterion once on the boundary
+    state's capped means.
+    """
+    import superglm.reml.discrete as discrete_reml
+
+    rng = np.random.default_rng(5)
+    n = 1000
+    grid = np.linspace(0.0, 1.0, 50)
+    x, z = grid[rng.integers(0, 50, n)], grid[rng.integers(0, 50, n)]
+    region = rng.choice(["A", "B", "C", "D"], n)
+    shift = pd.Series(region).map({"A": 0.0, "B": -0.4, "C": -0.8, "D": -0.1}).to_numpy()
+    eta = np.minimum(-0.01 - 2.5 * (1.0 - x) ** 2 + 0.3 * np.sin(6 * z) - 0.3 + shift, -0.005)
+    y = (rng.random(n) < np.exp(eta)).astype(float)
+    frame = pd.DataFrame({"x": x, "z": z, "region": region})
+
+    objective = discrete_reml.reml_laml_objective
+    scored_stops: list[str | None] = []
+
+    def spy(*args, **kwargs):
+        scored_stops.append(getattr(args[5], "termination_reason", None))
+        return objective(*args, **kwargs)
+
+    monkeypatch.setattr(discrete_reml, "reml_laml_objective", spy)
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        features={
+            "x": Spline(kind="cr", n_knots=8),
+            "z": Spline(kind="cr", n_knots=8),
+            "region": Categorical(base="first"),
+        },
+        discrete=True,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+
+    assert model.result.termination_reason == "mean_space_boundary"
+    assert scored_stops
+    assert "mean_space_boundary" not in scored_stops
+    assert model._reml_result.objective is None
+
+
+def test_binned_reml_scores_a_refused_step_on_its_full_fit() -> None:
+    """A binned line search that takes no cached trial scores its largest refused step on a full fit.
+
+    Next to the wall a cached trial re-solves the working model whose weights
+    are frozen at the candidate, and here its solution leaves the mean space
+    at every step of the first line search. The penalized maximum at the full
+    step's smoothing parameters is interior, though, and lowers the criterion:
+    scored on a cold full fit, as every exact trial is, the step is taken, its
+    mode starts the next update, and the search converges.
+
+    Mutations: halving past the refused steps instead ends at ``max_reml_iter``
+    near lambda (26.7, 62.0); a full fit warm-started from the candidate stops
+    on the boundary there and stays refused; starting the next update from the
+    candidate instead of the accepted mode runs to ``max_reml_iter``.
+    """
+    rng = np.random.default_rng(13)
+    n = 4000
+    grid = np.linspace(0.0, 1.0, 100)
+    x, z = grid[rng.integers(0, 100, n)], grid[rng.integers(0, 100, n)]
+    region = rng.choice(["A", "B", "C", "D"], n)
+    shift = pd.Series(region).map({"A": 0.0, "B": -0.4, "C": -0.8, "D": -0.1}).to_numpy()
+    eta = np.minimum(-0.01 - 2.5 * (1.0 - x) ** 2 + 0.3 * np.sin(6 * z) - 0.3 + shift, -0.005)
+    y = (rng.random(n) < np.exp(eta)).astype(float)
+    frame = pd.DataFrame({"x": x, "z": z, "region": region})
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        features={
+            "x": Spline(kind="cr", n_knots=10),
+            "z": Spline(kind="cr", n_knots=10),
+            "region": Categorical(base="first"),
+        },
+        discrete=True,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        model.fit_reml(frame, y)
+
+    assert model._reml_profile["reml_n_refused_trial_full_fits"] >= 1
+    assert model._reml_result.converged
+    assert model.result.converged
+    assert np.isfinite(model._reml_result.objective)
+    assert np.max(np.log(model.predict(frame))) < 0.0
+
+
 def _ceiling_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Sol on #461: five grouped binomial rows with an interior mode at a moderate penalty.
 

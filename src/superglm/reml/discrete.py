@@ -814,6 +814,8 @@ def optimize_discrete_reml_cached_w(
     pair = pair_of(distribution, link)
     domain_violation = pair.predictor_violation
     _n_domain_refused_trials = 0
+    # full fits at the smoothing parameters of a refused trial (one per line search)
+    _n_refused_trial_full_fits = 0
     # score-test stops refused because a concave shoulder was live
     _n_concave_stop_refusals = 0
     # cached trials whose Hessian was negative only within its formation
@@ -1089,18 +1091,26 @@ def optimize_discrete_reml_cached_w(
         _t_pirls += _time.perf_counter() - _t0
         return S_cand, pirls_result, XtWX_S_inv, XtWX, cache
 
-    def cold_fit(candidate_lambdas: dict[str, float], iteration: int):
-        """The full penalized fit at these smoothing parameters from a cold start."""
+    def cold_fit(
+        candidate_lambdas: dict[str, float],
+        iteration: int,
+        phase: str = "mean_space_restoration",
+        S_cold: NDArray | None = None,
+        cache_out: dict | None = None,
+    ):
+        """The full penalized fit at these smoothing parameters from a cold start.
+
+        A state with rows at the mean-space boundary is no start (its clipped
+        deviance is flat there), so a fit that must judge the boundary starts
+        here. Returns the result, its inverse factor and ``X'WX``.
+        """
         nonlocal _t_pirls
         _t0 = _time.perf_counter()
-        S_cold = (
-            None
-            if use_structured
-            else build_penalty_matrix(
+        if S_cold is None and not use_structured:
+            S_cold = build_penalty_matrix(
                 dm.group_matrices, groups, candidate_lambdas, p, reml_penalties=penalties
             )
-        )
-        result, _, _ = fit_irls_direct(
+        result, inverse, xtwx = fit_irls_direct(
             X=dm,
             y=y,
             weights=sample_weight,
@@ -1119,13 +1129,54 @@ def optimize_discrete_reml_cached_w(
             S_override=S_cold,
             reml_penalties=penalties,
             debug_recorder=debug_recorder,
-            debug_context={"phase": "mean_space_restoration", "reml_iteration": iteration},
+            debug_context={"phase": phase, "reml_iteration": iteration},
             separation="record",
             weight_semantics=weight_semantics,
+            cache_out=cache_out,
             _clip_rows=clip_rows,
         )
         _t_pirls += _time.perf_counter() - _t0
-        return result
+        return result, inverse, xtwx
+
+    def full_trial_objective(trial_lambdas: dict[str, float], S_trial, iteration: int):
+        """A trial's criterion on a cold full fit: ``(result, objective)``, or ``None`` with no mode."""
+        trial_cache: dict | None = {} if identified and not use_structured else None
+        result, inverse, xtwx = cold_fit(
+            trial_lambdas, iteration, "line_search_full_fit", S_trial, trial_cache
+        )
+        if not result.converged:
+            return None
+        dense = dense_hessian(trial_cache)
+        try:
+            value = reml_laml_objective(
+                dm,
+                distribution,
+                link,
+                groups,
+                y,
+                result,
+                trial_lambdas,
+                sample_weight,
+                offset_arr,
+                XtWX=xtwx,
+                penalty_caches=penalty_caches,
+                log_det_H=identified.log_det(inverse, result.log_det_H, dense),
+                hessian_rank=(
+                    identified.rank(result.reml_hessian_rank, inverse, dense)
+                    if identified
+                    else None
+                ),
+                S_override=S_trial,
+                reml_penalties=penalties,
+                tensor_pair_evaluations=evaluate_tensor_pair_logdet_summaries(
+                    tensor_pair_summaries, trial_lambdas
+                ),
+                scale_profile=scale_profile,
+                weight_semantics=weight_semantics,
+            )
+        except PenaltyNumericalError:
+            return None
+        return result, float(value)
 
     # === POI loop: one PIRLS step + one Newton lambda step ===
     n_mean_space_restorations = 0
@@ -1163,7 +1214,7 @@ def optimize_discrete_reml_cached_w(
             # penalty rises in doubling log-steps until a cold fit is interior.
             restoration_step = 1.0
             rho_at_boundary = rho_clipped
-            cold = cold_fit(cand_lambdas, poi_iter + 1)
+            cold = cold_fit(cand_lambdas, poi_iter + 1)[0]
             while cold.termination_reason == "mean_space_boundary":
                 if not bool(np.any(estimated_mask & (rho_clipped < log_hi))):
                     termination_reason = "mean_space_boundary"
@@ -1179,7 +1230,7 @@ def optimize_discrete_reml_cached_w(
                 for name, val in zip(group_names, np.exp(rho_clipped), strict=False):
                     cand_lambdas[name] = box.clip(val)
                 cand_lambdas.update(fixed_lambdas)
-                cold = cold_fit(cand_lambdas, poi_iter + 1)
+                cold = cold_fit(cand_lambdas, poi_iter + 1)[0]
             rho = rho_clipped
             if restoration_step > 1.0:
                 previous_step, previous_idx = np.inf, None
@@ -1216,6 +1267,9 @@ def optimize_discrete_reml_cached_w(
         # the working model has settled at these lambdas (a stationary mode).
         candidate_mode_stationary = bool(pirls_result.converged)
         candidate_group_matrices = dm.group_matrices
+        # The next working update starts from this state, or from the mode of
+        # an accepted full-fit trial.
+        carried = pirls_result
         warm_beta = pirls_result.beta.copy()
         warm_intercept = float(pirls_result.intercept)
         warm_centred = centred_warm_start(pirls_result)
@@ -1675,6 +1729,8 @@ def optimize_discrete_reml_cached_w(
         halving_count = 0
         had_feasible_trial = False
         evaluated_feasible_trial = False
+        # the largest trial the domain refused: (step, rho, lambdas, S)
+        first_refused = None
         # With A = H_pd + mu I, delta = -A^-1 g, the quadratic predicts descent
         # at every step in (0, 1], so it cannot filter damped steps; higher
         # order terms can still need a small one, so keep the full budget.
@@ -1836,6 +1892,8 @@ def optimize_discrete_reml_cached_w(
                 eta_unclipped_trial, sample_weight
             ):
                 _n_domain_refused_trials += 1
+                if first_refused is None and not taking_tail:
+                    first_refused = (step, rho_trial, trial_lambdas, S_trial)
                 step *= 0.5
                 halving_count += 1
                 continue
@@ -1928,6 +1986,31 @@ def optimize_discrete_reml_cached_w(
 
             step *= 0.5
             halving_count += 1
+
+        if not accepted and first_refused is not None:
+            # A line search that accepted no cached trial scores its largest
+            # domain-refused step on a full fit, as every exact trial is
+            # (outer iteration; Wood 2008, JRSS-B 70(3)): the working model's
+            # solution left the domain there, the criterion's own mode need
+            # not. The fit starts cold, since the candidate may hold rows at
+            # the boundary; one with no converged mode stays refused.
+            full_step, rho_full, full_lambdas, S_full = first_refused
+            _n_refused_trial_full_fits += 1
+            full_trial = full_trial_objective(full_lambdas, S_full, poi_iter + 1)
+            if full_trial is not None:
+                full_result, full_obj = full_trial
+                if np.any(rho_full != rho_clipped) and trial_counts_as_precision_evidence(
+                    True, full_obj
+                ):
+                    evaluated_feasible_trial = True
+                if full_obj < obj or (unresolvable_step and full_obj <= obj + resolution):
+                    if not off_newton_d and full_step == 1.0:
+                        previous_idx = active_idx_d.copy()
+                    step, rho, carried, accepted = full_step, rho_full, full_result, True
+                    warm_beta = full_result.beta.copy()
+                    warm_intercept = float(full_result.intercept)
+                    warm_centred = centred_warm_start(full_result)
+                    warm_deviance = float(full_result.deviance)
 
         _t_linesearch += _time.perf_counter() - _t0
         if use_tensor_linesearch and accepted and halving_count == 0:
@@ -2060,21 +2143,21 @@ def optimize_discrete_reml_cached_w(
         _t_rebuild_dm += _time.perf_counter() - _t0
         _t0 = _time.perf_counter()
         warm_beta = _map_beta_between_bases(
-            pirls_result.beta,
+            carried.beta,
             old_gms,
             dm.group_matrices,
             groups,
         )
         _t_map_beta += _time.perf_counter() - _t0
-        warm_intercept = float(pirls_result.intercept)
+        warm_intercept = float(carried.intercept)
         warm_centred = _map_centred_state_between_bases(
-            centred_warm_start(pirls_result),
-            pirls_result.beta,
+            centred_warm_start(carried),
+            carried.beta,
             old_gms,
             dm.group_matrices,
             groups,
         )
-        warm_deviance = float(pirls_result.deviance)
+        warm_deviance = float(carried.deviance)
         _t0 = _time.perf_counter()
         penalties, penalty_caches, penalty_ranks = build_penalty_context(
             dm.group_matrices,
@@ -2236,8 +2319,13 @@ def optimize_discrete_reml_cached_w(
     final_tensor_pair_evals = evaluate_tensor_pair_logdet_summaries(
         tensor_pair_summaries, final_lambdas
     )
-    # A boundary stop has no criterion to evaluate (see the loop's restoration).
-    boundary_stop = termination_reason == "mean_space_boundary"
+    # A boundary stop has no criterion to evaluate (see the loop's restoration),
+    # nor has a refit whose maximum holds rows on the mean-space boundary
+    # (``reml_finalize`` publishes no objective for one either).
+    boundary_stop = termination_reason == "mean_space_boundary" or (
+        final_result.termination_reason == "mean_space_boundary"
+        and pair.mean_space_violation is not None
+    )
     final_obj = (
         None
         if boundary_stop
@@ -2328,6 +2416,7 @@ def optimize_discrete_reml_cached_w(
         profile["reml_n_dead_line_searches"] = _n_dead_line_searches
         profile["reml_n_refused_structured_trials"] = _n_refused_structured_trials
         profile["reml_n_domain_refused_trials"] = _n_domain_refused_trials
+        profile["reml_n_refused_trial_full_fits"] = _n_refused_trial_full_fits
         profile["reml_n_concave_stop_refusals"] = _n_concave_stop_refusals
         profile["reml_n_formation_limited_trials"] = _cached_solve_disclosure.get(
             "formation_limited", 0
