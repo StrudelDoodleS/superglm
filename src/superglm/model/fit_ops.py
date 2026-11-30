@@ -11,7 +11,6 @@ import uuid
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -765,13 +764,21 @@ def _validate_pirls_iteration_limit(max_iter) -> None:
 
 
 def _validate_reml_tol(reml_tol) -> None:
-    """Refuse a smoothing-search tolerance that is not a positive number (``None`` is the default)."""
+    """Refuse a smoothing-search tolerance whose float64 value is not positive and finite.
+
+    ``None`` is the default. The value is judged as the engines read it,
+    ``float(reml_tol)``, so any number type converts first.
+    """
     if reml_tol is None:
         return
-    if not (isinstance(reml_tol, Real) and math.isfinite(reml_tol) and reml_tol > 0.0):
+    try:
+        value = float(reml_tol)
+    except OverflowError:
+        value = math.inf
+    if not (math.isfinite(value) and value > 0.0):
         raise ValueError(
-            f"reml_tol must be a positive number, got {reml_tol!r}; pass reml_tol=None "
-            f"for the default {NEWTON_REML_TOL_DEFAULT:g}."
+            f"reml_tol must be a positive number that float64 can hold, got {reml_tol!r}; "
+            f"pass reml_tol=None for the default {NEWTON_REML_TOL_DEFAULT:g}."
         )
 
 
