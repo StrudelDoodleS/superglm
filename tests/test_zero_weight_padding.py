@@ -16,8 +16,8 @@ The differences that remain are real, each pinned where it is read:
 * SuperGLM prints its intercept and term curves centred on the unweighted mean of the basis over
   the rows of positive weight, so rows of weight zero leave them as they are, but a frequency
   weight counts once there where its replicated rows count each, and with the centre move the
-  standard errors read off the centred curve (the ``centering_*`` strict xfails under frequency
-  weights, which say what each moves);
+  standard errors read off the centred curve and the cross-validation's fold curves (the
+  ``CENTERING`` strict xfails under frequency weights, which say what each moves);
 * ``n_obs`` and ``n_observations`` count the rows handed in (243 against 240) and are left out,
   and the workbook's model summary prints that count (``EXPORT``);
 * a label seen only at weight zero is a known level of the padded fit (``zzz``), which its
@@ -103,6 +103,10 @@ CENTERING = {
     ),
     "centering_reconstruct": (
         "original-scale coefficients move by 0.019 on 0.88 and relativity by 0.030 on 1.6"
+    ),
+    "curve_similarity": (
+        "each fold's curve moves by up to 0.031 on 0.58, and two folds' largest gap by 0.017 "
+        "on 0.17"
     ),
 }
 EXPORT = (
@@ -456,19 +460,35 @@ def _glm_metric_rows(model, data):
     return {name: np.asarray(getattr(metrics, name))[:_RETAINED] for name in rows}
 
 
+_GLM_CROSS_VALIDATED = {}
+
+
+def _glm_cross_validated(model, data):
+    """One cross-validation per fitted model, shared by the outputs that read it."""
+    if id(model) not in _GLM_CROSS_VALIDATED:
+        X, y, weight, offset = data
+        result = cross_validate(
+            model,
+            X,
+            y,
+            cv=_FeatureFolds(),
+            sample_weight=weight,
+            offset=offset,
+            fit_mode="fit_reml",
+            error_score="raise",
+            return_estimators=True,
+        )
+        _GLM_CROSS_VALIDATED[id(model)] = (model, result)  # the model, so its id is never reused
+    return _GLM_CROSS_VALIDATED[id(model)][1]
+
+
 def _glm_cv(model, data):
-    X, y, weight, offset = data
-    result = cross_validate(
-        model,
-        X,
-        y,
-        cv=_FeatureFolds(),
-        sample_weight=weight,
-        offset=offset,
-        fit_mode="fit_reml",
-        error_score="raise",
-    )
-    return _cv_numbers(result)
+    return _cv_numbers(_glm_cross_validated(model, data))
+
+
+def _glm_curve_similarity(model, data):
+    """The fold curves, read on the range and levels of the rows of positive weight."""
+    return _glm_cross_validated(model, data).curve_similarity
 
 
 def _cv_numbers(result):
@@ -503,6 +523,8 @@ GLM_OUTPUTS = {
     "diagnostics": _glm_diagnostics,
     "drop1": lambda m, d: m.drop1(d[0], d[1], sample_weight=d[2], offset=d[3]),
     "cross_validation": _glm_cv,
+    "curve_similarity": _glm_curve_similarity,
+    "term_importance": lambda m, d: m.term_importance(d[0], sample_weight=d[2]),
     "editor_payload": _glm_editor,
     "centering_intercept": lambda m, d: m.result.intercept,
     "centering_term_curve": lambda m, d: m.term_inference("x").to_dataframe(),

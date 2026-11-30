@@ -270,12 +270,19 @@ def _build_term_comparison_data(
             for label, support_data in support_by_label.items()
         }
     )
+    # The grid and levels span the rows of positive weight: a row of weight zero is
+    # no support, so it sets no range and adds no level (all rows when none has weight).
+    domain_frame = frame
+    if sample_weight_arr is not None:
+        positive = sample_weight_arr > 0.0
+        if positive.any() and not positive.all():
+            domain_frame = as_eager_frame(frame.take_rows(np.flatnonzero(positive)))
     payload_terms: list[dict[str, Any]] = []
 
     for term in resolved_terms:
         family = _comparison_family(next(iter(normalized_models.values()))._specs[term])
         if family == "continuous":
-            domain = _shared_continuous_domain(frame, term, n_points)
+            domain = _shared_continuous_domain(domain_frame, term, n_points)
             x = np.asarray(domain["x"], dtype=np.float64)
             series = {
                 label: {
@@ -286,8 +293,8 @@ def _build_term_comparison_data(
                 for label, model in normalized_models.items()
             }
         else:
-            domain = _shared_level_domain(normalized_models, frame, term)
-            levels = _native_level_values(frame, term, domain["levels"])
+            domain = _shared_level_domain(normalized_models, domain_frame, term)
+            levels = _native_level_values(domain_frame, term, domain["levels"])
             series = {
                 label: {
                     "link": _score_levels(model._specs[term], levels, _feature_beta(model, term)),
@@ -371,7 +378,8 @@ def plot_term_comparison(
         and the default support overlay.
     sample_weight : NDArray or None, default None
         Optional observation weights for the shared support density or level
-        weight bars when ``support_by_label`` is ``None``.
+        weight bars when ``support_by_label`` is ``None``. Rows of weight zero
+        are left out of the grid and level domain.
     support_by_label : Mapping[str, dict] or None, default None
         Optional per-model support overrides keyed by model label, each
         containing ``"X"`` and optional ``"sample_weight"``.

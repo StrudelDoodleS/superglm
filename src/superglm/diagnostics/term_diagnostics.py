@@ -67,6 +67,7 @@ def term_importance(
     w_sum = float(np.sum(weights, dtype=np.float64))
     if not np.isfinite(w_sum):
         raise ValueError("sample_weight must have a finite sum")
+    weighted = weights > 0.0
     group_edf = model._group_edf or {}
     reml_lam = getattr(model, "_reml_lambdas", None) or {}
     lambda2 = getattr(model, "lambda2", None)
@@ -137,10 +138,12 @@ def term_importance(
                 model._interaction_specs,
             )
 
-        # Centered weighted variance
-        wmean = np.sum(weights * eta_g) / w_sum
+        # Centered weighted variance over the rows of positive weight: a row of weight
+        # zero adds nothing, however far its term extrapolates.
+        eta_g = eta_g[weighted]
+        wmean = np.sum(weights[weighted] * eta_g) / w_sum
         eta_centered = eta_g - wmean
-        var_eta = float(np.sum(weights * eta_centered**2) / w_sum)
+        var_eta = float(np.sum(weights[weighted] * eta_centered**2) / w_sum)
 
         rows.append(
             {
