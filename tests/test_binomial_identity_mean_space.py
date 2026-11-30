@@ -222,6 +222,33 @@ def test_a_constraint_failure_on_the_boundary_keeps_its_own_stop(monkeypatch, st
     assert model.result.termination_reason == stop
 
 
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_reml_with_no_coefficients_inside_the_space_has_no_criterion(discrete):
+    """Offsets 1.1 apart on equal design rows leave no coefficients inside ``(0, 1)``.
+
+    The coefficient fit then returns a state outside the link's domain, where
+    the REML criterion does not exist, and both searches raise the typed error
+    a power search routes around. The binned search used to score that state
+    on clipped means and publish a finite objective.
+    """
+    from superglm.reml.observed_geometry import ObservedModeNotConvergedError
+
+    rng = np.random.default_rng(42)
+    x = np.repeat(np.linspace(0.0, 1.0, 50), 2)
+    offset = np.tile([0.0, 1.1], 50)
+    y = (rng.random(x.size) < np.clip(0.1 + 0.6 * x + offset, 0.05, 0.95)).astype(float)
+    model = SuperGLM(
+        family="binomial",
+        link="identity",
+        discrete=discrete,
+        features={"x": Spline(kind="cr", n_knots=6)},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        with pytest.raises(ObservedModeNotConvergedError):
+            model.fit_reml(pd.DataFrame({"x": x}), y, offset=offset)
+
+
 def test_a_start_spanning_past_one_is_centred_inside_the_space():
     # The default start, the mean response 0.455 plus the offset, spans
     # (0.455, 1.255); aligning its smallest row with the mean leaves it there,

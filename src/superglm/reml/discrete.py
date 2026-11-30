@@ -31,7 +31,7 @@ from superglm.diagnostics.separation import (
     disclose_solver_separation,
     validate_solver_separation_mode,
 )
-from superglm.distributions import clip_mu, scale_is_known
+from superglm.distributions import Binomial, clip_mu, scale_is_known
 from superglm.dm_builder import rebuild_design_matrix_with_lambdas
 from superglm.group_matrix import (
     DesignMatrix,
@@ -72,7 +72,11 @@ from superglm.reml.objective import (
     REMLObjectiveEvaluation,
     reml_laml_objective,
 )
-from superglm.reml.observed_geometry import classify_binned_reml_curvature
+from superglm.reml.observed_geometry import (
+    ObservedModeNotConvergedError,
+    classify_binned_reml_curvature,
+    mode_certification_hint,
+)
 from superglm.reml.penalty_algebra import (
     build_penalty_context,
     build_penalty_matrix,
@@ -1195,6 +1199,19 @@ def optimize_discrete_reml_cached_w(
                 }
                 break
             S_cand, pirls_result, XtWX_S_inv, XtWX, cache = working_fit(cand_lambdas, poi_iter + 1)
+        if pirls_result.termination_reason == "link_domain_infeasible":
+            # A state with a row outside the link's domain is no fitted model,
+            # so the criterion does not exist here; the exact route raises the
+            # same typed error, which power searches route around.
+            raise ObservedModeNotConvergedError(
+                "REML smoothing selection found no coefficient state that keeps every "
+                f"row's linear predictor inside the range the {type(link).__name__} allows "
+                f"a {type(distribution).__name__} mean, so its criterion does not exist. "
+                "This link may not suit these data, or the offset puts rows outside that "
+                f"range; a {'logit' if isinstance(distribution, Binomial) else 'log'} link "
+                "cannot leave it.",
+                hint=mode_certification_hint(distribution),
+            )
         # The candidate is one working-model update; its convergence flag says
         # the working model has settled at these lambdas (a stationary mode).
         candidate_mode_stationary = bool(pirls_result.converged)
