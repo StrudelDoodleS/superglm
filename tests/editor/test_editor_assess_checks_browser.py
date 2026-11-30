@@ -94,6 +94,16 @@ _DRAWN_AT_FRAME_SIZE = """() => {
 }"""
 _STROKE_WIDTHS = """frame => Object.fromEntries(["original", "original-interval", "interval"].map((role) =>
   [role, parseFloat(getComputedStyle(frame.querySelector(`svg.check-plot path.check-${role}`)).strokeWidth)]))"""
+# Count each svg written into #checkFrame from now on: one per draw of the plot.
+_COUNT_DRAWS = """() => {
+  window.__checkDraws = 0;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) if (node.nodeName === "svg") window.__checkDraws += 1;
+    }
+  }).observe(document.getElementById("checkFrame"), { childList: true });
+}"""
+_TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
 _NO_EDIT = "The model is as fitted; there is no edit to compare."
 _WAITING = "Waiting for the edited model's answer; the comparison is ready once it has loaded."
 _COMPARES = (
@@ -560,6 +570,28 @@ def test_compare_draws_the_fit_without_asking_python(checks_page, choose_feature
         assert page.locator("#checkFrame path.check-original").count() == 0
         assert page.locator("#checkLegend").is_hidden()
         assert asked == []
+
+
+def test_compare_draws_the_check_once_at_the_size_the_legend_leaves(checks_page, choose_feature):
+    """Turning Compare on, then off, draws the open check once each time, at the frame's final
+    size. Here the legend it shows wraps the header and shrinks the frame; the unfixed page
+    measured the frame before the legend moved it, so its ResizeObserver drew the plot again."""
+    with checks_page() as page:
+        _average_mean_x(page, choose_feature)
+        _open_check(page, "check_ae")
+        page.locator('#checkCompare[aria-disabled="false"]').wait_for()
+        page.evaluate(_COUNT_DRAWS)
+        heights = []
+        for checked in ("true", "false"):
+            page.evaluate("() => { window.__checkDraws = 0; }")
+            page.locator("#checkCompare").click()
+            page.locator(f'#checkCompare[aria-checked="{checked}"]').wait_for()
+            page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
+            page.evaluate(_TWO_FRAMES)
+            assert page.evaluate("() => window.__checkDraws") == 1
+            heights.append(page.locator("#checkFrame").evaluate("frame => frame.clientHeight"))
+        # The legend moves the frame at this size, or the test shows nothing.
+        assert heights[0] < heights[1]
 
 
 def test_compare_waits_for_the_edited_models_check_after_an_edit(checks_page, choose_feature):

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MAP_STEPS, checkScene, mapRole, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
+import { MAP_STEPS, checkScene, drawsFit, mapRole, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { checkFace } from "../../src/superglm/editor/app/views/assess_check.js";
 import { graphPayload, residualsBody, residualMapBody, wormBody } from "./graph_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
@@ -333,9 +333,10 @@ test("the worm draws a panel per group with its own band, the points outside it 
     assert.ok(scene.labels.some((l) => l.text === "all"));
     assert.match(scene.marks[0].text, /^group [ABC] · z -?[\d.]+ · deviation -?[\d.]+ · band -?[\d.]+ to -?[\d.]+$/);
   }
-  const compared = checkScene("check_worm", graphPayload("check_worm", "edited"), BOX, { compare: true, highlight: false });
+  const comparedPayload = graphPayload("check_worm", "edited");
+  const compared = checkScene("check_worm", comparedPayload, BOX, { compare: true, highlight: false });
   assert.ok(layer(compared, "original"));
-  assert.equal(compared.fitted, true);
+  assert.equal(drawsFit("check_worm", comparedPayload, true), true);
   // Under Compare each drawn point, the fit's as well as the edit's, reads its own values and names
   // its model.
   const named = (prefix) => compared.marks.filter((m) => m.text.startsWith(prefix)).length;
