@@ -1449,6 +1449,71 @@ def test_the_relaxed_leverages_are_read_from_the_design_tables(monkeypatch) -> N
     assert np.all(np.abs(leverage - reference) <= bound)
 
 
+def test_binomial_log_observed_weights_vanish_on_event_rows_and_take_the_table_path(
+    monkeypatch,
+) -> None:
+    """Binomial/log observed weights are ``w (1 - y) mu / (1 - mu)^2`` and its eta-derivatives.
+
+    Fisher's term plus the residual's cancels to rounding on an event row,
+    whose curvature is zero; beside the wall the sum's rounding reaches about
+    ``-1e-12`` in the weight and ``-6e-6`` in its second derivative. A signed
+    weight sends the observed REML geometry to its chunked passes over the
+    rows (14.4 s against 0.27 s for one freMTPL2 book geometry, the same
+    ``log|H|``). With no row clipped the mean is ``e^eta`` and the closed form
+    holds: every row within ``32 u`` of a 50-digit reference (``1 - mu`` is
+    exact beside the wall), the event rows exactly zero, and a REML search's
+    geometry forms no chunked Gram.
+
+    Mutation: the general form, as before.
+    """
+    mpmath = pytest.importorskip("mpmath")
+    from superglm.distributions import Binomial
+    from superglm.links import LogLink
+    from superglm.reml import observed_geometry
+
+    rng = np.random.default_rng(3)
+    n = 400
+    eta = -np.concatenate([rng.exponential(2.0, n // 2), 10.0 ** rng.uniform(-8.0, -1.0, n // 2)])
+    mu = np.exp(eta)
+    y = (rng.random(n) < 0.3).astype(float)
+    w = rng.uniform(0.1, 2.0, n)
+    rows = observed_geometry._compute_observed_row_bundle(
+        Binomial(), LogLink(), y, mu, eta, w, derivative_order=2
+    )
+    with mpmath.workdps(50):
+        reference = np.empty((3, n))
+        for i in range(n):
+            mean = mpmath.mpf(mu[i])
+            failure = 1 - mean
+            weight = mpmath.mpf(w[i]) * (1 - mpmath.mpf(y[i])) * mean / failure**2
+            reference[:, i] = [
+                float(weight),
+                float(weight * (1 + mean) / failure),
+                float(weight * (1 + 4 * mean + mean**2) / failure**2),
+            ]
+    unit = np.finfo(np.float64).eps / 2.0
+    for computed, exact in zip(rows, reference, strict=True):
+        assert np.all(np.abs(computed - exact) <= 32.0 * unit * np.abs(exact))
+    assert np.all(rows[0][y == 1.0] == 0.0)
+
+    frame, response = _near_wall_book(3, 3000, 50)
+    gram = observed_geometry.centered_gram_rhs
+    formed: list[int] = []
+
+    def counted(**kwargs):
+        formed.append(1)
+        return gram(**kwargs)
+
+    monkeypatch.setattr(observed_geometry, "centered_gram_rhs", counted)
+    model = _near_wall_model(8, spline_penalty={"x": 10.0, "z": 10.0}, selection_penalty=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, response)
+
+    assert model._reml_profile["reml_observed_geometry_s"] > 0.0
+    assert not formed
+
+
 def test_a_certificate_its_newton_step_already_fails_forms_no_leverages(monkeypatch) -> None:
     """A certificate the Newton step alone shows will fail makes no pass over the rows.
 

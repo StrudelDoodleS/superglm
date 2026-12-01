@@ -265,6 +265,21 @@ def _compute_observed_row_bundle(
                     else None
                 )
             return _validate_observed_bundle((observed, first, second))
+        if type(distribution) is Binomial and np.array_equal(mu, np.exp(eta)):
+            # Where no row is clipped the mean is e^eta, and Fisher's term plus
+            # the residual's below is w (1 - y) mu / (1 - mu)^2: zero on an
+            # event row, which the sum reaches only to rounding, as a signed
+            # weight that sends the geometry to its chunked row passes.
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                failure = 1.0 - mu
+                observed = sample_weight * (1.0 - y) * mu / failure**2
+                first = observed * (1.0 + mu) / failure if derivative_order >= 1 else None
+                second = (
+                    observed * (1.0 + mu * (4.0 + mu)) / failure**2
+                    if derivative_order >= 2
+                    else None
+                )
+            return _validate_observed_bundle((observed, first, second))
 
     if not hasattr(link, "deriv2_inverse"):
         raise NotImplementedError("observed curvature requires link.deriv2_inverse")
