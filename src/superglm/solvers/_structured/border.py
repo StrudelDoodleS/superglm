@@ -31,7 +31,10 @@ part, ``S`` the border penalty and ``U`` a running bound with
    ``inf`` without a certified gap.
 5. **Disclosure.** Every truncated direction is reported with the columns it
    touches and its penalty curvature ``z'Sz``; with Fisher rows a curvature
-   above its rounding marks it weakly identified rather than aliased.
+   above its rounding marks it weakly identified rather than aliased. A kept
+   direction within ``certification_band`` times ``tau`` is read on demand
+   (``BorderFactor.near_cut_directions``), and the nested and fs factors name
+   its columns as they name a truncated direction's.
 
 The generalized inverse is the Moore-Penrose inverse of the Rayleigh-Ritz
 compression ``A = P Q_s P``, ``P = I - ZZ'`` (Parlett, *The Symmetric
@@ -63,6 +66,7 @@ from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import SMALLEST_SUBNORMAL as _UNDERFLOW_UNIT
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._roundoff import gamma as _gamma
+from superglm.solvers.rank import SHARED_RANK_POLICY
 
 # LAPACK's double-precision Cholesky, pivoted Cholesky and Cholesky inverse
 dpotrf, dpstrf, dpotri = scipy.linalg.get_lapack_funcs(
@@ -487,6 +491,38 @@ class BorderFactor:
             return np.sum((rows @ self.inverse_data) * rows, axis=1)
         block = rows[:, side.M]
         return np.sum((block @ side.inverse_kept) * block, axis=1)
+
+    @cached_property
+    def near_cut_directions(self) -> NDArray:
+        """``(m, j)``: the kept directions whose scaled curvature is within the band of the cut.
+
+        The eigenvectors of ``scaled_matrix`` among its ``rank`` largest eigenvalues that
+        are at most ``certification_band`` times ``tau``, unscaled and lifted through the
+        elimination of ``N`` as step 5 lifts the null vectors.  The factor keeps them, so
+        their estimates are finite and carry little information; they are disclosed beside
+        the truncated directions.  One symmetric eigendecomposition on first read; no rank
+        decision reads it.
+        """
+        source, rank = self.source, self.certificate.rank
+        if source is None or not rank:
+            return np.zeros((self.null.shape[0], 0))
+        with narrow_kernel_blas_threads(source.m):
+            values, vectors = np.linalg.eigh(self.scaled_matrix)
+        kept = np.arange(len(values) - rank, len(values))
+        band = SHARED_RANK_POLICY.certification_band * self.certificate.tau
+        unscaled = source.scale[:, None] * vectors[:, kept[values[kept] <= band]]
+        if source.deflation is None:
+            return unscaled
+        lifted = source.deflation[0] @ (-(source.G.T @ unscaled))
+        lifted[source.M] += unscaled
+        return lifted
+
+    @cached_property
+    def near_cut_columns(self) -> tuple[int, ...]:
+        """The rest columns ``near_cut_directions`` touch, by step 5's rule for a null direction."""
+        size = np.abs(self.near_cut_directions)
+        touched = size > np.sqrt(_EPS) * np.max(size, axis=0, initial=0.0)
+        return tuple(int(column) for column in np.flatnonzero(np.any(touched, axis=1)))
 
 
 def _row_norms(matrix: NDArray) -> NDArray:

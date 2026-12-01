@@ -54,8 +54,9 @@ class WeakIdentificationWarning(UserWarning):
 
     Fires once per ``fit_reml`` and names the coefficients.  Each belongs to a
     factor level or column with little or no weight, few observations or
-    little information: the data pin it down no better than the rounding of
-    the computation does.  The fit keeps these coefficients in the model and
+    little information, or to columns that repeat one another to within
+    rounding: the data pin it down no better than the rounding of the
+    computation does.  The fit keeps these coefficients in the model and
     says so plainly: those whose information is at noise level are left out
     of smoothing-parameter (REML) selection, and every named coefficient's
     estimate and standard error carry little information.  They are listed
@@ -67,7 +68,8 @@ class WeakIdentificationWarning(UserWarning):
 
 WEAK_IDENTIFICATION_NOTE = (
     "These coefficients carry information only at the noise level of the data (a factor "
-    "level or column with little or no weight, observations or information). They stay in "
+    "level or column with little or no weight, observations or information, or columns that "
+    "repeat one another to within rounding). They stay in "
     "the model; those whose information is at noise level are left out of "
     "smoothing-parameter selection, and their estimates and standard errors carry little "
     "information."

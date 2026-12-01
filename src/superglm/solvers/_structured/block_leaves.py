@@ -2445,6 +2445,12 @@ class FactorSmoothLeafFactor:
             self._scaled_eigenvalues_cache = np.linalg.eigvalsh(self._border.scaled_matrix)
         return self._scaled_eigenvalues_cache
 
+    @property
+    def near_cut_coefficients(self) -> tuple[int, ...]:
+        """Border coefficients a kept direction near the rank cut touches (``NestedSchurFactor``)."""
+        columns = self._border.near_cut_columns
+        return tuple(sorted({int(self.small_indices[column + 1]) for column in columns}))
+
     def _validate_selected_indices(self, indices: NDArray) -> NDArray[np.intp]:
         selected = np.asarray(indices, dtype=np.intp)
         if selected.ndim != 1:
@@ -2787,6 +2793,11 @@ class ProfiledFactorSmoothLeafFactor(_ProfiledLeafFactor):
         self.small_indices = augmented_factor.small_indices[1:] - 1
         self.structured_indices = augmented_factor.structured_indices - 1
         self._inverse_bdlr_cache: _BlockDiagonalLowRank | None = None
+
+    @property
+    def near_cut_slopes(self) -> tuple[int, ...]:
+        """``augmented_factor.near_cut_coefficients`` in slope coordinates."""
+        return tuple(i - 1 for i in self.augmented_factor.near_cut_coefficients if i > 0)
 
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)

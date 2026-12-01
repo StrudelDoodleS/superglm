@@ -472,7 +472,10 @@ def _disclose_weak_identification(
     and the directions the border factor or the observed certificate flagged.
     The fit keeps them all; ``profile["reml_weakly_identified"]`` holds the
     slope indices, ``model.diagnostics()`` their names, and one
-    ``WeakIdentificationWarning`` names them.
+    ``WeakIdentificationWarning`` names them. The slopes a kept border direction
+    within the band of its rank cut touches (``near_cut_slopes``) are named
+    beside them and held apart in ``profile["reml_near_cut_slopes"]``: they never
+    enter the standard-error rule or any exclusion.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -503,9 +506,12 @@ def _disclose_weak_identification(
         if int(index) not in moved
     )
     indices = tuple(sorted(flagged))
+    near_cut = {int(index) for index in getattr(factor, "near_cut_slopes", ()) or ()} - flagged
+    shown = tuple(sorted(flagged | near_cut))
     specs = {**model._specs, **model._interaction_specs}
     profile["reml_weakly_identified"] = indices
-    profile["reml_weakly_identified_labels"] = coefficient_labels(model._groups, indices, specs)
+    profile["reml_near_cut_slopes"] = tuple(sorted(near_cut))
+    profile["reml_weakly_identified_labels"] = coefficient_labels(model._groups, shown, specs)
     # everything the Laplace term leaves out, each index paired with its
     # label: the weakly identified slopes, then the separated unpenalized
     # sets (``reml.identified.separated_directions``) by their pivots
@@ -521,7 +527,7 @@ def _disclose_weak_identification(
     # The warning leaves out the coefficients of a separated level or cell: the fit's
     # separation disclosure names them, or ``separation="ignore"`` silences them.
     named = separated_columns(model, y, sample_weight)
-    labels = coefficient_labels(model._groups, [i for i in indices if i not in named], specs)
+    labels = coefficient_labels(model._groups, [i for i in shown if i not in named], specs)
     sets = [
         described
         for pivot, described in zip(
@@ -556,7 +562,8 @@ def _disclose_weak_identification(
         warnings.warn(
             "These coefficients carry information only at the noise level of the data "
             "(a factor level or column with little or no weight, observations or "
-            f"information): {', '.join(labels)}. They stay in the model, and their "
+            "information, or columns that repeat one another to within rounding): "
+            f"{', '.join(labels)}. They stay in the model, and their "
             f"estimates and standard errors carry little information.{left_out}{separated}",
             WeakIdentificationWarning,
             stacklevel=4,

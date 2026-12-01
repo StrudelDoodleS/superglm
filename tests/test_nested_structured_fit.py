@@ -60,6 +60,7 @@ Where the tolerances come from.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from fractions import Fraction
 from functools import cache
@@ -72,19 +73,26 @@ import scipy.linalg
 import superglm.reml.direct as direct_reml
 from superglm import (
     Categorical,
+    FactorSmooth,
     LambdaPolicy,
     Numeric,
     RandomEffect,
     Spline,
     SuperGLM,
     Tweedie,
+    WeakIdentificationWarning,
 )
-from superglm.inference.covariance import StructuredCovarianceAccessor
+from superglm.inference.covariance import (
+    StructuredCovarianceAccessor,
+    covariance_selected_diagonal,
+)
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml._leverage_rows import reads_row_supports
 from superglm.reml.gradient import reml_direct_gradient, reml_direct_hessian
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.reml.w_derivatives import reml_w_correction
+from superglm.solvers._structured import moments
+from superglm.solvers._structured.border import BorderFactor
 from superglm.solvers._structured.nested import (
     NestedSchurFactor,
     ProfiledNestedSchurFactor,
@@ -1253,3 +1261,201 @@ def test_a_border_effect_one_row_from_nested_is_exact_at_a_tiny_lambda() -> None
     gamma_border = q * kappa * (n + LONE_LEVELS + q + 10) * EPS
     assert abs(chain.result.log_det_H - logdet) <= LONE_LEVELS * gamma_tree + q * gamma_border
     assert abs(chain.result.effective_df - edf) <= size * (gamma_tree + gamma_border)
+
+
+# ── A border column that nearly copies another (#749) ─────────────────────
+
+NEAR_COPY_NAMES = ["x[0]", "a[0]", "a[1]", "a[2]", "a[3]"]
+# the penalty of ``a`` at which issue #749 found the book's rank cut, within 1e-4 of the
+# cut measured on Haswell and SkylakeX kernels
+NEAR_COPY_EDGE = 1.1047752232666223e-9
+
+
+@cache
+def near_copy_book():
+    """The #749 book: ``x`` is the indicator of level 0 of ``a`` plus noise of scale 1e-8.
+
+    1,000 rows; ``leaf`` (65 levels) is eliminated and ``a`` (4 levels) sits in the border
+    beside ``x``.  The border direction ``x - [a == 0]`` is real but carries 1e-16 of the
+    column's squared size, so the penalty on ``a`` sets its side of the rank cut: 0.45
+    times the cut at 5e-10 (dropped) and 1.8 times at 2e-9 (kept).
+    """
+    rng = np.random.default_rng(1911)
+    n = 1000
+    a = rng.integers(0, 4, n)
+    a[:4] = np.arange(4)
+    leaf = rng.integers(0, 65, n)
+    noise = rng.normal(size=n)
+    weight = rng.uniform(0.5, 2.0, n)
+    weight[:4] = 1.0
+    x = (a == 0).astype(float) + 1e-8 * noise
+    frame = pd.DataFrame({"a": a.astype(str), "leaf": leaf.astype(str), "x": x})
+    y = rng.normal(size=n) + np.sin(a) + 0.2 * x
+    return frame, y, weight
+
+
+def _warned_names(caught) -> list[str] | None:
+    """The coefficients a ``WeakIdentificationWarning`` names, ``None`` without one."""
+    for record in caught:
+        found = re.search(r"\): (.*?)\. They stay", str(record.message))
+        if issubclass(record.category, WeakIdentificationWarning) and found:
+            return found.group(1).split(", ")
+    return None
+
+
+def _fit_warned(model: SuperGLM, frame, y, **kwargs) -> tuple[SuperGLM, list[str] | None]:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(frame, y, **kwargs)
+    return model, _warned_names(caught)
+
+
+def near_copy_fit(lam: float, order=None) -> tuple[SuperGLM, list[str] | None]:
+    """The book with ``a`` held at ``lam``, rows in ``order``, and the names its warning gives."""
+    frame, y, weight = near_copy_book()
+    if order is not None:
+        frame, y, weight = frame.iloc[order].reset_index(drop=True), y[order], weight[order]
+    features = {
+        "x": Numeric(),
+        "a": RandomEffect(lambda_policy=LambdaPolicy.fixed(lam)),
+        "leaf": RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    return _fit_warned(model, frame, y, sample_weight=weight)
+
+
+def _copies_fit(noise_scale: float) -> tuple[SuperGLM, list[str] | None]:
+    """``z = x + noise_scale * noise`` beside ``x`` and a 100-level random effect, 24,000 rows."""
+    rng = np.random.default_rng(89231)
+    n = 24_000
+    x, noise = rng.normal(size=(2, n))
+    region = rng.integers(100, size=n)
+    effects = rng.normal(0, 0.35, size=100)
+    y = 0.8 * x + effects[region] + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    offset = rng.uniform(-0.25, 0.25, n)
+    frame = pd.DataFrame({"x": x, "z": x + noise_scale * noise, "region": region.astype(str)})
+    features = {
+        "x": Numeric(),
+        "z": Numeric(),
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    return _fit_warned(model, frame, y + offset, sample_weight=weight, offset=offset)
+
+
+def _published(model: SuperGLM) -> tuple:
+    """Every number a user reads off the fit, for a bitwise comparison."""
+    p = len(model.result.beta)
+    variance = covariance_selected_diagonal(model._coef_covariance[0], np.arange(p))
+    return (
+        model.result.beta.tobytes(),
+        float(model.result.deviance),
+        variance.tobytes(),
+        str(model.summary()),
+    )
+
+
+def test_a_kept_near_copy_is_named_and_moves_no_number(monkeypatch) -> None:
+    """#749: a border direction kept within 32 times its rank cut is named, read-only.
+
+    There its estimate carries little information, as a dropped direction's does, so the
+    fit gives the same ``WeakIdentificationWarning`` naming the columns the direction
+    touches: ``x`` and the four levels of ``a`` at penalty 2e-9 (1.8 times the cut), ``x``
+    and ``z`` on the copies book at noise 4e-6 and 1e-5 (2.1 and 13 times).  Far above
+    the band nothing is named (penalty 1e-6, 907 times; noise 1e-4, 1,319 times).  The
+    names reach nothing else: the factor's weakly identified slopes (which the mode
+    certificate and REML's exclusions read) and the indices the standard-error rule reads
+    stay empty, and with the reader removed every published number is bitwise the same.
+    """
+    kept, names = near_copy_fit(2e-9)
+    assert names == NEAR_COPY_NAMES
+    assert kept.diagnostics()["_model"]["weakly_identified"] == NEAR_COPY_NAMES
+    assert kept._linear_system_state.profiled_factor.weakly_identified_slopes == ()
+    assert kept._reml_profile["reml_weakly_identified"] == ()
+    for noise_scale in (4e-6, 1e-5):
+        assert _copies_fit(noise_scale)[1] == ["x[0]", "z[0]"]
+    assert near_copy_fit(1e-6)[1] is None
+    assert _copies_fit(1e-4)[1] is None
+
+    published = _published(kept)
+    unread = property(lambda factor: np.zeros((factor.null.shape[0], 0)))
+    monkeypatch.setattr(BorderFactor, "near_cut_directions", unread)
+    silent, names = near_copy_fit(2e-9)
+    assert names is None
+    assert _published(silent) == published
+
+
+def test_a_near_copy_flips_with_row_order_only_inside_a_named_window(monkeypatch) -> None:
+    """#749's accepted limit: near the cut row order can pick the side, and both are named.
+
+    1% either side of the edge the issue found, every chunk size and row order gives one
+    rank, dropped below and kept above, with the same names.  At the edge row order may
+    pick either (seed 14's order drops it on the machine where it was measured, the other
+    eight keep it), so the test asserts what holds on both sides and never that a flip
+    happens: every fit names the same coefficients, and the fits differ along
+    ``x - [a == 0]``, whose row values are at most ``c = max_r |x_r - [a_r = 0]|``
+    (3e-8).  Fitted values therefore differ by at
+    most ``|d beta_x| c``, ``d beta_x`` the spread of ``x``'s coefficient, doubled for the
+    compensating level, plus ``n p u`` of their size for the other directions' rounding;
+    the Gaussian deviance ``sum w (y - mu)^2`` by at most that times ``sum w |2 (y - mu)|``.
+    """
+    orders = [None] + [np.random.default_rng(seed).permutation(1000) for seed in range(3)]
+    for lam, rank in ((0.99 * NEAR_COPY_EDGE, (3, 70)), (1.01 * NEAR_COPY_EDGE, (4, 71))):
+        for chunk in (8192, 64):
+            for order in orders:
+                with monkeypatch.context() as patch:
+                    patch.setitem(moments._nested_pass.__kwdefaults__, "chunk_size", chunk)
+                    model, names = near_copy_fit(lam, order)
+                profile = model._reml_profile
+                assert (profile["structured_border_rank"], model.result.reml_hessian_rank) == rank
+                assert names == NEAR_COPY_NAMES
+
+    frame, y, weight = near_copy_book()
+    contrast = float(np.max(np.abs(frame["x"] - (frame["a"] == "0"))))
+    coefficients, fitted, deviances = [], [], []
+    for seed in (*range(8), 14):
+        model, names = near_copy_fit(NEAR_COPY_EDGE, np.random.default_rng(seed).permutation(1000))
+        assert names == NEAR_COPY_NAMES
+        coefficients.append(
+            model.result.beta[next(g.start for g in model._groups if g.name == "x")]
+        )
+        fitted.append(np.asarray(model.predict(frame)))
+        deviances.append(model.result.deviance)
+    fitted = np.array(fitted)
+    size = float(np.max(np.abs(fitted)))
+    bound = 2.0 * np.ptp(coefficients) * contrast + len(y) * 71 * EPS / 2 * size
+    assert np.max(np.ptp(fitted, axis=0)) <= bound
+    residual = float(np.sum(weight * np.abs(2.0 * (y - fitted.mean(axis=0)))))
+    assert np.ptp(deviances) <= bound * residual + len(y) * EPS * max(deviances)
+
+
+def test_a_factor_smooth_border_names_a_kept_near_copy() -> None:
+    """#749 on the fs factor: its border keeps ``x - z``, ``z = x + 3e-5 noise``.
+
+    It sits 7.1 times the rank cut, and the factor names its columns as it names a
+    dropped direction's; read-only there as on a nested chain.
+    """
+    rng = np.random.default_rng(749)
+    n = 4000
+    x, noise, t = rng.normal(size=n), rng.normal(size=n), rng.uniform(0, 1, n)
+    g = rng.integers(0, 12, n)
+    y = 0.8 * x + np.sin(2 * np.pi * t) * (1 + 0.1 * g) + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    frame = pd.DataFrame({"x": x, "z": x + 3e-5 * noise, "t": t, "g": g.astype(str)})
+    term = FactorSmooth("t", group="g", k=6, lambda_policy=LambdaPolicy.fixed(1.0))
+    model = SuperGLM(
+        family="gaussian",
+        features={"x": Numeric(), "z": Numeric()},
+        interactions=[term],
+        direct_solve="structured",
+        selection_penalty=0,
+    )
+    model, names = _fit_warned(model, frame, y, sample_weight=weight)
+    assert names == ["x[0]", "z[0]"]
+    assert model._linear_system_state.profiled_factor.weakly_identified_slopes == ()
+    assert model._reml_profile["reml_weakly_identified"] == ()
