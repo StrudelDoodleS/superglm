@@ -508,6 +508,31 @@ def test_from_models_copies_and_matches_the_constructor(book):
     assert again.body_ is not body and body._model.fit_state.revision == 1
 
 
+def test_from_models_keeps_no_fit_of_a_fitted_exceedance_model(book):
+    """A fitted exceedance is read as configuration, so a saved splice carries none of its fit."""
+    X, y, censored, u = book
+    rng = np.random.default_rng(1)
+    other = pd.DataFrame({"x": rng.uniform(size=20_000)})
+    fitted = SuperGLM(family="binomial", terms=[s("x", k=6)])
+    _quiet(fitted.fit_reml, other, (rng.uniform(size=len(other)) < 0.5).astype(float))
+
+    def splice(exceedance):
+        return Splice.from_models(
+            body=_lss(LogNormalLS(), "x"),
+            tail=_lss(GeneralizedParetoLSS(), "x"),
+            exceedance=exceedance,
+            threshold=u,
+        )
+
+    given, fresh = splice(fitted), splice(SuperGLM(family="binomial", terms=[s("x", k=6)]))
+    assert len(pickle.dumps(given)) == len(pickle.dumps(fresh))
+    _quiet(given.fit, X, y, censored=censored)
+    _quiet(fresh.fit, X, y, censored=censored)
+    assert len(pickle.dumps(given)) == len(pickle.dumps(fresh))
+    np.testing.assert_array_equal(_answers(given, u), _answers(fresh, u))
+    assert fitted._fit_revision == 1
+
+
 @pytest.mark.parametrize("fit", ["fit", "fit_reml"])
 @pytest.mark.parametrize("terms", [[], [s("x", k=5)]], ids=["intercept", "smooth"])
 def test_an_exceedance_that_releases_its_fit_state_fits_and_stays_released(book, fit, terms):

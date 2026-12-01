@@ -581,7 +581,7 @@ def _frequency_copy[M: (SuperLSS, SuperGLM)](model: M) -> M:
         copied = unfitted_clone(model)
         copied._weight_contract = _FREQUENCY
         return copied
-    copied = copy.deepcopy(model)
+    copied = model.clone_unfitted()
     copied._weight_semantics = "frequency"
     copied._config = copied._config.with_value(weight_semantics="frequency")
     return copied
