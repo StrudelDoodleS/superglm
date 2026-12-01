@@ -818,7 +818,9 @@ def test_mean_excess_refuses_what_it_cannot_read():
             mean_excess(HAND, thresholds=asked, min_above=2)
 
 
+@pytest.mark.pins_behaviour
 def test_threshold_stability_refuses_what_it_cannot_fit():
+    """Pins the input refusals, less the ``fit_options`` one that left with that keyword."""
     rng = np.random.default_rng(2)
     y = 1.0 + _gpd(rng, 300, 0.2)
     frame = pd.DataFrame({"x": np.zeros(300)})
