@@ -33,7 +33,7 @@ part, ``S`` the border penalty and ``U`` a running bound with
    touches and its penalty curvature ``z'Sz``; with Fisher rows a curvature
    above its rounding marks it weakly identified rather than aliased. A kept
    direction within ``certification_band`` times ``tau`` is read on demand
-   (``BorderFactor.near_cut_directions``), and the nested and fs factors name
+   (``BorderFactor.near_cut_spectrum``), and the nested, fs and sz factors name
    its columns as they name a truncated direction's.
 
 The generalized inverse is the Moore-Penrose inverse of the Rayleigh-Ritz
@@ -493,24 +493,36 @@ class BorderFactor:
         return np.sum((block @ side.inverse_kept) * block, axis=1)
 
     @cached_property
-    def near_cut_directions(self) -> NDArray:
-        """``(m, j)``: the kept directions whose scaled curvature is within the band of the cut.
+    def near_cut_spectrum(self) -> tuple[NDArray, NDArray, NDArray]:
+        """``(values, vectors, near)``: the eigenpairs of ``scaled_matrix``, ascending.
 
-        The eigenvectors of ``scaled_matrix`` among its ``rank`` largest eigenvalues that
-        are at most ``certification_band`` times ``tau``, unscaled and lifted through the
-        elimination of ``N`` as step 5 lifts the null vectors.  The factor keeps them, so
-        their estimates are finite and carry little information; they are disclosed beside
-        the truncated directions.  One symmetric eigendecomposition on first read; no rank
-        decision reads it.
+        ``near`` marks those among its ``rank`` largest eigenvalues that are at most
+        ``certification_band`` times ``tau``. The factor keeps them, so their estimates
+        are finite and carry little information; they are disclosed beside the truncated
+        directions. One symmetric eigendecomposition on first read; no rank decision
+        reads it.
         """
         source, rank = self.source, self.certificate.rank
         if source is None or not rank:
-            return np.zeros((self.null.shape[0], 0))
+            return np.zeros(0), np.zeros((0, 0)), np.zeros(0, dtype=bool)
         with narrow_kernel_blas_threads(source.m):
             values, vectors = np.linalg.eigh(self.scaled_matrix)
-        kept = np.arange(len(values) - rank, len(values))
         band = SHARED_RANK_POLICY.certification_band * self.certificate.tau
-        unscaled = source.scale[:, None] * vectors[:, kept[values[kept] <= band]]
+        near = (np.arange(len(values)) >= len(values) - rank) & (values <= band)
+        return values, vectors, near
+
+    @cached_property
+    def near_cut_directions(self) -> NDArray:
+        """``(m, j)``: the kept directions within the band of the cut (``near_cut_spectrum``).
+
+        Unscaled and lifted through the elimination of ``N`` as step 5 lifts the null
+        vectors.
+        """
+        _values, vectors, near = self.near_cut_spectrum
+        if not np.any(near):
+            return np.zeros((self.null.shape[0], 0))
+        source = self.source
+        unscaled = source.scale[:, None] * vectors[:, near]
         if source.deflation is None:
             return unscaled
         lifted = source.deflation[0] @ (-(source.G.T @ unscaled))

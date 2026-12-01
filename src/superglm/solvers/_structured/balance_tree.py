@@ -1975,7 +1975,8 @@ class SumToZeroTreeFactor:
         not an exact null (Fisher rows' data part is PSD); the others are exact
         aliases. A weak direction leaves every column it moves ungated, and
         names its resolved border entries and the levels standing above the
-        shared ``-d / K`` shift (the per-coordinate median across levels).
+        shared ``-d / K`` shift (the per-coordinate median across levels) that
+        it can carry half the variance of at the cut (``_named``).
         """
         null = self._border.null
         t = null.shape[1]
@@ -1993,22 +1994,8 @@ class SumToZeroTreeFactor:
         sign, value = np.linalg.slogdet(public.T @ public)
         coupled = float(value) if sign > 0 else 0.0
 
-        x_raw, x_noise = self._resolved_null_directions()
-        beta = np.einsum("lke,et->lkt", self._S[:K], x_raw)
-        beta_noise = np.einsum("lke,et->lkt", np.abs(self._S[:K]), x_noise)
-        first = 1 + self._carried
-        # an entry counts above its propagated resolution and the rounding of
-        # its own computation, sqrt(eps) of the direction's largest entry (as
-        # border.factor_border): below both it is not part of the direction
-        largest = np.maximum(
-            np.max(np.abs(beta), axis=(0, 1), initial=0.0),
-            np.max(np.abs(x_raw[first:]), axis=0, initial=0.0),
-        )
-        floor = math.sqrt(_EPS) * largest
-        beta_noise = beta_noise + floor[None, None, :]
-        x_noise = x_noise + floor[None, :]
-        beta = np.where(np.abs(beta) > beta_noise, beta, 0.0)
-        border_raw = np.where(np.abs(x_raw[first:]) > x_noise[first:], x_raw[first:], 0.0)
+        x_raw, x_noise, reach = self._resolved_null_directions()
+        beta, beta_noise, border_raw = self._public_parts(x_raw, x_noise)
         S_b = np.asarray(self.penalized.penalty_small, dtype=np.float64)
         curvature = np.einsum("lkt,lkj,ljt->t", beta, P, beta) + np.einsum(
             "it,ij,jt->t", border_raw, S_b, border_raw
@@ -2018,10 +2005,10 @@ class SumToZeroTreeFactor:
         )
         weak = curvature > (public.shape[0] + 2) * _EPS * magnitude
         moved: set[int] = set()
-        named: set[int] = set()
         border_indices = self.small_indices[1:]
         public_indices = np.concatenate((self.structured_indices.ravel(), border_indices))
         whole = np.einsum("lke,et->lkt", self._S[:K], self._null_x)
+        first = 1 + self._carried
         for index in np.flatnonzero(weak):
             vector = np.abs(
                 np.concatenate((whole[: K - 1, :, index].ravel(), self._null_x[first:, index]))
@@ -2032,76 +2019,159 @@ class SumToZeroTreeFactor:
                     vector > math.sqrt(_EPS) * float(np.max(vector, initial=0.0))
                 ]
             )
-            named.update(int(column) for column in border_indices[border_raw[:, index] != 0.0])
-            # the median is one level's entry (or the mean of two): its noise is
-            # at most the largest of theirs
-            piece, noise = beta[:, :, index], beta_noise[:, :, index]
-            excess = np.abs(piece - np.median(piece, axis=0)[None, :])
-            free = excess > noise + np.max(noise, axis=0)[None, :]
-            for level, coordinate in zip(*np.nonzero(free), strict=True):
-                if level < K - 1:
-                    named.add(int(self.structured_indices[level, coordinate]))
-                else:  # the last level is minus the sum of the public ones
-                    named.update(int(c) for c in self.structured_indices[:, coordinate])
+        # a truncated direction's curvature is at most the cut: the data place it no higher
+        columns = np.flatnonzero(weak)
+        cut = np.full(len(columns), self._border.certificate.tau)
+        named = self._named(beta, beta_noise, border_raw, reach, columns, cut)
         return coupled, tuple(sorted(moved)), tuple(sorted(named))
 
-    def _resolved_null_directions(self) -> tuple[NDArray, NDArray]:
-        """The border null directions over ``x`` ``(n_x, t)``, with each entry's resolution.
+    def _public_parts(self, x_raw: NDArray, x_noise: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+        """``(beta, beta_noise, border)``: directions over ``x`` in level and border coordinates.
+
+        An entry counts above its propagated resolution and the rounding of its
+        own computation, sqrt(eps) of the direction's largest entry (as
+        ``border.factor_border``): below both it is not part of the direction.
+        """
+        K, first = self.n_levels, 1 + self._carried
+        beta = np.einsum("lke,et->lkt", self._S[:K], x_raw)
+        beta_noise = np.einsum("lke,et->lkt", np.abs(self._S[:K]), x_noise)
+        largest = np.maximum(
+            np.max(np.abs(beta), axis=(0, 1), initial=0.0),
+            np.max(np.abs(x_raw[first:]), axis=0, initial=0.0),
+        )
+        floor = math.sqrt(_EPS) * largest
+        beta_noise = beta_noise + floor[None, None, :]
+        x_noise = x_noise + floor[None, :]
+        beta = np.where(np.abs(beta) > beta_noise, beta, 0.0)
+        border = np.where(np.abs(x_raw[first:]) > x_noise[first:], x_raw[first:], 0.0)
+        return beta, beta_noise, border
+
+    def _named(self, beta, beta_noise, border, reach, columns, curvature) -> set[int]:
+        """The coefficients each direction ``columns`` of ``_public_parts`` names.
+
+        A unit scaled direction of curvature ``lambda`` adds ``entry^2 / lambda``
+        to its coefficient's variance, which also holds at least the variance
+        given the rest of the border: ``reach^2`` for a border column, the
+        level's ``Psi`` for a level. An entry names its coefficient when that
+        share can reach one half (the variance-decomposition proportion of
+        Belsley, Kuh & Welsch 1980): its ratio to that standard deviation at
+        least ``sqrt(lambda)``, and every direction names its largest ratio. A
+        level's entry is read above the shared ``-d / K`` shift, the
+        per-coordinate median across levels, whose noise is at most the
+        largest of the one or two levels it reads.
+        """
+        K, first = self.n_levels, 1 + self._carried
+        own = np.sqrt(np.maximum(np.diagonal(self._Psi[:K], axis1=1, axis2=2), 0.0))
+        named: set[int] = set()
+        for index, value in zip(columns, curvature, strict=True):
+            piece, noise = beta[:, :, index], beta_noise[:, :, index]
+            excess = np.abs(piece - np.median(piece, axis=0)[None, :])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                level = np.where(excess > noise + np.max(noise, axis=0), excess / own, 0.0)
+                side = np.where(
+                    border[:, index] != 0.0, np.abs(border[:, index]) / reach[first:], 0.0
+                )
+            bar = min(math.sqrt(value), float(max(np.max(level), np.max(side, initial=0.0))))
+            named.update(int(c) for c in self.small_indices[1:][(side >= bar) & (side > 0.0)])
+            for lvl, coordinate in zip(*np.nonzero((level >= bar) & (level > 0.0)), strict=True):
+                if lvl < K - 1:
+                    named.add(int(self.structured_indices[lvl, coordinate]))
+                else:  # the last level is minus the sum of the public ones
+                    named.update(int(c) for c in self.structured_indices[:, coordinate])
+        return named
+
+    @property
+    def near_cut_coefficients(self) -> tuple[int, ...]:
+        """The coefficients a kept border direction within the band of the cut names.
+
+        ``_named`` on ``BorderFactor.near_cut_spectrum``'s kept cluster, each at its
+        own eigenvalue and resolved by its separation from the eigenvalues on either
+        side (augmented indices); disclosed only, never excluded.
+        """
+        border = self._border
+        values, vectors, near = border.near_cut_spectrum
+        place = np.flatnonzero(near)
+        if not len(place):
+            return ()
+        below = float(values[place[0] - 1]) if place[0] else -math.inf
+        above = float(values[place[-1] + 1]) if place[-1] + 1 < len(values) else math.inf
+        sine = self._cluster_sine(border.scaled_matrix, vectors[:, place], below, above)
+        x_raw, x_noise, reach = self._resolved(vectors[:, place], 0, sine)
+        beta, beta_noise, side = self._public_parts(x_raw, x_noise)
+        columns = range(len(place))
+        return tuple(sorted(self._named(beta, beta_noise, side, reach, columns, values[place])))
+
+    def _cluster_sine(self, Qs: NDArray, basis: NDArray, below: float, above: float) -> float:
+        """Davis-Kahan's bound on the angle of the computed cluster ``basis`` of ``Q_s``.
+
+        With ``||dQ_s||_2 <= u_s`` the residual-form theorem (Davis & Kahan 1970;
+        Stewart & Sun 1990, Theorem V.3.6) gives ``sin <= (||R|| + u_s) / delta``,
+        ``delta`` the cluster's separation from the nearest eigenvalues outside it,
+        ``below`` and ``above``, less ``u_s`` (Weyl); ``inf`` without a separation.
+        """
+        u_s = self._border.certificate.u_s
+        product = Qs @ basis
+        rayleigh = basis.T @ product
+        rayleigh = 0.5 * (rayleigh + rayleigh.T)
+        residual = float(np.linalg.norm(product - basis @ rayleigh, 2))
+        ritz = np.linalg.eigvalsh(rayleigh)
+        separation = min(float(ritz[0]) - u_s - below, above - u_s - float(ritz[-1]))
+        return (residual + u_s) / separation if separation > 0.0 else math.inf
+
+    def _resolved_null_directions(self) -> tuple[NDArray, NDArray, NDArray]:
+        """The border null directions over ``x`` ``(n_x, t)`` (``_resolved``).
 
         Exact nulls are unit columns; the truncated subspace basis ``Z`` of the
-        scaled matrix ``Q_s`` carries an error. With ``||dQ_s||_2 <= u_s`` the
-        residual-form Davis-Kahan theorem (Davis & Kahan 1970; Stewart & Sun
-        1990, Theorem V.3.6) gives ``sin <= (||R|| + u_s) / delta``, ``delta``
-        the separation from the retained spectrum (Weyl), so each entry is
-        known to ``sqrt(2) sin ||E_j||`` in ``x`` (Yu, Wang & Samworth 2015,
-        Theorem 2). Entries within it are zeroed; without a separation below
-        one the directions are returned whole.
+        scaled matrix ``Q_s`` is resolved by its separation from the retained
+        spectrum (``_cluster_sine``).
         """
         border = self._border
         source = border.source
-        certificate = border.certificate
         null = border.null
-        t = null.shape[1]
-        m = null.shape[0]
         if source is None:
-            return self._lift_rest(null), np.zeros((self._n_x, t))
-        width = len(source.scale)
-        # E: scaled deflated coordinates -> rest coordinates -> x
-        E = np.zeros((m, width))
-        E[source.M, np.arange(width)] = source.scale
-        if source.deflation is not None:
-            N, _references = source.deflation
-            E += N @ (-(source.G.T * source.scale[None, :]))
-        E_x = self._lift_rest(E)
-        scaled = np.array(source.null_scaled, dtype=np.float64, copy=True)
-        exact = certificate.exact_null
+            return self._lift_rest(null), np.zeros((self._n_x, null.shape[1])), np.zeros(self._n_x)
+        scaled = source.null_scaled
+        exact = border.certificate.exact_null
         live = np.asarray(source.live, dtype=np.intp)
         trailing = scaled.shape[1] - exact
         sine = 0.0
         if trailing:
             Qs = border.scaled_matrix[np.ix_(live, live)]
-            basis = scaled[np.ix_(live, np.arange(exact, exact + trailing))]
-            product = Qs @ basis
-            rayleigh = basis.T @ product
-            rayleigh = 0.5 * (rayleigh + rayleigh.T)
-            residual = float(np.linalg.norm(product - basis @ rayleigh, 2))
             spectrum = np.linalg.eigvalsh(0.5 * (Qs + Qs.T))
-            separation = (
-                float(spectrum[trailing])
-                - certificate.u_s
-                - float(np.linalg.eigvalsh(rayleigh)[-1])
-                if trailing < len(live)
-                else 0.0
-            )
-            sine = (residual + certificate.u_s) / separation if separation > 0.0 else float("inf")
+            # (no retained spectrum: nothing is resolved, and every entry counts, as a rank decision)
+            above = float(spectrum[trailing]) if trailing < len(live) else -math.inf
+            basis = scaled[np.ix_(live, np.arange(exact, exact + trailing))]
+            sine = self._cluster_sine(Qs, basis, -math.inf, above)
+        return self._resolved(scaled, exact, sine)
+
+    def _resolved(
+        self, scaled: NDArray, first: int, sine: float
+    ) -> tuple[NDArray, NDArray, NDArray]:
+        """Scaled deflated directions over ``x``, each entry's resolution, and each ``x``'s reach.
+
+        ``E`` maps scaled deflated coordinates to ``x``; ``reach = ||E_j||`` is the
+        largest entry a unit direction puts on ``x_j``.  Columns from ``first`` on are
+        known to ``sine``, so each entry to ``sqrt(2) sin ||E_j||`` (Yu, Wang & Samworth
+        2015, Theorem 2): entries within it are zeroed, and without a resolution below
+        one the directions are returned whole.
+        """
+        source = self._border.source
+        width = len(source.scale)
+        E = np.zeros((self._border.null.shape[0], width))
+        E[source.M, np.arange(width)] = source.scale
+        if source.deflation is not None:
+            N, _references = source.deflation
+            E += N @ (-(source.G.T * source.scale[None, :]))
+        E_x = self._lift_rest(E)
+        reach = np.linalg.norm(E_x, axis=1)
+        scaled = np.array(scaled, dtype=np.float64, copy=True)
         resolution = math.sqrt(2.0) * sine
-        noise = np.zeros((self._n_x, t))
-        if trailing and resolution < 1.0:
-            block = scaled[:, exact:]
+        noise = np.zeros((self._n_x, scaled.shape[1]))
+        if first < scaled.shape[1] and resolution < 1.0:
+            block = scaled[:, first:]
             block[np.abs(block) <= resolution] = 0.0
-            noise[:, exact:] = (resolution * np.linalg.norm(E_x, axis=1))[:, None]
-        # (no separation: nothing is resolved, and every entry counts, as a rank decision)
-        return E_x @ scaled, noise
+            noise[:, first:] = (resolution * reach)[:, None]
+        return E_x @ scaled, noise, reach
 
     def _lift_rest(self, values: NDArray) -> NDArray:
         """Rest-coordinate vectors ``(m, r)`` as ``x = [alpha | carried | border]`` ``(n_x, r)``."""
@@ -3039,6 +3109,11 @@ class ProfiledSumToZeroTreeFactor(_ProfiledLeafFactor):
         )
         self.small_indices = augmented_factor.small_indices[1:] - 1
         self.structured_indices = augmented_factor.structured_indices - 1
+
+    @property
+    def near_cut_slopes(self) -> tuple[int, ...]:
+        """``augmented_factor.near_cut_coefficients`` in slope coordinates."""
+        return tuple(i - 1 for i in self.augmented_factor.near_cut_coefficients if i > 0)
 
     def _is_own_data(self, operator) -> bool:
         from superglm.solvers._structured.block_leaves import _is_own_centred_data
