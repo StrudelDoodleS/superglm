@@ -61,7 +61,7 @@ if _typing.TYPE_CHECKING:
         TwoPieceNormalLSS,
     )
     from superglm.distributional.predictor import Predictor
-    from superglm.distributional.splice import SplitSplice
+    from superglm.distributional.splice import Splice
     from superglm.distributional.thresholds import (
         MeanExcessResult,
         ThresholdStabilityResult,
@@ -247,7 +247,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.tweedie": ("TweedieLSS",),
     "superglm.distributional.families.two_piece": ("TwoPieceLogNormalLSS", "TwoPieceNormalLSS"),
     "superglm.distributional.predictor": ("Predictor",),
-    "superglm.distributional.splice": ("SplitSplice",),
+    "superglm.distributional.splice": ("Splice",),
     "superglm.distributional.thresholds": (
         "MeanExcessResult",
         "ThresholdStabilityResult",
@@ -516,7 +516,7 @@ __all__ = [
     "warmup",
     "SuperGLM",
     "SuperLSS",
-    "SplitSplice",
+    "Splice",
     # Choosing a tail threshold (experimental)
     "mean_excess",
     "MeanExcessResult",

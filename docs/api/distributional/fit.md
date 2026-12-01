@@ -43,7 +43,7 @@ syntax.
 
 ## SplitSplice
 
-{py:class}`~superglm.SplitSplice` fits a truncated body (`GammaLS` or
+{py:class}`~superglm.Splice` fits a truncated body (`GammaLS` or
 `LogNormalLS`), a binomial exceedance model, and a generalized Pareto tail at
 one fixed loss threshold. Alongside `predict`, `predict_cdf`,
 `predict_survival`, `predict_quantile` and `predict_layer`, it shares the
@@ -57,7 +57,7 @@ for a fitting, threshold-selection and prediction example.
    :toctree: ../generated
    :nosignatures:
 
-   superglm.SplitSplice
+   superglm.Splice
 ```
 
 ## Choosing a tail threshold

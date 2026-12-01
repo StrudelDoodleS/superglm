@@ -1,4 +1,4 @@
-"""One fitted row's law on SplitSplice: the density's two pieces, the mean excess and the curve.
+"""One fitted row's law on a split-method Splice: the density's two pieces, the mean excess and the curve.
 
 The splice's parameters are pinned to known values (as ``test_split_splice.py`` pins them),
 and every number is assembled here from ``scipy.stats`` or integrated by quadrature.
@@ -15,7 +15,7 @@ import pytest
 from scipy import integrate, stats
 
 import superglm.plotting.distributional as mpl_renderers
-from superglm import GammaLS, GeneralizedParetoLSS, LogNormalLS, SplitSplice, SuperGLM, SuperLSS
+from superglm import GammaLS, GeneralizedParetoLSS, LogNormalLS, Splice, SuperGLM, SuperLSS
 from superglm._experimental import ExperimentalWarning
 from superglm.distributional.row_law import DistributionCurve
 
@@ -49,15 +49,9 @@ def _fit(family=None, sample_weight=None, semantics="prior", n=3000):
     body, exceedance, tail = _components(GammaLS() if family is None else family, semantics)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice = SplitSplice.fit(
-            X,
-            y,
-            threshold=THRESHOLD,
-            body=body,
-            exceedance=exceedance,
-            tail=tail,
-            sample_weight=sample_weight,
-        )
+        splice = Splice.from_models(
+            body=body, tail=tail, exceedance=exceedance, threshold=THRESHOLD
+        ).fit(X, y, sample_weight=sample_weight)
     return splice, X
 
 
@@ -73,22 +67,24 @@ Q = 0.3
 
 
 def _pin(monkeypatch, splice, body=BODY, tail=TAIL, q=Q):
-    """Keep the verified fit, and give every row known component parameters."""
+    """Keep the fitted splice, and give every row known piece parameters."""
     monkeypatch.setattr(
-        splice.body,
+        splice.body_,
         "predict_parameters",
         lambda X, **kw: pd.DataFrame(np.broadcast_to(body, (len(X), 2)), columns=["mean", "scale"]),
     )
     monkeypatch.setattr(
-        splice.tail,
+        splice.tail_,
         "predict_parameters",
         lambda X, **kw: pd.DataFrame(
             np.broadcast_to(tail, (len(X), 2)), columns=["scale", "shape"]
         ),
     )
-    monkeypatch.setattr(splice.exceedance, "predict", lambda X, **kw: np.broadcast_to(q, (len(X),)))
     monkeypatch.setattr(
-        splice.exceedance,
+        splice.exceedance_, "predict", lambda X, **kw: np.broadcast_to(q, (len(X),))
+    )
+    monkeypatch.setattr(
+        splice.exceedance_,
         "_predict_with_complement",
         lambda X, **kw: (np.broadcast_to(q, (len(X),)), np.broadcast_to(1 - q, (len(X),))),
     )
@@ -160,9 +156,9 @@ def test_a_frequency_weighted_splice_reports_the_unit_law_of_each_row(family):
     splice, X = _fit(family, sample_weight=weights, semantics="frequency", n=n)
     rows = X.iloc[[0, 500, 1999, 7, 8]]
     y = np.array([20.0, 70.0, 100.0, 150.0, 400.0])
-    body = splice.body.predict_parameters(rows).to_numpy()
-    tail = splice.tail.predict_parameters(rows).to_numpy()
-    q = splice.exceedance.predict(rows)
+    body = splice.body_.predict_parameters(rows).to_numpy()
+    tail = splice.tail_.predict_parameters(rows).to_numpy()
+    q = splice.exceedance_.predict(rows)
     expected = []
     for t, b, g, p in zip(y, body, tail, q, strict=True):
         if isinstance(family, GammaLS):
@@ -277,7 +273,7 @@ def test_the_curve_holds_the_threshold_twice_with_its_two_limits(monkeypatch, fi
     if kind != "density":
         assert curve.values[19] == curve.values[20]
     assert curve.threshold == u and curve.mean == splice.predict(row)[0]
-    assert curve.family == "SplitSplice(GammaLS, GeneralizedParetoLSS)"
+    assert curve.family == "Splice(GammaLS, GeneralizedParetoLSS, split)"
     assert dict(curve.parameters) == {
         "body_mean": BODY[0],
         "body_scale": BODY[1],

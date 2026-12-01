@@ -23,7 +23,7 @@ from superglm import (
     GammaLS,
     GeneralizedParetoLSS,
     Numeric,
-    SplitSplice,
+    Splice,
     SuperGLM,
     SuperLSS,
     cat,
@@ -536,15 +536,15 @@ def test_a_tail_taken_from_a_splice_fitted_with_censored_rows_is_accepted():
     capped = y > 9.0
     y = np.minimum(y, 9.0)
     body = GammaLS()
-    tail = _plain_tail()
-    SplitSplice.fit(
-        frame,
-        y,
-        threshold=2.0,
-        body=SuperLSS(body, body.mean(), body.scale()),
-        exceedance=SuperGLM(family="binomial", features={}),
-        tail=tail,
-        censored=capped,
+    tail = (
+        Splice.from_models(
+            body=SuperLSS(body, body.mean(), body.scale()),
+            exceedance=SuperGLM(family="binomial", features={}),
+            tail=_plain_tail(),
+            threshold=2.0,
+        )
+        .fit(frame, y, censored=capped)
+        .tail_
     )
     assert tail._model.fit_state.censored_row_count > 0
     with pytest.raises(ValueError, match="truncated or censored rows"):

@@ -43,7 +43,7 @@ offsets included. `predict_link(book, se_fit=True)` also returns each column's
 standard error: exact, with no simulation, and quick enough to price a whole
 book row by row. {py:meth}`~superglm.SuperLSS.predict_cdf` and
 {py:meth}`~superglm.SuperLSS.predict_quantile` evaluate the fitted law per
-row. On continuous scalar families (and on {py:class}`~superglm.SplitSplice`),
+row. On continuous scalar families (and on {py:class}`~superglm.Splice`),
 the experimental methods {py:meth}`~superglm.SuperLSS.predict_pdf` and
 {py:meth}`~superglm.SuperLSS.predict_mean_excess` add each row's fitted
 density and its expected excess $E[Y - v \mid Y > v]$ above an amount $v$

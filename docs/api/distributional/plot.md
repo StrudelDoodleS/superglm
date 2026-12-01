@@ -14,7 +14,7 @@ To inspect one row's fitted distribution directly,
 tail-safe survival probability or mean excess over a grid of amounts (also
 reachable as JSON through `plot_data("distribution", row=..., curve=...)`),
 and {py:meth}`~superglm.SuperLSS.plot_distribution` draws it with Matplotlib
-or Plotly. {py:class}`~superglm.SplitSplice` provides the same two methods
+or Plotly. {py:class}`~superglm.Splice` provides the same two methods
 with body and tail marked across the threshold. Both methods are experimental
 (their names, arguments and return layouts may change in a minor release
 without a deprecation period, emitting one

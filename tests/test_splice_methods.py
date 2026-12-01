@@ -1,0 +1,783 @@
+"""Splice in both methods against hand fits, quadrature and pinned answers.
+
+The book is simulated Burr XII claims with a covariate and policy limits on a fifth
+of the rows. The references are the pieces fitted by hand and joined by the docs'
+formulas, SciPy quadrature of the joined survival, and the answers ``SplitSplice``
+gave before ``Splice`` replaced it (``tests/fixtures/split_splice_pins.json``).
+"""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import json
+import pickle
+import warnings
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import integrate, stats
+
+import superglm
+from superglm import (
+    GammaLS,
+    GaussianLS,
+    GeneralizedParetoLSS,
+    LambdaPolicy,
+    LogNormalLS,
+    Splice,
+    SuperGLM,
+    SuperLSS,
+    cat,
+    s,
+)
+from superglm.distributional.splice import MOVES, _advance
+from superglm.distributional.weights import LikelihoodWeightError
+from superglm.model import fit_method
+
+pytestmark = pytest.mark.filterwarnings("ignore::superglm.ExperimentalWarning")
+
+PINS = json.loads(
+    (Path(__file__).parent / "fixtures" / "split_splice_pins.json").read_text(encoding="utf-8")
+)
+FREQUENCY = {"weight_semantics": "frequency"}
+
+
+def _book(n=3000, seed=20261201, low_limits=False):
+    """Burr XII losses whose scale moves with ``x``; a fifth of the rows carry a limit."""
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(0.0, 1.0, n)
+    burr = (rng.uniform(size=n) ** (-1.0 / 1.3) - 1.0) ** 0.5
+    loss = 1000.0 * np.exp(0.4 * x) * burr
+    u = float(np.quantile(loss, 0.9))
+    limits = np.array([0.5 * u, 3.0 * u]) if low_limits else np.array([3.0 * u])
+    limit = np.where(rng.uniform(size=n) < 0.2, rng.choice(limits, n), np.inf)
+    X = pd.DataFrame(
+        {
+            "x": x,
+            "region": rng.choice(["a", "b", "c"], n),
+            "power": rng.uniform(0.0, 1.0, n),
+            "log_index": 0.1 * rng.standard_normal(n),
+        }
+    )
+    return X, np.minimum(loss, limit), loss > limit, u
+
+
+ROWS = pd.DataFrame(
+    {"x": [0.05, 0.5, 0.95], "region": ["a", "b", "c"], "power": 0.5, "log_index": 0.0}
+)
+
+
+def _quiet(fn, *args, **kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return fn(*args, **kwargs)
+
+
+def _hand_layer(X, y, censored, u, sample_weight=None, terms=("x",)):
+    """The layer method by hand: the body on min(y, u), censored at u and at its limits."""
+    large = (y > u) | (censored & (y >= u))
+    bf, tf = LogNormalLS(), GeneralizedParetoLSS()
+    body = SuperLSS(bf, bf.mean(*terms), bf.scale(), **FREQUENCY)
+    tail = SuperLSS(tf, tf.scale(*terms), tf.shape(), **FREQUENCY)
+    w = None if sample_weight is None else np.asarray(sample_weight)
+    _quiet(body.fit, X, np.minimum(y, u), w, censored=large | censored)
+    _quiet(
+        tail.fit,
+        X.loc[large],
+        y[large] - u,
+        None if w is None else w[large],
+        censored=censored[large],
+    )
+    return body, tail
+
+
+@pytest.fixture(scope="module")
+def book():
+    return _book()
+
+
+@pytest.fixture(scope="module")
+def layer(book):
+    X, y, censored, u = book
+    splice = Splice(LogNormalLS(), threshold=u, terms=["x"], method="layer")
+    return _quiet(splice.fit, X, y, censored=censored)
+
+
+@pytest.fixture(scope="module")
+def split(book):
+    X, y, censored, u = book
+    return _quiet(Splice(LogNormalLS(), threshold=u, terms=["x"]).fit, X, y, censored=censored)
+
+
+def _hand_survival(body, tail, u):
+    q = 1.0 - body.predict_cdf(ROWS, u)
+
+    def survival(t):
+        if t <= u:
+            return 1.0 - body.predict_cdf(ROWS, t)
+        return q * (1.0 - tail.predict_cdf(ROWS, t - u))
+
+    return q, survival
+
+
+def _integral(survival, a, b, u):
+    cuts = [a, *([u] if a < u < b else []), b]
+    return np.array(
+        [
+            sum(
+                integrate.quad(lambda t: survival(t)[i], lo, hi, epsabs=0, epsrel=1e-13, limit=200)[
+                    0
+                ]
+                for lo, hi in zip(cuts, cuts[1:], strict=False)
+            )
+            for i in range(len(ROWS))
+        ]
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Row 1 and 2: the layer method is two hand fits joined by the docs' formulas
+# --------------------------------------------------------------------------- #
+
+
+def test_layer_answers_are_the_hand_fits_joined_by_formula(book, layer):
+    X, y, censored, u = book
+    body, tail = _hand_layer(X, y, censored, u)
+    q, survival = _hand_survival(body, tail, u)
+    for t in (0.3 * u, u, 2.0 * u):
+        expected_cdf = body.predict_cdf(ROWS, t) if t <= u else 1.0 - survival(t)
+        np.testing.assert_allclose(layer.predict_cdf(ROWS, t), expected_cdf, rtol=1e-10)
+        np.testing.assert_allclose(layer.predict_survival(ROWS, t), survival(t), rtol=1e-10)
+        pdf = body.predict_pdf(ROWS, t) if t <= u else q * tail.predict_pdf(ROWS, t - u)
+        np.testing.assert_allclose(layer.predict_pdf(ROWS, t), pdf, rtol=1e-10)
+    for p in (0.2, 0.85, 0.95, 0.999):
+        below = p <= 1.0 - q
+        expected = np.where(
+            below,
+            body.predict_quantile(ROWS, np.where(below, p, 0.5)),
+            u + tail.predict_quantile(ROWS, np.where(below, 0.5, 1.0 - (1.0 - p) / q)),
+        )
+        np.testing.assert_allclose(layer.predict_quantile(ROWS, p), expected, rtol=1e-10)
+    tail_mean = tail.predict(ROWS)
+    mean = _integral(survival, 0.0, u, u) + q * tail_mean
+    np.testing.assert_allclose(layer.predict(ROWS), mean, rtol=1e-10)
+    below = (_integral(survival, 0.5 * u, u, u) + q * tail_mean) / survival(0.5 * u)
+    np.testing.assert_allclose(layer.predict_mean_excess(ROWS, 0.5 * u), below, rtol=1e-10)
+    above = tail.predict_mean_excess(ROWS, u)
+    np.testing.assert_allclose(layer.predict_mean_excess(ROWS, 2.0 * u), above, rtol=1e-10)
+    for a, w in ((0.5 * u, u), (0.9 * u, 0.2 * u), (2.0 * u, 5.0 * u), (0.0, 0.5 * u)):
+        np.testing.assert_allclose(
+            layer.predict_layer(ROWS, a, w), _integral(survival, a, a + w, u), rtol=1e-10
+        )
+
+
+def test_layer_pieces_are_the_hand_fits_bit_for_bit(book):
+    X, y, censored, u = book
+    splice = Splice(LogNormalLS(), threshold=u, terms=[s("x", k=5)], method="layer")
+    _quiet(splice.fit_reml, X, y, censored=censored)
+    large = (y > u) | censored
+    bf, tf = LogNormalLS(), GeneralizedParetoLSS()
+    body = SuperLSS(bf, bf.mean(s("x", k=5)), bf.scale(), **FREQUENCY)
+    tail = SuperLSS(tf, tf.scale(s("x", k=5)), tf.shape(), **FREQUENCY)
+    _quiet(body.fit_reml, X, np.minimum(y, u), censored=large)
+    _quiet(tail.fit_reml, X.loc[large], y[large] - u, censored=censored[large])
+    assert splice.exceedance_ is None
+    for piece, hand in ((splice.body_, body), (splice.tail_, tail)):
+        assert dict(piece.coef_) == dict(hand.coef_)
+        assert dict(piece.smoothing_parameters_) == dict(hand.smoothing_parameters_)
+    assert splice.lambdas_ == {
+        **{f"body.{k}": v for k, v in body.smoothing_parameters_.items()},
+        **{f"tail.{k}": v for k, v in tail.smoothing_parameters_.items()},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Row 3: the split method keeps SplitSplice's answers
+# --------------------------------------------------------------------------- #
+
+
+def _pinned_answers(splice, rows, u):
+    y = np.array([0.5 * u, u, 3.0 * u])
+    curve = splice.distribution_curve(rows.iloc[[0]], kind="density", n_points=12)
+    return {
+        "predict_cdf": splice.predict_cdf(rows, y),
+        "predict_survival": splice.predict_survival(rows, y),
+        "predict_survival_far": splice.predict_survival(rows, 1e3 * u),
+        "predict_quantile": splice.predict_quantile(rows, np.array([0.5, 0.9, 0.995])),
+        "predict": splice.predict(rows),
+        "predict_pdf": splice.predict_pdf(rows, y),
+        "predict_mean_excess": splice.predict_mean_excess(rows, np.array([0.5, 1.0, 2.0]) * u),
+        "predict_layer": splice.predict_layer(
+            rows, np.array([0.5, 0.9, 2.0]) * u, np.array([1.0, 0.2, 5.0]) * u
+        ),
+        "curve_y": curve.y,
+        "curve_density": curve.values,
+    }
+
+
+def _frame(n):
+    return pd.DataFrame({"x": np.linspace(-1, 1, n)}, index=10 + np.arange(n) // 2)
+
+
+def _check_pins(answers, pins):
+    # The pins are this machine's float64 fit; another BLAS build rounds the fit's
+    # solves differently, at about 1e-11 in each parameter. The far-tail survival is
+    # the parameters' power, about 1/shape times more sensitive.
+    for name, expected in pins.items():
+        rtol = 1e-6 if name == "predict_survival_far" else 1e-8
+        np.testing.assert_allclose(answers[name], expected, rtol=rtol, atol=0, err_msg=name)
+
+
+def test_split_answers_equal_split_splice_on_seed_544():
+    pinned = PINS["seed544_gamma_fit"]
+    a, scale = 1 / 1.2**2, 5000 * 1.2**2
+    u = float(stats.gamma(a, scale=scale).ppf(0.9))
+    assert u == pinned["threshold"]
+    y = np.random.default_rng(544).gamma(a, scale, 200_000)
+    X = _frame(len(y))
+    splice = _quiet(Splice(GammaLS(), threshold=u).fit, X, y)
+    _check_pins(_pinned_answers(splice, X.iloc[:3], u), pinned["answers"])
+
+
+def test_split_answers_equal_split_splice_with_terms_censoring_and_counts():
+    pinned = PINS["seed570_lognormal_fit_reml"]
+    rng = np.random.default_rng(570)
+    n, u = 4000, 100.0
+    large = rng.random(n) < 0.25
+    y = stats.gamma.ppf(rng.random(n) * stats.gamma.cdf(100, 3, scale=20), 3, scale=20)
+    y[large] = 100 + stats.genpareto.rvs(0.25, scale=35, size=large.sum(), random_state=rng)
+    y *= np.exp(0.3 * np.linspace(-1, 1, n))
+    X = _frame(n)
+    right = y > u + 60
+    y = np.minimum(y, u + 60)
+    count = np.resize(np.array([1, 2, 1, 3, 0]), n).astype(float)
+    lf, tf = LogNormalLS(), GeneralizedParetoLSS()
+    splice = Splice(
+        lf,
+        lf.mean(s("x", k=5)),
+        tf.scale("x"),
+        tail=tf,
+        threshold=u,
+        exceedance_terms=[s("x", k=5)],
+    )
+    _quiet(splice.fit_reml, X, y, count, censored=right)
+    _check_pins(_pinned_answers(splice, X.iloc[[0, 1999, 3999]], u), pinned["answers"])
+
+
+# --------------------------------------------------------------------------- #
+# Row 4: separate fits are the joint maximum likelihood
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_the_splice_log_likelihood_is_the_pieces_log_likelihoods(method):
+    X, y, censored, u = _book(low_limits=method == "layer")
+    counts = np.random.default_rng(4).integers(1, 4, len(y)).astype(float)
+    splice = Splice(LogNormalLS(), threshold=u, terms=["x"], method=method)
+    _quiet(splice.fit, X, y, counts, censored=censored)
+    log_law = np.where(
+        censored, np.log(splice.predict_survival(X, y)), np.log(splice.predict_pdf(X, y))
+    )
+    pieces = splice.body_.result_.log_likelihood + splice.tail_.result_.log_likelihood
+    if method == "split":
+        q = splice.exceedance_.predict(X)
+        above = (y > u) | censored
+        pieces += np.sum(counts * np.where(above, np.log(q), np.log1p(-q)))
+    assert np.sum(counts * log_law) == pytest.approx(pieces, rel=1e-10)
+
+
+# --------------------------------------------------------------------------- #
+# Rows 5 and 6: pickling, and the lifecycle with its refit guard
+# --------------------------------------------------------------------------- #
+
+
+def _answers(splice, u):
+    return np.concatenate(
+        [
+            splice.predict_cdf(ROWS, 0.5 * u),
+            splice.predict_survival(ROWS, 2.0 * u),
+            splice.predict_quantile(ROWS, 0.95),
+            splice.predict(ROWS),
+            splice.predict_layer(ROWS, 0.5 * u, u),
+        ]
+    )
+
+
+@pytest.mark.parametrize("which", ["layer", "split"])
+def test_a_round_trip_keeps_the_method_threshold_and_answers(book, layer, split, tmp_path, which):
+    _, _, _, u = book
+    splice = layer if which == "layer" else split
+    expected = _answers(splice, u)
+    joblib.dump(splice, tmp_path / "splice.joblib")
+    copies = (
+        pickle.loads(pickle.dumps(splice)),
+        joblib.load(tmp_path / "splice.joblib"),
+        copy.deepcopy(splice),
+    )
+    for restored in copies:
+        assert (restored.method, restored.threshold) == (which, u)
+        np.testing.assert_array_equal(_answers(restored, u), expected)
+    unfitted = pickle.loads(pickle.dumps(Splice(GammaLS(), threshold=7.5, method="layer")))
+    assert (unfitted.method, unfitted.threshold) == ("layer", 7.5)
+    with pytest.raises(RuntimeError, match="not fitted"):
+        unfitted.predict(ROWS)
+
+
+def test_the_lifecycle_table_and_the_refit_guard(book):
+    X, y, censored, u = book
+    assert dict(MOVES) == {
+        ("unfitted", "fit"): "fitted",
+        ("fitted", "fit"): "fitted",
+        ("unfitted", "restore"): "fitted",
+    }
+    splice = Splice(LogNormalLS(), threshold=u, terms=["x"])
+    assert splice._state.tag == "unfitted"
+    with pytest.raises(RuntimeError, match=r"Call fit\(X, y\) or fit_reml\(X, y\)"):
+        splice.predict(ROWS)
+    _quiet(splice.fit, X, y, censored=censored)  # unfitted -> fitted
+    first = splice._state
+    _quiet(splice.fit, X, y, censored=censored)  # fitted -> fitted
+    assert splice._state.tag == "fitted" and splice._state is not first
+    with pytest.raises(ValueError, match="a fitted splice has no 'restore' move"):
+        _advance(splice, "restore", splice._state)
+    small = X.iloc[:500]
+    refits = {
+        "body": lambda: splice.body_.fit(small, np.minimum(y[:500], u)),
+        "tail": lambda: splice.tail_.fit(small, y[:500]),
+        "exceedance": lambda: splice.exceedance_.fit(small, (y[:500] > u).astype(float)),
+    }
+    for role, refit in refits.items():
+        _quiet(refit)  # a piece refitted outside the splice
+        for answer in (
+            lambda: splice.predict(ROWS),
+            lambda: splice.predict_cdf(ROWS, u),
+            lambda: splice.predict_layer(ROWS, u, u),
+            lambda: splice.lambdas_,
+            lambda: pickle.dumps(splice),
+        ):
+            with pytest.raises(ValueError, match=f"{role} was refitted.*refit the splice"):
+                answer()
+        _quiet(splice.fit_reml, X, y, censored=censored)  # refit -> fitted
+        assert np.all(np.isfinite(splice.predict(ROWS)))
+    restored = pickle.loads(pickle.dumps(splice))  # unpickle -> fitted
+    assert restored._state.tag == "fitted"
+    _quiet(restored.body_.fit, small, np.minimum(y[:500], u))
+    with pytest.raises(ValueError, match="body was refitted.*refit the splice"):
+        restored.predict(ROWS)
+
+
+# --------------------------------------------------------------------------- #
+# Rows 7 and 8: one fit vocabulary
+# --------------------------------------------------------------------------- #
+
+
+def test_no_reml_flag_and_no_fit_options_anywhere():
+    names = {
+        name
+        for method in (Splice.__init__, Splice.from_models, Splice.fit, Splice.fit_reml)
+        for name in inspect.signature(method).parameters
+    }
+    names |= {
+        name
+        for attr in dir(Splice)
+        if not attr.startswith("_") and callable(getattr(Splice, attr))
+        for name in inspect.signature(getattr(Splice, attr)).parameters
+    }
+    assert "reml" not in names
+    assert not [name for name in names if name.endswith("fit_options")]
+    assert "SplitSplice" not in superglm.__all__ and not hasattr(superglm, "SplitSplice")
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_fit_and_fit_reml_reach_every_piece(book, method):
+    X, y, censored, u = book
+    splice = Splice(LogNormalLS(), threshold=u, terms=["x"], method=method)
+    for entry in ("fit", "fit_reml"):
+        _quiet(getattr(splice, entry), X, y, censored=censored)
+        assert splice.body_._fit_settings["method"] == entry
+        assert splice.tail_._fit_settings["method"] == entry
+        if method == "split":
+            assert fit_method.method_of(splice.exceedance_) == entry
+
+
+# --------------------------------------------------------------------------- #
+# Rows 9 to 12: terms once, overrides, the exceedance spec and from_models
+# --------------------------------------------------------------------------- #
+
+
+def _features(model):
+    return [sorted(p.features) for p in model.predictors_]
+
+
+def test_terms_are_stated_once_and_land_on_each_main_parameter(book):
+    X, y, censored, u = book
+    terms = [s("x", k=5), cat("region")]
+    splice = Splice(GammaLS(), threshold=u, terms=terms)
+    _quiet(splice.fit_reml, X, y, censored=censored)
+    assert _features(splice.body_) == [["region", "x"], []]
+    assert _features(splice.tail_) == [["region", "x"], []]
+    assert sorted(splice.exceedance_._specs) == ["region", "x"]
+    gf, tf = GammaLS(), GeneralizedParetoLSS()
+    by_hand = Splice.from_models(
+        body=SuperLSS(gf, gf.mean(s("x", k=5), cat("region")), gf.scale()),
+        tail=SuperLSS(tf, tf.scale(s("x", k=5), cat("region")), tf.shape()),
+        exceedance=SuperGLM(family="binomial", terms=[s("x", k=5), cat("region")]),
+        threshold=u,
+    )
+    _quiet(by_hand.fit_reml, X, y, censored=censored)
+    np.testing.assert_array_equal(_answers(splice, u), _answers(by_hand, u))
+
+
+def test_a_declaration_replaces_only_its_parameter(book):
+    X, y, censored, u = book
+    body, tail = LogNormalLS(), GeneralizedParetoLSS()
+    splice = Splice(
+        body,
+        body.scale(cat("region")),
+        tail.scale(s("power", k=5)),
+        tail=tail,
+        threshold=u,
+        terms=["x"],
+    )
+    _quiet(splice.fit_reml, X, y, censored=censored)
+    assert _features(splice.body_) == [["x"], ["region"]]
+    assert _features(splice.tail_) == [["power"], []]
+    assert sorted(splice.exceedance_._specs) == ["x"]
+    with pytest.raises(ValueError, match="'scale' comes from a family instance that is neither"):
+        Splice(body, LogNormalLS().scale(), threshold=u)
+    with pytest.raises(ValueError, match="two declarations for the body's 'scale'"):
+        Splice(body, body.scale(), body.scale("x"), threshold=u)
+
+
+def test_the_exceedance_spec_belongs_to_the_split_method(book):
+    X, y, censored, u = book
+    splice = Splice(LogNormalLS(), threshold=u, terms=["x"], exceedance_terms=[cat("region")])
+    _quiet(splice.fit, X, y, censored=censored)
+    assert sorted(splice.exceedance_._specs) == ["region"]
+    assert _features(splice.body_)[0] == ["x"]
+    for given in ({"exceedance_terms": ["x"]}, {"exceedance_offset": "log_index"}):
+        with pytest.raises(ValueError, match=r"the layer method reads P\(Y > u\) from the body"):
+            Splice(LogNormalLS(), threshold=u, method="layer", **given)
+    with pytest.raises(ValueError, match=r"the layer method reads P\(Y > u\) from the body"):
+        Splice.from_models(
+            body=_lss(LogNormalLS()),
+            tail=_lss(GeneralizedParetoLSS()),
+            exceedance=SuperGLM(family="binomial", features={}),
+            threshold=u,
+            method="layer",
+        )
+
+
+def _lss(family, *terms, **settings):
+    first, second = family.parameters
+    return SuperLSS(
+        family,
+        getattr(family, first.name)(*terms),
+        getattr(family, second.name)(),
+        **settings,
+    )
+
+
+def test_from_models_copies_and_matches_the_constructor(book):
+    X, y, censored, u = book
+    body = _lss(LogNormalLS(), "x")
+    tail = _lss(GeneralizedParetoLSS(), "x")
+    exceedance = SuperGLM(family="binomial", terms=["x"])
+    before = [dict(vars(model)) for model in (body, tail, exceedance)]
+    splice = Splice.from_models(body=body, tail=tail, exceedance=exceedance, threshold=u)
+    _quiet(splice.fit, X, y, np.full(len(y), 2.0), censored=censored)
+    assert body._model is None and tail._model is None
+    assert exceedance._fit_revision == 0
+    for model, attributes in zip((body, tail, exceedance), before, strict=True):
+        assert vars(model).keys() == attributes.keys()
+    assert body.weight_semantics == "prior" and splice.body_.weight_semantics == "frequency"
+    constructed = Splice(LogNormalLS(), threshold=u, terms=["x"])
+    _quiet(constructed.fit, X, y, np.full(len(y), 2.0), censored=censored)
+    np.testing.assert_array_equal(_answers(splice, u), _answers(constructed, u))
+    # A fitted model is configuration: the splice refits a copy of it.
+    _quiet(body.fit, X, np.minimum(y, u))
+    again = Splice.from_models(body=body, tail=tail, exceedance=exceedance, threshold=u)
+    _quiet(again.fit, X, y, censored=censored)
+    assert again.body_ is not body and body._model.fit_state.revision == 1
+
+
+# --------------------------------------------------------------------------- #
+# Row 13: fixed smoothing strengths under piece-qualified names
+# --------------------------------------------------------------------------- #
+
+
+def test_lambdas_reproduce_a_fit_and_unknown_names_are_refused(book):
+    X, y, censored, u = book
+
+    def splice():
+        return Splice(LogNormalLS(), threshold=u, terms=[s("x", k=5), s("power", k=5)])
+
+    chosen = {
+        "body.mean:x#wiggle": 3.0,
+        "body.mean:power#wiggle": 4.0,
+        "tail.scale:x#wiggle": 10.0,
+        "tail.scale:power#wiggle": 20.0,
+        "exceedance.x": 2.0,
+        "exceedance.power": 0.5,
+    }
+    other = _quiet(splice().fit, X, y, censored=censored, lambdas=chosen)
+    assert other.lambdas_ == chosen
+    by_hand = SuperGLM(
+        family="binomial",
+        terms=[s("x", k=5), s("power", k=5)],
+        spline_penalty={"x": 2.0, "power": 0.5},
+        **FREQUENCY,
+    )
+    _quiet(by_hand.fit, X, ((y > u) | censored).astype(float))
+    np.testing.assert_array_equal(other.exceedance_.result.beta, by_hand.result.beta)
+    reml = _quiet(splice().fit_reml, X, y, censored=censored)
+    again = _quiet(splice().fit, X, y, censored=censored, lambdas=reml.lambdas_)
+    assert again.lambdas_ == reml.lambdas_
+    np.testing.assert_allclose(_answers(again, u), _answers(reml, u), rtol=1e-5)
+
+    def refused(names, match):
+        with pytest.raises(ValueError, match=match):
+            _quiet(splice().fit, X, y, censored=censored, lambdas=names)
+
+    refused({"bogus.x": 1.0}, "'bogus.x' names no piece.*'exceedance.<name>'")
+    refused(
+        {**chosen, "exceedance.bogus": 1.0},
+        "exceedance names the exceedance model does not have: exceedance.bogus. "
+        "Its names are exceedance.power, exceedance.x",
+    )
+    refused(
+        {k: v for k, v in chosen.items() if k != "exceedance.power"},
+        "exceedance fixed, and lambdas lacks exceedance.power",
+    )
+    refused(
+        {**chosen, "body.mean:bogus#wiggle": 1.0},
+        "body names the body does not have: body.mean:bogus#wiggle",
+    )
+    refused(
+        {k: v for k, v in chosen.items() if k != "tail.scale:power#wiggle"},
+        "the tail fixed, and lambdas lacks tail.scale:power#wiggle.*or call fit_reml",
+    )
+    with pytest.raises(ValueError, match="fit_reml cannot hold tail.scale:x#wiggle fixed"):
+        splice().fit_reml(X, y, censored=censored, lambdas={"tail.scale:x#wiggle": 1.0})
+    assert LambdaPolicy.fixed(1.0).mode == "fixed"  # the route the refusal names
+
+
+# --------------------------------------------------------------------------- #
+# Rows 14 to 16: censoring, counts and offsets
+# --------------------------------------------------------------------------- #
+
+
+def test_limits_below_the_threshold_censor_the_layer_body_and_refuse_a_split():
+    X, y, censored, u = _book(low_limits=True)
+    assert np.any(censored & (y < u))
+    splice = Splice(LogNormalLS(), threshold=u, terms=["x"], method="layer")
+    _quiet(splice.fit, X, y, censored=censored)
+    body, tail = _hand_layer(X, y, censored, u)
+    assert dict(splice.body_.coef_) == dict(body.coef_)
+    assert dict(splice.tail_.coef_) == dict(tail.coef_)
+    with pytest.raises(ValueError, match="tail membership is unknown.*method='layer'"):
+        Splice(LogNormalLS(), threshold=u, terms=["x"]).fit(X, y, censored=censored)
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_counts_are_replicated_rows(method):
+    X, y, censored, u = _book(n=1500)
+    counts = np.random.default_rng(15).integers(0, 4, len(y))
+    repeat = np.repeat(np.arange(len(y)), counts)
+    counted = Splice(LogNormalLS(), threshold=u, terms=["x"], method=method)
+    _quiet(counted.fit, X, y, counts.astype(float), censored=censored)
+    replicated = Splice(LogNormalLS(), threshold=u, terms=["x"], method=method)
+    _quiet(
+        replicated.fit,
+        X.iloc[repeat].reset_index(drop=True),
+        y[repeat],
+        censored=censored[repeat],
+    )
+    for piece in ("body_", "tail_"):
+        np.testing.assert_allclose(
+            list(getattr(counted, piece).coef_.values()),
+            list(getattr(replicated, piece).coef_.values()),
+            rtol=1e-8,
+        )
+    np.testing.assert_allclose(_answers(counted, u), _answers(replicated, u), rtol=1e-8)
+    with pytest.raises(LikelihoodWeightError, match="integers"):
+        counted.fit(X, y, np.full(len(y), 1.5), censored=censored)
+    # A zero-count row is dropped before its values are read.
+    broken = y.copy()
+    broken[counts == 0] = np.nan
+    dropped = Splice(LogNormalLS(), threshold=u, terms=["x"], method=method)
+    _quiet(dropped.fit, X, broken, counts.astype(float), censored=censored)
+    np.testing.assert_array_equal(_answers(dropped, u), _answers(counted, u))
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_offsets_are_read_on_each_pieces_rows(book, method):
+    X, y, censored, u = book
+    exceedance = {"exceedance_offset": "log_index"} if method == "split" else {}
+
+    def splice(source, **extra):
+        body, tail = LogNormalLS(), GeneralizedParetoLSS()
+        return Splice(
+            body,
+            body.mean("x", offset=source),
+            tail.scale("x", offset=source),
+            tail=tail,
+            threshold=u,
+            method=method,
+            **({"exceedance_terms": ["x"]} if method == "split" else {}),
+            **extra,
+        )
+
+    columns = _quiet(splice("log_index", **exceedance).fit, X, y, censored=censored)
+    large = (y > u) | censored
+    bf, tf = LogNormalLS(), GeneralizedParetoLSS()
+    tail = SuperLSS(tf, tf.scale("x", offset="log_index"), tf.shape(), **FREQUENCY)
+    _quiet(tail.fit, X.loc[large], y[large] - u, censored=censored[large])
+    assert dict(columns.tail_.coef_) == dict(tail.coef_)
+    body = SuperLSS(bf, bf.mean("x", offset="log_index"), bf.scale(), **FREQUENCY)
+    if method == "split":
+        _quiet(body.fit, X.loc[~large], y[~large], truncation=(None, u))
+        glm = SuperGLM(family="binomial", terms=["x"], **FREQUENCY)
+        _quiet(glm.fit, X, large.astype(float), offset=X["log_index"].to_numpy())
+        np.testing.assert_array_equal(columns.exceedance_.result.beta, glm.result.beta)
+    else:
+        _quiet(body.fit, X, np.minimum(y, u), censored=large)
+    assert dict(columns.body_.coef_) == dict(body.coef_)
+
+    rows = X.iloc[:5]
+    array = X["log_index"].to_numpy()
+    arrays = _quiet(
+        splice(array, **({"exceedance_offset": array} if method == "split" else {})).fit,
+        X,
+        y,
+        censored=censored,
+    )
+    new = rows["log_index"].to_numpy()
+    offsets = {"body.mean": new, "tail.scale": new}
+    offsets |= {"exceedance": new} if method == "split" else {}
+    np.testing.assert_array_equal(
+        arrays.predict_layer(rows, 0.5 * u, u, offsets=offsets),
+        columns.predict_layer(rows, 0.5 * u, u),
+    )
+    accepted = "body.mean, body.scale, tail.scale, tail.shape" + (
+        ", exceedance" if method == "split" else ""
+    )
+    with pytest.raises(ValueError, match=f"offsets needs tail.scale.*Accepted keys are {accepted}"):
+        arrays.predict(rows, offsets={k: v for k, v in offsets.items() if k != "tail.scale"})
+    with pytest.raises(ValueError, match=f"tail.mean. Accepted keys are {accepted}"):
+        arrays.predict(rows, offsets={**offsets, "tail.mean": new})
+
+
+# --------------------------------------------------------------------------- #
+# Rows 17 to 19: a straddling layer, the far tail, and the curve
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("which", ["layer", "split"])
+def test_a_layer_straddling_the_threshold_is_body_part_plus_tail_part(book, layer, split, which):
+    _, _, _, u = book
+    splice = layer if which == "layer" else split
+
+    def part(lo, hi):
+        return np.array(
+            [
+                integrate.quad(
+                    lambda t: splice.predict_survival(ROWS.iloc[[i]], t)[0],
+                    lo,
+                    hi,
+                    epsabs=0,
+                    epsrel=1e-13,
+                )[0]
+                for i in range(len(ROWS))
+            ]
+        )
+
+    body_part, tail_part = part(0.5 * u, u), part(u, 1.5 * u)
+    np.testing.assert_allclose(
+        splice.predict_layer(ROWS, 0.5 * u, u), body_part + tail_part, rtol=1e-10
+    )
+
+
+@pytest.mark.parametrize("which", ["layer", "split"])
+def test_far_tail_survival_is_q_times_the_tail_survival(book, layer, split, which):
+    _, _, _, u = book
+    splice = layer if which == "layer" else split
+    scale, shape = splice.tail_.predict_parameters(ROWS).to_numpy().T
+    if which == "layer":
+        q = np.exp(stats.lognorm.logsf(u, *_lognormal(splice.body_)))
+    else:
+        q = splice.exceedance_.predict(ROWS)
+    for amount in (1e3 * u, 1e8 * u):
+        expected = q * np.exp(stats.genpareto.logsf(amount - u, shape, scale=scale))
+        np.testing.assert_allclose(splice.predict_survival(ROWS, amount), expected, rtol=1e-12)
+
+
+def _lognormal(body):
+    mean, sigma = body.predict_parameters(ROWS).to_numpy().T
+    return sigma, 0.0, mean * np.exp(-0.5 * sigma**2)
+
+
+def test_the_layer_curve_steps_from_the_body_density_to_q_times_the_tail_density(layer, book):
+    _, _, _, u = book
+    row = ROWS.iloc[[1]]
+    curve = layer.distribution_curve(row, kind="density", n_points=20)
+    assert curve.family == "Splice(LogNormalLS, GeneralizedParetoLSS, layer)"
+    assert list(curve.parameters) == [
+        "body_mean",
+        "body_scale",
+        "exceedance",
+        "tail_scale",
+        "tail_shape",
+    ]
+    q = 1.0 - layer.body_.predict_cdf(row, u)[0]
+    assert curve.parameters["exceedance"] == pytest.approx(q, rel=1e-12)
+    left, right = curve.values[9], curve.values[10]
+    assert curve.y[9] == curve.y[10] == u
+    assert left == pytest.approx(_quiet(layer.body_.predict_pdf, row, u)[0], rel=1e-12)
+    assert right == pytest.approx(q * _quiet(layer.tail_.predict_pdf, row, 0.0)[0], rel=1e-12)
+
+
+@pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
+def test_both_renderers_draw_a_layer_splice(layer, engine):
+    if engine == "matplotlib":
+        import matplotlib
+
+        matplotlib.use("Agg")
+        from matplotlib.figure import Figure
+    else:
+        Figure = pytest.importorskip("plotly.graph_objects").Figure
+    assert isinstance(layer.plot_distribution(ROWS.iloc[[1]], engine=engine, n_points=20), Figure)
+
+
+# --------------------------------------------------------------------------- #
+# Row 21: refusals say what is wrong, where, and what to do
+# --------------------------------------------------------------------------- #
+
+
+def test_refusals_read_as_sentences(book):
+    X, y, censored, u = book
+    with pytest.raises(TypeError, match=r"GammaLS or LogNormalLS body family.*got GaussianLS\."):
+        Splice(GaussianLS(), threshold=u)
+    with pytest.raises(TypeError, match=r"tail must be a GeneralizedParetoLSS.*Leave tail= unset"):
+        Splice(LogNormalLS(), threshold=u, tail=GammaLS())
+    with pytest.raises(ValueError, match=r"method must be 'split' or 'layer'; got 'both'\."):
+        Splice(LogNormalLS(), threshold=u, method="both")
+    for bad in (0.0, -1.0, np.inf, np.nan, "u", True):
+        with pytest.raises(ValueError, match=r"threshold must be a finite positive amount; got"):
+            Splice(LogNormalLS(), threshold=bad)
+    with pytest.raises(TypeError, match=r"from_models takes body=SuperLSS"):
+        Splice.from_models(body=LogNormalLS(), tail=_lss(GeneralizedParetoLSS()), threshold=u)
+    with pytest.raises(TypeError, match=r"split method takes exceedance=SuperGLM.*method='layer'"):
+        Splice.from_models(body=_lss(LogNormalLS()), tail=_lss(GeneralizedParetoLSS()), threshold=u)
+    low = censored.copy()
+    low[np.flatnonzero(y < u)[:2]] = True
+    with pytest.raises(
+        ValueError,
+        match=r"Rows \[\d+, \d+\] are censored at a limit below the threshold .* "
+        r"Fit with method='layer'",
+    ):
+        Splice(LogNormalLS(), threshold=u).fit(X, y, censored=low)

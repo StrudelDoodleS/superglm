@@ -38,7 +38,7 @@ class DistributionCurve:
     """One row's fitted law on a grid of amounts: what ``plot_distribution`` draws.
 
     Returned by :meth:`~superglm.SuperLSS.distribution_curve` and
-    :meth:`~superglm.SplitSplice.distribution_curve`. Amounts are unit-free.
+    :meth:`~superglm.Splice.distribution_curve`. Amounts are unit-free.
 
     Attributes
     ----------
@@ -53,15 +53,15 @@ class DistributionCurve:
         or ``NaN`` if a predictor leaves a link's declared domain.
     piece : tuple of str
         Piece label for each grid point: ``"law"`` for a single-family
-        ``SuperLSS``, or ``"body"`` / ``"tail"`` for ``SplitSplice``.
+        ``SuperLSS``, or ``"body"`` / ``"tail"`` for ``Splice``.
     threshold : float or None
-        Splice threshold for ``SplitSplice``, or ``None`` for ``SuperLSS``.
+        Splice threshold for ``Splice``, or ``None`` for ``SuperLSS``.
     mean : float
         Row's predicted mean (``inf`` where infinite, ``NaN`` where undefined).
     family : str
-        Family name, or ``"SplitSplice(<body_family>, <tail_family>)"``.
+        Family name, or ``"Splice(<body_family>, <tail_family>, <method>)"``.
     parameters : mapping of str to float
-        Row's fitted natural parameters. For ``SplitSplice``, keys are
+        Row's fitted natural parameters. For ``Splice``, keys are
         ``"body_<name>"``, ``"exceedance"``, and ``"tail_<name>"``.
     amount_scale : {"linear", "log"}
         Suggested horizontal axis scale: ``"log"`` for ``kind="survival"`` on

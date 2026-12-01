@@ -24,7 +24,7 @@ go = pytest.importorskip("plotly.graph_objects")
 from superglm import (  # noqa: E402
     GammaLS,
     GeneralizedParetoLSS,
-    SplitSplice,
+    Splice,
     SuperGLM,
     SuperLSS,
     mean_excess,
@@ -144,7 +144,7 @@ def _curve(kind="density", piece=("body",) * 3 + ("tail",) * 3, threshold=3.0, *
         "y": np.array([1.0, 2.0, 3.0, 3.0, 4.0, 5.0]),
         "values": np.array([0.10, 0.20, 0.30, 0.05, 0.04, 0.03]),
         "mean": 2.5,
-        "family": "SplitSplice(GammaLS, GeneralizedParetoLSS)",
+        "family": "Splice(GammaLS, GeneralizedParetoLSS, split)",
         "parameters": {"exceedance": 0.2},
         "amount_scale": "linear",
     }
@@ -456,14 +456,12 @@ def splice():
     body, gpd = GammaLS(), GeneralizedParetoLSS()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model = SplitSplice.fit(
-            X,
-            y,
-            threshold=100.0,
+        model = Splice.from_models(
             body=SuperLSS(body, body.mean(), body.scale()),
             exceedance=SuperGLM(family="binomial", features={}),
             tail=SuperLSS(gpd, gpd.scale(), gpd.shape()),
-        )
+            threshold=100.0,
+        ).fit(X, y)
     return model, X, y
 
 
@@ -477,7 +475,7 @@ def test_superlss_plot_distribution_returns_a_figure(gamma_model, engine, kind):
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("kind", ["density", "survival", "mean_excess"])
-def test_splitsplice_plot_distribution_returns_a_figure_with_its_step(splice, engine, kind):
+def test_splice_plot_distribution_returns_a_figure_with_its_step(splice, engine, kind):
     model, X, _ = splice
     drawn = model.plot_distribution(X.iloc[[0]], kind=kind, engine=engine, n_points=40)
     assert _is_figure(drawn, engine)
