@@ -716,21 +716,32 @@ _FINITE_CLOGLOG_MAXIMUM = {
 
 @pytest.mark.parametrize("name", sorted(_FINITE_CLOGLOG_MAXIMUM))
 def test_cloglog_pairs_with_a_finite_maximum_converge_to_it(name):
-    """Converged within a thousandth of a standard error of the root, with its standard error.
+    """Converged to the likelihood's maximum, with Fisher's standard error there.
 
     A non-event row's observed information is ``t`` where Fisher's is
     ``t^2 e^-t / (1 - e^-t)``: Fisher scoring's first step left every row past
     ``exp(eta) = 1e308`` and stopped ``clip_held`` with no standard error.  Newton
     steps on the observed rows, never negative (Pratt 1981), reach the root.
+    The root is the bracketed zero of the intercept's score, which changes sign
+    once; on the weighted pairs Fisher's information there is 1e-12 of the
+    observed, so a Fisher step is no measure of a distance from it.  The fit is
+    measured by its likelihood gap against its own deviance tolerance, and the
+    published standard error, Fisher's as R's and statsmodels' are, at the
+    fitted intercept.
     """
     case = _FINITE_CLOGLOG_MAXIMUM[name]()
-    reference = case.root()
-    standard_error = np.sqrt(np.diag(np.linalg.inv(case.information(reference))))
-    model, coefficients = case.fit()
-    reported = np.array([row.se for row in model.summary()._coef_rows], dtype=float)
+    root = brentq(lambda b: case.score(np.array([b]))[0], -30.0, 30.0, xtol=1e-14)
+    tol = 1e-10
+    model, coefficients = case.fit(tol=tol)
     assert model.result.converged
-    assert np.all(np.abs(coefficients - reference) <= 1e-3 * standard_error)
-    np.testing.assert_allclose(reported, standard_error, rtol=1e-3)
+    maximum = case.deviance(np.array([root]))
+    gap = case.deviance(coefficients) - maximum
+    # the deviance stop's tolerance, and the root's own rounding below it
+    assert -64 * np.finfo(float).eps * maximum <= gap <= tol * maximum
+    reported = np.array([row.se for row in model.summary()._coef_rows], dtype=float)
+    fisher = np.sqrt(np.diag(np.linalg.inv(case.information(coefficients))))
+    # one coefficient: a sum of ten rows and its root, a few roundings each
+    np.testing.assert_allclose(reported, fisher, rtol=64 * len(case.y) * np.finfo(float).eps)
 
 
 def _score_cancels(case, coefficients) -> bool:
