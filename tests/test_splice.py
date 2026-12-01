@@ -1,4 +1,4 @@
-"""Fixed-threshold severity splicing, with independent distribution and likelihood oracles."""
+"""The split method of Splice, with independent distribution and likelihood oracles."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from scipy import integrate, optimize, special, stats
 
-from superglm import GammaLS, GeneralizedParetoLSS, LogNormalLS, SplitSplice, SuperGLM, SuperLSS
+from superglm import GammaLS, GeneralizedParetoLSS, LogNormalLS, Splice, SuperGLM, SuperLSS
 from superglm.distributional.weights import LikelihoodWeightError
 
 
@@ -34,9 +34,16 @@ def _frame(n):
     return pd.DataFrame({"x": np.linspace(-1, 1, n)}, index=10 + np.arange(n) // 2)
 
 
-def _fit(X, y, u, models=None, **kwargs):
+def _fit(X, y, u, models=None, exceedance_offset=None, **kwargs):
     body, exceedance, tail = _components() if models is None else models
-    return SplitSplice.fit(X, y, threshold=u, body=body, exceedance=exceedance, tail=tail, **kwargs)
+    splice = Splice.from_models(
+        body=body,
+        tail=tail,
+        exceedance=exceedance,
+        threshold=u,
+        exceedance_offset=exceedance_offset,
+    )
+    return splice.fit(X, y, **kwargs)
 
 
 def _sample(n=4000):
@@ -53,20 +60,22 @@ def fitted():
 
 
 def _population(monkeypatch, splice, body, tail, q):
-    # Keep verified fit assembly, and supply known, row-varying population parameters.
+    # Keep the fitted splice, and supply known, row-varying population parameters.
     monkeypatch.setattr(
-        splice.body,
+        splice.body_,
         "predict_parameters",
         lambda X, **kw: pd.DataFrame(np.broadcast_to(body, (len(X), 2))),
     )
     monkeypatch.setattr(
-        splice.tail,
+        splice.tail_,
         "predict_parameters",
         lambda X, **kw: pd.DataFrame(np.broadcast_to(tail, (len(X), 2))),
     )
-    monkeypatch.setattr(splice.exceedance, "predict", lambda X, **kw: np.broadcast_to(q, (len(X),)))
     monkeypatch.setattr(
-        splice.exceedance,
+        splice.exceedance_, "predict", lambda X, **kw: np.broadcast_to(q, (len(X),))
+    )
+    monkeypatch.setattr(
+        splice.exceedance_,
         "_predict_with_complement",
         lambda X, **kw: (np.broadcast_to(q, (len(X),)), np.broadcast_to(1 - q, (len(X),))),
     )
@@ -102,9 +111,9 @@ def test_splice_cdf_keeps_body_mass_just_above_threshold(monkeypatch, fitted):
     eta = 37.0
     x = _frame(2)
     y = np.array([u, np.nextafter(u, np.inf)])
-    offset = np.full(len(x), eta - fitted.exceedance.result.intercept)
+    offset = np.full(len(x), eta - fitted.exceedance_.result.intercept)
     monkeypatch.setattr(
-        fitted.tail,
+        fitted.tail_,
         "predict_parameters",
         lambda frame, **kw: pd.DataFrame(
             np.broadcast_to([350.0, 0.25], (len(frame), 2)), columns=["scale", "shape"]
@@ -112,7 +121,7 @@ def test_splice_cdf_keeps_body_mass_just_above_threshold(monkeypatch, fitted):
     )
     odds = np.exp(-eta)
     expected = (odds + stats.genpareto.cdf(y - u, 0.25, scale=350.0)) / (1.0 + odds)
-    actual = fitted.predict_cdf(x, y, exceedance_offset=offset)
+    actual = fitted.predict_cdf(x, y, offsets={"exceedance": offset})
 
     assert actual[1] > actual[0]
     np.testing.assert_allclose(actual, expected, rtol=2 * np.spacing(eta), atol=0.0)
@@ -292,13 +301,14 @@ def test_narrow_deep_body_layers_and_deep_left_normalization(monkeypatch, fitted
 
 def test_gamma_quantile_with_overflowing_scale(fitted):
     X = _frame(1)
-    link = fitted.body.predict_link(X)
+    link = fitted.body_.predict_link(X)
     body_offsets = {
         "mean": np.log(1e308) - link["mean"].to_numpy(),
         "scale": np.log(2.0) - link["scale"].to_numpy(),
     }
-    q = fitted.exceedance.predict(X)
-    quantile = fitted.predict_quantile(X, (1 - q) / 2, body_offsets=body_offsets)
+    q = fitted.exceedance_.predict(X)
+    offsets = {f"body.{name}": value for name, value in body_offsets.items()}
+    quantile = fitted.predict_quantile(X, (1 - q) / 2, offsets=offsets)
     # Through the threshold, exp(-y / scale) differs from 1 by less than
     # 3e-307. The conditional CDF is (y / u)**(1/4) to float64 accuracy.
     np.testing.assert_allclose(quantile, fitted.threshold / 16, rtol=2e-12, atol=0)
@@ -331,14 +341,14 @@ def test_the_body_keeps_its_mass_where_the_exceedance_probability_rounds_to_one(
     quantile, which lies below the threshold, was placed in the tail.
     """
     X, u = _frame(2), fitted.threshold
-    offset = 100.0 - fitted.exceedance._predict_eta_raw_exact(X)
-    assert np.all(fitted.exceedance.predict(X, offset=offset) == 1.0)  # the control
-    cdf = fitted.predict_cdf(X, u, exceedance_offset=offset)
+    offset = 100.0 - fitted.exceedance_._predict_eta_raw_exact(X)
+    assert np.all(fitted.exceedance_.predict(X, offset=offset) == 1.0)  # the control
+    cdf = fitted.predict_cdf(X, u, offsets={"exceedance": offset})
     np.testing.assert_allclose(cdf, np.exp(-100.0), rtol=1e-12)
-    assert np.all(fitted.predict_quantile(X, 1e-45, exceedance_offset=offset) < u)
+    assert np.all(fitted.predict_quantile(X, 1e-45, offsets={"exceedance": offset}) < u)
 
 
-def test_prediction_rejects_unknown_offset_keywords():
+def test_prediction_rejects_unknown_offset_keys():
     X, y, u = _sample(800)
     splice = _fit(X, y, u)
     row = X.iloc[:1]
@@ -350,9 +360,11 @@ def test_prediction_rejects_unknown_offset_keywords():
         (splice.predict_quantile, (0.5,)),
     ):
         with pytest.raises(
-            TypeError, match="exceedance_offsets.*body_offsets.*exceedance_offset.*tail_offsets"
+            ValueError,
+            match="exceedance_offsets. Accepted keys are body.mean, body.scale, tail.scale, "
+            "tail.shape, exceedance.",
         ):
-            predict(row, *args, exceedance_offsets=np.array([4.0]))
+            predict(row, *args, offsets={"exceedance_offsets": np.array([4.0])})
 
 
 def test_censoring_ties_weights_and_manual_fit_parity():
@@ -363,24 +375,20 @@ def test_censoring_ties_weights_and_manual_fit_parity():
     y = np.minimum(y, u + 60)
     count = np.resize(np.array([1, 2, 1, 3, 0]), len(X))
     mask = (y > u) | right
-    options = {"retain_rows": False}
     body, binary, tail = _components(frequency=True)
-    body.fit(X.iloc[~mask], y[~mask], count[~mask], truncation=(None, u), **options)
+    body.fit(X.iloc[~mask], y[~mask], count[~mask], truncation=(None, u))
     active = count > 0
     binary.fit(X.iloc[active], mask[active].astype(float), count[active])
-    tail.fit(X.iloc[mask], y[mask] - u, count[mask], censored=right[mask], **options)
+    tail.fit(X.iloc[mask], y[mask] - u, count[mask], censored=right[mask])
     splice = _fit(
         X,
         pd.Series(y, index=X.index),
         u,
-        _components(frequency=True),
         censored=pd.Series(right, index=X.index),
         sample_weight=pd.Series(count, index=X.index),
-        body_fit_options=options,
-        tail_fit_options=options,
     )
     X_test = X.iloc[::61]
-    for model, manual in ((splice.body, body), (splice.tail, tail)):
+    for model, manual in ((splice.body_, body), (splice.tail_, tail)):
         np.testing.assert_array_equal(
             model.predict_parameters(X_test), manual.predict_parameters(X_test)
         )
@@ -395,14 +403,10 @@ def test_censoring_ties_weights_and_manual_fit_parity():
         work, reference = model.diagnose().profile, manual.diagnose().profile
         assert work is not None and reference is not None
         assert work.coefficient_fits == reference.coefficient_fits
-    np.testing.assert_array_equal(splice.exceedance.predict(X_test), binary.predict(X_test))
-    assert splice.exceedance.result.n_iter == binary.result.n_iter
-    assert splice.exceedance.result.direct_backend == binary.result.direct_backend
-    copies = [
-        pickle.loads(pickle.dumps(part)) for part in (splice.body, splice.exceedance, splice.tail)
-    ]
-    restored = [SplitSplice(*copies), pickle.loads(pickle.dumps(splice))]
-    for new in restored:
+    np.testing.assert_array_equal(splice.exceedance_.predict(X_test), binary.predict(X_test))
+    assert splice.exceedance_.result.n_iter == binary.result.n_iter
+    assert splice.exceedance_.result.direct_backend == binary.result.direct_backend
+    for new in (pickle.loads(pickle.dumps(splice)),):
         assert new.threshold == u
         for fn, args in (
             ("predict_cdf", (105,)),
@@ -416,22 +420,12 @@ def test_censoring_ties_weights_and_manual_fit_parity():
             )
 
 
-def test_wrong_cutoff_tail_origin_and_split_are_refused():
+def test_a_piece_refitted_outside_the_splice_is_refused():
     X, y, u = _sample()
-    body, binary, tail = _components()
     large = y > u
-    body.fit(X.iloc[~large], y[~large], truncation=(None, u + 20), retain_rows=False)
-    tail.fit(X.iloc[large], y[large], retain_rows=False)
     verified = _fit(X, y, u)
-    with pytest.raises(ValueError, match="body.*SplitSplice"):
-        SplitSplice(body, verified.exceedance, verified.tail)
-    with pytest.raises(ValueError, match="tail.*SplitSplice"):
-        SplitSplice(verified.body, verified.exceedance, tail)
-    other = _fit(X.iloc[::-1], y[::-1], u)
-    with pytest.raises(ValueError, match="same split"):
-        SplitSplice(verified.body, other.exceedance, verified.tail)
-    verified.tail.fit(X.iloc[large], y[large])
-    with pytest.raises(ValueError, match="tail.*SplitSplice"):
+    verified.tail_.fit(X.iloc[large], y[large] - u)
+    with pytest.raises(ValueError, match="tail was refitted.*refit the splice"):
         verified.predict(X.iloc[:1])
 
 
@@ -444,14 +438,10 @@ def test_series_row_alignment_is_checked_before_fit(name):
         _fit(X, u=u, **args)
 
 
-def test_ambiguous_censoring_fit_args_and_prior_weights_are_refused():
+def test_ambiguous_censoring_and_fractional_counts_are_refused():
     X, y, u = _sample(100)
-    with pytest.raises(ValueError, match="membership"):
+    with pytest.raises(ValueError, match="membership is unknown.*method='layer'"):
         _fit(X, y, u, censored=y < u)
-    with pytest.raises(ValueError, match="truncation"):
-        _fit(X, y, u, body_fit_options={"truncation": (None, u + 20)})
-    with pytest.raises(ValueError, match="frequency"):
-        _fit(X, y, u, sample_weight=np.full(len(y), 2))
     with pytest.raises(LikelihoodWeightError, match="integers"):
         _fit(X, y, u, sample_weight=np.full(len(y), 1.5))
 
@@ -478,14 +468,14 @@ def test_split_slices_declared_offsets(component):
     splice = _fit(X, y, u, models(("fixed", array, indexed)))
     column_splice = _fit(X, y, u, models(("fixed", "array", "indexed")))
     key = "mean" if component == "body" else "scale"
-    offset_options = {f"{component}_offsets": {key: array + indexed}}
+    offsets = {f"{component}.{key}": array + indexed}
     np.testing.assert_allclose(
-        splice.predict_layer(X, 95, 15, **offset_options),
+        splice.predict_layer(X, 95, 15, offsets=offsets),
         column_splice.predict_layer(X, 95, 15),
         rtol=2e-13,
         atol=0,
     )
-    _fit(X, y, u, (splice.body, splice.exceedance, splice.tail))
+    _fit(X, y, u, (splice.body_, splice.exceedance_, splice.tail_))
 
     wrong_index = pd.Series(array, index=X.index[::-1])
     with pytest.raises(ValueError, match="index must match X on the original rows"):
@@ -509,7 +499,7 @@ def test_zero_frequency_rows_are_deleted_before_value_checks(sentinel):
         u,
         _components(frequency=True),
         sample_weight=counts[keep],
-        exceedance_fit_options={"offset": offset[keep]},
+        exceedance_offset=offset[keep],
     )
     if sentinel == "zero loss":
         y[5] = 0.0
@@ -528,12 +518,12 @@ def test_zero_frequency_rows_are_deleted_before_value_checks(sentinel):
         _components(frequency=True),
         sample_weight=pd.Series(counts, index=X.index),
         censored=pd.Series(right, index=X.index),
-        exceedance_fit_options={"offset": pd.Series(offset, index=X.index)},
+        exceedance_offset=pd.Series(offset, index=X.index),
     )
     score = X.iloc[keep]
     np.testing.assert_array_equal(
-        actual.predict_layer(score, 95, 15, exceedance_offset=offset[keep]),
-        expected.predict_layer(score, 95, 15, exceedance_offset=offset[keep]),
+        actual.predict_layer(score, 95, 15, offsets={"exceedance": offset[keep]}),
+        expected.predict_layer(score, 95, 15, offsets={"exceedance": offset[keep]}),
     )
 
 
@@ -562,9 +552,7 @@ def test_seed_544_against_independent_fits():
     mean += q * (u + tail.mean())
     p = np.array([0.5, 0.9, 0.99])
     quantiles = np.where(p <= 1 - q, body.ppf(p * body.cdf(u) / (1 - q)), u + tail.isf((1 - p) / q))
-    splice = _fit(
-        X, y, u, body_fit_options={"retain_rows": False}, tail_fit_options={"retain_rows": False}
-    )
+    splice = _fit(X, y, u)
     np.testing.assert_allclose(splice.predict_quantile(X.iloc[:3], p), quantiles, rtol=5e-5)
     assert splice.predict(X.iloc[:1])[0] == pytest.approx(mean, rel=5e-5)
     assert splice.predict_cdf(X.iloc[:1], u)[0] == pytest.approx(1 - q, abs=1e-8)

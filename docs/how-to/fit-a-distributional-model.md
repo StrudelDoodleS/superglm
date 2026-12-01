@@ -644,109 +644,285 @@ claim-level excess rows and carry exposure through offsets.
 form; `predict()` is the conditional mean of the excess. Certified expected
 shortfall is available for the unit excess law.
 
-**Large-loss model: body plus tail.** A severity model for a book with large
-claims fits a body for the bulk of the claims and `GeneralizedParetoLSS` for
-the excess over a threshold `u`. There are two standard ways to share the
-claims between them. Both fit the same tail; they differ in what the body
-sees.
+### Large-loss model: body plus tail
 
-*Layer method.* Cap every claim at `u`. The body sees every claim, and a claim
-above `u` is recorded at `u` and marked censored: it was greater than `u`. The
-tail sees the excess `y - u` of the claims above `u`.
+A severity book with heavy large claims rarely fits one distribution from the
+smallest claim to the largest. A **splice** joins two distributions at a fixed
+loss **threshold** $u$ that you choose: a **body** distribution for routine
+claims up to $u$, and a **generalised Pareto distribution (GPD)** **tail** for
+the **excess** $Y - u$ of claims above $u$.
 
-```python
-import numpy as np
-from superglm import GeneralizedParetoLSS, LogNormalLS, SuperLSS, s
+`sg.Splice` configures the body, the tail, and the probability of exceeding $u$
+as one model, then fits them together with `.fit_reml()` — **REML** (restricted
+maximum likelihood) selects smoothing strengths for spline terms automatically —
+or `.fit()` at fixed smoothing strengths. Because the pieces share no
+parameters, fitting each piece separately is the maximum-likelihood fit of the
+whole spliced distribution. `Splice` applies the required truncation or
+censoring at $u$ automatically, so the body's shape near $u$ is not distorted
+by cutting off or capping the large claims.
 
-large = (claims["loss"] > u).to_numpy()
-body_family = LogNormalLS()
-body = SuperLSS(
-    body_family, body_family.mean(s("DrivAge", kind="cr", k=8)), body_family.scale()
-).fit_reml(claims, np.minimum(claims["loss"], u), censored=large)
+#### Which method?
 
-tail_family = GeneralizedParetoLSS()
-tail = SuperLSS(
-    tail_family, tail_family.scale(s("DrivAge", kind="cr", k=8)), tail_family.shape()
-).fit_reml(claims.loc[large], claims.loc[large, "loss"] - u)
-```
+`Splice` supports two ways of determining the **exceedance probability**
+$q(x) = P(Y > u \mid x)$, the chance that a claim with risk features $x$
+exceeds $u$. Both fit the same GPD tail to the excesses above $u$; they differ
+in how they fit the body and obtain $q(x)$.
 
-The chance of a large claim is then the body's own `1 - predict_cdf(X, u)`.
-Check it against the observed share of claims above `u`, by segment: a body
-family that is wrong just below `u` misstates it, and the error grows as `u`
-rises. If it is off, model `P(Y > u | x)` separately, which is the split
+- **Split method (`method="split"`, the default).** Fits three models: the body
+  on claims at or below $u$ with **upper truncation** at $u$ (conditioning the
+  body density on $Y \le u$ so excluded large claims do not pull the body down),
+  a binomial GLM for $q(x)$ directly from the indicator $Y > u$ across every
+  claim, and the GPD tail on $Y - u$ above $u$. Because $q(x)$ is estimated
+  directly from the claims by risk segment, a body family that misses the upper
+  shoulder near $u$ does not bias the predicted large-claim share.
+- **Layer method (`method="layer"`).** Named for capping claims at $u$ into a
+  body layer up to $u$ and an excess tail above $u$. Fits two models: the body
+  on every claim capped at $u$, with claims above $u$ **right-censored** at $u$
+  (contributing only the probability that the claim exceeded $u$), and the GPD
+  tail on $Y - u$ above $u$. The exceedance probability comes from the body's
+  own shape at $u$: $q(x) = 1 - F_{\text{body}}(u \mid x)$, where
+  $F_{\text{body}}$ is the body's cumulative distribution function (CDF). This
+  uses one fewer model, keeps the uncut body parameters comparable across books
+  and thresholds, and accepts policy limits that sit below $u$.
+
+Start with the default **split method** when all policy limits lie at or above
+$u$ and you want the large-claim share driven directly by each segment's
+experience. Choose the **layer method** when policy limits sit below $u$, when
+comparable body parameters across books matter, or when the body matches the
+bulk well up to $u$. Note that "layer method" names how the body is fitted; the
+method `predict_layer` computes any insurance layer's loss cost under either
 method.
 
-*Split method.* Pass the original claim amounts to `SplitSplice`. It puts
-complete claims at or below `u` in a body fitted with upper truncation at `u`,
-fits a binary GLM for `P(Y > u | x)`, and subtracts `u` from larger claims
-before fitting the tail.
+**Check the share above $u$.** `print(splice.summary())` displays the observed
+share of claims above $u$ beside the fitted mean exceedance probability. The
+observed share is a count-weighted Kaplan–Meier (1958) estimate: a claim capped
+at a policy limit below $u$ counts as at risk up to its limit, so limits below
+$u$ do not pull the share down. In the split method no limit sits below $u$, and
+it is the plain share. In the layer method, a gap well beyond sampling noise
+means the body family does not describe the upper shoulder near $u$; if every
+limit sits at or above $u$, switch to `method="split"`, which models that share
+directly, and otherwise try the other body family.
+
+CAS Monograph 5 (§5.1.3) recommends capping large losses at a threshold for a
+more robust and stable severity model. Fackler (2025, *British Actuarial
+Journal* 30, e33, §4.4 and §4.5.2) sets out the trade-off between the two
+methods: a free share above $u$ (the split method) can fit much better, while a
+body that sets its own share (the layer method) has one parameter fewer and
+parameters you can compare across books.
+
+#### Examples
+
+In `terms=`, `s("DrivAge", k=8)` adds a smooth spline with 8 basis functions,
+`cat("Region")` adds a categorical factor, and a bare column name such as
+`"BonusMalus"` adds a linear numeric term. You state `terms=` once: it applies
+to the body's main parameter (`mean`, or `location` in a location
+parametrisation), the tail's `scale`, and (in the split method) the exceedance
+GLM. Every other parameter — the body's `scale` and the tail's `shape` — stays
+intercept-only unless you override it.
+
+**1. Layer method with policy limits.** Pass `method="layer"`, store the paid
+amount — or the policy limit where the claim was capped — in `claims["paid"]`,
+and pass a boolean flag per row in `censored=`. In the layer method, a policy
+limit may sit below the threshold `25_000`.
 
 ```python
-from joblib import dump, load
-from superglm import SplitSplice, SuperGLM
+import joblib
+import superglm as sg
+from superglm import cat, s
 
-splice = SplitSplice.fit(
+splice = sg.Splice(
+    sg.LogNormalLS(),
+    threshold=25_000,
+    terms=[s("DrivAge", k=8), cat("Region"), "BonusMalus"],
+    method="layer",
+).fit_reml(
     claims,
-    claims["loss"],
-    threshold=u,
-    body=SuperLSS(
-        body_family, body_family.mean(s("DrivAge", kind="cr", k=8)), body_family.scale()
-    ),
-    exceedance=SuperGLM(family="binomial", terms=[s("DrivAge", kind="cr", k=8)]),
-    tail=SuperLSS(
-        tail_family, tail_family.scale(s("DrivAge", kind="cr", k=8)), tail_family.shape()
-    ),
-    reml=True,
+    claims["paid"],
+    sample_weight=claims["count"],
+    censored=claims["at_limit"],
 )
 
-q = splice.predict_survival(holdout_df, u)
-cdf_at_u = splice.predict_cdf(holdout_df, u)
-q99 = splice.predict_quantile(holdout_df, 0.99)
-mean = splice.predict(holdout_df)
-cost = splice.predict_layer(holdout_df, attachment=10_000, limit=10_000)
-
-dump(splice, "severity-splice.joblib")
-restored = load("severity-splice.joblib")
+splice.predict_survival(new, 25_000)                         # P(Y > u | x) = 1 - F_body(u | x)
+splice.predict_quantile(new, 0.995)                          # 99.5th percentile
+splice.predict(new)                                          # mean severity
+splice.predict_layer(new, attachment=10_000, limit=40_000)   # 40k xs 10k, straddling u
+splice.plot_distribution(new.iloc[[0]], kind="survival")
+print(splice.summary())
+joblib.dump(splice, "large-loss.joblib")
 ```
 
-The split accepts `GammaLS` or `LogNormalLS` for the body and
-`GeneralizedParetoLSS` for the tail. For integer replication counts, configure
-all three models with `weight_semantics="frequency"` and pass `sample_weight=`.
-To fit and save the parts separately, call `SplitSplice.fit_components` with the
-same arguments. `SplitSplice(body, exceedance, tail)` assembles the three fits
-from that split and takes its threshold from their saved fit evidence.
+Save and reload a fitted `Splice` with `joblib.dump` and `joblib.load` (the
+saved file carries the fitted pieces and threshold, not the training data
+frame, so `summary()` on a reloaded splice needs `X_train=`, the frame it was
+fitted on).
 
-In either method the pieces share no parameters, so fitting each one
-separately, with its own smoothing selection, is the maximum-likelihood fit of
-the whole model.
+**2. Split method (default).** Omit `method=` for the split method. The
+binomial exceedance GLM receives the same `terms=` unless you pass
+`exceedance_terms=[...]`, and is accessible on `splice.exceedance_`. Every
+censored policy limit must be at or above `25_000`.
 
-The body must be told about `u`. A body fitted to capped or cut claims as if
-they were complete keeps their mean but not their shape, so its law cut at `u`
-is wrong. On a gamma sample cut at its 90% point, a complete-row body's mean
-below `u` is 14% low in the split method, and its capped mean is 8% low in the
-layer method. `GammaLS` and `GeneralizedGammaLSS` take `censored=` and
-`truncation=` like `LogNormalLS`. The generalized gamma's extra shape can
-matter here: on 20,000 Burr XII claims with a heavy tail, censored at their
-85% point, a log-normal body put `P(Y > u)` 11% too high and a generalized
-gamma body 2.6% too low.
+```python
+import superglm as sg
+from superglm import cat, s
 
-Where a policy limit caps a large claim, pass the recorded limit in `y` and flag
-the row with `censored=True` in the input to `SplitSplice.fit`. The limit must
-be at or above `u` so exceedance membership is known. For a separate tail fit,
-pass the excess `limit - u` and the censoring flag on that row.
+splice = sg.Splice(
+    sg.GammaLS(),
+    threshold=25_000,
+    terms=[s("DrivAge", k=8), cat("Region"), "BonusMalus"],
+).fit_reml(claims, claims["paid"], censored=claims["at_limit"])
 
-The fitted body and tail describe the uncut laws. Joining them:
+print(splice.exceedance_.summary())
+```
 
-- Layer method: below `u` the spliced CDF is the body's `predict_cdf(X, y)`;
-  above `u` the spliced survival is
-  `(1 - body.predict_cdf(X, u)) * (1 - tail.predict_cdf(X, y - u))`.
-- Split method: below `u` the spliced CDF is
-  `(1 - P(Y > u | x)) * body.predict_cdf(X, y) / body.predict_cdf(X, u)`;
-  above `u` the spliced survival is
-  `P(Y > u | x) * (1 - tail.predict_cdf(X, y - u))`.
-- Either way, with `p` the chance of a large claim, a spliced quantile above
-  `u` for an exceedance probability `q < p` is
-  `u + tail.predict_quantile(X, 1 - q / p)`.
+**3. Different terms per parameter, fixed smoothing, and full control.** Pass
+positional parameter declarations built from the same `body` or `tail` family
+instance to override individual parameters. Each declaration replaces that
+parameter's default terms and offset completely; pass `tail=tail` whenever you
+override a tail parameter so `Splice` can route it. Here `terms=` is left empty,
+so pass `exceedance_terms=[...]` to give the split method's exceedance model its
+risk factors; without them it is intercept-only, and `summary()` says so.
+
+To hold smoothing fixed, call `.fit()` with one flat `lambdas=` dictionary with
+piece-qualified keys (`"body.<name>"`, `"tail.<name>"`, `"exceedance.<term>"`);
+`splice.lambdas_` returns the fitted values under those exact keys, ready to
+pass back. `.fit()` needs every smoothing strength of the body and the tail
+named, and of the exceedance model once you name any of its own; an exceedance
+model named nowhere keeps its configured `spline_penalty`. Passed to
+`.fit_reml()`, the same `lambdas=` are starting values, and REML still chooses
+every strength.
+
+```python
+import superglm as sg
+from superglm import cat, s
+
+body = sg.LogNormalLS()
+tail = sg.GeneralizedParetoLSS()
+
+splice = sg.Splice(
+    body,
+    body.mean(s("DrivAge", k=8), cat("Region"), "BonusMalus", offset="log_index"),
+    body.scale(cat("Region")),
+    tail.scale(s("VehPower", k=5)),  # tail.shape keeps its intercept-only default
+    tail=tail,
+    threshold=25_000,
+    exceedance_terms=[s("DrivAge", k=8), cat("Region")],
+).fit(
+    claims,
+    claims["paid"],
+    lambdas={
+        "body.mean:DrivAge#wiggle": 3.0,
+        "tail.scale:VehPower#wiggle": 10.0,
+        "exceedance.DrivAge": 2.0,
+    },
+)
+
+splice.lambdas_
+```
+
+When you need piece-specific settings that the constructor does not expose —
+such as binning only the body (`discrete=True`, `n_bins=64`; the constructor's
+`discrete=` bins every piece) or a fixed `spline_penalty` on the exceedance
+GLM — build the pieces directly and hand them to `sg.Splice.from_models`.
+`Splice` fits copies of the models, read with frequency weights, and never fits
+or alters your originals. Here the exceedance model is named nowhere in
+`lambdas=`, so `.fit()` keeps its `spline_penalty=0.5`:
+
+```python
+import superglm as sg
+from superglm import cat, s
+
+body = sg.LogNormalLS()
+tail = sg.GeneralizedParetoLSS()
+
+splice = sg.Splice.from_models(
+    body=sg.SuperLSS(
+        body,
+        body.mean(s("DrivAge", k=8), cat("Region")),
+        body.scale(),
+        discrete=True,
+        n_bins=64,
+    ),
+    tail=sg.SuperLSS(
+        tail,
+        tail.scale(s("VehPower", k=5)),
+        tail.shape(),
+    ),
+    exceedance=sg.SuperGLM(
+        family="binomial",
+        terms=[s("DrivAge", k=8), cat("Region")],
+        spline_penalty=0.5,
+    ),
+    threshold=25_000,
+    method="split",
+).fit(
+    claims,
+    claims["paid"],
+    lambdas={"body.mean:DrivAge#wiggle": 3.0, "tail.scale:VehPower#wiggle": 10.0},
+)
+```
+
+#### Policy limits, weights and offsets
+
+**Policy limits.** Store the paid claim amount — or the policy limit when a
+claim hit its limit — in `y`, and pass a boolean per row in `censored=` (`True`
+for capped claims, `False` for complete claims). In the split method, every
+censored limit must be at or above $u$: a claim capped below $u$ could have
+fallen on either side of $u$, so its exceedance indicator is unknown and the
+three-piece fit no longer separates. In the layer method, a censored limit may
+sit anywhere: limits below $u$ right-censor the body at the limit and do not
+enter the tail, while limits at or above $u$ right-censor the body at $u$ and
+enter the tail as right-censored excesses $\text{limit} - u$.
+
+**Weights.** `sample_weight=` always carries non-negative integer **frequency
+weights** (replication counts stating how many identical claims a row
+represents). Non-integer weights are refused, because a weight here counts
+identical claims. Rows with zero weight are dropped before response checks.
+
+**Offsets.** An **offset** is a fixed known term added on a parameter's link
+scale with coefficient 1. Declare body and tail offsets on their parameter
+helpers (`body.mean(..., offset="log_index")` or an array), and an exceedance
+offset with `exceedance_offset=` (split method only). Column-name offsets are
+read from `X` automatically at both fit and prediction time. Array offsets are
+sliced to each piece's rows during fitting; for prediction on new rows, pass
+their new arrays in one `offsets=` dictionary keyed `"body.<param>"`,
+`"tail.<param>"`, or `"exceedance"` (for example
+`splice.predict(new, offsets={"body.mean": new_index})`).
+
+#### What each answer means
+
+Every prediction method takes `X` first (plus `offsets=` when any piece uses an
+array offset) and combines the fitted body and tail consistently in both
+methods:
+
+- **Quantile (`predict_quantile(X, p)`):** each row's $p$-quantile for
+  $0 < p < 1$. For $p \le 1 - q(x)$ it inverts the body (the uncut body
+  directly in the layer method, or scaled to total body mass $1 - q(x)$ in the
+  split method); for $p > 1 - q(x)$ it returns
+  $u + G^{-1}(1 - (1 - p) / q(x))$, where $G$ is the GPD excess CDF.
+- **Mean severity (`predict(X)`):** each row's expected ground-up claim amount
+  $E[Y \mid x]$, adding the capped body expectation up to $u$ to the tail
+  contribution $q(x)\,\sigma / (1 - \xi)$, where $\sigma$ and $\xi$ are the
+  tail's scale and shape.
+- **Layer loss cost (`predict_layer(X, attachment, limit)`):** each row's
+  expected payment in an insurance layer of width `limit` starting at
+  `attachment` (`limit` excess of `attachment`),
+  $E[\min(\max(Y - \text{attachment}, 0), \text{limit}) \mid x]$, in either
+  method. When a layer straddles $u$
+  ($\text{attachment} < u < \text{attachment} + \text{limit}$), it adds the body
+  integral over $[\text{attachment}, u]$ and the tail integral over
+  $[u, \text{attachment} + \text{limit}]$.
+- **Survival and CDF (`predict_survival(X, y)`, `predict_cdf(X, y)`):** each
+  row's $P(Y > y \mid x)$ and $P(Y \le y \mid x)$. At $y = u$,
+  `predict_survival(X, u)` returns $q(x)$; above $u$, survival is computed
+  directly as $q(x)\,(1 - G(y - u))$ rather than $1 - \text{CDF}$ so small
+  far-tail probabilities stay accurate.
+- **Row-law plot (`plot_distribution(row, kind=...)` and
+  `distribution_curve(row, kind=...)`):** draws or returns one row's fitted
+  `"density"`, `"survival"` (on log-log axes), or `"mean_excess"`
+  (expected excess $E[Y - v \mid Y > v]$ above $v$) curve across body and tail
+  in Matplotlib or Plotly, marking $u$ and showing the density step where the
+  two pieces meet. These two, with `predict_pdf` and `predict_mean_excess`, are
+  experimental.
 
 ### Choosing a tail threshold
 
@@ -917,6 +1093,10 @@ fixed = SuperLSS(
 stability = threshold_stability(X, y, thresholds=candidates, tail=fixed)
 ```
 
+A `Splice` passed as `tail=` stands for its tail: once fitted, its `tail_`,
+refitted the way it was fitted; before that, the tail it declares, fitted by
+REML. So the terms you choose the threshold with are the ones the splice fits.
+
 How the result reads with terms in the tail:
 
 - With curves (or an offset) on the **shape**, the plotted value is the
@@ -931,7 +1111,7 @@ How the result reads with terms in the tail:
   Jonathan 2011, reporting Eastoe and Tawn 2009).
 - With curves in the tail, a book's empirical mean excess is a mixture over
   rows and is not a straight line even when the model is right. Compare a
-  fitted `SplitSplice` against the observed mean excess at any amount `v` by
+  fitted `Splice` against the observed mean excess at any amount `v` by
   forming the model's book curve from `predict_mean_excess` and
   `predict_survival`:
 
@@ -941,7 +1121,7 @@ sv = splice.predict_survival(X, v)
 book_mean_excess = np.sum(w * splice.predict_mean_excess(X, v) * sv) / np.sum(w * sv)
 ```
 
-For the `SplitSplice` fitted at `u = 20,000` below, that book curve tracks the
+For the `Splice` fitted at `u = 20,000` below, that book curve tracks the
 empirical mean excess closely across the tail: 42,349 against 43,295 at 10,000;
 87,029 against 81,647 at 20,000; 113,341 against 105,238 at 30,000; and 165,380
 against 153,606 at 50,000.
@@ -950,13 +1130,13 @@ against 153,606 at 50,000.
 
 Once a threshold is chosen and the model is fitted, four experimental methods —
 with the same names on both `SuperLSS` (for any continuous scalar family) and
-`SplitSplice` — let you inspect individual rows' fitted laws directly:
+`Splice` — let you inspect individual rows' fitted laws directly:
 
 - `predict_pdf(X, y)`: each row's fitted probability density at `y` (for
-  `SplitSplice`, the truncated body up to and including `u`, and the tail above
-  `u`, with the step at `u`).
+  `Splice`, the body up to and including `u`, and the tail above `u`, with the
+  step at `u`).
 - `predict_mean_excess(X, v)`: each row's expected excess $E[Y - v \mid Y > v]$
-  at `v` (above `u` on `SplitSplice`, the exact linear tail formula
+  at `v` (above `u` on `Splice`, the exact linear tail formula
   $(\sigma + \xi(v - u)) / (1 - \xi)$).
 - `distribution_curve(row, kind=...)`: the underlying grid and values for one
   row (`kind="density"`, `"survival"`, or `"mean_excess"`), with `.to_json()`.
@@ -964,26 +1144,16 @@ with the same names on both `SuperLSS` (for any continuous scalar family) and
   Matplotlib or Plotly, colouring body and tail separately, marking the
   threshold, and joining the density step at `u`.
 
-Fitting `SplitSplice` on the joined `freMTPL2sev` claims at `u = 20,000` (all
-three components converge cleanly under REML, with no wall hit):
+Fitting a `Splice` in the split method on the joined `freMTPL2sev` claims at
+`u = 20,000` (all three pieces converge cleanly under REML, with no wall hit):
 
 ```python
-from superglm import GeneralizedParetoLSS, LogNormalLS, SplitSplice, SuperGLM, SuperLSS, s
+from superglm import LogNormalLS, Splice, s
 
 u = 20_000.0
 X = claims[["DrivAge"]]
-body_family = LogNormalLS()
-tail_family = GeneralizedParetoLSS()
 
-splice = SplitSplice.fit(
-    X,
-    y,
-    threshold=u,
-    body=SuperLSS(body_family, body_family.mean(s("DrivAge", kind="cr", k=8)), body_family.scale()),
-    exceedance=SuperGLM(family="binomial", terms=[s("DrivAge", kind="cr", k=8)]),
-    tail=SuperLSS(tail_family, tail_family.scale(s("DrivAge", kind="cr", k=8)), tail_family.shape()),
-    reml=True,
-)
+splice = Splice(LogNormalLS(), threshold=u, terms=[s("DrivAge", kind="cr", k=8)]).fit_reml(X, y)
 
 row = pd.DataFrame({"DrivAge": [45.0]})
 grid = np.linspace(100.0, 60_000.0, 300)
@@ -1003,10 +1173,10 @@ already draws on log-log axes).
 
 ```{figure} ../images/row-law/row_density.png
 :name: fig-row-law-density
-:alt: Log-scale density of a 45-year-old driver from SplitSplice fitted at threshold 20,000 on freMTPL2sev, showing the blue log-normal body peaking near small claims, a small upward step at the dashed threshold 20,000, and the orange generalized Pareto tail extending to 60,000.
+:alt: Log-scale density of a 45-year-old driver from a Splice fitted at threshold 20,000 on freMTPL2sev, showing the blue log-normal body peaking near small claims, a small upward step at the dashed threshold 20,000, and the orange generalized Pareto tail extending to 60,000.
 
-Fitted density for a 45-year-old driver from `SplitSplice(LogNormalLS,
-GeneralizedParetoLSS)` at threshold 20,000 (log density scale). The row's
+Fitted density for a 45-year-old driver from `Splice(LogNormalLS,
+GeneralizedParetoLSS, split)` at threshold 20,000 (log density scale). The row's
 exceedance probability is 0.692%, its body mean is 1,642.73 (scale 1.081), and
 its tail has scale 20,603.81 and shape 0.720. At the threshold, the density
 steps from $3.14 \times 10^{-7}$ (body left limit) to $3.36 \times 10^{-7}$
@@ -1015,7 +1185,7 @@ steps from $3.14 \times 10^{-7}$ (body left limit) to $3.36 \times 10^{-7}$
 
 ```{figure} ../images/row-law/row_mean_excess.png
 :name: fig-row-law-row-mean-excess
-:alt: Fitted mean excess curve of a 45-year-old driver from SplitSplice at threshold 20,000, rising smoothly in blue across the body to 73,471 at 20,000 and continuing as a straight orange line above 20,000 to 176,105 at 60,000.
+:alt: Fitted mean excess curve of a 45-year-old driver from a Splice at threshold 20,000, rising smoothly in blue across the body to 73,471 at 20,000 and continuing as a straight orange line above 20,000 to 176,105 at 60,000.
 
 Fitted mean excess for the same 45-year-old driver. Starting from the row's
 unconditional mean (2,219.05 at 0), the expected excess rises continuously

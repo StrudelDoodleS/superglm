@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import create_autospec
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
@@ -697,6 +698,76 @@ def test_distributional_offset_guide_executes_with_supplied_rows():
         + new_adjustment
     )
     np.testing.assert_allclose(namespace["prediction"], expected, rtol=2e-13)
+
+
+def _large_loss_claims(low_limits: bool) -> pd.DataFrame:
+    """Burr XII claims with a 25,000 threshold near their 90% point and limits on a fifth."""
+    rng = np.random.default_rng(20261201)
+    n = 3_000
+    claims = pd.DataFrame(
+        {
+            "DrivAge": rng.integers(18, 91, n).astype(float),
+            "Region": rng.choice(["R11", "R24", "R82", "R93"], n),
+            "BonusMalus": rng.integers(50, 151, n).astype(float),
+            "VehPower": rng.integers(4, 16, n).astype(float),
+            "log_index": 0.05 * rng.standard_normal(n),
+            "count": rng.integers(1, 3, n),
+        }
+    )
+    burr = (rng.uniform(size=n) ** (-1.0 / 1.3) - 1.0) ** 0.5
+    scale = np.exp(0.004 * (claims["BonusMalus"] - 100.0) + claims["log_index"])
+    loss = 9_000.0 * scale.to_numpy() * burr
+    limits = [10_000.0, 100_000.0] if low_limits else [100_000.0]
+    limit = np.where(rng.uniform(size=n) < 0.2, rng.choice(limits, n), np.inf)
+    claims["paid"] = np.minimum(loss, limit)
+    claims["at_limit"] = loss > limit
+    return claims
+
+
+def _section_blocks(path: Path, heading: str) -> list[str]:
+    """The Python blocks under ``heading``, up to the next heading of its level or above."""
+    text = path.read_text(encoding="utf-8")
+    start = text.index(heading)
+    level = len(heading) - len(heading.lstrip("#"))
+    after = re.compile(rf"^#{{1,{level}}} ", re.M).search(text, start + len(heading))
+    return _PYTHON_FENCE.findall(text[start : after.start() if after else len(text)])
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_the_large_loss_stories_run_as_written(tmp_path, monkeypatch):
+    """The guide's Splice stories and the API page's example run on simulated claims.
+
+    Story 1 (the layer method) gets limits below the threshold, which it accepts;
+    the others get limits above it only, as the split method requires.
+    """
+    monkeypatch.chdir(tmp_path)
+    guide = _section_blocks(
+        _ROOT / "docs/how-to/fit-a-distributional-model.md", "### Large-loss model: body plus tail"
+    )
+    api = _section_blocks(_ROOT / "docs/api/distributional/fit.md", "## Splice")
+    assert len(guide) == 4 and len(api) == 1
+    fitted = []
+    for index, block in enumerate([*guide, *api]):
+        claims = _large_loss_claims(low_limits=index == 0)
+        namespace = {"claims": claims, "new": claims.iloc[:5]}
+        exec(compile(block, f"large-loss-block-{index + 1}", "exec"), namespace)
+        fitted.append(namespace["splice"])
+    layer, split, declared, from_models, from_models_api = fitted
+
+    assert layer.method == "layer" and layer.exceedance_ is None
+    restored = joblib.load(tmp_path / "large-loss.joblib")
+    new = _large_loss_claims(low_limits=True).iloc[:5]
+    np.testing.assert_array_equal(restored.predict(new), layer.predict(new))
+    assert split.method == "split" and split.exceedance_ is not None
+    # Story 3's names cover every smoothing strength of every piece: none is left at a
+    # default, so lambdas_ returns exactly the names passed.
+    assert declared.lambdas_ == {
+        "body.mean:DrivAge#wiggle": 3.0,
+        "tail.scale:VehPower#wiggle": 10.0,
+        "exceedance.DrivAge": 2.0,
+    }
+    assert from_models.lambdas_["exceedance.DrivAge"] == 0.5
+    assert from_models_api.lambdas_ == from_models.lambdas_
 
 
 def test_native_fit_and_profile_examples_configure_features_explicitly() -> None:

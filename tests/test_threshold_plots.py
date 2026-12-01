@@ -23,7 +23,7 @@ from superglm import (
     GammaLS,
     GeneralizedParetoLSS,
     Numeric,
-    SplitSplice,
+    Splice,
     SuperGLM,
     SuperLSS,
     cat,
@@ -536,15 +536,15 @@ def test_a_tail_taken_from_a_splice_fitted_with_censored_rows_is_accepted():
     capped = y > 9.0
     y = np.minimum(y, 9.0)
     body = GammaLS()
-    tail = _plain_tail()
-    SplitSplice.fit(
-        frame,
-        y,
-        threshold=2.0,
-        body=SuperLSS(body, body.mean(), body.scale()),
-        exceedance=SuperGLM(family="binomial", features={}),
-        tail=tail,
-        censored=capped,
+    tail = (
+        Splice.from_models(
+            body=SuperLSS(body, body.mean(), body.scale()),
+            exceedance=SuperGLM(family="binomial", features={}),
+            tail=_plain_tail(),
+            threshold=2.0,
+        )
+        .fit(frame, y, censored=capped)
+        .tail_
     )
     assert tail._model.fit_state.censored_row_count > 0
     with pytest.raises(ValueError, match="truncated or censored rows"):
@@ -599,6 +599,33 @@ def test_a_fitted_tail_is_refitted_the_way_it_was_fitted():
     )
     with pytest.raises(TypeError, match="unexpected keyword argument 'reml'"):
         threshold_stability(frame, y, [2.0], tail=_smooth_tail(), reml=False)
+
+
+def test_a_splice_stands_for_its_tail():
+    """Unfitted, a splice gives its tail declaration's table; fitted, its ``tail_``'s."""
+    frame, y = _book()
+    keep = y > 2.0
+    rows, excess = frame[keep], y[keep] - 2.0
+    strength = {"scale:x#wiggle": 2.5}
+
+    def splice():
+        body, tail = GammaLS(), GeneralizedParetoLSS()
+        smooth = tail.scale(s("x", kind="cr", k=6))
+        return Splice(body, smooth, tail=tail, threshold=1.2, method="layer")
+
+    declared = threshold_stability(frame, y, [2.0], tail=splice())
+    by_hand = threshold_stability(frame, y, [2.0], tail=_smooth_tail(weight_semantics="frequency"))
+    pd.testing.assert_frame_equal(declared.table, by_hand.table)
+    by_reml = _smooth_tail().fit_reml(rows, excess)
+    np.testing.assert_allclose(
+        declared.table["shape"].iloc[0], _shape_of(by_reml, frame), rtol=1e-10
+    )
+
+    fitted = splice().fit(frame, y, lambdas={f"tail.{name}": v for name, v in strength.items()})
+    line = _row(threshold_stability(frame, y, [2.0], tail=fitted), 2.0)
+    by_fit = _smooth_tail().fit(rows, excess, lambdas=strength)
+    np.testing.assert_allclose(line["shape"], _shape_of(by_fit, frame), rtol=1e-10)
+    assert abs(_shape_of(by_fit, frame) - _shape_of(by_reml, frame)) > 1e-6  # the two differ
 
 
 def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():

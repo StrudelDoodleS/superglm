@@ -28,11 +28,8 @@ from scipy import stats
 
 from superglm import (
     ExperimentalWarning,
-    GeneralizedParetoLSS,
     LogNormalLS,
-    SplitSplice,
-    SuperGLM,
-    SuperLSS,
+    Splice,
     mean_excess,
     plot_mean_excess,
     plot_threshold_stability,
@@ -173,47 +170,33 @@ def main(argv: list[str] | None = None) -> int:
     print(stability.table[cols].to_string(index=False))
     save_figure(plot_threshold_stability(stability), args.out_dir / "threshold_stability.png")
 
-    # 3. SplitSplice at chosen threshold u = 20,000
-    body_family = LogNormalLS()
-    tail_family = GeneralizedParetoLSS()
-    splice = SplitSplice.fit(
-        X,
-        y,
+    # 3. Splice at chosen threshold u = 20,000
+    splice = Splice(
+        LogNormalLS(),
         threshold=CHOSEN_THRESHOLD,
-        body=SuperLSS(
-            body_family,
-            body_family.mean(s("DrivAge", kind="cr", k=8)),
-            body_family.scale(),
-        ),
-        exceedance=SuperGLM(family="binomial", terms=[s("DrivAge", kind="cr", k=8)]),
-        tail=SuperLSS(
-            tail_family,
-            tail_family.scale(s("DrivAge", kind="cr", k=8)),
-            tail_family.shape(),
-        ),
-        reml=True,
-    )
+        terms=[s("DrivAge", kind="cr", k=8)],
+    ).fit_reml(X, y)
 
     above = y > CHOSEN_THRESHOLD
-    tail_pit = splice.tail.residuals(X.loc[above], y[above] - CHOSEN_THRESHOLD, kind="pit")
-    tail_q = splice.tail.residuals(X.loc[above], y[above] - CHOSEN_THRESHOLD, kind="quantile")
+    tail_pit = splice.tail_.residuals(X.loc[above], y[above] - CHOSEN_THRESHOLD, kind="pit")
+    tail_q = splice.tail_.residuals(X.loc[above], y[above] - CHOSEN_THRESHOLD, kind="quantile")
     ks = stats.kstest(tail_pit, "uniform")
 
-    print(f"\n=== SplitSplice at u={CHOSEN_THRESHOLD:.0f} ===")
+    print(f"\n=== Splice at u={CHOSEN_THRESHOLD:.0f} ===")
     print(
-        f"body: converged={splice.body.result_.converged}, "
-        f"certified={splice.body.smoothing_certified_}, "
-        f"reason={splice.body.smoothing_convergence_reason_}"
+        f"body: converged={splice.body_.result_.converged}, "
+        f"certified={splice.body_.smoothing_certified_}, "
+        f"reason={splice.body_.smoothing_convergence_reason_}"
     )
     print(
-        f"exceedance: converged={splice.exceedance.result.converged}, "
-        f"edf={splice.exceedance.result.effective_df:.2f}"
+        f"exceedance: converged={splice.exceedance_.result.converged}, "
+        f"edf={splice.exceedance_.result.effective_df:.2f}"
     )
     print(
-        f"tail: converged={splice.tail.result_.converged}, "
-        f"certified={splice.tail.smoothing_certified_}, "
-        f"reason={splice.tail.smoothing_convergence_reason_}, "
-        f"wall={splice.tail.result_.wall}"
+        f"tail: converged={splice.tail_.result_.converged}, "
+        f"certified={splice.tail_.smoothing_certified_}, "
+        f"reason={splice.tail_.smoothing_convergence_reason_}, "
+        f"wall={splice.tail_.result_.wall}"
     )
     print(
         f"tail diagnostics (n={int(above.sum())}): "

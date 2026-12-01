@@ -1,12 +1,15 @@
-"""A severity distribution fitted as three pieces at one fixed threshold."""
+"""A severity law spliced from a body and a generalized Pareto tail at one fixed threshold."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import ast
+import copy
+import warnings
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, TypedDict, Unpack
-from uuid import UUID, uuid4
+from types import MappingProxyType
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 import pandas as pd
@@ -17,12 +20,21 @@ from scipy import integrate, optimize, special
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.api import SuperLSS, _renderer
+from superglm.distributional.binding import BoundPredictor, bind_predictor
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
 from superglm.distributional.kernels._severity_primitives import logratio
-from superglm.distributional.offsets import shape_fit_offsets, sources_of, take_offset
+from superglm.distributional.offsets import (
+    normalize_offset,
+    prediction_offsets,
+    shape_fit_offsets,
+    sources_of,
+    sum_offset_sources,
+    take_offset,
+)
+from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.response import unvalidated_response, validated_response_array
 from superglm.distributional.row_law import (
     LEVELS,
@@ -36,7 +48,11 @@ from superglm.distributional.row_law import (
 from superglm.distributional.weights import WeightContract, _weight_values
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
-from superglm.solvers.dispersion import model_weight_semantics
+from superglm.model.base import model_build_design_matrix
+from superglm.model.fit_state import fitted_lambda2
+from superglm.model.reml_setup import collect_reml_groups
+from superglm.reml.penalty_algebra import build_penalty_components
+from superglm.terms import TermInput
 
 _VERSION = 1
 _LOCATION_LOG_NORMAL = LogNormalLS(parametrisation="location", scale_floor=0)
@@ -44,51 +60,12 @@ _FREQUENCY = WeightContract("frequency")
 _LOG_TINY = np.log(np.finfo(np.float64).tiny)
 _LOG_HALF_SMALLEST = np.log(np.finfo(np.float64).smallest_subnormal) - np.log(2.0)
 _LOG_UNIT_ROUNDOFF = -53.0 * np.log(2.0)
+_METHODS = ("split", "layer")
+_PIECES = ("body", "tail", "exceedance")
 
 type _Body = GammaLS | LogNormalLS
-type _Components = tuple[SuperLSS, SuperGLM, SuperLSS]
-
-
-@dataclass(frozen=True)
-class _Split:
-    identity: UUID
-    threshold: float
-
-
-@dataclass(frozen=True)
-class _FitEvidence:
-    split: _Split
-    role: str
-    revision: int
-
-
-class _Offsets(TypedDict, total=False):
-    body_offsets: Mapping[str, NDArray]
-    exceedance_offset: NDArray
-    tail_offsets: Mapping[str, NDArray]
-
-
-def _revision(model: SuperLSS | SuperGLM) -> int:
-    if isinstance(model, SuperLSS):
-        return 0 if model._model is None else model._model.fit_state.revision
-    return getattr(model, "_fit_revision", 0)
-
-
-def _verify_split(models: _Components) -> _Split:
-    split = None
-    for role, model in zip(("body", "exceedance", "tail"), models, strict=True):
-        evidence = getattr(model, "_split_splice_evidence", None)
-        if (
-            not isinstance(evidence, _FitEvidence)
-            or evidence.role != role
-            or evidence.revision != _revision(model)
-        ):
-            raise ValueError(f"{role} must carry a current fit from SplitSplice.fit_components")
-        if split is not None and split != evidence.split:
-            raise ValueError("body, exceedance and tail must come from the same split")
-        split = evidence.split
-    assert split is not None
-    return split
+type _Method = Literal["split", "layer"]
+type _FitMethod = Literal["fit", "fit_reml"]
 
 
 def _aligned(frame: EagerFrame, values: object, name: str) -> None:
@@ -317,12 +294,6 @@ def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDA
         return np.minimum(np.exp(np.log(q) + log_survival + log_area), w)
 
 
-def _restore_splice(version: int, models: _Components) -> SplitSplice:
-    if version != _VERSION:
-        raise ValueError(f"unsupported SplitSplice artifact version {version}")
-    return SplitSplice(*models)
-
-
 def _window_probability(u: float, y: NDArray, survival: bool, law: tuple) -> NDArray:
     """``P(Y > y)`` or ``P(Y <= y)`` per row of predicted components ``law``."""
     family, tail_family, body, tail, q, mass, valid = law
@@ -349,243 +320,987 @@ def _window_probability(u: float, y: NDArray, survival: bool, law: tuple) -> NDA
     return out
 
 
-@dataclass(frozen=True, init=False)
-class SplitSplice:
-    """A fixed-threshold loss law with verified body, exceedance and excess fits.
+@dataclass(frozen=True)
+class _ExceedanceOffset:
+    """The exceedance model's offset declaration, resolved like a predictor's."""
 
-    Use :meth:`fit` with the original loss rows and three configured models.
-    To assemble the models later, pass the three results of :meth:`fit_components`
-    to this constructor in body, exceedance, tail order. The threshold is part
-    of their fit evidence. Refit the splice if a component's fit changes.
+    offset: tuple | None
+    name: ClassVar[str] = "exceedance"
 
-    A standard pickle or joblib round trip preserves the law and its threshold.
-    Each prediction accepts the same frame for all three components. Pass
-    ``body_offsets``, ``exceedance_offset`` and ``tail_offsets`` for models
-    that require prediction-time offset arrays.
+
+@dataclass(frozen=True, eq=False)
+class _Config:
+    """Everything the constructor fixes. The pieces here are templates and are never fitted."""
+
+    method: _Method
+    threshold: float
+    body: SuperLSS
+    tail: SuperLSS
+    exceedance: SuperGLM | None
+    exceedance_offset: _ExceedanceOffset
+
+
+@dataclass(frozen=True)
+class _Unfitted:
+    tag: ClassVar[str] = "unfitted"
+
+
+def _kaplan_meier_share(loss: NDArray, right: NDArray, counts: NDArray, u: float) -> float:
+    """The count-weighted Kaplan-Meier (1958) estimate of ``P(Y > u)``.
+
+    ``prod (1 - d_j / n_j)`` over the distinct complete losses ``t_j <= u``, where
+    ``d_j`` counts the claims complete at ``t_j`` and ``n_j`` those with a loss or
+    limit at or above it: a claim censored at ``t_j`` is still at risk there. With
+    no limit below ``u`` the product is the plain share of claims above ``u``.
+    """
+    events = ~right & (loss <= u)
+    times, slot = np.unique(loss[events], return_inverse=True)
+    deaths = np.bincount(slot, weights=counts[events], minlength=len(times))
+    order = np.argsort(loss, kind="stable")
+    below = np.concatenate(([0.0], np.cumsum(counts[order])))
+    at_risk = below[-1] - below[np.searchsorted(loss[order], times, side="left")]
+    return float(np.prod(1.0 - deaths / at_risk))
+
+
+@dataclass(frozen=True, eq=False)
+class _Record:
+    """What :meth:`Splice.summary` reports of one fit's rows.
+
+    ``rows`` packs each piece's rows of the ``n_rows`` given to the fit as bits;
+    ``counts`` holds each piece's rows, censored rows and summed counts. The shares
+    are count-weighted over the rows with a positive count.
     """
 
-    body: SuperLSS
-    exceedance: SuperGLM
-    tail: SuperLSS
-    _split: _Split
+    n_rows: int
+    rows: Mapping[str, NDArray[np.uint8]]
+    counts: Mapping[str, tuple[int, int, float]]
+    observed_share: float
+    fitted_share: float
 
-    def __init__(self, body: SuperLSS, exceedance: SuperGLM, tail: SuperLSS):
-        split = _verify_split((body, exceedance, tail))
-        object.__setattr__(self, "body", body)
-        object.__setattr__(self, "exceedance", exceedance)
-        object.__setattr__(self, "tail", tail)
-        object.__setattr__(self, "_split", split)
+    @classmethod
+    def of(
+        cls,
+        n_rows: int,
+        positions: NDArray,
+        counts: NDArray,
+        pieces: Mapping[str, tuple[NDArray, NDArray]],
+        observed_share: float,
+        q: NDArray,
+    ) -> _Record:
+        """``pieces`` maps each piece to its rows of ``positions`` and their censoring."""
+
+        def packed(rows: NDArray) -> NDArray[np.uint8]:
+            mask = np.zeros(n_rows, dtype=bool)
+            mask[positions[rows]] = True
+            return np.packbits(mask)
+
+        total = float(counts.sum())
+        return cls(
+            n_rows,
+            {role: packed(rows) for role, (rows, _) in pieces.items()},
+            {
+                role: (len(rows), int(np.count_nonzero(censored)), float(counts[rows].sum()))
+                for role, (rows, censored) in pieces.items()
+            },
+            observed_share,
+            float(counts @ q) / total,
+        )
+
+    def piece_rows(self, role: str) -> NDArray[np.intp]:
+        """The piece's rows of the frame the splice was fitted on."""
+        return np.flatnonzero(np.unpackbits(self.rows[role], count=self.n_rows))
+
+
+@dataclass(frozen=True, eq=False)
+class _Fitted:
+    """One published fit: its pieces, the revision each had then, their smoothing and rows."""
+
+    fit_method: _FitMethod
+    body: SuperLSS
+    tail: SuperLSS
+    exceedance: SuperGLM | None
+    revisions: tuple[int, int, int]
+    lambdas: dict[str, float]
+    record: _Record
+    tag: ClassVar[str] = "fitted"
+
+
+type _State = _Unfitted | _Fitted
+
+#: The splice's lifecycle as (state, event) -> next state. ``fit`` and ``fit_reml``
+#: publish a fit from either state. Unpickling a fitted splice restores its fit onto a
+#: new, unfitted one. A failed fit publishes nothing: the pieces are fitted as copies
+#: of the templates and the state moves only once all of them have fitted. A piece
+#: refitted outside the splice leaves the state ``fitted`` with a revision that no
+#: longer matches, and every answer refuses until the splice is refitted.
+MOVES: Mapping[tuple[str, str], str] = MappingProxyType(
+    {
+        ("unfitted", "fit"): "fitted",
+        ("fitted", "fit"): "fitted",
+        ("unfitted", "restore"): "fitted",
+    }
+)
+
+
+def _advance(splice: Splice, event: str, fitted: _Fitted) -> None:
+    """Move ``splice`` by ``event`` to ``fitted``; the only writer of a splice's state."""
+    target = MOVES.get((splice._state.tag, event))
+    if target != fitted.tag:
+        raise ValueError(f"a {splice._state.tag} splice has no {event!r} move")
+    splice._state = fitted
+
+
+def _revision(model: SuperLSS | SuperGLM | None) -> int:
+    if model is None:
+        return 0
+    if isinstance(model, SuperLSS):
+        return 0 if model._model is None else model._model.fit_state.revision
+    return model._fit_revision
+
+
+def _check_method(method: object) -> _Method:
+    if method not in _METHODS:
+        raise ValueError(f"method must be 'split' or 'layer'; got {method!r}.")
+    return method  # type: ignore[return-value]
+
+
+def _check_threshold(threshold: object) -> float:
+    try:
+        u = np.nan if isinstance(threshold, bool) else float(threshold)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        u = np.nan
+    if not (np.isfinite(u) and u > 0.0):
+        raise ValueError(f"threshold must be a finite positive amount; got {threshold!r}.")
+    return u
+
+
+def _check_body(family: object) -> None:
+    if not isinstance(family, GammaLS | LogNormalLS):
+        raise TypeError(
+            "Splice takes a GammaLS or LogNormalLS body family, as in "
+            f"Splice(LogNormalLS(), threshold=...); got {type(family).__name__}."
+        )
+
+
+def _check_tail(family: object) -> None:
+    if not isinstance(family, GeneralizedParetoLSS):
+        raise TypeError(
+            f"Splice's tail must be a GeneralizedParetoLSS family; got {type(family).__name__}. "
+            "Leave tail= unset to use GeneralizedParetoLSS()."
+        )
+
+
+def _refuse_layer_exceedance(method: _Method, *given: object) -> None:
+    if method == "layer" and any(value is not None for value in given):
+        raise ValueError(
+            "The exceedance model belongs to the split method: the layer method reads "
+            "P(Y > u) from the body. Remove the exceedance settings, or pass method='split'."
+        )
+
+
+def _route(
+    predictors: Sequence[object], body: object, tail: object
+) -> dict[str, dict[str, BoundPredictor]]:
+    """Each declaration under the piece whose family instance made it."""
+    routed: dict[str, dict[str, BoundPredictor]] = {"body": {}, "tail": {}}
+    for position, predictor in enumerate(predictors, start=2):
+        if not isinstance(predictor, BoundPredictor):
+            raise TypeError(
+                f"Splice argument {position} must be a declaration made by the body's or the "
+                f"tail's helpers, such as body.scale(...); got {type(predictor).__name__}."
+            )
+        role = "body" if predictor.family is body else "tail" if predictor.family is tail else None
+        if role is None:
+            raise ValueError(
+                f"The declaration for {predictor.name!r} comes from a family instance that is "
+                "neither the body nor the tail. Declare it with the helpers of the family passed "
+                "first, or of the family passed as tail=."
+            )
+        if predictor.name in routed[role]:
+            raise ValueError(
+                f"Splice got two declarations for the {role}'s {predictor.name!r}. "
+                "Declare each parameter once."
+            )
+        routed[role][predictor.name] = predictor
+    return routed
+
+
+def _declarations(
+    family: Any, routed: Mapping[str, BoundPredictor], terms: tuple, main: str
+) -> tuple[BoundPredictor, ...]:
+    """A declaration per parameter: the given one, else ``terms`` on ``main`` and intercepts."""
+    return tuple(
+        routed.get(spec.name)
+        or bind_predictor(family, spec.name, *(terms if spec.name == main else ()))
+        for spec in family.parameters
+    )
+
+
+def _glm_components(model: SuperGLM, X: FrameLike, y: NDArray, weights: NDArray | None) -> list:
+    """The fitted exceedance model's penalty components.
+
+    A model fitted with ``retain_fit_state=False`` keeps no design: a REML fit keeps its
+    components, and a fixed fit's are read from the design an unfitted copy builds on
+    the same rows.
+    """
+    design = model
+    if model._dm is None:
+        kept = getattr(model, "_reml_penalties", None)
+        if kept is not None:
+            return list(kept)
+        design = model.clone_unfitted()
+        with warnings.catch_warnings():
+            # The fit has already warned about these rows.
+            warnings.simplefilter("ignore")
+            model_build_design_matrix(
+                design, X, y, np.ones(len(y)) if weights is None else weights, None
+            )
+    matrices = design._dm.group_matrices
+    return build_penalty_components(matrices, collect_reml_groups(design._groups, matrices))
+
+
+def _glm_lambdas(model: SuperGLM, components: list) -> dict[str, float]:
+    """The fitted exceedance model's smoothing strength for each penalty component."""
+    searched = getattr(model, "_reml_lambdas", None)
+    if searched is not None:
+        return {str(name): float(value) for name, value in searched.items()}
+    fixed = fitted_lambda2(model)
+    return {
+        item.name: float(
+            fixed.get(item.name, fixed.get(item.group_name, 0.0))
+            if isinstance(fixed, Mapping)
+            else fixed
+        )
+        for item in components
+    }
+
+
+def _frequency_copy[M: (SuperLSS, SuperGLM)](model: M) -> M:
+    """An unfitted copy of a piece that reads ``sample_weight`` as claim counts."""
+    if isinstance(model, SuperLSS):
+        copied = unfitted_clone(model)
+        copied._weight_contract = _FREQUENCY
+        return copied
+    copied = model.clone_unfitted()
+    copied._weight_semantics = "frequency"
+    copied._config = copied._config.with_value(weight_semantics="frequency")
+    return copied
+
+
+def _censoring(censored: ArrayLike | None, n_rows: int) -> NDArray:
+    if censored is None:
+        return np.zeros(n_rows, dtype=bool)
+    right = np.asarray(censored, dtype=object if isinstance(censored, list | tuple) else None)
+    if right.ndim != 0 and right.shape != (n_rows,):
+        raise ValueError("censored must be a boolean flag per row or one boolean scalar")
+    return np.broadcast_to(right, (n_rows,))
+
+
+def _boolean(right: NDArray) -> NDArray:
+    if right.dtype.kind == "b":
+        return right
+    if right.dtype.kind != "O" or any(not isinstance(v, bool | np.bool_) for v in right):
+        raise ValueError("censored must be a boolean flag per row or one boolean scalar")
+    return right.astype(bool)
+
+
+def _lambda_error(role: str, error: ValueError) -> ValueError | None:
+    """A piece's refusal of ``lambdas`` names, restated in the splice's names."""
+    problem, _, names = str(error).partition(": ")
+    if problem not in ("unknown penalty lambda names", "missing penalty lambda names"):
+        return None
+    qualified = ", ".join(f"{role}.{name}" for name in ast.literal_eval(names))
+    if problem.startswith("unknown"):
+        return ValueError(
+            f"lambdas has {role} names the {role} does not have: {qualified}. Copy the names "
+            "from a fitted splice's lambdas_."
+        )
+    return ValueError(
+        f"fit holds every smoothing strength of the {role} fixed, and lambdas lacks "
+        f"{qualified}. Name all of them (a fitted splice's lambdas_ has them), or call "
+        "fit_reml to estimate them."
+    )
+
+
+def _restore_splice(version: int, config: tuple, fitted: tuple | None) -> Splice:
+    if version != _VERSION:
+        raise ValueError(f"unsupported Splice artifact version {version}")
+    splice = Splice.__new__(Splice)
+    *settings, offset = config
+    splice._config = _Config(*settings, _ExceedanceOffset(offset))
+    splice._state = _Unfitted()
+    if fitted is not None:
+        fit_method, body, tail, exceedance, lambdas, record = fitted
+        revisions = (_revision(body), _revision(tail), _revision(exceedance))
+        restored = _Fitted(fit_method, body, tail, exceedance, revisions, lambdas, record)
+        _advance(splice, "restore", restored)
+    return splice
+
+
+def _converged(model: SuperLSS | SuperGLM) -> bool:
+    """Whether the piece converged, as its own summary says.
+
+    A ``SuperLSS`` result counts its smoothing search; a ``SuperGLM`` REML fit's
+    smoothing search is its ``_reml_result``.
+    """
+    if isinstance(model, SuperLSS):
+        return bool(model.result_.converged)
+    search = getattr(model, "_reml_result", None)
+    return bool((model.result if search is None else search).converged)
+
+
+def _terms_text(model: SuperLSS | SuperGLM) -> str:
+    """The piece's terms by parameter, or "intercept only" for a piece without any."""
+    if isinstance(model, SuperLSS):
+        named = {p.name: [*p.features, *p.interaction_specs] for p in model.predictors_}
+    else:
+        named = {"": [*model._specs, *model._interaction_specs]}
+    if not any(named.values()):
+        return "intercept only"
+    parts = [
+        (f"{name}: " if name else "") + (", ".join(map(str, terms)) or "intercept only")
+        for name, terms in named.items()
+    ]
+    return "; ".join(parts)
+
+
+@dataclass(frozen=True, eq=False)
+class SpliceSummary:
+    """A fitted splice's report, from :meth:`Splice.summary`.
+
+    ``pieces`` has one row per piece: its fit method, whether it converged, its rows,
+    censored rows, claims (the counts summed) and terms, "intercept only" for a piece
+    fitted without any. ``observed_share`` is the count-weighted Kaplan-Meier estimate
+    of the share of claims above the threshold in the training rows, which counts a
+    claim censored at a limit below the threshold as at risk up to its limit; with no
+    such limit, as always in the split method, it is the plain share. ``fitted_share``
+    is the count-weighted mean of the fitted ``q`` over the same rows. ``tables`` holds
+    each piece's own ``summary()``. Printing it shows all of these.
+    """
+
+    family: str
+    threshold: float
+    method: Literal["split", "layer"]
+    observed_share: float
+    fitted_share: float
+    pieces: pd.DataFrame
+    tables: Mapping[str, Any]
+
+    def __str__(self) -> str:
+        source = "the exceedance model" if self.method == "split" else "the body, 1 - F_body(u)"
+        lines = [
+            f"{self.family} at threshold u = {self.threshold:,.6g}",
+            f"Share of claims above u: observed (Kaplan-Meier) {self.observed_share:.4f}, "
+            f"fitted mean of q {self.fitted_share:.4f} (q from {source})",
+            "",
+            self.pieces.to_string(),
+        ]
+        for role, table in self.tables.items():
+            text = table.to_string() if isinstance(table, pd.DataFrame) else str(table)
+            lines += ["", f"{role}:", text]
+        return "\n".join(lines)
+
+    __repr__ = __str__
+
+
+class Splice:
+    """A severity law joined at a threshold ``u`` from a body and a generalized Pareto tail.
+
+    Configure the pieces here, then call :meth:`fit` or :meth:`fit_reml` with the loss
+    rows. The law below ``u`` is the body; above ``u`` it is ``u`` plus a generalized
+    Pareto excess, and ``q = P(Y > u | x)`` joins them. Two methods differ only in the
+    body's fit and in ``q``:
+
+    - ``"split"`` (default): the body is fitted to the losses at or below ``u``,
+      truncated at ``u``, and ``q`` is a binomial :class:`SuperGLM` of ``Y > u``. A
+      censored limit must be at or above ``u``, so that each row's side is known.
+    - ``"layer"``: the body is fitted to every loss capped at ``u`` (a loss above ``u``
+      is censored there), and ``q`` is the body's own ``1 - F_body(u | x)``. A censored
+      limit may sit anywhere; one below ``u`` censors the body only.
+
+    In both methods the tail is fitted to the excess ``Y - u`` of the losses above ``u``.
+
+    Parameters
+    ----------
+    body : GammaLS or LogNormalLS
+        The body family, passed first.
+    *predictors : BoundPredictor
+        Declarations made by the body's helpers (``body.scale(cat("region"))``) or the
+        tail's (``tail.shape(...)``). A declaration replaces that parameter's default,
+        terms and offset alike.
+    threshold : float
+        The threshold ``u``, a finite positive amount. A complete loss equal to ``u``
+        belongs to the body.
+    terms : sequence of terms, default=()
+        Terms for each piece's main parameter: the body's first parameter, the tail's
+        ``scale`` and, in the split method, the exceedance model. Every other parameter
+        is intercept-only unless declared.
+    method : {"split", "layer"}, default="split"
+        How the body is fitted and where ``q`` comes from, as above.
+    tail : GeneralizedParetoLSS, optional
+        The tail family whose helpers made any tail declarations. Defaults to
+        ``GeneralizedParetoLSS()``.
+    exceedance_terms : sequence of terms, optional
+        The exceedance model's terms in the split method; defaults to ``terms``.
+    exceedance_offset : column name or array-like, optional
+        A fixed addition to the exceedance model's linear predictor, in the split method.
+    discrete, n_bins, separation
+        Passed to every piece, as on :class:`SuperLSS` and :class:`SuperGLM`.
+
+    Notes
+    -----
+    ``sample_weight`` is always an integer count of identical claims. The pieces are
+    fitted as copies: ``body_``, ``tail_`` and ``exceedance_`` (``None`` in the layer
+    method) are the fitted pieces, and refitting one of them outside the splice makes
+    every answer refuse until the splice is refitted. ``lambdas_`` names each smoothing
+    strength by its piece, a dot and the piece's own name, as ``"body.mean:age#wiggle"``,
+    ``"tail.scale:age#wiggle"`` or ``"exceedance.age"``, and ``lambdas=`` takes the same
+    names. Every answer takes ``X`` first and an ``offsets=`` mapping keyed by
+    ``"body.<parameter>"``, ``"tail.<parameter>"`` or ``"exceedance"`` for the new rows'
+    values of array offsets; column offsets are read from ``X``. A pickle, joblib or
+    ``copy.deepcopy`` round trip keeps the method, threshold and fitted pieces.
+    """
+
+    def __init__(
+        self,
+        body: GammaLS | LogNormalLS,
+        /,
+        *predictors: BoundPredictor,
+        threshold: float,
+        terms: Sequence[TermInput] = (),
+        method: Literal["split", "layer"] = "split",
+        tail: GeneralizedParetoLSS | None = None,
+        exceedance_terms: Sequence[TermInput] | None = None,
+        exceedance_offset: str | ArrayLike | None = None,
+        discrete: bool = False,
+        n_bins: int | Mapping[str, int] = 256,
+        separation: Literal["warn", "error", "ignore"] = "warn",
+    ) -> None:
+        method = _check_method(method)
+        u = _check_threshold(threshold)
+        _check_body(body)
+        tail = GeneralizedParetoLSS() if tail is None else tail
+        _check_tail(tail)
+        _refuse_layer_exceedance(method, exceedance_terms, exceedance_offset)
+        routed = _route(predictors, body, tail)
+        terms = tuple(terms)
+        settings: dict[str, Any] = {
+            "weight_semantics": "frequency",
+            "discrete": discrete,
+            "n_bins": n_bins,
+            "separation": separation,
+        }
+        main = body.parameters[0].name
+        exceedance = None
+        if method == "split":
+            exceedance = SuperGLM(
+                family="binomial",
+                terms=copy.deepcopy(list(terms if exceedance_terms is None else exceedance_terms)),
+                discrete=discrete,
+                n_bins=dict(n_bins) if isinstance(n_bins, Mapping) else n_bins,
+                separation=separation,
+                weight_semantics="frequency",
+            )
+        self._start(
+            _Config(
+                method,
+                u,
+                SuperLSS(body, *_declarations(body, routed["body"], terms, main), **settings),
+                SuperLSS(tail, *_declarations(tail, routed["tail"], terms, "scale"), **settings),
+                exceedance,
+                _ExceedanceOffset(normalize_offset(exceedance_offset)),
+            )
+        )
+
+    @classmethod
+    def from_models(
+        cls,
+        *,
+        body: SuperLSS,
+        tail: SuperLSS,
+        threshold: float,
+        method: Literal["split", "layer"] = "split",
+        exceedance: SuperGLM | None = None,
+        exceedance_offset: str | ArrayLike | None = None,
+    ) -> Splice:
+        """Build a splice from configured pieces, for settings the constructor does not take.
+
+        ``body`` is a :class:`SuperLSS` with a ``GammaLS`` or ``LogNormalLS`` family,
+        ``tail`` one with ``GeneralizedParetoLSS``, and ``exceedance`` a binomial
+        :class:`SuperGLM`, required in the split method and refused in the layer
+        method. The splice copies them, sets ``weight_semantics="frequency"`` on the
+        copies, and fits the copies; the models passed are never fitted or changed, and
+        a fitted model is read as configuration only.
+        """
+        method = _check_method(method)
+        u = _check_threshold(threshold)
+        if not isinstance(body, SuperLSS):
+            raise TypeError(
+                "from_models takes body=SuperLSS(GammaLS() or LogNormalLS(), ...); "
+                f"got {type(body).__name__}."
+            )
+        _check_body(body.family)
+        if not isinstance(tail, SuperLSS):
+            raise TypeError(
+                "from_models takes tail=SuperLSS(GeneralizedParetoLSS(), ...); "
+                f"got {type(tail).__name__}."
+            )
+        _check_tail(tail.family)
+        _refuse_layer_exceedance(method, exceedance, exceedance_offset)
+        if method == "split" and not (
+            isinstance(exceedance, SuperGLM)
+            and isinstance(resolve_distribution(exceedance.family), Binomial)
+        ):
+            raise TypeError(
+                "The split method takes exceedance=SuperGLM(family='binomial', terms=[...]), "
+                f"got {type(exceedance).__name__}. Pass method='layer' to read P(Y > u) from "
+                "the body instead."
+            )
+        splice = cls.__new__(cls)
+        splice._start(
+            _Config(
+                method,
+                u,
+                _frequency_copy(body),
+                _frequency_copy(tail),
+                None if exceedance is None else _frequency_copy(exceedance),
+                _ExceedanceOffset(normalize_offset(exceedance_offset)),
+            )
+        )
+        return splice
+
+    def _start(self, config: _Config) -> None:
+        self._config = config
+        self._state: _State = _Unfitted()
+
+    def __reduce__(self) -> tuple[Any, tuple]:
+        config = self._config
+        fitted = None
+        if self._state.tag == "fitted":
+            state = self._current()
+            fitted = (
+                state.fit_method,
+                state.body,
+                state.tail,
+                state.exceedance,
+                state.lambdas,
+                state.record,
+            )
+        return _restore_splice, (
+            _VERSION,
+            (
+                config.method,
+                config.threshold,
+                config.body,
+                config.tail,
+                config.exceedance,
+                config.exceedance_offset.offset,
+            ),
+            fitted,
+        )
 
     @property
     def threshold(self) -> float:
-        """Threshold separating the body from strictly larger losses."""
-        return self._split.threshold
+        """The threshold ``u`` separating the body from strictly larger losses."""
+        return self._config.threshold
 
-    def __reduce__(self):
-        self._check_fits()
-        return _restore_splice, (_VERSION, (self.body, self.exceedance, self.tail))
+    @property
+    def method(self) -> Literal["split", "layer"]:
+        """``"split"`` or ``"layer"``."""
+        return self._config.method
 
-    @staticmethod
-    def fit_components(
+    def _published(self) -> _Fitted:
+        state = self._state
+        if not isinstance(state, _Fitted):
+            raise RuntimeError("This Splice is not fitted. Call fit(X, y) or fit_reml(X, y) first.")
+        return state
+
+    @property
+    def body_(self) -> SuperLSS:
+        """The fitted body."""
+        return self._published().body
+
+    @property
+    def tail_(self) -> SuperLSS:
+        """The fitted tail, a model of the excess ``Y - u`` above ``u``."""
+        return self._published().tail
+
+    @property
+    def exceedance_(self) -> SuperGLM | None:
+        """The fitted binomial model of ``Y > u`` in the split method; ``None`` in the layer method."""
+        return self._published().exceedance
+
+    @property
+    def lambdas_(self) -> dict[str, float]:
+        """Every piece's smoothing strengths under piece-qualified names, ready for ``lambdas=``."""
+        return dict(self._current().lambdas)
+
+    def fit(
+        self,
         X: FrameLike,
         y: ArrayLike,
-        *,
-        threshold: float,
-        body: SuperLSS,
-        exceedance: SuperGLM,
-        tail: SuperLSS,
         sample_weight: ArrayLike | None = None,
-        censored: ArrayLike = False,
-        reml: bool = False,
-        body_fit_options: Mapping[str, Any] | None = None,
-        exceedance_fit_options: Mapping[str, Any] | None = None,
-        tail_fit_options: Mapping[str, Any] | None = None,
-    ) -> _Components:
-        """Fit and return the three supplied models on one verified split.
+        *,
+        censored: ArrayLike | None = None,
+        lambdas: Mapping[str, float] | None = None,
+    ) -> Splice:
+        """Fit every piece with its ``fit``, holding smoothing strengths fixed.
 
-        ``body`` must be a :class:`SuperLSS` with ``GammaLS`` or
-        ``LogNormalLS``; ``exceedance`` must be a binomial :class:`SuperGLM`;
-        ``tail`` must be a :class:`SuperLSS` with ``GeneralizedParetoLSS``.
+        Parameters
+        ----------
+        X : DataFrame
+            The loss rows, with every column the pieces read.
+        y : array-like of shape (n_rows,)
+            Positive loss amounts, or the limit for a censored row.
+        sample_weight : array-like of shape (n_rows,), optional
+            Integer counts of identical claims. Rows with a count of zero are dropped
+            before their values are checked.
+        censored : bool or array-like of shape (n_rows,), optional
+            ``True`` for a row whose loss is known only to exceed its limit ``y``. In the
+            split method a limit must be at or above ``threshold``.
+        lambdas : mapping of str to float, optional
+            Smoothing strengths under ``lambdas_``'s names. A piece with smooth terms
+            needs every one of its strengths named; the exceedance model, named
+            nowhere, keeps its configured ``spline_penalty``.
 
-        ``y`` contains positive loss amounts, or the limit for a right-censored
-        row. ``censored`` is a boolean flag per row (or one flag for all rows).
-        A right-censored limit must be at or above the threshold, so the loss
-        is known to exceed it. A complete loss equal to the threshold goes
-        in the body. Arrays are positional. Pandas Series must match X's index
-        in order. Nonunit weights require frequency semantics on all three
-        models and give exact nonnegative integer replication counts. Rows
-        with zero counts are dropped before validating response values.
-
-        ``reml=True`` calls each model's ``fit_reml``. Each options mapping is
-        forwarded to the corresponding fit, with response bounds and weights
-        supplied by this split.
+        Returns
+        -------
+        Splice
+            This splice, fitted.
         """
-        u = float(threshold)
-        if not np.isfinite(u) or u <= 0.0:
-            raise ValueError("threshold must be finite and positive")
-        if not isinstance(body, SuperLSS) or not isinstance(body.family, GammaLS | LogNormalLS):
-            raise TypeError("body must be a SuperLSS with GammaLS or LogNormalLS")
-        if not isinstance(exceedance, SuperGLM) or not isinstance(
-            resolve_distribution(exceedance.family), Binomial
-        ):
-            raise TypeError("exceedance must be a binomial SuperGLM")
-        if not isinstance(tail, SuperLSS) or not isinstance(tail.family, GeneralizedParetoLSS):
-            raise TypeError("tail must be a SuperLSS with GeneralizedParetoLSS")
+        return self._fit("fit", X, y, sample_weight, censored, lambdas, {})
 
+    def fit_reml(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        sample_weight: ArrayLike | None = None,
+        *,
+        censored: ArrayLike | None = None,
+        lambdas: Mapping[str, float] | None = None,
+        reml_tol: float | None = None,
+        max_reml_iter: int | None = None,
+    ) -> Splice:
+        """Fit every piece with its ``fit_reml``, estimating smoothing strengths.
+
+        Takes the arguments of :meth:`fit`. ``reml_tol`` and ``max_reml_iter`` go to every
+        piece's ``fit_reml``, which keeps its own default where they are ``None``.
+        ``lambdas`` gives starting strengths under ``lambdas_``'s names, as
+        :meth:`SuperLSS.fit_reml` reads its ``lambdas``: the search still chooses every
+        strength, and any subset may be named. Body and tail names start that piece's
+        search; exceedance names start the exceedance model's, as
+        :meth:`SuperGLM.fit_reml`'s ``lambda2_init``. Hold a term's strength on the term,
+        with ``lambda_policy=LambdaPolicy.fixed(value)``, or every strength with
+        :meth:`fit`.
+        """
+        options = {
+            name: value
+            for name, value in (("reml_tol", reml_tol), ("max_reml_iter", max_reml_iter))
+            if value is not None
+        }
+        return self._fit("fit_reml", X, y, sample_weight, censored, lambdas, options)
+
+    def _lambda_parts(self, lambdas: Mapping[str, float] | None) -> dict[str, dict[str, float]]:
+        pieces = _PIECES if self.method == "split" else _PIECES[:2]
+        parts: dict[str, dict[str, float]] = {piece: {} for piece in _PIECES}
+        if lambdas is None:
+            return parts
+        if not isinstance(lambdas, Mapping):
+            raise TypeError(
+                "lambdas must be a mapping from piece-qualified names, such as "
+                "'body.mean:age#wiggle', to smoothing strengths"
+            )
+        for name, value in lambdas.items():
+            piece, dot, own = str(name).partition(".")
+            if not (dot and own and piece in pieces):
+                raise ValueError(
+                    f"lambdas name {name!r} names no piece of this splice. A name is a piece, "
+                    "a dot and that piece's own penalty name: "
+                    f"{', '.join(repr(f'{p}.<name>') for p in pieces)}. "
+                    "Copy them from a fitted splice's lambdas_."
+                )
+            parts[piece][own] = value
+        return parts
+
+    def _fit_exceedance(
+        self,
+        fit_method: _FitMethod,
+        X: FrameLike,
+        is_tail: NDArray,
+        weights: NDArray | None,
+        offset: NDArray | None,
+        given: Mapping[str, float],
+        options: Mapping[str, Any],
+    ) -> tuple[SuperGLM, dict[str, float]]:
+        """Fit a copy of the exceedance template and read its smoothing strengths.
+
+        Under ``fit`` ``given`` holds every strength or none, as for the body and the
+        tail. Under ``fit_reml`` it starts the search, and any subset may be named.
+        """
+        assert self._config.exceedance is not None
+        model = copy.deepcopy(self._config.exceedance)
+        start = {}
+        if given and fit_method == "fit":
+            model.lambda2 = dict(given)
+        elif given:
+            start = {"lambda2_init": dict(given)}
+        with warnings.catch_warnings():
+            # The splice refuses an unknown name itself, below.
+            warnings.filterwarnings("ignore", "lambda2_init names no smoothing parameter")
+            response = is_tail.astype(np.float64)
+            getattr(model, fit_method)(X, response, weights, offset, **options, **start)
+        components = _glm_components(model, X, response, weights)
+        known = {name for item in components for name in (item.name, item.group_name)}
+        unknown = sorted(set(given) - known)
+        missing = [
+            item.name
+            for item in components
+            if item.name not in given and item.group_name not in given
+        ]
+        if unknown or (given and missing and fit_method == "fit"):
+            names = ", ".join(f"exceedance.{name}" for name in unknown or missing)
+            problem = (
+                f"lambdas has exceedance names the exceedance model does not have: {names}"
+                if unknown
+                else "fit holds every smoothing strength of the exceedance fixed, and lambdas "
+                f"lacks {names}"
+            )
+            valid = ", ".join(sorted(f"exceedance.{name}" for name in known)) or "none"
+            raise ValueError(f"{problem}. Its names are {valid}.")
+        return model, _glm_lambdas(model, components)
+
+    def _fit(
+        self,
+        fit_method: _FitMethod,
+        X: FrameLike,
+        y: ArrayLike,
+        sample_weight: ArrayLike | None,
+        censored: ArrayLike | None,
+        lambdas: Mapping[str, float] | None,
+        options: Mapping[str, Any],
+    ) -> Splice:
+        config = self._config
+        u = config.threshold
+        parts = self._lambda_parts(lambdas)
         frame = as_eager_frame(X)
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
             _aligned(frame, values, name)
-        right = np.asarray(censored, dtype=object if isinstance(censored, list | tuple) else None)
-        if right.ndim != 0 and right.shape != (len(frame),):
-            raise ValueError("censored must be a boolean flag per row or one boolean scalar")
-        right = np.broadcast_to(right, (len(frame),))
+        right = _censoring(censored, len(frame))
         weights = None
-        active = None
+        positions = np.arange(len(frame))
         if sample_weight is not None:
             weights = _weight_values(np.asarray(sample_weight), len(frame), _FREQUENCY)
-            if (
-                np.any(weights != 1)
-                and (
-                    body.weight_semantics,
-                    model_weight_semantics(exceedance),
-                    tail.weight_semantics,
-                )
-                != ("frequency",) * 3
-            ):
-                raise ValueError(
-                    "nonunit replication weights require frequency semantics on all fits"
-                )
             if np.any(weights == 0):
-                active = np.flatnonzero(weights > 0)
-                y = unvalidated_response(y, family=body.family, n_rows=len(frame))[active]
-                right = right[active]
-                weights = weights[active]
-
-        split_error = "the split must have positive-weight rows on both sides of the threshold"
+                positions = np.flatnonzero(weights > 0)
+                y = unvalidated_response(y, family=config.body.family, n_rows=len(frame))
+                y, right, weights = y[positions], right[positions], weights[positions]
         if len(right) == 0:
-            raise ValueError(split_error)
-        loss = validated_response_array(y, family=body.family, n_rows=len(right))
+            raise ValueError("the splice needs rows with a positive count")
+        loss = validated_response_array(y, family=config.body.family, n_rows=len(right))
         if np.any(loss <= 0.0):
             raise ValueError("loss amounts must be positive")
-        if right.dtype.kind != "b":
-            if right.dtype.kind != "O" or any(not isinstance(v, bool | np.bool_) for v in right):
-                raise ValueError("censored must be a boolean flag per row or one boolean scalar")
-            right = right.astype(bool)
-        if np.any(right & (loss < u)):
-            raise ValueError(
-                "a censored limit below the threshold leaves exceedance membership unknown"
+        right = _boolean(right)
+        if config.method == "split":
+            below = np.flatnonzero(right & (loss < u))
+            if len(below):
+                raise ValueError(
+                    f"Rows {positions[below][:5].tolist()} are censored at a limit below the "
+                    f"threshold {u:g}, so their tail membership is unknown and the split method "
+                    "cannot place them. Fit with method='layer', which censors the body "
+                    "at those limits."
+                )
+            is_tail = (loss > u) | right
+            if not (np.any(is_tail) and np.any(~is_tail)):
+                raise ValueError(
+                    "the split method needs positive-count rows on both sides of the threshold"
+                )
+        else:
+            is_tail = (loss > u) | (right & (loss >= u))
+            if not np.any(is_tail):
+                raise ValueError(
+                    "the layer method needs positive-count rows above the threshold to fit the tail"
+                )
+        for template in (config.body, config.tail):
+            shape_fit_offsets(template._predictors, frame)
+        offset = None
+        if config.exceedance_offset.offset is not None:
+            shaped = shape_fit_offsets((config.exceedance_offset,), frame)
+            offset = sum_offset_sources(shaped, positions)["exceedance"]
+
+        exceedance, lambdas_ = None, {}
+        rows_X = X if len(positions) == len(frame) else frame.take_rows(positions)
+        if config.method == "split":
+            exceedance, fitted = self._fit_exceedance(
+                fit_method,
+                rows_X,
+                is_tail,
+                weights,
+                offset,
+                parts["exceedance"],
+                options,
             )
-        is_tail = (loss > u) | right
-        if not (np.any(is_tail) and np.any(~is_tail)):
-            raise ValueError(split_error)
+            lambdas_ = {f"exceedance.{name}": value for name, value in fitted.items()}
 
-        options = [
-            dict(opts or {})
-            for opts in (body_fit_options, exceedance_fit_options, tail_fit_options)
-        ]
-        for opts in options:
-            for key in ("truncation", "censored", "sample_weight"):
-                if key in opts:
-                    raise ValueError(f"SplitSplice supplies {key} to the component fits")
-        offset = options[1].get("offset")
-        _aligned(frame, offset, "exceedance offset")
-        if active is not None and offset is not None:
-            offset = np.asarray(offset, dtype=object if isinstance(offset, list | tuple) else None)
-            if offset.shape != (len(frame),):
-                raise ValueError("exceedance offset must have one value per row of X")
-            options[1]["offset"] = offset[active]
-        for component in (body, tail):
-            shape_fit_offsets(component._predictors, frame)
+        def piece(role, template, rows, response, **bounds) -> SuperLSS:
+            model = copy.deepcopy(template)
+            inputs = positions[rows]
+            with _split_offsets(model, inputs):
+                try:
+                    getattr(model, fit_method)(
+                        frame.take_rows(inputs),
+                        response,
+                        None if weights is None else weights[rows],
+                        lambdas=parts[role] or None,
+                        **bounds,
+                        **options,
+                    )
+                except ValueError as error:
+                    restated = _lambda_error(role, error)
+                    if restated is None:
+                        raise
+                    raise restated from error
+            return model
 
-        rows_body, rows_tail = np.flatnonzero(~is_tail), np.flatnonzero(is_tail)
-        input_body = rows_body if active is None else active[rows_body]
-        input_tail = rows_tail if active is None else active[rows_tail]
-        fit_body, fit_binary, fit_tail = (
-            (body.fit_reml, exceedance.fit_reml, tail.fit_reml)
-            if reml
-            else (body.fit, exceedance.fit, tail.fit)
-        )
-        with _split_offsets(body, input_body):
-            fit_body(
-                frame.take_rows(input_body),
-                loss[rows_body],
-                None if weights is None else weights[rows_body],
-                truncation=(None, u),
-                **options[0],
+        counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)
+        tail_rows = np.flatnonzero(is_tail)
+        if config.method == "split":
+            body_rows = np.flatnonzero(~is_tail)
+            body = piece("body", config.body, body_rows, loss[body_rows], truncation=(None, u))
+            body_censored = np.zeros(len(body_rows), dtype=bool)
+            assert exceedance is not None
+            q, _ = exceedance._predict_with_complement(rows_X, offset=offset)
+        else:
+            body_rows = np.arange(len(loss))
+            body_censored = is_tail | right
+            body = piece(
+                "body", config.body, body_rows, np.minimum(loss, u), censored=body_censored
             )
-        fit_binary(
-            X if active is None else frame.take_rows(active),
-            is_tail.astype(np.float64),
-            weights,
-            **options[1],
-        )
-        with _split_offsets(tail, input_tail):
-            fit_tail(
-                frame.take_rows(input_tail),
-                loss[rows_tail] - u,
-                None if weights is None else weights[rows_tail],
-                censored=right[rows_tail],
-                **options[2],
+            # q is the body's own survival at u, read at its fitted parameters on these rows.
+            theta = body._require_fitted().fit_state.retained_rows.fitted_parameters
+            q = np.exp(body.family.log_window_probability(np.full(len(theta), u), np.inf, theta))
+        tail = piece("tail", config.tail, tail_rows, loss[tail_rows] - u, censored=right[tail_rows])
+        pieces = {"body": (body_rows, body_censored), "tail": (tail_rows, right[tail_rows])}
+        if exceedance is not None:
+            pieces["exceedance"] = (np.arange(len(loss)), np.zeros(len(loss), dtype=bool))
+        observed = _kaplan_meier_share(loss, right, counts, u)
+        record = _Record.of(len(frame), positions, counts, pieces, observed, q)
+        lambdas_ = {
+            **{f"body.{k}": float(v) for k, v in body.smoothing_parameters_.items()},
+            **{f"tail.{k}": float(v) for k, v in tail.smoothing_parameters_.items()},
+            **lambdas_,
+        }
+        revisions = (_revision(body), _revision(tail), _revision(exceedance))
+        fitted_ = _Fitted(fit_method, body, tail, exceedance, revisions, lambdas_, record)
+        _advance(self, "fit", fitted_)
+        return self
+
+    def _current(self) -> _Fitted:
+        """The published fit, refused when a piece was refitted outside the splice."""
+        state = self._published()
+        pieces = (state.body, state.tail, state.exceedance)
+        for role, model, revision in zip(_PIECES, pieces, state.revisions, strict=True):
+            if _revision(model) != revision:
+                raise ValueError(
+                    f"The splice's {role} was refitted outside the splice, so its pieces no "
+                    "longer come from one fit; refit the splice with fit or fit_reml."
+                )
+        return state
+
+    def _offset_keys(self, state: _Fitted) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The accepted ``offsets`` keys, and those whose declarations need new-row values."""
+        accepted, required = [], []
+        declared = [("body", p) for p in state.body.predictors_]
+        declared += [("tail", p) for p in state.tail.predictors_]
+        if self.method == "split":
+            declared.append(("", self._config.exceedance_offset))
+        for role, predictor in declared:
+            key = f"{role}.{predictor.name}" if role else predictor.name
+            accepted.append(key)
+            if any(not isinstance(source, str) for source in sources_of(predictor)):
+                required.append(key)
+        return tuple(accepted), tuple(required)
+
+    def _law(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> tuple:
+        """Each row's predicted pieces: families, parameters, ``q``, the body mass, validity."""
+        supplied: Mapping[str, ArrayLike] = {} if offsets is None else offsets
+        if not isinstance(supplied, Mapping):
+            raise TypeError("offsets must be a mapping such as {'body.mean': values}")
+        state = self._current()
+        accepted, required = self._offset_keys(state)
+        unknown = [str(key) for key in supplied if key not in accepted]
+        missing = [key for key in required if key not in supplied]
+        if unknown or missing:
+            problem = (
+                f"offsets has keys this splice does not have: {', '.join(unknown)}"
+                if unknown
+                else f"offsets needs {', '.join(missing)}: its declared offset has array "
+                "sources, so new rows need their own values"
             )
-        split = _Split(uuid4(), u)
-        for role, model in (("body", body), ("exceedance", exceedance), ("tail", tail)):
-            setattr(model, "_split_splice_evidence", _FitEvidence(split, role, _revision(model)))
-        return body, exceedance, tail
-
-    @classmethod
-    def fit(cls, X: FrameLike, y: ArrayLike, **kwargs: Any) -> SplitSplice:
-        """Fit a split splice. See :meth:`fit_components` for the fit arguments."""
-        return cls(*cls.fit_components(X, y, **kwargs))
-
-    def _check_fits(self) -> None:
-        if _verify_split((self.body, self.exceedance, self.tail)) != self._split:
-            raise ValueError("the components have been refitted on a different split")
-
-    def _predict_components(self, X: FrameLike, offsets: _Offsets):
-        accepted = _Offsets.__optional_keys__
-        unknown = offsets.keys() - accepted
-        if unknown:
-            raise TypeError(
-                f"Unknown prediction offset keywords {', '.join(sorted(unknown))}. "
-                f"Accepted keywords are {', '.join(sorted(accepted))}."
-            )
-        self._check_fits()
-        body = self.body.predict_parameters(X, offsets=offsets.get("body_offsets")).to_numpy()
-        tail = self.tail.predict_parameters(X, offsets=offsets.get("tail_offsets")).to_numpy()
-        offset = offsets.get("exceedance_offset")
-        _aligned(as_eager_frame(X), offset, "exceedance_offset")
-        # the body's mass 1 - q at the row's own predictor: q can round to 1 above it
-        q, mass = self.exceedance._predict_with_complement(X, offset=offset)
-        family = self.body._require_fitted().family
-        tail_family = self.tail._require_fitted().family
+            raise ValueError(f"{problem}. Accepted keys are {', '.join(accepted)}.")
+        by_piece: dict[str, dict[str, ArrayLike]] = {"body": {}, "tail": {}}
+        for key, value in supplied.items():
+            role, _, name = key.partition(".")
+            if role in by_piece:
+                by_piece[role][name] = value
+        body = state.body.predict_parameters(X, offsets=by_piece["body"] or None).to_numpy()
+        tail = state.tail.predict_parameters(X, offsets=by_piece["tail"] or None).to_numpy()
+        family = state.body._require_fitted().family
+        tail_family = state.tail._require_fitted().family
         assert isinstance(family, GammaLS | LogNormalLS) and isinstance(
             tail_family, GeneralizedParetoLSS
         )
-        valid = (q >= 0.0) & (q <= 1.0) & np.all(np.isfinite(body) & np.isfinite(tail), axis=1)
+        finite = np.all(np.isfinite(body) & np.isfinite(tail), axis=1)
+        if state.exceedance is not None:
+            declaration = self._config.exceedance_offset
+            offset = None
+            if declaration.offset is not None or "exceedance" in supplied:
+                replacement = (
+                    {"exceedance": supplied["exceedance"]} if "exceedance" in supplied else None
+                )
+                offset = prediction_offsets((declaration,), as_eager_frame(X), replacement)[
+                    "exceedance"
+                ]
+            # the body's mass 1 - q at the row's own predictor: q can round to 1 above it
+            q, mass = state.exceedance._predict_with_complement(X, offset=offset)
+        else:
+            # The layer method's q is the body's own survival at u, and its mass F_body(u).
+            q, mass = np.full(len(body), np.nan), np.full(len(body), np.nan)
+            u = np.full(int(finite.sum()), self.threshold)
+            q[finite] = np.exp(family.log_window_probability(u, np.inf, body[finite]))
+            mass[finite] = np.exp(family.log_window_probability(np.zeros(len(u)), u, body[finite]))
+        valid = (q >= 0.0) & (q <= 1.0) & finite
         return family, tail_family, body, tail, q, mass, valid
 
     def _probability(
-        self, X: FrameLike, y: ArrayLike, survival: bool, offsets: _Offsets
+        self, X: FrameLike, y: ArrayLike, survival: bool, offsets: Mapping | None
     ) -> NDArray:
         y = _row_values(X, y, "y")
-        return _window_probability(
-            self.threshold, y, survival, self._predict_components(X, offsets)
-        )
+        return _window_probability(self.threshold, y, survival, self._law(X, offsets))
 
-    def predict_cdf(self, X: FrameLike, y: ArrayLike, **offsets: Unpack[_Offsets]) -> NDArray:
-        """Return P(Y <= y) per row for a scalar or row-aligned y."""
+    def predict_cdf(
+        self, X: FrameLike, y: ArrayLike, *, offsets: Mapping[str, ArrayLike] | None = None
+    ) -> NDArray:
+        """Return ``P(Y <= y)`` per row for a scalar or row-aligned ``y``."""
         return self._probability(X, y, False, offsets)
 
-    def predict_survival(self, X: FrameLike, y: ArrayLike, **offsets: Unpack[_Offsets]) -> NDArray:
-        """Return P(Y > y) per row, including probabilities below CDF precision."""
+    def predict_survival(
+        self, X: FrameLike, y: ArrayLike, *, offsets: Mapping[str, ArrayLike] | None = None
+    ) -> NDArray:
+        """Return ``P(Y > y)`` per row, including probabilities below CDF precision.
+
+        Above ``threshold`` it is ``q (1 - G(y - u))``, read from the tail's own survival,
+        never from ``1 - predict_cdf``.
+        """
         return self._probability(X, y, True, offsets)
 
-    def predict_quantile(self, X: FrameLike, p: ArrayLike, **offsets: Unpack[_Offsets]) -> NDArray:
-        """Return each row's p-quantile for probabilities strictly inside (0, 1)."""
+    def predict_quantile(
+        self, X: FrameLike, p: ArrayLike, *, offsets: Mapping[str, ArrayLike] | None = None
+    ) -> NDArray:
+        """Return each row's ``p``-quantile for probabilities strictly inside (0, 1)."""
         p = _row_values(X, p, "p")
         if np.any(~((p > 0.0) & (p < 1.0))):
             raise ValueError("quantile probabilities must lie strictly inside (0, 1)")
-        family, _, body, tail, q, cut, valid = self._predict_components(X, offsets)
+        family, _, body, tail, q, cut, valid = self._law(X, offsets)
         u = self.threshold
         out = np.full(len(q), np.nan)
         out[valid & (p == cut)] = u
@@ -613,9 +1328,9 @@ class SplitSplice:
             out[above] = u + scale * (distance * special.exprel(shape * distance))
         return out
 
-    def predict(self, X: FrameLike, **offsets: Unpack[_Offsets]) -> NDArray:
-        """Return each row's mean loss on the original scale."""
-        family, _, body, tail, q, mass, valid = self._predict_components(X, offsets)
+    def predict(self, X: FrameLike, *, offsets: Mapping[str, ArrayLike] | None = None) -> NDArray:
+        """Return each row's mean severity on the original scale."""
+        family, _, body, tail, q, mass, valid = self._law(X, offsets)
         u = self.threshold
         out = np.full(len(q), np.nan)
         out[valid] = q[valid] * u
@@ -633,14 +1348,23 @@ class SplitSplice:
         return out
 
     def predict_layer(
-        self, X: FrameLike, attachment: ArrayLike, limit: ArrayLike, **offsets: Unpack[_Offsets]
+        self,
+        X: FrameLike,
+        attachment: ArrayLike,
+        limit: ArrayLike,
+        *,
+        offsets: Mapping[str, ArrayLike] | None = None,
     ) -> NDArray:
-        """Return E[min(max(Y - attachment, 0), limit)] for each row."""
+        """Return each row's layer loss cost ``E[min(max(Y - attachment, 0), limit)]``.
+
+        A layer straddling ``threshold`` is the body's part below it plus the tail's part
+        above it.
+        """
         a = _row_values(X, attachment, "attachment")
         w = _row_values(X, limit, "limit")
         if np.any(~np.isfinite(a) | ~np.isfinite(w) | (w < 0.0)):
             raise ValueError("attachment and limit must be finite and limit nonnegative")
-        family, tail_family, body, tail, q, mass, valid = self._predict_components(X, offsets)
+        family, tail_family, body, tail, q, mass, valid = self._law(X, offsets)
         u = self.threshold
         # Keep widths explicitly: a small layer can have a+limit rounded to a.
         certain = np.minimum(np.maximum(-a, 0.0), w)
@@ -661,18 +1385,21 @@ class SplitSplice:
             )
         return np.minimum(out, w)
 
-    def predict_pdf(self, X: FrameLike, y: ArrayLike, **offsets: Unpack[_Offsets]) -> NDArray:
+    def predict_pdf(
+        self, X: FrameLike, y: ArrayLike, *, offsets: Mapping[str, ArrayLike] | None = None
+    ) -> NDArray:
         """Return each row's spliced probability density at ``y``.
 
         Evaluates ``(1 - q) f_body(y) / F_body(u)`` for ``0 < y <= u`` and
         ``q g(y - u)`` for ``y > u``, where ``u`` is ``threshold`` and ``q`` is
-        the row's exceedance probability. A loss equal to ``u`` belongs to the
-        body, so the density at ``u`` is the body's left limit and the spliced
-        density is left-continuous at the step. Amounts at or below 0 or
-        infinite return ``0.0``; rows with an invalid component prediction
-        return ``NaN``. Experimental: its name, arguments and return layout may
-        change in a minor release without a deprecation period; its numbers are
-        tested like the rest of superglm.
+        the row's exceedance probability; in the layer method the first is the
+        body's own ``f_body(y)``. A loss equal to ``u`` belongs to the body, so
+        the density at ``u`` is the body's left limit and the spliced density
+        is left-continuous at the step. Amounts at or below 0 or infinite
+        return ``0.0``; rows with an invalid piece prediction return ``NaN``.
+        Experimental: its name, arguments and return layout may change in a
+        minor release without a deprecation period; its numbers are tested
+        like the rest of superglm.
 
         Parameters
         ----------
@@ -680,9 +1407,9 @@ class SplitSplice:
             Rows to evaluate.
         y : float or array-like of shape (n_rows,)
             Unit-free loss amount(s).
-        **offsets
-            Optional prediction offsets: ``body_offsets``,
-            ``exceedance_offset``, ``tail_offsets``.
+        offsets : mapping, optional
+            New-row values for array offsets, keyed ``"body.<parameter>"``,
+            ``"tail.<parameter>"`` or ``"exceedance"``.
 
         Returns
         -------
@@ -694,16 +1421,15 @@ class SplitSplice:
         ValueError
             If ``y`` contains missing (``NaN``) values, has the wrong length,
             cannot be evaluated in float64 at an in-support amount (naming the
-            rows), or if a component was refitted on a different split.
-        TypeError
-            If an unknown offset keyword is supplied.
+            rows), if an ``offsets`` key is unknown or missing, or if a piece
+            was refitted outside the splice.
         """
         warn_experimental("predict_pdf")
         y = _row_values(X, y, "y")
-        return self._density(y, y > self.threshold, self._predict_components(X, offsets))
+        return self._density(y, y > self.threshold, self._law(X, offsets))
 
     def predict_mean_excess(
-        self, X: FrameLike, v: ArrayLike, **offsets: Unpack[_Offsets]
+        self, X: FrameLike, v: ArrayLike, *, offsets: Mapping[str, ArrayLike] | None = None
     ) -> NDArray:
         """Return each row's expected excess ``E[Y - v | Y > v]`` at ``v``.
 
@@ -711,7 +1437,7 @@ class SplitSplice:
         exact linear form ``(scale + shape * (v - u)) / (1 - shape)``. Below
         ``u``, combines the truncated body layer and the tail contribution over
         the spliced survival ``P(Y > v)``; for ``v < 0``, returns
-        ``predict(X) - v``. Rows with an invalid component prediction return
+        ``predict(X) - v``. Rows with an invalid piece prediction return
         ``NaN``. Experimental: its name, arguments and return layout may change
         in a minor release without a deprecation period; its numbers are tested
         like the rest of superglm.
@@ -722,9 +1448,9 @@ class SplitSplice:
             Rows to evaluate.
         v : float or array-like of shape (n_rows,)
             Finite unit-free threshold amount(s).
-        **offsets
-            Optional prediction offsets: ``body_offsets``,
-            ``exceedance_offset``, ``tail_offsets``.
+        offsets : mapping, optional
+            New-row values for array offsets, keyed ``"body.<parameter>"``,
+            ``"tail.<parameter>"`` or ``"exceedance"``.
 
         Returns
         -------
@@ -735,13 +1461,81 @@ class SplitSplice:
         ------
         ValueError
             If ``v`` contains missing (``NaN``) or infinite values, has the
-            wrong length, or if a component was refitted on a different split.
-        TypeError
-            If an unknown offset keyword is supplied.
+            wrong length, if an ``offsets`` key is unknown or missing, or if a
+            piece was refitted outside the splice.
         """
         warn_experimental("predict_mean_excess")
         v = finite_amounts(_row_values(X, v, "v"), "predict_mean_excess")
-        return self._mean_excess(v, self._predict_components(X, offsets))
+        return self._mean_excess(v, self._law(X, offsets))
+
+    def summary(self, *, X_train: FrameLike | None = None) -> SpliceSummary:
+        """Report the fit: a header for the whole splice, then each piece's own summary.
+
+        The header gives the threshold, the method and, for each piece, its fit method,
+        convergence, rows, censored rows, claims (the counts summed) and terms, with
+        "intercept only" for a piece fitted without any. Beside the observed share of
+        claims above the threshold in the training rows, a count-weighted Kaplan-Meier
+        (1958) estimate that keeps a claim censored at a limit below the threshold at
+        risk up to its limit, it sets the count-weighted mean of the fitted ``q`` over
+        the same rows. In the layer method ``q`` comes from the body, so a gap between
+        the two beyond sampling noise says the body's mass above the threshold is off.
+
+        Each piece's table is its own ``summary()``. The body's and the tail's read their
+        training rows; a splice restored by pickle or joblib carries none, so it needs
+        ``X_train=``, the frame the splice was fitted on.
+
+        Returns
+        -------
+        SpliceSummary
+            The header fields, the per-piece table ``pieces`` and the piece summaries
+            ``tables``; printing it shows all of them.
+        """
+        state = self._current()
+        record = state.record
+        frame = None if X_train is None else as_eager_frame(X_train)
+        if frame is not None and len(frame) != record.n_rows:
+            raise ValueError(
+                f"X_train has {len(frame)} rows, and the splice was fitted on {record.n_rows}. "
+                "Pass the frame the splice was fitted on."
+            )
+        if frame is None and state.body._training_frame is None:
+            raise RuntimeError(
+                "This splice carries no training rows, as a splice restored by pickle or "
+                "joblib never does. Pass X_train=, the frame the splice was fitted on."
+            )
+        models = {"body": state.body, "tail": state.tail, "exceedance": state.exceedance}
+        tables: dict[str, Any] = {
+            role: models[role].summary(
+                X_train=None if frame is None else frame.take_rows(record.piece_rows(role))
+            )
+            for role in ("body", "tail")
+        }
+        if state.exceedance is not None:
+            tables["exceedance"] = state.exceedance.summary()
+        pieces = pd.DataFrame(
+            [
+                {
+                    "fit": state.fit_method,
+                    "converged": _converged(models[role]),
+                    "rows": rows,
+                    "censored rows": censored,
+                    "claims": claims,
+                    "terms": _terms_text(models[role]),
+                }
+                for role, (rows, censored, claims) in record.counts.items()
+            ],
+            index=pd.Index(list(record.counts), name="piece"),
+        )
+        family = type(state.body.family).__name__
+        return SpliceSummary(
+            f"Splice({family}, {type(state.tail.family).__name__}, {self.method})",
+            self.threshold,
+            self.method,
+            record.observed_share,
+            record.fitted_share,
+            pieces,
+            tables,
+        )
 
     def distribution_curve(
         self,
@@ -750,7 +1544,7 @@ class SplitSplice:
         kind: str = "density",
         y: ArrayLike | None = None,
         n_points: int = 200,
-        **offsets: Unpack[_Offsets],
+        offsets: Mapping[str, ArrayLike] | None = None,
     ) -> DistributionCurve:
         """Return one row's spliced law on a grid split at the threshold.
 
@@ -780,25 +1574,25 @@ class SplitSplice:
             Target grid size when ``y`` is ``None`` (at least 2; each piece
             receives at least 2 points, so ``n_points`` of 2 or 3 returns 4
             points).
-        **offsets
-            Optional prediction offsets: ``body_offsets``,
-            ``exceedance_offset``, ``tail_offsets``.
+        offsets : mapping, optional
+            New-row values for array offsets, keyed ``"body.<parameter>"``,
+            ``"tail.<parameter>"`` or ``"exceedance"``.
 
         Returns
         -------
         DistributionCurve
             Frozen curve payload with ``parameters`` keyed ``body_<name>``,
-            ``"exceedance"``, and ``tail_<name>``.
+            ``"exceedance"`` (the row's ``q``), and ``tail_<name>``, and a
+            family label ``"Splice(<body>, <tail>, <method>)"``.
 
         Raises
         ------
         ValueError
             If ``row`` does not have length 1, ``kind`` is unknown,
             ``n_points < 2`` (when ``y`` is ``None``), ``y`` is not a 1-D
-            strictly increasing finite array of at least two amounts, or a
-            component was refitted on a different split.
-        TypeError
-            If an unknown offset keyword is supplied.
+            strictly increasing finite array of at least two amounts, an
+            ``offsets`` key is unknown or missing, or a piece was refitted
+            outside the splice.
         """
         warn_experimental("distribution_curve")
         return self._curve(row, kind, y, n_points, offsets, "distribution_curve")
@@ -811,7 +1605,7 @@ class SplitSplice:
         engine: str = "matplotlib",
         y: ArrayLike | None = None,
         n_points: int = 200,
-        **offsets: Unpack[_Offsets],
+        offsets: Mapping[str, ArrayLike] | None = None,
     ) -> Any:
         """Draw one row's spliced density, survival or mean excess curve.
 
@@ -835,9 +1629,9 @@ class SplitSplice:
             Explicit grid of at least two finite, strictly increasing amounts.
         n_points : int, default=200
             Target grid size when ``y`` is ``None`` (at least 2).
-        **offsets
-            Optional prediction offsets: ``body_offsets``,
-            ``exceedance_offset``, ``tail_offsets``.
+        offsets : mapping, optional
+            New-row values for array offsets, keyed ``"body.<parameter>"``,
+            ``"tail.<parameter>"`` or ``"exceedance"``.
 
         Returns
         -------
@@ -848,10 +1642,8 @@ class SplitSplice:
         ------
         ValueError
             If ``row`` does not have length 1, ``kind`` or ``engine`` is
-            unknown, ``y`` / ``n_points`` is invalid, or a component was
-            refitted on a different split.
-        TypeError
-            If an unknown offset keyword is supplied.
+            unknown, ``y`` / ``n_points`` is invalid, an ``offsets`` key is
+            unknown or missing, or a piece was refitted outside the splice.
         """
         warn_experimental("plot_distribution")
         curve = self._curve(row, kind, y, n_points, offsets, "plot_distribution")
@@ -867,9 +1659,13 @@ class SplitSplice:
         if np.any(below):
             rows = np.flatnonzero(below)
             log_f = row_log_density(family, y[rows], body[rows], positions=rows)
-            log_body = log_f - _log_window(family, 0.0, u, body[rows])
-            with np.errstate(over="ignore"):
-                out[rows] = mass[rows] * np.exp(log_body)
+            if self.method == "layer":
+                # 1 - q is F_body(u) itself, so the body side is the body's own density.
+                out[rows] = np.exp(log_f)
+            else:
+                log_body = log_f - _log_window(family, 0.0, u, body[rows])
+                with np.errstate(over="ignore"):
+                    out[rows] = mass[rows] * np.exp(log_body)
         above = valid & in_tail & np.isfinite(y)
         if np.any(above):
             rows = np.flatnonzero(above)
@@ -908,11 +1704,11 @@ class SplitSplice:
         kind: str,
         y: ArrayLike | None,
         n_points: int,
-        offsets: _Offsets,
+        offsets: Mapping[str, ArrayLike] | None,
         caller: str,
     ) -> DistributionCurve:
         grid = check_curve_request(len(as_eager_frame(row)), kind, y, n_points, caller)
-        law = self._predict_components(row, offsets)
+        law = self._law(row, offsets)
         family, tail_family, body, tail, q, mass, valid = law
         u = self.threshold
         empty = np.empty(0)
@@ -940,15 +1736,16 @@ class SplitSplice:
             values = _window_probability(u, points, True, rows)
         else:
             values = self._mean_excess(points, rows)
+        state = self._current()
         parameters = {
             **{
                 f"body_{name}": float(value)
-                for name, value in zip(self.body.parameter_names_, body[0])
+                for name, value in zip(state.body.parameter_names_, body[0])
             },
             "exceedance": float(q[0]),
             **{
                 f"tail_{name}": float(value)
-                for name, value in zip(self.tail.parameter_names_, tail[0])
+                for name, value in zip(state.tail.parameter_names_, tail[0])
             },
         }
         return DistributionCurve(
@@ -957,8 +1754,10 @@ class SplitSplice:
             values=values,
             piece=("body",) * len(body_grid) + ("tail",) * len(tail_grid),
             threshold=u,
-            mean=float(self.predict(row, **offsets)[0]),
-            family=f"SplitSplice({type(family).__name__}, {type(tail_family).__name__})",
+            mean=float(self.predict(row, offsets=offsets)[0]),
+            family=(
+                f"Splice({type(family).__name__}, {type(tail_family).__name__}, {self.method})"
+            ),
             parameters=parameters,
             amount_scale="log" if kind == "survival" else "linear",
         )

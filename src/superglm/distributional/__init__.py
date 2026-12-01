@@ -35,7 +35,7 @@ _EXPORTS = {
         "TwoPieceNormalLSS",
     ),
     "Predictor": ("superglm.distributional.predictor", "Predictor"),
-    "SplitSplice": ("superglm.distributional.splice", "SplitSplice"),
+    "Splice": ("superglm.distributional.splice", "Splice"),
     "SuperLSSTrainingTelemetry": (
         "superglm.distributional.api",
         "SuperLSSTrainingTelemetry",

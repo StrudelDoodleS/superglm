@@ -149,12 +149,13 @@ nitpick_ignore_regex = [
     # Private row records behind ``ModelSummary``; private by design, so they
     # get no page and no cross-reference target.
     ("py:class", r"_(CoefRow|BasisDetailRow)"),
-    # SplitSplice's component tuple and prediction offsets are internal types.
-    ("py:class", r"superglm\.distributional\.splice\.(_Components|_Offsets)"),
     # The repairers' annotations name the certificate unqualified as well.
     ("py:class", r"ShapeConstraintCertificate"),
     # Display helper for summary levels; not exported, so no page.
     ("py:class", r"SummaryLevelDisplay"),
+    # ``Splice.summary``'s return record. Like ``SuperLSS.summary``'s table it
+    # is not exported, so it has no page.
+    ("py:class", r"superglm\.distributional\.splice\.SpliceSummary"),
     # Private declared-family bases shown by inheritance on LomaxLSS and
     # LogLogisticLSS. These implementation classes have no reference pages.
     (

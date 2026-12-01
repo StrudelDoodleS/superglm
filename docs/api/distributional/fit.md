@@ -41,24 +41,209 @@ syntax.
    superglm.FitDiagnosticReport
 ```
 
-## SplitSplice
+## Splice
 
-{py:class}`~superglm.SplitSplice` fits a truncated body (`GammaLS` or
-`LogNormalLS`), a binomial exceedance model, and a generalized Pareto tail at
-one fixed loss threshold. Alongside `predict`, `predict_cdf`,
-`predict_survival`, `predict_quantile` and `predict_layer`, it shares the
-experimental per-row law methods (`predict_pdf`, `predict_mean_excess`,
-`distribution_curve` and `plot_distribution`) with `SuperLSS`. See the
-[distributional model guide](../../how-to/fit-a-distributional-model.md#seeing-the-fitted-law-of-one-row)
-for a fitting, threshold-selection and prediction example.
+{py:class}`~superglm.Splice` models claim severity with large losses as one
+distribution joined at a fixed **threshold** $u$: a **body** family (`GammaLS`
+or `LogNormalLS`) for claims up to $u$, and a generalised Pareto distribution
+(`GeneralizedParetoLSS`) **tail** for the excesses $Y - u$ above $u$. Configure
+the splice in the constructor — or through
+{py:meth}`~superglm.Splice.from_models` for full piece-level control — then
+call {py:meth}`~superglm.Splice.fit_reml` (automatic smoothing selection by
+restricted maximum likelihood, REML) or {py:meth}`~superglm.Splice.fit` (fixed
+smoothing).
+
+Two fitting methods are available through `method=`:
+
+- `"split"` (default): fits an **upper-truncated** body on claims at or below
+  $u$ (conditioning its density on $Y \le u$), a binomial GLM for the
+  **exceedance probability** $q(x) = P(Y > u \mid x)$ directly from all rows,
+  and the tail on excesses above $u$. Censored policy limits must be at or above
+  $u$.
+- `"layer"`: caps claims at $u$ (**right-censoring** claims above $u$ at $u$, so
+  they contribute only the probability of exceeding $u$) to fit the body on all
+  rows, fits the tail on excesses above $u$, and reads
+  $q(x) = 1 - F_{\text{body}}(u \mid x)$ from the body's own cumulative
+  distribution function (CDF) at $u$. Accepts censored policy limits below $u$
+  as well as at or above $u$.
+
+See [Large-loss model: body plus tail](../../how-to/fit-a-distributional-model.md#large-loss-model-body-plus-tail)
+for guidance on choosing between the two methods and worked examples.
 
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
    :nosignatures:
 
-   superglm.SplitSplice
+   superglm.Splice
 ```
+
+```{eval-rst}
+.. autosummary::
+   :nosignatures:
+
+   ~superglm.Splice.from_models
+   ~superglm.Splice.fit
+   ~superglm.Splice.fit_reml
+   ~superglm.Splice.summary
+   ~superglm.Splice.predict
+   ~superglm.Splice.predict_cdf
+   ~superglm.Splice.predict_survival
+   ~superglm.Splice.predict_quantile
+   ~superglm.Splice.predict_layer
+   ~superglm.Splice.predict_pdf
+   ~superglm.Splice.predict_mean_excess
+   ~superglm.Splice.distribution_curve
+   ~superglm.Splice.plot_distribution
+```
+
+### Configuration and `from_models`
+
+| Argument | Role |
+| --- | --- |
+| `body` *(positional-only)* | Body family instance: `GammaLS` or `LogNormalLS`. |
+| `*predictors` | Optional positional parameter declarations built from the `body` or `tail` family instance (for example `body.scale(cat("Region"))` or `tail.scale(s("VehPower", k=5))`). Each declaration replaces that parameter's default terms and offset completely. Pass `tail=tail` whenever overriding a tail parameter; declarations from a third family instance or duplicates for one parameter are refused. |
+| `threshold` | Required finite positive loss threshold $u$. |
+| `terms` | Sequence of term inputs applied by default to each piece's main parameter: the body's first parameter (`mean`, or `location` in location-form `LogNormalLS`), the tail's `scale`, and (in the split method) the exceedance GLM. All other parameters are intercept-only unless overridden. |
+| `method` | `"split"` (default) or `"layer"`. |
+| `tail` | Optional `GeneralizedParetoLSS` instance (defaults to `GeneralizedParetoLSS()`). |
+| `exceedance_terms` | Split method only. Term sequence for the binomial exceedance GLM (defaults to `terms`). Refused when `method="layer"`. |
+| `exceedance_offset` | Split method only. Fixed known addition (offset) on the exceedance linear predictor's link scale, given as a column name in `X` or a row-aligned numeric array. Refused when `method="layer"`. |
+| `discrete`, `n_bins`, `separation` | Shared engine settings forwarded to every piece (`discrete=False`, `n_bins=256`, `separation="warn"`). |
+
+For piece-specific options not exposed on the main constructor — such as binning
+continuous predictors (`discrete=True`) on only one piece or setting a fixed
+`spline_penalty` on the exceedance GLM — use
+{py:meth}`~superglm.Splice.from_models` (below, `s(...)` defines a smooth spline
+and `cat(...)` a categorical factor). The exceedance model is named nowhere in
+`lambdas=`, so `fit` keeps its `spline_penalty=0.5`:
+
+```python
+import superglm as sg
+from superglm import cat, s
+
+body = sg.LogNormalLS()
+tail = sg.GeneralizedParetoLSS()
+
+splice = sg.Splice.from_models(
+    body=sg.SuperLSS(
+        body,
+        body.mean(s("DrivAge", k=8), cat("Region")),
+        body.scale(),
+        discrete=True,
+        n_bins=64,
+    ),
+    tail=sg.SuperLSS(
+        tail,
+        tail.scale(s("VehPower", k=5)),
+        tail.shape(),
+    ),
+    exceedance=sg.SuperGLM(
+        family="binomial",
+        terms=[s("DrivAge", k=8), cat("Region")],
+        spline_penalty=0.5,
+    ),
+    threshold=25_000,
+    method="split",
+).fit(
+    claims,
+    claims["paid"],
+    lambdas={"body.mean:DrivAge#wiggle": 3.0, "tail.scale:VehPower#wiggle": 10.0},
+)
+```
+
+`from_models` takes keyword-only `body`, `tail`, `threshold`, `method`
+(default `"split"`), `exceedance` and `exceedance_offset`. The split method
+needs `exceedance=`, a binomial `SuperGLM`, and the layer method refuses one. It
+copies the supplied models, sets `weight_semantics="frequency"` on the copies,
+and never fits or modifies the caller's objects; a fitted model passed in is
+read as configuration and refitted.
+
+### Fitting, fitted state, and saving
+
+- {py:meth}`~superglm.Splice.fit_reml` (`X, y, sample_weight=None, *, censored=None, lambdas=None, reml_tol=None, max_reml_iter=None`)
+  fits each piece with automatic REML smoothing selection and returns `self`.
+- {py:meth}`~superglm.Splice.fit` (`X, y, sample_weight=None, *, censored=None, lambdas=None`)
+  fits each piece at fixed smoothing parameters and returns `self`.
+
+Both methods share the same data contract:
+
+- **`sample_weight`:** non-negative integer **frequency weights** (replication
+  counts). Non-integer weights are refused; zero-weight rows are dropped before
+  response checks.
+- **`censored`:** boolean flag per row (`True` where `y` records a
+  right-censored policy limit, `False` for complete claims). Limits below
+  `threshold` are accepted in the layer method and refused in the split method.
+- **`lambdas`:** optional flat mapping of piece-qualified smoothing-parameter
+  names (`"body.<name>"`, `"tail.<name>"`, `"exceedance.<term>"`, such as
+  `"body.mean:DrivAge#wiggle"`). `fit` holds them fixed and needs every
+  strength of the body and the tail named; `fit_reml` reads them as starting
+  values and still chooses every strength. A name that its piece does not have
+  is refused.
+
+After fitting, `body_` holds the fitted body `SuperLSS`, `tail_` holds the
+fitted tail `SuperLSS`, `exceedance_` holds the fitted binomial `SuperGLM` in
+the split method (or `None` in the layer method), and `lambdas_` reports the
+fitted smoothing parameters under the same piece-qualified keys accepted by
+`lambdas=`. Warnings raised by any piece pass through unchanged.
+
+Calling any prediction, summary, curve, or plot method before fitting raises an
+error pointing to `fit` or `fit_reml`. If `body_`, `tail_`, or `exceedance_` is
+refitted directly outside the splice, subsequent calls on the splice raise
+`ValueError` naming that piece and asking you to refit the splice.
+
+Save and restore a `Splice` with `joblib.dump` and `joblib.load` (or `pickle`
+and `copy.deepcopy`). Both fitted and unfitted splices round-trip their method,
+threshold, pieces, and refit guard; as with `SuperLSS`, the training data frame
+is not stored, so `summary()` on a restored splice needs `X_train=`.
+
+### Predictions, summaries, and row-law inspection
+
+Every prediction, curve, and plot method takes `X` (or a single-row frame
+`row`) first and accepts `offsets=` for array-backed offsets declared at
+construction, keyed `"body.<param>"`, `"tail.<param>"`, or `"exceedance"`.
+Column-name offsets resolve from `X` automatically; missing or unknown offset
+keys raise an error listing the accepted keys.
+
+- {py:meth}`~superglm.Splice.predict`: conditional mean severity $E[Y \mid x]$
+  per row.
+- {py:meth}`~superglm.Splice.predict_cdf`: cumulative probability
+  $P(Y \le y \mid x)$ per row.
+- {py:meth}`~superglm.Splice.predict_survival`: survival probability
+  $P(Y > y \mid x)$ per row, evaluated directly in the tail so far-tail
+  probabilities remain accurate without subtraction error.
+- {py:meth}`~superglm.Splice.predict_quantile`: $p$-quantile per row for
+  $0 < p < 1$.
+- {py:meth}`~superglm.Splice.predict_layer`: expected **layer loss cost**
+  $E[\min(\max(Y - \text{attachment}, 0), \text{limit}) \mid x]$ per row for
+  any layer below, above, or straddling `threshold`, in either method.
+- {py:meth}`~superglm.Splice.summary`: returns a `SpliceSummary` with a header
+  (threshold, method, the observed share above `threshold` beside the fitted
+  mean of $q$, and for each piece its fit method, convergence, rows, censored
+  rows, claims and terms, "intercept only" for a piece fitted without any)
+  followed by each piece's own summary.
+
+Alongside those core methods, `Splice` provides four experimental per-row law
+methods matching `SuperLSS`:
+
+- {py:meth}`~superglm.Splice.predict_pdf`: spliced probability density at `y`
+  (left-continuous at `threshold`, with a step where body and tail meet).
+- {py:meth}`~superglm.Splice.predict_mean_excess`: expected excess
+  $E[Y - v \mid Y > v]$ at `v`.
+- {py:meth}`~superglm.Splice.distribution_curve`: single-row `"density"`,
+  `"survival"`, or `"mean_excess"` curve payload. When the grid spans
+  `threshold`, `threshold` appears twice (body left limit and tail right
+  limit), with parameters keyed `body_<name>`, `tail_<name>`, and `exceedance`,
+  and family label `Splice(<BodyFamily>, <TailFamily>, <method>)`.
+- {py:meth}`~superglm.Splice.plot_distribution`: draws that single-row curve in
+  Matplotlib or Plotly, colouring body and tail separately and marking the
+  threshold.
+
+These four row-law methods are experimental: their names, arguments, and return
+layouts may change in a minor release without a deprecation period, while their
+numbers are held to the same tests as the rest of `superglm`. The first call in
+a session emits one {py:class}`~superglm.ExperimentalWarning`, silenced with
+the standard warnings filter.
 
 ## Choosing a tail threshold
 
@@ -71,7 +256,7 @@ the claims with {py:func}`~superglm.mean_excess` and
 {py:func}`~superglm.plot_threshold_stability`. Both accept frequency counts;
 `threshold_stability` also reads right-censored claims settled at a policy
 limit and can refit a user-supplied `GeneralizedParetoLSS` tail with covariate
-terms, whereas `mean_excess` reads complete claims only. See
+terms, or the tail of a {py:class}`~superglm.Splice`, whereas `mean_excess` reads complete claims only. See
 [Choosing a tail threshold](../../how-to/fit-a-distributional-model.md#choosing-a-tail-threshold)
 for how to read both plots, their band assumptions and their limits.
 
