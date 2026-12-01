@@ -1140,6 +1140,9 @@ def cross_validate(
     not_built_in = {
         name for name, scorer in scorers.items() if scorer is not folds.scorers.get(name)
     }
+    # A fold whose estimator reaches no caller (none returned, every scorer built in) is
+    # fitted for its scores alone: its fit names no kept near-copy (``reml_finalize``).
+    scored_only = not return_estimators and not not_built_in
 
     n_failed = 0
     # (fold, score) pairs whose score was refused: they read ``error_score`` and leave the means.
@@ -1169,6 +1172,8 @@ def cross_validate(
             fold_unpriced = None
             # Clone and fit
             est = folds.estimator(level_bindings, rows=train_idx)
+            if scored_only:
+                est._scored_only = True
             t0 = time.perf_counter()
             fit_fn = getattr(est, fit_mode)
             fold_kwargs = {**folds.fold_fit_kwargs, **fit_kwargs}

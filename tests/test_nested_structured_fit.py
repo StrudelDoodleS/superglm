@@ -59,6 +59,7 @@ Where the tolerances come from.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 import warnings
@@ -81,6 +82,8 @@ from superglm import (
     SuperGLM,
     Tweedie,
     WeakIdentificationWarning,
+    cross_validate,
+    families,
 )
 from superglm.inference.covariance import (
     StructuredCovarianceAccessor,
@@ -1377,6 +1380,10 @@ def test_a_kept_near_copy_is_named_and_moves_no_number(monkeypatch) -> None:
     assert kept.diagnostics()["_model"]["weakly_identified"] == NEAR_COPY_NAMES
     assert kept._linear_system_state.profiled_factor.weakly_identified_slopes == ()
     assert kept._reml_profile["reml_weakly_identified"] == ()
+    # the read border keeps its fields and its two inverses, never the reader's eigenbasis
+    border = kept._linear_system_state.profiled_factor.augmented_factor._border
+    held = set(vars(border)) - {field.name for field in dataclasses.fields(border)}
+    assert held <= {"inverse", "inverse_data"}, held
     for noise_scale in (4e-6, 1e-5):
         assert _copies_fit(noise_scale)[1] == ["x[0]", "z[0]"]
     assert near_copy_fit(1e-6)[1] is None
@@ -1459,3 +1466,113 @@ def test_a_factor_smooth_border_names_a_kept_near_copy() -> None:
     assert names == ["x[0]", "z[0]"]
     assert model._linear_system_state.profiled_factor.weakly_identified_slopes == ()
     assert model._reml_profile["reml_weakly_identified"] == ()
+
+
+@cache
+def small_copies_book():
+    """``z = x + 4e-6 noise`` beside ``x`` and a 16-level random effect, 1,800 rows.
+
+    Returns the frame, a Gaussian response and an NB2 count response.  Every fit below
+    keeps the direction ``x - z`` inside the band: about 13 times the rank cut on a
+    three-fold training split, 8.8 times on the NB2 fit.
+    """
+    rng = np.random.default_rng(42)
+    n = 1800
+    region = rng.integers(16, size=n)
+    x, noise = rng.normal(size=(2, n))
+    mu = np.exp(0.5 + 0.2 * x + rng.normal(0, 0.45, size=16)[region])
+    frame = pd.DataFrame({"x": x, "z": x + 4e-6 * noise, "region": region.astype(str)})
+    counts = rng.negative_binomial(2.5, 2.5 / (2.5 + mu)).astype(float)
+    return frame, np.log(mu) + rng.normal(0, 0.4, n), counts
+
+
+def _small_copies_model(family, policy) -> SuperGLM:
+    features = {"x": Numeric(), "z": Numeric(), "region": RandomEffect(lambda_policy=policy)}
+    return SuperGLM(
+        family=family, features=features, direct_solve="structured", selection_penalty=0
+    )
+
+
+def _weak_names(caught) -> list[list[str] | None]:
+    """The names each ``WeakIdentificationWarning`` among ``caught`` gives, in order."""
+    return [
+        _warned_names([record])
+        for record in caught
+        if issubclass(record.category, WeakIdentificationWarning)
+    ]
+
+
+def _counted_reads(monkeypatch) -> list[int]:
+    """One entry per eigendecomposition the kept-side reader makes; a renamed reader reads none."""
+    reads: list[int] = []
+    spectrum = getattr(BorderFactor, "near_cut_spectrum", None)
+    monkeypatch.setattr(
+        BorderFactor,
+        "near_cut_spectrum",
+        lambda self: reads.append(1) or spectrum(self),
+        raising=False,
+    )
+    return reads
+
+
+def test_a_score_only_cross_validation_reads_no_kept_near_copy(monkeypatch) -> None:
+    """#749: a fold ``cross_validate`` scores and drops names nothing, and scores the same.
+
+    No estimator reaches the caller and every scorer is built in, so the kept side is
+    read on no fold: with ``WeakIdentificationWarning`` raised as an error the three
+    deviances are those of a run returning its estimators, which carry the names.  Read
+    there, each fold warned, and the error scored every fold NaN.  Mutation: the fold
+    clone without ``_scored_only``.
+    """
+    from sklearn.model_selection import KFold
+
+    frame, y, _ = small_copies_book()
+    model = _small_copies_model("gaussian", LambdaPolicy.fixed(1.0))
+    reads = _counted_reads(monkeypatch)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        kept = cross_validate(
+            model, frame, y, cv=KFold(3), fit_mode="fit_reml", return_estimators=True
+        )
+    assert _weak_names(caught) == [["x[0]", "z[0]"]] * 3
+    assert [est.diagnostics()["_model"]["weakly_identified"] for est in kept.estimators] == [
+        ["x[0]", "z[0]"]
+    ] * 3
+    assert len(reads) == 3
+
+    reads.clear()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", WeakIdentificationWarning)
+        scored = cross_validate(model, frame, y, cv=KFold(3), fit_mode="fit_reml")
+    assert reads == []
+    assert scored.fold_scores["deviance"].to_list() == kept.fold_scores["deviance"].to_list()
+
+
+def test_an_nb2_theta_alternation_names_a_kept_near_copy_once(monkeypatch) -> None:
+    """#749: automatic NB2 theta discloses the fit it publishes, not the fits it replaces.
+
+    The alternation finalizes a REML fit at each theta and keeps the last; each fit holds
+    its weak-identification warning and kept-side read in place of the one before, so
+    one read and one warning name ``x`` and ``z`` on the published fit.  Read on each,
+    the fits gave one warning apiece.  Mutation: the disclosure made at each finalize.
+    """
+    from superglm.model import fit_ops
+
+    frame, _, counts = small_copies_book()
+    finalized: list[int] = []
+    finalize = fit_ops.finalize_reml_fit
+    monkeypatch.setattr(
+        fit_ops,
+        "finalize_reml_fit",
+        lambda *args, **kwargs: finalized.append(1) or finalize(*args, **kwargs),
+    )
+    reads = _counted_reads(monkeypatch)
+    model = _small_copies_model(families.nb2(theta="auto"), None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(frame, counts)
+    assert len(finalized) >= 2  # the alternation replaced a fit
+    assert _weak_names(caught) == [["x[0]", "z[0]"]]
+    assert model.diagnostics()["_model"]["weakly_identified"] == ["x[0]", "z[0]"]
+    assert len(reads) == 1
+    assert "_held_weak_identification" not in vars(model)

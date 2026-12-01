@@ -10,6 +10,7 @@ _ATTEMPT_RUNTIME_OPTIONS = (
     "_suppress_reporting_support",
     "_discard_rank_info",
     "_random_effect_nesting_checked",
+    "_scored_only",
     # Profile-search design cache: shared BY REFERENCE so every candidate
     # workspace fills and reads the same dict (fit_ops._fetch_or_build_design).
     "_profile_design_cache",
