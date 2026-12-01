@@ -899,7 +899,25 @@ censored=...)`. Both functions accept integer frequency counts via
 
 **Tail fits with curves.** Pass your own `SuperLSS(GeneralizedParetoLSS(), ...)`
 specification as `tail=` to `threshold_stability` to refit covariate terms at
-every candidate threshold without modifying the object you passed:
+every candidate threshold without modifying the object you passed. The tail
+also sets how each candidate is fitted: a tail you have already fitted is
+refitted the same way, with `fit` or `fit_reml` and the same keywords (such as
+fixed `lambdas`), and an unfitted tail is fitted with `fit_reml`, which chooses
+the smoothing of its curves. To fit a smooth tail with fixed smoothing, fit it
+that way once and pass it:
+
+```python
+from superglm import GeneralizedParetoLSS, SuperLSS, s
+
+X = claims[["DrivAge"]]
+tail_family = GeneralizedParetoLSS()
+fixed = SuperLSS(
+    tail_family, tail_family.scale(s("DrivAge", kind="cr", k=8)), tail_family.shape()
+).fit(X[y > 5_000], y[y > 5_000] - 5_000, lambdas={"scale:DrivAge#wiggle": 10.0})
+stability = threshold_stability(X, y, thresholds=candidates, tail=fixed)
+```
+
+How the result reads with terms in the tail:
 
 - With curves (or an offset) on the **shape**, the plotted value is the
   frequency-weighted mean fitted shape over the whole book, evaluated on the
