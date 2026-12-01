@@ -219,6 +219,21 @@ def _newton_point_error(eta: NDArray, leverage: NDArray, decrement: float) -> fl
     return max(math.expm1(-log_least), -math.expm1(-log_largest)) * decrement
 
 
+def _certificate_may_hold(eta: NDArray, eta_step: NDArray, decrement: float) -> bool:
+    """Whether ``_newton_point_error`` can bound the barrier rows, read off the Newton step alone.
+
+    Each row's leverage root is at least its step over the decrement,
+    ``|a_i' d| <= ||a_i||_{H^-1} ||d||_H = s_i lambda`` (Cauchy-Schwarz in
+    ``H``'s norm), so its reach ``4 lambda s_i`` is at least ``4 |eta_step_i|``.
+    The bound fails on any larger reach where it fails on a smaller one, so
+    where it fails on these, it fails on the leverages, whose pass over the
+    rows is then not made.
+    """
+    if decrement == 0.0:
+        return True
+    return _newton_point_error(eta, (eta_step / decrement) ** 2, decrement) is not None
+
+
 def _recession_rows(
     fit: _IRLSDirectFit,
     system: CenteredSystem,
@@ -369,7 +384,9 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
         if not ascent >= -rounding:
             return None
         decrement = math.sqrt(max(ascent, 0.0))
-        if decrement <= _CERTIFICATE_DECREMENT:
+        if decrement <= _CERTIFICATE_DECREMENT and _certificate_may_hold(
+            eta[barrier], eta_step[barrier], decrement
+        ):
             fit.recorder.count("irls_wall_certificates")
             leverage = _relaxed_leverages(dm, system, rank, positive)
             error = _newton_point_error(eta[barrier], leverage[barrier], decrement)

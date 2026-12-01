@@ -1449,6 +1449,75 @@ def test_the_relaxed_leverages_are_read_from_the_design_tables(monkeypatch) -> N
     assert np.all(np.abs(leverage - reference) <= bound)
 
 
+def test_a_certificate_its_newton_step_already_fails_forms_no_leverages(monkeypatch) -> None:
+    """A certificate the Newton step alone shows will fail makes no pass over the rows.
+
+    A row's leverage root is at least its step over the decrement
+    (Cauchy-Schwarz in the relaxed Hessian's norm), and the error bound fails
+    on a larger reach wherever it fails on a smaller one, so a bound that
+    fails on those lower reaches fails on the leverages
+    (``_certificate_may_hold``). Every attempt the screen skips fails on the
+    exact leverages too, and the search is the same to the last bit with
+    fewer leverage passes (0.4 s each on the freMTPL2 binomial/log book).
+
+    Mutation: the leverages formed at every attempt.
+    """
+    from superglm.solvers.irls_direct import _mean_space
+
+    screen, error, leverages = (
+        _mean_space._certificate_may_hold,
+        _mean_space._newton_point_error,
+        _mean_space._relaxed_leverages,
+    )
+    frame, y = _near_wall_book(14, 4000, 100)
+
+    def search(screened: bool) -> tuple[SuperGLM, int, list]:
+        passes: list[int] = []
+        pairs: list[list] = []
+        inside = [False]
+
+        def unscreened(eta, step, decrement):
+            inside[0] = True
+            try:
+                pairs.append([screen(eta, step, decrement), "unread"])
+            finally:
+                inside[0] = False
+            return True
+
+        def bounded(eta, leverage, decrement):
+            out = error(eta, leverage, decrement)
+            if not inside[0] and pairs and pairs[-1][1] == "unread":
+                pairs[-1][1] = out
+            return out
+
+        def counted(*args):
+            passes.append(1)
+            return leverages(*args)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_mean_space, "_relaxed_leverages", counted)
+            if not screened:
+                patch.setattr(_mean_space, "_certificate_may_hold", unscreened)
+                patch.setattr(_mean_space, "_newton_point_error", bounded)
+            model = _near_wall_model(8, spline_penalty={"x": 1.0, "z": 1.0}, selection_penalty=0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ConvergenceWarning)
+                model.fit_reml(frame, y)
+        return model, len(passes), pairs
+
+    model, passes, _ = search(screened=True)
+    unscreened_model, unscreened_passes, pairs = search(screened=False)
+    skipped = [exact for may_hold, exact in pairs if not may_hold]
+
+    assert skipped
+    assert all(exact is None for exact in skipped)
+    assert unscreened_passes - passes == len(skipped)
+    result, unscreened = model._reml_result, unscreened_model._reml_result
+    assert result.objective_history == unscreened.objective_history
+    assert result.lambdas == unscreened.lambdas
+    assert np.array_equal(model.result.beta, unscreened_model.result.beta)
+
+
 def test_a_solve_creeping_to_the_wall_ends_on_its_verdict(monkeypatch) -> None:
     """A solve whose maximum is on the wall ends once that is certified, not when it reaches the cap.
 

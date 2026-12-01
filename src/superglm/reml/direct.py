@@ -189,6 +189,18 @@ def _usable_w_correction(correction, args: tuple, kwargs: dict, distribution):
         ) from error
 
 
+def _carried_geometry(carried: tuple | None, result):
+    """The accepted trial's observed geometry when the candidate is that trial's mode, else ``None``.
+
+    Read by the candidate's build (``_same_point``) for the data it shares with
+    the trial's; a candidate refitted since has a mode of its own.
+    """
+    if carried is None:
+        return None
+    geometry, trial_result = carried
+    return geometry if trial_result is result else None
+
+
 def _slow_reversal(
     delta: NDArray,
     previous_delta: NDArray | None,
@@ -930,8 +942,9 @@ def optimize_direct_reml(
         # Restore exact fixed values (exp->clip would clamp 0.0 to the floor)
         cand_lambdas.update(fixed_lambdas)
 
+        carried = None
         if _carry_forward is not None and _carry_forward[0] == cand_lambdas:
-            _, pirls_result, XtWX_S_inv, XtWX, S_cand, cand_dense = _carry_forward
+            _, pirls_result, XtWX_S_inv, XtWX, S_cand, cand_dense, carried = _carry_forward
             if profile is not None:
                 profile["reml_candidate_reuses"] = profile.get("reml_candidate_reuses", 0) + 1
         else:
@@ -1027,6 +1040,7 @@ def optimize_direct_reml(
                     penalty=S_cand,
                     tabmat_state=observed_tabmat_state,
                     _data_reuse=geometry_data_reuse,
+                    _same_point=_carried_geometry(carried, pirls_result),
                     derivative_order=w_correction_order,
                     groups=groups,
                     lambdas=cand_lambdas,
@@ -1876,6 +1890,7 @@ def optimize_direct_reml(
                 )
             )
             trial_cache: dict | None = {} if identified_dense else None
+            trial_carried: tuple | None = None
             trial_logdet: float | None = None
             trial_hessian_rank: int | None = None
             try:
@@ -1992,6 +2007,7 @@ def optimize_direct_reml(
                     _t_observed_geometry += _time.perf_counter() - _t_geometry
                     _observed_mode_rejected_trial_count += 1
                     continue
+                trial_carried = (trial_geometry, trial_result)
                 try:
                     trial_geometry = identified.geometry(trial_geometry)
                 except StructuredSolverError:
@@ -2279,6 +2295,7 @@ def optimize_direct_reml(
                         trial_xtwx,
                         S_trial,
                         trial_dense,
+                        trial_carried,
                     )
                 else:
                     _carry_forward = None

@@ -2773,6 +2773,67 @@ def test_a_trial_rejected_short_of_its_mode_builds_no_observed_geometry(
     assert model._reml_result.converged
 
 
+def test_a_candidate_at_an_accepted_trials_mode_reads_the_trials_signed_gram(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The candidate at an accepted trial's mode reads that trial's data Gram instead of forming it.
+
+    Signed observed weights (Gaussian/log: ``w mu (2 mu - y)``, negative where
+    ``y > 2 mu``) send the geometry to its compensated chunked passes over the
+    rows (about 14 s a build on the freMTPL2 binomial/log book while its
+    weights were signed). The accepted trial's mode is the next candidate
+    (``_carry_forward``), and the candidate's build reads the trial geometry's
+    weight sum, means and data Gram (``_same_point``), which are functions of
+    the design and the weights alone: the same bits it would form. The search
+    is the same to the last bit as one that forms them again.
+
+    Mutation: ``_carried_geometry`` returning ``None``, as before.
+    """
+    import pandas as pd
+
+    import superglm.reml.direct as direct
+    from superglm import SuperGLM
+    from superglm.features.spline import Spline
+    from superglm.reml import observed_geometry
+
+    rng = np.random.default_rng(99)
+    n = 400
+    x = rng.uniform(1.0, 10.0, n)
+    y = np.exp(0.3 + 0.2 * np.sin(x)) + rng.gamma(0.5, 1.0, n)
+    gram = observed_geometry.centered_gram_rhs
+
+    def search(carried: bool) -> tuple[SuperGLM, int]:
+        formed: list[int] = []
+
+        def counted(**kwargs):
+            formed.append(1)
+            return gram(**kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(observed_geometry, "centered_gram_rhs", counted)
+            if not carried:
+                patch.setattr(direct, "_carried_geometry", lambda *args: None)
+            model = SuperGLM(
+                family="gaussian",
+                link="log",
+                selection_penalty=0,
+                features={"x": Spline(n_knots=6, penalty="ssp")},
+            )
+            model.fit_reml(pd.DataFrame({"x": x}), y)
+        return model, len(formed)
+
+    model, formed = search(carried=True)
+    again, formed_again = search(carried=False)
+
+    reuses = model._reml_profile["reml_candidate_reuses"]
+    assert reuses >= 1
+    assert formed_again - formed == reuses
+    result, unreused = model._reml_result, again._reml_result
+    assert result.objective_history == unreused.objective_history
+    assert result.lambdas == unreused.lambdas
+    assert np.array_equal(model.result.beta, again.result.beta)
+
+
 def test_a_contract_bug_in_a_trial_is_not_answered_by_a_shorter_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
