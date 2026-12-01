@@ -222,6 +222,7 @@ def fit_irls_direct(
     _defer_rank_info: list[Callable[[], RankInfo]] | None = None,
     _clip_rows: ClipRows | None = None,
     _published: bool = False,
+    _wall_checked: bool = False,
 ) -> tuple[PIRLSResult, NDArray] | tuple[PIRLSResult, NDArray, NDArray]:
     """Fit by direct IRLS (``_IRLSDirectFit``, whose docstring documents the parameters).
 
@@ -290,6 +291,7 @@ def fit_irls_direct(
             _defer_rank_info=_defer_rank_info,
             _clip_rows=_clip_rows,
             _published=_published,
+            _wall_checked=_wall_checked,
         )
         return result
     finally:
@@ -814,6 +816,10 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     # tail rows then exports the likelihood's information on every held row. In-loop REML solves leave
     # it False, so the search reads its usual rows unless the fit moved to the likelihood's.
     _published: bool = False
+    # A binomial/log stop the wall eta = 0 may hold is accepted only where the model's own score
+    # certifies it (``_mean_space._wall_identified``). A binned REML search asks for it on the full
+    # fit that scores a step its cached trials refused; every other fit stops on its own rule.
+    _wall_checked: bool = False
 
     def run(self) -> tuple[PIRLSResult, NDArray] | tuple[PIRLSResult, NDArray, NDArray]:
         self._setup_design()
@@ -1350,15 +1356,14 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # whose means cannot leave their space: its certificate judges every
         # route, and its Newton steps are available off the QR route (whose
         # least squares cannot carry a zero-curvature row's score) and the fREML
-        # performance iteration, which also leaves a stop near the wall to the
-        # search's full fits.
+        # performance iteration.
         self.mean_space = (
             None
             if self.pair.mean_space_violation is None
             else _IRLSDirectMeanSpaceOverlay(
                 available=not (_use_qr or self._return_working_system),
                 start_lowered=self._start_lowered,
-                wall_checked=not self._return_working_system,
+                wall_checked=self._wall_checked,
             )
         )
         # The working clip's overlay, ``None`` unless the clip can hold a

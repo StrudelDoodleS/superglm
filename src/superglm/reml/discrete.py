@@ -1109,12 +1109,15 @@ def optimize_discrete_reml_cached_w(
         phase: str = "mean_space_restoration",
         S_cold: NDArray | None = None,
         cache_out: dict | None = None,
+        wall_checked: bool = False,
     ):
         """The full penalized fit at these smoothing parameters from a cold start.
 
         A state with rows at the mean-space boundary is no start (its clipped
         deviance is flat there), so a fit that must judge the boundary starts
-        here. Returns the result, its inverse factor and ``X'WX``.
+        here. ``wall_checked`` certifies a stop the wall may hold
+        (``fit_irls_direct``'s ``_wall_checked``). Returns the result, its
+        inverse factor and ``X'WX``.
         """
         nonlocal _t_pirls
         _t0 = _time.perf_counter()
@@ -1146,6 +1149,7 @@ def optimize_discrete_reml_cached_w(
             weight_semantics=weight_semantics,
             cache_out=cache_out,
             _clip_rows=clip_rows,
+            _wall_checked=wall_checked,
         )
         _t_pirls += _time.perf_counter() - _t0
         return result, inverse, xtwx
@@ -1153,14 +1157,21 @@ def optimize_discrete_reml_cached_w(
     def full_trial_objective(trial_lambdas: dict[str, float], S_trial, iteration: int):
         """A trial's criterion on a cold full fit: ``(result, objective)``, or ``None`` with no mode.
 
-        A fit the structured factor refuses has no objective either, as an
-        exact trial has none; no other solver is tried.
+        Its cached trials left the domain, so the wall may hold this fit's
+        maximum: a stop beside it counts as converged only where the model's
+        own score certifies it. A fit the structured factor refuses has no
+        objective either, as an exact trial has none; no other solver is tried.
         """
         nonlocal _n_refused_structured_trials
         trial_cache: dict | None = {} if identified and not use_structured else None
         try:
             result, inverse, xtwx = cold_fit(
-                trial_lambdas, iteration, "line_search_full_fit", S_trial, trial_cache
+                trial_lambdas,
+                iteration,
+                "line_search_full_fit",
+                S_trial,
+                trial_cache,
+                wall_checked=True,
             )
         except StructuredSolverError:
             _n_refused_structured_trials += 1

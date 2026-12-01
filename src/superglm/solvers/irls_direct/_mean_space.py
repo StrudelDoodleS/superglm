@@ -150,10 +150,7 @@ class _IRLSDirectMeanSpaceOverlay:
     def __init__(self, *, available: bool, start_lowered: bool, wall_checked: bool) -> None:
         self.available = available
         # Whether a stop the wall may hold is certified (``_wall_identified``):
-        # on every fit that runs to its own stop.  A fREML performance update
-        # reports only whether its working model settled, which the outer
-        # search reads; the search's full fits, its terminal refit among them,
-        # carry the check.
+        # only where the caller asks (``_IRLSDirectFit._wall_checked``).
         self.wall_checked = wall_checked
         # Whether the default start was lowered into the mean space
         # (``_IRLSDirectFit._setup_design``): its line search may halve past
@@ -399,7 +396,8 @@ class _IRLSDirectMeanSpaceOverlay:
             # only where the model's own penalized score certifies it
             # (``certify``), as is one after a repair lowered the state into
             # the space, whose QP certificate is for its working quadratic
-            # alone.  So is a stop the wall may hold (``_wall_identified``):
+            # alone.  So is a stop the wall may hold, on a fit that asks
+            # (``wall_checked``, ``_wall_identified``):
             # scoring creeps towards a maximum on the wall with full steps, and
             # the objective's change the stop rule reads fades on the way, so
             # only the score tells an interior mode from the wall.  A refused
