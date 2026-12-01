@@ -1,4 +1,4 @@
-"""The exact REML search's start when its fits lie on the criterion's plateau (#759)."""
+"""The REML search's start when its fits can lie on the criterion's plateau (#759)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ import pandas as pd
 import pytest
 
 import superglm.reml.direct as direct
-from superglm import FactorSmooth, LambdaPolicy, RandomEffect, SuperGLM
+import superglm.reml.discrete as discrete
+from superglm import FactorSmooth, LambdaPolicy, RandomEffect, SuperGLM, Tweedie
 from superglm.features.spline import Spline
 from superglm.group_matrix import FactorSmoothGroupMatrix
 from superglm.model.reml_execute import NEWTON_REML_TOL_DEFAULT
@@ -32,11 +33,13 @@ def _features(select: bool = True) -> dict[str, Spline]:
     }
 
 
-def _model(family: str = "gaussian", select: bool = True, **kwargs) -> SuperGLM:
-    return SuperGLM(family=family, features=_features(select), discrete=False, **kwargs)
+def _model(
+    family: str = "gaussian", select: bool = True, discrete: bool = False, **kwargs
+) -> SuperGLM:
+    return SuperGLM(family=family, features=_features(select), discrete=discrete, **kwargs)
 
 
-def _held_model(family: str, held: int, value: float) -> SuperGLM:
+def _held_model(family: str, held: int, value: float, discrete: bool = False) -> SuperGLM:
     """The nine selected splines with the last ``held`` fixed at ``value`` (``LambdaPolicy.fixed``)."""
     features = {
         f"x{j}": Spline(
@@ -48,7 +51,7 @@ def _held_model(family: str, held: int, value: float) -> SuperGLM:
         )
         for j in range(_INPUTS)
     }
-    return SuperGLM(family=family, features=features, discrete=False)
+    return SuperGLM(family=family, features=features, discrete=discrete)
 
 
 def _gamma_rows(seed: int, n: int = 50) -> tuple[pd.DataFrame, np.ndarray]:
@@ -372,3 +375,245 @@ def test_a_cold_fit_whose_residuals_keep_a_degree_of_freedom_keeps_its_seeds():
     X, y = _factor_smooth_rows()
     fit = _quiet_fit(_factor_smooth_model("fs", spline_k=10), X, y, max_reml_iter=1)
     assert "reml_plateau_start" not in fit["profile"]
+
+
+def _tweedie_rows(seed: int, n: int = 50) -> tuple[pd.DataFrame, np.ndarray]:
+    """The issue's inputs with a compound Poisson-gamma response (power 1.5) of mean
+    exp(1 + 0.7 f) and dispersion 0.3: a zero has probability below 5e-4 a row, so a
+    fit can pass through every training row."""
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(size=(n + 5000, _INPUTS))
+    mu = np.exp(1.0 + 0.7 * (np.sin(2 * np.pi * x[:, 0]) + 0.5 * x[:, 1]))
+    rng.normal(size=n + 5000)
+    counts = rng.poisson(mu**0.5 / 0.15)
+    claim = 0.15 * mu**0.5
+    y = np.array([rng.gamma(c, s) if c else 0.0 for c, s in zip(counts, claim, strict=True)])
+    return pd.DataFrame(x[:n], columns=[f"x{j}" for j in range(_INPUTS)]), y[:n]
+
+
+def _weighted_rows(seed: int, n: int = 50) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """``n`` rows of nine inputs with prior weights uniform on [0.6, 1.4], a Gaussian
+    response, and 300 held-out rows after them."""
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(size=(n + 300, _INPUTS))
+    rng.integers(0, n // 3, size=n + 300)
+    weight = rng.uniform(0.6, 1.4, size=n)
+    y = np.sin(2 * np.pi * x[:, 0]) + 0.5 * x[:, 1] + rng.normal(size=n + 300)
+    return pd.DataFrame(x, columns=[f"x{j}" for j in range(_INPUTS)]), y, weight
+
+
+@pytest.mark.parametrize(
+    ("family", "n", "zero_weight_rows", "semantics", "starts"),
+    [
+        ("gaussian", 50, 0, "prior", True),  # 82 coefficients, 50 rows
+        ("gaussian", 100, 60, "prior", True),  # 40 rows carry weight
+        ("gaussian", 100, 0, "prior", False),  # fewer coefficients than rows
+        ("gaussian", 50, 0, "frequency", False),  # weights of 3: N = 150
+        ("poisson", 50, 0, "prior", False),  # known scale: no plateau
+    ],
+)
+def test_a_binned_fit_starts_from_the_published_start_only_where_it_can_reach_the_plateau(
+    family, n, zero_weight_rows, semantics, starts, monkeypatch
+):
+    """A binned fit with its scale profiled, every component estimated and at
+    least N - 1 coefficients for its N likelihood units (rows carrying weight, or
+    the frequency weights' sum) starts its search from the published start: its
+    first candidate is that start, and the profile names every component.
+    Every other binned fit starts from the seeds, as before. The start is in the
+    information's units: prior weights times 2**8 give starts 2**8 times larger,
+    to rounding (n u relative). Mutations: counting rows instead of likelihood
+    units (the 40-row and frequency cases), dropping the count (100 rows) or the
+    scale condition (Poisson), not naming the start.
+    """
+    X, y = _rows(1008, n)
+    if family == "poisson":
+        y = np.random.default_rng(1).poisson(np.exp(0.3 * y)).astype(float)
+    returned: list[dict[str, float]] = []
+    real = discrete.plateau_start_lambdas
+
+    def spy(*args, **kwargs):
+        returned.append(real(*args, **kwargs))
+        return returned[-1]
+
+    monkeypatch.setattr(discrete, "plateau_start_lambdas", spy)
+    weight = np.full(n, 3.0 if semantics == "frequency" else 1.0)
+    weight[:zero_weight_rows] = 0.0
+    fits = []
+    for scale in (1.0, 2.0**8) if semantics == "prior" else (1.0,):
+        model = _model(family, discrete=True, weight_semantics=semantics)
+        fits.append(_quiet_fit(model, X, y, sample_weight=scale * weight, max_reml_iter=1))
+    assert bool(returned) is starts
+    assert bool(fits[0]["profile"].get("reml_plateau_start")) is starts
+    if starts:
+        names = sorted(fits[0]["lambdas"])
+        assert fits[0]["profile"]["reml_plateau_start"] == names == sorted(returned[0])
+        first_candidate = fits[0]["lambda_history"][1]
+        for name, value in returned[0].items():
+            # the search steps in log lambda: exp(log x) is x to (2 + |log x|) u
+            bound = (2.0 + abs(np.log(value))) * np.finfo(float).eps
+            assert first_candidate[name] == pytest.approx(value, rel=bound)
+        for name, value in returned[0].items():
+            assert returned[1][name] == pytest.approx(2.0**8 * value, rel=n * np.finfo(float).eps)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("family", "seed", "held", "value"),
+    [("gamma", 1007, 2, 1e-4), ("gaussian", 1008, 5, 1000.0)],
+)
+def test_a_binned_fit_with_fixed_smoothing_keeps_the_seeds(family, seed, held, value, monkeypatch):
+    """Control (pins): nine selected splines on 50 rows with the last ``held``
+    fixed by ``LambdaPolicy.fixed``. Components fixed near zero hold a fit on the
+    plateau whatever the free ones do, so the binned search starts these from
+    the seeds, exactly as with the rule switched off. Mutation: dropping the
+    all-estimated condition.
+    """
+    X, y = _rows(seed, 50) if family == "gaussian" else _gamma_rows(seed)
+
+    def fit() -> dict:
+        return _quiet_fit(_held_model(family, held=held, value=value, discrete=True), X, y)
+
+    with_rule = fit()
+    monkeypatch.setattr(discrete, "plateau_reachable_components", lambda *a, **k: [], raising=False)
+    without_rule = fit()
+    assert "reml_plateau_start" not in with_rule["profile"]
+    assert with_rule["objective_history"] == without_rule["objective_history"]
+
+
+@pytest.mark.pins_behaviour
+def test_an_exact_pre_solve_starts_from_the_seeds(monkeypatch):
+    """Control (pins): Gamma, 50 rows, 82 coefficients. The exact route's
+    pre-solve is a cached-W search run as a start (``start_out``), and it keeps
+    the seeds, so the exact route decides its start as on master
+    (``discrete.on_reml_plateau``): here the pre-solve leaves the plateau and the
+    exact search ends at 80.69, where a pre-solve from the published start ends
+    at 81.28. Mutation: the pre-solve taking the published start.
+    """
+    X, y = _gamma_rows(1016)
+    calls: list[int] = []
+    real = discrete.plateau_start_lambdas
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(discrete, "plateau_start_lambdas", spy)
+    fit = _quiet_fit(_model("gamma"), X, y)
+    assert fit["n_presolve_iter"] > 0
+    assert calls == []
+    assert "reml_plateau_start" not in fit["profile"]
+
+
+@pytest.mark.parametrize(("seed", "select"), [(1002, False), (1008, True), (1015, True)])
+def test_a_binned_fit_on_the_plateau_ends_where_the_exact_fit_does(seed, select):
+    """50 Gaussian rows sit under the 256 bins, so the binned design is the exact
+    one, and its search (one working-model update a step) is the exact search:
+    from the published start, which the exact route also takes here, it reaches
+    the exact fit's REML minimum and converges, to the stop rule's resolution
+    (sqrt(reml_tol) relative), by as many outer iterations. Unfixed (the start on
+    the exact route only), seed 1002 without selection stopped certified through
+    the rows (93.52, 49.0 degrees of freedom of 50, against 76.95) and seeds 1008
+    and 1015 with selection stopped at max_reml_iter. Seed 1015's exact search
+    takes all of its default updates.
+    """
+    X, y = _rows(seed, 50)
+    exact = _quiet_fit(_model(select=select), X, y)
+    model = _model(select=select, discrete=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(X, y)
+    fit = model.reml_diagnostics()
+    assert fit["converged"], fit["termination_reason"]
+    assert not caught, [str(w.message) for w in caught]
+    assert fit["profile"].get("reml_plateau_start") == sorted(fit["lambdas"])
+    minimum = exact["objective"]
+    bar = np.sqrt(NEWTON_REML_TOL_DEFAULT) * (1 + abs(minimum))
+    assert fit["objective"] == pytest.approx(minimum, abs=bar)
+    assert fit["n_reml_iter"] == exact["n_reml_iter"]
+    assert model.training_telemetry()["edf"]["total"] < len(y) / 2
+
+
+@pytest.mark.parametrize(
+    ("rows", "family", "seed", "bins"),
+    [
+        (_gamma_rows, "gamma", 1007, 256),
+        (_gamma_rows, "gamma", 1017, 256),
+        (_tweedie_rows, Tweedie(p=1.5), 1003, 256),
+        (_tweedie_rows, Tweedie(p=1.5), 1008, 256),
+        (_rows, "gaussian", 1003, 16),
+        (_gamma_rows, "gamma", 1015, 16),
+    ],
+)
+def test_a_binned_fit_on_the_plateau_leaves_the_rows(rows, family, seed, bins):
+    """Gamma, zero-free Tweedie (power 1.5) and, with 16 bins for 50 rows, a
+    coarser binned design that still reproduces every row: 82 coefficients
+    without shrinkage. From the published start each search converges at 11 to
+    18 degrees of freedom, within the exact fits' REML minima to 1e-4 relative
+    on the 256-bin designs. Unfixed, each stopped certified through the rows, at
+    49.0 or 48.9 degrees of freedom: Gamma 99.94 and 119.91 (exact 81.30 and
+    80.82), Tweedie 108.91 and 128.31 (exact 99.77 and 103.96), 16 bins 97.89
+    and 102.96.
+    """
+    X, y = rows(seed) if rows is not _rows else rows(seed, 50)
+    model = SuperGLM(family=family, features=_features(False), discrete=True, n_bins=bins)
+    fit = _quiet_fit(model, X, y)
+    assert model.training_telemetry()["edf"]["total"] < len(y) / 2
+    assert fit["converged"], fit["termination_reason"]
+    assert fit["profile"].get("reml_plateau_start") == sorted(fit["lambdas"])
+
+
+def test_prior_weights_in_other_units_keep_a_binned_plateau_fit():
+    """Prior weights times c, a power of two, change only the information's
+    units, and the published start reads its values in them, so the binned
+    search from it is the same search: as many outer iterations, smoothing
+    parameters c times as large and predictions equal to those at c = 1, both to
+    sqrt(u) relative. 50 weighted Gaussian rows, 82 coefficients: the search
+    converges at 73.98 and 15.4 degrees of freedom; unfixed, the binned search
+    from the seeds ended at 88.61 and 40.2 at every one of these scales.
+    """
+    X, y, weight = _weighted_rows(1000)
+    features = {f"x{j}": Spline(kind="ps", k=10, select=False) for j in range(_INPUTS)}
+    tol = np.sqrt(np.finfo(float).eps)
+
+    def fit(c: float) -> tuple[dict, np.ndarray, float]:
+        model = SuperGLM(
+            family="gaussian", features=features, discrete=True, weight_semantics="prior"
+        )
+        published = _quiet_fit(model, X.iloc[:50], y[:50], sample_weight=c * weight)
+        edf = model.training_telemetry()["edf"]["total"]
+        return published, np.asarray(model.predict(X.iloc[50:])), edf
+
+    reference, predicted, edf = fit(1.0)
+    assert reference["converged"] and reference["profile"]["reml_plateau_start"]
+    assert edf < 25
+    for c in (2.0**-8, 0.25, 4.0, 2.0**8):
+        published, other, _ = fit(c)
+        assert published["n_reml_iter"] == reference["n_reml_iter"], c
+        np.testing.assert_allclose(
+            other, predicted, rtol=0.0, atol=tol * np.max(np.abs(predicted)), err_msg=f"c = {c}"
+        )
+        for name, value in reference["lambdas"].items():
+            assert published["lambdas"][name] == pytest.approx(c * value, rel=tol), (c, name)
+
+
+def test_caller_values_win_over_the_binned_published_start():
+    """Every lambda the caller supplies is kept, and the binned start runs only
+    for the rest: with all 18 supplied nothing is started; with one term's two
+    supplied, the profile names the other 16, and the search's first candidate
+    takes the caller's two (to the log-lambda round trip, (2 + |log x|) u).
+    Mutations: the start replacing the caller's values, or covering them.
+    """
+    X, y = _rows(1008, 50)
+    names = sorted(_quiet_fit(_model(discrete=True), X, y, max_reml_iter=1)["lambdas"])
+    supplied = _quiet_fit(
+        _model(discrete=True), X, y, max_reml_iter=1, lambda2_init=dict.fromkeys(names, 13.0)
+    )
+    assert "reml_plateau_start" not in supplied["profile"]
+    partial = {"x0:null": 13.0, "x0:wiggle": 13.0}
+    some = _quiet_fit(_model(discrete=True), X, y, max_reml_iter=1, lambda2_init=partial)
+    assert some["profile"]["reml_plateau_start"] == [n for n in names if n not in partial]
+    bound = (2.0 + np.log(13.0)) * np.finfo(float).eps
+    for fit, given in ((supplied, dict.fromkeys(names, 13.0)), (some, partial)):
+        first_candidate = fit["lambda_history"][1]
+        for name, value in given.items():
+            assert first_candidate[name] == pytest.approx(value, rel=bound), name

@@ -538,6 +538,37 @@ def on_reml_plateau(leverage_df: float, scale_df: float) -> bool:
     return leverage_df < 1.0 and scale_df < 1.0
 
 
+def plateau_reachable_components(
+    penalties: Sequence[PenaltyComponent],
+    estimated_mask: NDArray,
+    warm_lambdas: Mapping[str, float] | None,
+    *,
+    distribution: Any,
+    coefficient_width: int,
+    likelihood_size: Callable[[], float],
+) -> list[PenaltyComponent]:
+    """The cold components of a fit that can reach the REML plateau; none for any other fit.
+
+    Such a fit has its scale profiled, every component estimated and at least
+    ``N - 1`` coefficients for its ``N`` likelihood units, so its design can
+    reproduce every row: as all lambda tend to 0 the criterion tends to a finite
+    limit, flat along their common scale (``on_reml_plateau``). The fixed seeds
+    (``bootstrap_seed_lambdas``) sit near that limit, where Newton steps on the
+    smoothing parameters only creep; a start where the criterion is flat is
+    replaced by the default one (mgcv's ``magic`` documentation), which keeps
+    each term's degrees of freedom away from their extremes (Wood, Pya & Saefken
+    2016, sec. 3.1, outer step 1). Such a fit is outside the Laplace
+    approximation's ``dim(beta) = O(n**alpha)``, ``alpha < 1/3`` (ibid., sec. 2).
+    """
+    if (
+        scale_is_known(distribution)
+        or not bool(np.all(estimated_mask))
+        or 1 + coefficient_width <= likelihood_size() - 1.0
+    ):
+        return []
+    return [pc for pc in penalties if pc.name not in (warm_lambdas or {})]
+
+
 def require_finite_structured_outer_step(gradient: NDArray, hessian: NDArray) -> None:
     """Raise the structured solver's clear error unless the REML outer gradient and Hessian are finite.
 
@@ -585,7 +616,11 @@ def plateau_start_lambdas(
     weight_semantics: str,
     box: LambdaBox,
 ) -> dict[str, float]:
-    """Where an exact search starts these components when its cold fit is on the plateau.
+    """Where a REML search starts these components from the published start.
+
+    An exact search takes it where its cold fit is on the plateau, and the
+    cached-W search on every fit that can reach the plateau
+    (``plateau_reachable_components``).
 
     Each starts where its term's typical penalized coefficient has about half a
     degree of freedom (Wood, Pya & Saefken 2016, sec. 3.1; mgcv's ``initial.sp``):
@@ -690,6 +725,10 @@ def optimize_discrete_reml_cached_w(
     state as ``fit_irls_direct``'s keyword does: ``"warn"`` (default) warns
     at the caller, ``"error"`` refuses, ``"ignore"`` and ``"record"`` say
     nothing.  Its trial and candidate solves only record.
+
+    A search (not a ``start_out`` run) on a fit that can reach the REML plateau
+    starts its cold components from ``plateau_start_lambdas``, read on the
+    design and penalties passed in (``plateau_reachable_components``).
     """
     validate_solver_separation_mode(separation)
 
@@ -836,6 +875,37 @@ def optimize_discrete_reml_cached_w(
     _outer_step_stats: list[dict[str, Any]] = []
     _tensor_post_stall_unlocked = False
     _prev_tensor_v: float | None = None
+    cold = (
+        plateau_reachable_components(
+            penalties,
+            estimated_mask,
+            warm_lambdas,
+            distribution=distribution,
+            coefficient_width=p,
+            likelihood_size=_contract_size,
+        )
+        if start_out is None
+        else []
+    )
+    plateau_start = (
+        plateau_start_lambdas(
+            cold,
+            dm.group_matrices,
+            distribution=distribution,
+            link=link,
+            y=y,
+            sample_weight=sample_weight,
+            offset=offset_arr,
+            weight_semantics=weight_semantics,
+            box=box,
+        )
+        if cold
+        else {}
+    )
+    if plateau_start:
+        warm_lambdas = {**(warm_lambdas or {}), **plateau_start}
+        if profile is not None:
+            profile["reml_plateau_start"] = sorted(plateau_start)
     # === Bootstrap: one FP step from the seeds ===
     # Seeds from ``bootstrap_seed_lambdas``.
     boot_lambdas = bootstrap_seed_lambdas(
