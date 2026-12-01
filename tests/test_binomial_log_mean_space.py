@@ -1229,9 +1229,10 @@ def test_the_wall_step_keeps_a_fraction_of_each_rows_slack() -> None:
 
     Two smoothing parameters, a model whose Newton step crosses the wall, and
     one row near it with slack 1e-4: the step is the QP minimiser, ``g + H d
-    = -mu n`` with ``mu >= 0``, and spends at most 0.99 of that slack, so its
-    full trial lands strictly inside, where the criterion exists; aiming at
-    the cap itself lands each full trial in the cap band.
+    = -mu n`` with ``mu >= 0``, and spends 0.99 of that slack, to the QP's
+    primal feasibility, so its full trial lands strictly inside, where the
+    criterion exists; aiming at the cap itself lands each full trial in the
+    cap band.
 
     Mutation: a fraction of 1 aims at the cap.
     """
@@ -1250,8 +1251,14 @@ def test_the_wall_step_keeps_a_fraction_of_each_rows_slack() -> None:
 
     assert wall_crossed(wall, newton)
     assert step is not None
-    assert not wall_crossed(wall, step)
-    assert wall.normals[0] @ step == pytest.approx(0.99 * 1e-4, rel=1e-9)
+    # The first row is active, so its rise meets 0.99 of the slack only to the
+    # QP's primal feasibility: its tolerance (1e-12) and a dot-product rounding
+    # allowance, relative to the row's action max(|bound|, |n| @ |d|).
+    rise, cap = wall.normals @ step, 0.99 * wall.slack
+    action = np.maximum(cap, np.abs(wall.normals) @ np.abs(step))
+    assert np.all(rise <= cap + (1e-12 + 8 * np.finfo(np.float64).eps) * action)
+    assert np.all(rise < wall.slack)
+    assert rise[0] == pytest.approx(0.99 * 1e-4, rel=1e-9)
     multiplier = -(gradient + hessian @ step) / wall.normals[0]
     assert multiplier[0] > 0.0
     assert multiplier[0] == pytest.approx(multiplier[1], rel=1e-9)
