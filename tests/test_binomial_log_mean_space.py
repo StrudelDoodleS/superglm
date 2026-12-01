@@ -515,6 +515,39 @@ def test_a_stop_beside_the_wall_has_the_verdict_of_a_tight_fit(seed, lambdas, st
     assert stops == [stop, stop]
 
 
+def test_binned_reml_near_an_interior_mode_keeps_its_working_stop(monkeypatch) -> None:
+    """A binned search towards an interior mode 0.0016 below the wall converges.
+
+    Each binned candidate is one working update, whose stop says only that
+    the working model settled; the search's full fits carry the wall check.
+    Checking the one-step updates too refuses their stops while scoring
+    creeps towards the mode, and this search then needs 33 outer iterations
+    instead of 23. No state outside the mean space is scored on the way.
+    """
+    import superglm.reml.discrete as discrete_reml
+    from superglm.solvers.mode_score import linear_predictor
+
+    frame, y = _near_wall_book(13, 4000, 100)
+    objective = discrete_reml.reml_laml_objective
+    largest_scored_eta: list[float] = []
+
+    def spy(dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs):
+        scored = linear_predictor(dm, result, offset)
+        largest_scored_eta.append(float(np.max(scored[weights > 0.0])))
+        return objective(
+            dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs
+        )
+
+    monkeypatch.setattr(discrete_reml, "reml_laml_objective", spy)
+    model = _near_wall_model(10, discrete=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        model.fit_reml(frame, y, max_reml_iter=30)
+
+    assert model._reml_result.converged
+    assert max(largest_scored_eta) < 0.0
+
+
 def test_binned_reml_scores_no_state_where_the_cap_holds_a_row(monkeypatch) -> None:
     """No binned objective is read where ``clip_mu`` caps a row's mean.
 
