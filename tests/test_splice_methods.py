@@ -803,6 +803,32 @@ def test_the_layer_curve_steps_from_the_body_density_to_q_times_the_tail_density
     assert right == pytest.approx(q * _quiet(layer.tail_.predict_pdf, row, 0.0)[0], rel=1e-12)
 
 
+def test_the_layer_density_is_the_body_density_where_its_mass_below_u_underflows():
+    """At u = 1e-100 and location -198.28, F_body(u) is below float64 but f_body(u) is not."""
+    rng = np.random.default_rng(5)
+    u = 1e-100
+    X = pd.DataFrame({"shift": np.zeros(2000)})
+    y = u * np.exp(-1.0 + 0.83 * rng.standard_normal(len(X)))
+    body = LogNormalLS(parametrisation="location")
+    splice = Splice(body, body.location(offset="shift"), threshold=u, method="layer")
+    _quiet(splice.fit, X, y)
+    fitted = splice.body_.predict_parameters(X.iloc[:1]).to_numpy()[0, 0]
+    row = pd.DataFrame({"shift": [-198.28 - fitted]})
+    mu, sigma = splice.body_.predict_parameters(row).to_numpy()[0]
+    assert splice.predict_cdf(row, u)[0] == 0.0  # the control: F_body(u) underflows
+    amounts = np.array([0.5 * u, u])
+    # The log-normal density in logs; SciPy's lognorm.pdf passes through a subnormal here.
+    expected = np.exp(stats.norm.logpdf(np.log(amounts), mu, sigma) - np.log(amounts))
+    assert np.all(expected > 1e-260)
+    rows = pd.concat([row] * 2, ignore_index=True)
+    np.testing.assert_allclose(_quiet(splice.predict_pdf, rows, amounts), expected, rtol=1e-12)
+    curve = _quiet(splice.distribution_curve, row, kind="density", n_points=10)
+    in_body = np.array(curve.piece) == "body"
+    grid = curve.y[in_body]
+    reference = np.exp(stats.norm.logpdf(np.log(grid), mu, sigma) - np.log(grid))
+    np.testing.assert_allclose(curve.values[in_body], reference, rtol=1e-12)
+
+
 @pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
 def test_both_renderers_draw_a_layer_splice(layer, engine):
     if engine == "matplotlib":

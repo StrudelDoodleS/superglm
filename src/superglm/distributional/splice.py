@@ -1637,9 +1637,13 @@ class Splice:
         if np.any(below):
             rows = np.flatnonzero(below)
             log_f = row_log_density(family, y[rows], body[rows], positions=rows)
-            log_body = log_f - _log_window(family, 0.0, u, body[rows])
-            with np.errstate(over="ignore"):
-                out[rows] = mass[rows] * np.exp(log_body)
+            if self.method == "layer":
+                # 1 - q is F_body(u) itself, so the body side is the body's own density.
+                out[rows] = np.exp(log_f)
+            else:
+                log_body = log_f - _log_window(family, 0.0, u, body[rows])
+                with np.errstate(over="ignore"):
+                    out[rows] = mass[rows] * np.exp(log_body)
         above = valid & in_tail & np.isfinite(y)
         if np.any(above):
             rows = np.flatnonzero(above)
