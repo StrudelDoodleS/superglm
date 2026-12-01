@@ -171,11 +171,11 @@ class FamilyLinkPair:
 
     @property
     def observed_newton(self) -> bool:
-        """Whether the pair declares exact observed-Newton rows for PIRLS.
+        """Whether the pair has its own observed-Newton kernels: Gamma/log and Tweedie/log.
 
-        The declaration is the whole curvature choice: a fit whose pair is
-        declared takes observed rows on every iteration its route allows,
-        whatever their values.
+        PIRLS's curvature reads ``observed_rows_concave``; this declaration adds
+        the switch to Newton of a pair whose constant Fisher weights keep it on
+        Fisher scoring (Gamma/log), and the editor reads these pairs' kernels.
         """
         return self._exact in _OBSERVED_NEWTON
 
@@ -184,13 +184,15 @@ class FamilyLinkPair:
         """Whether the pair's observed working rows exist and are never negative.
 
         Declared for Gamma/log and Tweedie/log (``observed_newton``), NB2/log
-        and binomial probit and cloglog (log-concave CDFs; Pratt 1981, JASA
-        76(373)), each with rows formed in ``eta`` that stay non-negative in
-        floating point. Probit and cloglog use closed forms in ``eta``, since
-        the generic row reads the clipped mean and goes negative past the clip.
-        Binomial/log stays on Fisher rows (its maximum can sit on the mean-space
-        boundary), as does Poisson/sqrt (not declared); Gaussian/log and
-        binomial/cauchit rows go negative.
+        (``w theta mu (y + theta) / (mu + theta)^2`` for ``y >= 0``) and
+        binomial probit and cloglog (normal and extreme-value CDFs and their
+        complements are log-concave; Pratt 1981, JASA 76(373)), each with rows
+        formed in ``eta`` that stay non-negative in floating point. Probit and
+        cloglog use closed forms in ``eta``, since the generic row reads the
+        clipped mean and goes negative past the clip. Binomial/log stays on
+        Fisher rows (its maximum can sit on the mean-space boundary), as does
+        Poisson/sqrt (not declared); Gaussian/log and binomial/cauchit rows go
+        negative.
         """
         return self._exact in _CONCAVE_OBSERVED_ROWS
 

@@ -459,12 +459,15 @@ class _IRLSDirectCurvaturePolicy:
         # Laplace-approximate REML is built on the observed Hessian, so its PIRLS
         # runs on full-Newton weights (Wood 2011, JRSSB 73(1), section 3; Wood, Pya
         # & Saefken 2016, JASA, section 3.3): Fisher scoring shares the mode but
-        # converges only linearly under a non-canonical link. Newton starts only
-        # where the Fisher weights vary, so no constant-weight Gram or Fisher-data
-        # cache exists for it to invalidate. Gamma/log keeps Fisher: its constant
-        # Fisher weights reuse one weighted Gram that Newton would rebuild every
-        # iteration; the mode certificate's bar is set by the REML tolerance
-        # (``mode_score.mode_certification_bar``), which Fisher's linear rate
+        # converges only linearly under a non-canonical link. Newton starts on
+        # every pair whose observed rows are never negative
+        # (``observed_rows_concave``), so its penalized Hessian is positive
+        # semi-definite as Fisher's is, and whose Fisher weights vary, so no
+        # constant-weight Gram or Fisher-data cache exists for it to invalidate:
+        # Tweedie/log, NB2/log and binomial probit and cloglog. Gamma/log keeps
+        # Fisher: its constant Fisher weights reuse one weighted Gram that Newton
+        # would rebuild every iteration; the mode certificate's bar is set by the
+        # REML tolerance (``mode_score.mode_certification_bar``), which Fisher's linear rate
         # reaches wherever Fisher scoring contracts.  It need not: Fisher's error
         # map ``I - F^-1 H`` has an eigenvalue below -1 where the observed
         # information ``w y / mu`` exceeds twice the Fisher information ``w``
@@ -495,7 +498,7 @@ class _IRLSDirectCurvaturePolicy:
             and (
                 (working_newton and pair.observed_rows_concave)
                 if return_working_system
-                else pair.observed_newton and not constant_weights
+                else pair.observed_rows_concave and not constant_weights
             )
         )
         stagnation_newton_available = bool(
@@ -730,10 +733,11 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         (``classify_binned_reml_curvature``), so its working model is the
         criterion it publishes.
     _use_observed_newton : bool
-        Internal curvature switch. When enabled, a fit whose observed
-        information is supported and whose Fisher weights vary (Tweedie/log)
-        takes exact observed-Newton steps on every iteration; a Gamma/log
-        fit, whose Fisher weights are constant, starts on Fisher scoring and
+        Internal curvature switch. When enabled, a fit whose observed rows
+        are never negative and whose Fisher weights vary (Tweedie/log, NB2/log,
+        binomial probit and cloglog) takes exact observed-Newton steps on
+        every iteration; a Gamma/log fit, whose Fisher weights are constant,
+        starts on Fisher scoring and
         switches to Newton only when its resolved score
         is measured to stall (``_IRLSDirectCurvaturePolicy``) or when
         ``_newton_latch`` is set; no rejected step switches the curvature

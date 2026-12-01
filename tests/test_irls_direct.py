@@ -2027,6 +2027,106 @@ class TestDirectSolverBasic:
         gap = np.abs(coefficients - np.r_[fisher.intercept, fisher.beta])
         np.testing.assert_array_less(gap, step_bound + round_off)
 
+    @pytest.mark.parametrize("pair", ["nb2_log", "probit", "cloglog"])
+    def test_concave_observed_pairs_take_observed_newton_steps_from_the_first_iteration(self, pair):
+        """NB2/log, probit and cloglog PIRLS is full Newton throughout, as Tweedie/log's is.
+
+        Their observed rows are never negative (NB2/log: w theta mu (y + theta)
+        / (mu + theta)^2; probit and cloglog: log-concave CDFs and complements,
+        Pratt 1981) and their Fisher weights vary, so Fisher scoring buys no
+        Gram reuse and converges only linearly.
+        """
+        from scipy.special import ndtr
+
+        from superglm.distributions import Binomial, NegativeBinomial
+        from superglm.links import CloglogLink, LogLink, ProbitLink
+        from superglm.solvers.irls_direct import fit_irls_direct
+
+        rng = np.random.default_rng(1819)
+        n = 4000
+        X_raw = rng.normal(size=(n, 3))
+        slopes = np.array([1.0, -0.8, 0.6])
+        theta = 0.5
+
+        def nb2_rows(eta, y):
+            mu = np.exp(eta)
+            fisher = theta * mu / (mu + theta)
+            observed = theta * mu * (y + theta) / (mu + theta) ** 2
+            return fisher, observed, eta + (y - mu) / mu
+
+        def probit_rows(eta, y):
+            cdf, pdf = ndtr(eta), np.exp(-0.5 * eta**2) / np.sqrt(2.0 * np.pi)
+            l1, l0 = pdf / cdf, pdf / (1.0 - cdf)
+            observed = y * l1 * (l1 + eta) + (1.0 - y) * l0 * (l0 - eta)
+            return pdf**2 / (cdf * (1.0 - cdf)), observed, eta + (y - cdf) / pdf
+
+        def cloglog_rows(eta, y):
+            t = np.exp(eta)
+            mu, dmu = -np.expm1(-t), t * np.exp(-t)
+            r, s = t / np.expm1(t), t / mu  # the event row's score and 1 + its curvature / r
+            observed = y * r * (s - 1.0) + (1.0 - y) * t
+            return dmu**2 / (mu * (1.0 - mu)), observed, eta + (y - mu) / dmu
+
+        family, link, rows = {
+            "nb2_log": (NegativeBinomial(theta=theta), LogLink(), nb2_rows),
+            "probit": (Binomial(), ProbitLink(), probit_rows),
+            "cloglog": (Binomial(), CloglogLink(), cloglog_rows),
+        }[pair]
+        if pair == "nb2_log":
+            mu_true = np.exp(0.2 + X_raw @ slopes)
+            y = rng.negative_binomial(theta, theta / (theta + mu_true)).astype(float)
+        elif pair == "probit":
+            y = (rng.uniform(size=n) < ndtr(0.2 + X_raw @ slopes)).astype(float)
+        else:
+            # fitted eta stays below the mean guard's 2.7, so no row is clipped
+            y = (rng.uniform(size=n) < -np.expm1(-np.exp(-1.0 + X_raw @ slopes / 2))).astype(float)
+        dm = DesignMatrix([DenseGroupMatrix(X_raw)], n=n, p=3)
+        groups = [GroupSlice(name="x", start=0, end=3)]
+
+        def fit(use_observed_newton: bool):
+            profile: dict[str, float | int] = {}
+            result, _ = fit_irls_direct(
+                X=dm,
+                y=y,
+                weights=np.ones(n),
+                family=family,
+                link=link,
+                groups=groups,
+                lambda2=0.0,
+                tol=1e-10,
+                convergence="coefficients",
+                profile=profile,
+                _use_observed_newton=use_observed_newton,
+                weight_semantics="frequency",
+            )
+            return result, profile
+
+        newton, newton_profile = fit(True)
+        fisher, fisher_profile = fit(False)
+
+        assert newton.converged and fisher.converged
+        # Every iteration, the first included, used the observed rows.
+        assert newton_profile.get("irls_observed_newton_iters", 0) == newton.n_iter
+        assert "irls_observed_newton_iters" not in fisher_profile
+        assert newton.n_iter < fisher.n_iter
+
+        # Both stop on a last step within tol, and land on one mode: Fisher's
+        # error left after its last step s is -(H^-1 F - I) s, and each fixed
+        # point rounds by F^-1 times the rounding of A'Wz (the Tweedie test's bound).
+        design = np.column_stack([np.ones(n), X_raw])
+        coefficients = np.r_[newton.intercept, newton.beta]
+        fisher_w, observed_w, working = rows(design @ coefficients, y)
+        assert np.all(observed_w > 0.0)
+        fisher_info = design.T @ (fisher_w[:, None] * design)
+        observed_info = design.T @ (observed_w[:, None] * design)
+        contraction = np.linalg.solve(observed_info, fisher_info) - np.eye(4)
+        step_bound = 1e-10 * np.abs(contraction) @ np.maximum(1.0, np.abs(coefficients))
+        eps = np.finfo(np.float64).eps
+        rounded = eps * np.log2(n) * np.abs(design).T @ np.abs(fisher_w * working)
+        round_off = 2.0 * np.abs(np.linalg.inv(fisher_info)) @ rounded
+        gap = np.abs(coefficients - np.r_[fisher.intercept, fisher.beta])
+        np.testing.assert_array_less(gap, step_bound + round_off)
+
     @pytest.mark.parametrize(
         ("family_name", "declared"), [("gamma", False), ("tweedie", True)], ids=["gamma", "tweedie"]
     )
