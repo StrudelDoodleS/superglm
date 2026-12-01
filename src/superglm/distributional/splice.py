@@ -345,6 +345,23 @@ class _Unfitted:
     tag: ClassVar[str] = "unfitted"
 
 
+def _kaplan_meier_share(loss: NDArray, right: NDArray, counts: NDArray, u: float) -> float:
+    """The count-weighted Kaplan-Meier (1958) estimate of ``P(Y > u)``.
+
+    ``prod (1 - d_j / n_j)`` over the distinct complete losses ``t_j <= u``, where
+    ``d_j`` counts the claims complete at ``t_j`` and ``n_j`` those with a loss or
+    limit at or above it: a claim censored at ``t_j`` is still at risk there. With
+    no limit below ``u`` the product is the plain share of claims above ``u``.
+    """
+    events = ~right & (loss <= u)
+    times, slot = np.unique(loss[events], return_inverse=True)
+    deaths = np.bincount(slot, weights=counts[events], minlength=len(times))
+    order = np.argsort(loss, kind="stable")
+    below = np.concatenate(([0.0], np.cumsum(counts[order])))
+    at_risk = below[-1] - below[np.searchsorted(loss[order], times, side="left")]
+    return float(np.prod(1.0 - deaths / at_risk))
+
+
 @dataclass(frozen=True, eq=False)
 class _Record:
     """What :meth:`Splice.summary` reports of one fit's rows.
@@ -367,7 +384,7 @@ class _Record:
         positions: NDArray,
         counts: NDArray,
         pieces: Mapping[str, tuple[NDArray, NDArray]],
-        is_tail: NDArray,
+        observed_share: float,
         q: NDArray,
     ) -> _Record:
         """``pieces`` maps each piece to its rows of ``positions`` and their censoring."""
@@ -385,7 +402,7 @@ class _Record:
                 role: (len(rows), int(np.count_nonzero(censored)), float(counts[rows].sum()))
                 for role, (rows, censored) in pieces.items()
             },
-            float(counts[is_tail].sum()) / total,
+            observed_share,
             float(counts @ q) / total,
         )
 
@@ -653,10 +670,12 @@ class SpliceSummary:
 
     ``pieces`` has one row per piece: its fit method, whether it converged, its rows,
     censored rows, claims (the counts summed) and terms, "intercept only" for a piece
-    fitted without any. ``observed_share`` is the share of claims above the threshold
-    in the training rows, and ``fitted_share`` the mean of the fitted ``q`` over the
-    same rows, both count-weighted. ``tables`` holds each piece's own ``summary()``.
-    Printing it shows all of these.
+    fitted without any. ``observed_share`` is the count-weighted Kaplan-Meier estimate
+    of the share of claims above the threshold in the training rows, which counts a
+    claim censored at a limit below the threshold as at risk up to its limit; with no
+    such limit, as always in the split method, it is the plain share. ``fitted_share``
+    is the count-weighted mean of the fitted ``q`` over the same rows. ``tables`` holds
+    each piece's own ``summary()``. Printing it shows all of these.
     """
 
     family: str
@@ -671,7 +690,7 @@ class SpliceSummary:
         source = "the exceedance model" if self.method == "split" else "the body, 1 - F_body(u)"
         lines = [
             f"{self.family} at threshold u = {self.threshold:,.6g}",
-            f"Share of claims above u: observed {self.observed_share:.4f}, "
+            f"Share of claims above u: observed (Kaplan-Meier) {self.observed_share:.4f}, "
             f"fitted mean of q {self.fitted_share:.4f} (q from {source})",
             "",
             self.pieces.to_string(),
@@ -1163,7 +1182,8 @@ class Splice:
         pieces = {"body": (body_rows, body_censored), "tail": (tail_rows, right[tail_rows])}
         if exceedance is not None:
             pieces["exceedance"] = (np.arange(len(loss)), np.zeros(len(loss), dtype=bool))
-        record = _Record.of(len(frame), positions, counts, pieces, is_tail, q)
+        observed = _kaplan_meier_share(loss, right, counts, u)
+        record = _Record.of(len(frame), positions, counts, pieces, observed, q)
         lambdas_ = {
             **{f"body.{k}": float(v) for k, v in body.smoothing_parameters_.items()},
             **{f"tail.{k}": float(v) for k, v in tail.smoothing_parameters_.items()},
@@ -1453,10 +1473,12 @@ class Splice:
 
         The header gives the threshold, the method and, for each piece, its fit method,
         convergence, rows, censored rows, claims (the counts summed) and terms, with
-        "intercept only" for a piece fitted without any. Beside the share of claims above
-        the threshold in the training rows it sets the mean of the fitted ``q`` over the
-        same rows, both count-weighted. In the layer method ``q`` comes from the body, so
-        a gap between the two says the body's mass above the threshold is off.
+        "intercept only" for a piece fitted without any. Beside the observed share of
+        claims above the threshold in the training rows, a count-weighted Kaplan-Meier
+        (1958) estimate that keeps a claim censored at a limit below the threshold at
+        risk up to its limit, it sets the count-weighted mean of the fitted ``q`` over
+        the same rows. In the layer method ``q`` comes from the body, so a gap between
+        the two beyond sampling noise says the body's mass above the threshold is off.
 
         Each piece's table is its own ``summary()``. The body's and the tail's read their
         training rows; a splice restored by pickle or joblib carries none, so it needs

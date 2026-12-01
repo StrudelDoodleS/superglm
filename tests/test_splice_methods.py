@@ -879,7 +879,8 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
         assert str(report.tables["exceedance"]) == str(splice.exceedance_.summary())
     text = str(report)
     assert f"Splice(LogNormalLS, GeneralizedParetoLSS, {which}) at threshold u = " in text
-    assert f"observed {np.mean(is_tail):.4f}, fitted mean of q {np.mean(q):.4f} ({source})" in text
+    observed = f"observed (Kaplan-Meier) {np.mean(is_tail):.4f}"
+    assert f"{observed}, fitted mean of q {np.mean(q):.4f} ({source})" in text
 
     restored = pickle.loads(pickle.dumps(splice))
     with pytest.raises(RuntimeError, match="restored by pickle or joblib.*Pass X_train="):
@@ -891,6 +892,47 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
     for role, table in report.tables.items():
         if isinstance(table, pd.DataFrame):
             pd.testing.assert_frame_equal(again.tables[role], table)
+
+
+def test_the_observed_share_is_kaplan_meier_under_limits_below_u():
+    """A correct body with limits at u/2 on 30% of rows: observed and fitted shares agree.
+
+    Counting the capped claims as below ``u`` read 0.069 here against a true and fitted
+    0.100. The Kaplan-Meier standard error is 0.0024 (Greenwood), so the tolerance of
+    0.01 is about four of them.
+    """
+    rng = np.random.default_rng(7)
+    n = 20_000
+    X = pd.DataFrame({"x": rng.uniform(size=n)})
+    loss = np.exp(7 + 0.4 * X["x"].to_numpy() + rng.standard_normal(n))
+    u = float(np.quantile(loss, 0.9))
+    limit = np.where(rng.uniform(size=n) < 0.3, 0.5 * u, np.inf)
+    y, censored = np.minimum(loss, limit), loss > limit
+    layer = Splice(LogNormalLS(), threshold=u, terms=["x"], method="layer")
+    report = _quiet(_quiet(layer.fit, X, y, censored=censored).summary)
+    assert report.observed_share == pytest.approx(np.mean(loss > u), abs=0.01)
+    assert report.observed_share == pytest.approx(report.fitted_share, abs=0.01)
+    # The product limit by hand: deaths over the claims at risk at each complete loss.
+    complete = np.sort(y[~censored & (y <= u)])
+    times, deaths = np.unique(complete, return_counts=True)
+    at_risk = n - np.searchsorted(np.sort(y), times, side="left")
+    assert report.observed_share == pytest.approx(np.prod(1 - deaths / at_risk), rel=1e-12)
+    # Counts are claims: a count of 2 is the row twice.
+    counts = rng.integers(1, 4, n)
+    counted = Splice(LogNormalLS(), threshold=u, terms=["x"], method="layer")
+    _quiet(counted.fit, X, y, counts, censored=censored)
+    repeated = Splice(LogNormalLS(), threshold=u, terms=["x"], method="layer")
+    rows = np.repeat(np.arange(n), counts)
+    _quiet(repeated.fit, X.iloc[rows], y[rows], censored=censored[rows])
+    assert _quiet(counted.summary).observed_share == pytest.approx(
+        _quiet(repeated.summary).observed_share, rel=1e-12
+    )
+    # With no limit below u, as the split method requires, it is the plain share.
+    high = np.where(censored, u, y)
+    split = Splice(LogNormalLS(), threshold=u, terms=["x"])
+    _quiet(split.fit, X, high, counts, censored=censored)
+    plain = counts[(high > u) | censored].sum() / counts.sum()
+    assert _quiet(split.summary).observed_share == pytest.approx(plain, rel=1e-12)
 
 
 def test_a_restored_splice_reads_each_pieces_rows_from_x_train(book):

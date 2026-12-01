@@ -694,10 +694,14 @@ method `predict_layer` computes any insurance layer's loss cost under either
 method.
 
 **Check the share above $u$.** `print(splice.summary())` displays the observed
-share of claims above $u$ beside the fitted mean exceedance probability. In the
-layer method, a noticeable gap means the body family does not describe the upper
-shoulder near $u$; switch to `method="split"`, which models that share
-directly.
+share of claims above $u$ beside the fitted mean exceedance probability. The
+observed share is a count-weighted Kaplan–Meier (1958) estimate: a claim capped
+at a policy limit below $u$ counts as at risk up to its limit, so limits below
+$u$ do not pull the share down. In the split method no limit sits below $u$, and
+it is the plain share. In the layer method, a gap well beyond sampling noise
+means the body family does not describe the upper shoulder near $u$; if every
+limit sits at or above $u$, switch to `method="split"`, which models that share
+directly, and otherwise try the other body family.
 
 CAS Monograph 5 (§5.1.3) recommends capping large losses at a threshold for a
 more robust and stable severity model. Fackler (2025, *British Actuarial
