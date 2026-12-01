@@ -44,10 +44,10 @@ syntax.
 ## Splice
 
 {py:class}`~superglm.Splice` models claim severity with large losses as one
-distribution joined at a fixed **threshold** $u$: a **body** family (`GammaLS`
-or `LogNormalLS`) for claims up to $u$, and a generalised Pareto distribution
-(`GeneralizedParetoLSS`) **tail** for the excesses $Y - u$ above $u$. Configure
-the splice in the constructor — or through
+distribution joined at a fixed **threshold** $u$: a **body** family (`GammaLS`,
+`LogNormalLS` or `GeneralizedGammaLSS`) for claims up to $u$, and a generalised
+Pareto distribution (`GeneralizedParetoLSS`) **tail** for the excesses $Y - u$
+above $u$. Configure the splice in the constructor — or through
 {py:meth}`~superglm.Splice.from_models` for full piece-level control — then
 call {py:meth}`~superglm.Splice.fit_reml` (automatic smoothing selection by
 restricted maximum likelihood, REML) or {py:meth}`~superglm.Splice.fit` (fixed
@@ -101,7 +101,7 @@ for guidance on choosing between the two methods and worked examples.
 
 | Argument | Role |
 | --- | --- |
-| `body` *(positional-only)* | Body family instance: `GammaLS` or `LogNormalLS`. |
+| `body` *(positional-only)* | Body family instance: `GammaLS`, `LogNormalLS` or `GeneralizedGammaLSS`. A generalised gamma body takes its default mean parametrisation; `parametrisation="location"` is refused, because its mean may not exist. |
 | `*predictors` | Optional positional parameter declarations built from the `body` or `tail` family instance (for example `body.scale(cat("Region"))` or `tail.scale(s("VehPower", k=5))`). Each declaration replaces that parameter's default terms and offset completely. Pass `tail=tail` whenever overriding a tail parameter; declarations from a third family instance or duplicates for one parameter are refused. |
 | `threshold` | Required finite positive loss threshold $u$. |
 | `terms` | Sequence of term inputs applied by default to each piece's main parameter: the body's first parameter (`mean`, or `location` in location-form `LogNormalLS`), the tail's `scale`, and (in the split method) the exceedance GLM. All other parameters are intercept-only unless overridden. |

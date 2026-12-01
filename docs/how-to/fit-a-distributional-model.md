@@ -648,9 +648,10 @@ shortfall is available for the unit excess law.
 
 A severity book with heavy large claims rarely fits one distribution from the
 smallest claim to the largest. A **splice** joins two distributions at a fixed
-loss **threshold** $u$ that you choose: a **body** distribution for routine
-claims up to $u$, and a **generalised Pareto distribution (GPD)** **tail** for
-the **excess** $Y - u$ of claims above $u$.
+loss **threshold** $u$ that you choose: a **body** distribution (`GammaLS`,
+`LogNormalLS` or `GeneralizedGammaLSS`) for routine claims up to $u$, and a
+**generalised Pareto distribution (GPD)** **tail** for the **excess** $Y - u$ of
+claims above $u$.
 
 `sg.Splice` configures the body, the tail, and the probability of exceeding $u$
 as one model, then fits them together with `.fit_reml()` — **REML** (restricted
@@ -701,7 +702,9 @@ $u$ do not pull the share down. In the split method no limit sits below $u$, and
 it is the plain share. In the layer method, a gap well beyond sampling noise
 means the body family does not describe the upper shoulder near $u$; if every
 limit sits at or above $u$, switch to `method="split"`, which models that share
-directly, and otherwise try the other body family.
+directly, and otherwise try a `GeneralizedGammaLSS()` body (example 3), whose
+shape parameter can bend that shoulder where the gamma and the log-normal
+cannot.
 
 CAS Monograph 5 (§5.1.3) recommends capping large losses at a threshold for a
 more robust and stable severity model. Fackler (2025, *British Actuarial
@@ -774,7 +777,30 @@ splice = sg.Splice(
 print(splice.exceedance_.summary())
 ```
 
-**3. Different terms per parameter, fixed smoothing, and full control.** Pass
+**3. A generalised gamma body.** When neither `GammaLS` nor `LogNormalLS`
+follows the claims up to $u$, pass `sg.GeneralizedGammaLSS()`. Its third
+parameter, Prentice's `shape`, contains both (`shape = 0` is the log-normal and
+`shape = scale` the gamma) as well as the Weibull (`shape = 1`), so the fit
+finds the body's shape between them from the claims. `terms=` goes to its
+`mean`; its `scale` and `shape` stay intercept-only unless you declare them.
+`Splice` takes the default mean parametrisation and refuses
+`parametrisation="location"`, whose mean may not exist: the mean severity and
+every layer loss cost need it.
+
+```python
+import superglm as sg
+from superglm import cat, s
+
+splice = sg.Splice(
+    sg.GeneralizedGammaLSS(),  # mean parametrisation; scale and shape intercept-only
+    threshold=25_000,
+    terms=[s("DrivAge", k=8), cat("Region")],
+).fit_reml(claims, claims["paid"], censored=claims["at_limit"])
+
+splice.predict_layer(new, attachment=10_000, limit=40_000)   # 40k xs 10k, straddling u
+```
+
+**4. Different terms per parameter, fixed smoothing, and full control.** Pass
 positional parameter declarations built from the same `body` or `tail` family
 instance to override individual parameters. Each declaration replaces that
 parameter's default terms and offset completely; pass `tail=tail` whenever you
