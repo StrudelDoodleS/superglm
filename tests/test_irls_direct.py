@@ -2200,17 +2200,13 @@ class TestDirectSolverBasic:
         row on the lower predictor guard, where the deviance is flat; the next
         accepted trial changes it by nothing while the step's own model
         predicts a decrease of order the deviance.  Forced here by switching
-        the damping and the held-row rows off (``_pinned_uncertified``).
+        the damping off (``_pinned_uncertified``).
         """
         import superglm.solvers.irls_direct._search as search
         from superglm.distributions import NegativeBinomial
         from superglm.links import LogLink
-        from superglm.solvers.irls_direct._fit import _IRLSDirectCurvaturePolicy
 
         monkeypatch.setattr(search, "damped_newton_step", lambda *args: None)
-        monkeypatch.setattr(
-            _IRLSDirectCurvaturePolicy, "held_rows_guarded", lambda self, rows, *args: rows
-        )
         rng = np.random.default_rng(7)
         x = rng.normal(size=100)
         y = np.tile([0.0, 1.0, 2.0, 4.0], 25)
@@ -2222,6 +2218,44 @@ class TestDirectSolverBasic:
         assert np.abs(result.intercept) > 1e30  # pinned, far past the guard
         assert not result.converged
         assert result.termination_reason != "converged"
+
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(("theta", "offset"), [(1e-300, 0.0), (1e-162, 0.0), (1e-300, 60.0)])
+    def test_nb2_fits_whose_observed_curvature_underflows_keep_fisher_scorings_outcome(
+        self, theta, offset
+    ):
+        """Pins master's outcome where float64 cannot hold NB2's observed information.
+
+        At ``y = 0`` the observed information is ``theta^2 mu / (mu + theta)^2``
+        and the score ``-theta mu / (mu + theta)``.  With the score dropped
+        alongside its underflowed curvature, the zero-offset fits solved a
+        model without the ``y = 0`` row, and at offset 60 every row underflowed
+        and the fit raised.  Fisher scoring solves the first and returns from
+        the second; so does the Newton fit, each row keeping its score on its
+        Fisher curvature.  The deviance is of order ``theta``, so the stop is
+        the coefficients'.
+        """
+        from superglm.distributions import NegativeBinomial
+        from superglm.links import LogLink
+
+        x = np.array([-1.0, 1.0, -1.0, 1.0])
+        y = np.array([0.0, 1.0, 2.0, 4.0])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result, _ = self._one_slope_fit(
+                x,
+                y,
+                np.full(4, offset),
+                NegativeBinomial(theta=theta),
+                LogLink(),
+                tol=1e-10,
+                convergence="coefficients",
+            )
+        mean = np.exp(result.intercept + result.beta[0] * x + offset)
+        assert np.all(np.isfinite(mean))
+        if offset == 0.0:
+            # each level's score sum (y - mu) theta / (mu + theta) vanishes at its mean
+            np.testing.assert_allclose(mean, [1.0, 2.5, 1.0, 2.5], rtol=1e-6)
 
     def test_cloglog_newton_steps_reach_the_guarded_deviances_stationary_point(self):
         """Cloglog Newton steps with event rows held at the upper guard end at its stationary point.

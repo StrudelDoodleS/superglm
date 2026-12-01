@@ -27,8 +27,9 @@ def _pinned_uncertified(fit: _IRLSDirectFit) -> bool:
     for ``Q = sum W (z - eta)^2 + beta' S beta``, is half the squared Newton
     decrement, and a stop needs it below the tolerance as the change is (Boyd
     & Vandenberghe 2004, Convex Optimization, section 9.5.1).  Read only on
-    fits that guard held rows (``_IRLSDirectCurvaturePolicy.held_rows_guarded``)
-    and only where a positive-weight row is held; a binomial fit's working clip
+    the Newton fits of NB2/log, probit and cloglog
+    (``_IRLSDirectCurvaturePolicy.guards_held_rows``) and only where a
+    positive-weight row is held; a binomial fit's working clip
     gives its own verdict on a row held against its outcome
     (``_IRLSDirectClipOverlay``).
     """

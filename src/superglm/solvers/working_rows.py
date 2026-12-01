@@ -613,6 +613,13 @@ def _concave_observed_rows(
             return np.full_like(eta, np.inf), eta.copy()
         with np.errstate(over="ignore", invalid="ignore"):
             score = fisher.weights * (fisher.response - eta)
+        # NB2's observed information is positive on every row Fisher's is; where
+        # float64 rounds it to zero (``theta^2 mu / (mu + theta)^2`` at ``y = 0``)
+        # the row keeps its score on its Fisher curvature, a positive metric
+        # (Green 1984, JRSSB 46(2), section 1.2), rather than drop it.
+        observed_weights = np.where(
+            (observed_weights == 0.0) & (fisher.weights > 0.0), fisher.weights, observed_weights
+        )
     with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
         step = np.zeros_like(score)
         np.divide(score, observed_weights, out=step, where=observed_weights > 0.0)

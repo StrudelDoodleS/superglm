@@ -430,10 +430,10 @@ class _IRLSDirectCurvaturePolicy:
       iterate (constant Fisher weights on a route whose centred system caches
       them), so the fit's centred system may reuse its weighted Gram and the
       caller's Fisher data.  The switch turns it off.
-    - ``guards_held_rows``: a Newton fit of NB2/log, probit or cloglog reads
-      the rows past the predictor guard as the deviance does
-      (``held_rows_guarded``), and stops on them only with the step's model
-      agreeing (``_convergence._pinned_uncertified``).
+    - ``guards_held_rows``: a Newton fit of NB2/log, probit or cloglog stops
+      on rows past the predictor guard only with the step's model agreeing
+      (``_convergence._pinned_uncertified``); on probit and cloglog it reads
+      those rows as the deviance does (``held_rows_guarded``).
     - ``newton_self_concordance``: the ``M`` that damps a Newton step solving
       to the mode (``_search.damped_newton_step``), else ``None``.
 
@@ -445,7 +445,7 @@ class _IRLSDirectCurvaturePolicy:
 
     __slots__ = (
         "observed stagnation_newton_available weighted_gram_reuse _latch _family _link _y _weights"
-        " _concave_newton_available guards_held_rows newton_self_concordance"
+        " _concave_newton_available guards_held_rows _held_rows_flat newton_self_concordance"
     ).split()
 
     def __init__(
@@ -531,9 +531,11 @@ class _IRLSDirectCurvaturePolicy:
         )
         # The pairs whose Newton steps read the concave rows, not a kernel of their
         # own (``observed_newton``: Gamma/log and Tweedie/log keep their rows on
-        # every held row), guard the rows the predictor guard holds
-        # (``held_rows_guarded``).
+        # every held row), stop on a row the predictor guard holds only with a
+        # certificate (``_convergence._pinned_uncertified``); the binomial ones
+        # also read such a row as the deviance does (``held_rows_guarded``).
         self.guards_held_rows = pair.observed_rows_concave and not pair.observed_newton
+        self._held_rows_flat = self.guards_held_rows and pair.tail_rows
         # The damping of a Newton step that solves to the mode
         # (``_search.damped_newton_step``); the fREML performance iteration's
         # one-step update is its outer optimizer's, which keeps it whole.
@@ -549,23 +551,29 @@ class _IRLSDirectCurvaturePolicy:
         mu: NDArray,
         origin: NDArray,
     ) -> CoefficientWorkingRows:
-        """Newton ``rows`` on the rows the predictor guard holds: the deviance the line search compares.
+        """Newton ``rows`` on the rows the predictor guard holds.
 
         Past the guard (``eta_unclipped != eta``) a row's rows are formed at
-        the guard's predictor, not its own, and the deviance reads its mean
-        there, flat in the predictor; its observed curvature is then no model
-        of anything the fit compares.  A row held on the side its outcome lies
-        (``y`` beyond its guarded mean) takes no score: the step is then the
-        gradient of that deviance in a positive metric, a descent direction
-        (Green 1984, JRSSB 46(2), section 1.2), and the row's curvature keeps
-        it where it is.  A row held against its outcome keeps its score towards
-        the guard and takes the larger curvature of its observed and Fisher
-        rows, the shorter of the two steps on it: where the observed
-        information vanishes beside the score (NB2 above ``y + theta``) that is
-        the Fisher row every other fit holds there.  ``origin`` is the
-        predictor the rows were formed at (``working_response_eta``).
+        the guard's predictor, not its own, and the deviance the line search
+        compares reads its mean there, flat in the predictor.  On a binomial
+        pair, whose band ordinary fits reach (cloglog's upper edge sits at a
+        mean of ``1 - 2e-7``), the row's observed curvature is then no model of
+        anything the fit compares.  A row held on the side its outcome lies
+        takes no score: the step is then the gradient of that deviance in a
+        positive metric, a descent direction (Green 1984, JRSSB 46(2), section
+        1.2), and its curvature keeps it where it is.  A row held against its
+        outcome keeps its score towards the guard and takes the larger
+        curvature of its observed and Fisher rows, the shorter of the two
+        steps on it, until the working clip reads it from the likelihood
+        (``_IRLSDirectClipOverlay``).  NB2/log keeps its rows: past either
+        edge its log-likelihood is linear in the predictor (slope ``-theta``
+        above, ``y`` below), so they are the likelihood's own, a score and a
+        vanishing curvature; the damped step bounds how far one step moves the
+        row (``_search.damped_newton_step``) and a stop on it needs the step's
+        model to agree (``_convergence._pinned_uncertified``).  ``origin`` is
+        the predictor the rows were formed at (``working_response_eta``).
         """
-        if not (self.observed and self.guards_held_rows):
+        if not (self.observed and self._held_rows_flat):
             return rows
         low = (eta_unclipped < eta) & (self._weights > 0.0)
         high = (eta_unclipped > eta) & (self._weights > 0.0)
