@@ -24,6 +24,7 @@ from superglm._fit_gate import fit_record
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._lambda_box import LAMBDA_CEILING, bound_warning_message
 from superglm._parallel import fit_pool
+from superglm._warn import warn_caller
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
     lss_ill_conditioned_note,
@@ -687,19 +688,6 @@ class SuperLSS:
             )
             if bounds is not None:
                 warnings.warn(bounds, ConvergenceWarning, stacklevel=3)
-        # Only on a fit the caller receives: a discarded fit (``_discarded_fit``) or a
-        # cross-validation fold scored and dropped (``_scored_only``) has no reader for it.
-        counts = (
-            None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
-        )
-        if counts is not None and not (
-            getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
-        ):
-            warnings.warn(
-                smoothing_identification_note(*counts),
-                SmoothingIdentificationWarning,
-                stacklevel=3,
-            )
         return self
 
     def fit(
@@ -986,6 +974,15 @@ class SuperLSS:
                 censored=censored,
             )
             self._fit_settings = settings
+            # After the settings, so a warning raised as an error leaves the fit and its
+            # refit settings agreeing. Only on a fit the caller receives: a discarded fit
+            # (``_discarded_fit``) or a fold scored and dropped (``_scored_only``) has no
+            # reader for it.
+            counts = smoothing_identification_counts(fitted._require_fitted().fit_state)
+            if counts is not None and not (
+                getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
+            ):
+                warn_caller(smoothing_identification_note(*counts), SmoothingIdentificationWarning)
             return fitted
 
     def _clone_with_replaced_terms(self, replacements: Mapping[str, Any]) -> SuperLSS:

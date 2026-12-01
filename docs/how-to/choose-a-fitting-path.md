@@ -221,12 +221,13 @@ the warning, go away.
 `SmoothingIdentificationWarning` means the model has at least as many
 coefficients, intercept included, as observations, and estimates at least one
 smoothing parameter. Observations are the rows carrying weight, or the sum of
-frequency weights.
+frequency weights, which need not be a whole number.
 
-- **What it means.** The model can pass through every training row, so the
-  data may not determine its smoothing. The smoothing search can end in
-  several places of almost equal fit, depending on where it starts, and their
-  predictions away from the training rows can differ widely.
+- **What it means.** The data may not determine the model's smoothing. The
+  count is a warning sign, not a proof that the model can pass through every
+  training row. The smoothing search can end in several places of almost
+  equal fit, depending on where it starts, and their predictions away from
+  the training rows can differ widely.
 - **What the fit does.** It returns the fit it reached and records the counts
   in `model.diagnostics()["_model"]["smoothing_identification"]`. Every
   family warns the same way, on both the exact and the binned route, and so

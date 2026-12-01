@@ -36,7 +36,6 @@ from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.timing import FitPhaseSnapshot
 from superglm.features.spline import CubicRegressionSpline
-from superglm.reml.discrete import saturates_likelihood
 from superglm.reml.identified import smoothing_identification_note
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import PenaltyComponent
@@ -1738,11 +1737,11 @@ def _analyze_numerics(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding
 def smoothing_identification_counts(state: DistributionalFitState) -> tuple[int, int] | None:
     """``(coefficients, observations)`` for a fit whose data may not determine its smoothing.
 
-    The ``SuperGLM`` rule (``saturates_likelihood``) over every distributional parameter's
-    coefficients, intercepts included: a fit that estimated at least one smoothing parameter
-    and has at least as many coefficients as likelihood units (the rows carrying weight, or
-    the frequency weights' sum). None otherwise, and for a fit with fixed smoothing. Reads
-    the published state's counts only.
+    The ``SuperGLM`` rule over every distributional parameter's coefficients, intercepts
+    included: a fit that estimated at least one smoothing parameter and has at least as
+    many coefficients as likelihood units (the rows carrying weight, or the frequency
+    weights' sum, compared unrounded). None otherwise, and for a fit with fixed smoothing.
+    Reads the published state's counts only.
     """
     if state.smoothing is None or all(
         component.lambda_policy is not None and component.lambda_policy.mode == "fixed"
@@ -1751,7 +1750,7 @@ def smoothing_identification_counts(state: DistributionalFitState) -> tuple[int,
         return None
     coefficients = state.layout.n_coefficients
     observations = state.weight_provenance.likelihood_count
-    if not saturates_likelihood(coefficients - 1, observations):
+    if coefficients < observations:
         return None
     return coefficients, observations
 
@@ -1771,9 +1770,11 @@ def _analyze_smoothing_identification(
             headline="The data may not determine this model's smoothing.",
             observed=smoothing_identification_note(coefficients, observations),
             interpretation=(
-                "A model with at least as many coefficients as observations can pass through "
-                "every training row, so its smoothing criterion can have several near-equal "
-                "minima and the one returned depends on where the search starts."
+                "The coefficients of all parameters together number at least as many as "
+                "the observations. The count is a warning sign, not a proof that the fit "
+                "can pass through every training row: at this size the smoothing criterion "
+                "can have several near-equal minima, and the one returned can depend on "
+                "where the search starts."
             ),
             evidence=_evidence_set(
                 "fit_result",

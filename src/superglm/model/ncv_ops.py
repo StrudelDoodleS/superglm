@@ -451,9 +451,12 @@ def _fit_ncv_in_workspace(
     result = _evaluate_published(model, outcome.result, problem_of(penalties), nb, terminal)
     result.pirls_result = model._solver_result
     result.reml_penalties = penalties
-    # The published design and the likelihood size its fit statistics already hold.
+    # The published design and the likelihood size its fit statistics already hold. A
+    # search with no finite criterion kept its start and chose no smoothing.
     result.smoothing_identification = smoothing_identification(
-        model, estimated_names=estimated, likelihood_size=model._fit_stats.likelihood_size
+        model,
+        estimated_names=() if outcome.result.objective is None else estimated,
+        likelihood_size=model._fit_stats.likelihood_size,
     )
     model._reml_result = result
     model._reml_profile = None

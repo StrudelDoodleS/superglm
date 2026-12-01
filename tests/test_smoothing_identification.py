@@ -20,6 +20,7 @@ from superglm import (
     GaussianLS,
     LambdaPolicy,
     SmoothingIdentificationWarning,
+    SuperGLM,
     SuperLSS,
     Tweedie,
     cross_validate,
@@ -38,11 +39,16 @@ _NOTE = (
 
 
 def _notes(call) -> list[str]:
-    """The ``SmoothingIdentificationWarning`` messages ``call()`` raises, in order."""
+    """The ``SmoothingIdentificationWarning`` messages ``call()`` raises, in order.
+
+    Each must name this file, where the user's call is, never a line inside superglm.
+    """
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         call()
-    return [str(w.message) for w in caught if w.category is SmoothingIdentificationWarning]
+    found = [w for w in caught if w.category is SmoothingIdentificationWarning]
+    assert all(w.filename == __file__ for w in found), [(w.filename, w.lineno) for w in found]
+    return [str(w.message) for w in found]
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
@@ -246,3 +252,110 @@ def test_superlss_cross_validation_warns_for_the_folds_it_returns_alone():
     )
     assert kept == [_LSS_NOTE.format(n=26), _LSS_NOTE.format(n=27), _LSS_NOTE.format(n=27)]
     assert _notes(lambda: cross_validate(_lss(), X, y, cv=KFold(3), fit_mode="fit_reml")) == []
+
+
+_ROUTES = [("fit_reml", False), ("fit_reml", True), ("fit_ncv", False)]
+
+
+@pytest.mark.parametrize(("mode", "discrete"), _ROUTES, ids=["exact", "binned", "ncv"])
+def test_a_fractional_frequency_total_is_compared_unrounded(mode, discrete):
+    """Frequency weights need not be whole: 82 coefficients on 83 rows whose weights sum to
+    82.5 are fewer than the observations, and silent; on 82 rows summing to 81.5 they are
+    more, and warn with that total. Mutations: the ``N - 1`` slope test (warns at 82.5);
+    rounding the total, or counting rows (silent or wrong count at 81.5).
+    """
+    for n, warned in [(83, []), (82, [_NOTE.format(n=81.5)])]:
+        X, y = _rows(1008, n)
+        weight = np.ones(n)
+        weight[-1] = 0.5
+        model = _model(discrete=discrete, weight_semantics="frequency")
+        assert _notes(lambda: getattr(model, mode)(X, y, sample_weight=weight)) == warned
+        assert ("smoothing_identification" in model.diagnostics()["_model"]) == bool(warned)
+
+
+def test_an_ncv_fit_counts_likelihood_units_not_rows():
+    """``fit_ncv`` on 100 rows of which 40 carry prior weight sees 40 observations, and
+    warns with that count. Mutation: NCV counting the design's rows (100, silent).
+    """
+    X, y = _rows(1008, 100)
+    weight = np.ones(100)
+    weight[:60] = 0.0
+    model = _model()
+    assert _notes(lambda: model.fit_ncv(X, y, sample_weight=weight)) == [_NOTE.format(n=40)]
+    assert model.diagnostics()["_model"]["smoothing_identification"]["observations"] == 40.0
+
+
+def test_an_ncv_fit_that_chose_no_smoothing_is_silent():
+    """With the coefficient solver capped at one iteration no trial has a finite
+    criterion, so ``fit_ncv`` keeps its start and chooses no smoothing: 82 coefficients
+    on 50 rows record and warn nothing about identifying it. Mutation: gating on the
+    configured free components alone.
+    """
+    X, y = _rows(1008, 50)
+    counts = np.random.default_rng(1).poisson(np.exp(0.3 * y)).astype(float)
+    model = _model("poisson")
+    assert _notes(lambda: model.fit_ncv(X, counts, max_pirls_iter=1)) == []
+    assert model.ncv_diagnostics()["termination_reason"] == "no_finite_criterion"
+    assert "smoothing_identification" not in model.diagnostics()["_model"]
+
+
+def test_a_module_filter_on_the_users_code_reaches_the_warning():
+    """The warning is attributed to the user's call, so an error filter on the caller's
+    module raises it from ``fit_reml``. Mutation: a fixed ``stacklevel``, which names a
+    line inside superglm.
+    """
+    X, y = _rows(1008, 82)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.filterwarnings(
+            "error", category=SmoothingIdentificationWarning, module=f"^{__name__}$"
+        )
+        with pytest.raises(SmoothingIdentificationWarning):
+            _model().fit_reml(X, y)
+
+
+def test_the_editor_free_levels_comparison_is_silent():
+    """Free levels refits an ordered factor's 12 levels free beside two splines: 26
+    coefficients on 24 rows. That comparison is read for its curve and discarded
+    (``_discarded_fit``); the fit in force, 19 coefficients, is silent and stays the
+    model. Mutation: the comparison fit without the discard marker.
+    """
+    from superglm import OrderedCategorical
+    from superglm.editor.free_levels import free_level_comparison
+    from superglm.editor.session import EditorSession
+    from superglm.features.spline import Spline
+
+    X, y = _rows(1008, 24)
+    bands = [f"b{i:02}" for i in range(12)]
+    X["band"] = np.repeat(bands, 2)
+    model = SuperGLM(
+        family="gaussian",
+        features={
+            "band": OrderedCategorical(order=bands, basis=Spline(kind="ps", k=5)),
+            "x0": Spline(kind="ps", k=8, select=True),
+            "x1": Spline(kind="ps", k=8, select=True),
+        },
+    )
+    assert _notes(lambda: model.fit_reml(X, y)) == []
+    session = EditorSession.from_model(model, train_data=(X, y))
+    payload: dict = {}
+    assert _notes(lambda: payload.update(free_level_comparison(session, "band"))) == []
+    assert payload and session.model is model
+
+
+def test_a_superlss_warning_raised_as_an_error_keeps_the_refit_settings():
+    """A fixed-smoothing ``fit``, then a ``fit_reml`` whose warning an error filter
+    raises: the REML fit is installed, and the settings a refit replays name it, so
+    the fit and its replay agree. Mutation: warning before the settings are stored.
+    """
+    X, y = _lss_rows(27)
+    model = _lss()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fixed = {"location:a#wiggle": 1.0, "location:b#wiggle": 1.0, "scale:a#wiggle": 1.0}
+        model.fit(X, y, lambdas=fixed)
+        warnings.filterwarnings("error", category=SmoothingIdentificationWarning)
+        with pytest.raises(SmoothingIdentificationWarning):
+            model.fit_reml(X, y)
+    assert model._require_fitted().fit_state.smoothing is not None
+    assert model._fit_settings["method"] == "fit_reml"

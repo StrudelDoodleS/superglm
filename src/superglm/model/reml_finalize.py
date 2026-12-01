@@ -16,6 +16,7 @@ from superglm._reporting_state import (
     StructuredLevelSupport,
     build_reporting_support_state,
 )
+from superglm._warn import warn_caller
 from superglm._weight_units import likelihood_scale
 from superglm.diagnostics.separation import refuse_published_separation
 from superglm.distributions import Gamma, Gaussian, Tweedie, clip_mu, scale_is_known
@@ -24,7 +25,6 @@ from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.reml_state import update_reml_r_inv
 from superglm.model.separated_levels import separated_columns
-from superglm.reml.discrete import saturates_likelihood
 from superglm.reml.identified import (
     IdentifiedLaplace,
     SmoothingIdentificationWarning,
@@ -589,7 +589,8 @@ def _disclose_weak_identification(
         elif separated:
             warnings.warn(separated.strip(), WeakIdentificationWarning, stacklevel=stacklevel + 1)
         if smoothing_note is not None and not unread:
-            warnings.warn(smoothing_note, SmoothingIdentificationWarning, stacklevel=stacklevel + 1)
+            # At the user's call, which sits at a different depth on each route.
+            warn_caller(smoothing_note, SmoothingIdentificationWarning)
 
     # A refit of an NB2 theta alternation may be superseded by the next one, so each holds
     # its disclosure in place of the last and the alternation makes the one it publishes
@@ -605,15 +606,15 @@ def smoothing_identification(
 ) -> dict[str, object] | None:
     """The record of a fit whose data may not determine its smoothing, else None.
 
-    Such a fit estimates at least one smoothing parameter and has at least ``N - 1``
-    slopes for its ``N`` likelihood units (``saturates_likelihood``, the count the
-    cached-W search's start reads): its design can pass through every row, the Laplace
+    Such a fit estimates at least one smoothing parameter and has at least as many
+    coefficients, intercept included, as its ``N`` likelihood units (``N`` the rows
+    carrying weight or the frequency weights' sum, compared unrounded): the Laplace
     approximation is outside its regime, and the criterion can have several near-equal
     minima. A fit whose smoothing is all fixed searches nothing, so it is not one. The
     record holds the counts and the ``SmoothingIdentificationWarning`` message.
     """
     width = int(model._dm.p)
-    if not estimated_names or not saturates_likelihood(width, likelihood_size):
+    if not estimated_names or width + 1 < likelihood_size:
         return None
     return {
         "coefficients": width + 1,

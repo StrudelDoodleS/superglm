@@ -71,13 +71,15 @@ class SmoothingIdentificationWarning(WeakIdentificationWarning):
     coefficients as observations.
 
     Fires once per ``fit_reml`` or ``fit_ncv`` (and ``SuperLSS.fit_reml``)
-    whose model has at least one estimated smoothing parameter and more than
-    ``N - 1`` coefficients, intercept included (every distributional
-    parameter's, for ``SuperLSS``), for ``N`` observations (the rows carrying
-    weight, or the frequency weights' sum). Such a model can pass through every
-    training row, and its smoothing criterion can have several near-equal
-    minima: which one the search returns depends on where it starts, and
-    predictions away from the training rows can differ widely between them. The
+    whose model has at least one estimated smoothing parameter and at least
+    ``N`` coefficients, intercept included (every distributional parameter's,
+    for ``SuperLSS``), for ``N`` observations (the rows carrying weight, or
+    the frequency weights' sum, which need not be a whole number). The count
+    is a warning sign, not a proof that the fit can pass through every
+    training row. At this size the smoothing criterion can have several
+    near-equal minima: which one the search returns can depend on where it
+    starts, and predictions away from the training rows can differ widely
+    between them. The
     counts and the message are in
     ``model.diagnostics()["_model"]["smoothing_identification"]``, and for
     ``SuperLSS`` in ``model.diagnose()`` as the finding
