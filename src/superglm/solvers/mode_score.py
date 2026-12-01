@@ -67,7 +67,9 @@ Newton's method in floating point, ``psi + u |J| |v|``.  The representation
 term takes ``|H~ theta|``'s row-wise form ``sum_r w_r |x~_rj| |x~_r' beta| +
 (|S| |beta|)_j``, which is at most ``(|H~||theta|)_j``: the floor is never
 overstated, so it never certifies a mode float64 could have resolved.  It is
-evaluated only for coefficients that miss the bar.  A score that stops
+evaluated only for coefficients that miss the bar, and a column's sums are
+formed only where a cheap upper bound on them (``_column_sum_screen``) leaves
+the decision open.  A score that stops
 contracting short of the bar (``stagnation_window``) ends the solve at its
 limiting accuracy; the mode is then published as not converged, never
 refused.
@@ -101,9 +103,11 @@ from numpy.typing import NDArray
 from scipy import sparse
 
 from superglm._roundoff import EPS as _EPS
+from superglm._roundoff import SMALLEST_SUBNORMAL as _SMALLEST_SUBNORMAL
 from superglm._roundoff import TINY as _TINY
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._roundoff import gamma as _gamma
+from superglm._roundoff import gamma_up as _gamma_up
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
@@ -364,6 +368,128 @@ def column_sums(
                     )
         offset += width
     return result
+
+
+# Each column's spread about a fixed anchor, in the design's
+# ``_structured_layout_cache`` (``column_spreads``).
+_SPREAD_KEY = "column_spreads"
+
+
+def column_spreads(dm: DesignMatrix, columns: NDArray) -> tuple[NDArray, NDArray, NDArray] | None:
+    """``(c, spread, extent)`` of ``columns``: ``c_j``, ``sum_r (x_rj - c_j)^2`` and ``max_r x_rj - min_r x_rj``.
+
+    Over every row, about the unweighted column mean ``c``, a fixed anchor.
+    Each column is formed once per design, the first time it is asked for, as
+    ``column_sums`` forms it: an ``fs`` block whole, in its one pass over the
+    rows, with ``extent`` left at 0 (not known).  ``None`` for a design
+    without a layout cache.  Owner, lifetime and invalidation as ``row_sets``:
+    it reads the design's entries alone.
+    """
+    cache = getattr(dm, "_structured_layout_cache", None)
+    if not isinstance(cache, dict):
+        return None
+    if _SPREAD_KEY not in cache:
+        anchor = np.asarray(dm.rmatvec(np.ones(dm.n)), dtype=np.float64) / dm.n
+        cache[_SPREAD_KEY] = (anchor, np.full(dm.p, np.nan), np.zeros(dm.p))
+    anchor, spread, extent = cache[_SPREAD_KEY]
+    missing = columns[np.isnan(spread[columns])]
+    offset = 0
+    for matrix in dm.group_matrices:
+        start, offset = offset, offset + matrix.shape[1]
+        local = missing[(missing >= start) & (missing < offset)]
+        if not local.size:
+            continue
+        if isinstance(matrix, FactorSmoothGroupMatrix) and matrix.factor_basis == "fs":
+            block, rows = np.arange(start, offset), np.zeros(dm.n)
+            spread[block] = column_sums(dm, block, anchor, (rows, rows, rows), np.ones(dm.n))[3]
+            continue
+        for column in local:
+            unit = np.zeros(matrix.shape[1])
+            unit[column - start] = 1.0
+            values = np.asarray(matrix.matvec(unit), dtype=np.float64)
+            deviation = values - anchor[column]
+            spread[column] = float(deviation @ deviation)
+            extent[column] = float(np.max(values) - np.min(values))
+    return anchor[columns], spread[columns], extent[columns]
+
+
+def _column_sum_screen(
+    dm: DesignMatrix,
+    columns: NDArray,
+    mean_x: NDArray,
+    absolute: NDArray,
+    predictor: NDArray,
+    weights: NDArray,
+    positive: NDArray,
+    diagonal: NDArray,
+    unshifted: NDArray,
+) -> tuple[NDArray, NDArray, NDArray] | None:
+    """Upper bounds on ``column_sums``' floor sums, and where its weak test cannot hold.
+
+    ``(evaluation, represented, identified)`` for ``columns``, formed without
+    reading them: bounds on ``column_sums``' first two sums (``a = absolute``,
+    then ``a = predictor``), and the columns ``penalized_mode_residual``'s weak
+    test cannot mark.  ``None`` for a design without a layout cache.
+    ``diagonal`` is ``S_jj``; ``unshifted`` marks the columns kept in the
+    weights' units (``column_shift`` 0).
+
+    **The sums** (Cauchy-Schwarz, then Minkowski).  For a column ``x``, its
+    centre ``m``, any anchor ``c`` and the ``n`` rows ``column_sums`` reads,
+
+        sum_r |x_r - m| a_r <= ||x - m|| ||a|| <= (||x - c|| + |c - m| sqrt(n)) ||a||,
+
+    ``||x - c||^2`` the column's ``spread`` (``column_spreads``).  In float64,
+    ``column_sums``' sum is within ``gamma_{n+3}`` above the left side, the
+    spread and ``||a||^2`` within ``gamma_{n+3}`` below their exact values
+    (Higham 2002, Lemma 3.1), and gradual underflow adds at most ``(n + 2)
+    2^-1074`` to any of them; ``1 + gamma_{5n+32}`` covers these with the
+    bound's own roundings.  So the bound is never below the sum
+    ``column_sums`` returns, and the floor formed from it by the same
+    nondecreasing operations is never below the floor formed from the sum:
+    a column whose bounded floor is within the bar has its floor within it.
+
+    **The weak test**, ``fl(C + S_jj) <= fl(fl(gamma_{n+} L) M)``, with ``C =
+    sum f q`` and ``M = sum_o q`` over the same formed squares ``q``, ``f``
+    the Fisher weights, ``L`` the largest and ``o`` the rows of positive
+    prior weight.  ``C >= min_o f M`` exactly.  With ``g = fl(gamma_{n+} L)``
+    normal and ``min_o f >= 2 g``, ``C`` exceeds the right side once ``g M``
+    is past the underflow allowance (the 2 absorbs ``gamma_{n+3}`` on each
+    side); below it the right side is under ``S_jj`` when ``S_jj > 2 (n + 2)
+    2^-1074``.  A column without that penalty needs ``g M`` past the
+    allowance: every row of positive weight, and an extent ``e`` with ``g
+    e^2 >= 16 (n + 2) 2^-1074``, since some row lies ``e / 2`` from any
+    centre (its square normal for ``e >= 2^-508``).  Both need ``C`` and
+    ``M`` finite: ``2 L`` times the squared bound on ``||x - m||`` finite.
+    """
+    held = column_spreads(dm, columns)
+    if held is None:
+        return None
+    anchor, spread, extent = held
+    n = dm.n
+    underflow = (n + 2) * _SMALLEST_SUBNORMAL
+    outward = 1.0 + _gamma_up(5 * n + 32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        deviation = np.sqrt(spread + underflow) + np.abs(anchor - mean_x[columns]) * math.sqrt(n)
+        evaluation, represented = (
+            deviation * (outward * math.sqrt(float(rows @ rows) + underflow)) + 2.0 * underflow
+            for rows in (absolute, predictor)
+        )
+        largest = float(np.max(weights, initial=0.0))
+        least = float(np.min(weights[positive], initial=np.inf))
+        scaled = _gamma(int(np.count_nonzero(positive))) * largest
+        varies = (
+            (diagonal >= 0.0)
+            & bool(np.all(positive))
+            & (extent >= 2.0**-508)
+            & (scaled * extent * extent >= 16.0 * underflow)
+        )
+        identified = (
+            unshifted
+            & bool(scaled >= _TINY and least >= 2.0 * scaled)
+            & np.isfinite(2.0 * largest * deviation * deviation)
+            & ((diagonal > 2.0 * underflow) | varies)
+        )
+    return evaluation, represented, identified
 
 
 def centred_data_score(dm: DesignMatrix, row_score: NDArray, mean_x: NDArray) -> NDArray:
@@ -2554,26 +2680,55 @@ def penalized_mode_residual(
                     on_weight * on**2 + (float(np.sum(weights)) - on_weight) * off**2
                 )
                 mass[one_hot] = on_rows * on**2 + (row_count - on_rows) * off**2
-            if not np.all(one_hot):
-                sums = column_sums(
-                    dm, slopes[~one_hot], mean_x, (absolute, predictor, weights), positive
+            magnitude = penalty_magnitude[slopes]
+            diagonal = np.asarray(penalty_curvature, dtype=np.float64)[slopes]
+
+            def rounding_floor(evaluation: NDArray, represented: NDArray) -> NDArray:
+                return (
+                    gamma_rows * shifted(evaluation, slopes)
+                    + gamma_penalty * magnitude
+                    + _UNIT_ROUNDOFF * (shifted(represented, slopes) + magnitude)
                 )
-                evaluation[~one_hot], represented[~one_hot] = sums[0], sums[1]
-                curvature[~one_hot], mass[~one_hot] = sums[2], sums[3]
-            evaluation = shifted(evaluation, slopes)
-            represented = shifted(represented, slopes)
+
+            # a column is read only where its bounded sums leave the floor or
+            # the weak test open (``_column_sum_screen``); elsewhere the exact
+            # sums would give the bar and no weak column, as the bounds do
+            screened = np.zeros(len(slopes), dtype=bool)
+            others = np.flatnonzero(~one_hot)
+            screen = None
+            if others.size:
+                shift = 0 if column_shift is None else np.asarray(column_shift)[slopes[others]]
+                screen = _column_sum_screen(
+                    dm,
+                    slopes[others],
+                    mean_x,
+                    absolute,
+                    predictor,
+                    weights,
+                    positive,
+                    diagonal[others],
+                    np.broadcast_to(shift == 0, others.shape),
+                )
+            if screen is not None:
+                evaluation[others], represented[others], identified = screen
+                curvature[others] = mass[others] = 0.0
+                bounded = rounding_floor(evaluation, represented) / slope_scale[slopes]
+                screened[others] = identified & (bounded[others] <= bar)
+            exact = others[~screened[others]]
+            if exact.size:
+                sums = column_sums(
+                    dm, slopes[exact], mean_x, (absolute, predictor, weights), positive
+                )
+                evaluation[exact], represented[exact] = sums[0], sums[1]
+                curvature[exact], mass[exact] = sums[2], sums[3]
             curvature = shifted(curvature, slopes)
             largest_column = shifted(np.full(len(slopes), largest), slopes)
-            magnitude = penalty_magnitude[slopes]
-            score_floor = (
-                gamma_rows * evaluation
-                + gamma_penalty * magnitude
-                + _UNIT_ROUNDOFF * (represented + magnitude)
-            )
+            score_floor = rounding_floor(evaluation, represented)
             floor = score_floor / slope_scale[slopes]
             bar_effective[slopes + 1] = np.maximum(bar, floor)
-            diagonal = np.asarray(penalty_curvature, dtype=np.float64)[slopes]
-            newly_weak = curvature + diagonal <= _gamma(row_count) * largest_column * mass
+            newly_weak = ~screened & (
+                curvature + diagonal <= _gamma(row_count) * largest_column * mass
+            )
             if decrement_noise is not None and np.any(newly_weak):
                 chosen = slopes[newly_weak]
                 resolvable = np.maximum(np.abs(slope_score[chosen]) - score_floor[newly_weak], 0.0)
