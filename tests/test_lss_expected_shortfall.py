@@ -563,10 +563,9 @@ def test_generalized_gamma_survival_one_boundary_rounds_expected_shortfall_to_me
     got = family.expected_shortfall(np.array([p]), theta)[0]
     quantile = family.quantile(np.array([p]), theta)[0]
 
-    if theta[0, 2] == 2.0:
-        assert quantile == 0.0
-    else:
-        assert quantile > 0.0
+    # At shape 2 the quantile is a subnormal near e^-742, read from the gamma root's
+    # leading term; it is positive at every shape here.
+    assert quantile > 0.0
     assert got == expected_mean
     assert got >= quantile
 
