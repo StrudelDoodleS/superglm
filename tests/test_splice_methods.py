@@ -839,6 +839,18 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
             pd.testing.assert_frame_equal(again.tables[role], table)
 
 
+def test_a_restored_splice_reads_each_pieces_rows_from_x_train(book):
+    """A smooth term's statistic reads its piece's rows, so the rows must be that piece's."""
+    X, y, censored, u = book
+    splice = _quiet(
+        Splice(LogNormalLS(), threshold=u, terms=[s("x", k=5)]).fit_reml, X, y, censored=censored
+    )
+    report = _quiet(splice.summary)
+    again = _quiet(pickle.loads(pickle.dumps(splice)).summary, X_train=X)
+    for role in ("body", "tail"):
+        pd.testing.assert_frame_equal(again.tables[role], report.tables[role], rtol=1e-10)
+
+
 def test_summary_names_a_piece_fitted_with_intercepts_only(book):
     """Overrides with no ``terms=`` leave the exceedance and the tail intercept-only."""
     X, y, censored, u = book
