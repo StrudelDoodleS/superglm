@@ -24,6 +24,7 @@ from superglm._fit_gate import fit_record
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._lambda_box import LAMBDA_CEILING, bound_warning_message
 from superglm._parallel import fit_pool
+from superglm._warn import warn_caller
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
     lss_ill_conditioned_note,
@@ -62,7 +63,10 @@ from superglm.distributional.family import (
     _validated_complete_fit_configuration,
     validate_family,
 )
-from superglm.distributional.fit_diagnostics import diagnose_distributional_fit
+from superglm.distributional.fit_diagnostics import (
+    diagnose_distributional_fit,
+    smoothing_identification_counts,
+)
 from superglm.distributional.model import (
     DenseDistributionalModel,
     _clone_predictor_templates,
@@ -127,6 +131,10 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.links import Link, resolve_link
+from superglm.reml.identified import (
+    SmoothingIdentificationWarning,
+    smoothing_identification_note,
+)
 from superglm.terms import check_column_texts, resolve_label
 
 
@@ -451,6 +459,9 @@ class SuperLSS:
 
     # The keywords of the last fit() or fit_reml() call; see `rebuild.fit_settings`.
     _fit_settings: Mapping[str, Any] | None = None
+    # The ``SmoothingIdentificationWarning`` message of the fit ``_fit`` last published,
+    # until ``fit_reml`` warns it.
+    _smoothing_identification_note: str | None = None
 
     def __init__(
         self,
@@ -639,6 +650,13 @@ class SuperLSS:
             )
         phase_snapshot = window.snapshot()
         self._model = candidate
+        # Only a smoothing search can miss the smoothing; ``fit_reml`` warns this note.
+        counts = (
+            None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
+        )
+        self._smoothing_identification_note = (
+            None if counts is None else smoothing_identification_note(*counts)
+        )
         self._fit_phase_snapshot = phase_snapshot
         # Positional selection owns the retained rows and preserves pandas indices.
         self._training_frame = as_eager_frame(X).take_rows(positions[0])
@@ -966,6 +984,15 @@ class SuperLSS:
                 censored=censored,
             )
             self._fit_settings = settings
+            # After the settings, so a warning raised as an error leaves the fit and its
+            # refit settings agreeing. Only on a fit the caller receives: a discarded fit
+            # (``_discarded_fit``) or a fold scored and dropped (``_scored_only``) has no
+            # reader for it.
+            note, self._smoothing_identification_note = self._smoothing_identification_note, None
+            if note is not None and not (
+                getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
+            ):
+                warn_caller(note, SmoothingIdentificationWarning)
             return fitted
 
     def _clone_with_replaced_terms(self, replacements: Mapping[str, Any]) -> SuperLSS:

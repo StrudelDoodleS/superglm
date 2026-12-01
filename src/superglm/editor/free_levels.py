@@ -193,6 +193,9 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
     # A level whose every response is at the family's bound is named below,
     # whatever the model's own rule for separated levels says.
     free_model._config = free_model._config.with_value(separation="ignore")
+    # A comparison read for its curve and discarded: the fit in force stays the
+    # model, so the comparison's own disclosures have no reader.
+    free_model._discarded_fit = True
     try:
         fit_refit_model(
             session.model,

@@ -321,6 +321,13 @@ def diagnostics(model) -> dict[str, Any]:
             for record in records
             if keep(record)
         ]
+    smoothing = reml_profile.get("reml_smoothing_identification") or getattr(
+        getattr(model, "_reml_result", None), "smoothing_identification", None
+    )
+    if smoothing:
+        # a REML or NCV fit with about as many coefficients as observations
+        # (``SmoothingIdentificationWarning``)
+        out["_model"]["smoothing_identification"] = dict(smoothing)
     if out["_model"]["weakly_identified"]:
         from superglm.reml.identified import WEAK_IDENTIFICATION_NOTE
 

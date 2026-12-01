@@ -127,6 +127,9 @@ class NCVResult(REMLResult):
     heldout: Any | None = None
     #: Why the criterion gave no held-out results at the published fit, where it gave none.
     heldout_failure: TrialFailure | None = None
+    #: ``{"coefficients", "observations", "note"}`` when the published fit has about as
+    #: many coefficients as observations (``SmoothingIdentificationWarning``), else None.
+    smoothing_identification: dict[str, Any] | None = None
 
 
 __all__ = ["STOP_REASONS", "TRIAL_FAILURES", "NCVResult", "StopReason", "TrialFailure"]

@@ -84,6 +84,7 @@ from superglm.model.fit_state import (
     configured_penalty,
 )
 from superglm.model.fit_workspace import FitWorkspace
+from superglm.model.reml_finalize import smoothing_identification
 from superglm.model.reml_setup import collect_reml_groups, initialize_component_lambdas
 from superglm.model.reml_state import update_reml_r_inv
 from superglm.ncv.engine import (
@@ -101,6 +102,7 @@ from superglm.ncv.neighbourhoods import Neighbourhoods, build_neighbourhoods, un
 from superglm.ncv.result import NCVResult
 from superglm.ncv.rows import row_loss
 from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, search_smoothing
+from superglm.reml.identified import SmoothingIdentificationWarning
 from superglm.reml.penalty_algebra import build_penalty_context
 from superglm.reml.result import _map_beta_between_bases, _map_centred_state_between_bases
 from superglm.solvers._structured.selection import resolve_structured_backend
@@ -449,6 +451,13 @@ def _fit_ncv_in_workspace(
     result = _evaluate_published(model, outcome.result, problem_of(penalties), nb, terminal)
     result.pirls_result = model._solver_result
     result.reml_penalties = penalties
+    # The published design and the likelihood size its fit statistics already hold. A
+    # search with no finite criterion kept its start and chose no smoothing.
+    result.smoothing_identification = smoothing_identification(
+        model,
+        estimated_names=() if outcome.result.objective is None else estimated,
+        likelihood_size=model._fit_stats.likelihood_size,
+    )
     model._reml_result = result
     model._reml_profile = None
     fit_method.record(model, "fit_ncv")
@@ -849,9 +858,18 @@ def ncv_diagnostics(model) -> dict[str, Any]:
 
 
 def warn_published_ncv(model) -> None:
-    """Disclose, once each, an unconverged ``fit_ncv`` fit and smoothing held on a bound."""
+    """Disclose, once each, an unconverged ``fit_ncv`` fit, smoothing held on a bound and
+    smoothing the data may not determine (``SmoothingIdentificationWarning``).
+
+    The last is for a fit the caller receives: a discarded fit (``_discarded_fit``) or a
+    cross-validation fold scored and dropped (``_scored_only``) has no reader for it.
+    """
     if getattr(model, "_suppress_convergence_warning", False):
         return
     result = model._reml_result
     warn_ncv_nonconvergence(result)
     warn_ncv_bounds(result)
+    record = result.smoothing_identification
+    unread = getattr(model, "_discarded_fit", False) or getattr(model, "_scored_only", False)
+    if record is not None and not unread:
+        warn_caller(record["note"], SmoothingIdentificationWarning)

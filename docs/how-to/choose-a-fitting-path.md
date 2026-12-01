@@ -216,6 +216,30 @@ other. The predictions barely move when that happens: in our tests they
 differed by less than 2e-6. Drop one of the two columns and the choice, and
 the warning, go away.
 
+### When a model has about as many coefficients as observations
+
+`SmoothingIdentificationWarning` means the model has at least as many
+coefficients, intercept included, as observations, and estimates at least one
+smoothing parameter. Observations are the rows carrying weight, or the sum of
+frequency weights, which need not be a whole number.
+
+- **What it means.** The data may not determine the model's smoothing. The
+  count is a warning sign, not a proof that the model can pass through every
+  training row. The smoothing search can end in several places of almost
+  equal fit, depending on where it starts, and their predictions away from
+  the training rows can differ widely.
+- **What the fit does.** It returns the fit it reached and records the counts
+  in `model.diagnostics()["_model"]["smoothing_identification"]`. Every
+  family warns the same way, on both the exact and the binned route, and so
+  does `fit_ncv`. `SuperLSS.fit_reml` counts the coefficients of every
+  distributional parameter, and `model.diagnose()` lists the counts as the
+  finding `smoothing.identification`.
+- **What to do.** Use fewer or simpler terms, fix the smoothing parameters
+  with `LambdaPolicy.fixed`, or fit more rows.
+
+`SmoothingIdentificationWarning` is a kind of `WeakIdentificationWarning`, so a
+filter on the latter covers both.
+
 ## Structured credibility terms
 
 `RandomEffect` and `FactorSmooth` are REML-only terms. With

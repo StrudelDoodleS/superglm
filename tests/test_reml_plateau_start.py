@@ -10,7 +10,15 @@ import pytest
 
 import superglm.reml.direct as direct
 import superglm.reml.discrete as discrete
-from superglm import Categorical, FactorSmooth, LambdaPolicy, RandomEffect, SuperGLM, Tweedie
+from superglm import (
+    Categorical,
+    FactorSmooth,
+    LambdaPolicy,
+    RandomEffect,
+    SmoothingIdentificationWarning,
+    SuperGLM,
+    Tweedie,
+)
 from superglm.features.spline import Spline
 from superglm.group_matrix import FactorSmoothGroupMatrix
 from superglm.model.reml_execute import NEWTON_REML_TOL_DEFAULT
@@ -64,6 +72,14 @@ def _gamma_rows(seed: int, n: int = 50) -> tuple[pd.DataFrame, np.ndarray]:
     return pd.DataFrame(x[:n], columns=[f"x{j}" for j in range(_INPUTS)]), y
 
 
+def _assert_only_the_smoothing_note(caught) -> None:
+    """A fit with at least as many coefficients as observations warns that its smoothing
+    may not be identified (``SmoothingIdentificationWarning``), and of nothing else."""
+    assert [w.category for w in caught] == [SmoothingIdentificationWarning], [
+        str(w.message) for w in caught
+    ]
+
+
 def _quiet_fit(model: SuperGLM, X, y, **kwargs) -> dict:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -94,7 +110,7 @@ def test_more_coefficients_than_rows_reaches_the_criterion_minimum(seed):
         model.fit_reml(X, y)
     diagnostics = model.reml_diagnostics()
     assert diagnostics["converged"], diagnostics["termination_reason"]
-    assert not caught, [str(w.message) for w in caught]
+    _assert_only_the_smoothing_note(caught)
     minimum = reference.reml_diagnostics()["objective"]
     assert diagnostics["objective"] <= minimum + np.sqrt(NEWTON_REML_TOL_DEFAULT) * (
         1 + abs(minimum)
@@ -205,7 +221,8 @@ def test_a_random_effect_the_rows_do_not_inform_keeps_its_seed_beside_the_spline
         warnings.simplefilter("always")
         model.fit_reml(X, y, sample_weight=weight)
     fit = model.reml_diagnostics()
-    assert fit["converged"] and not caught, [str(w.message) for w in caught]
+    assert fit["converged"], fit["termination_reason"]
+    _assert_only_the_smoothing_note(caught)
     assert fit["profile"]["reml_plateau_start"] == sorted(set(names) - {"g"})
     minimum = reference["objective"]
     assert fit["objective"] <= minimum + np.sqrt(NEWTON_REML_TOL_DEFAULT) * (1 + abs(minimum))
@@ -524,7 +541,7 @@ def test_a_binned_fit_on_the_plateau_ends_where_the_exact_fit_does(seed, select)
         model.fit_reml(X, y)
     fit = model.reml_diagnostics()
     assert fit["converged"], fit["termination_reason"]
-    assert not caught, [str(w.message) for w in caught]
+    _assert_only_the_smoothing_note(caught)
     assert fit["profile"].get("reml_plateau_start") == sorted(fit["lambdas"])
     minimum = exact["objective"]
     bar = np.sqrt(NEWTON_REML_TOL_DEFAULT) * (1 + abs(minimum))
@@ -650,7 +667,7 @@ def test_a_binned_random_intercept_per_row_recovers_the_closed_form_optimum(rati
         model.fit_reml(X, y, sample_weight=np.repeat([1 / 16, 1.0], 26))
     fit = model.reml_diagnostics()
     assert fit["converged"], fit["termination_reason"]
-    assert not caught, [str(w.message) for w in caught]
+    _assert_only_the_smoothing_note(caught)
     assert fit["profile"].get("reml_plateau_start") == ["policy"]
     optimum = (ratio - 1) / (16 - ratio)
     curvature = 6.25 * (16 * optimum / (1 + 16 * optimum) - optimum / (1 + optimum)) ** 2

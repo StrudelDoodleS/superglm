@@ -16,6 +16,7 @@ from superglm._reporting_state import (
     StructuredLevelSupport,
     build_reporting_support_state,
 )
+from superglm._warn import warn_caller
 from superglm._weight_units import likelihood_scale
 from superglm.diagnostics.separation import refuse_published_separation
 from superglm.distributions import Gamma, Gaussian, Tweedie, clip_mu, scale_is_known
@@ -26,11 +27,13 @@ from superglm.model.reml_state import update_reml_r_inv
 from superglm.model.separated_levels import separated_columns
 from superglm.reml.identified import (
     IdentifiedLaplace,
+    SmoothingIdentificationWarning,
     WeakIdentificationWarning,
     coefficient_labels,
     dense_hessian,
     final_mode_weak_slopes,
     separated_set_labels,
+    smoothing_identification_note,
 )
 from superglm.reml.objective import REMLObjectiveEvaluation, reml_laml_objective
 from superglm.reml.observed_geometry import (
@@ -463,6 +466,7 @@ def _disclose_weak_identification(
     reml_penalties,
     at_mode: bool,
     held_columns=(),
+    smoothing_note: str | None = None,
 ) -> None:
     """Publish every weakly identified slope of a finished REML fit.
 
@@ -473,7 +477,8 @@ def _disclose_weak_identification(
     within the band of its rank cut touches (``near_cut_slopes``) are named beside them and
     held apart in ``profile["reml_near_cut_slopes"]``: they never enter the standard-error
     rule or any exclusion. An NB2 theta alternation's refits hold the warning and that read
-    for the fit it publishes.
+    for the fit it publishes, as they hold ``smoothing_note``'s (``smoothing_identification``)
+    ``SmoothingIdentificationWarning``.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -582,6 +587,9 @@ def _disclose_weak_identification(
             )
         elif separated:
             warnings.warn(separated.strip(), WeakIdentificationWarning, stacklevel=stacklevel + 1)
+        if smoothing_note is not None and not unread:
+            # At the user's call, which sits at a different depth on each route.
+            warn_caller(smoothing_note, SmoothingIdentificationWarning)
 
     # A refit of an NB2 theta alternation may be superseded by the next one, so each holds
     # its disclosure in place of the last and the alternation makes the one it publishes
@@ -590,6 +598,28 @@ def _disclose_weak_identification(
         model._held_weak_identification = disclose
     else:
         disclose(4)
+
+
+def smoothing_identification(
+    model, *, estimated_names, likelihood_size: float
+) -> dict[str, object] | None:
+    """The record of a fit whose data may not determine its smoothing, else None.
+
+    Such a fit estimates at least one smoothing parameter and has at least as many
+    coefficients, intercept included, as its ``N`` likelihood units (``N`` the rows
+    carrying weight or the frequency weights' sum, compared unrounded): the Laplace
+    approximation is outside its regime, and the criterion can have several near-equal
+    minima. A fit whose smoothing is all fixed searches nothing, so it is not one. The
+    record holds the counts and the ``SmoothingIdentificationWarning`` message.
+    """
+    width = int(model._dm.p)
+    if not estimated_names or width + 1 < likelihood_size:
+        return None
+    return {
+        "coefficients": width + 1,
+        "observations": float(likelihood_size),
+        "note": smoothing_identification_note(width + 1, likelihood_size),
+    }
 
 
 def disclose_held_weak_identification(model) -> None:
@@ -624,6 +654,7 @@ def finalize_reml_fit(
     trace_run: TraceRun | None = None,
     durable_retain_fit_state: bool | None = None,
     level_hold=None,
+    estimated_names=(),
 ):
     """Finalize model state after a successful REML optimization run."""
     model._result = best.pirls_result
@@ -1096,6 +1127,11 @@ def finalize_reml_fit(
     model._reml_result.pirls_result = corrected
     # Under "error" a separated fit is refused before anything describes it.
     refuse_published_separation(model, corrected)
+    smoothing_record = smoothing_identification(
+        model, estimated_names=estimated_names, likelihood_size=published_likelihood_size
+    )
+    if smoothing_record is not None:
+        profile["reml_smoothing_identification"] = smoothing_record
     _disclose_weak_identification(
         model,
         profile=profile,
@@ -1109,6 +1145,7 @@ def finalize_reml_fit(
         reml_penalties=reml_penalties,
         at_mode=not qp_passthrough,
         held_columns=() if level_hold is None else level_hold.separated_columns,
+        smoothing_note=None if smoothing_record is None else smoothing_record["note"],
     )
     model._reporting_support_state = reporting_state
     model._linear_system_state = structured_linear_state

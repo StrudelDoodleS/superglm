@@ -66,6 +66,43 @@ class WeakIdentificationWarning(UserWarning):
     """
 
 
+class SmoothingIdentificationWarning(WeakIdentificationWarning):
+    """The data may not determine the smoothing of a model with about as many
+    coefficients as observations.
+
+    Fires once per ``fit_reml`` or ``fit_ncv`` (and ``SuperLSS.fit_reml``)
+    whose model has at least one estimated smoothing parameter and at least
+    ``N`` coefficients, intercept included (every distributional parameter's,
+    for ``SuperLSS``), for ``N`` observations (the rows carrying weight, or
+    the frequency weights' sum, which need not be a whole number). The count
+    is a warning sign, not a proof that the fit can pass through every
+    training row. At this size the smoothing criterion can have several
+    near-equal minima: which one the search returns can depend on where it
+    starts, and predictions away from the training rows can differ widely
+    between them. The
+    counts and the message are in
+    ``model.diagnostics()["_model"]["smoothing_identification"]``, and for
+    ``SuperLSS`` in ``model.diagnose()`` as the finding
+    ``smoothing.identification``. To remove the warning, use fewer or simpler
+    terms, fix the smoothing parameters, or fit more rows.
+    """
+
+
+def smoothing_identification_note(coefficients: int, observations: float) -> str:
+    """The ``SmoothingIdentificationWarning`` message for these counts.
+
+    An observation count that is not a whole number (fractional frequency weights)
+    prints to 4 significant figures.
+    """
+    shown = f"{observations:,.0f}" if float(observations).is_integer() else f"{observations:,.4g}"
+    return (
+        f"The model has {coefficients:,} coefficients for {shown} observations, so the "
+        "data may not determine its smoothing: different starts of the smoothing search can "
+        "give different fits, and their predictions away from the training rows can differ "
+        "widely. Use fewer or simpler terms, fix the smoothing parameters, or fit more rows."
+    )
+
+
 WEAK_IDENTIFICATION_NOTE = (
     "These coefficients carry information only at the noise level of the data (a factor "
     "level or column with little or no weight, observations or information, or columns that "
