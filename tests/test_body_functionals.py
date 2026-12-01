@@ -1,8 +1,10 @@
-"""Body functionals owned by the severity families, against the splice and independent quadrature."""
+"""Body functionals owned by the severity families, against the splice's pins and quadrature."""
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import mpmath
 import numpy as np
@@ -10,78 +12,72 @@ import pytest
 from scipy import integrate, stats
 
 from superglm import GammaLS, GeneralizedGammaLSS, LogNormalLS
-from superglm.distributional import splice
 from superglm.distributional.kernels.generalized_gamma import (
     GeneralizedGammaDomainError,
     GeneralizedGammaMeanDomainError,
 )
 
 U = 100.0
-
-
-def _assert_bitwise(actual, expected):
-    actual, expected = (np.asarray(value, dtype=np.float64) for value in (actual, expected))
-    assert actual.shape == expected.shape
-    np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
-
-
-# Rows exercise the ordinary laws, the deep left (Gamma CDF below float64 at u), a shifted
-# mean that overflows, a heavy coefficient of variation and a nearly degenerate law.
-_BITWISE_CASES = {
-    "gamma": (
-        GammaLS(),
-        [[60.0, 1 / math.sqrt(3)], [0.2, 1 / math.sqrt(2)], [1000.0, 1 / math.sqrt(1000)]]
-        + [[1e308, 2.0], [5.0, 3.0], [100.0, 1e-3]],
-    ),
-    "log-normal mean": (LogNormalLS(), [[1.0, 0.1], [50.0, 1.0], [1e20, 1.0], [99.0, 0.02]]),
-    "log-normal location": (
-        LogNormalLS(parametrisation="location"),
-        [[0.0, 0.1], [np.log(50.0), 1.0], [np.log(U) + 42, 1.0], [np.log(99.0), 0.02]],
-    ),
+PINS = json.loads(
+    (Path(__file__).parent / "fixtures" / "splice_body_pins.json").read_text(encoding="utf-8")
+)["functionals"]
+_PINNED = {
+    "gamma": GammaLS(),
+    "log-normal mean": LogNormalLS(),
+    "log-normal location": LogNormalLS(parametrisation="location"),
 }
+_NUDGE = 4 * np.finfo(np.float64).eps
+_UNIT_ROUNDOFF = 2.0**-53
 
 
-@pytest.mark.parametrize("case", list(_BITWISE_CASES))
-def test_gamma_and_log_normal_functionals_equal_the_splice_routines_bitwise(case):
-    family, rows = _BITWISE_CASES[case]
-    theta = np.array(rows)
-    n = len(theta)
-    mean = family.default_prediction(theta)
-    # The whole body, a narrow layer at the mean, the far tail and the deep left.
-    windows = [
-        (0.0, U),
-        (mean * (1 - 1e-9), mean * (1 + 1e-9)),
-        (np.minimum(mean, 1e298) * 30, np.minimum(mean, 1e298) * 60),
-        (np.minimum(mean, U) * 1e-6, np.minimum(mean, U) * 2e-6),
-        (np.full(n, 0.9), np.full(n, 0.9 + 1e-10)),
-    ]
-    for lower, upper in windows:
-        _assert_bitwise(
-            family.log_partial_moment(lower, upper, theta),
-            splice._log_body_moment(family, lower, upper, theta),
+def _assert_holds_pin(evaluate, inputs, pinned, floor):
+    """``evaluate(*inputs)`` equals its finite pins to the spread that nudging the inputs makes.
+
+    The pins are this machine's float64. Another platform's exp, log and incomplete gamma
+    round differently in the last bit, which moves an ill-conditioned answer, such as the
+    moment of a window 2e-9 wide, by far more than an ulp. So each answer may move by four
+    times how far it moves when every input moves by a few ulps (alternately up and down, so
+    a window's two ends move apart), on the platform running the test, plus 64 u of its size.
+    """
+    got = evaluate(*inputs)
+    spread = np.zeros(len(got))
+    for sign in (1.0, -1.0):
+        moved = [x * (1.0 + sign * (-1.0) ** k * _NUDGE) for k, x in enumerate(inputs)]
+        with np.errstate(invalid="ignore"):
+            spread = np.fmax(spread, np.abs(evaluate(*moved) - got))
+    pinned = np.asarray(pinned)
+    held = np.isfinite(pinned)
+    tolerance = 4.0 * spread + 64 * _UNIT_ROUNDOFF * (floor + np.abs(pinned))
+    assert np.all(np.abs(got - pinned)[held] <= tolerance[held]), (got[held], pinned[held])
+
+
+@pytest.mark.parametrize("case", list(_PINNED))
+def test_gamma_and_log_normal_functionals_keep_the_splice_routines_pinned_values(case):
+    """The splice's own routines' answers, pinned before it read them from the families.
+
+    The pinned inputs are the whole body, a narrow layer at the mean, the far tail, the deep
+    left (the Gamma CDF below float64 at u), shifted means that overflow, quantile levels
+    down to -1e5 (the brentq route) and the narrow windows the splice's fallback reads.
+    """
+    family, pin = _PINNED[case], PINS[case]
+    theta = np.reshape(pin["theta"], (-1, 2))
+    for (lower, upper), pinned in zip(pin["windows"], pin["log_partial_moment"], strict=True):
+        _assert_holds_pin(
+            family.log_partial_moment, (np.array(lower), np.array(upper), theta), pinned, 1.0
         )
-
-    log_norm = splice._log_window(family, 0.0, U, theta)
-    levels = [np.log(r) + log_norm for r in (1e-300, 1e-12, 0.3, 0.5, 0.999999, 1.0)]
-    levels += [np.full(n, v) for v in (-1e5, -2000.0, -800.0, -700.0, -0.5, -1e-20)]
-    for log_p in levels:
-        _assert_bitwise(
-            family.quantile_from_log_probability(log_p, theta, U),
-            splice._body_quantile(family, log_p, theta, U),
+    for log_p, pinned in zip(pin["log_p"], pin["quantile"], strict=True):
+        _assert_holds_pin(
+            lambda lp, t: family.quantile_from_log_probability(lp, t, U),
+            (np.array(log_p), theta),
+            pinned,
+            0.0,
         )
-
-    # Narrow windows at the mean, in the deep left and beside u, as the splice's fallback reads.
-    starts = np.concatenate(
-        [mean * (1 - 1e-6), np.full(n, 0.9), np.full(n, 25.0), np.full(n, 68.0)]
+    _assert_holds_pin(
+        family.log_window_mean_excess,
+        (np.array(pin["starts"]), np.array(pin["widths"]), np.tile(theta, (4, 1))),
+        pin["log_window_mean_excess"],
+        1.0,
     )
-    widths = np.repeat([1e-6, 1e-10, 3e-7, 5e-5], n) * np.concatenate([mean, np.ones(3 * n)])
-    params = np.tile(theta, (4, 1))
-    got = family.log_window_mean_excess(starts, widths, params)
-    expected = [
-        splice._log_ramp_mean(family, float(a), float(w), row)
-        for a, w, row in zip(starts, widths, params, strict=True)
-    ]
-    _assert_bitwise(got, expected)
 
 
 def _log_pdf(y, mu, sigma, q):

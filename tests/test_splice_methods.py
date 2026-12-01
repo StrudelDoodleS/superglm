@@ -274,6 +274,77 @@ def test_split_answers_equal_split_splice_with_terms_censoring_and_counts():
 
 
 # --------------------------------------------------------------------------- #
+# Row 24: the body functionals moved to the families with every answer unchanged
+# --------------------------------------------------------------------------- #
+
+BODY_PINS = json.loads(
+    (Path(__file__).parent / "fixtures" / "splice_body_pins.json").read_text(encoding="utf-8")
+)["splices"]
+_BODIES = {
+    "gamma": GammaLS,
+    "lognormal": LogNormalLS,
+    "lognormal_location": lambda: LogNormalLS(parametrisation="location"),
+}
+
+
+def _every_answer(splice, rows, u):
+    """``_pinned_answers`` plus deep quantiles, layers narrow enough for the fallback, and
+    the survival and mean excess curves."""
+    answers = _pinned_answers(splice, rows, u)
+    answers["curve_density_y"] = answers.pop("curve_y")
+    answers["predict_quantile_deep"] = splice.predict_quantile(
+        rows, np.array([1e-300, 1e-12, 1e-3])
+    )
+    answers["predict_layer_narrow"] = splice.predict_layer(
+        rows, np.array([0.5, 0.9, 0.999]) * u, np.array([1e-9, 1e-6, 1e-3]) * u
+    )
+    for kind in ("survival", "mean_excess"):
+        curve = splice.distribution_curve(rows.iloc[[0]], kind=kind, n_points=12)
+        answers[f"curve_{kind}_y"], answers[f"curve_{kind}"] = curve.y, curve.values
+    return answers
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("key", sorted(BODY_PINS))
+def test_gamma_and_log_normal_answers_keep_their_values_from_before_the_move(key):
+    """Pins every answer of gamma and log-normal splices, in both methods, as they were
+    before the splice read its body functionals from the families: on this machine the
+    move left them bit for bit equal."""
+    setup, body, method = key.split("/")
+    pinned = BODY_PINS[key]
+    u = pinned["threshold"]
+    if setup == "seed544":
+        y = np.random.default_rng(544).gamma(1 / 1.2**2, 5000 * 1.2**2, 200_000)
+        X = _frame(len(y))
+        splice = _quiet(Splice(_BODIES[body](), threshold=u, method=method).fit, X, y)
+        rows = X.iloc[:3]
+    else:
+        rng = np.random.default_rng(570)
+        n = 4000
+        large = rng.random(n) < 0.25
+        y = stats.gamma.ppf(rng.random(n) * stats.gamma.cdf(100, 3, scale=20), 3, scale=20)
+        y[large] = 100 + stats.genpareto.rvs(0.25, scale=35, size=large.sum(), random_state=rng)
+        y *= np.exp(0.3 * np.linspace(-1, 1, n))
+        X = _frame(n)
+        right = y > u + 60
+        count = np.resize(np.array([1, 2, 1, 3, 0]), n).astype(float)
+        bf, tf = _BODIES[body](), GeneralizedParetoLSS()
+        exceedance = {"exceedance_terms": [s("x", k=5)]} if method == "split" else {}
+        splice = Splice(
+            bf,
+            bf.mean(s("x", k=5)),
+            tf.scale("x"),
+            tail=tf,
+            threshold=u,
+            method=method,
+            **exceedance,
+        )
+        _quiet(splice.fit_reml, X, np.minimum(y, u + 60), count, censored=right)
+        rows = X.iloc[[0, 1999, 3999]]
+    _check_pins(_every_answer(splice, rows, u), pinned["answers"])
+
+
+# --------------------------------------------------------------------------- #
 # Row 4: separate fits are the joint maximum likelihood
 # --------------------------------------------------------------------------- #
 
