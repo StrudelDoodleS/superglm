@@ -466,17 +466,14 @@ def _disclose_weak_identification(
 ) -> None:
     """Publish every weakly identified slope of a finished REML fit.
 
-    Once per fit, for every family and backend: the final-mode test from its
-    Fisher rows (``reml.identified.final_mode_weak_slopes``; ``at_mode``, not
-    for a QP-certified refit), the slopes the Laplace approximation left out,
-    and the directions the border factor or the observed certificate flagged.
-    The fit keeps them all; ``profile["reml_weakly_identified"]`` holds the
-    slope indices, ``model.diagnostics()`` their names, and one
-    ``WeakIdentificationWarning`` names them. The slopes a kept border direction
-    within the band of its rank cut touches (``near_cut_slopes``) are named
-    beside them and held apart in ``profile["reml_near_cut_slopes"]`` (absent when there
-    are none): they never enter the standard-error rule or any exclusion. The refits of
-    an NB2 theta alternation hold the warning and that read for the one it publishes.
+    Once per fit: the final-mode test (``final_mode_weak_slopes``; ``at_mode``), the slopes
+    the Laplace term left out, and the directions the border factor or certificate flagged.
+    ``profile["reml_weakly_identified"]`` holds their indices, ``model.diagnostics()`` their
+    names, and one ``WeakIdentificationWarning`` names them. Slopes a kept border direction
+    within the band of its rank cut touches (``near_cut_slopes``) are named beside them and
+    held apart in ``profile["reml_near_cut_slopes"]``: they never enter the standard-error
+    rule or any exclusion. An NB2 theta alternation's refits hold the warning and that read
+    for the fit it publishes.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:

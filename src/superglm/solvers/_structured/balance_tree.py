@@ -2100,19 +2100,15 @@ class SumToZeroTreeFactor:
     ) -> tuple[NDArray, NDArray]:
         """Each direction's share of each coefficient's variance: levels ``(K, k, d)``, border ``(q, d)``.
 
-        ``x`` ``(n_x, d)`` holds unit scaled directions of curvature ``curvature``
-        over ``x``, each entry known to ``noise``: an entry within it is no part of
-        its direction. A direction adds ``entry^2 / curvature`` to a coefficient's
-        variance. A border coefficient's share is that over its variance
-        (``_border_variance``): the variance-decomposition proportion of Belsley,
-        Kuh & Welsch (1980), on the Jacobi-scaled border as on their unit-length
-        columns, so no column's units move it. A level's share is that over itself
-        and the level's variance given the border, ``Psi``: a level with almost no
-        weight inherits a variance many orders larger from the border directions
-        the scaled rank decision keeps, which would hide the weak direction that
-        moves it. A level's entry is read above the shared ``-d / K`` shift, the
-        per-coordinate median across levels, whose noise is at most the largest of
-        the one or two levels it reads.
+        ``x`` ``(n_x, d)`` holds unit scaled directions of curvature ``curvature``, entries known
+        to ``noise`` (an entry within it is no part of its direction); a direction adds
+        ``entry^2 / curvature`` to a coefficient's variance. A border share is over the whole
+        variance (``_border_variance``): Belsley, Kuh & Welsch's (1980) variance-decomposition
+        proportion on the Jacobi-scaled border, so no column's units move it. A level's share is
+        over itself plus ``Psi``, the level's variance given the border: a near-weightless level
+        inherits a far larger variance from kept border directions, which would hide the weak
+        one. A level's entry is read above the shared ``-d / K`` shift (the per-coordinate median
+        across levels), whose noise is at most the largest of the one or two levels it reads.
         """
         K, first = self.n_levels, 1 + self._carried
         beta = np.einsum("lke,ed->lkd", self._S[:K], x)
