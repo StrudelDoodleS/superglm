@@ -22,8 +22,10 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.binding import BoundPredictor, bind_predictor
 from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
+from superglm.distributional.kernels.generalized_gamma import mean_exists
 from superglm.distributional.offsets import (
     normalize_offset,
     prediction_offsets,
@@ -58,7 +60,7 @@ _LOG_HALF_SMALLEST = np.log(np.finfo(np.float64).smallest_subnormal) - np.log(2.
 _METHODS = ("split", "layer")
 _PIECES = ("body", "tail", "exceedance")
 
-type _Body = GammaLS | LogNormalLS
+type _Body = GammaLS | LogNormalLS | GeneralizedGammaLSS
 type _Method = Literal["split", "layer"]
 type _FitMethod = Literal["fit", "fit_reml"]
 
@@ -334,10 +336,16 @@ def _check_threshold(threshold: object) -> float:
 
 
 def _check_body(family: object) -> None:
-    if not isinstance(family, GammaLS | LogNormalLS):
+    if not isinstance(family, GammaLS | LogNormalLS | GeneralizedGammaLSS):
         raise TypeError(
-            "Splice takes a GammaLS or LogNormalLS body family, as in "
+            "Splice takes a GammaLS, LogNormalLS or GeneralizedGammaLSS body family, as in "
             f"Splice(LogNormalLS(), threshold=...); got {type(family).__name__}."
+        )
+    if isinstance(family, GeneralizedGammaLSS) and family.parametrisation != "mean":
+        raise ValueError(
+            "Splice takes a GeneralizedGammaLSS body in its mean parametrisation only: in the "
+            "location form the mean may not exist, and the splice's mean severity and layer "
+            "loss costs need it. Use GeneralizedGammaLSS(), the mean form."
         )
 
 
@@ -581,8 +589,9 @@ class Splice:
 
     Parameters
     ----------
-    body : GammaLS or LogNormalLS
-        The body family, passed first.
+    body : GammaLS, LogNormalLS or GeneralizedGammaLSS
+        The body family, passed first. A ``GeneralizedGammaLSS`` body takes its mean
+        parametrisation, ``GeneralizedGammaLSS()``.
     *predictors : BoundPredictor
         Declarations made by the body's helpers (``body.scale(cat("region"))``) or the
         tail's (``tail.shape(...)``). A declaration replaces that parameter's default,
@@ -622,7 +631,7 @@ class Splice:
 
     def __init__(
         self,
-        body: GammaLS | LogNormalLS,
+        body: GammaLS | LogNormalLS | GeneralizedGammaLSS,
         /,
         *predictors: BoundPredictor,
         threshold: float,
@@ -684,19 +693,20 @@ class Splice:
     ) -> Splice:
         """Build a splice from configured pieces, for settings the constructor does not take.
 
-        ``body`` is a :class:`SuperLSS` with a ``GammaLS`` or ``LogNormalLS`` family,
-        ``tail`` one with ``GeneralizedParetoLSS``, and ``exceedance`` a binomial
-        :class:`SuperGLM`, required in the split method and refused in the layer
-        method. The splice copies them, sets ``weight_semantics="frequency"`` on the
-        copies, and fits the copies; the models passed are never fitted or changed, and
-        a fitted model is read as configuration only.
+        ``body`` is a :class:`SuperLSS` with a ``GammaLS``, ``LogNormalLS`` or mean-form
+        ``GeneralizedGammaLSS`` family, ``tail`` one with ``GeneralizedParetoLSS``, and
+        ``exceedance`` a binomial :class:`SuperGLM`, required in the split method and
+        refused in the layer method. The splice copies them, sets
+        ``weight_semantics="frequency"`` on the copies, and fits the copies; the models
+        passed are never fitted or changed, and a fitted model is read as configuration
+        only.
         """
         method = _check_method(method)
         u = _check_threshold(threshold)
         if not isinstance(body, SuperLSS):
             raise TypeError(
-                "from_models takes body=SuperLSS(GammaLS() or LogNormalLS(), ...); "
-                f"got {type(body).__name__}."
+                "from_models takes body=SuperLSS(GammaLS(), LogNormalLS() or "
+                f"GeneralizedGammaLSS(), ...); got {type(body).__name__}."
             )
         _check_body(body.family)
         if not isinstance(tail, SuperLSS):
@@ -1105,10 +1115,13 @@ class Splice:
         tail = state.tail.predict_parameters(X, offsets=by_piece["tail"] or None).to_numpy()
         family = state.body._require_fitted().family
         tail_family = state.tail._require_fitted().family
-        assert isinstance(family, GammaLS | LogNormalLS) and isinstance(
+        assert isinstance(family, GammaLS | LogNormalLS | GeneralizedGammaLSS) and isinstance(
             tail_family, GeneralizedParetoLSS
         )
-        finite = np.all(np.isfinite(body) & np.isfinite(tail), axis=1)
+        finite = np.all(np.isfinite(body), axis=1) & np.all(np.isfinite(tail), axis=1)
+        if isinstance(family, GeneralizedGammaLSS):
+            # A mean-form row whose mean does not exist has no law: an invalid prediction.
+            finite[finite] = mean_exists(body[finite, 1], body[finite, 2])
         if state.exceedance is not None:
             declaration = self._config.exceedance_offset
             offset = None

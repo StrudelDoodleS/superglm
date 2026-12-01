@@ -25,6 +25,7 @@ import superglm
 from superglm import (
     GammaLS,
     GaussianLS,
+    GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     LogNormalLS,
     Splice,
@@ -114,6 +115,20 @@ def layer(book):
 def split(book):
     X, y, censored, u = book
     return _quiet(Splice(LogNormalLS(), threshold=u, terms=["x"]).fit, X, y, censored=censored)
+
+
+@pytest.fixture(scope="module")
+def gg_layer(book):
+    X, y, censored, u = book
+    splice = Splice(GeneralizedGammaLSS(), threshold=u, terms=["x"], method="layer")
+    return _quiet(splice.fit, X, y, censored=censored)
+
+
+@pytest.fixture(scope="module")
+def gg_split(book):
+    X, y, censored, u = book
+    splice = Splice(GeneralizedGammaLSS(), threshold=u, terms=["x"])
+    return _quiet(splice.fit, X, y, censored=censored)
 
 
 def _hand_survival(body, tail, u):
@@ -342,6 +357,118 @@ def test_gamma_and_log_normal_answers_keep_their_values_from_before_the_move(key
         _quiet(splice.fit_reml, X, np.minimum(y, u + 60), count, censored=right)
         rows = X.iloc[[0, 1999, 3999]]
     _check_pins(_every_answer(splice, rows, u), pinned["answers"])
+
+
+# --------------------------------------------------------------------------- #
+# Row 25: a generalized gamma body, joined as in rows 1, 3 and 17
+# --------------------------------------------------------------------------- #
+
+
+def _hand_generalized_gamma(book, method):
+    """The pieces fitted by hand, and the docs' survival that joins them.
+
+    The layer method fits the body to ``min(y, u)`` censored at ``u`` and reads
+    ``q = 1 - F_b(u)``; the split method fits it to the losses at or below ``u``,
+    truncated at ``u``, takes ``q`` from a binomial GLM, and scales the body's
+    conditional survival by ``1 - q``.
+    """
+    X, y, censored, u = book
+    large = (y > u) | censored
+    gf, tf = GeneralizedGammaLSS(), GeneralizedParetoLSS()
+    body = SuperLSS(gf, gf.mean("x"), gf.scale(), gf.shape(), **FREQUENCY)
+    tail = SuperLSS(tf, tf.scale("x"), tf.shape(), **FREQUENCY)
+    _quiet(tail.fit, X.loc[large], y[large] - u, censored=censored[large])
+    if method == "layer":
+        _quiet(body.fit, X, np.minimum(y, u), censored=large)
+        q = 1.0 - body.predict_cdf(ROWS, u)
+    else:
+        _quiet(body.fit, X.loc[~large], y[~large], truncation=(None, u))
+        exceedance = SuperGLM(family="binomial", terms=["x"], **FREQUENCY)
+        q = _quiet(exceedance.fit, X, large.astype(float)).predict(ROWS)
+    body_u = body.predict_cdf(ROWS, u)
+
+    def survival(t):
+        if t <= u:
+            return q + (1.0 - q) * (body_u - body.predict_cdf(ROWS, t)) / body_u
+        return q * (1.0 - tail.predict_cdf(ROWS, t - u))
+
+    return body, tail, q, body_u, survival
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_generalized_gamma_body_is_the_hand_fits_joined_by_formula(book, request, method):
+    _, _, _, u = book
+    splice = request.getfixturevalue(f"gg_{method}")
+    body, tail, q, body_u, survival = _hand_generalized_gamma(book, method)
+    for piece, hand in ((splice.body_, body), (splice.tail_, tail)):
+        assert dict(piece.coef_) == dict(hand.coef_)
+    mass = 1.0 - q
+    for t in (0.3 * u, u, 2.0 * u):
+        np.testing.assert_allclose(splice.predict_survival(ROWS, t), survival(t), rtol=1e-10)
+        np.testing.assert_allclose(splice.predict_cdf(ROWS, t), 1.0 - survival(t), rtol=1e-10)
+        below = mass * _quiet(body.predict_pdf, ROWS, t) / body_u
+        above = q * _quiet(tail.predict_pdf, ROWS, t - u)
+        np.testing.assert_allclose(
+            splice.predict_pdf(ROWS, t), below if t <= u else above, rtol=1e-10
+        )
+    for p in (1e-12, 0.2, 0.85, 0.95, 0.999):
+        inside = p <= mass
+        expected = np.where(
+            inside,
+            body.predict_quantile(ROWS, np.where(inside, p * body_u / mass, 0.5)),
+            u + tail.predict_quantile(ROWS, np.where(inside, 0.5, 1.0 - (1.0 - p) / q)),
+        )
+        np.testing.assert_allclose(splice.predict_quantile(ROWS, p), expected, rtol=1e-10)
+    tail_mean = tail.predict(ROWS)
+    mean = _integral(survival, 0.0, u, u) + q * tail_mean
+    np.testing.assert_allclose(splice.predict(ROWS), mean, rtol=1e-10)
+    excess = (_integral(survival, 0.5 * u, u, u) + q * tail_mean) / survival(0.5 * u)
+    np.testing.assert_allclose(splice.predict_mean_excess(ROWS, 0.5 * u), excess, rtol=1e-10)
+    # (0.5u, u) straddles u: the body's integral to u plus the tail's above it.
+    for a, w in ((0.5 * u, u), (0.9 * u, 0.2 * u), (2.0 * u, 5.0 * u), (0.0, 0.5 * u)):
+        np.testing.assert_allclose(
+            splice.predict_layer(ROWS, a, w), _integral(survival, a, a + w, u), rtol=1e-10
+        )
+    # A layer narrow enough for the quadrature fallback, integrated over its width so
+    # that a + w is never rounded.
+    a, w = 0.5 * u, 1e-7 * u
+    narrow = [
+        w * integrate.quad(lambda t: survival(a + w * t)[i], 0, 1, epsabs=0, epsrel=1e-13)[0]
+        for i in range(len(ROWS))
+    ]
+    np.testing.assert_allclose(splice.predict_layer(ROWS, a, w), narrow, rtol=1e-12)
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_generalized_gamma_row_without_a_mean_reads_as_an_invalid_prediction(
+    request, monkeypatch, method
+):
+    """A mean-form row with ``Q < 0`` and ``scale |Q| >= 1`` has no mean, so no law.
+
+    Its answers are NaN, as for any invalid piece prediction, and the other rows
+    keep theirs.
+    """
+    splice = request.getfixturevalue(f"gg_{method}")
+    u = splice.threshold
+    answers = {
+        "cdf": lambda: splice.predict_cdf(ROWS, 0.5 * u),
+        "survival": lambda: splice.predict_survival(ROWS, 2.0 * u),
+        "quantile": lambda: splice.predict_quantile(ROWS, 0.5),
+        "mean": lambda: splice.predict(ROWS),
+        "pdf": lambda: splice.predict_pdf(ROWS, 0.5 * u),
+        "mean excess": lambda: splice.predict_mean_excess(ROWS, 0.5 * u),
+        "layer": lambda: splice.predict_layer(ROWS, 0.5 * u, u),
+    }
+    before = {name: answer() for name, answer in answers.items()}
+    theta = splice.body_.predict_parameters(ROWS).to_numpy().copy()
+    theta[1, 1:] = [2.0, -1.0]
+    monkeypatch.setattr(
+        splice.body_, "predict_parameters", lambda X, **kw: pd.DataFrame(theta[: len(X)])
+    )
+    for name, answer in answers.items():
+        got = answer()
+        assert np.isnan(got[1]), name
+        np.testing.assert_array_equal(got[[0, 2]], before[name][[0, 2]], err_msg=name)
 
 
 # --------------------------------------------------------------------------- #
@@ -837,10 +964,10 @@ def test_offsets_are_read_on_each_pieces_rows(book, method):
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("which", ["layer", "split"])
-def test_a_layer_straddling_the_threshold_is_body_part_plus_tail_part(book, layer, split, which):
+@pytest.mark.parametrize("which", ["layer", "split", "gg_layer", "gg_split"])
+def test_a_layer_straddling_the_threshold_is_body_part_plus_tail_part(book, request, which):
     _, _, _, u = book
-    splice = layer if which == "layer" else split
+    splice = request.getfixturevalue(which)
 
     def part(lo, hi):
         return np.array(
@@ -1085,8 +1212,24 @@ def test_summary_names_a_piece_fitted_with_intercepts_only(book):
 
 def test_refusals_read_as_sentences(book):
     X, y, censored, u = book
-    with pytest.raises(TypeError, match=r"GammaLS or LogNormalLS body family.*got GaussianLS\."):
+    with pytest.raises(
+        TypeError,
+        match=r"GammaLS, LogNormalLS or GeneralizedGammaLSS body family.*got GaussianLS\.",
+    ):
         Splice(GaussianLS(), threshold=u)
+    location = GeneralizedGammaLSS(parametrisation="location")
+    mean_form = r"GeneralizedGammaLSS body in its mean parametrisation only: in the location form "
+    mean_form += r"the mean may not exist.*Use GeneralizedGammaLSS\(\), the mean form\."
+    with pytest.raises(ValueError, match=mean_form):
+        Splice(location, threshold=u)
+    declarations = (location.location(), location.scale(), location.shape())
+    with pytest.raises(ValueError, match=mean_form):
+        Splice.from_models(
+            body=SuperLSS(location, *declarations),
+            tail=_lss(GeneralizedParetoLSS()),
+            threshold=u,
+            method="layer",
+        )
     with pytest.raises(TypeError, match=r"tail must be a GeneralizedParetoLSS.*Leave tail= unset"):
         Splice(LogNormalLS(), threshold=u, tail=GammaLS())
     with pytest.raises(ValueError, match=r"method must be 'split' or 'layer'; got 'both'\."):
