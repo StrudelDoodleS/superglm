@@ -62,7 +62,10 @@ from superglm.distributional.family import (
     _validated_complete_fit_configuration,
     validate_family,
 )
-from superglm.distributional.fit_diagnostics import diagnose_distributional_fit
+from superglm.distributional.fit_diagnostics import (
+    diagnose_distributional_fit,
+    smoothing_identification_counts,
+)
 from superglm.distributional.model import (
     DenseDistributionalModel,
     _clone_predictor_templates,
@@ -127,6 +130,10 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.links import Link, resolve_link
+from superglm.reml.identified import (
+    SmoothingIdentificationWarning,
+    smoothing_identification_note,
+)
 from superglm.terms import check_column_texts, resolve_label
 
 
@@ -680,6 +687,19 @@ class SuperLSS:
             )
             if bounds is not None:
                 warnings.warn(bounds, ConvergenceWarning, stacklevel=3)
+        # Only on a fit the caller receives: a discarded fit (``_discarded_fit``) or a
+        # cross-validation fold scored and dropped (``_scored_only``) has no reader for it.
+        counts = (
+            None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
+        )
+        if counts is not None and not (
+            getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
+        ):
+            warnings.warn(
+                smoothing_identification_note(*counts),
+                SmoothingIdentificationWarning,
+                stacklevel=3,
+            )
         return self
 
     def fit(

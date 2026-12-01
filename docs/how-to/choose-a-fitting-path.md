@@ -229,7 +229,10 @@ frequency weights.
   predictions away from the training rows can differ widely.
 - **What the fit does.** It returns the fit it reached and records the counts
   in `model.diagnostics()["_model"]["smoothing_identification"]`. Every
-  family warns the same way, on both the exact and the binned route.
+  family warns the same way, on both the exact and the binned route, and so
+  does `fit_ncv`. `SuperLSS.fit_reml` counts the coefficients of every
+  distributional parameter, and `model.diagnose()` lists the counts as the
+  finding `smoothing.identification`.
 - **What to do.** Use fewer or simpler terms, fix the smoothing parameters
   with `LambdaPolicy.fixed`, or fit more rows.
 

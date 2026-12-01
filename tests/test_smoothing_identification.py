@@ -1,8 +1,10 @@
 """A REML fit with about as many coefficients as observations says its smoothing may not be
 identified (``SmoothingIdentificationWarning``).
 
-The fixtures are ``test_reml_plateau_start``'s: nine selected P-splines, 81 slopes and an
-intercept, so 82 coefficients.
+The ``SuperGLM`` fixtures are ``test_reml_plateau_start``'s: nine selected P-splines, 81 slopes
+and an intercept, so 82 coefficients; ``fit_ncv`` reads the same fixtures. The ``SuperLSS``
+fixture is a Gaussian location with two P-splines of ``k=10`` and a scale with one of ``k=8``:
+27 coefficients over both parameters.
 """
 
 from __future__ import annotations
@@ -10,10 +12,20 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 from sklearn.model_selection import KFold
 
-from superglm import SmoothingIdentificationWarning, Tweedie, cross_validate, families
+from superglm import (
+    GaussianLS,
+    LambdaPolicy,
+    SmoothingIdentificationWarning,
+    SuperLSS,
+    Tweedie,
+    cross_validate,
+    families,
+    s,
+)
 from superglm.reml.identified import WeakIdentificationWarning
 from tests.test_reml_plateau_start import _held_model, _model, _rows, _tweedie_rows
 
@@ -126,3 +138,111 @@ def test_an_nb2_theta_alternation_warns_once(monkeypatch):
     model = _model(families.nb2(theta="auto"), discrete=True)
     assert _notes(lambda: model.fit_reml(X, counts)) == [_NOTE.format(n=50)]
     assert len(finalized) >= 2  # the alternation replaced a fit
+
+
+def test_an_ncv_fit_warns_from_as_many_coefficients_as_observations():
+    """``fit_ncv`` searches the smoothing too: 82 coefficients on 82 rows warn once and
+    record the counts in ``diagnostics()``; on 83 rows the fit is silent and records
+    nothing. Mutations: no NCV warning; no NCV diagnostics entry.
+    """
+    X, y = _rows(1008, 82)
+    model = _model()
+    assert _notes(lambda: model.fit_ncv(X, y)) == [_NOTE.format(n=82)]
+    recorded = {"coefficients": 82, "observations": 82.0, "note": _NOTE.format(n=82)}
+    assert model.diagnostics()["_model"]["smoothing_identification"] == recorded
+
+    X, y = _rows(1008, 83)
+    model = _model()
+    assert _notes(lambda: model.fit_ncv(X, y)) == []
+    assert "smoothing_identification" not in model.diagnostics()["_model"]
+
+
+def test_ncv_cross_validation_warns_for_the_folds_it_returns_alone():
+    """Each of three ``fit_ncv`` folds of 33 or 34 rows warns when ``cross_validate``
+    returns its estimator, and is silent when it is scored and dropped (``_scored_only``).
+    Mutation: warning on scored-only NCV folds.
+    """
+    X, y = _rows(1008, 50)
+    kept = _notes(
+        lambda: cross_validate(
+            _model(), X, y, cv=KFold(3), fit_mode="fit_ncv", return_estimators=True
+        )
+    )
+    assert kept == [_NOTE.format(n=33), _NOTE.format(n=33), _NOTE.format(n=34)]
+    assert _notes(lambda: cross_validate(_model(), X, y, cv=KFold(3), fit_mode="fit_ncv")) == []
+
+
+_LSS_NOTE = _NOTE.replace("82 coefficients", "27 coefficients")
+
+
+def _lss_rows(n: int) -> tuple[pd.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"a": rng.uniform(size=n), "b": rng.uniform(size=n)})
+    return X, np.sin(6.0 * X["a"].to_numpy()) + rng.normal(scale=0.5, size=n)
+
+
+def _lss(fixed: bool = False, **kwargs) -> SuperLSS:
+    """27 coefficients: an intercept and two P-splines of ``k=10`` in the location, an
+    intercept and one of ``k=8`` in the scale; ``fixed`` fixes every smoothing parameter."""
+    policy = LambdaPolicy.fixed(1.0) if fixed else None
+    family = GaussianLS()
+    return SuperLSS(
+        family,
+        family.location(s("a", k=10, lambda_policy=policy), s("b", k=10, lambda_policy=policy)),
+        family.scale(s("a", k=8, lambda_policy=policy)),
+        **kwargs,
+    )
+
+
+def test_a_superlss_fit_warns_from_as_many_coefficients_as_observations():
+    """``SuperLSS.fit_reml`` counts every distributional parameter's coefficients: 27 on 27
+    rows warn once and ``diagnose()`` carries the finding with the counts; on 28 rows the
+    fit is silent and has no finding; with every smoothing parameter fixed, 27 rows are
+    silent. Mutations: the comparison moved by one either way; counting the location's
+    coefficients alone; dropping the estimated-component condition; no finding.
+    """
+    X, y = _lss_rows(27)
+    model = _lss()
+    assert _notes(lambda: model.fit_reml(X, y)) == [_LSS_NOTE.format(n=27)]
+    (finding,) = [f for f in model.diagnose().findings if f.code == "smoothing.identification"]
+    assert finding.observed == _LSS_NOTE.format(n=27)
+    assert {e.metric: e.value for e in finding.evidence} == {
+        "coefficients": 27,
+        "observations": 27,
+    }
+
+    X, y = _lss_rows(28)
+    model = _lss()
+    assert _notes(lambda: model.fit_reml(X, y)) == []
+    assert all(f.code != "smoothing.identification" for f in model.diagnose().findings)
+
+    X, y = _lss_rows(27)
+    assert _notes(lambda: _lss(fixed=True).fit_reml(X, y)) == []
+
+
+def test_a_superlss_fit_counts_likelihood_units_not_rows():
+    """40 rows of which 27 carry prior weight are 27 observations, and warn; 20 rows with
+    frequency weights of 2 are 40 observations, and are silent. Mutation: counting rows.
+    """
+    X, y = _lss_rows(40)
+    weight = np.ones(40)
+    weight[:13] = 0.0
+    assert _notes(lambda: _lss().fit_reml(X, y, sample_weight=weight)) == [_LSS_NOTE.format(n=27)]
+    X, y = _lss_rows(20)
+    model = _lss(weight_semantics="frequency")
+    assert _notes(lambda: model.fit_reml(X, y, sample_weight=np.full(20, 2.0))) == []
+
+
+def test_superlss_cross_validation_warns_for_the_folds_it_returns_alone():
+    """Three ``SuperLSS`` folds of 26 or 27 rows each warn when ``cross_validate`` returns
+    its estimator, and are silent when scored and dropped (``_scored_only``). Mutation:
+    warning on scored-only folds.
+    """
+    X, y = _lss_rows(40)
+    kept = _notes(
+        lambda: cross_validate(
+            _lss(), X, y, cv=KFold(3), fit_mode="fit_reml", return_estimators=True
+        )
+    )
+    assert kept == [_LSS_NOTE.format(n=26), _LSS_NOTE.format(n=27), _LSS_NOTE.format(n=27)]
+    assert _notes(lambda: cross_validate(_lss(), X, y, cv=KFold(3), fit_mode="fit_reml")) == []

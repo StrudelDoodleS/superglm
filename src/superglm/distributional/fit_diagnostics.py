@@ -36,10 +36,13 @@ from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.timing import FitPhaseSnapshot
 from superglm.features.spline import CubicRegressionSpline
+from superglm.reml.discrete import saturates_likelihood
+from superglm.reml.identified import smoothing_identification_note
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import PenaltyComponent
 
 if TYPE_CHECKING:
+    from superglm.distributional.fit_state import DistributionalFitState
     from superglm.distributional.shape_repair import PostfitStatus
 
 _MIN_DOMINANCE_UPDATES = 4
@@ -97,6 +100,8 @@ class _LSSDiagnosticContext:
     postfit: tuple[PostfitStatus, ...]
     null_converged: bool
     null_convergence_reason: str
+    # ``(coefficients, observations)`` when the data may not determine the smoothing.
+    smoothing_identification: tuple[int, int] | None
 
     @classmethod
     def from_model(cls, model: DenseDistributionalModel) -> _LSSDiagnosticContext:
@@ -128,6 +133,7 @@ class _LSSDiagnosticContext:
             postfit=postfit_status(model),
             null_converged=state.null_model.converged,
             null_convergence_reason=str(state.null_model.convergence_reason),
+            smoothing_identification=smoothing_identification_counts(state),
         )
 
 
@@ -1729,6 +1735,61 @@ def _analyze_numerics(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding
     return tuple(findings)
 
 
+def smoothing_identification_counts(state: DistributionalFitState) -> tuple[int, int] | None:
+    """``(coefficients, observations)`` for a fit whose data may not determine its smoothing.
+
+    The ``SuperGLM`` rule (``saturates_likelihood``) over every distributional parameter's
+    coefficients, intercepts included: a fit that estimated at least one smoothing parameter
+    and has at least as many coefficients as likelihood units (the rows carrying weight, or
+    the frequency weights' sum). None otherwise, and for a fit with fixed smoothing. Reads
+    the published state's counts only.
+    """
+    if state.smoothing is None or all(
+        component.lambda_policy is not None and component.lambda_policy.mode == "fixed"
+        for component in state.layout.penalties
+    ):
+        return None
+    coefficients = state.layout.n_coefficients
+    observations = state.weight_provenance.likelihood_count
+    if not saturates_likelihood(coefficients - 1, observations):
+        return None
+    return coefficients, observations
+
+
+def _analyze_smoothing_identification(
+    context: _LSSDiagnosticContext,
+) -> tuple[DiagnosticFinding, ...]:
+    """The ``SmoothingIdentificationWarning`` of the fit, as a finding."""
+    if context.smoothing_identification is None:
+        return ()
+    coefficients, observations = context.smoothing_identification
+    return (
+        _finding(
+            "smoothing.identification",
+            priority=2,
+            impacts=("fit_reliability", "prediction_reliability"),
+            headline="The data may not determine this model's smoothing.",
+            observed=smoothing_identification_note(coefficients, observations),
+            interpretation=(
+                "A model with at least as many coefficients as observations can pass through "
+                "every training row, so its smoothing criterion can have several near-equal "
+                "minima and the one returned depends on where the search starts."
+            ),
+            evidence=_evidence_set(
+                "fit_result",
+                ("coefficients", coefficients),
+                ("observations", observations),
+            ),
+            action_kind="reduce_model_size",
+            action_question=(
+                "Use fewer or simpler terms, fix the smoothing parameters, or fit more rows, "
+                "and check whether predictions away from the training rows stay the same."
+            ),
+            action_metrics=("predictions", _ALL_FITTED_PARAMETERS),
+        ),
+    )
+
+
 def _analyze_shape_rules(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
     """One plain sentence per term that carried a ``Constraint.fit`` rule: what the rule did."""
     shape = context.shape_fit
@@ -1897,6 +1958,7 @@ _ANALYZERS = (
     _analyze_work_pattern,
     _analyze_curvature,
     _analyze_numerics,
+    _analyze_smoothing_identification,
     _analyze_shape_rules,
     _analyze_shape_repairs,
 )
