@@ -479,104 +479,272 @@ def test_binned_reml_scores_a_refused_step_on_its_full_fit() -> None:
     assert np.max(np.log(model.predict(frame))) < 0.0
 
 
-def test_a_binned_full_fit_trial_has_the_verdict_of_a_tight_fit(monkeypatch) -> None:
-    """A full-fit trial whose penalized maximum is on the wall is refused, as a tight fit finds.
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact-design", "binned-design"])
+def test_a_stop_beside_a_maximum_on_the_wall_ends_on_the_boundary(discrete: bool) -> None:
+    """A fit whose penalized maximum is on the wall says so at the default tolerance.
 
-    The cached trials of a line search here leave the mean space, and the
-    full fit that scores its largest refused step has its maximum on the wall.
-    Fisher scoring creeps towards such a maximum with full steps and the
-    deviance's change fades on the way, so its default-tolerance stop can sit
-    2e-4 inside the wall. The full-fit trial's stop beside the wall is
-    accepted only where the model's own score certifies it; here the fit
-    ends on the boundary, as one at a tight tolerance does, and is refused.
+    At these smoothing parameters the maximum holds a row on the wall. Fisher
+    scoring creeps towards it with full steps and the deviance's relative
+    change falls below the default tolerance 2.4e-6 inside the wall, where the
+    stop read as converged; at a tolerance of 1e-12 the same fit ends on the
+    boundary. The stop beside the wall gets that verdict, and a fit the model
+    publishes moves to the constrained maximum, so the state it publishes
+    holds the row it names, even on the seven iterations in which scoring
+    stopped short of the wall and the relaxed maximum's three rows past the
+    cap were published instead.
     """
-    import superglm.reml.discrete as discrete_reml
+    frame, y = _near_wall_book(14, 4000, 100)
 
-    fit = discrete_reml.fit_irls_direct
+    def fitted(max_iter: int, **tolerance) -> SuperGLM:
+        model = _near_wall_model(
+            10,
+            discrete=discrete,
+            spline_penalty={"x": 870.27306317891, "z": 1679.5880945670453},
+            selection_penalty=0,
+            max_iter=max_iter,
+            **tolerance,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            model.fit(frame, y)
+        return model
+
+    default, tight = fitted(7), fitted(1000, tol=1e-12)
+    held = np.log(default.predict(frame)) >= math.log1p(-1e-7)
+
+    assert tight.result.termination_reason == "mean_space_boundary"
+    assert default.result.termination_reason == "mean_space_boundary"
+    assert not default.result.converged
+    assert default.result.mean_space_boundary_rows == np.count_nonzero(held) >= 1
+    assert not default.result.mean_space_boundary_unresolved
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_every_stop_a_reml_search_reads_has_the_verdict_of_a_tight_fit(
+    monkeypatch, discrete: bool
+) -> None:
+    """Each PIRLS fit a REML search reads ends on the boundary exactly where a tight fit of it does.
+
+    Beside the wall a default-tolerance stop, or an end where the score
+    stalled, can sit inside the wall while the maximum is on it: here the
+    exact route scored such a warm ``score_stagnated`` candidate, and the
+    binned restoration took such cold fits as interior. Each fit the search
+    reads, its one-step updates aside, is refitted from a cold start at a
+    tolerance of 1e-10, and the two agree on whether the maximum is on the
+    boundary. A warm refit is no reference: the candidate's own score stalls
+    there again, short of the wall. A boundary stop publishes the rows its
+    state holds at the cap, or, holding none, says its verdict is unresolved:
+    the relaxed maximum's rows past the cap are no rows of the fit.
+    """
+    import superglm.reml.direct as exact_reml
+    import superglm.reml.discrete as discrete_reml
+    from superglm.solvers.mode_score import linear_predictor
+
+    module = discrete_reml if discrete else exact_reml
+    fit = module.fit_irls_direct
     verdicts: list[tuple[bool, bool]] = []
+    published_rows: list[tuple[int, int, bool]] = []
 
     def judged(**kwargs):
         out = fit(**kwargs)
-        if (kwargs.get("debug_context") or {}).get("phase") == "line_search_full_fit":
-            plain = {key: value for key, value in kwargs.items() if key != "_wall_checked"}
+        if out[0].termination_reason == "mean_space_boundary":
+            eta = linear_predictor(kwargs["X"], out[0], kwargs.get("offset"))
+            held = int(np.count_nonzero(eta[kwargs["weights"] > 0.0] >= math.log1p(-1e-7)))
+            rows = (out[0].mean_space_boundary_rows, held, out[0].mean_space_boundary_unresolved)
+            published_rows.append(rows)
+        if not kwargs.get("_return_working_system"):
             tight = fit(
-                **plain
+                **kwargs
                 | {
                     "tol": 1e-10,
-                    "max_iter": 200,
+                    "max_iter": 400,
+                    "beta_init": None,
+                    "intercept_init": None,
+                    "_centred_init": None,
+                    "_deviance_init": None,
                     "profile": None,
                     "debug_recorder": None,
                     "debug_context": None,
                     "cache_out": None,
                     "_clip_rows": None,
+                    "_initial_data_reuse": None,
+                    "_raw_moment_policy": None,
+                    "_fisher_data_reuse": None,
+                    "_newton_latch": None,
                 }
             )
-            verdicts.append((out[0].converged, tight[0].converged))
+            verdicts.append(
+                (
+                    out[0].termination_reason == "mean_space_boundary",
+                    tight[0].termination_reason == "mean_space_boundary",
+                )
+            )
         return out
 
-    monkeypatch.setattr(discrete_reml, "fit_irls_direct", judged)
-    frame, y = _near_wall_book(1, 2000, 50)
+    monkeypatch.setattr(module, "fit_irls_direct", judged)
+    frame, y = _near_wall_book(0, 1000, 50)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ConvergenceWarning)
-        _near_wall_model(8, discrete=True).fit_reml(frame, y)
+        _near_wall_model(8, discrete=discrete).fit_reml(frame, y)
 
     assert verdicts
     assert all(default == tight for default, tight in verdicts)
+    assert published_rows
+    assert all(
+        (rows == held and not unresolved) or (held == 0 and unresolved)
+        for rows, held, unresolved in published_rows
+    )
+
+
+def _risk_book(seed: int, scale: float, smooth: bool) -> tuple[pd.DataFrame, np.ndarray, dict]:
+    """A relative-risk book whose largest fitted risk sits about ``scale`` below one."""
+    rng = np.random.default_rng(seed)
+    n = 1200
+    age, treatment, risk = rng.uniform(0, 1, n), rng.integers(0, 2, n), rng.uniform(0, 1, n)
+    curvature = 0.25 * age**2 + 0.08 * (1 - np.cos(6 * risk)) if smooth else 0.0
+    eta = -scale - 0.11 * treatment - 0.16 * age - curvature
+    y = (rng.uniform(size=n) < np.exp(eta)).astype(float)
+    frame = pd.DataFrame({"age": age, "treatment": treatment, "risk": risk})
+    features = (
+        {"age": Spline(kind="cr", n_knots=5), "risk": Spline(kind="cr", n_knots=5)}
+        if smooth
+        else {"age": Numeric(), "risk": Numeric()}
+    )
+    return frame, y, features | {"treatment": Categorical(base="first")}
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize(
-    ("direct_solve", "failure_weight", "tol"),
-    [("auto", 1.0639, None), ("qr", 1.075, 1e-10)],
-    ids=["default-tolerance", "qr-tight"],
-)
-def test_a_fit_whose_maximum_is_just_inside_the_wall_keeps_its_stop(
-    direct_solve, failure_weight, tol
-):
-    """Pins master's converged stop where the penalized maximum is interior just inside the wall.
+@pytest.mark.parametrize("tol", [1e-6, 1e-8, 1e-10, 1e-12])
+@pytest.mark.parametrize("failure_weight", [1.065, 1.075], ids=["qr", "qr-farther"])
+def test_a_fit_whose_maximum_is_just_inside_the_wall_keeps_its_stop(failure_weight, tol):
+    """Pins master's stop on the QR route where the penalized maximum is interior just inside the wall.
 
-    The maxima are 1.1e-6 and 2.2e-4 below the wall: an independent
+    The maxima are 2.2e-5 and 2.2e-4 below the wall: an independent
     constrained solve finds no active row there, with a KKT residual below
-    2e-13. Each fit's stop rule ends it inside, short of the maximum, and it
-    is a converged fit. A rule that certified every stop near the wall on the
-    true score ended the first in the clip band with a boundary verdict and
-    stalled the second (``score_stagnated``); any such rule must keep these.
+    2e-13. Each fit's stop rule ends it inside, short of the maximum:
+    converged down to a tolerance of 1e-10, at its iteration budget at 1e-12.
+    A rule that certified every stop near the wall on the true score ended
+    the first in the clip band with a boundary verdict and stalled the others
+    (``score_stagnated``); the wall's verdict finds each maximum interior and
+    keeps every stop. The QR route's least squares cannot carry a Newton
+    row's score, so the verdict's Newton point is not taken there.
     """
-    rng = np.random.default_rng(11)
-    n = 1200
-    age, treatment, risk = rng.uniform(0, 1, n), rng.integers(0, 2, n), rng.uniform(0, 1, n)
-    curvature = 0.25 * age**2 + 0.08 * (1 - np.cos(6 * risk))
-    eta = -0.01 - 0.11 * treatment - 0.16 * age - curvature
-    y = (rng.uniform(size=n) < np.exp(eta)).astype(float)
-    frame = pd.DataFrame({"age": age, "treatment": treatment, "risk": risk})
+    frame, y, features = _risk_book(11, 0.01, smooth=True)
     model = SuperGLM(
-        family="binomial",
-        link="log",
-        discrete=True,
-        direct_solve=direct_solve,
-        features={
-            "age": Spline(kind="cr", n_knots=5),
-            "risk": Spline(kind="cr", n_knots=5),
-            "treatment": Categorical(base="first"),
-        },
+        family="binomial", link="log", discrete=True, direct_solve="qr", features=features
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ConvergenceWarning)
         model.fit(frame, y, sample_weight=np.where(y == 0, failure_weight, 1.0), tol=tol)
 
-    assert model.result.termination_reason == "converged"
+    assert model.result.termination_reason == ("max_iter" if tol < 1e-10 else "converged")
     assert np.max(np.log(model.predict(frame))) < math.log1p(-1e-7)
 
 
-def test_binned_reml_near_an_interior_mode_keeps_its_working_stop(monkeypatch) -> None:
-    """A binned search towards an interior mode 0.0016 below the wall converges.
+@pytest.mark.parametrize("tol", [1e-6, 1e-12])
+def test_a_fit_beside_an_interior_maximum_takes_the_verdicts_newton_point(tol: float) -> None:
+    """An interior maximum 1.1e-6 below the wall is reached from the wall verdict's Newton point.
 
-    Each binned candidate is one working update, whose stop says only that
-    the working model settled; only the full fit that scores a refused step
-    carries the wall check. Checking the one-step updates too refuses their
-    stops while scoring creeps towards the mode, and this search then needs
-    26 outer iterations instead of 16. No state outside the mean space is
-    scored on the way.
+    Fisher scoring creeps towards it: master stopped converged 3.7e-3 below
+    the wall at a tolerance of 1e-6, 4e-3 off the maximum in a fitted
+    probability, and ran out of its 100 iterations at 1e-12. Three
+    iterations in a row the wall's screen names the stop, and the verdict
+    certifies the maximum interior, within a proven distance of its relaxed
+    Newton point. The fit takes that point and finishes on Newton steps on
+    the observed information: converged in four iterations at every
+    tolerance, at the maximum an independent Newton solve of the exact
+    penalized score on the fit's own design reaches.
+
+    Mutation: without the point the fit runs past five iterations; without
+    the Newton steps after it, Fisher's deviance change stops it, 3.6e-10
+    off the maximum and not certified on the model's own score.
+    """
+    from scipy.optimize import root
+
+    from superglm.model.fit_ops import configured_lambda2
+    from superglm.reml.penalty_algebra import build_penalty_matrix
+
+    frame, y, features = _risk_book(11, 0.01, smooth=True)
+    weights = np.where(y == 0, 1.0639, 1.0)
+    model = SuperGLM(family="binomial", link="log", discrete=True, features=features)
+    model.fit(frame, y, sample_weight=weights, tol=tol)
+    dm = model._dm
+    design = np.column_stack([np.ones(dm.n), *(dm.matvec(unit) for unit in np.eye(dm.p))])
+    penalty = np.asarray(
+        build_penalty_matrix(dm.group_matrices, model._groups, configured_lambda2(model), dm.p)
+    )
+    failure = y == 0
+
+    def score(theta: np.ndarray) -> np.ndarray:
+        eta = design @ theta
+        rows = weights.copy()
+        rows[failure] = -weights[failure] / np.expm1(-eta[failure])
+        gradient = design.T @ rows
+        gradient[1:] -= penalty @ theta[1:]
+        return gradient
+
+    def information(theta: np.ndarray) -> np.ndarray:
+        t = -(design @ theta)[failure]
+        curvature = weights[failure] * np.exp(-t) / np.expm1(-t) ** 2
+        negative = (design[failure].T * curvature) @ design[failure]
+        negative[1:, 1:] += penalty
+        return -negative
+
+    published = np.concatenate(([model.result.intercept], model.result.beta))
+    reference = root(score, published, jac=information, tol=1e-12)
+
+    assert reference.success
+    assert float(np.max(design @ reference.x)) < math.log1p(-1e-7)
+    assert model.result.termination_reason == "converged"
+    assert model.result.n_iter <= 5
+    # the stop is certified on the model's own score, which standard errors
+    # and the REML criterion then read, not Fisher's deviance change
+    assert model.result.mean_space_true_mode
+    np.testing.assert_allclose(
+        np.exp(design @ published), np.exp(design @ reference.x), rtol=0.0, atol=1e-9
+    )
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("order", range(6))
+@pytest.mark.parametrize(
+    ("seed", "scale", "failure_weight", "max_iter"),
+    [(13, 0.01, 1.0, 100), (2, 0.035, 1.045236591472505, 100), (2, 0.035, 1.045236591472505, 4)],
+    ids=["near", "cutoff", "cutoff-four-iterations"],
+)
+def test_a_maximum_inside_the_wall_keeps_its_stop_in_every_row_order(
+    seed, scale, failure_weight, max_iter, order
+):
+    """Pins master's converged stop on the same rows in six orders.
+
+    The maxima are interior, 2.8e-4 and 0.026 below the wall. In the second
+    book the stop's distance to the wall equals the square root of its last
+    step's move within rounding, so the estimate that decides whether the
+    wall's verdict is computed names the wall in some row orders and not in
+    others. The verdict finds the maximum interior either way, so no order
+    changes the stop, even on a budget of four iterations.
+    """
+    frame, y, features = _risk_book(seed, scale, smooth=False)
+    rows = np.random.default_rng(order).permutation(len(y)) if order else np.arange(len(y))
+    frame, y = frame.iloc[rows].reset_index(drop=True), y[rows]
+    model = SuperGLM(family="binomial", link="log", features=features)
+    model.fit(frame, y, sample_weight=np.where(y == 0, failure_weight, 1.0), max_iter=max_iter)
+
+    assert model.result.termination_reason == "converged"
+
+
+@pytest.mark.pins_behaviour
+def test_binned_reml_near_an_interior_mode_converges_scoring_inside_the_space(monkeypatch) -> None:
+    """Pins master's converged binned search towards an interior mode 0.0016 below the wall.
+
+    No state outside the mean space is scored on the way. On the way the
+    restoration meets a smoothing parameter whose maximum is on the wall,
+    which the wall's verdict refuses where master took it as interior. Its
+    doubling log-steps then reach (197.6, 458.4), from where the one-step
+    updates creep back to the mode at their linear rate in 23 outer
+    iterations, past the default budget of 20, so the budget here is 30. The
+    search converges on master's smoothing parameters (184.607, 120.327) to
+    1e-3 in log.
     """
     import superglm.reml.discrete as discrete_reml
     from superglm.solvers.mode_score import linear_predictor
@@ -596,10 +764,724 @@ def test_binned_reml_near_an_interior_mode_keeps_its_working_stop(monkeypatch) -
     model = _near_wall_model(10, discrete=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
-        model.fit_reml(frame, y)
+        model.fit_reml(frame, y, max_reml_iter=30)
+    selected = model._reml_result.lambdas
 
     assert model._reml_result.converged
     assert max(largest_scored_eta) < 0.0
+    assert [math.log(selected["x"]), math.log(selected["z"])] == pytest.approx(
+        [math.log(184.60728), math.log(120.32714)], abs=1e-3
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_a_maximum_strictly_inside_the_wall_is_never_called_on_it() -> None:
+    """Pins master's converged stop where the penalized maximum is strictly inside the wall.
+
+    Site B has five successes at full exposure and one failure at a lower
+    one: its likelihood ``5 b + log(1 - e^(b + o))`` peaks where ``e^(b + o)
+    = 5/6``, putting its events at ``eta = -0.004``, and site A's balanced
+    background peaks at ``p = 1/2``. The relaxed Newton steps from the stop
+    overshoot past the wall and retreat; read off one full step's size, the
+    retreat placed the maximum on the wall, and the fit ran 100 iterations to
+    a boundary verdict. Only a certified bound decides, and the stop stays the
+    converged one a tolerance of 1e-15 reaches too.
+
+    Mutation: accepting the verdict once a full step moves less than the cap's
+    distance reports ``mean_space_boundary`` here.
+    """
+    frame = pd.DataFrame({"site": ["a", "a", "b", "b"]})
+    y = np.array([0.0, 1.0, 1.0, 0.0])
+    weights = np.array([2_500_000.0, 2_500_000.0, 5.0, 1.0])
+    offset = np.array([0.0, 0.0, 0.0, -math.log1p(1 / 5) + 0.004])
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        weight_semantics="frequency",
+        features={"site": Categorical(base="first")},
+    )
+    model.fit(frame, y, offset=offset, sample_weight=weights)
+
+    assert model.result.termination_reason == "converged"
+    assert model.result.mean_space_boundary_rows == 0
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact-design", "binned-design"])
+def test_a_level_whose_rows_are_all_events_ends_on_the_boundary(discrete: bool) -> None:
+    """An unpenalized level of events alone has its maximum on the wall, at the default tolerance.
+
+    The level's likelihood ``3 eta`` rises without bound and no failure row
+    bars it: the relaxed problem has no maximum, so none lies strictly inside
+    the wall. The default stop read as converged 1.9e-5 inside the wall, as a
+    tolerance of 1e-12 does not. The relaxed Hessian truncates the level's
+    direction, which is certified as one of unbounded increase, and the fit
+    goes on until the level's rows hold the cap. On a budget that ends short
+    of it the fit says so: the boundary verdict is unresolved, the three rows
+    rising towards it are named, and the warning says the coefficients
+    stopped short.
+    """
+    frame = pd.DataFrame({"site": ["a"] * 100 + ["b"] * 3})
+    y = np.r_[np.arange(100) % 2, np.ones(3)]
+    cap = math.log1p(-1e-7)
+
+    def fitted(max_iter: int) -> tuple[SuperGLM, list]:
+        model = SuperGLM(
+            family="binomial",
+            link="log",
+            discrete=discrete,
+            features={"site": Categorical(base="first")},
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model.fit(frame, y, max_iter=max_iter)
+        return model, caught
+
+    full, _ = fitted(100)
+    short, caught = fitted(12)
+
+    assert full.result.termination_reason == "mean_space_boundary"
+    assert full.result.mean_space_boundary_rows == 3
+    assert not full.result.mean_space_boundary_unresolved
+    assert np.min(np.log(full.predict(frame))[-3:]) >= cap
+    assert short.result.termination_reason == "mean_space_boundary"
+    assert short.result.mean_space_boundary_unresolved
+    assert short.result.mean_space_boundary_rows == 3
+    assert np.max(np.log(short.predict(frame))) < cap
+    assert any("stopped short" in str(warning.message) for warning in caught)
+
+
+def test_a_published_fit_on_the_wall_reaches_its_constrained_maximum() -> None:
+    """A fit whose maximum holds one row on the wall reaches that maximum in a few iterations.
+
+    With failure weight 1.0638 this relative-risk book's penalized maximum is
+    on the wall with one active row, multiplier 1.2467e-4 (an independent
+    SLSQP solve refined on the KKT equations). Scoring creeps towards it; the
+    fit got the boundary verdict and went on scoring, 100 iterations without
+    reaching the cap. An active-set solve on the relaxed problem reaches the
+    constrained maximum instead: the fit ends on the boundary within a
+    handful of iterations, holding that one row, where the model's own
+    penalized score is that row's predictor gradient times a positive
+    multiplier (KKT). The row is held in the middle of the cap band, 5e-8
+    inside the wall, which moves this weak multiplier by 6% from the
+    oracle's (its predictions by 5e-8).
+
+    Mutation: scoring on to the cap instead runs out of budget short of it.
+    """
+    from superglm.model.fit_ops import configured_lambda2
+    from superglm.reml.penalty_algebra import build_penalty_matrix
+
+    frame, y, features = _risk_book(11, 0.01, smooth=True)
+    weights = np.where(y == 0, 1.0638, 1.0)
+    model = SuperGLM(family="binomial", link="log", discrete=True, features=features)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit(frame, y, sample_weight=weights, tol=1e-6)
+    result, dm = model.result, model._dm
+
+    design = np.column_stack([np.ones(dm.n), *(dm.matvec(unit) for unit in np.eye(dm.p))])
+    eta = design @ np.r_[result.intercept, result.beta]
+    held = eta >= math.log1p(-1e-7)
+
+    assert result.termination_reason == "mean_space_boundary"
+    assert result.n_iter <= 15
+    assert result.mean_space_boundary_rows == np.count_nonzero(held) == 1
+
+    penalty = build_penalty_matrix(
+        dm.group_matrices, model._groups, configured_lambda2(model), dm.p
+    )
+    score = weights * np.where(y == 1.0, 1.0, -np.exp(eta) / -np.expm1(np.minimum(eta, -1e-300)))
+    gradient = design.T @ score - np.r_[0.0, np.asarray(penalty) @ result.beta]
+    row = design[held][0]
+    multiplier = float(row @ gradient) / float(row @ row)
+    residual = gradient - multiplier * row
+    scale = float(np.abs(design).T @ np.abs(score) @ np.ones(dm.p + 1))
+
+    assert multiplier == pytest.approx(1.2467e-4, rel=0.1)
+    assert float(np.max(np.abs(residual))) <= 1e-9 * scale
+
+
+def test_a_failure_row_far_below_the_wall_leaves_the_certificate_finite() -> None:
+    """A failure row 15,000 below the wall does not overflow the wall's certificate.
+
+    The last row's exposure offset and its leverage give it a reach of about
+    2,900 on the certificate's local ball, so its curvature ratio there,
+    ``e^2900``, is past float64's range, while the bound reads only its
+    reciprocal: the fit raised ``OverflowError``. Read as logarithms, the
+    ratios certify the maximum, which an independent constrained solve puts
+    on the wall at the x = 0 event row, and the fit ends there on the
+    boundary.
+
+    Mutation: forming the ratios with ``exp`` raises ``OverflowError``.
+    """
+    frame = pd.DataFrame({"x": [-1.0, -1.0, 1.0, 1.0, 0.0, 30_000.0]})
+    y = np.array([0.0, 1.0, 0.0, 1.0, 1.0, 0.0])
+    weights = np.array([1.0, 1.0, 1.0, 1.001, 0.1, 1.0])
+    offset = np.array([0.0, 0.0, 0.0, 0.0, math.log(2.0) - 0.005, -15_000.0])
+    model = SuperGLM(family="binomial", link="log", features={"x": Numeric()})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(frame, y, offset=offset, sample_weight=weights)
+
+    assert model.result.termination_reason == "mean_space_boundary"
+    assert model.result.mean_space_boundary_rows == 1
+    assert model.predict(frame, offset=offset)[4] == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("heavy", [1e14, 1e15])
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact-design", "binned-design"])
+def test_a_light_site_beside_a_heavy_site_on_the_wall_reaches_its_own_maximum(
+    discrete: bool, heavy: float
+) -> None:
+    """Pins master's maximum for a light free site beside a heavy site held on the wall.
+
+    Site A's two rows carry frequency weight ``heavy`` and its maximum holds
+    its event row on the wall. Site B's unpenalized level moves only its own
+    1 event and 999 failures, so its fitted probability is 0.001 whatever A
+    does. The constrained maximum's last step ended where its model increase,
+    4.0 at 1e15, sat inside the rounding of the whole objective, 6.5, which
+    A's rows set, while B's own score was still -3.1: B's probability stood at
+    0.0041 (0.0012 at 1e14). The stop also needs the state's own KKT test,
+    read per coefficient and per set of rows a level moves, and B reaches its
+    maximum.
+
+    Mutation: stopping on the model increase alone publishes 0.0041.
+    """
+    frame = pd.DataFrame({"site": ["A", "A", "B", "B"]})
+    y = np.array([1.0, 0.0, 1.0, 0.0])
+    offset = np.array([0.0, -1.0, 0.0, 0.0])
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        discrete=discrete,
+        weight_semantics="frequency",
+        features={"site": Categorical(base="first")},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(
+            frame,
+            y,
+            offset=offset,
+            sample_weight=np.array([heavy, heavy, 1.0, 999.0]),
+            tol=1e-14,
+            convergence="coefficients",
+        )
+
+    assert model.result.termination_reason == "mean_space_boundary"
+    assert model.result.mean_space_boundary_rows == 1
+    assert model.predict(frame, offset=offset)[3] == pytest.approx(0.001, rel=1e-6)
+
+
+@pytest.mark.pins_behaviour
+def test_a_binned_full_fit_trial_has_the_verdict_of_a_tight_fit(monkeypatch) -> None:
+    """Pins the boundary verdict on the full fit that scores a binned line search's refused step.
+
+    The cached trials of a line search here leave the mean space, and the
+    full fit at the step's smoothing parameters has its maximum on the wall.
+    Its default stop sits inside the wall; the wall's verdict ends it on the
+    boundary, as a cold fit at a tolerance of 1e-10 does, and the step is
+    refused. Master ends the same trial on the boundary by scoring on to the
+    cap.
+
+    Mutation: skipping the verdict on the full-fit trial publishes it as
+    converged (the review's in-memory mutation).
+    """
+    import superglm.reml.discrete as discrete_reml
+
+    fit = discrete_reml.fit_irls_direct
+    verdicts: list[tuple[str, str]] = []
+
+    def judged(**kwargs):
+        out = fit(**kwargs)
+        if (kwargs.get("debug_context") or {}).get("phase") == "line_search_full_fit":
+            tight = fit(
+                **kwargs
+                | {
+                    "tol": 1e-10,
+                    "max_iter": 400,
+                    "profile": None,
+                    "debug_recorder": None,
+                    "debug_context": None,
+                    "cache_out": None,
+                    "_clip_rows": None,
+                }
+            )
+            verdicts.append((out[0].termination_reason, tight[0].termination_reason))
+        return out
+
+    monkeypatch.setattr(discrete_reml, "fit_irls_direct", judged)
+    frame, y = _near_wall_book(5, 600, 50)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _near_wall_model(6, discrete=True).fit_reml(frame, y)
+
+    assert verdicts
+    assert all(default == tight == "mean_space_boundary" for default, tight in verdicts)
+
+
+def test_a_binned_search_back_on_the_wall_after_its_restoration_ends_there() -> None:
+    """A binned search that comes back to the same wall after its restoration ends there.
+
+    At iteration 10 the one-step update reaches the wall; the restoration
+    raises the penalties to an interior fit, and the next update steps to
+    smoothing parameters whose maximum is on the wall again, while the
+    updates' own state, a step behind, stays inside it for a few iterations.
+    Restoring on every return cycled: at iterations 17, 25 and 33 of 40, and
+    20 of 20 iterations without a criterion. The return holds the row the
+    first restoration's boundary fit held, so the search ends there on the
+    boundary before doubling, with no criterion, as master's ends (its final
+    refit on the boundary), and the warning names the repeated rows.
+
+    Mutation: restoring on every return runs out the default budget; without
+    the repeated rows' stop the search doubles off the wall before it ends.
+    """
+    frame, y = _near_wall_book(5, 600, 50)
+    model = _near_wall_model(6, discrete=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(frame, y)
+    reml = model._reml_result
+
+    assert reml.termination_reason == "mean_space_boundary"
+    assert reml.stop_evidence["returned_after_restoration"]
+    assert reml.stop_evidence["restoration_repeated_rows"]
+    assert not reml.stop_evidence["restoration_no_lower_criterion"]
+    assert reml.n_reml_iter < 20
+    assert reml.objective is None
+    assert model.result.termination_reason == "mean_space_boundary"
+    assert any("on rows it held there before" in str(warning.message) for warning in caught)
+
+
+def test_a_binned_search_on_a_new_wall_at_a_lower_criterion_restores_again() -> None:
+    """A binned search that meets a new wall, and restores below its last criterion, goes on.
+
+    2000 rows, 8 knots, seed 3. The restoration at iteration 1 lifts the search
+    off the bootstrap's wall. At iteration 10 the one-step updates meet a wall
+    on a row that restoration's boundary fit did not hold, and the restoration
+    from it reaches a lower criterion, so the search restores and goes on, until
+    it is back on that second wall's row (rule B, restored rows repeated).
+
+    Mutation: one restoration per search ends the search at iteration 10.
+    """
+    frame, y = _near_wall_book(3, 2000, 50)
+    model = _near_wall_model(8, discrete=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y, max_reml_iter=40)
+    reml = model._reml_result
+
+    assert reml.termination_reason == "mean_space_boundary"
+    assert reml.stop_evidence["restoration_repeated_rows"]
+    assert not reml.stop_evidence["restoration_no_lower_criterion"]
+    assert reml.n_reml_iter > 10
+
+
+def test_a_binned_restoration_no_lower_than_the_last_ends_the_search() -> None:
+    """A binned search whose restoration reaches no lower criterion than the last ends on its wall.
+
+    2000 rows, 8 knots, seed 5. Back on the wall on a row the first
+    restoration's boundary fit did not hold, the search raises the penalties
+    off it, but the restored criterion is not below the first restoration's by
+    more than their rounding (rule A). The search ends at that wall's smoothing
+    parameters on the boundary, with no criterion, as it ended with one
+    restoration per search, inside the default budget.
+
+    Mutation: accepting every restoration on a new wall runs the search on.
+    """
+    frame, y = _near_wall_book(5, 2000, 50)
+    model = _near_wall_model(8, discrete=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(frame, y)
+    reml = model._reml_result
+
+    assert reml.termination_reason == "mean_space_boundary"
+    assert reml.stop_evidence["restoration_no_lower_criterion"]
+    assert not reml.stop_evidence["restoration_repeated_rows"]
+    assert reml.n_reml_iter < 20
+    assert reml.objective is None
+    assert any("no lower REML score than before" in str(warning.message) for warning in caught)
+
+
+def test_a_search_carries_no_wall_state_it_discards_to_the_constrained_maximum(
+    monkeypatch,
+) -> None:
+    """A REML search's candidates and trials on the wall end at their verdict.
+
+    Exact search on 1000 rows, 6 knots, seed 5: its first candidates and line
+    searches meet the wall. A candidate there is restored from and a trial is
+    rejected, so their states are discarded, and the active-set solve that
+    would carry them to the constrained maximum is skipped. The search reaches
+    the smoothing parameters it reaches with that solve, the REML optimum on
+    the wall.
+
+    Mutation: the active-set solve on every wall verdict runs on these solves.
+    """
+    import superglm.reml.direct as direct_reml
+
+    fit = direct_reml.fit_irls_direct
+    discarded_steps: list[int] = []
+
+    def counted(**kwargs):
+        profile = kwargs.get("profile")
+        before = 0 if profile is None else profile.get("irls_wall_active_set_steps", 0)
+        out = fit(**kwargs)
+        phase = (kwargs.get("debug_context") or {}).get("phase")
+        if profile is not None and phase in ("candidate", "line_search"):
+            if out[0].termination_reason == "mean_space_boundary":
+                discarded_steps.append(profile.get("irls_wall_active_set_steps", 0) - before)
+        return out
+
+    monkeypatch.setattr(direct_reml, "fit_irls_direct", counted)
+    frame, y = _near_wall_book(5, 1000, 50)
+    model = _near_wall_model(6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+    selected = model._reml_result.lambdas
+
+    assert discarded_steps
+    assert discarded_steps == [0] * len(discarded_steps)
+    assert model._reml_result.termination_reason == "mean_space_wall_optimum"
+    assert [math.log(selected["x"]), math.log(selected["z"])] == pytest.approx(
+        [math.log(26.406153), math.log(23.774135)], abs=1e-3
+    )
+
+
+@pytest.mark.parametrize("seed", [2, 5])
+def test_an_exact_search_whose_optimum_is_on_the_wall_stops_there_certified(seed: int) -> None:
+    """An exact REML search whose criterion falls to the wall ends at its KKT point there.
+
+    1000 rows, 8 knots, seeds 2 and 5. The criterion falls towards smoothing
+    parameters where an event row's predictor reaches the wall, and the
+    Newton step points past it: master's line search halved into it until
+    every trial held the row, and the search ended ``line_search_failed``
+    with the gradient 150 times its bar. The wall is the search's
+    constraint: its steps stay inside the wall linearised by implicit
+    differentiation, and its stop is the KKT test, the Lagrangian's gradient
+    under the gradient bar and the decrease left by moving onto the wall
+    under the objective's bar; on seed 5 the line search past the candidate
+    then meets only the wall, and the test on the dead search's own bars
+    ends it there. A step the wall projected reads no contraction rate, so
+    the search keeps the order-1 Hessian. The published fit is interior and
+    converged, and an independent check agrees: every fixed-smoothing fit
+    0.05 and 0.2 away in log lambda, in eight directions, either holds a row
+    on the wall (no criterion) or has a criterion no lower, within those
+    bars.
+
+    Mutation: without the linearised wall's step the search runs into the
+    wall and ends ``line_search_failed``; without the KKT stop it never
+    stops on the wall; the dead search's test on the candidate's bar ends
+    seed 5 ``line_search_failed``; a rate read off projected steps takes
+    seed 5 to the second-order Hessian.
+    """
+    frame, y = _near_wall_book(seed, 1000, 50)
+    model = _near_wall_model(8)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+    reml = model._reml_result
+    evidence = reml.stop_evidence
+
+    assert reml.termination_reason == "mean_space_wall_optimum"
+    assert reml.converged
+    assert evidence["test"] == "wall_kkt"
+    assert evidence["wall_kkt_error"] < 1.0
+    assert model._reml_profile["reml_w_correction_order"] == 1
+    assert model.result.converged
+    assert np.max(np.log(model.predict(frame))) < math.log1p(-1e-7)
+
+    def criterion(rho: np.ndarray) -> float | None:
+        fixed = SuperGLM(
+            family="binomial",
+            link="log",
+            features={
+                name: Spline(kind="cr", n_knots=8, lambda_policy=LambdaPolicy.fixed(math.exp(r)))
+                for name, r in zip(("x", "z"), rho, strict=True)
+            }
+            | {"region": Categorical(base="first")},
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fixed.fit_reml(frame, y)
+        return fixed._reml_result.objective
+
+    selected = np.log([reml.lambdas["x"], reml.lambdas["z"]])
+    at_optimum = criterion(selected)
+    assert at_optimum is not None
+    assert at_optimum == pytest.approx(reml.objective, abs=evidence["objective_change_bar"])
+    neighbours = [
+        (step, criterion(selected + step * np.array([math.cos(angle), math.sin(angle)])))
+        for step in (0.05, 0.2)
+        for angle in np.linspace(0.0, 2.0 * math.pi, 8, endpoint=False)
+    ]
+    interior = [(step, value) for step, value in neighbours if value is not None]
+    assert len(interior) >= 4
+    assert all(
+        value >= at_optimum - step * evidence["gradient_bar"] - evidence["objective_change_bar"]
+        for step, value in interior
+    )
+
+
+def test_the_wall_step_keeps_a_fraction_of_each_rows_slack() -> None:
+    """The projected step is the Newton model's minimum inside the linearised wall, short of it.
+
+    Two smoothing parameters, a model whose Newton step crosses the wall, and
+    one row near it with slack 1e-4: the step is the QP minimiser, ``g + H d
+    = -mu n`` with ``mu >= 0``, and spends at most 0.99 of that slack, so its
+    full trial lands strictly inside, where the criterion exists; aiming at
+    the cap itself lands each full trial in the cap band.
+
+    Mutation: a fraction of 1 aims at the cap.
+    """
+    from superglm.reml.mean_space_wall import MeanSpaceWall, wall_crossed, wall_step
+
+    hessian = np.array([[2.0, 0.3], [0.3, 1.0]])
+    gradient = np.array([-1.0, 0.5])
+    wall = MeanSpaceWall(
+        rows=np.array([3, 7]),
+        normals=np.array([[0.02, -0.01], [0.001, 0.001]]),
+        slack=np.array([1e-4, 0.5]),
+    )
+    newton = -np.linalg.solve(hessian, gradient)
+    free = np.array([0, 1])
+    step = wall_step(hessian, gradient, wall, free, np.zeros(2))
+
+    assert wall_crossed(wall, newton)
+    assert step is not None
+    assert not wall_crossed(wall, step)
+    assert wall.normals[0] @ step == pytest.approx(0.99 * 1e-4, rel=1e-9)
+    multiplier = -(gradient + hessian @ step) / wall.normals[0]
+    assert multiplier[0] > 0.0
+    assert multiplier[0] == pytest.approx(multiplier[1], rel=1e-9)
+
+
+def test_a_step_the_wall_qp_declines_goes_the_fraction_of_the_way() -> None:
+    """A step whose QP declines is cut to the fraction of the boundary on the linearised wall.
+
+    The step's held part alone (a shoulder or bound move the QP cannot
+    change) carries the first row 1.5 times past its slack, so the QP has no
+    feasible point. The step as it is then goes the largest fraction of the
+    way at which every rising row keeps 1 - 0.99 of its slack; a row the step
+    lowers does not limit it. On the freMTPL2 exact book a step 4282 times
+    past the slack went unprojected, and eight halvings all met the wall.
+
+    Mutation: the full step.
+    """
+    from superglm.reml.mean_space_wall import (
+        MeanSpaceWall,
+        wall_crossed,
+        wall_step,
+        wall_step_length,
+    )
+
+    wall = MeanSpaceWall(
+        rows=np.array([3, 7, 9]),
+        normals=np.array([[0.02, 0.0], [0.001, 0.0004], [-0.01, 0.0]]),
+        slack=np.array([1e-4, 5e-4, 1e-6]),
+    )
+    step = np.array([7.5e-3, 0.5])
+
+    assert wall_crossed(wall, step)
+    assert wall_step(np.eye(1), np.array([0.0, -1.0]), wall, np.array([1]), step * [1, 0]) is None
+    length = wall_step_length(wall, step)
+    assert length == pytest.approx(0.99 * 1e-4 / 1.5e-4, rel=1e-12)
+    assert np.all(wall.normals @ (length * step) <= 0.99 * wall.slack * (1 + 1e-12))
+
+
+def test_a_search_whose_wall_qp_declines_takes_full_trials_inside_the_wall(monkeypatch) -> None:
+    """With the wall's QP declining every step, the search's cut steps land their full trials inside.
+
+    Seed 5, 1000 rows, 8 knots, the QP made to decline: each step that
+    crosses the linearised wall is cut to the fraction of the boundary, and
+    the first two iterations' full trials converge inside the wall, where
+    the criterion exists.
+
+    Mutation: without the cut, both full trials hold a row on the wall.
+    """
+    import superglm.reml.direct as direct_reml
+
+    monkeypatch.setattr(direct_reml, "wall_step", lambda *args, **kwargs: None)
+    fit = direct_reml.fit_irls_direct
+    full_trials = []
+
+    def spy(**kwargs):
+        out = fit(**kwargs)
+        context = kwargs.get("debug_context") or {}
+        if context.get("phase") == "line_search" and context.get("line_search_iteration") == 1:
+            full_trials.append(str(out[0].termination_reason))
+        return out
+
+    monkeypatch.setattr(direct_reml, "fit_irls_direct", spy)
+    frame, y = _near_wall_book(5, 1000, 50)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _near_wall_model(8).fit_reml(frame, y)
+
+    assert full_trials[:2] == ["converged", "converged"]
+
+
+@pytest.mark.pins_behaviour
+def test_a_binned_restoration_goes_on_from_its_first_interior_fit(monkeypatch) -> None:
+    """Pins master's binned restoration: each phase ends at the doubling's first interior fit.
+
+    The search steps on from there, its Newton step reading the criterion's
+    gradient and curvature. A trial placed inside the bracket by its ends
+    (a golden-section point, tried on this branch and not on master) moved
+    the freMTPL2 binned book onto a path that ended at a test deviance 6.10
+    worse than master's; without it the book follows master's path.
+
+    Mutation: the golden-section trial after the first interior fit.
+    """
+    import superglm.reml.discrete as discrete_reml
+
+    fit = discrete_reml.fit_irls_direct
+    phases: dict[int, list[str]] = {}
+
+    def recorded(**kwargs):
+        out = fit(**kwargs)
+        context = kwargs.get("debug_context") or {}
+        if context.get("phase") == "mean_space_restoration":
+            phases.setdefault(context["reml_iteration"], []).append(out[0].termination_reason)
+        return out
+
+    monkeypatch.setattr(discrete_reml, "fit_irls_direct", recorded)
+    frame, y = _near_wall_book(13, 4000, 100)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _near_wall_model(10, discrete=True).fit_reml(frame, y, max_reml_iter=4)
+
+    interior = [stops for stops in phases.values() if stops[-1] != "mean_space_boundary"]
+    assert interior
+    assert all(stops[:-1] == ["mean_space_boundary"] * (len(stops) - 1) for stops in interior)
+
+
+@pytest.mark.pins_behaviour
+def test_an_exact_search_seeds_from_its_bootstrap_maximum_on_the_wall() -> None:
+    """Pins master's exact search on 2000 rows, 8 knots, seed 5, whose bootstrap ends on the wall.
+
+    The bootstrap's coefficients seed the first smoothing parameters, so its
+    wall state is carried to the constrained maximum, as every state a caller
+    reads is; only states a search discards on the wall end at their verdict.
+    The search ends at an interior criterion, as on master.
+
+    Mutation: the bootstrap's state discarded seeds the search from where its
+    verdict stopped, and the search ends on the boundary at the largest
+    smoothing parameters the box allows, 1e10.
+    """
+    frame, y = _near_wall_book(5, 2000, 50)
+    model = _near_wall_model(8)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+    reml = model._reml_result
+
+    assert reml.objective is not None
+    assert max(reml.lambdas.values()) < 1e3
+
+
+def test_the_relaxed_leverages_are_read_from_the_design_tables(monkeypatch) -> None:
+    """The wall certificate's leverages come from the term-pair tables, within the tables' bound.
+
+    ``a_i' H^-1 a_i`` on a design of two splines of integer-valued covariates,
+    as a book's ages are, and a factor, against the dense rows' ``1 / sum W +
+    (x_i - c)' V (x_i - c)``. The gather is within
+    ``gamma_K m_i' |V| m_i`` (``_lookup_tables``: ``K = 3p + S + 2``, ``S = 1 +
+    T + P`` the terms and term pairs a row sums, ``m_i = |x_i| + |c|``); the
+    dense rows' centring and two products add ``gamma_(2p + 4)`` of the same.
+    No design product is formed.
+
+    Mutation: the slope inverse's square root applied by ``dm.matvec``, one
+    product per coefficient.
+    """
+    from superglm._group_matrix._lookup_tables import lookup_plan
+    from superglm._roundoff import gamma
+    from superglm.solvers.centered_system import build_centered_system
+    from superglm.solvers.irls_direct import _mean_space
+    from superglm.solvers.rank import decompose_gram
+
+    frame, y = _near_wall_book(14, 4000, 100)
+    frame = frame.assign(x=(frame["x"] * 99.0).round(), z=(frame["z"] * 99.0).round())
+    model = _near_wall_model(8, spline_penalty={"x": 1.0, "z": 1.0}, selection_penalty=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit(frame, y)
+    dm = model._dm
+    plan = lookup_plan(dm)
+    assert plan is not None and not plan.dense_columns.size
+    rng = np.random.default_rng(0)
+    W = rng.uniform(0.05, 1.0, dm.n)
+    system = build_centered_system(
+        dm=dm, W=W, z_off=rng.standard_normal(dm.n), penalty=np.eye(dm.p)
+    )
+    rank = decompose_gram(system.hessian)
+    rows = np.ones(dm.n, dtype=bool)
+    products: list[int] = []
+    matvec = type(dm).matvec
+
+    def counted(self, vector):
+        products.append(1)
+        return matvec(self, vector)
+
+    monkeypatch.setattr(type(dm), "matvec", counted)
+    leverage = _mean_space._relaxed_leverages(dm, system, rank, rows)
+    monkeypatch.undo()
+
+    dense = dm.row_subset(np.arange(dm.n)).toarray()
+    inverse = rank.pseudo_inverse()
+    centred = dense - system.mean_x
+    reference = 1.0 / system.sum_w + np.einsum("ij,jk,ik->i", centred, inverse, centred)
+    size = np.abs(dense) + np.abs(system.mean_x)
+    summed = 1 + len(plan.terms) + plan.n_pairs
+    bound = gamma(3 * dm.p + summed + 2 + 2 * dm.p + 4) * np.einsum(
+        "ij,jk,ik->i", size, np.abs(inverse), size
+    )
+
+    assert not products
+    assert np.all(np.abs(leverage - reference) <= bound)
+
+
+def test_a_solve_creeping_to_the_wall_ends_on_its_verdict(monkeypatch) -> None:
+    """A solve whose maximum is on the wall ends once that is certified, not when it reaches the cap.
+
+    At a tolerance of 1e-12 the seed-14 fit never stops beside the wall:
+    scoring creeps 20 iterations until the cap holds a row. Inside a REML
+    search such a solve has no objective either way, so each line-search
+    trial on the wall spent those iterations for nothing. Once the wall's
+    screen has named the wall on three iterations in a row, the certified
+    verdict ends the solve on the boundary.
+
+    Mutation: reading the verdict only at a stop scores on to the cap.
+    """
+    import superglm.model.fit_ops as fit_ops
+
+    fit = fit_ops.fit_irls_direct
+    solved = []
+
+    def in_search(*args, **kwargs):
+        profile: dict = {}
+        tight = kwargs | {"tol": 1e-12, "max_iter": 1000, "_published": False, "profile": profile}
+        solved.append((fit(*args, **tight)[0], profile))
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(fit_ops, "fit_irls_direct", in_search)
+    frame, y = _near_wall_book(14, 4000, 100)
+    model = _near_wall_model(
+        10,
+        spline_penalty={"x": 870.27306317891, "z": 1679.5880945670453},
+        selection_penalty=0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit(frame, y)
+    (result, profile), *_ = solved
+    work = result.n_iter + sum(
+        profile.get(key, 0) for key in ("irls_wall_verdict_steps", "irls_wall_certificates")
+    )
+
+    assert result.termination_reason == "mean_space_boundary"
+    assert work <= 12
 
 
 def test_binned_reml_scores_no_state_where_the_cap_holds_a_row(monkeypatch) -> None:

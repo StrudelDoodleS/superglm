@@ -222,7 +222,7 @@ def fit_irls_direct(
     _defer_rank_info: list[Callable[[], RankInfo]] | None = None,
     _clip_rows: ClipRows | None = None,
     _published: bool = False,
-    _wall_checked: bool = False,
+    _wall_state_discarded: bool = False,
 ) -> tuple[PIRLSResult, NDArray] | tuple[PIRLSResult, NDArray, NDArray]:
     """Fit by direct IRLS (``_IRLSDirectFit``, whose docstring documents the parameters).
 
@@ -291,7 +291,7 @@ def fit_irls_direct(
             _defer_rank_info=_defer_rank_info,
             _clip_rows=_clip_rows,
             _published=_published,
-            _wall_checked=_wall_checked,
+            _wall_state_discarded=_wall_state_discarded,
         )
         return result
     finally:
@@ -902,10 +902,12 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
     # tail rows then exports the likelihood's information on every held row. In-loop REML solves leave
     # it False, so the search reads its usual rows unless the fit moved to the likelihood's.
     _published: bool = False
-    # A binomial/log stop the wall eta = 0 may hold is accepted only where the model's own score
-    # certifies it (``_mean_space._wall_identified``). A binned REML search asks for it on the full
-    # fit that scores a step its cached trials refused; every other fit stops on its own rule.
-    _wall_checked: bool = False
+    # A search discards this in-loop solve's state where it ends on the mean-space wall: a
+    # candidate, trial or restoration probe it rejects there. Such a solve ends at its wall
+    # verdict. Any other is carried to the constrained maximum on the wall
+    # (``_mean_space._constrained_maximum``), since its caller reads the state: a model publishes
+    # it, or a search seeds, starts or decides from it.
+    _wall_state_discarded: bool = False
 
     def run(self) -> tuple[PIRLSResult, NDArray] | tuple[PIRLSResult, NDArray, NDArray]:
         self._setup_design()
@@ -1449,7 +1451,9 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             else _IRLSDirectMeanSpaceOverlay(
                 available=not (_use_qr or self._return_working_system),
                 start_lowered=self._start_lowered,
-                wall_checked=self._wall_checked,
+                wall_checked=not self._return_working_system,
+                published=self._published,
+                adopts_maximum=not self._wall_state_discarded,
             )
         )
         # The working clip's overlay, ``None`` unless the clip can hold a
@@ -2117,7 +2121,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             ),
             truncated_directions=() if mean_space is None else mean_space.published_truncated,
             mean_space_boundary_unresolved=(
-                mean_space is not None and mean_space.truncated_boundary
+                mean_space is not None and mean_space.boundary_unresolved
             ),
             weight_exponent=exponent,
             solver_phi=solver_phi,

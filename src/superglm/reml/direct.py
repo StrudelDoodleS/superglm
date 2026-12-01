@@ -40,6 +40,7 @@ from superglm.reml.convergence import (
     classify_dead_feasible_exit,
     coefficient_walk_guard_stopped,
     concave_live_directions,
+    dead_search_bars,
     dead_search_evidence,
     direction_penalty_ranks,
     evaluate_reml_candidate,
@@ -70,6 +71,13 @@ from superglm.reml.discrete import (
 )
 from superglm.reml.gradient import isolated_penalties, reml_direct_gradient, reml_direct_hessian
 from superglm.reml.identified import IdentifiedLaplace, dense_hessian
+from superglm.reml.mean_space_wall import (
+    linearize_wall,
+    wall_crossed,
+    wall_kkt,
+    wall_step,
+    wall_step_length,
+)
 from superglm.reml.objective import (
     REMLObjectiveEvaluation,
     reml_laml_objective,
@@ -111,7 +119,11 @@ from superglm.solvers.clip_rows import ClipRows
 from superglm.solvers.dispersion import lazy_likelihood_size
 from superglm.solvers.hessian_factor import DenseHessianFactor, as_hessian_factor
 from superglm.solvers.irls_direct import StructuredSolverError, fit_irls_direct
-from superglm.solvers.mode_score import centred_warm_start, mode_certification_bar
+from superglm.solvers.mode_score import (
+    centred_warm_start,
+    linear_predictor,
+    mode_certification_bar,
+)
 from superglm.types import GroupSlice, PenaltyComponent
 
 # The solve ceiling lives in observed_geometry, shared with the terminal
@@ -464,6 +476,8 @@ def optimize_direct_reml(
     _n_w_correction = 0
     _t_observed_geometry = 0.0
     _accepted_observed_mode_residual_max = 0.0
+    # over the rejected trials whose geometry was built: a trial rejected
+    # before its geometry (a revisit's or an unconverged one) adds only to the count
     _rejected_trial_observed_mode_residual_max = 0.0
     _observed_mode_rejected_trial_count = 0
     # line-search trials whose structured factor refused (a shorter step)
@@ -798,8 +812,15 @@ def optimize_direct_reml(
         intercept_start: float | None,
         iteration: int,
         centred_start: tuple[float, NDArray] | None = None,
+        rho_candidate: NDArray | None = None,
     ) -> tuple[Any, Any, Any, NDArray | None, tuple[NDArray, float] | None]:
-        """The candidate's penalized mode, inverse, weighted Gram, penalty and dense identified Hessian."""
+        """The candidate's penalized mode, inverse, weighted Gram, penalty and dense identified Hessian.
+
+        A candidate on the mean-space wall is restored from, its state discarded
+        (``fit_irls_direct``'s ``_wall_state_discarded``), unless every estimated
+        penalty in ``rho_candidate`` is at the upper bound: there the wall ends
+        the search and its state is reported.
+        """
         nonlocal _t_pirls
         S_fit = (
             None
@@ -851,6 +872,9 @@ def optimize_direct_reml(
             _laplace_excluded=tuple(int(index) for index in identified.weak),
             _mode_bar=mode_bar,
             cache_out=fit_cache,
+            _wall_state_discarded=bool(
+                rho_candidate is not None and np.any(estimated_mask & (rho_candidate < log_hi))
+            ),
         )
         _t_pirls += _time.perf_counter() - _t_start
         return fit_result, fit_inv, fit_xtwx, S_fit, dense_hessian(fit_cache)
@@ -889,6 +913,13 @@ def optimize_direct_reml(
     held_cross: NDArray | None = None
     last_accepted_step = 0.0
     last_accepted_idx: NDArray | None = None
+    # The binomial/log wall is part of the search's problem: each candidate
+    # linearises it (``mean_space_wall``), which holds no row while none is
+    # within a step of the cap, its Newton step stays inside the
+    # linearisation, and its stop reads the KKT residual. A structured
+    # design's blocks have no single centre to linearise on, and its fits get
+    # no wall verdict (``_mean_space``) either.
+    wall_constrained = pair.mean_space_violation is not None and not use_structured
     for outer in range(max_reml_iter):
         n_iter = outer + 1
         rho_clipped = np.clip(rho, log_lo, log_hi)
@@ -905,7 +936,7 @@ def optimize_direct_reml(
                 profile["reml_candidate_reuses"] = profile.get("reml_candidate_reuses", 0) + 1
         else:
             pirls_result, XtWX_S_inv, XtWX, S_cand, cand_dense = fit_candidate(
-                cand_lambdas, warm_beta, warm_intercept, n_iter, warm_centred
+                cand_lambdas, warm_beta, warm_intercept, n_iter, warm_centred, rho_clipped
             )
         # No interior mode: the penalized maximum holds rows on the mean-space
         # boundary, where the Laplace approximation does not exist (Wood, Pya &
@@ -938,7 +969,7 @@ def optimize_direct_reml(
                 cand_lambdas[name] = box.clip(val)
             cand_lambdas.update(fixed_lambdas)
             pirls_result, XtWX_S_inv, XtWX, S_cand, cand_dense = fit_candidate(
-                cand_lambdas, None, None, n_iter
+                cand_lambdas, None, None, n_iter, rho_candidate=rho_clipped
             )
         if termination_reason == "mean_space_boundary":
             # No penalty can move the rows: the unpenalized part holds them at
@@ -1305,6 +1336,58 @@ def optimize_direct_reml(
             projected_gradient=stop_grad,
             tolerance=_tol,
         )
+        # The wall's KKT test (``mean_space_wall.wall_kkt``) at a candidate
+        # whose step bound reaches it: Wood's compound criterion with the
+        # Lagrangian's gradient for the gradient, and the decrease left in
+        # moving onto the wall under the objective's bar. ``stop_grad`` zeroes
+        # the directions the stop does not judge (fixed, bound-held and
+        # still-flat frozen ones).
+        wall = None
+        wall_kkt_point: tuple[NDArray, float, float] | None = None
+        wall_stop = False
+        # the centre the candidate's intercept is profiled on, for the linearisation
+        wall_centre = (
+            geometry.mean_x
+            if geometry is not None
+            else None
+            if pirls_result.rank_info is None
+            else pirls_result.rank_info.mean_x
+        )
+        if wall_constrained and wall_centre is not None:
+            wall = linearize_wall(
+                dm,
+                penalties,
+                cand_lambdas,
+                pirls_result.beta,
+                linear_predictor(dm, pirls_result, offset_arr),
+                y,
+                sample_weight,
+                reml_inverse,
+                np.asarray(wall_centre, dtype=np.float64),
+                max_newton_step,
+            )
+        if wall is not None:
+            wall_kkt_point = wall_kkt(
+                stop_grad,
+                wall,
+                stop_grad != 0.0,
+                candidate_convergence.gradient_bar,
+                _tol * candidate_convergence.score_scale,
+            )
+            if (
+                wall_kkt_point is not None
+                and wall_kkt_point[2] < 1.0
+                and not candidate_convergence.converged
+            ):
+                wall_convergence = evaluate_reml_candidate(
+                    iteration=outer,
+                    objective=obj,
+                    previous_objective=prev_obj,
+                    projected_gradient=wall_kkt_point[0],
+                    tolerance=_tol,
+                )
+                if wall_convergence.converged:
+                    candidate_convergence, wall_stop = wall_convergence, True
         proj_grad_norm = candidate_convergence.projected_gradient_norm
         score_scale = candidate_convergence.score_scale
         obj_change = candidate_convergence.objective_change
@@ -1399,7 +1482,7 @@ def optimize_direct_reml(
             if stop_cross is not None:
                 revalidated_hess = revalidated_hess + stop_cross
             stop, refused = revalidate_stop(
-                proj_grad,
+                wall_kkt_point[0] if wall_kkt_point is not None and wall_stop else proj_grad,
                 revalidated_hess,
                 stop_criterion_frozen,
                 estimated_mask,
@@ -1418,7 +1501,29 @@ def optimize_direct_reml(
             _t_hessian += _time.perf_counter() - _t0
             if stop:
                 converged = True
-                termination_reason = "score_objective_tolerance"
+                termination_reason = (
+                    "mean_space_wall_optimum" if wall_stop else "score_objective_tolerance"
+                )
+                if wall_stop:
+                    assert wall is not None and wall_kkt_point is not None
+                    stop_evidence = {
+                        **candidate_convergence.stop_evidence(
+                            termination_reason,
+                            objective=obj,
+                            tolerance=_tol,
+                            iteration_limit=max_reml_iter,
+                            roundoff=(
+                                current_roundoff + previous_roundoff
+                                if current_roundoff is not None and previous_roundoff is not None
+                                else None
+                            ),
+                        ),
+                        "wall_complementarity": wall_kkt_point[1],
+                        "wall_kkt_error": wall_kkt_point[2],
+                        "wall_rows": int(wall.rows.size),
+                        "wall_slack_min": float(np.min(wall.slack)),
+                        "gradient_norm_unconstrained": float(np.max(np.abs(stop_grad))),
+                    }
                 break
             # A re-activated direction with a live gradient: not converged.
             # Fall through into this iteration's Newton step, reusing the
@@ -1599,6 +1704,28 @@ def optimize_direct_reml(
         max_delta = float(np.max(np.abs(delta)))
         if max_delta > max_newton_step:
             delta *= max_newton_step / max_delta
+        # A step the linearised wall would not hold takes the Newton model's
+        # minimum inside it instead (``mean_space_wall.wall_step``), an SQP
+        # step that keeps a fraction of every row's slack. A cap after it
+        # keeps the linearisation's rows, whose slack is positive. Where the
+        # QP declines, the step as it is goes only that fraction of the way
+        # (``wall_step_length``).
+        wall_projected = False
+        if wall is not None and wall_crossed(wall, delta):
+            projected = None
+            if newton_idx.size:
+                held_part = delta.copy()
+                held_part[newton_idx] = 0.0
+                projected = wall_step(hess_pd, grad, wall, newton_idx, held_part)
+            if projected is not None:
+                delta = held_part
+                delta[newton_idx] = projected
+                max_delta = float(np.max(np.abs(delta)))
+                if max_delta > max_newton_step:
+                    delta *= max_newton_step / max_delta
+            else:
+                delta *= wall_step_length(wall, delta)
+            off_newton = wall_projected = True
         # A negligible Newton step is still taken, since it is already paid for,
         # and this Hessian then confirms it at the next candidate.
         if (
@@ -1611,7 +1738,13 @@ def optimize_direct_reml(
             held_hessian = hess[np.ix_(newton_idx, newton_idx)]
             if newton_step_resolved(held_hessian, grad[newton_idx], bar=step_bar):
                 held_newton_model = (held_hessian, newton_idx, max_delta)
-        if exact_hessian_available:
+        if exact_hessian_available and wall_projected:
+            # A step the wall projected is not Newton's own, and the gradient
+            # it leaves converges to the wall's normal force, not to zero: no
+            # contraction rate is read from it, and the next starts afresh.
+            previous_model, previous_delta = None, None
+            previous_gradient_norm, step_reversals = np.inf, 0
+        elif exact_hessian_available:
             contraction = (
                 proj_grad_norm / previous_gradient_norm if previous_gradient_norm > 0.0 else np.inf
             )
@@ -1649,7 +1782,10 @@ def optimize_direct_reml(
         )
         dead_predicted_decrease = (
             None
-            if max_delta > max_newton_step or bool(shoulder.any()) or not newton_idx.size
+            if max_delta > max_newton_step
+            or bool(shoulder.any())
+            or not newton_idx.size
+            or wall_projected
             else newton_predicted_decrease(
                 grad_sub, eigvals_h, eigvecs_h, eigenvalue_floor=eig_floor
             )
@@ -1692,7 +1828,11 @@ def optimize_direct_reml(
                 bar=flat_score_bar(_tol),
                 step_cap=max_newton_step,
             )
-            if allow_tail_trial and mode_certified and _tol <= 1e-9 and not shoulder.any()
+            if allow_tail_trial
+            and mode_certified
+            and _tol <= 1e-9
+            and not shoulder.any()
+            and not wall_projected
             else None
         )
         if tail_delta is not None:
@@ -1781,6 +1921,8 @@ def optimize_direct_reml(
                     _laplace_excluded=tuple(int(index) for index in identified.weak),
                     _mode_bar=mode_bar,
                     cache_out=trial_cache,
+                    # a trial on the wall is rejected
+                    _wall_state_discarded=True,
                 )
                 trial_dense = dense_hessian(trial_cache)
                 trial_logdet = trial_result.log_det_H
@@ -1806,6 +1948,18 @@ def optimize_direct_reml(
                 if not trial_result.converged and not stopped_on_iteration_budget(
                     trial_result, link
                 ):
+                    continue
+                if not trial_mode_stationary and (
+                    correcting
+                    or trial_result.termination_reason != "score_stagnated"
+                    or stagnated_trial is not None
+                    or evaluated_feasible_trial
+                    or not mode_certified
+                ):
+                    # A trial short of its mode is kept only as the first
+                    # stagnated one, to revisit (below); any other is rejected
+                    # whatever its geometry, so none is built for it.
+                    _observed_mode_rejected_trial_count += 1
                     continue
                 _t_geometry = _time.perf_counter()
                 try:
@@ -1876,14 +2030,6 @@ def optimize_direct_reml(
                         _rejected_trial_observed_mode_residual_max,
                         trial_mode_score.relative_max,
                     )
-                    if (
-                        correcting
-                        or trial_result.termination_reason != "score_stagnated"
-                        or stagnated_trial is not None
-                        or evaluated_feasible_trial
-                        or not mode_certified
-                    ):
-                        continue
 
             try:
                 trial_evaluation = reml_laml_objective(
@@ -2168,6 +2314,15 @@ def optimize_direct_reml(
                 evaluated_trial=dead_evidence,
                 predicted_decrease=dead_predicted_decrease,
             )
+            if termination_reason == "line_search_failed" and mode_certified and wall is not None:
+                # The wall's KKT test on the dead search's own bars, as the
+                # active gradient's: a candidate that passes it ends the search
+                # at that optimum, the trials past it only confirming the wall.
+                dead_bars = dead_search_bars(obj, _tol)
+                dead_kkt = wall_kkt(stop_grad, wall, stop_grad != 0.0, *dead_bars)
+                if dead_kkt is not None and dead_kkt[2] < 1.0:
+                    wall_kkt_point = dead_kkt
+                    termination_reason = "mean_space_wall_optimum"
             if (
                 termination_reason == "line_search_failed"
                 and held_newton_model is not None
@@ -2218,11 +2373,29 @@ def optimize_direct_reml(
                     **objective_change_evidence(change, comparison_roundoff),
                     "candidate_objective_roundoff": current_roundoff,
                 }
+            if termination_reason == "mean_space_wall_optimum":
+                assert wall is not None and wall_kkt_point is not None
+                stop_evidence = {
+                    **stop_evidence,
+                    "test": "wall_kkt",
+                    "gradient_norm": float(np.max(np.abs(wall_kkt_point[0]))),
+                    "gradient_bar": dead_bars[0],
+                    "objective_change_bar": dead_bars[1],
+                    "gradient_norm_unconstrained": float(np.max(np.abs(stop_grad))),
+                    "wall_complementarity": wall_kkt_point[1],
+                    "wall_kkt_error": wall_kkt_point[2],
+                    "wall_rows": int(wall.rows.size),
+                    "wall_slack_min": float(np.min(wall.slack)),
+                }
             # The second-order check (``concave_live_directions``) gates the
             # score-test exit only: a shoulder here has its gradient under the
             # certified floor, and the rejected trials have just failed to show
             # the decrease its model promises.
-            converged = termination_reason in ("converged_at_precision", "newton_step_tolerance")
+            converged = termination_reason in (
+                "converged_at_precision",
+                "newton_step_tolerance",
+                "mean_space_wall_optimum",
+            )
             break
         _t_linesearch += _time.perf_counter() - _t0
 

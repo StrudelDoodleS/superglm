@@ -264,6 +264,7 @@ _REML_CONVERGED_REASONS = frozenset(
         "lambda_tolerance",
         "objective_plateau",
         "score_objective_tolerance",
+        "mean_space_wall_optimum",
         "newton_step_tolerance",
         "active_set_stationary",
         "converged_at_precision",
@@ -364,6 +365,17 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
         )
     else:
         why = _REML_REASON_TEXT.get(str(reason), f"termination_reason={reason!r}")
+        evidence = getattr(reml_result, "stop_evidence", None) or {}
+        if reason == "mean_space_boundary" and evidence.get("returned_after_restoration"):
+            why = (
+                "the penalized maximum held fitted means on the boundary of the family's mean "
+                "space again, after the search had raised the penalties off that boundary"
+            )
+            if evidence.get("restoration_repeated_rows"):
+                why += ", on rows it held there before"
+            if evidence.get("restoration_no_lower_criterion"):
+                why += ", and raising them once more reached no lower REML score than before"
+            why += ", and the REML score is not defined on the boundary"
         if reason == "bootstrap_uncertified":
             why = _bootstrap_reason(reml_result)
         message = (
@@ -913,6 +925,18 @@ def _clip_held_message(fit_result: Any) -> str:
     )
 
 
+def _boundary_short_of_wall(fit_result: Any) -> bool:
+    """A boundary verdict the returned state does not hold: the relaxed problem's, not its rows'.
+
+    ``mean_space_boundary_unresolved`` with no truncated direction rising to
+    the boundary at the returned state (``irls_direct._mean_space.final``).
+    """
+    return bool(getattr(fit_result, "mean_space_boundary_unresolved", False)) and not any(
+        record.boundary and not record.earlier
+        for record in getattr(fit_result, "truncated_directions", ()) or ()
+    )
+
+
 def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
     """The statement for an unconverged coefficient fit with no smoothing selection."""
     if fit_result is None or bool(getattr(fit_result, "converged", True)):
@@ -926,6 +950,21 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
             "lacks the inner quadratic program's optimality (KKT) certificate, the coefficients, "
             "predictions and standard errors may be inaccurate "
             "(termination_reason='constraint_kkt_incomplete')."
+        )
+    if reason == "mean_space_boundary" and _boundary_short_of_wall(fit_result):
+        rows = int(fit_result.mean_space_boundary_rows)
+        return (
+            "The fit's maximum lies on the boundary of the model's parameter space, a fitted "
+            "probability of 1, but the coefficients returned stopped short of it"
+            + (
+                f" ({rows} row(s) rise towards it with nothing in the data to stop them)"
+                if rows
+                else ""
+            )
+            + ". The fit is reported as not converged and its standard errors are not reliable. "
+            "A logit link keeps every probability inside (0, 1); a categorical level whose "
+            "responses are all 1 can also be merged. A larger max_iter (max_pirls_iter under "
+            "fit_reml) carries the fit on to the boundary."
         )
     if reason == "mean_space_boundary":
         return (

@@ -2720,6 +2720,59 @@ def test_observed_laml_backtracks_after_invalid_trial_geometry(
     assert model._reml_profile["reml_observed_mode_rejected_trial_count"] >= 1
 
 
+def test_a_trial_rejected_short_of_its_mode_builds_no_observed_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line-search trial that is rejected whatever its geometry says is rejected before building it.
+
+    A trial short of its mode is kept only as the first ``score_stagnated``
+    one, to revisit; one that ran out of iterations is rejected outright, and
+    its observed geometry (one row pass, 11.7 s on the freMTPL2 binomial/log
+    book) served only a diagnostic. The first trial is forced out of
+    iterations here, as a trial beside a slow mode runs out.
+
+    Mutation: the geometry built before the rejection, as on master.
+    """
+    import pandas as pd
+
+    import superglm.reml.direct as direct
+    from superglm import SuperGLM
+    from superglm.features.spline import Spline
+
+    rng = np.random.default_rng(99)
+    n = 400
+    x = rng.uniform(1.0, 10.0, n)
+    mu = np.exp(0.3 + 0.1 * np.sin(x))
+    y = rng.gamma(shape=5.0, scale=mu / 5.0)
+    fit, geometry = direct.fit_irls_direct, direct.build_observed_reml_geometry
+    forced: list[bool] = []
+    unconverged_geometries: list[bool] = []
+
+    def first_trial_short(**kwargs):
+        if (kwargs.get("debug_context") or {}).get("phase") == "line_search" and not forced:
+            forced.append(True)
+            kwargs = kwargs | {"max_iter": 1}
+        return fit(**kwargs)
+
+    def counted(**kwargs):
+        unconverged_geometries.append(not kwargs["result"].converged)
+        return geometry(**kwargs)
+
+    monkeypatch.setattr(direct, "fit_irls_direct", first_trial_short)
+    monkeypatch.setattr(direct, "build_observed_reml_geometry", counted)
+    model = SuperGLM(
+        family="gamma",
+        selection_penalty=0,
+        features={"x": Spline(n_knots=6, penalty="ssp")},
+    )
+    model.fit_reml(pd.DataFrame({"x": x}), y)
+
+    assert forced
+    assert model._reml_profile["reml_observed_mode_rejected_trial_count"] >= 1
+    assert not any(unconverged_geometries)
+    assert model._reml_result.converged
+
+
 def test_a_contract_bug_in_a_trial_is_not_answered_by_a_shorter_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

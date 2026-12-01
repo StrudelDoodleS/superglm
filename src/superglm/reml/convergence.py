@@ -750,12 +750,13 @@ class REMLCandidateConvergence:
             "test": {
                 "max_reml_iter": "iteration_limit",
                 "score_objective_tolerance": "score_and_objective",
+                "mean_space_wall_optimum": "wall_kkt",
                 "active_set_stationary": "frozen_active_set",
             }[reason],
             "objective": float(objective),
             "gradient_norm": self.projected_gradient_norm,
             "gradient_bar": self.gradient_bar
-            if reason in ("max_reml_iter", "score_objective_tolerance")
+            if reason in ("max_reml_iter", "score_objective_tolerance", "mean_space_wall_optimum")
             else None,
             "objective_change_bar": bar,
             **objective_change_evidence(change, roundoff if change is not None else None),
