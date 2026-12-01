@@ -515,6 +515,38 @@ def test_a_stop_beside_the_wall_has_the_verdict_of_a_tight_fit(seed, lambdas, st
     assert stops == [stop, stop]
 
 
+def test_binned_reml_scores_no_state_where_the_cap_holds_a_row(monkeypatch) -> None:
+    """No binned objective is read where ``clip_mu`` caps a row's mean.
+
+    Above ``eta = log(1 - 1e-7)`` the mean is capped and the clipped deviance
+    is flat, so a state with a row there is read on a likelihood the model
+    does not have. A cached trial carries no certificate, so the search
+    refuses one as it refuses a trial past the wall; here a cached trial of
+    the first line search lands at ``eta = -3.8e-8``.
+    """
+    import superglm.reml.discrete as discrete_reml
+    from superglm.solvers.mode_score import linear_predictor
+
+    frame, y = _near_wall_book(33, 4000, 100)
+    objective = discrete_reml.reml_laml_objective
+    largest_scored_eta: list[float] = []
+
+    def spy(dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs):
+        scored = linear_predictor(dm, result, offset)
+        largest_scored_eta.append(float(np.max(scored[weights > 0.0])))
+        return objective(
+            dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs
+        )
+
+    monkeypatch.setattr(discrete_reml, "reml_laml_objective", spy)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _near_wall_model(10, discrete=True).fit_reml(frame, y)
+
+    assert largest_scored_eta
+    assert max(largest_scored_eta) < math.log1p(-1e-7)
+
+
 def _ceiling_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Sol on #461: five grouped binomial rows with an interior mode at a moderate penalty.
 

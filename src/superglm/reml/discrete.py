@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import time as _time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import Any
 
@@ -554,6 +554,11 @@ def require_finite_structured_outer_step(gradient: NDArray, hessian: NDArray) ->
         )
 
 
+def _holds_a_row_in(rows: Callable[[NDArray], NDArray]) -> Callable[[NDArray, NDArray], bool]:
+    """The test that a positive-weight row of a predictor is one of ``rows``."""
+    return lambda eta_unclipped, weights: bool(np.any(rows(eta_unclipped) & (weights > 0.0)))
+
+
 def _weighted_gram_trace(group_matrix: Any, weights: NDArray) -> float:
     """``tr(X' W X)`` of one term, from per-level blocks where a factor smooth keeps them."""
     if not isinstance(group_matrix, FactorSmoothGroupMatrix):
@@ -810,9 +815,16 @@ def optimize_discrete_reml_cached_w(
     _n_refused_structured_trials = 0
     # A trial whose unclipped predictor leaves the link's domain or the family's
     # mean space has no REML objective (it would be scored on clipped means) and
-    # is refused. No trial state warm-starts a solve.
+    # is refused. So is one holding a row where ``clip_mu`` caps the mean
+    # (``mean_space_boundary``): its clipped deviance is flat there, and a
+    # cached solve carries no certificate that the cap is the model's own
+    # maximum. No trial state warm-starts a solve.
     pair = pair_of(distribution, link)
-    domain_violation = pair.predictor_violation
+    domain_violation = (
+        pair.predictor_violation
+        if pair.mean_space_violation is None
+        else _holds_a_row_in(pair.mean_space_boundary)
+    )
     _n_domain_refused_trials = 0
     # full fits at the smoothing parameters of a refused trial (one per line search)
     _n_refused_trial_full_fits = 0
