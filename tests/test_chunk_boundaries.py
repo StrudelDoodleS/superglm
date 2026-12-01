@@ -43,7 +43,7 @@ from superglm.features import factor_smooth as factor_smooth_module
 from superglm.model import fit_ops
 from superglm.solvers._structured import moments
 
-from .test_nested_structured_fit import near_copy_fit
+from .test_nested_structured_fit import _copies_fit, near_copy_fit
 
 ROWS = 61  # a chunk: 600 rows are nine full chunks and a ragged tenth
 U = 2.0**-53
@@ -245,17 +245,25 @@ def test_a_near_copy_border_column_takes_one_rank_at_every_chunk_size(monkeypatc
     ``x - [a == 0]`` sits 0.45 times the cut at penalty 5e-10 and 1.8 times at 2e-9; a
     bound charging the pass's own chunk shrank 13-fold from 8,192 rows to 7 and kept the
     direction at 256 rows and fewer.  Each penalty reads one rank at every chunk size.
+
+    A chunk longer than the nominal is charged its own length, so the bound stays valid:
+    on the 24,000-row copies book at noise 4e-6 the direction ``x - z`` sits 2.1 times
+    the nominal cut and 0.74 times a 24,000-row chunk's, so that chunk drops it.
+    Mutation: the bound charging the nominal chunk whatever the pass's length.
     """
+
+    def ranks_at(chunk, fit, *args):
+        with monkeypatch.context() as patch:
+            for function in (moments.nested_prior_statistics, moments._nested_pass):
+                _shrink_default(patch, function, "chunk_size", chunk)
+            model, _ = fit(*args)
+        return model._reml_profile["structured_border_rank"], model.result.reml_hessian_rank
+
     for lam in (5e-10, 2e-9):
-        ranks = set()
-        for chunk in (8192, 512, 256, 64, 7):
-            with monkeypatch.context() as patch:
-                for function in (moments.nested_prior_statistics, moments._nested_pass):
-                    _shrink_default(patch, function, "chunk_size", chunk)
-                model, _ = near_copy_fit(lam)
-            rank = model._reml_profile["structured_border_rank"], model.result.reml_hessian_rank
-            ranks.add(rank)
+        ranks = {ranks_at(chunk, near_copy_fit, lam) for chunk in (8192, 512, 256, 64, 7)}
         assert len(ranks) == 1, (lam, ranks)
+    nominal, long = (ranks_at(chunk, _copies_fit, 4e-6) for chunk in (8192, 24_000))
+    assert (long[0] + 1, long[1] + 1) == nominal, (nominal, long)
 
 
 def _gamma(k: int) -> float:

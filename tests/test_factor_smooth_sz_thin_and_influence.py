@@ -4331,21 +4331,32 @@ def test_a_tiny_weight_level_is_named_not_the_whole_model() -> None:
     )
 
 
-def _near_copy_sz_fit(noise_scale: float) -> tuple[SuperGLM, list[str] | None]:
-    """``z = x + noise_scale * noise`` in the border beside ``t``'s spline and its sz term."""
+def _near_copy_sz_fit(
+    noise_scale: float, *, pair: float | None = None, shared: bool = False, z_units: float = 1.0
+) -> tuple[SuperGLM, list[str] | None]:
+    """``z = x + noise_scale * noise`` in the border beside ``t``'s spline and its sz term.
+
+    With ``pair``, a second pair ``v = u + pair * contrast`` joins the border, and with
+    ``shared`` ``z``'s noise carries ``0.05 * contrast`` too; ``z_units`` rescales ``z``.
+    """
     rng = np.random.default_rng(749)
     n = 4000
     x, noise, t = rng.normal(size=n), rng.normal(size=n), rng.uniform(0, 1, n)
     g = rng.integers(0, 12, n)
     y = 0.8 * x + np.sin(2 * np.pi * t) * (1 + 0.1 * g) + rng.normal(0, 0.4, n)
     weight = rng.uniform(0.7, 1.3, n)
-    frame = pd.DataFrame({"x": x, "z": x + noise_scale * noise, "t": t, "g": g.astype(str)})
+    columns = {"x": x}
+    if pair is not None:
+        u, contrast = rng.normal(size=(2, n))
+        noise = noise + 0.05 * contrast if shared else noise
+        columns.update(u=u, v=u + pair * contrast)
+    columns["z"] = z_units * (x + noise_scale * noise)
+    frame = pd.DataFrame({**columns, "t": t, "g": g.astype(str)})
     fixed = LambdaPolicy.fixed(1.0)
     model = SuperGLM(
         family="gaussian",
         features={
-            "x": Numeric(),
-            "z": Numeric(),
+            **{name: Numeric() for name in ("x", "z", "u", "v") if name in columns},
             "t": Spline(kind="ps", n_knots=6, lambda_policy=fixed),
         },
         interactions=[
@@ -4384,6 +4395,39 @@ def test_an_sz_border_names_a_near_copy_by_its_share_of_the_variance(monkeypatch
     silent, names = _near_copy_sz_fit(3e-5)
     assert names is None
     assert _published(silent) == published
+
+
+def test_an_sz_near_copy_names_the_coefficients_whose_variance_it_carries(monkeypatch) -> None:
+    """#749: a kept sz direction names what it carries, whatever the resolution or the units.
+
+    Beside ``z = x + 3e-5 noise`` a second pair ``v = u + 0.02 contrast`` is collinear
+    1.4 million times the cut, and ``z``'s noise shares that contrast.  The kept
+    ``x - z`` direction (3.5 times the cut) carries 0.23% of ``u``'s and ``v``'s variance,
+    which their own direction holds, so the warning names ``x`` and ``z`` alone; with
+    ``z`` in nanoseconds (times 1e9) it names the same two, the share being unitless.
+    With ``v = u + 4e-6 contrast`` dropped below it at noise 2.6e-5, the kept
+    direction's Davis-Kahan resolution (0.89) zeroes both its 0.707 entries, and it
+    still names its strongest coefficients, read on the computed direction; forced to
+    that resolution, the first fit's reader does the same, and with every share forced
+    below one half the direction still names its largest.  Mutations: a border
+    column's variance read as its reach squared; the entries floored at ``sqrt(eps)``
+    in coefficient units; the reading of the computed direction removed; the bar held at
+    one half.
+    """
+    model, names = _near_copy_sz_fit(3e-5, pair=0.02, shared=True)
+    assert names == ["x[0]", "z[0]"]
+    assert _near_copy_sz_fit(3e-5, pair=0.02, z_units=1e9)[1] == ["x[0]", "z[0]"]
+    assert _near_copy_sz_fit(2.6e-5, pair=4e-6)[1] == ["x[0]", "z[0]"]
+
+    factor = model._linear_system_state.profiled_factor
+    with monkeypatch.context() as patch:
+        patch.setattr(SumToZeroTreeFactor, "_cluster_sine", lambda *_: 0.9 / math.sqrt(2.0))
+        assert factor.near_cut_slopes == (0, 1)
+    shares = SumToZeroTreeFactor._shares
+    monkeypatch.setattr(
+        SumToZeroTreeFactor, "_shares", lambda *args: tuple(0.4 * s for s in shares(*args))
+    )
+    assert set(factor.near_cut_slopes) and set(factor.near_cut_slopes) <= {0, 1}
 
 
 @pytest.mark.parametrize("solve", ["structured", "gram"])

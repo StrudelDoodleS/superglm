@@ -2476,6 +2476,53 @@ class TestEstimatePFitMode:
         with pytest.raises(ValueError, match="tweedie"):
             model.estimate_p(X, y)
 
+    def test_a_reml_search_names_a_kept_near_copy_from_the_published_fit_alone(self, monkeypatch):
+        """#749: the kept near-copy reader runs on the published fit, not on each candidate.
+
+        ``z = x + 3e-6 noise`` beside a held random effect keeps its border direction
+        about five times the rank cut, so the published fit names ``x`` and ``z``.  The
+        search's eight discarded candidates keep it too; read there, they gave eight more
+        warnings and eight more eigendecompositions.  Mutation: the reader run on every
+        candidate.
+        """
+        from superglm import LambdaPolicy
+        from superglm.reml.identified import WeakIdentificationWarning
+        from superglm.solvers._structured.border import BorderFactor
+
+        # the reader counts its eigendecompositions; a renamed reader reads none, and fails
+        reads = []
+        spectrum = getattr(BorderFactor, "near_cut_spectrum", None)
+        monkeypatch.setattr(
+            BorderFactor,
+            "near_cut_spectrum",
+            lambda self: reads.append(1) or spectrum(self),
+            raising=False,
+        )
+        rng = np.random.default_rng(42)
+        n = 1800
+        region = rng.integers(16, size=n)
+        x, noise = rng.normal(size=(2, n))
+        mu = np.exp(0.5 + 0.2 * x + rng.normal(0, 0.3, size=16)[region])
+        y = generate_tweedie_cpg(n, mu, 1.8, 1.5, rng=rng)
+        X = pd.DataFrame({"region": region.astype(str), "x": x, "z": x + 3e-6 * noise})
+        model = SuperGLM(
+            family=TweedieDistribution(p=1.5),
+            features={
+                "x": Numeric(),
+                "z": Numeric(),
+                "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0)),
+            },
+            selection_penalty=0,
+            direct_solve="structured",
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model.estimate_p(X, y, fit_mode="reml", p_bounds=(1.35, 1.65), xatol=0.025)
+
+        named = [str(w.message) for w in caught if w.category is WeakIdentificationWarning]
+        assert len(named) == 1 and ": x[0], z[0]." in named[0]
+        assert len(reads) == 1
+
 
 class TestDecoupledSearchFitMode:
     """The power search and the published fit can use different regimes."""

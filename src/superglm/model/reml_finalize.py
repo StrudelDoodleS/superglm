@@ -474,8 +474,8 @@ def _disclose_weak_identification(
     slope indices, ``model.diagnostics()`` their names, and one
     ``WeakIdentificationWarning`` names them. The slopes a kept border direction
     within the band of its rank cut touches (``near_cut_slopes``) are named
-    beside them and held apart in ``profile["reml_near_cut_slopes"]``: they never
-    enter the standard-error rule or any exclusion.
+    beside them and held apart in ``profile["reml_near_cut_slopes"]`` (absent when there
+    are none): they never enter the standard-error rule or any exclusion.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -506,11 +506,18 @@ def _disclose_weak_identification(
         if int(index) not in moved
     )
     indices = tuple(sorted(flagged))
-    near_cut = {int(index) for index in getattr(factor, "near_cut_slopes", ()) or ()} - flagged
+    # The kept side is read on the published fit alone: a discarded fit (a power-search
+    # candidate, a drop1 comparison) publishes nothing to name.
+    near_cut = (
+        set()
+        if getattr(model, "_discarded_fit", False)
+        else {int(index) for index in getattr(factor, "near_cut_slopes", ()) or ()} - flagged
+    )
     shown = tuple(sorted(flagged | near_cut))
     specs = {**model._specs, **model._interaction_specs}
     profile["reml_weakly_identified"] = indices
-    profile["reml_near_cut_slopes"] = tuple(sorted(near_cut))
+    if near_cut:
+        profile["reml_near_cut_slopes"] = tuple(sorted(near_cut))
     profile["reml_weakly_identified_labels"] = coefficient_labels(model._groups, shown, specs)
     # everything the Laplace term leaves out, each index paired with its
     # label: the weakly identified slopes, then the separated unpenalized

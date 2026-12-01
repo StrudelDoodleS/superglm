@@ -492,15 +492,14 @@ class BorderFactor:
         block = rows[:, side.M]
         return np.sum((block @ side.inverse_kept) * block, axis=1)
 
-    @cached_property
     def near_cut_spectrum(self) -> tuple[NDArray, NDArray, NDArray]:
         """``(values, vectors, near)``: the eigenpairs of ``scaled_matrix``, ascending.
 
         ``near`` marks those among its ``rank`` largest eigenvalues that are at most
         ``certification_band`` times ``tau``. The factor keeps them, so their estimates
         are finite and carry little information; they are disclosed beside the truncated
-        directions. One symmetric eigendecomposition on first read; no rank decision
-        reads it.
+        directions. One symmetric eigendecomposition per call, kept nowhere: the
+        published fit's disclosure reads it once, and no rank decision reads it.
         """
         source, rank = self.source, self.certificate.rank
         if source is None or not rank:
@@ -511,14 +510,14 @@ class BorderFactor:
         near = (np.arange(len(values)) >= len(values) - rank) & (values <= band)
         return values, vectors, near
 
-    @cached_property
+    @property
     def near_cut_directions(self) -> NDArray:
         """``(m, j)``: the kept directions within the band of the cut (``near_cut_spectrum``).
 
         Unscaled and lifted through the elimination of ``N`` as step 5 lifts the null
         vectors.
         """
-        _values, vectors, near = self.near_cut_spectrum
+        _values, vectors, near = self.near_cut_spectrum()
         if not np.any(near):
             return np.zeros((self.null.shape[0], 0))
         source = self.source
@@ -529,7 +528,7 @@ class BorderFactor:
         lifted[source.M] += unscaled
         return lifted
 
-    @cached_property
+    @property
     def near_cut_columns(self) -> tuple[int, ...]:
         """The rest columns ``near_cut_directions`` touch, by step 5's rule for a null direction."""
         size = np.abs(self.near_cut_directions)
