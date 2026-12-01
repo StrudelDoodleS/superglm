@@ -435,7 +435,7 @@ class _IRLSDirectCurvaturePolicy:
       (``held_rows_guarded``), and stops on them only with the step's model
       agreeing (``_convergence._pinned_uncertified``).
     - ``newton_self_concordance``: the ``M`` that damps a Newton step solving
-      to the mode (``_search.damped_newton_fraction``), else ``None``.
+      to the mode (``_search.damped_newton_step``), else ``None``.
 
     Each is read where it is used, never cached past the switch.  The policy
     forms the working rows in its curvature (``working_rows``) and keeps the
@@ -535,7 +535,7 @@ class _IRLSDirectCurvaturePolicy:
         # (``held_rows_guarded``).
         self.guards_held_rows = pair.observed_rows_concave and not pair.observed_newton
         # The damping of a Newton step that solves to the mode
-        # (``_search.damped_newton_fraction``); the fREML performance iteration's
+        # (``_search.damped_newton_step``); the fREML performance iteration's
         # one-step update is its outer optimizer's, which keeps it whole.
         self.newton_self_concordance = (
             None if return_working_system else pair.newton_self_concordance

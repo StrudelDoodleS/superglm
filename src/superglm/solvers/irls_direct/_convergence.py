@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from superglm.solvers.irls_direct._search import newton_model_decrease
 from superglm.solvers.irls_state import _irls_objective_relative_change
 from superglm.solvers.mode_score import has_stagnated, rate_exhausts_budget, stagnation_window
 
@@ -36,12 +37,7 @@ def _pinned_uncertified(fit: _IRLSDirectFit) -> bool:
     retained, committed, proposal = fit.retained, fit.committed, fit.proposal_state
     if not np.any((retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)):
         return False
-    step = proposal.eta_unclipped - committed.eta_unclipped
-    with np.errstate(over="ignore", invalid="ignore"):
-        model = math.fsum(fit.W * step * (2.0 * (fit.z - committed.eta_unclipped) - step))
-        model -= float(
-            (proposal.beta - committed.beta) @ fit.penalty_matvec(proposal.beta + committed.beta)
-        )
+    model = newton_model_decrease(fit, committed, proposal)
     objective = (
         committed.deviance if committed.penalized_deviance is None else committed.penalized_deviance
     )

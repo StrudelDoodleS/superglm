@@ -2162,7 +2162,7 @@ class TestDirectSolverBasic:
         so from ``mu >> y + theta`` the full Newton step crosses the predictor
         range (to a mean of 1e-18 at offset 10, onto the guard at 90).  The
         damped step of the row's self-concordance (Sun & Tran-Dinh 2019,
-        Theorem 2; ``damped_newton_fraction``) keeps every step a descent, and
+        Theorem 2; ``damped_newton_step``) keeps every step a descent, and
         the fit reaches the mode in fewer iterations than Fisher scoring.
         """
         from superglm.distributions import NegativeBinomial
@@ -2207,7 +2207,7 @@ class TestDirectSolverBasic:
         from superglm.links import LogLink
         from superglm.solvers.irls_direct._fit import _IRLSDirectCurvaturePolicy
 
-        monkeypatch.setattr(search, "damped_newton_fraction", lambda *args: 1.0)
+        monkeypatch.setattr(search, "damped_newton_step", lambda *args: None)
         monkeypatch.setattr(
             _IRLSDirectCurvaturePolicy, "held_rows_guarded", lambda self, rows, *args: rows
         )

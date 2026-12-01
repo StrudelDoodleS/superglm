@@ -98,38 +98,69 @@ def retain_trial(
     fit.n_halvings, fit.decision, fit.retained = decision.step_halvings, decision, retained
 
 
-def damped_newton_fraction(
-    constant: float | None, committed: _IRLSState, proposal: _IRLSState, weights: NDArray
+def newton_model_decrease(
+    fit: _IRLSDirectFit, committed: _IRLSState, proposal: _IRLSState
 ) -> float:
-    """The fraction of a Newton step whose descent the pair's self-concordance proves.
+    """The decrease of the penalised deviance the iteration's quadratic model predicts for its full step.
 
-    The largest fraction at which no positive-weight row's guarded predictor
-    has moved more than ``ln(1 + b) / M``, with ``b = M max_i |eta_prop_i -
-    eta_i|`` from the guarded start (Sun & Tran-Dinh 2019, Math. Program.
-    178(1), Theorem 2 for order 2): ``|l_i'''| <= M l_i''`` bounds the change
-    of the Hessian along the step by the largest predictor move, so the step's
-    model holds within ``e^b``.  With no row past the guard it is their
-    ``ln(1 + b) / b``; a row past the guard moves the deviance only once back
-    inside, so its travel there is free.  1 without an ``M``
-    (``FamilyLinkPair.newton_self_concordance``) or for a proposal without a
-    finite move, which the search then refuses as it is.
+    ``Q(eta) - Q(eta_prop)`` for ``Q = sum W (z - eta)^2 + beta' S beta``, the
+    working least squares the step minimised: half the squared Newton
+    decrement.
     """
+    step = proposal.eta_unclipped - committed.eta_unclipped
+    with np.errstate(over="ignore", invalid="ignore"):
+        model = math.fsum(fit.W * step * (2.0 * (fit.z - committed.eta_unclipped) - step))
+        return model - float(
+            (proposal.beta - committed.beta) @ fit.penalty_matvec(proposal.beta + committed.beta)
+        )
+
+
+def damped_newton_step(
+    fit: _IRLSDirectFit, committed: _IRLSState, proposal: _IRLSState
+) -> tuple[float, float] | None:
+    """A Newton step's damped fraction and the decrease it is proved to give, else ``None``.
+
+    Sun & Tran-Dinh (2019, Math. Program. 178(1), Theorem 2 for order 2):
+    with ``|l_i'''| <= M l_i''`` on every row, the fraction ``ln(1 + b) / b``
+    of the Newton step, ``b`` its largest predictor move times ``M``,
+    decreases the objective by at least ``lambda^2 ((1 + b) ln(1 + b) - b) /
+    b^2``, ``lambda^2`` the squared Newton decrement, from any start: the row
+    bound keeps the Hessian within ``e^b`` along the step.  The fraction here
+    is the largest at which no positive-weight row's guarded predictor has
+    moved more than ``ln(1 + b) / M``, with ``b`` measured from the guarded
+    start: their fraction when no row is past the guard, and a row past the
+    guard moves the deviance only once back inside.  ``None`` without an ``M``
+    (``FamilyLinkPair.newton_self_concordance``), for a proposal without a
+    finite move, which the search then refuses as it is, or where the full
+    step is the damped one.
+    """
+    constant = fit.curvature.newton_self_concordance
     if constant is None:
-        return 1.0
-    rows = weights > 0.0
+        return None
+    rows = fit.weights > 0.0
     start, guarded = committed.eta_unclipped[rows], committed.eta[rows]
     target = proposal.eta_unclipped[rows]
     move = constant * float(np.max(np.abs(target - guarded), initial=0.0))
     if move == 0.0 or not math.isfinite(move):
-        return 1.0
+        return None
     reach = math.log1p(move) / constant
     # the rows whose guarded predictor the full step moves further than ``reach``
     far = np.abs(proposal.eta[rows] - guarded) > reach
     if not np.any(far):
-        return 1.0
+        return None
     with np.errstate(divide="ignore"):
-        fractions = (np.abs(start - guarded)[far] + reach) / np.abs(target - start)[far]
-    return min(1.0, float(np.min(fractions)))
+        fraction = float(
+            np.min((np.abs(start - guarded)[far] + reach) / np.abs(target - start)[far])
+        )
+    if not fraction < 1.0:
+        return None
+    # (1 + b) ln(1 + b) - b, by its series where the difference cancels
+    gain = (
+        move * move * (0.5 - move / 6.0 + move * move / 12.0)
+        if move < 1e-3
+        else (1.0 + move) * math.log1p(move) - move
+    )
+    return fraction, 2.0 * newton_model_decrease(fit, committed, proposal) * gain / (move * move)
 
 
 def _refuses(
@@ -147,11 +178,11 @@ class _IRLSDirectTrialSearch:
     Each iteration evaluates the step's proposal and halves along the segment
     from the committed state (``irls_state._select_irls_trial``) until the
     penalised objective decreases.  A Newton step of a self-concordant pair
-    also tries its damped fraction (``damped_newton_fraction``), keeps the
-    better of the two, and halves from the damped one: each iteration then
-    decreases the objective at least as the damped step is proved to.  A trial
-    is refused, without its deviance counting, when it leaves what the
-    committed state keeps:
+    keeps its full step where that decreases the objective as much as its
+    damped fraction is proved to (``damped_newton_step``), else takes the
+    damped step and halves from it: each iteration then decreases the
+    objective at least by that proved amount.  A trial is refused, without its
+    deviance counting, when it leaves what the committed state keeps:
 
     - the family's mean space and the link's own domain, while the committed
       state is inside them (this unit's predicates);
@@ -271,14 +302,10 @@ class _IRLSDirectTrialSearch:
             ),
             merit_roundoff=newton_roundoff,
             first_halving=first_halving,
-            # a Newton step's damped fraction (``damped_newton_fraction``)
-            first_alpha=(
-                damped_newton_fraction(
-                    curvature.newton_self_concordance, committed, proposal, weights
-                )
-                if curvature.observed
-                else 1.0
-            ),
+            # a Newton step's damped fraction and its proved decrease
+            damped_step=damped_newton_step(fit, committed, proposal)
+            if curvature.observed
+            else None,
         )
         if decision.skipped:
             recorder.count("irls_halvings_skipped", decision.skipped)

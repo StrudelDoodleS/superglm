@@ -606,17 +606,17 @@ def _irls_trial_is_unsafe(
     return bool(candidate_merit > committed_merit + roundoff)
 
 
-def _merit_lower(
+def _merit_decrease_reaches(
     candidate: _IRLSState,
     base: _IRLSState,
+    decrease: float,
     merit_delta: MeritDelta | None,
     merit_scale: float,
     merit_roundoff: MeritRoundoff | None,
 ) -> bool:
-    """Whether ``candidate``'s merit is below ``base``'s by more than the comparison's rounding.
+    """Whether ``candidate``'s merit is below ``base``'s by ``decrease``, to the comparison's rounding.
 
-    The rounding is the safety test's (``_irls_trial_is_unsafe``): a
-    difference inside it is no evidence for either state.
+    The rounding is the safety test's (``_irls_trial_is_unsafe``).
     """
     candidate_merit, base_merit = _state_merit(candidate), _state_merit(base)
     if merit_roundoff is not None:
@@ -630,7 +630,7 @@ def _merit_lower(
         if merit_delta is not None
         else candidate_merit - base_merit
     )
-    return bool(np.isfinite(delta) and np.isfinite(roundoff) and delta < -roundoff)
+    return bool(np.isfinite(delta) and np.isfinite(roundoff) and delta <= roundoff - decrease)
 
 
 def _mean_space_halving_budget(
@@ -756,7 +756,7 @@ def _select_irls_trial(
     merit_scale: float = 1.0,
     merit_roundoff: MeritRoundoff | None = None,
     first_halving: Callable[[], int] | None = None,
-    first_alpha: float = 1.0,
+    damped_step: tuple[float, float] | None = None,
 ) -> _IRLSStepDecision:
     """Return the largest safe fixed-endpoint trial, or reject atomically.
 
@@ -770,11 +770,11 @@ def _select_irls_trial(
     being evaluated, so the decision is the one the halving reaches, with
     fewer evaluations.  ``trials_attempted`` counts the states evaluated.
 
-    ``first_alpha`` below 1 is a damped Newton step's fraction
-    (``FamilyLinkPair.newton_self_concordance``): the damped step is kept
-    where the full one is unsafe or its merit is lower by more than the
-    comparison's rounding (``_merit_lower``), else the full step, and the
-    halvings descend from the damped one.
+    ``damped_step`` is a damped Newton step's ``(fraction, decrease)``
+    (``FamilyLinkPair.newton_self_concordance``): the decrease its fraction is
+    proved to give.  The full step is kept where it is safe and decreases the
+    merit as much, to the comparison's rounding (``_merit_decrease_reaches``);
+    else the damped step, and the halvings descend from it.
     """
     if max_halving < 1:
         raise ValueError("max_halving must be at least 1")
@@ -787,14 +787,17 @@ def _select_irls_trial(
         merit_roundoff,
     )
     trials_attempted = 1
-    if first_alpha != 1.0:
+    first_alpha = 1.0
+    if damped_step is not None:
+        first_alpha, decrease = damped_step
+        if full_safe and _merit_decrease_reaches(
+            proposal, committed, decrease, merit_delta, merit_scale, merit_roundoff
+        ):
+            return _IRLSStepDecision(1.0, 0, False, trials_attempted=1)
         damped = evaluate_state(first_alpha)
         trials_attempted = 2
         if not _irls_trial_is_unsafe(
             damped, committed, invalid_state, merit_delta, merit_scale, merit_roundoff
-        ) and (
-            not full_safe
-            or _merit_lower(damped, proposal, merit_delta, merit_scale, merit_roundoff)
         ):
             return _IRLSStepDecision(first_alpha, 0, False, trials_attempted=2)
     if full_safe:
