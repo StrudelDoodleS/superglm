@@ -16,7 +16,9 @@
   side of the mode clipped to the window, map distance from it by ``scale t/(1 - t)``, where
   ``scale`` is the local width the slope and curvature there set.
 
-The gamma and log-normal routines are the splice's, moved with their arithmetic unchanged.
+The gamma and log-normal routines are the splice's, moved with their arithmetic unchanged,
+except that the gamma quantile also solves on ``log y`` where its standardised root lies below
+the smallest normal float64 (``small_gamma_log_inverse``).
 Imports only numpy, scipy, the standard library and sibling kernels.
 """
 
@@ -32,7 +34,11 @@ from scipy import integrate, optimize, special
 from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._severity_primitives import logratio
-from superglm.distributional.kernels.generalized_gamma import series_l1, standard_quantile
+from superglm.distributional.kernels.generalized_gamma import (
+    series_l1,
+    small_gamma_log_inverse,
+    standard_quantile,
+)
 
 # ``log P(lower < Y <= upper)`` per row of a parameter matrix.
 type Window = Callable[[NDArray, NDArray, NDArray], NDArray]
@@ -142,8 +148,10 @@ def gamma_quantile_from_log_probability(
     quantile[~lower] = special.gammainccinv(shape[~lower], -np.expm1(log_p[~lower]))
     with np.errstate(over="ignore", invalid="ignore"):
         quantile *= mean / shape
-    # The parent probability, Gamma scale or scaled inverse can fall outside float64 range.
-    use_log = (log_p < _LOG_TINY) | (quantile == 0) | ~np.isfinite(quantile)
+    below_normal = small_gamma_log_inverse(shape, log_p)[0]
+    # The parent probability, Gamma scale or scaled inverse can fall outside float64 range, and
+    # the inverse keeps too few bits where its root lies below the smallest normal float64.
+    use_log = (log_p < _LOG_TINY) | below_normal | (quantile == 0) | ~np.isfinite(quantile)
     for i in np.flatnonzero(use_log):
         log_scale = np.log(mean[i]) - np.log(shape[i])
         log_u = np.log(u)

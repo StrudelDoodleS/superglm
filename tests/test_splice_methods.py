@@ -16,6 +16,7 @@ import warnings
 from pathlib import Path
 
 import joblib
+import mpmath
 import numpy as np
 import pandas as pd
 import pytest
@@ -469,6 +470,45 @@ def test_a_generalized_gamma_row_without_a_mean_reads_as_an_invalid_prediction(
         got = answer()
         assert np.isnan(got[1]), name
         np.testing.assert_array_equal(got[[0, 2]], before[name][[0, 2]], err_msg=name)
+
+
+def test_a_generalized_gamma_body_quantile_whose_gamma_root_is_below_float64_normals(
+    gg_split, monkeypatch
+):
+    """Body ``(mean, scale, shape) = (u, 0.1, 20)`` with ``q = 0.2``, at ``p = 0.216...``.
+
+    The body's gamma variate has shape 1/400, and its root here is about 1e-323, below the
+    smallest normal float64, while the quantile is an ordinary 0.0729 u.  The reference
+    solves ``(1 - q) F(y) / F(u) = p`` on the exact CDF in mpmath.
+    """
+    u = gg_split.threshold
+    mean, sigma, shape, q, p = u, 0.1, 20.0, 0.2, 0.21601339733446775
+    monkeypatch.setattr(
+        gg_split.body_,
+        "predict_parameters",
+        lambda X, **kw: pd.DataFrame(np.tile([mean, sigma, shape], (len(X), 1))),
+    )
+    monkeypatch.setattr(
+        gg_split.exceedance_,
+        "_predict_with_complement",
+        lambda X, **kw: (np.full(len(X), q), np.full(len(X), 1.0 - q)),
+    )
+    with mpmath.workdps(50):
+        s, shp = mpmath.mpf(sigma), mpmath.mpf(shape)
+        k = 1 / shp**2
+        mu = mpmath.log(mean) - 2 * s / shp * mpmath.log(shp)
+        mu += mpmath.loggamma(k) - mpmath.loggamma(k + s / shp)
+
+        def log_cdf(log_y):
+            x = k * mpmath.exp(shp * (log_y - mu) / s)
+            return mpmath.log(mpmath.gammainc(k, 0, x, regularized=True))
+
+        target = mpmath.log(mpmath.mpf(p) / (1 - mpmath.mpf(q))) + log_cdf(mpmath.log(u))
+        root = mpmath.findroot(
+            lambda t: log_cdf(t) - target, (np.log(u) - 5, np.log(u)), solver="illinois"
+        )
+        expected = float(mpmath.exp(root))
+    np.testing.assert_allclose(gg_split.predict_quantile(ROWS, p), expected, rtol=1e-10)
 
 
 # --------------------------------------------------------------------------- #

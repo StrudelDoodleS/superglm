@@ -66,6 +66,7 @@ _QUANTILE_NEWTON_STEPS = 40
 _QUANTILE_NEWTON_STEP_RTOL = 2.0**-40
 _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
 _SHIFT_INCREMENT_RTOL = 16.0 * _EPS
+_LOG_TINY = math.log(np.finfo(_FLOAT).tiny)
 
 
 class GeneralizedGammaDomainError(ValueError):
@@ -1771,7 +1772,8 @@ def generalized_gamma_quantile(
     Below ``|Q| = 1e-8`` it is ``w = z - Q (z^2 + 2)/6``, ``z = Phi^-1(p)``, from
     ``dF/dQ = phi(w) (w^2 + 2)/6`` at ``Q = 0``; the ``O(Q^2)`` remainder is below rounding.
     From there to gamma shape :data:`LARGE_GAMMA_SHAPE` it inverts the log tail
-    (:func:`log_tail_quantile`), and beyond it the incomplete gamma.
+    (:func:`log_tail_quantile`), and beyond it the incomplete gamma, whose root below the
+    smallest normal float64 is read from its leading term (:func:`small_gamma_log_inverse`).
     """
     probabilities = np.asarray(p, dtype=_FLOAT)
     if (
@@ -1810,7 +1812,27 @@ def standard_quantile(p: NDArray[np.float64], shape: NDArray[np.float64]) -> NDA
     )
     with np.errstate(divide="ignore", invalid="ignore"):
         w[rest] = np.log(gamma_quantile / k) / safe
+    # The gamma's lower tail is p for Q > 0 and 1 - p for Q < 0.
+    log_lower = np.where(safe > 0.0, np.log(level), np.log1p(-level))
+    small, log_root = small_gamma_log_inverse(k, log_lower)
+    w[np.flatnonzero(rest)[small]] = (log_root - np.log(k[small])) / safe[small]
     return w
+
+
+def small_gamma_log_inverse(
+    shape: NDArray[np.float64], log_p: NDArray[np.float64]
+) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+    """The rows whose root ``g`` of ``P(shape, g) = p`` lies below the smallest normal float64,
+    and ``log g`` on them.
+
+    There the incomplete gamma inverse keeps too few bits, or is 0, while
+    ``P(k, g) = g^k/Gamma(k + 1) (1 - k g/(k + 1) + ...)`` is its leading term to a relative
+    ``g``, so ``log g = (log p + log Gamma(k + 1))/k``.  That value lies below the log of the
+    smallest normal exactly when the root does.
+    """
+    log_root = (log_p + special.gammaln(shape + 1.0)) / shape
+    small = log_root < _LOG_TINY
+    return small, log_root[small]
 
 
 def generalized_gamma_expected_shortfall(
@@ -2262,6 +2284,7 @@ __all__ = [
     "series_t3",
     "series_t3_d1",
     "series_u2",
+    "small_gamma_log_inverse",
     "standard_quantile",
     "stirling_remainder",
     "stirling_remainder_d1",

@@ -713,8 +713,9 @@ class GammaLS(MeanPredictor, ScalePredictor):
         """The ``y`` with ``log P(Y <= y) = log_p`` per row, at most ``upper``.
 
         ``log_p`` may lie below the log of the smallest float64: there, and where the
-        incomplete gamma inverse leaves float64 range, the quantile is solved on ``log y``
-        against the window probability, and is 0 when the root lies below ``2^-1075``.
+        incomplete gamma inverse's root lies below the smallest normal float64 or the quantile
+        leaves float64 range, the quantile is solved on ``log y`` against the window
+        probability, and is 0 when the root lies below ``2^-1075``.
         """
         values = _validated_parameter_matrix(
             theta, n_observations=None, parameters=self.parameters, family_name="GammaLS"

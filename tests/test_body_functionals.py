@@ -287,6 +287,55 @@ def test_generalized_gamma_quantile_from_log_probability(case):
         assert family.quantile_from_log_probability(-1e9, theta, U)[0] == 0.0
 
 
+def _gamma_root_quantile(log_lower, mu, sigma, q):
+    """The ``y`` whose gamma variate ``g = k e^(Q w)``, ``k = 1/Q^2``, has ``log P(k, g)`` given.
+
+    The root is solved on ``log g`` against the exact regularised incomplete gamma in mpmath.
+    """
+    mu, sigma, q = map(mpmath.mpf, (mu, sigma, q))
+    k = 1 / q**2
+    log_g = mpmath.findroot(
+        lambda s: mpmath.log(mpmath.gammainc(k, 0, mpmath.exp(s), regularized=True)) - log_lower,
+        (-3000, 0),
+        solver="illinois",
+    )
+    return float(mpmath.exp(mu + sigma / q * (log_g - mpmath.log(k))))
+
+
+# Laws (mu, sigma, Q) with levels at which the root of the gamma variate's lower tail (p for
+# Q > 0, 1 - p for Q < 0) runs from above the smallest normal float64, 2.2e-308, to below
+# the smallest subnormal, while the quantile itself stays a normal number.
+_BAND = (1e-155, 1e-158, 1e-160, 1e-161, 1e-162)
+_SMALL_ROOTS = {
+    "gamma shape 1/2": (GammaLS(), (math.log(1e18), math.sqrt(2.0), math.sqrt(2.0)), _BAND),
+    "gg shape 1/2": (GeneralizedGammaLSS(), (math.log(50.0), 0.5, 1.414), _BAND),
+    "gg shape 1/36 upper tail": (
+        GeneralizedGammaLSS(),
+        (math.log(10.0), 0.1, -6.0),
+        (1 - 1e-8, 1 - 2e-9, 1 - 1e-9, 1 - 1e-12),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_SMALL_ROOTS))
+def test_quantiles_whose_gamma_root_lies_below_float64_normals(case):
+    """The family's quantile and its quantile from a log probability (the splice body's route).
+
+    A root of 1e-320 is a multiple of the smallest subnormal with about 11 significant bits,
+    so a quantile read from it is off by up to 1e-3, and a root below 2^-1075 reads as 0.
+    One rounding of the gamma shape moves ``log g`` by about ``|log g| u``, 2e-13.
+    """
+    family, (mu, sigma, q), levels = _SMALL_ROOTS[case]
+    p = np.array(levels)
+    theta = np.tile(_theta(family, mu, sigma, q), (len(p), 1))
+    with mpmath.workdps(40):
+        lower = [mpmath.mpf(level) if q > 0 else 1 - mpmath.mpf(level) for level in p]
+        expected = [_gamma_root_quantile(mpmath.log(t), mu, sigma, q) for t in lower]
+    np.testing.assert_allclose(family.quantile(p, theta), expected, rtol=1e-12)
+    from_log = family.quantile_from_log_probability(np.log(p), theta, 1e300)
+    np.testing.assert_allclose(from_log, expected, rtol=1e-12)
+
+
 def _window_mean_excess(a, w, mu, sigma, q):
     """``log E[Y - a | a < Y <= a + w]`` by mpmath quadrature, the density scaled to 1 at ``a``."""
     lo, hi = mpmath.mpf(a), mpmath.mpf(a) + mpmath.mpf(w)
