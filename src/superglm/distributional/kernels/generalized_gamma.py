@@ -1783,22 +1783,34 @@ def generalized_gamma_quantile(
     mu_values, sigma_values, q = _location_arguments(mu, sigma, shape)
     if probabilities.shape != mu_values.shape:
         raise GeneralizedGammaDomainError("generalized gamma row arrays must have the same shape")
+    w = standard_quantile(probabilities, q)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = np.exp(mu_values + sigma_values * w)
+    _finite_or_raise("quantile", out)
+    return readonly(out)
+
+
+def standard_quantile(p: NDArray[np.float64], shape: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``w_p`` of the standardised law for ``p`` strictly inside ``(0, 1)``.
+
+    The routes are :func:`generalized_gamma_quantile`'s; a row no route resolves is NaN or
+    infinite.
+    """
+    q = shape
     zero = np.abs(q) < _ZERO_SHAPE
-    z = special.ndtri(probabilities)
+    z = special.ndtri(p)
     w = z - q * (z * z + 2.0) / 6.0
     large = ~zero & (q * q < 1.0 / LARGE_GAMMA_SHAPE)
-    w[large] = log_tail_quantile(probabilities[large], q[large])
+    w[large] = log_tail_quantile(p[large], q[large])
     rest = ~zero & ~large
-    safe, level = q[rest], probabilities[rest]
+    safe, level = q[rest], p[rest]
     k = 1.0 / (safe * safe)
     gamma_quantile = np.where(
         safe > 0.0, special.gammaincinv(k, level), special.gammainccinv(k, level)
     )
     with np.errstate(divide="ignore", invalid="ignore"):
         w[rest] = np.log(gamma_quantile / k) / safe
-        out = np.exp(mu_values + sigma_values * w)
-    _finite_or_raise("quantile", out)
-    return readonly(out)
+    return w
 
 
 def generalized_gamma_expected_shortfall(
@@ -2250,6 +2262,7 @@ __all__ = [
     "series_t3",
     "series_t3_d1",
     "series_u2",
+    "standard_quantile",
     "stirling_remainder",
     "stirling_remainder_d1",
     "stirling_remainder_d2",

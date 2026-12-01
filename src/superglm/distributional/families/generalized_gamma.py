@@ -53,6 +53,14 @@ from superglm.distributional.family import (
     _validated_derivative_order,
     _validated_parameter_matrix,
 )
+from superglm.distributional.kernels._body_functionals import (
+    generalized_gamma_log_partial_moment,
+    generalized_gamma_log_window_mean_excess,
+    generalized_gamma_quantile_from_log_probability,
+    log_probability_rows,
+    quantile_cap,
+    window_rows,
+)
 from superglm.distributional.kernels._declared_bounds import gg_window_jets
 from superglm.distributional.kernels._mean_excess import (
     finite_amounts,
@@ -110,6 +118,15 @@ _CAPABILITIES = FamilyCapabilities(
     response_mean=True,
     censored_response=True,
 )
+
+
+def _location_log_window(lower: NDArray, upper: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """``log P(lower < Y <= upper)`` per row of location coordinates ``(mu, sigma, Q)``."""
+
+    def window(lo: NDArray, hi: NDArray, rows: NDArray) -> TailChannels:
+        return gg_window_jets(lo, hi, theta[rows], order=0, mean_form=False)[0], None, None
+
+    return log_window_values(lower, upper, len(theta), window, support_lower=0.0)
 
 
 def _density_response(response, observation):
@@ -810,6 +827,83 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
 
         return on_positive_support(
             amount, lambda rows: self.default_prediction(values[rows]), inside
+        )
+
+    def _mean_form_values(self, theta: NDArray, method: str) -> NDArray[np.float64]:
+        """Validated mean-form parameters, every row with its finite mean."""
+        if self.parametrisation != "mean":
+            raise GeneralizedGammaDomainError(
+                f"GeneralizedGammaLSS(parametrisation='location') cannot give {method}: in "
+                "the location form the mean may not exist. Use GeneralizedGammaLSS(), the mean "
+                "parametrisation"
+            )
+        values = self._theta(theta, None)
+        if not np.all(mean_exists(values[:, 1], values[:, 2])):
+            raise GeneralizedGammaMeanDomainError(
+                "generalized gamma mean does not exist for every row"
+            )
+        return values
+
+    def log_partial_moment(
+        self, lower: NDArray, upper: NDArray, theta: NDArray
+    ) -> NDArray[np.float64]:
+        """``log E[Y 1(lower < Y <= upper)]`` per row; windows as :meth:`log_window_probability`.
+
+        The law weighted by ``y`` is the generalized gamma at location
+        ``mu + scale log1p(scale shape)/shape``, scale ``scale/sqrt(1 + scale shape)`` and
+        shape ``shape/sqrt(1 + scale shape)``, so the moment is the mean times its window
+        probability. Mean parametrisation only: the location form is refused with
+        ``GeneralizedGammaDomainError``.
+        """
+        values = self._mean_form_values(theta, "log_partial_moment")
+        return readonly(
+            generalized_gamma_log_partial_moment(
+                lower,
+                upper,
+                np.log(values[:, 0]),
+                self._location_coordinates(values),
+                values[:, 1],
+                values[:, 2],
+                _location_log_window,
+            )
+        )
+
+    def quantile_from_log_probability(
+        self, log_p: NDArray, theta: NDArray, upper: float
+    ) -> NDArray[np.float64]:
+        """The ``y`` with ``log P(Y <= y) = log_p`` per row, at most ``upper``.
+
+        Each row reads its smaller tail, so ``log_p`` near zero keeps its precision.
+        ``log_p`` may lie below the log of the smallest float64: there, and where the
+        quantile leaves float64 range, it is bisected on ``log y`` against the log CDF, and
+        is 0 when the root lies below ``2^-1075``. Mean parametrisation only.
+        """
+        values = self._mean_form_values(theta, "quantile_from_log_probability")
+        return readonly(
+            generalized_gamma_quantile_from_log_probability(
+                log_probability_rows(log_p, len(values)),
+                self._location_coordinates(values),
+                values[:, 1],
+                values[:, 2],
+                quantile_cap(upper),
+            )
+        )
+
+    def log_window_mean_excess(
+        self, lower: NDArray, width: NDArray, theta: NDArray
+    ) -> NDArray[np.float64]:
+        """``log E[Y - lower | lower < Y <= lower + width]`` per row, by quadrature.
+
+        This serves windows too narrow for the partial moment less ``lower`` times the window
+        probability, which cancel there. The quadrature's relative tolerance is ``1e-10``.
+        Mean parametrisation only.
+        """
+        values = self._mean_form_values(theta, "log_window_mean_excess")
+        start, span = window_rows(lower, width, len(values))
+        return readonly(
+            generalized_gamma_log_window_mean_excess(
+                start, span, self._location_coordinates(values), values[:, 1], values[:, 2]
+            )
         )
 
     def expected_shortfall(self, p: NDArray, theta: NDArray) -> NDArray[np.float64]:

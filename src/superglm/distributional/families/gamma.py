@@ -50,6 +50,14 @@ from superglm.distributional.family import (
     _validated_derivative_order,
     _validated_parameter_matrix,
 )
+from superglm.distributional.kernels._body_functionals import (
+    gamma_log_partial_moment,
+    gamma_log_window_mean_excess,
+    gamma_quantile_from_log_probability,
+    log_probability_rows,
+    quantile_cap,
+    window_rows,
+)
 from superglm.distributional.kernels._declared_bounds import (
     gamma_cdf,
     gamma_quantile,
@@ -684,6 +692,55 @@ class GammaLS(MeanPredictor, ScalePredictor):
             return gamma_mean_excess(amount[rows], mean[rows], shape[rows], log_hazard)
 
         return on_positive_support(amount, lambda rows: mean[rows], inside)
+
+    def log_partial_moment(
+        self, lower: NDArray, upper: NDArray, theta: NDArray
+    ) -> NDArray[np.float64]:
+        """``log E[Y 1(lower < Y <= upper)]`` per row; windows as :meth:`log_window_probability`.
+
+        The law weighted by ``y`` is the gamma at mean ``mean (1 + cv^2)`` and coefficient of
+        variation ``cv / sqrt(1 + cv^2)``, so the moment is the mean times its window
+        probability. Where that mean overflows, the window is read in shape and log scale.
+        """
+        values = _validated_parameter_matrix(
+            theta, n_observations=None, parameters=self.parameters, family_name="GammaLS"
+        )
+        return readonly(gamma_log_partial_moment(lower, upper, values, self.log_window_probability))
+
+    def quantile_from_log_probability(
+        self, log_p: NDArray, theta: NDArray, upper: float
+    ) -> NDArray[np.float64]:
+        """The ``y`` with ``log P(Y <= y) = log_p`` per row, at most ``upper``.
+
+        ``log_p`` may lie below the log of the smallest float64: there, and where the
+        incomplete gamma inverse leaves float64 range, the quantile is solved on ``log y``
+        against the window probability, and is 0 when the root lies below ``2^-1075``.
+        """
+        values = _validated_parameter_matrix(
+            theta, n_observations=None, parameters=self.parameters, family_name="GammaLS"
+        )
+        return readonly(
+            gamma_quantile_from_log_probability(
+                log_probability_rows(log_p, len(values)),
+                values,
+                quantile_cap(upper),
+                self.log_window_probability,
+            )
+        )
+
+    def log_window_mean_excess(
+        self, lower: NDArray, width: NDArray, theta: NDArray
+    ) -> NDArray[np.float64]:
+        """``log E[Y - lower | lower < Y <= lower + width]`` per row, by quadrature.
+
+        This serves windows too narrow for the partial moment less ``lower`` times the window
+        probability, which cancel there. The quadrature's relative tolerance is ``1e-10``.
+        """
+        values = _validated_parameter_matrix(
+            theta, n_observations=None, parameters=self.parameters, family_name="GammaLS"
+        )
+        start, span = window_rows(lower, width, len(values))
+        return readonly(gamma_log_window_mean_excess(start, span, values))
 
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
         """``Var(Y) = (mean cv)^2`` per row at unit prior weight."""

@@ -57,6 +57,14 @@ from superglm.distributional.family import (
     _validated_derivative_order,
     _validated_parameter_matrix,
 )
+from superglm.distributional.kernels._body_functionals import (
+    log_normal_log_partial_moment,
+    log_normal_log_window_mean_excess,
+    log_normal_quantile_from_log_probability,
+    log_probability_rows,
+    quantile_cap,
+    window_rows,
+)
 from superglm.distributional.kernels._declared_bounds import (
     log_normal_window_jets,
     normal_predictor_jets,
@@ -110,6 +118,15 @@ _CAPABILITIES = FamilyCapabilities(
     response_mean=True,
     censored_response=True,
 )
+
+
+def _location_log_window(lower: NDArray, upper: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """``log P(lower < Y <= upper)`` per row of location coordinates, at any positive scale."""
+
+    def window(lo: NDArray, hi: NDArray, rows: NDArray) -> TailChannels:
+        return log_normal_window_jets(lo, hi, theta[rows], order=0, mean_form=False)[0], None, None
+
+    return log_window_values(lower, upper, len(theta), window, support_lower=0.0)
 
 
 def _density_response(response, observation):
@@ -782,6 +799,53 @@ class LogNormalLS(MeanPredictor, LocationPredictor, ScalePredictor):
             amount,
             lambda rows: self.default_prediction(values[rows]),
             lambda rows: log_normal_mean_excess(amount[rows], location[rows], sigma[rows]),
+        )
+
+    def log_partial_moment(
+        self, lower: NDArray, upper: NDArray, theta: NDArray
+    ) -> NDArray[np.float64]:
+        """``log E[Y 1(lower < Y <= upper)]`` per row; windows as :meth:`log_window_probability`.
+
+        The law weighted by ``y`` is the log-normal at location ``mu + sigma^2``, so the moment
+        is the mean times its window probability.
+        """
+        values = self._theta(theta, None)
+        return readonly(
+            log_normal_log_partial_moment(
+                lower, upper, values, self.parametrisation == "mean", _location_log_window
+            )
+        )
+
+    def quantile_from_log_probability(
+        self, log_p: NDArray, theta: NDArray, upper: float
+    ) -> NDArray[np.float64]:
+        """The ``y`` with ``log P(Y <= y) = log_p`` per row, at most ``upper``.
+
+        ``log_p`` may lie below the log of the smallest float64; the normal quantile is read
+        from it directly.
+        """
+        values = self._theta(theta, None)
+        return readonly(
+            log_normal_quantile_from_log_probability(
+                log_probability_rows(log_p, len(values)),
+                values,
+                quantile_cap(upper),
+                self.parametrisation == "mean",
+            )
+        )
+
+    def log_window_mean_excess(
+        self, lower: NDArray, width: NDArray, theta: NDArray
+    ) -> NDArray[np.float64]:
+        """``log E[Y - lower | lower < Y <= lower + width]`` per row, by quadrature.
+
+        This serves windows too narrow for the partial moment less ``lower`` times the window
+        probability, which cancel there. The quadrature's relative tolerance is ``1e-10``.
+        """
+        values = self._theta(theta, None)
+        start, span = window_rows(lower, width, len(values))
+        return readonly(
+            log_normal_log_window_mean_excess(start, span, values, self.parametrisation == "mean")
         )
 
     def expected_shortfall(self, p: NDArray, theta: NDArray) -> NDArray[np.float64]:
