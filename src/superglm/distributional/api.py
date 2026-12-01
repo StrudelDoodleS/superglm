@@ -459,6 +459,9 @@ class SuperLSS:
 
     # The keywords of the last fit() or fit_reml() call; see `rebuild.fit_settings`.
     _fit_settings: Mapping[str, Any] | None = None
+    # The ``SmoothingIdentificationWarning`` message of the fit ``_fit`` last published,
+    # until ``fit_reml`` warns it.
+    _smoothing_identification_note: str | None = None
 
     def __init__(
         self,
@@ -647,6 +650,13 @@ class SuperLSS:
             )
         phase_snapshot = window.snapshot()
         self._model = candidate
+        # Only a smoothing search can miss the smoothing; ``fit_reml`` warns this note.
+        counts = (
+            None if efs_config is None else smoothing_identification_counts(candidate.fit_state)
+        )
+        self._smoothing_identification_note = (
+            None if counts is None else smoothing_identification_note(*counts)
+        )
         self._fit_phase_snapshot = phase_snapshot
         # Positional selection owns the retained rows and preserves pandas indices.
         self._training_frame = as_eager_frame(X).take_rows(positions[0])
@@ -978,11 +988,11 @@ class SuperLSS:
             # refit settings agreeing. Only on a fit the caller receives: a discarded fit
             # (``_discarded_fit``) or a fold scored and dropped (``_scored_only``) has no
             # reader for it.
-            counts = smoothing_identification_counts(fitted._require_fitted().fit_state)
-            if counts is not None and not (
+            note, self._smoothing_identification_note = self._smoothing_identification_note, None
+            if note is not None and not (
                 getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
             ):
-                warn_caller(smoothing_identification_note(*counts), SmoothingIdentificationWarning)
+                warn_caller(note, SmoothingIdentificationWarning)
             return fitted
 
     def _clone_with_replaced_terms(self, replacements: Mapping[str, Any]) -> SuperLSS:

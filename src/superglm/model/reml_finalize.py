@@ -477,9 +477,8 @@ def _disclose_weak_identification(
     within the band of its rank cut touches (``near_cut_slopes``) are named beside them and
     held apart in ``profile["reml_near_cut_slopes"]``: they never enter the standard-error
     rule or any exclusion. An NB2 theta alternation's refits hold the warning and that read
-    for the fit it publishes. ``smoothing_note`` (``smoothing_identification``) is warned
-    as a ``SmoothingIdentificationWarning`` on the fit the caller receives, under the
-    same hold.
+    for the fit it publishes, as they hold ``smoothing_note``'s (``smoothing_identification``)
+    ``SmoothingIdentificationWarning``.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
