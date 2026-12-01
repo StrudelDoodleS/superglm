@@ -107,6 +107,7 @@ PUBLIC_API = [
     "SeparationError",
     "SeparationWarning",
     "SlowFitWarning",
+    "SmoothingIdentificationWarning",
     "SparseGroupLasso",
     "Splice",
     "Spline",

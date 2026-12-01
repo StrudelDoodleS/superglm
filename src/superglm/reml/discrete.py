@@ -538,6 +538,18 @@ def on_reml_plateau(leverage_df: float, scale_df: float) -> bool:
     return leverage_df < 1.0 and scale_df < 1.0
 
 
+def saturates_likelihood(coefficient_width: int, likelihood_size: float) -> bool:
+    """Whether an intercept and ``coefficient_width`` slopes number more than ``N - 1``.
+
+    ``N`` is the likelihood's size (``dispersion_likelihood_size``): the rows
+    carrying prior weight, or the frequency weights' sum. Such a design has at
+    least ``N - 1`` slopes for ``N`` likelihood units, which puts its fit outside
+    the Laplace approximation's ``dim(beta) = O(n**alpha)``, ``alpha < 1/3``
+    (Wood, Pya & Saefken 2016, sec. 2).
+    """
+    return 1 + coefficient_width > likelihood_size - 1.0
+
+
 def plateau_reachable_components(
     penalties: Sequence[PenaltyComponent],
     estimated_mask: NDArray,
@@ -563,7 +575,7 @@ def plateau_reachable_components(
     if (
         scale_is_known(distribution)
         or not bool(np.all(estimated_mask))
-        or 1 + coefficient_width <= likelihood_size() - 1.0
+        or not saturates_likelihood(coefficient_width, likelihood_size())
     ):
         return []
     return [pc for pc in penalties if pc.name not in (warm_lambdas or {})]

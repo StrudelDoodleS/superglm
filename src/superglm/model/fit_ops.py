@@ -2535,6 +2535,7 @@ def _fit_reml_in_workspace(
             compute_fit_stats=_compute_fit_stats,
             trace_run=getattr(debug_recorder, "trace_run", None),
             durable_retain_fit_state=durable_retain_fit_state,
+            estimated_names=estimated_names,
         )
         _t0 = _time.perf_counter()
         _prime_fit_caches(

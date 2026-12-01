@@ -162,7 +162,7 @@ if _typing.TYPE_CHECKING:
     from superglm.profiling.nb import NBProfileResult, NBThetaBoundWarning
     from superglm.profiling.tweedie import TweedieProfileResult
     from superglm.reml import REMLResult
-    from superglm.reml.identified import WeakIdentificationWarning
+    from superglm.reml.identified import SmoothingIdentificationWarning, WeakIdentificationWarning
     from superglm.reml.observed_geometry import (
         ObservedModeNotCertifiedError,
         ObservedModeNotConvergedError,
@@ -336,7 +336,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.profiling.nb": ("NBProfileResult", "NBThetaBoundWarning"),
     "superglm.profiling.tweedie": ("TweedieProfileResult",),
     "superglm.reml": ("REMLResult",),
-    "superglm.reml.identified": ("WeakIdentificationWarning",),
+    "superglm.reml.identified": ("SmoothingIdentificationWarning", "WeakIdentificationWarning"),
     "superglm.reml.observed_geometry": (
         "ObservedModeNotCertifiedError",
         "ObservedModeNotConvergedError",
@@ -644,6 +644,7 @@ __all__ = [
     "SeparationWarning",
     "SlowFitWarning",
     "WeakIdentificationWarning",
+    "SmoothingIdentificationWarning",
     "StructuredSolverError",
     "ObservedModeNotCertifiedError",
     "ObservedModeNotConvergedError",

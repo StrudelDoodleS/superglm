@@ -24,8 +24,10 @@ from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.reml_state import update_reml_r_inv
 from superglm.model.separated_levels import separated_columns
+from superglm.reml.discrete import saturates_likelihood
 from superglm.reml.identified import (
     IdentifiedLaplace,
+    SmoothingIdentificationWarning,
     WeakIdentificationWarning,
     coefficient_labels,
     dense_hessian,
@@ -463,6 +465,7 @@ def _disclose_weak_identification(
     reml_penalties,
     at_mode: bool,
     held_columns=(),
+    smoothing_note: str | None = None,
 ) -> None:
     """Publish every weakly identified slope of a finished REML fit.
 
@@ -473,7 +476,9 @@ def _disclose_weak_identification(
     within the band of its rank cut touches (``near_cut_slopes``) are named beside them and
     held apart in ``profile["reml_near_cut_slopes"]``: they never enter the standard-error
     rule or any exclusion. An NB2 theta alternation's refits hold the warning and that read
-    for the fit it publishes.
+    for the fit it publishes. ``smoothing_note`` (``_smoothing_identification``) is warned
+    as a ``SmoothingIdentificationWarning`` on the fit the caller receives, under the
+    same hold.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -582,6 +587,8 @@ def _disclose_weak_identification(
             )
         elif separated:
             warnings.warn(separated.strip(), WeakIdentificationWarning, stacklevel=stacklevel + 1)
+        if smoothing_note is not None and not unread:
+            warnings.warn(smoothing_note, SmoothingIdentificationWarning, stacklevel=stacklevel + 1)
 
     # A refit of an NB2 theta alternation may be superseded by the next one, so each holds
     # its disclosure in place of the last and the alternation makes the one it publishes
@@ -590,6 +597,40 @@ def _disclose_weak_identification(
         model._held_weak_identification = disclose
     else:
         disclose(4)
+
+
+def _smoothing_identification(
+    model, *, estimated_names, likelihood_size: float, profile: dict
+) -> str | None:
+    """The message for a REML fit whose data may not determine its smoothing, else None.
+
+    Such a fit estimates at least one smoothing parameter and has at least ``N - 1``
+    slopes for its ``N`` likelihood units (``saturates_likelihood``, the count the
+    cached-W search's start reads): its design can pass through every row, the Laplace
+    approximation is outside its regime, and the criterion can have several near-equal
+    minima. A fit whose smoothing is all fixed searches nothing, so it is not one. The
+    counts and the message go to ``profile["reml_smoothing_identification"]``.
+    """
+    width = int(model._dm.p)
+    if not estimated_names or not saturates_likelihood(width, likelihood_size):
+        return None
+    observations = (
+        f"{likelihood_size:,.0f}"
+        if float(likelihood_size).is_integer()
+        else f"{likelihood_size:,.4g}"
+    )
+    note = (
+        f"The model has {width + 1:,} coefficients for {observations} observations, so the "
+        "data may not determine its smoothing: different starts of the smoothing search can "
+        "give different fits, and their predictions away from the training rows can differ "
+        "widely. Use fewer or simpler terms, fix the smoothing parameters, or fit more rows."
+    )
+    profile["reml_smoothing_identification"] = {
+        "coefficients": width + 1,
+        "observations": float(likelihood_size),
+        "note": note,
+    }
+    return note
 
 
 def disclose_held_weak_identification(model) -> None:
@@ -624,6 +665,7 @@ def finalize_reml_fit(
     trace_run: TraceRun | None = None,
     durable_retain_fit_state: bool | None = None,
     level_hold=None,
+    estimated_names=(),
 ):
     """Finalize model state after a successful REML optimization run."""
     model._result = best.pirls_result
@@ -1109,6 +1151,12 @@ def finalize_reml_fit(
         reml_penalties=reml_penalties,
         at_mode=not qp_passthrough,
         held_columns=() if level_hold is None else level_hold.separated_columns,
+        smoothing_note=_smoothing_identification(
+            model,
+            estimated_names=estimated_names,
+            likelihood_size=published_likelihood_size,
+            profile=profile,
+        ),
     )
     model._reporting_support_state = reporting_state
     model._linear_system_state = structured_linear_state

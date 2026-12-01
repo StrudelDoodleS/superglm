@@ -66,6 +66,23 @@ class WeakIdentificationWarning(UserWarning):
     """
 
 
+class SmoothingIdentificationWarning(WeakIdentificationWarning):
+    """The data may not determine the smoothing of a model with about as many
+    coefficients as observations.
+
+    Fires once per ``fit_reml`` whose model has at least one estimated
+    smoothing parameter and more than ``N - 1`` coefficients, intercept
+    included, for ``N`` observations (the rows carrying weight, or the frequency
+    weights' sum). Such a model can pass through every
+    training row, and its REML criterion can have several near-equal minima:
+    which one the search returns depends on where it starts, and predictions
+    away from the training rows can differ widely between them. The counts and
+    the message are in ``model.diagnostics()["_model"]["smoothing_identification"]``.
+    To remove the warning, use fewer or simpler terms, fix the smoothing
+    parameters, or fit more rows.
+    """
+
+
 WEAK_IDENTIFICATION_NOTE = (
     "These coefficients carry information only at the noise level of the data (a factor "
     "level or column with little or no weight, observations or information, or columns that "
