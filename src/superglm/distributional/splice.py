@@ -621,7 +621,15 @@ def _restore_splice(version: int, config: tuple, fitted: tuple | None) -> Splice
 
 
 def _converged(model: SuperLSS | SuperGLM) -> bool:
-    return bool(model.result_.converged if isinstance(model, SuperLSS) else model.result.converged)
+    """Whether the piece converged, as its own summary says.
+
+    A ``SuperLSS`` result counts its smoothing search; a ``SuperGLM`` REML fit's
+    smoothing search is its ``_reml_result``.
+    """
+    if isinstance(model, SuperLSS):
+        return bool(model.result_.converged)
+    search = getattr(model, "_reml_result", None)
+    return bool((model.result if search is None else search).converged)
 
 
 def _terms_text(model: SuperLSS | SuperGLM) -> str:
