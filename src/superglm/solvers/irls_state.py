@@ -729,6 +729,7 @@ def _select_irls_trial(
     merit_scale: float = 1.0,
     merit_roundoff: MeritRoundoff | None = None,
     first_halving: Callable[[], int] | None = None,
+    first_alpha: float = 1.0,
 ) -> _IRLSStepDecision:
     """Return the largest safe fixed-endpoint trial, or reject atomically.
 
@@ -741,24 +742,44 @@ def _select_irls_trial(
     (``mean_space_first_halving``): shallower depths are refused without
     being evaluated, so the decision is the one the halving reaches, with
     fewer evaluations.  ``trials_attempted`` counts the states evaluated.
+
+    ``first_alpha`` below 1 is a damped Newton step's fraction
+    (``FamilyLinkPair.newton_self_concordance``): the full step and the damped
+    one are both tried and the safe one with the lower merit is kept, and the
+    halvings descend from the damped one.
     """
     if max_halving < 1:
         raise ValueError("max_halving must be at least 1")
-    if not _irls_trial_is_unsafe(
+    full_safe = not _irls_trial_is_unsafe(
         proposal,
         committed,
         invalid_state,
         merit_delta,
         merit_scale,
         merit_roundoff,
-    ):
-        return _IRLSStepDecision(1.0, 0, False, trials_attempted=1)
+    )
+    trials_attempted = 1
+    if first_alpha != 1.0:
+        damped = evaluate_state(first_alpha)
+        trials_attempted = 2
+        if not _irls_trial_is_unsafe(
+            damped, committed, invalid_state, merit_delta, merit_scale, merit_roundoff
+        ) and (
+            not full_safe
+            or (
+                merit_delta(damped, proposal) < 0.0
+                if merit_delta is not None
+                else _state_merit(damped) < _state_merit(proposal)
+            )
+        ):
+            return _IRLSStepDecision(first_alpha, 0, False, trials_attempted=2)
+    if full_safe:
+        return _IRLSStepDecision(1.0, 0, False, trials_attempted=trials_attempted)
 
     first = 1 if first_halving is None else first_halving()
-    trials_attempted = 1
     skipped = 0
     for depth in range(1, max_halving + 1):
-        alpha = 2.0**-depth
+        alpha = first_alpha * 2.0**-depth
         if alpha == 0.0:
             return _IRLSStepDecision(0.0, 0, True, trials_attempted=trials_attempted)
         if depth < first:
@@ -783,7 +804,7 @@ def _select_irls_trial(
         if extended_limit < max_halving:
             raise ValueError("extended_max_halving must be at least max_halving")
         for depth in range(max_halving + 1, extended_limit + 1):
-            alpha = 2.0**-depth
+            alpha = first_alpha * 2.0**-depth
             if alpha == 0.0:
                 return _IRLSStepDecision(
                     0.0,

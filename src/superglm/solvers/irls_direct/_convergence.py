@@ -16,6 +16,43 @@ if TYPE_CHECKING:
     from superglm.solvers.pirls import TerminationReason
 
 
+def _pinned_uncertified(fit: _IRLSDirectFit) -> bool:
+    """Whether a change stop sits where the guard pins a row and the step's model still predicts a decrease.
+
+    The deviance reads a row past the predictor guard at the guard, flat in
+    its predictor, so a step that leaves rows there can change it
+    by nothing while the iteration's own quadratic model, the one its step
+    minimised, predicts more.  That predicted decrease, ``Q(eta) - Q(eta_prop)``
+    for ``Q = sum W (z - eta)^2 + beta' S beta``, is half the squared Newton
+    decrement, and a stop needs it below the tolerance as the change is (Boyd
+    & Vandenberghe 2004, Convex Optimization, section 9.5.1).  Read only on
+    fits that guard held rows (``_IRLSDirectCurvaturePolicy.held_rows_guarded``)
+    and only where a positive-weight row is held; a binomial fit's working clip
+    gives its own verdict on a row held against its outcome
+    (``_IRLSDirectClipOverlay``).
+    """
+    if not (fit.curvature.observed and fit.curvature.guards_held_rows) or fit.clip is not None:
+        return False
+    retained, committed, proposal = fit.retained, fit.committed, fit.proposal_state
+    if not np.any((retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)):
+        return False
+    step = proposal.eta_unclipped - committed.eta_unclipped
+    with np.errstate(over="ignore", invalid="ignore"):
+        model = math.fsum(fit.W * step * (2.0 * (fit.z - committed.eta_unclipped) - step))
+        model -= float(
+            (proposal.beta - committed.beta) @ fit.penalty_matvec(proposal.beta + committed.beta)
+        )
+    objective = (
+        committed.deviance if committed.penalized_deviance is None else committed.penalized_deviance
+    )
+    if not (math.isfinite(model) and math.isfinite(objective)):
+        return True
+    predicted = _irls_objective_relative_change(
+        objective=objective - model, previous=objective, objective_scale=fit.objective_merit_scale
+    )
+    return not predicted < fit.tol
+
+
 class _IRLSDirectConvergence:
     """The fit's stop rule: whether an iteration's retained state ends the solve, and why.
 
@@ -182,6 +219,13 @@ class _IRLSDirectConvergence:
         else:
             converged_this_iter = False
             convergence_value = None
+        if (
+            converged_this_iter
+            and not (convergence == "mode_score" and fit._score_centre is not None)
+            and _pinned_uncertified(fit)
+        ):
+            # a change stop on a pinned row needs the step's model to agree
+            converged_this_iter = False
         if step_rejected:
             # a rejected step never stops the fit
             converged_this_iter = False

@@ -430,6 +430,12 @@ class _IRLSDirectCurvaturePolicy:
       iterate (constant Fisher weights on a route whose centred system caches
       them), so the fit's centred system may reuse its weighted Gram and the
       caller's Fisher data.  The switch turns it off.
+    - ``guards_held_rows``: a Newton fit of NB2/log, probit or cloglog reads
+      the rows past the predictor guard as the deviance does
+      (``held_rows_guarded``), and stops on them only with the step's model
+      agreeing (``_convergence._pinned_uncertified``).
+    - ``newton_self_concordance``: the ``M`` that damps a Newton step solving
+      to the mode (``_search.damped_newton_fraction``), else ``None``.
 
     Each is read where it is used, never cached past the switch.  The policy
     forms the working rows in its curvature (``working_rows``) and keeps the
@@ -439,7 +445,7 @@ class _IRLSDirectCurvaturePolicy:
 
     __slots__ = (
         "observed stagnation_newton_available weighted_gram_reuse _latch _family _link _y _weights"
-        " _concave_newton_available"
+        " _concave_newton_available guards_held_rows newton_self_concordance"
     ).split()
 
     def __init__(
@@ -523,6 +529,67 @@ class _IRLSDirectCurvaturePolicy:
             and not return_working_system
             and pair.observed_rows_concave
         )
+        # The pairs whose Newton steps read the concave rows, not a kernel of their
+        # own (``observed_newton``: Gamma/log and Tweedie/log keep their rows on
+        # every held row), guard the rows the predictor guard holds
+        # (``held_rows_guarded``).
+        self.guards_held_rows = pair.observed_rows_concave and not pair.observed_newton
+        # The damping of a Newton step that solves to the mode
+        # (``_search.damped_newton_fraction``); the fREML performance iteration's
+        # one-step update is its outer optimizer's, which keeps it whole.
+        self.newton_self_concordance = (
+            None if return_working_system else pair.newton_self_concordance
+        )
+
+    def held_rows_guarded(
+        self,
+        rows: CoefficientWorkingRows,
+        eta_unclipped: NDArray,
+        eta: NDArray,
+        mu: NDArray,
+        origin: NDArray,
+    ) -> CoefficientWorkingRows:
+        """Newton ``rows`` on the rows the predictor guard holds: the deviance the line search compares.
+
+        Past the guard (``eta_unclipped != eta``) a row's rows are formed at
+        the guard's predictor, not its own, and the deviance reads its mean
+        there, flat in the predictor; its observed curvature is then no model
+        of anything the fit compares.  A row held on the side its outcome lies
+        (``y`` beyond its guarded mean) takes no score: the step is then the
+        gradient of that deviance in a positive metric, a descent direction
+        (Green 1984, JRSSB 46(2), section 1.2), and the row's curvature keeps
+        it where it is.  A row held against its outcome keeps its score towards
+        the guard and takes the larger curvature of its observed and Fisher
+        rows, the shorter of the two steps on it: where the observed
+        information vanishes beside the score (NB2 above ``y + theta``) that is
+        the Fisher row every other fit holds there.  ``origin`` is the
+        predictor the rows were formed at (``working_response_eta``).
+        """
+        if not (self.observed and self.guards_held_rows):
+            return rows
+        low = (eta_unclipped < eta) & (self._weights > 0.0)
+        high = (eta_unclipped > eta) & (self._weights > 0.0)
+        if not (np.any(low) or np.any(high)):
+            return rows
+        y = self._y
+        aligned = (low & (y <= mu)) | (high & (y >= mu))
+        against = (low | high) & ~aligned
+        weights, response = rows.weights.copy(), rows.response.copy()
+        response[aligned] = eta_unclipped[aligned]
+        if np.any(against):
+            fisher = coefficient_working_rows(
+                distribution=self._family,
+                link=self._link,
+                y=y,
+                mu=mu,
+                eta=origin,
+                sample_weight=self._weights,
+                prefer_observed=False,
+            )
+            with np.errstate(invalid="ignore"):
+                take = against & ~(weights >= fisher.weights)
+            weights[take], response[take] = fisher.weights[take], fisher.response[take]
+        return replace(rows, weights=weights, response=response)
 
     def working_rows(self, mu: NDArray, eta: NDArray) -> CoefficientWorkingRows:
         """The iterate's working rows in the current curvature (``coefficient_working_rows``)."""
@@ -1696,7 +1763,13 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 observed=working_rows.curvature_source == "observed",
             )
         else:
-            working_rows = self.curvature.working_rows(self.mu, self.working_response_eta)
+            working_rows = self.curvature.held_rows_guarded(
+                self.curvature.working_rows(self.mu, self.working_response_eta),
+                self.eta_unclipped,
+                self.eta,
+                self.mu,
+                self.working_response_eta,
+            )
         if it == 0:
             inspect_initial_precision(self.groups, working_rows, self.eta_unclipped, link)
         W = working_rows.weights

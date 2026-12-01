@@ -71,6 +71,8 @@ _CONCAVE_OBSERVED_ROWS = _OBSERVED_NEWTON | {
     (Binomial, ProbitLink),
     (Binomial, CloglogLink),
 }
+# ``M`` with ``|l'''| <= M |l''|`` on every row (``FamilyLinkPair.newton_self_concordance``)
+_NEWTON_SELF_CONCORDANCE = {(NegativeBinomial, LogLink): 1.0}
 _PRESOLVE = frozenset(
     {
         (Poisson, LogLink),
@@ -195,6 +197,25 @@ class FamilyLinkPair:
         negative.
         """
         return self._exact in _CONCAVE_OBSERVED_ROWS
+
+    @property
+    def newton_self_concordance(self) -> float | None:
+        """``M`` with ``|l'''| <= M |l''|`` for every row in ``eta``, where Newton steps are damped by it.
+
+        Such a row is generalized self-concordant of order 2 (Sun & Tran-Dinh
+        2019, Math. Program. 178(1), Definition 1), and the damped step
+        ``ln(1 + b) / b`` of the Newton step, with ``b`` its largest predictor
+        move times ``M``, decreases the objective from any start and tends to
+        the full step at the solution (their Theorem 2).  NB2/log:
+        ``l''' = l'' (theta - mu) / (theta + mu)``, so ``M = 1``.  Declared where
+        the full step is unsafe: NB2's observed information is
+        ``(y + theta) / (mu + theta)`` times Fisher's, which vanishes as ``mu``
+        passes ``y + theta``, so one full step can cross the predictor range.
+        The other concave pairs' observed rows stay within a fixed factor of
+        Fisher's (Tweedie/log ``2 - p``, probit 0.84, cloglog 1/2), and take full
+        steps.
+        """
+        return _NEWTON_SELF_CONCORDANCE.get(self._exact)
 
     @property
     def presolve_eligible(self) -> bool:
