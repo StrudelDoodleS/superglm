@@ -586,6 +586,13 @@ def test_a_fitted_tail_is_refitted_the_way_it_was_fitted():
     np.testing.assert_allclose(line["shape"], _shape_of(by_reml, frame), rtol=1e-10)
     assert abs(_shape_of(by_reml, frame) - _shape_of(by_hand, frame)) > 1e-6  # the two differ
 
+    # a REML setting the tail was fitted with reaches every candidate
+    stopped = _smooth_tail().fit_reml(frame[y > 1.2], y[y > 1.2] - 1.2, max_reml_iter=1)
+    by_stopped = _smooth_tail().fit_reml(rows, excess, max_reml_iter=1)
+    line = _row(threshold_stability(frame, y, [2.0], tail=stopped), 2.0)
+    np.testing.assert_allclose(line["shape"], _shape_of(by_stopped, frame), rtol=1e-10)
+    assert abs(_shape_of(by_stopped, frame) - _shape_of(by_reml, frame)) > 1e-6  # it matters
+
     unfitted = threshold_stability(frame, y, [2.0], tail=_smooth_tail())
     np.testing.assert_allclose(
         unfitted.table["shape"].iloc[0], _shape_of(by_reml, frame), rtol=1e-10
