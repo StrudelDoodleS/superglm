@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -344,8 +345,57 @@ class _Unfitted:
 
 
 @dataclass(frozen=True, eq=False)
+class _Record:
+    """What :meth:`Splice.summary` reports of one fit's rows.
+
+    ``rows`` packs each piece's rows of the ``n_rows`` given to the fit as bits;
+    ``counts`` holds each piece's rows, censored rows and summed counts. The shares
+    are count-weighted over the rows with a positive count.
+    """
+
+    n_rows: int
+    rows: Mapping[str, NDArray[np.uint8]]
+    counts: Mapping[str, tuple[int, int, float]]
+    observed_share: float
+    fitted_share: float
+
+    @classmethod
+    def of(
+        cls,
+        n_rows: int,
+        positions: NDArray,
+        counts: NDArray,
+        pieces: Mapping[str, tuple[NDArray, NDArray]],
+        is_tail: NDArray,
+        q: NDArray,
+    ) -> _Record:
+        """``pieces`` maps each piece to its rows of ``positions`` and their censoring."""
+
+        def packed(rows: NDArray) -> NDArray[np.uint8]:
+            mask = np.zeros(n_rows, dtype=bool)
+            mask[positions[rows]] = True
+            return np.packbits(mask)
+
+        total = float(counts.sum())
+        return cls(
+            n_rows,
+            {role: packed(rows) for role, (rows, _) in pieces.items()},
+            {
+                role: (len(rows), int(np.count_nonzero(censored)), float(counts[rows].sum()))
+                for role, (rows, censored) in pieces.items()
+            },
+            float(counts[is_tail].sum()) / total,
+            float(counts @ q) / total,
+        )
+
+    def piece_rows(self, role: str) -> NDArray[np.intp]:
+        """The piece's rows of the frame the splice was fitted on."""
+        return np.flatnonzero(np.unpackbits(self.rows[role], count=self.n_rows))
+
+
+@dataclass(frozen=True, eq=False)
 class _Fitted:
-    """One published fit: its pieces, the revision each had then, and their smoothing."""
+    """One published fit: its pieces, the revision each had then, their smoothing and rows."""
 
     fit_method: _FitMethod
     body: SuperLSS
@@ -353,6 +403,7 @@ class _Fitted:
     exceedance: SuperGLM | None
     revisions: tuple[int, int, int]
     lambdas: dict[str, float]
+    record: _Record
     tag: ClassVar[str] = "fitted"
 
 
@@ -543,10 +594,67 @@ def _restore_splice(version: int, config: tuple, fitted: tuple | None) -> Splice
     splice._config = _Config(*settings, _ExceedanceOffset(offset))
     splice._state = _Unfitted()
     if fitted is not None:
-        fit_method, body, tail, exceedance, lambdas = fitted
+        fit_method, body, tail, exceedance, lambdas, record = fitted
         revisions = (_revision(body), _revision(tail), _revision(exceedance))
-        _advance(splice, "restore", _Fitted(fit_method, body, tail, exceedance, revisions, lambdas))
+        restored = _Fitted(fit_method, body, tail, exceedance, revisions, lambdas, record)
+        _advance(splice, "restore", restored)
     return splice
+
+
+def _converged(model: SuperLSS | SuperGLM) -> bool:
+    return bool(model.result_.converged if isinstance(model, SuperLSS) else model.result.converged)
+
+
+def _terms_text(model: SuperLSS | SuperGLM) -> str:
+    """The piece's terms by parameter, or "intercept only" for a piece without any."""
+    if isinstance(model, SuperLSS):
+        named = {p.name: [*p.features, *p.interaction_specs] for p in model.predictors_}
+    else:
+        named = {"": [*model._specs, *model._interaction_specs]}
+    if not any(named.values()):
+        return "intercept only"
+    parts = [
+        (f"{name}: " if name else "") + (", ".join(map(str, terms)) or "intercept only")
+        for name, terms in named.items()
+    ]
+    return "; ".join(parts)
+
+
+@dataclass(frozen=True, eq=False)
+class SpliceSummary:
+    """A fitted splice's report, from :meth:`Splice.summary`.
+
+    ``pieces`` has one row per piece: its fit method, whether it converged, its rows,
+    censored rows, claims (the counts summed) and terms, "intercept only" for a piece
+    fitted without any. ``observed_share`` is the share of claims above the threshold
+    in the training rows, and ``fitted_share`` the mean of the fitted ``q`` over the
+    same rows, both count-weighted. ``tables`` holds each piece's own ``summary()``.
+    Printing it shows all of these.
+    """
+
+    family: str
+    threshold: float
+    method: Literal["split", "layer"]
+    observed_share: float
+    fitted_share: float
+    pieces: pd.DataFrame
+    tables: Mapping[str, Any]
+
+    def __str__(self) -> str:
+        source = "the exceedance model" if self.method == "split" else "the body, 1 - F_body(u)"
+        lines = [
+            f"{self.family} at threshold u = {self.threshold:,.6g}",
+            f"Share of claims above u: observed {self.observed_share:.4f}, "
+            f"fitted mean of q {self.fitted_share:.4f} (q from {source})",
+            "",
+            self.pieces.to_string(),
+        ]
+        for role, table in self.tables.items():
+            text = table.to_string() if isinstance(table, pd.DataFrame) else str(table)
+            lines += ["", f"{role}:", text]
+        return "\n".join(lines)
+
+    __repr__ = __str__
 
 
 class Splice:
@@ -724,7 +832,14 @@ class Splice:
         fitted = None
         if self._state.tag == "fitted":
             state = self._current()
-            fitted = (state.fit_method, state.body, state.tail, state.exceedance, state.lambdas)
+            fitted = (
+                state.fit_method,
+                state.body,
+                state.tail,
+                state.exceedance,
+                state.lambdas,
+                state.record,
+            )
         return _restore_splice, (
             _VERSION,
             (
@@ -824,10 +939,13 @@ class Splice:
 
         Takes the arguments of :meth:`fit`. ``reml_tol`` and ``max_reml_iter`` go to every
         piece's ``fit_reml``, which keeps its own default where they are ``None``.
-        ``lambdas`` is refused with any name: each piece's ``fit_reml`` reads a name only
-        as a starting strength, so none can hold some strengths fixed while choosing the
-        rest. Hold a term's strength on the term, with
-        ``lambda_policy=LambdaPolicy.fixed(value)``, or every strength with :meth:`fit`.
+        ``lambdas`` gives starting strengths under ``lambdas_``'s names, as
+        :meth:`SuperLSS.fit_reml` reads its ``lambdas``: the search still chooses every
+        strength, and any subset may be named. Body and tail names start that piece's
+        search; exceedance names start the exceedance model's, as
+        :meth:`SuperGLM.fit_reml`'s ``lambda2_init``. Hold a term's strength on the term,
+        with ``lambda_policy=LambdaPolicy.fixed(value)``, or every strength with
+        :meth:`fit`.
         """
         options = {
             name: value
@@ -870,15 +988,22 @@ class Splice:
     ) -> tuple[SuperGLM, dict[str, float]]:
         """Fit a copy of the exceedance template and read its smoothing strengths.
 
-        ``given`` names every strength or none, as for the body and the tail; it is
-        empty under ``fit_reml``, which refuses fixed strengths.
+        Under ``fit`` ``given`` holds every strength or none, as for the body and the
+        tail. Under ``fit_reml`` it starts the search, and any subset may be named.
         """
         assert self._config.exceedance is not None
         model = copy.deepcopy(self._config.exceedance)
-        if given:
+        start = {}
+        if given and fit_method == "fit":
             model.lambda2 = dict(given)
-        fit = getattr(model, fit_method)
-        fit(X, is_tail.astype(np.float64), weights, offset, **options)
+        elif given:
+            start = {"lambda2_init": dict(given)}
+        with warnings.catch_warnings():
+            # The splice refuses an unknown name itself, below.
+            warnings.filterwarnings("ignore", "lambda2_init names no smoothing parameter")
+            getattr(model, fit_method)(
+                X, is_tail.astype(np.float64), weights, offset, **options, **start
+            )
         components = _glm_components(model)
         known = {name for item in components for name in (item.name, item.group_name)}
         unknown = sorted(set(given) - known)
@@ -887,7 +1012,7 @@ class Splice:
             for item in components
             if item.name not in given and item.group_name not in given
         ]
-        if given and (unknown or missing):
+        if unknown or (given and missing and fit_method == "fit"):
             names = ", ".join(f"exceedance.{name}" for name in unknown or missing)
             problem = (
                 f"lambdas has exceedance names the exceedance model does not have: {names}"
@@ -912,14 +1037,6 @@ class Splice:
         config = self._config
         u = config.threshold
         parts = self._lambda_parts(lambdas)
-        given = [f"{piece}.{name}" for piece in _PIECES for name in parts[piece]]
-        if fit_method == "fit_reml" and given:
-            raise ValueError(
-                f"fit_reml cannot hold {', '.join(given)} fixed: each piece's fit_reml reads "
-                "lambdas only as starting strengths, so none can fix some strengths and choose "
-                "the rest. Fix a term's strength on the term with "
-                "lambda_policy=LambdaPolicy.fixed(value), or every strength with fit(lambdas=...)."
-            )
         frame = as_eager_frame(X)
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
             _aligned(frame, values, name)
@@ -966,10 +1083,11 @@ class Splice:
             offset = sum_offset_sources(shaped, positions)["exceedance"]
 
         exceedance, lambdas_ = None, {}
+        rows_X = X if len(positions) == len(frame) else frame.take_rows(positions)
         if config.method == "split":
             exceedance, fitted = self._fit_exceedance(
                 fit_method,
-                X if len(positions) == len(frame) else frame.take_rows(positions),
+                rows_X,
                 is_tail,
                 weights,
                 offset,
@@ -998,21 +1116,36 @@ class Splice:
                     raise restated from error
             return model
 
+        counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)
+        tail_rows = np.flatnonzero(is_tail)
         if config.method == "split":
-            rows = np.flatnonzero(~is_tail)
-            body = piece("body", config.body, rows, loss[rows], truncation=(None, u))
+            body_rows = np.flatnonzero(~is_tail)
+            body = piece("body", config.body, body_rows, loss[body_rows], truncation=(None, u))
+            body_censored = np.zeros(len(body_rows), dtype=bool)
+            assert exceedance is not None
+            q, _ = exceedance._predict_with_complement(rows_X, offset=offset)
         else:
-            rows = np.arange(len(loss))
-            body = piece("body", config.body, rows, np.minimum(loss, u), censored=is_tail | right)
-        rows = np.flatnonzero(is_tail)
-        tail = piece("tail", config.tail, rows, loss[rows] - u, censored=right[rows])
+            body_rows = np.arange(len(loss))
+            body_censored = is_tail | right
+            body = piece(
+                "body", config.body, body_rows, np.minimum(loss, u), censored=body_censored
+            )
+            # q is the body's own survival at u, read at its fitted parameters on these rows.
+            theta = body._require_fitted().fit_state.retained_rows.fitted_parameters
+            q = np.exp(body.family.log_window_probability(np.full(len(theta), u), np.inf, theta))
+        tail = piece("tail", config.tail, tail_rows, loss[tail_rows] - u, censored=right[tail_rows])
+        pieces = {"body": (body_rows, body_censored), "tail": (tail_rows, right[tail_rows])}
+        if exceedance is not None:
+            pieces["exceedance"] = (np.arange(len(loss)), np.zeros(len(loss), dtype=bool))
+        record = _Record.of(len(frame), positions, counts, pieces, is_tail, q)
         lambdas_ = {
             **{f"body.{k}": float(v) for k, v in body.smoothing_parameters_.items()},
             **{f"tail.{k}": float(v) for k, v in tail.smoothing_parameters_.items()},
             **lambdas_,
         }
         revisions = (_revision(body), _revision(tail), _revision(exceedance))
-        _advance(self, "fit", _Fitted(fit_method, body, tail, exceedance, revisions, lambdas_))
+        fitted_ = _Fitted(fit_method, body, tail, exceedance, revisions, lambdas_, record)
+        _advance(self, "fit", fitted_)
         return self
 
     def _current(self) -> _Fitted:
@@ -1288,6 +1421,73 @@ class Splice:
         warn_experimental("predict_mean_excess")
         v = finite_amounts(_row_values(X, v, "v"), "predict_mean_excess")
         return self._mean_excess(v, self._law(X, offsets))
+
+    def summary(self, *, X_train: FrameLike | None = None) -> SpliceSummary:
+        """Report the fit: a header for the whole splice, then each piece's own summary.
+
+        The header gives the threshold, the method and, for each piece, its fit method,
+        convergence, rows, censored rows, claims (the counts summed) and terms, with
+        "intercept only" for a piece fitted without any. Beside the share of claims above
+        the threshold in the training rows it sets the mean of the fitted ``q`` over the
+        same rows, both count-weighted. In the layer method ``q`` comes from the body, so
+        a gap between the two says the body's mass above the threshold is off.
+
+        Each piece's table is its own ``summary()``. The body's and the tail's read their
+        training rows; a splice restored by pickle or joblib carries none, so it needs
+        ``X_train=``, the frame the splice was fitted on.
+
+        Returns
+        -------
+        SpliceSummary
+            The header fields, the per-piece table ``pieces`` and the piece summaries
+            ``tables``; printing it shows all of them.
+        """
+        state = self._current()
+        record = state.record
+        frame = None if X_train is None else as_eager_frame(X_train)
+        if frame is not None and len(frame) != record.n_rows:
+            raise ValueError(
+                f"X_train has {len(frame)} rows, and the splice was fitted on {record.n_rows}. "
+                "Pass the frame the splice was fitted on."
+            )
+        if frame is None and state.body._training_frame is None:
+            raise RuntimeError(
+                "This splice carries no training rows, as a splice restored by pickle or "
+                "joblib never does. Pass X_train=, the frame the splice was fitted on."
+            )
+        models = {"body": state.body, "tail": state.tail, "exceedance": state.exceedance}
+        tables: dict[str, Any] = {
+            role: models[role].summary(
+                X_train=None if frame is None else frame.take_rows(record.piece_rows(role))
+            )
+            for role in ("body", "tail")
+        }
+        if state.exceedance is not None:
+            tables["exceedance"] = state.exceedance.summary()
+        pieces = pd.DataFrame(
+            [
+                {
+                    "fit": state.fit_method,
+                    "converged": _converged(models[role]),
+                    "rows": rows,
+                    "censored rows": censored,
+                    "claims": claims,
+                    "terms": _terms_text(models[role]),
+                }
+                for role, (rows, censored, claims) in record.counts.items()
+            ],
+            index=pd.Index(list(record.counts), name="piece"),
+        )
+        family = type(state.body.family).__name__
+        return SpliceSummary(
+            f"Splice({family}, {type(state.tail.family).__name__}, {self.method})",
+            self.threshold,
+            self.method,
+            record.observed_share,
+            record.fitted_share,
+            pieces,
+            tables,
+        )
 
     def distribution_curve(
         self,

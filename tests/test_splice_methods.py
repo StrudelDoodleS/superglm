@@ -26,7 +26,6 @@ from superglm import (
     GammaLS,
     GaussianLS,
     GeneralizedParetoLSS,
-    LambdaPolicy,
     LogNormalLS,
     Splice,
     SuperGLM,
@@ -44,6 +43,10 @@ PINS = json.loads(
     (Path(__file__).parent / "fixtures" / "split_splice_pins.json").read_text(encoding="utf-8")
 )
 FREQUENCY = {"weight_semantics": "frequency"}
+# Two REML searches from different starts, run to reml_tol=1e-8, stop near one
+# optimum: their answers agree to about 1e-5 relative here, and holding the starts
+# fixed instead moves them by far more than this.
+RTOL_REML = 1e-4
 
 
 def _book(n=3000, seed=20261201, low_limits=False):
@@ -561,9 +564,40 @@ def test_lambdas_reproduce_a_fit_and_unknown_names_are_refused(book):
         {k: v for k, v in chosen.items() if k != "tail.scale:power#wiggle"},
         "the tail fixed, and lambdas lacks tail.scale:power#wiggle.*or call fit_reml",
     )
-    with pytest.raises(ValueError, match="fit_reml cannot hold tail.scale:x#wiggle fixed"):
-        splice().fit_reml(X, y, censored=censored, lambdas={"tail.scale:x#wiggle": 1.0})
-    assert LambdaPolicy.fixed(1.0).mode == "fixed"  # the route the refusal names
+
+
+def test_fit_reml_reads_lambdas_as_starting_strengths(book):
+    """``fit_reml(lambdas=)`` starts each piece's search, as ``SuperLSS.fit_reml`` does.
+
+    Starts far from the optimum, on a subset of the names, end where a cold search
+    ends; a name of a parameter its piece lacks is refused rather than started
+    on another piece.
+    """
+    X, y, censored, u = book
+
+    def splice():
+        return Splice(LogNormalLS(), threshold=u, terms=[s("x", k=5), s("power", k=5)])
+
+    cold = _quiet(splice().fit_reml, X, y, censored=censored, reml_tol=1e-8)
+    starts = {
+        "body.mean:x#wiggle": 1.0,
+        "tail.scale:x#wiggle": 30.0 * cold.lambdas_["tail.scale:x#wiggle"],
+        "tail.scale:power#wiggle": 30.0 * cold.lambdas_["tail.scale:power#wiggle"],
+        "exceedance.power": 30.0 * cold.lambdas_["exceedance.power"],
+    }
+    warm = _quiet(splice().fit_reml, X, y, censored=censored, lambdas=starts, reml_tol=1e-8)
+    np.testing.assert_allclose(_answers(warm, u), _answers(cold, u), rtol=RTOL_REML)
+    assert warm.lambdas_.keys() == cold.lambdas_.keys()
+
+    for names, match in (
+        ({"tail.mean:x#wiggle": 1.0}, "tail names the tail does not have: tail.mean:x#wiggle"),
+        (
+            {"exceedance.bogus": 1.0},
+            "exceedance names the exceedance model does not have: exceedance.bogus",
+        ),
+    ):
+        with pytest.raises(ValueError, match=match):
+            _quiet(splice().fit_reml, X, y, censored=censored, lambdas=names)
 
 
 # --------------------------------------------------------------------------- #
@@ -751,6 +785,71 @@ def test_both_renderers_draw_a_layer_splice(layer, engine):
     else:
         Figure = pytest.importorskip("plotly.graph_objects").Figure
     assert isinstance(layer.plot_distribution(ROWS.iloc[[1]], engine=engine, n_points=20), Figure)
+
+
+# --------------------------------------------------------------------------- #
+# Row 20: summary()
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("which", ["layer", "split"])
+def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, which):
+    X, y, censored, u = book
+    splice = layer if which == "layer" else split
+    report = _quiet(splice.summary)
+    if which == "layer":
+        is_tail = (y > u) | (censored & (y >= u))
+        q = 1.0 - splice.body_.predict_cdf(X, u)
+        counts = {"body": (len(y), int(np.sum(is_tail | censored)))}
+        source = "q from the body, 1 - F_body(u)"
+    else:
+        is_tail = (y > u) | censored
+        q = splice.exceedance_.predict(X)
+        counts = {"body": (int(np.sum(~is_tail)), 0), "exceedance": (len(y), 0)}
+        source = "q from the exceedance model"
+    counts["tail"] = (int(np.sum(is_tail)), int(np.sum(censored[is_tail])))
+    assert report.threshold == u and report.method == which
+    assert report.family == f"Splice(LogNormalLS, GeneralizedParetoLSS, {which})"
+    assert report.observed_share == pytest.approx(np.mean(is_tail), rel=1e-12)
+    assert report.fitted_share == pytest.approx(np.mean(q), rel=1e-12)
+    for role, (rows, censored_rows) in counts.items():
+        assert report.pieces.loc[role, ["rows", "censored rows"]].tolist() == [rows, censored_rows]
+        assert report.pieces.loc[role, "claims"] == rows
+        assert report.pieces.loc[role, "fit"] == "fit" and report.pieces.loc[role, "converged"]
+    assert report.pieces.loc["body", "terms"] == "mean: x; scale: intercept only"
+    assert report.pieces.loc["tail", "terms"] == "scale: x; shape: intercept only"
+    pd.testing.assert_frame_equal(report.tables["body"], _quiet(splice.body_.summary))
+    pd.testing.assert_frame_equal(report.tables["tail"], _quiet(splice.tail_.summary))
+    if which == "split":
+        assert report.pieces.loc["exceedance", "terms"] == "x"
+        assert str(report.tables["exceedance"]) == str(splice.exceedance_.summary())
+    text = str(report)
+    assert f"Splice(LogNormalLS, GeneralizedParetoLSS, {which}) at threshold u = " in text
+    assert f"observed {np.mean(is_tail):.4f}, fitted mean of q {np.mean(q):.4f} ({source})" in text
+
+    restored = pickle.loads(pickle.dumps(splice))
+    with pytest.raises(RuntimeError, match="restored by pickle or joblib.*Pass X_train="):
+        restored.summary()
+    with pytest.raises(ValueError, match="X_train has 10 rows, and the splice was fitted on"):
+        restored.summary(X_train=X.iloc[:10])
+    again = _quiet(restored.summary, X_train=X)
+    pd.testing.assert_frame_equal(again.pieces, report.pieces)
+    for role, table in report.tables.items():
+        if isinstance(table, pd.DataFrame):
+            pd.testing.assert_frame_equal(again.tables[role], table)
+
+
+def test_summary_names_a_piece_fitted_with_intercepts_only(book):
+    """Overrides with no ``terms=`` leave the exceedance and the tail intercept-only."""
+    X, y, censored, u = book
+    body = LogNormalLS()
+    splice = _quiet(Splice(body, body.mean("x"), threshold=u).fit, X, y, censored=censored)
+    report = _quiet(splice.summary)
+    assert report.pieces["terms"].to_dict() == {
+        "body": "mean: x; scale: intercept only",
+        "tail": "intercept only",
+        "exceedance": "intercept only",
+    }
 
 
 # --------------------------------------------------------------------------- #
