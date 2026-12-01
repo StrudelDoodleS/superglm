@@ -508,6 +508,34 @@ def test_from_models_copies_and_matches_the_constructor(book):
     assert again.body_ is not body and body._model.fit_state.revision == 1
 
 
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+@pytest.mark.parametrize("terms", [[], [s("x", k=5)]], ids=["intercept", "smooth"])
+def test_an_exceedance_that_releases_its_fit_state_fits_and_stays_released(book, fit, terms):
+    """``retain_fit_state=False`` on the exceedance holds on its fitted copy, answers unchanged."""
+    X, y, censored, u = book
+
+    def splice(retain):
+        exceedance = SuperGLM(
+            family="binomial", terms=copy.deepcopy(terms), retain_fit_state=retain
+        )
+        built = Splice.from_models(
+            body=_lss(LogNormalLS(), "x"),
+            tail=_lss(GeneralizedParetoLSS(), "x"),
+            exceedance=exceedance,
+            threshold=u,
+        )
+        return _quiet(getattr(built, fit), X, y, censored=censored)
+
+    released, retained = splice(False), splice(True)
+    with pytest.raises(RuntimeError, match="retain_fit_state=False discarded the fitted design"):
+        released.exceedance_.design_summary()
+    np.testing.assert_array_equal(_answers(released, u), _answers(retained, u))
+    assert released.lambdas_ == retained.lambdas_
+    assert str(_quiet(released.summary).tables["exceedance"]) == str(
+        _quiet(retained.summary).tables["exceedance"]
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Row 13: fixed smoothing strengths under piece-qualified names
 # --------------------------------------------------------------------------- #

@@ -48,6 +48,7 @@ from superglm.distributional.row_law import (
 from superglm.distributional.weights import WeightContract, _weight_values
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
+from superglm.model.base import model_build_design_matrix
 from superglm.model.fit_state import fitted_lambda2
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
@@ -518,9 +519,27 @@ def _declarations(
     )
 
 
-def _glm_components(model: SuperGLM) -> list:
-    matrices = model._dm.group_matrices
-    return build_penalty_components(matrices, collect_reml_groups(model._groups, matrices))
+def _glm_components(model: SuperGLM, X: FrameLike, y: NDArray, weights: NDArray | None) -> list:
+    """The fitted exceedance model's penalty components.
+
+    A model fitted with ``retain_fit_state=False`` keeps no design: a REML fit keeps its
+    components, and a fixed fit's are read from the design an unfitted copy builds on
+    the same rows.
+    """
+    design = model
+    if model._dm is None:
+        kept = getattr(model, "_reml_penalties", None)
+        if kept is not None:
+            return list(kept)
+        design = model.clone_unfitted()
+        with warnings.catch_warnings():
+            # The fit has already warned about these rows.
+            warnings.simplefilter("ignore")
+            model_build_design_matrix(
+                design, X, y, np.ones(len(y)) if weights is None else weights, None
+            )
+    matrices = design._dm.group_matrices
+    return build_penalty_components(matrices, collect_reml_groups(design._groups, matrices))
 
 
 def _glm_lambdas(model: SuperGLM, components: list) -> dict[str, float]:
@@ -1001,10 +1020,9 @@ class Splice:
         with warnings.catch_warnings():
             # The splice refuses an unknown name itself, below.
             warnings.filterwarnings("ignore", "lambda2_init names no smoothing parameter")
-            getattr(model, fit_method)(
-                X, is_tail.astype(np.float64), weights, offset, **options, **start
-            )
-        components = _glm_components(model)
+            response = is_tail.astype(np.float64)
+            getattr(model, fit_method)(X, response, weights, offset, **options, **start)
+        components = _glm_components(model, X, response, weights)
         known = {name for item in components for name in (item.name, item.group_name)}
         unknown = sorted(set(given) - known)
         missing = [
