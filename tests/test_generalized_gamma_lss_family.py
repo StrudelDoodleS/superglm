@@ -341,6 +341,35 @@ def test_the_mean_form_quantile_toward_the_finite_mean_boundary(sigma):
 
 
 @pytest.mark.parametrize("sigma", _BOUNDARY_SCALES)
+@pytest.mark.parametrize("parametrisation", ["mean", "location"])
+def test_the_mean_excess_toward_the_finite_mean_boundary(parametrisation, sigma):
+    """``E[Y - v | Y > v] = E[Y] S*(v)/S(v) - v`` at ``Q w = 0``, read through the weighted
+    law's survival, and far in the tail at ``x = k (1 + sigma Q)/10``, read through the gamma
+    mean deficits at shapes ``k`` and ``k (1 + sigma Q)``.  ``S*`` is the size-biased law's
+    survival, in mpmath at 50 digits; ``j = 2..14`` as above."""
+    family = GeneralizedGammaLSS(parametrisation=parametrisation)
+    for j, q in near_boundary_shapes(sigma):
+        with mpmath.workdps(50):
+            log_c = mp_log_mean_loading(sigma, q)
+            if parametrisation == "mean":
+                first, mean = 1e3, mpmath.mpf(1e3)
+                mu = mpmath.log(mean) - log_c
+            else:
+                first, mu = 0.3, mpmath.mpf(0.3)
+                mean = mpmath.exp(mu + log_c)
+            gap = 1 + mpmath.mpf(sigma) * q
+            logs = [mu, mu + sigma * mpmath.log(gap / 10) / q]
+            amounts = [float(mpmath.exp(value)) for value in logs]
+            expected = []
+            for v in amounts:
+                _, survival, _, tilted_survival = mp_size_biased_tails(v, mu, sigma, q)
+                expected.append(float(mean * tilted_survival / survival - v))
+        got = family.mean_excess(np.array(amounts), np.tile([first, sigma, q], (2, 1)))
+        tolerance = _boundary_tolerance(q, max(abs(float(value)) for value in logs))
+        np.testing.assert_allclose(got, expected, rtol=tolerance, atol=0, err_msg=f"j = {j}")
+
+
+@pytest.mark.parametrize("sigma", _BOUNDARY_SCALES)
 def test_the_mean_form_log_likelihood_toward_the_finite_mean_boundary(sigma):
     """A fit's mean-form rows read ``mu = log m - log C`` from the compiled loading.  Their log
     density at ``Q w`` -1, 0 and 1, mean ``1e3``, against mpmath at 50 digits, with the

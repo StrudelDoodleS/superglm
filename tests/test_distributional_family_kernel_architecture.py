@@ -112,7 +112,9 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         },
         "lomax.py": {"kernels._declared", "kernels._declared_adapter", "kernels._common"},
         "_weighted.py": {"kernels.gamma"},
+        "_mean_excess.py": {"kernels._common"},
         "_body_functionals.py": {
+            "kernels._common",
             "kernels._gamma_windows",
             "kernels._gg_log_tail",
             "kernels._severity_primitives",

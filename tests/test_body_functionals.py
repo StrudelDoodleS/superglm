@@ -16,6 +16,11 @@ from superglm.distributional.kernels.generalized_gamma import (
     GeneralizedGammaDomainError,
     GeneralizedGammaMeanDomainError,
 )
+from tests._generalized_gamma_lss_oracles import (
+    mp_log_mean_loading,
+    mp_size_biased_tails,
+    near_boundary_shapes,
+)
 
 U = 100.0
 PINS = json.loads(
@@ -245,6 +250,36 @@ def test_generalized_gamma_partial_moment_equals_scipy_gengamma_quadrature(case)
         with mpmath.workdps(30):
             tolerance = _tolerance(expected, 1e-10, a, b, mu, sigma, q)
         assert got == pytest.approx(expected, rel=0, abs=tolerance), (a, b)
+
+
+@pytest.mark.parametrize("sigma", [0.05, 0.8, 4.0])
+def test_generalized_gamma_partial_moment_toward_the_finite_mean_boundary(sigma):
+    """``sigma |Q| = 1 - 10^-j``, ``j = 2..14``, mean ``1e3``: the log partial moment over
+    ``(0, b]`` and ``(b, c]``, with ``Q w`` 0 at ``b`` and -1 at ``c``.
+
+    The reference is the size-biased law's closed form (Stacy 1962) in mpmath at 50 digits:
+    the moment is ``m (F*(c) - F*(b))``.  The weighted law's gamma shape is
+    ``k (1 + sigma Q)``, and ``1 + fl(sigma Q)`` is 1% off at ``j = 14``.  The tolerance is
+    256 ``u`` times the magnitudes the answer is conditioned by: ``k``, the size of the
+    mean loading's terms, and ``|Q/sigma| |log y|``, which a location's rounding is scaled by.
+    """
+    family = GeneralizedGammaLSS()
+    mean = 1e3
+    for j, q in near_boundary_shapes(sigma):
+        with mpmath.workdps(50):
+            mu = mpmath.log(mean) - mp_log_mean_loading(sigma, q)
+            ends = [float(mpmath.exp(mu + sigma * t / mpmath.mpf(q))) for t in (0, -1)]
+            tilted = [mp_size_biased_tails(end, mu, sigma, q)[2] for end in ends]
+            expected = [
+                float(mpmath.log(mean * moment)) for moment in (tilted[0], tilted[1] - tilted[0])
+            ]
+        got = family.log_partial_moment(
+            np.array([0.0, ends[0]]), np.array(ends), np.tile([mean, sigma, q], (2, 1))
+        )
+        scale = 1.0 + 1.0 / q**2 + abs(q / sigma) * abs(math.log(ends[1]))
+        np.testing.assert_allclose(
+            got, expected, rtol=0, atol=256 * _UNIT_ROUNDOFF * scale, err_msg=f"j = {j}"
+        )
 
 
 def _log_cdf(y, mu, sigma, q):

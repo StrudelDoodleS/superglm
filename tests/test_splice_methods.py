@@ -38,6 +38,7 @@ from superglm import (
 from superglm.distributional.splice import MOVES, _advance
 from superglm.distributional.weights import LikelihoodWeightError
 from superglm.model import fit_method
+from tests._generalized_gamma_lss_oracles import mp_log_mean_loading, mp_size_biased_tails
 
 pytestmark = pytest.mark.filterwarnings("ignore::superglm.ExperimentalWarning")
 
@@ -509,6 +510,42 @@ def test_a_generalized_gamma_body_quantile_whose_gamma_root_is_below_float64_nor
         )
         expected = float(mpmath.exp(root))
     np.testing.assert_allclose(gg_split.predict_quantile(ROWS, p), expected, rtol=1e-10)
+
+
+def test_a_generalized_gamma_body_at_the_finite_mean_boundary_keeps_its_mean(gg_split, monkeypatch):
+    """Body ``(mean, scale, shape) = (1e14, 0.8, -1.2499999999999873)``, tail ``(10, 0.2)``,
+    ``q = 0.2``, at threshold 100, here in units of ``u/100``.
+
+    ``1 + scale shape`` is ``1.007e-14``.  The reference is the size-biased law's closed form
+    in mpmath at 50 digits: the body's mean below ``u`` is ``m F*(u)/F(u)``, which agrees
+    with mpmath quadrature of ``y f(y)`` to 15 digits.
+    """
+    u = gg_split.threshold
+    unit = u / 100.0
+    mean, sigma, shape, q = 1e14 * unit, 0.8, -1.2499999999999873, 0.2
+    monkeypatch.setattr(
+        gg_split.body_,
+        "predict_parameters",
+        lambda X, **kw: pd.DataFrame(np.tile([mean, sigma, shape], (len(X), 1))),
+    )
+    monkeypatch.setattr(
+        gg_split.tail_,
+        "predict_parameters",
+        lambda X, **kw: pd.DataFrame(np.tile([10.0 * unit, 0.2], (len(X), 1))),
+    )
+    monkeypatch.setattr(
+        gg_split.exceedance_,
+        "_predict_with_complement",
+        lambda X, **kw: (np.full(len(X), q), np.full(len(X), 1.0 - q)),
+    )
+    with mpmath.workdps(50):
+        mu = mpmath.log(mean) - mp_log_mean_loading(sigma, shape)
+        below, _, tilted_below, _ = mp_size_biased_tails(u, mu, sigma, shape)
+        layer = (1 - mpmath.mpf(q)) * mean * tilted_below / below + q * u
+        expected_layer = float(layer)
+        expected_mean = float(layer + q * 10.0 * unit / (1 - mpmath.mpf(0.2)))
+    np.testing.assert_allclose(gg_split.predict(ROWS), expected_mean, rtol=1e-12)
+    np.testing.assert_allclose(gg_split.predict_layer(ROWS, 0.0, u), expected_layer, rtol=1e-12)
 
 
 # --------------------------------------------------------------------------- #

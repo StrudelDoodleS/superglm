@@ -28,7 +28,7 @@ Building blocks:
 Both gamma fractions are swept backward from a zero tail at 32 levels, then at
 doubled depths until two successive values agree to ``4u``.
 
-Imports only numpy, scipy and the standard library.
+Imports only numpy, scipy, the standard library and the kernels' shared primitives.
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
 from scipy import special
+
+from superglm.distributional.kernels._common import one_plus_product
 
 Rows = NDArray[np.intp]
 Vector = NDArray[np.float64]
@@ -425,6 +427,12 @@ def generalized_gamma_mean_excess(
     amount, mu, sigma, q = v[rows], location[rows], scale[rows], shape[rows]
     k = 1.0 / (q * q)
     r = sigma / np.abs(q)
+    # k* = k (1 + sigma Q).  Toward sigma Q = -1, k* and its distance k* - x are read from
+    # the exact product: k - r and own - r would cancel to the rounding of k and r.  The body
+    # route's log S*(v) is O(k* (1 + |log x|)) there, which 1 + fl(sigma Q) moves by about
+    # u k (1 + |log x|), so the weighted law it reads keeps 1 + fl(sigma Q).
+    one = one_plus_product(sigma, q)
+    near = sigma * q <= -0.5
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         qw = q * ((np.log(amount) - mu) / sigma)
         x = k * np.exp(qw)
@@ -432,6 +440,8 @@ def generalized_gamma_mean_excess(
         own = np.sign(q) * k * np.expm1(qw)
         tilted_shape = k + np.sign(q) * r
         tilted = own - r
+        tilted_shape[near] = k[near] * one[near]
+        tilted[near] = tilted_shape[near] - x[near]
         # x = k e^(Q w) can pass the largest float only far beyond any claim (Q > 0)
         huge = (q > 0.0) & ~np.isfinite(x)
         upper = (q > 0.0) & ~huge & gamma_in_tail(tilted_shape, tilted)

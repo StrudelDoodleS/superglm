@@ -31,6 +31,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy import integrate, optimize, special
 
+from superglm.distributional.kernels._common import one_plus_product
 from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._severity_primitives import logratio
@@ -128,11 +129,17 @@ def generalized_gamma_log_partial_moment(
     """Generalised gamma with a finite mean: ``log E[Y]`` plus the weighted law's window.
 
     ``sigma log1p(sigma Q)/Q`` is written ``sigma^2 log1p(sigma Q)/(sigma Q)``, which is
-    ``sigma^2`` at ``Q = 0``.
+    ``sigma^2`` at ``Q = 0``.  Where ``sigma Q <= -1/2``, ``1 + sigma Q`` and its log are read
+    from ``one_plus_product``: toward the finite-mean boundary ``sigma Q = -1`` the rounding
+    of ``sigma Q`` alone would move them by up to ``u/(1 + sigma Q)`` relative.
     """
     sq = sigma * q
-    root = np.sqrt(1.0 + sq)
-    weighted = np.column_stack((mu + sigma * sigma * series_l1(sq), sigma / root, q / root))
+    one = one_plus_product(sigma, q)
+    shift = sigma * sigma * series_l1(sq)
+    near = sq <= -0.5
+    shift[near] = sigma[near] * np.log(one[near]) / q[near]
+    root = np.sqrt(one)
+    weighted = np.column_stack((mu + shift, sigma / root, q / root))
     return log_mean + location_window(np.asarray(a), np.asarray(b), weighted)
 
 
