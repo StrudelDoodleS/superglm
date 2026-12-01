@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import superglm.reml.direct as direct
+import superglm.reml.discrete as binned
+from superglm import Spline, SuperGLM
 from superglm.distributions import Gaussian
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.links import IdentityLink
@@ -104,6 +107,34 @@ def test_penalty_trial_refusal_backtracks_to_a_fully_evaluated_state(monkeypatch
         for lambdas, state, objective in evaluated
     )
     assert result.objective <= evaluated[0][2]
+
+
+def test_a_binned_trial_whose_penalty_geometry_is_refused_takes_a_shorter_step(monkeypatch):
+    """The binned search halves past a cached trial whose ``log|S|+`` is refused, as the exact one does.
+
+    Mutation: without the catch the refusal propagates and fails the fit.
+    """
+    real_objective = binned.reml_laml_objective
+    refused = []
+
+    def refuse_first_trial(*args, **kwargs):
+        # a candidate asks for the evaluation; a cached trial for the scalar
+        if not kwargs.get("return_evaluation") and not refused:
+            refused.append(dict(args[6]))
+            raise PenaltyNumericalError("first trial penalty geometry is unresolved")
+        return real_objective(*args, **kwargs)
+
+    monkeypatch.setattr(binned, "reml_laml_objective", refuse_first_trial)
+    rng = np.random.default_rng(0)
+    x = rng.uniform(size=400)
+    y = np.sin(6.0 * x) + rng.normal(0.0, 0.3, x.size)
+    model = SuperGLM(family="gaussian", features={"x": Spline(kind="cr", n_knots=8)}, discrete=True)
+    model.fit_reml(pd.DataFrame({"x": x}), y)
+    result = model._reml_result
+
+    assert refused
+    assert result.converged
+    assert refused[0] not in result.lambda_history
 
 
 @pytest.mark.parametrize("error_type", [PenaltyNumericalError, ValueError, np.linalg.LinAlgError])

@@ -356,6 +356,24 @@ class FamilyLinkPair:
             return None
         return lambda eta_unclipped, weights: bool(np.any(rows(eta_unclipped) & (weights > 0.0)))
 
+    @property
+    def predictor_violation(self) -> Callable[[NDArray, NDArray], bool] | None:
+        """The test that a linear predictor leaves the family's mean space or the link's own domain.
+
+        ``None`` when the pair declares neither (``mean_space_violation``,
+        ``link_domain_violation``). A positive-weight row outside either has no
+        likelihood, so the predictor is no state of the model and has no
+        objective: ``clip_mu`` would score it on clipped means.
+        """
+        tests = tuple(
+            test
+            for test in (self.mean_space_violation, self.link_domain_violation)
+            if test is not None
+        )
+        if not tests:
+            return None
+        return lambda eta_unclipped, weights: any(test(eta_unclipped, weights) for test in tests)
+
 
 def pair_of(distribution: Any, link: Any) -> FamilyLinkPair:
     """The pair of ``distribution`` and ``link``. Never raises, whatever the two are."""

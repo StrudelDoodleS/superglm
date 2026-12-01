@@ -222,6 +222,81 @@ def test_a_constraint_failure_on_the_boundary_keeps_its_own_stop(monkeypatch, st
     assert model.result.termination_reason == stop
 
 
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_reml_with_no_coefficients_inside_the_space_has_no_criterion(discrete):
+    """Offsets 1.1 apart on equal design rows leave no coefficients inside ``(0, 1)``.
+
+    The coefficient fit then returns a state outside the link's domain, where
+    the REML criterion does not exist, and both searches raise the typed error
+    a power search routes around. The binned search used to score that state
+    on clipped means and publish a finite objective.
+    """
+    from superglm.reml.observed_geometry import ObservedModeNotConvergedError
+
+    rng = np.random.default_rng(42)
+    x = np.repeat(np.linspace(0.0, 1.0, 50), 2)
+    offset = np.tile([0.0, 1.1], 50)
+    y = (rng.random(x.size) < np.clip(0.1 + 0.6 * x + offset, 0.05, 0.95)).astype(float)
+    model = SuperGLM(
+        family="binomial",
+        link="identity",
+        discrete=discrete,
+        features={"x": Spline(kind="cr", n_knots=6)},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        with pytest.raises(ObservedModeNotConvergedError):
+            model.fit_reml(pd.DataFrame({"x": x}), y, offset=offset)
+
+
+def test_binned_reml_moves_a_working_update_inside_the_space_unscored(monkeypatch):
+    """A binned working update outside ``(0, 1)`` is repeated from itself, never scored.
+
+    The offset ``1.01 x`` spans more than ``(0, 1)``, so no intercept-only
+    start is inside and the first working update ends outside; the spline's
+    linear part can cancel the offset, so a fit inside exists. Repeating the
+    update from that state, whose span now fits, moves it inside, and the
+    search converges without reading the criterion at any state outside the
+    space. Raising there, or scoring the state outside on clipped means, were
+    the alternatives.
+    """
+    import superglm.reml.discrete as discrete_reml
+    from superglm.solvers.mode_score import linear_predictor
+
+    rng = np.random.default_rng(0)
+    x = np.repeat(np.linspace(0.0, 1.0, 80), 2)
+    y = rng.binomial(1, 0.55 + 0.2 * (x - 0.5) + 0.035 * np.sin(6 * x)).astype(float)
+    offset = 1.01 * x
+    objective = discrete_reml.reml_laml_objective
+    scored_ranges: list[tuple[float, float]] = []
+
+    def spy(dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs):
+        scored = linear_predictor(dm, result, offset)[weights > 0.0]
+        scored_ranges.append((float(np.min(scored)), float(np.max(scored))))
+        return objective(
+            dm, distribution, link, groups, y, result, lambdas, weights, offset, **kwargs
+        )
+
+    monkeypatch.setattr(discrete_reml, "reml_laml_objective", spy)
+    model = SuperGLM(
+        family="binomial",
+        link="identity",
+        discrete=True,
+        features={"x": Spline(kind="cr", n_knots=6)},
+    )
+    with warnings.catch_warnings():
+        # the bootstrap and the first update warn that they end outside
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(pd.DataFrame({"x": x}), y, offset=offset)
+
+    assert model._reml_result.converged
+    assert model.result.converged
+    assert scored_ranges
+    assert all(0.0 < low and high < 1.0 for low, high in scored_ranges)
+    fitted = model.predict(pd.DataFrame({"x": x}), offset=offset)
+    assert np.all((0.0 < fitted) & (fitted < 1.0))
+
+
 def test_a_start_spanning_past_one_is_centred_inside_the_space():
     # The default start, the mean response 0.455 plus the offset, spans
     # (0.455, 1.255); aligning its smallest row with the mean leaves it there,

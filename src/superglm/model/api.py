@@ -805,9 +805,10 @@ class SuperGLM:
             ``reml_diagnostics()["n_reml_iter"]`` counts the exact loop and
             ``["n_presolve_iter"]`` the pre-solve.
         reml_tol : float, optional
-            Stopping tolerance for smoothing-parameter selection. Defaults to
-            ``1e-9`` (``1e-6`` for ``interaction_mode="fast_candidate"`` on
-            models with interactions, and for ``estimate_p`` search candidates;
+            Stopping tolerance for smoothing-parameter selection, a positive
+            number. Defaults to ``1e-9`` (``1e-6`` for
+            ``interaction_mode="fast_candidate"`` on models with
+            interactions, and for ``estimate_p`` search candidates;
             explicit values on the discrete path are floored at ``1e-12``). The
             optimizer stops when both the log-lambda gradient and objective
             change drop below ``reml_tol * (1 + |objective|)`` on active terms
