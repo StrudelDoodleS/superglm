@@ -90,6 +90,7 @@ class.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -370,47 +371,92 @@ def column_sums(
     return result
 
 
-# Each column's spread about a fixed anchor, in the design's
+# Each block's column spreads about a fixed anchor, in the design's
 # ``_structured_layout_cache`` (``column_spreads``).
 _SPREAD_KEY = "column_spreads"
 
 
-def column_spreads(dm: DesignMatrix, columns: NDArray) -> tuple[NDArray, NDArray, NDArray] | None:
-    """``(c, spread, extent)`` of ``columns``: ``c_j``, ``sum_r (x_rj - c_j)^2`` and ``max_r x_rj - min_r x_rj``.
+def _buffer_digest(matrix: Any, positive: NDArray) -> bytes:
+    """A digest of ``positive`` and of every array, dense or sparse, the block holds."""
+    digest = hashlib.blake2b(np.asarray(positive, dtype=bool), digest_size=16)
+    seen: set[int] = set()
+    names = [name for kind in type(matrix).__mro__ for name in getattr(kind, "__slots__", ())]
+    for name in (*names, *getattr(matrix, "__dict__", ())):
+        value = getattr(matrix, name, None)
+        held = (value.data, value.indices, value.indptr) if sparse.issparse(value) else (value,)
+        for array in held:
+            if not isinstance(array, np.ndarray) or array.dtype.hasobject or id(array) in seen:
+                continue
+            seen.add(id(array))
+            digest.update(f"{name}{array.dtype}{array.shape}".encode())
+            digest.update(array.T if array.flags.f_contiguous else np.ascontiguousarray(array))
+    return digest.digest()
 
-    Over every row, about the unweighted column mean ``c``, a fixed anchor.
-    Each column is formed once per design, the first time it is asked for, as
-    ``column_sums`` forms it: an ``fs`` block whole, in its one pass over the
-    rows, with ``extent`` left at 0 (not known).  ``None`` for a design
-    without a layout cache.  Owner, lifetime and invalidation as ``row_sets``:
-    it reads the design's entries alone.
+
+def column_spreads(
+    dm: DesignMatrix, columns: NDArray, positive: NDArray
+) -> tuple[NDArray, NDArray, NDArray] | None:
+    """``(c, spread, extent)`` of ``columns`` over the rows ``positive`` marks.
+
+    ``c_j`` is the column's unweighted mean over those rows, a fixed anchor,
+    ``spread`` is ``sum_o (x_oj - c_j)^2`` and ``extent`` is ``max_o x_oj -
+    min_o x_oj``; every other row is masked to an exact 0 before it is
+    squared, as in ``column_sums``.  A column is formed the first time it is
+    asked for, as ``column_sums`` forms it: an ``fs`` block whole, in its one
+    pass over the rows, with ``extent`` left at 0 (not known).  ``None`` for a
+    design without a layout cache.  Owner: the design.  Lifetime: the design
+    (the layout cache is not pickled).  Invalidation: a block's entries are
+    reused only while the digest of its arrays and of ``positive``
+    (``_buffer_digest``) is unchanged, since a block's operations read its
+    current buffers.
     """
     cache = getattr(dm, "_structured_layout_cache", None)
     if not isinstance(cache, dict):
         return None
-    if _SPREAD_KEY not in cache:
-        anchor = np.asarray(dm.rmatvec(np.ones(dm.n)), dtype=np.float64) / dm.n
-        cache[_SPREAD_KEY] = (anchor, np.full(dm.p, np.nan), np.zeros(dm.p))
-    anchor, spread, extent = cache[_SPREAD_KEY]
-    missing = columns[np.isnan(spread[columns])]
+    held = cache.setdefault(_SPREAD_KEY, {})
+    positive = np.asarray(positive, dtype=bool)
+    zero_rows = np.flatnonzero(~positive)
+    rows = np.asarray(positive, dtype=np.float64)
+    anchor, spread, extent = (np.empty(len(columns)) for _ in range(3))
     offset = 0
-    for matrix in dm.group_matrices:
+    for index, matrix in enumerate(dm.group_matrices):
         start, offset = offset, offset + matrix.shape[1]
-        local = missing[(missing >= start) & (missing < offset)]
-        if not local.size:
+        inside = np.flatnonzero((columns >= start) & (columns < offset))
+        if not inside.size:
             continue
-        if isinstance(matrix, FactorSmoothGroupMatrix) and matrix.factor_basis == "fs":
-            block, rows = np.arange(start, offset), np.zeros(dm.n)
-            spread[block] = column_sums(dm, block, anchor, (rows, rows, rows), np.ones(dm.n))[3]
-            continue
-        for column in local:
+        digest = _buffer_digest(matrix, positive)
+        if index not in held or held[index][0] != digest:
+            centre = np.asarray(matrix.rmatvec(rows), dtype=np.float64) / max(
+                1.0, float(rows.sum())
+            )
+            held[index] = (digest, centre, np.full(len(centre), np.nan), np.zeros(len(centre)))
+        _, centre, block_spread, block_extent = held[index]
+        local = columns[inside] - start
+        missing = local[np.isnan(block_spread[local])]
+        fs = isinstance(matrix, FactorSmoothGroupMatrix) and matrix.factor_basis == "fs"
+        if missing.size and fs:
+            block, full = np.arange(start, offset), np.zeros(dm.p)
+            full[block] = centre
+            zeros = np.zeros(dm.n)
+            block_spread[:] = column_sums(dm, block, full, (zeros, zeros, zeros), positive)[3]
+            missing = missing[:0]
+        for column in missing:
             unit = np.zeros(matrix.shape[1])
-            unit[column - start] = 1.0
+            unit[column] = 1.0
             values = np.asarray(matrix.matvec(unit), dtype=np.float64)
-            deviation = values - anchor[column]
-            spread[column] = float(deviation @ deviation)
-            extent[column] = float(np.max(values) - np.min(values))
-    return anchor[columns], spread[columns], extent[columns]
+            deviation = values - centre[column]
+            if zero_rows.size:
+                deviation[zero_rows] = 0.0
+                values = values[positive]
+            block_spread[column] = float(deviation @ deviation)
+            if values.size:
+                block_extent[column] = float(np.max(values) - np.min(values))
+        anchor[inside], spread[inside], extent[inside] = (
+            centre[local],
+            block_spread[local],
+            block_extent[local],
+        )
+    return anchor, spread, extent
 
 
 def _column_sum_screen(
@@ -431,14 +477,18 @@ def _column_sum_screen(
     then ``a = predictor``), and the columns ``penalized_mode_residual``'s weak
     test cannot mark.  ``None`` for a design without a layout cache.
     ``diagonal`` is ``S_jj``; ``unshifted`` marks the columns kept in the
-    weights' units (``column_shift`` 0).
+    weights' units (``column_shift`` 0).  A column is read only where the weak
+    screen's tests on the weights and its shift leave it open, and its bounds
+    are ``inf`` elsewhere.  No floating-point warning leaves the screen: an
+    overflow gives an infinite bound, which decides nothing.
 
     **The sums** (Cauchy-Schwarz, then Minkowski).  For a column ``x``, its
-    centre ``m``, any anchor ``c`` and the ``n`` rows ``column_sums`` reads,
+    centre ``m``, any anchor ``c`` and the rows ``o`` of positive prior
+    weight, the only rows ``column_sums`` reads (it masks the others to 0),
 
-        sum_r |x_r - m| a_r <= ||x - m|| ||a|| <= (||x - c|| + |c - m| sqrt(n)) ||a||,
+        sum_o |x_o - m| a_o <= ||x - m||_o ||a|| <= (||x - c||_o + |c - m| sqrt(n)) ||a||,
 
-    ``||x - c||^2`` the column's ``spread`` (``column_spreads``).  In float64,
+    ``||x - c||_o^2`` the column's ``spread`` (``column_spreads``).  In float64,
     ``column_sums``' sum is within ``gamma_{n+3}`` above the left side, the
     spread and ``||a||^2`` within ``gamma_{n+3}`` below their exact values
     (Higham 2002, Lemma 3.1), and gradual underflow adds at most ``(n + 2)
@@ -456,38 +506,42 @@ def _column_sum_screen(
     is past the underflow allowance (the 2 absorbs ``gamma_{n+3}`` on each
     side); below it the right side is under ``S_jj`` when ``S_jj > 2 (n + 2)
     2^-1074``.  A column without that penalty needs ``g M`` past the
-    allowance: every row of positive weight, and an extent ``e`` with ``g
-    e^2 >= 16 (n + 2) 2^-1074``, since some row lies ``e / 2`` from any
-    centre (its square normal for ``e >= 2^-508``).  Both need ``C`` and
-    ``M`` finite: ``2 L`` times the squared bound on ``||x - m||`` finite.
+    allowance: an extent ``e`` over ``o`` with ``g e^2 >= 16 (n + 2)
+    2^-1074``, since some row of ``o`` lies ``e / 2`` from any centre (its
+    square normal for ``e >= 2^-508``).  Both need ``C``, ``M`` and ``g M``
+    finite: ``2 max(L, 1)`` times the squared bound on ``||x - m||_o``
+    finite, since ``M`` is at most that square and ``C`` and ``g M`` at most
+    ``L`` times it.
     """
-    held = column_spreads(dm, columns)
-    if held is None:
-        return None
-    anchor, spread, extent = held
     n = dm.n
     underflow = (n + 2) * _SMALLEST_SUBNORMAL
     outward = 1.0 + _gamma_up(5 * n + 32)
-    with np.errstate(over="ignore", invalid="ignore"):
-        deviation = np.sqrt(spread + underflow) + np.abs(anchor - mean_x[columns]) * math.sqrt(n)
-        evaluation, represented = (
-            deviation * (outward * math.sqrt(float(rows @ rows) + underflow)) + 2.0 * underflow
-            for rows in (absolute, predictor)
-        )
-        largest = float(np.max(weights, initial=0.0))
-        least = float(np.min(weights[positive], initial=np.inf))
-        scaled = _gamma(int(np.count_nonzero(positive))) * largest
+    largest = float(np.max(weights, initial=0.0))
+    least = float(np.min(weights[positive], initial=np.inf))
+    scaled = _gamma(int(np.count_nonzero(positive))) * largest
+    evaluation, represented = np.full(len(columns), np.inf), np.full(len(columns), np.inf)
+    identified = unshifted & bool(scaled >= _TINY and least >= 2.0 * scaled)
+    candidates = np.flatnonzero(identified)
+    if not candidates.size:
+        return evaluation, represented, identified
+    with np.errstate(all="ignore"):
+        held = column_spreads(dm, columns[candidates], positive)
+        if held is None:
+            return None
+        anchor, spread, extent = held
+        centre = mean_x[columns[candidates]]
+        deviation = np.sqrt(spread + underflow) + np.abs(anchor - centre) * math.sqrt(n)
+        for bound, rows in ((evaluation, absolute), (represented, predictor)):
+            norm = outward * math.sqrt(float(rows @ rows) + underflow)
+            bound[candidates] = deviation * norm + 2.0 * underflow
+        penalty = diagonal[candidates]
         varies = (
-            (diagonal >= 0.0)
-            & bool(np.all(positive))
+            (penalty >= 0.0)
             & (extent >= 2.0**-508)
             & (scaled * extent * extent >= 16.0 * underflow)
         )
-        identified = (
-            unshifted
-            & bool(scaled >= _TINY and least >= 2.0 * scaled)
-            & np.isfinite(2.0 * largest * deviation * deviation)
-            & ((diagonal > 2.0 * underflow) | varies)
+        identified[candidates] = np.isfinite(2.0 * max(largest, 1.0) * deviation * deviation) & (
+            (penalty > 2.0 * underflow) | varies
         )
     return evaluation, represented, identified
 

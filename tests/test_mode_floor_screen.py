@@ -13,6 +13,15 @@ before.  Each test below fails under the named mutation (run by hand):
   never clears a weak column (mutations: the bound without its anchor term
   ``|c - m| sqrt(n)``; the bound halved; the weak screen without its
   weight-ratio test);
+- on extreme columns the bounds still hold, no floating-point warning
+  escapes, and the screen clears exactly the columns the exact weak test
+  leaves (mutations: the rounding inflation set to 1; no underflow allowance;
+  no finiteness guard, or the guard with the weight first; zero-weight rows
+  not masked);
+- an in-place update of a block's buffers reaches the bounds (mutation: a
+  digest that ignores the buffers);
+- a column the weight or shift tests leave weak-open is never read
+  (mutation: the spreads formed before those tests);
 - control: where the floor binds or a column is weak, the sums are formed and
   decide as before.
 """
@@ -30,7 +39,12 @@ import scipy.sparse as sp
 import superglm.solvers.mode_score as mode_score
 from superglm import Categorical, Numeric, Spline, SuperGLM
 from superglm._roundoff import gamma
-from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, FactorSmoothGroupMatrix
+from superglm.group_matrix import (
+    DenseGroupMatrix,
+    DesignMatrix,
+    FactorSmoothGroupMatrix,
+    SparseSSPGroupMatrix,
+)
 
 
 def _floor_sum_columns(monkeypatch) -> list[int]:
@@ -186,3 +200,80 @@ def test_an_open_floor_or_weak_test_forms_the_sums(monkeypatch):
             assert residual.floor_binding
         else:
             assert residual.weak[2]
+
+
+# Extreme one-column states: ``(x, w)``; the row magnitudes are ``|x - m|``.
+_EXTREMES = {
+    # Cauchy-Schwarz tight in exact arithmetic: only the rounding inflation
+    # keeps the bound above the formed sum
+    "tight": (np.array([1.0, -1.0] * 3), np.ones(6)),
+    # squared deviations underflow to 0: only the allowance covers the sum
+    "underflow": (np.array([1e-162, -1e-162]), np.ones(2)),
+    # zero-weight rows far out: masked before squaring, as the exact sums do
+    "zero_weight": (np.array([1.0, -1.0, 1.0, 1e308, -1e308]), np.array([1.0, 1.0, 1.0, 0.0, 0.0])),
+    # the unweighted mass overflows while the weighted curvature is finite,
+    # with weights far below 1 and of order 1: the exact test marks it weak
+    "mass_small": (
+        np.array([6e153, 6e153, -6e153, -6e153]),
+        np.array([9e-150, 9e-150, 1e-150, 1e-150]),
+    ),
+    "mass_unit": (np.array([6e153, 6e153, -6e153, -6e153]), np.array([0.9, 0.9, 0.1, 0.1])),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_EXTREMES))
+def test_the_screen_on_extreme_columns(case):
+    """Mutations: inflation 1 (red on ``tight``); no allowance (``underflow``); zero rows unmasked (``zero_weight``); no finiteness guard (both ``mass``); the guard with the weight first (``mass_small``)."""
+    x, w = _EXTREMES[case]
+    dm = DesignMatrix([DenseGroupMatrix(x)], n=x.size, p=1)
+    positive = w > 0.0
+    mean_x = np.array([float(x[positive] @ w[positive]) / float(np.sum(w))])
+    rows = (
+        np.where(positive, np.abs(x - mean_x[0]), 0.0) if case != "underflow" else np.full(2, 1e150)
+    )
+    penalty = np.zeros(1) if case in ("zero_weight", "mass_small", "mass_unit") else np.ones(1)
+    with warnings.catch_warnings(), np.errstate(all="raise"):
+        warnings.simplefilter("error")
+        evaluation, represented, identified = mode_score._column_sum_screen(
+            dm, np.arange(1), mean_x, rows, rows, w, positive, penalty, np.ones(1, dtype=bool)
+        )
+    with np.errstate(over="ignore"):
+        sums = mode_score.column_sums(dm, np.arange(1), mean_x, (rows, rows, w), positive)
+        weak = sums[2] + penalty <= gamma(int(np.count_nonzero(w))) * float(np.max(w)) * sums[3]
+    assert evaluation[0] >= sums[0, 0] and represented[0] >= sums[1, 0]
+    assert identified[0] == (not weak[0])
+
+
+def test_the_screen_reads_the_current_buffers():
+    """Mutation: a digest that ignores the block's arrays (red: the bound held from the first buffers)."""
+    x = np.array([1.0, -1.0, -1.0, 1.0])
+    matrix = SparseSSPGroupMatrix(sp.csr_matrix(1e-9 * x[:, None]), np.eye(1))
+    dm = DesignMatrix([matrix], n=x.size, p=1)
+    w, positive, rows = np.ones(4), np.ones(4, dtype=bool), np.ones(4)
+    arguments = (np.zeros(1), rows, rows, w, positive, np.zeros(1), np.ones(1, dtype=bool))
+    before = mode_score._column_sum_screen(dm, np.arange(1), *arguments)
+    matrix.B.data[:] = x
+    after = mode_score._column_sum_screen(dm, np.arange(1), *arguments)
+    sums = mode_score.column_sums(dm, np.arange(1), np.zeros(1), (rows, rows, w), positive)
+    assert before[0][0] < sums[0, 0] <= after[0][0]
+
+
+@pytest.mark.parametrize("open_by", ["shift", "weights"])
+def test_a_weak_open_column_is_never_read(monkeypatch, open_by):
+    """Mutation: the spreads formed before the weight and shift tests (red: one whole ``fs`` pass)."""
+    dm, w, positive, mean_x, _, _, row_score, eta_tilde = _state(0, "flat")
+    if open_by == "weights":
+        w = w.copy()
+        w[0] = 1e-20
+    passes = []
+    real = mode_score._factor_smooth_level_sums
+    monkeypatch.setattr(
+        mode_score, "_factor_smooth_level_sums", lambda *a: passes.append(1) or real(*a)
+    )
+    columns = np.arange(dm.p)
+    unshifted = np.full(dm.p, open_by != "shift")
+    absolute, predictor = np.abs(row_score), w * np.abs(eta_tilde)
+    evaluation, _, identified = mode_score._column_sum_screen(
+        dm, columns, mean_x, absolute, predictor, w, positive, np.ones(dm.p), unshifted
+    )
+    assert passes == [] and not np.any(identified) and np.all(np.isinf(evaluation))
