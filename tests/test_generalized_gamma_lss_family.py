@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pickle
 
+import mpmath
 import numpy as np
 import pandas as pd
 import pytest
@@ -19,7 +20,18 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.features import Numeric
+from tests._generalized_gamma_lss_oracles import (
+    mp_log_density,
+    mp_log_mean_loading,
+    mp_negative_shape_quantile,
+    mp_size_biased_tails,
+    near_boundary_shapes,
+)
 from tests.bound_predictor_fixtures import model_from_templates
+
+# Scales whose shapes run toward the finite-mean boundary sigma |Q| = 1 at |Q| near 20, 1.25
+# and 0.25.  0.8 sigma Q rounds; 4 sigma Q is exact, which leaves k + sigma/Q rounding alone.
+_BOUNDARY_SCALES = [0.05, 0.8, 4.0]
 
 
 def _weights(values, semantics):
@@ -288,6 +300,67 @@ def test_default_prediction_cdf_quantile_and_information_in_both_forms():
             theta_mean[:, 0], theta_mean[:, 1], theta_mean[:, 2], np.ones(3)
         ),
     )
+
+
+def _boundary_tolerance(q, log_y):
+    """256 ``u`` times the magnitudes near the boundary: ``k = Q^-2``, the size of the mean
+    loading's terms, and ``|log y|``, the size of the location."""
+    return 256 * 2.0**-53 * (1.0 + 1.0 / q**2 + abs(log_y))
+
+
+@pytest.mark.parametrize("sigma", _BOUNDARY_SCALES)
+def test_the_location_form_mean_toward_the_finite_mean_boundary(sigma):
+    """``E[Y] = e^mu C(sigma, Q)`` at ``sigma |Q| = 1 - 10^-j``, ``j = 2..14``, against
+    ``log C`` in mpmath at 50 digits.
+
+    ``log C`` holds ``log Gamma(k (1 + sigma Q))``, whose shape is 1% off at ``j = 14`` when
+    formed from ``1 + fl(sigma Q)`` or ``k + sigma/Q``.
+    """
+    family = GeneralizedGammaLSS(parametrisation="location")
+    for j, q in near_boundary_shapes(sigma):
+        with mpmath.workdps(50):
+            expected = float(mpmath.exp(mpmath.mpf(0.3) + mp_log_mean_loading(sigma, q)))
+        got = family.default_prediction(np.array([[0.3, sigma, q]]))[0]
+        tolerance = _boundary_tolerance(q, np.log(expected))
+        assert got == pytest.approx(expected, rel=tolerance, abs=0), j
+
+
+@pytest.mark.parametrize("sigma", _BOUNDARY_SCALES)
+def test_the_mean_form_quantile_toward_the_finite_mean_boundary(sigma):
+    """The mean form's location ``log m - log C``, read through its quantiles at 0.1, 0.5 and
+    0.9 at mean ``1e3``, against the root of the gamma tail in mpmath at 50 digits."""
+    family = GeneralizedGammaLSS()
+    p = np.array([0.1, 0.5, 0.9])
+    for j, q in near_boundary_shapes(sigma):
+        with mpmath.workdps(50):
+            mu = mpmath.log(1e3) - mp_log_mean_loading(sigma, q)
+            expected = [float(mp_negative_shape_quantile(level, mu, sigma, q)) for level in p]
+        got = family.quantile(p, np.tile([1e3, sigma, q], (3, 1)))
+        tolerance = _boundary_tolerance(q, float(mu))
+        np.testing.assert_allclose(got, expected, rtol=tolerance, atol=0, err_msg=f"j = {j}")
+
+
+@pytest.mark.parametrize("sigma", _BOUNDARY_SCALES)
+def test_the_mean_form_log_likelihood_toward_the_finite_mean_boundary(sigma):
+    """A fit's mean-form rows read ``mu = log m - log C`` from the compiled loading.  Their log
+    density at ``Q w`` -1, 0 and 1, mean ``1e3``, against mpmath at 50 digits, with the
+    carrier ``-log y - log(2 pi)/2`` the rows leave to their caller."""
+    family = GeneralizedGammaLSS()
+    for j, q in near_boundary_shapes(sigma):
+        with mpmath.workdps(50):
+            mu = mpmath.log(1e3) - mp_log_mean_loading(sigma, q)
+            y = np.array([float(mpmath.exp(mu + sigma * t / mpmath.mpf(q))) for t in (-1, 0, 1)])
+            carrier = [mpmath.log(value) + mpmath.log(2 * mpmath.pi) / 2 for value in y]
+            expected = [
+                float(mp_log_density(value, mu, sigma, q, dps=50) + offset)
+                for value, offset in zip(y, carrier, strict=True)
+            ]
+        plan = _bind(family, y, np.ones(3), "frequency")
+        got = family.evaluate_natural(
+            y, np.tile([1e3, sigma, q], (3, 1)), plan, derivative_order=0
+        ).optimizing_log_likelihood
+        tolerance = _boundary_tolerance(q, float(mu))
+        np.testing.assert_allclose(got, expected, rtol=0, atol=tolerance, err_msg=f"j = {j}")
 
 
 def test_refusal_precedes_geometry_initialization_and_evaluation():

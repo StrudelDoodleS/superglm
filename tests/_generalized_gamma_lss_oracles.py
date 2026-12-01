@@ -64,6 +64,56 @@ def mp_log_mean_loading(sigma, q, dps=60):
         return c * mp.log(q**2) + mp.loggamma(k + c) - mp.loggamma(k)
 
 
+def near_boundary_shapes(sigma):
+    """``(j, Q)`` with ``sigma |Q| = 1 - 10^-j``, ``Q < 0``, for ``j = 2..14``: toward the
+    finite-mean boundary, where ``1 + sigma Q`` falls to about ``1e-14``."""
+    return [(j, -(1.0 - 10.0**-j) / sigma) for j in range(2, 15)]
+
+
+def mp_size_biased_tails(y, mu, sigma, q, dps=50):
+    """``(F, S, F*, S*)`` at ``y``: the law's CDF and survival, and its size-biased law's.
+
+    With ``G`` gamma of shape ``k = q^-2``, ``Y = e^mu (q^2 G)^(sigma/q)`` and
+    ``x = k e^(q w)``, ``w = (log y - mu)/sigma``: ``Y <= y`` is ``G <= x`` for ``q > 0``
+    and ``G >= x`` for ``q < 0``.  The size-biased law ``y f(y)/E[Y]`` has ``G`` of shape
+    ``k + sigma/q`` (Stacy 1962), so all four are regularized incomplete gamma functions at
+    ``x``, each read on its own side.  ``q`` is nonzero; the caller works at ``dps`` digits.
+    """
+    import mpmath as mp
+
+    with mp.workdps(max(dps, mp.mp.dps)):
+        y, mu, sigma, q = (mp.mpf(a) for a in (y, mu, sigma, q))
+        k = 1 / q**2
+        x = k * mp.exp(q * (mp.log(y) - mu) / sigma)
+        shapes = (k, k + sigma / q)
+        lower = [mp.gammainc(a, 0, x, regularized=True) for a in shapes]
+        upper = [mp.gammainc(a, x, mp.inf, regularized=True) for a in shapes]
+        if q < 0:
+            lower, upper = upper, lower
+        return lower[0], upper[0], lower[1], upper[1]
+
+
+def mp_negative_shape_quantile(p, mu, sigma, q, dps=50):
+    """The ``p``-quantile of the law at ``q < 0``, from the root of ``Q(k, x) = p`` in ``log x``.
+
+    ``Q(k, x)`` falls from 1 to 0; the bracket runs from below the leading term of
+    ``P(k, x) = 1 - p`` (``x^k/Gamma(k + 1)``) to 50 standard deviations above ``k``.
+    """
+    import mpmath as mp
+
+    with mp.workdps(max(dps, mp.mp.dps)):
+        p, mu, sigma, q = (mp.mpf(a) for a in (p, mu, sigma, q))
+        k = 1 / q**2
+        low = (mp.log((1 - p) / 2) + mp.loggamma(k + 1)) / k - 1
+        high = mp.log(k + 50 * mp.sqrt(k) + 50)
+        root = mp.findroot(
+            lambda t: mp.gammainc(k, mp.exp(t), mp.inf, regularized=True) - p,
+            (low, high),
+            solver="illinois",
+        )
+        return mp.exp(mu + sigma * (root - mp.log(k)) / q)
+
+
 def mp_expected_shortfall(p, mu, sigma, q, dps=30):
     """``E[Y | Y > y_p]`` and its ratio to ``E[Y]``, by quadrature of the density.
 

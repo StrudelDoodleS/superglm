@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import math
 import warnings
+from fractions import Fraction
 
 import numpy as np
 import pytest
 from scipy import stats
 
+from superglm.distributional.kernels import _generalized_gamma_numba as compiled
 from superglm.distributional.kernels import generalized_gamma as gg
+from superglm.distributional.kernels._common import one_plus_product
 from tests._generalized_gamma_lss_oracles import (
     PACKED,
     complex_step_score,
@@ -18,6 +21,7 @@ from tests._generalized_gamma_lss_oracles import (
     mp_log_density,
     mp_log_mean_loading,
     mp_mean_expected_information,
+    near_boundary_shapes,
 )
 
 
@@ -860,3 +864,56 @@ def test_initialiser_warns_when_log_skewness_is_outside_the_family_and_shrinks_f
     )
     assert gg.mean_exists(theta[:1, 1], theta[:1, 2]).all()
     assert theta[0, 1] >= 0.01
+
+
+def test_one_plus_product_rounds_once_on_the_band():
+    """Where ``fl(a b)`` lies in ``[-1, -1/2]``, array and compiled ``1 + a b`` are the exact
+    rational ``1 + a b`` rounded once, with factors from ``1e-300`` to ``1e300`` and products
+    within ``1e-16`` of -1; elsewhere they are ``1 + fl(a b)`` to the bit."""
+    rng = np.random.default_rng(20261201)
+    n = 2000
+    a = 10.0 ** rng.uniform(-300.0, 300.0, n) * rng.uniform(1.0, 10.0, n)
+    target = -rng.uniform(0.5, 1.0, n)
+    target[: n // 4] = -(1.0 - 10.0 ** -rng.uniform(1.0, 16.0, n // 4))
+    target[-n // 4 :] = rng.uniform(-0.5, 3.0, n // 4)
+    b = target / a
+    product = a * b
+    band = (product >= -1.0) & (product <= -0.5)
+    assert 0.6 < np.mean(band) < 0.8
+    exact = np.array([float(1 + Fraction(x) * Fraction(y)) for x, y in zip(a, b, strict=True)])
+    array = one_plus_product(a, b)
+    rows = np.array([compiled._one_plus_product(x, y) for x, y in zip(a, b, strict=True)])
+    for got in (array, rows):
+        assert np.array_equal(got[band], exact[band])
+        assert np.array_equal(got[~band], 1.0 + product[~band])
+
+
+_LOADING_ORDERS = [(1, 0), (0, 1), (2, 0), (1, 1), (0, 2), (3, 0), (2, 1), (1, 2), (0, 3)]
+
+
+@pytest.mark.parametrize("sigma", [0.05, 0.8, 4.0])
+def test_mean_loading_derivatives_toward_the_finite_mean_boundary(sigma):
+    """``log C``'s derivatives of orders one to three in ``(sigma, Q)``, array and compiled, at
+    ``sigma |Q| = 1 - 10^-j`` for ``j`` 6, 10 and 14, against mpmath's at 120 digits.
+
+    They hold ``1/(1 + sigma Q)`` and the Stirling remainder's derivatives at
+    ``x = k (1 + sigma Q)``, each 1% off at ``j = 14`` when ``1 + sigma Q`` is formed from
+    ``1 + fl(sigma Q)`` or ``x`` from ``k + sigma/Q``.  Orders four are not checked: their
+    generated direct route cancels near ``x = 0`` whatever the tilt.
+    """
+    mp = pytest.importorskip("mpmath")
+    for j, q in near_boundary_shapes(sigma)[4::4]:
+        pair = np.array([sigma]), np.array([q])
+        array = [
+            v[0] for v in (*gg.log_mean_loading(*pair)[1:], *gg._log_mean_loading_third(*pair))
+        ]
+        k, s0k, s1k, s2k = compiled._shape_terms(q)[:4]
+        rows = compiled._log_mean_loading(sigma, q, k, s0k, s1k, s2k)[1:]
+        with mp.workdps(120):
+            point = (mp.mpf(sigma), mp.mpf(q))
+            expected = [
+                float(mp.diff(lambda a, b: mp_log_mean_loading(a, b, dps=120), point, order))
+                for order in _LOADING_ORDERS
+            ]
+        np.testing.assert_allclose(array, expected, rtol=1e-12, atol=0, err_msg=f"j = {j}")
+        np.testing.assert_allclose(rows, expected[:5], rtol=1e-12, atol=0, err_msg=f"j = {j}")

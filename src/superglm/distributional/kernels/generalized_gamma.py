@@ -27,6 +27,7 @@ import superglm.distributional.kernels._generalized_gamma_numba as _compiled
 from superglm._roundoff import EPS as _EPS
 from superglm.distributional.kernels._common import (
     UnrepresentableLawError,
+    one_plus_product,
     pooled_rows,
     readonly,
     readonly_bool,
@@ -882,7 +883,15 @@ def _log_mean_loading_and_stirling(
     safe = np.where(zero, 1.0, q)
     v = sigma_values * q
     k = 1.0 / (safe * safe)
-    x = np.where(zero, 1.0, k + sigma_values / safe)
+    # Toward sigma Q = -1, 1 + sigma Q and the weighted law's gamma shape x = k (1 + sigma Q)
+    # keep their digits only from the exact product; k + sigma/Q would cancel to the rounding
+    # of its terms.  The series of v below keep log1p(v): beside the 1/(1 + v) terms their
+    # error is O(sigma^2 u) relative.
+    one_v = one_plus_product(sigma_values, q)
+    near = v <= -0.5
+    x = np.where(zero, 1.0, np.where(near, k * one_v, k + sigma_values / safe))
+    log_one_v = np.log1p(v)
+    log_one_v[near] = np.log(one_v[near])
     s0k_all, s1k_all, s2k_all = _stirling_triplet(k)
     s0k = np.where(zero, 0.0, s0k_all)
     s1k = np.where(zero, 0.0, s1k_all)
@@ -892,14 +901,13 @@ def _log_mean_loading_and_stirling(
     s2x = np.where(zero, 0.0, stirling_remainder_d2(x))
     d_s1 = s1x - s1k
     sig2 = sigma_values * sigma_values
-    one_v = 1.0 + v
     half_v = 1.0 + 0.5 * v
     q2 = safe * safe
     inv_q = np.where(zero, 0.0, 1.0 / safe)
     inv_q2 = inv_q * inv_q
     inv_q3 = inv_q2 * inv_q
     l1 = series_l1(v)
-    logc = sig2 * (series_l2(v) + l1) - 0.5 * np.log1p(v) + s0x - s0k
+    logc = sig2 * (series_l2(v) + l1) - 0.5 * log_one_v + s0x - s0k
     c_s = sigma_values * l1 - q / (2.0 * one_v) + s1x * inv_q
     c_q = (
         2.0 * sig2 * sigma_values * series_m3(v)
@@ -1175,7 +1183,7 @@ def _log_mean_loading_third(
     kernel's own ``C_QQ``.
     """
     v = sigma * q
-    one = 1.0 + v
+    one = one_plus_product(sigma, q)
     _, phi2, phi3 = _phi_derivatives(v)
     b2 = 0.5 / (one * one)
     b3 = -1.0 / (one * one * one)
