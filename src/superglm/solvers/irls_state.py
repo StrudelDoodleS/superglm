@@ -606,6 +606,33 @@ def _irls_trial_is_unsafe(
     return bool(candidate_merit > committed_merit + roundoff)
 
 
+def _merit_lower(
+    candidate: _IRLSState,
+    base: _IRLSState,
+    merit_delta: MeritDelta | None,
+    merit_scale: float,
+    merit_roundoff: MeritRoundoff | None,
+) -> bool:
+    """Whether ``candidate``'s merit is below ``base``'s by more than the comparison's rounding.
+
+    The rounding is the safety test's (``_irls_trial_is_unsafe``): a
+    difference inside it is no evidence for either state.
+    """
+    candidate_merit, base_merit = _state_merit(candidate), _state_merit(base)
+    if merit_roundoff is not None:
+        roundoff = float(merit_roundoff(candidate, base))
+    else:
+        roundoff = (
+            64.0 * np.finfo(float).eps * max(merit_scale, abs(candidate_merit), abs(base_merit))
+        )
+    delta = (
+        float(merit_delta(candidate, base))
+        if merit_delta is not None
+        else candidate_merit - base_merit
+    )
+    return bool(np.isfinite(delta) and np.isfinite(roundoff) and delta < -roundoff)
+
+
 def _mean_space_halving_budget(
     *,
     committed: _IRLSState,
@@ -744,8 +771,9 @@ def _select_irls_trial(
     fewer evaluations.  ``trials_attempted`` counts the states evaluated.
 
     ``first_alpha`` below 1 is a damped Newton step's fraction
-    (``FamilyLinkPair.newton_self_concordance``): the full step and the damped
-    one are both tried and the safe one with the lower merit is kept, and the
+    (``FamilyLinkPair.newton_self_concordance``): the damped step is kept
+    where the full one is unsafe or its merit is lower by more than the
+    comparison's rounding (``_merit_lower``), else the full step, and the
     halvings descend from the damped one.
     """
     if max_halving < 1:
@@ -766,11 +794,7 @@ def _select_irls_trial(
             damped, committed, invalid_state, merit_delta, merit_scale, merit_roundoff
         ) and (
             not full_safe
-            or (
-                merit_delta(damped, proposal) < 0.0
-                if merit_delta is not None
-                else _state_merit(damped) < _state_merit(proposal)
-            )
+            or _merit_lower(damped, proposal, merit_delta, merit_scale, merit_roundoff)
         ):
             return _IRLSStepDecision(first_alpha, 0, False, trials_attempted=2)
     if full_safe:
