@@ -563,6 +563,33 @@ def test_binned_reml_pays_one_full_fit_where_full_fits_gain_nothing() -> None:
     assert model._reml_profile["reml_n_refused_trial_full_fits"] == 1
 
 
+def test_a_full_fit_trial_the_structured_factor_refuses_is_a_refused_trial(monkeypatch) -> None:
+    """A full-fit trial the structured factor refuses has no objective, as an exact trial has none.
+
+    The search goes on without it rather than abort; the refusal is injected
+    into the binned search's full-fit trials only.
+    """
+    import superglm.reml.discrete as discrete_reml
+    from superglm import StructuredSolverError
+
+    fit = discrete_reml.fit_irls_direct
+
+    def refuse_full_fit_trials(**kwargs):
+        if (kwargs.get("debug_context") or {}).get("phase") == "line_search_full_fit":
+            raise StructuredSolverError("the structured factor refuses this trial")
+        return fit(**kwargs)
+
+    monkeypatch.setattr(discrete_reml, "fit_irls_direct", refuse_full_fit_trials)
+    frame, y = _near_wall_book(5, 1000, 50)
+    model = _near_wall_model(8, discrete=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+
+    assert model._reml_profile["reml_n_refused_trial_full_fits"] == 1
+    assert model._reml_profile["reml_n_refused_structured_trials"] == 1
+
+
 def _ceiling_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Sol on #461: five grouped binomial rows with an interior mode at a moderate penalty.
 

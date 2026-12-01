@@ -1151,11 +1151,20 @@ def optimize_discrete_reml_cached_w(
         return result, inverse, xtwx
 
     def full_trial_objective(trial_lambdas: dict[str, float], S_trial, iteration: int):
-        """A trial's criterion on a cold full fit: ``(result, objective)``, or ``None`` with no mode."""
+        """A trial's criterion on a cold full fit: ``(result, objective)``, or ``None`` with no mode.
+
+        A fit the structured factor refuses has no objective either, as an
+        exact trial has none; no other solver is tried.
+        """
+        nonlocal _n_refused_structured_trials
         trial_cache: dict | None = {} if identified and not use_structured else None
-        result, inverse, xtwx = cold_fit(
-            trial_lambdas, iteration, "line_search_full_fit", S_trial, trial_cache
-        )
+        try:
+            result, inverse, xtwx = cold_fit(
+                trial_lambdas, iteration, "line_search_full_fit", S_trial, trial_cache
+            )
+        except StructuredSolverError:
+            _n_refused_structured_trials += 1
+            return None
         if not result.converged:
             return None
         dense = dense_hessian(trial_cache)
@@ -1187,6 +1196,9 @@ def optimize_discrete_reml_cached_w(
                 weight_semantics=weight_semantics,
             )
         except PenaltyNumericalError:
+            return None
+        except StructuredSolverError:
+            _n_refused_structured_trials += 1
             return None
         return result, float(value)
 
