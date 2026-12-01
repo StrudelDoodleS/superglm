@@ -573,8 +573,10 @@ def test_binned_reml_near_an_interior_mode_keeps_its_working_stop(monkeypatch) -
 
     Each binned candidate is one working update, whose stop says only that
     the working model settled; only the full fit that scores a refused step
-    carries the wall check. No state outside the mean space is scored on
-    the way.
+    carries the wall check. Checking the one-step updates too refuses their
+    stops while scoring creeps towards the mode, and this search then needs
+    26 outer iterations instead of 16. No state outside the mean space is
+    scored on the way.
     """
     import superglm.reml.discrete as discrete_reml
     from superglm.solvers.mode_score import linear_predictor
@@ -594,7 +596,7 @@ def test_binned_reml_near_an_interior_mode_keeps_its_working_stop(monkeypatch) -
     model = _near_wall_model(10, discrete=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
-        model.fit_reml(frame, y, max_reml_iter=30)
+        model.fit_reml(frame, y)
 
     assert model._reml_result.converged
     assert max(largest_scored_eta) < 0.0
