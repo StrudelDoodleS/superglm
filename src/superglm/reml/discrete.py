@@ -1192,6 +1192,8 @@ def optimize_discrete_reml_cached_w(
 
     # === POI loop: one PIRLS step + one Newton lambda step ===
     n_mean_space_restorations = 0
+    # whether a dead line search still scores its largest refused step on a full fit
+    refused_step_full_fits = True
     prev_obj = np.inf
     current_roundoff = None
     stop_evidence = None
@@ -2020,13 +2022,16 @@ def optimize_discrete_reml_cached_w(
             step *= 0.5
             halving_count += 1
 
-        if not accepted and first_refused is not None:
+        if not accepted and first_refused is not None and refused_step_full_fits:
             # A line search that accepted no cached trial scores its largest
             # domain-refused step on a full fit, as every exact trial is
             # (outer iteration; Wood 2008, JRSS-B 70(3)): the working model's
             # solution left the domain there, the criterion's own mode need
             # not. The fit starts cold, since the candidate may hold rows at
-            # the boundary; one with no converged mode stays refused.
+            # the boundary; one with no converged mode stays refused. The
+            # first full fit that is not accepted ends these fits for the rest
+            # of the search, so a search that gains nothing from them pays one.
+            refused_step_full_fits = False
             full_step, rho_full, full_lambdas, S_full = first_refused
             _n_refused_trial_full_fits += 1
             full_trial = full_trial_objective(full_lambdas, S_full, poi_iter + 1)
@@ -2040,6 +2045,7 @@ def optimize_discrete_reml_cached_w(
                     if not off_newton_d and full_step == 1.0:
                         previous_idx = active_idx_d.copy()
                     step, rho, carried, accepted = full_step, rho_full, full_result, True
+                    refused_step_full_fits = True
                     warm_beta = full_result.beta.copy()
                     warm_intercept = float(full_result.intercept)
                     warm_centred = centred_warm_start(full_result)

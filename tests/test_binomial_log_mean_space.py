@@ -547,6 +547,22 @@ def test_binned_reml_scores_no_state_where_the_cap_holds_a_row(monkeypatch) -> N
     assert max(largest_scored_eta) < math.log1p(-1e-7)
 
 
+def test_binned_reml_pays_one_full_fit_where_full_fits_gain_nothing() -> None:
+    """A binned search stops scoring refused steps on full fits after one is not taken.
+
+    Here every dead line search's largest refused step has its maximum on the
+    wall, so no full fit is ever taken; without the stop the search paid one
+    cold fit per outer iteration, 16 in all, for the same end.
+    """
+    frame, y = _near_wall_book(5, 1000, 50)
+    model = _near_wall_model(8, discrete=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(frame, y)
+
+    assert model._reml_profile["reml_n_refused_trial_full_fits"] == 1
+
+
 def _ceiling_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Sol on #461: five grouped binomial rows with an interior mode at a moderate penalty.
 
