@@ -52,6 +52,7 @@ from superglm.model.reml_execute import (
 )
 from superglm.model.reml_finalize import (
     _build_reml_reporting_support_state,
+    disclose_held_weak_identification,
     finalize_reml_fit,
 )
 from superglm.model.reml_ops import model_optimize_direct_reml
@@ -794,6 +795,7 @@ def _clear_fit_inference_caches(model) -> None:
     model.__dict__.pop("_fit_active_info", None)
     model.__dict__.pop("_fit_inference_info", None)
     model.__dict__.pop("_group_edf", None)
+    model.__dict__.pop("_held_weak_identification", None)
     model._solver_result = None
     model._linear_system_state = None
     model._reporting_support_state = None
@@ -2208,6 +2210,7 @@ def fit_reml(
             refit_kwargs=attempt_kwargs,
         )
         _install_deferred_rank_info(workspace.model)
+        disclose_held_weak_identification(workspace.model)
         # The pre-solve flag belongs to the alternation, not the public model.
         workspace.model.__dict__.pop("_nb_theta_search", None)
         if not durable_retain:

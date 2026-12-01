@@ -216,9 +216,15 @@ def diagnostics(model) -> dict[str, Any]:
     res = model.result
     group_edf = model._group_edf
     reml_lam = getattr(model, "_reml_lambdas", None)
-    # design §3.9: the slopes a REML fit flagged weakly identified and kept
+    # design §3.9: the slopes a REML fit flagged weakly identified and kept, with those a
+    # kept border direction near its rank cut touches
     reml_profile = getattr(model, "_reml_profile", None) or {}
-    weak_indices = tuple(reml_profile.get("reml_weakly_identified", ()) or ())
+    weak_indices = sorted(
+        {
+            *(reml_profile.get("reml_weakly_identified", ()) or ()),
+            *(reml_profile.get("reml_near_cut_slopes", ()) or ()),
+        }
+    )
     penalty = fitted_penalty(model)
     lambda2 = fitted_lambda2(model)
     selected_names = selected_group_name_set(res, model._groups, penalty=penalty)

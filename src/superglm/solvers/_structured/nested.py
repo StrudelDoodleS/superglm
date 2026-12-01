@@ -2618,6 +2618,16 @@ class NestedSchurFactor:
             self._scaled_eigenvalues_cache = np.linalg.eigvalsh(self._scaled_matrix)
         return self._scaled_eigenvalues_cache
 
+    @property
+    def near_cut_coefficients(self) -> tuple[int, ...]:
+        """The border coefficients a kept direction near the rank cut touches (augmented indices).
+
+        ``BorderFactor.near_cut_columns`` mapped as ``weakly_identified_coefficients`` maps a
+        truncated direction's columns; disclosed only, never excluded from anything.
+        """
+        columns = self._border.near_cut_columns
+        return tuple(sorted({int(self.small_indices[column + 1]) for column in columns}))
+
 
 class ProfiledNestedSchurFactor(_ProfiledInterceptFactor):
     """Slope inverse of a nested fit with the intercept profiled out (§3.6, §6).
@@ -2714,6 +2724,11 @@ class ProfiledNestedSchurFactor(_ProfiledInterceptFactor):
         # (H_aug^+ H_aug e0 = e0), so the diagonal does not depend on the centre.
         self._retained_about_mean = augmented_factor._retained_own
         self._state_format = _NESTED_STATE_FORMAT
+
+    @property
+    def near_cut_slopes(self) -> tuple[int, ...]:
+        """``augmented_factor.near_cut_coefficients`` in slope coordinates."""
+        return tuple(i - 1 for i in self.augmented_factor.near_cut_coefficients if i > 0)
 
     def __getstate__(self) -> dict:
         return _pending_nested_state(self)

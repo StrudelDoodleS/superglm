@@ -53,6 +53,10 @@ from superglm.solvers._structured.retired import module_getattr
 from superglm.solvers._structured.selection import _parent_codes
 from superglm.types import GroupSlice
 
+# The nested row pass's chunk length: its default, and the length its rounding bound
+# charges for any shorter chunk (``_nested_pass``).
+NOMINAL_CHUNK = 8192
+
 
 @dataclass(frozen=True)
 class FactorSmoothMomentSystem:
@@ -195,7 +199,7 @@ def nested_prior_statistics(
     layout: NestedStructuredLayout,
     prior_weights: NDArray | None,
     *,
-    chunk_size: int = 8192,
+    chunk_size: int = NOMINAL_CHUNK,
 ) -> tuple[NDArray, BorderGenerators | None]:
     """The border centre ``c0`` and the structural null generators for these prior weights.
 
@@ -781,7 +785,7 @@ def _nested_pass(
     weights: NDArray,
     *,
     mean: NDArray | None = None,
-    chunk_size: int = 8192,
+    chunk_size: int = NOMINAL_CHUNK,
     prior_weights: NDArray | None = None,
     center: NDArray | None = None,
     rhs: NDArray | None = None,
@@ -796,8 +800,8 @@ def _nested_pass(
     ``sum_r weights_r (x_r - c)``, and with ``rhs`` also ``sum_r rhs_r (x_r - c)``, on the dense
     border columns. The bound's inputs: ``error_mass`` per leaf,
     ``gamma_weight = (n_leaf + 16) eps`` for the leaf sums (16 roundings form one weight) and
-    ``gamma_scatter = (n_chunk + 21) eps`` for the within ``syrk`` (Higham 2002, Lemma 3.1 and
-    eq. 3.4).
+    ``gamma_scatter = (min(n, max(n_chunk, NOMINAL_CHUNK)) + 21) eps`` for the within ``syrk``
+    (Higham 2002, Lemma 3.1 and eq. 3.4).
     """
     leaf = group_matrices[layout.leaf_group_index]
     if not isinstance(leaf, RandomEffectGroupMatrix):
@@ -842,7 +846,9 @@ def _nested_pass(
         indicator=layout.indicator_columns,
         generators=generators,
         error_mass=error_mass,
-        rounding=((largest_leaf + 16) * eps, (min(n, chunk_size) + 21) * eps),
+        # The bound charges the nominal chunk, so the rank cut is a function of the data
+        # alone; a longer chunk is charged its own length, so the bound stays valid.
+        rounding=((largest_leaf + 16) * eps, (min(n, max(chunk_size, NOMINAL_CHUNK)) + 21) * eps),
         indicator_pattern=layout.indicator_pattern,
     )
     return statistics, rhs_dense, weight_dense

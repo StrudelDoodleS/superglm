@@ -202,6 +202,20 @@ little or no weight, few rows, or little information.
   data or weight. If those coefficients do not matter to you, you can leave
   them.
 
+The warning also covers two columns that repeat one another apart from tiny
+differences, such as a numeric column that equals one level of a factor to
+within 1e-8. The fit then either drops the repeat, which is shown with no
+standard error, or keeps it with a very large standard error. The data decide
+which, whatever size of row chunk the fit adds its sums in, up to the default
+of 8,192 rows. A longer chunk is charged for its own length, so it can only
+make the fit drop the repeat sooner. The warning names the same coefficients
+either way. One limit remains. When the repeat sits right at the threshold between the two, within
+about 0.05% of it, or within 1% when a smoothing parameter is estimated or
+the family is Poisson, re-sorting the rows can switch the fit from one to the
+other. The predictions barely move when that happens: in our tests they
+differed by less than 2e-6. Drop one of the two columns and the choice, and
+the warning, go away.
+
 ## Structured credibility terms
 
 `RandomEffect` and `FactorSmooth` are REML-only terms. With

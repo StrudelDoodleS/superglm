@@ -466,13 +466,14 @@ def _disclose_weak_identification(
 ) -> None:
     """Publish every weakly identified slope of a finished REML fit.
 
-    Once per fit, for every family and backend: the final-mode test from its
-    Fisher rows (``reml.identified.final_mode_weak_slopes``; ``at_mode``, not
-    for a QP-certified refit), the slopes the Laplace approximation left out,
-    and the directions the border factor or the observed certificate flagged.
-    The fit keeps them all; ``profile["reml_weakly_identified"]`` holds the
-    slope indices, ``model.diagnostics()`` their names, and one
-    ``WeakIdentificationWarning`` names them.
+    Once per fit: the final-mode test (``final_mode_weak_slopes``; ``at_mode``), the slopes
+    the Laplace term left out, and the directions the border factor or certificate flagged.
+    ``profile["reml_weakly_identified"]`` holds their indices, ``model.diagnostics()`` their
+    names, and one ``WeakIdentificationWarning`` names them. Slopes a kept border direction
+    within the band of its rank cut touches (``near_cut_slopes``) are named beside them and
+    held apart in ``profile["reml_near_cut_slopes"]``: they never enter the standard-error
+    rule or any exclusion. An NB2 theta alternation's refits hold the warning and that read
+    for the fit it publishes.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -521,7 +522,6 @@ def _disclose_weak_identification(
     # The warning leaves out the coefficients of a separated level or cell: the fit's
     # separation disclosure names them, or ``separation="ignore"`` silences them.
     named = separated_columns(model, y, sample_weight)
-    labels = coefficient_labels(model._groups, [i for i in indices if i not in named], specs)
     sets = [
         described
         for pivot, described in zip(
@@ -547,22 +547,61 @@ def _disclose_weak_identification(
         if separated_labels
         else ""
     )
-    if labels:
-        left_out = (
-            f" Left out of smoothing-parameter selection: {', '.join(excluded_labels)}."
-            if excluded_labels
-            else " None of them is left out of smoothing-parameter selection."
+
+    def disclose(stacklevel: int) -> None:
+        # The kept side is read on the fit the caller receives alone: a discarded fit (a
+        # power-search candidate, a drop1 comparison) and a fold cross_validate scores and
+        # drops (``_scored_only``) have no reader for it.
+        unread = getattr(model, "_discarded_fit", False) or getattr(model, "_scored_only", False)
+        near_cut = (
+            set()
+            if unread
+            else {int(index) for index in getattr(factor, "near_cut_slopes", ()) or ()} - flagged
         )
-        warnings.warn(
-            "These coefficients carry information only at the noise level of the data "
-            "(a factor level or column with little or no weight, observations or "
-            f"information): {', '.join(labels)}. They stay in the model, and their "
-            f"estimates and standard errors carry little information.{left_out}{separated}",
-            WeakIdentificationWarning,
-            stacklevel=4,
-        )
-    elif separated:
-        warnings.warn(separated.strip(), WeakIdentificationWarning, stacklevel=4)
+        shown = tuple(sorted(flagged | near_cut))
+        if near_cut:
+            profile["reml_near_cut_slopes"] = tuple(sorted(near_cut))
+            profile["reml_weakly_identified_labels"] = coefficient_labels(
+                model._groups, shown, specs
+            )
+        labels = coefficient_labels(model._groups, [i for i in shown if i not in named], specs)
+        if labels:
+            left_out = (
+                f" Left out of smoothing-parameter selection: {', '.join(excluded_labels)}."
+                if excluded_labels
+                else " None of them is left out of smoothing-parameter selection."
+            )
+            warnings.warn(
+                "These coefficients carry information only at the noise level of the data "
+                "(a factor level or column with little or no weight, observations or "
+                "information, or columns that repeat one another to within rounding): "
+                f"{', '.join(labels)}. They stay in the model, and their "
+                f"estimates and standard errors carry little information.{left_out}{separated}",
+                WeakIdentificationWarning,
+                stacklevel=stacklevel + 1,
+            )
+        elif separated:
+            warnings.warn(separated.strip(), WeakIdentificationWarning, stacklevel=stacklevel + 1)
+
+    # A refit of an NB2 theta alternation may be superseded by the next one, so each holds
+    # its disclosure in place of the last and the alternation makes the one it publishes
+    # (``disclose_held_weak_identification``).
+    if getattr(model, "_nb_theta_search", False):
+        model._held_weak_identification = disclose
+    else:
+        disclose(4)
+
+
+def disclose_held_weak_identification(model) -> None:
+    """Make the disclosure an NB2 theta alternation held for the fit it publishes.
+
+    Called once the alternation keeps its last refit, before that fit is published; a
+    refit drops the held disclosure of the fit it replaces
+    (``fit_ops._clear_fit_inference_caches``).
+    """
+    held = model.__dict__.pop("_held_weak_identification", None)
+    if held is not None:
+        held(2)
 
 
 def finalize_reml_fit(
