@@ -238,8 +238,10 @@ def _check_pins(answers, pins):
 def test_split_answers_equal_split_splice_on_seed_544():
     pinned = PINS["seed544_gamma_fit"]
     a, scale = 1 / 1.2**2, 5000 * 1.2**2
-    u = float(stats.gamma(a, scale=scale).ppf(0.9))
-    assert u == pinned["threshold"]
+    # The pins were fitted at this threshold. SciPy's ppf rounds differently in the
+    # last bit on other builds (12574.420377193388 on ARM64), so fit at the pin.
+    u = pinned["threshold"]
+    assert u == pytest.approx(stats.gamma(a, scale=scale).ppf(0.9), rel=1e-12, abs=0)
     y = np.random.default_rng(544).gamma(a, scale, 200_000)
     X = _frame(len(y))
     splice = _quiet(Splice(GammaLS(), threshold=u).fit, X, y)
