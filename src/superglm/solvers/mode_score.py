@@ -475,44 +475,42 @@ def _column_sum_screen(
     ``(evaluation, represented, identified)`` for ``columns``, formed without
     reading them: bounds on ``column_sums``' first two sums (``a = absolute``,
     then ``a = predictor``), and the columns ``penalized_mode_residual``'s weak
-    test cannot mark.  ``None`` for a design without a layout cache.
-    ``diagonal`` is ``S_jj``; ``unshifted`` marks the columns kept in the
-    weights' units (``column_shift`` 0).  A column is read only where the weak
-    screen's tests on the weights and its shift leave it open, and its bounds
-    are ``inf`` elsewhere.  No floating-point warning leaves the screen: an
-    overflow gives an infinite bound, which decides nothing.
-
-    **The sums** (Cauchy-Schwarz, then Minkowski).  For a column ``x``, its
-    centre ``m``, any anchor ``c`` and the rows ``o`` of positive prior
-    weight, the only rows ``column_sums`` reads (it masks the others to 0),
-
-        sum_o |x_o - m| a_o <= ||x - m||_o ||a|| <= (||x - c||_o + |c - m| sqrt(n)) ||a||,
-
-    ``||x - c||_o^2`` the column's ``spread`` (``column_spreads``).  In float64,
-    ``column_sums``' sum is within ``gamma_{n+3}`` above the left side, the
-    spread and ``||a||^2`` within ``gamma_{n+3}`` below their exact values
-    (Higham 2002, Lemma 3.1), and gradual underflow adds at most ``(n + 2)
-    2^-1074`` to any of them; ``1 + gamma_{5n+32}`` covers these with the
-    bound's own roundings.  So the bound is never below the sum
-    ``column_sums`` returns, and the floor formed from it by the same
-    nondecreasing operations is never below the floor formed from the sum:
-    a column whose bounded floor is within the bar has its floor within it.
-
-    **The weak test**, ``fl(C + S_jj) <= fl(fl(gamma_{n+} L) M)``, with ``C =
-    sum f q`` and ``M = sum_o q`` over the same formed squares ``q``, ``f``
-    the Fisher weights, ``L`` the largest and ``o`` the rows of positive
-    prior weight.  ``C >= min_o f M`` exactly.  With ``g = fl(gamma_{n+} L)``
-    normal and ``min_o f >= 2 g``, ``C`` exceeds the right side once ``g M``
-    is past the underflow allowance (the 2 absorbs ``gamma_{n+3}`` on each
-    side); below it the right side is under ``S_jj`` when ``S_jj > 2 (n + 2)
-    2^-1074``.  A column without that penalty needs ``g M`` past the
-    allowance: an extent ``e`` over ``o`` with ``g e^2 >= 16 (n + 2)
-    2^-1074``, since some row of ``o`` lies ``e / 2`` from any centre (its
-    square normal for ``e >= 2^-508``).  Both need ``C``, ``M`` and ``g M``
-    finite: ``2 max(L, 1)`` times the squared bound on ``||x - m||_o``
-    finite, since ``M`` is at most that square and ``C`` and ``g M`` at most
-    ``L`` times it.
+    test cannot mark; ``None`` without a layout cache.  ``diagonal`` is ``S_jj``;
+    ``unshifted`` marks columns with ``column_shift`` 0.  A column the weak screen's
+    weight and shift tests leave closed gets ``inf`` bounds.  No floating-point
+    warning leaves the screen: an overflow gives an infinite bound, which decides
+    nothing.  Why the bounds hold in float64 is in the comment below.
     """
+    # **The sums** (Cauchy-Schwarz, then Minkowski).  For a column ``x``, its
+    # centre ``m``, any anchor ``c`` and the rows ``o`` of positive prior
+    # weight, the only rows ``column_sums`` reads (it masks the others to 0),
+    #
+    #     sum_o |x_o - m| a_o <= ||x - m||_o ||a|| <= (||x - c||_o + |c - m| sqrt(n)) ||a||,
+    #
+    # ``||x - c||_o^2`` the column's ``spread`` (``column_spreads``).  In float64,
+    # ``column_sums``' sum is within ``gamma_{n+3}`` above the left side, the
+    # spread and ``||a||^2`` within ``gamma_{n+3}`` below their exact values
+    # (Higham 2002, Lemma 3.1), and gradual underflow adds at most ``(n + 2)
+    # 2^-1074`` to any of them; ``1 + gamma_{5n+32}`` covers these with the
+    # bound's own roundings.  So the bound is never below the sum
+    # ``column_sums`` returns, and the floor formed from it by the same
+    # nondecreasing operations is never below the floor formed from the sum:
+    # a column whose bounded floor is within the bar has its floor within it.
+    #
+    # **The weak test**, ``fl(C + S_jj) <= fl(fl(gamma_{n+} L) M)``, with ``C =
+    # sum f q`` and ``M = sum_o q`` over the same formed squares ``q``, ``f``
+    # the Fisher weights, ``L`` the largest and ``o`` the rows of positive
+    # prior weight.  ``C >= min_o f M`` exactly.  With ``g = fl(gamma_{n+} L)``
+    # normal and ``min_o f >= 2 g``, ``C`` exceeds the right side once ``g M``
+    # is past the underflow allowance (the 2 absorbs ``gamma_{n+3}`` on each
+    # side); below it the right side is under ``S_jj`` when ``S_jj > 2 (n + 2)
+    # 2^-1074``.  A column without that penalty needs ``g M`` past the
+    # allowance: an extent ``e`` over ``o`` with ``g e^2 >= 16 (n + 2)
+    # 2^-1074``, since some row of ``o`` lies ``e / 2`` from any centre (its
+    # square normal for ``e >= 2^-508``).  Both need ``C``, ``M`` and ``g M``
+    # finite: ``2 max(L, 1)`` times the squared bound on ``||x - m||_o``
+    # finite, since ``M`` is at most that square and ``C`` and ``g M`` at most
+    # ``L`` times it.
     n = dm.n
     underflow = (n + 2) * _SMALLEST_SUBNORMAL
     outward = 1.0 + _gamma_up(5 * n + 32)
