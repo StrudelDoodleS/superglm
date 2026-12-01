@@ -426,21 +426,15 @@ class _IRLSDirectCurvaturePolicy:
       rows for its constant weights (Gamma/log), which switches to Newton if
       its Fisher score stagnates (``switch_to_newton``), and starts on Newton
       when an earlier solve of the same REML fit switched (the latch).
-    - ``weighted_gram_reuse``: the working weights are the same at every
-      iterate (constant Fisher weights on a route whose centred system caches
-      them), so the fit's centred system may reuse its weighted Gram and the
-      caller's Fisher data.  The switch turns it off.
-    - ``guards_held_rows``: a Newton fit of NB2/log, probit or cloglog stops
-      on rows past the predictor guard only with the step's model agreeing
-      (``_convergence._pinned_uncertified``); on probit and cloglog it reads
-      those rows as the deviance does (``held_rows_guarded``).
-    - ``newton_self_concordance``: the ``M`` that damps a Newton step solving
-      to the mode (``_search.damped_newton_step``), else ``None``.
+    - ``weighted_gram_reuse``: the working weights are the same at every iterate (constant
+      Fisher weights on a route whose centred system caches them), so the fit's centred
+      system may reuse its weighted Gram and the caller's Fisher data until the switch.
+    - ``guards_held_rows``, ``newton_self_concordance``: a Newton fit's stop on, and rows
+      for, a row past the predictor guard, and the ``M`` that damps its step, else ``None``.
 
-    Each is read where it is used, never cached past the switch.  The policy
-    forms the working rows in its curvature (``working_rows``) and keeps the
-    family, link, response and prior weights they read, and no reference to
-    the fit.
+    Each is read where it is used, never cached past the switch.  The policy forms the
+    working rows in its curvature (``working_rows``) and keeps the family, link, response
+    and prior weights they read, and no reference to the fit.
     """
 
     __slots__ = (
@@ -553,26 +547,19 @@ class _IRLSDirectCurvaturePolicy:
     ) -> CoefficientWorkingRows:
         """Newton ``rows`` on the rows the predictor guard holds.
 
-        Past the guard (``eta_unclipped != eta``) a row's rows are formed at
-        the guard's predictor, not its own, and the deviance the line search
-        compares reads its mean there, flat in the predictor.  On a binomial
-        pair, whose band ordinary fits reach (cloglog's upper edge sits at a
-        mean of ``1 - 2e-7``), the row's observed curvature is then no model of
-        anything the fit compares.  A row held on the side its outcome lies
-        takes no score: the step is then the gradient of that deviance in a
-        positive metric, a descent direction (Green 1984, JRSSB 46(2), section
-        1.2), and its curvature keeps it where it is.  A row held against its
-        outcome keeps its score towards the guard and takes the larger
-        curvature of its observed and Fisher rows, the shorter of the two
-        steps on it, until the working clip reads it from the likelihood
-        (``_IRLSDirectClipOverlay``).  NB2/log keeps its rows: past either
-        edge its log-likelihood is linear in the predictor (slope ``-theta``
-        above, ``y`` below), so they are the likelihood's own, a score and a
-        vanishing curvature; the damped step bounds how far one step moves the
-        row (``_search.damped_newton_step``) and a stop on it needs the step's
-        model to agree (``_convergence._pinned_uncertified``).  ``origin`` is
-        the predictor the rows were formed at (``working_response_eta``).
+        Past the guard (``eta_unclipped != eta``) a row's rows are formed at the
+        guard's predictor, not its own, and the deviance the line search compares
+        reads its mean there, flat in the predictor.  On a binomial pair, whose
+        band ordinary fits reach (cloglog's upper edge sits at a mean of
+        ``1 - 2e-7``), the row's observed curvature is then no model of anything
+        the fit compares.  ``origin`` is the predictor the rows were formed at
+        (``working_response_eta``).
         """
+        # NB2/log keeps its rows: past either edge its log-likelihood is linear in
+        # the predictor (slope ``-theta`` above, ``y`` below), so they are the
+        # likelihood's own, a score and a vanishing curvature; the damped step bounds
+        # how far one step moves the row (``_search.damped_newton_step``) and a stop
+        # on it needs the step's model to agree (``_convergence._pinned_uncertified``).
         if not (self.observed and self._held_rows_flat):
             return rows
         low = (eta_unclipped < eta) & (self._weights > 0.0)
@@ -582,6 +569,13 @@ class _IRLSDirectCurvaturePolicy:
         y = self._y
         aligned = (low & (y <= mu)) | (high & (y >= mu))
         against = (low | high) & ~aligned
+        # A row held on the side its outcome lies takes no score: the step is then
+        # the gradient of that deviance in a positive metric, a descent direction
+        # (Green 1984, JRSSB 46(2), section 1.2), and its curvature keeps it where it
+        # is.  A row held against its outcome keeps its score towards the guard and
+        # takes the larger curvature of its observed and Fisher rows, the shorter of
+        # the two steps on it, until the working clip reads it from the likelihood
+        # (``_IRLSDirectClipOverlay``).
         weights, response = rows.weights.copy(), rows.response.copy()
         response[aligned] = eta_unclipped[aligned]
         if np.any(against):
@@ -812,9 +806,8 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         are never negative and whose Fisher weights vary (Tweedie/log, NB2/log,
         binomial probit and cloglog) takes exact observed-Newton steps on
         every iteration; a Gamma/log fit, whose Fisher weights are constant,
-        starts on Fisher scoring and
-        switches to Newton only when its resolved score
-        is measured to stall (``_IRLSDirectCurvaturePolicy``) or when
+        starts on Fisher scoring and switches to Newton only when its resolved
+        score is measured to stall (``_IRLSDirectCurvaturePolicy``) or when
         ``_newton_latch`` is set; no rejected step switches the curvature
         (one-engine design §3.11). As to this switch, unsupported pairs and
         constrained routes retain Fisher scoring, and the fREML performance

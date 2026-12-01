@@ -177,12 +177,10 @@ class _IRLSDirectTrialSearch:
 
     Each iteration evaluates the step's proposal and halves along the segment
     from the committed state (``irls_state._select_irls_trial``) until the
-    penalised objective decreases.  A Newton step of a self-concordant pair
-    keeps its full step where that decreases the objective as much as its
-    damped fraction is proved to (``damped_newton_step``), else takes the
-    damped step and halves from it: each iteration then decreases the
-    objective at least by that proved amount.  A trial is refused, without its
-    deviance counting, when it leaves what the committed state keeps:
+    penalised objective decreases, from a Newton step's damped fraction where its
+    full step does not decrease it as much (``damped_newton_step``).  A trial is
+    refused, without its deviance counting, when it leaves what the committed state
+    keeps:
 
     - the family's mean space and the link's own domain, while the committed
       state is inside them (this unit's predicates);
@@ -191,20 +189,17 @@ class _IRLSDirectTrialSearch:
     - finite observed rows, on a fit taking Newton steps
       (``_IRLSDirectCurvaturePolicy.observed_rows_invalid``).
 
-    The binomial/log overlay adds its first halving, a lowered start's
-    budget and Newton merit (``_IRLSDirectMeanSpaceOverlay.line_search``).
-    From a shape-infeasible state, recovery uses a finite feasible QP
-    proposal or a phase-one point. It raises proposals into the link's
-    domain and, from a start inside the mean space, lowers them into it: to
-    the intercept's own maximum, else as a start is, with the QP slopes and
-    the predictor formed from the coefficients; the overlay certifies later stops.
-    A proposal still outside is rejected. Only a certified full step retains
-    the QP certificate. Rejection restores the initial active set.
+    The binomial/log overlay adds its first halving, a lowered start's budget and Newton merit
+    (``_IRLSDirectMeanSpaceOverlay.line_search``).  From a shape-infeasible state, recovery
+    uses a finite feasible QP proposal or a phase-one point. It raises proposals into the link's
+    domain and, from a start inside the mean space, lowers them into it: to the intercept's own
+    maximum, else as a start is, with the QP slopes and the predictor formed from the coefficients;
+    the overlay certifies later stops.  A proposal still outside is rejected. Only a certified
+    full step retains the QP certificate. Rejection restores the initial active set.
 
-    ``search(fit, it)`` writes the
-    retained state and its ``eta``, ``mu`` and deviance, ``beta`` and
-    ``intercept``, the decision, ``n_halvings``, ``step_rejected`` and
-    ``proposal_state``.  The unit keeps nothing: no reference to the fit.
+    ``search(fit, it)`` writes the retained state and its ``eta``, ``mu`` and
+    deviance, ``beta`` and ``intercept``, the decision, ``n_halvings``,
+    ``step_rejected`` and ``proposal_state``.  The unit keeps nothing.
     """
 
     __slots__ = ()
@@ -302,7 +297,10 @@ class _IRLSDirectTrialSearch:
             ),
             merit_roundoff=newton_roundoff,
             first_halving=first_halving,
-            # a Newton step's damped fraction and its proved decrease
+            # A Newton step of a self-concordant pair keeps its full step where that
+            # decreases the objective as much as its damped fraction is proved to,
+            # else takes the damped step and halves from it: each iteration then
+            # decreases the objective at least by that proved amount.
             damped_step=damped_newton_step(fit, committed, proposal)
             if curvature.observed
             else None,

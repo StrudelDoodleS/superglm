@@ -20,24 +20,21 @@ if TYPE_CHECKING:
 def _pinned_uncertified(fit: _IRLSDirectFit) -> bool:
     """Whether a change stop sits where the guard pins a row and the step's model still predicts a decrease.
 
-    The deviance reads a row past the predictor guard at the guard, flat in
-    its predictor, so a step that leaves rows there can change it
-    by nothing while the iteration's own quadratic model, the one its step
-    minimised, predicts more.  That predicted decrease, ``Q(eta) - Q(eta_prop)``
-    for ``Q = sum W (z - eta)^2 + beta' S beta``, is half the squared Newton
-    decrement, and a stop needs it below the tolerance as the change is (Boyd
-    & Vandenberghe 2004, Convex Optimization, section 9.5.1).  Read only on
-    the Newton fits of NB2/log, probit and cloglog
+    Read only on the Newton fits of NB2/log, probit and cloglog
     (``_IRLSDirectCurvaturePolicy.guards_held_rows``) and only where a
-    positive-weight row is held; a binomial fit's working clip
-    gives its own verdict on a row held against its outcome
-    (``_IRLSDirectClipOverlay``).
+    positive-weight row is held; a binomial fit's working clip gives its own
+    verdict on a row held against its outcome (``_IRLSDirectClipOverlay``).
     """
     if not (fit.curvature.observed and fit.curvature.guards_held_rows) or fit.clip is not None:
         return False
     retained, committed, proposal = fit.retained, fit.committed, fit.proposal_state
     if not np.any((retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)):
         return False
+    # The deviance reads a row past the predictor guard at the guard, flat in its
+    # predictor, so a step that leaves rows there can change it by nothing while the
+    # quadratic model the step minimised predicts more.  That predicted decrease is
+    # half the squared Newton decrement, and a stop needs it below the tolerance as
+    # the change is (Boyd & Vandenberghe 2004, Convex Optimization, section 9.5.1).
     model = newton_model_decrease(fit, committed, proposal)
     objective = (
         committed.deviance if committed.penalized_deviance is None else committed.penalized_deviance

@@ -760,21 +760,15 @@ def _select_irls_trial(
 ) -> _IRLSStepDecision:
     """Return the largest safe fixed-endpoint trial, or reject atomically.
 
-    ``extended_max_halving`` is resolved only after the ordinary budget is
-    exhausted.  Extreme Poisson/sqrt fits can therefore search beyond the
-    default float depth without paying to derive that bound on normal steps.
-
-    ``first_halving``, resolved only once the full proposal is refused,
-    gives the first depth whose trial the space test can accept
-    (``mean_space_first_halving``): shallower depths are refused without
-    being evaluated, so the decision is the one the halving reaches, with
-    fewer evaluations.  ``trials_attempted`` counts the states evaluated.
-
-    ``damped_step`` is a damped Newton step's ``(fraction, decrease)``
-    (``FamilyLinkPair.newton_self_concordance``): the decrease its fraction is
-    proved to give.  The full step is kept where it is safe and decreases the
-    merit as much, to the comparison's rounding (``_merit_decrease_reaches``);
-    else the damped step, and the halvings descend from it.
+    ``extended_max_halving`` is resolved only after the ordinary budget is exhausted,
+    so extreme Poisson/sqrt fits search beyond the default float depth without paying
+    to derive that bound on normal steps.  ``first_halving``, resolved only once the
+    full proposal is refused, gives the first depth whose trial the space test can
+    accept (``mean_space_first_halving``): shallower depths are refused unevaluated,
+    so the decision is the one the halving reaches, with fewer evaluations.
+    ``damped_step`` is a damped Newton step's ``(fraction, decrease)``, the decrease
+    its fraction is proved to give (``FamilyLinkPair.newton_self_concordance``).
+    ``trials_attempted`` counts the states evaluated.
     """
     if max_halving < 1:
         raise ValueError("max_halving must be at least 1")
@@ -788,6 +782,9 @@ def _select_irls_trial(
     )
     trials_attempted = 1
     first_alpha = 1.0
+    # The full step is kept where it is safe and decreases the merit as much as the
+    # damped step is proved to, to the comparison's rounding; else the damped step,
+    # and the halvings descend from it.
     if damped_step is not None:
         first_alpha, decrease = damped_step
         if full_safe and _merit_decrease_reaches(
