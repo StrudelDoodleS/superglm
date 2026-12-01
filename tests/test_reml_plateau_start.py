@@ -10,7 +10,7 @@ import pytest
 
 import superglm.reml.direct as direct
 import superglm.reml.discrete as discrete
-from superglm import FactorSmooth, LambdaPolicy, RandomEffect, SuperGLM, Tweedie
+from superglm import Categorical, FactorSmooth, LambdaPolicy, RandomEffect, SuperGLM, Tweedie
 from superglm.features.spline import Spline
 from superglm.group_matrix import FactorSmoothGroupMatrix
 from superglm.model.reml_execute import NEWTON_REML_TOL_DEFAULT
@@ -617,3 +617,42 @@ def test_caller_values_win_over_the_binned_published_start():
         first_candidate = fit["lambda_history"][1]
         for name, value in given.items():
             assert first_candidate[name] == pytest.approx(value, rel=bound), name
+
+
+@pytest.mark.parametrize("ratio", [1.1, 4.0, 14.0])
+def test_a_binned_random_intercept_per_row_recovers_the_closed_form_optimum(ratio):
+    """52 Gaussian rows, one policy a row, 26 in each of two classes with prior
+    weights 1/16 and 1, a fixed class effect and a random intercept per policy:
+    53 coefficients for 52 rows, so the binned search takes the published start.
+    The classes' marginal variances are tau^2 + 16 phi and tau^2 + phi, so with
+    lambda = phi / tau^2 their ratio is R = (1 + 16 lambda) / (1 + lambda), and
+    the sample-variance ratio over R is an exact F(25, 25) pivot. The REML
+    maximiser sets R to the sample ratio r: lambda* = (r - 1) / (16 - r). The
+    profiled criterion's curvature in log lambda there is
+    25/4 (16 lambda / (1 + 16 lambda) - lambda / (1 + lambda))**2, so an objective
+    within the stop rule's reml_tol (1 + |V|) of the minimum puts log lambda
+    within sqrt(2 reml_tol (1 + |V|) / curvature) of log lambda*.
+    """
+    z = np.random.default_rng(74691).normal(size=(2, 26))
+    z -= z.mean(axis=1, keepdims=True)
+    z /= z.std(axis=1, ddof=1, keepdims=True)
+    y = np.r_[np.sqrt(ratio) * z[0], 0.5 + z[1]]
+    X = pd.DataFrame(
+        {"policy": [f"p{i}" for i in range(52)], "cls": np.repeat(["light", "heavy"], 26)}
+    )
+    model = SuperGLM(
+        family="gaussian",
+        features={"cls": Categorical(), "policy": RandomEffect()},
+        discrete=True,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(X, y, sample_weight=np.repeat([1 / 16, 1.0], 26))
+    fit = model.reml_diagnostics()
+    assert fit["converged"], fit["termination_reason"]
+    assert not caught, [str(w.message) for w in caught]
+    assert fit["profile"].get("reml_plateau_start") == ["policy"]
+    optimum = (ratio - 1) / (16 - ratio)
+    curvature = 6.25 * (16 * optimum / (1 + 16 * optimum) - optimum / (1 + optimum)) ** 2
+    bound = np.sqrt(2 * NEWTON_REML_TOL_DEFAULT * (1 + abs(fit["objective"])) / curvature)
+    assert abs(np.log(fit["lambdas"]["policy"] / optimum)) <= bound
