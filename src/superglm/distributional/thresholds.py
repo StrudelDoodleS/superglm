@@ -34,7 +34,7 @@ from superglm.distributional.families.generalized_pareto import GeneralizedParet
 from superglm.distributional.offsets import prediction_offsets, shape_fit_offsets, sources_of
 from superglm.distributional.prediction_design import map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
-from superglm.distributional.splice import _aligned, _split_offsets
+from superglm.distributional.splice import Splice, _aligned, _split_offsets
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
 from superglm.distributional.weights import WeightContract, _weight_values
 
@@ -598,6 +598,13 @@ def _describe(tail: SuperLSS) -> str:
     return f"refit of the supplied tail at each threshold ({'; '.join(parts)})"
 
 
+def _splice_tail(tail: Any) -> Any:
+    """A splice passed as ``tail`` stands for its tail: the fitted one, else its declaration."""
+    if not isinstance(tail, Splice):
+        return tail
+    return tail.tail_ if tail._state.tag == "fitted" else tail._config.tail
+
+
 def _fit_plan(tail: SuperLSS | None) -> tuple[str, dict[str, Any]]:
     """The fit method and its keywords, read from the tail the caller passed.
 
@@ -855,7 +862,7 @@ def threshold_stability(
     y: ArrayLike,
     thresholds: ArrayLike | None = None,
     *,
-    tail: SuperLSS | None = None,
+    tail: SuperLSS | Splice | None = None,
     sample_weight: ArrayLike | None = None,
     censored: ArrayLike = False,
     level: float = 0.95,
@@ -883,14 +890,15 @@ def threshold_stability(
         Explicit candidate thresholds (sorted and deduplicated). By default,
         the 0.80, 0.81, ..., 0.99 inverted-ECDF quantiles of the complete
         losses (weighted by ``sample_weight``).
-    tail : SuperLSS, optional
+    tail : SuperLSS or Splice, optional
         A ``SuperLSS`` using ``GeneralizedParetoLSS``, which also sets how each
         candidate is fitted. A fitted tail is refitted with its recorded method
         (``fit`` or ``fit_reml``) and keywords, such as fixed ``lambdas``; an
         unfitted tail is fitted with ``fit_reml``, which chooses the smoothing
         of any curves in it. With no tail, the classical one-scale, one-shape
-        tail is fitted with ``fit``. ``tail`` itself is never fitted or
-        modified.
+        tail is fitted with ``fit``. A :class:`~superglm.Splice` stands for its
+        tail: its fitted ``tail_`` once it is fitted, else the tail it
+        declares. ``tail`` itself is never fitted or modified.
     sample_weight : array-like of shape (n_claims,), optional
         Nonnegative integer frequency counts. Rows with a zero count are
         dropped before losses are validated. Non-unit counts require
@@ -945,6 +953,7 @@ def threshold_stability(
     """
     warn_experimental("threshold_stability")
     z = _normal_quantile(level)
+    tail = _splice_tail(tail)
     if tail is not None and not (
         isinstance(tail, SuperLSS) and isinstance(tail.family, GeneralizedParetoLSS)
     ):
