@@ -7,6 +7,7 @@ Hessian, the same tail fitted by hand, and finite differences of a reported quan
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import warnings
@@ -356,7 +357,9 @@ def test_the_bands_do_not_depend_on_the_links_that_carry_the_parameters():
         )
 
 
+@pytest.mark.pins_behaviour
 def test_a_wall_and_a_stopped_fit_are_the_fits_own_flags_and_stay_in_the_table():
+    """Pins the wall and stopped-fit flags; the stopped fit now takes its limit from a fitted tail."""
     rng = np.random.default_rng(8)
     bounded, heavy = 1.0 + _gpd(rng, 3_000, -0.3), 1.0 + _gpd(rng, 3_000, 1.5)
     for y, side in ((bounded, "lower"), (heavy, "upper")):
@@ -369,8 +372,11 @@ def test_a_wall_and_a_stopped_fit_are_the_fits_own_flags_and_stay_in_the_table()
         assert f"at the {side} wall" in line["notes"]
         assert json.loads(json.dumps(result.to_json()))["table"]["wall"] == [side]
     ordinary = 1.0 + _gpd(rng, 500, 0.3)
+    frame = pd.DataFrame(index=np.arange(500))
+    with pytest.warns(ConvergenceWarning):
+        cut_short = _plain_tail().fit(frame, ordinary - 1.0, max_inner_iter=1)
     with pytest.warns(ConvergenceWarning, match="1 of 1 candidate thresholds"):
-        stopped = threshold_stability(None, ordinary, [1.0], fit_options={"max_inner_iter": 1})
+        stopped = threshold_stability(frame, ordinary, [1.0], tail=cut_short)
     assert not stopped.table["converged"].iloc[0] and stopped.table["wall"].iloc[0] is None
     assert threshold_stability(None, ordinary, [1.0]).table["converged"].iloc[0]
 
@@ -380,17 +386,17 @@ def _shape_line_tail():
     return SuperLSS(family, family.scale(), family.shape(term("x", Numeric())))
 
 
+@pytest.mark.pins_behaviour
 def test_a_shape_near_both_walls_is_flagged_only_when_the_fit_pressed_it_there():
+    """Pins the near-wall and pressed-wall flags; the inner tolerance now comes from a fitted tail."""
     # an interior optimum whose fitted shapes come within 1e-4 of both walls: near, not pressed
     x = np.linspace(-1.0, 1.0, 5_000)
     shape = expit(10.0 * x)
     interior = np.expm1(-shape * np.log(np.random.default_rng(4).random(5_000))) / shape
     frame = pd.DataFrame({"x": x})
-    result = threshold_stability(
-        frame, 2.0 + interior, [2.0], tail=_shape_line_tail(), fit_options={"inner_tol": 1e-10}
-    )
-    assert result.table["wall"].iloc[0] is None and result.table["converged"].iloc[0]
     by_hand = _shape_line_tail().fit(frame, interior, inner_tol=1e-10)
+    result = threshold_stability(frame, 2.0 + interior, [2.0], tail=by_hand)
+    assert result.table["wall"].iloc[0] is None and result.table["converged"].iloc[0]
     fitted = by_hand._require_fitted()
     near = wall_rows(fitted.family, fitted.layout, fitted.result.coefficients, fitted.result.theta)
     assert near is not None and near.near.any()  # the proximity screen alone would flag it
@@ -398,14 +404,11 @@ def test_a_shape_near_both_walls_is_flagged_only_when_the_fit_pressed_it_there()
 
     # a slope that runs off towards both walls
     x = np.linspace(-1.0, 1.0, 1_000)
+    runaway = pd.DataFrame({"x": x}), np.where(x < 0.0, 1.0, 100.0)
+    with pytest.warns(ConvergenceWarning):
+        loose = _shape_line_tail().fit(*runaway, inner_tol=1e-5)
     with pytest.warns(ConvergenceWarning, match="candidate thresholds"):
-        pressed = threshold_stability(
-            pd.DataFrame({"x": x}),
-            2.0 + np.where(x < 0.0, 1.0, 100.0),
-            [2.0],
-            tail=_shape_line_tail(),
-            fit_options={"inner_tol": 1e-5},
-        )
+        pressed = threshold_stability(runaway[0], 2.0 + runaway[1], [2.0], tail=loose)
     assert pressed.table["wall"].iloc[0] == "both"
 
 
@@ -565,6 +568,8 @@ def _shape_of(model, frame):
 
 
 def test_a_fitted_tail_is_refitted_the_way_it_was_fitted():
+    """Mutation checks: a fitted tail refitted with the other method, or an unfitted one fitted
+    with ``fit``, moves the shape off the hand fit or refuses the unchosen smoothing."""
     frame, y = _book()
     keep = y > 2.0
     rows, excess = frame[keep], y[keep] - 2.0
@@ -581,28 +586,11 @@ def test_a_fitted_tail_is_refitted_the_way_it_was_fitted():
     np.testing.assert_allclose(line["shape"], _shape_of(by_reml, frame), rtol=1e-10)
     assert abs(_shape_of(by_reml, frame) - _shape_of(by_hand, frame)) > 1e-6  # the two differ
 
-    # the caller's settings come first; an unfitted tail is fitted by REML unless reml=False
-    stiff = {"scale:x#wiggle": 400.0}
-    restated = threshold_stability(frame, y, [2.0], tail=fixed, fit_options={"lambdas": stiff})
-    by_stiff = _smooth_tail().fit(rows, excess, lambdas=stiff)
-    np.testing.assert_allclose(
-        restated.table["shape"].iloc[0], _shape_of(by_stiff, frame), rtol=1e-10
-    )
-    assert abs(_shape_of(by_stiff, frame) - _shape_of(by_hand, frame)) > 1e-6
-    overridden = threshold_stability(
-        frame, y, [2.0], tail=searched, reml=False, fit_options={"lambdas": strength}
-    )
-    np.testing.assert_allclose(
-        overridden.table["shape"].iloc[0], _shape_of(by_hand, frame), rtol=1e-10
-    )
-    unfitted = threshold_stability(frame, y, [2.0], tail=_smooth_tail(), reml=True)
+    unfitted = threshold_stability(frame, y, [2.0], tail=_smooth_tail())
     np.testing.assert_allclose(
         unfitted.table["shape"].iloc[0], _shape_of(by_reml, frame), rtol=1e-10
     )
-    by_default = threshold_stability(frame, y, [2.0], tail=_smooth_tail())
-    pd.testing.assert_frame_equal(by_default.table, unfitted.table)
-    with pytest.raises(ValueError, match="missing penalty lambda names"):
-        # asked for ``fit`` with no smoothing given, the first fit raises as itself
+    with pytest.raises(TypeError, match="unexpected keyword argument 'reml'"):
         threshold_stability(frame, y, [2.0], tail=_smooth_tail(), reml=False)
 
 
@@ -688,16 +676,22 @@ def test_a_shape_the_claims_above_do_not_identify_is_dropped_not_banded():
         threshold_stability(frame, y, [1.0], tail=tail)
 
 
+@pytest.mark.pins_behaviour
 def test_an_unfitted_tail_with_a_curve_is_fitted_by_reml_by_default():
-    """Mutation check: fitting an unfitted tail with ``fit`` refuses its unchosen smoothing."""
+    """Pins that an unfitted tail is fitted by ``fit_reml``, as a tail fitted that way is refitted.
+
+    Mutation check: fitting an unfitted tail with ``fit`` refuses its unchosen smoothing.
+    """
     rng = np.random.default_rng(11)
     frame = pd.DataFrame({"age": rng.uniform(18.0, 80.0, 3_000)})
     y = 1_500.0 * np.exp(1.1 * rng.standard_normal(3_000))
     family = GeneralizedParetoLSS()
     tail = SuperLSS(family, family.scale(s("age", k=6)), family.shape())
     default = threshold_stability(frame, y, [3_000.0, 6_000.0], tail=tail)
-    chosen = threshold_stability(frame, y, [3_000.0, 6_000.0], tail=tail, reml=True)
+    by_reml = SuperLSS(family, family.scale(s("age", k=6)), family.shape()).fit_reml(frame, y)
+    chosen = threshold_stability(frame, y, [3_000.0, 6_000.0], tail=by_reml)
     pd.testing.assert_frame_equal(default.table, chosen.table)
+    assert tail._fit_settings is None  # the tail passed is left unfitted
     assert default.table["threshold"].tolist() == [3_000.0, 6_000.0]
 
 
@@ -849,5 +843,11 @@ def test_threshold_stability_refuses_what_it_cannot_fit():
         threshold_stability(None, y, [0.0])
     with pytest.raises(ValueError, match="Losses must be positive amounts; 1 .*row 4"):
         threshold_stability(None, np.r_[y[:4], -1.0, y[5:]], [1.0])
-    with pytest.raises(ValueError, match="threshold_stability supplies censored to each fit"):
-        threshold_stability(None, y, [1.0], fit_options={"censored": True})
+
+
+def test_the_threshold_tools_take_their_fit_settings_from_the_tail_alone():
+    """Mutation check: ``fit_options`` or ``reml`` kept on ``threshold_stability`` fails here."""
+    for tool in (threshold_stability, plot_threshold_stability, mean_excess, plot_mean_excess):
+        names = inspect.signature(tool).parameters
+        assert "reml" not in names, tool.__name__
+        assert not [name for name in names if name.endswith("fit_options")], tool.__name__

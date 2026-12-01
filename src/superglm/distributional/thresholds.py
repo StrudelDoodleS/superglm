@@ -69,7 +69,6 @@ _STABILITY_COLUMNS = (
     "notes",
 )
 _ONE_TAIL = "one scale, one shape"
-_SUPPLIED_BY_THE_FIT = ("truncation", "censored", "sample_weight")
 
 
 # --------------------------------------------------------------------------- #
@@ -599,28 +598,19 @@ def _describe(tail: SuperLSS) -> str:
     return f"refit of the supplied tail at each threshold ({'; '.join(parts)})"
 
 
-def _fit_plan(
-    tail: SuperLSS | None, reml: bool | None, fit_options: Mapping[str, Any] | None
-) -> tuple[str, dict[str, Any]]:
-    """The fit method and its keywords: the caller's, over a fitted tail's recorded settings."""
-    options = dict(fit_options or {})
-    for key in _SUPPLIED_BY_THE_FIT:
-        if key in options:
-            raise ValueError(
-                f"threshold_stability supplies {key} to each fit; remove it from fit_options."
-            )
-    recorded = None if tail is None else tail._fit_settings
-    recorded_method = None if recorded is None else recorded["method"]
-    if reml is not None:
-        method = "fit_reml" if reml else "fit"
-    elif recorded is not None:
-        method = recorded_method
-    else:
-        # An unfitted tail's curves need their smoothing chosen; with none, REML is ``fit``.
-        method = "fit" if tail is None else "fit_reml"
-    if recorded is not None and method == recorded_method:
-        options = {**{k: v for k, v in recorded.items() if k != "method"}, **options}
-    return method, options
+def _fit_plan(tail: SuperLSS | None) -> tuple[str, dict[str, Any]]:
+    """The fit method and its keywords, read from the tail the caller passed.
+
+    A fitted tail is refitted with its recorded method and keywords. An unfitted
+    tail uses ``fit_reml``, which chooses the smoothing of any curves in it, and
+    the classical one-scale, one-shape tail uses ``fit``.
+    """
+    if tail is None:
+        return "fit", {}
+    recorded = tail._fit_settings
+    if recorded is None:
+        return "fit_reml", {}
+    return recorded["method"], {k: v for k, v in recorded.items() if k != "method"}
 
 
 def _array_offsets(
@@ -870,8 +860,6 @@ def threshold_stability(
     censored: ArrayLike = False,
     level: float = 0.95,
     min_claims: int = 20,
-    reml: bool | None = None,
-    fit_options: Mapping[str, Any] | None = None,
 ) -> ThresholdStabilityResult:
     """Fit a generalized Pareto tail to excesses over each candidate threshold.
 
@@ -896,11 +884,13 @@ def threshold_stability(
         the 0.80, 0.81, ..., 0.99 inverted-ECDF quantiles of the complete
         losses (weighted by ``sample_weight``).
     tail : SuperLSS, optional
-        A ``SuperLSS`` using ``GeneralizedParetoLSS``. A fitted tail is
-        refitted with its recorded method (``fit`` or ``fit_reml``) and
-        settings unless overridden by ``reml`` or ``fit_options``; an unfitted
-        tail is fitted with ``fit_reml`` unless ``reml=False``. ``tail`` itself
-        is never fitted or modified.
+        A ``SuperLSS`` using ``GeneralizedParetoLSS``, which also sets how each
+        candidate is fitted. A fitted tail is refitted with its recorded method
+        (``fit`` or ``fit_reml``) and keywords, such as fixed ``lambdas``; an
+        unfitted tail is fitted with ``fit_reml``, which chooses the smoothing
+        of any curves in it. With no tail, the classical one-scale, one-shape
+        tail is fitted with ``fit``. ``tail`` itself is never fitted or
+        modified.
     sample_weight : array-like of shape (n_claims,), optional
         Nonnegative integer frequency counts. Rows with a zero count are
         dropped before losses are validated. Non-unit counts require
@@ -916,15 +906,6 @@ def threshold_stability(
     min_claims : int, default=20
         Minimum number of complete claims strictly above a candidate for it to
         be fitted; candidates with fewer go to ``result.dropped``.
-    reml : bool, optional
-        ``True`` fits with ``fit_reml`` and ``False`` with ``fit``. When
-        ``None`` (default), a fitted ``tail`` keeps its recorded method, an
-        unfitted ``tail`` uses ``fit_reml`` (which chooses the smoothing of any
-        curves in it), and the default one-scale, one-shape tail uses ``fit``.
-    fit_options : mapping, optional
-        Extra keyword arguments passed to each fit. Must not contain
-        ``"truncation"``, ``"censored"``, or ``"sample_weight"``, which
-        ``threshold_stability`` supplies.
 
     Returns
     -------
@@ -938,11 +919,10 @@ def threshold_stability(
         If ``tail`` is not a ``SuperLSS`` with ``GeneralizedParetoLSS``, or
         ``tail`` is provided with ``X=None``.
     ValueError
-        If ``level`` is not in ``(0, 1)``, ``fit_options`` includes a managed
-        keyword, inputs are misaligned or invalid, non-unit ``sample_weight``
-        is passed with a prior-weight ``tail``, no candidate leaves at least
-        ``min_claims`` complete claims above it, or the lowest candidate's fit
-        raises ``ValueError``.
+        If ``level`` is not in ``(0, 1)``, inputs are misaligned or invalid,
+        non-unit ``sample_weight`` is passed with a prior-weight ``tail``, no
+        candidate leaves at least ``min_claims`` complete claims above it, or
+        the lowest candidate's fit raises ``ValueError``.
 
     Notes
     -----
@@ -974,7 +954,7 @@ def threshold_stability(
             "threshold_stability refits the supplied tail on the rows of X, and X is None. "
             "Pass the frame the tail's terms read."
         )
-    method, options = _fit_plan(tail, reml, fit_options)
+    method, options = _fit_plan(tail)
     frame = None if X is None else as_eager_frame(X)
     if frame is not None:
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
