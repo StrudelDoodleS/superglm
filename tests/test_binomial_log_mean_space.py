@@ -429,49 +429,90 @@ def test_binned_reml_scores_no_state_that_stopped_on_the_boundary(monkeypatch) -
     assert model._reml_result.objective is None
 
 
+def _near_wall_book(seed: int, n: int, levels: int) -> tuple[pd.DataFrame, np.ndarray]:
+    """Two smooths and a factor on ``levels``-value grids, fitted probabilities up to about 0.99."""
+    rng = np.random.default_rng(seed)
+    grid = np.linspace(0.0, 1.0, levels)
+    x, z = grid[rng.integers(0, levels, n)], grid[rng.integers(0, levels, n)]
+    region = rng.choice(["A", "B", "C", "D"], n)
+    shift = pd.Series(region).map({"A": 0.0, "B": -0.4, "C": -0.8, "D": -0.1}).to_numpy()
+    eta = np.minimum(-0.01 - 2.5 * (1.0 - x) ** 2 + 0.3 * np.sin(6 * z) - 0.3 + shift, -0.005)
+    y = (rng.random(n) < np.exp(eta)).astype(float)
+    return pd.DataFrame({"x": x, "z": z, "region": region}), y
+
+
+def _near_wall_model(knots: int, **kwargs) -> SuperGLM:
+    return SuperGLM(
+        family="binomial",
+        link="log",
+        features={
+            "x": Spline(kind="cr", n_knots=knots),
+            "z": Spline(kind="cr", n_knots=knots),
+            "region": Categorical(base="first"),
+        },
+        **kwargs,
+    )
+
+
 def test_binned_reml_scores_a_refused_step_on_its_full_fit() -> None:
     """A binned line search that takes no cached trial scores its largest refused step on a full fit.
 
     Next to the wall a cached trial re-solves the working model whose weights
     are frozen at the candidate, and here its solution leaves the mean space
-    at every step of the first line search. The penalized maximum at the full
-    step's smoothing parameters is interior, though, and lowers the criterion:
-    scored on a cold full fit, as every exact trial is, the step is taken, its
-    mode starts the next update, and the search converges.
+    at every step of one line search. The penalized maximum at the full step's
+    smoothing parameters is interior, though, and lowers the criterion: scored
+    on a cold full fit, as every exact trial is, the step is taken, its mode
+    starts the next update, and the search converges.
 
-    Mutations: halving past the refused steps instead ends at ``max_reml_iter``
-    near lambda (26.7, 62.0); a full fit warm-started from the candidate stops
-    on the boundary there and stays refused; starting the next update from the
-    candidate instead of the accepted mode runs to ``max_reml_iter``.
+    Mutation: halving past the refused steps instead ends at ``max_reml_iter``.
     """
-    rng = np.random.default_rng(13)
-    n = 4000
-    grid = np.linspace(0.0, 1.0, 100)
-    x, z = grid[rng.integers(0, 100, n)], grid[rng.integers(0, 100, n)]
-    region = rng.choice(["A", "B", "C", "D"], n)
-    shift = pd.Series(region).map({"A": 0.0, "B": -0.4, "C": -0.8, "D": -0.1}).to_numpy()
-    eta = np.minimum(-0.01 - 2.5 * (1.0 - x) ** 2 + 0.3 * np.sin(6 * z) - 0.3 + shift, -0.005)
-    y = (rng.random(n) < np.exp(eta)).astype(float)
-    frame = pd.DataFrame({"x": x, "z": z, "region": region})
-    model = SuperGLM(
-        family="binomial",
-        link="log",
-        features={
-            "x": Spline(kind="cr", n_knots=10),
-            "z": Spline(kind="cr", n_knots=10),
-            "region": Categorical(base="first"),
-        },
-        discrete=True,
-    )
+    frame, y = _near_wall_book(40, 1000, 50)
+    model = _near_wall_model(6, discrete=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
         model.fit_reml(frame, y)
 
-    assert model._reml_profile["reml_n_refused_trial_full_fits"] >= 1
+    assert model._reml_profile["reml_n_refused_trial_full_fits"] == 1
     assert model._reml_result.converged
     assert model.result.converged
     assert np.isfinite(model._reml_result.objective)
     assert np.max(np.log(model.predict(frame))) < 0.0
+
+
+@pytest.mark.parametrize(
+    ("seed", "lambdas", "stop"),
+    [
+        (14, (870.27306317891, 1679.5880945670453), "mean_space_boundary"),
+        (13, (163.16235805144842, 118.21846051278114), "converged"),
+    ],
+    ids=["wall", "interior"],
+)
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_a_stop_beside_the_wall_has_the_verdict_of_a_tight_fit(seed, lambdas, stop, discrete):
+    """A PIRLS stop near the wall is checked on the model's own score before it is believed.
+
+    At these smoothing parameters the penalized maximum of the first book is
+    on the wall, while the second's is interior, 0.0027 below it. Fisher
+    scoring creeps towards a maximum on the wall with full steps, and the
+    deviance's change fades on the way: at the default tolerance the first
+    fit used to stop at ``eta = -2.4e-6`` and call it converged, while a
+    tight tolerance reaches the boundary. A stop near the wall is now
+    certified on the true score, so the verdict no longer depends on the
+    tolerance, and the interior maximum is still a converged fit.
+    """
+    frame, y = _near_wall_book(seed, 4000, 100)
+    penalty = {"x": lambdas[0], "z": lambdas[1]}
+    stops = []
+    for tol in (None, 1e-12):
+        tolerance = {} if tol is None else {"tol": tol, "max_iter": 1000}
+        model = _near_wall_model(
+            10, discrete=discrete, spline_penalty=penalty, selection_penalty=0, **tolerance
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            model.fit(frame, y)
+        stops.append(model.result.termination_reason)
+    assert stops == [stop, stop]
 
 
 def _ceiling_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:

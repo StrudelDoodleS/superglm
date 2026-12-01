@@ -1350,13 +1350,15 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         # whose means cannot leave their space: its certificate judges every
         # route, and its Newton steps are available off the QR route (whose
         # least squares cannot carry a zero-curvature row's score) and the fREML
-        # performance iteration.
+        # performance iteration, which also leaves a stop near the wall to the
+        # search's full fits.
         self.mean_space = (
             None
             if self.pair.mean_space_violation is None
             else _IRLSDirectMeanSpaceOverlay(
                 available=not (_use_qr or self._return_working_system),
                 start_lowered=self._start_lowered,
+                wall_checked=not self._return_working_system,
             )
         )
         # The working clip's overlay, ``None`` unless the clip can hold a

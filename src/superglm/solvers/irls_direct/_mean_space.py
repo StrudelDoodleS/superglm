@@ -91,6 +91,24 @@ def _column_shift(penalty_size: NDArray, weight_exponent: int) -> NDArray:
     return (excess + excess % 2).astype(np.int64)
 
 
+def _wall_identified(committed: _IRLSState, retained: _IRLSState, weights: NDArray) -> bool:
+    """Whether the wall ``eta = 0`` may be active at the maximum the iteration approaches.
+
+    Facchinei, Fischer & Kanzow's active-set estimate (1998, SIAM J. Optim.
+    9(1), Theorem 2.3; Wright 2000, arXiv math/0012209, eq. (17)): a row is
+    taken as active when ``eta_i >= -rho^(1/2)``, ``rho`` the step's largest
+    move in ``eta``, of the order of the distance to the maximum under
+    scoring's linear convergence.  Near the maximum the estimate is exact: a
+    row closing a fixed share of its slack per step is identified, and one a
+    fixed distance away is not once the step is below that distance squared.
+    """
+    positive = weights > 0.0
+    eta = retained.eta_unclipped[positive]
+    step = eta - committed.eta_unclipped[positive]
+    largest_move = float(np.max(np.abs(step), initial=0.0))
+    return bool(-float(np.max(eta, initial=-math.inf)) <= math.sqrt(largest_move))
+
+
 class _IRLSDirectMeanSpaceOverlay:
     """Binomial/log mean-space overlay: observed Newton steps and true-score certificate.
 
@@ -122,14 +140,21 @@ class _IRLSDirectMeanSpaceOverlay:
     """
 
     __slots__ = (
-        "available engaged start_lowered repair_lowered _committed_rows _true_ratios true_stop"
+        "available wall_checked engaged start_lowered repair_lowered _committed_rows _true_ratios"
+        " true_stop"
         " true_confirmed true_stop_ratio last_true_residual _judged_truncated"
         " _last_truncated _row_set_curvature boundary_rows published_truncated"
         " truncated_boundary"
     ).split()
 
-    def __init__(self, *, available: bool, start_lowered: bool) -> None:
+    def __init__(self, *, available: bool, start_lowered: bool, wall_checked: bool) -> None:
         self.available = available
+        # Whether a stop the wall may hold is certified (``_wall_identified``):
+        # on every fit that runs to its own stop.  A fREML performance update
+        # reports only whether its working model settled, which the outer
+        # search reads; the search's full fits, its terminal refit among them,
+        # carry the check.
+        self.wall_checked = wall_checked
         # Whether the default start was lowered into the mean space
         # (``_IRLSDirectFit._setup_design``): its line search may halve past
         # the ordinary budget, and its stop is certified.
@@ -355,7 +380,17 @@ class _IRLSDirectMeanSpaceOverlay:
         _true_confirmed = False
         if not at_boundary and (
             newton_stop
-            or (converged_this_iter and (clipped_rows or self.start_lowered or self.repair_lowered))
+            or (
+                converged_this_iter
+                and (
+                    clipped_rows
+                    or self.start_lowered
+                    or self.repair_lowered
+                    or (
+                        self.wall_checked and _wall_identified(fit.committed, retained, fit.weights)
+                    )
+                )
+            )
         ):
             # On a row whose mean leaves clip_mu's band the clipped deviance
             # is flat and the step's score is not the binomial/log score, and
@@ -364,7 +399,11 @@ class _IRLSDirectMeanSpaceOverlay:
             # only where the model's own penalized score certifies it
             # (``certify``), as is one after a repair lowered the state into
             # the space, whose QP certificate is for its working quadratic
-            # alone.  A refused stop goes on.  Each refused
+            # alone.  So is a stop the wall may hold (``_wall_identified``):
+            # scoring creeps towards a maximum on the wall with full steps, and
+            # the objective's change the stop rule reads fades on the way, so
+            # only the score tells an interior mode from the wall.  A refused
+            # stop goes on.  Each refused
             # stop sits where the iteration's own rule passed, so a score that
             # has stopped contracting across them (``stagnation_window``) will
             # not reach the bar: the fit ends uncertified, as under
