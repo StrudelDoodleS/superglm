@@ -1250,10 +1250,31 @@ def optimize_discrete_reml_cached_w(
                 }
                 break
             S_cand, pirls_result, XtWX_S_inv, XtWX, cache = working_fit(cand_lambdas, poi_iter + 1)
-        if pirls_result.termination_reason == "link_domain_infeasible":
-            # A state with a row outside the link's domain is no fitted model,
-            # so the criterion does not exist here; the exact route raises the
-            # same typed error, which power searches route around.
+        # A working update that leaves a row outside the link's domain is no
+        # state of the model and is never scored. The update repeats from it at
+        # these smoothing parameters, as PIRLS iterates, within PIRLS's budget;
+        # the warm start's guard moves each start into the domain where an
+        # intercept shift can (``fit_irls_direct``). An update that returns the
+        # coefficients it started from is a fixed point outside the domain.
+        # Either way no state inside was found, the criterion does not exist,
+        # and the search raises the typed error the exact route raises, which
+        # power searches route around.
+        domain_updates = 1
+        while pirls_result.termination_reason == "link_domain_infeasible":
+            start = pirls_result
+            if domain_updates < max_pirls_iter:
+                warm_beta, warm_intercept = start.beta.copy(), float(start.intercept)
+                warm_centred, warm_deviance = centred_warm_start(start), float(start.deviance)
+                S_cand, pirls_result, XtWX_S_inv, XtWX, cache = working_fit(
+                    cand_lambdas, poi_iter + 1
+                )
+                domain_updates += 1
+            if pirls_result is not start and not (
+                pirls_result.termination_reason == "link_domain_infeasible"
+                and pirls_result.intercept == start.intercept
+                and np.array_equal(pirls_result.beta, start.beta)
+            ):
+                continue
             raise ObservedModeNotConvergedError(
                 "REML smoothing selection found no coefficient state that keeps every "
                 f"row's linear predictor inside the range the {type(link).__name__} allows "
