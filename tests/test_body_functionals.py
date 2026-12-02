@@ -36,7 +36,7 @@ _UNIT_ROUNDOFF = 2.0**-53
 
 
 def _assert_holds_pin(evaluate, inputs, pinned, floor):
-    """``evaluate(*inputs)`` equals its finite pins to the spread that nudging the inputs makes.
+    """``evaluate(*inputs)`` equals its pins to the spread that nudging the inputs makes.
 
     The pins are this machine's float64. Another platform's exp, log and incomplete gamma
     round differently in the last bit, which moves an ill-conditioned answer, such as the
@@ -51,9 +51,8 @@ def _assert_holds_pin(evaluate, inputs, pinned, floor):
         with np.errstate(invalid="ignore"):
             spread = np.fmax(spread, np.abs(evaluate(*moved) - got))
     pinned = np.asarray(pinned)
-    held = np.isfinite(pinned)
     tolerance = 4.0 * spread + 64 * _UNIT_ROUNDOFF * (floor + np.abs(pinned))
-    assert np.all(np.abs(got - pinned)[held] <= tolerance[held]), (got[held], pinned[held])
+    assert np.all(np.abs(got - pinned) <= tolerance), (got, pinned)
 
 
 @pytest.mark.parametrize("case", list(_PINNED))
@@ -63,6 +62,8 @@ def test_gamma_and_log_normal_functionals_keep_the_splice_routines_pinned_values
     The pinned inputs are the whole body, a narrow layer at the mean, the far tail, the deep
     left (the Gamma CDF below float64 at u), shifted means that overflow, quantile levels
     down to -1e5 (the brentq route) and the narrow windows the splice's fallback reads.
+    The splice read two windows of the gamma at mean 1e308 as NaN; their pins are the values
+    :func:`test_gamma_partial_moment_where_the_weighted_mean_overflows` checks against mpmath.
     """
     family, pin = _PINNED[case], PINS[case]
     theta = np.reshape(pin["theta"], (-1, 2))
@@ -212,6 +213,38 @@ def test_log_partial_moment_equals_quadrature_of_y_density(case):
             # An absolute error in the log is that relative error in the moment.
             tolerance = _tolerance(expected, 1e-12, a, b, mu, sigma, q)
             assert got == pytest.approx(expected, rel=0, abs=tolerance), (a, b)
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "lower", "upper"),
+    [
+        (1e308, 2.0, 1e-4, 2e-4),
+        (1e308, 2.0, 0.9, 0.9000000001),
+        (1e308, 2.0, 1.0, 2.0),
+        (1.7e308, 0.5, 1e-4, 2e-4),
+    ],
+)
+def test_gamma_partial_moment_where_the_weighted_mean_overflows(mean, cv, lower, upper):
+    """The law weighted by ``y`` has mean ``m (1 + cv^2)``, past the float64 maximum here.
+
+    The moment is ``m (P(k + 1, b/s) - P(k + 1, a/s))``, ``k = 1/cv^2``, ``s = m cv^2``, in
+    mpmath at 50 digits.  The window kernel reads ``a`` through its ratio ``r`` to the weighted
+    law's mean, subnormal below ``a = 11`` here, so it carries an absolute rounding of
+    ``2^-1075``, which moves the log window by about ``(k + 1) 2^-1075 / r``.
+    """
+    theta = np.array([[mean, cv]])
+    with mpmath.workdps(50):
+        k, scale = 1 / mpmath.mpf(cv) ** 2, mpmath.mpf(mean) * mpmath.mpf(cv) ** 2
+        mass = mpmath.gammainc(k + 1, lower / scale, upper / scale, regularized=True)
+        expected = float(mpmath.log(mean) + mpmath.log(mass))
+        ratio = lower / (mean * (1 + mpmath.mpf(cv) ** 2))
+        subnormal = float(16 * (k + 1) * mpmath.mpf(2) ** -1075 / ratio)
+
+    got = GammaLS().log_partial_moment(np.array([lower]), np.array([upper]), theta)[0]
+
+    # An absolute error in the log is that relative error in the moment.
+    tolerance = 1e-12 + 64 * _UNIT_ROUNDOFF * abs(expected) + subnormal
+    assert got == pytest.approx(expected, rel=0, abs=tolerance)
 
 
 def _stacy(mu, sigma, q):
