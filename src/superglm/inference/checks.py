@@ -768,27 +768,17 @@ def _resolved_pairs(run: _LanczosRun, norms: NDArray, final: bool):
 
 
 def _lanczos_root(apply: Callable[[NDArray], NDArray], normals: NDArray) -> NDArray:
-    """``C^{1/2} z`` for each column ``z`` of ``normals``, ``C`` symmetric positive semidefinite
-    and given by its products ``apply``.
+    """``C^{1/2} z`` for each column ``z`` of ``normals``, ``C`` PSD and given by its products.
 
-    Lanczos' approximation from the Krylov space of ``C`` and ``z`` (Chow and Saad 2014, *SIAM
-    J. Sci. Comput.* 36(2), A588-A608), one space per column, written in its Ritz pairs ``(theta,
-    v)``: ``sum sqrt(theta) (v' z) v``. A run stops when the draw's last change, measured in the
-    inverse of the projected matrix, is below ``_LANCZOS_TOLERANCE`` of ``z``: in ``C``'s inverse
-    metric a prediction's error is at most the draw's error times that prediction's own standard
-    deviation, however small its variance is beside the largest.
-
-    A product formed by a solve with the fit's precision is accurate where the precision is
-    large and carries its rounding along the directions the data determine least, and a
-    direction the data determine well can lie many orders below them. So every new vector is
-    orthogonalised twice against the whole basis, and a Ritz value carries the run's rounding,
-    ``k u S`` with ``S`` its largest product: the run resolves a pair to ``sqrt(u)`` of itself
-    only above ``k sqrt(u) S``. When a run has converged while a pair below that carries ``z``,
-    it keeps (locks) the resolved pairs settled to the rounding, and the next run starts from the
-    rest of ``z`` in their complement, where the products are formed at the smaller scale
-    (locking, Parlett and Scott 1979, *Math. Comp.* 33(145); deflated restarting for matrix
-    functions, Eiermann, Ernst and Guttel 2011, *SIAM J. Matrix Anal. Appl.* 32(2)). A run that
-    would keep no pair, or the last of ``_LANCZOS_RESTARTS``, keeps every pair as it stands.
+    Lanczos' approximation (Chow and Saad 2014, *SIAM J. Sci. Comput.* 36(2)), one Krylov
+    space per column, in its Ritz pairs: ``sum sqrt(theta) (v' z) v``. A run stops when the
+    draw's last change, in the projected matrix's inverse metric, is below
+    ``_LANCZOS_TOLERANCE`` of ``z``, which bounds every prediction's error by its own SD.
+    Every vector is orthogonalised twice; a Ritz value carries the run's rounding ``k u S``,
+    so a pair is resolved only above ``k sqrt(u) S``. A run that converges with an unresolved
+    pair carrying ``z`` locks the settled pairs and restarts from the rest of ``z`` in their
+    complement (Parlett and Scott 1979; Eiermann, Ernst and Guttel 2011, *SIAM J. Matrix
+    Anal. Appl.* 32(2)), at most ``_LANCZOS_RESTARTS`` times.
     """
     width, columns = normals.shape
     draws = np.zeros(normals.shape)
@@ -807,20 +797,15 @@ def _lanczos_root(apply: Callable[[NDArray], NDArray], normals: NDArray) -> NDAr
 
 
 def _covariance_draws(covariance, normals: NDArray) -> NDArray[np.float64]:
-    """Rows ``L z`` for each row ``z`` of ``normals``, ``L L' = V`` the covariance's leading
-    ``normals.shape[1]`` block.
+    """Rows ``L z`` for each row ``z`` of ``normals``, ``L L' = V`` the covariance's leading block.
 
-    ``V`` is equilibrated first, ``V = D C D`` with ``D`` each standard deviation's nearest
-    power of two, so the scaling is exact and a coefficient's units decide nothing: ``C`` has
-    its diagonal in ``[1/4, 2)``, and ``L = D C^{1/2}``. No direction is cut: the fit's rank
-    decision (its selected columns, and the pseudo-inverse it forms on them) has already set
-    which directions carry no variance, and a prediction can be well determined along a
-    direction whose variance is far below the largest, as an intercept is beside a slope whose
-    column has a large mean. A dense ``C`` is drawn through its principal root with every
-    positive eigenvalue kept; a negative one is rounding of a semidefinite matrix and reads 0.
-    A structured covariance is never materialised: ``C^{1/2} z`` is Lanczos' approximation from
-    its products (``solve``), which a solve with the fit's precision keeps accurate in the
-    directions the data determine.
+    ``V = D C D`` with ``D`` each standard deviation's nearest power of two (exact scaling,
+    so units decide nothing), and ``L = D C^{1/2}``. No direction is cut: the fit's own rank
+    decision already set which directions carry no variance, and a prediction can be well
+    determined along a direction far below the largest (an intercept beside a slope whose
+    column has a large mean). A dense ``C`` uses its principal root with every positive
+    eigenvalue kept (a negative one is rounding and reads 0); a structured ``C`` is never
+    materialised and is drawn by :func:`_lanczos_root` from its products.
     """
     from superglm.inference.covariance import (
         BinaryScaledCovariance,
