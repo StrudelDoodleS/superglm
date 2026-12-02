@@ -6,11 +6,12 @@ import functools
 import os
 import re
 import sys
+import threading
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Lock, local
+from threading import local
 from typing import cast
 
 # Frames under this directory are superglm's own; a warning skips them to land
@@ -85,7 +86,9 @@ class _Gate:
 
 
 _quieted: ContextVar[tuple[_Gate, ...]] = ContextVar("superglm_quieted_warnings", default=())
-_installing = Lock()
+# Named through its module: ``Lock`` is a function on 3.12 and a class from 3.13, and nothing
+# this module imports by name may differ between Python versions.
+_installing = threading.Lock()
 
 
 @functools.cache
@@ -99,11 +102,13 @@ def _reached_first(entry: tuple) -> bool:
     for item in warnings.filters:
         if item is entry:
             return True
-        action, other = item[0], item[2]
-        overlaps = issubclass(category, other) or (
-            isinstance(other, type) and issubclass(other, category)
+        # A filter's category may be a tuple of classes; it overlaps if any member does.
+        members = item[2] if isinstance(item[2], tuple) else (item[2],)
+        overlaps = any(
+            issubclass(category, other) or (isinstance(other, type) and issubclass(other, category))
+            for other in members
         )
-        if action != "ignore" and overlaps:
+        if item[0] != "ignore" and overlaps:
             return False
     return False
 
@@ -129,12 +134,11 @@ def quiet_warnings(category: type[Warning] = Warning, message: str = "") -> Iter
     entry = _gate_filter(category, message)
     with _installing:
         if not _reached_first(entry):
+            # One slice assignment moves the gate to the front: every other entry keeps its
+            # index or moves one later, so a warning scanning the list by index on another
+            # thread can read an entry twice but never skip one.
             filters = cast(list, warnings.filters)
-            for index, item in enumerate(filters):
-                if item is entry:
-                    del filters[index]
-                    break
-            filters.insert(0, entry)
+            filters[:] = [entry, *(item for item in filters if item is not entry)]
     token = _quieted.set((*_quieted.get(), entry[1]))
     try:
         yield
