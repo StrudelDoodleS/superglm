@@ -1373,8 +1373,8 @@ def test_a_kept_near_copy_is_named_and_moves_no_number(monkeypatch) -> None:
     the direction carries: ``x`` and ``a[0]`` at penalty 2e-9 (1.8 times the cut), ``x``
     and ``z`` on the copies book at noise 4e-6 and 1e-5 (2.1 and 13 times).  Far above
     the band nothing is named (penalty 1e-6, 907 times; noise 1e-4, 1,319 times).  The
-    names reach nothing else: the factor's weakly identified slopes (which the mode
-    certificate and REML's exclusions read) and the indices the standard-error rule reads
+    names reach nothing else: the factor's weakly identified slopes (which REML's
+    disclosure reads) and the indices the standard-error rule reads
     stay empty, and with the reader removed every published number is bitwise the same.
     """
     kept, names = near_copy_fit(2e-9)
@@ -1653,3 +1653,35 @@ def test_a_weak_direction_at_a_zero_cut_still_names_its_column():
             np.array([[0.0]]), np.array([[1e-20]]), np.array([1e-15]), None, term_name="probe"
         )
     assert factor.weak_named_columns() == (0,)
+
+
+def test_a_nested_mode_is_certified_on_the_directions_the_border_keeps() -> None:
+    """The mode certificate tests the score a solve can act on, whatever the warning names.
+
+    On the #749 book with ``x = [a == 0] + 2e-7 noise`` and ``y = noise`` the border drops
+    ``x - [a == 0]``, which also moves ``a[1..3]`` by less than half their variance, so
+    they are not named. A solve leaves the score along a dropped direction where it is;
+    read raw, ``a[1..3]``'s scores carried 1.4e-7 of it against the 1e-8 bar and the fit
+    stagnated. The certificate tests every slope's score less that part
+    (``unresolved_slopes``): the fit converges, to the numbers it reached before, and the
+    names stay a disclosure.
+    """
+    frame, _, weight = near_copy_book()
+    noise = np.random.default_rng(1911).normal(size=len(frame))
+    frame = frame.assign(x=(frame["a"] == "0") + 2e-7 * noise)
+    features = {
+        "x": Numeric(),
+        "a": RandomEffect(lambda_policy=LambdaPolicy.fixed(5e-10)),
+        "leaf": RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    model, names = _fit_warned(model, frame, noise, sample_weight=weight)
+    factor = model._linear_system_state.profiled_factor
+    assert factor.border_certificate.rank < factor.border_certificate.width
+    assert names == NEAR_COPY_NAMES
+    assert factor.weakly_identified_slopes == (0, 1)
+    profile = model._reml_profile
+    assert profile["irls_mode_score"] <= profile["irls_mode_bar"]
+    assert bool(model._reml_result.converged)

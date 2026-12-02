@@ -1610,9 +1610,9 @@ class NestedSchurFactor:
         self.border_certificate: BorderCertificate = border.certificate
         # §3.6 step 5 / §3.9: the coefficients a truncated direction with certified
         # penalty curvature names (it carries at least half their variance) are
-        # weakly identified, not aliased; the mode certificate leaves their scores
-        # ungated (augmented-global indices; the rest columns sit one after the
-        # intercept).
+        # weakly identified, not aliased, and disclosed; the mode certificate reads
+        # the score off every truncated direction instead (``unresolved_slopes``)
+        # (augmented-global indices; the rest columns sit one after the intercept).
         self.weakly_identified_coefficients: tuple[int, ...] = tuple(
             sorted(int(self.small_indices[column + 1]) for column in border.weak_named_columns())
         )
@@ -1898,19 +1898,13 @@ class NestedSchurFactor:
                 f"rhs must have shape ({self.shape[0]},) or ({self.shape[0]}, m), "
                 f"got {values.shape}."
             )
-        tree = self._tree
-        u = self._tree_solve(tree.split(columns[self.structured_indices]))
+        u, share = self._tree_share(columns)
         if border_centred is None:
             border_rhs = columns[self.small_indices]
             # R' r: the centred border rows lose c times the intercept row.
             border_rhs = border_rhs - self._center[:, None] * border_rhs[:1]
         else:
             border_rhs = np.asarray(border_centred, dtype=np.float64).reshape(len(self._center), -1)
-        reached = tree.path_sum(u)
-        # C_leaf = w m + delta: the carried deviation of signed rows
-        share = self._mean.T @ (self._leaf.weight[:, None] * reached)
-        if self._leaf_deviation is not None:
-            share = share + self._leaf_deviation.T @ reached
         # the tree's share C'T^-1 r_t is data (C v = 0 on the structural nulls):
         # it takes the data-side inverse whatever the right-hand side
         border = self._retained_border(apply(border_rhs) - self._border_apply_data(share))
@@ -1927,6 +1921,40 @@ class NestedSchurFactor:
                 f"Nested chain {self.dominant_group_name!r} solve is not representable."
             )
         return solution[:, 0] if values.ndim == 1 else solution
+
+    def _tree_share(self, columns: NDArray) -> tuple[list[NDArray], NDArray]:
+        """``(u, C_leaf' (M u)_leaf)`` for ``(p, m)`` right-hand sides: ``u = T^-1 r_t`` and its border share.
+
+        ``C_leaf = w m + delta`` in the factor's coordinates, ``delta`` the carried
+        deviation of signed rows.
+        """
+        tree = self._tree
+        u = self._tree_solve(tree.split(columns[self.structured_indices]))
+        reached = tree.path_sum(u)
+        share = self._mean.T @ (self._leaf.weight[:, None] * reached)
+        if self._leaf_deviation is not None:
+            share = share + self._leaf_deviation.T @ reached
+        return u, share
+
+    def unresolved_slopes(self, score: NDArray) -> NDArray:
+        """The part of a slope score ``(p - 1,)`` a solve leaves on the truncated border directions.
+
+        ``Q^+ Q = I - V W'`` (``BorderFactor``) gives ``Q Q^+ = I - W V'``: a solve
+        resolves all of the tree's rows and all but ``W V' r`` of the border's reduced
+        right-hand side ``r`` (``_solve``'s border rows less the tree's share); ``W`` is
+        zero off the rest columns. Read with the intercept's score at zero: ``V' r`` is
+        the score along each null of ``H``, to which the intercept is ``H``-orthogonal.
+        The score less this is what the iterate can still improve. One tree solve.
+        """
+        score = np.asarray(score, dtype=np.float64)
+        unresolved = np.zeros_like(score)
+        if not self._null_border.shape[1]:
+            return unresolved
+        gradient = np.concatenate(([0.0], score))[:, None]
+        _u, share = self._tree_share(gradient)
+        coefficients = self._null_border.T @ (gradient[self.small_indices] - share)
+        unresolved[self.small_indices[1:] - 1] = (self._border.null_left @ coefficients)[:, 0]
+        return unresolved
 
     def logdet(self) -> float:
         """Return ``sum_u log D_u + log|Q|``.
@@ -2716,6 +2744,10 @@ class ProfiledNestedSchurFactor(_ProfiledInterceptFactor):
         # (H_aug^+ H_aug e0 = e0), so the diagonal does not depend on the centre.
         self._retained_about_mean = augmented_factor._retained_own
         self._state_format = _NESTED_STATE_FORMAT
+
+    def unresolved_slopes(self, score: NDArray) -> NDArray:
+        """``augmented_factor.unresolved_slopes``: the profiled score is the slopes' own."""
+        return self.augmented_factor.unresolved_slopes(score)
 
     @property
     def near_cut_slopes(self) -> tuple[int, ...]:

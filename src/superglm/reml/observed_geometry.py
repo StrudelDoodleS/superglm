@@ -812,7 +812,14 @@ def observed_penalized_mode_score(
     fisher = np.maximum(sample_weight * dmu_deta**2 / variance, 0.0)
     fisher = np.where(np.isfinite(fisher), fisher, 0.0)
     factor = geometry.hessian_inverse
-    excluded_indices = tuple(getattr(factor, "weakly_identified_slopes", ()) or ())
+    # a factor that reads its truncated directions off the score excludes no slope
+    # (``penalized_mode_residual``'s ``unresolved``)
+    unresolved = getattr(factor, "unresolved_slopes", None)
+    excluded_indices = (
+        ()
+        if unresolved is not None
+        else tuple(getattr(factor, "weakly_identified_slopes", ()) or ())
+    )
     excluded_mask = np.zeros(dm.p, dtype=bool)
     excluded_mask[list(excluded_indices)] = True
     excluded_mask[np.asarray(excluded, dtype=np.intp)] = True
@@ -852,6 +859,7 @@ def observed_penalized_mode_score(
         penalty_rounding=penalty_product_rounding(
             dm.p, None if penalty is not None else reml_penalties
         ),
+        unresolved=unresolved,
     )
     slope_score = residual.slope_score
     max_abs = max(

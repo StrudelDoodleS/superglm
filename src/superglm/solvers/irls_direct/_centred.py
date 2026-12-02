@@ -66,6 +66,7 @@ def _commit_centred_slopes(
             np.diag(centered.data_gram),
             (),
             offset_mean,
+            None,
         )
     fit.recorder.t_solve += time.perf_counter() - t0
     fit.beta, fit.intercept = beta, intercept

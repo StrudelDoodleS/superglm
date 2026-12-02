@@ -1249,7 +1249,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         """
         _penalty_curvature = self._penalty_curvature
         assert self._score_centre is not None
-        mean_x, sum_w, diagonal, excluded_indices, offset_mean = self._score_centre
+        mean_x, sum_w, diagonal, excluded_indices, offset_mean, unresolved = self._score_centre
         rows = coefficient_working_rows(
             distribution=self.family,
             link=self.link,
@@ -1298,6 +1298,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             excluded=excluded,
             resolve_cap=resolve_cap,
             penalty_rounding=self.penalty_rounding(),
+            unresolved=unresolved,
         )
 
     def evaluate_state(
