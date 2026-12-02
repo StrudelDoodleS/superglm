@@ -2197,16 +2197,18 @@ def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -
     cap at about -1e-7). The warning said the fit stopped on the boundary;
     it now says it stopped short of it and that a larger ``max_pirls_iter``
     carries it there. A refit that holds rows in the band ``clip_mu`` caps
-    probabilities in names that band. The verdicts are forced on the result
-    the warning reads.
+    probabilities in names that band, and says whether the likelihood read
+    without the cap placed the maximum in it or on the boundary. The verdicts
+    are forced on the result the warning reads.
 
     Mutation: reading every boundary verdict as one the coefficients hold.
     """
     from superglm.diagnostics.convergence import reml_nonconvergence_message
 
-    def message(unresolved: bool) -> str:
+    def message(unresolved: bool, verdict: bool = False) -> str:
         refit = SimpleNamespace(
             mean_space_boundary_unresolved=unresolved,
+            mean_space_wall_verdict=verdict,
             truncated_directions=(),
             mean_space_boundary_rows=0 if unresolved else 1,
         )
@@ -2227,7 +2229,11 @@ def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -
     assert "within 1e-7 of 0 or 1" not in short
     held = message(False)
     assert "within 1e-7 of 0 or 1" in held
+    assert "without establishing whether the maximum" in held
     assert "stopped short" not in held
+    found = message(False, verdict=True)
+    assert "established that the maximum lies inside that band or on the boundary" in found
+    assert "stopped short" not in found
 
 
 def _offset_fit(offset: float, *, plain: bool, direct_solve: str) -> SuperGLM:
@@ -6526,15 +6532,16 @@ def test_an_interior_maximum_above_the_old_clip_is_reached(direct_solve: str) ->
 
 @pytest.mark.parametrize("plain", [True, False], ids=["fit", "fit_reml"])
 def test_a_maximum_inside_the_clip_band_is_named_as_the_band(plain: bool) -> None:
-    """#431 (d): the fit stops in the band it caps probabilities in, and says so.
+    """#431 (d): the fit stops in the band it caps probabilities in, and says what it found.
 
     The maximum ``p* = 9e7 / (9e7 + 1)`` lies inside the band above ``1 -
-    1e-7`` that ``clip_mu`` caps probabilities in, where the likelihood is not
-    evaluated, so the fit stops there not converged.  The warning said the
-    maximum lies on the boundary, which is false here: it now names the band
-    and says the fit cannot tell a maximum on the boundary from one inside it.
-    Every held probability and ``p*`` both lie in the band, so the fitted
-    probabilities are within its width of ``p*``.
+    1e-7`` that ``clip_mu`` caps probabilities in, so the fit stops there not
+    converged.  The warning said the maximum lies on the boundary, which is
+    false here.  Read without the cap, the likelihood's maximum is certified to
+    hold rows at or past the cap (``_relaxed_wall_rows``), which places it in
+    the band or on the boundary: the warning now says that, and that the fit
+    did not tell which.  Every held probability and ``p*`` both lie in the
+    band, so the fitted probabilities are within its width of ``p*``.
     """
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -6543,13 +6550,54 @@ def test_a_maximum_inside_the_clip_band_is_named_as_the_band(plain: bool) -> Non
     assert model.result.termination_reason == "mean_space_boundary"
     messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
     assert len(messages) == 1
-    assert "within 1e-7 of 0 or 1" in messages[0]
-    assert "cannot tell whether the maximum" in messages[0]
+    assert "within 1e-7 of 1, the band" in messages[0]
+    assert "established that the maximum lies inside that band or on the boundary" in messages[0]
     assert "rather than inside it" not in messages[0]
     assert "penalized maximum held" not in messages[0]
     eta = model._dm.matvec(model.result.beta) + model.result.intercept
     p_star = 9e7 / (9e7 + 1.0)
     assert float(np.max(np.abs(np.exp(eta) - p_star))) <= _BINOMIAL_CLIP_MU_EPS
+
+
+def test_a_maximum_the_fit_holds_on_the_wall_is_named_as_found() -> None:
+    """Sol's #822 review: the band warning on a maximum the active set holds on the wall.
+
+    At ``x = 0`` an event and a non-event of weight 1e6 hold the intercept at
+    ``log(1/2)``; at ``x = 1`` an event of weight 5 and a non-event of weight 1
+    at offset -0.19 give the event, without the wall, a probability of ``e^0.19
+    5/6 > 1``, so the maximum holds it on the boundary.  The fit reads the
+    likelihood without the cap there (the relaxed verdict, then the active set
+    holding the row at the band's middle), yet the warning said it does not
+    evaluate the likelihood inside the band.  It now says what that reading
+    established: the maximum lies inside the band or on the boundary.
+
+    Mutation: publishing every fit as one without the relaxed verdict.
+    """
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+        features={"x": Numeric()},
+    )
+    offset = np.array([0.0, 0.0, 0.0, -0.19])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(
+            pd.DataFrame({"x": [0.0, 0.0, 1.0, 1.0]}),
+            np.array([1.0, 0.0, 1.0, 0.0]),
+            offset=offset,
+            sample_weight=np.array([1e6, 1e6, 5.0, 1.0]),
+        )
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+    messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
+    assert len(messages) == 1
+    assert "established that the maximum lies inside that band or on the boundary" in messages[0]
+    assert "does not evaluate the likelihood" not in messages[0]
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept + offset
+    # the event at x = 1 is held in the band, below the wall its maximum is on
+    assert -math.expm1(float(eta[2])) <= _BINOMIAL_CLIP_MU_EPS
 
 
 def _all_events_region_frame():

@@ -351,7 +351,8 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
     boundary = refit_reason == "mean_space_boundary"
     # A boundary verdict the returned coefficients stopped short of names where
     # the maximum is, not where the coefficients are.
-    short_of_wall = boundary and _boundary_short_of_wall(getattr(reml_result, "pirls_result", None))
+    refit_result = getattr(reml_result, "pirls_result", None)
+    short_of_wall = boundary and _boundary_short_of_wall(refit_result)
     restorations = int(getattr(reml_result, "mean_space_restorations", 0) or 0)
     if short_of_wall:
         refit = (
@@ -360,22 +361,28 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             "where its maximum lies, before its coefficients converged "
             f"(termination_reason={refit_reason!r})"
         )
-    elif boundary and not getattr(
-        getattr(reml_result, "pirls_result", None), "mean_space_boundary_unresolved", False
-    ):
-        refit = (
-            "the final coefficient fit at the selected smoothing parameters stopped with "
-            "fitted probabilities within 1e-7 of 0 or 1, the band in which it caps them, "
-            "before its coefficients converged; it does not evaluate the likelihood inside "
-            "that band, so it cannot tell whether the maximum is on the boundary of the "
-            "family's mean space (a probability of exactly 0 or 1) or inside the band "
-            f"(termination_reason={refit_reason!r})"
-        )
-    elif boundary:
+    elif boundary and getattr(refit_result, "mean_space_boundary_unresolved", False):
         refit = (
             "the final coefficient fit at the selected smoothing parameters stopped on the "
             "boundary of the family's mean space (a binomial fitted probability of 0 or 1) "
             f"before its coefficients converged (termination_reason={refit_reason!r})"
+        )
+    elif boundary and getattr(refit_result, "mean_space_wall_verdict", False):
+        refit = (
+            "the final coefficient fit at the selected smoothing parameters stopped with "
+            "fitted probabilities within 1e-7 of 1, the band in which it caps them, before its "
+            "coefficients converged; reading the model's own likelihood without the cap, it "
+            "established that the maximum lies inside that band or on the boundary of the "
+            "family's mean space (a probability of exactly 1), but not which "
+            f"(termination_reason={refit_reason!r})"
+        )
+    elif boundary:
+        refit = (
+            "the final coefficient fit at the selected smoothing parameters stopped with "
+            "fitted probabilities within 1e-7 of 0 or 1, the band in which it caps them, "
+            "before its coefficients converged, without establishing whether the maximum is "
+            "on the boundary of the family's mean space (a probability of exactly 0 or 1) or "
+            f"inside the band (termination_reason={refit_reason!r})"
         )
     if reason in _REML_CONVERGED_REASONS:
         message = (
@@ -1014,17 +1021,29 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
             "or all 1 can also be merged. See model.diagnostics()['_model'] for affected rows."
         )
     if reason == "mean_space_boundary":
-        # rows held in clip_mu's band, where the likelihood is not evaluated:
-        # the band cannot tell a maximum on the boundary from one inside it
-        return (
-            f"The fit stopped with {fit_result.mean_space_boundary_rows} row(s) at a fitted "
-            "probability within 1e-7 of 0 or 1, the band in which it caps probabilities. It "
-            "does not evaluate the likelihood inside that band, so it cannot tell whether "
-            "the maximum for these rows is on the boundary (a probability of exactly 0 or 1) "
-            "or inside the band. The fit is reported as not converged and its standard "
-            "errors there are not reliable. A logit link keeps every probability inside "
-            "(0, 1); a categorical level whose responses are all 0 or all 1 can also be "
-            "merged. See model.diagnostics()['_model'] for affected rows."
+        # rows held in clip_mu's band: a certified verdict on the likelihood
+        # without the cap places the maximum in the band or on the boundary,
+        # and without one the fit has not placed it
+        rows = fit_result.mean_space_boundary_rows
+        if getattr(fit_result, "mean_space_wall_verdict", False):
+            where = (
+                f"The fit stopped with {rows} row(s) at a fitted probability within 1e-7 of 1, "
+                "the band in which it caps probabilities. Reading the model's own likelihood "
+                "without the cap, it established that the maximum lies inside that band or on "
+                "the boundary (a probability of exactly 1), but not which."
+            )
+        else:
+            where = (
+                f"The fit stopped with {rows} row(s) at a fitted probability within 1e-7 of 0 "
+                "or 1, the band in which it caps probabilities, without establishing whether "
+                "the maximum for these rows is on the boundary (a probability of exactly 0 or "
+                "1) or inside the band."
+            )
+        return where + (
+            " The fit is reported as not converged and its standard errors there are not "
+            "reliable. A logit link keeps every probability inside (0, 1); a categorical "
+            "level whose responses are all 0 or all 1 can also be merged. See "
+            "model.diagnostics()['_model'] for affected rows."
         )
     if reason == "clip_held":
         return _clip_held_message(fit_result)

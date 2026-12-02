@@ -2126,6 +2126,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             mean_space_boundary_unresolved=(
                 mean_space is not None and mean_space.boundary_unresolved
             ),
+            mean_space_wall_verdict=mean_space is not None and mean_space.wall is not None,
             weight_exponent=exponent,
             solver_phi=solver_phi,
             clip_rows="working" if self.clip is None else self.clip.rows.state,
