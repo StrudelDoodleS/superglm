@@ -265,8 +265,8 @@ def test_the_plotly_explorer_offers_the_offset_line_and_its_density(offset_model
     pytest.importorskip("plotly")
     from superglm.plotting.offset_panel import locked_panels
 
-    model, _, _, o, _ = offset_model
-    figure = model.plot(engine="plotly")
+    model, X, _, o, _ = offset_model
+    figure = model.plot(engine="plotly", X=X)
     assert [button.label for button in figure.layout.updatemenus[1].buttons] == [
         "region",
         "x",
@@ -281,6 +281,16 @@ def test_the_plotly_explorer_offers_the_offset_line_and_its_density(offset_model
     np.testing.assert_array_equal(link, grid)
     (panel,) = locked_panels(model)
     np.testing.assert_array_equal(figure.data[names.index("Weight density")].y, panel.density)
+
+
+def test_the_plotly_explorer_without_x_opens_no_lower_panel(offset_model):
+    """Without X no ordinary term has a density, so the explorer is one panel, as without an offset."""
+    pytest.importorskip("plotly")
+    model, *_ = offset_model
+    figure = model.plot(engine="plotly")
+    assert figure.layout.height == 520
+    assert "yaxis2" not in figure.layout.to_plotly_json()
+    assert {trace.yaxis for trace in figure.data} == {"y"}
 
 
 def test_the_plotly_explorer_offers_a_refit_clones_held_terms(offset_model):

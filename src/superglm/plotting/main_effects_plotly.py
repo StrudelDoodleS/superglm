@@ -237,11 +237,8 @@ def plot_main_effects_plotly(
 
     density_available = frame is not None and sample_weight is not None
     density_visible = density_available and show_exposure
-    # A locked panel's density is the fit rows' and needs no X.
-    needs_lower_panel = density_available or (
-        show_exposure
-        and any(isinstance(ti, LockedPanel) and ti.density is not None for ti in terms)
-    )
+    # The lower panel exists only with X, so every ordinary term has a density to show.
+    needs_lower_panel = density_available
 
     fig = make_subplots(
         rows=2 if needs_lower_panel else 1,
@@ -644,6 +641,7 @@ def _add_term_traces(
             entries,
             link_variants,
             needs_lower_panel=needs_lower_panel,
+            density_visible=density_visible,
             style_cfg=style_cfg,
         )
 
@@ -813,13 +811,14 @@ def _add_locked_traces(
     link_variants: list[_LinkVariant],
     *,
     needs_lower_panel: bool,
+    density_visible: bool,
     style_cfg: dict[str, Any],
 ) -> _XAxisConfig:
     """A locked panel at its fixed values: no interval, and its own weight density below.
 
     On the link scale the offset's trace is the line ``eta = offset``; on the
-    response scale it is the factor ``exp(offset)``. The density is drawn only
-    when the lower panel exists, which ``show_exposure`` decides.
+    response scale it is the factor ``exp(offset)``. The density is drawn when
+    the lower panel exists (X was passed) and shown when ``show_exposure`` is set.
     """
     import plotly.graph_objects as go
 
@@ -865,7 +864,7 @@ def _add_locked_traces(
             row=2,
             col=1,
         )
-        entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
+        entries.append(_TraceEntry(term_idx=term_idx, default_visibility=density_visible))
         link_variants.append(_LinkVariant())
     values = np.asarray(panel.relativity, dtype=np.float64)
     pad = (values.max() - values.min()) * 0.15 or 0.1
