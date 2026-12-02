@@ -694,9 +694,10 @@ def whole_variance(retained: NDArray, null: NDArray, tau: float) -> NDArray:
 
     ``retained`` is the factor's ``diag(H^-1)``, which sums every retained direction;
     the truncated directions ``null`` are in no inverse, and each joins at the cut
-    ``tau``, which its curvature is at most.
+    ``tau``, which its curvature is at most; at a zero cut that variance is infinite.
     """
-    return retained + np.sum(null**2, axis=1) / tau
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return retained + np.sum(null**2, axis=1) / tau
 
 
 def variance_shares(
@@ -708,11 +709,13 @@ def variance_shares(
     direction of curvature ``lambda`` and entry ``v_j`` adds ``v_j^2 / lambda`` to
     coefficient ``j``'s variance, and its share is that over the whole ``variance``
     (``whole_variance``). Read on the Jacobi-scaled border, so no column's units move
-    it. An entry within its ``noise`` is no part of its direction.
+    it. An entry within its ``noise`` is no part of its direction; a kept entry on a
+    direction whose variance is infinite carries all of an infinite variance, share 1.
     """
     kept = np.where(np.abs(directions) > noise, directions, 0.0) ** 2
     with np.errstate(divide="ignore", invalid="ignore"):
-        return np.nan_to_num(kept / curvature / variance[:, None])
+        share = kept / curvature / variance[:, None]
+    return np.where(np.isnan(share) & (kept > 0.0), 1.0, np.nan_to_num(share))
 
 
 def named_by_share(resolved: Sequence[NDArray], whole: Sequence[NDArray]) -> list[NDArray]:

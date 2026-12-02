@@ -1635,3 +1635,21 @@ def test_an_nb2_theta_alternation_names_a_kept_near_copy_once(monkeypatch) -> No
     assert model.diagnostics()["_model"]["weakly_identified"] == ["x[0]", "z[0]"]
     assert len(reads) == 1
     assert "_held_weak_identification" not in vars(model)
+
+
+def test_a_weak_direction_at_a_zero_cut_still_names_its_column():
+    """At a zero rank cut a weak direction's variance is infinite, and it carries all of it.
+
+    With no data curvature and only a vanishing penalty, the border certifies its one
+    direction weak; that direction must still name the column it moves.
+    """
+    import warnings
+
+    from superglm.solvers._structured.border import factor_border
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        factor = factor_border(
+            np.array([[0.0]]), np.array([[1e-20]]), np.array([1e-15]), None, term_name="probe"
+        )
+    assert factor.weak_named_columns() == (0,)
