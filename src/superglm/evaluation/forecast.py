@@ -1,0 +1,830 @@
+"""One adapter from any fitted model, or stored predictions, to the rows a mean check reads.
+
+:class:`Forecast` is one tagged value with three kinds, built in one place
+(:func:`as_forecast`), so every chart in :mod:`superglm.evaluation` is written once:
+
+``"mean"``
+    Predicted means passed as arrays, with an optional ``sampler`` that redraws the outcomes.
+    This is the pricing pipeline's route for stored predictions.
+``"law"``
+    A :class:`~superglm.SuperGLM`'s family law at its fitted dispersion, or a
+    :class:`~superglm.SuperLSS`'s family at each row's fitted parameters.
+``"spliced"``
+    A :class:`~superglm.Splice`'s mean and its quantile function.
+
+**Weights.** Every mean check averages per unit of weight, ``sum w L / sum w``: Wuthrich's
+(2026, section 2.2) exposure-weighted measure ``Q``, under which an insurer's book is
+self-financing. The weight is the sample weight times ``exposure``. An offset is never read as
+exposure: a count model fitted with ``offset=log(e)`` passes ``exposure=e``, and its outcomes
+and predictions are then read per unit of ``e``. A prior weight enters each row's law (a rate
+with precision ``w``); a frequency weight stands for that many identical rows, so a frequency
+weight of 3 equals three copies of the row. The forecast records which reading it used.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from superglm.evaluation._bregman import BregmanScore, bregman_score
+
+ForecastKind = Literal["mean", "law", "spliced"]
+WeightReading = Literal["prior", "frequency"]
+#: Draws one outcome per retained row, per unit of exposure, from a generator.
+Sampler = Callable[[np.random.Generator], NDArray[np.float64]]
+#: Uniforms that drive a quantile draw stay this far inside (0, 1).
+_UNIFORM_MARGIN = 1.0e-12
+
+
+@dataclass(frozen=True, eq=False)
+class Forecast:
+    """Predicted means, outcomes and weights of the rows a mean check reads.
+
+    Build one with :meth:`from_model` or :meth:`from_arrays`; every function in
+    :mod:`superglm.evaluation` also builds one itself from a model or arrays.
+
+    Attributes
+    ----------
+    kind : {"mean", "law", "spliced"}
+        Where the predictions came from: arrays, a family law, or a splice.
+    mean : ndarray
+        The predicted mean of each retained row, per unit of exposure.
+    response : ndarray
+        The observed outcome of each retained row, per unit of exposure.
+    weight : ndarray
+        Each retained row's weight in every average: the sample weight times the exposure.
+    mass : ndarray
+        How many identical rows each retained row stands for: its frequency weight, or 1
+        under prior weights.
+    positions : ndarray
+        The retained rows' positions among the input rows; a row of zero weight is left out.
+    n_input : int
+        The number of input rows.
+    weight_reading : {"prior", "frequency"}
+        How the sample weight was read.
+    unit : str
+        What one unit of weight is, for labels: ``"per unit of sample weight"``, ``"per unit
+        of exposure"``, ``"per unit of sample weight times exposure"`` or ``"per row"``.
+    default_score : BregmanScore
+        The score the model's family suggests: Poisson deviance for counts, Gamma deviance
+        for positive amounts, the Tweedie deviance at the model's power, otherwise squared
+        error.
+    source : str
+        ``"SuperGLM"``, ``"SuperLSS"``, ``"Splice"`` or ``"arrays"``.
+    sampler : callable or None
+        ``sampler(rng)`` draws one outcome per retained row, per unit of exposure, from the
+        model's law (``None`` when there is no law to draw from).
+    exposure : ndarray or None
+        Each retained row's exposure, when one was given.
+    """
+
+    kind: ForecastKind
+    mean: NDArray[np.float64]
+    response: NDArray[np.float64]
+    weight: NDArray[np.float64]
+    mass: NDArray[np.float64]
+    positions: NDArray[np.intp]
+    n_input: int
+    weight_reading: WeightReading
+    unit: str
+    default_score: BregmanScore
+    source: str
+    sampler: Sampler | None = None
+    exposure: NDArray[np.float64] | None = None
+
+    @property
+    def n_rows(self) -> int:
+        """The rows the forecast stands for: its frequency masses summed."""
+        return int(round(float(np.sum(self.mass))))
+
+    @classmethod
+    def from_arrays(
+        cls,
+        mean: Any,
+        y: Any,
+        *,
+        sample_weight: Any = None,
+        exposure: Any = None,
+        weight_semantics: WeightReading = "prior",
+        sampler: Callable[[np.random.Generator], Any] | None = None,
+        score: str | float | None = None,
+    ) -> Forecast:
+        """A forecast of stored predictions.
+
+        Parameters
+        ----------
+        mean : array-like of shape (n,)
+            The predicted mean of each row, on the scale of ``y``.
+        y : array-like of shape (n,)
+            The observed outcomes.
+        sample_weight : array-like of shape (n,), optional
+            Each row's weight, read as ``weight_semantics`` says. Rows of weight zero are
+            left out.
+        exposure : array-like of shape (n,), optional
+            Each row's exposure. ``mean`` and ``y`` are then read per unit of exposure and
+            the exposure joins the weight.
+        weight_semantics : {"prior", "frequency"}, default "prior"
+            ``"frequency"`` reads each weight as a count of identical rows.
+        sampler : callable, optional
+            ``sampler(rng)`` returns one redrawn outcome per input row, on the scale of
+            ``y``, from the law the predictions claim. Without it a check that needs
+            redraws (a mean reliability band) asks for ``replicates``.
+        score : str or float, optional
+            The default score, as :func:`superglm.mean_reliability` reads ``score``;
+            squared error when omitted.
+
+        Returns
+        -------
+        Forecast
+            A forecast of kind ``"mean"``.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from superglm.evaluation import Forecast
+        >>> f = Forecast.from_arrays([0.1, 0.2, 0.4], [0.0, 1.0, 0.0], exposure=[1.0, 0.5, 1.0])
+        >>> f.response.tolist(), f.unit
+        ([0.0, 2.0, 0.0], 'per unit of exposure')
+        """
+        predicted = _vector("mean", mean)
+        n = len(predicted)
+        response = _vector("y", y, n)
+        weights = _weights(sample_weight, n, weight_semantics)
+        exposure_values = _exposure(exposure, n)
+        positions = np.flatnonzero(weights > 0.0)
+        draw = None
+        if sampler is not None:
+            draw = _input_sampler(sampler, n, positions, exposure_values)
+        return _assemble(
+            "mean",
+            predicted,
+            response,
+            weights,
+            exposure_values,
+            weight_semantics,
+            positions,
+            sample_weight is not None,
+            BregmanScore(0.0) if score is None else bregman_score(score),
+            "arrays",
+            draw,
+        )
+
+    @classmethod
+    def from_model(
+        cls,
+        model: Any,
+        X: Any,
+        y: Any,
+        *,
+        sample_weight: Any = None,
+        exposure: Any = None,
+        offset: Any = None,
+        offsets: Mapping[str, Any] | None = None,
+        censored: Any = None,
+    ) -> Forecast:
+        """A forecast of a fitted model on rows ``X`` with outcomes ``y``.
+
+        Parameters
+        ----------
+        model : SuperGLM, SuperLSS or Splice
+            A fitted model. A SuperGLM gives its family law at the fitted dispersion; a
+            SuperLSS its family at each row's fitted parameters, read through its quantile
+            function; a Splice its mean and quantile function.
+        X : DataFrame
+            The rows to predict.
+        y : array-like of shape (n,)
+            The observed outcomes, on the model's response scale.
+        sample_weight : array-like of shape (n,), optional
+            Read under the model's declared weight semantics.
+        exposure : array-like of shape (n,), optional
+            Each row's exposure: outcomes and predictions are read per unit of it, and it
+            joins the weight. Pass it for a count model fitted with ``offset=log(e)``; an
+            offset is never read as exposure.
+        offset : array-like, optional
+            A SuperGLM's prediction offset.
+        offsets : mapping, optional
+            A SuperLSS's or Splice's prediction offsets, as their ``predict`` takes them.
+        censored : array-like, optional
+            A SuperLSS's censoring flags, as its ``fit`` takes them. A censored row's outcome
+            is not a draw of the model's mean, so any censored row is refused.
+
+        Returns
+        -------
+        Forecast
+            A forecast of kind ``"law"`` or ``"spliced"``.
+
+        Raises
+        ------
+        ValueError
+            When a row has no finite predicted mean, a row is censored, or the model is not
+            fitted. The message says which rows and what to do.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> from superglm import SuperGLM, Categorical
+        >>> from superglm.evaluation import Forecast
+        >>> rng = np.random.default_rng(0)
+        >>> X = pd.DataFrame({"g": rng.choice(["a", "b"], 200)})
+        >>> y = rng.poisson(np.where(X["g"] == "a", 0.1, 0.3)).astype(float)
+        >>> glm = SuperGLM(family="poisson", features={"g": Categorical()}).fit(X, y)
+        >>> f = Forecast.from_model(glm, X, y)
+        >>> f.kind, f.default_score.name
+        ('law', 'poisson')
+        """
+        from superglm.distributional.api import SuperLSS
+        from superglm.distributional.model import DenseDistributionalModel
+        from superglm.distributional.splice import Splice
+        from superglm.model.api import SuperGLM
+
+        if isinstance(model, SuperGLM):
+            if offsets is not None or censored is not None:
+                raise ValueError(
+                    "a SuperGLM takes one prediction offset as offset=; offsets= and censored= "
+                    "are for SuperLSS and Splice models"
+                )
+            return _glm_forecast(model, X, y, sample_weight, exposure, offset)
+        if isinstance(model, SuperLSS | DenseDistributionalModel):
+            if offset is not None:
+                raise ValueError(
+                    "a SuperLSS takes its prediction offsets as offsets={parameter: ...}"
+                )
+            fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
+            return _lss_forecast(fitted, X, y, sample_weight, exposure, offsets, censored)
+        if isinstance(model, Splice):
+            if offset is not None or censored is not None:
+                raise ValueError(
+                    "a Splice takes its prediction offsets as offsets= and no censored="
+                )
+            return _splice_forecast(model, X, y, sample_weight, exposure, offsets)
+        raise TypeError(
+            f"cannot read a forecast from {type(model).__name__}; pass a fitted SuperGLM, "
+            "SuperLSS or Splice, a Forecast, or an array of predicted means"
+        )
+
+
+def as_forecast(
+    source: Any,
+    X: Any = None,
+    y: Any = None,
+    *,
+    sample_weight: Any = None,
+    exposure: Any = None,
+    offset: Any = None,
+    offsets: Mapping[str, Any] | None = None,
+    censored: Any = None,
+    sampler: Callable[[np.random.Generator], Any] | None = None,
+    weight_semantics: WeightReading = "prior",
+) -> Forecast:
+    """Read ``source`` (a fitted model, a :class:`Forecast` or predicted means) as a forecast.
+
+    The one place every mean check builds its rows: a Forecast passes through, an array goes
+    to :meth:`Forecast.from_arrays` and a fitted model to :meth:`Forecast.from_model`.
+
+    Parameters
+    ----------
+    source : SuperGLM, SuperLSS, Splice, Forecast or array-like
+        What to read.
+    X, y : optional
+        The rows and their outcomes; neither is passed with a Forecast, and ``X`` is not
+        passed with an array.
+    sample_weight, exposure, offset, offsets, censored, sampler, weight_semantics : optional
+        As :meth:`Forecast.from_model` and :meth:`Forecast.from_arrays` read them.
+
+    Returns
+    -------
+    Forecast
+
+    Raises
+    ------
+    ValueError
+        When an argument does not fit ``source``, such as an offset with stored predictions.
+
+    Examples
+    --------
+    >>> from superglm.evaluation import as_forecast
+    >>> as_forecast([0.5, 1.5], None, [1.0, 1.0]).source
+    'arrays'
+    """
+    if isinstance(source, Forecast):
+        given = [
+            name
+            for name, value in (
+                ("X", X),
+                ("y", y),
+                ("sample_weight", sample_weight),
+                ("exposure", exposure),
+                ("offset", offset),
+                ("offsets", offsets),
+                ("censored", censored),
+                ("sampler", sampler),
+            )
+            if value is not None
+        ]
+        if given:
+            raise ValueError(
+                f"a Forecast already holds its rows, so {', '.join(given)} cannot be passed with it"
+            )
+        return source
+    if y is None:
+        raise ValueError("y, the observed outcomes, is required with a model or predicted means")
+    if not hasattr(source, "predict"):
+        if X is not None:
+            raise ValueError("predicted means need no X; pass X=None with an array of means")
+        if offset is not None or offsets is not None or censored is not None:
+            raise ValueError("offsets and censoring belong to a model, not to stored predictions")
+        return Forecast.from_arrays(
+            source,
+            y,
+            sample_weight=sample_weight,
+            exposure=exposure,
+            weight_semantics=weight_semantics,
+            sampler=sampler,
+        )
+    if sampler is not None:
+        raise ValueError("a model draws from its own law; sampler= is for stored predictions")
+    return Forecast.from_model(
+        source,
+        X,
+        y,
+        sample_weight=sample_weight,
+        exposure=exposure,
+        offset=offset,
+        offsets=offsets,
+        censored=censored,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Shared assembly
+# --------------------------------------------------------------------------- #
+
+
+def _vector(name: str, value: Any, n: int | None = None) -> NDArray[np.float64]:
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim != 1 or (n is not None and len(array) != n):
+        expected = "a one-dimensional array" if n is None else f"one value per row ({n})"
+        raise ValueError(f"{name} must be {expected}")
+    return array
+
+
+def _weights(sample_weight: Any, n: int, semantics: str) -> NDArray[np.float64]:
+    if semantics not in ("prior", "frequency"):
+        raise ValueError("weight_semantics must be 'prior' or 'frequency'")
+    if sample_weight is None:
+        return np.ones(n, dtype=np.float64)
+    weights = _vector("sample_weight", sample_weight, n)
+    if not np.all(np.isfinite(weights)) or np.any(weights < 0.0) or not np.any(weights > 0.0):
+        raise ValueError("sample_weight must be finite and nonnegative, with a positive row")
+    return weights
+
+
+def _exposure(exposure: Any, n: int) -> NDArray[np.float64] | None:
+    if exposure is None:
+        return None
+    values = _vector("exposure", exposure, n)
+    if not np.all(np.isfinite(values) & (values > 0.0)):
+        bad = int(np.count_nonzero(~(np.isfinite(values) & (values > 0.0))))
+        raise ValueError(
+            f"exposure must be positive and finite on every row; {bad} rows are not, and a row "
+            "with no exposure has no rate: leave those rows out"
+        )
+    return values
+
+
+def _unit(weighted: bool, exposed: bool) -> str:
+    if weighted and exposed:
+        return "per unit of sample weight times exposure"
+    if exposed:
+        return "per unit of exposure"
+    return "per unit of sample weight" if weighted else "per row"
+
+
+def _assemble(
+    kind: ForecastKind,
+    mean: NDArray[np.float64],
+    response: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    exposure: NDArray[np.float64] | None,
+    semantics: str,
+    positions: NDArray[np.intp],
+    weighted: bool,
+    score: BregmanScore,
+    source: str,
+    sampler: Sampler | None,
+) -> Forecast:
+    """The one place a forecast is built: retained rows, rates and weights."""
+    n_input = len(mean)
+    kept_mean = mean[positions]
+    missing = ~np.isfinite(kept_mean)
+    if np.any(missing):
+        first = int(positions[np.flatnonzero(missing)[0]])
+        raise ValueError(
+            f"{int(np.count_nonzero(missing))} rows have no finite predicted mean (first: row "
+            f"{first}); a law without a finite mean has no mean to check, so read its quantile "
+            "or exceedance checks instead, or give those rows weight zero"
+        )
+    response = response[positions]
+    if not np.all(np.isfinite(response)):
+        raise ValueError("every retained outcome must be finite")
+    weight = weights[positions]
+    mass = weight if semantics == "frequency" else np.ones(len(positions))
+    scale = None
+    if exposure is not None:
+        scale = exposure[positions]
+        kept_mean = kept_mean / scale
+        response = response / scale
+        weight = weight * scale
+    return Forecast(
+        kind=kind,
+        mean=kept_mean,
+        response=response,
+        weight=weight,
+        mass=mass,
+        positions=positions,
+        n_input=n_input,
+        weight_reading="frequency" if semantics == "frequency" else "prior",
+        unit=_unit(weighted, exposure is not None),
+        default_score=score,
+        source=source,
+        sampler=sampler,
+        exposure=scale,
+    )
+
+
+def _input_sampler(
+    sampler: Callable[[np.random.Generator], Any],
+    n: int,
+    positions: NDArray[np.intp],
+    exposure: NDArray[np.float64] | None,
+) -> Sampler:
+    """Wrap a caller's sampler of input rows into one of retained rows per unit of exposure."""
+    scale = None if exposure is None else exposure[positions]
+
+    def draw(rng: np.random.Generator) -> NDArray[np.float64]:
+        values = _vector("the sampler's draw", sampler(rng), n)[positions]
+        return values if scale is None else values / scale
+
+    return draw
+
+
+def _scaled(draw: Sampler, scale: NDArray[np.float64] | None) -> Sampler:
+    if scale is None:
+        return draw
+    return lambda rng: draw(rng) / scale
+
+
+# --------------------------------------------------------------------------- #
+# SuperGLM: the family law at the fitted dispersion
+# --------------------------------------------------------------------------- #
+
+
+def _glm_law_sampler(
+    family: Any, mu: NDArray[np.float64], precision: NDArray[np.float64], phi: float
+) -> Sampler:
+    """Draws from each row's exponential-dispersion law ``ED(mu, phi / w)``.
+
+    Under prior weights ``w`` is the row's precision; under frequency weights the row's
+    outcome is the mean of ``w`` independent identical rows, which is the same law: the mean
+    of ``w`` Poisson, gamma, Gaussian, Tweedie or binomial outcomes of one mean and dispersion
+    ``phi`` has that mean and dispersion ``phi / w``. The negative binomial is not of this
+    kind: the mean of ``w`` draws of ``NB(mu, theta)`` is ``NB(w mu, w theta) / w``, which is
+    what it draws.
+    """
+    from superglm.distributions import (
+        Binomial,
+        Gamma,
+        Gaussian,
+        NegativeBinomial,
+        Poisson,
+        Tweedie,
+    )
+
+    if isinstance(family, Poisson):
+        return lambda rng: rng.poisson(mu * precision) / precision
+    if isinstance(family, Gaussian):
+        spread = np.sqrt(phi / precision)
+        return lambda rng: mu + spread * rng.standard_normal(len(mu))
+    if isinstance(family, Gamma):
+        shape = precision / phi
+        scale = mu / shape
+        return lambda rng: rng.gamma(shape, scale)
+    if isinstance(family, Tweedie):
+        p = float(family.p)
+        rate = precision * np.power(mu, 2.0 - p) / (phi * (2.0 - p))
+        claim_shape = (2.0 - p) / (p - 1.0)
+        claim_scale = phi * (p - 1.0) * np.power(mu, p - 1.0) / precision
+
+        def tweedie(rng: np.random.Generator) -> NDArray[np.float64]:
+            return rng.gamma(rng.poisson(rate) * claim_shape, claim_scale)
+
+        return tweedie
+    if isinstance(family, Binomial):
+        trials = np.rint(precision)
+        if not np.array_equal(trials, precision):
+            raise ValueError(
+                "a binomial law draws whole numbers of trials, and these weights are not whole; "
+                "pass replicates= with outcomes drawn under the law you claim"
+            )
+        return lambda rng: rng.binomial(trials.astype(np.int64), mu) / trials
+    if isinstance(family, NegativeBinomial):
+        size = precision * float(family.theta)
+        success = size / (size + precision * mu)
+        return lambda rng: rng.negative_binomial(size, success) / precision
+    raise ValueError(
+        f"no law to draw from for a {type(family).__name__} SuperGLM; pass replicates="
+    )
+
+
+def _glm_score(family: Any) -> BregmanScore:
+    from superglm.distributions import Gamma, NegativeBinomial, Poisson, Tweedie
+
+    if isinstance(family, Poisson | NegativeBinomial):
+        return BregmanScore(1.0)
+    if isinstance(family, Gamma):
+        return BregmanScore(2.0)
+    if isinstance(family, Tweedie):
+        return BregmanScore(float(family.p))
+    return BregmanScore(0.0)
+
+
+def _glm_forecast(
+    model: Any, X: Any, y: Any, sample_weight: Any, exposure: Any, offset: Any
+) -> Forecast:
+    from superglm._utils import contract_weights
+    from superglm._weight_units import likelihood_scale
+    from superglm.distributions import NegativeBinomial
+    from superglm.solvers.dispersion import model_weight_semantics
+
+    if getattr(model, "result", None) is None:
+        raise ValueError("the SuperGLM is not fitted; call fit() or fit_reml() first")
+    family = model._distribution
+    semantics = model_weight_semantics(model)
+    mean = np.asarray(model.predict(X, offset), dtype=np.float64)
+    n = len(mean)
+    response = _vector("y", y, n)
+    weights = contract_weights(sample_weight, n, family=family, weight_semantics=semantics)
+    exposure_values = _exposure(exposure, n)
+    rate = _log_link_rate(model, X, offset, exposure_values)
+    positions = np.flatnonzero(weights > 0.0)
+    precision = weights[positions]
+    if (
+        isinstance(family, NegativeBinomial)
+        and semantics == "prior"
+        and not np.all(precision == 1.0)
+    ):
+        sampler = None
+    else:
+        phi = float(likelihood_scale(model.result).phi)
+        kept = mean[positions]
+        draw = _glm_law_sampler(family, kept, precision, phi) if np.all(np.isfinite(kept)) else None
+        sampler = None if draw is None else _scaled(draw, _kept(exposure_values, positions))
+    forecast = _assemble(
+        "law",
+        mean,
+        response,
+        weights,
+        exposure_values,
+        semantics,
+        positions,
+        sample_weight is not None,
+        _glm_score(family),
+        "SuperGLM",
+        sampler,
+    )
+    if rate is None:
+        return forecast
+    return dataclasses.replace(forecast, mean=rate[positions])
+
+
+def _log_link_rate(
+    model: Any, X: Any, offset: Any, exposure: NDArray[np.float64] | None
+) -> NDArray[np.float64] | None:
+    """Under a log link, the rate per unit of exposure predicted directly, as
+    ``exp(eta + offset - log e)``. Rows of one cell then share their rate exactly, as the
+    staircase's tie pooling needs; ``mu / e`` would round each row differently."""
+    from superglm.links import LogLink
+
+    if exposure is None or offset is None or not isinstance(getattr(model, "_link", None), LogLink):
+        return None
+    shifted = np.asarray(offset, dtype=np.float64) - np.log(exposure)
+    return np.asarray(model.predict(X, shifted), dtype=np.float64)
+
+
+def _kept(values: NDArray[np.float64] | None, positions: NDArray[np.intp]) -> Any:
+    return None if values is None else values[positions]
+
+
+# --------------------------------------------------------------------------- #
+# SuperLSS: the family at each row's fitted parameters
+# --------------------------------------------------------------------------- #
+
+
+def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
+    from superglm.distributional.families.gaussian import GaussianLS
+    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+    from superglm.distributional.families.tweedie import TweedieLSS
+
+    if isinstance(family, NegativeBinomialLS):
+        return BregmanScore(1.0)
+    if isinstance(family, GaussianLS):
+        return BregmanScore(0.0)
+    if isinstance(family, TweedieLSS):
+        names = [spec.name for spec in family.parameters]
+        power = float(np.median(theta[:, names.index("power")]))
+        return BregmanScore(round(min(max(power, 1.01), 1.99), 2))
+    return BregmanScore(2.0)
+
+
+def _direct_sampler(
+    family: Any, theta: NDArray[np.float64], precision: NDArray[np.float64]
+) -> Sampler | None:
+    """A family's own generator where it has one, ``None`` otherwise.
+
+    ``GammaLS`` with mean ``m``, CV ``c`` and weight ``w`` is ``Gamma(w / c^2, m c^2 / w)``:
+    its prior-weighted law, and also the mean of ``w`` identical unit rows under frequency
+    weights. One generator call per redraw replaces a gamma quantile per row.
+    """
+    from superglm.distributional.families.gamma import GammaLS
+
+    if isinstance(family, GammaLS):
+        cv = theta[:, 1]
+        shape = precision / (cv * cv)
+        scale = theta[:, 0] / shape
+        return lambda rng: rng.gamma(shape, scale)
+    return None
+
+
+def _occurrence_sampler(
+    quantile: Callable[[NDArray, NDArray], NDArray], theta: NDArray[np.float64], mass: NDArray
+) -> Sampler:
+    """Draws each row's outcome through the quantile function at a uniform; a row of
+    frequency weight ``m`` gets the mean of ``m`` draws, the outcome of ``m`` identical rows."""
+    counts = np.rint(mass).astype(np.int64)
+    if not np.array_equal(counts, mass):
+        raise ValueError(
+            "frequency weights that are not whole numbers have no rows to redraw; "
+            "pass replicates= with redrawn outcomes"
+        )
+    repeated = np.repeat(theta, counts, axis=0) if np.any(counts != 1) else theta
+    starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
+
+    def draw(rng: np.random.Generator) -> NDArray[np.float64]:
+        uniform = rng.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, len(repeated))
+        values = np.asarray(quantile(uniform, repeated), dtype=np.float64)
+        if repeated is theta:
+            return values
+        return np.add.reduceat(values, starts) / counts
+
+    return draw
+
+
+def _lss_forecast(
+    fitted: Any,
+    X: Any,
+    y: Any,
+    sample_weight: Any,
+    exposure: Any,
+    offsets: Mapping[str, Any] | None,
+    censored: Any,
+) -> Forecast:
+    from superglm._frame import as_eager_frame
+    from superglm.distributional.checks.calibration import _retained_rows, _row_law
+    from superglm.distributional.family import DefaultPredictionFamily
+    from superglm.distributional.observation import unvalidated_bound_arrays
+    from superglm.distributional.response import require_scalar_response
+
+    family = fitted.family
+    require_scalar_response(family, "a mean check")
+    if not isinstance(family, DefaultPredictionFamily):
+        raise ValueError(
+            f"{type(family).__name__} names no predicted mean, so it has no mean check"
+        )
+    n = len(as_eager_frame(X))
+    rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
+    if censored is not None:
+        bounds = unvalidated_bound_arrays(None, censored, n)
+        assert bounds is not None
+        flags = bounds[2][rows.positions]
+        if np.any(flags != 0):
+            first = int(rows.positions[np.flatnonzero(flags != 0)[0]])
+            raise ValueError(
+                f"{int(np.count_nonzero(flags != 0))} rows are censored (first: row {first}); a "
+                "censored outcome is a bound, not a draw of the model's mean, so a mean check "
+                "cannot read it: leave those rows out or give them weight zero"
+            )
+    theta = np.asarray(
+        fitted.parameters_from_eta(fitted.predict_eta(rows.frame, offsets=rows.offsets)),
+        dtype=np.float64,
+    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        kept_mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+    weights = np.zeros(n, dtype=np.float64)
+    weights[rows.positions] = rows.weights
+    mean = np.full(n, np.nan)
+    mean[rows.positions] = kept_mean
+    response = np.zeros(n, dtype=np.float64)
+    response[rows.positions] = rows.response
+    exposure_values = _exposure(exposure, n)
+    sampler = None
+    if np.all(np.isfinite(kept_mean)):
+        draw = _direct_sampler(family, theta, np.asarray(rows.weights, dtype=np.float64))
+        if draw is None:
+            _, quantile = _row_law(family, rows.prior_law)
+            mass = rows.weights if rows.semantics == "frequency" else np.ones(len(rows.positions))
+            try:
+                draw = _occurrence_sampler(quantile, theta, mass)
+            except ValueError:
+                draw = None
+        sampler = None if draw is None else _scaled(draw, _kept(exposure_values, rows.positions))
+    return _assemble(
+        "law",
+        mean,
+        response,
+        weights,
+        exposure_values,
+        rows.semantics,
+        np.asarray(rows.positions, dtype=np.intp),
+        sample_weight is not None,
+        _lss_score(family, theta),
+        "SuperLSS",
+        sampler,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Splice: its mean and quantile function
+# --------------------------------------------------------------------------- #
+
+
+def _splice_forecast(
+    splice: Any,
+    X: Any,
+    y: Any,
+    sample_weight: Any,
+    exposure: Any,
+    offsets: Mapping[str, Any] | None,
+) -> Forecast:
+    from superglm._frame import as_eager_frame
+
+    frame = as_eager_frame(X)
+    n = len(frame)
+    response = _vector("y", y, n)
+    weights = _weights(sample_weight, n, "frequency")
+    positions = np.flatnonzero(weights > 0.0)
+    kept_frame = as_eager_frame(frame.take_rows(positions))
+    kept_offsets = (
+        None
+        if offsets is None
+        else {key: np.asarray(value)[positions] for key, value in offsets.items()}
+    )
+    _, _, _, tail, _, _, valid = splice._law(kept_frame, kept_offsets)
+    infinite = valid & (tail[:, 1] >= 1.0)
+    if np.any(infinite):
+        first = int(positions[np.flatnonzero(infinite)[0]])
+        raise ValueError(
+            f"{int(np.count_nonzero(infinite))} rows have a tail shape of 1 or more (first: row "
+            f"{first}), so their predicted claim size has no finite mean; read the splice's "
+            "quantile or exceedance checks instead"
+        )
+    mean = np.full(n, np.nan)
+    mean[positions] = splice.predict(kept_frame, offsets=kept_offsets)
+    exposure_values = _exposure(exposure, n)
+
+    def quantile(uniform: NDArray, rows: NDArray) -> NDArray:
+        return splice.predict_quantile(
+            as_eager_frame(kept_frame.take_rows(rows)),
+            uniform,
+            offsets=None
+            if kept_offsets is None
+            else {key: value[rows] for key, value in kept_offsets.items()},
+        )
+
+    rows_index = np.arange(len(positions), dtype=np.float64)[:, None]
+    try:
+        draw = _occurrence_sampler(
+            lambda u, r: quantile(u, r[:, 0].astype(np.intp)), rows_index, weights[positions]
+        )
+    except ValueError:
+        draw = None
+    return _assemble(
+        "spliced",
+        mean,
+        response,
+        weights,
+        exposure_values,
+        "frequency",
+        positions,
+        sample_weight is not None,
+        BregmanScore(2.0),
+        "Splice",
+        None if draw is None else _scaled(draw, _kept(exposure_values, positions)),
+    )
+
+
+__all__ = ["Forecast", "ForecastKind", "Sampler", "as_forecast"]

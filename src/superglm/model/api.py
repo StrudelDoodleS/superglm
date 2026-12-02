@@ -2623,6 +2623,48 @@ class SuperGLM:
         disclose_non_estimable(self, frame, random_effects)
         return mu
 
+    def compare(self, other: Any, X: FrameLike, y: NDArray, **kwargs: Any) -> Any:
+        """Compare this model's predictions with ``other``'s on the same rows, row by row.
+
+        The mean difference of a score for the mean, per unit of weight, with its paired
+        standard error: below zero, these rows prefer this model. It is
+        :func:`superglm.compare` with this model as ``a``.
+
+        Parameters
+        ----------
+        other : SuperGLM, SuperLSS, Splice or array-like
+            The model to compare with, or its predicted means.
+        X : pandas or eager Polars DataFrame
+            The rows to predict.
+        y : array-like
+            The observed outcomes.
+        **kwargs
+            Passed to :func:`superglm.compare`: ``which``, ``by``, ``clusters``,
+            ``murphy``, ``thresholds``, ``sample_weight``, ``exposure``, ``offset``,
+            ``a_offset`` and ``b_offset`` among them.
+
+        Returns
+        -------
+        Comparison
+            ``overall`` (``mean_diff``, ``se``, ``t``, ``n``) and, when asked for, segments,
+            clusters, the mean Murphy diagram and the power sweep.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> from superglm import SuperGLM, Categorical
+        >>> rng = np.random.default_rng(0)
+        >>> X = pd.DataFrame({"g": rng.choice(["a", "b"], 400)})
+        >>> y = rng.poisson(np.where(X["g"] == "a", 0.1, 0.3)).astype(float)
+        >>> fitted = SuperGLM(family="poisson", features={"g": Categorical()}).fit(X, y)
+        >>> flat = np.full(400, y.mean())
+        >>> fitted.compare(flat, X, y).overall["mean_diff"] < 0
+        True
+        """
+        from superglm.evaluation.paired import compare
+
+        return compare(self, other, X, y, **kwargs)
+
     # ── Monotone repair ─────────────────────────────────────────
 
     def monotonize(

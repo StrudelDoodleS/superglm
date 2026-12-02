@@ -1,0 +1,142 @@
+"""Bregman scores for the mean on the Tweedie power scale.
+
+Every score here is the unit deviance of a Tweedie power ``p``,
+
+    L_p(x, y) = phi_p(y) - phi_p(x) - phi_p'(x) (y - x),   phi_p''(theta) = 2 theta^(-p),
+
+so ``p = 0`` is the squared error ``(y - x)^2``, ``p = 1`` the Poisson deviance and ``p = 2``
+the Gamma deviance. Each is consistent for the mean (Gneiting 2011; Wuthrich 2026, section
+5.1), and each is a mixture of the elementary scores with weight ``phi_p''``
+(Ehm, Gneiting, Jordan and Krueger 2016; Wuthrich 2026, section 5.3). The per-row values come
+from the family deviances in :mod:`superglm.distributions`, which avoid the cancellation of
+the textbook formula when ``y`` is close to ``x``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+
+#: Powers a score may take: the squared error, and the Tweedie deviances from Poisson to Gamma.
+_SQUARED, _POISSON, _GAMMA = 0.0, 1.0, 2.0
+#: Names a caller may give in place of a power.
+_NAMED = {"squared_error": _SQUARED, "poisson": _POISSON, "gamma": _GAMMA}
+
+
+@dataclass(frozen=True)
+class BregmanScore:
+    """The Tweedie deviance of power ``power``, a consistent score for the mean."""
+
+    power: float
+
+    @property
+    def name(self) -> str:
+        """``"squared_error"``, ``"poisson"``, ``"gamma"`` or ``"tweedie(p)"``."""
+        for name, power in _NAMED.items():
+            if self.power == power:
+                return name
+        return f"tweedie({self.power:g})"
+
+    def undefined(self, x: NDArray, y: NDArray) -> str | None:
+        """A sentence saying why the score has no value on these rows, or ``None``."""
+        if self.power == _SQUARED:
+            return None
+        if np.any(x <= 0.0):
+            count = int(np.count_nonzero(x <= 0.0))
+            return (
+                f"the {self.name} score needs positive predictions; {count} rows predict zero or "
+                "less, so score them with score='squared_error'"
+            )
+        floor = "positive" if self.power >= _GAMMA else "nonnegative"
+        bad = y <= 0.0 if self.power >= _GAMMA else y < 0.0
+        if np.any(bad):
+            count = int(np.count_nonzero(bad))
+            return (
+                f"the {self.name} score needs {floor} outcomes and {count} rows are not; "
+                "a Tweedie power below 2 (score=1.5) or 'poisson' scores zero outcomes"
+            )
+        return None
+
+    def loss(self, x: NDArray, y: NDArray) -> NDArray[np.float64]:
+        """Per-row ``L_p(x, y)``; a row with ``x = y = 0`` scores 0, its limit."""
+        from superglm.distributions import Gamma, Poisson, Tweedie
+
+        x = np.asarray(x, dtype=np.float64)
+        y = np.asarray(y, dtype=np.float64)
+        if self.power == _SQUARED:
+            return (y - x) ** 2
+        out = np.zeros(np.broadcast(x, y).shape, dtype=np.float64)
+        x, y = np.broadcast_arrays(x, y)
+        live = x > 0.0
+        if self.power == _POISSON:
+            out[live] = Poisson().deviance_unit(y[live], x[live])
+        elif self.power == _GAMMA:
+            out[live] = Gamma().deviance_unit(y[live], x[live])
+        else:
+            out[live] = Tweedie(self.power).deviance_unit(y[live], x[live])
+        return out
+
+    def generator(self, theta: NDArray) -> NDArray[np.float64]:
+        """``phi_p(theta)`` up to an affine term, which every Bregman difference cancels."""
+        theta = np.asarray(theta, dtype=np.float64)
+        p = self.power
+        if p == _SQUARED:
+            return theta * theta
+        if p == _GAMMA:
+            return -2.0 * np.log(theta)
+        out = np.zeros_like(theta)
+        live = theta > 0.0
+        if p == _POISSON:
+            out[live] = 2.0 * theta[live] * np.log(theta[live])
+        else:
+            out[live] = 2.0 * np.power(theta[live], 2.0 - p) / ((1.0 - p) * (2.0 - p))
+        return out
+
+    def slope(self, theta: NDArray) -> NDArray[np.float64]:
+        """``phi_p'(theta)``, the derivative of ``generator`` itself."""
+        theta = np.asarray(theta, dtype=np.float64)
+        p = self.power
+        if p == _SQUARED:
+            return 2.0 * theta
+        if p == _POISSON:
+            return 2.0 * np.log(theta) + 2.0
+        if p == _GAMMA:
+            return -2.0 / theta
+        return 2.0 * np.power(theta, 1.0 - p) / (1.0 - p)
+
+    def curvature(self, theta: NDArray) -> NDArray[np.float64]:
+        """``phi_p''(theta) = 2 theta^(-p)``, the elementary scores' mixing weight."""
+        return 2.0 * np.power(np.asarray(theta, dtype=np.float64), -self.power)
+
+    def variance(self, x: NDArray) -> NDArray[np.float64]:
+        """The variance function ``x^p`` whose deviance this is."""
+        return np.power(np.asarray(x, dtype=np.float64), self.power)
+
+
+def bregman_score(score: str | float) -> BregmanScore:
+    """Read ``score`` as a name or a Tweedie power, refusing anything else in plain words."""
+    if isinstance(score, str):
+        if score in _NAMED:
+            return BregmanScore(_NAMED[score])
+        if score.startswith("tweedie(") and score.endswith(")"):
+            try:
+                return bregman_score(float(score[len("tweedie(") : -1]))
+            except ValueError:
+                pass
+        raise ValueError(
+            f"unknown score {score!r}; give 'squared_error', 'poisson', 'gamma' or a Tweedie "
+            "power such as 1.5"
+        )
+    power = float(score)
+    if not math.isfinite(power) or not (power == _SQUARED or _POISSON <= power <= _GAMMA):
+        raise ValueError(
+            f"score power {score!r} is outside the supported range; give 0 (squared error) or a "
+            "Tweedie power from 1 (Poisson) to 2 (Gamma)"
+        )
+    return BregmanScore(power)
+
+
+__all__ = ["BregmanScore", "bregman_score"]

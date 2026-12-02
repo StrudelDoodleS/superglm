@@ -71,6 +71,10 @@ if _typing.TYPE_CHECKING:
         threshold_stability,
     )
     from superglm.distributions import Binomial, Gamma, Gaussian, NegativeBinomial, Poisson, Tweedie
+    from superglm.evaluation.forecast import Forecast
+    from superglm.evaluation.paired import compare
+    from superglm.evaluation.refit import RefitUndo, refit_undo
+    from superglm.evaluation.reliability import MeanReliability, mean_reliability
     from superglm.export import RatingTableBaseNotRepresentableError, export_rating_tables
     from superglm.features._spline_config import SCOPRetiredWarning, SplineOptionWarning
     from superglm.features._spline_ranges import PolynomialRange
@@ -264,6 +268,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "Poisson",
         "Tweedie",
     ),
+    "superglm.evaluation.forecast": ("Forecast",),
+    "superglm.evaluation.paired": ("compare",),
+    "superglm.evaluation.refit": ("RefitUndo", "refit_undo"),
+    "superglm.evaluation.reliability": ("MeanReliability", "mean_reliability"),
     "superglm.export": ("RatingTableBaseNotRepresentableError", "export_rating_tables"),
     "superglm.features._spline_config": ("SCOPRetiredWarning", "SplineOptionWarning"),
     "superglm.features._spline_ranges": ("PolynomialRange",),
@@ -524,6 +532,13 @@ __all__ = [
     "threshold_stability",
     "ThresholdStabilityResult",
     "plot_threshold_stability",
+    # Mean checks for any model
+    "mean_reliability",
+    "MeanReliability",
+    "compare",
+    "Forecast",
+    "refit_undo",
+    "RefitUndo",
     "BoundPredictor",
     "bind_predictor",
     "BoundInteraction",

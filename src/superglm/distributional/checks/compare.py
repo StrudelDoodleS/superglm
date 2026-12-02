@@ -22,8 +22,10 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm.distributional._common import json_floats, json_number, readonly_float
-from superglm.distributional.checks._aggregate import _replicated_quantiles
+from superglm.distributional._common import json_number
+
+# Kept importable from here, where the Murphy grid used it before it moved.
+from superglm.distributional.checks._aggregate import _replicated_quantiles  # noqa: F401
 from superglm.distributional.checks.scores import (
     _retained_crps,
     _retained_log_score,
@@ -40,62 +42,44 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 
+# The Murphy diagram lives with the other mean tools; these names stay importable from here.
+from superglm.evaluation._moments import PairedUnits, paired_summary
+from superglm.evaluation.murphy import (
+    MurphyPayload,
+    _default_thresholds,
+    _murphy_diagram,
+    murphy_diagram,
+)
+
 ScoreName = Literal["log", "crps"]
-
-#: Threshold grid size when a Murphy diagram is asked for without one.
-_DEFAULT_MURPHY_POINTS = 101
-#: Elementary scores are evaluated in blocks of about this many (threshold, row)
-#: cells, so a fine grid over a long book never materialises one dense matrix.
-_MURPHY_BLOCK_CELLS = 4_000_000
-
-
-@dataclass(frozen=True)
-class MurphyPayload:
-    """Mean elementary quantile scores of two models over a threshold grid."""
-
-    level: float
-    thresholds: NDArray[np.float64]
-    a: NDArray[np.float64]
-    b: NDArray[np.float64]
-    difference: NDArray[np.float64]
-    difference_se: NDArray[np.float64]
-    n_observations: int
-    kind: str = "murphy"
-    schema_version: int = 1
-
-    def __post_init__(self) -> None:
-        grid = readonly_float(self.thresholds)
-        for name in ("a", "b", "difference", "difference_se"):
-            curve = readonly_float(getattr(self, name))
-            if curve.shape != grid.shape:
-                raise ValueError(f"{name} must carry one value per threshold")
-            object.__setattr__(self, name, curve)
-        object.__setattr__(self, "thresholds", grid)
-        object.__setattr__(self, "level", float(self.level))
-        object.__setattr__(self, "n_observations", int(self.n_observations))
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind,
-            "schema_version": self.schema_version,
-            "level": self.level,
-            "n_observations": self.n_observations,
-            "thresholds": json_floats(self.thresholds),
-            "a": json_floats(self.a),
-            "b": json_floats(self.b),
-            "difference": json_floats(self.difference),
-            "difference_se": json_floats(self.difference_se),
-        }
 
 
 @dataclass(frozen=True)
 class Comparison:
-    """A paired score comparison, overall and optionally by segment."""
+    """A paired score comparison, overall and optionally by segment.
+
+    ``overall`` holds ``mean_diff`` (``score(a) - score(b)``: below zero favours ``a``),
+    ``se``, ``t`` and ``n`` (rows, frequency weights counted); ``by_segment`` the same per
+    segment. With ``clusters`` the standard errors are the cluster-robust CV1 and ``t`` reads
+    on ``clusters["df"] = G - 1`` degrees of freedom; ``clusters`` holds ``by`` (the column,
+    or ``None`` for labels), ``groups`` (``G``), ``df`` and ``p`` (two-sided). ``averaged`` is
+    ``"per_row"`` (the log score and CRPS, one mean over rows) or ``"per_unit_weight"`` (a
+    mean score, ``sum w L / sum w``), and ``unit`` says what one unit of weight is.
+    ``power_sweep`` lists, for Tweedie powers from 1 to 2 and the squared error, each
+    deviance difference (``power``, ``score``, ``mean_diff``, ``se``, ``t``, ``defined``,
+    ``heavy_tail``, ``note``). ``notes`` are sentences a reader needs, such as a heavy tail
+    under which the standard error and bands are unreliable.
+    """
 
     score: str
     overall: Mapping[str, float]
     by_segment: pd.DataFrame | None
     murphy: MurphyPayload | None
+    averaged: str = "per_row"
+    clusters: Mapping[str, Any] | None = None
+    power_sweep: tuple[Mapping[str, Any], ...] | None = None
+    notes: tuple[str, ...] = ()
+    unit: str = "per row"
     kind: str = "comparison"
     schema_version: int = 1
 
@@ -124,7 +108,27 @@ class Comparison:
             },
             "by_segment": segments,
             "murphy": None if self.murphy is None else self.murphy.to_json(),
+            "averaged": str(self.averaged),
+            "unit": str(self.unit),
+            "clusters": None if self.clusters is None else _json_mapping(self.clusters),
+            "power_sweep": None
+            if self.power_sweep is None
+            else [_json_mapping(entry) for entry in self.power_sweep],
+            "notes": [str(note) for note in self.notes],
         }
+
+
+def _json_mapping(values: Mapping[str, Any]) -> dict[str, Any]:
+    """One JSON object: numbers finite or ``None``, everything else as given."""
+    out: dict[str, Any] = {}
+    for key, value in values.items():
+        if isinstance(value, bool) or value is None or isinstance(value, str):
+            out[str(key)] = value
+        elif isinstance(value, int | np.integer):
+            out[str(key)] = int(value)
+        else:
+            out[str(key)] = json_number(value)
+    return out
 
 
 def _paired_summary(
@@ -179,118 +183,6 @@ def _paired_summary(
     if not np.isfinite(error) or (error > 0.0 and not np.isfinite(ratio)):
         raise ValueError("paired standard error and t must be finite and representable")
     return {"mean_diff": mean, "se": error, "t": float(ratio), "n": count}
-
-
-def _elementary_quantile_scores(
-    forecast: NDArray[np.float64],
-    below_response: NDArray[np.bool_],
-    grid: NDArray[np.float64],
-    level: float,
-) -> NDArray[np.float64]:
-    """``S_alpha^eta(x, y)`` over a ``(thresholds, rows)`` block."""
-    below_forecast = forecast[None, :] <= grid[:, None]
-    return np.where(
-        below_response != below_forecast, np.where(below_response, 1.0 - level, level), 0.0
-    )
-
-
-def murphy_diagram(
-    a_quantiles: NDArray,
-    b_quantiles: NDArray,
-    y: NDArray,
-    *,
-    level: float,
-    thresholds: NDArray,
-) -> MurphyPayload:
-    """Mean elementary quantile scores of two quantile forecasts over ``thresholds``.
-
-    ``a_quantiles`` and ``b_quantiles`` are each model's ``level``-quantile
-    forecast per row.  The elementary scores are non-negative and integrate over
-    ``eta`` to the pinball loss ``(1{y <= x} - level)(x - y)``, which is how the
-    tests certify the construction rather than restating it.
-    """
-    return _murphy_diagram(
-        a_quantiles,
-        b_quantiles,
-        y,
-        level=level,
-        thresholds=thresholds,
-        aggregation_mass=None,
-    )
-
-
-def _murphy_diagram(
-    a_quantiles: NDArray,
-    b_quantiles: NDArray,
-    y: NDArray,
-    *,
-    level: float,
-    thresholds: NDArray,
-    aggregation_mass: NDArray[np.float64] | None,
-) -> MurphyPayload:
-    """Build Murphy curves, treating aggregation mass as literal replication."""
-    alpha = float(level)
-    if not 0.0 < alpha < 1.0:
-        raise ValueError("level must be a quantile level strictly inside (0, 1)")
-    response = np.asarray(y, dtype=np.float64)
-    if response.ndim != 1:
-        raise ValueError("the Murphy diagram needs a one-dimensional response of at least two rows")
-    if not np.all(np.isfinite(response)):
-        raise ValueError("the Murphy diagram needs finite response values")
-    mass = (
-        np.ones(len(response), dtype=np.float64)
-        if aggregation_mass is None
-        else np.asarray(aggregation_mass, dtype=np.float64)
-    )
-    if mass.shape != response.shape:
-        raise ValueError("aggregation mass must give one value per Murphy-diagram row")
-    count = int(np.sum(mass, dtype=np.float64))
-    if count < 2:
-        raise ValueError("the Murphy diagram needs a one-dimensional response of at least two rows")
-    forecasts = []
-    for values in (a_quantiles, b_quantiles):
-        array = np.asarray(values, dtype=np.float64)
-        if array.shape != response.shape:
-            raise ValueError("the Murphy diagram needs one forecast per row for both models")
-        if not np.all(np.isfinite(array)):
-            raise ValueError("the Murphy diagram needs finite forecast values for both models")
-        forecasts.append(array)
-    grid = np.asarray(thresholds, dtype=np.float64)
-    if grid.ndim != 1 or len(grid) < 1:
-        raise ValueError("the Murphy diagram needs at least one threshold")
-    if np.any(np.isnan(grid)):
-        raise ValueError("thresholds must not contain NaN")
-
-    curves = [np.empty(len(grid), dtype=np.float64) for _ in range(2)]
-    difference = np.empty(len(grid), dtype=np.float64)
-    difference_se = np.empty(len(grid), dtype=np.float64)
-    block = max(1, _MURPHY_BLOCK_CELLS // len(response))
-    for start in range(0, len(grid), block):
-        panel = grid[start : start + block]
-        below_response = response[None, :] <= panel[:, None]
-        scores = [
-            _elementary_quantile_scores(forecast, below_response, panel, alpha)
-            for forecast in forecasts
-        ]
-        for curve, block_scores in zip(curves, scores, strict=True):
-            curve[start : start + len(panel)] = (block_scores @ mass) / count
-        gap = scores[0] - scores[1]
-        gap_mean = (gap @ mass) / count
-        difference[start : start + len(panel)] = gap_mean
-        centred = gap - gap_mean[:, None]
-        difference_se[start : start + len(panel)] = np.sqrt(
-            ((centred * centred) @ mass) / (count * (count - 1))
-        )
-
-    return MurphyPayload(
-        level=alpha,
-        thresholds=grid,
-        a=curves[0],
-        b=curves[1],
-        difference=difference,
-        difference_se=difference_se,
-        n_observations=count,
-    )
 
 
 def _segment_labels(
@@ -358,42 +250,6 @@ def _level_quantiles(fitted: Any, rows: _ScoringRows, level: float) -> NDArray[n
     return np.asarray(family.quantile(levels, theta), dtype=np.float64)
 
 
-def _default_thresholds(
-    *columns: NDArray[np.float64],
-    aggregation_mass: NDArray[np.float64] | None = None,
-) -> NDArray[np.float64]:
-    """A grid over the central 98 % of the replication-expanded pooled rows."""
-    pooled = np.concatenate(columns)
-    with np.errstate(over="ignore", invalid="ignore"):
-        if aggregation_mass is None:
-            bounds = np.quantile(pooled, [0.01, 0.99])
-        else:
-            mass = np.asarray(aggregation_mass, dtype=np.float64)
-            bounds = _replicated_quantiles(
-                pooled,
-                np.tile(mass, len(columns)),
-                np.array([0.01, 0.99]),
-            )
-    if not np.all(np.isfinite(bounds)):
-        raise ValueError(
-            "default Murphy grid bounds must be finite and representable; "
-            "pass thresholds explicitly"
-        )
-    lower, upper = (float(bound) for bound in bounds)
-    if not upper > lower:  # pragma: no cover - a fitted continuous response is never this flat
-        raise ValueError(
-            "the pooled outcomes and forecasts span no range, so there is no default Murphy "
-            "grid to build; pass thresholds explicitly"
-        )
-    with np.errstate(over="ignore", invalid="ignore"):
-        grid = np.linspace(lower, upper, _DEFAULT_MURPHY_POINTS)
-    if not np.all(np.isfinite(grid)):
-        raise ValueError(
-            "default Murphy grid must be finite and representable; pass thresholds explicitly"
-        )
-    return grid
-
-
 def compare_models(
     a_fitted: Any,
     b_fitted: Any,
@@ -409,6 +265,8 @@ def compare_models(
     a_offsets: Mapping[str, NDArray] | None = None,
     b_offsets: Mapping[str, NDArray] | None = None,
     n_nodes: int = 64,
+    clusters: str | Sequence[Any] | NDArray | None = None,
+    murphy: Literal["mean"] | None = None,
 ) -> Comparison:
     """Compare two fits on the same rows by their per-row score differences.
 
@@ -419,10 +277,21 @@ def compare_models(
     the same weight semantics; zero-weight rows are omitted. ``by`` segments
     the difference (a column of ``X`` or labels). ``murphy_quantile`` adds the
     Murphy diagram at that level over ``thresholds`` (default: a grid over the
-    pooled outcomes and forecasts).
+    pooled outcomes and forecasts). ``murphy="mean"`` adds the mean Murphy
+    diagram of the two predicted means instead, per unit of sample weight, with
+    its sup-t band. ``clusters`` (a column of ``X`` or labels, such as a policy
+    key over repeated years) makes every standard error cluster-robust, read on
+    ``G - 1`` degrees of freedom.
     """
     if which not in ("log", "crps"):
         raise ValueError(f"unknown score {which!r}; compare_models scores 'log' or 'crps'")
+    if murphy is not None and murphy != "mean":
+        raise ValueError(f"unknown Murphy diagram {murphy!r}; murphy= takes 'mean'")
+    if murphy is not None and murphy_quantile is not None:
+        raise ValueError(
+            "a comparison carries one Murphy diagram: pass murphy='mean' or murphy_quantile=, "
+            "not both"
+        )
     if offsets is not None and (a_offsets is not None or b_offsets is not None):
         raise ValueError("cannot mix shared offsets with candidate-specific a_offsets or b_offsets")
     candidate_offsets = (offsets, offsets) if offsets is not None else (a_offsets, b_offsets)
@@ -505,13 +374,26 @@ def compare_models(
             )
     differences = scores[0] - scores[1]
 
+    cluster_labels = None
+    if clusters is not None:
+        cluster_labels = _segment_labels(clusters, frame, n_observations)[rows[0].positions]
+        if np.any(pd.isna(cluster_labels)):
+            raise ValueError("cluster labels must not be missing")
     segments = None
     if by is not None:
         labels = _segment_labels(by, frame, n_observations)[rows[0].positions]
         if np.any(pd.isna(labels)):
             raise ValueError("segment labels must not be missing")
-        segments = _segment_table(labels, differences, aggregation_mass)
-    murphy = None
+        segments = (
+            _segment_table(labels, differences, aggregation_mass)
+            if cluster_labels is None
+            else _clustered_segment_table(labels, differences, aggregation_mass, cluster_labels)
+        )
+    diagram = None
+    if murphy == "mean":
+        diagram = _mean_murphy(
+            (a_fitted, b_fitted), rows, aggregation_mass, cluster_labels, thresholds
+        )
     if murphy_quantile is not None:
         level = float(murphy_quantile)
         a_quantiles = _level_quantiles(a_fitted, rows[0], level)
@@ -527,7 +409,7 @@ def compare_models(
             if thresholds is None
             else np.asarray(thresholds, dtype=np.float64)
         )
-        murphy = _murphy_diagram(
+        diagram = _murphy_diagram(
             a_quantiles,
             b_quantiles,
             retained_response,
@@ -536,11 +418,99 @@ def compare_models(
             aggregation_mass=aggregation_mass,
         )
 
+    cluster_record = None
+    if cluster_labels is None:
+        overall = _paired_summary(differences, aggregation_mass)
+    else:
+        summary = paired_summary(
+            differences, PairedUnits(aggregation_mass, aggregation_mass, cluster_labels)
+        )
+        overall = {key: summary[key] for key in ("mean_diff", "se", "t", "n")}
+        cluster_record = {
+            "by": clusters if isinstance(clusters, str) else None,
+            "groups": summary["df"] + 1,
+            "df": summary["df"],
+            "p": summary["p"],
+        }
     return Comparison(
         score=str(which),
-        overall=_paired_summary(differences, aggregation_mass),
+        overall=overall,
         by_segment=segments,
-        murphy=murphy,
+        murphy=diagram,
+        clusters=cluster_record,
+    )
+
+
+def _clustered_segment_table(
+    labels: NDArray,
+    differences: NDArray[np.float64],
+    aggregation_mass: NDArray[np.float64],
+    cluster_labels: NDArray,
+) -> pd.DataFrame:
+    """Each segment's paired summary with cluster-robust standard errors within it."""
+    codes, segment_names = pd.factorize(pd.Series(labels), sort=True)
+    rows = []
+    for code, name in enumerate(segment_names):
+        inside = codes == code
+        mass = aggregation_mass[inside]
+        summary = paired_summary(
+            differences[inside], PairedUnits(mass, mass, cluster_labels[inside])
+        )
+        rows.append({"segment": name, **summary})
+    table = pd.DataFrame(rows).set_index("segment")
+    return table[["n", "mean_diff", "se", "t"]]
+
+
+def _mean_murphy(
+    fitted: tuple[Any, Any],
+    rows: list[_ScoringRows],
+    aggregation_mass: NDArray[np.float64],
+    cluster_labels: NDArray | None,
+    thresholds: NDArray | None,
+) -> MurphyPayload:
+    """The mean Murphy diagram of two distributional fits' predicted means, per unit of
+    sample weight: a prior weight is the exposure, a frequency weight a count of rows."""
+    from superglm.distributional.family import DefaultPredictionFamily
+    from superglm.evaluation.murphy import (
+        _COUNT_MURPHY_POINTS,
+        _DEFAULT_MURPHY_POINTS,
+        default_mean_grid,
+        mean_murphy_diagram,
+    )
+
+    means = []
+    for model, model_rows in zip(fitted, rows, strict=True):
+        family = model.family
+        require_scalar_response(family, "mean Murphy diagram")
+        if not isinstance(family, DefaultPredictionFamily):
+            raise ValueError(f"{type(family).__name__} names no predicted mean to compare")
+        theta = np.asarray(
+            model._predict_parameters_resolved(model_rows.frame, model_rows.offsets),
+            dtype=np.float64,
+        )
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+        if not np.all(np.isfinite(mean)):
+            raise ValueError(
+                "a model predicts no finite mean on some rows, so its mean Murphy diagram does "
+                "not exist; compare quantiles with murphy_quantile= instead"
+            )
+        means.append(mean)
+    weight = np.asarray(rows[0].resolved.values, dtype=np.float64)
+    counts = rows[0].response
+    grid = thresholds
+    if grid is None:
+        count_data = np.all(counts == np.round(counts)) and np.all(counts >= 0.0)
+        points = _COUNT_MURPHY_POINTS if count_data else _DEFAULT_MURPHY_POINTS
+        grid = default_mean_grid(means[0], means[1], weight, points)
+    unit = "per row" if rows[0].resolved.provenance.all_unit else "per unit of sample weight"
+    return mean_murphy_diagram(
+        means[0],
+        means[1],
+        rows[0].response,
+        PairedUnits(weight, aggregation_mass, cluster_labels),
+        thresholds=np.asarray(grid, dtype=np.float64),
+        unit=unit,
     )
 
 

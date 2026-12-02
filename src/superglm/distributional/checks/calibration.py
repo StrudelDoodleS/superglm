@@ -33,10 +33,11 @@ from typing import Any, Literal, NamedTuple
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from scipy.optimize import isotonic_regression
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._utils import score_bins
-from superglm.distributional._common import readonly
+from superglm.distributional._common import json_number, readonly
 from superglm.distributional.checks._aggregate import grouped_ratio
 
 # One binning rule for the whole suite: an actual-versus-expected table and a
@@ -73,6 +74,8 @@ from superglm.distributional.surfaces import (
     _json_vector,
 )
 from superglm.distributional.weights import resolve_likelihood_weights
+from superglm.evaluation._bregman import BregmanScore
+from superglm.evaluation.reliability import corp_decomposition
 
 #: Groups a decile table cuts rows into.
 _DECILES = 10
@@ -168,6 +171,10 @@ class ReliabilityCurve:
     ``lower`` and ``upper`` are the 95 % pointwise consistency band: the
     resampled diagram under the assumption that the original forecast is
     calibrated, so a curve leaving the band is evidence of miscalibration.
+    ``brier`` is the mean Brier score and ``mcb``, ``dsc`` and ``unc`` its
+    CORP parts, ``brier = mcb - dsc + unc`` (Dimitriadis, Gneiting and Jordan
+    2021, Theorem 1): miscalibration a recalibration would remove,
+    discrimination, and the uncertainty of the events themselves.
     """
 
     x: NDArray[np.float64]
@@ -177,6 +184,10 @@ class ReliabilityCurve:
     upper: NDArray[np.float64]
     n_boot: int
     seed: int
+    brier: float = float("nan")
+    mcb: float = float("nan")
+    dsc: float = float("nan")
+    unc: float = float("nan")
     kind: str = "reliability"
     schema_version: int = SCHEMA_VERSION
 
@@ -191,6 +202,10 @@ class ReliabilityCurve:
             "upper": _json_vector(self.upper),
             "n_boot": int(self.n_boot),
             "seed": int(self.seed),
+            "brier": json_number(self.brier),
+            "mcb": json_number(self.mcb),
+            "dsc": json_number(self.dsc),
+            "unc": json_number(self.unc),
         }
 
 
@@ -249,29 +264,10 @@ class CalibrationPayload:
 def _pava(values: NDArray[np.float64], weights: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return the weighted isotonic (non-decreasing) least-squares fit of ``values``.
 
-    The pool-adjacent-violators algorithm: walk left to right, and whenever the
-    new block falls below its left neighbour merge the two into their weighted
-    mean and repeat.  Ayer et al. (1955); de Leeuw, Hornik and Mair (2009).
+    SciPy's pool adjacent violators (:func:`scipy.optimize.isotonic_regression`; Ayer et al.
+    1955; de Leeuw, Hornik and Mair 2009).
     """
-    size = len(values)
-    level = np.empty(size, dtype=np.float64)
-    mass = np.empty(size, dtype=np.float64)
-    width = np.empty(size, dtype=np.intp)
-    blocks = 0
-    for index in range(size):
-        level[blocks] = values[index]
-        mass[blocks] = weights[index]
-        width[blocks] = 1
-        blocks += 1
-        while blocks > 1 and level[blocks - 1] < level[blocks - 2]:
-            total = mass[blocks - 2] + mass[blocks - 1]
-            level[blocks - 2] = (
-                mass[blocks - 2] * level[blocks - 2] + mass[blocks - 1] * level[blocks - 1]
-            ) / total
-            mass[blocks - 2] = total
-            width[blocks - 2] += width[blocks - 1]
-            blocks -= 1
-    return np.repeat(level[:blocks], width[:blocks])
+    return np.asarray(isotonic_regression(values, weights=weights).x, dtype=np.float64)
 
 
 def _validated_events(probability: NDArray, event: NDArray) -> tuple[NDArray, NDArray]:
@@ -321,6 +317,13 @@ def reliability_curve(
     for index in range(boot):
         resampled[index] = _pava(pooled[index], mass)
     lower, upper = np.quantile(resampled, _BAND_PERCENTILES, axis=0)
+    parts = corp_decomposition(
+        forecast,
+        outcome,
+        np.ones(len(forecast)),
+        np.repeat(calibrated, counts)[np.argsort(order, kind="stable")],
+        BregmanScore(0.0),
+    )
 
     return ReliabilityCurve(
         x=readonly(unique.astype(np.float64)),
@@ -330,6 +333,10 @@ def reliability_curve(
         upper=readonly(upper),
         n_boot=boot,
         seed=int(seed),
+        brier=parts.mean_score,
+        mcb=parts.mcb,
+        dsc=parts.dsc,
+        unc=parts.unc,
     )
 
 

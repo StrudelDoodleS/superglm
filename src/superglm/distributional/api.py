@@ -2003,7 +2003,11 @@ class SuperLSS:
         the mean difference and not of two independent means; ``by`` splits it
         into segments, and ``murphy_quantile`` adds the Murphy diagram of Ehm,
         Gneiting, Jordan and Krüger (2016), which shows at which thresholds one
-        candidate's advantage actually comes from.  ``sample_weight`` follows
+        candidate's advantage actually comes from; ``murphy="mean"`` adds the mean
+        Murphy diagram of the two predicted means with its sup-t band instead.
+        ``clusters`` (a column or labels, such as a policy key over repeated years)
+        makes the standard errors cluster-robust on ``G - 1`` degrees of freedom.
+        ``sample_weight`` follows
         the candidates' declared likelihood-weight semantics; incompatible
         non-unit semantics are refused.  A negative mean difference favours
         this model.
