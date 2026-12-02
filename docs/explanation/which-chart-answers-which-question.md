@@ -1,0 +1,183 @@
+# Which chart answers which question
+
+Every check on a fitted model tests a different failure. A chart that catches a
+miscalibrated tail will miss a ranking problem; a single holdout score will
+average away a real miss in one corner of the book.
+
+These charts check **predictions**, never a commercial tariff: expected claim
+frequency, expected claim size, or pure premium (expected loss cost).
+
+## The six questions at a glance
+
+| Question | Chart to open | Public call | Guide |
+|---|---|---|---|
+| Do policies with a predicted loss cost of £300 a year cost £300? | Calibration and actual over expected | `SuperGLM.plot_diagnostics`, `SuperLSS.actual_expected`, `SuperLSS.calibration` + `plot_calibration` | [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#2-where-is-it-wrong-and-in-which-moment) |
+| Is the new model better for my decisions? | Holdout scores, double lift, quantile Murphy diagram | `cross_validate`, `double_lift_chart`, `SuperLSS.compare(..., murphy_quantile=...)` | [Compare models on holdout](../how-to/compare-models-on-holdout.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare) |
+| Calibration or ranking? | Lorenz curve beside calibration checks | `lorenz_curve` paired with `SuperLSS.actual_expected`, `SuperLSS.calibration`, `SuperGLM.plot_diagnostics` | [Compare models on holdout](../how-to/compare-models-on-holdout.md#lorenz-curve-and-gini), [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md) |
+| Which claim-size law, and at which amounts? | Residual diagnostics, centile fan, posterior curves, proper scores | `SuperLSS.plot_diagnostics`, `SuperLSS.check`, `SuperLSS.risk_curves` + `plot_risk_curves`, `SuperLSS.posterior_bounds`, `SuperLSS.scores` | [Read a centile fan](../how-to/read-centile-fan.md), [Read posterior curves](../how-to/read-posterior-curves.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#1-is-the-family-right) |
+| Where does the tail start? | Threshold stability, mean excess, return levels | `threshold_stability` + `plot_threshold_stability`, `mean_excess` + `plot_mean_excess`, `Splice.predict_quantile` + `splice.tail_.posterior_bounds` | [Read a threshold stability plot](../how-to/read-threshold-stability.md), [Read a return-level plot](../how-to/read-return-levels.md) |
+| Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperGLM.predict` + `distribution_.deviance_unit`, `double_lift_chart`, `SuperLSS(...)` + `SuperLSS.compare` | [Compare models on holdout](../how-to/compare-models-on-holdout.md) |
+
+## 1. Do policies with a predicted loss cost of £300 a year cost £300?
+
+This is a **calibration** question: when the model predicts an expected claim
+frequency, expected claim size, or pure premium, does the realised average match
+it?
+
+- For a `SuperGLM`, open `model.plot_diagnostics(X, y, sample_weight=exposure)`.
+  Its second panel checks weighted actual against expected across bins of the
+  predicted mean.
+- For a `SuperLSS`, call `model.actual_expected(X, y, covariate)` to check
+  actual over expected by segment or covariate band, as a ratio of weighted sums
+  with a standard error from the fitted law.
+- When the question is a **probability** — "of claims predicted to have a 10%
+  chance of exceeding 10,000, do 10% exceed it?" — call
+  `model.calibration(X, y, thresholds=(10_000,))` and draw it with
+  `superglm.plotting.plot_calibration`. See
+  [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md).
+
+## 2. Is the new model better for my decisions?
+
+One overall score says whether a candidate is better on average; a decision
+check says *where* the gain sits.
+
+- Compare candidates on the same held-out folds with `cross_validate` (deviance,
+  negative log-likelihood, CRPS) so training-set overfitting cannot disguise
+  itself as lift.
+- Draw `double_lift_chart` on holdout to see whether the challenger tracks
+  actuals more closely where the two models disagree most.
+- For two `SuperLSS` fits, call `model.compare(other, X, y, which="log", by=...)`
+  for paired row-by-row differences overall and by segment. Add
+  `murphy_quantile=0.9` to inspect elementary scores across cut-offs for that
+  predicted quantile. See [Compare models on holdout](../how-to/compare-models-on-holdout.md)
+  and [Checking a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare).
+
+## 3. Calibration or ranking?
+
+A model can put risks in the right order and still state the wrong level or
+spread; another can be right on average across the book while failing to tell
+good risks from bad. Keep the two separate:
+
+- **Ranking:** `lorenz_curve(y_obs, y_pred, exposure=exposure)` measures how
+  well predictions order the book (Gini ratio). It ignores an overall scale
+  shift and misses separated cells that blow up out-of-sample deviance.
+- **Calibration:** `SuperLSS.actual_expected`, `SuperLSS.calibration` (interval
+  coverage, quantile calibration, exceedance reliability) and
+  `SuperGLM.plot_diagnostics` check whether the predicted numbers come true.
+
+Always pair ranking with calibration and an out-of-sample proper score
+(`cross_validate` or `SuperLSS.scores`). A level error can be fixed with a
+rescale; weak ranking needs better inputs.
+
+## 4. Which claim-size law, and at which amounts?
+
+For claim severity, Mean alone is not enough: CV and shape decide large-loss
+probabilities and excess layers.
+
+- **Does the family fit at all?** Call `model.plot_diagnostics(X, y)` for the
+  Q-Q envelope, worm plot and PIT histogram. Follow with `model.check(X, y, col)`
+  and `model.check_2d(X, y, col1, col2)` to see *which covariate range* and
+  *which moment* (mean, spread, skewness) fails.
+- **How do spread and quantiles move with an input?** Draw a centile fan with
+  `model.risk_curves(...)` + `superglm.plotting.plot_risk_curves` (or the full
+  density with `model.density_fan(...)` + `plot_density_fan`). See
+  [Read a centile fan](../how-to/read-centile-fan.md).
+- **Is that curve real, or could the effect be flat?** Draw plausible curves from
+  the fit's posterior with `model.posterior_bounds(..., covariance="corrected", return_draws=True)`.
+  See [Read posterior curves](../how-to/read-posterior-curves.md).
+- **Which candidate family scores better?** Compare held-out `log` score and
+  `crps` with `SuperLSS.scores` and `SuperLSS.compare`, passing `truncation=`
+  when comparing body families below a large-loss threshold, or
+  `thresholds=(u,)` for threshold-weighted CRPS above it. Inspect one row's
+  body and tail directly with `plot_distribution`.
+
+## 5. Where does the tail start?
+
+A spliced severity model (`Splice`) puts a body family below a threshold $u$ and
+a generalised Pareto tail above it. Choosing $u$ is a modelling choice backed by
+three charts:
+
+1. **Mean excess:** `mean_excess(y)` + `plot_mean_excess` looks for where the
+   average excess above $u$ turns straight. See
+   [Choosing a tail threshold](../how-to/fit-a-distributional-model.md#choosing-a-tail-threshold).
+2. **Threshold stability:** `threshold_stability(X, y, thresholds=...)` +
+   `plot_threshold_stability` checks where the fitted tail shape (and, for a
+   classical tail, the threshold-free modified scale) stops drifting and settles
+   into a plateau. See [Read a threshold stability plot](../how-to/read-threshold-stability.md).
+3. **Return levels:** once `Splice` is fitted, `splice.predict_quantile` and
+   `splice.tail_.posterior_bounds` turn that tail into the claim size expected
+   once in $T$ years, with its posterior band beside the observed large claims.
+   See [Read a return-level plot](../how-to/read-return-levels.md).
+
+## 6. Old model, new data, new features?
+
+Comparing a brand-new specification on fresh data directly against an older
+deployed model mixes two effects: **portfolio drift** and **new features**. Hold
+out the newest period and split the comparison into two steps:
+
+1. **Measure drift:** keep the deployed model frozen as fitted, refit the same
+   specification on the new training rows, and score both fitted models as they
+   stand on the newest held-out rows:
+   - For a `SuperGLM`, clone and refit with `deployed.clone_unfitted().fit(...)`
+     (or `.fit_reml(...)`, matching how the deployed model was fitted).
+   - For a `SuperLSS`, rebuild the model from the same family and predictor
+     declarations — for example `SuperLSS(family, family.mean(...), family.scale(...))` —
+     then fit it on the new training rows (`clone_unfitted()` is `SuperGLM`-only).
+2. **Measure the new features:** score the new-feature model against that refit
+   on the same held-out rows.
+
+In both steps, score each fitted model's own predictions on the held-out rows as
+they stand and compare the paired per-row score differences — do not refit both
+models on the new data (for example with cross-validation), because refitting
+erases the drift between the deployed coefficients and the refit:
+
+- For `SuperGLM`, compute each fitted model's held-out predictions with
+  `predict` (passing any `offset`), evaluate the per-row unit deviance with
+  `distribution_.deviance_unit(y_holdout, mu)` (weighted by `sample_weight` when
+  used), and compare the mean paired per-row difference `d = dev_refit - dev_deployed`
+  with its standard error alongside `double_lift_chart`.
+- For `SuperLSS`, call `refit.compare(deployed, X_holdout, y_holdout, which="log", by=...)`
+  (or `which="crps"`), which scores both fitted models as they stand and reports
+  the paired per-row score differences overall and by segment.
+
+See [Compare models on holdout](../how-to/compare-models-on-holdout.md).
+
+## What no overall score can see: the far tail
+
+```{admonition} Blind spot of book-wide scores
+:class: warning
+
+Deviance, the log score and the unweighted CRPS average over every row in the
+book. A 1-in-100 or 1-in-1,000 claim makes up a tiny fraction of rows, so a
+model whose far tail is off by a factor of two can still tie on every overall
+score.
+```
+
+Never rely on a single book-wide score to sign off an extreme quantile, a high
+excess layer, or a large-loss load. Pair the overall score with three
+tail-focused checks:
+
+- **[Threshold stability](../how-to/read-threshold-stability.md):** verify that
+  the generalised Pareto tail starts where the body ends, not on a false
+  plateau or against the upper shape wall.
+- **[Exceedance reliability](../how-to/read-exceedance-reliability.md):** check
+  whether the model's predicted chance of crossing a large-loss threshold matches
+  the realised exceedance rate.
+- **[Return levels](../how-to/read-return-levels.md):** check what the fitted
+  tail implies at 1-year, 10-year and 100-year return periods, and how wide the
+  uncertainty band grows where large claims are scarce.
+
+When comparing two models specifically above a pre-chosen threshold $u$, score
+the tail directly with threshold-weighted CRPS:
+`model.scores(X, y, which=("crps",), thresholds=(u,))`.
+
+## Chart reading guides
+
+Each guide shows a real chart from `superglm` with numbered rings, six shapes
+to recognise, plain-language sentences for meetings, and the maths folded away:
+
+- [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md)
+- [Read a threshold stability plot](../how-to/read-threshold-stability.md)
+- [Read a return-level plot](../how-to/read-return-levels.md)
+- [Read a centile fan](../how-to/read-centile-fan.md)
+- [Read posterior curves](../how-to/read-posterior-curves.md)

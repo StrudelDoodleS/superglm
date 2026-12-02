@@ -8,6 +8,7 @@ cannot detect.
 ```{toctree}
 :maxdepth: 1
 
+which-chart-answers-which-question
 how-reml-chooses-smoothness
 families-and-weights
 nested-distributional-families

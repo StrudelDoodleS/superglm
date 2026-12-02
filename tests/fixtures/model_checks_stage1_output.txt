@@ -1,0 +1,96 @@
+=== freMTPL2 recounted data ===
+policies=678,007 claims=26,383 train_claims=18,564
+amounts: min=1.00 median=1,172.00 mean=2,265.76 max=4,075,400.56
+
+=== Stage 1.1: Exceedance reliability (simulated gallery book) ===
+train_claims=8,813 held_claims=8,846 threshold=10,000
+forecast_min=2.9% forecast_max=6.7% blocks=8509
+high_plateau_cal=12.8% high_plateau_claims=156 high_x_max=6.7% high_cal_max=33.3%
+outside_band_claims=2,034 outside_band_share=23.0%
+tails_all: expected=311.5 realised=346 se=17.3
+tails_d10: expected=49.3 realised=77 se=6.8
+coverage_50=52.2% coverage_90=90.4%
+quantile_50_realised=48.9% quantile_90_realised=9.1%
+figure exceedance_reliability.png: size=1620x1170
+  ring 1 (problem): cx=1431 cy=865 rx=91 ry=72 r=0 bx=1314 by=853
+  ring 2 (fine): cx=1059 cy=988 rx=122 ry=39 r=0 bx=1059 by=923
+  ring 3 (ignore): cx=1509 cy=741 rx=26 ry=67 r=0 bx=1457 by=745
+  ring 4 (note): cx=449 cy=246 rx=255 ry=64 r=-29 bx=284 by=164
+  ring 5 (note): cx=1496 cy=420 rx=44 ry=63 r=0 bx=1426 by=392
+
+=== Stage 1.2: Threshold stability (freMTPL2 recounted claims) ===
+n_claims=26,383 candidates=16 walls=(0.0, 1.0)
+           n_above     shape    shape_lower  shape_upper  modified_scale  modified_scale_lower  modified_scale_upper  converged   wall
+threshold                                                                                                                             
+2000.0        3825  0.778719   7.198917e-01     0.828141      155.332277            -23.720066            334.384620       True    NaN
+3000.0        2367  0.863633   7.710352e-01     0.922545     -352.379913           -697.108100             -7.651725       True    NaN
+4000.0        1636  0.876029   7.570324e-01     0.941267     -488.415411          -1037.175399             60.344576       True    NaN
+5000.0        1219  0.888263   7.384611e-01     0.957232     -592.158366          -1387.747510            203.430779       True    NaN
+6000.0         970  0.917121   7.039313e-01     0.980953     -970.102526          -2042.407434            102.202382       True    NaN
+7500.0         735  1.000000  4.940656e-324     1.000000    -2260.009445          -2917.118810          -1602.900079       True  upper
+10000.0        478  0.959701   1.802832e-01     0.999612     -947.064517          -3922.062301           2027.933266       True    NaN
+12500.0        364  0.900868   4.886980e-01     0.988559      901.425754          -3503.541251           5306.392759       True    NaN
+15000.0        298  0.881279   4.669621e-01     0.984350     1781.408917          -4220.373563           7783.191397       True    NaN
+17500.0        249  0.810224   4.880658e-01     0.950295     5209.254097          -2468.437023          12886.945216       True    NaN
+20000.0        215  0.769063   4.628640e-01     0.927900     7884.507237          -1562.009683          17331.024156       True    NaN
+25000.0        177  0.766671   4.276945e-01     0.935262     7868.021551          -4654.511536          20390.554639       True    NaN
+30000.0        150  0.764885   3.973184e-01     0.941363     7685.307755          -8106.829334          23477.444845       True    NaN
+35000.0        129  0.775050   3.594468e-01     0.954863     6764.458673         -13024.629566          26553.546913       True    NaN
+40000.0        110  0.729047   3.393000e-01     0.933764    11838.930330         -12356.182811          36034.043470       True    NaN
+50000.0         88  0.717408   3.000684e-01     0.937629    13041.222276         -19511.885778          45594.330329       True    NaN
+u=2,000: n_above=3,825 shape=0.779 [0.720, 0.828] mod_scale=155 wall=nan
+u=7,500: n_above=735 shape=1.000 [0.000, 1.000] mod_scale=-2,260 wall=upper
+u=20,000: n_above=215 shape=0.769 [0.463, 0.928] mod_scale=7,885 wall=nan
+u=35,000: n_above=129 shape=0.775 [0.359, 0.955] mod_scale=6,764 wall=nan
+u=50,000: n_above=88 shape=0.717 [0.300, 0.938] mod_scale=13,041 wall=nan
+figure threshold_stability.png: size=1650x720
+  ring 1 (problem): cx=217 cy=161 rx=32 ry=32 r=0 bx=275 by=169
+  ring 2 (fine): cx=473 cy=256 rx=125 ry=36 r=0 bx=473 by=194
+  ring 3 (fine): cx=1298 cy=412 rx=125 ry=32 r=0 bx=1288 by=354
+  ring 4 (ignore): cx=1522 cy=378 rx=78 ry=196 r=0 bx=1416 by=268
+  ring 5 (note): cx=274 cy=595 rx=91 ry=26 r=0 bx=274 by=543
+
+=== Stage 1.3: Return levels (freMTPL2 recounted claims, Splice u=20,000) ===
+n_year=26,383 n_above=215 q=0.00815 per_week=4.1 tail_scale=23,266 tail_shape=0.769
+largest_claims: 1st=4,075,401 (4.08m), 2nd=1,403,057 (1.40m)
+T=1y (1.00y): level=1,871,431.24 (1.87m) band=[770,515, 3,115,957] ([0.77m, 3.12m]) span_ratio=4x
+T=10y (10.00y): level=11,046,028.52 (11.05m) band=[2,669,055, 24,987,119] ([2.67m, 24.99m]) span_ratio=9x
+T=100y (100.00y): level=64,953,569.74 (64.95m) band=[8,918,212, 201,626,505] ([8.92m, 201.63m]) span_ratio=23x
+figure return_levels.png: size=1440x870
+  ring 1 (fine): cx=457 cy=608 rx=118 ry=62 r=-28 bx=317 by=572
+  ring 2 (note): cx=1088 cy=333 rx=65 ry=90 r=0 bx=999 by=299
+  ring 3 (ignore): cx=828 cy=380 rx=49 ry=30 r=0 bx=753 by=370
+  ring 4 (note): cx=1310 cy=218 rx=53 ry=118 r=0 bx=1229 by=260
+  ring 5 (note): cx=237 cy=726 rx=71 ry=40 r=0 bx=336 by=738
+
+=== Stage 1.4: Centile fan (freMTPL2 recounted claims, LogNormalLS) ===
+n_train=18,564 reference=(DrivAge=45, BonusMalus=50) level=90% n_draws=2,000
+age20 (x=19.8): q10=165 q50=751 q95=5,268 [4,852, 5,706] q95/q50=7.0x q95/q10=32x band_width=854
+age45 (x=45.2): q10=214 q50=893 q95=5,576 [5,410, 5,740] q95/q50=6.2x q95/q10=26x band_width=330
+age80 (x=79.7): q10=286 q50=1,065 q95=5,743 [5,327, 6,166] q95/q50=5.4x q95/q10=20x band_width=839
+age90 (x=90.0): q10=260 q50=934 q95=4,834 [3,989, 5,813] q95/q50=5.2x q95/q10=19x band_width=1,824
+figure centile_fan.png: size=1440x870
+  ring 1 (note): cx=251 cy=456 rx=78 ry=282 r=0 bx=355 by=391
+  ring 2 (fine): cx=715 cy=463 rx=190 ry=39 r=0 bx=715 by=528
+  ring 3 (note): cx=1163 cy=412 rx=62 ry=245 r=0 bx=1075 by=460
+  ring 4 (ignore): cx=1295 cy=217 rx=56 ry=51 r=0 bx=1307 by=138
+  ring 5 (fine): cx=763 cy=196 rx=174 ry=30 r=0 bx=763 by=140
+
+=== Stage 1.5: Posterior curves (freMTPL2 recounted claims, 95th percentile) ===
+n_train=18,564 n_draws=4,000 shown=80 smoothing_certified=False warnings=0
+age28 (age=28): est=4,914 band90=[4,652, 5,188] shown80=[4,537, 5,251]
+age47 (age=47): est=5,593 band90=[5,404, 5,786] shown80=[5,290, 5,873]
+age61 (age=61): est=5,245 band90=[5,019, 5,484] shown80=[4,743, 5,662]
+age78 (age=78): est=5,772 band90=[5,353, 6,224] shown80=[5,105, 6,335]
+age90 (age=90): est=4,834 band90=[3,850, 6,122] shown80=[3,732, 7,404]
+contrast(47 - 28): P(rise)=100.0% ci90=[+389, +954]
+contrast(78 - 61): P(rise)=97.1% ci90=[+74, +1,001]
+contrast(90 - 78): P(rise)=12.0% P(drop)=88.0% ci90=[-2,034, +413]
+figure posterior_curves.png: size=1440x840
+  ring 1 (fine): cx=448 cy=467 rx=160 ry=87 r=0 bx=448 by=580
+  ring 2 (fine): cx=775 cy=431 rx=147 ry=75 r=0 bx=775 by=330
+  ring 3 (ignore): cx=1336 cy=407 rx=73 ry=292 r=0 bx=1233 by=527
+  ring 4 (note): cx=196 cy=403 rx=66 ry=156 r=0 bx=288 by=348
+  ring 5 (note): cx=1110 cy=376 rx=116 ry=107 r=0 bx=1110 by=243
+
+Wrote: ['centile_fan.png', 'exceedance_reliability.png', 'posterior_curves.png', 'return_levels.png', 'threshold_stability.png']

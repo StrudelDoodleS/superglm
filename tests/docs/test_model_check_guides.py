@@ -1,0 +1,912 @@
+"""Contract tests for the model-checking chart guides (acceptance rows 30 and 31).
+
+Row 30: ``docs/explanation/which-chart-answers-which-question.md`` maps each of
+the six questions to charts that exist today, leaves unbuilt charts absent,
+names the far tail as a blind spot of overall scores, documents drift without
+refitting or calling ``SuperGLM``-only ``clone_unfitted()`` on ``SuperLSS``,
+and links to the guides.
+
+Row 31: Each of the five ``docs/how-to/read-*.md`` guides carries a real chart
+from ``docs/images/model-checks/`` with numbered notes rendered unconditionally
+as ordinary HTML in ``<ol class="sg-marked__notes">``, ring geometry in a
+``{raw} html`` JSON block, light- and dark-theme ring styles in
+``docs/_static/custom.css``, progressive enhancement in
+``docs/_static/marked-chart.js``, six shapes, say-it lines, a Deeper section,
+and every ring coordinate and quoted empirical number grounded in
+``docs/scripts/model_checks_figures.py``'s recorded output.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import struct
+import warnings
+from html.parser import HTMLParser
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DOCS = ROOT / "docs"
+IMAGES = DOCS / "images" / "model-checks"
+STAGE1_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage1_output.txt"
+EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
+FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
+
+HOW_TO_PAGES = (
+    "read-exceedance-reliability.md",
+    "read-threshold-stability.md",
+    "read-return-levels.md",
+    "read-centile-fan.md",
+    "read-posterior-curves.md",
+)
+VALID_RING_KINDS = frozenset({"problem", "fine", "note", "ignore"})
+FORBIDDEN_WORDS = re.compile(r"\b(price|priced|prices|pricing|charged)\b", re.IGNORECASE)
+UNBUILT_NAMES = (
+    "mean_reliability",
+    "crps_by_threshold",
+    "score_ladder",
+    "gg_map",
+    "SplitSplice",
+    "compare-an-old-model-with-new-data",
+    "superglm.compare",
+    "SuperGLM.compare",
+    "unfitted_clone",
+)
+SIX_QUESTIONS = (
+    "Do policies with a predicted loss cost of £300 a year cost £300?",
+    "Is the new model better for my decisions?",
+    "Calibration or ranking?",
+    "Which claim-size law, and at which amounts?",
+    "Where does the tail start?",
+    "Old model, new data, new features?",
+)
+
+
+def _load_figure_script():
+    spec = importlib.util.spec_from_file_location("model_checks_figures", FIGURE_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _png_size(path: Path) -> tuple[int, int]:
+    """Read PNG (width, height) directly from its IHDR chunk."""
+    header = path.read_bytes()[:24]
+    assert header[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG"
+    width, height = struct.unpack(">II", header[16:24])
+    return int(width), int(height)
+
+
+def _parse_stage1_geometry() -> dict[str, tuple[int, int, dict[int, dict]]]:
+    text = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    current: str | None = None
+    figs: dict[str, tuple[int, int, dict[int, dict]]] = {}
+    for line in text.splitlines():
+        m = re.match(r"^figure (\S+): size=(\d+)x(\d+)$", line)
+        if m:
+            current = m.group(1)
+            figs[current] = (int(m.group(2)), int(m.group(3)), {})
+            continue
+        r = re.match(
+            r"^\s+ring (\d+) \((\w+)\): cx=(-?\d+) cy=(-?\d+) rx=(-?\d+) ry=(-?\d+) "
+            r"r=(-?\d+) bx=(-?\d+) by=(-?\d+)$",
+            line,
+        )
+        if r and current is not None:
+            rid = int(r.group(1))
+            figs[current][2][rid] = {
+                "id": rid,
+                "kind": r.group(2),
+                "cx": int(r.group(3)),
+                "cy": int(r.group(4)),
+                "rx": int(r.group(5)),
+                "ry": int(r.group(6)),
+                "r": int(r.group(7)),
+                "bx": int(r.group(8)),
+                "by": int(r.group(9)),
+            }
+    return figs
+
+
+class _MarkedPageParser(HTMLParser):
+    """Extract marked-chart JSON, unconditional HTML notes, shape cards, say-it lines and images."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.has_marked_root = False
+        self.has_overlay_svg = False
+        self.has_live_notes = False
+        self.has_noscript = False
+        self.in_noscript = False
+        self.in_live_notes = False
+        self.in_json_script = False
+        self.json_chunks: list[str] = []
+        self.img_attrs: list[dict[str, str]] = []
+        self.note_items: list[dict[str, str]] = []
+        self.noscript_items: list[dict[str, str]] = []
+        self._current_li: dict[str, str] | None = None
+        self._current_li_in_noscript = False
+        self._in_li_strong = False
+        self._in_li_tag = False
+        self._in_li_p = False
+        self._strong_chunks: list[str] = []
+        self._tag_chunks: list[str] = []
+        self._p_chunks: list[str] = []
+        self.shapes: list[dict[str, object]] = []
+        self._in_shape = False
+        self._shape_depth = 0
+        self._shape_text_tag: str | None = None
+        self._shape_text_chunks: list[str] = []
+        self.say_paragraphs: list[str] = []
+        self._in_say = False
+        self._say_depth = 0
+        self._in_say_p = False
+        self._say_p_chunks: list[str] = []
+        self.has_deeper = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k: (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").split())
+
+        if tag == "div" and "sg-marked" in classes and "data-marked-chart" in attr_map:
+            self.has_marked_root = True
+        if tag == "svg" and "sg-marked__overlay" in classes:
+            self.has_overlay_svg = True
+        if tag == "noscript":
+            self.has_noscript = True
+            self.in_noscript = True
+        if (
+            not self.in_noscript
+            and tag == "ol"
+            and "sg-marked__notes" in classes
+            and "sg-marked__notes--static" not in classes
+        ):
+            self.has_live_notes = True
+            self.in_live_notes = True
+        if tag == "img" and "../_static/model-checks/" in attr_map.get("src", ""):
+            self.img_attrs.append(attr_map)
+        if (
+            tag == "script"
+            and "sg-marked__data" in classes
+            and attr_map.get("type") == "application/json"
+        ):
+            self.in_json_script = True
+        if (
+            (self.in_live_notes or self.in_noscript)
+            and tag == "li"
+            and "sg-marked__item" in classes
+        ):
+            self._current_li = {
+                "id": attr_map.get("data-ring-id", ""),
+                "kind": attr_map.get("data-kind", ""),
+                "title": "",
+                "tag": "",
+                "body": "",
+            }
+            self._current_li_in_noscript = self.in_noscript
+        if self._current_li is not None:
+            if tag == "strong":
+                self._in_li_strong = True
+                self._strong_chunks = []
+            elif tag == "span" and "sg-marked__tag" in classes:
+                self._in_li_tag = True
+                self._tag_chunks = []
+            elif tag == "p":
+                self._in_li_p = True
+                self._p_chunks = []
+
+        if tag == "div" and "sg-shape" in classes:
+            self._in_shape = True
+            self._shape_depth = 1
+            self.shapes.append(
+                {
+                    "svg": False,
+                    "h3": False,
+                    "do": False,
+                    "title": "",
+                    "body": "",
+                    "action": "",
+                    "svg_dashed_red": False,
+                }
+            )
+        elif self._in_shape:
+            if tag == "div":
+                self._shape_depth += 1
+            if tag == "svg":
+                self.shapes[-1]["svg"] = True
+            elif (
+                tag == "line"
+                and attr_map.get("stroke") == "#D6402B"
+                and "stroke-dasharray" in attr_map
+            ):
+                self.shapes[-1]["svg_dashed_red"] = True
+            elif tag == "h3":
+                self.shapes[-1]["h3"] = True
+                self._shape_text_tag = "title"
+                self._shape_text_chunks = []
+            elif tag == "p" and "sg-shape__do" in classes:
+                self.shapes[-1]["do"] = True
+                self._shape_text_tag = "action"
+                self._shape_text_chunks = []
+            elif tag == "p":
+                self._shape_text_tag = "body"
+                self._shape_text_chunks = []
+
+        if tag == "div" and "sg-say" in classes:
+            self._in_say = True
+            self._say_depth = 1
+        elif self._in_say:
+            if tag == "div":
+                self._say_depth += 1
+            elif tag == "p":
+                self._in_say_p = True
+                self._say_p_chunks = []
+
+        if tag == "details" and "sg-deeper" in classes:
+            self.has_deeper = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self.in_json_script:
+            self.in_json_script = False
+        if tag == "noscript":
+            self.in_noscript = False
+        if tag == "ol" and self.in_live_notes:
+            self.in_live_notes = False
+        if self._current_li is not None:
+            if tag == "strong" and self._in_li_strong:
+                self._in_li_strong = False
+                self._current_li["title"] = "".join(self._strong_chunks).strip()
+            elif tag == "span" and self._in_li_tag:
+                self._in_li_tag = False
+                self._current_li["tag"] = "".join(self._tag_chunks).strip()
+            elif tag == "p" and self._in_li_p:
+                self._in_li_p = False
+                self._current_li["body"] = "".join(self._p_chunks).strip()
+            elif tag == "li":
+                if self._current_li_in_noscript:
+                    self.noscript_items.append(self._current_li)
+                else:
+                    self.note_items.append(self._current_li)
+                self._current_li = None
+        if self._in_shape:
+            if tag in ("h3", "p") and self._shape_text_tag is not None:
+                self.shapes[-1][self._shape_text_tag] = "".join(self._shape_text_chunks).strip()
+                self._shape_text_tag = None
+            elif tag == "div":
+                self._shape_depth -= 1
+                if self._shape_depth == 0:
+                    self._in_shape = False
+        if self._in_say:
+            if tag == "p" and self._in_say_p:
+                self._in_say_p = False
+                self.say_paragraphs.append("".join(self._say_p_chunks).strip())
+            elif tag == "div":
+                self._say_depth -= 1
+                if self._say_depth == 0:
+                    self._in_say = False
+
+    def handle_data(self, data: str) -> None:
+        if self.in_json_script:
+            self.json_chunks.append(data)
+        if self._in_li_strong:
+            self._strong_chunks.append(data)
+        if self._in_li_tag:
+            self._tag_chunks.append(data)
+        if self._in_li_p:
+            self._p_chunks.append(data)
+        if self._shape_text_tag is not None:
+            self._shape_text_chunks.append(data)
+        if self._in_say_p:
+            self._say_p_chunks.append(data)
+
+
+def _parse_page(path: Path) -> _MarkedPageParser:
+    parser = _MarkedPageParser()
+    parser.feed(path.read_text(encoding="utf-8"))
+    return parser
+
+
+# -----------------------------------------------------------------------------
+# Row 30: Explanation page ("Which chart answers which question")
+# -----------------------------------------------------------------------------
+
+
+def test_explanation_page_maps_six_questions_and_excludes_unbuilt_charts() -> None:
+    text = EXPLANATION_PAGE.read_text(encoding="utf-8")
+    index = (DOCS / "explanation" / "index.md").read_text(encoding="utf-8")
+    assert "which-chart-answers-which-question" in index
+
+    for question in SIX_QUESTIONS:
+        assert question in text, f"missing SCOPE §3.6 question: {question!r}"
+
+    # Far tail named as blind spot of overall scores with tail charts linked
+    assert "far tail" in text.lower()
+    for guide in HOW_TO_PAGES:
+        assert f"../how-to/{guide}" in text, f"explanation page does not link {guide}"
+
+    # Unbuilt charts and private helpers must stay absent
+    for name in UNBUILT_NAMES:
+        assert name not in text, f"unbuilt or private API {name!r} appeared on explanation page"
+
+    # Every relative Markdown link resolves to an existing document
+    for target in re.findall(r"\]\((?!https?://|#)([^)#]+)", text):
+        resolved = (EXPLANATION_PAGE.parent / target).resolve()
+        assert resolved.exists(), f"broken relative link {target!r} on {EXPLANATION_PAGE.name}"
+
+
+def test_drift_recipe_scores_fitted_models_without_refitting() -> None:
+    """Section 6 scores already-fitted models directly rather than refitting via cross_validate."""
+    from sklearn.model_selection import KFold
+
+    from superglm import SuperGLM, cross_validate
+
+    text = EXPLANATION_PAGE.read_text(encoding="utf-8")
+    row6 = next(
+        line
+        for line in text.splitlines()
+        if "Old model, new data, new features?" in line and line.startswith("|")
+    )
+    section6 = text.split("## 6. Old model, new data, new features?", maxsplit=1)[1].split(
+        "## What no overall score can see", maxsplit=1
+    )[0]
+
+    # Neither the summary table row nor section 6 recommends cross_validate for drift
+    assert "cross_validate" not in row6, "row 6 must not recommend cross_validate for drift"
+    assert "cross_validate" not in section6, "section 6 must not recommend cross_validate for drift"
+    assert "SuperLSS.compare" in row6
+    for required in (
+        "predict",
+        "deviance_unit",
+        "paired",
+        "standard error",
+        "refit.compare(deployed",
+    ):
+        assert required in section6, f"section 6 missing drift scoring element {required!r}"
+
+    # Reviewer's reproduction: intercept-only Poisson deployed on y=1 vs refit on y=5.
+    # cross_validate clones and refits both on the new data, erasing the drift;
+    # scoring the fitted predictions directly with distribution_.deviance_unit measures it.
+    n = 60
+    X_new = pd.DataFrame({"x": np.zeros(n)})
+    y_old = np.ones(n)
+    y_new = np.full(n, 5.0)
+    deployed = SuperGLM(family="poisson", features={}).fit(X_new, y_old)
+    refit = deployed.clone_unfitted().fit(X_new, y_new)
+
+    cv = KFold(n_splits=3)
+    cv_dep = cross_validate(deployed, X_new, y_new, cv=cv, fit_mode="fit", scoring=("deviance",))
+    cv_ref = cross_validate(refit, X_new, y_new, cv=cv, fit_mode="fit", scoring=("deviance",))
+    assert cv_dep.mean_scores["deviance"] == pytest.approx(
+        cv_ref.mean_scores["deviance"], rel=1e-12, abs=0
+    )
+
+    mu_dep = deployed.predict(X_new)
+    mu_ref = refit.predict(X_new)
+    assert np.allclose(mu_dep, 1.0)
+    assert np.allclose(mu_ref, 5.0)
+
+    d_dep = deployed.distribution_.deviance_unit(y_new, mu_dep)
+    d_ref = refit.distribution_.deviance_unit(y_new, mu_ref)
+    paired_diff = d_ref - d_dep
+    expected_diff = -2.0 * (5.0 * np.log(5.0) - 4.0)
+    assert float(paired_diff.mean()) == pytest.approx(expected_diff, rel=1e-12, abs=0)
+
+    # Also verify non-trivial paired SE on a noisy shifted holdout sample
+    rng = np.random.default_rng(7)
+    y_hold = rng.poisson(5.0, size=200).astype(np.float64)
+    X_hold = pd.DataFrame({"x": np.zeros(200)})
+    d_hold = refit.distribution_.deviance_unit(
+        y_hold, refit.predict(X_hold)
+    ) - deployed.distribution_.deviance_unit(y_hold, deployed.predict(X_hold))
+    se_hold = float(d_hold.std(ddof=1) / np.sqrt(len(d_hold)))
+    assert se_hold > 0.0 and float(d_hold.mean()) / se_hold < -10.0
+
+
+def test_drift_recipe_rebuilds_superlss_without_clone_unfitted() -> None:
+    """Section 6 scopes clone_unfitted() to SuperGLM and rebuilds SuperLSS from declarations."""
+    from superglm import LogNormalLS, SuperLSS
+
+    assert not hasattr(SuperLSS, "clone_unfitted")
+
+    text = EXPLANATION_PAGE.read_text(encoding="utf-8")
+    section6 = text.split("## 6. Old model, new data, new features?", maxsplit=1)[1].split(
+        "## What no overall score can see", maxsplit=1
+    )[0]
+    assert "unfitted_clone" not in text
+    assert "SuperLSS(family, family.mean(" in section6
+    assert "clone_unfitted()" in section6 and "SuperGLM" in section6
+
+    # Execute the documented SuperLSS drift recipe on a shifted regime
+    rng = np.random.default_rng(19)
+    n = 150
+    X_old = pd.DataFrame({"x": rng.normal(size=n)})
+    X_train_new = pd.DataFrame({"x": rng.normal(size=n)})
+    X_hold = pd.DataFrame({"x": rng.normal(size=n)})
+    y_old = np.exp(rng.normal(6.5, 0.4, size=n))
+    y_train_new = np.exp(rng.normal(7.3, 0.4, size=n))
+    y_hold = np.exp(rng.normal(7.3, 0.4, size=n))
+
+    fam_old = LogNormalLS()
+    deployed = SuperLSS(fam_old, fam_old.mean(), fam_old.scale()).fit(X_old, y_old)
+
+    fam_refit = LogNormalLS()
+    refit = SuperLSS(fam_refit, fam_refit.mean(), fam_refit.scale()).fit(X_train_new, y_train_new)
+
+    comp = refit.compare(deployed, X_hold, y_hold, which="log")
+    assert comp.overall["mean_diff"] < -0.5
+    assert comp.overall["t"] < -5.0
+
+
+def test_existing_guides_link_to_new_chart_pages() -> None:
+    check_fit = (DOCS / "how-to" / "check-a-distributional-fit.md").read_text(encoding="utf-8")
+    section5 = check_fit.split("## 5. How do candidates compare?", maxsplit=1)[1].split(
+        "## Weights:", maxsplit=1
+    )[0]
+    compare_holdout = (DOCS / "how-to" / "compare-models-on-holdout.md").read_text(encoding="utf-8")
+
+    expected_targets = [
+        "../explanation/which-chart-answers-which-question.md",
+        *HOW_TO_PAGES,
+    ]
+    for target in expected_targets:
+        assert target in section5, f"check-a-distributional-fit.md §5 missing link to {target}"
+        assert target in compare_holdout, f"compare-models-on-holdout.md missing link to {target}"
+
+
+# -----------------------------------------------------------------------------
+# Row 31: Five how-to guides, marked-chart component, theme CSS, figure numbers
+# -----------------------------------------------------------------------------
+
+
+def test_marked_chart_component_registered_and_theme_styled() -> None:
+    conf = (DOCS / "conf.py").read_text(encoding="utf-8")
+    assert '"marked-chart.js"' in conf and "html_js_files" in conf
+
+    js = (DOCS / "_static" / "marked-chart.js").read_text(encoding="utf-8")
+    for token in (
+        "sg-marked__data",
+        "sg-marked__overlay",
+        "sg-marked__notes",
+        "li.sg-marked__item",
+        "mouseenter",
+        "is-active",
+        "data-marked-ready",
+    ):
+        assert token in js, f"marked-chart.js missing {token!r}"
+    for kind in VALID_RING_KINDS:
+        assert f"{kind}:" in js, f"marked-chart.js missing ring kind {kind!r}"
+    # Progressive enhancement: never wipe pre-rendered notes before/during init
+    assert "notesList.removeChild" not in js
+    assert "notesList.innerHTML" not in js
+
+    css = (DOCS / "_static" / "custom.css").read_text(encoding="utf-8")
+    light_block = css.split('html[data-theme="light"]', maxsplit=1)[1].split("}", maxsplit=1)[0]
+    dark_block = css.split('html[data-theme="dark"]', maxsplit=1)[1].split("}", maxsplit=1)[0]
+    for kind in VALID_RING_KINDS:
+        assert f"--sg-mc-{kind}" in light_block, f"light theme missing --sg-mc-{kind}"
+        assert f"--sg-mc-{kind}" in dark_block, f"dark theme missing --sg-mc-{kind}"
+        assert f"--sg-mc-ring-{kind}" in light_block, f"light theme missing --sg-mc-ring-{kind}"
+        assert f"--sg-mc-ring-{kind}" in dark_block, f"dark theme missing --sg-mc-ring-{kind}"
+    assert ".sg-marked__group.is-active" in css
+    assert '.sg-marked[data-marked-ready="true"] .sg-marked__item' in css
+
+
+@pytest.mark.parametrize("filename", HOW_TO_PAGES)
+def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
+    page = DOCS / "how-to" / filename
+    assert page.exists()
+    index = (DOCS / "how-to" / "index.md").read_text(encoding="utf-8")
+    assert filename.removesuffix(".md") in index
+
+    parsed = _parse_page(page)
+    assert parsed.has_marked_root, f"{filename} missing .sg-marked[data-marked-chart]"
+    assert parsed.has_overlay_svg, f"{filename} missing .sg-marked__overlay"
+    assert parsed.has_live_notes, f"{filename} missing visible .sg-marked__notes"
+    assert not parsed.has_noscript, (
+        f"{filename} should render notes unconditionally, not inside <noscript>"
+    )
+    assert parsed.noscript_items == [], f"{filename} hides notes inside <noscript>"
+    assert parsed.has_deeper, f"{filename} missing <details class='sg-deeper'>"
+    assert len(parsed.say_paragraphs) >= 3, f"{filename} should have at least 3 say-it lines"
+
+    # Exactly six shape cards, each with inline SVG, heading and action line
+    assert len(parsed.shapes) == 6, f"{filename} has {len(parsed.shapes)} shapes, expected 6"
+    for i, shape in enumerate(parsed.shapes, start=1):
+        assert shape["svg"] and shape["h3"] and shape["do"], (
+            f"{filename} shape {i} incomplete: {shape}"
+        )
+
+    # JSON payload & exact PNG size verification
+    assert len(parsed.img_attrs) == 1, f"{filename} should reference exactly one model-checks image"
+    img_attr = parsed.img_attrs[0]
+    img_name = img_attr["src"].removeprefix("../_static/model-checks/")
+    img_path = IMAGES / img_name
+    assert img_path.exists(), f"missing figure PNG {img_path}"
+    png_w, png_h = _png_size(img_path)
+
+    payload = json.loads("".join(parsed.json_chunks))
+    assert (payload["width"], payload["height"]) == (png_w, png_h)
+    assert (int(img_attr["width"]), int(img_attr["height"])) == (png_w, png_h)
+
+    rings = payload["rings"]
+    assert len(rings) >= 4
+    expected_figs = _parse_stage1_geometry()
+    assert img_name in expected_figs, f"{img_name} missing from stage-1 figure script output"
+    exp_w, exp_h, exp_rings = expected_figs[img_name]
+    assert (png_w, png_h) == (exp_w, exp_h)
+    assert len(rings) == len(exp_rings)
+
+    # Every ring has an unconditionally rendered HTML note and every note has a ring
+    assert len(parsed.note_items) == len(rings), (
+        f"{filename}: {len(rings)} JSON rings vs {len(parsed.note_items)} visible HTML notes"
+    )
+    for idx, (ring, note) in enumerate(zip(rings, parsed.note_items, strict=True), start=1):
+        assert ring["id"] == idx
+        assert ring["kind"] in VALID_RING_KINDS
+        assert 0 <= ring["cx"] <= png_w and 0 <= ring["cy"] <= png_h
+        assert 0 <= ring["bx"] <= png_w and 0 <= ring["by"] <= png_h
+        assert ring["rx"] > 0 and ring["ry"] > 0
+        # Geometry matches figure script output verbatim
+        exp = exp_rings[idx]
+        for key in ("kind", "cx", "cy", "rx", "ry", "r", "bx", "by"):
+            assert ring.get(key, 0) == exp[key], f"{filename} ring {idx} {key} drifted from script"
+        # Visible HTML note matches ring 1-to-1 and carries complete copy
+        assert int(note["id"]) == idx
+        assert note["kind"] == ring["kind"]
+        assert note["tag"] == ring["kind"]
+        assert note["title"].strip() and note["body"].strip()
+
+
+# Empirical numbers quoted in each page's prose / ring notes / say-it lines; every
+# token must appear verbatim in model_checks_figures.py's recorded output.
+_QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
+    "read-exceedance-reliability.md": (
+        "8,813",
+        "8,846",
+        "10,000",
+        "2.9%",
+        "6.7%",
+        "12.8%",
+        "156",
+        "2,034",
+        "23.0%",
+        "33.3%",
+        "52.2%",
+        "90.4%",
+        "48.9%",
+        "9.1%",
+        "346",
+        "311.5",
+        "17.3",
+        "77",
+        "49.3",
+        "6.8",
+    ),
+    "read-threshold-stability.md": (
+        "26,383",
+        "16",
+        "2,000",
+        "3,825",
+        "7,500",
+        "735",
+        "1.000",
+        "20,000",
+        "215",
+        "0.769",
+        "35,000",
+        "129",
+        "0.775",
+        "50,000",
+        "88",
+        "0.717",
+        "7,885",
+        "6,764",
+        "0.300",
+        "0.938",
+    ),
+    "read-return-levels.md": (
+        "26,383",
+        "20,000",
+        "215",
+        "23,266",
+        "0.769",
+        "4.1",
+        "1.87m",
+        "0.77m",
+        "3.12m",
+        "4x",
+        "11.05m",
+        "2.67m",
+        "24.99m",
+        "9x",
+        "4.08m",
+        "1.40m",
+        "64.95m",
+        "8.92m",
+        "201.63m",
+        "23x",
+    ),
+    "read-centile-fan.md": (
+        "18,564",
+        "165",
+        "751",
+        "5,268",
+        "7.0x",
+        "32x",
+        "893",
+        "5,576",
+        "5,410",
+        "5,740",
+        "330",
+        "286",
+        "1,065",
+        "5,743",
+        "20x",
+        "5.4x",
+        "3,989",
+        "5,813",
+        "1,824",
+    ),
+    "read-posterior-curves.md": (
+        "18,564",
+        "4,000",
+        "100.0%",
+        "5,593",
+        "5,404",
+        "5,786",
+        "4,914",
+        "4,652",
+        "5,188",
+        "5,245",
+        "5,019",
+        "5,484",
+        "4,834",
+        "3,732",
+        "7,404",
+        "3,850",
+        "6,122",
+        "88.0%",
+        "12.0%",
+        "97.1%",
+        "5,772",
+        "5,353",
+        "6,224",
+        "+389",
+        "+954",
+        "+74",
+        "+1,001",
+        "-2,034",
+        "+413",
+    ),
+}
+
+
+@pytest.mark.parametrize("filename", HOW_TO_PAGES)
+def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> None:
+    page_text = (DOCS / "how-to" / filename).read_text(encoding="utf-8")
+    script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    parsed = _parse_page(DOCS / "how-to" / filename)
+
+    # Every pinned empirical token is present in both the page and the script output.
+    for token in _QUOTED_NUMBERS[filename]:
+        assert token in page_text, f"{filename} no longer quotes {token!r}"
+        assert token in script_out, f"script output missing {token!r} quoted by {filename}"
+
+    # Also scan every visible note for any non-trivial formatted number (decimals,
+    # comma-thousands, percentages, m/x suffixes) so no unverified number slips in.
+    structural = {
+        "95%",
+        "90%",
+        "50%",
+        "10,000",
+        "20,000",
+        "40,000",
+        "45,000",
+        "12,500",
+        "4.5%",
+    }
+    note_text = " ".join(f"{n['title']} {n['body']}" for n in parsed.note_items)
+    for match in re.finditer(r"\b(?:\d{1,3}(?:,\d{3})+|\d+\.\d+[%mx]?|\d+[%mx])\b", note_text):
+        tok = match.group(0)
+        if tok in structural:
+            continue
+        assert tok in script_out, (
+            f"{filename} note text quotes {tok!r}, which does not appear in "
+            f"{STAGE1_OUTPUT.relative_to(ROOT)}"
+        )
+
+
+def test_return_levels_evaluated_at_exact_stated_periods() -> None:
+    """Quoted 1-, 10- and 100-year return levels are evaluated at exact T = 1, 10, 100."""
+    from superglm import LogNormalLS, Splice
+
+    script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    for period in (1, 10, 100):
+        m = re.search(rf"^T={period}y \(([\d.]+)y\):", script_out, re.MULTILINE)
+        assert m is not None, f"missing T={period}y line in {STAGE1_OUTPUT.name}"
+        assert float(m.group(1)) == float(period), (
+            f"T={period}y was evaluated at {m.group(1)}y instead of exact {period}.00y"
+        )
+
+    # Verify the helper grid and evaluator match Splice.predict_quantile at exact periods
+    mod = _load_figure_script()
+    rng = np.random.default_rng(11)
+    n = 400
+    X = pd.DataFrame({"age": rng.uniform(20.0, 75.0, n)})
+    y = 500.0 * np.exp(rng.normal(0.0, 1.1, n))
+    splice = Splice(LogNormalLS(), threshold=2_000.0).fit(X, y)
+    row = X.iloc[:1]
+    q = float(splice.predict_survival(row, 2_000.0)[0])
+
+    grid = mod.return_level_grid(n, q)
+    for period in (1.0, 10.0, 100.0):
+        assert period in grid, f"return_level_grid omitted exact stated period {period}"
+
+    stated = np.array([1.0, 10.0, 100.0])
+    levels, lower, upper = mod.evaluate_return_levels(
+        splice, row, n, q, stated, n_draws=100, level=0.9, seed=3
+    )
+    direct = splice.predict_quantile(
+        pd.concat([row] * len(stated), ignore_index=True),
+        1.0 - 1.0 / (stated * n),
+    )
+    assert np.allclose(levels, direct, rtol=1e-12, atol=0.0)
+    assert np.all(upper >= lower)
+
+
+def test_threshold_stability_distinguishes_lower_and_upper_walls() -> None:
+    """Lower wall (shape 0) is a valid exponential tail; only upper wall (1) or non-convergence fails."""
+    from superglm import threshold_stability
+
+    page = DOCS / "how-to" / "read-threshold-stability.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    assert "never pick a threshold at or left of a hollow point" not in low
+    assert "never choose a threshold there" not in low
+
+    parsed = _parse_page(page)
+    ring5 = parsed.note_items[4]
+    card2 = parsed.shapes[1]
+    say_text = " ".join(parsed.say_paragraphs).lower()
+
+    for label, chunk in (
+        ("ring 5", f"{ring5['title']} {ring5['body']}".lower()),
+        ("shape card 2", f"{card2['title']} {card2['body']} {card2['action']}".lower()),
+        ("say-it lines", say_text),
+    ):
+        assert "lower wall" in chunk and "exponential tail" in chunk, (
+            f"{label} must state that the lower wall is a valid exponential tail"
+        )
+        assert "upper wall" in chunk and "converge" in chunk, (
+            f"{label} must identify the upper wall or non-convergence as the problem"
+        )
+
+    # Confirm freMTPL2 u=7,500 is genuinely at the upper wall, justifying ring 1's red 'problem' kind
+    script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    assert (
+        "u=7,500:" in script_out
+        and "wall=upper" in script_out.split("u=7,500:", 1)[1].splitlines()[0]
+    )
+    assert parsed.note_items[0]["kind"] == "problem"
+
+    # Reviewer's exponential-tail reproduction: valid memoryless excesses hit wall='lower' and converge
+    n = 10_000
+    y_exp = -10_000.0 * np.log1p(-(np.arange(n) + 0.5) / n)
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        stab = threshold_stability(None, y_exp, thresholds=[1_000, 5_000, 10_000, 20_000])
+    assert len(stab.table) == 4
+    assert bool(stab.table["converged"].all())
+    assert list(stab.table["wall"]) == ["lower"] * 4
+    assert np.all(stab.table["shape"].to_numpy() < 1e-4)
+    assert stab.table["scale"].to_numpy() == pytest.approx(np.full(4, 10_000.0), rel=1e-2, abs=0)
+
+
+def test_posterior_curves_judges_flatness_by_within_draw_contrasts() -> None:
+    """Flatness is judged from within-draw contrasts, not by fitting a horizontal line through the bundle."""
+    page = DOCS / "how-to" / "read-posterior-curves.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    assert "flat line threads through" not in low
+    assert "flat line can thread through" not in low
+
+    parsed = _parse_page(page)
+    card2 = parsed.shapes[1]
+    assert not card2["svg_dashed_red"], "card 2 SVG must not draw a horizontal flatness test line"
+    card2_text = f"{card2['title']} {card2['body']} {card2['action']}"
+    assert "within-draw" in card2_text.lower()
+    for token in ("-2,034", "+413", "12.0%", "+389", "+954", "100.0%"):
+        assert token in card2_text, f"card 2 should quote real within-draw contrast token {token!r}"
+
+    # Reviewer's counterexample: zero sits inside every pointwise 90% interval while all 4,000 draws rise
+    rng = np.random.default_rng(42)
+    b = rng.normal(0.0, 1.0, size=(4_000, 1))
+    a = rng.normal(1.0, 0.01, size=(4_000, 1))
+    x = np.linspace(-0.5, 0.5, 51)
+    g = b + a * x
+    pw_lo = np.quantile(g, 0.05, axis=0)
+    pw_hi = np.quantile(g, 0.95, axis=0)
+    assert bool(np.all((pw_lo <= 0.0) & (0.0 <= pw_hi)))
+
+    rise = g[:, -1] - g[:, 0]
+    assert float(np.mean(rise > 0.0)) == 1.0
+    rise_lo, rise_hi = np.quantile(rise, [0.05, 0.95])
+    assert rise_lo == pytest.approx(0.9836, rel=5e-4, abs=0)
+    assert rise_hi == pytest.approx(1.0167, rel=5e-4, abs=0)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [EXPLANATION_PAGE, *(DOCS / "how-to" / name for name in HOW_TO_PAGES)],
+    ids=lambda p: str(p.relative_to(DOCS)),
+)
+def test_word_rules_never_say_price_or_charged(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    matches = FORBIDDEN_WORDS.findall(text)
+    assert matches == [], f"{path.relative_to(DOCS)} uses forbidden words: {matches}"
+
+
+def test_real_public_chart_functions_execute_on_synthetic_data() -> None:
+    """Every public plotting/data function documented across the five guides works."""
+    from superglm import (
+        LogNormalLS,
+        Splice,
+        SuperLSS,
+        plot_threshold_stability,
+        s,
+        threshold_stability,
+    )
+    from superglm.plotting import plot_calibration, plot_risk_curves
+
+    rng = np.random.default_rng(7)
+    n = 300
+    X = pd.DataFrame({"age": rng.uniform(18.0, 80.0, n)})
+    y = np.exp(rng.normal(7.0 + 0.01 * (X["age"].to_numpy() - 45.0), 0.7))
+
+    fam = LogNormalLS()
+    model = SuperLSS(
+        fam,
+        fam.mean(s("age", kind="cr", k=5)),
+        fam.scale(s("age", kind="cr", k=5)),
+    ).fit_reml(X, y)
+
+    cal = model.calibration(X, y, thresholds=(2_000.0,), seed=1)
+    fig1 = plot_calibration(cal)
+    assert len(fig1.axes) >= 4
+    plt.close(fig1)
+
+    stab = threshold_stability(None, y, thresholds=(1_000.0, 1_500.0, 2_000.0), min_claims=15)
+    fig2 = plot_threshold_stability(stab)
+    assert len(fig2.axes) >= 2
+    plt.close(fig2)
+
+    splice = Splice(LogNormalLS(), threshold=2_000.0).fit(X, y)
+    row = X.iloc[:1]
+    q_val = float(splice.predict_quantile(row, 0.99)[0])
+    assert np.isfinite(q_val) and q_val > 2_000.0
+    pb = splice.tail_.posterior_bounds(row, ("quantile", 0.9), n_draws=50, level=0.9, seed=1)
+    assert float(pb["upper"].iloc[0]) >= float(pb["lower"].iloc[0])
+
+    rc = model.risk_curves(
+        {"age": 45.0}, "age", quantiles=(0.1, 0.5, 0.9), n_points=10, n_draws=40, seed=1
+    )
+    fig3 = plot_risk_curves(rc)
+    assert len(fig3.axes) == 1
+    plt.close(fig3)
+
+    grid = pd.DataFrame({"age": np.linspace(20.0, 75.0, 10)})
+    frame, draws = model.posterior_bounds(
+        grid, ("quantile", 0.9), n_draws=40, return_draws=True, seed=1
+    )
+    assert draws.shape == (40, 10)
+    assert len(frame) == 10

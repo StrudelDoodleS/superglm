@@ -553,6 +553,16 @@ functional, whatever their loss; curves that cross mean the ranking depends
 on the threshold you care about, which is a finding and not a failure.
 ```
 
+For step-by-step visual guides to the main diagnostic charts — and a map from
+each modelling question to the chart that answers it — see:
+
+- [Which chart answers which question](../explanation/which-chart-answers-which-question.md)
+- [Read an exceedance reliability diagram](read-exceedance-reliability.md)
+- [Read a threshold stability plot](read-threshold-stability.md)
+- [Read a return-level plot](read-return-levels.md)
+- [Read a centile fan](read-centile-fan.md)
+- [Read posterior curves](read-posterior-curves.md)
+
 ## Weights: rates are ratios of sums
 
 Whenever the suite reports the mean of a rate over a group of rows — a decile, a
