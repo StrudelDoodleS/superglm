@@ -278,6 +278,42 @@ def test_the_screen_reads_a_transposed_square_buffer():
     assert np.all(after[0] >= sums[0])
 
 
+def test_an_underflowing_bound_leaves_the_certificate_unchanged(monkeypatch):
+    """Mutation: the screened floor evaluated without ignoring underflow (red: the trap raises).
+
+    The column is of order 1e-140, so the screen's bound on its represented sum
+    is tiny but positive, and scaling it by the unit roundoff underflows.
+    """
+    x = 1e-140 * np.array([1.0, -1.0, 1.0, -1.0001])
+    dm = DesignMatrix([DenseGroupMatrix(x[:, None])], n=4, p=1)
+    w, positive = np.ones(4), np.ones(4, dtype=bool)
+    mean_x, sum_w, diagonal = mode_score.weighted_column_centring(dm, w, positive)
+
+    def residual():
+        with np.errstate(under="raise"):
+            return mode_score.penalized_mode_residual(
+                dm=dm,
+                row_score=np.array([1.0, 1.0, -1.0, -1.0]),
+                fisher_weights=w,
+                positive_prior=positive,
+                mean_x=mean_x,
+                centered_scale=np.sqrt(diagonal / sum_w),
+                alpha=0.0,
+                eta_tilde=np.zeros(4),
+                penalty_score=np.zeros(1),
+                penalty_magnitude=np.zeros(1),
+                penalty_curvature=np.zeros(1),
+                sum_w=sum_w,
+                bar=1e-12,
+            )
+
+    screened = residual()
+    monkeypatch.setattr(mode_score, "_column_sum_screen", lambda *args, **kwargs: None)
+    exact = residual()
+    assert np.array_equal(screened.bar_effective, exact.bar_effective)
+    assert np.array_equal(screened.weak, exact.weak)
+
+
 @pytest.mark.parametrize("open_by", ["shift", "weights"])
 def test_a_weak_open_column_is_never_read(monkeypatch, open_by):
     """Mutation: the spreads formed before the weight and shift tests (red: one whole ``fs`` pass)."""

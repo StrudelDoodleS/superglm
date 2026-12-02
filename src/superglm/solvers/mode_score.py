@@ -2769,8 +2769,9 @@ def penalized_mode_residual(
             if screen is not None:
                 evaluation[others], represented[others], identified = screen
                 curvature[others] = mass[others] = 0.0
-                # a bound that overflows is not finite and leaves its column to the exact sums
-                with np.errstate(over="ignore", invalid="ignore"):
+                # a bound that overflows is not finite and leaves its column to the exact sums;
+                # one that underflows is below any bar
+                with np.errstate(all="ignore"):
                     bounded = rounding_floor(evaluation, represented) / slope_scale[slopes]
                 screened[others] = identified & (bounded[others] <= bar)
             exact = others[~screened[others]]
@@ -2782,8 +2783,10 @@ def penalized_mode_residual(
                 curvature[exact], mass[exact] = sums[2], sums[3]
             curvature = shifted(curvature, slopes)
             largest_column = shifted(np.full(len(slopes), largest), slopes)
-            score_floor = rounding_floor(evaluation, represented)
-            floor = score_floor / slope_scale[slopes]
+            # a screened column's bound may underflow when scaled by u; it is then below any bar
+            with np.errstate(under="ignore"):
+                score_floor = rounding_floor(evaluation, represented)
+                floor = score_floor / slope_scale[slopes]
             bar_effective[slopes + 1] = np.maximum(bar, floor)
             newly_weak = ~screened & (
                 curvature + diagonal <= _gamma(row_count) * largest_column * mass
