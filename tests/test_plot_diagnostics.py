@@ -30,6 +30,7 @@ from superglm.distributions import (
     Poisson,
     Tweedie,
 )
+from superglm.inference import checks as checks_module
 from superglm.plotting import diagnostics as diagnostics_module
 
 # ── Fixtures ─────────────────────────────────────────────────────
@@ -501,7 +502,7 @@ class TestWeightContractDiagnostics:
         # Row 0 holds two occurrences, so 11 exceed a cap of 10 and the forced
         # draw omits one copy of row 0: every row is read exactly once.
         n = 10
-        monkeypatch.setattr(diagnostics_module, "_FREQUENCY_EXPANSION_CAP", n)
+        monkeypatch.setattr(checks_module, "_FREQUENCY_EXPANSION_CAP", n)
         weights = np.ones(n)
         weights[0] = 2.0
         x = np.linspace(0.0, 1.0, 20)
@@ -544,7 +545,7 @@ class TestWeightContractDiagnostics:
         bound over both curves).  A jitter that reuses the response's uniforms puts
         no simulated PIT in (0.25, 0.75), and the envelope's middle at ``z = 0.4``
         sits near 0.94, nineteen ``sigma`` out.  Mutation check: drawing the response from the jitter's seed
-        (``default_rng(_stream_seed(jitter_stream))`` in ``_panel_qq_envelope``)
+        (``default_rng(_stream_seed(jitter_stream))`` in ``qq_envelope``)
         fails the envelope.
         """
         from scipy import stats as scipy_stats
@@ -588,7 +589,7 @@ class TestWeightContractDiagnostics:
         probability about 1e-12 per row, a shared stream on every row.  Mutation check:
         selecting from the observed seed's generator
         (``np.random.default_rng(observed_seed)`` for the selection in
-        ``plot_diagnostics``) fails the second check on every row.
+        ``inference.checks._residual_rows``) fails the second check on every row.
         """
         from scipy import stats as scipy_stats
 
@@ -603,7 +604,7 @@ class TestWeightContractDiagnostics:
             return (draws >= 0.5).astype(np.intp)
 
         captured = []
-        rows = diagnostics_module._diagnostic_rows
+        rows = checks_module._diagnostic_rows
 
         def recording_rows(*args, **kwargs):
             out = rows(*args, **kwargs)
@@ -617,8 +618,8 @@ class TestWeightContractDiagnostics:
             seeds.append((len(self._y), seed))
             return residuals(self, kind, seed=seed)
 
-        monkeypatch.setattr(diagnostics_module, "occurrence_rows", driven_selection)
-        monkeypatch.setattr(diagnostics_module, "_diagnostic_rows", recording_rows)
+        monkeypatch.setattr(checks_module, "occurrence_rows", driven_selection)
+        monkeypatch.setattr(checks_module, "_diagnostic_rows", recording_rows)
         monkeypatch.setattr(ModelMetrics, "residuals", recording_residuals)
         model = self._balanced_binary_model()
         frame = pd.DataFrame({"x": [0.0, 0.0]})
@@ -628,7 +629,7 @@ class TestWeightContractDiagnostics:
         plt.close(fig)
 
         (draws,) = selections
-        ((row_y, row_mu, _eta, row_weights, row_qresid),) = captured
+        ((row_y, row_mu, _eta, row_weights, row_qresid, _index),) = captured
         np.testing.assert_array_equal(row_y, (draws >= 0.5).astype(float))
         np.testing.assert_array_equal(row_weights, np.ones(kept))
         # The observed residuals read the kept rows at the observed seed, the first call

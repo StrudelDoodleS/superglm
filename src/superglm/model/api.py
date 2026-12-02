@@ -2408,6 +2408,69 @@ class SuperGLM:
                 residual_type=residual_type,
             )
 
+    def diagnostics_data(
+        self,
+        kind: str,
+        X: FrameLike,
+        y: NDArray,
+        *,
+        sample_weight: NDArray | None = None,
+        offset: NDArray | None = None,
+        seed: int = 42,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """The data behind one model check, as a JSON-clean dict.
+
+        Each kind is one builder of :mod:`superglm.inference.checks`, called on this model
+        and these rows; the dict is that payload's ``to_json()`` with ``check`` (the kind)
+        and ``builder`` (the function behind it). ``kwargs`` go to the builder.
+
+        - ``"qq"``: :func:`~superglm.inference.checks.qq_check`, the quantile residuals
+          against a band that holds for every point at once.
+        - ``"qq_envelope"``: :func:`~superglm.inference.checks.qq_envelope`, the simulated
+          pointwise envelope :meth:`plot_diagnostics` draws.
+        - ``"pit"``: :func:`~superglm.inference.checks.pit_check`, the histogram of the
+          probability integral transform against its binomial band.
+        - ``"residuals_fitted"``: :func:`~superglm.inference.checks.residual_bins` against the
+          predicted mean, in 30 bins.
+        - ``"residuals_by"``: the same against ``covariate=``, a column of ``X``.
+        - ``"actual_expected"``: :func:`~superglm.inference.checks.actual_expected_table`, by
+          band of the predicted mean or by ``covariate=``.
+
+        Parameters
+        ----------
+        kind : str
+            One of the kinds above.
+        X : pandas or eager Polars DataFrame
+            The rows to check.
+        y : NDArray
+            Their responses.
+        sample_weight, offset : NDArray or None
+            Read as :meth:`plot_diagnostics` reads them, under the model's
+            ``weight_semantics``.
+        seed : int
+            The seed of the residuals' randomisation and of any simulation.
+
+        Raises
+        ------
+        ValueError
+            For an unknown ``kind``, a ``covariate`` the kind does not read or ``X`` lacks, or
+            rows the builder refuses.
+        """
+        with self._parallel_scope():
+            from superglm.inference.checks import diagnostics_data
+
+            return diagnostics_data(
+                self,
+                kind,
+                X,
+                y,
+                sample_weight=sample_weight,
+                offset=offset,
+                seed=seed,
+                **kwargs,
+            )
+
     def plot_data(
         self,
         terms: Hashable | Sequence[Hashable] | None = cast(Any, plot_ops.TERMS_UNSET),

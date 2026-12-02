@@ -28,3 +28,32 @@ comparison.
    superglm.vuong_test
    superglm.VuongTestResult
 ```
+
+## GLM model checks
+
+The data behind each check of a fitted `SuperGLM`'s predicted distribution, one payload per
+call with `to_json()`; `SuperGLM.diagnostics_data` names each by kind, and
+`SuperGLM.plot_diagnostics` draws its Q-Q and calibration panels from them. Every check holds
+one band for all its points or groups at once; on rows held out from the fit, pass
+`glm_null_replicates` as `replicates=` to read that band's level from simulated replicates.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   superglm.glm_residual_rows
+   superglm.GLMResidualRows
+   superglm.qq_check
+   superglm.QQCheck
+   superglm.qq_envelope
+   superglm.QQEnvelope
+   superglm.pit_check
+   superglm.PITCheck
+   superglm.residual_bins
+   superglm.ResidualBins
+   superglm.actual_expected_table
+   superglm.ActualExpectedTable
+   superglm.glm_null_replicates
+   superglm.GLMNullReplicates
+```

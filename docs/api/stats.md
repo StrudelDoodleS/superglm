@@ -94,3 +94,15 @@ Statistician* 44(4), 316–321.
    superglm.normal_moment_bands
    superglm.normal_moment_levels
 ```
+
+`garwood_interval` gives Garwood's (1936, *Biometrika* 28) exact central limits on a Poisson mean
+from an observed count, the chi-square quantiles on `2 A` and `2 A + 2` degrees halved; a total of
+weighted counts need not be whole.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   superglm.garwood_interval
+```
