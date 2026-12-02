@@ -200,7 +200,8 @@ def test_gamma_expected_shortfall_reads_a_root_below_the_smallest_normal(p, cv):
 
     got = family.expected_shortfall(np.array([p]), theta)[0]
 
-    assert got == pytest.approx(_mp_gamma_expected_shortfall(p, 3.0, shape), rel=64.0 * _EPS)
+    want = _mp_gamma_expected_shortfall(p, 3.0, shape)
+    assert got == pytest.approx(want, rel=64.0 * _EPS, abs=0.0)
     assert got >= family.quantile(np.array([p]), theta)[0]
 
 
@@ -216,7 +217,8 @@ def test_gamma_prior_weighted_expected_shortfall_reads_a_root_below_the_smallest
 
     got = family.expected_shortfall_prior_weighted(np.array([p]), theta, weights)[0]
 
-    assert got == pytest.approx(_mp_gamma_expected_shortfall(p, 3.0, weights[0]), rel=64.0 * _EPS)
+    want = _mp_gamma_expected_shortfall(p, 3.0, weights[0])
+    assert got == pytest.approx(want, rel=64.0 * _EPS, abs=0.0)
 
 
 def test_gamma_prior_weighted_expected_shortfall_uses_the_weighted_shape():
