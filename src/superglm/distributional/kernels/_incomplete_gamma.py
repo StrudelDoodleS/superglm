@@ -31,7 +31,8 @@ and Temme 2012, sections 2-3):
   value's change alone stops too early for orders 3 and 4.  Just above the
   diagonal the continued fraction's order-4 coefficients are ill-conditioned
   at large ``a``, so the line sits ``sqrt(a)`` above the diagonal rather than
-  at ``a + 1``;
+  at ``a + 1``.  From ``x + 1 - a >= 2^40`` (for ``a`` not near ``x``) the
+  fraction's first two levels are its value to rounding, read with no iteration;
 - below shape :data:`SMALL_SHAPE`, on the series side, ``Q = u + v`` (Gil,
   Segura and Temme 2012, section 2.3; Gautschi 1979), ``u = 1 -
   x^a/Gamma(1 + a)`` by ``expm1`` and ``v`` the series of ``P``'s DLMF
@@ -88,6 +89,9 @@ _FACTORIAL = (1.0, 1.0, 2.0, 6.0, 24.0)
 _STIRLING_FROM = 10.0
 # Per-iteration relative change at which the continued fraction along x/a stops.
 _ALONG_RATIO_STOP = 16.0 * _U
+# From b_0 = x + 1 - a >= 2^40, with a + 2 <= 2^-40 b_0^2, the continued
+# fraction is its first two levels: its third is below 2^-78 of h.
+_CF_TWO_LEVELS_FROM = 2.0**40
 # Below this shape the upper tail beside the series is Q = u + v (Gil, Segura
 # and Temme 2012, section 2.3), not 1 - P: complementing a P within u of one
 # costs u/Q.  It is the bottom of the measured envelope.
@@ -367,6 +371,16 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
     a few ``u`` of rounding noise in every coefficient (``b``'s ``da``
     coefficient is ``x/a - 1``), so the change allowed is
     :data:`_ALONG_RATIO_STOP`.
+
+    From ``b_0 >= 2^40`` with ``a + 2 <= 2^-40 b_0^2`` it is its first two
+    levels, ``h = 1/(b_0 + a_1/b_1)``, with no iteration.  With ``alpha_k =
+    a_k/(b_(k-1) b_k)`` and ``|a_k| <= k (a + k)``, the third level adds
+    ``alpha_1 alpha_2`` of ``h`` and ``a/b_0^3`` of its ``da`` coefficients, to
+    leading order (Gautschi's series form, Gil, Segura and Temme 2012, eqs.
+    2.25-2.28), below ``2^-78`` there.  The iteration cannot stop out there:
+    from about ``b_0 = 2^54`` ``b_i + 2`` rounds to ``b_i``, so each step
+    multiplies ``h`` by the same factor ``d c``, a rounding from one, and the
+    stop on ``h``'s change never fires.
     """
     d = _TERM
     c = _LENTZ_C
@@ -384,6 +398,18 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
         w[_TMP1 + 2] = x
     if along_ratio and n > 4:
         w[_TMP1 + 4] = b_mixed
+    if b0 >= _CF_TWO_LEVELS_FROM and a + 2.0 <= (b0 / _CF_TWO_LEVELS_FROM) * b0:
+        # b_1 is b_0 + 2 with b_0's partials; a_1 = a - 1 + da.
+        for r in range(n):
+            w[c + r] = w[_TMP1 + r]
+        w[c] += 2.0
+        _jet_inv(w, c, _TMP2, n)
+        _jet_linear(w, _TMP2, _TMP2, a - 1.0, 1.0, 0.0, n)
+        for r in range(n):
+            w[_TMP1 + r] += w[_TMP2 + r]
+        _jet_inv(w, _TMP1, h, n)
+        _jet_log(w, h, _TMP2, n)
+        return 1
     _jet_inv(w, _TMP1, d, n)
     for r in range(n):
         w[h + r] = w[d + r]

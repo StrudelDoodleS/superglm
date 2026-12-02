@@ -43,7 +43,7 @@ from superglm.distributional.kernels._severity_primitives import (
 
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(5)
 _U = 2.0**-53
-_CALLEE_DIGEST = "e5808dafa97122ff434d474bac404b304b59fe0ad6b27a3f62cfa1080e2d8d2c"
+_CALLEE_DIGEST = "7bc7db59639c423e663824924baba69b8314c57e4b8af9c60001fff146eaf087"
 
 
 @dataclass

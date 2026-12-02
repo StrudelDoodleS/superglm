@@ -439,6 +439,29 @@ def test_gamma_quantile_and_cdf_where_the_gamma_scale_overflows(cv, level):
     assert family.cdf(np.array([expected]), theta)[0] == pytest.approx(level, rel=1e-12, abs=0.0)
 
 
+@pytest.mark.parametrize(("mean", "cv"), [(0.5, 20.0), (400.0, 0.3)])
+def test_gamma_partial_moment_up_to_a_huge_limit(mean, cv):
+    """``log E[Y; Y <= 1e300]``, a limit written as a huge number, against mpmath: the weighted
+    law's point there lies far past ``2^54``, where its upper tail was NaN on these laws."""
+    expected = _gamma_log_partial_moment(mean, cv, 0.0, 1e300)
+
+    got = GammaLS().log_partial_moment(np.array([0.0]), np.array([1e300]), np.array([[mean, cv]]))
+
+    assert got[0] == pytest.approx(expected, rel=64 * _UNIT_ROUNDOFF, abs=0)
+
+
+@pytest.mark.parametrize(("mean", "cv"), [(30.0, 0.1), (400.0, 0.3)])
+def test_gamma_quantile_below_the_float_range_under_a_huge_cap(mean, cv):
+    """``log p = -800`` is solved on ``log y`` up to the cap ``1e300``; the solver's steps read
+    the window probability at points far past ``2^54``, where it was NaN and the call raised."""
+    with mpmath.workdps(40):
+        expected = _gamma_root_quantile(mpmath.mpf(-800), math.log(mean), cv, cv)
+
+    got = GammaLS().quantile_from_log_probability(np.array([-800.0]), np.array([[mean, cv]]), 1e300)
+
+    assert got[0] == pytest.approx(expected, rel=1e-12, abs=0)
+
+
 @pytest.mark.parametrize(
     ("mean", "cv", "y", "weight"),
     [(1.0, 10.0, 1e-315, 1.0), (1.0, 30.0, 1e-320, 1.0), (1.0, 30.0, 1e-320, 0.5)],

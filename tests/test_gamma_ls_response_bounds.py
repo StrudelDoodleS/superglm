@@ -737,6 +737,53 @@ def test_windows_whose_point_lies_below_the_smallest_normal(mean, cv, lower, upp
     assert value == pytest.approx(exact, rel=64 * _U, abs=0)
 
 
+@pytest.mark.parametrize(
+    ("mean", "cv", "lower", "upper"),
+    [
+        (400.0, 0.1, 400.0, 1e300),
+        (1500.0, 1.5, 0.0, 1e300),
+        (0.5, 0.3, 0.0, 1e20),
+        (400.0, 1.5, 400.0, 1e20),
+    ],
+)
+def test_windows_whose_upper_end_is_a_huge_limit(mean, cv, lower, upper):
+    """A limit written as a huge number rather than ``inf``, against mpmath at 50 digits.
+
+    The point ``shape upper/mean`` lies far past ``2^54``, where the incomplete gamma tail was
+    NaN on these laws.  A window from 0 there has log mass ``-0.0``.
+    """
+    with mp.workdps(50):
+        shape = 1 / mp.mpf(cv) ** 2
+        scale = mp.mpf(mean) * mp.mpf(cv) ** 2
+        mass = mp.gammainc(shape, mp.mpf(lower) / scale, mp.mpf(upper) / scale, regularized=True)
+        exact = float(mp.log(mass))
+    theta = np.array([[mean, cv]])
+
+    value = GammaLS().log_window_probability(np.array([lower]), np.array([upper]), theta)[0]
+
+    assert value == pytest.approx(exact, rel=64 * _U, abs=0)
+
+
+def test_a_huge_finite_truncation_limit_fits_as_no_limit():
+    """``truncation=(None, 1e300)`` fits as ``(None, inf)``: below 1e300 the law holds all but
+    ``exp(-1e297)`` of its mass on every row, so the two likelihoods are equal in float64.
+    Some rows' upper tail at 1e300 was NaN, and the fit refused to start."""
+    rng = np.random.default_rng(0)
+    n = 400
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
+    y = np.exp(1.0 + 3.0 * X["x"].to_numpy()) * rng.gamma(0.02, 50.0, n) + 1e-3
+    family = GammaLS()
+    fitted = {}
+    for upper in (1e300, _INF):
+        model = SuperLSS(family, family.mean("x"), family.scale())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(X, y, truncation=(None, upper))
+        fitted[upper] = model.predict_parameters(X).to_numpy()
+
+    np.testing.assert_allclose(fitted[1e300], fitted[_INF], rtol=1e-12, atol=0)
+
+
 def test_truncated_and_censored_pit_is_uniform():
     rng = np.random.default_rng(549)
     shape = 1.0 / 0.9**2
