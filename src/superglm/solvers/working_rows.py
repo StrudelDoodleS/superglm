@@ -34,6 +34,7 @@ from superglm.links import (
     SqrtLink,
     stabilize_eta,
 )
+from superglm.solvers.irls_state import bounded_identity_range
 
 
 @dataclass(frozen=True)
@@ -193,10 +194,23 @@ def _fitted_null_intercept(
     offset: NDArray,
     weight_semantics: str,
 ) -> float | None:
-    """The intercept of the converged intercept-only direct IRLS fit given ``offset``, else None."""
+    """The intercept of the converged intercept-only direct IRLS fit given ``offset``, else None.
+
+    None without fitting when no intercept puts every positive-weight row
+    inside the link's domain: an identity link on a bounded mean range
+    (``bounded_identity_range``) whose width the offset spans, a
+    binomial/identity offset spanning 1 or more.  The line search keeps
+    states inside only from a start inside, so that fit could only end
+    outside, and its warning would describe this internal fit, not the
+    caller's model.
+    """
     from superglm.group_matrix import DesignMatrix
     from superglm.solvers.irls_direct import fit_irls_direct
 
+    bounds = bounded_identity_range(distribution, link)
+    carried = offset[sample_weight > 0.0]
+    if bounds is not None and carried.size and np.ptp(carried) >= bounds[1] - bounds[0]:
+        return None
     result, _ = fit_irls_direct(
         X=DesignMatrix([], n=len(y), p=0),
         y=y,

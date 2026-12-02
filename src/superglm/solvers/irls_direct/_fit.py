@@ -78,6 +78,7 @@ from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_scale,
     _IRLSState,
+    interior_start,
     interior_start_intercept,
     mean_space_boundary_rows,
 )
@@ -1102,8 +1103,9 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             # The domain guards below keep every accepted state inside the mean
             # space and the link's domain only from a start inside them, and the
             # default intercept is chosen before the offset: move it until the
-            # start is inside (``irls_state.interior_start_intercept``).  A
-            # caller's warm start is moved into the link's domain below.
+            # start is inside (``irls_state.interior_start_intercept``), or move
+            # every coefficient where the intercept cannot (``interior_start``).
+            # A caller's warm start is moved into the link's domain below.
             start_intercept = interior_start_intercept(
                 family,
                 link,
@@ -1112,7 +1114,10 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 intercept,
                 level=intercept,
             )
-            if start_intercept != intercept:
+            interior = interior_start(dm, offset, weights, family, link, beta, start_intercept)
+            if interior is not None:
+                beta, start_intercept = interior
+            if interior is not None or start_intercept != intercept:
                 intercept = start_intercept
                 self._deviance_init = None
                 _start_lowered = pair.mean_space_violation is not None
