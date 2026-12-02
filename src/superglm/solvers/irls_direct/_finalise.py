@@ -196,17 +196,11 @@ def _feature_edf(
     """``diag((D + S)^+ D)``: each coefficient's effective degrees of freedom, and its ``edf1``.
 
     ``D`` is the centred data Gram, ``S`` the penalty; on an active face ``Z`` the diagonal is
-    ``diag(Z (Z'(D + S)Z)^+ Z'D)``. Where the factor decided the face decomposition, the EDF and
-    ``edf1`` are read off the projected rows ``factor(0)`` (``_face_factor_edf``); elsewhere
-    ``edf1`` is ``None``. If the diagonal is not finite (subnormal weights overflow the
-    pseudo-inverse), the system is scaled and refactored. Off a face each coordinate takes
-    its own power of two, ``J = diag(2^k_j)`` bringing the Hessian's diagonal into
-    ``[1/4, 1)``: ``diag((J H J)^+ J D J) = diag(J^-1 H^+ D J) = diag(H^+ D)`` (van der Sluis
-    1969's diagonal scaling), so a subnormal coordinate beside a normal one is read at unit
-    scale, and PSD bounds every scaled entry of ``H``, ``D`` and the factor's columns by 1. On
-    a face, ``D`` and ``S`` are scaled by the power of two bringing the Hessian's largest
-    entry into ``[1/2, 1)``; PSD gives ``|S_ij| <= max diag(D + S)``, so the penalty cannot
-    overflow. ``factor(exponent)`` gives the rows at scale ``2^-exponent``; ``inverse`` is
+    ``diag(Z (Z'(D + S)Z)^+ Z'D)``, read off the projected rows ``factor(0)`` where the factor
+    decided the face (``_face_factor_edf``); elsewhere ``edf1`` is ``None``. A diagonal that is
+    not finite (subnormal weights) is recomputed scaled: off a face by ``J = diag(2^k_j)``, which
+    leaves ``diag(H^+ D)`` unchanged (van der Sluis 1969), on a face by one power of two.
+    ``factor(exponent)`` gives the rows at scale ``2^-exponent``; ``inverse`` is
     ``face_pseudo_inverse(decomposition, face)`` when already formed.
     """
     if face is not None and decomposition.method == "qr_svd":

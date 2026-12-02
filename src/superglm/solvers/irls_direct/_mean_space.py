@@ -240,24 +240,14 @@ def _certificate_may_hold(eta: NDArray, eta_step: NDArray, decrement: float) -> 
 def _change_stop_misses_a_set(fit: _IRLSDirectFit) -> bool:
     """Whether a stop on the objective's change left a set of rows the model moves alone short of its maximum.
 
-    The change stop holds the penalized deviance's change within ``tol`` of
-    ``|D| + m``, ``m`` the response mass (``_irls_objective_relative_change``).
-    It reads a set of rows only through the set's share of that size, so it
-    holds a level carrying a share ``s`` to about ``tol / s`` of the level's
-    own deviance, and to nothing once that whole deviance is below the
-    tolerance: a test in one scale for an objective whose parts have their
-    own (Dennis & Schnabel 1983, sections 7.1 and 7.2).  The same test is
-    therefore made in each set's own scale, on every set ``R`` an unpenalized
-    one-hot block moves on its own (each level, and the block's reference
-    rows): the decrease of the deviance a Fisher step along ``R``'s direction
-    alone predicts, ``g_R^2 / F_R`` with ``R``'s score ``g_R`` and Fisher
-    information ``F_R`` (the step's quadratic model; Boyd & Vandenberghe 2004,
-    section 9.5.1), within ``tol`` of ``D_R + m_R``.  A set without both an
-    event and a non-event has no interior maximum along its direction (the
-    separation the certificate discloses), and a penalized set's maximum
-    along its direction is the penalty's; neither is read.  A set read short
-    of its maximum, or not resolved, sends the stop to the certificate
-    (``_IRLSDirectMeanSpaceOverlay.judge``).
+    The change stop holds the penalized deviance's change within ``tol`` of ``|D| + m``
+    (``m`` the response mass), so a set carrying a share ``s`` is held only to about
+    ``tol / s`` of its own deviance (Dennis & Schnabel 1983, sections 7.1-7.2). Each set
+    ``R`` an unpenalized one-hot block moves alone (each level, and the reference rows) is
+    therefore tested in its own scale: the decrease its own Fisher step predicts,
+    ``g_R^2 / F_R`` (Boyd & Vandenberghe 2004, section 9.5.1), within ``tol`` of
+    ``D_R + m_R``. Sets without both an event and a non-event, and penalized sets, are not
+    read. A set short of its maximum, or unresolved, sends the stop to the certificate.
     """
     if fit.convergence != "deviance":  # the stop did not read the objective's change
         return False
