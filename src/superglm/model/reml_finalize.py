@@ -33,6 +33,7 @@ from superglm.reml.identified import (
     dense_hessian,
     dense_near_cut_slopes,
     final_mode_weak_slopes,
+    nested_leaf_rows,
     separated_set_labels,
     smoothing_identification_note,
     structural_generators,
@@ -623,8 +624,8 @@ def _dense_geometry(model, factor, cache: dict, result, excluded) -> tuple | Non
         or hessian.shape != (width, width)
     ):
         return None
-    generators = structural_generators(model._dm)
-    return hessian, factor, int(rank) - 1, int(cache["n_rows"]), generators, excluded
+    rows, leaf = int(cache["n_rows"]), nested_leaf_rows(model._dm)
+    return hessian, factor, int(rank) - 1, rows, leaf, structural_generators(model._dm), excluded
 
 
 def smoothing_identification(

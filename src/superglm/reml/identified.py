@@ -43,6 +43,7 @@ from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
     DesignMatrix,
+    FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
 
@@ -410,37 +411,57 @@ def structural_generators(dm: DesignMatrix) -> NDArray:
     return np.column_stack(blocks) if blocks else np.zeros((dm.p, 0))
 
 
+def nested_leaf_rows(dm: DesignMatrix) -> int:
+    """The rows of the largest level of the random effect a nested structured fit takes as leaf.
+
+    The leaf is the random effect with the most levels (``select_structured_group``); zero
+    without one, or with a ``FactorSmooth`` term, whose structured factor reads its own leaves.
+    """
+    matrices = dm.group_matrices
+    if any(isinstance(matrix, FactorSmoothGroupMatrix) for matrix in matrices):
+        return 0
+    effects = [matrix for matrix in matrices if isinstance(matrix, RandomEffectGroupMatrix)]
+    if not effects:
+        return 0
+    leaf = max(effects, key=lambda matrix: matrix.shape[1])
+    return int(np.max(np.bincount(leaf.codes, minlength=leaf.n_levels)))
+
+
 def dense_near_cut_slopes(
     hessian: NDArray,
     inverse: NDArray,
     slope_rank: int,
     n_rows: int,
+    largest_leaf: int,
     generators: NDArray,
     excluded: NDArray,
 ) -> tuple[int, ...]:
-    """The slopes a kept direction of a dense fit's centred Hessian names near a structured cut.
+    """The slopes named by the kept directions of a dense fit's Hessian near a structured cut.
 
     A structured border deflates the ``generators`` exactly and decides the rest of a
-    direction against a nominal-chunk scatter's rounding ``gamma`` (``moments.scatter_rounding``,
-    per column for Fisher rows): along a unit Jacobi-scaled direction whose part off the
+    direction against its row pass's rounding, ``gamma = gamma_weight + gamma_scatter``
+    (``moments.leaf_rounding`` of ``n_rows`` and ``largest_leaf``) on each column's scatter
+    (per column for Fisher rows): along a unit Jacobi-scaled direction whose part off the
     generators is ``w`` it moves the curvature by at most ``gamma ||w||_1^2``, which the
-    border's cut ``tau`` bounds over every direction. A kept direction within
-    ``certification_band`` of it, one a structured fit may drop, names each coefficient it
-    carries half the variance of (Belsley, Kuh & Welsch 1980), else its largest share.
+    border's cut ``tau`` bounds over every direction. The kept directions within
+    ``certification_band`` of it, which a structured fit may drop, name together each
+    coefficient they carry half the variance of, else the largest share: the proportions of
+    competing near-dependencies combine (Belsley, Kuh & Welsch 1980, ch. 3), the share of
+    their eigenspace whatever its basis.
 
     The ``excluded`` slopes (``IdentifiedLaplace.excluded``) are exact nulls, as on a structured
     border. ``1 / tr(D inverse D)``, ``inverse`` the fit's generalized inverse, bounds the
     smallest kept scaled curvature from below: a fit it clears is read no further, else by one
     symmetric eigendecomposition, kept nowhere.
     """
-    from superglm.solvers._structured.moments import scatter_rounding
+    from superglm.solvers._structured.moments import leaf_rounding
     from superglm.solvers.rank import SHARED_RANK_POLICY
 
     diagonal = np.diag(hessian)
     active = np.flatnonzero(diagonal > 0.0)
     if slope_rank <= 0 or not len(active):
         return ()
-    band = SHARED_RANK_POLICY.certification_band * scatter_rounding(int(n_rows))
+    band = SHARED_RANK_POLICY.certification_band * sum(leaf_rounding(n_rows, largest_leaf))
     trace = float(np.sum(np.diag(inverse)[active] * diagonal[active]))
     if trace * band * len(active) < 1.0:
         return ()
@@ -461,12 +482,11 @@ def dense_near_cut_slopes(
         return ()
     # a kept curvature is positive; one below the eigensolver's resolution reads as its floor
     contribution = vectors**2 / np.maximum(values, _UNIT_ROUNDOFF * values[-1])
-    share = contribution / np.sum(contribution, axis=1, keepdims=True)
-    named: set[int] = set()
-    for direction in near:
-        bar = min(0.5, float(np.max(share[:, direction])))
-        named.update(int(active[j]) for j in np.flatnonzero(share[:, direction] >= bar))
-    return tuple(sorted(named))
+    total = np.sum(contribution, axis=1)
+    carried = np.sum(contribution[:, near], axis=1)
+    share = np.divide(carried, total, out=np.zeros_like(total), where=total > 0.0)
+    bar = min(0.5, float(np.max(share)))
+    return tuple(int(active[j]) for j in np.flatnonzero(share >= bar))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -32,14 +32,15 @@ part, ``S`` the border penalty and ``U`` a running bound with
 5. **Disclosure.** Every truncated direction is reported with the columns it
    touches and its penalty curvature ``z'Sz``; with Fisher rows a curvature
    above its rounding marks it weakly identified rather than aliased. A
-   direction whose curvature lies between the eigensolver's resolution and
-   ``certification_band`` times ``tau``, kept or truncated, is read on demand
-   (``BorderFactor.near_cut_spectrum``), and the nested, fs and sz factors name
-   its columns as they name a weak truncated direction's. The nested and sz
-   factors name a coefficient when the direction carries at least half its
-   variance (``variance_shares``, ``named_by_share``); the nested factor reads a
-   cluster of directions it cannot resolve apart as one; the fs factor names the
-   columns a direction touches.
+   direction whose curvature is at most ``certification_band`` times ``tau``
+   and certified nonzero, above the eigensolver's resolution plus ``u_s``,
+   kept or truncated, is read on demand (``BorderFactor.near_cut_spectrum``),
+   and the nested, fs and sz factors name its columns as they name a weak
+   truncated direction's. The nested and sz factors name a coefficient when
+   the direction carries at least half its variance (``variance_shares``,
+   ``named_by_share``); the nested factor reads a cluster of directions it
+   cannot resolve apart as one; the fs factor names the columns a direction
+   touches.
 
 The generalized inverse is the Moore-Penrose inverse of the Rayleigh-Ritz
 compression ``A = P Q_s P``, ``P = I - ZZ'`` (Parlett, *The Symmetric
@@ -506,23 +507,27 @@ class BorderFactor:
     def near_cut_spectrum(self) -> tuple[NDArray, NDArray, NDArray]:
         """``(values, vectors, near)``: the eigenpairs of ``scaled_matrix``, ascending.
 
-        ``near`` marks the eigenvalues above the eigensolver's resolution of the matrix
-        (``rank._eigensolver_relative_bar``, the cut a dense Gram decision applies) and at
-        most ``certification_band`` times ``tau``: the window in which a dense and this
-        factor's rank decision of the same direction can differ. A kept one has a finite
-        estimate carrying little information; a truncated one is a near copy, not an
-        exact one, which a dense fit keeps. Both are disclosed beside the weak truncated
-        directions. One symmetric eigendecomposition per call, kept nowhere: the published
-        fit's disclosure reads it once, and no rank decision reads it.
+        ``near`` marks the eigenvalues at most ``certification_band`` times ``tau`` that are
+        certified nonzero: above the eigensolver's resolution of the matrix
+        (``rank._eigensolver_relative_bar``) plus ``u_s``, the bound on the formed matrix's
+        own rounding (``||dQ_s||_2 <= u_s``), which together bound the computed eigenvalue
+        of an exact null (Weyl). A kept one has a finite estimate carrying little
+        information; a truncated one is a near copy, not an exact one, which a dense fit
+        keeps. Both are disclosed beside the weak truncated directions. Below that bound a
+        near copy cannot be told from an exact one and neither is named; the factor's null
+        basis carries both to the prediction check. One symmetric eigendecomposition per
+        call, kept nowhere: the published fit's disclosure reads it once, and no rank
+        decision reads it.
         """
         source = self.source
         if source is None:
             return np.zeros(0), np.zeros((0, 0)), np.zeros(0, dtype=bool)
         with narrow_kernel_blas_threads(source.m):
             values, vectors = np.linalg.eigh(self.scaled_matrix)
-        band = SHARED_RANK_POLICY.certification_band * self.certificate.tau
+        certificate = self.certificate
+        band = SHARED_RANK_POLICY.certification_band * certificate.tau
         resolved = _eigensolver_relative_bar(len(values)) * float(np.max(np.abs(values)))
-        near = (values > resolved) & (values <= band)
+        near = (values > resolved + certificate.u_s) & (values <= band)
         return values, vectors, near
 
     @property
