@@ -404,6 +404,26 @@ def test_quantiles_whose_gamma_root_lies_below_float64_normals(case):
     np.testing.assert_allclose(from_log, expected, rtol=1e-12)
 
 
+@pytest.mark.parametrize(("cv", "level"), [(2.0, 1e-100), (2.0, 0.1), (2.0, 0.5), (5.0, 1e-15)])
+def test_gamma_quantile_and_cdf_where_the_gamma_scale_overflows(cv, level):
+    """At mean 1e308 the gamma scale ``mean cv^2`` passes the float64 maximum while the
+    quantile does not (at ``1e-100`` and ``1e-15`` its standardised root is also below the
+    smallest normal).  The distribution function at a quantile inside the normal range is
+    checked as well; deeper, its argument ``y / scale`` underflows."""
+    family = GammaLS()
+    mean = 1e308
+    theta = np.array([[mean, cv]])
+    with mpmath.workdps(40):
+        expected = _gamma_root_quantile(mpmath.log(level), math.log(mean), cv, cv)
+
+    got = family.quantile(np.array([level]), theta)[0]
+    assert got == pytest.approx(expected, rel=1e-12, abs=0.0)
+    if expected / mean / cv**2 > np.finfo(np.float64).tiny:
+        assert family.cdf(np.array([expected]), theta)[0] == pytest.approx(
+            level, rel=1e-12, abs=0.0
+        )
+
+
 def _window_mean_excess(a, w, mu, sigma, q):
     """``log E[Y - a | a < Y <= a + w]`` by mpmath quadrature, the density scaled to 1 at ``a``."""
     lo, hi = mpmath.mpf(a), mpmath.mpf(a) + mpmath.mpf(w)
