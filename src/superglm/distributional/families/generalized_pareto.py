@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import math
-import warnings
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._warn import quiet_warnings
 from superglm.distributional.families._base import (
     array_digest,
     immutable,
@@ -410,11 +411,13 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
             y, getattr(plan, "observation", None), getattr(plan, "weights", None)
         )
         bound = self._plan(plan, len(response))
-        with warnings.catch_warnings():
-            if not bound.observation.is_complete:
-                # Moments of capped or truncated responses miss the tail, so a
-                # start outside the shape walls is expected and not a finding.
-                warnings.simplefilter("ignore", GeneralizedParetoInitializationWarning)
+        # Moments of capped or truncated responses miss the tail, so a start
+        # outside the shape walls is expected and not a finding.
+        with (
+            nullcontext()
+            if bound.observation.is_complete
+            else quiet_warnings(GeneralizedParetoInitializationWarning)
+        ):
             theta = initialize_generalized_pareto(
                 _density_response(response, bound.observation),
                 bound.multiplier,

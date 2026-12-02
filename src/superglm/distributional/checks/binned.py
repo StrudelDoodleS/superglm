@@ -12,7 +12,6 @@ are already inside each row's law).
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -21,6 +20,7 @@ import pandas as pd
 import scipy.spatial
 from numpy.typing import NDArray
 
+from superglm._warn import quiet_warnings
 from superglm.distributional._common import readonly
 from superglm.distributional.residuals import ResidualSet, _residual_rng, _sample_residuals
 
@@ -259,11 +259,13 @@ def binned_check(
             continue
         sample = values[rows]
         resampled = sample[generator.integers(0, len(rows), size=(boot, len(rows)))]
-        with warnings.catch_warnings(), np.errstate(invalid="ignore", divide="ignore"):
-            # A degenerate replicate (one row drawn throughout, no skewness) leaves
-            # the band rather than voiding it; all-degenerate bins get no band.
-            warnings.filterwarnings("ignore", "Precision loss occurred", RuntimeWarning)
-            warnings.filterwarnings("ignore", "All-NaN slice encountered", RuntimeWarning)
+        # A degenerate replicate (one row drawn throughout, no skewness) leaves
+        # the band rather than voiding it; all-degenerate bins get no band.
+        with (
+            np.errstate(invalid="ignore", divide="ignore"),
+            quiet_warnings(RuntimeWarning, "Precision loss occurred"),
+            quiet_warnings(RuntimeWarning, "All-NaN slice encountered"),
+        ):
             statistics = {
                 "mean": (float(sample.mean()), resampled.mean(axis=1)),
                 "sd": (float(sample.std(ddof=1)), resampled.std(axis=1, ddof=1)),

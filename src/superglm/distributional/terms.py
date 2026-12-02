@@ -79,7 +79,6 @@ rather than leaving a reader to price off it.
 from __future__ import annotations
 
 import math
-import warnings
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -91,6 +90,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
 from superglm.distributional._common import json_floats, json_number
 from superglm.distributional.posterior import (
@@ -521,8 +521,7 @@ def _read_levels(spec: Any, labels: Sequence[Any]) -> NDArray:
 
 def _resolve_quietly(resolve: Any, labels: Sequence[Any]) -> NDArray:
     """Resolve raw labels without the routing warnings ``predict`` reports."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with quiet_warnings():
         return np.asarray(resolve(np.asarray(labels, dtype=object)), dtype=object)
 
 

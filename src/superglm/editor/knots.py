@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import copy
 import math
-import warnings
 from numbers import Integral, Real
 from typing import Any
 
@@ -22,6 +21,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
+from superglm._warn import quiet_warnings
 from superglm.dm_builder import knot_geometry_weight, resolve_discrete_n_bins, should_discretize
 from superglm.editor._types import EditableTerm
 from superglm.editor.collapse import _require_not_interaction_parent
@@ -659,8 +659,7 @@ def _placed_spline(model, name: str, replacement, X, sample_weight, *, raw: bool
     # The fit's own rule for the weights that place knots.
     weights = knot_geometry_weight(reporting, model._weight_semantics)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_warnings():
             if isinstance(probe, OrderedCategorical):
                 probe._build_with_geometry(
                     column, reporting_weight=reporting, geometry_weight=weights
@@ -709,8 +708,7 @@ def probe_build(model, name: str, replacement, X, sample_weight) -> None:
     )
     _require_weights_shape(weights, n)
     bindings = getattr(model, "_level_bindings", None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with quiet_warnings():
         compile_predictor_design(
             frame,
             weights,

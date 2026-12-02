@@ -1,12 +1,17 @@
-"""Warning attribution for callers and feature builds."""
+"""Warning attribution for callers and feature builds, and quiet windows for internal probes."""
 
 from __future__ import annotations
 
+import functools
 import os
+import re
+import sys
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
-from threading import local
+from contextvars import ContextVar
+from threading import Lock, local
+from typing import cast
 
 # Frames under this directory are superglm's own; a warning skips them to land
 # on the caller's line however deep the call (Python 3.12, skip_file_prefixes).
@@ -60,3 +65,78 @@ def warn_feature(
         warn_caller(message, category)
     else:
         pending.append((message, category))
+
+
+# Python 3.14 can give ``catch_warnings`` to the running context alone; 3.12, 3.13 and the
+# default 3.14 build share one filter list between threads.
+_CONTEXT_FILTERS = bool(getattr(sys.flags, "context_aware_warnings", False))
+
+
+class _Gate:
+    """The message pattern of an ``ignore`` filter that matches only in a context quieting it."""
+
+    __slots__ = ("_pattern",)
+
+    def __init__(self, message: str) -> None:
+        self._pattern = re.compile(message, re.I)
+
+    def match(self, text: str) -> re.Match[str] | None:
+        return self._pattern.match(text) if self in _quieted.get() else None
+
+
+_quieted: ContextVar[tuple[_Gate, ...]] = ContextVar("superglm_quieted_warnings", default=())
+_installing = Lock()
+
+
+@functools.cache
+def _gate_filter(category: type[Warning], message: str) -> tuple:
+    return ("ignore", _Gate(message), category, None, 0)
+
+
+def _reached_first(entry: tuple) -> bool:
+    """Whether ``entry`` is in the filters ahead of any that act on its warnings but to ignore."""
+    category = entry[2]
+    for item in warnings.filters:
+        if item is entry:
+            return True
+        action, other = item[0], item[2]
+        overlaps = issubclass(category, other) or (
+            isinstance(other, type) and issubclass(other, category)
+        )
+        if action != "ignore" and overlaps:
+            return False
+    return False
+
+
+@contextmanager
+def quiet_warnings(category: type[Warning] = Warning, message: str = "") -> Iterator[None]:
+    """Ignore warnings of ``category`` whose text ``message`` matches, in this context only.
+
+    ``message`` is a regular expression matched at the start of the text, as in ``filterwarnings``.
+
+    ``catch_warnings`` with ``filterwarnings("ignore", message, category)``, except that every
+    other thread keeps its warnings. Where the filter list is shared, one standing ``ignore``
+    filter per ``(category, message)`` sits ahead of any filter that would act on its warnings,
+    and matches only while a context variable names it: the block's own thread, and superglm's
+    pool tasks, which run in a copy of their caller's context. An ignored warning is not entered
+    in the ``once``/``default`` registry, and the standing filter clears no registry.
+    """
+    if _CONTEXT_FILTERS:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message, category)
+            yield
+        return
+    entry = _gate_filter(category, message)
+    with _installing:
+        if not _reached_first(entry):
+            filters = cast(list, warnings.filters)
+            for index, item in enumerate(filters):
+                if item is entry:
+                    del filters[index]
+                    break
+            filters.insert(0, entry)
+    token = _quieted.set((*_quieted.get(), entry[1]))
+    try:
+        yield
+    finally:
+        _quieted.reset(token)

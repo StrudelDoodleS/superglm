@@ -8,7 +8,6 @@ import copy
 import functools
 import logging
 import math
-import warnings
 from collections.abc import Hashable, Mapping, Sequence
 from typing import Any, Literal, cast
 
@@ -18,7 +17,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._warn import warn_caller
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
 from superglm.dm_builder import (
     add_interaction,
@@ -1672,8 +1671,7 @@ def clone_without_features(
     # (drop1, the editor, Structure.apply) do not repeat it.
     from superglm.features.factor_smooth import FactorSmoothGroupTermWarning
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FactorSmoothGroupTermWarning)
+    with quiet_warnings(FactorSmoothGroupTermWarning):
         new_model = type(model)(
             family=source_family,
             link=source_link,
