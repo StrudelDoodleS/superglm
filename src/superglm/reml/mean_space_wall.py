@@ -109,48 +109,65 @@ def linearize_wall(
 
 
 def wall_kkt(
-    gradient: NDArray, wall: MeanSpaceWall, free: NDArray, gradient_bar: float, objective_bar: float
+    gradient: NDArray,
+    wall: MeanSpaceWall,
+    judged: NDArray,
+    lower: NDArray,
+    upper: NDArray,
+    gradient_bar: float,
+    objective_bar: float,
 ) -> tuple[NDArray, float, float] | None:
     """``(lagrangian, complementarity, error)``: the candidate's scaled KKT error on the wall.
 
-    The multipliers ``mu >= 0`` minimise ``max(|g + A' mu|_inf /
-    gradient_bar, mu' slack / objective_bar)`` over the ``free`` directions,
-    a linear programme: the Lagrangian's gradient ``g + A' mu`` against the
+    The multipliers ``mu >= 0`` minimise ``max(|r|_inf / gradient_bar, mu'
+    slack / objective_bar)`` over the ``judged`` directions, a linear
+    programme: ``r`` the Lagrangian's gradient ``g + A' mu`` against the
     search's gradient bar and the complementarity ``mu' slack``, the decrease
     the linear model of ``V`` still finds by moving onto the wall, against
     its objective bar, each in its own units, as an interior-point solver
     scales its optimality error (Wachter & Biegler 2006, Math. Program. 106,
-    eq. 5).  The candidate is a KKT point to the search's tolerance when
-    ``error``, recomputed from ``mu``, is below 1.  The Lagrangian is zero off
-    ``free``, as the search's stop gradient is; ``None`` where the programme
-    fails.
+    eq. 5).  ``gradient`` is ``V``'s own, unprojected.  A direction on its
+    ``lower`` bound has a bound multiplier that absorbs a positive ``g + A'
+    mu``, so only its negative part counts, and on its ``upper`` bound only
+    its positive part: the KKT conditions of ``min V`` subject to the wall and
+    the box (Nocedal & Wright 2006, Theorem 12.1), judged jointly, since a
+    wall multiplier moves the gradient on a bound-held direction too.  The
+    candidate is a KKT point to the search's tolerance when ``error``,
+    recomputed from ``mu``, is below 1.  The Lagrangian is zero off
+    ``judged``; ``None`` where the programme fails.
     """
     from scipy.optimize import linprog
 
-    normals = wall.normals[:, free].T
-    gradient_free = np.asarray(gradient, dtype=np.float64)[free]
-    k, f = normals.shape[1], normals.shape[0]
-    # variables (mu, theta): minimise theta subject to |g + A' mu| <= theta
-    # gradient_bar on every free direction and mu' slack <= theta objective_bar
-    bar_column = np.full((f, 1), -gradient_bar)
+    gradient = np.asarray(gradient, dtype=np.float64)
+    judged = np.asarray(judged, dtype=bool)
+    # a row per sign the residual may not take: g + A' mu <= theta gradient_bar
+    # off the lower bound, -(g + A' mu) <= theta gradient_bar off the upper one
+    rises = judged & ~np.asarray(lower, dtype=bool)
+    falls = judged & ~np.asarray(upper, dtype=bool)
+    k = wall.normals.shape[0]
     solved = linprog(
         np.concatenate((np.zeros(k), [1.0])),
         A_ub=np.vstack(
             (
-                np.hstack((normals, bar_column)),
-                np.hstack((-normals, bar_column)),
+                np.hstack(
+                    (wall.normals[:, rises].T, np.full((int(rises.sum()), 1), -gradient_bar))
+                ),
+                np.hstack(
+                    (-wall.normals[:, falls].T, np.full((int(falls.sum()), 1), -gradient_bar))
+                ),
                 np.concatenate((wall.slack, [-objective_bar]))[None, :],
             )
         ),
-        b_ub=np.concatenate((-gradient_free, gradient_free, [0.0])),
+        b_ub=np.concatenate((-gradient[rises], gradient[falls], [0.0])),
         bounds=(0.0, None),
         method="highs",
     )
     if solved.status != 0:
         return None
     mu = solved.x[:k]
-    lagrangian = np.zeros_like(np.asarray(gradient, dtype=np.float64))
-    lagrangian[free] = gradient_free + normals @ mu
+    lagrangian = np.where(judged, gradient + wall.normals.T @ mu, 0.0)
+    lagrangian = np.where(rises, lagrangian, np.minimum(lagrangian, 0.0))
+    lagrangian = np.where(falls, lagrangian, np.maximum(lagrangian, 0.0))
     complementarity = float(mu @ wall.slack)
     error = max(float(np.max(np.abs(lagrangian))) / gradient_bar, complementarity / objective_bar)
     return lagrangian, complementarity, error
@@ -171,23 +188,37 @@ def wall_crossed(wall: MeanSpaceWall, step: NDArray) -> bool:
 
 
 def wall_step(
-    hessian: NDArray, gradient: NDArray, wall: MeanSpaceWall, free: NDArray, held: NDArray
+    hessian: NDArray,
+    gradient: NDArray,
+    wall: MeanSpaceWall,
+    free: NDArray,
+    held: NDArray,
+    *,
+    lower: NDArray | None = None,
+    upper: NDArray | None = None,
 ) -> NDArray | None:
     """The Newton model's minimiser over the ``free`` directions inside the linearised wall.
 
     ``min g'd + d'Hd / 2`` subject to ``normals_i' (d + held) <= tau
-    slack_i``, ``tau`` the fraction to the boundary, ``hessian`` the
-    search's positive definite model on the free directions and ``held`` the
-    step's fixed part on the others.  ``None`` where the held part alone
-    crosses that or the QP solver declines.
+    slack_i``, ``tau`` the fraction to the boundary, and ``lower <= d <=
+    upper`` on the free directions, the box a trial is clipped to: a step
+    the box would clip afterwards loses the part that kept it inside the
+    wall.  ``hessian`` is the search's positive definite model on the free
+    directions and ``held`` the step's fixed part on the others.  ``None``
+    where the held part alone crosses the wall or the QP solver declines.
     """
     from superglm.solvers.constrained_qp import solve_constrained_qp
 
     room = _FRACTION_TO_BOUNDARY * wall.slack - wall.normals @ held
     if np.any(room < 0.0):
         return None
+    rows, bounds = -wall.normals[:, free], -room
+    if lower is not None and upper is not None:
+        identity = np.eye(np.asarray(free).size)
+        rows = np.vstack((rows, identity, -identity))
+        bounds = np.concatenate((bounds, lower, -np.asarray(upper)))
     try:
-        solved = solve_constrained_qp(hessian, -gradient[free], -wall.normals[:, free], -room)
+        solved = solve_constrained_qp(hessian, -gradient[free], rows, bounds)
     except ValueError:
         return None
     return solved.beta if solved.converged else None

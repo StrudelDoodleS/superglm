@@ -37,6 +37,7 @@ from superglm.reml.convergence import (
     FLAT_DIRECTION_FREEZE_FLOOR,
     bound_held_directions,
     bound_held_step,
+    bound_sides,
     classify_dead_feasible_exit,
     coefficient_walk_guard_stopped,
     concave_live_directions,
@@ -1353,10 +1354,11 @@ def optimize_direct_reml(
         # The wall's KKT test (``mean_space_wall.wall_kkt``) at a candidate
         # whose step bound reaches it: Wood's compound criterion with the
         # Lagrangian's gradient for the gradient, and the decrease left in
-        # moving onto the wall under the objective's bar. ``stop_grad`` zeroes
-        # the directions the stop does not judge (fixed, bound-held and
-        # still-flat frozen ones).
+        # moving onto the wall under the objective's bar. It judges every
+        # direction the search moves, one-sided on a bound; not the fixed
+        # ones, nor the still-flat frozen ones ``stop_grad`` zeroes.
         wall = None
+        wall_sides: tuple[NDArray, NDArray, NDArray] | None = None
         wall_kkt_point: tuple[NDArray, float, float] | None = None
         wall_stop = False
         # the centre the candidate's intercept is profiled on, for the linearisation
@@ -1381,10 +1383,19 @@ def optimize_direct_reml(
                 max_newton_step,
             )
         if wall is not None:
+            frozen_flat = (
+                np.zeros(m, dtype=bool)
+                if stop_criterion_frozen is None
+                else stop_criterion_frozen & (stop_grad == 0.0)
+            )
+            wall_sides = (
+                estimated_mask & ~frozen_flat,
+                *bound_sides(rho_clipped, log_lower=log_lo, log_upper=log_hi),
+            )
             wall_kkt_point = wall_kkt(
-                stop_grad,
+                grad,
                 wall,
-                stop_grad != 0.0,
+                *wall_sides,
                 candidate_convergence.gradient_bar,
                 _tol * candidate_convergence.score_scale,
             )
@@ -1726,11 +1737,23 @@ def optimize_direct_reml(
         # (``wall_step_length``).
         wall_projected = False
         if wall is not None and wall_crossed(wall, delta):
+            # the step as the box clips a trial, held part too: each trial is
+            # then rho plus a fraction of it, inside the box, which the clip
+            # leaves as it is, so the wall the step keeps is the one it meets
+            delta = np.clip(rho_clipped + delta, log_lo, log_hi) - rho_clipped
             projected = None
             if newton_idx.size:
                 held_part = delta.copy()
                 held_part[newton_idx] = 0.0
-                projected = wall_step(hess_pd, grad, wall, newton_idx, held_part)
+                projected = wall_step(
+                    hess_pd,
+                    grad,
+                    wall,
+                    newton_idx,
+                    held_part,
+                    lower=log_lo - rho_clipped[newton_idx],
+                    upper=log_hi - rho_clipped[newton_idx],
+                )
             if projected is not None:
                 delta = held_part
                 delta[newton_idx] = projected
@@ -2331,12 +2354,17 @@ def optimize_direct_reml(
                 evaluated_trial=dead_evidence,
                 predicted_decrease=dead_predicted_decrease,
             )
-            if termination_reason == "line_search_failed" and mode_certified and wall is not None:
+            if (
+                termination_reason == "line_search_failed"
+                and mode_certified
+                and wall is not None
+                and wall_sides is not None
+            ):
                 # The wall's KKT test on the dead search's own bars, as the
                 # active gradient's: a candidate that passes it ends the search
                 # at that optimum, the trials past it only confirming the wall.
                 dead_bars = dead_search_bars(obj, _tol)
-                dead_kkt = wall_kkt(stop_grad, wall, stop_grad != 0.0, *dead_bars)
+                dead_kkt = wall_kkt(grad, wall, *wall_sides, *dead_bars)
                 if dead_kkt is not None and dead_kkt[2] < 1.0:
                     wall_kkt_point = dead_kkt
                     termination_reason = "mean_space_wall_optimum"

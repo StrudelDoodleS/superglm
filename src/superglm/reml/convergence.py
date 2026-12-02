@@ -790,9 +790,22 @@ def bound_held_directions(
     estimated = np.asarray(estimated_mask, dtype=bool)
     if score.shape != log_lambda.shape or score.shape != estimated.shape:
         raise ValueError("gradient, rho, and estimated_mask must have identical shapes")
-    upper = (log_lambda >= log_upper - bound_window) & (score < 0.0)
-    lower = (log_lambda <= log_lower + bound_window) & (score > 0.0)
-    return estimated & (upper | lower)
+    on_lower, on_upper = bound_sides(
+        log_lambda, log_lower=log_lower, log_upper=log_upper, bound_window=bound_window
+    )
+    return estimated & ((on_upper & (score < 0.0)) | (on_lower & (score > 0.0)))
+
+
+def bound_sides(
+    rho: NDArray,
+    *,
+    log_lower: float | NDArray,
+    log_upper: float | NDArray,
+    bound_window: float = 0.01,
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """``(on_lower, on_upper)``: the directions within ``bound_window`` of each bound."""
+    log_lambda = np.asarray(rho, dtype=np.float64)
+    return log_lambda <= log_lower + bound_window, log_lambda >= log_upper - bound_window
 
 
 def bound_held_step(

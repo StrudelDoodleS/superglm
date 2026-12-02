@@ -1332,6 +1332,83 @@ def test_a_step_the_wall_qp_declines_goes_the_fraction_of_the_way() -> None:
     assert np.all(wall.normals @ (length * step) <= 0.99 * wall.slack * (1 + 1e-12))
 
 
+@pytest.mark.parametrize("side", ["lower", "upper"])
+def test_the_wall_kkt_judges_a_bound_held_direction_with_the_walls_multiplier(side: str) -> None:
+    """A direction its bound holds is judged one-sided with the wall's multiplier, not dropped.
+
+    Two smoothing parameters, the second on its bound with an outward score
+    of 0.25, one wall row of slack 1e-10 whose normal couples the two, and
+    bars of 1e-6. Along the direction ``e1 + e2`` (lower) or ``e1 - e2``
+    (upper) the step keeps the wall and the box, and ``V`` falls at 0.75 per
+    unit: no KKT point. With the bound-held direction left out, the
+    multiplier 1 cancelled the first score and the test passed at error
+    1e-4. Judged jointly, the bound's multiplier absorbs only the outward
+    sign, the best wall multiplier, 0.625, leaves 0.375 against both, and
+    the test fails; an outward score of 1.5, which does absorb the
+    multiplier 1, still passes.
+
+    Mutation: dropping the bound-held direction passes the first case.
+    """
+    from superglm.reml.mean_space_wall import MeanSpaceWall, wall_kkt
+
+    sign = 1.0 if side == "lower" else -1.0
+    wall = MeanSpaceWall(
+        rows=np.array([0]), normals=np.array([[1.0, -sign]]), slack=np.array([1e-10])
+    )
+    on_bound, none = np.array([False, True]), np.zeros(2, dtype=bool)
+    lower, upper = (on_bound, none) if side == "lower" else (none, on_bound)
+    judged = np.array([True, True])
+
+    def judge(outward: float):
+        point = wall_kkt(np.array([-1.0, sign * outward]), wall, judged, lower, upper, 1e-6, 1e-6)
+        assert point is not None
+        return point
+
+    lagrangian, _, error = judge(0.25)
+    assert error > 1.0
+    np.testing.assert_allclose(lagrangian, [-0.375, -sign * 0.375], rtol=1e-6)
+    descent = np.array([1.0, sign])
+    assert float(wall.normals[0] @ descent) <= 0.0
+    assert float(np.array([-1.0, sign * 0.25]) @ descent) == pytest.approx(-0.75)
+    assert judge(1.5)[2] < 1.0
+
+
+def test_the_wall_step_keeps_the_smoothing_parameter_box() -> None:
+    """The wall's QP keeps its step in the box, so clipping a trial to the box cannot cross the wall.
+
+    ``rho = (-1e-4, -1)`` in the box ``[-5, 0]``, gradient ``(1, -2)``,
+    Hessian ``[[2, -1], [-1, 1]]`` and one row with normal ``(-1, 1)`` and
+    slack 1e-4. Without the box the QP's minimiser is ``(1, 1.000099)``:
+    the box clips its first coordinate to 1e-4, and every one of the eight
+    halvings the search tries then carries the row past the wall, which
+    ends it ``line_search_failed`` beside an available descent step. With
+    the box in the QP each trial is inside both, to the QP's primal
+    feasibility, and the Newton model still falls.
+
+    Mutation: the QP without the box rows crosses the wall on every trial.
+    """
+    from superglm.reml.mean_space_wall import MeanSpaceWall, wall_step
+
+    rho, low, high = np.array([-1e-4, -1.0]), -5.0, 0.0
+    gradient = np.array([1.0, -2.0])
+    hessian = np.array([[2.0, -1.0], [-1.0, 1.0]])
+    wall = MeanSpaceWall(
+        rows=np.array([0]), normals=np.array([[-1.0, 1.0]]), slack=np.array([1e-4])
+    )
+    step = wall_step(
+        hessian, gradient, wall, np.array([0, 1]), np.zeros(2), lower=low - rho, upper=high - rho
+    )
+
+    assert step is not None
+    assert -(gradient @ step + 0.5 * step @ hessian @ step) > 0.0
+    allowance = (1e-12 + 8 * np.finfo(np.float64).eps) * max(1.0, float(np.max(np.abs(rho))))
+    cap = 0.99 * float(wall.slack[0])
+    for halving in range(8):
+        trial = np.clip(rho + 0.5**halving * step, low, high)
+        np.testing.assert_allclose(trial, rho + 0.5**halving * step, rtol=0.0, atol=allowance)
+        assert float(wall.normals[0] @ (trial - rho)) <= cap * (1.0 + 1e-9) + allowance
+
+
 def test_a_search_whose_wall_qp_declines_takes_full_trials_inside_the_wall(monkeypatch) -> None:
     """With the wall's QP declining every step, the search's cut steps land their full trials inside.
 
