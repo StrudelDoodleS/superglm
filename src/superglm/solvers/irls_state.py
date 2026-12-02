@@ -457,7 +457,9 @@ def interior_start(
     its largest magnitude on the working rows before the solve and its
     coefficient by the same after (column equilibration, Nocedal & Wright
     2006, *Numerical Optimization*, section 13.3), so a column's units do not
-    decide whether the solver's small-entry tolerance drops it.
+    decide whether the solver's small-entry tolerance drops it; a column of
+    one sign is first shifted to start at zero, the intercept taking the
+    shift, so its origin does not make it a copy of the intercept.
     """
     bounds = bounded_identity_range(family, link)
     outside = pair_of(family, link).link_domain_rows
@@ -479,9 +481,14 @@ def interior_start(
     box = [(None, None)] * (width - 1) + [(None, 0.5 * (high - low))]
     while True:
         rows = _sparse_design_rows(dm, working)
+        ones = scipy.sparse.csr_array(np.ones((working.size, 1)))
+        floor = rows.min(axis=0).toarray().ravel()
+        ceiling = rows.max(axis=0).toarray().ravel()
+        shift = np.where(floor > 0.0, floor, np.where(ceiling < 0.0, ceiling, 0.0))
+        if np.any(shift):
+            rows = rows - ones @ scipy.sparse.csr_array(shift[None, :])
         scale = abs(rows).max(axis=0).toarray().ravel()
         scale[scale == 0.0] = 1.0
-        ones = scipy.sparse.csr_array(np.ones((working.size, 1)))
         block = scipy.sparse.hstack([rows @ scipy.sparse.diags_array(1.0 / scale), ones])
         program = linprog(
             cost,
@@ -496,7 +503,7 @@ def interior_start(
         if program.status != 0 or not program.x[-1] > 0.0:
             return None
         beta = np.array(program.x[:-2]) / scale
-        intercept, slack = float(program.x[-2]), program.x[-1]
+        intercept, slack = float(program.x[-2]) - float(shift @ beta), program.x[-1]
         eta = (dm.matvec(beta) + intercept + offset)[carried]
         shortfall = np.maximum(low - eta, eta - high) + 0.5 * slack
         past = np.flatnonzero(shortfall > 0.0)

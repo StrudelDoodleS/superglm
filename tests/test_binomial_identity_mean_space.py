@@ -518,3 +518,25 @@ def test_a_one_sided_domain_runs_the_null_fit_behind_the_smoothing_bounds():
     assert eta is not None
     np.testing.assert_allclose(eta, [8.0, 1e16], rtol=1e-12)
     assert glm_lambda_box(**case).unit == 2.0**-13
+
+
+def test_a_column_far_from_its_origin_does_not_defeat_the_phase_one_start():
+    """A covariate's origin never decides whether a start inside ``(0, 1)`` is found.
+
+    ``x = 1e8 + t`` differs from ``x = t`` only by a shift the intercept takes;
+    both fits put every row at 0.5.
+    """
+    t = np.tile([0.0, 1.0], 500)
+    y = np.tile([0.0, 1.0, 1.0, 0.0], 250)
+    predictions = []
+    for x in (t, 1e8 + t):
+        model = SuperGLM(
+            family="binomial", link="identity", selection_penalty=0, features={"x": Numeric()}
+        )
+        X = pd.DataFrame({"x": x})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(X, y, offset=1.5 * t)
+        assert model.result.converged
+        predictions.append(model.predict(X, offset=1.5 * t))
+    np.testing.assert_allclose(predictions[1], predictions[0], rtol=0.0, atol=1e-6)
