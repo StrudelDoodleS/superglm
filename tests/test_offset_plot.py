@@ -283,8 +283,10 @@ def test_the_plotly_explorer_offers_the_offset_line_and_its_density(offset_model
     np.testing.assert_array_equal(figure.data[names.index("Weight density")].y, panel.density)
 
 
+@pytest.mark.pins_behaviour
 def test_the_plotly_explorer_without_x_opens_no_lower_panel(offset_model):
-    """Without X no ordinary term has a density, so the explorer is one panel, as without an offset."""
+    """Pins master's one-panel explorer without ``X`` on a model with an offset: no ordinary term
+    has a density there, so the locked panel must not open a lower panel either."""
     pytest.importorskip("plotly")
     model, *_ = offset_model
     figure = model.plot(engine="plotly")

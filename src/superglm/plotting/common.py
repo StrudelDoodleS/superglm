@@ -158,22 +158,14 @@ _KDE_REACH = 8.0
 def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
     """Weighted Gaussian KDE of the rows' weight on *grid*, scaled to peak 1, binned first.
 
-    The bandwidth is ``h = bw_factor`` times the grid's range. The rows are
-    linearly binned (Wand 1994, *J. Comput. Graph. Stat.* 3(4), 433-445; Hall
-    and Wand 1996, *J. Multivariate Anal.* 56(2), 165-184): each row's weight
-    is split between the two bin centres around it in proportion to its
-    closeness, on bins of width ``delta = h / 40`` over the grid widened by
-    ``8 h``, and the kernel is summed over the bin centres. That is one pass
-    over the rows and a grid-by-bin product, never a grid-by-row matrix.
-
-    Linear binning puts, in place of each row's kernel term, its linear
-    interpolation in the row's position between the two bin centres, so the
-    term is off by at most ``w delta**2 / 8`` times the kernel's largest second
-    derivative, ``1 / h**2`` for the Gaussian: ``w (delta / h)**2 / 8 = w /
-    12800``. Before the scaling to peak 1 every grid value is therefore within
-    ``sum(w) / 12800`` of the exact estimate. A row beyond the widened range
-    is left out; it would add less than ``exp(-32)`` of its weight to any grid
-    value. So is a row whose value is not a number.
+    The bandwidth is ``h = bw_factor`` times the grid's range. Rows are linearly binned
+    (Wand 1994, *J. Comput. Graph. Stat.* 3(4)) on bins of width ``delta = h / 40`` over the
+    grid widened by ``8 h``, and the kernel is summed over the bin centres: one pass over the
+    rows and a grid-by-bin product, never a grid-by-row matrix. Linear binning moves each
+    term by at most ``w (delta / h)**2 / 8 = w / 12800``, so before the scaling every grid
+    value is within ``sum(w) / 12800`` of the exact estimate. Rows beyond the widened range
+    (under ``exp(-32)`` of their weight on any grid value) and rows that are not a number are
+    left out.
     """
     grid = np.asarray(grid, dtype=np.float64)
     bw = abs(bw_factor * (grid[-1] - grid[0]))
