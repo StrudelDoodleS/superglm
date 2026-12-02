@@ -418,3 +418,102 @@ def test_a_start_spanning_past_one_is_centred_inside_the_space():
     assert model.result.converged
     mean = model.predict(X, offset=offset)
     assert np.all((mean > 0.0) & (mean < 1.0))
+
+
+def test_the_phase_one_program_holds_its_rows_sparse(monkeypatch):
+    """The program's constraint rows hold the working rows' nonzeros; no design block is densified.
+
+    Each of 300 random-effect levels takes four rows with ``x = 0, 0, 1, 1``
+    and offset ``1.5 x``, which no intercept fits inside ``(0, 1)`` and
+    ``beta_x = -1.5`` does.  A one-hot row has one nonzero, so a dense
+    program would store every level's column on every working row.
+    """
+    import scipy.optimize
+    import scipy.sparse
+
+    from superglm._group_matrix._group_matrix_core import CategoricalGroupMatrix
+    from superglm.distributions import Binomial
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, RandomEffectGroupMatrix
+    from superglm.solvers.irls_state import interior_start
+
+    def densified(self):
+        raise AssertionError("phase one densified a one-hot block")
+
+    programs = []
+
+    def recorded(*args, **kwargs):
+        programs.append(kwargs["A_ub"])
+        return solve(*args, **kwargs)
+
+    solve = scipy.optimize.linprog
+    monkeypatch.setattr(scipy.optimize, "linprog", recorded)
+    monkeypatch.setattr(CategoricalGroupMatrix, "toarray", densified)
+    levels = 300
+    x = np.tile([0.0, 0.0, 1.0, 1.0], levels)
+    codes = np.repeat(np.arange(levels), 4)
+    dm = DesignMatrix(
+        [DenseGroupMatrix(x), RandomEffectGroupMatrix(codes, levels)], n=x.size, p=levels + 1
+    )
+    offset = 1.5 * x
+    start = interior_start(
+        dm, offset, np.ones(x.size), Binomial(), IdentityLink(), np.zeros(dm.p), 0.5
+    )
+    assert start is not None
+    beta, intercept = start
+    eta = dm.matvec(beta) + intercept + offset
+    assert np.all((eta > 0.0) & (eta < 1.0))
+    assert programs
+    for program in programs:
+        assert scipy.sparse.issparse(program)
+        # each row: x, one level, the intercept and the slack
+        assert program.nnz <= 4 * program.shape[0]
+
+
+def test_a_column_s_units_do_not_decide_the_phase_one_start():
+    # Offset 1.5 t spans past (0, 1); beta = -1.5 / scale with intercept 0.5
+    # puts every row at 1/2 whatever the column's units, so x = 1e-10 t is the
+    # model x = t with its coefficient rescaled and fits the same means.
+    rng = np.random.default_rng(0)
+    t = rng.uniform(0.0, 1.0, 2000)
+    y = rng.binomial(1, 0.3 + 0.4 * t).astype(float)
+    offset = 1.5 * t
+    fitted = []
+    for scale in (1.0, 1e-10):
+        X = pd.DataFrame({"x": scale * t})
+        model = SuperGLM(
+            family="binomial", link="identity", selection_penalty=0, features={"x": Numeric()}
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ConvergenceWarning)
+            model.fit(X, y, offset=offset)
+        assert [str(w.message) for w in caught if w.category is ConvergenceWarning] == []
+        assert model.result.converged
+        fitted.append(model.predict(X, offset=offset))
+    assert np.all((fitted[1] > 0.0) & (fitted[1] < 1.0))
+    # the default deviance tolerance, 1e-6, resolves the probabilities to about its square root
+    np.testing.assert_allclose(fitted[1], fitted[0], rtol=0.0, atol=1e-3)
+
+
+def test_a_one_sided_domain_runs_the_null_fit_behind_the_smoothing_bounds():
+    """Gamma/identity has an intercept inside for any offset, so its null fit runs.
+
+    The cold start rounds the first row's mean to zero against an offset of
+    ``-1e16``, but the fit recovers to the predictors ``(8, 1e16)``; the box
+    then reads their Fisher weights, unit ``2**-13``, not the prior weights'.
+    """
+    from superglm._lambda_box import glm_lambda_box
+    from superglm.distributions import Gamma
+    from superglm.solvers.working_rows import null_fit_eta
+
+    case = dict(
+        distribution=Gamma(),
+        link=IdentityLink(),
+        y=np.array([8.0, 0.01]),
+        sample_weight=np.array([1.0, 100.0]),
+        offset=np.array([-1e16, 0.0]),
+        weight_semantics="frequency",
+    )
+    eta = null_fit_eta(**case)
+    assert eta is not None
+    np.testing.assert_allclose(eta, [8.0, 1e16], rtol=1e-12)
+    assert glm_lambda_box(**case).unit == 2.0**-13

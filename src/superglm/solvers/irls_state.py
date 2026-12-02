@@ -386,6 +386,47 @@ def interior_start_intercept(
     return float(intercept)
 
 
+def bounded_identity_range(family: Distribution, link: Link) -> tuple[float, float] | None:
+    """The interval ``(low, high)`` an identity link's predictor must lie in when the family's means are bounded, else ``None``.
+
+    The binomial's ``(0, 1)`` through the link's own map, so a subclass that
+    shifts it keeps its own interval.  An intercept puts every row of an offset
+    strictly inside exactly when the offset spans less than ``high - low``;
+    a one-sided domain always has one.
+    """
+    if not isinstance(link, IdentityLink):
+        return None
+    domain = mean_domain(family)
+    if not (domain.positive and domain.bounded_above):
+        return None
+    low, high = np.sort(link.link(np.array([0.0, domain.upper])))
+    return float(low), float(high)
+
+
+# Dense entries one block of the phase-one program's rows may take while it is
+# formed, before it is stored sparse.
+_PHASE_ONE_BLOCK_ENTRIES = 1 << 20
+
+
+def _sparse_design_rows(dm: DesignMatrix, rows: NDArray):
+    """The design's ``rows`` as CSR, formed in blocks of at most ``_PHASE_ONE_BLOCK_ENTRIES`` dense entries.
+
+    A one-hot block is built from its codes (``_sparse_row_block``), so the
+    result holds the rows' nonzeros and no more than one block dense.
+    """
+    import scipy.sparse
+
+    from superglm.solvers.centered_system import _sparse_row_block
+
+    def block(part: NDArray):
+        return scipy.sparse.hstack([_sparse_row_block(gm, part) for gm in dm.group_matrices])
+
+    step = max(1, _PHASE_ONE_BLOCK_ENTRIES // dm.p)
+    return scipy.sparse.vstack(
+        [block(part) for part in np.split(rows, np.arange(step, rows.size, step))], format="csr"
+    )
+
+
 def interior_start(
     dm: DesignMatrix,
     offset: NDArray,
@@ -412,40 +453,50 @@ def interior_start(
     every row's predictor with one matvec, and adds the ``p + 2`` rows furthest
     past ``s / 2`` from an end.  A working set's optimum bounds the full one
     above, so one at ``s <= 0`` proves no start exists; each round adds a row,
-    and only working rows are formed.
+    and only working rows are formed, sparse.  Each design column is divided by
+    its largest magnitude on the working rows before the solve and its
+    coefficient by the same after (column equilibration, Nocedal & Wright
+    2006, *Numerical Optimization*, section 13.3), so a column's units do not
+    decide whether the solver's small-entry tolerance drops it.
     """
-    if not (dm.p and isinstance(link, IdentityLink)):
-        return None
-    domain = mean_domain(family)
+    bounds = bounded_identity_range(family, link)
     outside = pair_of(family, link).link_domain_rows
-    if outside is None or not (domain.positive and domain.bounded_above):
+    if not dm.p or bounds is None or outside is None:
         return None
     carried = np.flatnonzero(weights > 0.0)
     start = ((dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset)[carried]
     if not np.any(outside(start)):
         return None
+    import scipy.sparse
     from scipy.optimize import linprog
 
-    low, high = np.sort(link.link(np.array([0.0, domain.upper])))
+    low, high = bounds
     width = dm.p + 2
     order = carried[np.argsort(start, kind="stable")]
     working = np.union1d(order[:width], order[-width:])
     cost = np.zeros(width)
     cost[-1] = -1.0
-    bounds = [(None, None)] * (width - 1) + [(None, 0.5 * (high - low))]
+    box = [(None, None)] * (width - 1) + [(None, 0.5 * (high - low))]
     while True:
-        ones = np.ones((working.size, 1))
-        block = np.hstack([dm.row_subset(working).toarray(), ones])
+        rows = _sparse_design_rows(dm, working)
+        scale = abs(rows).max(axis=0).toarray().ravel()
+        scale[scale == 0.0] = 1.0
+        ones = scipy.sparse.csr_array(np.ones((working.size, 1)))
+        block = scipy.sparse.hstack([rows @ scipy.sparse.diags_array(1.0 / scale), ones])
         program = linprog(
             cost,
-            A_ub=np.block([[block, ones], [-block, ones]]),
+            A_ub=scipy.sparse.vstack(
+                [scipy.sparse.hstack([block, ones]), scipy.sparse.hstack([-block, ones])],
+                format="csr",
+            ),
             b_ub=np.concatenate([high - offset[working], offset[working] - low]),
-            bounds=bounds,
+            bounds=box,
             method="highs",
         )
         if program.status != 0 or not program.x[-1] > 0.0:
             return None
-        beta, intercept, slack = np.array(program.x[:-2]), float(program.x[-2]), program.x[-1]
+        beta = np.array(program.x[:-2]) / scale
+        intercept, slack = float(program.x[-2]), program.x[-1]
         eta = (dm.matvec(beta) + intercept + offset)[carried]
         shortfall = np.maximum(low - eta, eta - high) + 0.5 * slack
         past = np.flatnonzero(shortfall > 0.0)
