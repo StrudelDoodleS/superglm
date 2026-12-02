@@ -136,11 +136,15 @@ _LOG_TWO = math.log(2.0)
 _LOG_DEEP = math.log(_LOG_BELOW)
 _EPS = float(np.finfo(np.float64).eps)
 _U = _EPS / 2.0
-#: Lanczos steps a structured covariance's draw takes at most, the change relative to the draw
-#: at which it stops, and the draws one Krylov block carries.
+_SQRT_U = math.sqrt(_U)
+#: Lanczos steps one run of a structured covariance's draw takes at most, the change of the
+#: draw, relative to its start in the inverse metric, at which a run stops, and the draws one
+#: block carries.
 _LANCZOS_STEPS = 500
 _LANCZOS_TOLERANCE = 1e-10
 _LANCZOS_BLOCK = 16
+#: Restarts a structured draw takes at most, each below the scale of the directions it locked.
+_LANCZOS_RESTARTS = 8
 
 
 # ── JSON ──────────────────────────────────────────────────────────
@@ -632,52 +636,174 @@ def _root_exponents(diagonal: NDArray, exponent: int) -> NDArray[np.intp]:
     return (powers // 2).astype(np.intp)
 
 
-def _tridiagonal_root_columns(alphas: list[NDArray], betas: list[NDArray]) -> NDArray:
-    """``T^{1/2} e_1`` for each column's Lanczos tridiagonal ``T``, its negative eigenvalues,
-    rounding, read as 0."""
-    diagonal = np.array(alphas)
-    off = np.array(betas).reshape(len(betas), diagonal.shape[1])
-    roots = np.empty(diagonal.shape)
-    for j in range(diagonal.shape[1]):
-        values, vectors = scipy.linalg.eigh_tridiagonal(diagonal[:, j], off[:, j])
-        roots[:, j] = vectors @ (np.sqrt(np.maximum(values, 0.0)) * vectors[0])
-    return roots
+def _orthogonalised(vectors: NDArray, basis: NDArray) -> NDArray:
+    """``vectors`` less their components along ``basis``, ``(k, width, columns)`` orthonormal
+    per column; taken twice, which leaves them orthogonal to the unit roundoff (Giraud, Langou,
+    Rozloznik and van den Eshof 2005, *Numer. Math.* 101)."""
+    for _ in range(2):
+        vectors = vectors - np.einsum("kij,kj->ij", basis, np.einsum("kij,ij->kj", basis, vectors))
+    return vectors
+
+
+def _ritz(alphas: NDArray, betas: NDArray, steps: int, column: int, scale: float):
+    """One column's Ritz values and vectors (in its run's basis) after ``steps`` steps; which
+    the run does not resolve, ``theta <= k sqrt(u) S`` with ``S`` the run's largest product,
+    whose rounding ``k u S`` every Ritz value carries, so that a resolved one is accurate to
+    ``sqrt(u)`` of itself; and which have a residual ``beta_k |s_k|`` within that rounding."""
+    values, vectors = scipy.linalg.eigh_tridiagonal(
+        alphas[:steps, column], betas[: steps - 1, column]
+    )
+    rounding = steps * _U * scale
+    low = _SQRT_U * values <= rounding
+    settled = betas[steps - 1, column] * np.abs(vectors[-1]) <= rounding
+    return values, vectors, low, settled
+
+
+def _column_state(alphas, betas, steps: int, column: int, scale: float, previous: NDArray):
+    """Whether one column's run has finished or must restart, and its ``T^{1/2} e_1``.
+
+    The run has converged when the draw's last change, measured over the resolved pairs in
+    ``T``'s inverse metric, is below ``_LANCZOS_TOLERANCE`` of the start, or when every pair has
+    settled to the rounding. A converged run finishes, unless a pair it does not resolve
+    carries the start: then it restarts.
+    """
+    values, vectors, low, settled = _ritz(alphas, betas, steps, column, scale)
+    root = vectors @ (np.sqrt(np.maximum(values, 0.0)) * vectors[0])
+    change = vectors.T @ (root - np.r_[previous, 0.0])
+    energy = math.sqrt(float(np.sum(change[~low] ** 2 / values[~low])))
+    converged = energy <= _LANCZOS_TOLERANCE or bool(np.all(settled))
+    carried = bool(np.any(low & (np.abs(vectors[0]) > _LANCZOS_TOLERANCE)))
+    return converged and not carried, converged and carried, root
+
+
+class _LanczosRun(NamedTuple):
+    """One Lanczos run per column: its basis ``(k, width, columns)``, the tridiagonals'
+    diagonals and residuals (``betas[j]`` after step ``j``), each column's steps and largest
+    product, and whether a column stopped to restart below its run's resolution."""
+
+    basis: NDArray
+    alphas: NDArray
+    betas: NDArray
+    steps: NDArray
+    scales: NDArray
+    restart: NDArray
+
+
+def _run_states(alphas, betas, steps, active, scales, roots) -> tuple[NDArray, NDArray]:
+    """Which active columns stop, and which of those restart (``_column_state``); each active
+    column's ``T^{1/2} e_1`` is replaced in ``roots``."""
+    stopped = np.zeros(len(steps), dtype=bool)
+    restart = np.zeros(len(steps), dtype=bool)
+    for column in np.flatnonzero(active):
+        finished, restart[column], roots[column] = _column_state(
+            alphas, betas, int(steps[column]), int(column), float(scales[column]), roots[column]
+        )
+        stopped[column] = finished or restart[column]
+    return stopped, restart
+
+
+def _lanczos_run(apply: Callable[[NDArray], NDArray], start: NDArray, locked: NDArray):
+    """Lanczos from each column of ``start`` in the complement of its ``locked`` vectors, each
+    new vector orthogonalised twice against the locked vectors and the whole basis, until each
+    column finishes or must restart (``_column_state``), or after ``_LANCZOS_STEPS``."""
+    width, columns = start.shape
+    norms = np.linalg.norm(start, axis=0)
+    active = norms > 0.0
+    q = start / np.where(active, norms, 1.0)
+    steps = np.zeros(columns, dtype=np.intp)
+    scales = np.zeros(columns)
+    restart = np.zeros(columns, dtype=bool)
+    roots = [np.zeros(0)] * columns
+    previous, beta = np.zeros_like(q), np.zeros(columns)
+    basis, alphas, betas = [q], [], []
+    for _ in range(min(width, _LANCZOS_STEPS)):
+        product = apply(q)
+        scales = np.maximum(scales, np.linalg.norm(_orthogonalised(product, locked), axis=0))
+        w = product - beta * previous
+        alpha = np.einsum("ij,ij->j", w, q)
+        w = _orthogonalised(w - alpha * q, np.concatenate([locked, np.array(basis)]))
+        beta = np.linalg.norm(w, axis=0)
+        alphas.append(alpha)
+        betas.append(beta)
+        steps += active
+        stopped, below = _run_states(
+            np.array(alphas), np.array(betas), steps, active, scales, roots
+        )
+        restart |= below
+        active &= ~stopped
+        if not np.any(active):
+            break
+        beta = np.where(active, beta, 0.0)
+        previous, q = q, np.where(active, w / np.where(active, beta, 1.0), 0.0)
+        basis.append(q)
+    return _LanczosRun(
+        np.array(basis[: len(alphas)]), np.array(alphas), np.array(betas), steps, scales, restart
+    )
+
+
+def _resolved_pairs(run: _LanczosRun, norms: NDArray, final: bool):
+    """Per column of ``run``: the draw ``sum sqrt(theta) w v`` of the pairs it keeps, ``w`` each
+    pair's share of the start; the rest of the start, along the other pairs; and the kept Ritz
+    vectors, to lock. A restarting column keeps the resolved pairs settled to the rounding and
+    hands the others on; one that finished, one that would keep no pair, or a ``final`` run
+    keeps every pair."""
+    width, columns = run.basis.shape[1:]
+    draws, rest = np.zeros((width, columns)), np.zeros((width, columns))
+    held = np.zeros(run.basis.shape)
+    for column in np.flatnonzero(run.steps):
+        steps = int(run.steps[column])
+        values, vectors, low, settled = _ritz(
+            run.alphas, run.betas, steps, int(column), float(run.scales[column])
+        )
+        kept = ~low & settled
+        if final or not run.restart[column] or not np.any(kept):
+            kept = np.ones(steps, dtype=bool)
+        ritz = run.basis[:steps, :, column].T @ vectors
+        weights = norms[column] * vectors[0]
+        roots = np.sqrt(np.maximum(values[kept], 0.0))
+        draws[:, column] = ritz[:, kept] @ (roots * weights[kept])
+        rest[:, column] = ritz[:, ~kept] @ weights[~kept]
+        held[: np.count_nonzero(kept), :, column] = ritz[:, kept].T
+    return draws, rest, held
 
 
 def _lanczos_root(apply: Callable[[NDArray], NDArray], normals: NDArray) -> NDArray:
     """``C^{1/2} z`` for each column ``z`` of ``normals``, ``C`` symmetric positive semidefinite
     and given by its products ``apply``.
 
-    Lanczos' approximation from the Krylov space of ``C`` and ``z``, ``|z| Q_k T_k^{1/2} e_1``
-    (Chow and Saad 2014, *SIAM J. Sci. Comput.* 36(2), A588-A608), one space per column. It
-    stops when a step moves every column less than ``_LANCZOS_TOLERANCE`` of its size, after
-    ``_LANCZOS_STEPS``, or when every space is exhausted (a step's residual is rounding).
+    Lanczos' approximation from the Krylov space of ``C`` and ``z`` (Chow and Saad 2014, *SIAM
+    J. Sci. Comput.* 36(2), A588-A608), one space per column, written in its Ritz pairs ``(theta,
+    v)``: ``sum sqrt(theta) (v' z) v``. A run stops when the draw's last change, measured in the
+    inverse of the projected matrix, is below ``_LANCZOS_TOLERANCE`` of ``z``: in ``C``'s inverse
+    metric a prediction's error is at most the draw's error times that prediction's own standard
+    deviation, however small its variance is beside the largest.
+
+    A product formed by a solve with the fit's precision is accurate where the precision is
+    large and carries its rounding along the directions the data determine least, and a
+    direction the data determine well can lie many orders below them. So every new vector is
+    orthogonalised twice against the whole basis, and a Ritz value carries the run's rounding,
+    ``k u S`` with ``S`` its largest product: the run resolves a pair to ``sqrt(u)`` of itself
+    only above ``k sqrt(u) S``. When a run has converged while a pair below that carries ``z``,
+    it keeps (locks) the resolved pairs settled to the rounding, and the next run starts from the
+    rest of ``z`` in their complement, where the products are formed at the smaller scale
+    (locking, Parlett and Scott 1979, *Math. Comp.* 33(145); deflated restarting for matrix
+    functions, Eiermann, Ernst and Guttel 2011, *SIAM J. Matrix Anal. Appl.* 32(2)). A run that
+    would keep no pair, or the last of ``_LANCZOS_RESTARTS``, keeps every pair as it stands.
     """
     width, columns = normals.shape
-    norms = np.linalg.norm(normals, axis=0)
-    q = normals / np.where(norms > 0.0, norms, 1.0)
-    previous, beta = np.zeros_like(q), np.zeros(columns)
-    basis, alphas, betas = [q], [], []
-    scale = np.zeros(columns)
-    roots = np.zeros((0, columns))
-    for _ in range(min(width, _LANCZOS_STEPS)):
-        w = apply(q) - beta * previous
-        alpha = np.einsum("ij,ij->j", w, q)
-        w -= alpha * q
-        alphas.append(alpha)
-        current = _tridiagonal_root_columns(alphas, betas)
-        change = np.linalg.norm(current[:-1] - roots, axis=0) + np.abs(current[-1])
-        roots = current
-        beta = np.linalg.norm(w, axis=0)
-        scale = np.maximum(scale, np.abs(alpha) + beta)
-        exhausted = beta <= 64.0 * _EPS * scale
-        if np.all((change <= _LANCZOS_TOLERANCE * np.linalg.norm(current, axis=0)) | exhausted):
+    draws = np.zeros(normals.shape)
+    locked = np.zeros((0, width, columns))
+    start = normals
+    for restarts in range(_LANCZOS_RESTARTS + 1):
+        run = _lanczos_run(apply, start, locked)
+        part, start, held = _resolved_pairs(
+            run, np.linalg.norm(start, axis=0), restarts == _LANCZOS_RESTARTS
+        )
+        draws += part
+        if not np.any(start):
             break
-        beta = np.where(exhausted, 0.0, beta)
-        previous, q = q, np.where(exhausted, 0.0, w / np.where(exhausted, 1.0, beta))
-        basis.append(q)
-        betas.append(beta)
-    return norms * np.einsum("kij,kj->ij", np.array(basis[: len(roots)]), roots)
+        locked = np.concatenate([locked, held])
+    return draws
 
 
 def _covariance_draws(covariance, normals: NDArray) -> NDArray[np.float64]:
@@ -686,12 +812,16 @@ def _covariance_draws(covariance, normals: NDArray) -> NDArray[np.float64]:
 
     ``V`` is equilibrated first, ``V = D C D`` with ``D`` each standard deviation's nearest
     power of two, so the scaling is exact and a coefficient's units decide nothing: ``C`` has
-    its diagonal in ``[1/4, 2)``, and ``L = D C^{1/2}``. A dense ``C`` is drawn through its
-    principal root, which treats an eigenvalue within ``k eps`` of the largest as a null
-    direction. A structured covariance is never materialised: ``C^{1/2} z`` is Lanczos'
-    approximation from its products (``solve``).
+    its diagonal in ``[1/4, 2)``, and ``L = D C^{1/2}``. No direction is cut: the fit's rank
+    decision (its selected columns, and the pseudo-inverse it forms on them) has already set
+    which directions carry no variance, and a prediction can be well determined along a
+    direction whose variance is far below the largest, as an intercept is beside a slope whose
+    column has a large mean. A dense ``C`` is drawn through its principal root with every
+    positive eigenvalue kept; a negative one is rounding of a semidefinite matrix and reads 0.
+    A structured covariance is never materialised: ``C^{1/2} z`` is Lanczos' approximation from
+    its products (``solve``), which a solve with the fit's precision keeps accurate in the
+    directions the data determine.
     """
-    from superglm.inference._term_covariance import _principal_root
     from superglm.inference.covariance import (
         BinaryScaledCovariance,
         covariance_selected_block,
@@ -709,7 +839,9 @@ def _covariance_draws(covariance, normals: NDArray) -> NDArray[np.float64]:
             block = np.ldexp(
                 covariance_selected_block(base, indices), exponent - e[:, None] - e[None, :]
             )
-        return np.ldexp(normals @ _principal_root(block), e)
+        values, vectors = np.linalg.eigh(block)
+        root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
+        return np.ldexp(normals @ root, e)
 
     def apply(columns: NDArray) -> NDArray:
         padded = np.zeros((base.shape[0], columns.shape[1]))
@@ -838,9 +970,11 @@ def glm_null_replicates(
     the rows' means. Without it every replicate keeps the fitted means and dispersion. Each
     replicate then draws one set of responses from their laws at those means, which gives both
     its quantile residuals, scored at the fitted means exactly as ``rows`` were, and each input
-    row's weighted total for actual over expected: under integer frequency weights each literal
-    row is one draw, and the copies a capped expansion left out are drawn by the reproductive
-    law. Pass the result as ``replicates`` to :func:`qq_check`, :func:`pit_check`,
+    row's weighted total for actual over expected. Under frequency weights the total is read
+    row by row: a whole weight is that many copies, each literal row one draw and the copies
+    the rows do not hold (a capped expansion's, or a weighted row's others) drawn by the
+    reproductive law, and a fractional weight's total is ``w`` times its one draw, an
+    approximation. Pass the result as ``replicates`` to :func:`qq_check`, :func:`pit_check`,
     :func:`residual_bins` and :func:`actual_expected_table`, and each reads its level from it by
     Barnard's rule.
 
@@ -892,10 +1026,16 @@ def glm_null_replicates(
     weights = rows._input_weights
     prior = rows.weight_semantics == PRIOR_WEIGHTS
     row_scale = _row_scale(scale, rows.weights, prior=prior)
-    # The copies of each input row a capped expansion left out of ``rows``.
-    left = np.rint(weights) - np.bincount(rows.index, minlength=len(weights))
-    extra = np.flatnonzero(left > 0.0) if rows.expanded else np.empty(0, dtype=np.intp)
+    # Row by row, a whole frequency weight is that many copies of the unit law: each of the
+    # row's literal rows in ``rows`` is one, and the copies ``rows`` does not hold (a capped
+    # expansion's, or a weighted row's others) are drawn by the reproductive law. A fractional
+    # frequency weight's total is ``w`` times its one response, an approximation; a prior
+    # weight's is ``w y`` exactly.
+    whole = (weights == np.rint(weights)) & (not prior)
+    left = np.where(whole, np.rint(weights) - np.bincount(rows.index, minlength=len(weights)), 0.0)
+    extra = np.flatnonzero(left > 0.0)
     extra_scale = _row_scale(scale, left[extra], prior=True)
+    multiplier = np.where(whole[rows.index], 1.0, rows.weights)
     responses = np.random.default_rng(response_stream)
     totals_rng = np.random.default_rng(total_stream)
     quantile = np.empty((count, rows.n_rows))
@@ -916,10 +1056,7 @@ def glm_null_replicates(
         if drawn is None:
             raise ValueError(f"{type(family).__name__} has no response simulation")
         quantile[b] = rows._quantiles(drawn)
-        if not rows.expanded:
-            totals[b, rows.index] = rows.weights * drawn
-            continue
-        totals[b] = np.bincount(rows.index, weights=drawn, minlength=len(weights))
+        totals[b] = np.bincount(rows.index, weights=multiplier * drawn, minlength=len(weights))
         if extra.size:
             totals[b, extra] += _simulate_total(
                 family,
@@ -1911,8 +2048,16 @@ def _table(
     ``totals``, one ``(draws, rows)`` block of the ``replicates``' ``w y``, give the level by
     Barnard's rule; without them it is ``alpha / groups``.
     """
-    from superglm.distributions import Gaussian
+    from superglm.distributions import Gaussian, Poisson
 
+    if isinstance(family, Poisson):
+        invalid = np.count_nonzero(~(np.isfinite(y) & (y >= 0.0)))
+        if invalid:
+            raise ValueError(
+                f"a Poisson response must be a finite number at least 0; {invalid} row(s) of "
+                "positive weight are missing, infinite or negative. Correct or drop them, or "
+                "give them weight 0"
+            )
     codes, count = groups.codes, groups.count
     mass = np.bincount(codes, weights=w, minlength=count)
     expected = np.bincount(codes, weights=w * mu, minlength=count)
@@ -1923,8 +2068,20 @@ def _table(
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:
+        # A group's roots are divided by the power of two at its largest before squaring, an
+        # exact scaling that keeps every square in range whatever the weights' unit, and the
+        # group's standard deviation is scaled back after its square root.
         root = w * dispersion_standard_deviation(w, density_scale)
-        sd = np.sqrt(np.bincount(codes, weights=root * root * family.variance(mu), minlength=count))
+        largest = np.zeros(count)
+        np.maximum.at(largest, codes, root)
+        power = np.frexp(largest)[1]
+        scaled = np.ldexp(root, -power[codes])
+        sd = np.ldexp(
+            np.sqrt(
+                np.bincount(codes, weights=scaled * scaled * family.variance(mu), minlength=count)
+            ),
+            power,
+        )
         log_levels = _two_sided_normal_log_levels((actual - expected) / sd)
     replicate_logs = None
     if totals is not None:

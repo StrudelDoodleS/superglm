@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import special, stats
+from scipy import linalg, special, stats
 
 import superglm
 from superglm import Categorical, Numeric, Spline, SuperGLM
@@ -1040,3 +1040,142 @@ def test_stale_inference_gives_plug_in_replicates_and_says_so():
         "dispersion_drawn": False,
         "inference_stale": True,
     }
+
+
+# ── Review round 2 (#826) ─────────────────────────────────────────
+
+
+def test_a_prediction_at_the_training_mean_keeps_its_uncertainty():
+    """A slope column ``0.75 + 1e-7 h`` (``h`` a Hadamard column) is nearly collinear with the
+    intercept, so the prediction at the column means has about ``1e-14`` of the largest
+    coefficient variance, yet it is well determined: leverage ``1 / 128``. The residual is the
+    Hadamard matrix's last column, so ``phi = 128 / 119``, and a held-out row at the means with
+    prior weight 10,000 has the Student-t predictive variance ``phi nu / (nu - 2) (1 / 10,000 + 1
+    / 128)``, ``nu = 119``: standard deviation 0.0930398. The replicates' ``totals / 10,000``
+    hold it to Monte Carlo accuracy (2,000 draws: about 1.6%; the explicit covariance's own
+    rounding is below 1%).
+
+    Mutation check: cutting the equilibrated block's eigenvalues below ``n eps`` of the largest,
+    round 1's rule, gives 0.0102.
+    """
+    h = linalg.hadamard(128).astype(float)
+    columns = np.column_stack([0.75 + 1e-7 * h[:, 1], h[:, 2:9] @ (np.eye(7) - 1.0 / 8.0)])
+    names = [f"x{j}" for j in range(8)]
+    X = pd.DataFrame(columns, columns=names)
+    model = SuperGLM(
+        family="gaussian", features={name: Numeric() for name in names}, selection_penalty=0.0
+    )
+    model.fit(X, 2.0 + h[:, 1] + h[:, -1])
+    held = pd.DataFrame([[0.75] + [0.0] * 7], columns=names)
+    rows = checks.glm_residual_rows(model, held, [2.0], sample_weight=[1e4])
+    replicates = checks.glm_null_replicates(model, held, rows, n_draws=2_000, seed=33)
+    reference = math.sqrt(128.0 / 117.0 * (1e-4 + 1.0 / 128.0))
+    spread = np.std(replicates.totals[:, 0] / 1e4, ddof=1)
+    assert spread == pytest.approx(reference, rel=0.06, abs=0)
+
+
+@pytest.mark.parametrize(("penalty", "unit"), [(1e-6, 1e8), (1e-9, 1e10)])
+def test_structured_draws_hold_each_predictions_variance(penalty, unit):
+    """A 300-level random effect barely penalised (``1e-6`` and ``1e-9`` against prior weights
+    ``1e8`` and ``1e10``): the intercept's variance is ``1e12`` to ``1e17`` times a level's
+    prediction's, the group mean's ``phi / (5 w)``. Three held-out rows of weight ``100 w`` have
+    the predictive variance ``nu / (nu - 2) s^2 (1 / 100 + 1 / 5)`` in units of ``y``, ``nu =
+    1,200`` and ``s^2`` the within-level mean square (NumPy here); the replicates' totals hold
+    its standard deviation to Monte Carlo accuracy (2,000 draws: about 1.6%).
+
+    Mutation checks: without reorthogonalisation the first gives 0.64, 38% over; without the
+    restart below the locked directions' scale the second is over by a factor of about 13.
+    """
+    g = np.tile(np.arange(300), 5)
+    y = np.random.default_rng(42).normal(size=1_500)
+    X = pd.DataFrame({"g": g.astype(str)})
+    effect = superglm.RandomEffect(lambda_policy=superglm.LambdaPolicy.fixed(penalty))
+    model = SuperGLM(family="gaussian", features={"g": effect}, selection_penalty=0.0)
+    model.fit_reml(X, y, sample_weight=np.full(1_500, unit))
+    held = X.iloc[:3]
+    rows = checks.glm_residual_rows(model, held, y[:3], sample_weight=np.full(3, 100.0 * unit))
+    replicates = checks.glm_null_replicates(model, held, rows, n_draws=2_000, seed=33)
+    within = np.sum((y - (np.bincount(g, y) / 5.0)[g]) ** 2) / 1_200.0
+    reference = math.sqrt(1_200.0 / 1_198.0 * within * (1.0 / 100.0 + 1.0 / 5.0))
+    spread = np.std(replicates.totals / (100.0 * unit), axis=0, ddof=1)
+    np.testing.assert_allclose(spread, reference, rtol=0.06, atol=0)
+
+
+def test_structured_draws_resolve_directions_far_below_the_largest():
+    """``C^{1/2} z`` from the products of a diagonal ``C``, exact to each entry's rounding as a
+    solve with the fit's precision is in the directions the data determine: three eigenvalues
+    near 1 and 57 between ``1e-12`` and ``3e-12``. Every draw matches ``sqrt(lambda) z`` to
+    ``1e-8`` of ``|z|`` in ``C``'s inverse metric, where each direction's error is read against
+    its own standard deviation (the run stops at ``1e-10``).
+
+    Mutation checks: judging the run's scale by each step's own product leaves the small
+    directions to the large products' rounding, ``8.5e-5``; 609a06652's Lanczos gives
+    ``1.3e-5``.
+    """
+    values = np.r_[1.0, 0.7, 0.3, 1e-12 * np.linspace(1.0, 3.0, 57)]
+    z = np.random.default_rng(4).standard_normal((60, 16))
+    draws = checks._lanczos_root(lambda columns: values[:, None] * columns, z)
+    exact = np.sqrt(values)[:, None] * z
+    error = np.linalg.norm((draws - exact) / np.sqrt(values)[:, None], axis=0)
+    assert np.all(error <= 1e-8 * np.linalg.norm(z, axis=0)), error
+
+
+def test_a_fractional_weight_leaves_other_rows_frequency_totals_alone():
+    """Under frequency weights a row of weight 10 is ten copies whatever the other rows'
+    weights: beside a row of weight 0.5, its replicate total at prediction 1 (plug-in
+    replicates) is Poisson(10), mean and variance 10 to Monte Carlo accuracy (2,000 draws:
+    standard errors 0.07 and 0.32). The fractional row's total is 0.5 times one response.
+
+    Mutation check: reading every total as ``w`` times one response once any weight is
+    fractional, round 1's rule, gives variance 95.
+    """
+    X = pd.DataFrame({"x": np.tile([-1.0, 1.0], 10)})
+    y = np.tile([0.0, 1.0, 2.0, 1.0], 5)
+    model = _unpenalised("poisson", X, y, weight_semantics="frequency")
+    rows = checks.glm_residual_rows(model, X.iloc[:2], y[:2], sample_weight=[10.0, 0.5])
+    replicates = checks.glm_null_replicates(
+        model, X.iloc[:2], rows, n_draws=2_000, seed=42, parameter_uncertainty=False
+    )
+    first, second = replicates.totals.T
+    assert first.mean() == pytest.approx(10.0, abs=0.3)
+    assert first.var(ddof=1) == pytest.approx(10.0, abs=1.5)
+    np.testing.assert_array_equal(np.mod(second, 0.5), 0.0)
+
+
+@pytest.mark.parametrize("response", [math.nan, -0.5, -1.0])
+def test_poisson_tables_refuse_responses_that_are_not_counts(response):
+    """A Poisson response must be finite and at least 0 on every row of positive weight;
+    actual over expected refuses one that is not before it chooses its interval, with one
+    message whatever the value.
+
+    Mutation check: without the check NaN gives ``flagged=False``, -0.5 a ratio of -0.5, and
+    -1 Garwood's own message.
+    """
+    model, X = _counting_model()
+    with pytest.raises(ValueError, match="Poisson response must be a finite number at least 0"):
+        checks.actual_expected_table(model, X.iloc[:1], [response])
+
+
+def test_actual_over_expected_does_not_depend_on_the_weights_unit():
+    """Codex's Gaussian fit and check at common weights 1, ``1e200`` and ``1e-200``: each
+    group's roots are scaled by a power of two at its largest before they are squared, so the
+    interval, the statistic and the flag agree, and ``y + 2`` is flagged at every unit.
+
+    Mutation check: squaring the unscaled roots gives ``[-inf, inf]`` and no flag at ``1e200``,
+    and an interval of width 0 at ``1e-200``.
+    """
+    X = pd.DataFrame({"x": np.tile([-1.0, 1.0], 20)})
+    y = 2.0 + X["x"].to_numpy() + np.tile([-1.0, -1.0, 1.0, 1.0], 10)
+    tables = []
+    for unit in (1.0, 1e200, 1e-200):
+        w = np.full(40, unit)
+        model = _unpenalised("gaussian", X, y, sample_weight=w)
+        tables.append(checks.actual_expected_table(model, X, y + 2.0, sample_weight=w))
+    assert [table.flagged for table in tables] == [True, True, True]
+    for name in ("lower", "upper"):
+        values = np.array([getattr(table, name) for table in tables])
+        np.testing.assert_allclose(values, np.broadcast_to(values[0], values.shape), rtol=64 * U)
+    # Each refit rounds at its own unit, and the log level ``log 2 Phi(-|z|)`` at ``|z| = 8.94``
+    # carries that rounding times about ``z^2 = 80``.
+    logs = [table.log_statistic for table in tables]
+    np.testing.assert_allclose(logs, logs[0], rtol=4096 * U)
