@@ -32,6 +32,7 @@ _MAX_FLOAT = np.finfo(_FLOAT).max
 _LOG_MIN_FLOAT = math.log(_MIN_FLOAT)
 _LOG_MAX_FLOAT = math.log(_MAX_FLOAT)
 _LOG_TWO = math.log(2.0)
+_LOG_TINY = math.log(np.finfo(_FLOAT).tiny)
 _EULER = float(np.euler_gamma)
 _INITIAL_RHO_RTOL = math.sqrt(_EPS)
 _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
@@ -422,6 +423,22 @@ def gamma_shape_plus_one_log_increment(
                 - positive_shape * deviance
             )
     return readonly(result)
+
+
+def small_gamma_log_inverse(
+    shape: NDArray[np.float64], log_p: NDArray[np.float64]
+) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+    """The rows whose root ``g`` of ``P(shape, g) = p`` lies below the smallest normal float64,
+    and ``log g`` on them.
+
+    There the incomplete gamma inverse keeps too few bits, or is 0, while
+    ``P(k, g) = g^k/Gamma(k + 1) (1 - k g/(k + 1) + ...)`` is its leading term to a relative
+    ``g``, so ``log g = (log p + log Gamma(k + 1))/k``.  That value lies below the log of the
+    smallest normal exactly when the root does.
+    """
+    log_root = (log_p + special.gammaln(shape + 1.0)) / shape
+    small = log_root < _LOG_TINY
+    return small, log_root[small]
 
 
 def gamma_expected_shortfall(

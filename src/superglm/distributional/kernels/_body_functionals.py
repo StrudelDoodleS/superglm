@@ -35,11 +35,8 @@ from superglm.distributional.kernels._common import one_plus_product
 from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._severity_primitives import logratio
-from superglm.distributional.kernels.generalized_gamma import (
-    series_l1,
-    small_gamma_log_inverse,
-    standard_quantile,
-)
+from superglm.distributional.kernels.gamma import small_gamma_log_inverse
+from superglm.distributional.kernels.generalized_gamma import series_l1, standard_quantile
 
 # ``log P(lower < Y <= upper)`` per row of a parameter matrix.
 type Window = Callable[[NDArray, NDArray, NDArray], NDArray]

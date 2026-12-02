@@ -52,6 +52,7 @@ from superglm.distributional.kernels._response_tails import (
     log_window_jets,
     quadrature_window_jets,
 )
+from superglm.distributional.kernels.gamma import small_gamma_log_inverse
 from superglm.distributional.kernels.generalized_gamma import (
     LARGE_GAMMA_SHAPE,
     location_rows,
@@ -61,7 +62,6 @@ from superglm.distributional.kernels.generalized_gamma import (
     mean_exists,
     mean_location_map,
     series_e1,
-    small_gamma_log_inverse,
 )
 
 _HALF_LOG_TWO_PI = 0.5 * np.log(2.0 * np.pi)

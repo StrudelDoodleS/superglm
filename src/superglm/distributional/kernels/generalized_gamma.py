@@ -50,7 +50,10 @@ from superglm.distributional.kernels._generalized_gamma_numba import (
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._gg_uniform_tail import Q_MAX as _UNIFORM_SHAPE
 from superglm.distributional.kernels._gg_uniform_tail import W_MAX as _UNIFORM_REACH
-from superglm.distributional.kernels.gamma import gamma_shape_plus_one_log_increment
+from superglm.distributional.kernels.gamma import (
+    gamma_shape_plus_one_log_increment,
+    small_gamma_log_inverse,
+)
 from superglm.distributional.kernels.log_normal import log_normal_tail_log_factors
 
 Parametrisation = Literal["mean", "location"]
@@ -67,7 +70,6 @@ _QUANTILE_NEWTON_STEPS = 40
 _QUANTILE_NEWTON_STEP_RTOL = 2.0**-40
 _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
 _SHIFT_INCREMENT_RTOL = 16.0 * _EPS
-_LOG_TINY = math.log(np.finfo(_FLOAT).tiny)
 
 
 class GeneralizedGammaDomainError(ValueError):
@@ -1827,22 +1829,6 @@ def standard_quantile(p: NDArray[np.float64], shape: NDArray[np.float64]) -> NDA
     return w
 
 
-def small_gamma_log_inverse(
-    shape: NDArray[np.float64], log_p: NDArray[np.float64]
-) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
-    """The rows whose root ``g`` of ``P(shape, g) = p`` lies below the smallest normal float64,
-    and ``log g`` on them.
-
-    There the incomplete gamma inverse keeps too few bits, or is 0, while
-    ``P(k, g) = g^k/Gamma(k + 1) (1 - k g/(k + 1) + ...)`` is its leading term to a relative
-    ``g``, so ``log g = (log p + log Gamma(k + 1))/k``.  That value lies below the log of the
-    smallest normal exactly when the root does.
-    """
-    log_root = (log_p + special.gammaln(shape + 1.0)) / shape
-    small = log_root < _LOG_TINY
-    return small, log_root[small]
-
-
 def generalized_gamma_expected_shortfall(
     p: NDArray, mu: NDArray, sigma: NDArray, shape: NDArray
 ) -> NDArray[np.float64]:
@@ -2292,7 +2278,6 @@ __all__ = [
     "series_t3",
     "series_t3_d1",
     "series_u2",
-    "small_gamma_log_inverse",
     "standard_quantile",
     "stirling_remainder",
     "stirling_remainder_d1",
