@@ -1736,11 +1736,13 @@ def optimize_direct_reml(
         # QP declines, the step as it is goes only that fraction of the way
         # (``wall_step_length``).
         wall_projected = False
-        if wall is not None and wall_crossed(wall, delta):
-            # the step as the box clips a trial, held part too: each trial is
-            # then rho plus a fraction of it, inside the box, which the clip
-            # leaves as it is, so the wall the step keeps is the one it meets
-            delta = np.clip(rho_clipped + delta, log_lo, log_hi) - rho_clipped
+        # the step as the box clips a trial, held part too: each trial is then
+        # rho plus a fraction of it, inside the box, which the clip leaves as
+        # it is, so the wall the step keeps is the one it meets
+        if wall is not None and wall_crossed(
+            wall, boxed := np.clip(rho_clipped + delta, log_lo, log_hi) - rho_clipped
+        ):
+            delta = boxed
             projected = None
             if newton_idx.size:
                 held_part = delta.copy()
