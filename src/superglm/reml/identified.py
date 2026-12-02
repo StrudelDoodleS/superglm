@@ -445,9 +445,9 @@ def dense_near_cut_slopes(
     generators is ``w`` it moves the curvature by at most ``gamma ||w||_1^2``, which the
     border's cut ``tau`` bounds over every direction. The kept directions within
     ``certification_band`` of it, which a structured fit may drop, name together each
-    coefficient they carry half the variance of, else the largest share: the proportions of
-    competing near-dependencies combine (Belsley, Kuh & Welsch 1980, ch. 3), the share of
-    their eigenspace whatever its basis.
+    coefficient they carry half the variance of, else the largest share (``named_by_share``):
+    the proportions of competing near-dependencies combine (Belsley, Kuh & Welsch 1980,
+    ch. 3), the share of their eigenspace whatever its basis.
 
     ``dense`` is ``dense_hessian`` of the fit, ``H_c`` first; ``inverse`` and ``hessian_rank``
     are the fit's. The ``identified`` part's excluded slopes are exact nulls, as on a
@@ -458,6 +458,7 @@ def dense_near_cut_slopes(
     curvature from below: a fit it clears is read no further, else by one symmetric
     eigendecomposition, kept nowhere.
     """
+    from superglm.solvers._structured.border import named_by_share
     from superglm.solvers._structured.moments import leaf_rounding
     from superglm.solvers.rank import SHARED_RANK_POLICY
 
@@ -489,8 +490,8 @@ def dense_near_cut_slopes(
     total = np.sum(contribution, axis=1)
     carried = np.sum(contribution[:, near], axis=1)
     share = np.divide(carried, total, out=np.zeros_like(total), where=total > 0.0)
-    bar = min(0.5, float(np.max(share)))
-    return tuple(int(active[j]) for j in np.flatnonzero(share >= bar))
+    (named,) = named_by_share((share,), (share,))
+    return tuple(int(active[j]) for j in np.flatnonzero(named))
 
 
 @dataclasses.dataclass(frozen=True)
