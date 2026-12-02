@@ -16,6 +16,10 @@ MLflow, files, logs or a governance system. After a
 {py:meth}`~superglm.SuperGLM.ncv_heldout` and
 {py:meth}`~superglm.SuperGLM.ncv_heldout_groups` return the held-out
 predictions per scored row and summed per group.
+{py:meth}`~superglm.SuperGLM.compare` scores this fitted model row by row
+against another fitted model or array of predictions via
+{py:func}`~superglm.compare`, with paired or clustered standard errors,
+optional mean Murphy diagrams and a Tweedie power sweep.
 
 ```{eval-rst}
 .. autosummary::
@@ -31,4 +35,5 @@ predictions per scored row and summed per group.
    ~superglm.SuperGLM.ncv_heldout
    ~superglm.SuperGLM.ncv_heldout_groups
    ~superglm.SuperGLM.training_telemetry
+   ~superglm.SuperGLM.compare
 ```

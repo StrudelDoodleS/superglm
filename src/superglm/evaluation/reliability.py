@@ -334,7 +334,7 @@ def mean_reliability(
     Parameters
     ----------
     model : SuperGLM, SuperLSS, Splice, Forecast or array-like
-        A fitted model, a :class:`~superglm.evaluation.Forecast`, or an array of predicted
+        A fitted model, a :class:`~superglm.Forecast`, or an array of predicted
         means (pass ``X=None``).
     X : DataFrame, optional
         The rows to predict; not used with a Forecast or an array.

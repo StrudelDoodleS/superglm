@@ -22,6 +22,9 @@ fit-a-dirichlet-distributional-model
 specify-distributional-offsets
 fit-a-lomax-distributional-model
 check-a-distributional-fit
+read-reliability-diagram
+read-murphy-diagram
+compare-an-old-model-with-new-data
 read-exceedance-reliability
 read-threshold-stability
 read-return-levels

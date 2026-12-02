@@ -45,8 +45,8 @@ _UNIFORM_MARGIN = 1.0e-12
 class Forecast:
     """Predicted means, outcomes and weights of the rows a mean check reads.
 
-    Build one with :meth:`from_model` or :meth:`from_arrays`; every function in
-    :mod:`superglm.evaluation` also builds one itself from a model or arrays.
+    Build one with :meth:`from_model` or :meth:`from_arrays`; :func:`~superglm.mean_reliability`
+    and :func:`~superglm.compare` also build one themselves from a model or arrays.
 
     Attributes
     ----------

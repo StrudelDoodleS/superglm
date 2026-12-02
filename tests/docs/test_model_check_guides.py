@@ -6,14 +6,16 @@ names the far tail as a blind spot of overall scores, documents drift without
 refitting or calling ``SuperGLM``-only ``clone_unfitted()`` on ``SuperLSS``,
 and links to the guides.
 
-Row 31: Each of the five ``docs/how-to/read-*.md`` guides carries a real chart
+Row 31: Each of the seven ``docs/how-to/read-*.md`` guides carries a real chart
 from ``docs/images/model-checks/`` with numbered notes rendered unconditionally
 as ordinary HTML in ``<ol class="sg-marked__notes">``, ring geometry in a
 ``{raw} html`` JSON block, light- and dark-theme ring styles in
 ``docs/_static/custom.css``, progressive enhancement in
 ``docs/_static/marked-chart.js``, six shapes, say-it lines, a Deeper section,
 and every ring coordinate and quoted empirical number grounded in
-``docs/scripts/model_checks_figures.py``'s recorded output.
+``docs/scripts/model_checks_figures.py`` or ``docs/scripts/model_checks_mean_figures.py``'s
+recorded output. ``docs/how-to/compare-an-old-model-with-new-data.md`` carries the
+two-step drift and feature recipe grounded in the Stage 2 script output.
 """
 
 from __future__ import annotations
@@ -38,27 +40,32 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 IMAGES = DOCS / "images" / "model-checks"
 STAGE1_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage1_output.txt"
+STAGE2_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage2_output.txt"
 EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
 FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
+STAGE2_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_mean_figures.py"
 
-HOW_TO_PAGES = (
+STAGE1_HOW_TO_PAGES = (
     "read-exceedance-reliability.md",
     "read-threshold-stability.md",
     "read-return-levels.md",
     "read-centile-fan.md",
     "read-posterior-curves.md",
 )
+STAGE2_HOW_TO_PAGES = (
+    "read-reliability-diagram.md",
+    "read-murphy-diagram.md",
+)
+HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES
+TWO_STEP_PAGE = "compare-an-old-model-with-new-data.md"
+ALL_GUIDE_PAGES = (*HOW_TO_PAGES, TWO_STEP_PAGE)
 VALID_RING_KINDS = frozenset({"problem", "fine", "note", "ignore"})
 FORBIDDEN_WORDS = re.compile(r"\b(price|priced|prices|pricing|charged)\b", re.IGNORECASE)
 UNBUILT_NAMES = (
-    "mean_reliability",
     "crps_by_threshold",
     "score_ladder",
     "gg_map",
     "SplitSplice",
-    "compare-an-old-model-with-new-data",
-    "superglm.compare",
-    "SuperGLM.compare",
     "unfitted_clone",
 )
 SIX_QUESTIONS = (
@@ -87,34 +94,35 @@ def _png_size(path: Path) -> tuple[int, int]:
     return int(width), int(height)
 
 
-def _parse_stage1_geometry() -> dict[str, tuple[int, int, dict[int, dict]]]:
-    text = STAGE1_OUTPUT.read_text(encoding="utf-8")
-    current: str | None = None
+def _parse_fixture_geometry(*paths: Path) -> dict[str, tuple[int, int, dict[int, dict]]]:
     figs: dict[str, tuple[int, int, dict[int, dict]]] = {}
-    for line in text.splitlines():
-        m = re.match(r"^figure (\S+): size=(\d+)x(\d+)$", line)
-        if m:
-            current = m.group(1)
-            figs[current] = (int(m.group(2)), int(m.group(3)), {})
-            continue
-        r = re.match(
-            r"^\s+ring (\d+) \((\w+)\): cx=(-?\d+) cy=(-?\d+) rx=(-?\d+) ry=(-?\d+) "
-            r"r=(-?\d+) bx=(-?\d+) by=(-?\d+)$",
-            line,
-        )
-        if r and current is not None:
-            rid = int(r.group(1))
-            figs[current][2][rid] = {
-                "id": rid,
-                "kind": r.group(2),
-                "cx": int(r.group(3)),
-                "cy": int(r.group(4)),
-                "rx": int(r.group(5)),
-                "ry": int(r.group(6)),
-                "r": int(r.group(7)),
-                "bx": int(r.group(8)),
-                "by": int(r.group(9)),
-            }
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        current: str | None = None
+        for line in text.splitlines():
+            m = re.match(r"^figure (\S+): size=(\d+)x(\d+)$", line)
+            if m:
+                current = m.group(1)
+                figs[current] = (int(m.group(2)), int(m.group(3)), {})
+                continue
+            r = re.match(
+                r"^\s+ring (\d+) \((\w+)\): cx=(-?\d+) cy=(-?\d+) rx=(-?\d+) ry=(-?\d+) "
+                r"r=(-?\d+) bx=(-?\d+) by=(-?\d+)$",
+                line,
+            )
+            if r and current is not None:
+                rid = int(r.group(1))
+                figs[current][2][rid] = {
+                    "id": rid,
+                    "kind": r.group(2),
+                    "cx": int(r.group(3)),
+                    "cy": int(r.group(4)),
+                    "rx": int(r.group(5)),
+                    "ry": int(r.group(6)),
+                    "r": int(r.group(7)),
+                    "bx": int(r.group(8)),
+                    "by": int(r.group(9)),
+                }
     return figs
 
 
@@ -329,10 +337,16 @@ def test_explanation_page_maps_six_questions_and_excludes_unbuilt_charts() -> No
     for question in SIX_QUESTIONS:
         assert question in text, f"missing SCOPE §3.6 question: {question!r}"
 
-    # Far tail named as blind spot of overall scores with tail charts linked
+    # Far tail named as blind spot of overall scores with all built guides linked
     assert "far tail" in text.lower()
-    for guide in HOW_TO_PAGES:
+    for guide in ALL_GUIDE_PAGES:
         assert f"../how-to/{guide}" in text, f"explanation page does not link {guide}"
+    for built_name in (
+        "superglm.mean_reliability",
+        "superglm.compare",
+        "SuperGLM.compare",
+    ):
+        assert built_name in text, f"explanation page missing built Stage 2 API {built_name!r}"
 
     # Unbuilt charts and private helpers must stay absent
     for name in UNBUILT_NAMES:
@@ -345,9 +359,10 @@ def test_explanation_page_maps_six_questions_and_excludes_unbuilt_charts() -> No
 
 
 def test_drift_recipe_scores_fitted_models_without_refitting() -> None:
-    """Section 6 scores already-fitted models directly rather than refitting via cross_validate."""
+    """Section 6 scores already-fitted models directly via superglm.compare without refitting."""
     from sklearn.model_selection import KFold
 
+    import superglm as sg
     from superglm import SuperGLM, cross_validate
 
     text = EXPLANATION_PAGE.read_text(encoding="utf-8")
@@ -363,19 +378,20 @@ def test_drift_recipe_scores_fitted_models_without_refitting() -> None:
     # Neither the summary table row nor section 6 recommends cross_validate for drift
     assert "cross_validate" not in row6, "row 6 must not recommend cross_validate for drift"
     assert "cross_validate" not in section6, "section 6 must not recommend cross_validate for drift"
-    assert "SuperLSS.compare" in row6
+    assert "superglm.compare" in row6
+    assert f"../how-to/{TWO_STEP_PAGE}" in row6
     for required in (
-        "predict",
-        "deviance_unit",
-        "paired",
-        "standard error",
-        "refit.compare(deployed",
+        "superglm.compare(refit, deployed",
+        "superglm.compare(extended, refit",
+        "superglm.mean_reliability",
+        "clusters=",
+        f"../how-to/{TWO_STEP_PAGE}",
     ):
         assert required in section6, f"section 6 missing drift scoring element {required!r}"
 
     # Reviewer's reproduction: intercept-only Poisson deployed on y=1 vs refit on y=5.
     # cross_validate clones and refits both on the new data, erasing the drift;
-    # scoring the fitted predictions directly with distribution_.deviance_unit measures it.
+    # sg.compare scores the fitted models as they stand and measures the drift directly.
     n = 60
     X_new = pd.DataFrame({"x": np.zeros(n)})
     y_old = np.ones(n)
@@ -390,26 +406,16 @@ def test_drift_recipe_scores_fitted_models_without_refitting() -> None:
         cv_ref.mean_scores["deviance"], rel=1e-12, abs=0
     )
 
-    mu_dep = deployed.predict(X_new)
-    mu_ref = refit.predict(X_new)
-    assert np.allclose(mu_dep, 1.0)
-    assert np.allclose(mu_ref, 5.0)
-
-    d_dep = deployed.distribution_.deviance_unit(y_new, mu_dep)
-    d_ref = refit.distribution_.deviance_unit(y_new, mu_ref)
-    paired_diff = d_ref - d_dep
+    comp = sg.compare(refit, deployed, X_new, y_new)
     expected_diff = -2.0 * (5.0 * np.log(5.0) - 4.0)
-    assert float(paired_diff.mean()) == pytest.approx(expected_diff, rel=1e-12, abs=0)
+    assert comp.overall["mean_diff"] == pytest.approx(expected_diff, rel=1e-12, abs=0)
 
     # Also verify non-trivial paired SE on a noisy shifted holdout sample
     rng = np.random.default_rng(7)
     y_hold = rng.poisson(5.0, size=200).astype(np.float64)
     X_hold = pd.DataFrame({"x": np.zeros(200)})
-    d_hold = refit.distribution_.deviance_unit(
-        y_hold, refit.predict(X_hold)
-    ) - deployed.distribution_.deviance_unit(y_hold, deployed.predict(X_hold))
-    se_hold = float(d_hold.std(ddof=1) / np.sqrt(len(d_hold)))
-    assert se_hold > 0.0 and float(d_hold.mean()) / se_hold < -10.0
+    comp_hold = sg.compare(refit, deployed, X_hold, y_hold)
+    assert comp_hold.overall["se"] > 0.0 and comp_hold.overall["t"] < -10.0
 
 
 def test_drift_recipe_rebuilds_superlss_without_clone_unfitted() -> None:
@@ -456,7 +462,7 @@ def test_existing_guides_link_to_new_chart_pages() -> None:
 
     expected_targets = [
         "../explanation/which-chart-answers-which-question.md",
-        *HOW_TO_PAGES,
+        *ALL_GUIDE_PAGES,
     ]
     for target in expected_targets:
         assert target in section5, f"check-a-distributional-fit.md §5 missing link to {target}"
@@ -464,7 +470,7 @@ def test_existing_guides_link_to_new_chart_pages() -> None:
 
 
 # -----------------------------------------------------------------------------
-# Row 31: Five how-to guides, marked-chart component, theme CSS, figure numbers
+# Row 31: Seven how-to guides, marked-chart component, theme CSS, figure numbers
 # -----------------------------------------------------------------------------
 
 
@@ -540,8 +546,8 @@ def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
 
     rings = payload["rings"]
     assert len(rings) >= 4
-    expected_figs = _parse_stage1_geometry()
-    assert img_name in expected_figs, f"{img_name} missing from stage-1 figure script output"
+    expected_figs = _parse_fixture_geometry(STAGE1_OUTPUT, STAGE2_OUTPUT)
+    assert img_name in expected_figs, f"{img_name} missing from recorded figure script output"
     exp_w, exp_h, exp_rings = expected_figs[img_name]
     assert (png_w, png_h) == (exp_w, exp_h)
     assert len(rings) == len(exp_rings)
@@ -688,13 +694,103 @@ _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
         "-2,034",
         "+413",
     ),
+    "read-reliability-diagram.md": (
+        "542,406",
+        "135,601",
+        "5,303",
+        "71,826.5",
+        "49",
+        "0.458290",
+        "0.000945",
+        "0.024109",
+        "0.481454",
+        "0.001228",
+        "0.835",
+        "0.0481",
+        "1.7588",
+        "0.0105",
+        "0.0215",
+        "189",
+        "113.2",
+        "2.18",
+        "0.0000",
+        "0.0397",
+        "1.1165",
+        "2.0000",
+        "0.2139",
+        "5.6965",
+        "1.0",
+        "2.0",
+        "37",
+        "0.000933",
+        "0.000974",
+        "0.009516",
+        "0.0178",
+    ),
+    "read-murphy-diagram.md": (
+        "135,601",
+        "71,826.5",
+        "-0.014580",
+        "0.001009",
+        "-14.46",
+        "61",
+        "3.148",
+        "50",
+        "0.0410",
+        "0.2829",
+        "0.0265",
+        "0.0394",
+        "0.0801",
+        "0.007080",
+        "0.000582",
+        "0.005247",
+        "0.008913",
+        "-0.001584",
+        "-10.00",
+        "-0.018431",
+        "-0.128681",
+        "-14.70",
+        "-15.21",
+        "130590",
+    ),
 }
+
+_TWO_STEP_QUOTED_NUMBERS: tuple[str, ...] = (
+    "120,000",
+    "-0.004416",
+    "0.000571",
+    "-7.74",
+    "-0.000890",
+    "0.000269",
+    "-3.31",
+    "-0.005305",
+    "0.000641",
+    "-8.28",
+    "41",
+    "17",
+    "0.003290",
+    "0.000891",
+    "0.013251",
+    "36",
+    "0.001471",
+    "0.001094",
+    "0.015848",
+    "38",
+    "0.001194",
+    "0.001129",
+    "0.016462",
+)
+
+
+def _fixture_for(filename: str) -> Path:
+    return STAGE2_OUTPUT if filename in STAGE2_HOW_TO_PAGES else STAGE1_OUTPUT
 
 
 @pytest.mark.parametrize("filename", HOW_TO_PAGES)
 def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> None:
     page_text = (DOCS / "how-to" / filename).read_text(encoding="utf-8")
-    script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    fixture_path = _fixture_for(filename)
+    script_out = fixture_path.read_text(encoding="utf-8")
     parsed = _parse_page(DOCS / "how-to" / filename)
 
     # Every pinned empirical token is present in both the page and the script output.
@@ -708,6 +804,7 @@ def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> N
         "95%",
         "90%",
         "50%",
+        "1.96",
         "10,000",
         "20,000",
         "40,000",
@@ -722,7 +819,7 @@ def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> N
             continue
         assert tok in script_out, (
             f"{filename} note text quotes {tok!r}, which does not appear in "
-            f"{STAGE1_OUTPUT.relative_to(ROOT)}"
+            f"{fixture_path.relative_to(ROOT)}"
         )
 
 
@@ -847,13 +944,217 @@ def test_posterior_curves_judges_flatness_by_within_draw_contrasts() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [EXPLANATION_PAGE, *(DOCS / "how-to" / name for name in HOW_TO_PAGES)],
+    [EXPLANATION_PAGE, *(DOCS / "how-to" / name for name in ALL_GUIDE_PAGES)],
     ids=lambda p: str(p.relative_to(DOCS)),
 )
 def test_word_rules_never_say_price_or_charged(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     matches = FORBIDDEN_WORDS.findall(text)
     assert matches == [], f"{path.relative_to(DOCS)} uses forbidden words: {matches}"
+
+
+def test_reliability_diagram_covers_amendments_and_quotes_both_models() -> None:
+    """Mean reliability guide covers SCOPE §7 amendments 1 and 3, with no red ring on a calm fit."""
+    page = DOCS / "how-to" / "read-reliability-diagram.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    parsed = _parse_page(page)
+
+    # Amendment 1: calibrated is not the same as good, linked to Murphy / sg.compare
+    assert "calibrated is not the same as good" in low
+    assert "read-murphy-diagram.md" in text
+    assert "0.024109" in text and "0.009516" in text
+    assert "0.0481" in text and "0.0178" in text
+
+    # Amendment 3: add "whole staircase above or below the diagonal", drop "one long flat step"
+    shape_titles = [str(s["title"]).lower() for s in parsed.shapes]
+    assert any("whole staircase above or below the diagonal" in t for t in shape_titles)
+    assert all("one long flat step" not in t for t in shape_titles)
+    assert any("zero strip" in t for t in shape_titles)
+
+    # Red marks only a real model problem; this freMTPL2 fit has 0 of 49 steps outside
+    assert all(note["kind"] != "problem" for note in parsed.note_items)
+
+
+def test_murphy_diagram_covers_sup_t_amendments_and_power_sweep() -> None:
+    """Murphy guide covers sup-t band and SCOPE §7 amendments 4, 5, 8, 12 and 13."""
+    page = DOCS / "how-to" / "read-murphy-diagram.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    parsed = _parse_page(page)
+
+    # Sup-t simultaneous band & amendment 12 (61 cut-offs for counts)
+    assert "sup-t" in low and "3.148" in text and "61" in text
+    assert "50" in text
+
+    # Amendment 5: band touching zero is not "no difference" when overall t is large
+    assert "not" in low and "no difference" in low
+    shape_text = " ".join(f"{s['title']} {s['body']} {s['action']}".lower() for s in parsed.shapes)
+    assert "no difference" in shape_text and "below zero in one range" in shape_text
+
+    # Amendment 8: power sweep stops on undefined Gamma and flags heavy-tailed scores
+    assert "power_sweep" in text
+    assert "130590" in text and "heavy-tailed" in low
+
+    # Amendment 13: cost on these data, not a verdict, with three readings and by=
+    assert "cost on these data, not a verdict" in low
+    assert "within luck" in low
+    assert "where you edited" in low
+    assert "where you did not edit" in low
+    assert "refit_undo" in text
+    assert "by=" in text
+
+    # No red 'problem' ring on a Murphy comparison
+    assert all(note["kind"] != "problem" for note in parsed.note_items)
+
+
+def test_two_step_recipe_page_contract_and_grounded_numbers() -> None:
+    """Two-step recipe scores fitted models via sg.compare, scopes clone_unfitted, and grounds numbers."""
+    page = DOCS / "how-to" / TWO_STEP_PAGE
+    assert page.exists()
+    index = (DOCS / "how-to" / "index.md").read_text(encoding="utf-8")
+    assert TWO_STEP_PAGE.removesuffix(".md") in index
+
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    script_out = STAGE2_OUTPUT.read_text(encoding="utf-8")
+
+    assert "simulated" in low
+    assert "sg.compare(refitted, deployed" in text
+    assert "sg.compare(extended, refitted" in text
+    assert "sg.mean_reliability" in text
+    assert "clusters=" in text
+    assert "clone_unfitted()" in text and "SuperGLM" in text
+    assert "SuperLSS(family" in text or "SuperLSS(\n    family" in text
+    assert "unfitted_clone" not in text
+    for variant in ("FULL_ADAPTIVE", "REESTIMATE_LAMBDA", "FROZEN_REFIT"):
+        assert variant in text
+
+    # Must warn against refitting both models with cross_validate to measure drift
+    assert "do not refit both models" in low
+
+    parsed = _parse_page(page)
+    assert parsed.has_deeper
+    assert len(parsed.say_paragraphs) >= 3
+
+    for token in _TWO_STEP_QUOTED_NUMBERS:
+        assert token in text, f"{TWO_STEP_PAGE} no longer quotes {token!r}"
+        assert token in script_out, (
+            f"stage-2 script output missing {token!r} quoted by {TWO_STEP_PAGE}"
+        )
+
+    # Every relative Markdown link resolves to an existing document
+    for target in re.findall(r"\]\((?!https?://|#)([^)#]+)", text):
+        resolved = (page.parent / target).resolve()
+        assert resolved.exists(), f"broken relative link {target!r} on {TWO_STEP_PAGE}"
+
+
+def test_stage2_documented_mean_tools_execute_on_synthetic_data() -> None:
+    """Every Stage 2 public call documented in the three new guides executes on synthetic data."""
+    import superglm as sg
+    from superglm import Categorical, LogNormalLS, Numeric, SuperGLM, SuperLSS, s
+
+    rng = np.random.default_rng(29)
+    n = 400
+    age = rng.uniform(20.0, 75.0, n)
+    region = rng.choice(["A", "B", "C"], n)
+    exposure = rng.uniform(0.2, 1.0, n)
+    policy = np.arange(n) // 2  # repeated policy-years for cluster testing
+
+    def draw_period(shift: float, extra_slope: float) -> pd.DataFrame:
+        rate = np.exp(-2.2 + 0.02 * (age - 45.0) + shift + extra_slope * (age > 55.0))
+        claims = rng.poisson(rate * exposure).astype(float)
+        return pd.DataFrame(
+            {
+                "age": age,
+                "region": region,
+                "exposure": exposure,
+                "claims": claims,
+                "policy": policy,
+                "extra": (age > 55.0).astype(float),
+            }
+        )
+
+    old_df = draw_period(0.0, 0.0)
+    new_train = draw_period(0.25, 0.45)
+    held = draw_period(0.25, 0.45)
+
+    # 1. Rate model vs offset+exposure count model via sg.mean_reliability
+    y_old_rate = old_df["claims"].to_numpy() / old_df["exposure"].to_numpy()
+    e_old = old_df["exposure"].to_numpy()
+    y_held_rate = held["claims"].to_numpy() / held["exposure"].to_numpy()
+    e_held = held["exposure"].to_numpy()
+
+    base_features = {"age": Numeric(), "region": Categorical()}
+    deployed = SuperGLM(family="poisson", features=base_features).fit(
+        old_df, y_old_rate, sample_weight=e_old
+    )
+    count_deployed = SuperGLM(family="poisson", features=base_features).fit(
+        old_df, old_df["claims"].to_numpy(), offset=np.log(e_old)
+    )
+    rel_rate = sg.mean_reliability(deployed, held, y_held_rate, sample_weight=e_held, n_redraws=19)
+    rel_count = sg.mean_reliability(
+        count_deployed,
+        held,
+        held["claims"].to_numpy(),
+        offset=np.log(e_held),
+        exposure=e_held,
+        n_redraws=19,
+    )
+    assert rel_rate.mcb == pytest.approx(rel_count.mcb, rel=1e-5, abs=0)
+    assert rel_rate.dsc == pytest.approx(rel_count.dsc, rel=1e-5, abs=0)
+
+    # 2. Two-step SuperGLM recipe + Murphy diagram + SuperGLM.compare + refit_undo
+    refitted = deployed.clone_unfitted().fit(
+        new_train,
+        new_train["claims"].to_numpy() / new_train["exposure"].to_numpy(),
+        sample_weight=new_train["exposure"].to_numpy(),
+    )
+    extended = SuperGLM(family="poisson", features={**base_features, "extra": Numeric()}).fit(
+        new_train,
+        new_train["claims"].to_numpy() / new_train["exposure"].to_numpy(),
+        sample_weight=new_train["exposure"].to_numpy(),
+    )
+    drift = sg.compare(
+        refitted, deployed, held, y_held_rate, sample_weight=e_held, clusters="policy"
+    )
+    feat = extended.compare(
+        refitted,
+        held,
+        y_held_rate,
+        sample_weight=e_held,
+        by="region",
+        clusters="policy",
+        murphy="mean",
+    )
+    assert drift.clusters is not None and drift.clusters["groups"] == n // 2
+    assert feat.murphy is not None and feat.murphy.sup_t is not None
+    assert feat.power_sweep is not None and len(feat.power_sweep) == 12
+    assert feat.by_segment is not None and len(feat.by_segment) == 3
+
+    undo = sg.refit_undo(
+        deployed.predict(held),
+        deployed.predict(held) * np.where(held["extra"].to_numpy() > 0.5, 1.2, 1.0),
+        refitted.predict(held),
+        sample_weight=e_held,
+        power=1.0,
+    )
+    assert np.isfinite(undo.share)
+
+    # 3. Two-step SuperLSS recipe (rebuilt from declarations, no clone_unfitted)
+    fam = LogNormalLS()
+    y_lss_old = np.exp(rng.normal(6.5, 0.4, n))
+    y_lss_new = np.exp(rng.normal(7.1, 0.4, n))
+    y_lss_held = np.exp(rng.normal(7.1, 0.4, n))
+    dep_lss = SuperLSS(fam, fam.mean(s("age", kind="cr", k=5)), fam.scale()).fit_reml(
+        old_df, y_lss_old
+    )
+    fam_refit = LogNormalLS()
+    ref_lss = SuperLSS(
+        fam_refit, fam_refit.mean(s("age", kind="cr", k=5)), fam_refit.scale()
+    ).fit_reml(new_train, y_lss_new)
+    lss_drift = sg.compare(ref_lss, dep_lss, held, y_lss_held, which="log", clusters="policy")
+    assert lss_drift.overall["mean_diff"] < -0.2
 
 
 def test_real_public_chart_functions_execute_on_synthetic_data() -> None:
