@@ -423,9 +423,10 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
     Above :data:`LARGE_GAMMA_SHAPE` the law is read as the generalised gamma it
     is, ``log(Y/mean) = Q W`` with ``sigma = Q = cv/sqrt(weight)``, from that
     law's log tail.  Where ``weight y`` or ``mean cv^2`` overflows, ``y`` and ``mean`` are
-    both scaled by ``2^-e`` (:func:`_scale_exponent`).  A point ``weight y/(mean cv^2)``
-    below the smallest normal float64 keeps too few bits, or is 0; those rows read the
-    generated lower tail, which keeps the point's log.
+    both scaled by ``2^-e`` (:func:`_scale_exponent`).  Where the point
+    ``weight y/(mean cv^2)``, or a factor rounded on the way, lies below the smallest normal
+    float64, it keeps too few bits, or is 0; those rows read the generated lower tail, which
+    keeps the point's log.
     """
     mean, cv = parameters[:, 0], parameters[:, 1]
     cv2 = cv * cv
@@ -440,7 +441,10 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
         scaled_mean = np.ldexp(mean[rest], -exponent) * cv2[rest]
         x = weighted_y / scaled_mean
     out[rest] = special.gammainc(shape[rest], x)
-    subnormal = np.flatnonzero(rest)[x < _TINY]
+    # A product by one rounds nothing.
+    rounded = np.minimum(x, scaled_mean)
+    rounded = np.where(weight[rest] == 1.0, rounded, np.minimum(rounded, weighted_y))
+    subnormal = np.flatnonzero(rest)[rounded < _TINY]
     if len(subnormal):
         jets, _ = law_jets(
             gamma, "logcdf", 0, y[subnormal], parameters[subnormal], (weight[subnormal],)

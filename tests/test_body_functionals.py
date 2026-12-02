@@ -480,10 +480,21 @@ def test_gamma_quantile_below_the_float_range_under_a_huge_cap(mean, cv):
 
 @pytest.mark.parametrize(
     ("mean", "cv", "y", "weight"),
-    [(1.0, 10.0, 1e-315, 1.0), (1.0, 30.0, 1e-320, 1.0), (1.0, 30.0, 1e-320, 0.5)],
+    [
+        (1.0, 10.0, 1e-315, 1.0),
+        (1.0, 30.0, 1e-320, 1.0),
+        (1.0, 30.0, 1e-320, 0.5),
+        (1.3486876622297386e-202, 0.2256613360029412, 9.7e-322, 0.01),
+        (1.1553477381108367e-292, 0.35853439034580564, 1.93815323e-316, 0.01),
+        (1e-300, 1e-5, 1e-300, 5e-7),
+    ],
 )
 def test_gamma_cdf_where_the_point_lies_below_the_smallest_normal(mean, cv, y, weight):
-    """``P(k, k y/mean)``, ``k = weight/cv^2``, against mpmath at 50 digits, at a subnormal point."""
+    """``P(k, k y/mean)``, ``k = weight/cv^2``, against mpmath at 50 digits, at a subnormal point.
+
+    In the last three rows the point is normal, but a factor rounds to fewer bits below the
+    smallest normal: ``weight y`` at a subnormal claim (3.98e-3 and 8.3e-8 off relative), and
+    ``mean cv^2`` at shape 5000 (1.7e3 u off)."""
     theta = np.array([[mean, cv]])
     with mpmath.workdps(50):
         k = weight / mpmath.mpf(cv) ** 2
