@@ -388,8 +388,10 @@ def _buffer_digest(matrix: Any, positive: NDArray) -> bytes:
             if not isinstance(array, np.ndarray) or array.dtype.hasobject or id(array) in seen:
                 continue
             seen.add(id(array))
-            digest.update(f"{name}{array.dtype}{array.shape}".encode())
-            digest.update(array.T if array.flags.f_contiguous else np.ascontiguousarray(array))
+            # The layout joins the key: a square array and its transpose share their bytes.
+            order = "F" if array.flags.f_contiguous and not array.flags.c_contiguous else "C"
+            digest.update(f"{name}{array.dtype}{array.shape}{order}".encode())
+            digest.update(array.T if order == "F" else np.ascontiguousarray(array))
     return digest.digest()
 
 

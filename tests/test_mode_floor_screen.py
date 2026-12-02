@@ -258,6 +258,22 @@ def test_the_screen_reads_the_current_buffers():
     assert before[0][0] < sums[0, 0] <= after[0][0]
 
 
+def test_the_screen_reads_a_transposed_square_buffer():
+    """Mutation: a digest that ignores the array's layout (red: a square transpose kept the old bound)."""
+    block = np.zeros((3, 3))
+    block[0] = [0.0, 1.0, -1.0]
+    matrix = DenseGroupMatrix(block)
+    dm = DesignMatrix([matrix], n=3, p=3)
+    w, positive, rows = np.ones(3), np.ones(3, dtype=bool), np.ones(3)
+    arguments = (np.zeros(3), rows, rows, w, positive, np.zeros(3), np.ones(3, dtype=bool))
+    before = mode_score._column_sum_screen(dm, np.arange(3), *arguments)
+    matrix.M = matrix.M.T
+    after = mode_score._column_sum_screen(dm, np.arange(3), *arguments)
+    sums = mode_score.column_sums(dm, np.arange(3), np.zeros(3), (rows, rows, w), positive)
+    assert before[0][0] < sums[0, 0]
+    assert np.all(after[0] >= sums[0])
+
+
 @pytest.mark.parametrize("open_by", ["shift", "weights"])
 def test_a_weak_open_column_is_never_read(monkeypatch, open_by):
     """Mutation: the spreads formed before the weight and shift tests (red: one whole ``fs`` pass)."""
