@@ -61,6 +61,7 @@ mp = pytest.importorskip("mpmath")
 from scipy.special import gammainc, gammaincc  # noqa: E402
 from scipy.stats import gamma as gamma_law  # noqa: E402
 
+from superglm.distributional.kernels import _incomplete_gamma as engine  # noqa: E402
 from superglm.distributional.kernels._incomplete_gamma import (  # noqa: E402
     MAX_ORDER,
     WORK_SIZE,
@@ -425,6 +426,94 @@ def test_huge_points_read_the_continued_fractions_first_two_levels(a: float, x: 
     for order in range(MAX_ORDER + 1):
         assert np.all(np.isfinite(_engine(a, x, True, order)))
         assert np.all(_engine(a, x, False, order) == 0.0)
+
+
+# Shapes from 1e-4 to 1e4, off a = 1, where log Q's pure-x coefficients
+# (a - 1)(-1)^(j + 1)/j + O(1/x) vanish and a coefficient's own size is no scale.
+_SHAPES_FAR_BELOW_THE_POINT = (1e-4, 1e-2, 0.35, 2.5, 100.0, 1e4)
+
+
+@pytest.mark.parametrize("x", [1e6, 1e9])
+def test_orders_three_and_four_stop_once_the_step_factor_is_one_to_rounding(x: float) -> None:
+    """At fixed ``x`` far above the shape the fraction stops at its first allowed step, 3.
+
+    Each level adds ``alpha_k = k (k - a)/(b_(k-1) b_k)`` of the last, below ``3e-8`` here,
+    so the third convergent is the value far below rounding.  The step factor's rounding
+    floor is at most ``4 u`` of its terms, half the stop; the bound allows one step more.
+    The stop on every coefficient's change took hundreds to tens of thousands of steps.
+    """
+    work = np.empty(WORK_SIZE)
+    for a in _SHAPES_FAR_BELOW_THE_POINT:
+        for order in (3, 4):
+            assert 3 <= engine._continued_fraction_log_h(a, x, output_size(order), work, False) <= 4
+
+
+@pytest.mark.parametrize(
+    ("a", "x"),
+    [
+        *((a, x) for x in (1e3, 1e6, 1e9) for a in _SHAPES_FAR_BELOW_THE_POINT if x >= 8 * a),
+        # The order-4 fraction ran to MAX_TERMS on these rows and wrote NaN.
+        (2.9886766015772056e-4, 527814314.36987877),
+        (1.302996258857759, 1935456289.0353117),
+        (98.47723462592411, 3825513878.4118547),
+    ],
+)
+def test_every_coefficient_far_above_the_shape_meets_dlmf_8_11_2(a: float, x: float) -> None:
+    """Each call order's fixed-``x`` jet, each coefficient within ``64 u`` of itself.
+
+    A coefficient of ``log Q`` is ``log D``'s plus ``log h``'s, the latter formed from at most
+    15 products of ``h``'s coefficients after 3 to 6 Lentz steps: a few tens of roundings of
+    terms no larger than it (measured worst 32 u).  Against :func:`_large_point_log_q`.  The
+    stop on every coefficient's change left up to 1.1e4 ``u`` at orders 3 and 4 here.
+    """
+    reference = _large_point_log_q(a, x, False)
+    work = np.empty(WORK_SIZE)
+    for order in range(MAX_ORDER + 1):
+        jet = np.empty(output_size(order))
+        assert log_gamma_tail_jet_into(a, x, True, order, False, jet, work)
+        exact = reference[: len(jet)]
+        assert np.all(np.abs(jet - exact) <= 64 * 2.0**-53 * np.abs(exact)), order
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("a", "x"),
+    [
+        (1e-3, 1.5),
+        (0.03, 1.5),
+        (0.3, 3.3),
+        (10.0, 14.0),
+        (100.0, 115.0),
+        (3e3, 3e3 + 3.0 * math.sqrt(3e3)),
+        (1e4, 1.03e4),
+    ],
+)
+def test_slow_fractions_stop_no_sooner_at_orders_three_and_four(a: float, x: float) -> None:
+    """Pins that where the fraction converges slowly, orders 3 and 4 stop no sooner than order 2.
+
+    These rows, at small ``x`` and near the switch line, take 15 to 100 steps.  A coefficient of
+    degree ``k`` lags the value by a factor of order ``n^k`` there, as in differentiated
+    fixed-point iterations (Griewank and Ponomarenko 2004), so a step factor one to rounding in
+    every coefficient comes after the value's own stop.  A step-factor stop on the value alone,
+    or one ``2^10`` looser, stops early here and leaves a few hundred ``u`` at order 3.
+    """
+    work = np.empty(WORK_SIZE)
+    steps = [
+        engine._continued_fraction_log_h(a, x, output_size(order), work, False)
+        for order in (2, 3, 4)
+    ]
+    assert min(steps[1:]) >= steps[0]
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("a", [3e3, 1e4])
+def test_partials_at_a_point_below_the_shape_keep_the_oracle_tolerance(a: float) -> None:
+    """Pins the series side at ``x = 1e3 < a``, which the step-factor stop does not reach.
+
+    Both tails, every order, at fixed ``x`` and along ``x/a``, within the module's tolerances
+    of the stored oracle: the side of ``log(x/a) < 0`` beside the rows above.
+    """
+    assert _oracle_failures(a, {"x = 1e3 below the shape": 1e3}) == []
 
 
 def test_a_tiny_point_keeps_its_partials_finite() -> None:

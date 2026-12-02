@@ -28,7 +28,11 @@ and Temme 2012, sections 2-3):
   fraction ``h = int_0^inf (1 + s)^(a-1) e^(-x s) ds``, evaluated by modified
   Lentz.  No Taylor coefficient of ``h`` vanishes, and iteration stops when
   every coefficient's own relative change is below ``u``; a stop on the
-  value's change alone stops too early for orders 3 and 4.  Just above the
+  value's change alone stops too early for orders 3 and 4.  At orders 3 and 4
+  it also stops, as Thompson and Barnett (1986, appendix) stop Lentz's method,
+  once the step factor ``C_n D_n`` is one in every coefficient to rounding:
+  there the converged iteration still moves ``h``'s high coefficients by a few
+  ``u`` a step, so their change alone waits on chance.  Just above the
   diagonal the continued fraction's order-4 coefficients are ill-conditioned
   at large ``a``, so the line sits ``sqrt(a)`` above the diagonal rather than
   at ``a + 1``.  From ``x + 1 - a >= 2^40`` (for ``a`` not near ``x``) the
@@ -89,6 +93,13 @@ _FACTORIAL = (1.0, 1.0, 2.0, 6.0, 24.0)
 _STIRLING_FROM = 10.0
 # Per-iteration relative change at which the continued fraction along x/a stops.
 _ALONG_RATIO_STOP = 16.0 * _U
+# At orders 3 and 4 in fixed coordinates the continued fraction also stops once
+# each coefficient r of its step factor C D is within this multiple of
+# sum |C_p D_q| over p + q = r of [r = 0].  Its measured rounding floor at the
+# fixed point is about (degree of r) u, at most 4 u.
+_STEP_FACTOR_STOP = 8.0 * _U
+# Coefficients in a jet of order 2; longer jets stop on the step factor.
+_ORDER_TWO_SIZE = 6
 # From b_0 = x + 1 - a >= 2^40, with a + 2 <= 2^-40 b_0^2, the continued
 # fraction is its first two levels: its third is below 2^-78 of h.
 _CF_TWO_LEVELS_FROM = 2.0**40
@@ -230,6 +241,22 @@ def _jet_linear(w, f, h, c0, ca, ce, n):
 
 
 @njit(cache=True)
+def _is_one_to_rounding(w, f, g, h, n):
+    """Whether the product ``h = f g`` is one to :data:`_STEP_FACTOR_STOP` in every coefficient.
+
+    Coefficient ``r`` passes when ``|h_r - [r = 0]|`` is at most that multiple of
+    ``sum |f_p g_q|`` over ``p + q = r``.
+    """
+    for r in range(n):
+        scale = 0.0
+        for t in range(_START[r], _START[r + 1]):
+            scale += abs(w[f + _FIRST[t]] * w[g + _SECOND[t]])
+        if abs(w[h + r] - (1.0 if r == 0 else 0.0)) > _STEP_FACTOR_STOP * scale:
+            return False
+    return True
+
+
+@njit(cache=True)
 def _log1mexp(value):
     if value > _LOG_HALF:
         return math.log(-math.expm1(value))
@@ -366,14 +393,14 @@ def _series_log_sum(a, x, k_max, n, w, along_ratio):
 def _continued_fraction_log_h(a, x, n, w, along_ratio):
     """``log h`` into ``w[_TMP2]``; returns the iteration count, or -1 at the cap.
 
-    Along ``x/a`` each coefficient of ``h`` is held to its scale in ``log h``
-    and keeps a few ``u`` of rounding noise at the fixed point (``b``'s ``da``
-    coefficient is ``x/a - 1``), so the change allowed is
-    :data:`_ALONG_RATIO_STOP`.  From ``b_0 >= 2^40`` with ``a + 2 <= 2^-40
-    b_0^2``, ``h = 1/(b_0 + a_1/b_1)`` with no iteration: the third level adds
-    below ``2^-78`` of ``h`` and of its ``da`` coefficients (Gautschi's series
-    form, Gil, Segura and Temme 2012, eqs. 2.25-2.28), and from ``b_0`` near
-    ``2^54`` the iteration's stop on ``h``'s change never fires.
+    Along ``x/a`` each coefficient of ``h`` keeps a few ``u`` of rounding noise at
+    the fixed point (``b``'s ``da`` coefficient is ``x/a - 1``), so its change may
+    be :data:`_ALONG_RATIO_STOP` of its scale in ``log h``; past order 2 at fixed
+    ``x`` a step factor one to rounding also stops (:func:`_is_one_to_rounding`).
+    From ``b_0 >= 2^40`` with ``a + 2 <= 2^-40 b_0^2``, ``h = 1/(b_0 + a_1/b_1)``
+    with no iteration: the third level adds below ``2^-78`` of ``h`` and of its
+    ``da`` coefficients (Gautschi's series form, Gil, Segura and Temme 2012, eqs.
+    2.25-2.28), and from ``b_0`` near ``2^54`` the stop on ``h``'s change never fires.
     """
     d = _TERM
     c = _LENTZ_C
@@ -406,6 +433,7 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
     _jet_inv(w, _TMP1, d, n)
     for r in range(n):
         w[h + r] = w[d + r]
+    step_factor = not along_ratio and n > _ORDER_TWO_SIZE
     for i in range(1, MAX_TERMS + 1):
         an0 = -i * (i - a)
         an1 = float(i)
@@ -433,6 +461,7 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
         for r in range(n):
             w[d + r] = w[_TMP1 + r]
         _jet_mul(w, d, c, _TMP1, n)
+        settled = i > 2 and step_factor and _is_one_to_rounding(w, d, c, _TMP1, n)
         _jet_mul(w, h, _TMP1, _TMP2, n)
         done = i > 2
         for r in range(n):
@@ -441,7 +470,7 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
                 limit = max(abs(w[_TMP2 + r]), _log_scale(w, _TMP2, r))
                 done = along_ratio and change <= _ALONG_RATIO_STOP * limit
             w[h + r] = w[_TMP2 + r]
-        if done:
+        if done or settled:
             _jet_log(w, h, _TMP2, n)
             return i
     return -1
