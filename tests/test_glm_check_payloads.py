@@ -729,6 +729,27 @@ def test_gaussian_expected_totals_may_be_zero_or_negative():
     assert table.interval == "normal"
 
 
+def test_a_model_that_fits_exactly_reads_no_discrepancy_as_calm():
+    """A Gaussian fit of a constant response has dispersion 0, so every group's total has no
+    spread. Its matching totals read as calm, with and without null replicates, rather than as
+    NaN or a refusal (Codex's case on #826: 20 rows, ``x = 0``, ``y = 1``); a total that differs
+    from its prediction at zero spread is flagged.
+
+    Mutation check: plain ``diff / sd`` gives NaN statistics and ``monte_carlo_level`` raises.
+    """
+    X = pd.DataFrame({"x": np.zeros(20)})
+    y = np.ones(20)
+    model = _unpenalised("gaussian", X, y)
+    table = checks.actual_expected_table(model, X, y)
+    assert not table.flagged and table.outside == 0
+    rows = checks.glm_residual_rows(model, X, y)
+    reps = checks.glm_null_replicates(model, X, rows, n_draws=19, parameter_uncertainty=False)
+    with_reps = checks.actual_expected_table(model, X, y, replicates=reps)
+    assert not with_reps.flagged and with_reps.outside == 0
+    shifted = checks.actual_expected_table(model, X, y + 1.0)
+    assert shifted.flagged
+
+
 def test_an_observation_tied_with_every_replicate_is_not_extreme():
     """Barnard's rule: a statistic tied with the level is not beyond it. A held-out Poisson row
     at offset -15 has mean ``3e-7``, so every replicate draws the observed 0 and, scored by the

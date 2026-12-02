@@ -1145,6 +1145,18 @@ def _chosen(
     return _known(known)
 
 
+def _standardised(diff: NDArray, sd: NDArray, actual: NDArray, expected: NDArray) -> NDArray:
+    """``diff / sd``, where a group with no spread left (``sd`` 0, a model that fits exactly)
+    reads 0 for a discrepancy within ``64 u`` of its totals' size and infinity for any other."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = diff / sd
+    zero = sd == 0
+    if np.any(zero):
+        tied = np.abs(diff) <= 64.0 * _U * (np.abs(actual) + np.abs(expected))
+        z = np.where(zero, np.where(tied, 0.0, np.copysign(np.inf, diff)), z)
+    return z
+
+
 def _two_sided_normal_log_levels(z: NDArray) -> NDArray:
     """``log(2 Phi(-|z|))``, the log two-sided normal level, exact far into the tail."""
     return np.minimum(_LOG_TWO + special.log_ndtr(-np.abs(z)), 0.0)
@@ -2067,7 +2079,9 @@ def _table(
             ),
             power,
         )
-        log_levels = _two_sided_normal_log_levels((actual - expected) / sd)
+        log_levels = _two_sided_normal_log_levels(
+            _standardised(actual - expected, sd, actual, expected)
+        )
     replicate_logs = None
     if totals is not None:
         simulated = _group_sums(codes, totals, count)
@@ -2077,7 +2091,7 @@ def _table(
             )
         else:
             replicate_logs = _two_sided_normal_log_levels(
-                np.max(np.abs(simulated - expected) / sd, axis=1)
+                np.max(np.abs(_standardised(simulated - expected, sd, simulated, expected)), axis=1)
             )
     level = _chosen(local_level, log, replicate_logs, alpha / count, alpha, replicates)
     z = None
