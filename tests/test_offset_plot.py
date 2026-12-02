@@ -293,6 +293,25 @@ def test_the_plotly_explorer_without_x_opens_no_lower_panel(offset_model):
     assert {trace.yaxis for trace in figure.data} == {"y"}
 
 
+def test_the_plotly_explorer_draws_a_locked_panel_on_a_log_axis(offset_model):
+    """The offset's Relativity view is a straight line on a log axis, as in matplotlib;
+    the Link view and every ordinary term stay on a linear axis. The term dropdown
+    rewrites the Response button so it restores the active term's axis type."""
+    pytest.importorskip("plotly")
+    model, *_ = offset_model
+    figure = model.plot(engine="plotly")
+    toggle, dropdown = figure.layout.updatemenus
+    relayouts = {button.label: button.args[1] for button in dropdown.buttons}
+    assert relayouts[sg.OFFSET]["yaxis.type"] == "log"
+    assert relayouts[sg.OFFSET]["yaxis.autorange"] is True
+    assert relayouts[sg.OFFSET]["updatemenus[0].buttons[0].args[1]"]["yaxis.type"] == "log"
+    for name in ("region", "x"):
+        assert relayouts[name]["yaxis.type"] == "linear"
+        assert relayouts[name]["updatemenus[0].buttons[0].args[1]"]["yaxis.type"] == "linear"
+    assert toggle.buttons[1].args[1]["yaxis.type"] == "linear"
+    assert figure.layout.yaxis.type == "linear"
+
+
 def test_the_plotly_explorer_offers_a_refit_clones_held_terms(offset_model):
     pytest.importorskip("plotly")
     model, *_ = offset_model
