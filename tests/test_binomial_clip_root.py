@@ -648,11 +648,6 @@ _NO_INFORMATION = {
     "logit_pairs_and_a_slope": lambda: _pairs(
         "logit", -800.0, 800.0, events=(0.0, 1.0), x=np.repeat(np.linspace(-1.0, 1.0, 5), 2)
     ),
-    # the solver's first step leaves every row past exp(eta) = 1e308
-    "cloglog_weighted_pairs": lambda: _pairs(
-        "cloglog", -30.0, 5.0, weights=np.tile([1000.0, 1.0], 5)
-    ),
-    "cloglog_pairs": lambda: _pairs("cloglog", -30.0, 4.0),
 }
 
 
@@ -674,10 +669,11 @@ def test_a_fit_with_no_information_returns_and_shows_no_standard_error(name):
     its sum is zero and the data identify neither the intercept nor a slope.
     Each estimate is shown with a blank error, statistic, p-value and
     interval, by ``summary()`` and by ``metrics()`` on the rows or a copy of
-    them, and a cloglog fit the clip stopped still says so.  The unfixed fit
-    read each row's information as ``2.2e-308`` and published errors of
-    ``2.1e153``; before that the logit pairs agreeing with their outcome and
-    both cloglog fits raised.
+    them, and a fit under another link that the clip stopped still says so.
+    The unfixed fit read each row's information as ``2.2e-308`` and published
+    errors of ``2.1e153``; before that the logit pairs agreeing with their
+    outcome raised.  Cloglog pairs have a finite maximum, which Newton steps
+    reach (``test_cloglog_pairs_with_a_finite_maximum_converge_to_it``).
     """
     case = _NO_INFORMATION[name]()
     with warnings.catch_warnings(record=True) as caught:
@@ -706,6 +702,66 @@ def test_a_fit_with_no_information_returns_and_shows_no_standard_error(name):
     metrics = model.metrics(frame.copy(), case.y, offset=case.offset, sample_weight=case.weights)
     assert math.isnan(metrics.intercept_se_raw) and math.isnan(metrics.intercept_se)
     assert all(np.all(np.isnan(errors)) for errors in metrics.coefficient_se.values())
+
+
+#: an event row far below a non-event row: the intercept's score, r(t_event) - t_non-event
+#: with r(t) = t / expm1(t), changes sign once, at -4 and at log(1000) - 5
+_FINITE_CLOGLOG_MAXIMUM = {
+    "cloglog_weighted_pairs": lambda: _pairs(
+        "cloglog", -30.0, 5.0, weights=np.tile([1000.0, 1.0], 5)
+    ),
+    "cloglog_pairs": lambda: _pairs("cloglog", -30.0, 4.0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_FINITE_CLOGLOG_MAXIMUM))
+def test_cloglog_pairs_with_a_finite_maximum_converge_to_it(name):
+    """Converged to the likelihood's maximum, with Fisher's standard error there.
+
+    A non-event row's observed information is ``t`` where Fisher's is
+    ``t^2 e^-t / (1 - e^-t)``: Fisher scoring's first step left every row past
+    ``exp(eta) = 1e308`` and stopped ``clip_held`` with no standard error.  Newton
+    steps on the observed rows, never negative (Pratt 1981), reach the root.
+    The root is the bracketed zero of the intercept's score, which changes sign
+    once; on the weighted pairs Fisher's information there is 1e-12 of the
+    observed, so a Fisher step is no measure of a distance from it.  The fit is
+    measured by its likelihood gap against its own deviance tolerance, and the
+    published standard error, Fisher's as R's and statsmodels' are, at the
+    fitted intercept.
+    """
+    case = _FINITE_CLOGLOG_MAXIMUM[name]()
+    root = brentq(lambda b: case.score(np.array([b]))[0], -30.0, 30.0, xtol=1e-14)
+    tol = 1e-10
+    model, coefficients = case.fit(tol=tol)
+    assert model.result.converged
+    maximum = case.deviance(np.array([root]))
+    gap = case.deviance(coefficients) - maximum
+    # the deviance stop's tolerance, and the root's own rounding below it
+    assert -64 * np.finfo(float).eps * maximum <= gap <= tol * maximum
+    reported = np.array([row.se for row in model.summary()._coef_rows], dtype=float)
+    fisher = np.sqrt(np.diag(np.linalg.inv(case.information(coefficients))))
+    # one coefficient: a sum of ten rows and its root, a few roundings each
+    np.testing.assert_allclose(reported, fisher, rtol=64 * len(case.y) * np.finfo(float).eps)
+
+
+def test_a_heavy_event_past_the_cloglog_cap_on_its_own_side_keeps_its_likelihood_score():
+    """Converged to the likelihood's maximum, by its likelihood gap against the deviance tolerance.
+
+    At the root the event with frequency weight 30000 sits at ``eta = 2.75``,
+    past the cap of 2.736 on its outcome's side, where its score ``w t /
+    expm1(t)`` is 0.07: small per unit of weight, not at this weight.  Newton
+    rows that read it flat stopped converged at the cap, a prediction of 0.378
+    at offset 0 against the root's 0.382; the fit reads it from the likelihood.
+    """
+    case = _Case("cloglog", [0.0, 1.0, 1.0], [0.0, 0.0, 3.48], weights=[5.0, 3.0, 30000.0])
+    root = brentq(lambda b: case.score(np.array([b]))[0], -30.0, 30.0, xtol=1e-14)
+    tol = 1e-10
+    model, coefficients = case.fit(tol=tol)
+    assert model.result.converged
+    maximum = case.deviance(np.array([root]))
+    gap = case.deviance(coefficients) - maximum
+    # the deviance stop's tolerance, and the root's own rounding below it
+    assert -64 * np.finfo(float).eps * maximum <= gap <= tol * maximum
 
 
 def _score_cancels(case, coefficients) -> bool:

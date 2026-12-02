@@ -606,6 +606,33 @@ def _irls_trial_is_unsafe(
     return bool(candidate_merit > committed_merit + roundoff)
 
 
+def _merit_decrease_reaches(
+    candidate: _IRLSState,
+    base: _IRLSState,
+    decrease: float,
+    merit_delta: MeritDelta | None,
+    merit_scale: float,
+    merit_roundoff: MeritRoundoff | None,
+) -> bool:
+    """Whether ``candidate``'s merit is below ``base``'s by ``decrease``, to the comparison's rounding.
+
+    The rounding is the safety test's (``_irls_trial_is_unsafe``).
+    """
+    candidate_merit, base_merit = _state_merit(candidate), _state_merit(base)
+    if merit_roundoff is not None:
+        roundoff = float(merit_roundoff(candidate, base))
+    else:
+        roundoff = (
+            64.0 * np.finfo(float).eps * max(merit_scale, abs(candidate_merit), abs(base_merit))
+        )
+    delta = (
+        float(merit_delta(candidate, base))
+        if merit_delta is not None
+        else candidate_merit - base_merit
+    )
+    return bool(np.isfinite(delta) and np.isfinite(roundoff) and delta <= roundoff - decrease)
+
+
 def _mean_space_halving_budget(
     *,
     committed: _IRLSState,
@@ -729,36 +756,54 @@ def _select_irls_trial(
     merit_scale: float = 1.0,
     merit_roundoff: MeritRoundoff | None = None,
     first_halving: Callable[[], int] | None = None,
+    damped_step: tuple[float, float] | None = None,
 ) -> _IRLSStepDecision:
     """Return the largest safe fixed-endpoint trial, or reject atomically.
 
-    ``extended_max_halving`` is resolved only after the ordinary budget is
-    exhausted.  Extreme Poisson/sqrt fits can therefore search beyond the
-    default float depth without paying to derive that bound on normal steps.
-
-    ``first_halving``, resolved only once the full proposal is refused,
-    gives the first depth whose trial the space test can accept
-    (``mean_space_first_halving``): shallower depths are refused without
-    being evaluated, so the decision is the one the halving reaches, with
-    fewer evaluations.  ``trials_attempted`` counts the states evaluated.
+    ``extended_max_halving`` is resolved only after the ordinary budget is exhausted,
+    so extreme Poisson/sqrt fits search beyond the default float depth without paying
+    to derive that bound on normal steps.  ``first_halving``, resolved only once the
+    full proposal is refused, gives the first depth whose trial the space test can
+    accept (``mean_space_first_halving``): shallower depths are refused unevaluated,
+    so the decision is the one the halving reaches, with fewer evaluations.
+    ``damped_step`` is a damped Newton step's ``(fraction, decrease)``, the decrease
+    its fraction is proved to give (``FamilyLinkPair.newton_self_concordance``).
+    ``trials_attempted`` counts the states evaluated.
     """
     if max_halving < 1:
         raise ValueError("max_halving must be at least 1")
-    if not _irls_trial_is_unsafe(
+    full_safe = not _irls_trial_is_unsafe(
         proposal,
         committed,
         invalid_state,
         merit_delta,
         merit_scale,
         merit_roundoff,
-    ):
-        return _IRLSStepDecision(1.0, 0, False, trials_attempted=1)
+    )
+    trials_attempted = 1
+    first_alpha = 1.0
+    # The full step is kept where it is safe and decreases the merit as much as the
+    # damped step is proved to, to the comparison's rounding; else the damped step,
+    # and the halvings descend from it.
+    if damped_step is not None:
+        first_alpha, decrease = damped_step
+        if full_safe and _merit_decrease_reaches(
+            proposal, committed, decrease, merit_delta, merit_scale, merit_roundoff
+        ):
+            return _IRLSStepDecision(1.0, 0, False, trials_attempted=1)
+        damped = evaluate_state(first_alpha)
+        trials_attempted = 2
+        if not _irls_trial_is_unsafe(
+            damped, committed, invalid_state, merit_delta, merit_scale, merit_roundoff
+        ):
+            return _IRLSStepDecision(first_alpha, 0, False, trials_attempted=2)
+    if full_safe:
+        return _IRLSStepDecision(1.0, 0, False, trials_attempted=trials_attempted)
 
     first = 1 if first_halving is None else first_halving()
-    trials_attempted = 1
     skipped = 0
     for depth in range(1, max_halving + 1):
-        alpha = 2.0**-depth
+        alpha = first_alpha * 2.0**-depth
         if alpha == 0.0:
             return _IRLSStepDecision(0.0, 0, True, trials_attempted=trials_attempted)
         if depth < first:
@@ -783,7 +828,7 @@ def _select_irls_trial(
         if extended_limit < max_halving:
             raise ValueError("extended_max_halving must be at least max_halving")
         for depth in range(max_halving + 1, extended_limit + 1):
-            alpha = 2.0**-depth
+            alpha = first_alpha * 2.0**-depth
             if alpha == 0.0:
                 return _IRLSStepDecision(
                     0.0,

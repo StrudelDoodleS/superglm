@@ -415,3 +415,34 @@ def test_binned_binomial_log_at_the_boundary_returns_and_discloses_it():
     assert result.terminal_refit_termination == "mean_space_boundary"
     messages = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
     assert any("Wald inference" in message for message in messages)
+
+
+@pytest.mark.pins_behaviour
+def test_a_binned_cloglog_search_with_a_heavy_event_past_the_cap_keeps_masters_rows():
+    """Pins master's binned smoothing search where a heavy event sits past the cloglog cap.
+
+    The performance iteration's working rows are the search's criterion, so a
+    Newton fit's reading of the rows the guard holds (``held_rows_guarded``)
+    belongs to its solves to a mode, never to this one-step update: read here,
+    it moved the smoothing parameter from 4.07162 to 0.70549.  Both searches
+    stop at ``max_reml_iter``; the pin is master's value, to a millionth.
+    """
+    import warnings
+
+    rng = np.random.default_rng(814)
+    x = np.linspace(0.0, 1.0, 80)
+    y = (rng.uniform(size=80) < 0.45 + 0.38 * np.sin(2.0 * np.pi * x)).astype(float)
+    y[-1], offset, weights = 1.0, np.zeros(80), np.ones(80)
+    offset[-1], weights[-1] = 10.0, 1e4
+    model = SuperGLM(
+        family="binomial",
+        link="cloglog",
+        features={"x": Spline(n_knots=5)},
+        discrete=True,
+        weight_semantics="frequency",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(pd.DataFrame({"x": x}), y, sample_weight=weights, offset=offset)
+    (lam,) = model.reml_diagnostics()["lambdas"].values()
+    np.testing.assert_allclose(lam, 4.071617456007925, rtol=1e-6)

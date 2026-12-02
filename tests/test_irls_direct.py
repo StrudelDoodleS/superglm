@@ -2027,6 +2027,438 @@ class TestDirectSolverBasic:
         gap = np.abs(coefficients - np.r_[fisher.intercept, fisher.beta])
         np.testing.assert_array_less(gap, step_bound + round_off)
 
+    @pytest.mark.parametrize("pair", ["nb2_log", "probit", "cloglog"])
+    def test_concave_observed_pairs_take_observed_newton_steps_from_the_first_iteration(self, pair):
+        """NB2/log, probit and cloglog PIRLS is full Newton throughout, as Tweedie/log's is.
+
+        Their observed rows are never negative (NB2/log: w theta mu (y + theta)
+        / (mu + theta)^2; probit and cloglog: log-concave CDFs and complements,
+        Pratt 1981) and their Fisher weights vary, so Fisher scoring buys no
+        Gram reuse and converges only linearly.
+        """
+        from scipy.special import ndtr
+
+        from superglm.distributions import Binomial, NegativeBinomial
+        from superglm.links import CloglogLink, LogLink, ProbitLink
+        from superglm.solvers.irls_direct import fit_irls_direct
+
+        rng = np.random.default_rng(1819)
+        n = 4000
+        X_raw = rng.normal(size=(n, 3))
+        slopes = np.array([1.0, -0.8, 0.6])
+        theta = 0.5
+
+        def nb2_rows(eta, y):
+            mu = np.exp(eta)
+            fisher = theta * mu / (mu + theta)
+            observed = theta * mu * (y + theta) / (mu + theta) ** 2
+            return fisher, observed, eta + (y - mu) / mu
+
+        def probit_rows(eta, y):
+            cdf, pdf = ndtr(eta), np.exp(-0.5 * eta**2) / np.sqrt(2.0 * np.pi)
+            l1, l0 = pdf / cdf, pdf / (1.0 - cdf)
+            observed = y * l1 * (l1 + eta) + (1.0 - y) * l0 * (l0 - eta)
+            return pdf**2 / (cdf * (1.0 - cdf)), observed, eta + (y - cdf) / pdf
+
+        def cloglog_rows(eta, y):
+            t = np.exp(eta)
+            mu, dmu = -np.expm1(-t), t * np.exp(-t)
+            r, s = t / np.expm1(t), t / mu  # the event row's score and 1 + its curvature / r
+            observed = y * r * (s - 1.0) + (1.0 - y) * t
+            return dmu**2 / (mu * (1.0 - mu)), observed, eta + (y - mu) / dmu
+
+        family, link, rows = {
+            "nb2_log": (NegativeBinomial(theta=theta), LogLink(), nb2_rows),
+            "probit": (Binomial(), ProbitLink(), probit_rows),
+            "cloglog": (Binomial(), CloglogLink(), cloglog_rows),
+        }[pair]
+        if pair == "nb2_log":
+            mu_true = np.exp(0.2 + X_raw @ slopes)
+            y = rng.negative_binomial(theta, theta / (theta + mu_true)).astype(float)
+        elif pair == "probit":
+            y = (rng.uniform(size=n) < ndtr(0.2 + X_raw @ slopes)).astype(float)
+        else:
+            # fitted eta stays below the mean guard's 2.7, so no row is clipped
+            y = (rng.uniform(size=n) < -np.expm1(-np.exp(-1.0 + X_raw @ slopes / 2))).astype(float)
+        dm = DesignMatrix([DenseGroupMatrix(X_raw)], n=n, p=3)
+        groups = [GroupSlice(name="x", start=0, end=3)]
+
+        def fit(use_observed_newton: bool):
+            profile: dict[str, float | int] = {}
+            result, _ = fit_irls_direct(
+                X=dm,
+                y=y,
+                weights=np.ones(n),
+                family=family,
+                link=link,
+                groups=groups,
+                lambda2=0.0,
+                tol=1e-10,
+                convergence="coefficients",
+                profile=profile,
+                _use_observed_newton=use_observed_newton,
+                weight_semantics="frequency",
+            )
+            return result, profile
+
+        newton, newton_profile = fit(True)
+        fisher, fisher_profile = fit(False)
+
+        assert newton.converged and fisher.converged
+        # Every iteration, the first included, used the observed rows.
+        assert newton_profile.get("irls_observed_newton_iters", 0) == newton.n_iter
+        assert "irls_observed_newton_iters" not in fisher_profile
+        assert newton.n_iter < fisher.n_iter
+
+        # Both stop on a last step within tol, and land on one mode: Fisher's
+        # error left after its last step s is -(H^-1 F - I) s, and each fixed
+        # point rounds by F^-1 times the rounding of A'Wz (the Tweedie test's bound).
+        design = np.column_stack([np.ones(n), X_raw])
+        coefficients = np.r_[newton.intercept, newton.beta]
+        fisher_w, observed_w, working = rows(design @ coefficients, y)
+        assert np.all(observed_w > 0.0)
+        fisher_info = design.T @ (fisher_w[:, None] * design)
+        observed_info = design.T @ (observed_w[:, None] * design)
+        contraction = np.linalg.solve(observed_info, fisher_info) - np.eye(4)
+        step_bound = 1e-10 * np.abs(contraction) @ np.maximum(1.0, np.abs(coefficients))
+        eps = np.finfo(np.float64).eps
+        rounded = eps * np.log2(n) * np.abs(design).T @ np.abs(fisher_w * working)
+        round_off = 2.0 * np.abs(np.linalg.inv(fisher_info)) @ rounded
+        gap = np.abs(coefficients - np.r_[fisher.intercept, fisher.beta])
+        np.testing.assert_array_less(gap, step_bound + round_off)
+
+    @staticmethod
+    def _one_slope_fit(x, y, offset, family, link, weights=None, **options):
+        """``fit_irls_direct`` on an intercept and one slope; the result and its profile."""
+        from superglm.solvers.irls_direct import fit_irls_direct
+
+        n, profile = len(y), {}
+        result, _ = fit_irls_direct(
+            X=DesignMatrix([DenseGroupMatrix(x[:, None])], n=n, p=1),
+            y=y,
+            weights=np.ones(n) if weights is None else weights,
+            family=family,
+            link=link,
+            groups=[GroupSlice(name="x", start=0, end=1)],
+            lambda2=0.0,
+            offset=offset,
+            profile=profile,
+            weight_semantics="frequency",
+            **options,
+        )
+        return result, profile
+
+    @staticmethod
+    def _newton_distance(x, score, curvature):
+        """The exact Newton step from ``coefficients``: the score over the observed curvature."""
+        design = np.column_stack([np.ones(len(x)), x])
+        return np.linalg.solve(design.T @ (curvature[:, None] * design), design.T @ score)
+
+    @pytest.mark.parametrize(("theta", "offset"), [(10.0, 10.0), (1.0, 20.0), (10.0, 90.0)])
+    def test_nb2_newton_steps_from_a_far_offset_reach_the_mode(self, theta, offset):
+        """NB2/log Newton steps from a start an offset puts far above the data reach the mode.
+
+        The observed information is ``(y + theta) / (mu + theta)`` times Fisher's,
+        so from ``mu >> y + theta`` the full Newton step crosses the predictor
+        range (to a mean of 1e-18 at offset 10, onto the guard at 90).  The
+        damped step of the row's self-concordance (Sun & Tran-Dinh 2019,
+        Theorem 2; ``damped_newton_step``) keeps every step a descent, and
+        the fit reaches the mode in fewer iterations than Fisher scoring.
+        """
+        from superglm.distributions import NegativeBinomial
+        from superglm.links import LogLink
+
+        rng = np.random.default_rng(7)
+        x = rng.normal(size=100)
+        y = np.tile([0.0, 1.0, 2.0, 4.0], 25)
+        options = {"tol": 1e-10, "convergence": "coefficients"}
+        family = NegativeBinomial(theta=theta)
+        newton, profile = self._one_slope_fit(
+            x, y, np.full(100, offset), family, LogLink(), **options
+        )
+        fisher, _ = self._one_slope_fit(
+            x, y, np.full(100, offset), family, LogLink(), _use_observed_newton=False, **options
+        )
+        assert newton.converged and fisher.converged
+        assert profile.get("irls_observed_newton_iters", 0) == newton.n_iter < fisher.n_iter
+        coefficients = np.r_[newton.intercept, newton.beta]
+        mu = np.exp(coefficients[0] + coefficients[1] * x + offset)
+        step = self._newton_distance(
+            x,
+            theta * (y - mu) / (mu + theta),
+            theta * mu * (y + theta) / (mu + theta) ** 2,
+        )
+        # the coefficient stop's last relative step bounds a quadratic rate's error
+        np.testing.assert_array_less(
+            np.abs(step), 10 * 1e-10 * np.maximum(1.0, np.abs(coefficients))
+        )
+
+    def test_a_stop_on_a_guard_pinned_state_needs_the_newton_decrement(self, monkeypatch):
+        """A deviance stop where the guard pins every row is not convergence.
+
+        The full Newton step on the unguarded rows from offset 90 lands every
+        row on the lower predictor guard, where the deviance is flat; the next
+        accepted trial changes it by nothing while the step's own model
+        predicts a decrease of order the deviance.  Forced here by switching
+        the damping off (``_change_stop_uncertified``).
+        """
+        import superglm.solvers.irls_direct._search as search
+        from superglm.distributions import NegativeBinomial
+        from superglm.links import LogLink
+
+        monkeypatch.setattr(search, "damped_newton_step", lambda *args: None)
+        rng = np.random.default_rng(7)
+        x = rng.normal(size=100)
+        y = np.tile([0.0, 1.0, 2.0, 4.0], 25)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result, _ = self._one_slope_fit(
+                x, y, np.full(100, 90.0), NegativeBinomial(theta=10.0), LogLink()
+            )
+        assert np.abs(result.intercept) > 1e30  # pinned, far past the guard
+        assert not result.converged
+        assert result.termination_reason != "converged"
+
+    def test_a_change_stop_on_a_damped_nb2_step_needs_the_newton_decrement(self, monkeypatch):
+        """A change stop on a damped NB2 step, far from the mode, is not convergence.
+
+        From offset 10 the full Newton step crosses the predictor range, so the
+        fit takes the damped fraction ``ln(1 + b) / b``, ``b`` the largest
+        predictor move.  The row of weight 1e-30 at ``x = 1e10`` sets it, about
+        5e-12, and the deviance changes by 2e-9 of itself while the step's model
+        predicts 200 times the deviance; the fit stopped converged there at a
+        deviance of 4,690.  Forced here by shrinking the first damped fraction a
+        thousandfold (``_change_stop_uncertified``).  The fit reaches the mode
+        Fisher scoring finds.
+        """
+        import superglm.solvers.irls_direct._search as search
+        from superglm.distributions import NegativeBinomial
+        from superglm.links import LogLink
+
+        damped_from, shrunk = search.damped_newton_step, []
+
+        def shrink_first(fit, committed, proposal):
+            damped = damped_from(fit, committed, proposal)
+            if shrunk or damped is None:
+                return damped
+            shrunk.append(damped[0])
+            return damped[0] * 1e-3, damped[1]
+
+        monkeypatch.setattr(search, "damped_newton_step", shrink_first)
+        x = np.r_[np.tile([-1.0, 0.0, 1.0], 10), 1e10]
+        y = np.r_[np.tile([0.0, 1.0, 4.0], 10), 1.0]
+        weights = np.r_[np.ones(30), 1e-30]
+        offset, family = np.full(31, 10.0), NegativeBinomial(theta=10.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result, _ = self._one_slope_fit(x, y, offset, family, LogLink(), weights=weights)
+            mode, _ = self._one_slope_fit(
+                x,
+                y,
+                offset,
+                family,
+                LogLink(),
+                weights=weights,
+                _use_observed_newton=False,
+                tol=1e-13,
+                convergence="coefficients",
+                max_iter=400,
+            )
+        assert shrunk and shrunk[0] < 1e-9  # the first step was damped
+        assert result.converged and mode.converged
+        # a deviance stop at tol 1e-8 leaves at most that relative gap, and
+        # predictions within its square root's order
+        assert abs(result.deviance - mode.deviance) <= 1e-8 * mode.deviance
+        levels = np.array([-1.0, 0.0, 1.0])
+        np.testing.assert_allclose(
+            np.exp(result.intercept + result.beta[0] * levels + 10.0),
+            np.exp(mode.intercept + mode.beta[0] * levels + 10.0),
+            rtol=1e-4,
+        )
+
+    @staticmethod
+    def _intercept_only_nb2(theta, y, offset=None, weights=None):
+        """An intercept-only NB2/log ``SuperGLM`` fit's result, warnings silenced."""
+        from superglm.distributions import NegativeBinomial
+
+        model = SuperGLM(
+            family=NegativeBinomial(theta=theta),
+            link="log",
+            features={},
+            weight_semantics="frequency",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(
+                pd.DataFrame(index=range(len(y))),
+                np.asarray(y, dtype=float),
+                offset=None if offset is None else np.asarray(offset, dtype=float),
+                sample_weight=None if weights is None else np.asarray(weights, dtype=float),
+            )
+        return model.result
+
+    def test_nb2_rows_past_opposite_guards_never_stop_converged(self, monkeypatch):
+        """A step that leaves NB2 rows past the guard stops the fit only where its model agrees.
+
+        Counts 1 and 4 at offsets -96.14 and 274.77 (``theta = 1``) start past
+        opposite guards at +-80, with scores +1 and -1 on curvatures near 1e-34.
+        The first step's right-hand side is their cancelling sum, which rounds
+        to 0 without a fused multiply-add and to about 1e-16 with one; the
+        second sends the intercept to 3e17, both rows past the upper guard,
+        where the deviance reads them flat.  That jump is forced here, at the
+        intercept OpenBLAS's SkylakeX kernel solves to.  Its model decrease is
+        ``sum W s^2 = 13``; as the difference of two quadratics whose responses
+        are of order 1e34 it rounded to 0, and the fit stopped converged there.
+        """
+        import superglm.solvers.irls_direct._search as search
+
+        search_from = search._IRLSDirectTrialSearch.search
+
+        def jump_first(self, fit, it):
+            if it == 0:
+                fit.intercept = 3.2125522273709536e17
+                if fit.proposal_centred_intercept is not None:
+                    fit.proposal_centred_intercept = fit.intercept
+            search_from(self, fit, it)
+
+        monkeypatch.setattr(search._IRLSDirectTrialSearch, "search", jump_first)
+        result = self._intercept_only_nb2(1.0, [1.0, 4.0], offset=[-96.14, 274.77])
+        assert np.isfinite(result.intercept)
+        assert not result.converged
+
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(("theta", "offset"), [(1e-300, 0.0), (1e-162, 0.0), (1e-300, 60.0)])
+    def test_nb2_fits_whose_observed_curvature_underflows_keep_fisher_scorings_outcome(
+        self, theta, offset
+    ):
+        """Pins master's outcome where float64 cannot hold NB2's observed information.
+
+        At ``y = 0`` the observed information is ``theta^2 mu / (mu + theta)^2``
+        and the score ``-theta mu / (mu + theta)``.  With the score dropped
+        alongside its underflowed curvature, the zero-offset fits solved a
+        model without the ``y = 0`` row, and at offset 60 every row underflowed
+        and the fit raised.  Fisher scoring solves the first and returns from
+        the second; so does the Newton fit, each row keeping its score on its
+        Fisher curvature.  The deviance is of order ``theta``, so the stop is
+        the coefficients'.
+        """
+        from superglm.distributions import NegativeBinomial
+        from superglm.links import LogLink
+
+        x = np.array([-1.0, 1.0, -1.0, 1.0])
+        y = np.array([0.0, 1.0, 2.0, 4.0])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result, _ = self._one_slope_fit(
+                x,
+                y,
+                np.full(4, offset),
+                NegativeBinomial(theta=theta),
+                LogLink(),
+                tol=1e-10,
+                convergence="coefficients",
+            )
+        mean = np.exp(result.intercept + result.beta[0] * x + offset)
+        assert np.all(np.isfinite(mean))
+        if offset == 0.0:
+            # each level's score sum (y - mu) theta / (mu + theta) vanishes at its mean
+            np.testing.assert_allclose(mean, [1.0, 2.5, 1.0, 2.5], rtol=1e-6)
+
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "model_decrease_past_float64",
+            "observed_ratio_underflows",
+            "ignored_row_overflows",
+            "tiny_weight_row_overflows",
+        ],
+    )
+    def test_nb2_newton_quantities_past_float64_keep_masters_outcome(self, case):
+        """Pins master's outcome, converged, where float64 cannot hold an NB2 Newton quantity.
+
+        - Weights of 1.5e278 put the step's model decrease past float64: it
+          reads as infinite and the damped step is taken.
+        - At ``theta = 1e-300`` and counts of 1e25, ``theta / (theta + mu)``
+          underflows while each weighted row (1e-55) is a float64 value.
+        - At ``theta = y = 1e308``, ``theta + y`` overflows on a row of weight 0
+          or 1e-310: that iteration takes its Fisher rows, master's step.
+
+        Each raised on the Newton fit.  The means are the weighted score's roots
+        (``(y - mu) theta / (mu + theta)`` sums to zero at the weighted mean).
+        """
+        if case == "observed_ratio_underflows":
+            from superglm.distributions import NegativeBinomial
+
+            x = np.linspace(0.0, 1.0, 80)
+            model = SuperGLM(
+                family=NegativeBinomial(theta=1e-300),
+                link="log",
+                features={"x": Spline(n_knots=5)},
+                weight_semantics="frequency",
+            )
+            frame = pd.DataFrame({"x": x})
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model.fit_reml(
+                    frame,
+                    np.round(1e25 * np.exp(0.2 * np.cos(7.0 * x))),
+                    sample_weight=np.full(80, 1e245),
+                )
+            assert model.reml_diagnostics()["converged"] and model.result.converged
+            assert np.all(np.isfinite(model.predict(frame)))
+            return
+        y, offset, weights, mean = {
+            "model_decrease_past_float64": ([0.0, 1.0], [70.0, 70.0], [1.5e278, 1.5e278], 0.5),
+            "ignored_row_overflows": ([2.0, 3.0, 1e308], [0.0] * 3, [1.0, 1.0, 0.0], 2.5),
+            "tiny_weight_row_overflows": ([2.0, 3.0, 1e308], [0.0] * 3, [1.0, 1.0, 1e-310], 2.505),
+        }[case]
+        theta = 1.0 if case == "model_decrease_past_float64" else 1e308
+        result = self._intercept_only_nb2(theta, y, offset=offset, weights=weights)
+        assert result.converged
+        np.testing.assert_allclose(np.exp(result.intercept + offset[0]), mean, rtol=1e-6)
+
+    def test_cloglog_newton_steps_with_events_past_the_guard_reach_the_likelihoods_root(self):
+        """Cloglog Newton steps with event rows held at the upper guard end at the likelihood's root.
+
+        The deviance reads a held row at the guard, flat in its predictor; an
+        event held there is on the side of its outcome and takes no score
+        (``held_rows_guarded``), so each step descends that deviance.  With
+        the rows' own score the sixth proposal was uphill (directional
+        derivative +4.5e-8) and the fit ended ``step_rejected``.  The event at
+        ``eta = 2.84`` still carries a likelihood score the stop's tolerance
+        sees, so the fit then reads the held rows from the likelihood
+        (``_clip._flat_scores_matter``); read flat, it stopped at the guarded
+        deviance's stationary point, 2e-6 from the root in the coefficients.
+        """
+        from superglm.distributions import Binomial, clip_mu
+        from superglm.links import CloglogLink, stabilize_eta
+        from superglm.solvers.clip_rows import held_rows, tail_rows
+
+        y = np.array([0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0])
+        offset = np.array([-4.62, 5.33, 2.59, -1.4, 5.46, 2.53, 5.38, -2.63, -0.01, 1.97])
+        x = np.array([-0.43, -1.13, 0.67, -1.11, 2.01, 0.92, -0.36, 0.57, 1.61, 2.83])
+        link = CloglogLink()
+        result, profile = self._one_slope_fit(
+            x, y, offset, Binomial(), link, tol=1e-10, convergence="coefficients"
+        )
+        assert result.converged
+        assert profile.get("irls_observed_newton_iters", 0) == result.n_iter
+        coefficients = np.r_[result.intercept, result.beta]
+        eta = coefficients[0] + coefficients[1] * x + offset
+        guarded = stabilize_eta(eta, link)
+        low, high = held_rows(
+            Binomial(), link, eta, guarded, clip_mu(link.inverse(guarded), Binomial())
+        )
+        assert np.any(high & (y == 1.0))
+        assert result.clip_rows == "likelihood"
+        # the likelihood's own Newton step, every row read at its unclipped predictor
+        _, score, _, curvature = tail_rows(link, y, eta)
+        step = self._newton_distance(x, score, curvature)
+        np.testing.assert_array_less(
+            np.abs(step), 10 * 1e-10 * np.maximum(1.0, np.abs(coefficients))
+        )
+
     @pytest.mark.parametrize(
         ("family_name", "declared"), [("gamma", False), ("tweedie", True)], ids=["gamma", "tweedie"]
     )

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from superglm.solvers.irls_direct._search import newton_model_decrease
 from superglm.solvers.irls_state import _irls_objective_relative_change
 from superglm.solvers.mode_score import has_stagnated, rate_exhausts_budget, stagnation_window
 
@@ -14,6 +15,42 @@ if TYPE_CHECKING:
     from superglm.solvers.irls_direct._fit import _IRLSDirectFit
     from superglm.solvers.mode_score import ModeResidual
     from superglm.solvers.pirls import TerminationReason
+
+
+def _change_stop_uncertified(fit: _IRLSDirectFit) -> bool:
+    """Whether a change stop on a damped step or a guard-pinned row has a step model still predicting a decrease.
+
+    Read only on the Newton fits of NB2/log, probit and cloglog
+    (``_IRLSDirectCurvaturePolicy.guards_held_rows``), and only where the line
+    search kept a fraction of the step or a positive-weight row is held; a
+    binomial fit's working clip gives its own verdict (``_IRLSDirectClipOverlay``).
+    """
+    if not (fit.curvature.observed and fit.curvature.guards_held_rows) or fit.clip is not None:
+        return False
+    retained, committed, proposal = fit.retained, fit.committed, fit.proposal_state
+    if fit.decision.alpha == 1.0 and not np.any(
+        (retained.eta_unclipped != retained.eta) & (fit.weights > 0.0)
+    ):
+        return False
+    # A change reads the step taken.  A damped step is a fraction of the Newton step
+    # (a halving, or ``_search.damped_newton_step``'s, which the row moved furthest
+    # sets whatever its weight), so its change can fall below the tolerance far from
+    # the mode; and the deviance reads a row past the predictor guard at the guard, flat
+    # in its predictor, so a step that leaves rows there can change it by nothing.
+    # The quadratic model the step minimised can then still predict more.  That
+    # predicted decrease is half the squared Newton decrement, and a stop needs it
+    # below the tolerance as the change is (Boyd & Vandenberghe 2004, Convex
+    # Optimization, section 9.5.1).
+    model = newton_model_decrease(fit, committed, proposal)
+    objective = (
+        committed.deviance if committed.penalized_deviance is None else committed.penalized_deviance
+    )
+    if not (math.isfinite(model) and math.isfinite(objective)):
+        return True
+    predicted = _irls_objective_relative_change(
+        objective=objective - model, previous=objective, objective_scale=fit.objective_merit_scale
+    )
+    return not predicted < fit.tol
 
 
 class _IRLSDirectConvergence:
@@ -182,6 +219,13 @@ class _IRLSDirectConvergence:
         else:
             converged_this_iter = False
             convergence_value = None
+        if (
+            converged_this_iter
+            and not (convergence == "mode_score" and fit._score_centre is not None)
+            and _change_stop_uncertified(fit)
+        ):
+            # a change stop on a damped step or a pinned row needs the step's model to agree
+            converged_this_iter = False
         if step_rejected:
             # a rejected step never stops the fit
             converged_this_iter = False

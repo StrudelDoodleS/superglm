@@ -68,7 +68,7 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
     "solvers/irls_direct/_mean_space.py::_IRLSDirectMeanSpaceOverlay": (28, PR571),
     "solvers/irls_direct/_mean_space.py::_IRLSDirectMeanSpaceOverlay.certify": (55, PR571),
     "solvers/irls_direct/_mean_space.py::_IRLSDirectMeanSpaceOverlay.line_search": (14, PR571),
-    "solvers/irls_direct/_search.py::_IRLSDirectTrialSearch": (29, PR571),
+    "solvers/irls_direct/_search.py::_IRLSDirectTrialSearch": (28, PR571),
     "solvers/irls_state.py::_mean_space_halving_budget": (18, PR571),
     "solvers/irls_state.py::_poisson_sqrt_halving_budget": (13, PR571),
     "solvers/irls_state.py::_stable_penalized_deviance_delta": (23, PR571),

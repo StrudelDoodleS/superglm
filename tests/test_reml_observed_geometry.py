@@ -349,6 +349,53 @@ def test_observed_weight_derivatives_are_exact_for_gamma_and_poisson_log() -> No
     np.testing.assert_allclose(poisson_d2, fisher, rtol=2e-9, atol=2e-10)
 
 
+def test_nb2_observed_rows_hold_where_theta_mu_leaves_float64() -> None:
+    """NB2/log observed rows and their eta derivatives against exact rationals.
+
+    ``w theta mu (theta + y) / (theta + mu)^2`` is a float64 value where
+    ``theta mu`` and ``theta^2`` are not: at theta = 1e200 the products
+    overflow, at theta = 1e-300 and a mean of 3e-35 ``theta mu`` underflows.
+    Rows of ordinary size check the same arithmetic where the products hold.
+    """
+    from fractions import Fraction
+
+    rows = [  # (theta, mu, y)
+        (1e200, 1.75, 4.0),
+        (1e200, 1.75, 0.0),
+        (1e200, 1e30, 2.0),
+        (1e-300, 3.2e-35, 4.0),
+        (1e-300, 3.2e-35, 0.0),
+        (1e-300, 5.5e34, 1.0),
+        (2.3, 0.45, 0.0),
+        (2.3, 1.4, 2.0),
+        (2.3, 3.2, 5.0),
+        (0.5, 1e-6, 3.0),
+        (0.5, 1e6, 3.0),
+    ]
+    sample_weight = np.array([1.0, 0.7, 2.5, 1.0, 1.3, 0.9, 0.6, 1.2, 1.9, 1.0, 2.0])
+    u = np.finfo(np.float64).eps / 2
+    for (theta, mu, y), w in zip(rows, sample_weight, strict=True):
+        observed, first, second = _compute_observed_row_bundle(
+            NegativeBinomial(theta=theta),
+            LogLink(),
+            np.array([y]),
+            np.array([mu]),
+            np.log(np.array([mu])),
+            np.array([w]),
+            derivative_order=2,
+        )
+        t, m, yy, ww = Fraction(theta), Fraction(mu), Fraction(y), Fraction(w)
+        exact = ww * t * m * (t + yy) / (t + m) ** 2
+        ratio = (t - m) / (t + m)
+        curvature = (t * t - 4 * t * m + m * m) / (t + m) ** 2
+        # each row's value is a product and quotient of a dozen roundings
+        np.testing.assert_allclose(observed, float(exact), rtol=24 * u, atol=0.0)
+        np.testing.assert_allclose(first, float(exact * ratio), rtol=32 * u, atol=0.0)
+        # (theta^2 - 4 theta mu + mu^2) cancels: the bound is on its terms' size
+        terms = float(exact * (ratio * ratio + 2 * t * m / (t + m) ** 2))
+        assert abs(second[0] - float(exact * curvature)) <= 48 * u * terms
+
+
 @pytest.mark.parametrize(
     ("distribution", "link", "eta", "y"),
     [

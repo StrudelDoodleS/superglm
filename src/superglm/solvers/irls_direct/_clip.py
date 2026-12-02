@@ -16,7 +16,9 @@ from superglm.solvers.clip_rows import (
     likelihood_deviance,
     likelihood_working_rows,
     note_held_against,
+    tail_working_rows,
 )
+from superglm.solvers.irls_state import _irls_objective_relative_change
 
 if TYPE_CHECKING:
     from superglm.solvers.irls_direct._fit import _IRLSDirectFit
@@ -28,19 +30,64 @@ if TYPE_CHECKING:
 _LOOP_EXITS = ("converged", "max_iter", "step_rejected", "score_stagnated")
 
 
+def _flat_scores_matter(fit: _IRLSDirectFit) -> bool:
+    """Whether the likelihood's score on the rows a Newton fit reads flat past the guard could move its stop.
+
+    ``held_rows_guarded`` gives a row held on its outcome's side no score, as the
+    deviance reads it, so that deviance has a kink at the guard; the likelihood's
+    score there is small per unit of weight, not per unit of frequency weight.  A
+    row the last iteration held so, at its start, its proposal or the state it
+    kept (a fit can stop on either side of the kink), is read at the retained
+    predictor from the likelihood (``tail_working_rows``): its own Newton step
+    takes ``score^2 / weight`` off the deviance, and their sum is measured
+    against the fit's tolerance as a change is.
+    """
+    retained = fit.retained
+    states = [(fit.working_eta_unclipped, fit.working_eta, fit.working_mu)] + [
+        (state.eta_unclipped, state.eta, state.mu)
+        for state in (fit.proposal_state, retained)
+        if state is not None
+    ]
+    masks = [fit.curvature.flat_held_rows(*state) for state in states]
+    if masks[0] is None:
+        return False
+    flat = np.logical_or.reduce(masks)
+    if not np.any(flat):
+        return False
+    eta = retained.eta_unclipped[flat]
+    weight, response = tail_working_rows(
+        fit.link, fit.y[flat], eta, fit.weights[flat], observed=True
+    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        decrease = float(np.sum(weight * (response - eta) ** 2))
+    objective = (
+        retained.deviance if retained.penalized_deviance is None else retained.penalized_deviance
+    )
+    change = _irls_objective_relative_change(
+        objective=objective - decrease,
+        previous=objective,
+        objective_scale=fit.objective_merit_scale,
+    )
+    return not change < fit.tol
+
+
 class _IRLSDirectClipOverlay:
     """A binomial fit's rows where the working clip holds one, on every route.
 
     Held (``clip``) when the clip can hold a row against its outcome
     (``FamilyLinkPair.clip_can_hold_against``), else ``None``; it keeps no reference to the fit.
     While ``ClipRows`` is ``working`` it does nothing until the loop ends, so a fit ending
-    clear of such rows is the solver's own bit for bit; ``moves_to_likelihood`` then counts
-    rows held against their outcome, once. With any, a pair declaring tail rows moves to
-    ``likelihood`` and carries on; one declaring none, or past float64, ends ``clip_held``.
+    clear of such rows is the solver's own bit for bit; ``moves_to_likelihood`` then moves
+    it to ``likelihood`` to carry on, or ends it ``clip_held``.
     Under ``likelihood`` held rows read the likelihood in their unclipped predictor
     (``clip_rows.tail_rows``): ``deviance`` (merit, stop, published) and ``patched``
     (working weight and response); rows inside the guard keep the solver's arithmetic.
     """
+
+    # ``moves_to_likelihood`` counts rows held against their outcome, once.  With any, or
+    # with rows a Newton fit read flat whose likelihood score could move its stop
+    # (``_flat_scores_matter``), a pair declaring tail rows moves to ``likelihood``; one
+    # declaring none, or past float64, ends ``clip_held``.
 
     __slots__ = ("rows", "declared", "held_against", "unfinished", "information_underflowed")
 
@@ -154,7 +201,7 @@ class _IRLSDirectClipOverlay:
             retained.eta,
             retained.mu,
         )
-        if not self.held_against or not self.declared:
+        if not self.declared or not (self.held_against or _flat_scores_matter(fit)):
             return False
         if not np.isfinite(self.deviance(fit, retained)):
             return False

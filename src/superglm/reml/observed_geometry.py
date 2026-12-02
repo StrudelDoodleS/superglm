@@ -224,14 +224,24 @@ def _compute_observed_row_bundle(
             second = observed if derivative_order >= 2 else None
             return _validate_observed_bundle((observed, first, second))
         if type(distribution) is NegativeBinomial and distribution.theta != "auto":
+            # w theta mu (theta + y) / (theta + mu)^2 as (w m)((theta + y) / s)(M / s),
+            # m and M the smaller and larger of theta and mu and s their sum: M / s
+            # lies in [1/2, 1] and (theta + y) / s is the observed-to-Fisher ratio, so
+            # no product of theta and mu, nor m / s, leaves float64 before the
+            # division (as the Fisher row mu theta / (mu + theta))
             theta = float(distribution.theta)
             denominator = theta + mu
             with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-                observed = sample_weight * theta * mu * (theta + y) / denominator**2
+                smaller = np.minimum(mu, theta) / denominator
+                larger = np.maximum(mu, theta) / denominator
+                observed = (
+                    (sample_weight * np.minimum(mu, theta)) * ((theta + y) / denominator) * larger
+                )
                 ratio = (theta - mu) / denominator
                 first = observed * ratio if derivative_order >= 1 else None
+                # (theta^2 - 4 theta mu + mu^2) / (theta + mu)^2
                 second = (
-                    observed * (theta**2 - 4.0 * theta * mu + mu**2) / denominator**2
+                    observed * (ratio * ratio - 2.0 * smaller * larger)
                     if derivative_order >= 2
                     else None
                 )

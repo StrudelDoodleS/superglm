@@ -426,20 +426,20 @@ class _IRLSDirectCurvaturePolicy:
       rows for its constant weights (Gamma/log), which switches to Newton if
       its Fisher score stagnates (``switch_to_newton``), and starts on Newton
       when an earlier solve of the same REML fit switched (the latch).
-    - ``weighted_gram_reuse``: the working weights are the same at every
-      iterate (constant Fisher weights on a route whose centred system caches
-      them), so the fit's centred system may reuse its weighted Gram and the
-      caller's Fisher data.  The switch turns it off.
+    - ``weighted_gram_reuse``: the working weights are the same at every iterate (constant
+      Fisher weights on a route whose centred system caches them), so the fit's centred
+      system may reuse its weighted Gram and the caller's Fisher data until the switch.
+    - ``guards_held_rows``, ``newton_self_concordance``: a Newton fit's stop on, and rows
+      for, a row past the predictor guard, and the ``M`` that damps its step, else ``None``.
 
-    Each is read where it is used, never cached past the switch.  The policy
-    forms the working rows in its curvature (``working_rows``) and keeps the
-    family, link, response and prior weights they read, and no reference to
-    the fit.
+    Each is read where it is used, never cached past the switch.  The policy forms the
+    working rows in its curvature (``working_rows``) and keeps the family, link, response
+    and prior weights they read, and no reference to the fit.
     """
 
     __slots__ = (
         "observed stagnation_newton_available weighted_gram_reuse _latch _family _link _y _weights"
-        " _concave_newton_available"
+        " _concave_newton_available guards_held_rows _held_rows_flat newton_self_concordance"
     ).split()
 
     def __init__(
@@ -459,12 +459,15 @@ class _IRLSDirectCurvaturePolicy:
         # Laplace-approximate REML is built on the observed Hessian, so its PIRLS
         # runs on full-Newton weights (Wood 2011, JRSSB 73(1), section 3; Wood, Pya
         # & Saefken 2016, JASA, section 3.3): Fisher scoring shares the mode but
-        # converges only linearly under a non-canonical link. Newton starts only
-        # where the Fisher weights vary, so no constant-weight Gram or Fisher-data
-        # cache exists for it to invalidate. Gamma/log keeps Fisher: its constant
-        # Fisher weights reuse one weighted Gram that Newton would rebuild every
-        # iteration; the mode certificate's bar is set by the REML tolerance
-        # (``mode_score.mode_certification_bar``), which Fisher's linear rate
+        # converges only linearly under a non-canonical link. Newton starts on
+        # every pair whose observed rows are never negative
+        # (``observed_rows_concave``), so its penalized Hessian is positive
+        # semi-definite as Fisher's is, and whose Fisher weights vary, so no
+        # constant-weight Gram or Fisher-data cache exists for it to invalidate:
+        # Tweedie/log, NB2/log and binomial probit and cloglog. Gamma/log keeps
+        # Fisher: its constant Fisher weights reuse one weighted Gram that Newton
+        # would rebuild every iteration; the mode certificate's bar is set by the
+        # REML tolerance (``mode_score.mode_certification_bar``), which Fisher's linear rate
         # reaches wherever Fisher scoring contracts.  It need not: Fisher's error
         # map ``I - F^-1 H`` has an eigenvalue below -1 where the observed
         # information ``w y / mu`` exceeds twice the Fisher information ``w``
@@ -495,7 +498,7 @@ class _IRLSDirectCurvaturePolicy:
             and (
                 (working_newton and pair.observed_rows_concave)
                 if return_working_system
-                else pair.observed_newton and not constant_weights
+                else pair.observed_rows_concave and not constant_weights
             )
         )
         stagnation_newton_available = bool(
@@ -520,6 +523,89 @@ class _IRLSDirectCurvaturePolicy:
             and not return_working_system
             and pair.observed_rows_concave
         )
+        # The pairs whose Newton steps read the concave rows, not a kernel of their
+        # own (``observed_newton``: Gamma/log and Tweedie/log keep their rows on
+        # every held row), stop on a row the predictor guard holds only with a
+        # certificate (``_convergence._change_stop_uncertified``); the binomial ones
+        # also read such a row as the deviance does (``held_rows_guarded``).
+        # The fREML performance iteration (``return_working_system``) keeps every held
+        # row's own rows and the plain stop: its working rows are its search's criterion.
+        self.guards_held_rows = (
+            pair.observed_rows_concave and not pair.observed_newton and not return_working_system
+        )
+        self._held_rows_flat = self.guards_held_rows and pair.tail_rows
+        # The damping of a Newton step that solves to the mode
+        # (``_search.damped_newton_step``); the fREML performance iteration's
+        # one-step update is its outer optimizer's, which keeps it whole.
+        self.newton_self_concordance = (
+            None if return_working_system else pair.newton_self_concordance
+        )
+
+    def held_rows_guarded(
+        self,
+        rows: CoefficientWorkingRows,
+        eta_unclipped: NDArray,
+        eta: NDArray,
+        mu: NDArray,
+        origin: NDArray,
+    ) -> CoefficientWorkingRows:
+        """Newton ``rows`` on the rows the predictor guard holds.
+
+        Past the guard (``eta_unclipped != eta``) a row's rows are formed at the
+        guard's predictor, not its own, and the deviance the line search compares
+        reads its mean there, flat in the predictor.  On a binomial pair, whose
+        band ordinary fits reach (cloglog's upper edge sits at a mean of
+        ``1 - 2e-7``), the row's observed curvature is then no model of anything
+        the fit compares.  ``origin`` is the predictor the rows were formed at
+        (``working_response_eta``).
+        """
+        # NB2/log keeps its rows: past either edge its log-likelihood is linear in
+        # the predictor (slope ``-theta`` above, ``y`` below), so they are the
+        # likelihood's own, a score and a vanishing curvature; the damped step bounds
+        # how far one step moves the row (``_search.damped_newton_step``) and a stop
+        # on it needs the step's model to agree (``_convergence._change_stop_uncertified``).
+        aligned = self.flat_held_rows(eta_unclipped, eta, mu)
+        if aligned is None:
+            return rows
+        against = (eta_unclipped != eta) & (self._weights > 0.0) & ~aligned
+        if not (np.any(aligned) or np.any(against)):
+            return rows
+        y = self._y
+        # A row held on the side its outcome lies takes no score: the step is then
+        # the gradient of that deviance in a positive metric, a descent direction
+        # (Green 1984, JRSSB 46(2), section 1.2), and its curvature keeps it where it
+        # is.  A row held against its outcome keeps its score towards the guard and
+        # takes the larger curvature of its observed and Fisher rows, the shorter of
+        # the two steps on it.  The working clip reads either from the likelihood
+        # once the loop ends on it, the first where its likelihood score could still
+        # move the stop (``_IRLSDirectClipOverlay``).
+        weights, response = rows.weights.copy(), rows.response.copy()
+        response[aligned] = eta_unclipped[aligned]
+        if np.any(against):
+            fisher = coefficient_working_rows(
+                distribution=self._family,
+                link=self._link,
+                y=y,
+                mu=mu,
+                eta=origin,
+                sample_weight=self._weights,
+                prefer_observed=False,
+            )
+            with np.errstate(invalid="ignore"):
+                take = against & ~(weights >= fisher.weights)
+            weights[take], response[take] = fisher.weights[take], fisher.response[take]
+        return replace(rows, weights=weights, response=response)
+
+    def flat_held_rows(self, eta_unclipped: NDArray, eta: NDArray, mu: NDArray) -> NDArray | None:
+        """The positive-weight rows past the guard on their outcome's side, which ``held_rows_guarded`` reads flat.
+
+        ``None`` on a fit that keeps every held row's own rows.
+        """
+        if not (self.observed and self._held_rows_flat):
+            return None
+        y = self._y
+        on_side = ((eta_unclipped < eta) & (y <= mu)) | ((eta_unclipped > eta) & (y >= mu))
+        return on_side & (self._weights > 0.0)
 
     def working_rows(self, mu: NDArray, eta: NDArray) -> CoefficientWorkingRows:
         """The iterate's working rows in the current curvature (``coefficient_working_rows``)."""
@@ -730,12 +816,12 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         (``classify_binned_reml_curvature``), so its working model is the
         criterion it publishes.
     _use_observed_newton : bool
-        Internal curvature switch. When enabled, a fit whose observed
-        information is supported and whose Fisher weights vary (Tweedie/log)
-        takes exact observed-Newton steps on every iteration; a Gamma/log
-        fit, whose Fisher weights are constant, starts on Fisher scoring and
-        switches to Newton only when its resolved score
-        is measured to stall (``_IRLSDirectCurvaturePolicy``) or when
+        Internal curvature switch. When enabled, a fit whose observed rows
+        are never negative and whose Fisher weights vary (Tweedie/log, NB2/log,
+        binomial probit and cloglog) takes exact observed-Newton steps on
+        every iteration; a Gamma/log fit, whose Fisher weights are constant,
+        starts on Fisher scoring and switches to Newton only when its resolved
+        score is measured to stall (``_IRLSDirectCurvaturePolicy``) or when
         ``_newton_latch`` is set; no rejected step switches the curvature
         (one-engine design §3.11). As to this switch, unsupported pairs and
         constrained routes retain Fisher scoring, and the fREML performance
@@ -1692,7 +1778,13 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 observed=working_rows.curvature_source == "observed",
             )
         else:
-            working_rows = self.curvature.working_rows(self.mu, self.working_response_eta)
+            working_rows = self.curvature.held_rows_guarded(
+                self.curvature.working_rows(self.mu, self.working_response_eta),
+                self.eta_unclipped,
+                self.eta,
+                self.mu,
+                self.working_response_eta,
+            )
         if it == 0:
             inspect_initial_precision(self.groups, working_rows, self.eta_unclipped, link)
         W = working_rows.weights

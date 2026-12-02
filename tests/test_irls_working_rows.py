@@ -276,6 +276,44 @@ def test_zero_observed_rows_are_a_valid_newton_model() -> None:
     assert rows.rejection_reason is None
 
 
+def test_nb2_observed_rows_keep_a_score_their_curvature_cannot_hold() -> None:
+    """At ``y = 0`` NB2's observed information is ``theta^2 mu / (mu + theta)^2``
+    and its score ``-theta mu / (mu + theta)``: at ``theta = 1e-300`` float64
+    holds the score and not the curvature.  Every row keeps its score; the one
+    whose curvature underflowed carries it on its Fisher curvature."""
+    from superglm.distributions import NegativeBinomial
+
+    theta = 1e-300
+    y = np.array([0.0, 1.0, 2.0, 4.0])
+    mu = np.full(4, 1.75)
+    eta = np.log(mu)
+    rows = {
+        observed: coefficient_working_rows(
+            distribution=NegativeBinomial(theta=theta),
+            link=LogLink(),
+            y=y,
+            mu=mu,
+            eta=eta,
+            sample_weight=np.ones(4),
+            prefer_observed=observed,
+        )
+        for observed in (True, False)
+    }
+    newton, fisher = rows[True], rows[False]
+    assert newton.curvature_source == "observed" and newton.rejection_reason is None
+    score = (y - mu) * theta / (mu + theta)
+    np.testing.assert_allclose(
+        newton.weights * (newton.response - eta), score, rtol=64 * np.finfo(float).eps
+    )
+    assert newton.weights[0] == fisher.weights[0] > 0.0
+    # the rows float64 holds keep the observed information
+    np.testing.assert_allclose(
+        newton.weights[1:],
+        mu[1:] * theta * (y[1:] + theta) / (mu[1:] + theta) ** 2,
+        rtol=64 * np.finfo(float).eps,
+    )
+
+
 def test_poisson_sqrt_exact_zero_uses_structural_fisher_limit() -> None:
     y = np.array([0.0, 1.0e-30, 1.0e-16, 100.0, 1.0e12])
     eta = np.array([0.0, -0.0, 0.0, -0.0, 0.0])
