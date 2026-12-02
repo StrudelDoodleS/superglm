@@ -469,18 +469,31 @@ def gamma_expected_shortfall(
 
     survival = 1.0 - probabilities
     threshold = special.gammainccinv(shape_values, survival)
+    # Where the root lies below the smallest normal float64 its inverse keeps too few bits, or
+    # is 0. There it is read from the lower tail's leading term ``x^a / Gamma(a + 1)``, which is
+    # the increment ``x^a e^-x / Gamma(a + 1)`` to a relative ``x``: the increment is ``p``.
+    small, log_root = small_gamma_log_inverse(shape_values, np.log(probabilities))
+    threshold[small] = np.exp(log_root)
     achieved_survival = special.gammaincc(shape_values, threshold)
-    inverse_resolved = ((threshold == 0.0) & (survival == 1.0)) | (
-        np.isfinite(threshold)
-        & (threshold > 0.0)
-        & np.isfinite(achieved_survival)
-        & (np.abs(achieved_survival - survival) <= _TAIL_INVERSE_RTOL * survival)
+    inverse_resolved = (
+        small
+        | ((threshold == 0.0) & (survival == 1.0))
+        | (
+            np.isfinite(threshold)
+            & (threshold > 0.0)
+            & np.isfinite(achieved_survival)
+            & (np.abs(achieved_survival - survival) <= _TAIL_INVERSE_RTOL * survival)
+        )
     )
     if not np.all(inverse_resolved):
         rows = np.flatnonzero(~inverse_resolved).tolist()
         raise ValueError(f"Gamma expected shortfall cannot be certified in float64 for rows {rows}")
 
-    log_increment = gamma_shape_plus_one_log_increment(shape_values, threshold)
+    log_increment = np.where(
+        small,
+        np.log(probabilities),
+        gamma_shape_plus_one_log_increment(shape_values, threshold),
+    )
     ratio = 1.0 + np.exp(log_increment - np.log(survival))
 
     with np.errstate(over="ignore", invalid="ignore"):
