@@ -149,15 +149,51 @@ def _level_positions_with_specials(
     return positions
 
 
+#: Linear-binning bins per kernel bandwidth in ``_exposure_kde``.
+_KDE_BINS_PER_BANDWIDTH = 40
+#: Bandwidths beyond the grid that ``_exposure_kde`` still bins rows over.
+_KDE_REACH = 8.0
+
+
 def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
-    """Weighted KDE for sample_weight distribution, returned on *grid*."""
-    bw = bw_factor * (grid[-1] - grid[0])
+    """Weighted Gaussian KDE of the rows' weight on *grid*, scaled to peak 1, binned first.
+
+    The bandwidth is ``h = bw_factor`` times the grid's range. The rows are
+    linearly binned (Wand 1994, *J. Comput. Graph. Stat.* 3(4), 433-445; Hall
+    and Wand 1996, *J. Multivariate Anal.* 56(2), 165-184): each row's weight
+    is split between the two bin centres around it in proportion to its
+    closeness, on bins of width ``delta = h / 40`` over the grid widened by
+    ``8 h``, and the kernel is summed over the bin centres. That is one pass
+    over the rows and a grid-by-bin product, never a grid-by-row matrix.
+
+    Linear binning puts, in place of each row's kernel term, its linear
+    interpolation in the row's position between the two bin centres, so the
+    term is off by at most ``w delta**2 / 8`` times the kernel's largest second
+    derivative, ``1 / h**2`` for the Gaussian: ``w (delta / h)**2 / 8 = w /
+    12800``. Before the scaling to peak 1 every grid value is therefore within
+    ``sum(w) / 12800`` of the exact estimate. A row beyond the widened range
+    is left out; it would add less than ``exp(-32)`` of its weight to any grid
+    value. So is a row whose value is not a number.
+    """
+    grid = np.asarray(grid, dtype=np.float64)
+    bw = abs(bw_factor * (grid[-1] - grid[0]))
     if bw == 0:
         # A zero-width display range cannot carry a density strip.
         return np.zeros_like(grid, dtype=np.float64)
-    diff = grid[:, None] - x_vals[None, :]
-    kernel = np.exp(-0.5 * (diff / bw) ** 2)
-    density = kernel @ sample_weight
+    delta = bw / _KDE_BINS_PER_BANDWIDTH
+    lo = float(grid.min()) - _KDE_REACH * bw
+    n_bins = int(np.ceil((float(grid.max()) + _KDE_REACH * bw - lo) / delta)) + 1
+    position = (np.asarray(x_vals, dtype=np.float64) - lo) / delta
+    weights = np.broadcast_to(np.asarray(sample_weight, dtype=np.float64), position.shape)
+    kept = (position >= 0.0) & (position <= n_bins - 1)
+    position, weights = position[kept], weights[kept]
+    left = np.minimum(position.astype(np.intp), n_bins - 2)
+    right_share = weights * (position - left)
+    mass = np.bincount(left, weights - right_share, minlength=n_bins) + np.bincount(
+        left + 1, right_share, minlength=n_bins
+    )
+    centres = lo + delta * np.arange(n_bins)
+    density = np.exp(-0.5 * ((grid[:, None] - centres[None, :]) / bw) ** 2) @ mass
     peak = density.max()
     return density / peak if peak > 0 else np.zeros_like(density)
 

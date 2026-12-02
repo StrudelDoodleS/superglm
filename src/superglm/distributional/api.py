@@ -2627,10 +2627,22 @@ class SuperLSS:
         that shows what drives the location against what drives the scale.
         ``terms`` restricts the grid; interaction terms have no one-dimensional
         grid and are skipped unless named, in which case the builder refuses.
+        A parameter with an offset ends with a locked panel, ``sg.OFFSET``
+        (titled by the parameter and its sources, as ``"Mean · log_e"``): the
+        line ``effect = offset`` on its link scale, "fixed at 1, not
+        estimated", over the fit rows' weight density, with no interval.
+        ``terms=sg.OFFSET`` draws the locked panels alone.
         """
+        from superglm.offset_input import OFFSET
+        from superglm.plotting.offset_panel import lss_locked_panels
+
         render = _renderer(engine, "term_grid")
         fitted = self._require_fitted()
         frame = self._term_training_frame(X_train)
+        locked = {
+            panel.parameter: panel
+            for panel in lss_locked_panels(fitted, kwargs.get("n_points", 200))
+        }
         names = (
             tuple(state.name for state in fitted.layout.predictors)
             if parameter is None
@@ -2652,9 +2664,13 @@ class SuperLSS:
             else tuple(str(term) for term in terms)
         )
         selections: dict[str, tuple[str, ...]] = {}
+        drawn_locked: dict[str, list[Any]] = {}
         for name in names:
             selected = self._parameter_terms(name, asked)
-            if not selected:
+            drawn_locked[name] = (
+                [locked[name]] if name in locked and (asked is None or OFFSET in asked) else []
+            )
+            if not selected and not drawn_locked[name]:
                 if parameter is not None:
                     asked_for = "" if asked is None else f", among the terms asked for: {asked}"
                     raise ValueError(
@@ -2665,6 +2681,7 @@ class SuperLSS:
             selections[name] = selected
         if asked is not None:
             available = {term for selected in selections.values() for term in selected}
+            available |= {OFFSET for panels in drawn_locked.values() if panels}
             unknown = tuple(term for term in asked if term not in available)
             if unknown:
                 raise ValueError(f"unknown plot terms in the selected parameter scope: {unknown}")
@@ -2696,7 +2713,8 @@ class SuperLSS:
                         resolved,
                     )
                     for panel in panels
-                ],
+                ]
+                + drawn_locked[name],
                 parameter=name,
             )
         if parameter is not None:
@@ -2715,9 +2733,15 @@ class SuperLSS:
         taken here.  Every payload carries what was asked of it
         (levels, seeds, bin edges, draw counts), so a figure is reproducible
         from its payload alone and a front end can draw it without the model.
+        ``"term"`` with ``term=sg.OFFSET`` gives the parameter's locked offset
+        panel, as :meth:`plot` draws it, marked ``"locked": True``.
         """
+        from superglm.offset_input import OFFSET
+
         if kind not in _PLOT_DATA_KINDS:
             raise ValueError(f"kind must be one of {_PLOT_DATA_KINDS}, not {kind!r}")
+        if kind == "term" and kwargs.get("term") == OFFSET:
+            return self._locked_offset_payload(**kwargs)
         if kind not in ("scores", "comparison", "term"):
             require_scalar_response(self.family, kind)
         if kind == "scores":
@@ -2741,6 +2765,22 @@ class SuperLSS:
             "distribution": self._distribution_payload,
         }
         return builders[kind](**kwargs).to_json()
+
+    def _locked_offset_payload(
+        self, parameter: str, term: str, *, n_points: int = 200, **_: Any
+    ) -> dict[str, Any]:
+        """``parameter``'s locked offset panel; nothing in it is estimated, so other options do not apply."""
+        from superglm.plotting.offset_panel import lss_locked_json, lss_locked_panels
+
+        panels = {
+            panel.parameter: panel for panel in lss_locked_panels(self._require_fitted(), n_points)
+        }
+        if parameter not in panels:
+            raise ValueError(
+                f"Parameter {parameter!r} has no offset, so it has no locked {term!r} panel; "
+                f"the parameters with one are {list(panels)}"
+            )
+        return lss_locked_json(panels[parameter])
 
     def _distribution_payload(self, curve: str = "density", **kwargs: Any) -> DistributionCurve:
         return self.distribution_curve(kind=curve, **kwargs)

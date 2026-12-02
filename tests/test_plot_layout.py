@@ -162,6 +162,44 @@ def test_degenerate_density_strips_are_finite_and_empty(values, weights, grid):
     np.testing.assert_array_equal(density, np.zeros_like(grid))
 
 
+@pytest.mark.pins_behaviour
+def test_the_density_strip_is_within_its_binning_bound_of_the_exact_kde():
+    """Pins the strip to the exact weighted Gaussian KDE within the linear-binning bound.
+
+    Each row's kernel term moves by at most ``w (delta / h)**2 / 8 = w / 12800``
+    (``_exposure_kde``), so the scaled strip is within twice the total weight's bound
+    over the exact estimate's peak. Rows sit on few values, as an integer age does, and
+    beyond both ends of the grid, whose kernels still reach it.
+    """
+    rng = np.random.default_rng(7)
+    values = rng.integers(18, 91, 20_000).astype(np.float64)
+    weights = rng.uniform(0.1, 2.0, values.size)
+    grid = np.linspace(25.0, 80.0, 200)
+    h = 0.03 * (grid[-1] - grid[0])
+    exact = np.exp(-0.5 * ((grid[:, None] - values[None, :]) / h) ** 2) @ weights
+    bound = 2.0 * weights.sum() / 12_800 / exact.max()
+    np.testing.assert_allclose(
+        _exposure_kde(values, weights, grid), exact / exact.max(), rtol=0, atol=bound
+    )
+
+
+def test_the_density_strip_never_forms_a_grid_by_row_matrix():
+    """Binned first, the strip's memory is a pass over the rows and a grid-by-bin product."""
+    import tracemalloc
+
+    rng = np.random.default_rng(8)
+    n_rows = 100_000
+    values, weights = rng.normal(40.0, 12.0, n_rows), rng.uniform(0.1, 2.0, n_rows)
+    grid = np.linspace(10.0, 70.0, 200)
+    tracemalloc.start()
+    try:
+        _exposure_kde(values, weights, grid)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < grid.size * n_rows * 8 / 10
+
+
 def test_manual_axis_position_survives_automatic_layout_draw():
     fig = plot_term(_term("categorical"))
     try:

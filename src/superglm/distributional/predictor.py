@@ -33,6 +33,7 @@ from superglm.group_matrix import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm.links import Link, _is_shifted_log_link, resolve_link
+from superglm.offset_input import predictor_offset_features
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.terms import check_column_label, check_column_texts
 from superglm.types import FeatureSpec, PenaltyComponent
@@ -190,7 +191,10 @@ class Predictor:
             raise ValueError("predictor name must be a non-empty string")
         if not isinstance(self.features, Mapping):
             raise TypeError("features must be a mapping")
-        owned_features = dict(self.features)
+        sources = normalize_offset(self.offset)
+        owned_features = predictor_offset_features(
+            self.name, dict(self.features), sources, self.interactions, self.interaction_specs
+        )
         for name, feature in owned_features.items():
             # Any column label SuperGLM's features= takes; results name the
             # term by its text, as in "location:0#wiggle".
@@ -262,7 +266,7 @@ class Predictor:
             MappingProxyType(owned_interaction_specs),
         )
         object.__setattr__(self, "interaction_order", interaction_order)
-        object.__setattr__(self, "offset", normalize_offset(self.offset))
+        object.__setattr__(self, "offset", sources)
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)

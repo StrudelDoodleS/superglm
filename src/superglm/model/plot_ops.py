@@ -202,7 +202,11 @@ def plot(
     if engine not in ("matplotlib", "plotly"):
         raise ValueError(f"Unknown engine {engine!r}. Expected 'matplotlib' or 'plotly'.")
 
-    if engine == "plotly" and mode in ("all_main", "single_main", "multi_main") and len(names) < 2:
+    if (
+        engine == "plotly"
+        and mode in ("all_main", "single_main", "multi_main")
+        and len(names) + len(locked) < 2
+    ):
         raise ValueError(
             "engine='plotly' is reserved for the multi-term main-effect explorer. "
             "Use terms=None or pass at least two main effects, or use "
@@ -230,7 +234,7 @@ def plot(
         frame = None if X is None else as_eager_frame(X)
         return plot_main_effects_plotly(
             model,
-            term_inferences,
+            [*term_inferences, *locked],
             X=frame,
             sample_weight=sample_weight,
             interval=interval,

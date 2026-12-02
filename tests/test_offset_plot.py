@@ -13,6 +13,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -140,3 +142,175 @@ def test_a_refit_offsets_clone_without_a_user_offset_draws_only_held_terms():
     clone = session.refit_with_edited_offset(terms=["region"], method="fit")
     names = [term["name"] for term in clone.plot_data()["terms"]]
     assert names == ["x", "region"]
+
+
+# --------------------------------------------------------------------------- #
+# SuperLSS: one locked panel per parameter with an offset, last in its figure.
+# --------------------------------------------------------------------------- #
+
+
+def _lss_book(seed: int = 3, n: int = 1_500):
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"g": rng.choice(["u", "v", "w"], n), "age": rng.uniform(18, 80, n)})
+    X["o_mean"] = np.log(rng.uniform(0.05, 1.0, n))
+    X["o_cv"] = rng.normal(0.0, 0.4, n)
+    y = rng.gamma(2.0, np.exp(5.0 + 0.7 * X["o_mean"] + 0.01 * X["age"]) / 2.0)
+    return X, y, rng.uniform(0.5, 1.5, n)
+
+
+def _lss(*, offsets: bool):
+    family = sg.GammaLS()
+    return sg.SuperLSS(
+        family,
+        family.mean(sg.cat("g"), sg.s("age", k=5), offset="o_mean" if offsets else None),
+        family.scale(sg.s("age", k=4), offset="o_cv" if offsets else None),
+    )
+
+
+@pytest.fixture(scope="module")
+def lss_offset_model():
+    X, y, w = _lss_book()
+    return _lss(offsets=True).fit_reml(X, y, sample_weight=w), X, w
+
+
+def _locked_line(ax, n_points):
+    (line,) = [line for line in ax.lines if len(line.get_xdata()) == n_points]
+    return np.asarray(line.get_xdata()), np.asarray(line.get_ydata())
+
+
+def test_a_superlss_draws_each_offset_last_as_the_line_y_equals_x(lss_offset_model):
+    model, X, _ = lss_offset_model
+    figures = model.plot()
+    for parameter, column, title in (("mean", "o_mean", "Mean"), ("scale", "o_cv", "CV")):
+        titled = [ax for ax in figures[parameter].axes if ax.get_title()]
+        locked = titled[-1]
+        assert locked.get_title() == f"{title} · {column} (locked)"
+        x, y = _locked_line(locked, 200)
+        grid = np.linspace(X[column].min(), X[column].max(), 200)
+        np.testing.assert_array_equal(x, grid)
+        np.testing.assert_array_equal(y, grid)
+        assert [text.get_text() for text in locked.texts] == ["fixed at 1, not estimated"]
+        assert not locked.collections  # no interval
+        assert locked.patches  # the weight strip
+
+
+def test_superlss_plot_data_gives_the_locked_panel_with_its_weight_density(lss_offset_model):
+    from superglm.plotting.common import _exposure_kde
+
+    model, X, w = lss_offset_model
+    payload = model.plot_data("term", parameter="mean", term=sg.OFFSET, n_points=50)
+    json.dumps(payload)
+    grid = np.linspace(X["o_mean"].min(), X["o_mean"].max(), 50)
+    np.testing.assert_array_equal(payload["x"], grid)
+    np.testing.assert_array_equal(payload["effect"], grid)
+    np.testing.assert_array_equal(payload["multiplier"], np.exp(grid))
+    np.testing.assert_array_equal(
+        payload["density"], _exposure_kde(X["o_mean"].to_numpy(), w, grid)
+    )
+    assert (payload["locked"], payload["label"], payload["title"]) == (
+        True,
+        "fixed at 1, not estimated",
+        "Mean · o_mean",
+    )
+    assert payload["se"] is payload["lower"] is payload["upper"] is None
+    figure = model.plot("mean", terms=sg.OFFSET)
+    assert [ax.get_title() for ax in figure.axes if ax.get_title()] == ["Mean · o_mean (locked)"]
+
+
+@pytest.mark.pins_behaviour
+def test_a_superlss_without_an_offset_keeps_its_plot_keys_and_figure():
+    """Pins that a SuperLSS fitted without an offset draws what it drew before: a figure
+    per parameter with terms, whose titled panels are exactly its terms in order, and
+    term payloads with the established keys."""
+    X, y, w = _lss_book(n=800)
+    model = _lss(offsets=False).fit_reml(X, y, sample_weight=w)
+    figures = model.plot()
+    assert list(figures) == ["mean", "scale"]
+    for parameter, terms in (("mean", ["g", "age"]), ("scale", ["age"])):
+        expected = [
+            f"{parameter}: {term} (edf {model.term_inference(parameter, term).edf:.2f})"
+            for term in terms
+        ]
+        assert [ax.get_title() for ax in figures[parameter].axes if ax.get_title()] == expected
+    assert set(model.plot_data("term", parameter="scale", term="age")) == {
+        "schema_version",
+        "parameter",
+        "link",
+        "term",
+        "kind",
+        "x",
+        "levels",
+        "special",
+        "effect",
+        "se",
+        "lower",
+        "upper",
+        "lower_simultaneous",
+        "upper_simultaneous",
+        "critical_value",
+        "multiplier",
+        "edf",
+        "lambdas",
+        "covariance_kind",
+        "alpha",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# The plotly explorer draws the same locked panels.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_plotly_explorer_offers_the_offset_line_and_its_density(offset_model):
+    pytest.importorskip("plotly")
+    from superglm.plotting.offset_panel import locked_panels
+
+    model, _, _, o, _ = offset_model
+    figure = model.plot(engine="plotly")
+    assert [button.label for button in figure.layout.updatemenus[1].buttons] == [
+        "region",
+        "x",
+        sg.OFFSET,
+    ]
+    names = [trace.name for trace in figure.data]
+    line = figure.data[names.index("(offset): fixed at 1, not estimated")]
+    grid = np.linspace(o.min(), o.max(), 200)
+    np.testing.assert_array_equal(line.x, grid)
+    np.testing.assert_array_equal(line.y, np.exp(grid))
+    link = figure.layout.updatemenus[0].buttons[1].args[0]["y"][names.index(line.name)]
+    np.testing.assert_array_equal(link, grid)
+    (panel,) = locked_panels(model)
+    np.testing.assert_array_equal(figure.data[names.index("Weight density")].y, panel.density)
+
+
+def test_the_plotly_explorer_offers_a_refit_clones_held_terms(offset_model):
+    pytest.importorskip("plotly")
+    model, *_ = offset_model
+    session = EditorSession.from_model(model, terms=["region", "x"])
+    session.select_levels("region", ["B"]).shift("region", 0.3)
+    clone = session.refit_with_edited_offset(terms=["region"], method="fit")
+    figure = clone.plot(engine="plotly")
+    assert [button.label for button in figure.layout.updatemenus[1].buttons] == [
+        "x",
+        "region",
+        sg.OFFSET,
+    ]
+    names = [trace.name for trace in figure.data]
+    held = names.index("region: held at the edit, not estimated")
+    levels = list(figure.data[held].x)
+    by_level = session.edited_offset("region", X=pd.DataFrame({"region": levels}))
+    link = figure.layout.updatemenus[0].buttons[1].args[0]["y"][held]
+    np.testing.assert_array_equal(link, by_level)
+
+
+def test_the_superlss_plotly_grid_draws_the_locked_panel(lss_offset_model):
+    pytest.importorskip("plotly")
+    model, X, _ = lss_offset_model
+    figure = model.plot("scale", engine="plotly")
+    assert [a.text for a in figure.layout.annotations] == ["scale:age", "CV · o_cv (locked)"]
+    line = next(
+        trace for trace in figure.data if trace.name == "CV · o_cv: fixed at 1, not estimated"
+    )
+    grid = np.linspace(X["o_cv"].min(), X["o_cv"].max(), 200)
+    np.testing.assert_array_equal(line.x, grid)
+    np.testing.assert_array_equal(line.y, grid)

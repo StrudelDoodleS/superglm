@@ -7,6 +7,8 @@ the same predictions on the fit rows and on new rows.
 
 from __future__ import annotations
 
+import pickle
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -204,16 +206,129 @@ def test_a_binned_smooth_of_the_offset_agrees_with_the_exact_fit_within_binning(
     assert area_effect(binned) == pytest.approx(area_effect(exact), abs=1e-3)
 
 
-def test_a_superlss_smooth_of_the_offset_is_refused_by_predictor():
+# --------------------------------------------------------------------------- #
+# SuperLSS: each predictor smooths its own offset, which is a column of X.
+# --------------------------------------------------------------------------- #
+
+
+def _lss_book(seed: int = 3, n: int = 1_500):
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"g": rng.choice(["u", "v", "w"], n), "age": rng.uniform(18, 80, n)})
+    X["o_mean"] = np.log(rng.uniform(0.05, 1.0, n))
+    X["o_cv"] = rng.normal(0.0, 0.4, n)
+    mean = np.exp(5.0 + 0.7 * X["o_mean"] + 0.2 * (X["g"] == "v"))
+    cv = np.exp(-0.3 + 0.5 * np.tanh(2.0 * X["o_cv"]))
+    return X, rng.gamma(1.0 / cv**2, mean * cv**2)
+
+
+def _gamma_lss(cv_term):
+    family = sg.GammaLS()
+    return sg.SuperLSS(
+        family,
+        family.mean(sg.cat("g"), offset="o_mean"),
+        family.scale(cv_term, offset="o_cv"),
+    )
+
+
+@pytest.fixture(scope="module")
+def lss_pair():
+    X, y = _lss_book()
+    model = _gamma_lss(sg.offset_smooth(k=8)).fit_reml(X, y)
+    reference = _gamma_lss(sg.term("cv_copy", sg.Spline(k=8, select=True))).fit_reml(
+        X.assign(cv_copy=X["o_cv"]), y
+    )
+    return model, reference, X, y
+
+
+def test_a_superlss_smooth_of_the_offset_equals_a_user_copy_column_per_predictor(lss_pair):
+    """GammaLS with offsets on the Mean and the CV, and a smooth of the CV's offset."""
+    model, reference, X, _ = lss_pair
+    new_rows, _ = _lss_book(seed=9, n=400)
+    for rows in (X, new_rows):
+        np.testing.assert_allclose(
+            model.predict_parameters(rows),
+            reference.predict_parameters(rows.assign(cv_copy=rows["o_cv"])),
+            rtol=1e-10,
+            atol=0,
+        )
+
+
+def test_a_superlss_smooth_of_the_offset_is_a_term_on_that_predictors_offset_column(lss_pair):
+    """Turned around from the refusal: the declaration SuperLSS once refused now fits,
+    and its term is named by the column the predictor's offset is read from."""
+    model, *_ = lss_pair
+    assert [list(p.features) for p in model.predictors_] == [["g"], ["o_cv"]]
+    assert [name for name in model.coef_ if name.startswith("scale:")][1] == "scale:o_cv[0]"
     rng = np.random.default_rng(6)
     X = pd.DataFrame({"g": rng.choice(["u", "v"], 300), "lm": rng.normal(0.0, 0.3, 300)})
-    y = rng.gamma(2.0, 50.0, 300)
     family = sg.GammaLS()
-    model = sg.SuperLSS(family, family.mean(sg.offset_smooth(), offset="lm"), family.scale())
-    with pytest.raises(NotImplementedError) as refusal:
-        model.fit(X, y)
-    assert str(refusal.value) == (
-        "The 'mean' predictor has a term on '(offset)', a smooth of its offset, which SuperLSS "
-        "does not read yet (SuperGLM does). Add a copy of that parameter's offset to X as a "
-        "column and smooth the column instead"
+    fitted = sg.SuperLSS(
+        family, family.mean(sg.offset_smooth(), offset="lm"), family.scale()
+    ).fit_reml(X, rng.gamma(2.0, 50.0, 300))
+    assert list(fitted.predictors_[0].features) == ["lm"]
+
+
+def test_a_saved_superlss_with_a_smooth_of_its_offset_predicts_the_same(lss_pair):
+    model, _, X, _ = lss_pair
+    new_rows, _ = _lss_book(seed=11, n=300)
+    restored = pickle.loads(pickle.dumps(model))
+    for rows in (X, new_rows):
+        np.testing.assert_array_equal(
+            restored.predict_parameters(rows), model.predict_parameters(rows)
+        )
+
+
+def test_a_superlss_prediction_without_the_offset_column_is_refused(lss_pair):
+    model, _, X, _ = lss_pair
+    with pytest.raises(ValueError, match=r"^X is missing required columns: \['o_cv'\]$"):
+        model.predict(X.drop(columns="o_cv"))
+
+
+@pytest.mark.parametrize(
+    ("declare", "message"),
+    [
+        (
+            lambda f: f.mean(sg.offset_smooth()),
+            "The 'mean' predictor has a smooth of its offset ('(offset)') but declares no "
+            'offset; declare the column it reads with offset=, as in offset="log_exposure"',
+        ),
+        (
+            lambda f: f.mean(sg.offset_smooth(), offset=np.zeros(10)),
+            "The 'mean' predictor has a smooth of its offset, which SuperLSS reads from a "
+            "column of X, but its offset is a row array. Add the offset to X as one column "
+            'and declare it with offset="<that column>"',
+        ),
+        (
+            lambda f: f.mean(sg.offset_smooth(), offset=["a", "b"]),
+            "The 'mean' predictor has a smooth of its offset, which SuperLSS reads from a "
+            "column of X, but its offset is a sum of several sources. Add the offset to X as "
+            'one column and declare it with offset="<that column>"',
+        ),
+        (
+            lambda f: f.mean(sg.s("lm"), sg.offset_smooth(), offset="lm"),
+            "The 'mean' predictor has a smooth of its offset, which is a term on its offset "
+            "column 'lm', and a term on 'lm' as well; keep one of them",
+        ),
+        (
+            lambda f: f.mean(sg.s("age"), sg.offset_smooth(), sg.ti(sg.OFFSET, "age"), offset="lm"),
+            "The 'mean' predictor's interaction '(offset):age' names '(offset)'. In SuperLSS "
+            "the offset is the column 'lm'; name 'lm' in the interaction",
+        ),
+    ],
+    ids=["no offset", "row array", "two sources", "column already a term", "interaction"],
+)
+def test_a_superlss_smooth_of_the_offset_without_one_offset_column_is_refused(declare, message):
+    with pytest.raises(ValueError) as refusal:
+        declare(sg.GammaLS())
+    assert str(refusal.value) == message
+
+
+def test_the_editor_opens_a_superlss_with_a_smooth_of_its_offset(lss_pair):
+    from superglm.editor import edit
+    from superglm.editor.payloads import session_payload
+
+    model, _, X, y = lss_pair
+    payload = session_payload(edit(model, train_data=(X, y)))
+    assert payload["scale:o_cv"]["x"] == pytest.approx(
+        model.term_inference("scale", "o_cv").x.tolist()
     )

@@ -41,6 +41,7 @@ from superglm.plotting.group_display import (
     grouped_level_exposure,
     project_grouped_term_for_display,
 )
+from superglm.plotting.offset_panel import LockedPanel
 
 _LINE_COLOR = _PLOTLY_LINE_COLOR
 _PW_FILL = _PLOTLY_PW_FILL
@@ -144,7 +145,7 @@ class _XAxisConfig:
 
 def plot_main_effects_plotly(
     model,
-    terms: list[TermInference],
+    terms: list[TermInference | LockedPanel],
     *,
     X: FrameLike | None = None,
     sample_weight: NDArray | None = None,
@@ -173,8 +174,10 @@ def plot_main_effects_plotly(
     ----------
     model : SuperGLM
         Fitted model instance.
-    terms : list of TermInference
-        Per-term inference objects from ``model.term_inference()``.
+    terms : list of TermInference or LockedPanel
+        Per-term inference objects from ``model.term_inference()``, then any
+        locked panels (the offset, terms a "Refit offsets" clone holds), which
+        draw their fixed values with no interval.
     X : pandas or eager Polars DataFrame, optional
         Training data for exposure/weight density overlays.
     sample_weight : array-like, optional
@@ -234,7 +237,11 @@ def plot_main_effects_plotly(
 
     density_available = frame is not None and sample_weight is not None
     density_visible = density_available and show_exposure
-    needs_lower_panel = density_available
+    # A locked panel's density is the fit rows' and needs no X.
+    needs_lower_panel = density_available or (
+        show_exposure
+        and any(isinstance(ti, LockedPanel) and ti.density is not None for ti in terms)
+    )
 
     fig = make_subplots(
         rows=2 if needs_lower_panel else 1,
@@ -609,7 +616,7 @@ def plot_main_effects_plotly(
 def _add_term_traces(
     fig,
     model,
-    ti: TermInference,
+    ti: TermInference | LockedPanel,
     term_idx: int,
     entries: list[_TraceEntry],
     link_variants: list[_LinkVariant],
@@ -628,6 +635,17 @@ def _add_term_traces(
     grouped_level_display: str,
 ) -> _XAxisConfig:
     """Append all traces for one term (response Y) and collect link variants."""
+
+    if isinstance(ti, LockedPanel):
+        return _add_locked_traces(
+            fig,
+            ti,
+            term_idx,
+            entries,
+            link_variants,
+            needs_lower_panel=needs_lower_panel,
+            style_cfg=style_cfg,
+        )
 
     if ti.kind == "piecewise":
         # Same display policy as the matplotlib route: the CI band between
@@ -781,6 +799,84 @@ def _add_term_traces(
         overlay_density_top=True,
         top_secondary_y_title="Exposure",
         resp_y_range=resp_y_range,
+    )
+
+
+# ── Locked panels (the offset, held terms) ────────────────────
+
+
+def _add_locked_traces(
+    fig,
+    panel: LockedPanel,
+    term_idx: int,
+    entries: list[_TraceEntry],
+    link_variants: list[_LinkVariant],
+    *,
+    needs_lower_panel: bool,
+    style_cfg: dict[str, Any],
+) -> _XAxisConfig:
+    """A locked panel at its fixed values: no interval, and its own weight density below.
+
+    On the link scale the offset's trace is the line ``eta = offset``; on the
+    response scale it is the factor ``exp(offset)``. The density is drawn only
+    when the lower panel exists, which ``show_exposure`` decides.
+    """
+    import plotly.graph_objects as go
+
+    categorical = panel.levels is not None
+    x = list(panel.levels) if categorical else np.asarray(panel.x, dtype=np.float64)
+    point = "%{x}" if categorical else "%{x:.3f}"
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=panel.relativity,
+            mode="markers" if categorical else "lines",
+            name=f"{panel.name}: {panel.label}",
+            line=dict(color=style_cfg["line_color"], width=style_cfg["line_width"]),
+            marker=dict(color=style_cfg["line_color"], size=9),
+            legendgroup=f"{panel.name}:locked",
+            hovertemplate=(
+                f"{panel.name}: {point}<br>Relativity: %{{y:.4f}}, {panel.label}<extra></extra>"
+            ),
+        ),
+        row=1,
+        col=1,
+    )
+    entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
+    link_variants.append(
+        _LinkVariant(
+            y=np.asarray(panel.log_relativity, dtype=np.float64).tolist(),
+            hovertemplate=f"{panel.name}: {point}<br>η: %{{y:.4f}}, {panel.label}<extra></extra>",
+        )
+    )
+    if needs_lower_panel and panel.density is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=np.asarray(panel.density_x, dtype=np.float64),
+                y=np.asarray(panel.density, dtype=np.float64),
+                mode="lines",
+                fill="tozeroy",
+                name="Weight density",
+                legendgroup=f"{panel.name}:density",
+                line=dict(color=style_cfg["density_edge_color"], width=_EXP_EDGE_LW),
+                fillcolor=_hex_to_rgba(style_cfg["density_fill_color"], 0.72),
+                hovertemplate=f"{panel.name}: %{{x:.3f}}<br>Density: %{{y:.3f}}<extra></extra>",
+            ),
+            row=2,
+            col=1,
+        )
+        entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
+        link_variants.append(_LinkVariant())
+    values = np.asarray(panel.relativity, dtype=np.float64)
+    pad = (values.max() - values.min()) * 0.15 or 0.1
+    axis = "category" if categorical else "linear"
+    return _XAxisConfig(
+        top_x_title=f"{panel.name} (locked)",
+        top_x_type=axis,
+        bottom_x_title=panel.name,
+        bottom_y_title="Weight density",
+        bottom_x_type=axis,
+        resp_y_range=[max(0.0, float(values.min()) - pad), float(values.max()) + pad],
     )
 
 

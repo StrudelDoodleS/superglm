@@ -19,14 +19,13 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm.offset_input import OFFSET
+from superglm.plotting.common import _exposure_kde
 
 OFFSET_LABEL = "fixed at 1, not estimated"
 HELD_LABEL = "held at the edit, not estimated"
 #: The editor's tag for a refit that holds edited terms as an offset.
 EDITOR_OFFSET_V1 = "superglm.editor.offset.v1"
 EDITOR_OFFSET_V2 = "superglm.editor.offset.v2"
-#: Display bins the density strip is binned into before smoothing.
-_DENSITY_BINS = 400
 
 
 @dataclass(frozen=True)
@@ -49,31 +48,16 @@ class LockedPanel:
     note: str | None = None
     # Read as a term inference by the figure's knot legend; a locked panel has none.
     spline: None = None
+    #: A SuperLSS panel's parameter, its link's name, whether that link reads as a
+    #: multiplier (a log link), and its title ("Mean · log_e").
+    parameter: str | None = None
+    link: str | None = None
+    multiplies: bool = True
+    title: str | None = None
 
     @property
     def relativity(self) -> NDArray:
         return np.exp(self.log_relativity)
-
-
-def _binned_density(values: NDArray, weights: NDArray, grid: NDArray) -> NDArray:
-    """A weight density on ``grid``, peak 1: a Gaussian smooth of the binned weights.
-
-    Binning before smoothing is the binned kernel estimator (Wand 1994, "Fast
-    computation of multivariate kernel estimators", *J. Comput. Graph. Stat.*
-    3, 433-445), here with simple binning: a pass over the rows and a small
-    grid-by-bin product, so it never forms a grid-by-row matrix.
-    """
-    lo, hi = float(grid[0]), float(grid[-1])
-    if not hi > lo:
-        return np.zeros_like(grid)
-    edges = np.linspace(lo, hi, _DENSITY_BINS + 1)
-    mass, _ = np.histogram(values, bins=edges, weights=weights)
-    centres = (edges[:-1] + edges[1:]) / 2.0
-    bandwidth = 0.03 * (hi - lo)
-    kernel = np.exp(-0.5 * ((grid[:, None] - centres[None, :]) / bandwidth) ** 2)
-    density = kernel @ mass
-    peak = float(density.max())
-    return density / peak if peak > 0.0 else np.zeros_like(density)
 
 
 def _editor_tag(model) -> dict[str, Any] | None:
@@ -97,18 +81,15 @@ def _user_offset(model) -> tuple[NDArray | None, str | None]:
     )
 
 
-def _offset_panel(model, n_points: int) -> LockedPanel | None:
-    offset, note = _user_offset(model)
-    if offset is None:
-        return None
+def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fields) -> LockedPanel:
+    """The offset's locked panel: ``effect = x`` on a grid over the fit rows' offsets."""
     values = np.asarray(offset, dtype=np.float64)
     lo, hi = float(values.min()), float(values.max())
     grid = np.linspace(lo, hi, n_points) if hi > lo else np.linspace(lo - 1.0, lo + 1.0, n_points)
-    weights = getattr(model, "_fit_weights", None)
     density = (
         None
         if weights is None or len(weights) != len(values)
-        else _binned_density(values, np.asarray(weights, dtype=np.float64), grid)
+        else _exposure_kde(values, np.asarray(weights, dtype=np.float64), grid)
     )
     return LockedPanel(
         name=OFFSET,
@@ -118,8 +99,77 @@ def _offset_panel(model, n_points: int) -> LockedPanel | None:
         x=grid,
         density_x=None if density is None else grid,
         density=density,
-        note=note,
+        **fields,
     )
+
+
+def _offset_panel(model, n_points: int) -> LockedPanel | None:
+    offset, note = _user_offset(model)
+    if offset is None:
+        return None
+    return _offset_line(offset, getattr(model, "_fit_weights", None), n_points, note=note)
+
+
+def lss_locked_panels(fitted, n_points: int = 200) -> list[LockedPanel]:
+    """One locked panel per SuperLSS parameter that declares an offset, in parameter order.
+
+    Each is that parameter's offset sum on the fit's retained rows (the compiled
+    predictor's ``offset``), drawn as ``effect = x`` on the parameter's link
+    scale and titled by the parameter's label and its sources, as
+    ``"Mean · log_e"``. The weight density reads the retained rows' likelihood
+    weights, so a fit made with ``retain_rows=False`` draws the line alone.
+    """
+    from superglm.distributional.offsets import sources_of
+    from superglm.links import _is_shifted_log_link
+
+    state = fitted.fit_state
+    retained = state.retained_rows
+    weights = None if retained is None else retained.likelihood_weights.values
+    return [
+        _offset_line(
+            compiled.offset,
+            weights,
+            n_points,
+            parameter=template.name,
+            link=type(compiled.link).__name__,
+            multiplies=_is_shifted_log_link(compiled.link),
+            title=f"{spec.label or spec.name} · "
+            + " + ".join(source if isinstance(source, str) else "offset" for source in sources),
+        )
+        for template, compiled, spec in zip(
+            state.predictor_templates, state.compiled_predictors, fitted.family.parameters
+        )
+        if (sources := sources_of(template))
+    ]
+
+
+def lss_locked_json(panel: LockedPanel) -> dict[str, Any]:
+    """A SuperLSS locked panel in the term payload's JSON shape, with nothing estimated."""
+
+    def floats(values) -> list[float] | None:
+        return None if values is None else [float(value) for value in values]
+
+    return {
+        "schema_version": 1,
+        "parameter": panel.parameter,
+        "link": panel.link,
+        "term": panel.name,
+        "kind": panel.kind,
+        "title": panel.title,
+        "locked": True,
+        "label": panel.label,
+        "note": panel.note,
+        "x": floats(panel.x),
+        "levels": None,
+        "effect": floats(panel.log_relativity),
+        "se": None,
+        "lower": None,
+        "upper": None,
+        "multiplier": floats(panel.relativity) if panel.multiplies else None,
+        "edf": 0.0,
+        "density_x": floats(panel.density_x),
+        "density": floats(panel.density),
+    }
 
 
 def _held_panel(entry: dict[str, Any], n_points: int) -> LockedPanel:
@@ -255,4 +305,6 @@ __all__ = [
     "draw_locked_panel",
     "locked_panels",
     "locked_payload",
+    "lss_locked_json",
+    "lss_locked_panels",
 ]

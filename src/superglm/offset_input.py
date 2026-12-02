@@ -14,11 +14,14 @@ free slope), or keep a bend.
 The column exists only inside the library: every boundary that receives an
 offset (a fit's input validation and prediction) reads the caller's frame
 with one more column, ``"(offset)"``, holding the offset passed with it.
-Downstream code sees an ordinary numeric column.
+Downstream code sees an ordinary numeric column. A SuperLSS declares each
+predictor's offset as a column of X, so there the term is a term on that
+column (``predictor_offset_features``) and no frame changes.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -61,8 +64,10 @@ def offset_smooth(k: int | None = None, **spline_options: Any):
     -------
     BoundTerm
         A declaration for ``SuperGLM(terms=...)``. Its specification also
-        works as a ``features=`` value keyed by :data:`OFFSET`. A SuperLSS
-        does not read it yet and refuses it, naming the predictor.
+        works as a ``features=`` value keyed by :data:`OFFSET`. In a SuperLSS
+        predictor it is a smooth of that predictor's own offset, which must be
+        one column of X: the term is then a term on that column, named by it
+        (``predictor_offset_features``).
 
     Examples
     --------
@@ -87,6 +92,64 @@ def offset_smooth(k: int | None = None, **spline_options: Any):
     options = dict(spline_options)
     options.pop("select", None)
     return BoundTerm(OFFSET, Spline(k=k, select=True, **options))
+
+
+def predictor_offset_features(
+    predictor: str,
+    features: dict,
+    sources: tuple | None,
+    interactions: tuple = (),
+    interaction_specs: Mapping[str, Any] | None = None,
+) -> dict:
+    """A SuperLSS predictor's ``features`` with its term on :data:`OFFSET` keyed by its offset column.
+
+    SuperLSS reads a predictor's column-declared offset from X on every path
+    that builds that predictor's design: the fit, prediction, prediction
+    designs, term grids and the editor's views. So a smooth of the
+    predictor's own offset is a term on that same column, and needs nothing
+    added to any frame. Each predictor resolves to its own column. The term
+    keeps its place among the features and is named by the column.
+
+    A predictor whose offset is not exactly one column (a row array, or
+    several sources summed) has no column to read on new rows, and is
+    refused, as is a term on the column already, or an interaction naming
+    :data:`OFFSET`.
+    """
+    # Malformed interactions are left to the predictor's own checks and messages.
+    specs = interaction_specs if isinstance(interaction_specs, Mapping) else {}
+    reads = [name for name, spec in specs.items() if OFFSET in getattr(spec, "parent_names", ())]
+    reads += [
+        " x ".join(map(str, pair))
+        for pair in interactions
+        if isinstance(pair, tuple) and OFFSET in pair
+    ]
+    if OFFSET not in features and not reads:
+        return features
+    columns = [source for source in sources or () if isinstance(source, str)]
+    if not sources:
+        raise ValueError(
+            f"The {predictor!r} predictor has a smooth of its offset ({OFFSET!r}) but declares "
+            'no offset; declare the column it reads with offset=, as in offset="log_exposure"'
+        )
+    if len(sources) != 1 or len(columns) != 1:
+        what = "a row array" if not columns else "a sum of several sources"
+        raise ValueError(
+            f"The {predictor!r} predictor has a smooth of its offset, which SuperLSS reads "
+            f"from a column of X, but its offset is {what}. Add the offset to X as one column "
+            'and declare it with offset="<that column>"'
+        )
+    (column,) = columns
+    if reads:
+        raise ValueError(
+            f"The {predictor!r} predictor's interaction {reads[0]!r} names {OFFSET!r}. In "
+            f"SuperLSS the offset is the column {column!r}; name {column!r} in the interaction"
+        )
+    if column in features:
+        raise ValueError(
+            f"The {predictor!r} predictor has a smooth of its offset, which is a term on its "
+            f"offset column {column!r}, and a term on {column!r} as well; keep one of them"
+        )
+    return {(column if name == OFFSET else name): spec for name, spec in features.items()}
 
 
 def model_reads_offset(model) -> bool:
@@ -151,4 +214,10 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
     return _with_column(frame, values)
 
 
-__all__ = ["OFFSET", "model_reads_offset", "offset_frame", "offset_smooth"]
+__all__ = [
+    "OFFSET",
+    "model_reads_offset",
+    "offset_frame",
+    "offset_smooth",
+    "predictor_offset_features",
+]
