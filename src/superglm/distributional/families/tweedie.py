@@ -471,14 +471,18 @@ def _series_blocks(
     terms: int,
     *,
     derivatives: bool = False,
+    from_first: bool = False,
 ) -> Iterator[tuple[NDArray[np.intp], _SeriesBlock]]:
     """Slabs of ``(rows, block)`` sharing a term axis of nearly one width.
 
     Rows are sorted by window width and cut where the widest row exceeds the
     narrowest by ``_SERIES_WIDTH_SPREAD``, or where the element budget is
     reached, so no slab evaluates a wide row's term count on narrow rows.
+    With ``from_first`` every window starts at the first Poisson order.
     """
     lowest, highest = _series_window(rate[rows], terms)
+    if from_first:
+        lowest = np.ones_like(lowest)
     widths = highest - lowest + 1.0
     ordering = np.argsort(widths, kind="stable")
     rows, lowest, highest, widths = (
@@ -506,6 +510,17 @@ def _series_blocks(
             ),
         )
         start = stop
+
+
+def _dropping_rows(
+    rate: NDArray[np.float64], rows: NDArray[np.intp], terms: int
+) -> NDArray[np.intp]:
+    """The rows whose series window starts past the first Poisson order.
+
+    Such a window carries the dropped orders' mass, at most half the tail tolerance, on its
+    first term, so near zero its distribution function is right only to that absolute amount.
+    """
+    return rows[_series_window(rate[rows], terms)[0] > 1.0]
 
 
 def _block_distribution(block: _SeriesBlock, y: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -1322,6 +1337,18 @@ class TweedieLSS(TweediePredictors):
             terms = _poisson_terms(float(np.max(rate[positive])))
             for rows, block in _series_blocks(rate, jump_shape, jump_scale, positive, terms):
                 result[rows] = _block_distribution(block, response[rows])
+            # Below the tail level, where the quantile reads it too, a window that drops orders
+            # is summed again from the first order.
+            low = positive[result[positive] < _QUANTILE_TAIL_LEVEL]
+            for rows, block in _series_blocks(
+                rate,
+                jump_shape,
+                jump_scale,
+                _dropping_rows(rate, low, terms),
+                terms,
+                from_first=True,
+            ):
+                result[rows] = _block_distribution(block, response[rows])
         return result
 
     def _quantile_function(
@@ -1344,6 +1371,13 @@ class TweedieLSS(TweediePredictors):
             rate, jump_shape, jump_scale, above, terms, derivatives=True
         ):
             result[rows] = _block_quantile(block, series_target[rows])
+        # Below the tail level a row whose window drops orders is solved again on every order
+        # from the first, as the distribution function reads it there.
+        head = _dropping_rows(rate, above[probabilities[above] < _QUANTILE_TAIL_LEVEL], terms)
+        for rows, block in _series_blocks(
+            rate, jump_shape, jump_scale, head, terms, derivatives=True, from_first=True
+        ):
+            result[rows] = _block_quantile(block, probabilities[rows])
         # The survival root replaces the series answer only where the window
         # kernel evaluates it and the bracket straddles it.  Elsewhere a row
         # keeps the series answer at its own ``p``, right to the series'
