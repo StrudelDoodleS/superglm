@@ -582,10 +582,9 @@ def _concave_observed_rows(
 
     Probit and cloglog take closed forms in ``eta``. NB2/log takes the REML geometry's observed
     information (``compute_observed_information_weights``,
-    ``w theta mu (y + theta) / (mu + theta)^2``) and the Fisher rows' score ``W (z - eta)``.
-    Rows that geometry refuses (``ObservedGeometryInfeasibleError``) come back non-finite, so
-    the caller sets ``rejection_reason`` as for Gamma and Tweedie; a zero-curvature row keeps
-    ``z = eta`` and adds nothing to the update.
+    ``w theta mu (y + theta) / (mu + theta)^2``) and the Fisher rows' score ``W (z - eta)``,
+    or its Fisher rows where that geometry refuses a row (``ObservedGeometryInfeasibleError``);
+    a zero-curvature row keeps ``z = eta`` and adds nothing to the update.
     """
     if type(link) is ProbitLink:
         observed_weights, score = _probit_observed_rows(y=y, eta=eta, sample_weight=sample_weight)
@@ -610,7 +609,8 @@ def _concave_observed_rows(
                 distribution, link, y, mu, eta, sample_weight
             )
         except ObservedGeometryInfeasibleError:
-            return np.full_like(eta, np.inf), eta.copy()
+            # rows float64 cannot form leave the iteration on its Fisher rows: a scoring step
+            return fisher.weights, fisher.response
         with np.errstate(over="ignore", invalid="ignore"):
             score = fisher.weights * (fisher.response - eta)
         # NB2's observed information is positive on every row Fisher's is; where

@@ -2219,6 +2219,41 @@ class TestDirectSolverBasic:
         assert not result.converged
         assert result.termination_reason != "converged"
 
+    @staticmethod
+    def _intercept_only_nb2(theta, y, offset=None, weights=None):
+        """An intercept-only NB2/log ``SuperGLM`` fit's result, warnings silenced."""
+        from superglm.distributions import NegativeBinomial
+
+        model = SuperGLM(
+            family=NegativeBinomial(theta=theta),
+            link="log",
+            features={},
+            weight_semantics="frequency",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(
+                pd.DataFrame(index=range(len(y))),
+                np.asarray(y, dtype=float),
+                offset=None if offset is None else np.asarray(offset, dtype=float),
+                sample_weight=None if weights is None else np.asarray(weights, dtype=float),
+            )
+        return model.result
+
+    def test_nb2_rows_past_opposite_guards_never_stop_converged(self):
+        """An NB2 fit whose likelihood maximum lies past both predictor guards is not converged.
+
+        Counts 1 and 4 at offsets -96.14 and 274.77 (``theta = 1``) peak at
+        predictors -185 and 186, past the guards at +-80.  The first Newton step
+        sends both rows past the upper guard, where the deviance reads them
+        flat, and its model decrease is ``sum W s^2 = 13``; as the difference of
+        two quadratics whose responses are of order 1e34 it rounded to 0, and
+        the fit stopped converged at an intercept of 3e17.
+        """
+        result = self._intercept_only_nb2(1.0, [1.0, 4.0], offset=[-96.14, 274.77])
+        assert np.isfinite(result.intercept)
+        assert not result.converged
+
     @pytest.mark.pins_behaviour
     @pytest.mark.parametrize(("theta", "offset"), [(1e-300, 0.0), (1e-162, 0.0), (1e-300, 60.0)])
     def test_nb2_fits_whose_observed_curvature_underflows_keep_fisher_scorings_outcome(
@@ -2257,14 +2292,72 @@ class TestDirectSolverBasic:
             # each level's score sum (y - mu) theta / (mu + theta) vanishes at its mean
             np.testing.assert_allclose(mean, [1.0, 2.5, 1.0, 2.5], rtol=1e-6)
 
-    def test_cloglog_newton_steps_reach_the_guarded_deviances_stationary_point(self):
-        """Cloglog Newton steps with event rows held at the upper guard end at its stationary point.
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "model_decrease_past_float64",
+            "observed_ratio_underflows",
+            "ignored_row_overflows",
+            "tiny_weight_row_overflows",
+        ],
+    )
+    def test_nb2_newton_quantities_past_float64_keep_masters_outcome(self, case):
+        """Pins master's outcome, converged, where float64 cannot hold an NB2 Newton quantity.
+
+        - Weights of 1.5e278 put the step's model decrease past float64: it
+          reads as infinite and the damped step is taken.
+        - At ``theta = 1e-300`` and counts of 1e25, ``theta / (theta + mu)``
+          underflows while each weighted row (1e-55) is a float64 value.
+        - At ``theta = y = 1e308``, ``theta + y`` overflows on a row of weight 0
+          or 1e-310: that iteration takes its Fisher rows, master's step.
+
+        Each raised on the Newton fit.  The means are the weighted score's roots
+        (``(y - mu) theta / (mu + theta)`` sums to zero at the weighted mean).
+        """
+        if case == "observed_ratio_underflows":
+            from superglm.distributions import NegativeBinomial
+
+            x = np.linspace(0.0, 1.0, 80)
+            model = SuperGLM(
+                family=NegativeBinomial(theta=1e-300),
+                link="log",
+                features={"x": Spline(n_knots=5)},
+                weight_semantics="frequency",
+            )
+            frame = pd.DataFrame({"x": x})
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model.fit_reml(
+                    frame,
+                    np.round(1e25 * np.exp(0.2 * np.cos(7.0 * x))),
+                    sample_weight=np.full(80, 1e245),
+                )
+            assert model.reml_diagnostics()["converged"] and model.result.converged
+            assert np.all(np.isfinite(model.predict(frame)))
+            return
+        y, offset, weights, mean = {
+            "model_decrease_past_float64": ([0.0, 1.0], [70.0, 70.0], [1.5e278, 1.5e278], 0.5),
+            "ignored_row_overflows": ([2.0, 3.0, 1e308], [0.0] * 3, [1.0, 1.0, 0.0], 2.5),
+            "tiny_weight_row_overflows": ([2.0, 3.0, 1e308], [0.0] * 3, [1.0, 1.0, 1e-310], 2.505),
+        }[case]
+        theta = 1.0 if case == "model_decrease_past_float64" else 1e308
+        result = self._intercept_only_nb2(theta, y, offset=offset, weights=weights)
+        assert result.converged
+        np.testing.assert_allclose(np.exp(result.intercept + offset[0]), mean, rtol=1e-6)
+
+    def test_cloglog_newton_steps_with_events_past_the_guard_reach_the_likelihoods_root(self):
+        """Cloglog Newton steps with event rows held at the upper guard end at the likelihood's root.
 
         The deviance reads a held row at the guard, flat in its predictor; an
         event held there is on the side of its outcome and takes no score
         (``held_rows_guarded``), so each step descends that deviance.  With
         the rows' own score the sixth proposal was uphill (directional
-        derivative +4.5e-8) and the fit ended ``step_rejected``.
+        derivative +4.5e-8) and the fit ended ``step_rejected``.  The event at
+        ``eta = 2.84`` still carries a likelihood score the stop's tolerance
+        sees, so the fit then reads the held rows from the likelihood
+        (``_clip._flat_scores_matter``); read flat, it stopped at the guarded
+        deviance's stationary point, 2e-6 from the root in the coefficients.
         """
         from superglm.distributions import Binomial, clip_mu
         from superglm.links import CloglogLink, stabilize_eta
@@ -2286,10 +2379,10 @@ class TestDirectSolverBasic:
             Binomial(), link, eta, guarded, clip_mu(link.inverse(guarded), Binomial())
         )
         assert np.any(high & (y == 1.0))
-        # the deviance's gradient is the score of the rows inside the guard
-        inside = ~(low | high)
+        assert result.clip_rows == "likelihood"
+        # the likelihood's own Newton step, every row read at its unclipped predictor
         _, score, _, curvature = tail_rows(link, y, eta)
-        step = self._newton_distance(x[inside], score[inside], curvature[inside])
+        step = self._newton_distance(x, score, curvature)
         np.testing.assert_array_less(
             np.abs(step), 10 * 1e-10 * np.maximum(1.0, np.abs(coefficients))
         )

@@ -105,14 +105,19 @@ def newton_model_decrease(
 
     ``Q(eta) - Q(eta_prop)`` for ``Q = sum W (z - eta)^2 + beta' S beta``, the
     working least squares the step minimised: half the squared Newton
-    decrement.
+    decrement, ``sum W s^2 + d' S d`` for the step's predictor move ``s`` and
+    coefficient move ``d``.  ``inf`` where it passes float64's range.
     """
+    # The minimiser's identity sums non-negative terms; the difference of the two
+    # quadratics cancels where rows past the guard carry large opposed responses.
     step = proposal.eta_unclipped - committed.eta_unclipped
+    move = proposal.beta - committed.beta
     with np.errstate(over="ignore", invalid="ignore"):
-        model = math.fsum(fit.W * step * (2.0 * (fit.z - committed.eta_unclipped) - step))
-        return model - float(
-            (proposal.beta - committed.beta) @ fit.penalty_matvec(proposal.beta + committed.beta)
-        )
+        try:
+            model = math.fsum(fit.W * step * step)
+        except OverflowError:  # partial sums of non-negative terms pass float64 only with the total
+            return math.inf
+        return model + float(move @ fit.penalty_matvec(move))
 
 
 def damped_newton_step(

@@ -528,7 +528,11 @@ class _IRLSDirectCurvaturePolicy:
         # every held row), stop on a row the predictor guard holds only with a
         # certificate (``_convergence._pinned_uncertified``); the binomial ones
         # also read such a row as the deviance does (``held_rows_guarded``).
-        self.guards_held_rows = pair.observed_rows_concave and not pair.observed_newton
+        # The fREML performance iteration (``return_working_system``) keeps every held
+        # row's own rows and the plain stop: its working rows are its search's criterion.
+        self.guards_held_rows = (
+            pair.observed_rows_concave and not pair.observed_newton and not return_working_system
+        )
         self._held_rows_flat = self.guards_held_rows and pair.tail_rows
         # The damping of a Newton step that solves to the mode
         # (``_search.damped_newton_step``); the fREML performance iteration's
@@ -560,22 +564,21 @@ class _IRLSDirectCurvaturePolicy:
         # likelihood's own, a score and a vanishing curvature; the damped step bounds
         # how far one step moves the row (``_search.damped_newton_step``) and a stop
         # on it needs the step's model to agree (``_convergence._pinned_uncertified``).
-        if not (self.observed and self._held_rows_flat):
+        aligned = self.flat_held_rows(eta_unclipped, eta, mu)
+        if aligned is None:
             return rows
-        low = (eta_unclipped < eta) & (self._weights > 0.0)
-        high = (eta_unclipped > eta) & (self._weights > 0.0)
-        if not (np.any(low) or np.any(high)):
+        against = (eta_unclipped != eta) & (self._weights > 0.0) & ~aligned
+        if not (np.any(aligned) or np.any(against)):
             return rows
         y = self._y
-        aligned = (low & (y <= mu)) | (high & (y >= mu))
-        against = (low | high) & ~aligned
         # A row held on the side its outcome lies takes no score: the step is then
         # the gradient of that deviance in a positive metric, a descent direction
         # (Green 1984, JRSSB 46(2), section 1.2), and its curvature keeps it where it
         # is.  A row held against its outcome keeps its score towards the guard and
         # takes the larger curvature of its observed and Fisher rows, the shorter of
-        # the two steps on it, until the working clip reads it from the likelihood
-        # (``_IRLSDirectClipOverlay``).
+        # the two steps on it.  The working clip reads either from the likelihood
+        # once the loop ends on it, the first where its likelihood score could still
+        # move the stop (``_IRLSDirectClipOverlay``).
         weights, response = rows.weights.copy(), rows.response.copy()
         response[aligned] = eta_unclipped[aligned]
         if np.any(against):
@@ -592,6 +595,17 @@ class _IRLSDirectCurvaturePolicy:
                 take = against & ~(weights >= fisher.weights)
             weights[take], response[take] = fisher.weights[take], fisher.response[take]
         return replace(rows, weights=weights, response=response)
+
+    def flat_held_rows(self, eta_unclipped: NDArray, eta: NDArray, mu: NDArray) -> NDArray | None:
+        """The positive-weight rows past the guard on their outcome's side, which ``held_rows_guarded`` reads flat.
+
+        ``None`` on a fit that keeps every held row's own rows.
+        """
+        if not (self.observed and self._held_rows_flat):
+            return None
+        y = self._y
+        on_side = ((eta_unclipped < eta) & (y <= mu)) | ((eta_unclipped > eta) & (y >= mu))
+        return on_side & (self._weights > 0.0)
 
     def working_rows(self, mu: NDArray, eta: NDArray) -> CoefficientWorkingRows:
         """The iterate's working rows in the current curvature (``coefficient_working_rows``)."""

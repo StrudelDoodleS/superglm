@@ -744,6 +744,26 @@ def test_cloglog_pairs_with_a_finite_maximum_converge_to_it(name):
     np.testing.assert_allclose(reported, fisher, rtol=64 * len(case.y) * np.finfo(float).eps)
 
 
+def test_a_heavy_event_past_the_cloglog_cap_on_its_own_side_keeps_its_likelihood_score():
+    """Converged to the likelihood's maximum, by its likelihood gap against the deviance tolerance.
+
+    At the root the event with frequency weight 30000 sits at ``eta = 2.75``,
+    past the cap of 2.736 on its outcome's side, where its score ``w t /
+    expm1(t)`` is 0.07: small per unit of weight, not at this weight.  Newton
+    rows that read it flat stopped converged at the cap, a prediction of 0.378
+    at offset 0 against the root's 0.382; the fit reads it from the likelihood.
+    """
+    case = _Case("cloglog", [0.0, 1.0, 1.0], [0.0, 0.0, 3.48], weights=[5.0, 3.0, 30000.0])
+    root = brentq(lambda b: case.score(np.array([b]))[0], -30.0, 30.0, xtol=1e-14)
+    tol = 1e-10
+    model, coefficients = case.fit(tol=tol)
+    assert model.result.converged
+    maximum = case.deviance(np.array([root]))
+    gap = case.deviance(coefficients) - maximum
+    # the deviance stop's tolerance, and the root's own rounding below it
+    assert -64 * np.finfo(float).eps * maximum <= gap <= tol * maximum
+
+
 def _score_cancels(case, coefficients) -> bool:
     """Whether the likelihood's row scores cancel to a thousandth of their size at ``coefficients``.
 
