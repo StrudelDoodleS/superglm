@@ -18,6 +18,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.distributions import Distribution
 from superglm.links import Link
+from superglm.offset_input import offset_frame
 from superglm.penalties.base import Penalty
 from superglm.solvers.pirls import PIRLSResult
 from superglm.terms import TermInput, TermResults, resolve_label
@@ -2174,6 +2175,43 @@ class SuperGLM:
                     progress_callback=progress_callback,
                 )
 
+    # ── Offset check ──────────────────────────────────────────────
+
+    def offset_check(
+        self,
+        X: FrameLike,
+        y: NDArray,
+        *,
+        sample_weight: NDArray | None = None,
+        offset: NDArray | None = None,
+        offset_source: Any = None,
+        n_bins: int = 10,
+        edges: Any = None,
+        alpha: float = 0.05,
+    ):
+        """Check the offset: actual over expected by offset band, and its free slope.
+
+        The same as :func:`superglm.offset_check` on this model; read it on
+        held-out rows. Pass ``offset=`` for these rows, as ``predict`` takes it.
+
+        Returns
+        -------
+        OffsetCheck
+        """
+        from superglm.offset_diagnostics import offset_check
+
+        return offset_check(
+            self,
+            X,
+            y,
+            sample_weight=sample_weight,
+            offset=offset,
+            offset_source=offset_source,
+            n_bins=n_bins,
+            edges=edges,
+            alpha=alpha,
+        )
+
     # ── Plotting ──────────────────────────────────────────────────
 
     def plot(
@@ -2616,7 +2654,7 @@ class SuperGLM:
             without usable rank records are silent.
         """
         # One frame for both, so each column is read from the caller's frame once.
-        frame = as_eager_frame(X)
+        frame = as_eager_frame(offset_frame(self, X, offset))
         mu = self._predict_exact(frame, offset, random_effects=random_effects)
         from superglm.model.estimability_ops import disclose_non_estimable
 

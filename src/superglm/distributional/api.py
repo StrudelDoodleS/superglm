@@ -1907,6 +1907,45 @@ class SuperLSS:
             **kwargs,
         )
 
+    def offset_check(
+        self,
+        X: FrameLike | EagerFrame,
+        y: NDArray,
+        *,
+        sample_weight: NDArray | None = None,
+        offsets: Mapping[str, NDArray] | None = None,
+        parameter: str | None = None,
+        offset_source: Any = None,
+        n_bins: int = 10,
+        edges: Any = None,
+        alpha: float = 0.05,
+    ):
+        """Check one parameter's offset: actual over expected by band, and its free slope.
+
+        The same as :func:`superglm.offset_check` on this model. The bands read
+        the predicted mean whichever parameter's offset cuts them; the slope is
+        that parameter's own. ``parameter`` (a name or a label such as ``"CV"``)
+        defaults to the only parameter with an offset.
+
+        Returns
+        -------
+        OffsetCheck
+        """
+        from superglm.offset_diagnostics import offset_check
+
+        return offset_check(
+            self,
+            X,
+            y,
+            sample_weight=sample_weight,
+            offsets=offsets,
+            parameter=parameter,
+            offset_source=offset_source,
+            n_bins=n_bins,
+            edges=edges,
+            alpha=alpha,
+        )
+
     def calibration(
         self,
         X: FrameLike | EagerFrame,

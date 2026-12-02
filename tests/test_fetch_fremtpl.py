@@ -143,6 +143,7 @@ def test_the_discovery_finds_the_suites_that_are_known_to_guard_on_data():
         "test_mixed_interaction_screening.py",
         "test_fremtpl2_data.py",
         "test_penalized_standard_errors_book.py",
+        "test_offset_check_fremtpl2.py",
     }, found
     # Every one of them needs the severity file: the parity suite joins it, the
     # standard-error suite fits the severity book, and the others recount

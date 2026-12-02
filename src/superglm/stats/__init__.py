@@ -21,6 +21,7 @@ if _typing.TYPE_CHECKING:
         order_statistic_level,
     )
     from superglm.stats.davies import psum_chisq, satterthwaite
+    from superglm.stats.intervals import garwood_interval
     from superglm.stats.model_tests import (
         DispersionTestResult,
         ScoreTestZIResult,
@@ -50,6 +51,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "order_statistic_level",
     ),
     "superglm.stats.davies": ("psum_chisq", "satterthwaite"),
+    "superglm.stats.intervals": ("garwood_interval",),
     "superglm.stats.model_tests": (
         "DispersionTestResult",
         "ScoreTestZIResult",
@@ -77,6 +79,7 @@ __all__ = [
     "bonferroni_binomial_band",
     "dispersion_test",
     "equal_local_levels_band",
+    "garwood_interval",
     "monte_carlo_level",
     "normal_moment_bands",
     "normal_moment_levels",

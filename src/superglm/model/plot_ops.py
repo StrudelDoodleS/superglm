@@ -43,6 +43,32 @@ def _resolved_selector(model, terms):
     return [resolve_label(term, labels) for term in terms]
 
 
+def _locked_selection(model, terms, n_points):
+    """Split ``terms`` into the model's own terms and its locked panels, which come last.
+
+    Left unset, every locked panel is drawn: the terms a "Refit offsets" clone
+    holds, then the offset. A locked panel can also be named, unless a model
+    term has the same name (a smooth of the offset is named like the offset),
+    in which case the name selects that term.
+    """
+    from superglm.plotting.offset_panel import locked_panels
+
+    panels = locked_panels(model, n_points)
+    if not panels:
+        return terms, []
+    if terms is TERMS_UNSET or (
+        terms is None and None not in model._specs and None not in model._interaction_specs
+    ):
+        return terms, panels
+    names = {panel.name for panel in panels} - set(model._specs) - set(model._interaction_specs)
+    if _is_scalar_term_selector(model, terms):
+        chosen = [panel for panel in panels if panel.name == terms and panel.name in names]
+        return (terms, []) if not chosen else ([], chosen)
+    asked = list(terms)
+    chosen = [panel for panel in panels if panel.name in names and panel.name in asked]
+    return [term for term in asked if term not in names], chosen
+
+
 def resolve_ci(ci):
     """Normalize the ``ci`` parameter to an interval string or None."""
     if ci is None or ci is False:
@@ -101,6 +127,7 @@ def plot(
 
     interval = resolve_ci(ci)
     terms = _resolved_selector(model, terms)
+    terms, locked = _locked_selection(model, terms, n_points)
 
     if terms is TERMS_UNSET or (
         terms is None and None not in model._specs and None not in model._interaction_specs
@@ -143,6 +170,11 @@ def plot(
                 f"Got main effects {mains} and interactions {interactions}."
             )
         mode = "interaction" if interactions else "multi_main"
+    if locked and mode == "interaction":
+        raise ValueError(
+            "plot() draws an interaction on its own; ask for the locked panels "
+            f"{[panel.name for panel in locked]} in a separate call."
+        )
 
     if mode == "interaction":
         if len(names) != 1:
@@ -232,7 +264,7 @@ def plot(
 
     frame = None if X is None else as_eager_frame(X)
     return plot_relativities(
-        term_inferences,
+        [*term_inferences, *locked],
         X=frame,
         sample_weight=sample_weight,
         interval=interval,
@@ -277,6 +309,7 @@ def plot_data(
 
     interval = resolve_ci(ci)
     terms = _resolved_selector(model, terms)
+    terms, locked = _locked_selection(model, terms, n_points)
 
     if terms is TERMS_UNSET or (
         terms is None and None not in model._specs and None not in model._interaction_specs
@@ -320,6 +353,11 @@ def plot_data(
             )
         mode = "interaction" if interactions else "multi_main"
 
+    if locked and mode == "interaction":
+        raise ValueError(
+            "plot_data() returns an interaction on its own; ask for the locked panels "
+            f"{[panel.name for panel in locked]} in a separate call."
+        )
     if mode == "interaction":
         if len(names) != 1:
             raise ValueError(
@@ -349,7 +387,7 @@ def plot_data(
         for name in names
     ]
     frame = None if X is None else as_eager_frame(X)
-    return build_main_effect_plot_data(
+    payload = build_main_effect_plot_data(
         model,
         term_inferences,
         X=frame,
@@ -358,3 +396,10 @@ def plot_data(
         show_knots=show_knots,
         show_bases=show_bases,
     )
+    if locked:
+        from superglm.plotting.offset_panel import locked_payload
+
+        payload["terms"].extend(
+            locked_payload(panel, show_density=show_density) for panel in locked
+        )
+    return payload

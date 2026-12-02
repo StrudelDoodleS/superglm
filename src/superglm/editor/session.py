@@ -86,6 +86,7 @@ from superglm.editor.refit import EXPLICIT_PENALTY_ATTRIBUTE, fit_refit_model
 from superglm.editor.shapes import shape_support
 from superglm.editor.staging import _COLLAPSE_SENTENCES, _range_refusal
 from superglm.editor.terms import (
+    held_curve,
     resolve_refit_method,
     term_from_inference,
     term_offset_values,
@@ -1594,13 +1595,19 @@ class EditorSession:
         )
 
         refit_model._editor_offset = {
-            "format": "superglm.editor.offset.v1",
+            "format": "superglm.editor.offset.v2",
             "terms": list(names),
             "link_scale": True,
             "message": (
                 "Manual editor terms are fixed as an offset; inference is "
                 "conditional on those fixed offset factors."
             ),
+            # Each held curve, so the clone draws its held terms as locked panels.
+            "held": [held_curve(self.terms[name]) for name in names],
+            # The caller's own offset, which the clone's offset panel draws alone.
+            "user_offset": None
+            if base_offset is None
+            else np.asarray(base_offset, dtype=np.float64),
         }
         return refit_model
 

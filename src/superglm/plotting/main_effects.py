@@ -45,6 +45,7 @@ from superglm.plotting.group_display import (
     grouped_level_exposure,
     project_grouped_term_for_display,
 )
+from superglm.plotting.offset_panel import LockedPanel, draw_locked_panel
 
 if TYPE_CHECKING:
     from superglm.inference._term_types import TermInference
@@ -659,8 +660,11 @@ def plot_relativities(
 
     has_density = show_exposure and X is not None and sample_weight is not None
     supported_kinds = ("spline", "polynomial", "piecewise", "numeric", "categorical")
-    any_density = has_density and any(
-        ti.kind in supported_kinds and ti.name in X.columns for ti in terms
+    any_density = (
+        has_density and any(ti.kind in supported_kinds and ti.name in X.columns for ti in terms)
+    ) or (
+        show_exposure
+        and any(isinstance(ti, LockedPanel) and ti.density is not None for ti in terms)
     )
 
     if figsize is None:
@@ -674,7 +678,9 @@ def plot_relativities(
     main_axes = []
     density_axes = []
     for idx, ti in enumerate(terms):
-        uses_strip = has_density and ti.kind in supported_kinds and ti.name in X.columns
+        uses_strip = (has_density and ti.kind in supported_kinds and ti.name in X.columns) or (
+            show_exposure and isinstance(ti, LockedPanel) and ti.density is not None
+        )
         row, col = divmod(idx, ncols)
         gs = rows[row]
         ax_main, ax_den = (
@@ -692,6 +698,12 @@ def plot_relativities(
     for idx, ti in enumerate(terms):
         ax = main_axes[idx]
         ax_den = density_axes[idx]
+        if isinstance(ti, LockedPanel):
+            draw_locked_panel(ax, ax_den, ti)
+            ax.set_ylabel("Relativity" if idx % ncols == 0 else "")
+            if ax_den is not None:
+                ax_den.set_ylabel(density_label if idx % ncols == 0 else "", fontsize=8)
+            continue
         display: GroupedTermDisplay | None = None
         display_ti = ti
         if ti.kind == "categorical":

@@ -137,6 +137,7 @@ jobs:
           tests/test_distributional_fremtpl_convergence.py
           tests/test_fremtpl2_data.py
           tests/test_penalized_standard_errors_book.py
+          tests/test_offset_check_fremtpl2.py
 
       # Only reachable when the download itself failed, because the step above
       # is then skipped and no assertion in superglm was ever evaluated.  A red

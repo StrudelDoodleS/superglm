@@ -1109,6 +1109,20 @@ def _selected_line_prefixes(compiled: Sequence[CompiledPredictor]) -> tuple[str,
     )
 
 
+def _refuse_offset_smooth(predictor_templates: Sequence[Predictor]) -> None:
+    """A SuperLSS term on ``OFFSET`` is not read yet; say so before any column lookup fails."""
+    from superglm.offset_input import OFFSET
+
+    for predictor in predictor_templates:
+        features = getattr(predictor, "features", {}) or {}
+        if OFFSET in features:
+            raise NotImplementedError(
+                f"The {predictor.name!r} predictor has a term on {OFFSET!r}, a smooth of its "
+                "offset, which SuperLSS does not read yet (SuperGLM does). Add a copy of that "
+                "parameter's offset to X as a column and smooth the column instead"
+            )
+
+
 def _fit_candidate(
     frame: EagerFrame,
     y: NDArray,
@@ -1135,6 +1149,7 @@ def _fit_candidate(
 ) -> DistributionalFitState:
     if not isinstance(weight_contract, WeightContract):
         raise TypeError("weight_contract must be a WeightContract")
+    _refuse_offset_smooth(predictor_templates)
     separation_policy = validate_separation_policy(separation)
     original_n = len(frame)
     original_y = unvalidated_response(
