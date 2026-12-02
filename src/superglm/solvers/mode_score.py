@@ -427,12 +427,15 @@ def column_spreads(
         if not inside.size:
             continue
         digest = _buffer_digest(matrix, positive)
-        if index not in held or held[index][0] != digest:
+        # one read of the shared cache: the entry whose digest was checked is the one used
+        entry = held.get(index)
+        if entry is None or entry[0] != digest:
             centre = np.asarray(matrix.rmatvec(rows), dtype=np.float64) / max(
                 1.0, float(rows.sum())
             )
-            held[index] = (digest, centre, np.full(len(centre), np.nan), np.zeros(len(centre)))
-        _, centre, block_spread, block_extent = held[index]
+            entry = (digest, centre, np.full(len(centre), np.nan), np.zeros(len(centre)))
+            held[index] = entry
+        _, centre, block_spread, block_extent = entry
         local = columns[inside] - start
         missing = local[np.isnan(block_spread[local])]
         fs = isinstance(matrix, FactorSmoothGroupMatrix) and matrix.factor_basis == "fs"
@@ -2766,7 +2769,9 @@ def penalized_mode_residual(
             if screen is not None:
                 evaluation[others], represented[others], identified = screen
                 curvature[others] = mass[others] = 0.0
-                bounded = rounding_floor(evaluation, represented) / slope_scale[slopes]
+                # a bound that overflows is not finite and leaves its column to the exact sums
+                with np.errstate(over="ignore", invalid="ignore"):
+                    bounded = rounding_floor(evaluation, represented) / slope_scale[slopes]
                 screened[others] = identified & (bounded[others] <= bar)
             exact = others[~screened[others]]
             if exact.size:

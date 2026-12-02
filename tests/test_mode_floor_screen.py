@@ -22,6 +22,10 @@ before.  Each test below fails under the named mutation (run by hand):
   digest that ignores the buffers);
 - a column the weight or shift tests leave weak-open is never read
   (mutation: the spreads formed before those tests);
+- a block's spreads come from the cache entry whose digest was checked
+  (mutation: the cache read again after the check);
+- a bound that overflows leaves its column to the exact sums without a
+  floating-point error (mutation: the bound outside ``np.errstate``);
 - control: where the floor binds or a column is weak, the sums are formed and
   decide as before.
 """
@@ -293,3 +297,65 @@ def test_a_weak_open_column_is_never_read(monkeypatch, open_by):
         dm, columns, mean_x, absolute, predictor, w, positive, np.ones(dm.p), unshifted
     )
     assert passes == [] and not np.any(identified) and np.all(np.isinf(evaluation))
+
+
+def test_spreads_come_from_the_entry_whose_digest_was_checked():
+    """Mutation: the cache read again after the digest check (red: a second read's entry is used)."""
+    x = np.array([1.0, -1.0, 2.0, -2.0])
+    dm = DesignMatrix([DenseGroupMatrix(x[:, None])], n=4, p=1)
+    positive = np.ones(4, dtype=bool)
+    expected = mode_score.column_spreads(dm, np.arange(1), positive)
+    held = dm._structured_layout_cache[mode_score._SPREAD_KEY]
+    stored = (held[0][0], np.full(1, 7.0), np.zeros(1), np.zeros(1))
+
+    class Overlapping(dict):
+        """Every read after the first sees an entry another call stored in between."""
+
+        reads = 0
+
+        def __getitem__(self, key):
+            self.reads += 1
+            return dict.__getitem__(self, key) if self.reads == 1 else stored
+
+        def get(self, key, default=None):
+            return self[key] if key in self else default
+
+    dm._structured_layout_cache[mode_score._SPREAD_KEY] = Overlapping(held)
+    assert np.array_equal(mode_score.column_spreads(dm, np.arange(1), positive), expected)
+
+
+def test_an_overflowing_bound_leaves_the_column_to_the_exact_sums(monkeypatch):
+    """Mutation: the screen's bound outside ``np.errstate`` (red: the overflow raises).
+
+    The column and the predictor have disjoint rows, so the represented sum is
+    0, while its bound, about 4.4e307, overflows when added to the penalty
+    magnitude 1.5e308.
+    """
+    x = np.array([4e153, -4e153, 0.0, 0.0])
+    dm = DesignMatrix([DenseGroupMatrix(x[:, None])], n=4, p=1)
+    w, positive = np.ones(4), np.ones(4, dtype=bool)
+    mean_x, sum_w, diagonal = mode_score.weighted_column_centring(dm, w, positive)
+
+    def residual():
+        with np.errstate(over="raise"):
+            return mode_score.penalized_mode_residual(
+                dm=dm,
+                row_score=np.array([1.0, 0.0, 0.0, 0.0]),
+                fisher_weights=w,
+                positive_prior=positive,
+                mean_x=mean_x,
+                centered_scale=np.sqrt(diagonal / sum_w),
+                alpha=0.0,
+                eta_tilde=np.array([0.0, 0.0, 5.5e153, -5.5e153]),
+                penalty_score=np.zeros(1),
+                penalty_magnitude=np.array([1.5e308]),
+                penalty_curvature=np.zeros(1),
+                sum_w=sum_w,
+                bar=1e-12,
+            )
+
+    screened = residual()
+    monkeypatch.setattr(mode_score, "_column_sum_screen", lambda *args, **kwargs: None)
+    exact = residual()
+    assert np.array_equal(screened.bar_effective, exact.bar_effective)
+    assert np.array_equal(screened.weak, exact.weak)
