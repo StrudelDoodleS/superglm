@@ -184,6 +184,58 @@ def test_gamma_shape_scale_windows_match_independent_jet(lower, upper, shape, lo
         np.testing.assert_allclose(actual, reference, rtol=2e-11, atol=2e-12)
 
 
+@pytest.mark.parametrize(
+    "lower,upper,shape,log_scale",
+    [
+        (0.0, 1e-320, 1.0, 0.0),
+        (1e-320, 1e-310, 2.3, -0.4),
+        (1e-310, np.inf, 0.05, 0.0),
+        (0.0, 1e-300, 3.0, 30.0),
+        (1e-320, 1.01e-320, 1.0, 0.0),  # narrow: quadrature nodes below the normal range
+    ],
+)
+def test_gamma_windows_whose_point_lies_below_e_minus_708(lower, upper, shape, log_scale):
+    """Window ends whose gamma point ``y/scale`` lies below ``e^-708``, where the point keeps
+    few bits or underflows: order-2 jets against mpmath's incomplete gamma.  Each was refused
+    ("gamma argument outside normal float64 range").  ``atol`` is the oracle's own resolution:
+    its 60-digit second differences cannot see the narrow window's curvature in log scale,
+    about ``-1e-320``."""
+    from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
+
+    expected = log_jet(lambda a, b: gamma_window(lower, upper, a, b), (shape, log_scale))
+    got = gamma_shape_scale_window_jets([lower], [upper], [shape], [log_scale], order=2)
+    for actual, reference in zip(got, expected, strict=True):
+        np.testing.assert_allclose(actual, reference, rtol=1e-12, atol=1e-30)
+
+
+@pytest.mark.parametrize(
+    "lower,upper,theta",
+    [
+        # F4: the gamma point lies below e^-708.
+        (0.0, 1e-320, (1.0, 1.0, 1.5)),
+        (1e-310, np.inf, (1.0, 1.0, 1.5)),
+        (1e-320, 1e-310, (1.0, 1.0, 1.5)),
+        (1e-320, 1.01e-320, (1.0, 1.0, 1.5)),
+        # A limit written as a huge number: the gamma point lies far past 2^54.
+        (1.0, 1e20, (0.05, 5.0, 1.2)),
+        (1.0, 1e300, (1.0, 5.0, 1.8)),
+        (1.0, 1e300, (0.05, 0.3, 1.5)),
+    ],
+)
+def test_windows_at_points_beyond_the_gamma_engines_ordinary_range(lower, upper, theta):
+    """``log P(lower < Y <= upper)`` against the mpmath compound law; each was refused."""
+    import mpmath as mp
+
+    with mp.workdps(50):
+        expected = float(mp.log(window(lower, upper, *theta)))
+
+    got = TweedieLSS().log_window_probability(
+        np.array([lower]), np.array([upper]), np.array([theta])
+    )
+
+    assert got[0] == pytest.approx(expected, rel=1e-12, abs=0)
+
+
 def test_rare_window_grows_past_absolute_cdf_cutoff():
     """Kills reuse of the absolute 1e-12 CDF stopping rule for log windows."""
     from superglm.distributional.kernels._tweedie_windows import (
