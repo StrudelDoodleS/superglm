@@ -791,10 +791,9 @@ def _capped_mean_warning(
         f"{type(model._distribution).__name__} family's range [{lower:g}, {domain.upper:g}] "
         f"under the {type(model._link).__name__} (row positions {_shown_positions(positions)}; "
         f"model means {span}), so {consequence} at the nearest end of the band "
-        f"[{low:.7g}, {high:.7g}] the fit holds means in. The model extrapolates past the "
-        "range the training data supported on these rows' combination of covariate values "
-        f"or offsets. Check those rows' values, or refit with {bounded_link}, which cannot "
-        "leave the range."
+        f"[{low:.7g}, {high:.7g}] the fit holds means in. The fitted predictor carries these rows' combination of "
+        "covariate values or offsets past what the family allows. Check those rows' values, "
+        f"or refit with {bounded_link}, which cannot leave the range."
     )
 
 
