@@ -494,7 +494,6 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
         )
         bound = self._plan(plan, len(response))
         bounds = bound.observation.bounds
-        windows_valid = np.ones(len(response), dtype=bool)
 
         def hessian_direction(theta: NDArray, natural: NDArray) -> NDArray[np.float64]:
             complete = scale_hessian_direction(
@@ -506,7 +505,7 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
             )
             if bounds is None:
                 return complete
-            share, kept, valid = bounded_share(
+            share, kept = bounded_share(
                 3,
                 2,
                 response=response,
@@ -514,17 +513,11 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
                 multiplier=bound.multiplier,
                 window_jets=_window_jets(theta),
             )
-            windows_valid[:] = valid
             return np.where(kept[:, None], complete, 0.0) + contract_third(share, natural)
 
-        result = natural_curvature_direction(
+        return natural_curvature_direction(
             self, response, eta, eta_direction, links, plan, hessian_direction
         )
-        if np.all(windows_valid):
-            return result
-        result = result.copy()
-        result[..., ~windows_valid, :] = 0.0
-        return readonly(result)
 
     def predictor_curvature_second_directional_derivative(
         self, y, eta, direction_a, direction_b, links, plan
@@ -536,7 +529,6 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
         )
         bound = self._plan(plan, len(response))
         bounds = bound.observation.bounds
-        windows_valid = np.ones(len(response), dtype=bool)
 
         def natural_derivatives(theta: NDArray, natural_a: NDArray, natural_b: NDArray):
             multiplier = bound.multiplier
@@ -551,26 +543,18 @@ class GeneralizedParetoLSS(ScalePredictor, ShapePredictor):
             fourth = scale_fourth(density_response, theta[:, 0], theta[:, 1], bound.multiplier)
             if bounds is None:
                 return third, fourth
-            third, fourth, valid = bounded_higher_derivatives(
+            return bounded_higher_derivatives(
                 third,
                 fourth,
-                windows_valid,
                 response=response,
                 bounds=bounds,
                 multiplier=bound.multiplier,
                 window_jets=_window_jets(theta),
             )
-            windows_valid[:] = valid
-            return third, fourth
 
-        result = natural_curvature_second_direction(
+        return natural_curvature_second_direction(
             self, response, eta, direction_a, direction_b, links, plan, natural_derivatives
         )
-        if np.all(windows_valid):
-            return result
-        result = result.copy()
-        result[..., ~windows_valid, :] = 0.0
-        return readonly(result)
 
     def expected_information_natural(self, theta, plan) -> NDArray[np.float64]:
         values = self._theta(theta, None)

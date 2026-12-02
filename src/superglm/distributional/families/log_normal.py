@@ -599,10 +599,9 @@ class LogNormalLS(MeanPredictor, LocationPredictor, ScalePredictor):
         )
         if bound.observation.bounds is None:
             return complete
-        third, kept, valid = self._bounded_share(bound, response, eta, 3)
+        third, kept = self._bounded_share(bound, response, eta, 3)
         direction = np.asarray(eta_direction, dtype=np.float64)
         result = np.where(kept[:, None], complete, 0.0) - contract_third(third, direction)
-        result[..., ~valid, :] = 0.0
         return readonly(result)
 
     def predictor_curvature_second_directional_derivative(
@@ -642,13 +641,10 @@ class LogNormalLS(MeanPredictor, LocationPredictor, ScalePredictor):
             parametrisation=self.parametrisation,
             scale_floor=self.scale_floor,
         )
-        valid = None
         if bound.observation.bounds is not None:
-            share, kept, valid = self._bounded_share(bound, response, predictors, 4)
+            share, kept = self._bounded_share(bound, response, predictors, 4)
             fourth = np.where(kept[:, None], fourth, 0.0) + share
         result = contract_second_direction(fourth, first, second)
-        if valid is not None:
-            result[..., ~valid, :] = 0.0
         return readonly(result[0] if single else result)
 
     def _bounded_share(self, bound: LogNormalLikelihoodPlan, response: NDArray, eta, order: int):

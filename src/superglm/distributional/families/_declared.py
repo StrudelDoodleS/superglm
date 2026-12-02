@@ -591,10 +591,9 @@ class DeclaredDirectionsMixin:
                     )
                 return jets
 
-            third, fourth, valid = bounded_higher_derivatives(
+            third, fourth = bounded_higher_derivatives(
                 third,
                 fourth,
-                valid,
                 response=response,
                 bounds=plan.observation.bounds,
                 multiplier=plan.multiplier,

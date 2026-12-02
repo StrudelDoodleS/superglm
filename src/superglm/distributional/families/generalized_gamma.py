@@ -34,9 +34,9 @@ from superglm.distributional.families._response_bounds import (
     bounded_channels,
     censored_carrier,
     contract_third,
-    finite_higher_derivatives,
     log_window_values,
     refuse_bounded,
+    require_finite_higher_derivatives,
 )
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
 from superglm.distributional.family import (
@@ -624,8 +624,6 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
             mean_hessian_direction if self.parametrisation == "mean" else location_hessian_direction
         )
 
-        windows_valid = np.ones(len(response), dtype=bool)
-
         @np.errstate(over="ignore", invalid="ignore", under="ignore")
         def evaluate(theta: NDArray, natural: NDArray):
             theta = self._theta(theta, len(response))
@@ -642,18 +640,13 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
                 return self._evaluate_rows(response, theta, bound, 2), complete
             share = np.zeros((len(response), 10))
             evaluation = self._evaluate_rows(response, theta, bound, 2, (share,))
-            windows_valid[:] = finite_higher_derivatives((share,))
+            require_finite_higher_derivatives((share,))
             kept = (bounds.side == 0)[:, None]
             return evaluation, np.where(kept, complete, 0.0) + contract_third(share, natural)
 
-        result = curvature_direction_from_rows(
+        return curvature_direction_from_rows(
             response, eta, eta_direction, links, len(self.parameters), evaluate
         )
-        if np.all(windows_valid):
-            return result
-        result = result.copy()
-        result[..., ~windows_valid, :] = 0.0
-        return readonly(result)
 
     def predictor_curvature_second_directional_derivative(
         self,
@@ -672,8 +665,6 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
         bound = self._plan(plan, len(response))
         rows = mean_third_fourth if self.parametrisation == "mean" else location_third_fourth
 
-        windows_valid = np.ones(len(response), dtype=bool)
-
         def evaluate(theta: NDArray, _natural_a: NDArray, _natural_b: NDArray):
             theta = self._theta(theta, len(response))
             higher = rows(
@@ -685,19 +676,14 @@ class GeneralizedGammaLSS(MeanPredictor, LocationPredictor, ScalePredictor, Shap
             )
             if bound.observation.bounds is not None:
                 evaluation = self._evaluate_rows(response, theta, bound, 2, higher)
-                windows_valid[:] = finite_higher_derivatives(higher)
+                require_finite_higher_derivatives(higher)
             else:
                 evaluation = self._evaluate_rows(response, theta, bound, 2)
             return evaluation, *higher
 
-        result = curvature_second_direction_from_rows(
+        return curvature_second_direction_from_rows(
             response, eta, direction_a, direction_b, links, len(self.parameters), evaluate
         )
-        if np.all(windows_valid):
-            return result
-        result = result.copy()
-        result[..., ~windows_valid, :] = 0.0
-        return readonly(result)
 
     def expected_information_natural(
         self,
