@@ -431,10 +431,11 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
     large = shape > LARGE_GAMMA_SHAPE
     rest = ~large
     out = np.empty_like(shape)
-    exponent = _scale_exponent(mean, cv2)
+    exponent = _scale_exponent(mean[rest], cv2[rest])
     with np.errstate(over="ignore"):
-        x = weight * np.ldexp(y, -exponent) / (np.ldexp(mean, -exponent) * cv2)
-    out[rest] = special.gammainc(shape[rest], x[rest])
+        scaled_mean = np.ldexp(mean[rest], -exponent) * cv2[rest]
+        x = weight[rest] * np.ldexp(y[rest], -exponent) / scaled_mean
+    out[rest] = special.gammainc(shape[rest], x)
     q = cv[large] / np.sqrt(weight[large])
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         out[large] = log_tail_cdf(np.log1p((y[large] - mean[large]) / mean[large]) / q, q)
