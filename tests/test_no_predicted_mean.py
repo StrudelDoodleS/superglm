@@ -38,6 +38,7 @@ from superglm import (  # noqa: E402
 )
 from superglm._frame import as_eager_frame  # noqa: E402
 from superglm.distributions import Gamma  # noqa: E402
+from superglm.links import IdentityLink  # noqa: E402
 from superglm.model.base import NoPredictedMeanError  # noqa: E402
 from superglm.model_selection import cross_validate  # noqa: E402
 from superglm.sklearn import SuperGLMRegressor  # noqa: E402
@@ -81,6 +82,55 @@ def test_an_overflowing_predictor_is_outside_the_inverse_links_domain():
         warnings.simplefilter("error")
         with pytest.raises(NoPredictedMeanError, match=r"positions 1\)"):
             model.metrics(far, np.ones(2))
+
+
+def test_a_row_at_eta_zero_under_the_inverse_link_raises_no_floating_point_warning():
+    """The capped-mean check inverts the raw predictor without a floating-point warning or error.
+
+    A gamma row at ``eta = 0`` (no mean) under ``predict``; a binomial/inverse
+    ``metrics`` whose zero-weight row has no mean beside a capped row (mean 4);
+    and a binomial/log row at ``eta = -800`` beside a capped row under
+    ``np.errstate(under="raise")``. The capped row is still named. Mutation: the
+    check ignored only overflow and invalid values (red: divide by zero, then
+    underflow, raised).
+    """
+    from superglm import CappedPredictionWarning
+
+    model, X, *_ = three_cell_fit("inverse", [2.0, 6.0])
+    row = X.iloc[:1]
+    offset = -model._predict_eta_raw_exact(row, None)
+    assert model._predict_eta_raw_exact(row, offset)[0] == 0.0
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        mu = model.predict(row, offset=offset)
+    assert np.isnan(mu[0])
+    assert not [w for w in seen if issubclass(w.category, RuntimeWarning)]
+
+    rng = np.random.default_rng(0)
+    x = rng.uniform(1.0, 2.0, 200)
+    y = (rng.uniform(size=200) < 1.0 / (1.0 + x)).astype(float)
+    inverse = SuperGLM(family="binomial", link="inverse", features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    rows = pd.DataFrame({"x": [1.5, 1.5]})
+    offset = np.array([0.25, 0.0]) - inverse._predict_eta_raw_exact(rows)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.warns(CappedPredictionWarning, match=r"1 of 2 rows .*row positions 0;"):
+            both = inverse.metrics(rows, np.zeros(2), np.array([1.0, 0.0]), offset).deviance
+        with pytest.warns(CappedPredictionWarning):
+            alone = inverse.metrics(rows.iloc[:1], np.zeros(1), offset=offset[:1]).deviance
+    assert both == alone and np.isfinite(both)
+
+    log = _capped_fit("log")
+    rows = pd.DataFrame({"x": [0.5, -0.5]})
+    offset = np.array([-800.0, 0.5]) - log._predict_eta_raw_exact(rows)
+    with np.errstate(under="raise"):
+        with pytest.warns(CappedPredictionWarning, match=r"1 of 2 rows .*row positions 1;"):
+            predicted = log.predict(rows, offset=offset)
+        with pytest.warns(CappedPredictionWarning, match=r"row positions 1;"):
+            deviance = log.metrics(rows, np.zeros(2), offset=offset).deviance
+    assert predicted.tolist() == [1e-7, _CAP] and np.isfinite(deviance)
 
 
 def test_the_named_error_keeps_its_rows_through_a_pickle_round_trip():
@@ -1151,3 +1201,259 @@ def test_a_superlss_fold_with_a_row_with_no_value_keeps_its_fit_and_names_it_in_
         )
     [message] = [str(w.message) for w in caught if "no predicted" in str(w.message)]
     assert "out-of-fold predictions are NaN (row positions 33)" in message
+
+
+_CAP = 1.0 - 1e-7
+
+
+def _capped_fit(link):
+    """A binomial fit on ``x`` in ``[0, 1]`` whose line leaves ``[0, 1]`` beyond it."""
+    rng = np.random.default_rng(42)
+    x = rng.uniform(0.0, 1.0, 500)
+    y = (rng.uniform(size=500) < np.exp(-0.1 - 1.5 * x)).astype(float)
+    return SuperGLM(family="binomial", link=link, features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+
+
+def _caught(call):
+    """``call``'s value and the ``CappedPredictionWarning``s it gave."""
+    from superglm import CappedPredictionWarning
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        value = call()
+    return value, [w.message for w in caught if isinstance(w.message, CappedPredictionWarning)]
+
+
+def test_a_log_link_binomial_row_with_mean_above_one_is_capped_with_a_warning():
+    """Row 0 has ``eta > 0``: predict returns the cap unchanged and names the row.
+
+    A row whose mean rounds onto the cap from inside (``eta = -1e-9``) and an
+    interior row are not outside the range and give no warning. Mutation: no
+    warning was given for row 0.
+    """
+    model = _capped_fit("log")
+    rows = pd.DataFrame({"x": [-0.5, 0.5]})
+    eta = model._predict_eta_raw_exact(rows)
+    assert eta[0] > 0.0 > eta[1]
+    predicted, caught = _caught(lambda: model.predict(rows))
+    assert predicted[0] == _CAP
+    assert_allclose(predicted[1], np.exp(eta[1]), rtol=1e-14)
+    [message] = caught
+    assert re.search(r"1 of 2 rows have a model mean outside .* \(row positions 0; ", str(message))
+    assert f"model means {np.exp(eta[0]):.4g})" in str(message)
+
+    inside = model.predict(rows, offset=np.array([-eta[0] - 1e-9, 0.0]))
+    assert inside[0] == _CAP
+    assert _caught(lambda: model.predict(rows, offset=np.array([-eta[0] - 1e-9, 0.0])))[1] == []
+
+
+def test_an_identity_link_binomial_caps_rows_on_both_sides_with_one_warning():
+    """Rows 0 and 2 have means above 1 and below 0; row 1 is interior.
+
+    Mutation: no warning was given for either capped row.
+    """
+    model = _capped_fit("identity")
+    rows = pd.DataFrame({"x": [-0.5, 0.5, 2.0]})
+    eta = model._predict_eta_raw_exact(rows)
+    assert eta[0] > 1.0 and 0.0 < eta[1] < 1.0 and eta[2] < 0.0
+    predicted, caught = _caught(lambda: model.predict(rows))
+    assert predicted.tolist() == [_CAP, eta[1], 1e-7]
+    [message] = caught
+    assert re.search(r"2 of 3 rows .* \(row positions 0, 2; ", str(message))
+    assert f"from {eta[2]:.4g} to {eta[0]:.4g})" in str(message)
+
+
+def test_metrics_warns_once_that_it_scores_capped_rows_at_the_cap():
+    """``metrics`` reads the capped mean and says so once; a zero-weight capped row is not named.
+
+    Mutation: ``metrics`` gave no warning and its deviance read the cap silently.
+    """
+    model = _capped_fit("log")
+    rows = pd.DataFrame({"x": [-0.5, 0.5, -0.4]})
+    weights = np.array([1.0, 1.0, 0.0])
+    _, caught = _caught(lambda: model.metrics(rows, np.zeros(3), sample_weight=weights))
+    [message] = caught
+    assert re.search(r"1 of 3 rows .* \(row positions 0; ", str(message))
+    assert "metrics computes their deviance and likelihood" in str(message)
+
+
+@pytest.mark.parametrize("family", ["poisson", "gamma"])
+def test_a_positive_family_row_with_mean_below_zero_is_capped_with_a_warning(family):
+    """Under the identity link row 1's mean is negative: predict returns the floor and names it.
+
+    Row 0 is interior. Mutation: only a family bounded above (a binomial) was
+    checked, so the row was held at ``1e-50`` silently.
+    """
+    x = np.linspace(0.0, 1.0, 40)
+    y = np.tile([0.9, 1.1], 20) * (2.0 - 1.5 * x)
+    model = SuperGLM(family=family, link="identity", features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    rows = pd.DataFrame({"x": [0.5, 3.0]})
+    eta = model._predict_eta_raw_exact(rows)
+    assert eta[0] > 0.0 > eta[1]
+    predicted, caught = _caught(lambda: model.predict(rows))
+    assert predicted.tolist() == [eta[0], 1e-50]
+    [message] = caught
+    assert re.search(r"1 of 2 rows .*range \[0, inf\] .*\(row positions 1; ", str(message))
+    assert "refit with the log link" in str(message)
+
+
+def test_a_zero_weight_capped_row_leaves_a_cross_validation_fold_scored():
+    """A fold's score names the capped rows it weighs, not every row ``predict`` caps.
+
+    Held-out row 1 (weight zero) is offset below 0 under a Poisson identity
+    fit. With the warning raised as an error the fold still scores, while
+    ``predict`` on that row warns, and the same row at weight one is named by
+    the deviance. Mutation: the scorer predicted with ``predict``'s warning, so
+    the fold failed on a row it does not score.
+    """
+    from sklearn.model_selection import PredefinedSplit
+
+    from superglm import CappedPredictionWarning
+
+    x = np.linspace(0.0, 1.0, 40)
+    X = pd.DataFrame({"x": np.r_[x, 0.5, 0.5]})
+    y = np.r_[np.tile([0.9, 1.1], 20) * (2.0 - x), 1.0, 1.0]
+    offset = np.r_[np.zeros(41), -5.0]
+    cv = PredefinedSplit(np.r_[np.full(40, -1), 0, 0])
+    model = SuperGLM(family="poisson", link="identity", features={"x": Numeric()})
+    weights = np.r_[np.ones(41), 0.0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", CappedPredictionWarning)
+        result = cross_validate(
+            model, X, y, cv=cv, sample_weight=weights, offset=offset, error_score="raise"
+        )
+    assert np.isfinite(result.fold_scores["deviance"].iloc[0])
+
+    fitted = SuperGLM(family="poisson", link="identity", features={"x": Numeric()}).fit(
+        X.iloc[:40], y[:40]
+    )
+    assert _caught(lambda: fitted.predict(X.iloc[40:], offset=offset[40:]))[1]
+    _, caught = _caught(
+        lambda: cross_validate(model, X, y, cv=cv, offset=offset, error_score="raise")
+    )
+    [message] = caught
+    assert "they are scored for the deviance at the nearest end" in str(message)
+
+
+def test_a_row_a_custom_clip_holds_inside_the_band_is_not_named():
+    """Only rows returned at an end of the band are named.
+
+    A binomial identity link whose ``clip_eta`` floors the predictor at 0.1
+    returns row 0 (``eta = -1``) at 0.1, not at the floor ``1e-7``; row 1
+    (``eta = 2``) is capped at ``1 - 1e-7``. Mutation: every row whose raw
+    inverse left ``[0, 1]`` was named, row 0 too.
+    """
+
+    class FlooredIdentity(IdentityLink):
+        def clip_eta(self, eta):
+            return np.maximum(eta, 0.1)
+
+    rng = np.random.default_rng(42)
+    x = rng.uniform(0.0, 1.0, 500)
+    y = (rng.uniform(size=500) < 0.2 + 0.5 * x).astype(float)
+    model = SuperGLM(family="binomial", link=FlooredIdentity(), features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    rows = pd.DataFrame({"x": [0.5, 0.5]})
+    offset = np.array([-1.0, 2.0]) - model._predict_eta_raw_exact(rows)
+    predicted, caught = _caught(lambda: model.predict(rows, offset=offset))
+    assert predicted.tolist() == [0.1, _CAP]
+    [message] = caught
+    assert re.search(r"1 of 2 rows .*\(row positions 1; model means 2\)", str(message))
+    assert _caught(lambda: model.predict(rows.iloc[:1], offset=offset[:1]))[1] == []
+
+
+def test_a_custom_inverse_that_writes_into_its_input_leaves_the_raw_predictor_read():
+    """The warning reads the predictor ``predict`` formed, whatever the inverse does to its input.
+
+    The link's inverse sets an input above 2.5 to 0.5 in place. A row at
+    ``eta = 3`` is capped, and ``predict`` and ``metrics`` each name it with its
+    model mean 3. Mutation: the inverse was handed the predictor itself, so
+    ``predict`` was silent and ``metrics`` reported a mean of 0.5.
+    """
+
+    class Rewriting(IdentityLink):
+        def inverse(self, eta):
+            mean = np.array(eta, copy=True)
+            eta[eta > 2.5] = 0.5
+            return mean
+
+    rng = np.random.default_rng(42)
+    x = rng.uniform(0.0, 1.0, 500)
+    y = (rng.uniform(size=500) < 0.2 + 0.5 * x).astype(float)
+    model = SuperGLM(family="binomial", link=Rewriting(), features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    row = pd.DataFrame({"x": [0.5]})
+    offset = 3.0 - model._predict_eta_raw_exact(row)
+    for call in (
+        lambda: model.predict(row, offset=offset),
+        lambda: model.metrics(row, np.zeros(1), offset=offset),
+    ):
+        [message] = _caught(call)[1]
+        assert "model means 3)" in str(message)
+
+
+def test_a_cached_metrics_repeats_its_capped_warning_under_the_current_filter():
+    """``metrics`` on the fit's own objects warns on every call, the cached one too.
+
+    A coarsely binned binomial/identity fit has training rows whose exact
+    predictor leaves ``[0, 1]``. Mutation: the warning was given only when the
+    metrics were computed, so a cache hit was silent under a filter that
+    raises it.
+    """
+    from superglm import CappedPredictionWarning
+
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0.0, 1.0, 2000)
+    y = (rng.uniform(size=2000) < 0.02 + 0.96 * x).astype(float)
+    X = pd.DataFrame({"x": x})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(
+            family="binomial",
+            link="identity",
+            selection_penalty=0.0,
+            discrete=True,
+            n_bins=8,
+            features={"x": Spline(n_knots=8)},
+        ).fit(X, y)
+        first = model.metrics(X, y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", CappedPredictionWarning)
+        with pytest.raises(CappedPredictionWarning, match="metrics computes"):
+            model.metrics(X, y)
+    again, caught = _caught(lambda: model.metrics(X, y))
+    assert again is first and len(caught) == 1
+
+
+@pytest.mark.pins_behaviour
+def test_a_pair_that_cannot_cap_forms_no_predictor_for_the_capped_warning(monkeypatch):
+    """Pins the merge base's work: a logit binomial row in a tail costs ``metrics`` two predictors.
+
+    ``predict``'s and the held rows' (``clipped_rows``); a logit link cannot
+    leave ``[0, 1]``, so the capped-mean check forms none. Mutation (against
+    the pull request before this fix): the check rebuilt the exact predictor
+    first, for three.
+    """
+    from superglm.model import base
+
+    rng = np.random.default_rng(42)
+    x = rng.uniform(0.0, 1.0, 500)
+    y = (rng.uniform(size=500) < 0.2 + 0.5 * x).astype(float)
+    model = SuperGLM(family="binomial", link="logit", features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    row = pd.DataFrame({"x": [0.5]})
+    offset = 40.0 - model._predict_eta_raw_exact(row)
+    formed = []
+    predict_eta = base._predict_eta
+    monkeypatch.setattr(
+        base, "_predict_eta", lambda *a, **k: formed.append(1) or predict_eta(*a, **k)
+    )
+    model.metrics(row, np.zeros(1), offset=offset)
+    assert len(formed) == 2

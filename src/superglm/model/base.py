@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 from superglm._family_link import pair_of
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import warn_caller
-from superglm.distributions import Binomial, Distribution, clip_mu
+from superglm.distributions import Binomial, Distribution, clip_mu, mean_domain
 from superglm.dm_builder import (
     add_interaction,
     auto_detect_features,
@@ -736,6 +736,125 @@ def _no_mean_warning(model, eta: NDArray[np.floating], missing: NDArray[np.bool_
     )
 
 
+class CappedPredictionWarning(UserWarning):
+    """A row's model mean lies outside the family's mean range, so its value is capped.
+
+    Under a link whose inverse can leave the family's range a linear predictor
+    can give a mean no data could have: above 1 or below 0 for a binomial's log
+    or identity link, below 0 for a positive family's (Poisson, gamma, Tweedie,
+    negative binomial) identity link. ``predict`` returns such a row at the
+    nearest end of the band the fit holds means in (``clip_mu``) and
+    ``metrics`` scores it there; each says so with this warning. A logit,
+    probit or cloglog link cannot leave ``[0, 1]``, nor the log link ``[0, inf]``.
+    """
+
+
+def _at_band_end(model, mu: NDArray) -> NDArray[np.bool_]:
+    """The rows of ``predict``'s means ``mu`` on an end of the band ``clip_mu`` holds means in.
+
+    None under a family with no band, or a pair whose links cannot leave the
+    range (a logit, probit or cloglog binomial): one comparison, no predictor.
+    None for a scorer's stand-in model with no link either.
+    """
+    mu = np.asarray(mu, dtype=np.float64)
+    link = getattr(model, "_link", None)
+    if link is None:
+        return np.zeros(mu.shape, dtype=bool)
+    family = model._distribution
+    band = mean_domain(family).clip
+    if band is None or pair_of(family, link).tail_rows:
+        return np.zeros(mu.shape, dtype=bool)
+    return (mu <= band[0]) | (mu >= band[1])
+
+
+def _raw_mean(model, eta: NDArray[np.floating]) -> NDArray[np.float64]:
+    """The link's inverse at the raw predictor ``eta``, read on a copy and without floating-point warnings.
+
+    A custom inverse may write into its input, and the raw inverse may divide
+    by zero (a row with no mean) or underflow (a far tail): the band, not
+    NumPy, decides what such a row returns.
+    """
+    with np.errstate(all="ignore"):
+        eta = np.array(eta, dtype=np.float64, copy=True)
+        return np.asarray(model._link.inverse(eta), dtype=np.float64)
+
+
+def outside_mean_range(
+    model, eta: NDArray[np.floating], mu: NDArray[np.floating]
+) -> NDArray[np.bool_]:
+    """The rows ``predict`` returns at an end of the band because their model mean lies outside the family's range.
+
+    ``mu`` is ``predict``'s means at the raw predictor ``eta``. A row is capped
+    when its mean is on an end of the band (``clip_mu``) and the link's inverse
+    at ``eta`` is outside the family's closed range. A mean on the range's
+    edge, one the band holds because it rounds to the edge from inside, one a
+    custom link's ``clip_eta`` moved inside the band, and a row with no mean
+    (NaN) are not capped.
+    """
+    capped = _at_band_end(model, mu)
+    if not np.any(capped):
+        return capped
+    domain = mean_domain(model._distribution)
+    mean = _raw_mean(model, eta)
+    lower = 0.0 if domain.positive else -np.inf
+    return capped & ((mean > domain.upper) | (mean < lower))
+
+
+def _capped_mean_warning(
+    model, eta: NDArray[np.floating], outside: NDArray[np.bool_], consequence: str
+) -> CappedPredictionWarning:
+    """The warning for the rows ``outside`` marks, saying ``consequence`` of capping them."""
+    positions = np.flatnonzero(outside)
+    means = _raw_mean(model, np.asarray(eta, dtype=np.float64)[positions])
+    domain = mean_domain(model._distribution)
+    lower = 0.0 if domain.positive else -np.inf
+    low, high = clip_mu(np.array([lower, domain.upper]), model._distribution)
+    span = (
+        f"{means.max():.4g}"
+        if means.min() == means.max()
+        else f"from {means.min():.4g} to {means.max():.4g}"
+    )
+    bounded_link = (
+        "a bounded link such as logit or cloglog" if domain.bounded_above else "the log link"
+    )
+    return CappedPredictionWarning(
+        f"{positions.size} of {outside.size} rows have a model mean outside the "
+        f"{type(model._distribution).__name__} family's range [{lower:g}, {domain.upper:g}] "
+        f"under the {type(model._link).__name__} (row positions {_shown_positions(positions)}; "
+        f"model means {span}), so {consequence} at the nearest end of the band "
+        f"[{low:.7g}, {high:.7g}] the fit holds means in. The fitted predictor carries these rows' combination of "
+        "covariate values or offsets past what the family allows. Check those rows' values, "
+        f"or refit with {bounded_link}, which cannot leave the range."
+    )
+
+
+def disclose_capped_rows(
+    model,
+    X: EagerFrame | FrameLike,
+    offset: NDArray | None,
+    mu: NDArray,
+    weights: NDArray | None,
+    consequence: str = "metrics computes their deviance and likelihood",
+) -> CappedPredictionWarning | None:
+    """A score's warning for the rows of positive weight it reads at a capped mean, or ``None``.
+
+    ``mu`` is ``predict``'s means on ``X``; a capped row sits on an end of the
+    band, so a model with none there costs one comparison and forms no predictor.
+    The warning is returned as well as given, for a cached score to repeat.
+    """
+    if not np.any(_at_band_end(model, mu)):
+        return None
+    eta = predict_eta_raw_exact(model, X, offset, warn=False)
+    outside = outside_mean_range(model, eta, mu)
+    if weights is not None:
+        outside &= np.asarray(weights) != 0.0
+    if not np.any(outside):
+        return None
+    warning = _capped_mean_warning(model, eta, outside, consequence)
+    warn_caller(warning)
+    return warning
+
+
 class NoPredictedMeanError(ValueError):
     """A score was asked of weighted rows that have no predicted mean.
 
@@ -923,6 +1042,25 @@ def no_mean_warning_quiet():
         _NO_MEAN_WARNING_QUIET.reset(token)
 
 
+_CAPPED_WARNING_QUIET: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "superglm_capped_warning_quiet", default=False
+)
+
+
+@contextlib.contextmanager
+def capped_warning_quiet():
+    """Within the block, ``predict`` caps rows without ``CappedPredictionWarning``.
+
+    For a score that weighs the rows itself: it names the capped rows of
+    positive weight (``disclose_capped_rows``), not every row ``predict`` caps.
+    """
+    token = _CAPPED_WARNING_QUIET.set(True)
+    try:
+        yield
+    finally:
+        _CAPPED_WARNING_QUIET.reset(token)
+
+
 def warn_no_value(
     rows: NDArray[np.bool_],
     parameters: str,
@@ -952,21 +1090,24 @@ def warn_no_value(
 def predict_priced(
     model, X: EagerFrame | FrameLike, offset: NDArray | None, weights=None, what: str | None = None
 ) -> NDArray:
-    """``model.predict``'s means for a reader, without its warning about rows with no mean.
+    """``model.predict``'s means for a reader, without its warnings about rows with no mean or a capped one.
 
     With ``what`` the rows are checked (``require_priced_rows``): a weighted
     one raises the named error, and a zero-weight one is left out of the
-    score.  Without it the reader handles them itself (``unpriced_rows``).
+    score; the capped rows of positive weight are named once
+    (``disclose_capped_rows``).  Without it the reader handles them itself
+    (``unpriced_rows``).
     ``predict``'s disclosures about partly identified levels stand; its test of
     rows the training data do not determine (``estimability_ops``) is
     ``predict``'s alone and is not run.
     """
     from superglm.model.estimability_ops import non_estimable_warning_quiet
 
-    with no_mean_warning_quiet(), non_estimable_warning_quiet():
+    with no_mean_warning_quiet(), capped_warning_quiet(), non_estimable_warning_quiet():
         mu = model.predict(X, offset=offset)
     if what is not None:
         require_priced_rows(model, mu, weights, what)
+        disclose_capped_rows(model, X, offset, mu, weights, f"they are scored for {what}")
     return mu
 
 
@@ -1051,9 +1192,14 @@ def predict_exact(
     if pair_of(model._distribution, model._link).tail_rows:
         # no predictor is outside these links' domain
         return model._link.inverse(eta)
-    mu, missing = _response_mean_and_missing(model, eta)
+    # A custom inverse may write into its input; the warnings below read the raw predictor.
+    mu, missing = _response_mean_and_missing(model, np.array(eta, dtype=np.float64, copy=True))
     if warn and np.any(missing) and not _NO_MEAN_WARNING_QUIET.get():
         warn_caller(_no_mean_warning(model, eta, missing))
+    if warn and not _CAPPED_WARNING_QUIET.get():
+        outside = outside_mean_range(model, eta, mu)
+        if np.any(outside):
+            warn_caller(_capped_mean_warning(model, eta, outside, "predict returns them"))
     return mu
 
 

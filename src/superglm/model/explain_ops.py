@@ -8,6 +8,7 @@ from functools import partial
 
 import numpy as np
 
+from superglm._warn import warn_caller
 from superglm.inference._term_covariance import simultaneous_band_and_critical_value
 from superglm.inference._term_model_ops import (
     drop1 as _drop1,
@@ -169,7 +170,11 @@ def metrics(model, X, y, sample_weight=None, offset=None):
         and model._fit_metrics_cache is not None
         and model._fit_metrics_cache_signature == cache_signature
     ):
-        return model._fit_metrics_cache
+        cached = model._fit_metrics_cache
+        if cached._capped_warning is not None:
+            # each call warns under the caller's current filter, as a computed one does
+            warn_caller(cached._capped_warning)
+        return cached
 
     metrics_obj = ModelMetrics(
         model,

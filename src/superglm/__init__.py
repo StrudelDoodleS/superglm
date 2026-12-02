@@ -145,7 +145,7 @@ if _typing.TYPE_CHECKING:
         SqrtLink,
     )
     from superglm.model import PathResult, SuperGLM
-    from superglm.model.base import NoPredictedMeanError
+    from superglm.model.base import CappedPredictionWarning, NoPredictedMeanError
     from superglm.model.estimability_ops import NonEstimablePredictionWarning
     from superglm.model.input_validation import (
         FractionalFrequencyWeightWarning,
@@ -319,7 +319,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "SqrtLink",
     ),
     "superglm.model": ("PathResult", "SuperGLM"),
-    "superglm.model.base": ("NoPredictedMeanError",),
+    "superglm.model.base": ("CappedPredictionWarning", "NoPredictedMeanError"),
     "superglm.model.estimability_ops": ("NonEstimablePredictionWarning",),
     "superglm.model.input_validation": (
         "FractionalFrequencyWeightWarning",
@@ -637,6 +637,7 @@ __all__ = [
     "FactorSmoothGroupTermWarning",
     "InteractionCellLabelWarning",
     "NonEstimablePredictionWarning",
+    "CappedPredictionWarning",
     "RedundantInteractionWarning",
     "SCOPRetiredWarning",
     "SplineOptionWarning",

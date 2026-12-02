@@ -24,6 +24,7 @@ PUBLIC_API = [
     "BoundInteraction",
     "BoundPredictor",
     "BoundTerm",
+    "CappedPredictionWarning",
     "Categorical",
     "CauchitLink",
     "CloglogLink",
