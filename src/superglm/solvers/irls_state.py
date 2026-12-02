@@ -12,9 +12,10 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._utils import weighted_row_sum
-from superglm.distributions import Distribution, clip_mu
+from superglm.distributions import Distribution, clip_mu, mean_domain
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
+    IdentityLink,
     Link,
     stabilize_eta,
 )
@@ -383,6 +384,75 @@ def interior_start_intercept(
                 shift = centre
         return float(intercept) + shift
     return float(intercept)
+
+
+def interior_start(
+    dm: DesignMatrix,
+    offset: NDArray,
+    weights: NDArray,
+    family: Distribution,
+    link: Link,
+    beta: NDArray,
+    intercept: float,
+) -> tuple[NDArray, float] | None:
+    """Coefficients and an intercept that put every positive-weight row inside an identity link's bounded mean range.
+
+    ``None`` unless the link is the identity on a family whose means lie in a
+    bounded interval, the binomial's ``(0, 1)``, and the start ``beta``,
+    ``intercept`` leaves it; ``None`` too when no coefficients put every row
+    strictly inside, or none but the intercept, which
+    ``interior_start_intercept`` places.  An intercept cannot when the offset
+    spans the interval, and the line search keeps a state inside only from a
+    start inside (``trial_refusal``).  Phase one (Boyd &
+    Vandenberghe 2004, *Convex Optimization*, section 11.4.1) maximises the
+    slack ``s`` under ``low + s <= x_i' beta + a + o_i <= high - s``, ``s <=
+    (high - low) / 2``: a strictly interior start exists exactly when its
+    optimum is positive.  The rows enter by constraint generation (Kelley
+    1960, J. SIAM 8(4)): each round solves the program on a working set, reads
+    every row's predictor with one matvec, and adds the ``p + 2`` rows furthest
+    past ``s / 2`` from an end.  A working set's optimum bounds the full one
+    above, so one at ``s <= 0`` proves no start exists; each round adds a row,
+    and only working rows are formed.
+    """
+    if not (dm.p and isinstance(link, IdentityLink)):
+        return None
+    domain = mean_domain(family)
+    outside = pair_of(family, link).link_domain_rows
+    if outside is None or not (domain.positive and domain.bounded_above):
+        return None
+    carried = np.flatnonzero(weights > 0.0)
+    start = ((dm.matvec(beta) if np.any(beta) else 0.0) + intercept + offset)[carried]
+    if not np.any(outside(start)):
+        return None
+    from scipy.optimize import linprog
+
+    low, high = np.sort(link.link(np.array([0.0, domain.upper])))
+    width = dm.p + 2
+    order = carried[np.argsort(start, kind="stable")]
+    working = np.union1d(order[:width], order[-width:])
+    cost = np.zeros(width)
+    cost[-1] = -1.0
+    bounds = [(None, None)] * (width - 1) + [(None, 0.5 * (high - low))]
+    while True:
+        ones = np.ones((working.size, 1))
+        block = np.hstack([dm.row_subset(working).toarray(), ones])
+        program = linprog(
+            cost,
+            A_ub=np.block([[block, ones], [-block, ones]]),
+            b_ub=np.concatenate([high - offset[working], offset[working] - low]),
+            bounds=bounds,
+            method="highs",
+        )
+        if program.status != 0 or not program.x[-1] > 0.0:
+            return None
+        beta, intercept, slack = np.array(program.x[:-2]), float(program.x[-2]), program.x[-1]
+        eta = (dm.matvec(beta) + intercept + offset)[carried]
+        shortfall = np.maximum(low - eta, eta - high) + 0.5 * slack
+        past = np.flatnonzero(shortfall > 0.0)
+        added = np.setdiff1d(carried[past[np.argsort(shortfall[past])[-width:]]], working)
+        if not added.size:
+            return None if np.any(outside(eta)) else (beta, intercept)
+        working = np.union1d(working, added)
 
 
 StateInvalid = Callable[[_IRLSState], bool]

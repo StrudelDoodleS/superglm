@@ -297,6 +297,106 @@ def test_binned_reml_moves_a_working_update_inside_the_space_unscored(monkeypatc
     assert np.all((0.0 < fitted) & (fitted < 1.0))
 
 
+def test_exact_reml_starts_inside_the_space_where_no_intercept_can():
+    """The exact route fits the case above from a start inside ``(0, 1)`` and agrees with binned.
+
+    The offset ``1.01 x`` spans more than ``(0, 1)``, so no intercept-only
+    start is inside, and the line search keeps states inside only from a
+    start inside. The spline's linear part can cancel the offset, so
+    coefficients inside exist, and the fit starts there. The binned route
+    fits this case; a criterion stopped at relative change ``reml_tol``
+    resolves its optimum, and the fitted probabilities there, to about
+    ``sqrt(reml_tol)``, as a quadratic does near its minimum.
+    """
+    from superglm.model.reml_execute import NEWTON_REML_TOL_DEFAULT
+    from superglm.reml.observed_geometry import ObservedModeNotConvergedError
+
+    rng = np.random.default_rng(0)
+    x = np.repeat(np.linspace(0.0, 1.0, 80), 2)
+    y = rng.binomial(1, 0.55 + 0.2 * (x - 0.5) + 0.035 * np.sin(6 * x)).astype(float)
+    offset = 1.01 * x
+    X = pd.DataFrame({"x": x})
+    models = {
+        discrete: SuperGLM(
+            family="binomial",
+            link="identity",
+            discrete=discrete,
+            features={"x": Spline(kind="cr", n_knots=6)},
+        )
+        for discrete in (False, True)
+    }
+    with warnings.catch_warnings():
+        # the intercept-only fit behind the smoothing bounds has no start inside
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        try:
+            models[False].fit_reml(X, y, offset=offset)
+        except ObservedModeNotConvergedError as error:
+            pytest.fail(f"exact REML found no mode from a start outside (0, 1): {error}")
+        models[True].fit_reml(X, y, offset=offset)
+
+    assert models[False]._reml_result.converged and models[False].result.converged
+    exact, binned = (models[d].predict(X, offset=offset) for d in (False, True))
+    assert np.all((exact > 0.0) & (exact < 1.0))
+    np.testing.assert_allclose(exact, binned, rtol=0.0, atol=np.sqrt(NEWTON_REML_TOL_DEFAULT))
+
+
+def test_a_fit_starts_inside_the_space_where_no_intercept_can():
+    # The offset 1.01 x spans more than (0, 1), so no intercept-only start is
+    # inside; the spline's linear part cancels it, so a start that moves every
+    # coefficient is inside. A penalty of 1e8 leaves the spline only its
+    # linear part, so the fit is the constrained maximum of a + b x.
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0.0, 1.0, 2000)
+    y = rng.binomial(1, 0.3 + 0.4 * x).astype(float)
+    offset = 1.01 * x
+    X = pd.DataFrame({"x": x})
+    model = SuperGLM(
+        family="binomial",
+        link="identity",
+        selection_penalty=0,
+        spline_penalty=1e8,
+        features={"x": Spline(kind="cr", n_knots=6)},
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(X, y, offset=offset)
+    assert not [str(item.message) for item in caught if item.category is ConvergenceWarning]
+    assert model.result.converged
+    # the default deviance tolerance, 1e-6, resolves the probabilities to about its square root
+    np.testing.assert_allclose(model.predict(X, offset=offset), _constrained_mle(x, y), atol=1e-3)
+
+
+@pytest.mark.parametrize(("spread", "exists"), [(0.2, True), (1.1, False)])
+def test_the_phase_one_start_is_inside_exactly_when_one_exists(spread, exists):
+    """``interior_start`` returns a start with every row inside ``(0, 1)``, or none when none exists.
+
+    ``X g`` cancels the offset to within 0.1 of 1/2 on every row, so ``beta =
+    g`` is inside, except that rows 0 and 1 share a design row and take
+    offsets ``spread`` apart: their predictors differ by ``spread`` at every
+    coefficient, so a spread past 1 leaves no start inside. The start at
+    ``beta = 0`` spans several units; the program starts on 12 of the 600
+    rows and adds at most 6 a round.
+    """
+    from superglm.distributions import Binomial
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+    from superglm.solvers.irls_state import interior_start
+
+    rng = np.random.default_rng(3)
+    n, p = 600, 4
+    X = rng.normal(size=(n, p))
+    X[1] = X[0]
+    offset = 0.5 - X @ rng.normal(size=p) + rng.uniform(-0.1, 0.1, n)
+    offset[1] = offset[0] + spread
+    dm = DesignMatrix([DenseGroupMatrix(X)], n=n, p=p)
+    start = interior_start(dm, offset, np.ones(n), Binomial(), IdentityLink(), np.zeros(p), 0.5)
+    if not exists:
+        assert start is None
+        return
+    beta, intercept = start
+    eta = X @ beta + intercept + offset
+    assert np.all((eta > 0.0) & (eta < 1.0))
+
+
 def test_a_start_spanning_past_one_is_centred_inside_the_space():
     # The default start, the mean response 0.455 plus the offset, spans
     # (0.455, 1.255); aligning its smallest row with the mean leaves it there,
