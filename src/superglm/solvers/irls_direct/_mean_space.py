@@ -22,6 +22,7 @@ from numpy.typing import NDArray
 from superglm._family_link import _BINOMIAL_LOG_CAP_ETA
 from superglm._group_matrix._lookup_tables import lookup_plan, table_leverages
 from superglm._roundoff import EPS as _EPS_FLOAT
+from superglm._roundoff import TINY as _TINY
 from superglm._roundoff import gamma as _gamma
 from superglm.links import _BINOMIAL_CLIP_MU_EPS
 from superglm.solvers.centered_system import build_centered_system
@@ -240,14 +241,15 @@ def _certificate_may_hold(eta: NDArray, eta_step: NDArray, decrement: float) -> 
 def _change_stop_misses_a_set(fit: _IRLSDirectFit) -> bool:
     """Whether a stop on the objective's change left a set of rows the model moves alone short of its maximum.
 
-    The change stop holds the penalized deviance's change within ``tol`` of ``|D| + m``
-    (``m`` the response mass), so a set carrying a share ``s`` is held only to about
-    ``tol / s`` of its own deviance (Dennis & Schnabel 1983, sections 7.1-7.2). Each set
-    ``R`` an unpenalized one-hot block moves alone (each level, and the reference rows) is
-    therefore tested in its own scale: the decrease its own Fisher step predicts,
-    ``g_R^2 / F_R`` (Boyd & Vandenberghe 2004, section 9.5.1), within ``tol`` of
-    ``D_R + m_R``. Sets without both an event and a non-event, and penalized sets, are not
-    read. A set short of its maximum, or unresolved, sends the stop to the certificate.
+    The change stop holds the penalized deviance's change within ``tol`` of ``|D| + m`` (``m`` the
+    response mass), so a set carrying a share ``s`` is held only to about ``tol / s`` of its own
+    deviance (Dennis & Schnabel 1983, sections 7.1-7.2). Each set ``R`` an unpenalized one-hot block
+    moves alone (each level, and the reference rows) meets Gill, Murray & Wright's (1981, chapter 8)
+    change and gradient tests in its own scale: ``g_R^2 / F_R`` within ``tol``, and ``2 |g_R|``
+    within ``tol^(1/3)``, of ``D_R + m_R``, the second blind to a Fisher weight that overstates an
+    event row's curvature near ``mu = 1``. A set of subnormal response mass is unresolved; sets
+    without both an event and a non-event, and penalized sets, are not read. A set short, or
+    unresolved, sends the stop to the certificate.
     """
     if fit.convergence != "deviance":  # the stop did not read the objective's change
         return False
@@ -259,10 +261,16 @@ def _change_stop_misses_a_set(fit: _IRLSDirectFit) -> bool:
         _penalty_curvature.append(fit.penalty_curvature())
     free_columns = np.asarray(_penalty_curvature[0]) == 0.0
     retained, y, weights, tol = fit.retained, fit.y, fit.weights, fit.tol
+    gradient_tol = tol ** (1.0 / 3.0)
     score, fisher = mean_space_score_rows(y, weights, retained.eta_unclipped)
     mass = weights * y
     deviance = None
     positive = weights > 0.0
+
+    def within(g: NDArray, f: NDArray, scale: NDArray) -> NDArray:
+        # both tests, in the set's own scale
+        return ((g / f) * (g / scale) <= tol) & (2.0 * np.abs(g) <= gradient_tol * scale)
+
     for start, matrix in blocks:
         levels, codes = matrix.n_levels, matrix.codes
         # the block's levels, then its reference rows (the intercept less its columns)
@@ -274,9 +282,11 @@ def _change_stop_misses_a_set(fit: _IRLSDirectFit) -> bool:
             np.bincount(codes, weights=values, minlength=levels + 1)
             for values in (score, fisher, mass)
         )
+        # a set of subnormal response mass has a score float64 cannot resolve
+        unresolved = (m > 0.0) & (m < _TINY)
         with np.errstate(divide="ignore", over="ignore", invalid="ignore", under="ignore"):
-            # D_R >= 0, so a set within tol of its response mass alone passes
-            short = free & ~((g / f) * (g / m) <= tol)
+            # D_R >= 0, so a set within both tests of its response mass alone passes
+            short = free & (unresolved | ~within(g, f, m))
         if not np.any(short):
             continue
         if deviance is None:
@@ -284,7 +294,7 @@ def _change_stop_misses_a_set(fit: _IRLSDirectFit) -> bool:
                 deviance = weights * fit.family.deviance_unit(y, retained.mu)
         d = np.bincount(codes, weights=deviance, minlength=levels + 1)
         with np.errstate(divide="ignore", over="ignore", invalid="ignore", under="ignore"):
-            short &= ~((g / f) * (g / (d + m)) <= tol)
+            short &= unresolved | ~within(g, f, d + m)
         if not np.any(short):
             continue
         events, non_events = (

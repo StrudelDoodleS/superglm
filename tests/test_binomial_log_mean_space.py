@@ -3042,17 +3042,24 @@ def test_a_light_level_is_never_published_converged_away_from_its_maximum(
 
 
 @pytest.mark.parametrize("base", ["b", "a"])
-def test_a_subnormal_level_is_published_not_converged_and_says_so(base: str) -> None:
-    """#431: level a at weight 1e-317 and offset -15 beside level b at weight 1.
+@pytest.mark.parametrize(("weight", "light_offset"), [(1e-317, -15.0), (2.0**-1074, -0.2)])
+def test_a_subnormal_level_is_published_not_converged_and_says_so(
+    weight: float, light_offset: float, base: str
+) -> None:
+    """#431: level a at a subnormal weight beside level b at weight 1.
 
-    Level a starts at ``p = 0.5 e^-15 = 1.5e-7``, where its Fisher information
-    ``w p / (1 - p)`` underflows to zero, so no step moves it; master published
-    that start as converged.  Its own score cannot be resolved at a subnormal
-    weight, so the certificate refuses every stop, the refusals stall, and the
-    fit is returned not converged with a warning naming the stop.
+    At 1e-317 and offset -15 level a starts at ``p = 0.5 e^-15 = 1.5e-7``, where
+    its Fisher information ``w p / (1 - p)`` underflows to zero, so no step
+    moves it; master published that start as converged.  At ``2^-1074`` and
+    offset -0.2 (Sol's #822 review) its event and non-event scores round to
+    equal and opposite subnormals, so its score summed to zero and the per-level
+    stop passed at ``p = 0.409``, the maximum being 1/2.  A level of subnormal
+    response mass is now unresolved: the certificate refuses every stop, the
+    refusals stall, and the fit is returned not converged with a warning naming
+    the stop.  Mutation (``2^-1074``): reading such a level's score as resolved.
     """
-    weights = np.array([1e-317, 1e-317, 1.0, 1.0])
-    offset = np.array([-15.0, -15.0, 0.0, 0.0])
+    weights = np.array([weight, weight, 1.0, 1.0])
+    offset = np.array([light_offset, light_offset, 0.0, 0.0])
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         model = _light_level_fit(weights, offset, base)
@@ -3063,6 +3070,43 @@ def test_a_subnormal_level_is_published_not_converged_and_says_so(base: str) -> 
         and "termination_reason='score_stagnated'" in str(record.message)
         for record in caught
     )
+
+
+def test_an_event_near_one_never_hides_its_level_from_the_per_level_stop() -> None:
+    """Sol's #822 review: level a holds an event at ``2 q`` and a non-event at ``1.2 q``.
+
+    The offsets ``log 2`` and ``log 1.2`` (less 2e-7) put level a's maximum at
+    ``q = 5/12``: probabilities 5/6 and 1/2.  The fit starts at 0.9999997 and
+    0.6, where the event row's Fisher weight ``w mu / (1 - mu)``, about 3.3e6,
+    filled the denominator of the level's predicted decrease though that row's
+    log-likelihood ``w eta`` is linear: the per-level stop passed with the
+    level's score at -0.5, and the fit was published converged after one
+    iteration at the start.  The stop now also holds the level's deviance
+    gradient within ``tol^(1/3)`` of its deviance and response mass (Gill,
+    Murray & Wright's gradient test), which no curvature can shrink, so the
+    level goes to the certificate and reaches its maximum, within that test's
+    own bound: ``2 |g| <= tol^(1/3) (D + m)`` with ``|g| ~ H delta``, ``H = 2``
+    (the non-event at 1/2), ``D = 2 log 1.2 + 2 log 2`` and ``m = 1``, doubled
+    for the curvature's change on the way.
+
+    Mutation: the per-level stop without its gradient test.
+    """
+    offset = np.array([math.log(2.0) - 2e-7, math.log(1.2) - 2e-7, 0.0, 0.0])
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        features={"g": Categorical(base="b")},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(pd.DataFrame({"g": list("aabb")}), np.array([1.0, 0.0, 0.0, 1.0]), offset=offset)
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept + offset
+    errors = np.abs(eta[:2] - np.log([5.0 / 6.0, 0.5]))
+    scale = 2.0 * math.log(1.2) + 2.0 * math.log(2.0) + 1.0
+    bound = 2.0 * model._tol ** (1.0 / 3.0) * scale / (2.0 * 2.0)
+    assert model.result.converged
+    assert float(np.max(errors)) <= bound, (errors, np.exp(eta))
 
 
 @pytest.mark.parametrize("offset", [-30.0, -40.0])
