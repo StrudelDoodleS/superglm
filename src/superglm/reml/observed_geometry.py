@@ -265,11 +265,15 @@ def _compute_observed_row_bundle(
                     else None
                 )
             return _validate_observed_bundle((observed, first, second))
-        if type(distribution) is Binomial and np.array_equal(mu, np.exp(eta)):
+        if type(distribution) is Binomial and (
+            (unclipped := mu == np.exp(eta)).all() or np.all(unclipped | (sample_weight == 0.0))
+        ):
             # Where no row is clipped the mean is e^eta, and Fisher's term plus
             # the residual's below is w (1 - y) mu / (1 - mu)^2: zero on an
             # event row, which the sum reaches only to rounding, as a signed
-            # weight that sends the geometry to its chunked row passes.
+            # weight that sends the geometry to its chunked row passes.  A
+            # zero-weight row has zero curvature on either form, so its clip
+            # does not decide the form.
             with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                 failure = 1.0 - mu
                 observed = sample_weight * (1.0 - y) * mu / failure**2

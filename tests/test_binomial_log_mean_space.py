@@ -1626,6 +1626,43 @@ def test_binomial_log_observed_weights_vanish_on_event_rows_and_take_the_table_p
     assert not formed
 
 
+@pytest.mark.parametrize("event_offset", [-0.003, -1e-5])
+def test_a_zero_weight_rows_clip_does_not_change_the_observed_curvature(
+    event_offset: float,
+) -> None:
+    """A zero-weight row's predictor does not decide the form of the observed weights.
+
+    Six weighted rows, a slope and a random effect at lambda 1, the events
+    just below the wall, and a seventh row of weight 0 whose offset is -1 or
+    +1. At +1 its mean is clipped, so ``mu == e^eta`` failed on that row
+    alone and the whole array took the general form, whose event-row
+    curvature cancels only to rounding: the REML criterion moved from 4.949
+    to -9.954 with the same coefficients, and at an event offset of -1e-5
+    the observed mode was refused. A zero-weight row has zero curvature on
+    either form, so the criterion is the same at both offsets.
+
+    Mutation: deciding the form on every row, as before.
+    """
+    frame = pd.DataFrame({"x": [-1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 0.0], "g": list("aaabbbb")})
+    y = np.array([1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0])
+    weights = np.array([1.0, 1.0, 6.0, 1.0, 1.0, 6.0, 0.0])
+    objectives = []
+    for zero_row_offset in (-1.0, 1.0):
+        offset = np.array([event_offset, event_offset, -math.log(4.0)] * 2 + [zero_row_offset])
+        model = SuperGLM(
+            family="binomial",
+            link="log",
+            weight_semantics="frequency",
+            features={"x": Numeric(), "g": RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0))},
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit_reml(frame, y, offset=offset, sample_weight=weights)
+        objectives.append(model._reml_result.objective)
+
+    assert objectives[1] == pytest.approx(objectives[0], rel=1e-10)
+
+
 def test_a_certificate_its_newton_step_already_fails_forms_no_leverages(monkeypatch) -> None:
     """A certificate the Newton step alone shows will fail makes no pass over the rows.
 
