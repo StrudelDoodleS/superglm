@@ -2,9 +2,15 @@
  *
  * Each marked chart is a `.sg-marked[data-marked-chart]` container carrying:
  *   - `.sg-marked__overlay`: an empty <svg> layered over the figure image;
- *   - `.sg-marked__notes`: an empty <ol> populated from the JSON payload;
- *   - `script.sg-marked__data[type="application/json"]`: `{width, height, rings}`;
- *   - `<noscript>`: static fallback list shown when JavaScript is disabled.
+ *   - `.sg-marked__notes`: an <ol> whose numbered `<li class="sg-marked__item">`
+ *     notes are rendered unconditionally in the page HTML so they stay readable
+ *     even when JavaScript is disabled or this script fails to load;
+ *   - `script.sg-marked__data[type="application/json"]`: `{width, height, rings}`.
+ *
+ * After initialising cleanly, this script draws the SVG rings and badges,
+ * links hover/focus/click between each ring and its existing note in place,
+ * and marks the container with `data-marked-ready="true"`. It never removes
+ * or hides pre-rendered notes.
  *
  * Ring colours live in `custom.css` under `html[data-theme="light"]` and
  * `html[data-theme="dark"]`: red (`problem`) only for a real model defect,
@@ -29,6 +35,43 @@
       });
     }
     return node;
+  }
+
+  function buildFallbackItem(id, kind, label, ring) {
+    var li = document.createElement("li");
+    li.className = "sg-marked__item";
+    li.setAttribute("data-kind", kind);
+    li.setAttribute("data-ring-id", String(id));
+
+    var dot = document.createElement("span");
+    dot.className = "sg-marked__dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.textContent = String(id);
+
+    var copy = document.createElement("div");
+    copy.className = "sg-marked__copy";
+
+    var head = document.createElement("div");
+    head.className = "sg-marked__head";
+
+    var title = document.createElement("strong");
+    title.textContent = ring.title || "";
+
+    var tag = document.createElement("span");
+    tag.className = "sg-marked__tag";
+    tag.textContent = label;
+
+    head.appendChild(title);
+    head.appendChild(tag);
+
+    var body = document.createElement("p");
+    body.textContent = ring.body || "";
+
+    copy.appendChild(head);
+    copy.appendChild(body);
+    li.appendChild(dot);
+    li.appendChild(copy);
+    return li;
   }
 
   function mountMarkedChart(root) {
@@ -62,8 +105,15 @@
     while (overlay.firstChild) {
       overlay.removeChild(overlay.firstChild);
     }
-    while (notesList.firstChild) {
-      notesList.removeChild(notesList.firstChild);
+
+    var existingById = Object.create(null);
+    var existingItems = notesList.querySelectorAll("li.sg-marked__item");
+    for (var k = 0; k < existingItems.length; k += 1) {
+      var existing = existingItems[k];
+      var existingId = existing.getAttribute("data-ring-id");
+      if (existingId !== null && existingId !== "") {
+        existingById[existingId] = existing;
+      }
     }
 
     var entries = [];
@@ -129,41 +179,14 @@
       group.appendChild(badge);
       overlay.appendChild(group);
 
-      var li = document.createElement("li");
-      li.className = "sg-marked__item";
-      li.setAttribute("data-kind", kind);
-      li.setAttribute("data-ring-id", String(id));
-      li.setAttribute("tabindex", "0");
-
-      var dot = document.createElement("span");
-      dot.className = "sg-marked__dot";
-      dot.setAttribute("aria-hidden", "true");
-      dot.textContent = String(id);
-
-      var copy = document.createElement("div");
-      copy.className = "sg-marked__copy";
-
-      var head = document.createElement("div");
-      head.className = "sg-marked__head";
-
-      var title = document.createElement("strong");
-      title.textContent = ring.title || "";
-
-      var tag = document.createElement("span");
-      tag.className = "sg-marked__tag";
-      tag.textContent = label;
-
-      head.appendChild(title);
-      head.appendChild(tag);
-
-      var body = document.createElement("p");
-      body.textContent = ring.body || "";
-
-      copy.appendChild(head);
-      copy.appendChild(body);
-      li.appendChild(dot);
-      li.appendChild(copy);
-      notesList.appendChild(li);
+      var li = existingById[String(id)] || null;
+      if (!li && (ring.title || ring.body)) {
+        li = buildFallbackItem(id, kind, label, ring);
+        notesList.appendChild(li);
+      }
+      if (li) {
+        li.setAttribute("tabindex", "0");
+      }
 
       entries.push({ group: group, li: li });
     });
@@ -174,34 +197,38 @@
         var on = i === activeIdx;
         entry.group.classList.toggle("is-active", on);
         entry.group.classList.toggle("is-dimmed", hasActive && !on);
-        entry.li.classList.toggle("is-active", on);
+        if (entry.li) {
+          entry.li.classList.toggle("is-active", on);
+        }
       });
     }
 
     entries.forEach(function (entry, idx) {
-      entry.li.addEventListener("mouseenter", function () {
-        setActive(idx);
-      });
-      entry.li.addEventListener("focus", function () {
-        setActive(idx);
-      });
-      entry.li.addEventListener("blur", function () {
-        setActive(pinnedIndex);
-      });
-      entry.li.addEventListener("click", function () {
-        pinnedIndex = pinnedIndex === idx ? -1 : idx;
-        setActive(pinnedIndex);
-      });
-      entry.li.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
+      if (entry.li) {
+        entry.li.addEventListener("mouseenter", function () {
+          setActive(idx);
+        });
+        entry.li.addEventListener("focus", function () {
+          setActive(idx);
+        });
+        entry.li.addEventListener("blur", function () {
+          setActive(pinnedIndex);
+        });
+        entry.li.addEventListener("click", function () {
           pinnedIndex = pinnedIndex === idx ? -1 : idx;
           setActive(pinnedIndex);
-        } else if (ev.key === "Escape") {
-          pinnedIndex = -1;
-          setActive(-1);
-        }
-      });
+        });
+        entry.li.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            pinnedIndex = pinnedIndex === idx ? -1 : idx;
+            setActive(pinnedIndex);
+          } else if (ev.key === "Escape") {
+            pinnedIndex = -1;
+            setActive(-1);
+          }
+        });
+      }
 
       entry.group.addEventListener("mouseenter", function () {
         setActive(idx);

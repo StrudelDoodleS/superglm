@@ -53,12 +53,12 @@ figure threshold_stability.png: size=1650x720
 === Stage 1.3: Return levels (freMTPL2 recounted claims, Splice u=20,000) ===
 n_year=26,383 n_above=215 q=0.00815 per_week=4.1 tail_scale=23,266 tail_shape=0.769
 largest_claims: 1st=4,075,401 (4.08m), 2nd=1,403,057 (1.40m)
-T=1y (0.99y): level=1,864,158 (1.86m) band=[768,375, 3,101,653] ([0.77m, 3.10m]) span_ratio=4x
-T=10y (10.40y): level=11,386,113 (11.39m) band=[2,722,475, 25,877,740] ([2.72m, 25.88m]) span_ratio=10x
-T=100y (100.00y): level=64,953,570 (64.95m) band=[8,918,212, 201,626,505] ([8.92m, 201.63m]) span_ratio=23x
+T=1y (1.00y): level=1,871,431.24 (1.87m) band=[770,515, 3,115,957] ([0.77m, 3.12m]) span_ratio=4x
+T=10y (10.00y): level=11,046,028.52 (11.05m) band=[2,669,055, 24,987,119] ([2.67m, 24.99m]) span_ratio=9x
+T=100y (100.00y): level=64,953,569.74 (64.95m) band=[8,918,212, 201,626,505] ([8.92m, 201.63m]) span_ratio=23x
 figure return_levels.png: size=1440x870
   ring 1 (fine): cx=457 cy=608 rx=118 ry=62 r=-28 bx=317 by=572
-  ring 2 (note): cx=1088 cy=331 rx=65 ry=90 r=0 bx=999 by=297
+  ring 2 (note): cx=1088 cy=333 rx=65 ry=90 r=0 bx=999 by=299
   ring 3 (ignore): cx=828 cy=380 rx=49 ry=30 r=0 bx=753 by=370
   ring 4 (note): cx=1310 cy=218 rx=53 ry=118 r=0 bx=1229 by=260
   ring 5 (note): cx=237 cy=726 rx=71 ry=40 r=0 bx=336 by=738
@@ -83,9 +83,9 @@ age47 (age=47): est=5,593 band90=[5,404, 5,786] shown80=[5,290, 5,873]
 age61 (age=61): est=5,245 band90=[5,019, 5,484] shown80=[4,743, 5,662]
 age78 (age=78): est=5,772 band90=[5,353, 6,224] shown80=[5,105, 6,335]
 age90 (age=90): est=4,834 band90=[3,850, 6,122] shown80=[3,732, 7,404]
-P(q95(47) > q95(28)) = 100.0%
-P(q95(78) > q95(61)) = 97.1%
-P(q95(90) < q95(78)) = 88.0%
+contrast(47 - 28): P(rise)=100.0% ci90=[+389, +954]
+contrast(78 - 61): P(rise)=97.1% ci90=[+74, +1,001]
+contrast(90 - 78): P(rise)=12.0% P(drop)=88.0% ci90=[-2,034, +413]
 figure posterior_curves.png: size=1440x840
   ring 1 (fine): cx=448 cy=467 rx=160 ry=87 r=0 bx=448 by=580
   ring 2 (fine): cx=775 cy=431 rx=147 ry=75 r=0 bx=775 by=330

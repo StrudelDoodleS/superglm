@@ -2,12 +2,15 @@
 
 Row 30: ``docs/explanation/which-chart-answers-which-question.md`` maps each of
 the six questions to charts that exist today, leaves unbuilt charts absent,
-names the far tail as a blind spot of overall scores, and links to the guides.
+names the far tail as a blind spot of overall scores, documents drift without
+refitting or calling ``SuperGLM``-only ``clone_unfitted()`` on ``SuperLSS``,
+and links to the guides.
 
 Row 31: Each of the five ``docs/how-to/read-*.md`` guides carries a real chart
-from ``docs/images/model-checks/`` with numbered rings in a ``{raw} html`` data
-block, a matching ``<noscript>`` fallback, light- and dark-theme ring styles in
-``docs/_static/custom.css``, interactive highlighting in
+from ``docs/images/model-checks/`` with numbered notes rendered unconditionally
+as ordinary HTML in ``<ol class="sg-marked__notes">``, ring geometry in a
+``{raw} html`` JSON block, light- and dark-theme ring styles in
+``docs/_static/custom.css``, progressive enhancement in
 ``docs/_static/marked-chart.js``, six shapes, say-it lines, a Deeper section,
 and every ring coordinate and quoted empirical number grounded in
 ``docs/scripts/model_checks_figures.py``'s recorded output.
@@ -15,9 +18,11 @@ and every ring coordinate and quoted empirical number grounded in
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import struct
+import warnings
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -34,6 +39,7 @@ DOCS = ROOT / "docs"
 IMAGES = DOCS / "images" / "model-checks"
 STAGE1_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage1_output.txt"
 EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
+FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
 
 HOW_TO_PAGES = (
     "read-exceedance-reliability.md",
@@ -51,6 +57,9 @@ UNBUILT_NAMES = (
     "gg_map",
     "SplitSplice",
     "compare-an-old-model-with-new-data",
+    "superglm.compare",
+    "SuperGLM.compare",
+    "unfitted_clone",
 )
 SIX_QUESTIONS = (
     "Do policies with a predicted loss cost of £300 a year cost £300?",
@@ -60,6 +69,14 @@ SIX_QUESTIONS = (
     "Where does the tail start?",
     "Old model, new data, new features?",
 )
+
+
+def _load_figure_script():
+    spec = importlib.util.spec_from_file_location("model_checks_figures", FIGURE_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _png_size(path: Path) -> tuple[int, int]:
@@ -102,27 +119,39 @@ def _parse_stage1_geometry() -> dict[str, tuple[int, int, dict[int, dict]]]:
 
 
 class _MarkedPageParser(HTMLParser):
-    """Extract marked-chart JSON, <noscript> items, shape cards, say-it lines and images."""
+    """Extract marked-chart JSON, unconditional HTML notes, shape cards, say-it lines and images."""
 
     def __init__(self) -> None:
         super().__init__()
         self.has_marked_root = False
         self.has_overlay_svg = False
         self.has_live_notes = False
+        self.has_noscript = False
         self.in_noscript = False
+        self.in_live_notes = False
         self.in_json_script = False
         self.json_chunks: list[str] = []
         self.img_attrs: list[dict[str, str]] = []
+        self.note_items: list[dict[str, str]] = []
         self.noscript_items: list[dict[str, str]] = []
-        self._current_noscript_li: dict[str, str] | None = None
-        self._in_noscript_strong = False
+        self._current_li: dict[str, str] | None = None
+        self._current_li_in_noscript = False
+        self._in_li_strong = False
+        self._in_li_tag = False
+        self._in_li_p = False
         self._strong_chunks: list[str] = []
-        self.shapes: list[dict[str, bool]] = []
+        self._tag_chunks: list[str] = []
+        self._p_chunks: list[str] = []
+        self.shapes: list[dict[str, object]] = []
         self._in_shape = False
         self._shape_depth = 0
-        self.say_paragraphs = 0
+        self._shape_text_tag: str | None = None
+        self._shape_text_chunks: list[str] = []
+        self.say_paragraphs: list[str] = []
         self._in_say = False
         self._say_depth = 0
+        self._in_say_p = False
+        self._say_p_chunks: list[str] = []
         self.has_deeper = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -133,12 +162,17 @@ class _MarkedPageParser(HTMLParser):
             self.has_marked_root = True
         if tag == "svg" and "sg-marked__overlay" in classes:
             self.has_overlay_svg = True
+        if tag == "noscript":
+            self.has_noscript = True
+            self.in_noscript = True
         if (
-            tag == "ol"
+            not self.in_noscript
+            and tag == "ol"
             and "sg-marked__notes" in classes
             and "sg-marked__notes--static" not in classes
         ):
             self.has_live_notes = True
+            self.in_live_notes = True
         if tag == "img" and "../_static/model-checks/" in attr_map.get("src", ""):
             self.img_attrs.append(attr_map)
         if (
@@ -147,31 +181,66 @@ class _MarkedPageParser(HTMLParser):
             and attr_map.get("type") == "application/json"
         ):
             self.in_json_script = True
-        if tag == "noscript":
-            self.in_noscript = True
-        if self.in_noscript and tag == "li" and "sg-marked__item" in classes:
-            self._current_noscript_li = {
+        if (
+            (self.in_live_notes or self.in_noscript)
+            and tag == "li"
+            and "sg-marked__item" in classes
+        ):
+            self._current_li = {
                 "id": attr_map.get("data-ring-id", ""),
                 "kind": attr_map.get("data-kind", ""),
                 "title": "",
+                "tag": "",
+                "body": "",
             }
-        if self._current_noscript_li is not None and tag == "strong":
-            self._in_noscript_strong = True
-            self._strong_chunks = []
+            self._current_li_in_noscript = self.in_noscript
+        if self._current_li is not None:
+            if tag == "strong":
+                self._in_li_strong = True
+                self._strong_chunks = []
+            elif tag == "span" and "sg-marked__tag" in classes:
+                self._in_li_tag = True
+                self._tag_chunks = []
+            elif tag == "p":
+                self._in_li_p = True
+                self._p_chunks = []
 
         if tag == "div" and "sg-shape" in classes:
             self._in_shape = True
             self._shape_depth = 1
-            self.shapes.append({"svg": False, "h3": False, "do": False})
+            self.shapes.append(
+                {
+                    "svg": False,
+                    "h3": False,
+                    "do": False,
+                    "title": "",
+                    "body": "",
+                    "action": "",
+                    "svg_dashed_red": False,
+                }
+            )
         elif self._in_shape:
             if tag == "div":
                 self._shape_depth += 1
             if tag == "svg":
                 self.shapes[-1]["svg"] = True
+            elif (
+                tag == "line"
+                and attr_map.get("stroke") == "#D6402B"
+                and "stroke-dasharray" in attr_map
+            ):
+                self.shapes[-1]["svg_dashed_red"] = True
             elif tag == "h3":
                 self.shapes[-1]["h3"] = True
+                self._shape_text_tag = "title"
+                self._shape_text_chunks = []
             elif tag == "p" and "sg-shape__do" in classes:
                 self.shapes[-1]["do"] = True
+                self._shape_text_tag = "action"
+                self._shape_text_chunks = []
+            elif tag == "p":
+                self._shape_text_tag = "body"
+                self._shape_text_chunks = []
 
         if tag == "div" and "sg-say" in classes:
             self._in_say = True
@@ -180,7 +249,8 @@ class _MarkedPageParser(HTMLParser):
             if tag == "div":
                 self._say_depth += 1
             elif tag == "p":
-                self.say_paragraphs += 1
+                self._in_say_p = True
+                self._say_p_chunks = []
 
         if tag == "details" and "sg-deeper" in classes:
             self.has_deeper = True
@@ -190,27 +260,54 @@ class _MarkedPageParser(HTMLParser):
             self.in_json_script = False
         if tag == "noscript":
             self.in_noscript = False
-        if tag == "strong" and self._in_noscript_strong:
-            self._in_noscript_strong = False
-            if self._current_noscript_li is not None:
-                self._current_noscript_li["title"] = "".join(self._strong_chunks).strip()
-        if tag == "li" and self._current_noscript_li is not None:
-            self.noscript_items.append(self._current_noscript_li)
-            self._current_noscript_li = None
-        if self._in_shape and tag == "div":
-            self._shape_depth -= 1
-            if self._shape_depth == 0:
-                self._in_shape = False
-        if self._in_say and tag == "div":
-            self._say_depth -= 1
-            if self._say_depth == 0:
-                self._in_say = False
+        if tag == "ol" and self.in_live_notes:
+            self.in_live_notes = False
+        if self._current_li is not None:
+            if tag == "strong" and self._in_li_strong:
+                self._in_li_strong = False
+                self._current_li["title"] = "".join(self._strong_chunks).strip()
+            elif tag == "span" and self._in_li_tag:
+                self._in_li_tag = False
+                self._current_li["tag"] = "".join(self._tag_chunks).strip()
+            elif tag == "p" and self._in_li_p:
+                self._in_li_p = False
+                self._current_li["body"] = "".join(self._p_chunks).strip()
+            elif tag == "li":
+                if self._current_li_in_noscript:
+                    self.noscript_items.append(self._current_li)
+                else:
+                    self.note_items.append(self._current_li)
+                self._current_li = None
+        if self._in_shape:
+            if tag in ("h3", "p") and self._shape_text_tag is not None:
+                self.shapes[-1][self._shape_text_tag] = "".join(self._shape_text_chunks).strip()
+                self._shape_text_tag = None
+            elif tag == "div":
+                self._shape_depth -= 1
+                if self._shape_depth == 0:
+                    self._in_shape = False
+        if self._in_say:
+            if tag == "p" and self._in_say_p:
+                self._in_say_p = False
+                self.say_paragraphs.append("".join(self._say_p_chunks).strip())
+            elif tag == "div":
+                self._say_depth -= 1
+                if self._say_depth == 0:
+                    self._in_say = False
 
     def handle_data(self, data: str) -> None:
         if self.in_json_script:
             self.json_chunks.append(data)
-        if self._in_noscript_strong:
+        if self._in_li_strong:
             self._strong_chunks.append(data)
+        if self._in_li_tag:
+            self._tag_chunks.append(data)
+        if self._in_li_p:
+            self._p_chunks.append(data)
+        if self._shape_text_tag is not None:
+            self._shape_text_chunks.append(data)
+        if self._in_say_p:
+            self._say_p_chunks.append(data)
 
 
 def _parse_page(path: Path) -> _MarkedPageParser:
@@ -237,14 +334,117 @@ def test_explanation_page_maps_six_questions_and_excludes_unbuilt_charts() -> No
     for guide in HOW_TO_PAGES:
         assert f"../how-to/{guide}" in text, f"explanation page does not link {guide}"
 
-    # Unbuilt charts from later stages must stay absent
+    # Unbuilt charts and private helpers must stay absent
     for name in UNBUILT_NAMES:
-        assert name not in text, f"unbuilt chart or API {name!r} appeared on explanation page"
+        assert name not in text, f"unbuilt or private API {name!r} appeared on explanation page"
 
     # Every relative Markdown link resolves to an existing document
     for target in re.findall(r"\]\((?!https?://|#)([^)#]+)", text):
         resolved = (EXPLANATION_PAGE.parent / target).resolve()
         assert resolved.exists(), f"broken relative link {target!r} on {EXPLANATION_PAGE.name}"
+
+
+def test_drift_recipe_scores_fitted_models_without_refitting() -> None:
+    """Section 6 scores already-fitted models directly rather than refitting via cross_validate."""
+    from sklearn.model_selection import KFold
+
+    from superglm import SuperGLM, cross_validate
+
+    text = EXPLANATION_PAGE.read_text(encoding="utf-8")
+    row6 = next(
+        line
+        for line in text.splitlines()
+        if "Old model, new data, new features?" in line and line.startswith("|")
+    )
+    section6 = text.split("## 6. Old model, new data, new features?", maxsplit=1)[1].split(
+        "## What no overall score can see", maxsplit=1
+    )[0]
+
+    # Neither the summary table row nor section 6 recommends cross_validate for drift
+    assert "cross_validate" not in row6, "row 6 must not recommend cross_validate for drift"
+    assert "cross_validate" not in section6, "section 6 must not recommend cross_validate for drift"
+    assert "SuperLSS.compare" in row6
+    for required in (
+        "predict",
+        "deviance_unit",
+        "paired",
+        "standard error",
+        "refit.compare(deployed",
+    ):
+        assert required in section6, f"section 6 missing drift scoring element {required!r}"
+
+    # Reviewer's reproduction: intercept-only Poisson deployed on y=1 vs refit on y=5.
+    # cross_validate clones and refits both on the new data, erasing the drift;
+    # scoring the fitted predictions directly with distribution_.deviance_unit measures it.
+    n = 60
+    X_new = pd.DataFrame({"x": np.zeros(n)})
+    y_old = np.ones(n)
+    y_new = np.full(n, 5.0)
+    deployed = SuperGLM(family="poisson", features={}).fit(X_new, y_old)
+    refit = deployed.clone_unfitted().fit(X_new, y_new)
+
+    cv = KFold(n_splits=3)
+    cv_dep = cross_validate(deployed, X_new, y_new, cv=cv, fit_mode="fit", scoring=("deviance",))
+    cv_ref = cross_validate(refit, X_new, y_new, cv=cv, fit_mode="fit", scoring=("deviance",))
+    assert cv_dep.mean_scores["deviance"] == pytest.approx(
+        cv_ref.mean_scores["deviance"], rel=1e-12, abs=0
+    )
+
+    mu_dep = deployed.predict(X_new)
+    mu_ref = refit.predict(X_new)
+    assert np.allclose(mu_dep, 1.0)
+    assert np.allclose(mu_ref, 5.0)
+
+    d_dep = deployed.distribution_.deviance_unit(y_new, mu_dep)
+    d_ref = refit.distribution_.deviance_unit(y_new, mu_ref)
+    paired_diff = d_ref - d_dep
+    expected_diff = -2.0 * (5.0 * np.log(5.0) - 4.0)
+    assert float(paired_diff.mean()) == pytest.approx(expected_diff, rel=1e-12, abs=0)
+
+    # Also verify non-trivial paired SE on a noisy shifted holdout sample
+    rng = np.random.default_rng(7)
+    y_hold = rng.poisson(5.0, size=200).astype(np.float64)
+    X_hold = pd.DataFrame({"x": np.zeros(200)})
+    d_hold = refit.distribution_.deviance_unit(
+        y_hold, refit.predict(X_hold)
+    ) - deployed.distribution_.deviance_unit(y_hold, deployed.predict(X_hold))
+    se_hold = float(d_hold.std(ddof=1) / np.sqrt(len(d_hold)))
+    assert se_hold > 0.0 and float(d_hold.mean()) / se_hold < -10.0
+
+
+def test_drift_recipe_rebuilds_superlss_without_clone_unfitted() -> None:
+    """Section 6 scopes clone_unfitted() to SuperGLM and rebuilds SuperLSS from declarations."""
+    from superglm import LogNormalLS, SuperLSS
+
+    assert not hasattr(SuperLSS, "clone_unfitted")
+
+    text = EXPLANATION_PAGE.read_text(encoding="utf-8")
+    section6 = text.split("## 6. Old model, new data, new features?", maxsplit=1)[1].split(
+        "## What no overall score can see", maxsplit=1
+    )[0]
+    assert "unfitted_clone" not in text
+    assert "SuperLSS(family, family.mean(" in section6
+    assert "clone_unfitted()" in section6 and "SuperGLM" in section6
+
+    # Execute the documented SuperLSS drift recipe on a shifted regime
+    rng = np.random.default_rng(19)
+    n = 150
+    X_old = pd.DataFrame({"x": rng.normal(size=n)})
+    X_train_new = pd.DataFrame({"x": rng.normal(size=n)})
+    X_hold = pd.DataFrame({"x": rng.normal(size=n)})
+    y_old = np.exp(rng.normal(6.5, 0.4, size=n))
+    y_train_new = np.exp(rng.normal(7.3, 0.4, size=n))
+    y_hold = np.exp(rng.normal(7.3, 0.4, size=n))
+
+    fam_old = LogNormalLS()
+    deployed = SuperLSS(fam_old, fam_old.mean(), fam_old.scale()).fit(X_old, y_old)
+
+    fam_refit = LogNormalLS()
+    refit = SuperLSS(fam_refit, fam_refit.mean(), fam_refit.scale()).fit(X_train_new, y_train_new)
+
+    comp = refit.compare(deployed, X_hold, y_hold, which="log")
+    assert comp.overall["mean_diff"] < -0.5
+    assert comp.overall["t"] < -5.0
 
 
 def test_existing_guides_link_to_new_chart_pages() -> None:
@@ -277,12 +477,17 @@ def test_marked_chart_component_registered_and_theme_styled() -> None:
         "sg-marked__data",
         "sg-marked__overlay",
         "sg-marked__notes",
+        "li.sg-marked__item",
         "mouseenter",
         "is-active",
+        "data-marked-ready",
     ):
         assert token in js, f"marked-chart.js missing {token!r}"
     for kind in VALID_RING_KINDS:
         assert f"{kind}:" in js, f"marked-chart.js missing ring kind {kind!r}"
+    # Progressive enhancement: never wipe pre-rendered notes before/during init
+    assert "notesList.removeChild" not in js
+    assert "notesList.innerHTML" not in js
 
     css = (DOCS / "_static" / "custom.css").read_text(encoding="utf-8")
     light_block = css.split('html[data-theme="light"]', maxsplit=1)[1].split("}", maxsplit=1)[0]
@@ -293,10 +498,11 @@ def test_marked_chart_component_registered_and_theme_styled() -> None:
         assert f"--sg-mc-ring-{kind}" in light_block, f"light theme missing --sg-mc-ring-{kind}"
         assert f"--sg-mc-ring-{kind}" in dark_block, f"dark theme missing --sg-mc-ring-{kind}"
     assert ".sg-marked__group.is-active" in css
+    assert '.sg-marked[data-marked-ready="true"] .sg-marked__item' in css
 
 
 @pytest.mark.parametrize("filename", HOW_TO_PAGES)
-def test_howto_rings_notes_shapes_noscript_and_geometry(filename: str) -> None:
+def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
     page = DOCS / "how-to" / filename
     assert page.exists()
     index = (DOCS / "how-to" / "index.md").read_text(encoding="utf-8")
@@ -305,9 +511,13 @@ def test_howto_rings_notes_shapes_noscript_and_geometry(filename: str) -> None:
     parsed = _parse_page(page)
     assert parsed.has_marked_root, f"{filename} missing .sg-marked[data-marked-chart]"
     assert parsed.has_overlay_svg, f"{filename} missing .sg-marked__overlay"
-    assert parsed.has_live_notes, f"{filename} missing live .sg-marked__notes"
+    assert parsed.has_live_notes, f"{filename} missing visible .sg-marked__notes"
+    assert not parsed.has_noscript, (
+        f"{filename} should render notes unconditionally, not inside <noscript>"
+    )
+    assert parsed.noscript_items == [], f"{filename} hides notes inside <noscript>"
     assert parsed.has_deeper, f"{filename} missing <details class='sg-deeper'>"
-    assert parsed.say_paragraphs >= 3, f"{filename} should have at least 3 say-it lines"
+    assert len(parsed.say_paragraphs) >= 3, f"{filename} should have at least 3 say-it lines"
 
     # Exactly six shape cards, each with inline SVG, heading and action line
     assert len(parsed.shapes) == 6, f"{filename} has {len(parsed.shapes)} shapes, expected 6"
@@ -336,14 +546,13 @@ def test_howto_rings_notes_shapes_noscript_and_geometry(filename: str) -> None:
     assert (png_w, png_h) == (exp_w, exp_h)
     assert len(rings) == len(exp_rings)
 
-    # Every ring has a note, every note has a ring, and <noscript> matches 1-to-1
-    assert len(parsed.noscript_items) == len(rings), (
-        f"{filename}: {len(rings)} JSON rings vs {len(parsed.noscript_items)} <noscript> notes"
+    # Every ring has an unconditionally rendered HTML note and every note has a ring
+    assert len(parsed.note_items) == len(rings), (
+        f"{filename}: {len(rings)} JSON rings vs {len(parsed.note_items)} visible HTML notes"
     )
-    for idx, (ring, ns_item) in enumerate(zip(rings, parsed.noscript_items, strict=True), start=1):
+    for idx, (ring, note) in enumerate(zip(rings, parsed.note_items, strict=True), start=1):
         assert ring["id"] == idx
         assert ring["kind"] in VALID_RING_KINDS
-        assert ring["title"].strip() and ring["body"].strip()
         assert 0 <= ring["cx"] <= png_w and 0 <= ring["cy"] <= png_h
         assert 0 <= ring["bx"] <= png_w and 0 <= ring["by"] <= png_h
         assert ring["rx"] > 0 and ring["ry"] > 0
@@ -351,10 +560,11 @@ def test_howto_rings_notes_shapes_noscript_and_geometry(filename: str) -> None:
         exp = exp_rings[idx]
         for key in ("kind", "cx", "cy", "rx", "ry", "r", "bx", "by"):
             assert ring.get(key, 0) == exp[key], f"{filename} ring {idx} {key} drifted from script"
-        # <noscript> item matches ring 1-to-1
-        assert int(ns_item["id"]) == idx
-        assert ns_item["kind"] == ring["kind"]
-        assert ns_item["title"] == ring["title"]
+        # Visible HTML note matches ring 1-to-1 and carries complete copy
+        assert int(note["id"]) == idx
+        assert note["kind"] == ring["kind"]
+        assert note["tag"] == ring["kind"]
+        assert note["title"].strip() and note["body"].strip()
 
 
 # Empirical numbers quoted in each page's prose / ring notes / say-it lines; every
@@ -411,14 +621,14 @@ _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
         "23,266",
         "0.769",
         "4.1",
-        "1.86m",
+        "1.87m",
         "0.77m",
-        "3.10m",
+        "3.12m",
         "4x",
-        "11.39m",
-        "2.72m",
-        "25.88m",
-        "10x",
+        "11.05m",
+        "2.67m",
+        "24.99m",
+        "9x",
         "4.08m",
         "1.40m",
         "64.95m",
@@ -466,10 +676,17 @@ _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
         "3,850",
         "6,122",
         "88.0%",
+        "12.0%",
         "97.1%",
         "5,772",
         "5,353",
         "6,224",
+        "+389",
+        "+954",
+        "+74",
+        "+1,001",
+        "-2,034",
+        "+413",
     ),
 }
 
@@ -479,16 +696,14 @@ def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> N
     page_text = (DOCS / "how-to" / filename).read_text(encoding="utf-8")
     script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
     parsed = _parse_page(DOCS / "how-to" / filename)
-    payload = json.loads("".join(parsed.json_chunks))
 
     # Every pinned empirical token is present in both the page and the script output.
     for token in _QUOTED_NUMBERS[filename]:
         assert token in page_text, f"{filename} no longer quotes {token!r}"
         assert token in script_out, f"script output missing {token!r} quoted by {filename}"
 
-    # Also scan every ring body for any non-trivial formatted number (decimals,
+    # Also scan every visible note for any non-trivial formatted number (decimals,
     # comma-thousands, percentages, m/x suffixes) so no unverified number slips in.
-    # Nominal band / axis references that are structural labels rather than fitted outputs:
     structural = {
         "95%",
         "90%",
@@ -500,15 +715,134 @@ def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> N
         "12,500",
         "4.5%",
     }
-    ring_text = " ".join(f"{r['title']} {r['body']}" for r in payload["rings"])
-    for match in re.finditer(r"\b(?:\d{1,3}(?:,\d{3})+|\d+\.\d+[%mx]?|\d+[%mx])\b", ring_text):
+    note_text = " ".join(f"{n['title']} {n['body']}" for n in parsed.note_items)
+    for match in re.finditer(r"\b(?:\d{1,3}(?:,\d{3})+|\d+\.\d+[%mx]?|\d+[%mx])\b", note_text):
         tok = match.group(0)
         if tok in structural:
             continue
         assert tok in script_out, (
-            f"{filename} ring text quotes {tok!r}, which does not appear in "
+            f"{filename} note text quotes {tok!r}, which does not appear in "
             f"{STAGE1_OUTPUT.relative_to(ROOT)}"
         )
+
+
+def test_return_levels_evaluated_at_exact_stated_periods() -> None:
+    """Quoted 1-, 10- and 100-year return levels are evaluated at exact T = 1, 10, 100."""
+    from superglm import LogNormalLS, Splice
+
+    script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    for period in (1, 10, 100):
+        m = re.search(rf"^T={period}y \(([\d.]+)y\):", script_out, re.MULTILINE)
+        assert m is not None, f"missing T={period}y line in {STAGE1_OUTPUT.name}"
+        assert float(m.group(1)) == float(period), (
+            f"T={period}y was evaluated at {m.group(1)}y instead of exact {period}.00y"
+        )
+
+    # Verify the helper grid and evaluator match Splice.predict_quantile at exact periods
+    mod = _load_figure_script()
+    rng = np.random.default_rng(11)
+    n = 400
+    X = pd.DataFrame({"age": rng.uniform(20.0, 75.0, n)})
+    y = 500.0 * np.exp(rng.normal(0.0, 1.1, n))
+    splice = Splice(LogNormalLS(), threshold=2_000.0).fit(X, y)
+    row = X.iloc[:1]
+    q = float(splice.predict_survival(row, 2_000.0)[0])
+
+    grid = mod.return_level_grid(n, q)
+    for period in (1.0, 10.0, 100.0):
+        assert period in grid, f"return_level_grid omitted exact stated period {period}"
+
+    stated = np.array([1.0, 10.0, 100.0])
+    levels, lower, upper = mod.evaluate_return_levels(
+        splice, row, n, q, stated, n_draws=100, level=0.9, seed=3
+    )
+    direct = splice.predict_quantile(
+        pd.concat([row] * len(stated), ignore_index=True),
+        1.0 - 1.0 / (stated * n),
+    )
+    assert np.allclose(levels, direct, rtol=1e-12, atol=0.0)
+    assert np.all(upper >= lower)
+
+
+def test_threshold_stability_distinguishes_lower_and_upper_walls() -> None:
+    """Lower wall (shape 0) is a valid exponential tail; only upper wall (1) or non-convergence fails."""
+    from superglm import threshold_stability
+
+    page = DOCS / "how-to" / "read-threshold-stability.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    assert "never pick a threshold at or left of a hollow point" not in low
+    assert "never choose a threshold there" not in low
+
+    parsed = _parse_page(page)
+    ring5 = parsed.note_items[4]
+    card2 = parsed.shapes[1]
+    say_text = " ".join(parsed.say_paragraphs).lower()
+
+    for label, chunk in (
+        ("ring 5", f"{ring5['title']} {ring5['body']}".lower()),
+        ("shape card 2", f"{card2['title']} {card2['body']} {card2['action']}".lower()),
+        ("say-it lines", say_text),
+    ):
+        assert "lower wall" in chunk and "exponential tail" in chunk, (
+            f"{label} must state that the lower wall is a valid exponential tail"
+        )
+        assert "upper wall" in chunk and "converge" in chunk, (
+            f"{label} must identify the upper wall or non-convergence as the problem"
+        )
+
+    # Confirm freMTPL2 u=7,500 is genuinely at the upper wall, justifying ring 1's red 'problem' kind
+    script_out = STAGE1_OUTPUT.read_text(encoding="utf-8")
+    assert (
+        "u=7,500:" in script_out
+        and "wall=upper" in script_out.split("u=7,500:", 1)[1].splitlines()[0]
+    )
+    assert parsed.note_items[0]["kind"] == "problem"
+
+    # Reviewer's exponential-tail reproduction: valid memoryless excesses hit wall='lower' and converge
+    n = 10_000
+    y_exp = -10_000.0 * np.log1p(-(np.arange(n) + 0.5) / n)
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        stab = threshold_stability(None, y_exp, thresholds=[1_000, 5_000, 10_000, 20_000])
+    assert len(stab.table) == 4
+    assert bool(stab.table["converged"].all())
+    assert list(stab.table["wall"]) == ["lower"] * 4
+    assert np.all(stab.table["shape"].to_numpy() < 1e-4)
+    assert stab.table["scale"].to_numpy() == pytest.approx(np.full(4, 10_000.0), rel=1e-2, abs=0)
+
+
+def test_posterior_curves_judges_flatness_by_within_draw_contrasts() -> None:
+    """Flatness is judged from within-draw contrasts, not by fitting a horizontal line through the bundle."""
+    page = DOCS / "how-to" / "read-posterior-curves.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    assert "flat line threads through" not in low
+    assert "flat line can thread through" not in low
+
+    parsed = _parse_page(page)
+    card2 = parsed.shapes[1]
+    assert not card2["svg_dashed_red"], "card 2 SVG must not draw a horizontal flatness test line"
+    card2_text = f"{card2['title']} {card2['body']} {card2['action']}"
+    assert "within-draw" in card2_text.lower()
+    for token in ("-2,034", "+413", "12.0%", "+389", "+954", "100.0%"):
+        assert token in card2_text, f"card 2 should quote real within-draw contrast token {token!r}"
+
+    # Reviewer's counterexample: zero sits inside every pointwise 90% interval while all 4,000 draws rise
+    rng = np.random.default_rng(42)
+    b = rng.normal(0.0, 1.0, size=(4_000, 1))
+    a = rng.normal(1.0, 0.01, size=(4_000, 1))
+    x = np.linspace(-0.5, 0.5, 51)
+    g = b + a * x
+    pw_lo = np.quantile(g, 0.05, axis=0)
+    pw_hi = np.quantile(g, 0.95, axis=0)
+    assert bool(np.all((pw_lo <= 0.0) & (0.0 <= pw_hi)))
+
+    rise = g[:, -1] - g[:, 0]
+    assert float(np.mean(rise > 0.0)) == 1.0
+    rise_lo, rise_hi = np.quantile(rise, [0.05, 0.95])
+    assert rise_lo == pytest.approx(0.9836, rel=5e-4, abs=0)
+    assert rise_hi == pytest.approx(1.0167, rel=5e-4, abs=0)
 
 
 @pytest.mark.parametrize(

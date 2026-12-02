@@ -11,91 +11,27 @@ How large a single claim should this book expect once a year, once in ten years,
       <img src="../_static/model-checks/return_levels.png" width="1440" height="870" alt="Return-level plot on log-log axes for 26,383 recounted freMTPL2 claims above threshold 20,000, showing the fitted return-level curve, its 90% tail posterior band from 1 day to 100 book-years, and 215 observed large claims as white dots.">
       <svg class="sg-marked__overlay" viewBox="0 0 1440 870" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div></div>
-    <ol class="sg-marked__notes"></ol>
+    <ol class="sg-marked__notes">
+      <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Observed large claims track the fitted line</strong><span class="sg-marked__tag">fine</span></div><p>Between 1-week and 1-month return periods, the white dots follow the blue fitted curve inside its 90% band. The generalised Pareto tail describes the bulk of observed large claims well.</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Reading the 1-year and 10-year return levels</strong><span class="sg-marked__tag">note</span></div><p>At 1 book-year the fitted return level is 1.87m (90% band 0.77m to 3.12m, a 4x span). At 10 book-years it is 11.05m, with a 90% band from 2.67m to 24.99m — already a 9x span from bottom to top.</p></div></li>
+      <li class="sg-marked__item" data-kind="ignore" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: the single largest claim above the band</strong><span class="sg-marked__tag">ignore</span></div><p>The biggest claim observed in the book (4.08m; second largest 1.40m) sits above the 90% band at its 1-year plotting position. The single rarest claim in a sample has the most uncertain empirical return period, so one dot above the band is not proof the tail is wrong.</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Extrapolating to 100 years widens the band to 23x</strong><span class="sg-marked__tag">note</span></div><p>At 100 book-years the fitted level reaches 64.95m, while the 90% band runs from 8.92m to 201.63m (23x from bottom to top). With 215 claims above 20,000 and a heavy shape of 0.769, a point estimate alone misleads — always quote the band.</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="5"><span class="sg-marked__dot" aria-hidden="true">5</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Anchored to the threshold and exceedance rate</strong><span class="sg-marked__tag">note</span></div><p>The curve starts at 20,000, exceeded 4.1 times a week across 26,383 claims per book-year. Note that splice.tail_.posterior_bounds carries tail scale and shape uncertainty, not exceedance-rate uncertainty.</p></div></li>
+    </ol>
   </div>
   <script type="application/json" class="sg-marked__data">
 {
   "width": 1440,
   "height": 870,
   "rings": [
-    {
-      "id": 1,
-      "kind": "fine",
-      "cx": 457,
-      "cy": 608,
-      "rx": 118,
-      "ry": 62,
-      "r": -28,
-      "bx": 317,
-      "by": 572,
-      "title": "Observed large claims track the fitted line",
-      "body": "Between 1-week and 1-month return periods, the white dots follow the blue fitted curve inside its 90% band. The generalised Pareto tail describes the bulk of observed large claims well."
-    },
-    {
-      "id": 2,
-      "kind": "note",
-      "cx": 1088,
-      "cy": 331,
-      "rx": 65,
-      "ry": 90,
-      "r": 0,
-      "bx": 999,
-      "by": 297,
-      "title": "Reading the 1-year and 10-year return levels",
-      "body": "At 1 book-year the fitted return level is 1.86m (90% band 0.77m to 3.10m, a 4x span). At 10 book-years it is 11.39m, with a 90% band from 2.72m to 25.88m — already a 10x span from bottom to top."
-    },
-    {
-      "id": 3,
-      "kind": "ignore",
-      "cx": 828,
-      "cy": 380,
-      "rx": 49,
-      "ry": 30,
-      "r": 0,
-      "bx": 753,
-      "by": 370,
-      "title": "Ignore: the single largest claim above the band",
-      "body": "The biggest claim observed in the book (4.08m; second largest 1.40m) sits above the 90% band at its 1-year plotting position. The single rarest claim in a sample has the most uncertain empirical return period, so one dot above the band is not proof the tail is wrong."
-    },
-    {
-      "id": 4,
-      "kind": "note",
-      "cx": 1310,
-      "cy": 218,
-      "rx": 53,
-      "ry": 118,
-      "r": 0,
-      "bx": 1229,
-      "by": 260,
-      "title": "Extrapolating to 100 years widens the band to 23x",
-      "body": "At 100 book-years the fitted level reaches 64.95m, while the 90% band runs from 8.92m to 201.63m (23x from bottom to top). With 215 claims above 20,000 and a heavy shape of 0.769, a point estimate alone misleads — always quote the band."
-    },
-    {
-      "id": 5,
-      "kind": "note",
-      "cx": 237,
-      "cy": 726,
-      "rx": 71,
-      "ry": 40,
-      "r": 0,
-      "bx": 336,
-      "by": 738,
-      "title": "Anchored to the threshold and exceedance rate",
-      "body": "The curve starts at 20,000, exceeded 4.1 times a week across 26,383 claims per book-year. Note that splice.tail_.posterior_bounds carries tail scale and shape uncertainty, not exceedance-rate uncertainty."
-    }
+    {"id": 1, "kind": "fine", "cx": 457, "cy": 608, "rx": 118, "ry": 62, "r": -28, "bx": 317, "by": 572},
+    {"id": 2, "kind": "note", "cx": 1088, "cy": 333, "rx": 65, "ry": 90, "r": 0, "bx": 999, "by": 299},
+    {"id": 3, "kind": "ignore", "cx": 828, "cy": 380, "rx": 49, "ry": 30, "r": 0, "bx": 753, "by": 370},
+    {"id": 4, "kind": "note", "cx": 1310, "cy": 218, "rx": 53, "ry": 118, "r": 0, "bx": 1229, "by": 260},
+    {"id": 5, "kind": "note", "cx": 237, "cy": 726, "rx": 71, "ry": 40, "r": 0, "bx": 336, "by": 738}
   ]
 }
   </script>
-  <noscript>
-    <p class="sg-marked__noscript-note">JavaScript is off, so the numbered rings are not drawn on the chart. Each numbered note still describes the matching region of the figure above:</p>
-    <ol class="sg-marked__notes sg-marked__notes--static">
-      <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Observed large claims track the fitted line</strong><span class="sg-marked__tag">fine</span></div><p>Between 1-week and 1-month return periods, the white dots follow the blue fitted curve inside its 90% band. The generalised Pareto tail describes the bulk of observed large claims well.</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Reading the 1-year and 10-year return levels</strong><span class="sg-marked__tag">note</span></div><p>At 1 book-year the fitted return level is 1.86m (90% band 0.77m to 3.10m, a 4x span). At 10 book-years it is 11.39m, with a 90% band from 2.72m to 25.88m — already a 10x span from bottom to top.</p></div></li>
-      <li class="sg-marked__item" data-kind="ignore" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: the single largest claim above the band</strong><span class="sg-marked__tag">ignore</span></div><p>The biggest claim observed in the book (4.08m; second largest 1.40m) sits above the 90% band at its 1-year plotting position. The single rarest claim in a sample has the most uncertain empirical return period, so one dot above the band is not proof the tail is wrong.</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Extrapolating to 100 years widens the band to 23x</strong><span class="sg-marked__tag">note</span></div><p>At 100 book-years the fitted level reaches 64.95m, while the 90% band runs from 8.92m to 201.63m (23x from bottom to top). With 215 claims above 20,000 and a heavy shape of 0.769, a point estimate alone misleads — always quote the band.</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="5"><span class="sg-marked__dot" aria-hidden="true">5</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Anchored to the threshold and exceedance rate</strong><span class="sg-marked__tag">note</span></div><p>The curve starts at 20,000, exceeded 4.1 times a week across 26,383 claims per book-year. Note that splice.tail_.posterior_bounds carries tail scale and shape uncertainty, not exceedance-rate uncertainty.</p></div></li>
-    </ol>
-  </noscript>
 </div>
 ```
 
@@ -127,7 +63,9 @@ row = X.iloc[:1]
 n_year = len(y)
 q = float(splice.predict_survival(row, u)[0])
 
-T = np.geomspace(1.0 / (n_year * q) * 1.001, 100.0, 120)
+T = np.unique(
+    np.concatenate([np.geomspace(1.0 / (n_year * q) * 1.001, 100.0, 120), [1.0, 10.0, 100.0]])
+)
 levels = splice.predict_quantile(
     pd.concat([row] * len(T), ignore_index=True),
     1.0 - 1.0 / (T * n_year),
@@ -147,7 +85,7 @@ upper = u + np.array([b["upper"] for b in bands])
 <div class="sg-say">
   <p>&ldquo;Every point along the bottom is a return period: how big a claim to expect once a month, once a year, once in ten years.&rdquo;</p>
   <p>&ldquo;Our 215 observed claims above 20,000 follow the fitted tail closely up to about a year.&rdquo;</p>
-  <p>&ldquo;The 10-year return level is 11.39m, with a 90% band from 2.72m to 25.88m — quote the band, because 215 large claims cannot pin down a 10-year or 100-year claim to one number.&rdquo;</p>
+  <p>&ldquo;The 10-year return level is 11.05m, with a 90% band from 2.67m to 24.99m — quote the band, because 215 large claims cannot pin down a 10-year or 100-year claim to one number.&rdquo;</p>
   <p>&ldquo;Our single largest observed claim (4.08m) sits above the 1-year band because one book-year of data cannot tell whether that event was a 1-year claim or a 5-year claim.&rdquo;</p>
 </div>
 ```

@@ -16,7 +16,7 @@ frequency, expected claim size, or pure premium (expected loss cost).
 | Calibration or ranking? | Lorenz curve beside calibration checks | `lorenz_curve` paired with `SuperLSS.actual_expected`, `SuperLSS.calibration`, `SuperGLM.plot_diagnostics` | [Compare models on holdout](../how-to/compare-models-on-holdout.md#lorenz-curve-and-gini), [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md) |
 | Which claim-size law, and at which amounts? | Residual diagnostics, centile fan, posterior curves, proper scores | `SuperLSS.plot_diagnostics`, `SuperLSS.check`, `SuperLSS.risk_curves` + `plot_risk_curves`, `SuperLSS.posterior_bounds`, `SuperLSS.scores` | [Read a centile fan](../how-to/read-centile-fan.md), [Read posterior curves](../how-to/read-posterior-curves.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#1-is-the-family-right) |
 | Where does the tail start? | Threshold stability, mean excess, return levels | `threshold_stability` + `plot_threshold_stability`, `mean_excess` + `plot_mean_excess`, `Splice.predict_quantile` + `splice.tail_.posterior_bounds` | [Read a threshold stability plot](../how-to/read-threshold-stability.md), [Read a return-level plot](../how-to/read-return-levels.md) |
-| Old model, new data, new features? | Two-step holdout comparison on the newest period | `clone_unfitted()`, `cross_validate`, `double_lift_chart`, `SuperLSS.compare` | [Compare models on holdout](../how-to/compare-models-on-holdout.md) |
+| Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperGLM.predict` + `distribution_.deviance_unit`, `double_lift_chart`, `SuperLSS(...)` + `SuperLSS.compare` | [Compare models on holdout](../how-to/compare-models-on-holdout.md) |
 
 ## 1. Do policies with a predicted loss cost of £300 a year cost £300?
 
@@ -82,7 +82,7 @@ probabilities and excess layers.
   `model.risk_curves(...)` + `superglm.plotting.plot_risk_curves` (or the full
   density with `model.density_fan(...)` + `plot_density_fan`). See
   [Read a centile fan](../how-to/read-centile-fan.md).
-- **Is that curve real, or could a flat line fit?** Draw plausible curves from
+- **Is that curve real, or could the effect be flat?** Draw plausible curves from
   the fit's posterior with `model.posterior_bounds(..., covariance="corrected", return_draws=True)`.
   See [Read posterior curves](../how-to/read-posterior-curves.md).
 - **Which candidate family scores better?** Compare held-out `log` score and
@@ -115,16 +115,32 @@ Comparing a brand-new specification on fresh data directly against an older
 deployed model mixes two effects: **portfolio drift** and **new features**. Hold
 out the newest period and split the comparison into two steps:
 
-1. **Measure drift:** clone the deployed specification with `clone_unfitted()`,
-   refit it on the new training data, and compare the refitted model against the
-   deployed model on the newest held-out period.
-2. **Measure the new features:** compare the new-feature model against that
-   refit on the same held-out rows.
+1. **Measure drift:** keep the deployed model frozen as fitted, refit the same
+   specification on the new training rows, and score both fitted models as they
+   stand on the newest held-out rows:
+   - For a `SuperGLM`, clone and refit with `deployed.clone_unfitted().fit(...)`
+     (or `.fit_reml(...)`, matching how the deployed model was fitted).
+   - For a `SuperLSS`, rebuild the model from the same family and predictor
+     declarations — for example `SuperLSS(family, family.mean(...), family.scale(...))` —
+     then fit it on the new training rows (`clone_unfitted()` is `SuperGLM`-only).
+2. **Measure the new features:** score the new-feature model against that refit
+   on the same held-out rows.
 
-Use the same held-out metrics in both steps: `cross_validate` or out-of-sample
-deviance and `double_lift_chart` for `SuperGLM`, and `SuperLSS.compare` (log
-score or CRPS, overall and by segment) for `SuperLSS`. See
-[Compare models on holdout](../how-to/compare-models-on-holdout.md).
+In both steps, score each fitted model's own predictions on the held-out rows as
+they stand and compare the paired per-row score differences — do not refit both
+models on the new data (for example with cross-validation), because refitting
+erases the drift between the deployed coefficients and the refit:
+
+- For `SuperGLM`, compute each fitted model's held-out predictions with
+  `predict` (passing any `offset`), evaluate the per-row unit deviance with
+  `distribution_.deviance_unit(y_holdout, mu)` (weighted by `sample_weight` when
+  used), and compare the mean paired per-row difference `d = dev_refit - dev_deployed`
+  with its standard error alongside `double_lift_chart`.
+- For `SuperLSS`, call `refit.compare(deployed, X_holdout, y_holdout, which="log", by=...)`
+  (or `which="crps"`), which scores both fitted models as they stand and reports
+  the paired per-row score differences overall and by segment.
+
+See [Compare models on holdout](../how-to/compare-models-on-holdout.md).
 
 ## What no overall score can see: the far tail
 
@@ -143,7 +159,7 @@ tail-focused checks:
 
 - **[Threshold stability](../how-to/read-threshold-stability.md):** verify that
   the generalised Pareto tail starts where the body ends, not on a false
-  plateau or against a parameter wall.
+  plateau or against the upper shape wall.
 - **[Exceedance reliability](../how-to/read-exceedance-reliability.md):** check
   whether the model's predicted chance of crossing a large-loss threshold matches
   the realised exceedance rate.

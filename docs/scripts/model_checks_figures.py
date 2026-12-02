@@ -483,6 +483,53 @@ def build_stage1_threshold_stability(claims: pd.DataFrame, out_dir: Path) -> Non
     print_rings("threshold_stability.png", w, h, rings)
 
 
+STATED_RETURN_PERIODS = (1.0, 10.0, 100.0)
+
+
+def return_level_grid(
+    n_year: int,
+    q: float,
+    *,
+    n_points: int = 120,
+    stated: tuple[float, ...] = STATED_RETURN_PERIODS,
+) -> np.ndarray:
+    """Return a sorted return-period grid containing every stated period exactly."""
+    t_min = 1.0 / (n_year * q) * 1.001
+    t_max = max(100.0, *stated)
+    base = np.geomspace(t_min, t_max, n_points)
+    return np.unique(np.concatenate([base, np.asarray(stated, dtype=np.float64)]))
+
+
+def evaluate_return_levels(
+    splice: Splice,
+    row: pd.DataFrame,
+    n_year: int,
+    q: float,
+    periods: np.ndarray,
+    *,
+    n_draws: int = 2000,
+    level: float = 0.9,
+    seed: int = 3,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Evaluate fitted return levels and tail posterior bands at exact return periods."""
+    periods_arr = np.asarray(periods, dtype=np.float64)
+    threshold = float(splice.threshold)
+    fitted = splice.predict_quantile(
+        pd.concat([row] * len(periods_arr), ignore_index=True),
+        1.0 - 1.0 / (periods_arr * n_year),
+    )
+    p_tail = 1.0 - 1.0 / (periods_arr * n_year * q)
+    bands = [
+        splice.tail_.posterior_bounds(
+            row, ("quantile", float(p)), n_draws=n_draws, level=level, seed=seed
+        ).iloc[0]
+        for p in p_tail
+    ]
+    lower = threshold + np.array([b["lower"] for b in bands], dtype=np.float64)
+    upper = threshold + np.array([b["upper"] for b in bands], dtype=np.float64)
+    return np.asarray(fitted, dtype=np.float64), lower, upper
+
+
 def build_stage1_return_levels(claims: pd.DataFrame, out_dir: Path) -> None:
     """Return-level plot on recounted freMTPL2 claims via Splice.predict_quantile + posterior_bounds."""
     y = claims["ClaimAmount"].to_numpy(dtype=np.float64)
@@ -494,20 +541,12 @@ def build_stage1_return_levels(claims: pd.DataFrame, out_dir: Path) -> None:
     q = float(splice.predict_survival(row, CHOSEN_THRESHOLD)[0])
     tail_params = splice.tail_.predict_parameters(row).iloc[0]
 
-    T = np.geomspace(1.0 / (n_year * q) * 1.001, 100.0, 120)
-    level = splice.predict_quantile(
-        pd.concat([row] * len(T), ignore_index=True),
-        1.0 - 1.0 / (T * n_year),
+    T = return_level_grid(n_year, q)
+    level, lower, upper = evaluate_return_levels(splice, row, n_year, q, T)
+    stated_T = np.asarray(STATED_RETURN_PERIODS, dtype=np.float64)
+    stated_level, stated_lower, stated_upper = evaluate_return_levels(
+        splice, row, n_year, q, stated_T
     )
-    p_tail = 1.0 - 1.0 / (T * n_year * q)
-    bands = [
-        splice.tail_.posterior_bounds(
-            row, ("quantile", float(p)), n_draws=2000, level=0.9, seed=3
-        ).iloc[0]
-        for p in p_tail
-    ]
-    lower = CHOSEN_THRESHOLD + np.array([b["lower"] for b in bands])
-    upper = CHOSEN_THRESHOLD + np.array([b["upper"] for b in bands])
 
     big = np.sort(y[y > CHOSEN_THRESHOLD])[::-1]
     k = np.arange(1, len(big) + 1)
@@ -569,15 +608,11 @@ def build_stage1_return_levels(claims: pd.DataFrame, out_dir: Path) -> None:
 
         w, h = save_exact(fig, out_dir / "return_levels.png")
 
-        i1 = int(np.argmin(np.abs(T - 1.0)))
-        i10 = int(np.argmin(np.abs(T - 10.0)))
-        i100 = len(T) - 1
-
         cx1, cy1, rx1, ry1 = box_to_ring(
             ax, 1.0 / 60.0, 1.0 / 10.0, 75_000.0, 320_000.0, h, pad_x=14, pad_y=12
         )
         cx2, cy2, rx2, ry2 = box_to_ring(
-            ax, 6.0, 15.0, float(lower[i10]), float(upper[i10]), h, pad_x=12, pad_y=12
+            ax, 6.0, 15.0, float(stated_lower[1]), float(stated_upper[1]), h, pad_x=12, pad_y=12
         )
         cx3, cy3, rx3, ry3 = box_to_ring(
             ax,
@@ -592,7 +627,7 @@ def build_stage1_return_levels(claims: pd.DataFrame, out_dir: Path) -> None:
             min_ry=28,
         )
         cx4, cy4, rx4, ry4 = box_to_ring(
-            ax, 45.0, 92.0, float(lower[i100]), float(upper[i100]), h, pad_x=12, pad_y=10
+            ax, 45.0, 92.0, float(stated_lower[2]), float(stated_upper[2]), h, pad_x=12, pad_y=10
         )
         cx5, cy5, rx5, ry5 = box_to_ring(
             ax, float(T[0]) * 0.8, 1.0 / 100.0, 19_000.0, 42_000.0, h, pad_x=14, pad_y=12, min_rx=30
@@ -661,12 +696,12 @@ def build_stage1_return_levels(claims: pd.DataFrame, out_dir: Path) -> None:
     print(
         f"largest_claims: 1st={big[0]:,.0f} ({big[0] / 1e6:.2f}m), 2nd={big[1]:,.0f} ({big[1] / 1e6:.2f}m)"
     )
-    for label, idx in (("1y", i1), ("10y", i10), ("100y", i100)):
-        ratio = float(upper[idx] / lower[idx])
+    for idx, t_val in enumerate(STATED_RETURN_PERIODS):
+        ratio = float(stated_upper[idx] / stated_lower[idx])
         print(
-            f"T={label} ({T[idx]:.2f}y): level={level[idx]:,.0f} ({level[idx] / 1e6:.2f}m) "
-            f"band=[{lower[idx]:,.0f}, {upper[idx]:,.0f}] "
-            f"([{lower[idx] / 1e6:.2f}m, {upper[idx] / 1e6:.2f}m]) span_ratio={ratio:.0f}x"
+            f"T={int(t_val)}y ({t_val:.2f}y): level={stated_level[idx]:,.2f} ({stated_level[idx] / 1e6:.2f}m) "
+            f"band=[{stated_lower[idx]:,.0f}, {stated_upper[idx]:,.0f}] "
+            f"([{stated_lower[idx] / 1e6:.2f}m, {stated_upper[idx] / 1e6:.2f}m]) span_ratio={ratio:.0f}x"
         )
     print_rings("return_levels.png", w, h, rings)
 
@@ -796,6 +831,18 @@ def build_stage1_centile_fan(model: SuperLSS, n_train: int, out_dir: Path) -> No
     print_rings("centile_fan.png", w, h, rings)
 
 
+def summarize_contrast(draws: np.ndarray, i_lo: int, i_hi: int) -> dict[str, float]:
+    """Summarize within-draw endpoint differences ``draws[:, i_hi] - draws[:, i_lo]``."""
+    diff = draws[:, i_hi] - draws[:, i_lo]
+    q05, q95 = np.quantile(diff, [0.05, 0.95])
+    return {
+        "share_rise": float(np.mean(diff > 0.0)),
+        "share_drop": float(np.mean(diff < 0.0)),
+        "q05": float(q05),
+        "q95": float(q95),
+    }
+
+
 def build_stage1_posterior_curves(model: SuperLSS, n_train: int, out_dir: Path) -> None:
     """Posterior curves on recounted freMTPL2 claims via SuperLSS.posterior_bounds(return_draws=True)."""
     ages = np.linspace(18.0, 90.0, 145)
@@ -819,9 +866,9 @@ def build_stage1_posterior_curves(model: SuperLSS, n_train: int, out_dir: Path) 
     i78 = int(np.argmin(np.abs(ages - 78.0)))
     i90 = len(ages) - 1
 
-    share_47_gt_28 = float(np.mean(draws[:, i47] > draws[:, i28]))
-    share_78_gt_61 = float(np.mean(draws[:, i78] > draws[:, i61]))
-    share_90_lt_78 = float(np.mean(draws[:, i90] < draws[:, i78]))
+    c_28_47 = summarize_contrast(draws, i28, i47)
+    c_61_78 = summarize_contrast(draws, i61, i78)
+    c_78_90 = summarize_contrast(draws, i78, i90)
 
     with plt.style.context(str(ROOT / "docs" / "_static" / "superglm.mplstyle")):
         fig, ax = plt.subplots(figsize=(9.6, 5.6), dpi=150)
@@ -921,9 +968,19 @@ def build_stage1_posterior_curves(model: SuperLSS, n_train: int, out_dir: Path) 
             f"band90=[{row_s['lower']:,.0f}, {row_s['upper']:,.0f}] "
             f"shown80=[{d_min:,.0f}, {d_max:,.0f}]"
         )
-    print(f"P(q95(47) > q95(28)) = {share_47_gt_28:.1%}")
-    print(f"P(q95(78) > q95(61)) = {share_78_gt_61:.1%}")
-    print(f"P(q95(90) < q95(78)) = {share_90_lt_78:.1%}")
+    print(
+        f"contrast(47 - 28): P(rise)={c_28_47['share_rise']:.1%} "
+        f"ci90=[{c_28_47['q05']:+,.0f}, {c_28_47['q95']:+,.0f}]"
+    )
+    print(
+        f"contrast(78 - 61): P(rise)={c_61_78['share_rise']:.1%} "
+        f"ci90=[{c_61_78['q05']:+,.0f}, {c_61_78['q95']:+,.0f}]"
+    )
+    print(
+        f"contrast(90 - 78): P(rise)={c_78_90['share_rise']:.1%} "
+        f"P(drop)={c_78_90['share_drop']:.1%} "
+        f"ci90=[{c_78_90['q05']:+,.0f}, {c_78_90['q95']:+,.0f}]"
+    )
     print_rings("posterior_curves.png", w, h, rings)
 
 

@@ -11,91 +11,27 @@ A mean curve tells you the average claim size at each value of an input; a centi
       <img src="../_static/model-checks/centile_fan.png" width="1440" height="870" alt="Centile fan from plot_risk_curves on 18,564 freMTPL2 training claims showing the 10th, 25th, 50th, 75th, 90th and 95th predicted claim-size percentiles with 90% posterior bands across driver age on a log vertical axis.">
       <svg class="sg-marked__overlay" viewBox="0 0 1440 870" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div></div>
-    <ol class="sg-marked__notes"></ol>
-  </div>
-  <script type="application/json" class="sg-marked__data">
-{
-  "width": 1440,
-  "height": 870,
-  "rings": [
-    {
-      "id": 1,
-      "kind": "note",
-      "cx": 251,
-      "cy": 456,
-      "rx": 78,
-      "ry": 282,
-      "r": 0,
-      "bx": 355,
-      "by": 391,
-      "title": "Young drivers have the widest spread",
-      "body": "At age 20, the fan stretches 32x from q10 (165) to q95 (5,268), and the 95th percentile is 7.0x the median (751). A mean-only model hides how wide young drivers' claim distribution is."
-    },
-    {
-      "id": 2,
-      "kind": "fine",
-      "cx": 715,
-      "cy": 463,
-      "rx": 190,
-      "ry": 39,
-      "r": 0,
-      "bx": 715,
-      "by": 528,
-      "title": "Razor-thin bands where claims are dense",
-      "body": "Through middle ages (40 to 60), claim volume is highest: at age 45 the median sits at 893 with a tight 90% posterior band."
-    },
-    {
-      "id": 3,
-      "kind": "note",
-      "cx": 1163,
-      "cy": 412,
-      "rx": 62,
-      "ry": 245,
-      "r": 0,
-      "bx": 1075,
-      "by": 460,
-      "title": "The fan narrows for older drivers",
-      "body": "By age 80, q10 has climbed to 286 and the median to 1,065, while q95 sits near 5,743. The vertical span shrinks from 32x to 20x (q95 is 5.4x the median): smaller claims get bigger while extreme spread tightens."
-    },
-    {
-      "id": 4,
-      "kind": "ignore",
-      "cx": 1295,
-      "cy": 217,
-      "rx": 56,
-      "ry": 51,
-      "r": 0,
-      "bx": 1307,
-      "by": 138,
-      "title": "Ignore: widening bands past age 85",
-      "body": "At age 90, the 90% band on q95 widens to 1,824 (from 3,989 to 5,813), compared with 330 at age 45. Fewer drivers sit past 85, so do not over-read the downward bend at the far right."
-    },
-    {
-      "id": 5,
-      "kind": "fine",
-      "cx": 763,
-      "cy": 196,
-      "rx": 174,
-      "ry": 30,
-      "r": 0,
-      "bx": 763,
-      "by": 140,
-      "title": "Thicker lines are higher centiles, from shared draws",
-      "body": "At age 45, q95 is 5,576 (90% band 5,410 to 5,740). Every centile band comes from one shared posterior draw set, so the curves stay coherent with one another."
-    }
-  ]
-}
-  </script>
-  <noscript>
-    <p class="sg-marked__noscript-note">JavaScript is off, so the numbered rings are not drawn on the chart. Each numbered note still describes the matching region of the figure above:</p>
-    <ol class="sg-marked__notes sg-marked__notes--static">
+    <ol class="sg-marked__notes">
       <li class="sg-marked__item" data-kind="note" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Young drivers have the widest spread</strong><span class="sg-marked__tag">note</span></div><p>At age 20, the fan stretches 32x from q10 (165) to q95 (5,268), and the 95th percentile is 7.0x the median (751). A mean-only model hides how wide young drivers&#x27; claim distribution is.</p></div></li>
       <li class="sg-marked__item" data-kind="fine" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Razor-thin bands where claims are dense</strong><span class="sg-marked__tag">fine</span></div><p>Through middle ages (40 to 60), claim volume is highest: at age 45 the median sits at 893 with a tight 90% posterior band.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The fan narrows for older drivers</strong><span class="sg-marked__tag">note</span></div><p>By age 80, q10 has climbed to 286 and the median to 1,065, while q95 sits near 5,743. The vertical span shrinks from 32x to 20x (q95 is 5.4x the median): smaller claims get bigger while extreme spread tightens.</p></div></li>
       <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: widening bands past age 85</strong><span class="sg-marked__tag">ignore</span></div><p>At age 90, the 90% band on q95 widens to 1,824 (from 3,989 to 5,813), compared with 330 at age 45. Fewer drivers sit past 85, so do not over-read the downward bend at the far right.</p></div></li>
       <li class="sg-marked__item" data-kind="fine" data-ring-id="5"><span class="sg-marked__dot" aria-hidden="true">5</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Thicker lines are higher centiles, from shared draws</strong><span class="sg-marked__tag">fine</span></div><p>At age 45, q95 is 5,576 (90% band 5,410 to 5,740). Every centile band comes from one shared posterior draw set, so the curves stay coherent with one another.</p></div></li>
     </ol>
-  </noscript>
+  </div>
+  <script type="application/json" class="sg-marked__data">
+{
+  "width": 1440,
+  "height": 870,
+  "rings": [
+    {"id": 1, "kind": "note", "cx": 251, "cy": 456, "rx": 78, "ry": 282, "r": 0, "bx": 355, "by": 391},
+    {"id": 2, "kind": "fine", "cx": 715, "cy": 463, "rx": 190, "ry": 39, "r": 0, "bx": 715, "by": 528},
+    {"id": 3, "kind": "note", "cx": 1163, "cy": 412, "rx": 62, "ry": 245, "r": 0, "bx": 1075, "by": 460},
+    {"id": 4, "kind": "ignore", "cx": 1295, "cy": 217, "rx": 56, "ry": 51, "r": 0, "bx": 1307, "by": 138},
+    {"id": 5, "kind": "fine", "cx": 763, "cy": 196, "rx": 174, "ry": 30, "r": 0, "bx": 763, "by": 140}
+  ]
+}
+  </script>
 </div>
 ```
 

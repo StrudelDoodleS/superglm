@@ -11,91 +11,27 @@ When a severity model says a claim has a 6% chance of exceeding 10,000, does it 
       <img src="../_static/model-checks/exceedance_reliability.png" width="1620" height="1170" alt="Four-panel calibration figure from plot_calibration on 8,846 simulated held-out claims at threshold 10,000: interval coverage, tail exceedance counts by decile, quantile calibration, and the CORP exceedance reliability staircase.">
       <svg class="sg-marked__overlay" viewBox="0 0 1620 1170" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div></div>
-    <ol class="sg-marked__notes"></ol>
-  </div>
-  <script type="application/json" class="sg-marked__data">
-{
-  "width": 1620,
-  "height": 1170,
-  "rings": [
-    {
-      "id": 1,
-      "kind": "problem",
-      "cx": 1431,
-      "cy": 865,
-      "rx": 91,
-      "ry": 72,
-      "r": 0,
-      "bx": 1314,
-      "by": 853,
-      "title": "Top forecasts under-predict large claims",
-      "body": "Bottom-right panel: predicted exceedance probabilities cap at 6.7%, while the recalibrated staircase climbs out of the 95% consistency band to 12.8% over 156 claims. Across the whole curve, 2,034 claims (23.0%) sit outside the band because one constant CV misses young drivers' wider spread."
-    },
-    {
-      "id": 2,
-      "kind": "fine",
-      "cx": 1059,
-      "cy": 988,
-      "rx": 122,
-      "ry": 39,
-      "r": 0,
-      "bx": 1059,
-      "by": 923,
-      "title": "Lower forecasts track the diagonal",
-      "body": "From 2.9% up to about 4.5%, the staircase hugs the dashed diagonal inside the shaded consistency band. For ordinary-risk drivers, the predicted chance of a claim over 10,000 matches what happened."
-    },
-    {
-      "id": 3,
-      "kind": "ignore",
-      "cx": 1509,
-      "cy": 741,
-      "rx": 26,
-      "ry": 67,
-      "r": 0,
-      "bx": 1457,
-      "by": 745,
-      "title": "Ignore: sparse right-edge spike",
-      "body": "Right at the 6.7% ceiling, a handful of claims push the final step up to 33.3% and the band blows open vertically. Do not judge the model from that tiny right-hand sliver alone; ring 1 already shows the real miss over 156 claims."
-    },
-    {
-      "id": 4,
-      "kind": "note",
-      "cx": 449,
-      "cy": 246,
-      "rx": 255,
-      "ry": 64,
-      "r": -29,
-      "bx": 284,
-      "by": 164,
-      "title": "Overall coverage looks fine; look at the tail panel anyway",
-      "body": "Top-left panel: the 50% interval holds 52.2% of claims and the 90% interval holds 90.4% (bottom-left quantile exceedance reads 48.9% and 9.1%). Those book-wide checks look calm while the exceedance reliability panel catches the tail defect."
-    },
-    {
-      "id": 5,
-      "kind": "note",
-      "cx": 1496,
-      "cy": 420,
-      "rx": 44,
-      "ry": 63,
-      "r": 0,
-      "bx": 1426,
-      "by": 392,
-      "title": "The same miss in claim counts",
-      "body": "Top-right panel: across all 8,846 held-out claims, 346 exceeded 10,000 against 311.5 expected (SE 17.3). In the highest decile (d10) alone, 77 claims exceeded 10,000 against 49.3 expected (SE 6.8)."
-    }
-  ]
-}
-  </script>
-  <noscript>
-    <p class="sg-marked__noscript-note">JavaScript is off, so the numbered rings are not drawn on the chart. Each numbered note still describes the matching region of the figure above:</p>
-    <ol class="sg-marked__notes sg-marked__notes--static">
+    <ol class="sg-marked__notes">
       <li class="sg-marked__item" data-kind="problem" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Top forecasts under-predict large claims</strong><span class="sg-marked__tag">problem</span></div><p>Bottom-right panel: predicted exceedance probabilities cap at 6.7%, while the recalibrated staircase climbs out of the 95% consistency band to 12.8% over 156 claims. Across the whole curve, 2,034 claims (23.0%) sit outside the band because one constant CV misses young drivers&#x27; wider spread.</p></div></li>
       <li class="sg-marked__item" data-kind="fine" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Lower forecasts track the diagonal</strong><span class="sg-marked__tag">fine</span></div><p>From 2.9% up to about 4.5%, the staircase hugs the dashed diagonal inside the shaded consistency band. For ordinary-risk drivers, the predicted chance of a claim over 10,000 matches what happened.</p></div></li>
       <li class="sg-marked__item" data-kind="ignore" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: sparse right-edge spike</strong><span class="sg-marked__tag">ignore</span></div><p>Right at the 6.7% ceiling, a handful of claims push the final step up to 33.3% and the band blows open vertically. Do not judge the model from that tiny right-hand sliver alone; ring 1 already shows the real miss over 156 claims.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Overall coverage looks fine; look at the tail panel anyway</strong><span class="sg-marked__tag">note</span></div><p>Top-left panel: the 50% interval holds 52.2% of claims and the 90% interval holds 90.4% (bottom-left quantile exceedance reads 48.9% and 9.1%). Those book-wide checks look calm while the exceedance reliability panel catches the tail defect.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="5"><span class="sg-marked__dot" aria-hidden="true">5</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The same miss in claim counts</strong><span class="sg-marked__tag">note</span></div><p>Top-right panel: across all 8,846 held-out claims, 346 exceeded 10,000 against 311.5 expected (SE 17.3). In the highest decile (d10) alone, 77 claims exceeded 10,000 against 49.3 expected (SE 6.8).</p></div></li>
     </ol>
-  </noscript>
+  </div>
+  <script type="application/json" class="sg-marked__data">
+{
+  "width": 1620,
+  "height": 1170,
+  "rings": [
+    {"id": 1, "kind": "problem", "cx": 1431, "cy": 865, "rx": 91, "ry": 72, "r": 0, "bx": 1314, "by": 853},
+    {"id": 2, "kind": "fine", "cx": 1059, "cy": 988, "rx": 122, "ry": 39, "r": 0, "bx": 1059, "by": 923},
+    {"id": 3, "kind": "ignore", "cx": 1509, "cy": 741, "rx": 26, "ry": 67, "r": 0, "bx": 1457, "by": 745},
+    {"id": 4, "kind": "note", "cx": 449, "cy": 246, "rx": 255, "ry": 64, "r": -29, "bx": 284, "by": 164},
+    {"id": 5, "kind": "note", "cx": 1496, "cy": 420, "rx": 44, "ry": 63, "r": 0, "bx": 1426, "by": 392}
+  ]
+}
+  </script>
 </div>
 ```
 
