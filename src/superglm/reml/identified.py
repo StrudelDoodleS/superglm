@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -428,13 +428,13 @@ def nested_leaf_rows(dm: DesignMatrix) -> int:
 
 
 def dense_near_cut_slopes(
-    hessian: NDArray,
+    dense: tuple,
     inverse: NDArray,
-    slope_rank: int,
+    hessian_rank: int,
     n_rows: int,
     largest_leaf: int,
     generators: NDArray,
-    excluded: NDArray,
+    identified: IdentifiedLaplace,
 ) -> tuple[int, ...]:
     """The slopes named by the kept directions of a dense fit's Hessian near a structured cut.
 
@@ -449,26 +449,30 @@ def dense_near_cut_slopes(
     competing near-dependencies combine (Belsley, Kuh & Welsch 1980, ch. 3), the share of
     their eigenspace whatever its basis.
 
-    The ``excluded`` slopes (``IdentifiedLaplace.excluded``) are exact nulls, as on a structured
-    border. ``1 / tr(D inverse D)``, ``inverse`` the fit's generalized inverse, bounds the
-    smallest kept scaled curvature from below: a fit it clears is read no further, else by one
-    symmetric eigendecomposition, kept nowhere.
+    ``dense`` is ``dense_hessian`` of the fit, ``H_c`` first; ``inverse`` and ``hessian_rank``
+    are the fit's. The ``identified`` part's excluded slopes are exact nulls, as on a
+    structured border, so the kept directions are those of ``H_c[I, I]`` with its rank and
+    inverse decided on that matrix itself (``IdentifiedLaplace``): excluded columns aliased
+    among themselves carry null directions ``H_c[I, I]`` does not have, so the full matrix's
+    nullity does not carry over. ``1 / tr(D inverse D)`` bounds the smallest kept scaled
+    curvature from below: a fit it clears is read no further, else by one symmetric
+    eigendecomposition, kept nowhere.
     """
     from superglm.solvers._structured.moments import leaf_rounding
     from superglm.solvers.rank import SHARED_RANK_POLICY
 
+    hessian = dense[0]
+    # an int rank stays an int: ``rank`` returns ``None`` only for a ``None`` rank
+    slope_rank = cast(int, identified.rank(hessian_rank, inverse, dense)) - 1
+    inverse = identified.inverse(inverse, dense)
     diagonal = np.diag(hessian)
-    active = np.flatnonzero(diagonal > 0.0)
-    if slope_rank <= 0 or not len(active):
+    active = np.setdiff1d(np.flatnonzero(diagonal > 0.0), identified.excluded)
+    kept = min(slope_rank, len(active))
+    if kept <= 0:
         return ()
     band = SHARED_RANK_POLICY.certification_band * sum(leaf_rounding(n_rows, largest_leaf))
     trace = float(np.sum(np.diag(inverse)[active] * diagonal[active]))
     if trace * band * len(active) < 1.0:
-        return ()
-    dropped = len(active) - int(slope_rank)
-    active = np.setdiff1d(active, excluded)
-    kept = len(active) - dropped
-    if kept <= 0:
         return ()
     scale = np.sqrt(diagonal[active])
     scaled = hessian[np.ix_(active, active)] / scale[:, None] / scale[None, :]

@@ -1581,6 +1581,36 @@ def test_dense_and_structured_fits_of_a_near_copy_agree_or_the_dense_one_names_i
         assert float(np.max(np.abs(fitted[0] - fitted[1]))) <= bound, noise_scale
 
 
+def test_a_dense_fit_reads_its_near_copies_at_the_rank_of_its_identified_part() -> None:
+    """Excluded slopes that alias each other leave the dense reader's kept directions alone.
+
+    ``a`` and ``b`` repeat one another on a single row of weight 1e-20: both are excluded
+    weak slopes, and ``a - b`` is a null direction of the full Hessian that ``H_c[I, I]``
+    does not have. The kept directions of ``H_c[I, I]`` are counted by its own rank, so
+    ``x - z`` (noise 3e-7, kept by the dense fit inside the band of a structured cut) is
+    still read and ``x``, ``z`` are named beside the excluded pair.
+    """
+    rng = np.random.default_rng(802)
+    n = 3000
+    x, noise = rng.normal(size=(2, n))
+    region = rng.integers(30, size=n)
+    y = 0.8 * x + rng.normal(0, 0.35, size=30)[region] + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    weight[0] = 1e-20
+    spike = np.zeros(n)
+    spike[0] = 1.0
+    frame = pd.DataFrame(
+        {"x": x, "z": x + 3e-7 * noise, "a": spike, "b": spike, "region": region.astype(str)}
+    )
+    features = {
+        **{name: Numeric() for name in ("x", "z", "a", "b")},
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(family="gaussian", features=features, direct_solve="gram", selection_penalty=0)
+    model, names = _fit_warned(model, frame, y, sample_weight=weight)
+    assert names == ["x[0]", "z[0]", "a[0]", "b[0]"]
+
+
 def _off_copy_rows(model: SuperGLM, frame) -> list[int] | None:
     """The rows ``NonEstimablePredictionWarning`` names among four on and four off ``z = x``.
 

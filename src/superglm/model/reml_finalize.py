@@ -611,7 +611,7 @@ def _near_cut_slopes(factor, dense_geometry: tuple | None) -> tuple[int, ...]:
     return () if dense_geometry is None else dense_near_cut_slopes(*dense_geometry)
 
 
-def _dense_geometry(model, factor, cache: dict, result, excluded) -> tuple | None:
+def _dense_geometry(model, factor, cache: dict, result, identified) -> tuple | None:
     """``dense_near_cut_slopes``'s arguments for a dense terminal refit, else ``None``."""
     width = int(model._dm.p)
     hessian = cache.get("centered_hessian")
@@ -625,7 +625,8 @@ def _dense_geometry(model, factor, cache: dict, result, excluded) -> tuple | Non
     ):
         return None
     rows, leaf = int(cache["n_rows"]), nested_leaf_rows(model._dm)
-    return hessian, factor, int(rank) - 1, rows, leaf, structural_generators(model._dm), excluded
+    generators = structural_generators(model._dm)
+    return dense_hessian(cache), factor, int(rank), rows, leaf, generators, identified
 
 
 def smoothing_identification(
@@ -1174,9 +1175,7 @@ def finalize_reml_fit(
         at_mode=not qp_passthrough,
         held_columns=() if level_hold is None else level_hold.separated_columns,
         smoothing_note=None if smoothing_record is None else smoothing_record["note"],
-        dense_geometry=_dense_geometry(
-            model, final_factor, final_cache, solver_result, disclosed.excluded
-        ),
+        dense_geometry=_dense_geometry(model, final_factor, final_cache, solver_result, disclosed),
     )
     model._reporting_support_state = reporting_state
     model._linear_system_state = structured_linear_state
