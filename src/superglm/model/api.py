@@ -2610,8 +2610,9 @@ class SuperGLM:
             fit's rank decision treats as determined only up to its cut (a
             near alias) can warn, a training row included. For binned fits,
             an exact prediction row can warn if it lies outside the space
-            spanned by the fitted bin rows and the penalty. Structured fits,
-            fits with a ``FactorSmooth`` term, older binned saves, and fits
+            spanned by the fitted bin rows and the penalty. A structured
+            random-effect fit tests the directions its factor dropped. Fits
+            with a ``FactorSmooth`` term, older binned saves, and fits
             without usable rank records are silent.
         """
         # One frame for both, so each column is read from the caller's frame once.

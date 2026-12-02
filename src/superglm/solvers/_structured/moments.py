@@ -58,6 +58,22 @@ from superglm.types import GroupSlice
 NOMINAL_CHUNK = 8192
 
 
+def leaf_rounding(
+    n: int, largest_leaf: int, chunk_size: int = NOMINAL_CHUNK
+) -> tuple[float, float]:
+    """``(gamma_weight, gamma_scatter)``: a nested row pass's relative rounding of ``n`` rows.
+
+    ``gamma_weight = (n_leaf + 16) eps`` for the leaf sums, ``n_leaf`` the largest leaf's rows
+    (16 roundings form one weight), and ``gamma_scatter = (min(n, max(chunk_size,
+    NOMINAL_CHUNK)) + 21) eps`` for the within ``syrk`` (Higham 2002, Lemma 3.1 and eq. 3.4).
+    The nominal chunk is charged for any shorter one, so the bound, and a rank cut read from
+    it, depends on the data alone; a longer chunk is charged its own length. The border bound
+    charges their sum on each column's absolute scatter (``nested._border_bound``).
+    """
+    eps = float(np.finfo(np.float64).eps)
+    return (largest_leaf + 16) * eps, (min(n, max(chunk_size, NOMINAL_CHUNK)) + 21) * eps
+
+
 @dataclass(frozen=True)
 class FactorSmoothMomentSystem:
     """Raw FactorSmooth moments and working sums, never factored.
@@ -799,9 +815,8 @@ def _nested_pass(
     ``error`` ``(n,)`` is the per-row weight rounding scale (``|weights|`` by default). It returns
     ``sum_r weights_r (x_r - c)``, and with ``rhs`` also ``sum_r rhs_r (x_r - c)``, on the dense
     border columns. The bound's inputs: ``error_mass`` per leaf,
-    ``gamma_weight = (n_leaf + 16) eps`` for the leaf sums (16 roundings form one weight) and
-    ``gamma_scatter = (min(n, max(n_chunk, NOMINAL_CHUNK)) + 21) eps`` for the within ``syrk``
-    (Higham 2002, Lemma 3.1 and eq. 3.4).
+    ``gamma_weight`` for the leaf sums and ``gamma_scatter`` for the within ``syrk``
+    (``leaf_rounding``).
     """
     leaf = group_matrices[layout.leaf_group_index]
     if not isinstance(leaf, RandomEffectGroupMatrix):
@@ -833,8 +848,6 @@ def _nested_pass(
         rhs,
         error,
     )
-    eps = float(np.finfo(np.float64).eps)
-    n = len(values)
     largest_leaf = int(np.max(np.diff(layout.leaf_starts), initial=0))
     statistics = NestedLeafStatistics(
         weight=leaf_weight,
@@ -846,9 +859,7 @@ def _nested_pass(
         indicator=layout.indicator_columns,
         generators=generators,
         error_mass=error_mass,
-        # The bound charges the nominal chunk, so the rank cut is a function of the data
-        # alone; a longer chunk is charged its own length, so the bound stays valid.
-        rounding=((largest_leaf + 16) * eps, (min(n, max(chunk_size, NOMINAL_CHUNK)) + 21) * eps),
+        rounding=leaf_rounding(len(values), largest_leaf, chunk_size),
         indicator_pattern=layout.indicator_pattern,
     )
     return statistics, rhs_dense, weight_dense

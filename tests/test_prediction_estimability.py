@@ -694,9 +694,13 @@ def test_an_fs_fit_with_an_aliased_column_is_silent():
         assert not found
 
 
-@pytest.mark.pins_behaviour
-def test_a_structured_fit_is_silent():
-    """Control (passes on master): a structured fit keeps no dense rank records, so it is silent."""
+def test_a_structured_fit_warns_off_a_copy_its_factor_dropped():
+    """#802: a structured fit keeps no dense rank records; its factor's null basis decides.
+
+    ``dup`` copies ``x``, so the border drops ``x - dup`` and the published split is the
+    factor's convention: a row with ``dup != x`` warns, as on a dense fit, and one with
+    ``dup = x`` does not.
+    """
     local = np.random.default_rng(952)
     n = 10000
     x = local.integers(-4, 5, n).astype(float)
@@ -713,10 +717,11 @@ def test_a_structured_fit_is_silent():
         direct_solve="auto",
     )
     assert model.result.rank_info is None
-    mu, found = _disclosures(
-        lambda: model.predict(pd.DataFrame({"x": [0.0], "dup": [1.0], "g": [0]}))
-    )
-    assert np.all(np.isfinite(mu)) and not found
+    assert model.result.direct_backend == "structured"
+    new = pd.DataFrame({"x": [0.0, 1.0], "dup": [1.0, 1.0], "g": [0, 0]})
+    mu, found = _disclosures(lambda: model.predict(new))
+    assert np.all(np.isfinite(mu))
+    assert len(found) == 1 and found[0].rows.tolist() == [0]
 
 
 def test_a_binned_spline_on_four_values_warns_between_them():

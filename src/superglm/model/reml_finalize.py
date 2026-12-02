@@ -31,9 +31,12 @@ from superglm.reml.identified import (
     WeakIdentificationWarning,
     coefficient_labels,
     dense_hessian,
+    dense_near_cut_slopes,
     final_mode_weak_slopes,
+    nested_leaf_rows,
     separated_set_labels,
     smoothing_identification_note,
+    structural_generators,
 )
 from superglm.reml.objective import REMLObjectiveEvaluation, reml_laml_objective
 from superglm.reml.observed_geometry import (
@@ -467,18 +470,18 @@ def _disclose_weak_identification(
     at_mode: bool,
     held_columns=(),
     smoothing_note: str | None = None,
+    dense_geometry: tuple | None = None,
 ) -> None:
     """Publish every weakly identified slope of a finished REML fit.
 
     Once per fit: the final-mode test (``final_mode_weak_slopes``; ``at_mode``), the slopes
     the Laplace term left out, and the directions the border factor or certificate flagged.
     ``profile["reml_weakly_identified"]`` holds their indices, ``model.diagnostics()`` their
-    names, and one ``WeakIdentificationWarning`` names them. Slopes a kept border direction
-    within the band of its rank cut touches (``near_cut_slopes``) are named beside them and
-    held apart in ``profile["reml_near_cut_slopes"]``: they never enter the standard-error
-    rule or any exclusion. An NB2 theta alternation's refits hold the warning and that read
-    for the fit it publishes, as they hold ``smoothing_note``'s (``smoothing_identification``)
-    ``SmoothingIdentificationWarning``.
+    names, and one ``WeakIdentificationWarning`` names them. Slopes near either route's rank
+    cut (``near_cut_slopes``, ``dense_near_cut_slopes``) are named beside them and held in
+    ``profile["reml_near_cut_slopes"]``, outside the standard-error rule and any exclusion.
+    An NB2 theta alternation's refits hold the warning, and ``smoothing_note``'s, for the
+    fit it publishes.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -561,7 +564,7 @@ def _disclose_weak_identification(
         near_cut = (
             set()
             if unread
-            else {int(index) for index in getattr(factor, "near_cut_slopes", ()) or ()} - flagged
+            else {int(index) for index in _near_cut_slopes(factor, dense_geometry)} - flagged
         )
         shown = tuple(sorted(flagged | near_cut))
         if near_cut:
@@ -598,6 +601,32 @@ def _disclose_weak_identification(
         model._held_weak_identification = disclose
     else:
         disclose(4)
+
+
+def _near_cut_slopes(factor, dense_geometry: tuple | None) -> tuple[int, ...]:
+    """A structured factor's ``near_cut_slopes``, else a dense fit's (``dense_near_cut_slopes``)."""
+    slopes = getattr(factor, "near_cut_slopes", None)
+    if slopes is not None:
+        return slopes
+    return () if dense_geometry is None else dense_near_cut_slopes(*dense_geometry)
+
+
+def _dense_geometry(model, factor, cache: dict, result, identified) -> tuple | None:
+    """``dense_near_cut_slopes``'s arguments for a dense terminal refit, else ``None``."""
+    width = int(model._dm.p)
+    hessian = cache.get("centered_hessian")
+    rank = result.reml_hessian_rank
+    if (
+        not isinstance(factor, np.ndarray)
+        or not isinstance(hessian, np.ndarray)
+        or rank is None
+        or factor.shape != (width, width)
+        or hessian.shape != (width, width)
+    ):
+        return None
+    rows, leaf = int(cache["n_rows"]), nested_leaf_rows(model._dm)
+    generators = structural_generators(model._dm)
+    return dense_hessian(cache), factor, int(rank), rows, leaf, generators, identified
 
 
 def smoothing_identification(
@@ -1146,6 +1175,7 @@ def finalize_reml_fit(
         at_mode=not qp_passthrough,
         held_columns=() if level_hold is None else level_hold.separated_columns,
         smoothing_note=None if smoothing_record is None else smoothing_record["note"],
+        dense_geometry=_dense_geometry(model, final_factor, final_cache, solver_result, disclosed),
     )
     model._reporting_support_state = reporting_state
     model._linear_system_state = structured_linear_state

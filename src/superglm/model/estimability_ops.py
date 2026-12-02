@@ -17,11 +17,12 @@ data rank truncated) can read a share near ``tol`` and warn, as it does in
 ``predict.lm``.  The warning is advisory: the price is unchanged.
 
 **Which fits are tested.**  Dense ``SuperGLM`` fits that carry both rank records
-below. A newly binned fit records directions from its fitted bin representatives
+below, and structured fits whose nested factor is retained (``_structured_null``).
+A newly binned fit records directions from its fitted bin representatives
 and tests the exact rows it prices. Older binned saves are silent, as are
-structured fits, fits with a ``FactorSmooth`` term, and fits whose column
-centres make the check unresolvable in float64 (``_resolvable``).
-``SuperLSS`` has its own ``predict``.
+fits with a ``FactorSmooth`` term, structured factors kept for a lazy rebuild,
+and fits whose column centres make the check unresolvable in float64
+(``_resolvable``). ``SuperLSS`` has its own ``predict``.
 
 **The directions.**  The fit's data rank (``RankInfo.data``, the decomposition
 of the centred data Gram ``X_c' W X_c`` the fit already decided) records the
@@ -36,6 +37,11 @@ directions between them whose squared sine is at most ``FREE_SINE_CUT``.
 Penalty null spaces are structural, so a shared direction's squared sine is
 the bases' rounding and any penalised one's is one. The check uses the fit's
 existing rank records without reading any training rows.
+
+A structured fit has no dense records: its nested factor decided the penalised
+Hessian's rank on its border, so the null basis it holds, ``[-F z; z]`` for
+every border direction it dropped, exact or a truncated near copy, is that
+intersection already, read in the centred data columns' norms.
 
 The design with its intercept, ``[1, X]``, has null vectors ``[-c' n; n]`` for
 each such ``n`` (``c`` the record's weighted column centre), so a scoring row
@@ -61,6 +67,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -93,8 +100,8 @@ class NonEstimablePredictionWarning(UserWarning):
     ``rows`` holds their positions in the order predicted, as R's
     ``"non-estim"`` attribute does.  Their predictions are returned unchanged:
     the published fit's values, which its constraint fixes there rather than
-    the data. Dense fits, including fits with binned splines, can give this warning
-    (``superglm.model.estimability_ops``).
+    the data. Dense fits, including fits with binned splines, and structured
+    random-effect fits can give this warning (``superglm.model.estimability_ops``).
     """
 
     def __init__(self, message: str, rows: NDArray) -> None:
@@ -254,14 +261,42 @@ def data_null_directions(model) -> DataNullDirections | None:
 
 
 def _record_directions(model) -> DataNullDirections | None:
-    found = _records(model)
+    result = getattr(model, "_result", None)
+    if result is None:
+        return None
+    width = int(np.asarray(result.beta).size)
+    records = _records(model)
+    found = _structured_null(model) if records is None else _dense_null(records, width)
     if found is None:
         return None
-    result, rank_info, record = found
+    dual, scale, mean_x, sum_w, outside = found
+    from superglm.model.runtime_canonicalize import _public_column_shifts
+
+    terms = (getattr(model, "_runtime_canonical_state", None) or {}).get("terms", {})
+    # Scoring uses the original indicators for held prices. In the free design
+    # their contribution is an offset, and cannot leave the training span.
+    if held_columns := getattr(result, "held_level_columns", ()):
+        held = list(held_columns)
+        scale[held] = 0.0
+        dual[held] = 0.0
+        if not np.any(dual):
+            return None
+    null = DataNullDirections(
+        dual=dual,
+        scale=scale,
+        centre=mean_x - _public_column_shifts(terms, width),
+        alpha_scale=float(np.sqrt(sum_w)) if sum_w > 0.0 else 1.0,
+        outside=outside,
+    )
+    return null if _resolvable(null) else None
+
+
+def _dense_null(records, width: int):
+    """``(dual, scale, mean_x, sum_w, outside)`` from a dense fit's rank records, or ``None``."""
+    _result, rank_info, record = records
     dual_local = _dual_null_basis(record)
     if dual_local is None:
         return None
-    width = int(np.asarray(result.beta).size)
     selected = np.asarray(rank_info.selected_columns, dtype=np.intp)
     mean_x = np.asarray(rank_info.mean_x, dtype=np.float64)
     if selected.size != record.width or mean_x.shape != (width,):
@@ -271,30 +306,45 @@ def _record_directions(model) -> DataNullDirections | None:
     dual_local, outside = _penalty_free(rank_info, dual_local, local_scale)
     if dual_local.shape[1] == 0:
         return None
-    from superglm.model.runtime_canonicalize import _public_column_shifts
-
-    terms = (getattr(model, "_runtime_canonical_state", None) or {}).get("terms", {})
     scale = np.zeros(width)
     scale[selected] = local_scale
     dual = np.zeros((width, dual_local.shape[1]))
     dual[selected] = dual_local
-    # Scoring uses the original indicators for held prices. In the free design
-    # their contribution is an offset, and cannot leave the training span.
-    if held_columns := getattr(result, "held_level_columns", ()):
-        held = list(held_columns)
-        scale[held] = 0.0
-        dual[held] = 0.0
-        if not np.any(dual):
-            return None
-    sum_w = float(rank_info.sum_w)
-    null = DataNullDirections(
-        dual=dual,
-        scale=scale,
-        centre=mean_x - _public_column_shifts(terms, width),
-        alpha_scale=float(np.sqrt(sum_w)) if sum_w > 0.0 else 1.0,
-        outside=outside,
+    return dual, scale, mean_x, float(rank_info.sum_w), outside
+
+
+def _structured_null(model):
+    """``(dual, scale, mean_x, sum_w, outside)`` from a nested structured fit's factor, or ``None``.
+
+    The factor decided the penalised Hessian's rank itself, so its null basis is
+    already the part no penalty curves: every direction its border dropped, exact
+    or a truncated near copy, along which the published split is the factor's
+    convention rather than the data's.  Its columns are read in the centred data
+    columns' norms (``_centered_operator_column_scale``).  A factor kept for a
+    lazy rebuild (a save from another build) is not rebuilt for this.
+    """
+    from superglm.solvers._structured.geometry import _centered_operator_column_scale
+    from superglm.solvers._structured.nested import ProfiledNestedSchurFactor
+
+    state = getattr(model, "_linear_system_state", None)
+    if state is None:
+        return None
+    factor = state.profiled_factor
+    if not isinstance(factor, ProfiledNestedSchurFactor) or "_retired_state" in vars(factor):
+        return None
+    null = factor.null_directions()
+    if null.shape[1] == 0:
+        return None
+    column_scale = _centered_operator_column_scale(state.centered_data_operator)
+    scale = np.where(column_scale > 0.0, column_scale, 1.0)
+    dual = _orthonormal(null * scale[:, None])
+    return (
+        dual,
+        scale,
+        np.asarray(factor.mean_x, dtype=np.float64),
+        factor.sum_w,
+        np.zeros(dual.shape[1]),
     )
-    return null if _resolvable(null) else None
 
 
 def _dense_rows(rows) -> NDArray:
@@ -316,14 +366,8 @@ class _ScaledRows:
         self.projection = np.zeros((n, k))
         self.square = np.zeros(n)
 
-    def add(self, rows: slice, entries: NDArray, null: NDArray, shift: NDArray) -> None:
-        """Add a block of entries ``entries * 2**shift`` (``rows x m``) and their null rows.
-
-        ``shift`` (per row) carries the power of two the caller scaled the
-        entries by before dividing them by the column scale.
-        """
-        _, needed = np.frexp(np.max(np.abs(entries), axis=1, initial=0.0))
-        needed = needed + shift
+    def _raise(self, rows: slice, needed: NDArray) -> None:
+        """Raise each row's running exponent to ``needed`` where that is higher, sums rescaled."""
         current = self.exponent[rows]
         raised = np.flatnonzero(needed > current)
         if raised.size:
@@ -332,12 +376,35 @@ class _ScaledRows:
             self.projection[at] = np.ldexp(self.projection[at], change[:, None])
             self.square[at] = np.ldexp(self.square[at], 2 * change)
             self.exponent[at] = needed[raised]
+
+    def add(self, rows: slice, entries: NDArray, null: NDArray, shift: NDArray) -> None:
+        """Add a block of entries ``entries * 2**shift`` (``rows x m``) and their null rows.
+
+        ``shift`` (per row) carries the power of two the caller scaled the
+        entries by before dividing them by the column scale.
+        """
+        _, needed = np.frexp(np.max(np.abs(entries), axis=1, initial=0.0))
+        self._raise(rows, needed + shift)
         # ``ldexp`` on the entries themselves: exact, and no multiplier that
         # could overflow where the scaled entry is finite
         scaled = np.ldexp(entries, (shift - self.exponent[rows])[:, None])
         if np.any(null):
             self.projection[rows] += scaled @ null
         self.square[rows] += np.einsum("ij,ij->i", scaled, scaled)
+
+    def add_reduced(
+        self, rows: slice, largest: NDArray, projection: NDArray, square: NDArray, shift: int
+    ) -> None:
+        """``add`` for a block known by its reductions at ``2**shift``, entries at most one.
+
+        Per row: its largest entry's magnitude, its projection ``r N`` and ``||r||^2``,
+        each moved to the row's running exponent by a power of two.
+        """
+        _, needed = np.frexp(largest)
+        self._raise(rows, needed + shift)
+        move = shift - self.exponent[rows]
+        self.projection[rows] += np.ldexp(projection, move[:, None])
+        self.square[rows] += np.ldexp(square, 2 * move)
 
     def shares(self) -> NDArray:
         projected = np.sqrt(np.einsum("ij,ij->i", self.projection, self.projection))
@@ -365,13 +432,46 @@ def _scaled_entries(rows: NDArray, centre: NDArray, scale: NDArray) -> tuple[NDA
     return centred, shift
 
 
+def _one_hot_reductions(level: NDArray, centre: NDArray, scale: NDArray, null: NDArray):
+    """``add_reduced``'s arguments for one-hot rows, read from their positions ``level``.
+
+    Row ``i`` is ``(e_k - c) / D``: the shared ``b = -c / D`` with ``1 / D_k`` added at its
+    position ``k`` (``-1``: no position, the row is ``b``), so ``r N = b N + N_k / D_k`` and
+    ``||r||^2 = ||b||^2 - b_k^2 + ((1 - c_k) / D_k)^2``: O(rows k + levels), no row of the
+    levels' width. Entries are formed at ``2**-shift``, the power covering the largest, so
+    none overflows. ``||b||^2`` less its largest square is summed directly; less any other
+    it keeps the largest, so the difference loses at most a factor of the levels in ``u``.
+    """
+    _, top = np.frexp(max(1.0, float(np.max(np.abs(centre))), float(np.max(np.abs(1.0 - centre)))))
+    _, low = np.frexp(scale)  # D_j >= 2**(low_j - 1)
+    shift = int(top) + int(np.max(1 - low))
+    background = np.ldexp(-centre, -shift) / scale
+    own = np.ldexp(1.0 - centre, -shift) / scale
+    step = np.ldexp(1.0, -shift) / scale
+    squares = background**2
+    first = int(np.argmax(squares))
+    others = np.delete(squares, first)
+    total, rest = float(np.sum(squares)), float(np.sum(others))
+    known = level >= 0
+    at = level[known]
+    largest = np.full(level.size, math.sqrt(squares[first]))
+    second = math.sqrt(float(np.max(others, initial=0.0)))
+    largest[known] = np.maximum(np.where(at == first, second, largest[known]), np.abs(own[at]))
+    projection = np.repeat((background @ null)[None, :], level.size, axis=0)
+    projection[known] += step[at, None] * null[at]
+    square = np.full(level.size, total)
+    square[known] = np.where(at == first, rest, total - squares[at]) + own[at] ** 2
+    return largest, projection, square, shift
+
+
 def prediction_shares(model, frame, plan, random_effects: str) -> NDArray | None:
     """Each predicted row's share ``||r N|| / ||r||`` along the tested directions, or ``None``.
 
     ``None``, with no pass over the rows, when the fit has no tested direction
     (``data_null_directions``).  Otherwise one pass forms each term's design
-    rows in blocks and accumulates both the projection and the norm; a term a
-    population prediction leaves out has a zero row.  The rows' unseen-level
+    rows in blocks, a random effect's from its level codes
+    (``_one_hot_reductions``), and accumulates both the projection and the
+    norm; a term a population prediction leaves out has a zero row.  The rows' unseen-level
     notice was ``predict``'s own to give, so the pass gives none
     (``unseen_routing_quiet``, a context variable: no warning filter moves).
     """
@@ -379,6 +479,7 @@ def prediction_shares(model, frame, plan, random_effects: str) -> NDArray | None
     if null is None:
         return None
     from superglm.features.categorical import unseen_routing_quiet
+    from superglm.features.random_effect import RandomEffect
     from superglm.model.base import _term_columns
 
     n = len(frame)
@@ -397,9 +498,18 @@ def prediction_shares(model, frame, plan, random_effects: str) -> NDArray | None
             scale, centre = null.scale[index][covered], null.centre[index][covered]
             term_null = null.dual[index][covered]
             spec = term["spec"]
-            block = max(1, _BLOCK_ENTRIES // max(1, index.size))
             skipped = _population_skipped(spec, random_effects)
             columns = None if skipped else _term_columns(term, frame)
+            if isinstance(spec, RandomEffect):
+                # one-hot rows, read from their levels' codes (``_one_hot_reductions``)
+                codes = np.full(n, -1) if columns is None else spec._prediction_codes(*columns)
+                position = np.full(index.size, -1, dtype=np.intp)
+                position[covered] = np.arange(int(np.count_nonzero(covered)))
+                level = np.where(codes >= 0, position[np.maximum(codes, 0)], -1)
+                reductions = _one_hot_reductions(level, centre, scale, term_null)
+                accumulated.add_reduced(slice(0, n), *reductions)
+                continue
+            block = max(1, _BLOCK_ENTRIES // max(1, index.size))
             for start in range(0, n, block):
                 stop = min(n, start + block)
                 rows = slice(start, stop)

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -43,6 +43,7 @@ from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
     DesignMatrix,
+    FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
 
@@ -390,6 +391,107 @@ def dense_hessian(cache: dict | None) -> tuple | None:
         data_gram, hessian - data_gram, cache["mean_x"], sum_w, cache["n_rows"]
     )
     return hessian, sum_w, bound
+
+
+def structural_generators(dm: DesignMatrix) -> NDArray:
+    """``(p, k)``: the indicator of each ``RandomEffectGroupMatrix`` block's columns.
+
+    Each block is complete (``random_effect_columns``), so its columns sum to the
+    intercept's and the indicator is a null vector of the centred design whatever the
+    data: a structural generator a structured border deflates before its rank decision.
+    """
+    blocks, offset = [], 0
+    for matrix in dm.group_matrices:
+        width = matrix.shape[1]
+        if isinstance(matrix, RandomEffectGroupMatrix):
+            block = np.zeros(dm.p)
+            block[offset : offset + width] = 1.0
+            blocks.append(block)
+        offset += width
+    return np.column_stack(blocks) if blocks else np.zeros((dm.p, 0))
+
+
+def nested_leaf_rows(dm: DesignMatrix) -> int:
+    """The rows of the largest level of the random effect a nested structured fit takes as leaf.
+
+    The leaf is the random effect with the most levels (``select_structured_group``); zero
+    without one, or with a ``FactorSmooth`` term, whose structured factor reads its own leaves.
+    """
+    matrices = dm.group_matrices
+    if any(isinstance(matrix, FactorSmoothGroupMatrix) for matrix in matrices):
+        return 0
+    effects = [matrix for matrix in matrices if isinstance(matrix, RandomEffectGroupMatrix)]
+    if not effects:
+        return 0
+    leaf = max(effects, key=lambda matrix: matrix.shape[1])
+    return int(np.max(np.bincount(leaf.codes, minlength=leaf.n_levels)))
+
+
+def dense_near_cut_slopes(
+    dense: tuple,
+    inverse: NDArray,
+    hessian_rank: int,
+    n_rows: int,
+    largest_leaf: int,
+    generators: NDArray,
+    identified: IdentifiedLaplace,
+) -> tuple[int, ...]:
+    """The slopes named by the kept directions of a dense fit's Hessian near a structured cut.
+
+    A structured border deflates the ``generators`` exactly and decides the rest of a
+    direction against its row pass's rounding, ``gamma = gamma_weight + gamma_scatter``
+    (``moments.leaf_rounding`` of ``n_rows`` and ``largest_leaf``) on each column's scatter
+    (per column for Fisher rows): along a unit Jacobi-scaled direction whose part off the
+    generators is ``w`` it moves the curvature by at most ``gamma ||w||_1^2``, which the
+    border's cut ``tau`` bounds over every direction. The kept directions within
+    ``certification_band`` of it, which a structured fit may drop, name together each
+    coefficient they carry half the variance of, else the largest share (``named_by_share``):
+    the proportions of competing near-dependencies combine (Belsley, Kuh & Welsch 1980,
+    ch. 3), the share of their eigenspace whatever its basis.
+
+    ``dense`` is ``dense_hessian`` of the fit, ``H_c`` first; ``inverse`` and ``hessian_rank``
+    are the fit's. The ``identified`` part's excluded slopes are exact nulls, as on a
+    structured border, so the kept directions are those of ``H_c[I, I]`` with its rank and
+    inverse decided on that matrix itself (``IdentifiedLaplace``): excluded columns aliased
+    among themselves carry null directions ``H_c[I, I]`` does not have, so the full matrix's
+    nullity does not carry over. ``1 / tr(D inverse D)`` bounds the smallest kept scaled
+    curvature from below: a fit it clears is read no further, else by one symmetric
+    eigendecomposition, kept nowhere.
+    """
+    from superglm.solvers._structured.border import named_by_share
+    from superglm.solvers._structured.moments import leaf_rounding
+    from superglm.solvers.rank import SHARED_RANK_POLICY
+
+    hessian = dense[0]
+    # an int rank stays an int: ``rank`` returns ``None`` only for a ``None`` rank
+    slope_rank = cast(int, identified.rank(hessian_rank, inverse, dense)) - 1
+    inverse = identified.inverse(inverse, dense)
+    diagonal = np.diag(hessian)
+    active = np.setdiff1d(np.flatnonzero(diagonal > 0.0), identified.excluded)
+    kept = min(slope_rank, len(active))
+    if kept <= 0:
+        return ()
+    band = SHARED_RANK_POLICY.certification_band * sum(leaf_rounding(n_rows, largest_leaf))
+    trace = float(np.sum(np.diag(inverse)[active] * diagonal[active]))
+    if trace * band * len(active) < 1.0:
+        return ()
+    scale = np.sqrt(diagonal[active])
+    scaled = hessian[np.ix_(active, active)] / scale[:, None] / scale[None, :]
+    values, vectors = np.linalg.eigh(0.5 * (scaled + scaled.T))
+    values, vectors = values[-kept:], vectors[:, -kept:]
+    structural = scale[:, None] * generators[active]
+    structural = np.linalg.qr(structural[:, np.any(structural, axis=0)])[0]
+    off = vectors - structural @ (structural.T @ vectors)
+    near = np.flatnonzero(values <= band * np.sum(np.abs(off), axis=0) ** 2)
+    if not len(near):
+        return ()
+    # a kept curvature is positive; one below the eigensolver's resolution reads as its floor
+    contribution = vectors**2 / np.maximum(values, _UNIT_ROUNDOFF * values[-1])
+    total = np.sum(contribution, axis=1)
+    carried = np.sum(contribution[:, near], axis=1)
+    share = np.divide(carried, total, out=np.zeros_like(total), where=total > 0.0)
+    (named,) = named_by_share((share,), (share,))
+    return tuple(int(active[j]) for j in np.flatnonzero(named))
 
 
 @dataclasses.dataclass(frozen=True)

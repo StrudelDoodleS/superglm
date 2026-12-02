@@ -76,6 +76,7 @@ from superglm import (
     Categorical,
     FactorSmooth,
     LambdaPolicy,
+    NonEstimablePredictionWarning,
     Numeric,
     RandomEffect,
     Spline,
@@ -1527,6 +1528,279 @@ def test_a_factor_smooth_border_names_a_kept_near_copy() -> None:
     assert names == ["x[0]", "z[0]"]
     assert model._linear_system_state.profiled_factor.weakly_identified_slopes == ()
     assert model._reml_profile["reml_weakly_identified"] == ()
+
+
+def _routed_copies_fit(noise_scale: float, direct_solve: str):
+    """``z = x + noise_scale * noise`` beside ``x`` and a 30-level random effect, 3,000 rows."""
+    rng = np.random.default_rng(802)
+    n = 3000
+    x, noise = rng.normal(size=(2, n))
+    region = rng.integers(30, size=n)
+    y = 0.8 * x + rng.normal(0, 0.35, size=30)[region] + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    frame = pd.DataFrame({"x": x, "z": x + noise_scale * noise, "region": region.astype(str)})
+    features = {
+        "x": Numeric(),
+        "z": Numeric(),
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve=direct_solve, selection_penalty=0
+    )
+    return (frame, *_fit_warned(model, frame, y, sample_weight=weight))
+
+
+def test_dense_and_structured_fits_of_a_near_copy_agree_or_the_dense_one_names_it() -> None:
+    """#802: the two routes keep or drop ``x - z`` alike, or the dense fit names ``x``, ``z``.
+
+    A structured fit drops the direction below its border's scatter cut (``tau``, about
+    1.4e-12 of its scaled curvature here), a dense fit only below its row factor's (about
+    4e-16). Between the two the decisions differ: at noise 3e-7 (curvature 4.5e-14) the
+    structured fit splits the effect and the dense one keeps a cancelling pair, which it
+    names. The structured border cannot tell a curvature below its own rounding ``u_s``
+    from an exact copy's, so it names neither; its predictions off the copy warn instead.
+    At 4e-6 both keep the pair inside the band of the cut and both name it; an exact copy
+    (noise 0) and a direction far above the band (noise 1e-4) are named by neither. Where
+    the decisions agree, fitted values agree to the pair's coefficient spread along
+    ``x - z`` plus ``n p u`` of their size.
+    """
+    for noise_scale in (0.0, 3e-7, 4e-6, 1e-4):
+        frame, structured, structured_names = _routed_copies_fit(noise_scale, "structured")
+        _, dense, dense_names = _routed_copies_fit(noise_scale, "gram")
+        if structured.result.reml_hessian_rank != dense.result.reml_hessian_rank:
+            assert (structured_names, dense_names) == (None, ["x[0]", "z[0]"]), noise_scale
+            continue
+        assert structured_names == dense_names, noise_scale
+        index = next(group.start for group in structured._groups if group.name == "x")
+        spread = abs(structured.result.beta[index] - dense.result.beta[index])
+        fitted = np.asarray(structured.predict(frame)), np.asarray(dense.predict(frame))
+        contrast = float(np.max(np.abs(frame["x"] - frame["z"])))
+        size = float(np.max(np.abs(fitted[1])))
+        width = len(dense.result.beta) + 1
+        bound = 2.0 * spread * contrast + len(frame) * width * EPS / 2 * size
+        assert float(np.max(np.abs(fitted[0] - fitted[1]))) <= bound, noise_scale
+
+
+def test_a_dense_fit_reads_its_near_copies_at_the_rank_of_its_identified_part() -> None:
+    """Excluded slopes that alias each other leave the dense reader's kept directions alone.
+
+    ``a`` and ``b`` repeat one another on a single row of weight 1e-20: both are excluded
+    weak slopes, and ``a - b`` is a null direction of the full Hessian that ``H_c[I, I]``
+    does not have. The kept directions of ``H_c[I, I]`` are counted by its own rank, so
+    ``x - z`` (noise 3e-7, kept by the dense fit inside the band of a structured cut) is
+    still read and ``x``, ``z`` are named beside the excluded pair.
+    """
+    rng = np.random.default_rng(802)
+    n = 3000
+    x, noise = rng.normal(size=(2, n))
+    region = rng.integers(30, size=n)
+    y = 0.8 * x + rng.normal(0, 0.35, size=30)[region] + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    weight[0] = 1e-20
+    spike = np.zeros(n)
+    spike[0] = 1.0
+    frame = pd.DataFrame(
+        {"x": x, "z": x + 3e-7 * noise, "a": spike, "b": spike, "region": region.astype(str)}
+    )
+    features = {
+        **{name: Numeric() for name in ("x", "z", "a", "b")},
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(family="gaussian", features=features, direct_solve="gram", selection_penalty=0)
+    model, names = _fit_warned(model, frame, y, sample_weight=weight)
+    assert names == ["x[0]", "z[0]", "a[0]", "b[0]"]
+
+
+def _off_copy_rows(model: SuperGLM, frame) -> list[int] | None:
+    """The rows ``NonEstimablePredictionWarning`` names among four on and four off ``z = x``.
+
+    Rows 0-3 are training rows with ``z = x``; rows 4-7 the same rows with ``z = x + 0.5``.
+    ``None`` when nothing warns.
+    """
+    on = frame.iloc[:4].assign(z=frame["x"].iloc[:4])
+    off = on.assign(z=on["x"] + 0.5)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.predict(pd.concat([on, off], ignore_index=True))
+    found = [r for r in caught if issubclass(r.category, NonEstimablePredictionWarning)]
+    assert len(found) <= 1
+    return [int(row) for row in found[0].message.rows] if found else None
+
+
+def test_both_routes_warn_on_rows_that_split_a_copy_they_both_dropped() -> None:
+    """#802: a prediction off ``z = x`` warns on both routes when both dropped ``x - z``.
+
+    Along a dropped direction the published split is the route's convention (structured:
+    the minimum-norm ``x = z``; dense: a representative column), so a row with ``z != x``
+    reads the convention, not the data. Both routes test the row against the directions
+    their fit left null (Lenth 2015, ``predict.lm``'s ``"warnif"``): an exact copy and a
+    near copy below both cuts (noise 3e-9).
+    """
+    for noise_scale in (0.0, 3e-9):
+        for direct_solve in ("structured", "gram"):
+            frame, model, _ = _routed_copies_fit(noise_scale, direct_solve)
+            assert model.result.reml_hessian_rank == 32, (noise_scale, direct_solve)
+            assert _off_copy_rows(model, frame) == [4, 5, 6, 7], (noise_scale, direct_solve)
+
+
+def test_a_structured_fit_warns_on_rows_that_split_a_near_copy_only_it_dropped() -> None:
+    """#802: at noise 3e-7 the structured border drops ``x - z`` and a dense fit keeps it.
+
+    The structured fit's ``x = z`` split is its convention, so rows off ``z = x`` warn;
+    the dense fit identified the direction (and names it as weakly identified), so its
+    predictions are the data's and none warns.
+    """
+    frame, structured, _ = _routed_copies_fit(3e-7, "structured")
+    _, dense, _ = _routed_copies_fit(3e-7, "gram")
+    assert structured.result.reml_hessian_rank == 32
+    assert dense.result.reml_hessian_rank == 33
+    assert _off_copy_rows(structured, frame) == [4, 5, 6, 7]
+    assert _off_copy_rows(dense, frame) is None
+
+
+def _copies_features() -> dict:
+    return {
+        "x": Numeric(),
+        "z": Numeric(),
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+
+
+def test_a_dense_fit_names_a_near_copy_a_large_leaf_lets_a_structured_fit_drop() -> None:
+    """A structured cut charges its leaf sums' rounding, ``(n_leaf + 16) eps`` of the largest.
+
+    300,000 rows, 297,000 of them in one random-effect level: the leaf sums' rounding
+    (6.6e-11) is 36 times the scatter's (1.8e-12), so the border drops ``x - z`` at noise
+    1.6e-5 (scaled curvature 1.27e-10, cut 1.36e-10), above 32 times the scatter's
+    rounding alone. A dense fit keeps the pair and names it: its window charges the same
+    rounding for the same leaf (``moments.leaf_rounding``).
+    """
+    rng = np.random.default_rng(82)
+    n = 300_000
+    x, e, error = rng.normal(size=(3, n))
+    region = np.where(np.arange(n) < 297_000, "a", "b")
+    frame = pd.DataFrame({"x": x, "z": x + 1.6e-5 * e, "region": region})
+    y = 0.8 * x + 0.3 * e + 0.4 * error
+    fits = {
+        route: _fit_warned(
+            SuperGLM(
+                family="gaussian",
+                features=_copies_features(),
+                direct_solve=route,
+                selection_penalty=0,
+            ),
+            frame,
+            y,
+        )
+        for route in ("structured", "gram")
+    }
+    assert fits["structured"][0].result.reml_hessian_rank == 4
+    assert fits["gram"][0].result.reml_hessian_rank == 5
+    assert fits["gram"][1] == ["x[0]", "z[0]"]
+
+
+@pytest.mark.pins_behaviour
+def test_an_exact_alias_moved_by_its_border_rounding_is_never_named() -> None:
+    """An exact alias's computed curvature moves by up to the formed border's rounding ``u_s``.
+
+    ``z = 7 x`` on a two-column border whose bound ``U`` is the row pass's rounding of 8,192
+    rows on each diagonal (``moments.leaf_rounding``): the formed matrix may move by
+    ``sqrt(U_i U_j)`` entrywise, as another BLAS kernel's sums move it a few units in the
+    last place. Moved by up to that along the alias, its scaled eigenvalue rises from
+    rounding to thousands of times the eigensolver's resolution, and the border still
+    truncates it and names nothing: ``near_cut_spectrum`` charges ``u_s`` beside the
+    eigensolver's error. Pins master's silence on a truncated exact alias (master names
+    kept directions only), which the window about the cut must keep.
+    """
+    from superglm.solvers._structured.border import factor_border
+    from superglm.solvers.rank import _eigensolver_relative_bar
+
+    Q = 4096.0 * np.array([[1.0, 7.0], [7.0, 49.0]])
+    # the scatter's and the leaf sums' rounding: (8192 + 21) eps and (1639 + 16) eps
+    U = (8192 + 21 + 1639 + 16) * EPS * np.diag(Q)
+    root = np.sqrt(U) * np.array([1.0, -1.0])
+    values = np.zeros(2)
+    for move in (0.0, 0.5, 0.9):
+        perturbed = Q + move * np.outer(root, root)
+        border = factor_border(perturbed, np.zeros((2, 2)), U, None, term_name="t")
+        values, _, near = border.near_cut_spectrum()
+        assert border.certificate.rank == 1, move
+        assert not np.any(near), move
+    assert values[0] > 1e3 * _eigensolver_relative_bar(2) * values[-1]
+
+
+def test_a_dense_fit_names_every_coefficient_its_near_copies_carry_together() -> None:
+    """Three near pairs ``z = x + 8e-7 E D O'`` spread ``x0``'s variance over three directions.
+
+    Each sign triple ``x = (a, b, c)`` repeats 12 times in each of 30 levels, with
+    ``E = (ab, ac, bc)``, ``D = diag(sqrt(1, 1.35, 1.9))`` and ``O`` the unit rows
+    ``(1, 1, 1)``, ``(1, -1, 0)``, ``(1, 1, -2)``: ``x0`` and ``z0`` take 46%, 33% and 21% of
+    their variance from the three near-cut directions, under half from each and nearly all
+    from their span. A dense fit
+    keeps all three and names all six coefficients, the directions' proportions combined
+    (Belsley, Kuh & Welsch 1980, ch. 3).
+    """
+    signs = np.array([[a, b, c] for a in (-1.0, 1.0) for b in (-1.0, 1.0) for c in (-1.0, 1.0)])
+    X = np.tile(np.repeat(signs, 12, axis=0), (30, 1))
+    region = np.repeat(np.arange(30), 96)
+    a, b, c = X.T
+    rotation = np.array([[1.0, 1.0, 1.0], [1.0, -1.0, 0.0], [1.0, 1.0, -2.0]])
+    rotation /= np.linalg.norm(rotation, axis=1, keepdims=True)
+    spread = np.column_stack([a * b, a * c, b * c]) * np.sqrt([1.0, 1.35, 1.9])
+    Z = X + 8e-7 * spread @ rotation.T
+    rng = np.random.default_rng(3)
+    y = X @ [0.5, -0.3, 0.2] + rng.normal(0, 0.3, 30)[region] + rng.normal(0, 0.4, len(X))
+    columns = {**{f"x{i}": X[:, i] for i in range(3)}, **{f"z{i}": Z[:, i] for i in range(3)}}
+    features = {
+        **{name: Numeric() for name in columns},
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(family="gaussian", features=features, direct_solve="gram", selection_penalty=0)
+    model, names = _fit_warned(model, pd.DataFrame({**columns, "region": region.astype(str)}), y)
+    assert model.result.reml_hessian_rank == 37
+    assert names == ["x0[0]", "x1[0]", "x2[0]", "z0[0]", "z1[0]", "z2[0]"]
+
+
+def test_the_prediction_check_reads_a_random_effect_by_its_level_codes(monkeypatch) -> None:
+    """A random effect's rows are read from their codes, never one-hot rows of its levels' width.
+
+    Each checked row is ``(e_k - c) / D`` on the effect's columns, so its projection and norm
+    come from its level's row of the null basis and the shared centre
+    (``estimability_ops._one_hot_reductions``): ``transform`` never runs, and every share
+    equals the explicit rows' to the rounding of their sums, conditional and population.
+    """
+    from superglm._frame import as_eager_frame
+    from superglm.model.base import _prediction_plan, _term_columns
+    from superglm.model.estimability_ops import data_null_directions, prediction_shares
+
+    frame, model, _ = _routed_copies_fit(0.0, "structured")
+    calls: list[int] = []
+    transform = RandomEffect.transform
+    monkeypatch.setattr(
+        RandomEffect, "transform", lambda spec, x: calls.append(len(x)) or transform(spec, x)
+    )
+    assert _off_copy_rows(model, frame) == [4, 5, 6, 7]
+    assert calls == []
+    monkeypatch.undo()
+
+    on = frame.iloc[:4].assign(z=frame["x"].iloc[:4])
+    rows = as_eager_frame(pd.concat([on, on.assign(z=on["x"] + 0.5)], ignore_index=True))
+    null, plan = data_null_directions(model), _prediction_plan(model)
+    for mode in ("conditional", "population"):
+        parts = [np.full((8, 1), 1.0 / null.alpha_scale)]
+        duals = [np.zeros((1, null.dual.shape[1]))]
+        for term in (*plan["features"], *plan["interactions"]):
+            index = np.asarray(term["beta_idx"], dtype=np.intp)
+            covered = index[null.scale[index] > 0.0]
+            skipped = mode == "population" and isinstance(term["spec"], RandomEffect)
+            design = term["spec"].transform(*_term_columns(term, rows)) * (not skipped)
+            design = design[:, null.scale[index] > 0.0]
+            parts.append((design - null.centre[covered]) / null.scale[covered])
+            duals.append(null.dual[covered])
+        explicit, dual = np.hstack(parts), np.vstack(duals)
+        expected = np.linalg.norm(explicit @ dual, axis=1) / np.linalg.norm(explicit, axis=1)
+        shares = prediction_shares(model, rows, plan, mode)
+        np.testing.assert_allclose(shares, expected, rtol=0, atol=explicit.shape[1] * EPS)
 
 
 @cache
