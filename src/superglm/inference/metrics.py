@@ -675,10 +675,14 @@ class ModelMetrics:
         from superglm.model.base import disclose_capped_rows, require_priced_rows, score_rows
 
         require_priced_rows(model, self._mu, self._weights, "the deviance and likelihood")
+        #: The capped-mean warning, which a cached instance repeats on every hit.
+        self._capped_warning = None
         if _mu is None:
             # a binomial row past the solver's clip is read from the likelihood (``_held``)
             frame = cast("FrameLike | EagerFrame", self._X)  # validated by predict()
-            disclose_capped_rows(model, frame, offset, self._mu, self._weights)
+            self._capped_warning = disclose_capped_rows(
+                model, frame, offset, self._mu, self._weights
+            )
             self._mu, self.__dict__["_held"] = score_rows(
                 model, frame, offset, self._y, self._weights, self._mu
             )
