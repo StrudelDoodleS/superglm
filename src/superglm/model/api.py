@@ -794,7 +794,8 @@ class SuperGLM:
             ``reml_diagnostics()["converged"]`` is ``False``, and ``summary()``
             states why. A cold exact fit with at least eight smoothing
             parameters and no ``RandomEffect`` or ``FactorSmooth`` term may
-            first run up to this many fast approximate pre-solve updates;
+            first run up to 20 fast approximate pre-solve updates, whatever
+            the cap, so a fit's path is the same up to any cap;
             ``reml_diagnostics()["n_reml_iter"]`` counts the exact loop and
             ``["n_presolve_iter"]`` the pre-solve.
         reml_tol : float, optional

@@ -159,9 +159,14 @@ _PRESOLVE_REML_TOL = 1e-9
 # estimated smoothing parameters, as each exact iteration's weight-correction
 # pass grows with that count.
 _PRESOLVE_MIN_ESTIMATED = 8
-# Nor under a shorter iteration cap: the pre-solve takes up to
-# ``max_reml_iter`` updates itself, which would double a capped budget.
-_PRESOLVE_MIN_REML_ITER = 10
+# The pre-solve takes at most this many cached-W updates. The caller's
+# ``max_reml_iter`` caps the exact loop only, so it never moves the start.
+_PRESOLVE_MAX_UPDATES = 20
+# A linear rate is kept while it can reach the score bar by this outer
+# iteration; past it, two slow reversals take the exact Hessian and a
+# backtracked crawl within the stop resolution ends the search. A fixed
+# count, not ``max_reml_iter``, so the path below any cap is the same.
+_LINEAR_RATE_HORIZON = 20
 # Only for a pair that declares it (``FamilyLinkPair.presolve_eligible``), with no
 # RandomEffect or FactorSmooth term the structured solvers could take. Tweedie
 # power-search candidates and estimated-theta NB2 fits start cold (``model.reml_ops``).
@@ -533,7 +538,6 @@ def optimize_direct_reml(
             and int(np.count_nonzero(estimated_mask)) >= _PRESOLVE_MIN_ESTIMATED
             and pair.presolve_eligible
             and not structured_alternative
-            and max_reml_iter >= _PRESOLVE_MIN_REML_ITER
         )
     # The plateau start serves fits that estimate every component. Components
     # fixed near zero hold a fit on the plateau whatever the free ones do, and
@@ -557,7 +561,7 @@ def optimize_direct_reml(
             penalty_ranks,
             lambdas,
             weight_semantics=weight_semantics,
-            max_reml_iter=max_reml_iter,
+            max_reml_iter=_PRESOLVE_MAX_UPDATES,
             reml_tol=min(reml_tol, _PRESOLVE_REML_TOL),
             verbose=verbose,
             penalty_caches=penalty_caches,
@@ -1807,7 +1811,7 @@ def optimize_direct_reml(
                 score_scale,
                 proj_grad_norm,
                 contraction,
-                max_reml_iter - n_iter,
+                _LINEAR_RATE_HORIZON - n_iter,
             ):
                 w_correction_order = 2
                 exact_hessian_available = False
@@ -2180,7 +2184,7 @@ def optimize_direct_reml(
                 < obj - trial_obj
                 <= _tol * score_scale
                 and _backtracked_rate_cannot_finish(
-                    active_grad_norm, _tol * score_scale, step, max_reml_iter - n_iter
+                    active_grad_norm, _tol * score_scale, step, _LINEAR_RATE_HORIZON - n_iter
                 )
                 and classify_dead_feasible_exit(
                     active_grad_norm,
