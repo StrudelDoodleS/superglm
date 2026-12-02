@@ -630,6 +630,7 @@ def test_generalized_gamma_survival_one_boundary_rounds_expected_shortfall_to_me
         ("location", 1.0e-12, 0.5, 8.0),
         ("mean", 1.0 - 1.0e-15, 0.1, -5.0),
         ("location", 1.0 - 1.0e-8, 0.1, -8.0),
+        ("mean", 0.999, 0.9999999 / 12.0, -12.0),
     ],
 )
 def test_generalized_gamma_reads_a_gamma_root_below_the_smallest_normal(
@@ -637,7 +638,8 @@ def test_generalized_gamma_reads_a_gamma_root_below_the_smallest_normal(
 ):
     """At gamma shape ``k = Q^-2 < 0.05`` the root of the gamma's lower tail, ``p`` for
     ``Q > 0`` and ``1 - p`` for ``Q < 0``, lies below the smallest normal float64 while
-    ``1 - p`` is still below one; the incomplete gamma inverse returns 0 there.
+    ``1 - p`` is still below one; the incomplete gamma inverse returns 0 there.  The last row
+    sits beside the mean's pole, ``1 + sigma Q = 1e-7``, where ``sigma Q`` rounds.
 
     Closed form against mpmath at 50 digits: with ``r = sigma/Q`` the shortfall over the mean
     is ``Q(k + r, g)/(1 - p)`` for ``Q > 0`` and ``P(k + r, g)/(1 - p)`` for ``Q < 0``, and the
@@ -667,6 +669,39 @@ def test_generalized_gamma_reads_a_gamma_root_below_the_smallest_normal(
     got = family.expected_shortfall(np.array([p]), theta)[0]
 
     assert got == pytest.approx(want, rel=256.0 * _EPS, abs=0.0)
+    assert got >= family.quantile(np.array([p]), theta)[0]
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(("p", "shape"), [(0.5453591617143729, -30.0), (0.25, -50.0), (0.45, 30.0)])
+def test_generalized_gamma_shortfall_answers_a_concentrated_law_in_the_band(p, shape):
+    """Pins the concentrated-law answer the band route broke: master answers these rows, and
+    the band route, which reads a gamma root below the smallest normal, refused them.
+
+    At ``sigma = 1e-18`` the shortfall's gap to the quantile is ``O(sigma)``, far below the
+    rounding of either log ratio formed on its own, so both ratios must come from shared
+    terms for the shortfall to dominate.  Both round to the mean; the shortfall is checked
+    against mpmath at 50 digits, as in the test above.
+    """
+    mp = pytest.importorskip("mpmath")
+    sigma = 1.0e-18
+    family = GeneralizedGammaLSS(parametrisation="mean", scale_floor=0.0)
+    theta = np.array([[2.0, sigma, shape]])
+    with mp.workdps(50):
+        k, r, level = 1 / mp.mpf(shape) ** 2, mp.mpf(sigma) / mp.mpf(shape), mp.mpf(p)
+        lower = level if shape > 0 else 1 - level
+        g = mp.exp(_mp_gamma_log_root(k, mp.log(lower)))
+        assert g < np.finfo(np.float64).tiny
+        share = (
+            mp.gammainc(k + r, g, mp.inf, regularized=True)
+            if shape > 0
+            else mp.gammainc(k + r, 0, g, regularized=True)
+        )
+        want = float(2 * share / (1 - level))
+
+    got = family.expected_shortfall(np.array([p]), theta)[0]
+
+    assert got == pytest.approx(want, rel=16.0 * _EPS, abs=0.0)
     assert got >= family.quantile(np.array([p]), theta)[0]
 
 

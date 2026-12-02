@@ -1939,9 +1939,8 @@ def _size_biased_log_tail_ratio(
     The size-biased law ``y f(y) / E[Y]`` is the generalized gamma at gamma shape
     ``kappa + sigma/Q`` (Stacy 1962), Prentice shape ``Q' = Q / sqrt(1 + sigma Q)``, with
     ``{Y > y_p} = {W' > (w_p - log1p(sigma Q)/Q) sqrt(1 + sigma Q)}``. Both tails use
-    :func:`gg_log_tail_jets` (Temme's uniform expansion near ``Q = 0``, the incomplete gamma's
-    leading term where its argument is below the smallest normal float64), so nothing divides
-    by ``Q``. A row whose ``w`` is NaN is NaN.
+    :func:`gg_log_tail_jets` (Temme's uniform expansion near ``Q = 0``), so nothing divides by
+    ``Q``. A row whose ``w`` is NaN is NaN.
     """
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         x = sigma * shape
@@ -1952,6 +1951,32 @@ def _size_biased_log_tail_ratio(
         tilted_w = (w - sigma * log_ratio_over_x) * root
         log_share = gg_log_tail_jets(tilted_w, shape / root, upper=True, order=0)[0]
     return log_share - np.log1p(-probabilities)
+
+
+def _band_log_tail_ratio(
+    probabilities: NDArray[np.float64],
+    log_quantile_ratio: NDArray[np.float64],
+    sigma: NDArray[np.float64],
+    shape: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Log ``E[Y; Y > y_p] / ((1 - p) E[Y])`` at a gamma root ``g`` below the smallest normal.
+
+    There ``P(G < g) = g^k / Gamma(k + 1)`` to a relative ``g``, and so at the size-biased
+    shape ``k (1 + sigma Q)``: the size-biased mass below the quantile is the mass times
+    ``r = exp(log_quantile_ratio) / (1 + sigma Q)``.  For ``Q < 0``, ``{Y > y_p} = {G < g}``
+    and the ratio is ``log r``; for ``Q > 0`` it is the complement's,
+    ``log1p(-p expm1(log r) / (1 - p))``.  Both keep the ratio's gap to the quantile ratio
+    however concentrated the law; ``1 + sigma Q`` is formed as in :func:`log_mean_loading`.
+    """
+    v = sigma * shape
+    log_shift = np.log1p(v)
+    near = v <= -0.5
+    log_shift[near] = np.log(one_plus_product(sigma[near], shape[near]))
+    log_r = log_quantile_ratio - log_shift
+    positive = shape > 0.0
+    level = probabilities[positive]
+    log_r[positive] = np.log1p(-level * np.expm1(log_r[positive]) / (1.0 - level))
+    return log_r
 
 
 def _expected_shortfall_factors(
@@ -2030,8 +2055,8 @@ def _expected_shortfall_factors(
 
     # Where the gamma root lies below the smallest normal float64, its incomplete gamma
     # inverse keeps too few bits, or is 0. There the quantile is :func:`standard_quantile`'s,
-    # read from the root's leading term, and the moment share is the size-biased law's log
-    # tail at it. The gamma's lower tail is p for Q > 0 and 1 - p for Q < 0.
+    # read from the root's leading term, and the tail ratio is read from the quantile ratio
+    # (:func:`_band_log_tail_ratio`). The gamma's lower tail is p for Q > 0 and 1 - p for Q < 0.
     rest_rows = np.flatnonzero(pending & ~survival_one)
     rest_shape = shape[rest_rows]
     log_gamma_lower = np.where(
@@ -2041,10 +2066,10 @@ def _expected_shortfall_factors(
     band = rest_rows[below_normal]
     if band.size:
         band_w = standard_quantile(probabilities[band], shape[band])
-        log_tail_ratio[band] = _size_biased_log_tail_ratio(
-            probabilities[band], band_w, sigma[band], shape[band]
-        )
         log_quantile_ratio[band] = sigma[band] * band_w - log_loading[band]
+        log_tail_ratio[band] = _band_log_tail_ratio(
+            probabilities[band], log_quantile_ratio[band], sigma[band], shape[band]
+        )
         pending[band] = False
 
     active_rows = np.flatnonzero(pending & (~survival_one))
