@@ -86,6 +86,26 @@ _EXEMPT_PAGES: dict[str, str] = {
         "on a SuperLSS, which the SuperGLM doubles do not provide; "
         "tests/test_lss_rating_tables.py runs both"
     ),
+    "docs/how-to/read-exceedance-reliability.md": (
+        "documents SuperLSS.calibration and plot_calibration; exercised with real APIs in "
+        "tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/read-threshold-stability.md": (
+        "documents threshold_stability and plot_threshold_stability; exercised with real APIs in "
+        "tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/read-return-levels.md": (
+        "documents Splice.predict_quantile and splice.tail_.posterior_bounds; exercised with "
+        "real APIs in tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/read-centile-fan.md": (
+        "documents SuperLSS.risk_curves and plot_risk_curves; exercised with real APIs in "
+        "tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/read-posterior-curves.md": (
+        "documents SuperLSS.posterior_bounds(return_draws=True); exercised with real APIs in "
+        "tests/docs/test_model_check_guides.py"
+    ),
 }
 
 

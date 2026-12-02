@@ -228,6 +228,9 @@ html_css_files = [
     "https://fonts.googleapis.com/css2?family=Bangers&family=Source+Sans+3:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap",
     "custom.css",
 ]
+html_js_files = [
+    "marked-chart.js",
+]
 html_sidebars = {"index": []}
 # The sources are on GitHub; this drops 27 MB from the published site.
 html_copy_source = False

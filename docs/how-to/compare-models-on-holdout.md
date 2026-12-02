@@ -154,5 +154,17 @@ rendering paths such as hexbin density summaries.
 - use both probabilistic metrics and business ranking metrics
 - treat double-lift as the business communication chart
 
+## Reading the diagnostic charts
+
+For a map from each modelling question to the chart that answers it — and
+marked-up visual guides for reading each chart — see:
+
+- [Which chart answers which question](../explanation/which-chart-answers-which-question.md)
+- [Read an exceedance reliability diagram](read-exceedance-reliability.md)
+- [Read a threshold stability plot](read-threshold-stability.md)
+- [Read a return-level plot](read-return-levels.md)
+- [Read a centile fan](read-centile-fan.md)
+- [Read posterior curves](read-posterior-curves.md)
+
 See the [Plotting & Diagnostics Demo](../examples/plotting_diagnostics_demo.ipynb)
 for a worked example on French MTPL2.

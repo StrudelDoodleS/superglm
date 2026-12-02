@@ -22,5 +22,10 @@ fit-a-dirichlet-distributional-model
 specify-distributional-offsets
 fit-a-lomax-distributional-model
 check-a-distributional-fit
+read-exceedance-reliability
+read-threshold-stability
+read-return-levels
+read-centile-fan
+read-posterior-curves
 start-fast-on-ephemeral-clusters
 ```
