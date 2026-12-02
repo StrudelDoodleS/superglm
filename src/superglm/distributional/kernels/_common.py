@@ -21,6 +21,8 @@ DerivativeOrder = Literal[0, 1, 2]
 FLOAT = np.float64
 
 _DERIVATIVE_ORDER_MESSAGE = "derivative_order must be an integer from zero through two"
+# Dekker's split of a float64 into two 26-bit halves.
+_DEKKER_FACTOR = 2.0**27 + 1.0
 # Below this many rows a batch runs as one serial block; above it, blocks of
 # PARALLEL_BLOCK rows run on the worker pool.
 PARALLEL_MIN_ROWS = 5_000
@@ -131,6 +133,38 @@ def pooled_rows(kernel: Callable[[int, int], tuple[int, int]], n_rows: int) -> t
     return 0, -1
 
 
+def one_plus_product(a: NDArray, b: NDArray) -> NDArray[np.float64]:
+    """``1 + a b`` with one rounding where ``fl(a b)`` lies in ``[-1, -1/2]``, else ``1 + fl(a b)``.
+
+    There ``a b = p + e`` exactly, by TwoProduct on the factors' ``frexp`` mantissas, which
+    keeps Dekker's split and the partial products inside the normal range (Ogita, Rump and
+    Oishi, SIAM J. Sci. Comput. 26(6), 2005, Algorithms 3.2-3.3 and Theorem 3.4); ``1 + p``
+    is exact (Sterbenz), so ``(1 + p) + e`` rounds once.  ``1 + fl(a b)`` would carry the
+    product's rounding, up to ``u``, against a result that can be as small as ``u``.
+    """
+    a_values, b_values = np.broadcast_arrays(np.asarray(a, dtype=FLOAT), np.asarray(b, dtype=FLOAT))
+    product = a_values * b_values
+    one = 1.0 + product
+    near = (product >= -1.0) & (product <= -0.5)
+    if np.any(near):
+        a_mantissa, a_exponent = np.frexp(a_values[near])
+        b_mantissa, b_exponent = np.frexp(b_values[near])
+        head = a_mantissa * b_mantissa
+        a_high, a_low = _dekker_split(a_mantissa)
+        b_high, b_low = _dekker_split(b_mantissa)
+        tail = a_low * b_low - (((head - a_high * b_high) - a_low * b_high) - a_high * b_low)
+        exponent = a_exponent + b_exponent
+        one[near] = (1.0 + np.ldexp(head, exponent)) + np.ldexp(tail, exponent)
+    return one
+
+
+def _dekker_split(x: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """``x = high + low`` with 26 significant bits in each part."""
+    c = _DEKKER_FACTOR * x
+    high = c - (c - x)
+    return high, x - high
+
+
 __all__ = [
     "FLOAT",
     "PARALLEL_BLOCK",
@@ -138,6 +172,7 @@ __all__ = [
     "DerivativeOrder",
     "WeightSemantics",
     "float64_vector",
+    "one_plus_product",
     "pooled_rows",
     "positive_weights",
     "readonly",

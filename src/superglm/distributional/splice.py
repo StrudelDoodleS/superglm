@@ -15,17 +15,17 @@ import numpy as np
 import pandas as pd
 import scipy.linalg
 from numpy.typing import ArrayLike, NDArray
-from scipy import integrate, optimize, special
+from scipy import special
 
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.binding import BoundPredictor, bind_predictor
 from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
-from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
-from superglm.distributional.kernels._severity_primitives import logratio
+from superglm.distributional.kernels.generalized_gamma import mean_exists
 from superglm.distributional.offsets import (
     normalize_offset,
     prediction_offsets,
@@ -55,15 +55,12 @@ from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.terms import TermInput
 
 _VERSION = 1
-_LOCATION_LOG_NORMAL = LogNormalLS(parametrisation="location", scale_floor=0)
 _FREQUENCY = WeightContract("frequency")
-_LOG_TINY = np.log(np.finfo(np.float64).tiny)
 _LOG_HALF_SMALLEST = np.log(np.finfo(np.float64).smallest_subnormal) - np.log(2.0)
-_LOG_UNIT_ROUNDOFF = -53.0 * np.log(2.0)
 _METHODS = ("split", "layer")
 _PIECES = ("body", "tail", "exceedance")
 
-type _Body = GammaLS | LogNormalLS
+type _Body = GammaLS | LogNormalLS | GeneralizedGammaLSS
 type _Method = Literal["split", "layer"]
 type _FitMethod = Literal["fit", "fit_reml"]
 
@@ -105,144 +102,6 @@ def _log_window(family: _Body, a: ArrayLike, b: ArrayLike, theta: NDArray) -> ND
     return family.log_window_probability(np.asarray(a), np.asarray(b), theta)
 
 
-def _body_quantile(family: _Body, log_p: NDArray, theta: NDArray, u: float) -> NDArray:
-    if isinstance(family, LogNormalLS):
-        mu, sigma = _log_normal_coordinates(family, theta)
-        return np.exp(np.minimum(np.log(u), mu + sigma * special.ndtri_exp(log_p)))
-
-    mean, cv = theta.T
-    shape = 1.0 / (cv * cv)
-    lower = log_p <= -np.log(2.0)
-    quantile = np.empty(len(log_p))
-    quantile[lower] = special.gammaincinv(shape[lower], np.exp(log_p[lower]))
-    quantile[~lower] = special.gammainccinv(shape[~lower], -np.expm1(log_p[~lower]))
-    with np.errstate(over="ignore", invalid="ignore"):
-        quantile *= mean / shape
-    # The parent probability, Gamma scale or scaled inverse can fall outside float64 range.
-    use_log = (log_p < _LOG_TINY) | (quantile == 0) | ~np.isfinite(quantile)
-    for i in np.flatnonzero(use_log):
-        log_scale = np.log(mean[i]) - np.log(shape[i])
-        log_u = np.log(u)
-        log_normalizer = special.gammaln(shape[i] + 1.0)
-
-        def residual(log_y):
-            log_x = log_y - log_scale
-            if log_x < _LOG_UNIT_ROUNDOFF:
-                # e**(-x) <= P(shape,x)*Gamma(shape+1)/x**shape <= 1.
-                return shape[i] * log_x - log_normalizer - log_p[i]
-            y = u if log_y == log_u else np.exp(log_y)
-            return _log_window(family, 0.0, y, theta[i : i + 1])[0] - log_p[i]
-
-        if residual(_LOG_HALF_SMALLEST) >= 0.0:
-            quantile[i] = 0.0
-        elif residual(log_u) <= 0.0:
-            quantile[i] = u
-        else:
-            quantile[i] = np.exp(optimize.brentq(residual, _LOG_HALF_SMALLEST, log_u, xtol=2e-13))
-    return np.minimum(quantile, u)
-
-
-def _log_normal_coordinates(family: LogNormalLS, theta: NDArray) -> tuple[NDArray, NDArray]:
-    first, sigma = theta.T
-    mu = np.log(first) - 0.5 * sigma**2 if family.parametrisation == "mean" else first
-    return mu, sigma
-
-
-def _log_body_moment(family: _Body, a: ArrayLike, b: ArrayLike, theta: NDArray) -> NDArray:
-    """Log of E[Y 1(a < Y <= b)] by exponentially tilting the density."""
-    if isinstance(family, GammaLS):
-        mean, cv = theta.T
-        v = cv * cv
-        with np.errstate(over="ignore"):
-            shifted = np.column_stack((mean * (1.0 + v), cv / np.sqrt(1.0 + v)))
-        finite = np.isfinite(shifted[:, 0]) & (shifted[:, 1] > 0.0)
-        if np.all(finite):
-            return np.log(mean) + _log_window(family, a, b, shifted)
-        lo, hi, _ = np.broadcast_arrays(a, b, mean)
-        log_mass = np.empty(len(mean))
-        if np.any(finite):
-            log_mass[finite] = family.log_window_probability(
-                lo[finite], hi[finite], shifted[finite]
-            )
-        rows = ~finite
-        log_mass[rows] = gamma_shape_scale_window_jets(
-            lo[rows],
-            hi[rows],
-            1.0 / v[rows] + 1.0,
-            np.log(mean[rows]) + 2.0 * np.log(cv[rows]),
-            order=0,
-        )[0]
-        return np.log(mean) + log_mass
-
-    mu, sigma = _log_normal_coordinates(family, theta)
-    shifted = np.column_stack((mu + sigma**2, sigma))
-    log_mean = np.log(theta[:, 0]) if family.parametrisation == "mean" else mu + 0.5 * sigma**2
-    return log_mean + _log_window(_LOCATION_LOG_NORMAL, a, b, shifted)
-
-
-def _log_ramp_mean(family: _Body, a: float, w: float, theta: NDArray) -> float:
-    """Log of E[Y-a | a < Y <= a+w] when subtracting moments loses precision."""
-    # In log response the normalizing mass is proportional to a Gamma
-    # density times y, or a normal density for the lognormal.
-    ratio = w / a
-    end = np.log1p(ratio) if np.isfinite(ratio) else np.log(w) - np.log(a)
-    first, second = theta
-    if isinstance(family, GammaLS):
-        shape = 1.0 / (second * second)
-        mode = logratio(first, a)
-        peak = np.clip(mode, 0.0, end)
-        offset = peak - mode
-        rate = np.exp(np.log(shape) + offset)
-        slope = -shape * np.expm1(offset) if abs(offset) < 0.5 else shape - rate
-        scale = 1.0 / max(1.0, abs(slope), np.sqrt(rate))
-
-        def log_density(delta):
-            # exp(d)-1-d = d² * 1F1(1;3;d)/2, stable near the peak.
-            if abs(delta) < 0.5:
-                curvature = (rate * delta) * delta * (0.5 * special.hyp1f1(1, 3, delta))
-            else:
-                curvature = rate * (np.expm1(delta) - delta)
-            return slope * delta - curvature
-    else:
-        mu, sigma = _log_normal_coordinates(family, theta[None, :])
-        mode = mu[0] - np.log(a)
-        peak = np.clip(mode, 0.0, end)
-        z_peak = (peak - mode) / sigma[0]
-        scale = min(1.0, sigma[0] / max(1.0, abs(z_peak)))
-
-        def log_density(delta):
-            shift = delta / sigma[0]
-            return -shift * (z_peak + 0.5 * shift)
-
-    # The slope and curvature at the clipped mode set the local width.
-    # Map each side separately by distance = scale*t/(1-t), so even a
-    # window many widths across spends quadrature nodes near the mode.
-    mass = ramp = 0.0
-    pivot = min(end, peak + scale)
-    log_expm1_pivot = np.log(-np.expm1(-pivot))
-    for sign, extent in ((-1, peak), (1, end - peak)):
-        if extent <= 0.0:
-            continue
-        bound = extent / (scale + extent)
-
-        def integrand(t, payout):
-            delta = sign * scale * (t / (1.0 - t))
-            log_weight = log_density(delta) - 2.0 * np.log1p(-t)
-            if payout:
-                x = min(peak + delta, end)
-                if x <= 0.0:
-                    return 0.0
-                # Divide expm1(x) by expm1(pivot) before integrating.
-                log_weight += x - pivot + np.log(-np.expm1(-x)) - log_expm1_pivot
-            return np.exp(log_weight)
-
-        mass += integrate.quad(integrand, 0.0, bound, args=(False,), epsabs=0, epsrel=1e-10)[0]
-        ramp += integrate.quad(integrand, 0.0, bound, args=(True,), epsabs=0, epsrel=1e-10)[0]
-    if not (0.0 < mass < np.inf and 0.0 < ramp < np.inf):
-        raise ArithmeticError("body layer moment could not be resolved in float64")
-    return np.log(a) + pivot + log_expm1_pivot + np.log(ramp / mass)
-
-
 def _body_layer(family: _Body, a: NDArray, w: NDArray, u: float, theta: NDArray) -> NDArray:
     b = np.minimum(a + w, u)
     log_norm = _log_window(family, 0.0, u, theta)
@@ -252,7 +111,7 @@ def _body_layer(family: _Body, a: NDArray, w: NDArray, u: float, theta: NDArray)
     if np.any(rows):
         lo, hi, width, params = a[rows], b[rows], w[rows], theta[rows]
         log_mass = _log_window(family, lo, hi, params)
-        log_moment = _log_body_moment(family, lo, hi, params)
+        log_moment = family.log_partial_moment(lo, hi, params)
         norm = log_norm[rows]
         with np.errstate(divide="ignore", invalid="ignore"):
             gap = np.log(lo) + log_mass - log_moment
@@ -263,9 +122,11 @@ def _body_layer(family: _Body, a: NDArray, w: NDArray, u: float, theta: NDArray)
         negligible = log_bound <= _LOG_HALF_SMALLEST
         value[negligible] = 0.0
         fallback = (lo > 0) & ~negligible & ((gap > -0.01) | ~np.isfinite(value))
-        for i in np.flatnonzero(fallback):
-            log_ramp = _log_ramp_mean(family, float(lo[i]), float(width[i]), params[i])
-            value[i] = np.exp(log_mass[i] - norm[i] + log_ramp)
+        if np.any(fallback):
+            log_ramp = family.log_window_mean_excess(
+                lo[fallback], width[fallback], params[fallback]
+            )
+            value[fallback] = np.exp(log_mass[fallback] - norm[fallback] + log_ramp)
         ramp[rows] = value
     return np.minimum(above + ramp, w)
 
@@ -475,10 +336,16 @@ def _check_threshold(threshold: object) -> float:
 
 
 def _check_body(family: object) -> None:
-    if not isinstance(family, GammaLS | LogNormalLS):
+    if not isinstance(family, GammaLS | LogNormalLS | GeneralizedGammaLSS):
         raise TypeError(
-            "Splice takes a GammaLS or LogNormalLS body family, as in "
+            "Splice takes a GammaLS, LogNormalLS or GeneralizedGammaLSS body family, as in "
             f"Splice(LogNormalLS(), threshold=...); got {type(family).__name__}."
+        )
+    if isinstance(family, GeneralizedGammaLSS) and family.parametrisation != "mean":
+        raise ValueError(
+            "Splice takes a GeneralizedGammaLSS body in its mean parametrisation only: in the "
+            "location form the mean may not exist, and the splice's mean severity and layer "
+            "loss costs need it. Use GeneralizedGammaLSS(), the mean form."
         )
 
 
@@ -722,8 +589,9 @@ class Splice:
 
     Parameters
     ----------
-    body : GammaLS or LogNormalLS
-        The body family, passed first.
+    body : GammaLS, LogNormalLS or GeneralizedGammaLSS
+        The body family, passed first. A ``GeneralizedGammaLSS`` body takes its mean
+        parametrisation, ``GeneralizedGammaLSS()``.
     *predictors : BoundPredictor
         Declarations made by the body's helpers (``body.scale(cat("region"))``) or the
         tail's (``tail.shape(...)``). A declaration replaces that parameter's default,
@@ -763,7 +631,7 @@ class Splice:
 
     def __init__(
         self,
-        body: GammaLS | LogNormalLS,
+        body: GammaLS | LogNormalLS | GeneralizedGammaLSS,
         /,
         *predictors: BoundPredictor,
         threshold: float,
@@ -825,19 +693,20 @@ class Splice:
     ) -> Splice:
         """Build a splice from configured pieces, for settings the constructor does not take.
 
-        ``body`` is a :class:`SuperLSS` with a ``GammaLS`` or ``LogNormalLS`` family,
-        ``tail`` one with ``GeneralizedParetoLSS``, and ``exceedance`` a binomial
-        :class:`SuperGLM`, required in the split method and refused in the layer
-        method. The splice copies them, sets ``weight_semantics="frequency"`` on the
-        copies, and fits the copies; the models passed are never fitted or changed, and
-        a fitted model is read as configuration only.
+        ``body`` is a :class:`SuperLSS` with a ``GammaLS``, ``LogNormalLS`` or mean-form
+        ``GeneralizedGammaLSS`` family, ``tail`` one with ``GeneralizedParetoLSS``, and
+        ``exceedance`` a binomial :class:`SuperGLM`, required in the split method and
+        refused in the layer method. The splice copies them, sets
+        ``weight_semantics="frequency"`` on the copies, and fits the copies; the models
+        passed are never fitted or changed, and a fitted model is read as configuration
+        only.
         """
         method = _check_method(method)
         u = _check_threshold(threshold)
         if not isinstance(body, SuperLSS):
             raise TypeError(
-                "from_models takes body=SuperLSS(GammaLS() or LogNormalLS(), ...); "
-                f"got {type(body).__name__}."
+                "from_models takes body=SuperLSS(GammaLS(), LogNormalLS() or "
+                f"GeneralizedGammaLSS(), ...); got {type(body).__name__}."
             )
         _check_body(body.family)
         if not isinstance(tail, SuperLSS):
@@ -1246,10 +1115,13 @@ class Splice:
         tail = state.tail.predict_parameters(X, offsets=by_piece["tail"] or None).to_numpy()
         family = state.body._require_fitted().family
         tail_family = state.tail._require_fitted().family
-        assert isinstance(family, GammaLS | LogNormalLS) and isinstance(
+        assert isinstance(family, GammaLS | LogNormalLS | GeneralizedGammaLSS) and isinstance(
             tail_family, GeneralizedParetoLSS
         )
-        finite = np.all(np.isfinite(body) & np.isfinite(tail), axis=1)
+        finite = np.all(np.isfinite(body), axis=1) & np.all(np.isfinite(tail), axis=1)
+        if isinstance(family, GeneralizedGammaLSS):
+            # A mean-form row whose mean does not exist has no law: an invalid prediction.
+            finite[finite] = mean_exists(body[finite, 1], body[finite, 2])
         if state.exceedance is not None:
             declaration = self._config.exceedance_offset
             offset = None
@@ -1313,7 +1185,7 @@ class Splice:
             log_relative[near] = np.log1p((probability[near] - mass[near]) / mass[near])
             params = body[below]
             log_p = log_relative + _log_window(family, 0.0, u, params)
-            out[below] = _body_quantile(family, log_p, params, u)
+            out[below] = family.quantile_from_log_probability(log_p, params, u)
         above = valid & (p > cut)
         scale, shape = tail[above].T
         remaining = 1.0 - p[above]
@@ -1337,7 +1209,7 @@ class Splice:
         in_body = valid & (mass > 0.0)
         if np.any(in_body):
             params = body[in_body]
-            log_mean = _log_body_moment(family, 0.0, u, params) - _log_window(
+            log_mean = family.log_partial_moment(0.0, u, params) - _log_window(
                 family, 0.0, u, params
             )
             out[in_body] += mass[in_body] * np.exp(np.minimum(log_mean, np.log(u)))
@@ -1714,8 +1586,8 @@ class Splice:
         empty = np.empty(0)
         if grid is None:
             p_low, p_high = LEVELS[kind]
-            low = _body_quantile(
-                family, np.log([p_low]) + _log_window(family, 0.0, u, body), body, u
+            low = family.quantile_from_log_probability(
+                np.log([p_low]) + _log_window(family, 0.0, u, body), body, u
             )
             high = u + tail_family.quantile(np.array([p_high]), tail)
             n_body = max(n_points // 2, 2)

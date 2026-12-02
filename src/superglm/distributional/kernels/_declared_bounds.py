@@ -61,6 +61,7 @@ from superglm.distributional.kernels.generalized_gamma import (
     mean_exists,
     mean_location_map,
     series_e1,
+    small_gamma_log_inverse,
 )
 
 _HALF_LOG_TWO_PI = 0.5 * np.log(2.0 * np.pi)
@@ -425,7 +426,11 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
 
 
 def gamma_quantile(p: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.float64]:
-    """``GammaLS``'s ``p``-quantile, by the same two routes as :func:`gamma_cdf`."""
+    """``GammaLS``'s ``p``-quantile, by the same two routes as :func:`gamma_cdf`.
+
+    A standardised root below the smallest normal float64 is read from its leading term
+    (:func:`small_gamma_log_inverse`).
+    """
     mean, cv = parameters[:, 0], parameters[:, 1]
     cv2 = cv * cv
     with np.errstate(divide="ignore", over="ignore"):
@@ -434,6 +439,10 @@ def gamma_quantile(p: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[
     rest = ~large
     out = np.empty_like(shape)
     out[rest] = mean[rest] * cv2[rest] / weight[rest] * special.gammaincinv(shape[rest], p[rest])
+    rows = np.flatnonzero(rest)
+    small, log_root = small_gamma_log_inverse(shape[rows], np.log(p[rows]))
+    rows = rows[small]
+    out[rows] = np.exp(np.log(mean[rows] * cv2[rows] / weight[rows]) + log_root)
     q = cv[large] / np.sqrt(weight[large])
     out[large] = mean[large] * np.exp(q * log_tail_quantile(p[large], q))
     return out

@@ -41,6 +41,7 @@ _M3_SERIES_RADIUS = 0.8
 _M3_SERIES_TERMS = 48
 _ZERO_SHAPE = 1.0e-8
 _HALF_LOG_TWO_PI = 0.5 * math.log(2.0 * math.pi)
+_DEKKER_FACTOR = 2.0**27 + 1.0
 _M3_A_COEFFICIENTS = tuple(1.0 / (2 * j + 3) for j in range(_M3_SERIES_TERMS))
 _M3_B_COEFFICIENTS = tuple((2 * j + 2) / (2 * j + 5) for j in range(_M3_SERIES_TERMS))
 _BERNOULLI = (
@@ -223,16 +224,51 @@ def _u_channels(u, e, order):
 
 
 @njit(cache=True, error_model="numpy")
+def _dekker_split(x):
+    """``x = high + low`` with 26 significant bits in each part."""
+    c = _DEKKER_FACTOR * x
+    high = c - (c - x)
+    return high, x - high
+
+
+@njit(cache=True, error_model="numpy")
+def _one_plus_product(a, b):
+    """``1 + a b`` with one rounding where ``fl(a b)`` lies in ``[-1, -1/2]``, else ``1 + fl(a b)``.
+
+    The array code's ``one_plus_product``: TwoProduct on the ``frexp`` mantissas, then
+    ``(1 + p) + e`` with ``1 + p`` exact.
+    """
+    product = a * b
+    if not (-1.0 <= product <= -0.5):
+        return 1.0 + product
+    a_mantissa, a_exponent = math.frexp(a)
+    b_mantissa, b_exponent = math.frexp(b)
+    head = a_mantissa * b_mantissa
+    a_high, a_low = _dekker_split(a_mantissa)
+    b_high, b_low = _dekker_split(b_mantissa)
+    tail = a_low * b_low - (((head - a_high * b_high) - a_low * b_high) - a_high * b_low)
+    exponent = a_exponent + b_exponent
+    return (1.0 + math.ldexp(head, exponent)) + math.ldexp(tail, exponent)
+
+
+@njit(cache=True, error_model="numpy")
 def _log_mean_loading(sigma, q, k, s0k, s1k, s2k):
-    """``(log C, C_sigma, C_Q, C_sigma_sigma, C_sigma_Q, C_QQ)``, with their ``Q = 0`` limits."""
+    """``(log C, C_sigma, C_Q, C_sigma_sigma, C_sigma_Q, C_QQ)``, with their ``Q = 0`` limits.
+
+    As the array code: toward ``sigma Q = -1``, ``1 + sigma Q``, its log and the weighted
+    law's gamma shape ``k (1 + sigma Q)`` come from the exact product.
+    """
     v = sigma * q
+    one_v = _one_plus_product(sigma, q)
+    near = v <= -0.5
     if abs(q) < _ZERO_SHAPE:
         q2 = s0x = s1x = s2x = inv_q = 0.0
     else:
         q2 = q * q
-        s0x, s1x, s2x = _stirling_triplet(k + sigma / q)
+        s0x, s1x, s2x = _stirling_triplet(k * one_v if near else k + sigma / q)
         inv_q = 1.0 / q
     log1p_v = math.log1p(v)
+    log_one_v = math.log(one_v) if near else log1p_v
     if abs(v) < _V_SERIES_RADIUS:
         l1, l1d, l2 = _l_series(v)
     else:
@@ -253,11 +289,10 @@ def _log_mean_loading(sigma, q, k, s0k, s1k, s2k):
         m3d = (0.5 * l1d - 3.0 * m3) / v
     d_s1 = s1x - s1k
     sig2 = sigma * sigma
-    one_v = 1.0 + v
     half_v = 1.0 + 0.5 * v
     inv_q2 = inv_q * inv_q
     inv_q3 = inv_q2 * inv_q
-    logc = sig2 * (l2 + l1) - 0.5 * log1p_v + s0x - s0k
+    logc = sig2 * (l2 + l1) - 0.5 * log_one_v + s0x - s0k
     c_s = sigma * l1 - q / (2.0 * one_v) + s1x * inv_q
     c_q = (
         2.0 * sig2 * sigma * m3

@@ -10,7 +10,15 @@ import pandas as pd
 import pytest
 from scipy import integrate, optimize, special, stats
 
-from superglm import GammaLS, GeneralizedParetoLSS, LogNormalLS, Splice, SuperGLM, SuperLSS
+from superglm import (
+    GammaLS,
+    GeneralizedGammaLSS,
+    GeneralizedParetoLSS,
+    LogNormalLS,
+    Splice,
+    SuperGLM,
+    SuperLSS,
+)
 from superglm.distributional.weights import LikelihoodWeightError
 
 
@@ -64,7 +72,7 @@ def _population(monkeypatch, splice, body, tail, q):
     monkeypatch.setattr(
         splice.body_,
         "predict_parameters",
-        lambda X, **kw: pd.DataFrame(np.broadcast_to(body, (len(X), 2))),
+        lambda X, **kw: pd.DataFrame(np.broadcast_to(body, (len(X), len(body)))),
     )
     monkeypatch.setattr(
         splice.tail_,
@@ -297,6 +305,43 @@ def test_narrow_deep_body_layers_and_deep_left_normalization(monkeypatch, fitted
         p = fitted.predict_cdf(X[:1], 99)[0]
         assert p == pytest.approx(expected_cdf, rel=2e-11)
         assert fitted.predict_quantile(X[:1], p)[0] == pytest.approx(99, rel=2e-12)
+
+
+@pytest.mark.parametrize("relative", [1e-9, 1e-6, 1e-3])
+@pytest.mark.parametrize("law", ["gamma", "lognormal", "generalized gamma"])
+def test_a_narrow_layer_ending_at_the_threshold_is_the_body_ramp_alone(
+    monkeypatch, fitted, law, relative
+):
+    """The narrow-layer quadrature the body families own for the splice.
+
+    With ``q = 0``, a layer ``(a, u]`` is ``E[(Y - a); a < Y <= u] / F(u)``, the body's
+    ramp and nothing above it. Its partial moment less ``a`` times its probability cancels
+    to 1e-4 to 1e-9 on layers this narrow, so only the quadrature fallback meets this
+    reference, which integrates ``(y - a) f(y)`` with no difference of CDFs.
+    """
+    if law == "gamma":
+        body, theta = stats.gamma(3, scale=20), (60.0, 1 / np.sqrt(3))
+    elif law == "lognormal":
+        X_train, y, u = _sample()
+        fitted = _fit(X_train, y, u, _components(LogNormalLS(parametrisation="location")))
+        body, theta = stats.lognorm(0.3, scale=60.0), (np.log(60.0), 0.3)
+    else:
+        X_train, y, u = _sample()
+        fitted = Splice(GeneralizedGammaLSS(), threshold=u).fit(X_train, y)
+        # Prentice (mu, sigma, Q) = (log 60, 0.3, 0.5) is SciPy's gengamma(1/Q^2, Q/sigma,
+        # scale=exp(mu + (sigma/Q) log Q^2)); the splice's body takes it in its mean form.
+        mu, sigma, q = np.log(60.0), 0.3, 0.5
+        location = GeneralizedGammaLSS(parametrisation="location")
+        mean = location.default_prediction(np.array([[mu, sigma, q]]))[0]
+        body = stats.gengamma(1 / q**2, q / sigma, scale=np.exp(mu + sigma / q * np.log(q * q)))
+        theta = (mean, sigma, q)
+    _population(monkeypatch, fitted, theta, (5, 0.2), 0.0)
+    u = fitted.threshold
+    a = u * (1 - relative)
+    w = u - a  # exact (Sterbenz), so the layer ends at u
+    ramp = integrate.quad(lambda t: t * body.pdf(a + w * t), 0, 1, epsabs=0, epsrel=1e-13)[0]
+    expected = w * w * ramp / body.cdf(u)
+    assert fitted.predict_layer(_frame(1), a, w)[0] == pytest.approx(expected, rel=2e-10, abs=0)
 
 
 def test_gamma_quantile_with_overflowing_scale(fitted):

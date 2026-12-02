@@ -27,6 +27,7 @@ import superglm.distributional.kernels._generalized_gamma_numba as _compiled
 from superglm._roundoff import EPS as _EPS
 from superglm.distributional.kernels._common import (
     UnrepresentableLawError,
+    one_plus_product,
     pooled_rows,
     readonly,
     readonly_bool,
@@ -66,6 +67,7 @@ _QUANTILE_NEWTON_STEPS = 40
 _QUANTILE_NEWTON_STEP_RTOL = 2.0**-40
 _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
 _SHIFT_INCREMENT_RTOL = 16.0 * _EPS
+_LOG_TINY = math.log(np.finfo(_FLOAT).tiny)
 
 
 class GeneralizedGammaDomainError(ValueError):
@@ -881,7 +883,15 @@ def _log_mean_loading_and_stirling(
     safe = np.where(zero, 1.0, q)
     v = sigma_values * q
     k = 1.0 / (safe * safe)
-    x = np.where(zero, 1.0, k + sigma_values / safe)
+    # Toward sigma Q = -1, 1 + sigma Q and the weighted law's gamma shape x = k (1 + sigma Q)
+    # keep their digits only from the exact product; k + sigma/Q would cancel to the rounding
+    # of its terms.  The series of v below keep log1p(v): beside the 1/(1 + v) terms their
+    # error is O(sigma^2 u) relative.
+    one_v = one_plus_product(sigma_values, q)
+    near = v <= -0.5
+    x = np.where(zero, 1.0, np.where(near, k * one_v, k + sigma_values / safe))
+    log_one_v = np.log1p(v)
+    log_one_v[near] = np.log(one_v[near])
     s0k_all, s1k_all, s2k_all = _stirling_triplet(k)
     s0k = np.where(zero, 0.0, s0k_all)
     s1k = np.where(zero, 0.0, s1k_all)
@@ -891,14 +901,13 @@ def _log_mean_loading_and_stirling(
     s2x = np.where(zero, 0.0, stirling_remainder_d2(x))
     d_s1 = s1x - s1k
     sig2 = sigma_values * sigma_values
-    one_v = 1.0 + v
     half_v = 1.0 + 0.5 * v
     q2 = safe * safe
     inv_q = np.where(zero, 0.0, 1.0 / safe)
     inv_q2 = inv_q * inv_q
     inv_q3 = inv_q2 * inv_q
     l1 = series_l1(v)
-    logc = sig2 * (series_l2(v) + l1) - 0.5 * np.log1p(v) + s0x - s0k
+    logc = sig2 * (series_l2(v) + l1) - 0.5 * log_one_v + s0x - s0k
     c_s = sigma_values * l1 - q / (2.0 * one_v) + s1x * inv_q
     c_q = (
         2.0 * sig2 * sigma_values * series_m3(v)
@@ -1174,7 +1183,7 @@ def _log_mean_loading_third(
     kernel's own ``C_QQ``.
     """
     v = sigma * q
-    one = 1.0 + v
+    one = one_plus_product(sigma, q)
     _, phi2, phi3 = _phi_derivatives(v)
     b2 = 0.5 / (one * one)
     b3 = -1.0 / (one * one * one)
@@ -1771,7 +1780,8 @@ def generalized_gamma_quantile(
     Below ``|Q| = 1e-8`` it is ``w = z - Q (z^2 + 2)/6``, ``z = Phi^-1(p)``, from
     ``dF/dQ = phi(w) (w^2 + 2)/6`` at ``Q = 0``; the ``O(Q^2)`` remainder is below rounding.
     From there to gamma shape :data:`LARGE_GAMMA_SHAPE` it inverts the log tail
-    (:func:`log_tail_quantile`), and beyond it the incomplete gamma.
+    (:func:`log_tail_quantile`), and beyond it the incomplete gamma, whose root below the
+    smallest normal float64 is read from its leading term (:func:`small_gamma_log_inverse`).
     """
     probabilities = np.asarray(p, dtype=_FLOAT)
     if (
@@ -1783,22 +1793,54 @@ def generalized_gamma_quantile(
     mu_values, sigma_values, q = _location_arguments(mu, sigma, shape)
     if probabilities.shape != mu_values.shape:
         raise GeneralizedGammaDomainError("generalized gamma row arrays must have the same shape")
+    w = standard_quantile(probabilities, q)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = np.exp(mu_values + sigma_values * w)
+    _finite_or_raise("quantile", out)
+    return readonly(out)
+
+
+def standard_quantile(p: NDArray[np.float64], shape: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``w_p`` of the standardised law for ``p`` strictly inside ``(0, 1)``.
+
+    The routes are :func:`generalized_gamma_quantile`'s; a row no route resolves is NaN or
+    infinite.
+    """
+    q = shape
     zero = np.abs(q) < _ZERO_SHAPE
-    z = special.ndtri(probabilities)
+    z = special.ndtri(p)
     w = z - q * (z * z + 2.0) / 6.0
     large = ~zero & (q * q < 1.0 / LARGE_GAMMA_SHAPE)
-    w[large] = log_tail_quantile(probabilities[large], q[large])
+    w[large] = log_tail_quantile(p[large], q[large])
     rest = ~zero & ~large
-    safe, level = q[rest], probabilities[rest]
+    safe, level = q[rest], p[rest]
     k = 1.0 / (safe * safe)
     gamma_quantile = np.where(
         safe > 0.0, special.gammaincinv(k, level), special.gammainccinv(k, level)
     )
     with np.errstate(divide="ignore", invalid="ignore"):
         w[rest] = np.log(gamma_quantile / k) / safe
-        out = np.exp(mu_values + sigma_values * w)
-    _finite_or_raise("quantile", out)
-    return readonly(out)
+    # The gamma's lower tail is p for Q > 0 and 1 - p for Q < 0.
+    log_lower = np.where(safe > 0.0, np.log(level), np.log1p(-level))
+    small, log_root = small_gamma_log_inverse(k, log_lower)
+    w[np.flatnonzero(rest)[small]] = (log_root - np.log(k[small])) / safe[small]
+    return w
+
+
+def small_gamma_log_inverse(
+    shape: NDArray[np.float64], log_p: NDArray[np.float64]
+) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+    """The rows whose root ``g`` of ``P(shape, g) = p`` lies below the smallest normal float64,
+    and ``log g`` on them.
+
+    There the incomplete gamma inverse keeps too few bits, or is 0, while
+    ``P(k, g) = g^k/Gamma(k + 1) (1 - k g/(k + 1) + ...)`` is its leading term to a relative
+    ``g``, so ``log g = (log p + log Gamma(k + 1))/k``.  That value lies below the log of the
+    smallest normal exactly when the root does.
+    """
+    log_root = (log_p + special.gammaln(shape + 1.0)) / shape
+    small = log_root < _LOG_TINY
+    return small, log_root[small]
 
 
 def generalized_gamma_expected_shortfall(
@@ -2250,6 +2292,8 @@ __all__ = [
     "series_t3",
     "series_t3_d1",
     "series_u2",
+    "small_gamma_log_inverse",
+    "standard_quantile",
     "stirling_remainder",
     "stirling_remainder_d1",
     "stirling_remainder_d2",

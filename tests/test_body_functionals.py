@@ -1,0 +1,426 @@
+"""Body functionals owned by the severity families, against the splice's pins and quadrature."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import mpmath
+import numpy as np
+import pytest
+from scipy import integrate, stats
+
+from superglm import GammaLS, GeneralizedGammaLSS, LogNormalLS
+from superglm.distributional.kernels.generalized_gamma import (
+    GeneralizedGammaDomainError,
+    GeneralizedGammaMeanDomainError,
+)
+from tests._generalized_gamma_lss_oracles import (
+    mp_log_mean_loading,
+    mp_size_biased_tails,
+    near_boundary_shapes,
+)
+
+U = 100.0
+PINS = json.loads(
+    (Path(__file__).parent / "fixtures" / "splice_body_pins.json").read_text(encoding="utf-8")
+)["functionals"]
+_PINNED = {
+    "gamma": GammaLS(),
+    "log-normal mean": LogNormalLS(),
+    "log-normal location": LogNormalLS(parametrisation="location"),
+}
+_NUDGE = 4 * np.finfo(np.float64).eps
+_UNIT_ROUNDOFF = 2.0**-53
+
+
+def _assert_holds_pin(evaluate, inputs, pinned, floor):
+    """``evaluate(*inputs)`` equals its finite pins to the spread that nudging the inputs makes.
+
+    The pins are this machine's float64. Another platform's exp, log and incomplete gamma
+    round differently in the last bit, which moves an ill-conditioned answer, such as the
+    moment of a window 2e-9 wide, by far more than an ulp. So each answer may move by four
+    times how far it moves when every input moves by a few ulps (alternately up and down, so
+    a window's two ends move apart), on the platform running the test, plus 64 u of its size.
+    """
+    got = evaluate(*inputs)
+    spread = np.zeros(len(got))
+    for sign in (1.0, -1.0):
+        moved = [x * (1.0 + sign * (-1.0) ** k * _NUDGE) for k, x in enumerate(inputs)]
+        with np.errstate(invalid="ignore"):
+            spread = np.fmax(spread, np.abs(evaluate(*moved) - got))
+    pinned = np.asarray(pinned)
+    held = np.isfinite(pinned)
+    tolerance = 4.0 * spread + 64 * _UNIT_ROUNDOFF * (floor + np.abs(pinned))
+    assert np.all(np.abs(got - pinned)[held] <= tolerance[held]), (got[held], pinned[held])
+
+
+@pytest.mark.parametrize("case", list(_PINNED))
+def test_gamma_and_log_normal_functionals_keep_the_splice_routines_pinned_values(case):
+    """The splice's own routines' answers, pinned before it read them from the families.
+
+    The pinned inputs are the whole body, a narrow layer at the mean, the far tail, the deep
+    left (the Gamma CDF below float64 at u), shifted means that overflow, quantile levels
+    down to -1e5 (the brentq route) and the narrow windows the splice's fallback reads.
+    """
+    family, pin = _PINNED[case], PINS[case]
+    theta = np.reshape(pin["theta"], (-1, 2))
+    for (lower, upper), pinned in zip(pin["windows"], pin["log_partial_moment"], strict=True):
+        _assert_holds_pin(
+            family.log_partial_moment, (np.array(lower), np.array(upper), theta), pinned, 1.0
+        )
+    for log_p, pinned in zip(pin["log_p"], pin["quantile"], strict=True):
+        _assert_holds_pin(
+            lambda lp, t: family.quantile_from_log_probability(lp, t, U),
+            (np.array(log_p), theta),
+            pinned,
+            0.0,
+        )
+    _assert_holds_pin(
+        family.log_window_mean_excess,
+        (np.array(pin["starts"]), np.array(pin["widths"]), np.tile(theta, (4, 1))),
+        pin["log_window_mean_excess"],
+        1.0,
+    )
+
+
+def _log_pdf(y, mu, sigma, q):
+    """Prentice generalized gamma log density in location coordinates (``q = 0`` log-normal)."""
+    w = (mpmath.log(y) - mu) / sigma
+    if q == 0:
+        return -w * w / 2 - mpmath.log(sigma * y) - mpmath.log(2 * mpmath.pi) / 2
+    k = 1 / q**2
+    return (
+        mpmath.log(abs(q))
+        + k * mpmath.log(k)
+        - mpmath.loggamma(k)
+        + k * (q * w - mpmath.exp(q * w))
+        - mpmath.log(sigma * y)
+    )
+
+
+def _log_mean(mu, sigma, q):
+    if q == 0:
+        return mu + sigma**2 / 2
+    k = 1 / q**2
+    return mu - sigma / q * mpmath.log(k) + mpmath.loggamma(k + sigma / q) - mpmath.loggamma(k)
+
+
+def _log_slope(s, mu, sigma, q):
+    """``d/ds log(y^2 f(y))`` at ``s = log y``, where ``y f(y) dy = y^2 f(y) ds``."""
+    w = (s - mu) / sigma
+    return 1 - w / sigma * (mpmath.expm1(q * w) / (q * w) if q * w else 1)
+
+
+def _panels(a, b, mu, sigma, q):
+    """Quadrature panels on ``s = log y`` for the window ``(a, b]``.
+
+    They grow by fours from each end, starting at the width the integrand's log slope sets
+    there, so a far-tail window, whose mass sits in a sliver at one end, is resolved.  The
+    law's centre and spread inside the window are panel ends too.  ``a = 0`` starts 60 scales
+    below the centre, where no tested law keeps 1e-15 of its mean.
+    """
+    lo = mpmath.log(a) if a > 0 else mpmath.mpf(mu - 60 * sigma)
+    hi = mpmath.log(b)
+    inside = (mu + sigma * z for z in (-12, -6, -3, -1, 0, 1, 3, 6))
+    points = {lo, hi, *(mpmath.mpf(t) for t in inside if lo < t < hi)}
+    for end, inward in ((lo, 1), (hi, -1)):
+        step = 1 / max(abs(_log_slope(end, mu, sigma, q)), 1)
+        while step < hi - lo:
+            points.add(end + inward * step)
+            step *= 4
+    return sorted(points)
+
+
+def _quad_log_moment(a, b, mu, sigma, q):
+    """``log`` of the integral of ``y f(y)`` over ``(a, b]``, by mpmath quadrature in ``log y``.
+
+    mpmath stops on an absolute error, so the integrand is scaled to 1 at its largest panel end.
+    """
+    panels = _panels(a, b, mu, sigma, q)
+    log_integrand = lambda s: 2 * s + _log_pdf(mpmath.exp(s), mu, sigma, q)  # noqa: E731
+    shift = max(log_integrand(s) for s in panels)
+    scaled = mpmath.quad(lambda s: mpmath.exp(log_integrand(s) - shift), panels)
+    return shift + mpmath.log(scaled)
+
+
+def _tolerance(log_value, relative, a, b, mu, sigma, q):
+    """``relative`` error in a moment, plus rounding of its log and of the law's location.
+
+    Shifting the law by ``d`` in ``log y`` moves the log moment by ``(g(a) - g(b)) d / M``,
+    ``g`` the integrand in ``log y``; far in a tail that factor is large.  The location carries
+    a rounding of about ``u (1 + |mu|)``.
+    """
+    log_g = lambda s: 2 * s + _log_pdf(mpmath.exp(s), mu, sigma, q) - log_value  # noqa: E731
+    reach = mpmath.fsum(
+        sign * mpmath.exp(log_g(mpmath.log(end)))
+        for sign, end in ((1, a), (-1, b))
+        if 0 < end < math.inf
+    )
+    return relative + 2.0**-53 * (64 * abs(log_value) + 16 * (1 + abs(mu)) * abs(float(reach)))
+
+
+# Each law in Prentice location coordinates (mu, sigma, Q): the gamma is Q = sigma, mean e^mu;
+# the log-normal is Q = 0.
+_LAWS = {
+    "gamma": (GammaLS(), (math.log(60.0), 0.5, 0.5)),
+    "gamma narrow": (GammaLS(), (math.log(60.0), 0.03, 0.03)),
+    "log-normal mean": (LogNormalLS(), (math.log(50.0), 0.8, 0.0)),
+    "log-normal location": (LogNormalLS(parametrisation="location"), (math.log(50.0), 0.2, 0.0)),
+    "gg right-skew": (GeneralizedGammaLSS(), (math.log(50.0), 0.5, 0.3)),
+    "gg heavy": (GeneralizedGammaLSS(), (math.log(50.0), 0.8, -1.2)),
+    "gg log-normal": (GeneralizedGammaLSS(), (math.log(50.0), 0.5, 0.0)),
+    "gg weibull": (GeneralizedGammaLSS(), (math.log(5.0), 1.0, 1.0)),
+    "gg sharp": (GeneralizedGammaLSS(), (math.log(50.0), 0.05, 2.0)),
+    "gg large shape": (GeneralizedGammaLSS(), (math.log(50.0), 0.3, 0.005)),
+}
+
+
+def _theta(family, mu, sigma, q):
+    """The family's natural parameters for the law ``(mu, sigma, Q)``."""
+    if isinstance(family, GammaLS):
+        return np.array([[math.exp(mu), sigma]])
+    if family.parametrisation == "location":
+        return np.array([[mu, sigma]])
+    with mpmath.workdps(30):
+        mean = float(mpmath.exp(_log_mean(mpmath.mpf(mu), mpmath.mpf(sigma), mpmath.mpf(q))))
+    return np.array(
+        [[mean, sigma, q] if isinstance(family, GeneralizedGammaLSS) else [mean, sigma]]
+    )
+
+
+def _windows(mu, sigma):
+    centre = math.exp(mu)
+    return [
+        (0.0, U),
+        (centre * (1 - 1e-9), centre * (1 + 1e-9)),
+        (centre * 0.7, centre * 1.4),
+        (math.exp(mu + 7 * sigma), math.exp(mu + 9 * sigma)),
+        (math.exp(mu - 7 * sigma), math.exp(mu - 6 * sigma)),
+    ]
+
+
+@pytest.mark.parametrize("case", list(_LAWS))
+def test_log_partial_moment_equals_quadrature_of_y_density(case):
+    family, (mu, sigma, q) = _LAWS[case]
+    theta = _theta(family, mu, sigma, q)
+    with mpmath.workdps(40):
+        for a, b in _windows(mu, sigma):
+            expected = float(_quad_log_moment(mpmath.mpf(a), mpmath.mpf(b), mu, sigma, q))
+            got = family.log_partial_moment(np.array([a]), np.array([b]), theta)[0]
+            # An absolute error in the log is that relative error in the moment.
+            tolerance = _tolerance(expected, 1e-12, a, b, mu, sigma, q)
+            assert got == pytest.approx(expected, rel=0, abs=tolerance), (a, b)
+
+
+def _stacy(mu, sigma, q):
+    """SciPy ``gengamma(a, c, scale)`` for Prentice ``(mu, sigma, Q)``, ``Q != 0``.
+
+    ``Y = e^mu (Q^2 G)^(sigma/Q)`` with ``G ~ Gamma(1/Q^2)``, and SciPy's ``(Y/scale)^c`` is
+    ``Gamma(a)``. So ``a = 1/Q^2``, ``c = Q/sigma`` (negative for ``Q < 0``, which SciPy takes)
+    and ``scale = exp(mu + (sigma/Q) log(Q^2))``.
+    """
+    return stats.gengamma(1 / q**2, q / sigma, scale=math.exp(mu + sigma / q * math.log(q * q)))
+
+
+@pytest.mark.parametrize("case", [c for c in _LAWS if c.startswith("gg") and _LAWS[c][1][2]])
+def test_generalized_gamma_partial_moment_equals_scipy_gengamma_quadrature(case):
+    family, (mu, sigma, q) = _LAWS[case]
+    law = _stacy(mu, sigma, q)
+    theta = _theta(family, mu, sigma, q)
+    for a, b in _windows(mu, sigma):
+        # In y, from the exact window ends; panel ends from the log-y panels.
+        with mpmath.workdps(30):
+            points = [float(mpmath.exp(t)) for t in _panels(a, b, mu, sigma, q)[1:-1]]
+        log_ys = np.log([y for y in (a, *points, b) if y > 0])
+        shift = np.max(log_ys + law.logpdf(np.exp(log_ys)))
+        moment = integrate.quad(
+            lambda y: np.exp(np.log(y) + law.logpdf(y) - shift) if y > 0 else 0.0,
+            a,
+            b,
+            points=points or None,
+            epsabs=0,
+            # SciPy's gengamma log density carries about 5e-11 at gamma shape 4e4.
+            epsrel=1e-11,
+            limit=500,
+        )[0]
+        expected = shift + np.log(moment)
+        got = family.log_partial_moment(np.array([a]), np.array([b]), theta)[0]
+        with mpmath.workdps(30):
+            tolerance = _tolerance(expected, 1e-10, a, b, mu, sigma, q)
+        assert got == pytest.approx(expected, rel=0, abs=tolerance), (a, b)
+
+
+@pytest.mark.parametrize("sigma", [0.05, 0.8, 4.0])
+def test_generalized_gamma_partial_moment_toward_the_finite_mean_boundary(sigma):
+    """``sigma |Q| = 1 - 10^-j``, ``j = 2..14``, mean ``1e3``: the log partial moment over
+    ``(0, b]`` and ``(b, c]``, with ``Q w`` 0 at ``b`` and -1 at ``c``.
+
+    The reference is the size-biased law's closed form (Stacy 1962) in mpmath at 50 digits:
+    the moment is ``m (F*(c) - F*(b))``.  The weighted law's gamma shape is
+    ``k (1 + sigma Q)``, and ``1 + fl(sigma Q)`` is 1% off at ``j = 14``.  The tolerance is
+    256 ``u`` times the magnitudes the answer is conditioned by: ``k``, the size of the
+    mean loading's terms, and ``|Q/sigma| |log y|``, which a location's rounding is scaled by.
+    """
+    family = GeneralizedGammaLSS()
+    mean = 1e3
+    for j, q in near_boundary_shapes(sigma):
+        with mpmath.workdps(50):
+            mu = mpmath.log(mean) - mp_log_mean_loading(sigma, q)
+            ends = [float(mpmath.exp(mu + sigma * t / mpmath.mpf(q))) for t in (0, -1)]
+            tilted = [mp_size_biased_tails(end, mu, sigma, q)[2] for end in ends]
+            expected = [
+                float(mpmath.log(mean * moment)) for moment in (tilted[0], tilted[1] - tilted[0])
+            ]
+        got = family.log_partial_moment(
+            np.array([0.0, ends[0]]), np.array(ends), np.tile([mean, sigma, q], (2, 1))
+        )
+        scale = 1.0 + 1.0 / q**2 + abs(q / sigma) * abs(math.log(ends[1]))
+        np.testing.assert_allclose(
+            got, expected, rtol=0, atol=256 * _UNIT_ROUNDOFF * scale, err_msg=f"j = {j}"
+        )
+
+
+def _log_cdf(y, mu, sigma, q):
+    """``log F(y)``, read as ``log1p(-S)`` above the median so that it keeps ``S``."""
+    w = (mpmath.log(y) - mu) / sigma
+    if q == 0:
+        lower, upper = mpmath.ncdf(w), mpmath.ncdf(-w)
+    else:
+        k = 1 / q**2
+        x = k * mpmath.exp(q * w)
+        below = mpmath.gammainc(k, 0, x, regularized=True)
+        above = mpmath.gammainc(k, x, mpmath.inf, regularized=True)
+        lower, upper = (below, above) if q > 0 else (above, below)
+    return mpmath.log(lower) if lower < upper else mpmath.log1p(-upper)
+
+
+@pytest.mark.parametrize("case", [c for c in _LAWS if c.startswith("gg")])
+def test_generalized_gamma_quantile_from_log_probability(case):
+    family, (mu, sigma, q) = _LAWS[case]
+    theta = _theta(family, mu, sigma, q)
+    with mpmath.workdps(40):
+        mp = [mpmath.mpf(v) for v in (mu, sigma, q)]
+        # Roots at the centre, in the upper tail, and deep in the left tail, where p is below
+        # the smallest float64 for most laws.
+        for y in (math.exp(mu), math.exp(mu + 3 * sigma), math.exp(mu - 60 * sigma)):
+            log_p = float(_log_cdf(mpmath.mpf(y), *mp))
+            got = family.quantile_from_log_probability(log_p, theta, 1e300)[0]
+            assert got == pytest.approx(y, rel=1e-11), y
+        # S(y) = 1e-14 at the root: p is 1 to rounding, so only the upper tail resolves it.
+        log_p = float(mpmath.log1p(-(mpmath.mpf(10) ** -14)))
+        got = family.quantile_from_log_probability(log_p, theta, 1e300)[0]
+        root = mpmath.findroot(
+            lambda t: mpmath.log(-mpmath.expm1(_log_cdf(mpmath.exp(t), *mp))) + 14 * math.log(10),
+            mpmath.log(got),
+        )
+        assert got == pytest.approx(float(mpmath.exp(root)), rel=1e-11)
+    assert family.quantile_from_log_probability(0.0, theta, U)[0] == U
+    if q >= 0:
+        # The log CDF at 2^-1075 is far above -1e9, so the root lies below every float64.
+        assert family.quantile_from_log_probability(-1e9, theta, U)[0] == 0.0
+
+
+def _gamma_root_quantile(log_lower, mu, sigma, q):
+    """The ``y`` whose gamma variate ``g = k e^(Q w)``, ``k = 1/Q^2``, has ``log P(k, g)`` given.
+
+    The root is solved on ``log g`` against the exact regularised incomplete gamma in mpmath.
+    """
+    mu, sigma, q = map(mpmath.mpf, (mu, sigma, q))
+    k = 1 / q**2
+    log_g = mpmath.findroot(
+        lambda s: mpmath.log(mpmath.gammainc(k, 0, mpmath.exp(s), regularized=True)) - log_lower,
+        (-3000, 0),
+        solver="illinois",
+    )
+    return float(mpmath.exp(mu + sigma / q * (log_g - mpmath.log(k))))
+
+
+# Laws (mu, sigma, Q) with levels at which the root of the gamma variate's lower tail (p for
+# Q > 0, 1 - p for Q < 0) runs from above the smallest normal float64, 2.2e-308, to below
+# the smallest subnormal, while the quantile itself stays a normal number.
+_BAND = (1e-155, 1e-158, 1e-160, 1e-161, 1e-162)
+_SMALL_ROOTS = {
+    "gamma shape 1/2": (GammaLS(), (math.log(1e18), math.sqrt(2.0), math.sqrt(2.0)), _BAND),
+    "gg shape 1/2": (GeneralizedGammaLSS(), (math.log(50.0), 0.5, 1.414), _BAND),
+    "gg shape 1/36 upper tail": (
+        GeneralizedGammaLSS(),
+        (math.log(10.0), 0.1, -6.0),
+        (1 - 1e-8, 1 - 2e-9, 1 - 1e-9, 1 - 1e-12),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_SMALL_ROOTS))
+def test_quantiles_whose_gamma_root_lies_below_float64_normals(case):
+    """The family's quantile and its quantile from a log probability (the splice body's route).
+
+    A root of 1e-320 is a multiple of the smallest subnormal with about 11 significant bits,
+    so a quantile read from it is off by up to 1e-3, and a root below 2^-1075 reads as 0.
+    One rounding of the gamma shape moves ``log g`` by about ``|log g| u``, 2e-13.
+    """
+    family, (mu, sigma, q), levels = _SMALL_ROOTS[case]
+    p = np.array(levels)
+    theta = np.tile(_theta(family, mu, sigma, q), (len(p), 1))
+    with mpmath.workdps(40):
+        lower = [mpmath.mpf(level) if q > 0 else 1 - mpmath.mpf(level) for level in p]
+        expected = [_gamma_root_quantile(mpmath.log(t), mu, sigma, q) for t in lower]
+    np.testing.assert_allclose(family.quantile(p, theta), expected, rtol=1e-12)
+    from_log = family.quantile_from_log_probability(np.log(p), theta, 1e300)
+    np.testing.assert_allclose(from_log, expected, rtol=1e-12)
+
+
+def _window_mean_excess(a, w, mu, sigma, q):
+    """``log E[Y - a | a < Y <= a + w]`` by mpmath quadrature, the density scaled to 1 at ``a``."""
+    lo, hi = mpmath.mpf(a), mpmath.mpf(a) + mpmath.mpf(w)
+    shift = _log_pdf(lo, mu, sigma, q)
+    density = lambda y: mpmath.exp(_log_pdf(y, mu, sigma, q) - shift)  # noqa: E731
+    ramp = mpmath.quad(lambda y: (y - lo) * density(y), [lo, hi])
+    return mpmath.log(ramp / mpmath.quad(density, [lo, hi]))
+
+
+@pytest.mark.parametrize("case", list(_LAWS))
+def test_window_mean_excess_on_narrow_windows(case):
+    family, (mu, sigma, q) = _LAWS[case]
+    theta = _theta(family, mu, sigma, q)
+    centre = math.exp(mu)
+    # At the centre, in the far right tail, deep in the left and a window 1% wide.
+    windows = [
+        (centre, centre * 1e-9),
+        (math.exp(mu + 6 * sigma), centre * 1e-7),
+        (math.exp(mu - 8 * sigma), math.exp(mu - 8 * sigma) * 1e-5),
+        (centre * 0.9, centre * 0.009),
+    ]
+    with mpmath.workdps(40):
+        for a, w in windows:
+            expected = _window_mean_excess(a, w, mu, sigma, q)
+            got = family.log_window_mean_excess(np.array([a]), np.array([w]), theta)[0]
+            assert got == pytest.approx(float(expected), rel=0, abs=2e-10), (a, w)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda family, theta: family.log_partial_moment(0.0, U, theta),
+        lambda family, theta: family.quantile_from_log_probability(-1.0, theta, U),
+        lambda family, theta: family.log_window_mean_excess(1.0, 0.1, theta),
+    ],
+    ids=["log_partial_moment", "quantile_from_log_probability", "log_window_mean_excess"],
+)
+def test_generalized_gamma_body_functionals_need_a_mean(call):
+    location = GeneralizedGammaLSS(parametrisation="location")
+    with pytest.raises(GeneralizedGammaDomainError, match="location form the mean may not exist"):
+        call(location, np.array([[math.log(50.0), 0.5, 0.3]]))
+    with pytest.raises(GeneralizedGammaMeanDomainError, match="mean does not exist"):
+        call(GeneralizedGammaLSS(), np.array([[50.0, 2.0, -1.0]]))
+
+
+def test_body_functional_inputs_are_checked():
+    family, theta = GammaLS(), np.array([[60.0, 0.5]])
+    with pytest.raises(ValueError, match="log probabilities must be at most 0"):
+        family.quantile_from_log_probability(0.1, theta, U)
+    with pytest.raises(ValueError, match="quantile cap must be a positive, finite number"):
+        family.quantile_from_log_probability(-1.0, theta, np.inf)
+    with pytest.raises(ValueError, match="window starts and widths must be positive"):
+        family.log_window_mean_excess(0.0, 1.0, theta)

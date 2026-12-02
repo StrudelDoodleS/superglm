@@ -92,7 +92,9 @@ def test_distributional_internal_imports_are_acyclic_and_never_use_aggregates() 
     assert offenders == {}
 
 
+@pytest.mark.pins_behaviour
 def test_kernels_import_no_distributional_module_or_contract() -> None:
+    """Pins the sibling kernels each kernel may import; a new edge is listed here."""
     expected = {"_tweedie_numba.py", "negative_binomial.py", "tweedie.py"}
     assert KERNELS.is_dir()
     assert expected <= {path.name for path in KERNELS.glob("*.py")}
@@ -110,6 +112,14 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         },
         "lomax.py": {"kernels._declared", "kernels._declared_adapter", "kernels._common"},
         "_weighted.py": {"kernels.gamma"},
+        "_mean_excess.py": {"kernels._common"},
+        "_body_functionals.py": {
+            "kernels._common",
+            "kernels._gamma_windows",
+            "kernels._gg_log_tail",
+            "kernels._severity_primitives",
+            "kernels.generalized_gamma",
+        },
         "_response_tails.py": {"kernels._common", "kernels._curvature_direction"},
         "_declared_bounds.py": {
             "kernels._curvature_direction",
@@ -262,6 +272,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         },
         ADAPTERS / "gamma.py": {
             "family",
+            "kernels._body_functionals",
             "families._response_bounds",
             "kernels._declared_bounds",
             "weights",
@@ -275,6 +286,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         ADAPTERS / "_variance.py": {"kernels._common", "kernels.gamma"},
         ADAPTERS / "generalized_gamma.py": {
             "family",
+            "kernels._body_functionals",
             "families._response_bounds",
             "kernels._curvature_direction",
             "kernels._declared_bounds",
@@ -340,6 +352,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         },
         ADAPTERS / "log_normal.py": {
             "family",
+            "kernels._body_functionals",
             "families._response_bounds",
             "kernels._declared_bounds",
             "weights",

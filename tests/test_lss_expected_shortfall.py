@@ -23,6 +23,7 @@ from superglm.distributional.families.two_piece import (
     TwoPieceNormalLSS,
 )
 from superglm.distributional.posterior import resolve_quantity
+from tests import _generalized_gamma_lss_oracles as oracles
 from tests._generalized_gamma_lss_oracles import mp_expected_shortfall
 from tests._oracle_store import OracleStore
 
@@ -443,6 +444,32 @@ def test_expected_shortfall_where_sigma_q_nears_minus_one(shape, sigma):
     np.testing.assert_allclose(got, reference, rtol=256.0 * _EPS, atol=0.0)
 
 
+@pytest.mark.parametrize("sigma", [0.05, 0.8, 4.0])
+def test_location_form_expected_shortfall_toward_the_finite_mean_boundary(sigma):
+    """``E[Y | Y > y_p] = e^mu C S*(y_p)/(1 - p)`` at ``sigma |Q| = 1 - 10^-j``, ``j = 2..14``,
+    ``mu = 0.3``, ``p`` 0.1 and 0.5, against the closed form in mpmath at 50 digits.
+
+    ``C`` holds ``Gamma(k (1 + sigma Q))``, 1% off at ``j = 14`` from ``1 + fl(sigma Q)``.  The
+    mean form is given ``E[Y]`` and reads only ``S*(y_p)``, which is ``1 - O(k (1 + sigma Q))``
+    there, so it does not move.
+    """
+    mp = pytest.importorskip("mpmath")
+    family = GeneralizedGammaLSS(parametrisation="location")
+    p = np.array([0.1, 0.5])
+    for j, q in oracles.near_boundary_shapes(sigma):
+        with mp.workdps(50):
+            mean = mp.exp(mp.mpf(0.3) + oracles.mp_log_mean_loading(sigma, q))
+            expected = []
+            for level in p:
+                quantile = oracles.mp_negative_shape_quantile(level, 0.3, sigma, q)
+                tilted_survival = oracles.mp_size_biased_tails(quantile, 0.3, sigma, q)[3]
+                expected.append(float(mean * tilted_survival / (1 - mp.mpf(level))))
+        got = family.expected_shortfall(p, np.tile([0.3, sigma, q], (2, 1)))
+        # 256 u times k = Q^-2 and log E[Y], the magnitudes of the mean loading's terms.
+        tolerance = 256 * _EPS / 2 * (1.0 + 1.0 / q**2 + abs(np.log(expected[0])))
+        np.testing.assert_allclose(got, expected, rtol=tolerance, atol=0, err_msg=f"j = {j}")
+
+
 @pytest.mark.parametrize("shape", _NEAR_ZERO_SHAPES)
 def test_generalized_gamma_expected_shortfall_reads_the_fitted_law_near_zero_shape(shape):
     """Both forms agree with the density quadrature to float64 accuracy through
@@ -563,10 +590,9 @@ def test_generalized_gamma_survival_one_boundary_rounds_expected_shortfall_to_me
     got = family.expected_shortfall(np.array([p]), theta)[0]
     quantile = family.quantile(np.array([p]), theta)[0]
 
-    if theta[0, 2] == 2.0:
-        assert quantile == 0.0
-    else:
-        assert quantile > 0.0
+    # At shape 2 the quantile is a subnormal near e^-742, read from the gamma root's
+    # leading term; it is positive at every shape here.
+    assert quantile > 0.0
     assert got == expected_mean
     assert got >= quantile
 

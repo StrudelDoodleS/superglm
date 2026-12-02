@@ -745,21 +745,24 @@ def test_the_large_loss_stories_run_as_written(tmp_path, monkeypatch):
         _ROOT / "docs/how-to/fit-a-distributional-model.md", "### Large-loss model: body plus tail"
     )
     api = _section_blocks(_ROOT / "docs/api/distributional/fit.md", "## Splice")
-    assert len(guide) == 4 and len(api) == 1
+    assert len(guide) == 5 and len(api) == 1
     fitted = []
     for index, block in enumerate([*guide, *api]):
         claims = _large_loss_claims(low_limits=index == 0)
         namespace = {"claims": claims, "new": claims.iloc[:5]}
         exec(compile(block, f"large-loss-block-{index + 1}", "exec"), namespace)
         fitted.append(namespace["splice"])
-    layer, split, declared, from_models, from_models_api = fitted
+    layer, split, generalized, declared, from_models, from_models_api = fitted
 
     assert layer.method == "layer" and layer.exceedance_ is None
     restored = joblib.load(tmp_path / "large-loss.joblib")
     new = _large_loss_claims(low_limits=True).iloc[:5]
     np.testing.assert_array_equal(restored.predict(new), layer.predict(new))
     assert split.method == "split" and split.exceedance_ is not None
-    # Story 3's names cover every smoothing strength of every piece: none is left at a
+    assert isinstance(generalized.body_.family, superglm.GeneralizedGammaLSS)
+    assert generalized.body_.family.parametrisation == "mean"
+    assert np.all(np.isfinite(generalized.predict(new)))
+    # Story 4's names cover every smoothing strength of every piece: none is left at a
     # default, so lambdas_ returns exactly the names passed.
     assert declared.lambdas_ == {
         "body.mean:DrivAge#wiggle": 3.0,
