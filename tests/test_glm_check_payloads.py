@@ -750,6 +750,25 @@ def test_a_model_that_fits_exactly_reads_no_discrepancy_as_calm():
     assert shifted.flagged
 
 
+def test_a_gamma_fit_without_dispersion_replicates_its_means():
+    """A Gamma fit of a constant response has dispersion 0, so its law is the point mass at each
+    mean and every null replicate equals the means. Responses of twice the means are then flagged
+    (Codex's case on #826: 20 rows, ``x = 0``, ``y = 1``, 99 replicates without parameter
+    uncertainty).
+
+    Mutation check: drawing ``rng.gamma`` at shape ``w / 0`` gives NaN totals, which read as
+    extreme replicates, so the doubled responses are not flagged.
+    """
+    X = pd.DataFrame({"x": np.zeros(20)})
+    y = np.ones(20)
+    model = _unpenalised("gamma", X, y)
+    rows = checks.glm_residual_rows(model, X, y)
+    reps = checks.glm_null_replicates(model, X, rows, n_draws=99, parameter_uncertainty=False)
+    np.testing.assert_array_equal(reps.totals, np.broadcast_to(rows.mu, reps.totals.shape))
+    assert not checks.actual_expected_table(model, X, y, replicates=reps).flagged
+    assert checks.actual_expected_table(model, X, 2.0 * y, replicates=reps).flagged
+
+
 def test_an_observation_tied_with_every_replicate_is_not_extreme():
     """Barnard's rule: a statistic tied with the level is not beyond it. A held-out Poisson row
     at offset -15 has mean ``3e-7``, so every replicate draws the observed 0 and, scored by the

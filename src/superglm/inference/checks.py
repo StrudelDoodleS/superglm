@@ -266,6 +266,16 @@ def _simulate_response(
         return rng.normal(loc=mu, scale=np.sqrt(variance))
 
     if isinstance(family, Gamma):
+        mu = np.asarray(mu, dtype=np.float64)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            spread = row_scale if row_scale is not None else phi / (weights if prior else 1.0)
+        spread = np.broadcast_to(spread, mu.shape)
+        live = spread > 0
+        if not live.all():
+            # A row with no spread (dispersion 0: the fit is exact) is the point mass at its mean.
+            drawn = mu.copy()
+            drawn[live] = rng.gamma(shape=1.0 / spread[live], scale=mu[live] * spread[live])
+            return drawn
         if row_scale is not None:
             return rng.gamma(shape=1.0 / row_scale, scale=mu * row_scale)
         shape = (weights if prior else 1.0) / phi
