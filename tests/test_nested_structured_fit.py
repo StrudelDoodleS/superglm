@@ -1529,6 +1529,55 @@ def test_a_factor_smooth_border_names_a_kept_near_copy() -> None:
     assert model._reml_profile["reml_weakly_identified"] == ()
 
 
+def _routed_copies_fit(noise_scale: float, direct_solve: str):
+    """``z = x + noise_scale * noise`` beside ``x`` and a 30-level random effect, 3,000 rows."""
+    rng = np.random.default_rng(802)
+    n = 3000
+    x, noise = rng.normal(size=(2, n))
+    region = rng.integers(30, size=n)
+    y = 0.8 * x + rng.normal(0, 0.35, size=30)[region] + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    frame = pd.DataFrame({"x": x, "z": x + noise_scale * noise, "region": region.astype(str)})
+    features = {
+        "x": Numeric(),
+        "z": Numeric(),
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve=direct_solve, selection_penalty=0
+    )
+    return (frame, *_fit_warned(model, frame, y, sample_weight=weight))
+
+
+def test_dense_and_structured_fits_of_a_near_copy_agree_or_both_name_it() -> None:
+    """#802: the two routes keep or drop ``x - z`` alike, or both name ``x`` and ``z``.
+
+    A structured fit drops the direction below its border's scatter cut (``tau``, about
+    1.4e-12 of its scaled curvature here), a dense fit only below its row factor's (about
+    4e-16). Between the two the decisions differ: at noise 3e-7 (curvature 4.5e-14) the
+    structured fit splits the effect and the dense one keeps a cancelling pair; at 4e-6
+    both keep it inside the band of the cut. Wherever they can differ, both name the
+    pair; an exact copy (noise 0, dropped by both) and a direction far above the band
+    (noise 1e-4) are named by neither. Where the decisions agree, fitted values agree to
+    the pair's coefficient spread along ``x - z`` plus ``n p u`` of their size.
+    """
+    for noise_scale in (0.0, 3e-7, 4e-6, 1e-4):
+        frame, structured, structured_names = _routed_copies_fit(noise_scale, "structured")
+        _, dense, dense_names = _routed_copies_fit(noise_scale, "gram")
+        assert structured_names == dense_names, noise_scale
+        if structured.result.reml_hessian_rank != dense.result.reml_hessian_rank:
+            assert dense_names == ["x[0]", "z[0]"], noise_scale
+            continue
+        index = next(group.start for group in structured._groups if group.name == "x")
+        spread = abs(structured.result.beta[index] - dense.result.beta[index])
+        fitted = np.asarray(structured.predict(frame)), np.asarray(dense.predict(frame))
+        contrast = float(np.max(np.abs(frame["x"] - frame["z"])))
+        size = float(np.max(np.abs(fitted[1])))
+        width = len(dense.result.beta) + 1
+        bound = 2.0 * spread * contrast + len(frame) * width * EPS / 2 * size
+        assert float(np.max(np.abs(fitted[0] - fitted[1]))) <= bound, noise_scale
+
+
 @cache
 def small_copies_book():
     """``z = x + 4e-6 noise`` beside ``x`` and a 16-level random effect, 1,800 rows.

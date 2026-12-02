@@ -31,14 +31,15 @@ part, ``S`` the border penalty and ``U`` a running bound with
    ``inf`` without a certified gap.
 5. **Disclosure.** Every truncated direction is reported with the columns it
    touches and its penalty curvature ``z'Sz``; with Fisher rows a curvature
-   above its rounding marks it weakly identified rather than aliased. A kept
-   direction within ``certification_band`` times ``tau`` is read on demand
+   above its rounding marks it weakly identified rather than aliased. A
+   direction whose curvature lies between the eigensolver's resolution and
+   ``certification_band`` times ``tau``, kept or truncated, is read on demand
    (``BorderFactor.near_cut_spectrum``), and the nested, fs and sz factors name
-   its columns as they name a truncated direction's. The nested and sz factors
-   name a coefficient when the direction carries at least half its variance
-   (``variance_shares``, ``named_by_share``); the nested factor reads a cluster of
-   directions it cannot resolve apart as one; the fs factor names the columns a
-   direction touches.
+   its columns as they name a weak truncated direction's. The nested and sz
+   factors name a coefficient when the direction carries at least half its
+   variance (``variance_shares``, ``named_by_share``); the nested factor reads a
+   cluster of directions it cannot resolve apart as one; the fs factor names the
+   columns a direction touches.
 
 The generalized inverse is the Moore-Penrose inverse of the Rayleigh-Ritz
 compression ``A = P Q_s P``, ``P = I - ZZ'`` (Parlett, *The Symmetric
@@ -71,7 +72,7 @@ from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import SMALLEST_SUBNORMAL as _UNDERFLOW_UNIT
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._roundoff import gamma as _gamma
-from superglm.solvers.rank import SHARED_RANK_POLICY
+from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 
 # directions over the rest columns ``(m, d)`` and each entry's resolution ``(m, d)``
 _Directions = tuple[NDArray, NDArray]
@@ -505,24 +506,28 @@ class BorderFactor:
     def near_cut_spectrum(self) -> tuple[NDArray, NDArray, NDArray]:
         """``(values, vectors, near)``: the eigenpairs of ``scaled_matrix``, ascending.
 
-        ``near`` marks those among its ``rank`` largest eigenvalues that are at most
-        ``certification_band`` times ``tau``. The factor keeps them, so their estimates
-        are finite and carry little information; they are disclosed beside the truncated
-        directions. One symmetric eigendecomposition per call, kept nowhere: the
-        published fit's disclosure reads it once, and no rank decision reads it.
+        ``near`` marks the eigenvalues above the eigensolver's resolution of the matrix
+        (``rank._eigensolver_relative_bar``, the cut a dense Gram decision applies) and at
+        most ``certification_band`` times ``tau``: the window in which a dense and this
+        factor's rank decision of the same direction can differ. A kept one has a finite
+        estimate carrying little information; a truncated one is a near copy, not an
+        exact one, which a dense fit keeps. Both are disclosed beside the weak truncated
+        directions. One symmetric eigendecomposition per call, kept nowhere: the published
+        fit's disclosure reads it once, and no rank decision reads it.
         """
-        source, rank = self.source, self.certificate.rank
-        if source is None or not rank:
+        source = self.source
+        if source is None:
             return np.zeros(0), np.zeros((0, 0)), np.zeros(0, dtype=bool)
         with narrow_kernel_blas_threads(source.m):
             values, vectors = np.linalg.eigh(self.scaled_matrix)
         band = SHARED_RANK_POLICY.certification_band * self.certificate.tau
-        near = (np.arange(len(values)) >= len(values) - rank) & (values <= band)
+        resolved = _eigensolver_relative_bar(len(values)) * float(np.max(np.abs(values)))
+        near = (values > resolved) & (values <= band)
         return values, vectors, near
 
     @property
     def near_cut_directions(self) -> NDArray:
-        """``(m, j)``: the kept directions within the band of the cut (``near_cut_spectrum``).
+        """``(m, j)``: the directions in the window about the cut (``near_cut_spectrum``).
 
         Unscaled and lifted through the elimination of ``N`` as step 5 lifts the null
         vectors.
@@ -573,7 +578,7 @@ class BorderFactor:
         return self._named_columns(resolved, whole, cut, clusters)
 
     def near_cut_named_columns(self) -> tuple[int, ...]:
-        """The rest columns the kept directions within the band of the cut name (``near_cut_reading``)."""
+        """The rest columns the directions in the window about the cut name (``near_cut_reading``)."""
         reading = self.near_cut_reading()
         if reading is None:
             return ()
@@ -601,9 +606,9 @@ class BorderFactor:
     def near_cut_reading(
         self, lift=None
     ) -> tuple[_Directions, _Directions, NDArray, list[NDArray]] | None:
-        """``(resolved, whole, curvature, clusters)`` of the kept directions within the band of the cut.
+        """``(resolved, whole, curvature, clusters)`` of the directions in the window about the cut.
 
-        ``near_cut_spectrum``'s kept band, each direction at its own eigenvalue
+        ``near_cut_spectrum``'s window, each direction at its own eigenvalue
         (``curvature``). The band splits at each gap across which ``cluster_sine``'s
         bound, with the band's residual, resolves the directions on either side (``sqrt(2)
         sin < 1``, as ``resolved``); each run between such gaps is a cluster, whose span

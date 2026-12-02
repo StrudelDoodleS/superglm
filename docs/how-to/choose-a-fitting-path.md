@@ -216,6 +216,19 @@ other. The predictions barely move when that happens: in our tests they
 differed by less than 2e-6. Drop one of the two columns and the choice, and
 the warning, go away.
 
+The two direct solvers can make that choice differently. `direct_solve="gram"`
+works from the rows and keeps a repeat until the two columns differ by only a
+few parts in 100 million. `direct_solve="structured"` adds the rows up first,
+so it drops a repeat whose columns differ by less than a few parts in a
+million (on 8,192 rows or more; fewer rows lower that bar). Wherever the two
+can disagree, both give the warning and name the same coefficients. Their
+fitted values on the training rows agree. Their predictions on new rows where
+the two columns differ do not agree, because those rows ask about the
+difference the data barely measure. One case is warned about by the gram
+solver alone: a repeat right at the edge of what it can tell apart, a few
+parts in 100 million, which the structured solver cannot tell from an exact
+copy. Neither solver warns about an exact copy.
+
 ### When a model has about as many coefficients as observations
 
 `SmoothingIdentificationWarning` means the model has at least as many

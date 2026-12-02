@@ -217,7 +217,7 @@ def diagnostics(model) -> dict[str, Any]:
     group_edf = model._group_edf
     reml_lam = getattr(model, "_reml_lambdas", None)
     # design §3.9: the slopes a REML fit flagged weakly identified and kept, with those a
-    # kept border direction near its rank cut touches
+    # direction in the window about its rank cut touches
     reml_profile = getattr(model, "_reml_profile", None) or {}
     weak_indices = sorted(
         {

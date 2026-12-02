@@ -392,6 +392,83 @@ def dense_hessian(cache: dict | None) -> tuple | None:
     return hessian, sum_w, bound
 
 
+def structural_generators(dm: DesignMatrix) -> NDArray:
+    """``(p, k)``: the indicator of each ``RandomEffectGroupMatrix`` block's columns.
+
+    Each block is complete (``random_effect_columns``), so its columns sum to the
+    intercept's and the indicator is a null vector of the centred design whatever the
+    data: a structural generator a structured border deflates before its rank decision.
+    """
+    blocks, offset = [], 0
+    for matrix in dm.group_matrices:
+        width = matrix.shape[1]
+        if isinstance(matrix, RandomEffectGroupMatrix):
+            block = np.zeros(dm.p)
+            block[offset : offset + width] = 1.0
+            blocks.append(block)
+        offset += width
+    return np.column_stack(blocks) if blocks else np.zeros((dm.p, 0))
+
+
+def dense_near_cut_slopes(
+    hessian: NDArray,
+    inverse: NDArray,
+    slope_rank: int,
+    n_rows: int,
+    generators: NDArray,
+    excluded: NDArray,
+) -> tuple[int, ...]:
+    """The slopes a kept direction of a dense fit's centred Hessian names near a structured cut.
+
+    A structured border deflates the ``generators`` exactly and decides the rest of a
+    direction against a nominal-chunk scatter's rounding ``gamma`` (``moments.scatter_rounding``,
+    per column for Fisher rows): along a unit Jacobi-scaled direction whose part off the
+    generators is ``w`` it moves the curvature by at most ``gamma ||w||_1^2``, which the
+    border's cut ``tau`` bounds over every direction. A kept direction within
+    ``certification_band`` of it, one a structured fit may drop, names each coefficient it
+    carries half the variance of (Belsley, Kuh & Welsch 1980), else its largest share.
+
+    The ``excluded`` slopes (``IdentifiedLaplace.excluded``) are exact nulls, as on a structured
+    border. ``1 / tr(D inverse D)``, ``inverse`` the fit's generalized inverse, bounds the
+    smallest kept scaled curvature from below: a fit it clears is read no further, else by one
+    symmetric eigendecomposition, kept nowhere.
+    """
+    from superglm.solvers._structured.moments import scatter_rounding
+    from superglm.solvers.rank import SHARED_RANK_POLICY
+
+    diagonal = np.diag(hessian)
+    active = np.flatnonzero(diagonal > 0.0)
+    if slope_rank <= 0 or not len(active):
+        return ()
+    band = SHARED_RANK_POLICY.certification_band * scatter_rounding(int(n_rows))
+    trace = float(np.sum(np.diag(inverse)[active] * diagonal[active]))
+    if trace * band * len(active) < 1.0:
+        return ()
+    dropped = len(active) - int(slope_rank)
+    active = np.setdiff1d(active, excluded)
+    kept = len(active) - dropped
+    if kept <= 0:
+        return ()
+    scale = np.sqrt(diagonal[active])
+    scaled = hessian[np.ix_(active, active)] / scale[:, None] / scale[None, :]
+    values, vectors = np.linalg.eigh(0.5 * (scaled + scaled.T))
+    values, vectors = values[-kept:], vectors[:, -kept:]
+    structural = scale[:, None] * generators[active]
+    structural = np.linalg.qr(structural[:, np.any(structural, axis=0)])[0]
+    off = vectors - structural @ (structural.T @ vectors)
+    near = np.flatnonzero(values <= band * np.sum(np.abs(off), axis=0) ** 2)
+    if not len(near):
+        return ()
+    # a kept curvature is positive; one below the eigensolver's resolution reads as its floor
+    contribution = vectors**2 / np.maximum(values, _UNIT_ROUNDOFF * values[-1])
+    share = contribution / np.sum(contribution, axis=1, keepdims=True)
+    named: set[int] = set()
+    for direction in near:
+        bar = min(0.5, float(np.max(share[:, direction])))
+        named.update(int(active[j]) for j in np.flatnonzero(share[:, direction] >= bar))
+    return tuple(sorted(named))
+
+
 @dataclasses.dataclass(frozen=True)
 class _IdentifiedPart:
     """One input's identified part: its inverse (``None`` when not asked), ``log|H_II|`` and rank."""

@@ -2640,7 +2640,7 @@ class NestedSchurFactor:
 
     @property
     def near_cut_coefficients(self) -> tuple[int, ...]:
-        """The border coefficients a kept direction near the rank cut names (augmented indices).
+        """The border coefficients a direction in the window about the cut names (augmented).
 
         ``BorderFactor.near_cut_named_columns`` mapped as ``weakly_identified_coefficients``
         maps a truncated direction's; disclosed only, never excluded from anything.

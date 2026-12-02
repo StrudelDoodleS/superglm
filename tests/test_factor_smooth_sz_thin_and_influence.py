@@ -4408,7 +4408,8 @@ def test_an_sz_near_copy_names_the_coefficients_whose_variance_it_carries(monkey
     ``z`` in nanoseconds (times 1e9) it names the same two, the share being unitless.
     With ``v = u + 4e-6 contrast`` dropped below it at noise 2.6e-5, the kept
     direction's Davis-Kahan resolution (0.89) zeroes both its 0.707 entries, and it
-    still names its strongest coefficients, read on the computed direction; forced to
+    still names its strongest coefficients, read on the computed direction; the dropped
+    ``u - v``, a near copy a dense fit keeps, is named beside them (#802); forced to
     that resolution, the first fit's reader does the same, and with every share forced
     below one half the direction still names its largest.  Mutations: a border
     column's variance read as its reach squared; the entries floored at ``sqrt(eps)``
@@ -4418,7 +4419,7 @@ def test_an_sz_near_copy_names_the_coefficients_whose_variance_it_carries(monkey
     model, names = _near_copy_sz_fit(3e-5, pair=0.02, shared=True)
     assert names == ["x[0]", "z[0]"]
     assert _near_copy_sz_fit(3e-5, pair=0.02, z_units=1e9)[1] == ["x[0]", "z[0]"]
-    assert _near_copy_sz_fit(2.6e-5, pair=4e-6)[1] == ["x[0]", "z[0]"]
+    assert _near_copy_sz_fit(2.6e-5, pair=4e-6)[1] == ["x[0]", "z[0]", "u[0]", "v[0]"]
 
     factor = model._linear_system_state.profiled_factor
     with monkeypatch.context() as patch:

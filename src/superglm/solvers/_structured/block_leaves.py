@@ -2447,7 +2447,7 @@ class FactorSmoothLeafFactor:
 
     @property
     def near_cut_coefficients(self) -> tuple[int, ...]:
-        """Border coefficients a kept direction near the rank cut touches (``NestedSchurFactor``)."""
+        """Border coefficients a direction in the window about the cut touches (as nested)."""
         columns = self._border.near_cut_columns
         return tuple(sorted({int(self.small_indices[column + 1]) for column in columns}))
 
