@@ -2128,7 +2128,7 @@ class TestDirectSolverBasic:
         np.testing.assert_array_less(gap, step_bound + round_off)
 
     @staticmethod
-    def _one_slope_fit(x, y, offset, family, link, **options):
+    def _one_slope_fit(x, y, offset, family, link, weights=None, **options):
         """``fit_irls_direct`` on an intercept and one slope; the result and its profile."""
         from superglm.solvers.irls_direct import fit_irls_direct
 
@@ -2136,7 +2136,7 @@ class TestDirectSolverBasic:
         result, _ = fit_irls_direct(
             X=DesignMatrix([DenseGroupMatrix(x[:, None])], n=n, p=1),
             y=y,
-            weights=np.ones(n),
+            weights=np.ones(n) if weights is None else weights,
             family=family,
             link=link,
             groups=[GroupSlice(name="x", start=0, end=1)],
@@ -2200,7 +2200,7 @@ class TestDirectSolverBasic:
         row on the lower predictor guard, where the deviance is flat; the next
         accepted trial changes it by nothing while the step's own model
         predicts a decrease of order the deviance.  Forced here by switching
-        the damping off (``_pinned_uncertified``).
+        the damping off (``_change_stop_uncertified``).
         """
         import superglm.solvers.irls_direct._search as search
         from superglm.distributions import NegativeBinomial
@@ -2218,6 +2218,63 @@ class TestDirectSolverBasic:
         assert np.abs(result.intercept) > 1e30  # pinned, far past the guard
         assert not result.converged
         assert result.termination_reason != "converged"
+
+    def test_a_change_stop_on_a_damped_nb2_step_needs_the_newton_decrement(self, monkeypatch):
+        """A change stop on a damped NB2 step, far from the mode, is not convergence.
+
+        From offset 10 the full Newton step crosses the predictor range, so the
+        fit takes the damped fraction ``ln(1 + b) / b``, ``b`` the largest
+        predictor move.  The row of weight 1e-30 at ``x = 1e10`` sets it, about
+        5e-12, and the deviance changes by 2e-9 of itself while the step's model
+        predicts 200 times the deviance; the fit stopped converged there at a
+        deviance of 4,690.  Forced here by shrinking the first damped fraction a
+        thousandfold (``_change_stop_uncertified``).  The fit reaches the mode
+        Fisher scoring finds.
+        """
+        import superglm.solvers.irls_direct._search as search
+        from superglm.distributions import NegativeBinomial
+        from superglm.links import LogLink
+
+        damped_from, shrunk = search.damped_newton_step, []
+
+        def shrink_first(fit, committed, proposal):
+            damped = damped_from(fit, committed, proposal)
+            if shrunk or damped is None:
+                return damped
+            shrunk.append(damped[0])
+            return damped[0] * 1e-3, damped[1]
+
+        monkeypatch.setattr(search, "damped_newton_step", shrink_first)
+        x = np.r_[np.tile([-1.0, 0.0, 1.0], 10), 1e10]
+        y = np.r_[np.tile([0.0, 1.0, 4.0], 10), 1.0]
+        weights = np.r_[np.ones(30), 1e-30]
+        offset, family = np.full(31, 10.0), NegativeBinomial(theta=10.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result, _ = self._one_slope_fit(x, y, offset, family, LogLink(), weights=weights)
+            mode, _ = self._one_slope_fit(
+                x,
+                y,
+                offset,
+                family,
+                LogLink(),
+                weights=weights,
+                _use_observed_newton=False,
+                tol=1e-13,
+                convergence="coefficients",
+                max_iter=400,
+            )
+        assert shrunk and shrunk[0] < 1e-9  # the first step was damped
+        assert result.converged and mode.converged
+        # a deviance stop at tol 1e-8 leaves at most that relative gap, and
+        # predictions within its square root's order
+        assert abs(result.deviance - mode.deviance) <= 1e-8 * mode.deviance
+        levels = np.array([-1.0, 0.0, 1.0])
+        np.testing.assert_allclose(
+            np.exp(result.intercept + result.beta[0] * levels + 10.0),
+            np.exp(mode.intercept + mode.beta[0] * levels + 10.0),
+            rtol=1e-4,
+        )
 
     @staticmethod
     def _intercept_only_nb2(theta, y, offset=None, weights=None):

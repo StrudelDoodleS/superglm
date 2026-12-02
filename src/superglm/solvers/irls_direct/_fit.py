@@ -526,7 +526,7 @@ class _IRLSDirectCurvaturePolicy:
         # The pairs whose Newton steps read the concave rows, not a kernel of their
         # own (``observed_newton``: Gamma/log and Tweedie/log keep their rows on
         # every held row), stop on a row the predictor guard holds only with a
-        # certificate (``_convergence._pinned_uncertified``); the binomial ones
+        # certificate (``_convergence._change_stop_uncertified``); the binomial ones
         # also read such a row as the deviance does (``held_rows_guarded``).
         # The fREML performance iteration (``return_working_system``) keeps every held
         # row's own rows and the plain stop: its working rows are its search's criterion.
@@ -563,7 +563,7 @@ class _IRLSDirectCurvaturePolicy:
         # the predictor (slope ``-theta`` above, ``y`` below), so they are the
         # likelihood's own, a score and a vanishing curvature; the damped step bounds
         # how far one step moves the row (``_search.damped_newton_step``) and a stop
-        # on it needs the step's model to agree (``_convergence._pinned_uncertified``).
+        # on it needs the step's model to agree (``_convergence._change_stop_uncertified``).
         aligned = self.flat_held_rows(eta_unclipped, eta, mu)
         if aligned is None:
             return rows
