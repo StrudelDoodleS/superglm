@@ -85,7 +85,9 @@ or rows whose fitted binomial or Poisson mean underflows -- and no solver can
 place it: a Newton step along it is not finite.  The fit keeps and flags it,
 and the certificate and the stop rule run over the identified coefficients.
 Coefficients a factor truncated as weakly identified (``excluded``) join the
-class.
+class, unless the factor reads its truncated directions off the score
+(``unresolved``): the certificate then tests every coefficient's score less
+what a solve leaves along those directions, which no step can place.
 """
 
 from __future__ import annotations
@@ -2608,6 +2610,7 @@ def penalized_mode_residual(
     decrement_noise: Callable[[NDArray], float] | None = None,
     penalty_block: Callable[[NDArray], NDArray] | None = None,
     penalty_rounding: int | None = None,
+    unresolved: Callable[[NDArray], NDArray] | None = None,
 ) -> ModeResidual:
     """Evaluate the shared relative score (module docstring) at one iterate.
 
@@ -2623,6 +2626,11 @@ def penalized_mode_residual(
     coefficient that misses the fixed bar: one-hot columns in closed form from
     transpose products, every other column from its own entries (one design
     product each).
+
+    ``unresolved`` (``None`` for none, never with ``column_shift``) maps the
+    slope score to the part a solve leaves on the directions its factor truncated
+    (``NestedSchurFactor.unresolved_slopes``); the certificate tests the rest, the
+    score the iterate can still improve, on every slope.
 
     ``column_shift`` (``(p,)`` even non-negative integers, ``None`` for none)
     puts slope ``j`` in its own units: every data-side quantity of the column
@@ -2687,6 +2695,8 @@ def penalized_mode_residual(
         return np.ldexp(np.asarray(values, dtype=np.float64), -np.asarray(column_shift)[columns])
 
     slope_score = shifted(centred_data_score(dm, row_score, mean_x)) - penalty_score
+    if unresolved is not None:
+        slope_score = slope_score - unresolved(slope_score)
     resolution = n * _EPS * np.abs(mean_x)
     root_weight = math.sqrt(max(float(sum_w), _TINY))
     zeta = intercept_scale / root_weight

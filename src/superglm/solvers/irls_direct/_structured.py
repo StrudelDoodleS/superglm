@@ -253,10 +253,12 @@ def _build_iterate_factor(system, penalized_operator, *, observed: bool):
 def _structured_score_centre(
     system, factor, dm: DesignMatrix, W: NDArray, state_center: NDArray | None
 ) -> tuple:
-    """``(mean_x, sum_w, centred diagonal, weakly identified slopes, mean_x - c)`` of a structured solve.
+    """``(mean_x, sum_w, centred diagonal, excluded slopes, mean_x - c, unresolved)`` of a structured solve.
 
     The centring the certificate's score is formed about (``mode_residual``).
-    The last entry is ``None`` without a centred state.
+    ``mean_x - c`` is ``None`` without a centred state. A factor that reads its
+    truncated directions off the score (``unresolved_slopes``) excludes no slope;
+    otherwise the weakly identified ones go ungated and ``unresolved`` is ``None``.
     """
     operator = system.operator
     xtw = np.empty(operator.shape[0], dtype=np.float64)
@@ -266,15 +268,22 @@ def _structured_score_centre(
     # an fs or sz system centres its c0-shifted moments, so a large-offset
     # column's centred diagonal does not cancel to noise
     diagonal = compact_operator_diagonal(centred_data_operator(system))
-    excluded = tuple(
-        index - 1 for index in getattr(factor, "weakly_identified_coefficients", ()) if index > 0
+    unresolved = getattr(factor, "unresolved_slopes", None)
+    excluded = (
+        ()
+        if unresolved is not None
+        else tuple(
+            index - 1
+            for index in getattr(factor, "weakly_identified_coefficients", ())
+            if index > 0
+        )
     )
     offset_mean = (
         None
         if state_center is None
         else centre_offset_mean(dm, W, float(system.sum_w), state_center, mean_x)
     )
-    return mean_x, float(system.sum_w), diagonal, excluded, offset_mean
+    return mean_x, float(system.sum_w), diagonal, excluded, offset_mean, unresolved
 
 
 class _IRLSDirectStructuredStep(_IRLSDirectStep):

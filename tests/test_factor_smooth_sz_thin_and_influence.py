@@ -46,6 +46,7 @@ from superglm.reml.penalty_algebra import (
     penalty_component_quadratic,
 )
 from superglm.solvers._structured.balance_tree import SumToZeroTreeFactor
+from superglm.solvers._structured.border import BorderFactor
 
 from .test_nested_structured_fit import _fit_warned, _published
 from .test_penalized_standard_errors import dense_raw_standard_errors
@@ -4421,7 +4422,7 @@ def test_an_sz_near_copy_names_the_coefficients_whose_variance_it_carries(monkey
 
     factor = model._linear_system_state.profiled_factor
     with monkeypatch.context() as patch:
-        patch.setattr(SumToZeroTreeFactor, "_cluster_sine", lambda *_: 0.9 / math.sqrt(2.0))
+        patch.setattr(BorderFactor, "cluster_sine", lambda *_: 0.9 / math.sqrt(2.0))
         assert factor.near_cut_slopes == (0, 1)
     shares = SumToZeroTreeFactor._shares
     monkeypatch.setattr(

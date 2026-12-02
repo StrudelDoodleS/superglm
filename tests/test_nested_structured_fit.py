@@ -1268,7 +1268,9 @@ def test_a_border_effect_one_row_from_nested_is_exact_at_a_tiny_lambda() -> None
 
 # ── A border column that nearly copies another (#749) ─────────────────────
 
-NEAR_COPY_NAMES = ["x[0]", "a[0]", "a[1]", "a[2]", "a[3]"]
+# the direction ``x - [a == 0]`` also moves ``a``'s other levels, by a third of ``a[0]``,
+# carrying 13% of their variance dropped and 25% kept: below half, so they are not named
+NEAR_COPY_NAMES = ["x[0]", "a[0]"]
 # the penalty of ``a`` at which issue #749 found the book's rank cut, within 1e-4 of the
 # cut measured on Haswell and SkylakeX kernels
 NEAR_COPY_EDGE = 1.1047752232666223e-9
@@ -1367,12 +1369,12 @@ def test_a_kept_near_copy_is_named_and_moves_no_number(monkeypatch) -> None:
     """#749: a border direction kept within 32 times its rank cut is named, read-only.
 
     There its estimate carries little information, as a dropped direction's does, so the
-    fit gives the same ``WeakIdentificationWarning`` naming the columns the direction
-    touches: ``x`` and the four levels of ``a`` at penalty 2e-9 (1.8 times the cut), ``x``
+    fit gives the same ``WeakIdentificationWarning`` naming the coefficients whose variance
+    the direction carries: ``x`` and ``a[0]`` at penalty 2e-9 (1.8 times the cut), ``x``
     and ``z`` on the copies book at noise 4e-6 and 1e-5 (2.1 and 13 times).  Far above
     the band nothing is named (penalty 1e-6, 907 times; noise 1e-4, 1,319 times).  The
-    names reach nothing else: the factor's weakly identified slopes (which the mode
-    certificate and REML's exclusions read) and the indices the standard-error rule reads
+    names reach nothing else: the factor's weakly identified slopes (which REML's
+    disclosure reads) and the indices the standard-error rule reads
     stay empty, and with the reader removed every published number is bitwise the same.
     """
     kept, names = near_copy_fit(2e-9)
@@ -1390,11 +1392,70 @@ def test_a_kept_near_copy_is_named_and_moves_no_number(monkeypatch) -> None:
     assert _copies_fit(1e-4)[1] is None
 
     published = _published(kept)
-    unread = property(lambda factor: np.zeros((factor.null.shape[0], 0)))
-    monkeypatch.setattr(BorderFactor, "near_cut_directions", unread)
+    monkeypatch.setattr(BorderFactor, "near_cut_reading", lambda *_args, **_kwargs: None)
     silent, names = near_copy_fit(2e-9)
     assert names is None
     assert _published(silent) == published
+
+
+def _copies_spline_fit(
+    noise_scale: float, z_units: float = 1.0, x_units: float = 1.0
+) -> tuple[SuperGLM, list[str]]:
+    """``z = x + noise_scale * noise`` (times ``z_units``, ``x`` times ``x_units``) beside a P-spline of ``t``, 4,000 rows."""
+    rng = np.random.default_rng(89231)
+    n = 4000
+    x, noise = rng.normal(size=(2, n))
+    region = rng.integers(100, size=n)
+    effects = rng.normal(0, 0.35, size=100)
+    t = rng.uniform(0, 1, n)
+    y = 0.8 * x + effects[region] + np.sin(2 * np.pi * t) + rng.normal(0, 0.4, n)
+    weight = rng.uniform(0.7, 1.3, n)
+    z = z_units * (x + noise_scale * noise)
+    frame = pd.DataFrame({"x": x_units * x, "z": z, "t": t, "region": region.astype(str)})
+    features = {
+        "x": Numeric(),
+        "z": Numeric(),
+        "t": Spline(kind="ps", lambda_policy=LambdaPolicy.fixed(1.0)),
+        "region": RandomEffect(lambda_policy=LambdaPolicy.fixed(2.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    return _fit_warned(model, frame, y, sample_weight=weight)
+
+
+def test_a_nested_near_copy_names_the_coefficients_whose_variance_it_carries() -> None:
+    """#807: the border direction ``x - z`` names ``x`` and ``z``, never the spline beside them.
+
+    The direction also moves the columns of ``t``'s spline, by up to 8e-7 of its size
+    (scaled, above its resolution), yet carries at most 2e-4 of those coefficients'
+    variance, so it names ``x`` and ``z`` alone (Belsley, Kuh & Welsch's proportion, as on
+    the sz factor): dropped at
+    noise 2e-6, where every spline column was named and left out of the mode certificate
+    and REML's reading, and kept at 1e-5 (where the kept side named them too). With ``z``
+    in nanoseconds the share has no units and the names stay; the floor in coefficient
+    units named ``x`` without ``z`` there, and the certificate gated ``z``'s score, which
+    the direction leaves unresolved, and refused convergence. Mutation: master's rule,
+    every column above ``sqrt(eps)`` of the direction's largest entry, fails each case.
+    """
+    dropped, names = _copies_spline_fit(2e-6)
+    factor = dropped._linear_system_state.profiled_factor
+    assert factor.border_certificate.rank < factor.border_certificate.width
+    assert names == ["x[0]", "z[0]"]
+    assert factor.weakly_identified_slopes == (0, 1)
+    assert dropped._reml_profile["reml_weakly_identified"] == (0, 1)
+
+    kept, names = _copies_spline_fit(1e-5)
+    factor = kept._linear_system_state.profiled_factor
+    assert factor.border_certificate.rank == factor.border_certificate.width
+    assert names == ["x[0]", "z[0]"]
+    assert factor.near_cut_slopes == (0, 1)
+    assert factor.weakly_identified_slopes == ()
+
+    rescaled, names = _copies_spline_fit(2e-6, z_units=1e9)
+    assert names == ["x[0]", "z[0]"]
+    assert rescaled._linear_system_state.profiled_factor.weakly_identified_slopes == (0, 1)
+    assert bool(rescaled._reml_result.converged)
 
 
 def test_a_near_copy_flips_with_row_order_only_inside_a_named_window(monkeypatch) -> None:
@@ -1576,3 +1637,114 @@ def test_an_nb2_theta_alternation_names_a_kept_near_copy_once(monkeypatch) -> No
     assert model.diagnostics()["_model"]["weakly_identified"] == ["x[0]", "z[0]"]
     assert len(reads) == 1
     assert "_held_weak_identification" not in vars(model)
+
+
+def test_a_weak_direction_at_a_zero_cut_still_names_its_column():
+    """At a zero rank cut a weak direction's variance is infinite, and it carries all of it.
+
+    With no data curvature and only a vanishing penalty, the border certifies its one
+    direction weak; that direction must still name the column it moves.
+    """
+    import warnings
+
+    from superglm.solvers._structured.border import factor_border
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        factor = factor_border(
+            np.array([[0.0]]), np.array([[1e-20]]), np.array([1e-15]), None, term_name="probe"
+        )
+    assert factor.weak_named_columns() == (0,)
+
+
+def test_a_nested_mode_is_certified_on_the_directions_the_border_keeps() -> None:
+    """The mode certificate tests the score a solve can act on, whatever the warning names.
+
+    On the #749 book with ``x = [a == 0] + 2e-7 noise`` and ``y = noise`` the border drops
+    ``x - [a == 0]``, which also moves ``a[1..3]`` by less than half their variance, so
+    they are not named. A solve leaves the score along a dropped direction where it is;
+    read raw, ``a[1..3]``'s scores carried 1.4e-7 of it against the 1e-8 bar and the fit
+    stagnated. The certificate tests every slope's score less that part
+    (``unresolved_slopes``): the fit converges, to the numbers it reached before, and the
+    names stay a disclosure.
+    """
+    frame, _, weight = near_copy_book()
+    noise = np.random.default_rng(1911).normal(size=len(frame))
+    frame = frame.assign(x=(frame["a"] == "0") + 2e-7 * noise)
+    features = {
+        "x": Numeric(),
+        "a": RandomEffect(lambda_policy=LambdaPolicy.fixed(5e-10)),
+        "leaf": RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0)),
+    }
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    model, names = _fit_warned(model, frame, noise, sample_weight=weight)
+    factor = model._linear_system_state.profiled_factor
+    assert factor.border_certificate.rank < factor.border_certificate.width
+    assert names == NEAR_COPY_NAMES
+    assert factor.weakly_identified_slopes == (0, 1)
+    profile = model._reml_profile
+    assert profile["irls_mode_score"] <= profile["irls_mode_bar"]
+    assert bool(model._reml_result.converged)
+
+
+@pytest.mark.pins_behaviour
+def test_a_share_is_read_in_its_coefficients_own_units() -> None:
+    """Pins master's behaviour, which formed no shares: a column's units never move a share, nor overflow one.
+
+    With ``x`` and ``z`` in units of 1e-151 the border's inverse holds their variances near
+    6.5e297, and the dropped direction ``x - z`` adds ``entry^2 / tau`` beyond the largest
+    double: in coefficient units that variance overflowed and the shares were ``inf / inf``.
+    Read in units of each coefficient's largest entry nothing overflows, and the names,
+    weak slopes and convergence are the unit book's.
+    """
+    overflows: list[str] = []
+    with np.errstate(over="call", call=lambda kind, _flag: overflows.append(kind)):
+        model, names = _copies_spline_fit(2e-6, z_units=1e-151, x_units=1e-151)
+    assert overflows == []
+    assert names == ["x[0]", "z[0]"]
+    assert model._linear_system_state.profiled_factor.weakly_identified_slopes == (0, 1)
+    assert bool(model._reml_result.converged)
+
+
+def test_a_near_cut_cluster_names_by_its_span_not_its_basis(monkeypatch) -> None:
+    """Kept directions the bound cannot resolve apart name by their span, whatever their basis.
+
+    Each of 64 levels of ``g`` takes the 16 rows of a Hadamard matrix, and ``x_j = h_1 +
+    sqrt(1e-11) h_j`` (j = 2..5) for distinct non-constant columns ``h``: the three
+    contrasts of the ``x`` are kept at one eigenvalue, about 10 times the cut. Davis-Kahan
+    resolves their span and no basis of it, so the eigensolver picks the basis (OpenBLAS's
+    Haswell and SkylakeX kernels named different columns). The cluster's shares are its
+    directions' summed, so every rotation of the basis within it names the same columns.
+    """
+    h = scipy.linalg.hadamard(16).astype(float)
+    rows = np.tile(h, (64, 1))
+    frame = pd.DataFrame(
+        {f"x{j}": rows[:, 1] + math.sqrt(1e-11) * rows[:, j + 1] for j in range(1, 5)}
+    )
+    frame["g"] = np.repeat(np.arange(64), 16).astype(str)
+    y = np.random.default_rng(5).normal(size=len(frame)) + 0.3 * rows[:, 1]
+    features = {f"x{j}": Numeric() for j in range(1, 5)}
+    features["g"] = RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0))
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    model, names = _fit_warned(model, frame, y)
+    assert names == ["x1[0]", "x2[0]", "x3[0]", "x4[0]"]
+
+    border = model._linear_system_state.profiled_factor.augmented_factor._border
+    values, vectors, near = border.near_cut_spectrum()
+    place = np.flatnonzero(near)
+    assert len(place) == 3
+    for seed in range(4):
+        rotation = np.linalg.qr(np.random.default_rng(seed).normal(size=(3, 3)))[0]
+        turned = vectors.copy()
+        turned[:, place] = vectors[:, place] @ rotation
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                BorderFactor,
+                "near_cut_spectrum",
+                lambda _self, turned=turned: (values, turned, near),
+            )
+            assert border.near_cut_named_columns() == (0, 1, 2, 3)

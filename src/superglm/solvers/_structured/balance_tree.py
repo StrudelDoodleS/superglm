@@ -89,6 +89,9 @@ from superglm.solvers._structured.border import (
     BorderCertificate,
     BorderGenerators,
     factor_border,
+    named_by_share,
+    variance_shares,
+    whole_variance,
 )
 from superglm.solvers._structured.factors import _ProfiledLeafFactor
 from superglm.solvers._structured.leaf_kernels import _absolute, _add, _add_scaled, _assign
@@ -1994,8 +1997,8 @@ class SumToZeroTreeFactor:
         sign, value = np.linalg.slogdet(public.T @ public)
         coupled = float(value) if sign > 0 else 0.0
 
-        sine = self._null_sine()
-        beta, border_raw = self._public_parts(*self._null_directions(sine))
+        sine = self._border.null_sine()
+        beta, border_raw = self._public_parts(*self._border.null_directions(sine, self._lift_rest))
         S_b = np.asarray(self.penalized.penalty_small, dtype=np.float64)
         curvature = np.einsum("lkt,lkj,ljt->t", beta, P, beta) + np.einsum(
             "it,ij,jt->t", border_raw, S_b, border_raw
@@ -2054,10 +2057,11 @@ class SumToZeroTreeFactor:
         weak, sine = getattr(self, "_weak_reading", ((), 0.0))
         if not weak:
             return ()
-        computed, _ = self._null_directions(math.inf)
+        computed, _ = self._border.null_directions(math.inf, self._lift_rest)
         variance = self._border_variance(computed)
         cut = np.full(computed.shape[1], self._border.certificate.tau)
-        shares = self._shares(*self._null_directions(sine), cut, variance)
+        directions, noise = self._border.null_directions(sine, self._lift_rest)
+        shares = self._shares(directions, noise, cut, variance)
         whole = self._shares(computed, np.zeros_like(computed), cut, variance)
         return tuple(sorted(self._named(shares, whole, weak)))
 
@@ -2065,46 +2069,43 @@ class SumToZeroTreeFactor:
     def near_cut_coefficients(self) -> tuple[int, ...]:
         """The coefficients a kept border direction within the band of the cut names.
 
-        ``_named`` on ``BorderFactor.near_cut_spectrum``'s kept cluster, each at its
-        own eigenvalue and resolved by its separation from the eigenvalues on either
-        side (augmented indices); disclosed only, never excluded. One
+        ``_named`` on ``BorderFactor.near_cut_reading``'s kept band, each direction at
+        its own eigenvalue and resolved by its cluster's separation from the eigenvalues
+        beside it (augmented indices); disclosed only, never excluded. One
         eigendecomposition per read, kept nowhere.
         """
         border = self._border
-        values, vectors, near = border.near_cut_spectrum()
-        place = np.flatnonzero(near)
-        if not len(place):
+        reading = border.near_cut_reading(self._lift_rest)
+        if reading is None:
             return ()
-        below = float(values[place[0] - 1]) if place[0] else -math.inf
-        above = float(values[place[-1] + 1]) if place[-1] + 1 < len(values) else math.inf
-        cluster, curvature = vectors[:, place], values[place]
-        sine = self._cluster_sine(border.scaled_matrix, cluster, below, above)
-        variance = self._border_variance(self._null_directions(math.inf)[0])
-        shares = self._shares(*self._resolved(cluster, 0, sine), curvature, variance)
-        whole = self._shares(*self._resolved(cluster, 0, math.inf), curvature, variance)
-        return tuple(sorted(self._named(shares, whole, range(len(place)))))
+        (directions, noise), (computed, unresolved), curvature, _clusters = reading
+        variance = self._border_variance(border.null_directions(math.inf, self._lift_rest)[0])
+        shares = self._shares(directions, noise, curvature, variance)
+        whole = self._shares(computed, unresolved, curvature, variance)
+        return tuple(sorted(self._named(shares, whole, range(len(curvature)))))
 
-    def _border_variance(self, null: NDArray) -> NDArray:
-        """Each border coefficient's variance over the whole spectrum ``(q,)``.
+    def _border_variance(self, null: NDArray) -> tuple[NDArray, NDArray]:
+        """Each border coefficient's variance over the whole spectrum ``(q,)``, with its scale (``whole_variance``).
 
-        The factor's own ``diag(H^-1)`` sums every retained direction; the truncated
-        directions ``null`` ``(n_x, t)`` are in no inverse, and each joins at the cut,
-        which its curvature is at most.
+        The factor's own ``diag(H^-1)`` sums every retained direction.
         """
         first = 1 + self._carried
         tau = self._border.certificate.tau
-        return np.diag(self._Bx)[first:] + np.sum(null[first:] ** 2, axis=1) / tau
+        return whole_variance(np.diag(self._Bx)[first:], null[first:], tau)
 
     def _shares(
-        self, x: NDArray, noise: NDArray, curvature: NDArray, border_variance: NDArray
+        self,
+        x: NDArray,
+        noise: NDArray,
+        curvature: NDArray,
+        border_variance: tuple[NDArray, NDArray],
     ) -> tuple[NDArray, NDArray]:
         """Each direction's share of each coefficient's variance: levels ``(K, k, d)``, border ``(q, d)``.
 
         ``x`` ``(n_x, d)`` holds unit scaled directions of curvature ``curvature``, entries known
         to ``noise`` (an entry within it is no part of its direction); a direction adds
-        ``entry^2 / curvature`` to a coefficient's variance. A border share is over the whole
-        variance (``_border_variance``): Belsley, Kuh & Welsch's (1980) variance-decomposition
-        proportion on the Jacobi-scaled border, so no column's units move it. A level's share is
+        ``entry^2 / curvature`` to a coefficient's variance. A border share is
+        ``variance_shares``, over the whole variance (``_border_variance``). A level's share is
         over itself plus ``Psi``, the level's variance given the border: a near-weightless level
         inherits a far larger variance from kept border directions, which would hide the weak
         one. A level's entry is read above the shared ``-d / K`` shift (the per-coordinate median
@@ -2116,115 +2117,28 @@ class SumToZeroTreeFactor:
         beta = np.where(np.abs(beta) > beta_noise, beta, 0.0)
         excess = np.abs(beta - np.median(beta, axis=0))
         level = np.where(excess > beta_noise + np.max(beta_noise, axis=0), excess, 0.0) ** 2
-        border = np.where(np.abs(x[first:]) > noise[first:], x[first:], 0.0) ** 2
         given = np.maximum(np.diagonal(self._Psi[:K], axis1=1, axis2=2), 0.0)[:, :, None]
         with np.errstate(divide="ignore", invalid="ignore"):
             return (
                 np.nan_to_num(level / (level + curvature * given)),
-                np.nan_to_num(border / curvature / border_variance[:, None]),
+                variance_shares(x[first:], noise[first:], curvature, border_variance),
             )
 
     def _named(self, shares, whole, columns) -> set[int]:
-        """The coefficients each direction in ``columns`` names, from its ``_shares``.
-
-        A direction names a coefficient when it carries at least half its variance,
-        the convention Belsley, Kuh & Welsch give for a coefficient involved in a
-        near-dependency, and at least its largest share: read on its resolved
-        entries, or on its computed ones (``whole``) when the resolution leaves
-        none, so every direction names its strongest coefficient.
-        """
+        """The coefficients each direction in ``columns`` names (``named_by_share``), from its ``_shares``."""
         K = self.n_levels
         named: set[int] = set()
         for index in columns:
-            level, side = shares[0][:, :, index], shares[1][:, index]
-            if not max(np.max(level), np.max(side, initial=0.0)) > 0.0:
-                level, side = whole[0][:, :, index], whole[1][:, index]
-            bar = min(0.5, float(max(np.max(level), np.max(side, initial=0.0))))
-            if not bar > 0.0:
-                continue
-            chosen = level >= bar
+            level, side = named_by_share(
+                (shares[0][:, :, index], shares[1][:, index]),
+                (whole[0][:, :, index], whole[1][:, index]),
+            )
             # the last level is minus the sum of the public ones: naming it names
             # that coordinate of every level
-            public = chosen[: K - 1] | chosen[K - 1]
+            public = level[: K - 1] | level[K - 1]
             named.update(int(c) for c in self.structured_indices[public])
-            named.update(int(c) for c in self.small_indices[1:][side >= bar])
+            named.update(int(c) for c in self.small_indices[1:][side])
         return named
-
-    def _cluster_sine(self, Qs: NDArray, basis: NDArray, below: float, above: float) -> float:
-        """Davis-Kahan's bound on the angle of the computed cluster ``basis`` of ``Q_s``.
-
-        With ``||dQ_s||_2 <= u_s`` the residual-form theorem (Davis & Kahan 1970;
-        Stewart & Sun 1990, Theorem V.3.6) gives ``sin <= (||R|| + u_s) / delta``,
-        ``delta`` the cluster's separation from the nearest eigenvalues outside it,
-        ``below`` and ``above``, less ``u_s`` (Weyl); ``inf`` without a separation.
-        """
-        u_s = self._border.certificate.u_s
-        product = Qs @ basis
-        rayleigh = basis.T @ product
-        rayleigh = 0.5 * (rayleigh + rayleigh.T)
-        residual = float(np.linalg.norm(product - basis @ rayleigh, 2))
-        ritz = np.linalg.eigvalsh(rayleigh)
-        separation = min(float(ritz[0]) - u_s - below, above - u_s - float(ritz[-1]))
-        return (residual + u_s) / separation if separation > 0.0 else math.inf
-
-    def _null_sine(self) -> float:
-        """The resolution ``sin`` of the border's truncated basis ``Z`` (``_cluster_sine``).
-
-        ``Z`` of the scaled matrix ``Q_s`` is resolved by its separation from the
-        retained spectrum; exact nulls alone are known exactly (``0``).
-        """
-        border = self._border
-        source = border.source
-        if source is None:
-            return 0.0
-        scaled = source.null_scaled
-        exact = border.certificate.exact_null
-        live = np.asarray(source.live, dtype=np.intp)
-        trailing = scaled.shape[1] - exact
-        if not trailing:
-            return 0.0
-        Qs = border.scaled_matrix[np.ix_(live, live)]
-        spectrum = np.linalg.eigvalsh(0.5 * (Qs + Qs.T))
-        # (no retained spectrum: nothing is resolved, and every entry counts, as a rank decision)
-        above = float(spectrum[trailing]) if trailing < len(live) else -math.inf
-        basis = scaled[np.ix_(live, np.arange(exact, exact + trailing))]
-        return self._cluster_sine(Qs, basis, -math.inf, above)
-
-    def _null_directions(self, sine: float) -> tuple[NDArray, NDArray]:
-        """The border null directions over ``x`` ``(n_x, t)`` known to ``sine`` (``_resolved``).
-
-        Exact nulls are unit columns, known exactly.
-        """
-        border = self._border
-        if border.source is None:
-            lifted = self._lift_rest(border.null)
-            return lifted, np.zeros_like(lifted)
-        return self._resolved(border.source.null_scaled, border.certificate.exact_null, sine)
-
-    def _resolved(self, scaled: NDArray, first: int, sine: float) -> tuple[NDArray, NDArray]:
-        """Scaled deflated directions over ``x``, and each entry's resolution.
-
-        ``E`` maps scaled deflated coordinates to ``x``. Columns from ``first`` on are
-        known to ``sine``, so each entry to ``sqrt(2) sin ||E_j||`` (Yu, Wang & Samworth
-        2015, Theorem 2): entries within it are zeroed, and without a resolution below
-        one the directions are returned whole.
-        """
-        source = self._border.source
-        width = len(source.scale)
-        E = np.zeros((self._border.null.shape[0], width))
-        E[source.M, np.arange(width)] = source.scale
-        if source.deflation is not None:
-            N, _references = source.deflation
-            E += N @ (-(source.G.T * source.scale[None, :]))
-        E_x = self._lift_rest(E)
-        scaled = np.array(scaled, dtype=np.float64, copy=True)
-        resolution = math.sqrt(2.0) * sine
-        noise = np.zeros((self._n_x, scaled.shape[1]))
-        if first < scaled.shape[1] and resolution < 1.0:
-            block = scaled[:, first:]
-            block[np.abs(block) <= resolution] = 0.0
-            noise[:, first:] = (resolution * np.linalg.norm(E_x, axis=1))[:, None]
-        return E_x @ scaled, noise
 
     def _lift_rest(self, values: NDArray) -> NDArray:
         """Rest-coordinate vectors ``(m, r)`` as ``x = [alpha | carried | border]`` ``(n_x, r)``."""
