@@ -68,18 +68,20 @@ from scipy import special
 from superglm.distributional.kernels._severity_primitives import (
     gdev,
     gnorm,
+    logratio,
     polygamma_0123,
     psires_0123,
 )
 
 # Digest of the primitives above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "1b2c811fe9c0609eb9e42cd4b034a7df3ed410c3c142085d8c6fcb0740a48c24"
+_CALLEE_DIGEST = "5cd32f3a51cbb0fe894696d9a384e1aca3c041a93662447b007fb3ca53b4a778"
 
 MAX_ORDER = 4
 MAX_TERMS = 100_000
 
 _U = 2.0**-53
+_MIN_NORMAL = 2.0**-1022
 _LOG_HALF = -math.log(2.0)
 _FACTORIAL = (1.0, 1.0, 2.0, 6.0, 24.0)
 # From here log D takes the Stirling forms of the primitives gnorm and psires.
@@ -680,6 +682,34 @@ def log_gamma_tail_scaled_into(a, x, upper, order, out, w):
     """
     if not log_gamma_tail_jet_into(a, x, upper, order, np.bool_(False), out, w):
         return False
+    _scale_jet(out, order)
+    return True
+
+
+@njit(cache=True)
+def _scale_jet(out, order):
+    """The jet's coefficients times ``i! j!``: the scaled partials."""
     for r in range((order + 1) * (order + 2) // 2):
         out[r] *= _FACTORIAL[_A_DEG[r]] * _FACTORIAL[_X_DEG[r]]
+
+
+@njit(cache=True, error_model="numpy")
+def log_gamma_tail_ratio_scaled_into(a, y, m, upper, order, out, w):
+    """:func:`log_gamma_tail_scaled_into` at the point ``x = a (y/m)``, formed here.
+
+    Below the smallest normal float64 the quotient ``y/m``, or ``x``, keeps too
+    few bits or is 0.  There the point stays ``log x = log a + log(y/m)`` and the
+    jet is the series' leading term (:func:`log_gamma_tail_small_x_jet_into`),
+    whose remainder is at most ``x`` in every coefficient, below the smallest
+    normal float64 itself (Gil, Segura and Temme 2012, eq. 2.20).  The quotient
+    follows the generated kernels' NumPy error model: ``m = 0`` gives ``x = inf``.
+    """
+    ratio = y / m
+    x = a * ratio
+    if not (y > 0.0 and (ratio < _MIN_NORMAL or x < _MIN_NORMAL)):
+        return log_gamma_tail_scaled_into(a, x, upper, order, out, w)
+    log_x = math.log(a) + logratio(y, m)
+    if not log_gamma_tail_small_x_jet_into(a, log_x, upper, order, np.bool_(False), out, w):
+        return False
+    _scale_jet(out, order)
     return True

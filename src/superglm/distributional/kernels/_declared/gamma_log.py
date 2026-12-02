@@ -21,7 +21,7 @@ from numba import njit
 
 from superglm.distributional.kernels._severity_primitives import gdev, gnorm, logratio, sres_0123
 from superglm.distributional.kernels._gg_uniform_tail import gg_uniform_log_tail_with_scratch
-from superglm.distributional.kernels._incomplete_gamma import log_gamma_tail_scaled_into
+from superglm.distributional.kernels._incomplete_gamma import log_gamma_tail_ratio_scaled_into
 
 PARAMETERS = ('mean', 'cv')
 DATA = ('weight',)
@@ -29,7 +29,7 @@ COORDINATES = 'log'
 LAWS = ('density', 'logsf', 'logcdf', 'logsf_uniform', 'logcdf_uniform')
 MAX_ORDER = 4
 PRIMITIVES_DIGEST = "1552c0bc633fbef0125de686969af008e7e5a9adc32e1446b8ed23cccbb36d2f"
-ENGINES_DIGEST = "7c18b487b3adc9e8c37a2f9883388117ead12cd1188f5beedf8140e8b6a7313a"
+ENGINES_DIGEST = "a9f9795fd996983fc0951c92308865c97f4dce5f45af65efdfb92d6f8ae6585c"
 
 @njit(cache=True, nogil=True, error_model='numpy')
 def density(Y, P0, P1, D0, M, order, J0, J1, J2, J3, J4):
@@ -80,7 +80,7 @@ def logsf(Y, P0, P1, D0, order, J0, J1, J2, J3, J4):
         p1 = P1[i]
         d0 = D0[i]
         t0 = (d0/exp(2.0*p1))
-        log_gamma_tail_scaled_into(t0, t0*(y/exp(p0)), np.bool_(True), order, out0, work)
+        log_gamma_tail_ratio_scaled_into(t0, y, exp(p0), np.bool_(True), order, out0, work)
         c0_0 = out0[0]
         J0[i] = c0_0
         if order >= 1:
@@ -153,7 +153,7 @@ def logcdf(Y, P0, P1, D0, order, J0, J1, J2, J3, J4):
         p1 = P1[i]
         d0 = D0[i]
         t0 = (d0/exp(2.0*p1))
-        log_gamma_tail_scaled_into(t0, t0*(y/exp(p0)), np.bool_(False), order, out0, work)
+        log_gamma_tail_ratio_scaled_into(t0, y, exp(p0), np.bool_(False), order, out0, work)
         c0_0 = out0[0]
         J0[i] = c0_0
         if order >= 1:

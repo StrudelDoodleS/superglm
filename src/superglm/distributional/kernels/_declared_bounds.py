@@ -66,6 +66,7 @@ from superglm.distributional.kernels.generalized_gamma import (
 
 _HALF_LOG_TWO_PI = 0.5 * np.log(2.0 * np.pi)
 _LOG_TWO = np.log(2.0)
+_TINY = np.finfo(np.float64).tiny
 
 UNIFORM_SHAPE = 1e4
 _MAX_SHARED_WINDOWS = 16
@@ -422,7 +423,9 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
     Above :data:`LARGE_GAMMA_SHAPE` the law is read as the generalised gamma it
     is, ``log(Y/mean) = Q W`` with ``sigma = Q = cv/sqrt(weight)``, from that
     law's log tail.  Where ``mean cv^2`` overflows, ``y`` and ``mean`` are both
-    scaled by ``2^-e`` (:func:`_scale_exponent`).
+    scaled by ``2^-e`` (:func:`_scale_exponent`).  A point ``weight y/(mean cv^2)``
+    below the smallest normal float64 keeps too few bits, or is 0; those rows read the
+    generated lower tail, which keeps the point's log.
     """
     mean, cv = parameters[:, 0], parameters[:, 1]
     cv2 = cv * cv
@@ -436,6 +439,12 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
         scaled_mean = np.ldexp(mean[rest], -exponent) * cv2[rest]
         x = weight[rest] * np.ldexp(y[rest], -exponent) / scaled_mean
     out[rest] = special.gammainc(shape[rest], x)
+    subnormal = np.flatnonzero(rest)[x < _TINY]
+    if len(subnormal):
+        jets, _ = law_jets(
+            gamma, "logcdf", 0, y[subnormal], parameters[subnormal], (weight[subnormal],)
+        )
+        out[subnormal] = np.exp(jets[0])
     q = cv[large] / np.sqrt(weight[large])
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         out[large] = log_tail_cdf(np.log1p((y[large] - mean[large]) / mean[large]) / q, q)

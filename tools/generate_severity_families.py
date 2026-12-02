@@ -272,6 +272,9 @@ class Engine:
     ``v`` whose every derivative is ``v`` times a factor, the chain rule then
     cancels ``v^q`` symbolically, and a kernel never forms ``v^-q`` (which
     overflows for small ``v``) or the powers of the parameters inside ``v``.
+    A ``ratio_point`` engine reads ``v = u ratio(y, m)`` as the arguments
+    ``(u, y, m)`` and forms ``v`` itself, so it can keep ``log v`` where the
+    quotient leaves the normal range.
     """
 
     name: str
@@ -279,6 +282,7 @@ class Engine:
     reference: Callable | None = None
     work: str | None = None
     scaled: bool = False
+    ratio_point: bool = False
 
     def __call__(self, u, v, *, upper: bool):
         return engine_partial(self, upper, 0, 0)(u, v)
@@ -351,13 +355,15 @@ def _mp_log_gamma_tail(a, x, upper):
 
 
 # Scaled: the gamma's x = shape y/mean has x-derivatives x/mean, x/cv, ..., so the
-# kernels' mean derivatives carry 1/mean^k alone, never y/mean^(k+1).
+# kernels' mean derivatives carry 1/mean^k alone, never y/mean^(k+1).  The engine forms
+# x from (shape, y, mean): where y/mean or x is subnormal it keeps log x.
 GAMMA_TAIL = Engine(
-    "log_gamma_tail_scaled_into",
+    "log_gamma_tail_ratio_scaled_into",
     "superglm.distributional.kernels._incomplete_gamma",
     reference=_mp_log_gamma_tail,
     work="WORK_SIZE",
     scaled=True,
+    ratio_point=True,
 )
 
 
@@ -750,9 +756,21 @@ def _calls(expressions: list[sp.Expr]):
                 key = (callee, None, (argument,))
                 groups.setdefault(key, {})[atom] = int(n)
             elif hasattr(type(atom), "engine"):
-                key = (type(atom).engine, type(atom).upper, atom.args)
+                engine = type(atom).engine
+                key = (engine, type(atom).upper, _engine_arguments(engine, atom.args))
                 groups.setdefault(key, {})[atom] = _engine_index(*type(atom).orders)
     return groups
+
+
+def _engine_arguments(engine: Engine, args: tuple) -> tuple:
+    """An engine atom's printed arguments: ``(u, v)``, or ``(u, y, m)`` for a ratio point."""
+    if not engine.ratio_point:
+        return args
+    u, v = args
+    quotient = v / u
+    if not isinstance(quotient, ratio):
+        raise ValueError(f"{engine.name} reads v = u ratio(y, m), not {v}")
+    return (u, *quotient.args)
 
 
 _RESIDUAL, _PIECE = sp.Symbol("z"), sp.Symbol("piece")
