@@ -36,6 +36,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+import scipy.spatial  # noqa: F401  (scipy.stats enters scipy.spatial; see tests/test_import_compat.py)
 from numpy.typing import NDArray
 from scipy import stats
 

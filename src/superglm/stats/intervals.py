@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import scipy.spatial  # noqa: F401  (scipy.stats enters scipy.spatial; see tests/test_import_compat.py)
 from numpy.typing import ArrayLike, NDArray
 from scipy import stats
 
