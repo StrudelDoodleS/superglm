@@ -234,6 +234,17 @@ def one_hot_columns(dm: DesignMatrix) -> NDArray:
     return mask
 
 
+def one_hot_blocks(dm: DesignMatrix) -> tuple[tuple[int, CategoricalGroupMatrix], ...]:
+    """``(first column, matrix)`` for each one-hot block (``CategoricalGroupMatrix``, random effects included)."""
+    found = []
+    offset = 0
+    for matrix in dm.group_matrices:
+        if isinstance(matrix, CategoricalGroupMatrix):
+            found.append((offset, matrix))
+        offset += matrix.shape[1]
+    return tuple(found)
+
+
 @njit(cache=True)
 def _factor_smooth_level_sums(
     data, indices, indptr, basis, bin_idx, codes, natural_map, centre, rows
@@ -1504,13 +1515,7 @@ def row_sets(dm: DesignMatrix) -> RowSets:
     weight, response, coefficient or penalty, and no fit changes a code.  A
     held entry is reused only for the same block objects at the same columns.
     """
-    found = []
-    offset = 0
-    for matrix in dm.group_matrices:
-        if isinstance(matrix, CategoricalGroupMatrix):
-            found.append((offset, matrix))
-        offset += matrix.shape[1]
-    blocks = tuple(found)
+    blocks = one_hot_blocks(dm)
     cache = getattr(dm, "_structured_layout_cache", None)
     held = cache.get(_ROW_SETS_KEY) if isinstance(cache, dict) else None
     if (

@@ -249,9 +249,9 @@ _REML_REASON_TEXT = {
     "line_search_failed": "no smoothing step improved the REML score",
     "line_search_stalled": "no smoothing step improved the REML score",
     "mean_space_boundary": (
-        "the penalized maximum held fitted means on the boundary of the family's mean "
-        "space at the smoothing parameters the search tried (up to the upper bound), and "
-        "the REML score is not defined there"
+        "the coefficient fit ended with fitted means at or near the boundary of the "
+        "family's mean space at the smoothing parameters the search tried (up to the upper "
+        "bound), and the REML score is not defined there"
     ),
 }
 
@@ -351,7 +351,8 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
     boundary = refit_reason == "mean_space_boundary"
     # A boundary verdict the returned coefficients stopped short of names where
     # the maximum is, not where the coefficients are.
-    short_of_wall = boundary and _boundary_short_of_wall(getattr(reml_result, "pirls_result", None))
+    refit_result = getattr(reml_result, "pirls_result", None)
+    short_of_wall = boundary and _boundary_short_of_wall(refit_result)
     restorations = int(getattr(reml_result, "mean_space_restorations", 0) or 0)
     if short_of_wall:
         refit = (
@@ -360,11 +361,28 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             "where its maximum lies, before its coefficients converged "
             f"(termination_reason={refit_reason!r})"
         )
-    elif boundary:
+    elif boundary and getattr(refit_result, "mean_space_boundary_unresolved", False):
         refit = (
             "the final coefficient fit at the selected smoothing parameters stopped on the "
             "boundary of the family's mean space (a binomial fitted probability of 0 or 1) "
             f"before its coefficients converged (termination_reason={refit_reason!r})"
+        )
+    elif boundary and getattr(refit_result, "mean_space_wall_verdict", False):
+        refit = (
+            "the final coefficient fit at the selected smoothing parameters stopped with "
+            "fitted probabilities within 1e-7 of 1, the band in which it caps them, before its "
+            "coefficients converged; reading the model's own likelihood without the cap, it "
+            "established that the maximum lies inside that band or on the boundary of the "
+            "family's mean space (a probability of exactly 1), but not which "
+            f"(termination_reason={refit_reason!r})"
+        )
+    elif boundary:
+        refit = (
+            "the final coefficient fit at the selected smoothing parameters stopped with "
+            "fitted probabilities within 1e-7 of 0 or 1, the band in which it caps them, "
+            "before its coefficients converged, without establishing whether the maximum is "
+            "on the boundary of the family's mean space (a probability of exactly 0 or 1) or "
+            f"inside the band (termination_reason={refit_reason!r})"
         )
     if reason in _REML_CONVERGED_REASONS:
         message = (
@@ -378,8 +396,8 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
         evidence = getattr(reml_result, "stop_evidence", None) or {}
         if reason == "mean_space_boundary" and evidence.get("returned_after_restoration"):
             why = (
-                "the penalized maximum held fitted means on the boundary of the family's mean "
-                "space again, after the search had raised the penalties off that boundary"
+                "the coefficient fit ended with fitted means at or near the boundary of the "
+                "family's mean space again, after the search had raised the penalties off it"
             )
             if evidence.get("restoration_repeated_rows"):
                 why += ", on rows it held there before"
@@ -404,8 +422,8 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
     if restorations and not boundary:
         message += (
             f" At {restorations} smoothing parameter{'s' if restorations != 1 else ''} the "
-            "search tried, the penalized maximum held fitted means on the boundary of the "
-            "family's mean space (a fitted probability of 1 under the binomial log link); "
+            "search tried, the coefficient fit ended with fitted means at or near the "
+            "boundary of the family's mean space (a fitted probability of 1 under the binomial log link); "
             "the search raised the penalties there until the maximum was interior, and "
             "selects only among smoothing parameters that have one."
         )
@@ -961,6 +979,14 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
     reason = getattr(fit_result, "termination_reason", None)
     if reason == "coefficients_revised":
         return None
+    if reason == "constraint_infeasible":
+        return (
+            "The coefficients the fit returns break a shape constraint: it stopped before "
+            "it could restore it, so the fit is reported as not converged and its "
+            "coefficients, predictions and standard errors may be inaccurate "
+            "(termination_reason='constraint_infeasible'). Check the responses, weights "
+            "and offsets for extreme values, or simplify the constrained terms."
+        )
     if reason == "constraint_kkt_incomplete":
         return (
             "The coefficient fit satisfies every shape constraint. Because the retained state "
@@ -983,7 +1009,9 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
             "responses are all 1 can also be merged. A larger max_iter (max_pirls_iter under "
             "fit_reml) carries the fit on to the boundary."
         )
-    if reason == "mean_space_boundary":
+    if reason == "mean_space_boundary" and getattr(
+        fit_result, "mean_space_boundary_unresolved", False
+    ):
         return (
             f"The fit holds {fit_result.mean_space_boundary_rows} row(s) at a fitted "
             "probability of 0 or 1, the boundary of the model's parameter space. Its maximum "
@@ -991,6 +1019,31 @@ def coefficient_nonconvergence_message(fit_result: Any) -> str | None:
             "converged and its standard errors there are not reliable. A logit link keeps "
             "every probability inside (0, 1); a categorical level whose responses are all 0 "
             "or all 1 can also be merged. See model.diagnostics()['_model'] for affected rows."
+        )
+    if reason == "mean_space_boundary":
+        # rows held in clip_mu's band: a certified verdict on the likelihood
+        # without the cap places the maximum in the band or on the boundary,
+        # and without one the fit has not placed it
+        rows = fit_result.mean_space_boundary_rows
+        if getattr(fit_result, "mean_space_wall_verdict", False):
+            where = (
+                f"The fit stopped with {rows} row(s) at a fitted probability within 1e-7 of 1, "
+                "the band in which it caps probabilities. Reading the model's own likelihood "
+                "without the cap, it established that the maximum lies inside that band or on "
+                "the boundary (a probability of exactly 1), but not which."
+            )
+        else:
+            where = (
+                f"The fit stopped with {rows} row(s) at a fitted probability within 1e-7 of 0 "
+                "or 1, the band in which it caps probabilities, without establishing whether "
+                "the maximum for these rows is on the boundary (a probability of exactly 0 or "
+                "1) or inside the band."
+            )
+        return where + (
+            " The fit is reported as not converged and its standard errors there are not "
+            "reliable. A logit link keeps every probability inside (0, 1); a categorical "
+            "level whose responses are all 0 or all 1 can also be merged. See "
+            "model.diagnostics()['_model'] for affected rows."
         )
     if reason == "clip_held":
         return _clip_held_message(fit_result)

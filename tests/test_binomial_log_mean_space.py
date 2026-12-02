@@ -38,7 +38,14 @@ from superglm import (
 from superglm._family_link import pair_of
 from superglm.diagnostics.separation import SeparationWarning
 from superglm.distributions import Binomial, Gamma, Poisson
-from superglm.links import CauchitLink, CloglogLink, LogitLink, LogLink, ProbitLink
+from superglm.links import (
+    _BINOMIAL_CLIP_MU_EPS,
+    CauchitLink,
+    CloglogLink,
+    LogitLink,
+    LogLink,
+    ProbitLink,
+)
 from superglm.model.input_validation import FractionalFrequencyWeightWarning
 from superglm.reml.identified import WeakIdentificationWarning
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
@@ -296,7 +303,10 @@ def test_reml_returns_a_maximum_on_the_boundary_and_says_why(discrete: bool) -> 
         model.fit_reml(X, y)
     messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
     assert len(messages) == 1
-    assert "because the penalized maximum held fitted means on the boundary" in messages[0]
+    assert (
+        "because the coefficient fit ended with fitted means at or near the boundary"
+        in (messages[0])
+    )
     assert "score is not defined there" in messages[0]
     assert any(
         "region[C]" in str(w.message) for w in caught if w.category is WeakIdentificationWarning
@@ -2186,16 +2196,19 @@ def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -
     ``max_pirls_iter=6`` returned a largest log prediction of -4.8e-6, the
     cap at about -1e-7). The warning said the fit stopped on the boundary;
     it now says it stopped short of it and that a larger ``max_pirls_iter``
-    carries it there. A refit that holds rows on the boundary keeps its
-    statement. The verdicts are forced on the result the warning reads.
+    carries it there. A refit that holds rows in the band ``clip_mu`` caps
+    probabilities in names that band, and says whether the likelihood read
+    without the cap placed the maximum in it or on the boundary. The verdicts
+    are forced on the result the warning reads.
 
     Mutation: reading every boundary verdict as one the coefficients hold.
     """
     from superglm.diagnostics.convergence import reml_nonconvergence_message
 
-    def message(unresolved: bool) -> str:
+    def message(unresolved: bool, verdict: bool = False) -> str:
         refit = SimpleNamespace(
             mean_space_boundary_unresolved=unresolved,
+            mean_space_wall_verdict=verdict,
             truncated_directions=(),
             mean_space_boundary_rows=0 if unresolved else 1,
         )
@@ -2213,10 +2226,14 @@ def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -
     short = message(True)
     assert "stopped short of the boundary" in short
     assert "larger max_pirls_iter" in short
-    assert "stopped on the boundary" not in short
+    assert "within 1e-7 of 0 or 1" not in short
     held = message(False)
-    assert "stopped on the boundary" in held
+    assert "within 1e-7 of 0 or 1" in held
+    assert "without establishing whether the maximum" in held
     assert "stopped short" not in held
+    found = message(False, verdict=True)
+    assert "established that the maximum lies inside that band or on the boundary" in found
+    assert "stopped short" not in found
 
 
 def _offset_fit(offset: float, *, plain: bool, direct_solve: str) -> SuperGLM:
@@ -2955,6 +2972,204 @@ def test_a_weight_ratio_never_certifies_a_level_away_from_its_maximum(
             assert not converged or error <= _TWO_LEVEL_BOUND, case
             if not light_base or ratio <= 1e8 or direct_solve == "qr":
                 assert converged, case
+
+
+def _light_level_fit(weights: np.ndarray, offset: np.ndarray, base: str) -> SuperGLM:
+    """One Categorical, each level one event and one non-event: every level's maximum is ``p = 1/2``."""
+    levels = [name for name in "abc"[: len(weights) // 2] for _ in range(2)]
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        features={"g": Categorical(base=base)},
+    )
+    model.fit(
+        pd.DataFrame({"g": levels}),
+        np.tile([0.0, 1.0], len(levels) // 2),
+        offset=offset,
+        sample_weight=weights,
+        record_diagnostics=True,
+    )
+    return model
+
+
+def _level_errors(model: SuperGLM, offset: np.ndarray) -> np.ndarray:
+    """Each level's ``|eta - log(1/2)|``."""
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept + offset
+    return np.abs(eta[::2] - math.log(0.5))
+
+
+def _level_stop_bound(tol: float) -> float:
+    """How far a level of these fixtures can sit from ``log(1/2)`` when the deviance stop passes on its rows.
+
+    The stop is held on each level's own rows (``_mean_space._change_stop_misses_a_set``):
+    the decrease a Fisher step along the level predicts, ``g^2 / F``, within ``tol``
+    of its deviance and response mass.  A level ``delta`` from ``log(1/2)`` has
+    score ``g = w (1 - p / (1 - p)) ~ -2 w delta``, Fisher information ``F = 2 w p /
+    (1 - p) ~ 2 w``, deviance ``4 w log 2`` and response mass ``w``, so ``2 w
+    delta^2 <= tol w (4 log 2 + 1)``; doubled for the curvature's change on the way.
+    The weight cancels: the bound is the same for a light level as for a heavy one.
+    """
+    return 2.0 * math.sqrt(tol * (4.0 * math.log(2.0) + 1.0) / 2.0)
+
+
+@pytest.mark.parametrize("base", ["b", "a"])
+@pytest.mark.parametrize("weight", [1e-310, 1e-300, 1e-100, 1e-8, 1e-6, 3e-6, 1e-2, 1.0])
+def test_a_light_level_is_never_published_converged_away_from_its_maximum(
+    weight: float, base: str
+) -> None:
+    """#431: level a at weight ``w`` and offset -15 beside level b at weight 1 and offset 0.
+
+    The start is inside the mean space and above the clip, so nothing sent the
+    stop to the certificate, and the deviance stop ``|dD| < tol (|D| + m)``
+    reads a level only through its share of the deviance.  Master published
+    level a converged at ``p = 0.0398`` for ``w`` up to 1e-7, ``0.715`` at 1e-6
+    and ``0.529`` at 3e-6.  The stop now holds on each level's own rows, and a
+    level it leaves short goes to the true-score certificate.  Level a with its
+    own column reaches its maximum at every normal weight.  As the reference
+    level it is reached down to 1e-8; below that the direction moving it alone
+    is past the gram route's resolution beside level b, and the fit says it did
+    not converge.  At ``w`` of 1e-2 and 1 the deviance stop reads both levels,
+    and it still decides the fit, as on master.
+    """
+    weights = np.array([weight, weight, 1.0, 1.0])
+    offset = np.array([-15.0, -15.0, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = _light_level_fit(weights, offset, base)
+    errors = _level_errors(model, offset)
+    case = (weight, base, model.result.termination_reason, errors)
+    if model.result.converged:
+        assert np.max(errors) <= _level_stop_bound(model._tol), case
+    if base == "b" or weight >= 1e-8:
+        assert model.result.converged, case
+    if weight >= 1e-2:
+        assert model.result.iteration_log[-1].convergence_criterion == "deviance", case
+
+
+@pytest.mark.parametrize("base", ["b", "a"])
+@pytest.mark.parametrize(("weight", "light_offset"), [(1e-317, -15.0), (2.0**-1074, -0.2)])
+def test_a_subnormal_level_is_published_not_converged_and_says_so(
+    weight: float, light_offset: float, base: str
+) -> None:
+    """#431: level a at a subnormal weight beside level b at weight 1.
+
+    At 1e-317 and offset -15 level a starts at ``p = 0.5 e^-15 = 1.5e-7``, where
+    its Fisher information ``w p / (1 - p)`` underflows to zero, so no step
+    moves it; master published that start as converged.  At ``2^-1074`` and
+    offset -0.2 (Sol's #822 review) its event and non-event scores round to
+    equal and opposite subnormals, so its score summed to zero and the per-level
+    stop passed at ``p = 0.409``, the maximum being 1/2.  A level of subnormal
+    response mass is now unresolved: the certificate refuses every stop, the
+    refusals stall, and the fit is returned not converged with a warning naming
+    the stop.  Mutation (``2^-1074``): reading such a level's score as resolved.
+    """
+    weights = np.array([weight, weight, 1.0, 1.0])
+    offset = np.array([light_offset, light_offset, 0.0, 0.0])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _light_level_fit(weights, offset, base)
+    assert not model.result.converged
+    assert model.result.termination_reason == "score_stagnated"
+    assert any(
+        issubclass(record.category, ConvergenceWarning)
+        and "termination_reason='score_stagnated'" in str(record.message)
+        for record in caught
+    )
+
+
+def test_an_event_near_one_never_hides_its_level_from_the_per_level_stop() -> None:
+    """Sol's #822 review: level a holds an event at ``2 q`` and a non-event at ``1.2 q``.
+
+    The offsets ``log 2`` and ``log 1.2`` (less 2e-7) put level a's maximum at
+    ``q = 5/12``: probabilities 5/6 and 1/2.  The fit starts at 0.9999997 and
+    0.6, where the event row's Fisher weight ``w mu / (1 - mu)``, about 3.3e6,
+    filled the denominator of the level's predicted decrease though that row's
+    log-likelihood ``w eta`` is linear: the per-level stop passed with the
+    level's score at -0.5, and the fit was published converged after one
+    iteration at the start.  The stop now also holds the level's deviance
+    gradient within ``tol^(1/3)`` of its deviance and response mass (Gill,
+    Murray & Wright's gradient test), which no curvature can shrink, so the
+    level goes to the certificate and reaches its maximum, within that test's
+    own bound: ``2 |g| <= tol^(1/3) (D + m)`` with ``|g| ~ H delta``, ``H = 2``
+    (the non-event at 1/2), ``D = 2 log 1.2 + 2 log 2`` and ``m = 1``, doubled
+    for the curvature's change on the way.
+
+    Mutation: the per-level stop without its gradient test.
+    """
+    offset = np.array([math.log(2.0) - 2e-7, math.log(1.2) - 2e-7, 0.0, 0.0])
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        features={"g": Categorical(base="b")},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(pd.DataFrame({"g": list("aabb")}), np.array([1.0, 0.0, 0.0, 1.0]), offset=offset)
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept + offset
+    errors = np.abs(eta[:2] - np.log([5.0 / 6.0, 0.5]))
+    scale = 2.0 * math.log(1.2) + 2.0 * math.log(2.0) + 1.0
+    bound = 2.0 * model._tol ** (1.0 / 3.0) * scale / (2.0 * 2.0)
+    assert model.result.converged
+    assert float(np.max(errors)) <= bound, (errors, np.exp(eta))
+
+
+@pytest.mark.parametrize("offset", [-30.0, -40.0])
+def test_a_rejected_first_step_is_published_not_converged_and_says_so(offset: float) -> None:
+    """#431: level a at offset -30 or -40 beside level b at offset 0, every weight 1.
+
+    Every halving of the first Fisher step leaves the mean space, so the fit
+    ends ``step_rejected``, not converged.  A plain ``fit()`` then logged a
+    line and raised no warning; it now warns with the stop named, as it does
+    for ``score_stagnated``.
+    """
+    weights = np.ones(4)
+    offsets = np.array([offset, offset, 0.0, 0.0])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _light_level_fit(weights, offsets, "b")
+    assert not model.result.converged
+    assert model.result.termination_reason == "step_rejected"
+    assert any(
+        issubclass(record.category, ConvergenceWarning)
+        and "termination_reason='step_rejected'" in str(record.message)
+        for record in caught
+    )
+
+
+@pytest.mark.parametrize("weight", [1e-317, 1e-310, 1e-300])
+def test_three_levels_beside_a_subnormal_level_publish_and_never_a_wrong_maximum(
+    weight: float,
+) -> None:
+    """#431: level a at offset -2 and a subnormal or tiny weight beside levels b and c at weight 1.
+
+    Master raised "fit candidate scalar results must be finite" at 1e-317 and
+    1e-310: the effective degrees of freedom ``diag((D + S)^+ D)`` overflowed,
+    and its refactorisation scaled every coordinate by one power of two, which
+    cannot bring level a's subnormal curvature to unit scale beside level b's.
+    At 1e-300 it published ``p_a = 0.334`` as converged after one step.  Each
+    coordinate now takes its own power of two.  Unpenalized, ``D = H``, so the
+    total is the rank, 3 (the intercept and two slopes), within a few
+    roundings per coordinate of the equilibrated pseudo-inverse.  Level a is at
+    its maximum whenever the fit says converged; at 1e-317 its score cannot be
+    resolved and the fit is not converged.
+    """
+    weights = np.array([weight, weight, 1.0, 1.0, 1.0, 1.0])
+    offset = np.array([-2.0, -2.0, 0.0, 0.0, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            model = _light_level_fit(weights, offset, "b")
+        except RuntimeError as error:
+            pytest.fail(f"the fit raised instead of publishing: {error}")
+    edf = float(model.result.effective_df)
+    assert abs(edf - 3.0) <= 3.0 * 32.0 * _U, edf
+    errors = _level_errors(model, offset)
+    if model.result.converged:
+        assert np.max(errors) <= _level_stop_bound(model._tol), errors
+    if weight >= np.finfo(np.float64).tiny:
+        assert model.result.converged, errors
 
 
 @pytest.mark.parametrize("direct_solve", ["auto", "gram", "qr"])
@@ -6313,6 +6528,76 @@ def test_an_interior_maximum_above_the_old_clip_is_reached(direct_solve: str) ->
     assert plain.result.termination_reason == "converged"
     eta = plain._dm.matvec(plain.result.beta) + plain.result.intercept
     assert float(np.max(np.abs(eta - eta_star))) < 0.5 * abs(eta_star)
+
+
+@pytest.mark.parametrize("plain", [True, False], ids=["fit", "fit_reml"])
+def test_a_maximum_inside_the_clip_band_is_named_as_the_band(plain: bool) -> None:
+    """#431 (d): the fit stops in the band it caps probabilities in, and says what it found.
+
+    The maximum ``p* = 9e7 / (9e7 + 1)`` lies inside the band above ``1 -
+    1e-7`` that ``clip_mu`` caps probabilities in, so the fit stops there not
+    converged.  The warning said the maximum lies on the boundary, which is
+    false here.  Read without the cap, the likelihood's maximum is certified to
+    hold rows at or past the cap (``_relaxed_wall_rows``), which places it in
+    the band or on the boundary: the warning now says that, and that the fit
+    did not tell which.  Every held probability and ``p*`` both lie in the
+    band, so the fitted probabilities are within its width of ``p*``.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _frequency_weighted_events(plain=plain, direct_solve="auto")
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+    messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
+    assert len(messages) == 1
+    assert "within 1e-7 of 1, the band" in messages[0]
+    assert "established that the maximum lies inside that band or on the boundary" in messages[0]
+    assert "rather than inside it" not in messages[0]
+    assert "penalized maximum held" not in messages[0]
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept
+    p_star = 9e7 / (9e7 + 1.0)
+    assert float(np.max(np.abs(np.exp(eta) - p_star))) <= _BINOMIAL_CLIP_MU_EPS
+
+
+def test_a_maximum_the_fit_holds_on_the_wall_is_named_as_found() -> None:
+    """Sol's #822 review: the band warning on a maximum the active set holds on the wall.
+
+    At ``x = 0`` an event and a non-event of weight 1e6 hold the intercept at
+    ``log(1/2)``; at ``x = 1`` an event of weight 5 and a non-event of weight 1
+    at offset -0.19 give the event, without the wall, a probability of ``e^0.19
+    5/6 > 1``, so the maximum holds it on the boundary.  The fit reads the
+    likelihood without the cap there (the relaxed verdict, then the active set
+    holding the row at the band's middle), yet the warning said it does not
+    evaluate the likelihood inside the band.  It now says what that reading
+    established: the maximum lies inside the band or on the boundary.
+
+    Mutation: publishing every fit as one without the relaxed verdict.
+    """
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        weight_semantics="frequency",
+        features={"x": Numeric()},
+    )
+    offset = np.array([0.0, 0.0, 0.0, -0.19])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(
+            pd.DataFrame({"x": [0.0, 0.0, 1.0, 1.0]}),
+            np.array([1.0, 0.0, 1.0, 0.0]),
+            offset=offset,
+            sample_weight=np.array([1e6, 1e6, 5.0, 1.0]),
+        )
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+    messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
+    assert len(messages) == 1
+    assert "established that the maximum lies inside that band or on the boundary" in messages[0]
+    assert "does not evaluate the likelihood" not in messages[0]
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept + offset
+    # the event at x = 1 is held in the band, below the wall its maximum is on
+    assert -math.expm1(float(eta[2])) <= _BINOMIAL_CLIP_MU_EPS
 
 
 def _all_events_region_frame():
