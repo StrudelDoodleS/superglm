@@ -86,6 +86,7 @@ from superglm.distributional.observation import (  # noqa: E402
     RIGHT_CENSORED,
     ResponseBounds,
 )
+from superglm.distributional.weights import UnsupportedLikelihoodContractError  # noqa: E402
 from tests._oracle_store import OracleStore  # noqa: E402
 
 _U = 2.0**-53
@@ -563,27 +564,29 @@ def test_bounded_higher_derivatives_adjust_censored_and_truncated_rows():
     rng = np.random.default_rng(7)
     third = rng.normal(size=(5, 4))
     fourth = rng.normal(size=(5, 5))
-    valid = np.array([True, True, True, True, False])
 
-    def jets(lower, upper, rows, order):
+    def jets(lower, upper, rows, order, *, broken=False):
         assert order == 4
         base = np.arctan(lower) + 2.0 * np.arctan(upper) + rows
         out = (base,) + tuple(
             np.outer(base, np.arange(1.0, len(_tuples(k)) + 1.0)) ** (1 + k % 2)
             for k in range(1, 5)
         )
-        out[3][rows == 3] = np.nan
+        if broken:
+            out[3][rows == 3] = np.nan
         return out
 
-    got_third, got_fourth, got_valid = bounded_higher_derivatives(
-        third,
-        fourth,
-        valid,
-        response=response,
-        bounds=bounds,
-        multiplier=multiplier,
-        window_jets=jets,
-    )
+    def adjusted(window_jets):
+        return bounded_higher_derivatives(
+            third,
+            fourth,
+            response=response,
+            bounds=bounds,
+            multiplier=multiplier,
+            window_jets=window_jets,
+        )
+
+    got_third, got_fourth = adjusted(jets)
     row = np.arange(5)
     want_third, want_fourth = third.copy(), fourth.copy()
     for k, want in ((3, want_third), (4, want_fourth)):
@@ -591,8 +594,9 @@ def test_bounded_higher_derivatives_adjust_censored_and_truncated_rows():
         want[[1, 4]] = multiplier[[1, 4], None] * observed
         truncation = jets(bounds.lower[2:], bounds.upper[2:], row[2:], 4)[k]
         want[2:] -= multiplier[2:, None] * truncation
-    want_third[3] = want_fourth[3] = 0.0
     np.testing.assert_array_equal(got_third, want_third)
     np.testing.assert_array_equal(got_fourth, want_fourth)
-    np.testing.assert_array_equal(got_valid, [True, True, True, False, False])
     np.testing.assert_array_equal(third[0], got_third[0])
+    # A row whose window has no representable derivative is refused, not zeroed.
+    with pytest.raises(UnsupportedLikelihoodContractError, match="not representable"):
+        adjusted(functools.partial(jets, broken=True))

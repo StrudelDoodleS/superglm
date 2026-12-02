@@ -182,7 +182,7 @@ def _row_law(weights: NDArray, semantics: str) -> tuple[NDArray[np.float64], NDA
 
 def _bounded_predictor_share(
     plan: GaussianLikelihoodPlan, response: NDArray, eta: NDArray, order: int, floor: float
-) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """Bounded rows' packed predictor derivatives of ``order`` (3 or 4); see ``bounded_share``."""
     bounds = plan.observation.bounds
     assert bounds is not None
@@ -716,12 +716,9 @@ class GaussianLS(LocationPredictor, ScalePredictor):
         )
         if gaussian_plan.observation.bounds is None:
             return complete
-        third, kept, valid = _bounded_predictor_share(
-            gaussian_plan, response, eta, 3, self.scale_floor
-        )
+        third, kept = _bounded_predictor_share(gaussian_plan, response, eta, 3, self.scale_floor)
         direction = np.asarray(eta_direction, dtype=np.float64)
         result = np.where(kept[:, None], complete, 0.0) - contract_third(third, direction)
-        result[..., ~valid, :] = 0.0
         return readonly(result)
 
     def predictor_curvature_second_directional_derivative(
@@ -751,15 +748,12 @@ class GaussianLS(LocationPredictor, ScalePredictor):
             gaussian_plan.weights.provenance.contract.semantics,
             scale_floor=self.scale_floor,
         )
-        valid = None
         if gaussian_plan.observation.bounds is not None:
-            share, kept, valid = _bounded_predictor_share(
+            share, kept = _bounded_predictor_share(
                 gaussian_plan, response, predictors, 4, self.scale_floor
             )
             fourth = np.where(kept[:, None], fourth, 0.0) + share
         result = contract_second_direction(fourth, first, second)
-        if valid is not None:
-            result[..., ~valid, :] = 0.0
         return readonly(result[0] if single else result)
 
     def _require_builtin_links(self, links: Sequence[Link]) -> None:

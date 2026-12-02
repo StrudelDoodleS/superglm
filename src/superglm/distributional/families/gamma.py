@@ -245,7 +245,7 @@ def _row_law(plan: GammaLikelihoodPlan) -> tuple[NDArray[np.float64], NDArray[np
 
 def _bounded_predictor_share(
     plan: GammaLikelihoodPlan, eta: NDArray, order: int
-) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """Bounded rows' packed predictor derivatives of ``order``; see ``bounded_share``."""
     bounds = plan.observation.bounds
     assert bounds is not None
@@ -553,10 +553,9 @@ class GammaLS(MeanPredictor, ScalePredictor):
         )
         if gamma_plan.observation.bounds is None:
             return complete
-        third, kept, valid = _bounded_predictor_share(gamma_plan, eta, 3)
+        third, kept = _bounded_predictor_share(gamma_plan, eta, 3)
         direction = np.asarray(eta_direction, dtype=np.float64)
         result = np.where(kept[:, None], complete, 0.0) - contract_third(third, direction)
-        result[..., ~valid, :] = 0.0
         return readonly(result)
 
     def predictor_curvature_second_directional_derivative(
@@ -589,13 +588,10 @@ class GammaLS(MeanPredictor, ScalePredictor):
             gamma_plan.weights.values,
             gamma_plan.weights.provenance.contract.semantics,
         )
-        valid = None
         if gamma_plan.observation.bounds is not None:
-            share, kept, valid = _bounded_predictor_share(gamma_plan, predictors, 4)
+            share, kept = _bounded_predictor_share(gamma_plan, predictors, 4)
             fourth = np.where(kept[:, None], fourth, 0.0) + share
         result = contract_second_direction(fourth, first, second)
-        if valid is not None:
-            result[..., ~valid, :] = 0.0
         return readonly(result[0] if single else result)
 
     def default_prediction(self, theta: NDArray) -> NDArray[np.float64]:

@@ -1336,6 +1336,54 @@ def test_a_censored_normal_row_keeps_its_hessian_at_a_tiny_scale():
     np.testing.assert_allclose(small.hessian_packed * tiny**2, unit.hessian_packed, rtol=1e-12)
 
 
+# One right-censored row per family where the likelihood holds but a natural factor of
+# the order-three and order-four window jets overflows: ``cv = e^120``, a normal or
+# log-normal scale of ``2^-360``, a Pareto scale of ``2^520``, a gamma mean of ``e^-250``.
+_UNREPRESENTABLE_HIGHER_ROWS = {
+    "gamma": (distributional.GammaLS, {}, (0.0, 120.0), 1.0),
+    "gaussian": (GaussianLS, {"scale_floor": 0.0}, (0.0, -360.0 * math.log(2.0)), 0.0),
+    "log_normal": (
+        LogNormalLS,
+        {"parametrisation": "location", "scale_floor": 0.0},
+        (0.0, -360.0 * math.log(2.0)),
+        1.0,
+    ),
+    "pareto": (GeneralizedParetoLSS, {}, (520.0 * math.log(2.0), 0.0), 2.0**520),
+    "generalized_gamma": (
+        distributional.GeneralizedGammaLSS,
+        {},
+        (-250.0, math.log(0.49), 1.0),
+        math.exp(-250.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("order", [3, 4])
+@pytest.mark.parametrize("case", list(_UNREPRESENTABLE_HIGHER_ROWS))
+def test_a_row_with_unrepresentable_higher_derivatives_is_refused_not_zeroed(case, order):
+    """The row's likelihood holds, so a zero third or fourth derivative would be wrong.
+
+    The refusal sends the LAML derivatives to differences of the order-two curvature.
+    """
+    kind, options, eta_row, response = _UNREPRESENTABLE_HIGHER_ROWS[case]
+    family = kind(**options)
+    links = tuple(parameter.default_link for parameter in family.parameters)
+    y, eta = np.array([response]), np.array([eta_row])
+    bounds = ResponseBounds.from_arrays(np.array([-np.inf]), np.array([np.inf]), np.array([1]))
+    resolved = resolve_likelihood_weights(None, n_observations=1, contract=WeightContract("prior"))
+    plan = family.bind_likelihood(y, resolved, bounded_observation(bounds))
+    theta = np.column_stack([link.inverse(eta[:, i]) for i, link in enumerate(links)])
+    assert np.all(family.evaluate_natural(y, theta, plan, derivative_order=2).valid)
+    direction = np.ones_like(eta)
+    with pytest.raises(UnsupportedLikelihoodContractError, match="not representable"):
+        if order == 3:
+            family.predictor_curvature_directional_derivative(y, eta, direction, links, plan)
+        else:
+            family.predictor_curvature_second_directional_derivative(
+                y, eta, direction, direction, links, plan
+            )
+
+
 @pytest.mark.parametrize("scale", [2.0**540, 2.0**700])
 def test_a_narrow_normal_window_keeps_its_probability_at_a_huge_scale(scale):
     """The window's probability reads ``(y - location)/scale`` alone, so it survives any scale.

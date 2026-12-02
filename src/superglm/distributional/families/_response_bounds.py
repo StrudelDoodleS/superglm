@@ -299,28 +299,26 @@ def bounded_channels(
 def bounded_higher_derivatives(
     third: NDArray | None,
     fourth: NDArray | None,
-    valid: NDArray,
     *,
     response: NDArray,
     bounds: ResponseBounds,
     multiplier: NDArray,
     window_jets: WindowJetFunction,
-) -> tuple[NDArray | None, NDArray | None, NDArray[np.bool_]]:
+) -> tuple[NDArray | None, NDArray | None]:
     """Complete-row packed third and fourth derivatives adjusted for bounded rows.
 
     The adjustment is :func:`bounded_channels`' one order up: a censored row's
     derivatives become ``m`` times the observed window's, and a truncated row
     loses ``m`` times its truncation window's.  The window jets must be in the
-    coordinates of ``third`` and ``fourth``.  A row whose adjusted derivatives
-    are not finite is zeroed and marked invalid.
+    coordinates of ``third`` and ``fourth``.  Adjusted derivatives that are not
+    finite are refused (:func:`require_finite_higher_derivatives`).
     """
     arrays = [
         None if a is None else np.array(a, dtype=np.float64, copy=True) for a in (third, fourth)
     ]
-    valid = np.array(valid, dtype=bool, copy=True)
     present = [(degree, channel) for degree, channel in enumerate(arrays, 3) if channel is not None]
     if not present:
-        return None, None, valid
+        return None, None
     order = present[-1][0]
     mass = np.asarray(multiplier, dtype=np.float64)
 
@@ -339,19 +337,22 @@ def bounded_higher_derivatives(
         for degree, channel in present:
             channel[truncated] -= m * jets[degree]
 
-    valid &= finite_higher_derivatives(tuple(channel for _, channel in present))
-    return arrays[0], arrays[1], valid
+    require_finite_higher_derivatives(tuple(channel for _, channel in present))
+    return arrays[0], arrays[1]
 
 
-def finite_higher_derivatives(channels: tuple[NDArray, ...]) -> NDArray[np.bool_]:
-    """Zero unrepresentable higher derivatives and return their row validity."""
-    finite = np.all(np.isfinite(channels[0]), axis=1)
-    for channel in channels[1:]:
-        finite &= np.all(np.isfinite(channel), axis=1)
-    if not np.all(finite):
-        for channel in channels:
-            channel[~finite] = 0.0
-    return finite
+def require_finite_higher_derivatives(channels: tuple[NDArray, ...]) -> None:
+    """Refuse third or fourth derivatives that a row cannot represent.
+
+    The row's order-two likelihood can still hold there, so no placeholder is
+    right: the refusal sends the LAML derivatives to differences of the
+    order-two curvature, as the higher-derivative protocol prescribes.
+    """
+    if not all(np.all(np.isfinite(channel)) for channel in channels):
+        raise UnsupportedLikelihoodContractError(
+            "a bounded row's third or fourth derivatives are not representable at this "
+            "state; difference the order-two curvature instead"
+        )
 
 
 def bounded_share(
@@ -362,19 +363,18 @@ def bounded_share(
     bounds: ResponseBounds,
     multiplier: NDArray,
     window_jets: WindowJetFunction,
-) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """Bounded rows' packed derivatives of ``order`` (3 or 4), each window formed once.
 
     Returns what :func:`bounded_higher_derivatives` adds to complete-row
-    derivatives of zero, the rows whose complete-row derivatives stay (all but
-    the censored), and the rows whose window is representable.
+    derivatives of zero, and the rows whose complete-row derivatives stay (all
+    but the censored).
     """
     n_rows = len(response)
     zeros = np.zeros((n_rows, comb(k_parameters + order - 1, order)))
-    third, fourth, valid = bounded_higher_derivatives(
+    third, fourth = bounded_higher_derivatives(
         zeros if order == 3 else None,
         zeros if order == 4 else None,
-        np.ones(n_rows, dtype=bool),
         response=response,
         bounds=bounds,
         multiplier=multiplier,
@@ -382,7 +382,7 @@ def bounded_share(
     )
     share = third if order == 3 else fourth
     assert share is not None
-    return share, (bounds.side == 0) & valid, valid
+    return share, bounds.side == 0
 
 
 def contract_third(third: NDArray, direction: NDArray) -> NDArray[np.float64]:
@@ -418,7 +418,7 @@ __all__ = [
     "bounded_share",
     "censored_carrier",
     "contract_third",
-    "finite_higher_derivatives",
     "log_window_values",
     "refuse_bounded",
+    "require_finite_higher_derivatives",
 ]

@@ -66,6 +66,7 @@ from superglm.distributional.kernels.generalized_gamma import (
     mean_of_location,
 )
 from superglm.distributional.observation import ResponseBounds
+from superglm.distributional.posterior import posterior_covariance
 from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     WeightContract,
@@ -673,6 +674,38 @@ def test_generalized_gamma_windows_keep_signed_zero_and_invalid_rows(monkeypatch
 # -- smoothing parameters -----------------------------------------------------
 
 
+def test_a_censored_fit_far_below_unit_scale_keeps_its_corrected_covariance():
+    """The mean form is scale equivariant, so a fit to ``2^-300 y`` is the fit to ``y``.
+
+    There the natural fourth derivatives overflow (``mean^-4``), so the analytic LAML
+    Hessian is refused and differenced. The smoothing-uncertainty correction to the
+    variances, which reads that Hessian, must be the unit-scale fit's; ``rtol`` sits
+    above the outer tolerance's reach into it.
+    """
+    rng = np.random.default_rng(565)
+    x = rng.uniform(0.0, 1.0, 1_000)
+    y = np.exp(rng.normal(1.0 + np.sin(5.0 * x), 0.6))
+    limit = float(np.quantile(y, 0.9))
+    corrections = []
+    for scale in (1.0, 2.0**-300):
+        family = GeneralizedGammaLSS()
+        model = SuperLSS(family, family.mean(s("x")), family.scale(), family.shape())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit_reml(
+                pd.DataFrame({"x": x}),
+                np.minimum(y, limit) * scale,
+                censored=y >= limit,
+                outer="efs+newton",
+            )
+            corrected, fixed = (
+                np.diag(posterior_covariance(model._require_fitted(), kind=kind))
+                for kind in ("corrected", "fixed")
+            )
+        corrections.append(corrected - fixed)
+    np.testing.assert_allclose(corrections[1], corrections[0], rtol=1e-5, atol=0)
+
+
 @pytest.mark.parametrize("form", _FORMS)
 @pytest.mark.parametrize("order", [3, 4])
 def test_stacked_curvature_reads_each_bounded_jet_once(monkeypatch, form, order):
@@ -722,10 +755,9 @@ def test_stacked_curvature_reads_each_bounded_jet_once(monkeypatch, form, order)
     assert orders == [order, order]  # observed numerator and truncation denominator
 
 
-@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("order", [3, 4])
 def test_bounded_curvature_preserves_separate_order_validity(monkeypatch, order):
-    """Pin independent lower-order recovery and high-order rejection for neighbouring rows."""
+    """A row whose high-order jet loses its score is recovered; an unusable top order is refused."""
     family = GeneralizedGammaLSS()
     y = np.array([1.0, 1.5, 2.0])
     bounds = ResponseBounds.from_arrays(np.full(3, -_INF), np.full(3, _INF), np.ones(3))
@@ -747,24 +779,28 @@ def test_bounded_curvature_preserves_separate_order_validity(monkeypatch, order)
     regular = evaluate()
     window = GeneralizedGammaLSS._window_jets
 
-    def unresolved(self, lower, upper, theta, order):
-        jets = window(self, lower, upper, theta, order)
-        if order > 2:
-            # High-order evaluation loses the score on one row. Another
-            # row has a representable score but an unusable highest order.
-            jets[1][lower == y[0]] = np.nan
-            jets[-1][lower == y[1]] = np.nan
-        return jets
+    def unresolved(row, level):
+        def jets_at(self, lower, upper, theta, order):
+            jets = window(self, lower, upper, theta, order)
+            if order > 2:
+                jets[level][lower == y[row]] = np.nan
+            return jets
 
-    monkeypatch.setattr(GeneralizedGammaLSS, "_window_jets", unresolved)
+        return jets_at
+
+    # High-order evaluation loses the score on one row.
+    monkeypatch.setattr(GeneralizedGammaLSS, "_window_jets", unresolved(0, 1))
     got = evaluate()
     assert np.any(regular[0]) and np.any(regular[1])
     # The recovery can stop the incomplete-gamma iteration earlier than the
     # regular high-order jet. Allow the score/Hessian oracle tolerance.
     scale = np.max(np.abs(regular[0]))
     np.testing.assert_allclose(got[0], regular[0], rtol=0, atol=_TAIL_TOLERANCE[2] * scale)
-    np.testing.assert_array_equal(got[1], 0.0)
-    np.testing.assert_array_equal(got[2], regular[2])
+    np.testing.assert_array_equal(got[1:], regular[1:])
+    # A row with a representable score but an unusable highest order.
+    monkeypatch.setattr(GeneralizedGammaLSS, "_window_jets", unresolved(1, -1))
+    with pytest.raises(UnsupportedLikelihoodContractError, match="not representable"):
+        evaluate()
 
 
 def test_fit_reml_with_censored_rows_takes_the_analytic_laml_derivatives(monkeypatch):
