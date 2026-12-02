@@ -28,6 +28,7 @@ from superglm.solvers.centered_system import build_centered_system
 from superglm.solvers.irls_state import (
     _IRLSState,
     _mean_space_halving_budget,
+    _state_merit,
     mean_space_boundary_rows,
     mean_space_clipped_rows,
     mean_space_first_halving,
@@ -982,7 +983,7 @@ class _IRLSDirectMeanSpaceOverlay:
         state = fit.evaluate_state(
             point[0], point[1], phase="mean_space_newton_point", iteration=it
         )
-        if float(state.penalized_deviance) <= float(retained.penalized_deviance):
+        if _state_merit(state) <= _state_merit(retained):
             self._retain(fit, state)
             fit.recorder.count("irls_wall_newton_points")
 
@@ -1008,7 +1009,7 @@ class _IRLSDirectMeanSpaceOverlay:
         )
         if not (
             mean_space_boundary_rows(fit.family, fit.link, state.eta_unclipped, fit.weights)
-            and float(state.penalized_deviance) <= float(retained.penalized_deviance)
+            and _state_merit(state) <= _state_merit(retained)
         ):
             return False
         self._retain(fit, state)

@@ -716,6 +716,9 @@ class _IRLSDirectFitFields:
         " export_rows"
     ).split()
 
+    # Set by the line search (``_search.retain_trial``), outside this class's methods.
+    retained: _IRLSState
+
 
 @dataclass(eq=False, repr=False, slots=True)
 class _IRLSDirectFit(_IRLSDirectFitFields):
