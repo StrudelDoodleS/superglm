@@ -1689,8 +1689,9 @@ def test_a_nested_mode_is_certified_on_the_directions_the_border_keeps() -> None
     assert bool(model._reml_result.converged)
 
 
+@pytest.mark.pins_behaviour
 def test_a_share_is_read_in_its_coefficients_own_units() -> None:
-    """A column's units never move a share, nor overflow one.
+    """Pins master's behaviour, which formed no shares: a column's units never move a share, nor overflow one.
 
     With ``x`` and ``z`` in units of 1e-151 the border's inverse holds their variances near
     6.5e297, and the dropped direction ``x - z`` adds ``entry^2 / tau`` beyond the largest
