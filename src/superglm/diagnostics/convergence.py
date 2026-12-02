@@ -349,8 +349,18 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
     # restorations) say nothing of the ones it selected, so they are reported
     # beside the advice, never instead of it.
     boundary = refit_reason == "mean_space_boundary"
+    # A boundary verdict the returned coefficients stopped short of names where
+    # the maximum is, not where the coefficients are.
+    short_of_wall = boundary and _boundary_short_of_wall(getattr(reml_result, "pirls_result", None))
     restorations = int(getattr(reml_result, "mean_space_restorations", 0) or 0)
-    if boundary:
+    if short_of_wall:
+        refit = (
+            "the final coefficient fit at the selected smoothing parameters stopped short of "
+            "the boundary of the family's mean space (a binomial fitted probability of 1), "
+            "where its maximum lies, before its coefficients converged "
+            f"(termination_reason={refit_reason!r})"
+        )
+    elif boundary:
         refit = (
             "the final coefficient fit at the selected smoothing parameters stopped on the "
             "boundary of the family's mean space (a binomial fitted probability of 0 or 1) "
@@ -399,7 +409,14 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             "the search raised the penalties there until the maximum was interior, and "
             "selects only among smoothing parameters that have one."
         )
-    if boundary:
+    if short_of_wall:
+        message += (
+            " Standard errors and intervals (Wald inference) are unreliable for the terms "
+            "whose fitted probabilities approach the boundary. A larger max_pirls_iter carries "
+            "the final fit on to the boundary; coarser levels, more data in those cells, or a "
+            "link whose means stay inside (0, 1), such as logit, keep the fit off it."
+        )
+    elif boundary:
         message += (
             " Standard errors and intervals (Wald inference) are unreliable for the terms "
             "whose fitted probabilities reach the boundary. Coarser levels, more data in "

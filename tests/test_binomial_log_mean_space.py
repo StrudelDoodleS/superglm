@@ -2177,6 +2177,48 @@ def test_reml_still_tells_an_unfinished_final_refit_from_a_failed_one(
     assert info["terminal_refit_termination"] == "max_iter"
 
 
+def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -> None:
+    """A final refit whose maximum is on the wall but whose coefficients stopped short says so.
+
+    Its verdict is ``mean_space_boundary`` with
+    ``mean_space_boundary_unresolved``: the relaxed problem's maximum is on
+    the wall, while the returned rows sit below the cap (a binned fit with
+    ``max_pirls_iter=6`` returned a largest log prediction of -4.8e-6, the
+    cap at about -1e-7). The warning said the fit stopped on the boundary;
+    it now says it stopped short of it and that a larger ``max_pirls_iter``
+    carries it there. A refit that holds rows on the boundary keeps its
+    statement. The verdicts are forced on the result the warning reads.
+
+    Mutation: reading every boundary verdict as one the coefficients hold.
+    """
+    from superglm.diagnostics.convergence import reml_nonconvergence_message
+
+    def message(unresolved: bool) -> str:
+        refit = SimpleNamespace(
+            mean_space_boundary_unresolved=unresolved,
+            truncated_directions=(),
+            mean_space_boundary_rows=0 if unresolved else 1,
+        )
+        reml = SimpleNamespace(
+            converged=False,
+            termination_reason="fixed_lambdas",
+            n_reml_iter=1,
+            terminal_refit_termination="mean_space_boundary",
+            pirls_result=refit,
+        )
+        text = reml_nonconvergence_message(reml)
+        assert text is not None
+        return text
+
+    short = message(True)
+    assert "stopped short of the boundary" in short
+    assert "larger max_pirls_iter" in short
+    assert "stopped on the boundary" not in short
+    held = message(False)
+    assert "stopped on the boundary" in held
+    assert "stopped short" not in held
+
+
 def _offset_fit(offset: float, *, plain: bool, direct_solve: str) -> SuperGLM:
     """Sol's #431 (c) fixture: an interior optimum, probabilities 0.16 to 0.69."""
     rng = np.random.default_rng(2)
