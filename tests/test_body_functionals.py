@@ -423,20 +423,36 @@ def test_quantiles_whose_gamma_root_lies_below_float64_normals(case):
     np.testing.assert_allclose(from_log, expected, rtol=1e-12)
 
 
-@pytest.mark.parametrize(("cv", "level"), [(2.0, 1e-100), (2.0, 0.1), (2.0, 0.5), (5.0, 1e-15)])
-def test_gamma_quantile_and_cdf_where_the_gamma_scale_overflows(cv, level):
+@pytest.mark.parametrize(
+    ("mean", "cv", "weight", "level"),
+    [
+        pytest.param(1e308, 2.0, 1.0, 1e-100, id="2.0-1e-100"),
+        pytest.param(1e308, 2.0, 1.0, 0.1, id="2.0-0.1"),
+        pytest.param(1e308, 2.0, 1.0, 0.5, id="2.0-0.5"),
+        pytest.param(1e308, 5.0, 1.0, 1e-15, id="5.0-1e-15"),
+        pytest.param(1e308, 1.0, 0.5, 0.5, id="weight-0.5-0.5"),
+        pytest.param(1e308, 1.0, 0.5, 0.1, id="weight-0.5-0.1"),
+        pytest.param(5e307, 1.5, 0.25, 0.5, id="weight-0.25-0.5"),
+        pytest.param(1e307, 1.0, 100.0, 0.5, id="weight-100-0.5"),
+    ],
+)
+def test_gamma_quantile_and_cdf_where_the_gamma_scale_overflows(mean, cv, weight, level):
     """At mean 1e308 the gamma scale ``mean cv^2`` passes the float64 maximum while the
     quantile does not (at ``1e-100`` and ``1e-15`` its standardised root is also below the
-    smallest normal).  The distribution function at the quantile is checked as well."""
+    smallest normal).  A prior weight below one does the same to the scale ``mean cv^2 / w``,
+    and one above one to the point's ``w y``.  The distribution function at the quantile is
+    checked as well; the law is the generalised gamma ``sigma = Q = cv / sqrt(w)``."""
     family = GammaLS()
-    mean = 1e308
     theta = np.array([[mean, cv]])
+    weights = np.array([weight])
     with mpmath.workdps(40):
-        expected = _gamma_root_quantile(mpmath.log(level), math.log(mean), cv, cv)
+        q = mpmath.mpf(cv) / mpmath.sqrt(weight)
+        expected = _gamma_root_quantile(mpmath.log(level), math.log(mean), q, q)
 
-    got = family.quantile(np.array([level]), theta)[0]
+    got = family.quantile_prior_weighted(np.array([level]), theta, weights)[0]
     assert got == pytest.approx(expected, rel=1e-12, abs=0.0)
-    assert family.cdf(np.array([expected]), theta)[0] == pytest.approx(level, rel=1e-12, abs=0.0)
+    cdf = family.cdf_prior_weighted(np.array([expected]), theta, weights)[0]
+    assert cdf == pytest.approx(level, rel=1e-12, abs=0.0)
 
 
 @pytest.mark.parametrize(("mean", "cv"), [(0.5, 20.0), (400.0, 0.3)])
