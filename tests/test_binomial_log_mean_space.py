@@ -38,7 +38,14 @@ from superglm import (
 from superglm._family_link import pair_of
 from superglm.diagnostics.separation import SeparationWarning
 from superglm.distributions import Binomial, Gamma, Poisson
-from superglm.links import CauchitLink, CloglogLink, LogitLink, LogLink, ProbitLink
+from superglm.links import (
+    _BINOMIAL_CLIP_MU_EPS,
+    CauchitLink,
+    CloglogLink,
+    LogitLink,
+    LogLink,
+    ProbitLink,
+)
 from superglm.model.input_validation import FractionalFrequencyWeightWarning
 from superglm.reml.identified import WeakIdentificationWarning
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
@@ -296,7 +303,10 @@ def test_reml_returns_a_maximum_on_the_boundary_and_says_why(discrete: bool) -> 
         model.fit_reml(X, y)
     messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
     assert len(messages) == 1
-    assert "because the penalized maximum held fitted means on the boundary" in messages[0]
+    assert (
+        "because the coefficient fit ended with fitted means at or near the boundary"
+        in (messages[0])
+    )
     assert "score is not defined there" in messages[0]
     assert any(
         "region[C]" in str(w.message) for w in caught if w.category is WeakIdentificationWarning
@@ -2186,8 +2196,9 @@ def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -
     ``max_pirls_iter=6`` returned a largest log prediction of -4.8e-6, the
     cap at about -1e-7). The warning said the fit stopped on the boundary;
     it now says it stopped short of it and that a larger ``max_pirls_iter``
-    carries it there. A refit that holds rows on the boundary keeps its
-    statement. The verdicts are forced on the result the warning reads.
+    carries it there. A refit that holds rows in the band ``clip_mu`` caps
+    probabilities in names that band. The verdicts are forced on the result
+    the warning reads.
 
     Mutation: reading every boundary verdict as one the coefficients hold.
     """
@@ -2213,9 +2224,9 @@ def test_reml_says_a_final_refit_stopped_short_of_the_wall_its_maximum_is_on() -
     short = message(True)
     assert "stopped short of the boundary" in short
     assert "larger max_pirls_iter" in short
-    assert "stopped on the boundary" not in short
+    assert "within 1e-7 of 0 or 1" not in short
     held = message(False)
-    assert "stopped on the boundary" in held
+    assert "within 1e-7 of 0 or 1" in held
     assert "stopped short" not in held
 
 
@@ -3050,6 +3061,29 @@ def test_a_subnormal_level_is_published_not_converged_and_says_so(base: str) -> 
     assert any(
         issubclass(record.category, ConvergenceWarning)
         and "termination_reason='score_stagnated'" in str(record.message)
+        for record in caught
+    )
+
+
+@pytest.mark.parametrize("offset", [-30.0, -40.0])
+def test_a_rejected_first_step_is_published_not_converged_and_says_so(offset: float) -> None:
+    """#431: level a at offset -30 or -40 beside level b at offset 0, every weight 1.
+
+    Every halving of the first Fisher step leaves the mean space, so the fit
+    ends ``step_rejected``, not converged.  A plain ``fit()`` then logged a
+    line and raised no warning; it now warns with the stop named, as it does
+    for ``score_stagnated``.
+    """
+    weights = np.ones(4)
+    offsets = np.array([offset, offset, 0.0, 0.0])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _light_level_fit(weights, offsets, "b")
+    assert not model.result.converged
+    assert model.result.termination_reason == "step_rejected"
+    assert any(
+        issubclass(record.category, ConvergenceWarning)
+        and "termination_reason='step_rejected'" in str(record.message)
         for record in caught
     )
 
@@ -6444,6 +6478,34 @@ def test_an_interior_maximum_above_the_old_clip_is_reached(direct_solve: str) ->
     assert plain.result.termination_reason == "converged"
     eta = plain._dm.matvec(plain.result.beta) + plain.result.intercept
     assert float(np.max(np.abs(eta - eta_star))) < 0.5 * abs(eta_star)
+
+
+@pytest.mark.parametrize("plain", [True, False], ids=["fit", "fit_reml"])
+def test_a_maximum_inside_the_clip_band_is_named_as_the_band(plain: bool) -> None:
+    """#431 (d): the fit stops in the band it caps probabilities in, and says so.
+
+    The maximum ``p* = 9e7 / (9e7 + 1)`` lies inside the band above ``1 -
+    1e-7`` that ``clip_mu`` caps probabilities in, where the likelihood is not
+    evaluated, so the fit stops there not converged.  The warning said the
+    maximum lies on the boundary, which is false here: it now names the band
+    and says the fit cannot tell a maximum on the boundary from one inside it.
+    Every held probability and ``p*`` both lie in the band, so the fitted
+    probabilities are within its width of ``p*``.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _frequency_weighted_events(plain=plain, direct_solve="auto")
+    assert not model.result.converged
+    assert model.result.termination_reason == "mean_space_boundary"
+    messages = [str(w.message) for w in caught if w.category is ConvergenceWarning]
+    assert len(messages) == 1
+    assert "within 1e-7 of 0 or 1" in messages[0]
+    assert "cannot tell whether the maximum" in messages[0]
+    assert "rather than inside it" not in messages[0]
+    assert "penalized maximum held" not in messages[0]
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept
+    p_star = 9e7 / (9e7 + 1.0)
+    assert float(np.max(np.abs(np.exp(eta) - p_star))) <= _BINOMIAL_CLIP_MU_EPS
 
 
 def _all_events_region_frame():

@@ -1186,16 +1186,18 @@ def warn_published_coefficient_nonconvergence(model) -> None:
         return
     result = model._result
     # Other stops warn where they are found, and a boundary stop that rows rising
-    # along a truncated direction decided, or a stalled score whose rows a truncated
-    # direction holds, is named with them by the unresolved-row warning.
+    # along a truncated direction decided, or a stalled score or rejected step whose
+    # rows a truncated direction holds, is named with them by the unresolved-row warning.
     if result.termination_reason not in (
         "max_iter",
         "mean_space_boundary",
         "clip_held",
         "score_stagnated",
+        "step_rejected",
+        "constraint_infeasible",
     ):
         return
-    if result.termination_reason == "score_stagnated" and any(
+    if result.termination_reason in ("score_stagnated", "step_rejected") and any(
         not record.at_maximum for record in result.truncated_directions
     ):
         return

@@ -74,7 +74,7 @@ def test_a_maximum_on_the_boundary_is_feasible_and_not_converged(direct_solve, s
         direct_solve=direct_solve,
         features={"x": Numeric()},
     )
-    with pytest.warns(ConvergenceWarning, match="probability of 0 or 1") as caught:
+    with pytest.warns(ConvergenceWarning, match="within 1e-7 of 0 or 1") as caught:
         model.fit(X, np.array([0.0, 0.0, 1.0, 1.0]))
     assert [item.filename for item in caught] == [__file__]
     assert "logit link" in model.diagnostics()["_model"]["convergence_note"]

@@ -1860,13 +1860,16 @@ def test_a_binomial_log_shape_repair_is_published_inside_the_space_or_refused(
     ``inside``: both lowerings are made to move nothing, so the step is rejected
     at the start.  ``fit`` and ``refit_unpenalised`` return it unconverged as
     ``constraint_infeasible`` with the solver's warning, leaving the refitted
-    model unchanged, and both REML routes refuse it before publishing.
+    model unchanged, and both REML routes refuse it before publishing.  A
+    published ``fit`` ending ``constraint_infeasible`` names it in a
+    ``ConvergenceWarning``; it was silent beyond the log line (#431).
     Mutation: the proposal accepted outside the space publishes every route
     as ``mean_space_boundary``.
     """
     import superglm.solvers.irls_direct._search as irls_direct_search
     from superglm import LambdaPolicy
     from superglm.constraints import shape_constraint_is_roundoff_feasible
+    from superglm.diagnostics.convergence import ConvergenceWarning
     from superglm.model import fit_ops, reml_execute, reml_finalize
     from superglm.reml.observed_geometry import ObservedModeNotConvergedError
     from superglm.solvers.mode_score import linear_predictor
@@ -1900,8 +1903,8 @@ def test_a_binomial_log_shape_repair_is_published_inside_the_space_or_refused(
             return fitted.refit_unpenalised(X, y, **data)
         return fitted.fit_reml(X, y, **data, **options)
 
-    with caplog.at_level(logging.WARNING), warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with caplog.at_level(logging.WARNING), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         if start == "inside" and route.endswith("reml"):
             with pytest.raises(ObservedModeNotConvergedError, match="infeasible coefficient mode"):
                 run()
@@ -1924,6 +1927,12 @@ def test_a_binomial_log_shape_repair_is_published_inside_the_space_or_refused(
     assert result.termination_reason == "constraint_infeasible"
     assert result.mean_space_boundary_rows == 0
     assert "violates hard constraints" in caplog.text
+    if route == "fit":
+        assert any(
+            issubclass(record.category, ConvergenceWarning)
+            and "termination_reason='constraint_infeasible'" in str(record.message)
+            for record in caught
+        )
     if route == "refit_unpenalised":
         assert fitted._result is before
 
