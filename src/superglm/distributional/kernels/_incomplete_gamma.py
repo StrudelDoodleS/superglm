@@ -31,7 +31,8 @@ and Temme 2012, sections 2-3):
   value's change alone stops too early for orders 3 and 4.  Just above the
   diagonal the continued fraction's order-4 coefficients are ill-conditioned
   at large ``a``, so the line sits ``sqrt(a)`` above the diagonal rather than
-  at ``a + 1``;
+  at ``a + 1``.  From ``x + 1 - a >= 2^40`` (for ``a`` not near ``x``) the
+  fraction's first two levels are its value to rounding, read with no iteration;
 - below shape :data:`SMALL_SHAPE`, on the series side, ``Q = u + v`` (Gil,
   Segura and Temme 2012, section 2.3; Gautschi 1979), ``u = 1 -
   x^a/Gamma(1 + a)`` by ``expm1`` and ``v`` the series of ``P``'s DLMF
@@ -68,24 +69,29 @@ from scipy import special
 from superglm.distributional.kernels._severity_primitives import (
     gdev,
     gnorm,
+    logratio,
     polygamma_0123,
     psires_0123,
 )
 
 # Digest of the primitives above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "1b2c811fe9c0609eb9e42cd4b034a7df3ed410c3c142085d8c6fcb0740a48c24"
+_CALLEE_DIGEST = "5cd32f3a51cbb0fe894696d9a384e1aca3c041a93662447b007fb3ca53b4a778"
 
 MAX_ORDER = 4
 MAX_TERMS = 100_000
 
 _U = 2.0**-53
+_MIN_NORMAL = 2.0**-1022
 _LOG_HALF = -math.log(2.0)
 _FACTORIAL = (1.0, 1.0, 2.0, 6.0, 24.0)
 # From here log D takes the Stirling forms of the primitives gnorm and psires.
 _STIRLING_FROM = 10.0
 # Per-iteration relative change at which the continued fraction along x/a stops.
 _ALONG_RATIO_STOP = 16.0 * _U
+# From b_0 = x + 1 - a >= 2^40, with a + 2 <= 2^-40 b_0^2, the continued
+# fraction is its first two levels: its third is below 2^-78 of h.
+_CF_TWO_LEVELS_FROM = 2.0**40
 # Below this shape the upper tail beside the series is Q = u + v (Gil, Segura
 # and Temme 2012, section 2.3), not 1 - P: complementing a P within u of one
 # costs u/Q.  It is the bottom of the measured envelope.
@@ -360,11 +366,14 @@ def _series_log_sum(a, x, k_max, n, w, along_ratio):
 def _continued_fraction_log_h(a, x, n, w, along_ratio):
     """``log h`` into ``w[_TMP2]``; returns the iteration count, or -1 at the cap.
 
-    Along ``x/a`` mixed coefficients of ``h`` change sign, so each is held to
-    its scale in ``log h`` as well as its own size, and the fixed point keeps
-    a few ``u`` of rounding noise in every coefficient (``b``'s ``da``
+    Along ``x/a`` each coefficient of ``h`` is held to its scale in ``log h``
+    and keeps a few ``u`` of rounding noise at the fixed point (``b``'s ``da``
     coefficient is ``x/a - 1``), so the change allowed is
-    :data:`_ALONG_RATIO_STOP`.
+    :data:`_ALONG_RATIO_STOP`.  From ``b_0 >= 2^40`` with ``a + 2 <= 2^-40
+    b_0^2``, ``h = 1/(b_0 + a_1/b_1)`` with no iteration: the third level adds
+    below ``2^-78`` of ``h`` and of its ``da`` coefficients (Gautschi's series
+    form, Gil, Segura and Temme 2012, eqs. 2.25-2.28), and from ``b_0`` near
+    ``2^54`` the iteration's stop on ``h``'s change never fires.
     """
     d = _TERM
     c = _LENTZ_C
@@ -382,6 +391,18 @@ def _continued_fraction_log_h(a, x, n, w, along_ratio):
         w[_TMP1 + 2] = x
     if along_ratio and n > 4:
         w[_TMP1 + 4] = b_mixed
+    if b0 >= _CF_TWO_LEVELS_FROM and a + 2.0 <= (b0 / _CF_TWO_LEVELS_FROM) * b0:
+        # b_1 is b_0 + 2 with b_0's partials; a_1 = a - 1 + da.
+        for r in range(n):
+            w[c + r] = w[_TMP1 + r]
+        w[c] += 2.0
+        _jet_inv(w, c, _TMP2, n)
+        _jet_linear(w, _TMP2, _TMP2, a - 1.0, 1.0, 0.0, n)
+        for r in range(n):
+            w[_TMP1 + r] += w[_TMP2 + r]
+        _jet_inv(w, _TMP1, h, n)
+        _jet_log(w, h, _TMP2, n)
+        return 1
     _jet_inv(w, _TMP1, d, n)
     for r in range(n):
         w[h + r] = w[d + r]
@@ -680,6 +701,34 @@ def log_gamma_tail_scaled_into(a, x, upper, order, out, w):
     """
     if not log_gamma_tail_jet_into(a, x, upper, order, np.bool_(False), out, w):
         return False
+    _scale_jet(out, order)
+    return True
+
+
+@njit(cache=True)
+def _scale_jet(out, order):
+    """The jet's coefficients times ``i! j!``: the scaled partials."""
     for r in range((order + 1) * (order + 2) // 2):
         out[r] *= _FACTORIAL[_A_DEG[r]] * _FACTORIAL[_X_DEG[r]]
+
+
+@njit(cache=True, error_model="numpy")
+def log_gamma_tail_ratio_scaled_into(a, y, m, upper, order, out, w):
+    """:func:`log_gamma_tail_scaled_into` at the point ``x = a (y/m)``, formed here.
+
+    Below the smallest normal float64 the quotient ``y/m``, or ``x``, keeps too
+    few bits or is 0.  There the point stays ``log x = log a + log(y/m)`` and the
+    jet is the series' leading term (:func:`log_gamma_tail_small_x_jet_into`),
+    whose remainder is at most ``x`` in every coefficient, below the smallest
+    normal float64 itself (Gil, Segura and Temme 2012, eq. 2.20).  The quotient
+    follows the generated kernels' NumPy error model: ``m = 0`` gives ``x = inf``.
+    """
+    ratio = y / m
+    x = a * ratio
+    if not (y > 0.0 and (ratio < _MIN_NORMAL or x < _MIN_NORMAL)):
+        return log_gamma_tail_scaled_into(a, x, upper, order, out, w)
+    log_x = math.log(a) + logratio(y, m)
+    if not log_gamma_tail_small_x_jet_into(a, log_x, upper, order, np.bool_(False), out, w):
+        return False
+    _scale_jet(out, order)
     return True

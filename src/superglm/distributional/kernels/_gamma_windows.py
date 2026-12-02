@@ -13,6 +13,11 @@ parameters adds at most a quadratic score factor. The degree-ten remainder
 therefore has the same small-width bound, with a conservative factor 13!
 (5-point Gauss coefficient < 4e-13, giving < 3e-16 after scaling). Endpoints
 at zero always use tails; smooth quadrature is never applied at a singularity.
+A point below e^-708, where x keeps few bits or underflows, stays log x: its
+tail is the series' leading term and a quadrature node's deviance reads log x.
+An upper end beyond e^709 and at least twice the shape reads x = inf, the
+engine's exact limit: there Q(a, x) <= exp(-0.15 x), so log P and its partials
+round to 0 at every order, and the window is its lower end's upper tail.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from superglm.distributional.kernels._incomplete_gamma import (
     MAX_TERMS,
     WORK_SIZE,
     log_gamma_tail_jet_into,
+    log_gamma_tail_small_x_jet_into,
 )
 from superglm.distributional.kernels._response_tails import (
     Jet,
@@ -43,7 +49,14 @@ from superglm.distributional.kernels._severity_primitives import (
 
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(5)
 _U = 2.0**-53
-_CALLEE_DIGEST = "e5808dafa97122ff434d474bac404b304b59fe0ad6b27a3f62cfa1080e2d8d2c"
+_MIN_NORMAL = 2.0**-1022
+# Below e^-708 the point x keeps few bits or underflows, so it stays log x.
+_LOG_SMALL_POINT = -708.0
+# Beyond e^709, with x >= 2a, Q(a, x) <= exp(-a (r - 1 - log r)) <= exp(-0.15 x)
+# at r = x/a (Chernoff), so P's partials to order 2 are 0 in float64.
+_LOG_LARGE_POINT = 709.0
+_LOG_TWO = math.log(2.0)
+_CALLEE_DIGEST = "c41b95668320c2c738720779dc7b82fd59a58b2a490eb0f7f2217d18b9ee37fe"
 
 
 @dataclass
@@ -81,18 +94,26 @@ def _tail(point, shape, log_scale, upper, order, workspace):
         workspace.refusal_reason = "aggregate gamma endpoint work budget"
         return result
     log_x = math.log(point) - log_scale
-    if not -708.0 < log_x < 709.0:
+    if not log_x < 709.0:
         workspace.refusal_reason = "gamma argument outside normal float64 range"
         return result
-    x = math.exp(log_x)
     jet = np.empty(6)
     workspace.evaluations += 1
-    # The fixed-ratio coordinates keep the prefactor stable near x/a=1.
-    along = abs(x - shape) < 0.5 * shape
-    success = log_gamma_tail_jet_into(shape, x, upper, order, along, jet, workspace.scratch)
-    if workspace.iteration_observer is not None:
-        count = workspace.iteration_observer(shape, x, upper, order, along)
-        workspace.gamma_iterations = (workspace.gamma_iterations or 0) + count
+    if log_x <= _LOG_SMALL_POINT:
+        # The series' leading term from log x (DLMF 8.7.1): its remainder is at
+        # most x in every coefficient at fixed x, below e^-708.
+        along = False
+        success = log_gamma_tail_small_x_jet_into(
+            shape, log_x, upper, order, along, jet, workspace.scratch
+        )
+    else:
+        x = math.exp(log_x)
+        # The fixed-ratio coordinates keep the prefactor stable near x/a=1.
+        along = abs(x - shape) < 0.5 * shape
+        success = log_gamma_tail_jet_into(shape, x, upper, order, along, jet, workspace.scratch)
+        if workspace.iteration_observer is not None:
+            count = workspace.iteration_observer(shape, x, upper, order, along)
+            workspace.gamma_iterations = (workspace.gamma_iterations or 0) + count
     if not success:
         workspace.refusal_reason = "incomplete gamma did not converge"
         return result
@@ -209,7 +230,11 @@ def _quadrature_core(lower, upper, shape, log_scale, order):
     for i in range(5):
         log_x = log_left + 0.5 * (_NODES[i] + 1) * width
         x = math.exp(log_x)
-        term[0] = norm - shape * gdev(x, shape) + math.log(_WEIGHTS[i] * width / 2)
+        # Below the normal range x keeps few bits, so the deviance reads log x itself.
+        deviance = (
+            gdev(x, shape) if x >= _MIN_NORMAL else (x / shape - 1.0) - (log_x - math.log(shape))
+        )
+        term[0] = norm - shape * deviance + math.log(_WEIGHTS[i] * width / 2)
         if order:
             term[1], term[2] = log_x - math.log(shape) - psi, x - shape
         if order == 2:
@@ -259,6 +284,9 @@ def gamma_shape_scale_window_jets(lower, upper, shape, log_scale, *, order, _wor
             result[row] = 0.0
             result[row, 0] = -np.inf
             continue
+        log_right = math.log(right) - b
+        if log_right >= _LOG_LARGE_POINT and log_right - math.log(a) >= _LOG_TWO:
+            right = np.inf
         if left <= 0 and right == np.inf:
             result[row] = 0.0
             continue
@@ -269,7 +297,7 @@ def gamma_shape_scale_window_jets(lower, upper, shape, log_scale, *, order, _wor
             result[row] = _tail(left, a, b, True, order, work)
             continue
         log_l, log_h = math.log(left) - b, math.log(right) - b
-        if not (-708 < log_l <= log_h < 709):
+        if not (log_l <= log_h < 709):
             work.refusal_reason = "gamma window outside normal float64 argument range"
             continue
         xl, xh = math.exp(log_l), math.exp(log_h)

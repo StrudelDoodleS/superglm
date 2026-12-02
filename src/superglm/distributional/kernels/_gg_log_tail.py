@@ -83,7 +83,7 @@ from superglm.distributional.kernels._incomplete_gamma import (
 
 # Digest of the compiled callees above, stamped by ``tools/generate_severity_families.py``:
 # Numba's on-disk cache keys a compiled caller on its own file only.
-_CALLEE_DIGEST = "607cc50297276ef15872159536bbc1f1a89995890aa311d8514bcf19105b47b7"
+_CALLEE_DIGEST = "48669bc4ff55091232fa2e2fdfdd665bbb7f7c42b6c5222ad5cf143b055a234c"
 
 ORDER_MAX = 4
 _LOG_MIN_NORMAL = math.log(2.0**-1022)

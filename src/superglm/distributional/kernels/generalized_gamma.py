@@ -50,7 +50,10 @@ from superglm.distributional.kernels._generalized_gamma_numba import (
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._gg_uniform_tail import Q_MAX as _UNIFORM_SHAPE
 from superglm.distributional.kernels._gg_uniform_tail import W_MAX as _UNIFORM_REACH
-from superglm.distributional.kernels.gamma import gamma_shape_plus_one_log_increment
+from superglm.distributional.kernels.gamma import (
+    gamma_shape_plus_one_log_increment,
+    small_gamma_log_inverse,
+)
 from superglm.distributional.kernels.log_normal import log_normal_tail_log_factors
 
 Parametrisation = Literal["mean", "location"]
@@ -67,7 +70,6 @@ _QUANTILE_NEWTON_STEPS = 40
 _QUANTILE_NEWTON_STEP_RTOL = 2.0**-40
 _TAIL_INVERSE_RTOL = 64.0 * math.sqrt(_EPS)
 _SHIFT_INCREMENT_RTOL = 16.0 * _EPS
-_LOG_TINY = math.log(np.finfo(_FLOAT).tiny)
 
 
 class GeneralizedGammaDomainError(ValueError):
@@ -1827,22 +1829,6 @@ def standard_quantile(p: NDArray[np.float64], shape: NDArray[np.float64]) -> NDA
     return w
 
 
-def small_gamma_log_inverse(
-    shape: NDArray[np.float64], log_p: NDArray[np.float64]
-) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
-    """The rows whose root ``g`` of ``P(shape, g) = p`` lies below the smallest normal float64,
-    and ``log g`` on them.
-
-    There the incomplete gamma inverse keeps too few bits, or is 0, while
-    ``P(k, g) = g^k/Gamma(k + 1) (1 - k g/(k + 1) + ...)`` is its leading term to a relative
-    ``g``, so ``log g = (log p + log Gamma(k + 1))/k``.  That value lies below the log of the
-    smallest normal exactly when the root does.
-    """
-    log_root = (log_p + special.gammaln(shape + 1.0)) / shape
-    small = log_root < _LOG_TINY
-    return small, log_root[small]
-
-
 def generalized_gamma_expected_shortfall(
     p: NDArray, mu: NDArray, sigma: NDArray, shape: NDArray
 ) -> NDArray[np.float64]:
@@ -1944,18 +1930,18 @@ def _log_positive_ratio(
 
 def _size_biased_log_tail_ratio(
     probabilities: NDArray[np.float64],
+    w: NDArray[np.float64],
     sigma: NDArray[np.float64],
     shape: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Log ``E[Y; Y > y_p] / ((1 - p) E[Y])`` and ``w_p``, through the uniform tail.
+) -> NDArray[np.float64]:
+    """Log ``E[Y; Y > y_p] / ((1 - p) E[Y])`` at the standardised quantile ``w = w_p``.
 
     The size-biased law ``y f(y) / E[Y]`` is the generalized gamma at gamma shape
     ``kappa + sigma/Q`` (Stacy 1962), Prentice shape ``Q' = Q / sqrt(1 + sigma Q)``, with
     ``{Y > y_p} = {W' > (w_p - log1p(sigma Q)/Q) sqrt(1 + sigma Q)}``. Both tails use
     :func:`gg_log_tail_jets` (Temme's uniform expansion near ``Q = 0``), so nothing divides by
-    ``Q``. ``w_p`` is :func:`log_tail_quantile`'s; unresolved rows are NaN.
+    ``Q``. A row whose ``w`` is NaN is NaN.
     """
-    w = log_tail_quantile(probabilities, shape)
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         x = sigma * shape
         root = np.sqrt(1.0 + x)
@@ -1964,7 +1950,33 @@ def _size_biased_log_tail_ratio(
         log_ratio_over_x[nonzero] = np.log1p(x[nonzero]) / x[nonzero]
         tilted_w = (w - sigma * log_ratio_over_x) * root
         log_share = gg_log_tail_jets(tilted_w, shape / root, upper=True, order=0)[0]
-    return log_share - np.log1p(-probabilities), w
+    return log_share - np.log1p(-probabilities)
+
+
+def _band_log_tail_ratio(
+    probabilities: NDArray[np.float64],
+    log_quantile_ratio: NDArray[np.float64],
+    sigma: NDArray[np.float64],
+    shape: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Log ``E[Y; Y > y_p] / ((1 - p) E[Y])`` at a gamma root ``g`` below the smallest normal.
+
+    There ``P(G < g) = g^k / Gamma(k + 1)`` to a relative ``g``, and so at the size-biased
+    shape ``k (1 + sigma Q)``: the size-biased mass below the quantile is the mass times
+    ``r = exp(log_quantile_ratio) / (1 + sigma Q)``.  For ``Q < 0``, ``{Y > y_p} = {G < g}``
+    and the ratio is ``log r``; for ``Q > 0`` it is the complement's,
+    ``log1p(-p expm1(log r) / (1 - p))``.  Both keep the ratio's gap to the quantile ratio
+    however concentrated the law; ``1 + sigma Q`` is formed as in :func:`log_mean_loading`.
+    """
+    v = sigma * shape
+    log_shift = np.log1p(v)
+    near = v <= -0.5
+    log_shift[near] = np.log(one_plus_product(sigma[near], shape[near]))
+    log_r = log_quantile_ratio - log_shift
+    positive = shape > 0.0
+    level = probabilities[positive]
+    log_r[positive] = np.log1p(-level * np.expm1(log_r[positive]) / (1.0 - level))
+    return log_r
 
 
 def _expected_shortfall_factors(
@@ -1981,8 +1993,9 @@ def _expected_shortfall_factors(
     # Q = 0 is the log-normal itself, whose closed form below is exact.
     uniform_rows = np.flatnonzero((np.abs(shape) <= _UNIFORM_SHAPE) & (shape != 0.0))
     if uniform_rows.size:
-        uniform_log_tail_ratio, uniform_w = _size_biased_log_tail_ratio(
-            probabilities[uniform_rows], sigma[uniform_rows], shape[uniform_rows]
+        uniform_w = log_tail_quantile(probabilities[uniform_rows], shape[uniform_rows])
+        uniform_log_tail_ratio = _size_biased_log_tail_ratio(
+            probabilities[uniform_rows], uniform_w, sigma[uniform_rows], shape[uniform_rows]
         )
         resolved = np.isfinite(uniform_log_tail_ratio) & np.isfinite(uniform_w)
         rows = uniform_rows[resolved]
@@ -2039,6 +2052,25 @@ def _expected_shortfall_factors(
                 / boundary_shape[boundary_interior]
                 - log_loading[interior_rows]
             )
+
+    # Where the gamma root lies below the smallest normal float64, its incomplete gamma
+    # inverse keeps too few bits, or is 0. There the quantile is :func:`standard_quantile`'s,
+    # read from the root's leading term, and the tail ratio is read from the quantile ratio
+    # (:func:`_band_log_tail_ratio`). The gamma's lower tail is p for Q > 0 and 1 - p for Q < 0.
+    rest_rows = np.flatnonzero(pending & ~survival_one)
+    rest_shape = shape[rest_rows]
+    log_gamma_lower = np.where(
+        rest_shape > 0.0, np.log(probabilities[rest_rows]), log_survival[rest_rows]
+    )
+    below_normal = small_gamma_log_inverse(1.0 / (rest_shape * rest_shape), log_gamma_lower)[0]
+    band = rest_rows[below_normal]
+    if band.size:
+        band_w = standard_quantile(probabilities[band], shape[band])
+        log_quantile_ratio[band] = sigma[band] * band_w - log_loading[band]
+        log_tail_ratio[band] = _band_log_tail_ratio(
+            probabilities[band], log_quantile_ratio[band], sigma[band], shape[band]
+        )
+        pending[band] = False
 
     active_rows = np.flatnonzero(pending & (~survival_one))
     if active_rows.size:
@@ -2292,7 +2324,6 @@ __all__ = [
     "series_t3",
     "series_t3_d1",
     "series_u2",
-    "small_gamma_log_inverse",
     "standard_quantile",
     "stirling_remainder",
     "stirling_remainder_d1",

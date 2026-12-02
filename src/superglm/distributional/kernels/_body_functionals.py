@@ -35,11 +35,8 @@ from superglm.distributional.kernels._common import one_plus_product
 from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._severity_primitives import logratio
-from superglm.distributional.kernels.generalized_gamma import (
-    series_l1,
-    small_gamma_log_inverse,
-    standard_quantile,
-)
+from superglm.distributional.kernels.gamma import small_gamma_log_inverse
+from superglm.distributional.kernels.generalized_gamma import series_l1, standard_quantile
 
 # ``log P(lower < Y <= upper)`` per row of a parameter matrix.
 type Window = Callable[[NDArray, NDArray, NDArray], NDArray]
@@ -82,20 +79,33 @@ def window_rows(lower: object, width: object, n_rows: int) -> tuple[NDArray, NDA
 def gamma_log_partial_moment(a, b, theta: NDArray, log_window: Window) -> NDArray[np.float64]:
     """Gamma ``(mean, cv)``: ``log m`` plus the window of the gamma at shape ``1/cv^2 + 1``.
 
-    Where that law's mean overflows, its window is read in shape and log scale directly.
+    That law's mean ``m (1 + cv^2)`` can overflow where ``m`` does not.  Its window is then
+    the same window of the response scaled by ``2^-e``, with ``2^e`` above ``1 + cv^2`` so
+    the scaled mean is at most ``m``; the scaling is exact while the window's ends stay
+    normal.  Elsewhere, and where ``1 + cv^2`` itself overflows, the window is read in shape
+    and log scale directly.
     """
     mean, cv = theta.T
     v = cv * cv
     with np.errstate(over="ignore"):
-        shifted = np.column_stack((mean * (1.0 + v), cv / np.sqrt(1.0 + v)))
+        growth = 1.0 + v
+        shifted = np.column_stack((mean * growth, cv / np.sqrt(growth)))
     finite = np.isfinite(shifted[:, 0]) & (shifted[:, 1] > 0.0)
     if np.all(finite):
         return np.log(mean) + log_window(np.asarray(a), np.asarray(b), shifted)
     lo, hi, _ = np.broadcast_arrays(a, b, mean)
+    exponent = np.zeros(len(mean), dtype=np.int64)
+    overflow = ~finite & np.isfinite(growth)
+    exponent[overflow] = np.frexp(growth[overflow])[1]
+    shifted[overflow, 0] = mean[overflow] * np.ldexp(growth[overflow], -exponent[overflow])
+    low, high = np.ldexp(lo, -exponent), np.ldexp(hi, -exponent)
+    # Scaling by a power of two is exact exactly when it can be undone.
+    exact = (np.ldexp(low, exponent) == lo) & (np.ldexp(high, exponent) == hi)
+    scaled = finite | (overflow & exact)
     log_mass = np.empty(len(mean))
-    if np.any(finite):
-        log_mass[finite] = log_window(lo[finite], hi[finite], shifted[finite])
-    rows = ~finite
+    if np.any(scaled):
+        log_mass[scaled] = log_window(low[scaled], high[scaled], shifted[scaled])
+    rows = ~scaled
     log_mass[rows] = gamma_shape_scale_window_jets(
         lo[rows],
         hi[rows],

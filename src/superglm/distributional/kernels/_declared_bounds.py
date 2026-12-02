@@ -52,6 +52,7 @@ from superglm.distributional.kernels._response_tails import (
     log_window_jets,
     quadrature_window_jets,
 )
+from superglm.distributional.kernels.gamma import small_gamma_log_inverse
 from superglm.distributional.kernels.generalized_gamma import (
     LARGE_GAMMA_SHAPE,
     location_rows,
@@ -61,10 +62,11 @@ from superglm.distributional.kernels.generalized_gamma import (
     mean_exists,
     mean_location_map,
     series_e1,
-    small_gamma_log_inverse,
 )
 
 _HALF_LOG_TWO_PI = 0.5 * np.log(2.0 * np.pi)
+_LOG_TWO = np.log(2.0)
+_TINY = np.finfo(np.float64).tiny
 
 UNIFORM_SHAPE = 1e4
 _MAX_SHARED_WINDOWS = 16
@@ -404,12 +406,27 @@ def _gamma_window_jets(
     )
 
 
+def _scale_exponent(mean: NDArray, *formed: NDArray) -> NDArray[np.int64]:
+    """``e`` with ``mean 2^-e`` in ``[1/2, 1)`` where a ``formed`` intermediate overflows, else 0.
+
+    ``GammaLS``'s scale ``mean cv^2 / weight``, and the point's ``weight y``, can pass the
+    float64 maximum while the law's quantiles and the ratio ``y / scale`` do not; scaling
+    ``mean`` and ``y`` by the same power of two is exact.
+    """
+    overflow = ~np.logical_and.reduce([np.isfinite(value) for value in formed])
+    return np.where(overflow, np.frexp(mean)[1], 0)
+
+
 def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.float64]:
     """``GammaLS``'s ``P(Y <= y)`` at ``y > 0``: shape ``weight/cv^2``, mean ``mean``.
 
     Above :data:`LARGE_GAMMA_SHAPE` the law is read as the generalised gamma it
     is, ``log(Y/mean) = Q W`` with ``sigma = Q = cv/sqrt(weight)``, from that
-    law's log tail.
+    law's log tail.  Where ``weight y`` or ``mean cv^2`` overflows, ``y`` and ``mean`` are
+    both scaled by ``2^-e`` (:func:`_scale_exponent`).  Where the point
+    ``weight y/(mean cv^2)``, or a factor rounded on the way, lies below the smallest normal
+    float64, it keeps too few bits, or is 0; those rows read the generated lower tail, which
+    keeps the point's log.
     """
     mean, cv = parameters[:, 0], parameters[:, 1]
     cv2 = cv * cv
@@ -418,7 +435,21 @@ def gamma_cdf(y: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[np.fl
     large = shape > LARGE_GAMMA_SHAPE
     rest = ~large
     out = np.empty_like(shape)
-    out[rest] = special.gammainc(shape[rest], weight[rest] * y[rest] / (mean[rest] * cv2[rest]))
+    with np.errstate(over="ignore"):
+        exponent = _scale_exponent(mean[rest], weight[rest] * y[rest], mean[rest] * cv2[rest])
+        weighted_y = weight[rest] * np.ldexp(y[rest], -exponent)
+        scaled_mean = np.ldexp(mean[rest], -exponent) * cv2[rest]
+        x = weighted_y / scaled_mean
+    out[rest] = special.gammainc(shape[rest], x)
+    # A product by one rounds nothing.
+    rounded = np.minimum(x, scaled_mean)
+    rounded = np.where(weight[rest] == 1.0, rounded, np.minimum(rounded, weighted_y))
+    subnormal = np.flatnonzero(rest)[rounded < _TINY]
+    if len(subnormal):
+        jets, _ = law_jets(
+            gamma, "logcdf", 0, y[subnormal], parameters[subnormal], (weight[subnormal],)
+        )
+        out[subnormal] = np.exp(jets[0])
     q = cv[large] / np.sqrt(weight[large])
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         out[large] = log_tail_cdf(np.log1p((y[large] - mean[large]) / mean[large]) / q, q)
@@ -429,7 +460,9 @@ def gamma_quantile(p: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[
     """``GammaLS``'s ``p``-quantile, by the same two routes as :func:`gamma_cdf`.
 
     A standardised root below the smallest normal float64 is read from its leading term
-    (:func:`small_gamma_log_inverse`).
+    (:func:`small_gamma_log_inverse`).  Where the scale ``mean cv^2 / weight`` overflows, it
+    is formed on the mean scaled by ``2^-e`` and the quantile scaled back
+    (:func:`_scale_exponent`).
     """
     mean, cv = parameters[:, 0], parameters[:, 1]
     cv2 = cv * cv
@@ -438,11 +471,15 @@ def gamma_quantile(p: NDArray, parameters: NDArray, weight: NDArray) -> NDArray[
     large = shape > LARGE_GAMMA_SHAPE
     rest = ~large
     out = np.empty_like(shape)
-    out[rest] = mean[rest] * cv2[rest] / weight[rest] * special.gammaincinv(shape[rest], p[rest])
+    with np.errstate(over="ignore"):
+        exponent = _scale_exponent(mean, mean * cv2 / weight)
+        scale = np.ldexp(mean, -exponent) * cv2 / weight
+        unit = scale[rest] * special.gammaincinv(shape[rest], p[rest])
+        out[rest] = np.ldexp(unit, exponent[rest])
     rows = np.flatnonzero(rest)
     small, log_root = small_gamma_log_inverse(shape[rows], np.log(p[rows]))
     rows = rows[small]
-    out[rows] = np.exp(np.log(mean[rows] * cv2[rows] / weight[rows]) + log_root)
+    out[rows] = np.exp(np.log(scale[rows]) + exponent[rows] * _LOG_TWO + log_root)
     q = cv[large] / np.sqrt(weight[large])
     out[large] = mean[large] * np.exp(q * log_tail_quantile(p[large], q))
     return out

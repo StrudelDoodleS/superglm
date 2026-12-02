@@ -438,21 +438,22 @@ def _error_in_u(computed, oracle, scale) -> float:
 _PAIRS = ((0, 0), (0, 1), (1, 1))
 
 
-def _channel_errors(semantics: str) -> list[list[float]]:
+def _channel_errors(semantics: str, bounded=_ORACLE_ROWS) -> list[list[float]]:
     """Each oracle row's error in u per order under one weight semantics.
 
     Under prior semantics the weight enters the shape; under frequency
     semantics it multiplies the unit-weight row, so the oracle row is
-    evaluated at unit weight and scaled.
+    evaluated at unit weight and scaled (by :data:`_FREQUENCY`, for the
+    default rows).
     """
     family = GammaLS()
-    weights = np.array([row[6] for row in _ORACLE_ROWS]) if semantics == "prior" else _FREQUENCY
-    y, plan = _bound_plan(_ORACLE_ROWS, semantics, weights)
-    theta = np.array([[row[4], row[5]] for row in _ORACLE_ROWS])
+    weights = np.array([row[6] for row in bounded]) if semantics == "prior" else _FREQUENCY
+    y, plan = _bound_plan(bounded, semantics, weights)
+    theta = np.array([[row[4], row[5]] for row in bounded])
     eta = np.log(theta)
-    rows = _ORACLE_ROWS
+    rows = bounded
     if semantics == "frequency":
-        rows = tuple(row[:6] + (1.0,) for row in _ORACLE_ROWS)
+        rows = tuple(row[:6] + (1.0,) for row in bounded)
     oracle = _oracle_partials(rows)
     evaluation = family.evaluate_natural(y, theta, plan, derivative_order=2)
     links = (LogLink(), LogLink())
@@ -508,6 +509,27 @@ def test_bounded_channels_match_the_mpmath_oracle_to_order_four(semantics):
         conditioning = 1.0 if i in _NARROW else 1.0 + 2.0 * _kappa(row, weight)
         for order, error in enumerate(row_errors):
             assert error <= _ENGINE_TOLERANCE[order] * conditioning / _U, (i, order, error)
+
+
+# Censored rows whose point ``y/mean`` lies below the smallest normal float64, one with a prior
+# weight: one-ended windows, so their channels are the engine's tails with ``kappa = 0``.
+_SUBNORMAL_POINT_ROWS = (
+    (1e-315, -_INF, _INF, -1, 1.0, 10.0, 1.0),
+    (1e-320, -_INF, _INF, 1, 1.0, 30.0, 1.0),
+    (1e-320, -_INF, _INF, -1, 1.0, 30.0, 0.5),
+)
+
+
+def test_censored_channels_where_the_point_lies_below_the_smallest_normal():
+    """The fit's channels, natural to order 2 and on the log links to order 4, against mpmath.
+
+    The natural channels read the generated ``gamma`` kernel and the predictor derivatives
+    ``gamma_log``; both form the point in logs where the quotient would be subnormal.
+    """
+    errors = _channel_errors("prior", _SUBNORMAL_POINT_ROWS)
+    for row, row_errors in zip(_SUBNORMAL_POINT_ROWS, errors, strict=True):
+        for order, error in enumerate(row_errors):
+            assert error <= _ENGINE_TOLERANCE[order] / _U, (row, order, error)
 
 
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
@@ -681,6 +703,85 @@ def test_narrow_windows_keep_their_mass_on_both_sides_of_the_switch(relative_wid
             )
         )
     assert value == pytest.approx(float(exact), rel=1e-12, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "lower", "upper"),
+    [
+        (6.78e299, 1.0, 6.78e-21, 1.36e-20),
+        (1e300, 100.0, 1e-20, 1e-5),
+        (1.0, 10.0, 1e-320, 1e-315),
+        (1.0, 30.0, 0.0, 1e-320),
+        (1.0, 30.0, 1e-322, _INF),
+        # Only the point shape y/mean is subnormal; only the ratio y/mean is.
+        (1.0, 1e7, 0.0, 1e-306),
+        (3.0, 1e-5, 0.0, 3e-317),
+    ],
+)
+def test_windows_whose_point_lies_below_the_smallest_normal(mean, cv, lower, upper):
+    """``log P(lower < Y <= upper)`` against mpmath's regularised incomplete gamma at 50 digits.
+
+    Each window has an end whose ratio ``y/mean`` or point ``shape y/mean`` is subnormal, where
+    the point keeps too few bits, or is 0, unless it is formed in logs.
+    """
+    with mp.workdps(50):
+        shape = 1 / mp.mpf(cv) ** 2
+        scale = mp.mpf(mean) * mp.mpf(cv) ** 2
+        start = 0 if lower == 0 else mp.mpf(lower) / scale
+        end = mp.inf if upper == _INF else mp.mpf(upper) / scale
+        exact = float(mp.log(mp.gammainc(shape, start, end, regularized=True)))
+    theta = np.array([[mean, cv]])
+
+    value = GammaLS().log_window_probability(np.array([lower]), np.array([upper]), theta)[0]
+
+    assert value == pytest.approx(exact, rel=64 * _U, abs=0)
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "lower", "upper"),
+    [
+        (400.0, 0.1, 400.0, 1e300),
+        (1500.0, 1.5, 0.0, 1e300),
+        (0.5, 0.3, 0.0, 1e20),
+        (400.0, 1.5, 400.0, 1e20),
+    ],
+)
+def test_windows_whose_upper_end_is_a_huge_limit(mean, cv, lower, upper):
+    """A limit written as a huge number rather than ``inf``, against mpmath at 50 digits.
+
+    The point ``shape upper/mean`` lies far past ``2^54``, where the incomplete gamma tail was
+    NaN on these laws.  A window from 0 there has log mass ``-0.0``.
+    """
+    with mp.workdps(50):
+        shape = 1 / mp.mpf(cv) ** 2
+        scale = mp.mpf(mean) * mp.mpf(cv) ** 2
+        mass = mp.gammainc(shape, mp.mpf(lower) / scale, mp.mpf(upper) / scale, regularized=True)
+        exact = float(mp.log(mass))
+    theta = np.array([[mean, cv]])
+
+    value = GammaLS().log_window_probability(np.array([lower]), np.array([upper]), theta)[0]
+
+    assert value == pytest.approx(exact, rel=64 * _U, abs=0)
+
+
+def test_a_huge_finite_truncation_limit_fits_as_no_limit():
+    """``truncation=(None, 1e300)`` fits as ``(None, inf)``: below 1e300 the law holds all but
+    ``exp(-1e297)`` of its mass on every row, so the two likelihoods are equal in float64.
+    Some rows' upper tail at 1e300 was NaN, and the fit refused to start."""
+    rng = np.random.default_rng(0)
+    n = 400
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
+    y = np.exp(1.0 + 3.0 * X["x"].to_numpy()) * rng.gamma(0.02, 50.0, n) + 1e-3
+    family = GammaLS()
+    fitted = {}
+    for upper in (1e300, _INF):
+        model = SuperLSS(family, family.mean("x"), family.scale())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(X, y, truncation=(None, upper))
+        fitted[upper] = model.predict_parameters(X).to_numpy()
+
+    np.testing.assert_allclose(fitted[1e300], fitted[_INF], rtol=1e-12, atol=0)
 
 
 def test_truncated_and_censored_pit_is_uniform():

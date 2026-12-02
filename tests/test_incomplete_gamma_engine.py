@@ -352,6 +352,81 @@ def test_a_point_past_the_top_of_the_range_reads_the_tails_limits(upper: bool) -
     assert np.all(out[1:] == 0.0)
 
 
+def _large_point_log_q(a: float, x: float, along: bool) -> np.ndarray:
+    """Taylor coefficients of ``log Q`` at a large point, from DLMF 8.11.2 at 60 digits.
+
+    ``Gamma(a, X) ~ X^(a-1) e^-X sum_k u_k X^-k``, ``u_k = (a - 1)(a - 2)...(a - k)``,
+    summed until a term is below ``10^-75``: a formula the engine does not use.  ``-X`` is
+    split off, so ``mp.diff`` never differences a number of the size of ``X``.  The point is
+    ``X = x (1 + e)``, or along fixed ``x/a``, ``X = (a + da)(x/a)(1 + e)``.
+    """
+    with mp.workdps(_DIGITS):
+        a0, x0 = mp.mpf(a), mp.mpf(x)
+
+        def rest(s, t):
+            stretch = (s / a0 if along else 1) * (1 + t)
+            term = total = mp.mpf(1)
+            k = 0
+            while abs(term) > mp.mpf(10) ** -75:
+                k += 1
+                term *= (s - k) / (x0 * stretch)
+                total += term
+            return (s - 1) * (mp.log(x0) + mp.log(stretch)) - mp.loggamma(s) + mp.log(total)
+
+        point = {(0, 0): x0, (0, 1): x0}
+        if along:
+            point.update({(1, 0): x0 / a0, (1, 1): x0 / a0})
+        return np.array(
+            [
+                float(
+                    mp.diff(rest, (a0, 0), (i, j)) / (mp.factorial(i) * mp.factorial(j))
+                    - point.get((i, j), 0)
+                )
+                for i, j in _KEYS
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    ("a", "x"),
+    [
+        (3.022668026005052e-4, 8.809110194585485e296),
+        (7.5, 15038252593812.205),
+        (2.5, 3e19),
+        (1.0, 1e20),
+        (1e3, 1e100),
+    ],
+)
+def test_huge_points_read_the_continued_fractions_first_two_levels(a: float, x: float) -> None:
+    """Past ``x + 1 - a = 2^40`` the upper tail is the continued fraction's first two levels.
+
+    Every row was NaN.  From about ``2^54`` the fraction's ``b_i + 2`` rounds to ``b_i`` and
+    each step moved ``h`` by one rounding, so the stop on its change never fired; at orders 3
+    and 4 the stop on every coefficient's change waited on rounding noise past
+    ``MAX_TERMS``.  Against DLMF 8.11.2: at fixed ``x`` within ``16 u`` of ``max(|c|, 1)``
+    (measured 2 ``u``), along ``x/a`` within the module's along tolerance.  ``log P = log(1 -
+    Q)`` with ``Q < e^-(2^40)`` is 0 in every coefficient.
+    """
+    work = np.empty(WORK_SIZE)
+    jet = np.empty(output_size(MAX_ORDER))
+    sizes = [stop - start for start, stop in _BLOCKS]
+    for along in (False, True):
+        reference = _large_point_log_q(a, x, along)
+        if along:
+            # A product of two coefficients near x overflows: that coefficient's scale is inf.
+            with np.errstate(over="ignore"):
+                bound = np.repeat(_ALONG_TOLERANCE, sizes) * _along_scale(reference, a)
+        else:
+            bound = 16 * 2.0**-53 * np.maximum(np.abs(reference), 1.0)
+        assert log_gamma_tail_jet_into(a, x, True, MAX_ORDER, along, jet, work)
+        assert np.all(np.abs(jet - reference) <= bound)
+        assert log_gamma_tail_jet_into(a, x, False, MAX_ORDER, along, jet, work)
+        assert np.all(jet == 0.0)
+    for order in range(MAX_ORDER + 1):
+        assert np.all(np.isfinite(_engine(a, x, True, order)))
+        assert np.all(_engine(a, x, False, order) == 0.0)
+
+
 def test_a_tiny_point_keeps_its_partials_finite() -> None:
     """``log Q(1, x) = -x``: at ``x = 1e-160`` the plain partials stay finite, the scaled ones exact.
 

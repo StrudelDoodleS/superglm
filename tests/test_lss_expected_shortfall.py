@@ -165,35 +165,60 @@ def test_gamma_expected_shortfall_preserves_a_subnormal_exponential_tail():
     assert got == pytest.approx(want, rel=64.0 * _EPS, abs=0.0)
 
 
-def test_gamma_expected_shortfall_refuses_an_unresolved_zero_inverse():
+def _mp_gamma_log_root(k, log_p):
+    """``log g`` with ``P(k, g) = p`` in mpmath, bracketed about the series' leading term."""
+    import mpmath as mp
+
+    start = (log_p + mp.loggamma(k + 1)) / k
+    return mp.findroot(
+        lambda t: mp.log(mp.gammainc(k, 0, mp.exp(t), regularized=True)) - log_p,
+        (start - 1, start + 1),
+        solver="anderson",
+    )
+
+
+def _mp_gamma_expected_shortfall(p, mean, shape):
+    """``E[Y | Y > y_p]`` of a gamma at its mean and shape: ``mean Q(shape + 1, g)/(1 - p)``,
+    ``P(shape, g) = p``, in mpmath at 50 digits."""
+    import mpmath as mp
+
+    with mp.workdps(50):
+        k, level = mp.mpf(shape), mp.mpf(p)
+        g = mp.exp(_mp_gamma_log_root(k, mp.log(level)))
+        return float(mp.mpf(mean) * mp.gammainc(k + 1, g, mp.inf, regularized=True) / (1 - level))
+
+
+@pytest.mark.parametrize(("p", "cv"), [(0.9, 100.0), (1.0e-15, 5.0), (1.0e-8, 10.0)])
+def test_gamma_expected_shortfall_reads_a_root_below_the_smallest_normal(p, cv):
+    """At shape ``1/cv^2`` the root of ``P(shape, g) = p`` lies below the smallest normal
+    float64 while ``1 - p`` is below one; the incomplete gamma inverse returns 0 there."""
+    pytest.importorskip("mpmath")
+    family = GammaLS()
+    theta = np.array([[3.0, cv]])
+    shape = 1.0 / cv**2
+    assert special.gammainccinv(shape, 1.0 - p) < np.finfo(np.float64).tiny
+
+    got = family.expected_shortfall(np.array([p]), theta)[0]
+
+    want = _mp_gamma_expected_shortfall(p, 3.0, shape)
+    assert got == pytest.approx(want, rel=64.0 * _EPS, abs=0.0)
+    assert got >= family.quantile(np.array([p]), theta)[0]
+
+
+def test_gamma_prior_weighted_expected_shortfall_reads_a_root_below_the_smallest_normal():
+    """A prior weight of ``1e-4`` makes the shape ``1e-4``, so the root at ``p = 0.9`` is near
+    ``e^-1054``."""
+    pytest.importorskip("mpmath")
     family = GammaLS()
     p = 0.9
-    theta = np.array([[1.0, 100.0]])
-    shape = 1.0 / theta[0, 1] ** 2
-    threshold = special.gammainccinv(shape, 1.0 - p)
-
-    assert threshold == 0.0
-    assert special.gammaincc(shape, threshold) == 1.0
-    assert 1.0 - p != 1.0
-
-    with pytest.raises(ValueError, match="expected shortfall cannot be certified"):
-        family.expected_shortfall(np.array([p]), theta)
-
-
-def test_gamma_prior_weighted_expected_shortfall_refuses_an_unresolved_zero_inverse():
-    family = GammaLS()
-    p = 0.9
-    theta = np.array([[1.0, 1.0]])
+    theta = np.array([[3.0, 1.0]])
     weights = np.array([1.0e-4])
-    shape = weights[0] / theta[0, 1] ** 2
-    threshold = special.gammainccinv(shape, 1.0 - p)
+    assert special.gammainccinv(weights[0], 1.0 - p) == 0.0
 
-    assert threshold == 0.0
-    assert special.gammaincc(shape, threshold) == 1.0
-    assert 1.0 - p != 1.0
+    got = family.expected_shortfall_prior_weighted(np.array([p]), theta, weights)[0]
 
-    with pytest.raises(ValueError, match="expected shortfall cannot be certified"):
-        family.expected_shortfall_prior_weighted(np.array([p]), theta, weights)
+    want = _mp_gamma_expected_shortfall(p, 3.0, weights[0])
+    assert got == pytest.approx(want, rel=64.0 * _EPS, abs=0.0)
 
 
 def test_gamma_prior_weighted_expected_shortfall_uses_the_weighted_shape():
@@ -595,6 +620,89 @@ def test_generalized_gamma_survival_one_boundary_rounds_expected_shortfall_to_me
     assert quantile > 0.0
     assert got == expected_mean
     assert got >= quantile
+
+
+@pytest.mark.parametrize(
+    ("parametrisation", "p", "sigma", "shape"),
+    [
+        ("mean", 1.0e-15, 0.5, 5.0),
+        ("mean", 1.0e-8, 0.1, 8.0),
+        ("location", 1.0e-12, 0.5, 8.0),
+        ("mean", 1.0 - 1.0e-15, 0.1, -5.0),
+        ("location", 1.0 - 1.0e-8, 0.1, -8.0),
+        ("mean", 0.999, 0.9999999 / 12.0, -12.0),
+    ],
+)
+def test_generalized_gamma_reads_a_gamma_root_below_the_smallest_normal(
+    parametrisation, p, sigma, shape
+):
+    """At gamma shape ``k = Q^-2 < 0.05`` the root of the gamma's lower tail, ``p`` for
+    ``Q > 0`` and ``1 - p`` for ``Q < 0``, lies below the smallest normal float64 while
+    ``1 - p`` is still below one; the incomplete gamma inverse returns 0 there.  The last row
+    sits beside the mean's pole, ``1 + sigma Q = 1e-7``, where ``sigma Q`` rounds.
+
+    Closed form against mpmath at 50 digits: with ``r = sigma/Q`` the shortfall over the mean
+    is ``Q(k + r, g)/(1 - p)`` for ``Q > 0`` and ``P(k + r, g)/(1 - p)`` for ``Q < 0``, and the
+    location form's mean is ``e^mu k^-r Gamma(k + r)/Gamma(k)``.
+    """
+    mp = pytest.importorskip("mpmath")
+    family = GeneralizedGammaLSS(parametrisation=parametrisation)
+    first = 2.0 if parametrisation == "mean" else 0.3
+    theta = np.array([[first, sigma, shape]])
+    with mp.workdps(50):
+        k, r, level = 1 / mp.mpf(shape) ** 2, mp.mpf(sigma) / mp.mpf(shape), mp.mpf(p)
+        mean = (
+            mp.mpf(first)
+            if parametrisation == "mean"
+            else mp.exp(first) * k**-r * mp.gamma(k + r) / mp.gamma(k)
+        )
+        lower = level if shape > 0 else 1 - level
+        g = mp.exp(_mp_gamma_log_root(k, mp.log(lower)))
+        assert g < np.finfo(np.float64).tiny
+        share = (
+            mp.gammainc(k + r, g, mp.inf, regularized=True)
+            if shape > 0
+            else mp.gammainc(k + r, 0, g, regularized=True)
+        )
+        want = float(mean * share / (1 - level))
+
+    got = family.expected_shortfall(np.array([p]), theta)[0]
+
+    assert got == pytest.approx(want, rel=256.0 * _EPS, abs=0.0)
+    assert got >= family.quantile(np.array([p]), theta)[0]
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(("p", "shape"), [(0.5453591617143729, -30.0), (0.25, -50.0), (0.45, 30.0)])
+def test_generalized_gamma_shortfall_answers_a_concentrated_law_in_the_band(p, shape):
+    """Pins the concentrated-law answer the band route broke: master answers these rows, and
+    the band route, which reads a gamma root below the smallest normal, refused them.
+
+    At ``sigma = 1e-18`` the shortfall's gap to the quantile is ``O(sigma)``, far below the
+    rounding of either log ratio formed on its own, so both ratios must come from shared
+    terms for the shortfall to dominate.  Both round to the mean; the shortfall is checked
+    against mpmath at 50 digits, as in the test above.
+    """
+    mp = pytest.importorskip("mpmath")
+    sigma = 1.0e-18
+    family = GeneralizedGammaLSS(parametrisation="mean", scale_floor=0.0)
+    theta = np.array([[2.0, sigma, shape]])
+    with mp.workdps(50):
+        k, r, level = 1 / mp.mpf(shape) ** 2, mp.mpf(sigma) / mp.mpf(shape), mp.mpf(p)
+        lower = level if shape > 0 else 1 - level
+        g = mp.exp(_mp_gamma_log_root(k, mp.log(lower)))
+        assert g < np.finfo(np.float64).tiny
+        share = (
+            mp.gammainc(k + r, g, mp.inf, regularized=True)
+            if shape > 0
+            else mp.gammainc(k + r, 0, g, regularized=True)
+        )
+        want = float(2 * share / (1 - level))
+
+    got = family.expected_shortfall(np.array([p]), theta)[0]
+
+    assert got == pytest.approx(want, rel=16.0 * _EPS, abs=0.0)
+    assert got >= family.quantile(np.array([p]), theta)[0]
 
 
 @pytest.mark.parametrize("shape", [-2.0e-8, -5.0e-9, 0.0, 5.0e-9, 2.0e-8])

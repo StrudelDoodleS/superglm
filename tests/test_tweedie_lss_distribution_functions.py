@@ -589,6 +589,46 @@ def test_tweedie_quantile_inverts_the_survival_function_in_the_far_upper_tail(
     )
 
 
+def _mp_series_cdf(y: float, theta: tuple[float, float, float]) -> float:
+    """``P(Y <= y)`` of the compound Poisson-gamma law in mpmath at 40 digits, every Poisson
+    order whose mass is above ``1e-45`` of the largest."""
+    mp = pytest.importorskip("mpmath")
+    with mp.workdps(40):
+        mean, dispersion, power = (mp.mpf(v) for v in theta)
+        rate = mean ** (2 - power) / (dispersion * (2 - power))
+        shape = (2 - power) / (power - 1)
+        scale = dispersion * (power - 1) * mean ** (power - 1)
+        orders = range(1, int(rate + 30 * mp.sqrt(rate) + 50))
+        mass = [mp.exp(n * mp.log(rate) - rate - mp.loggamma(n + 1)) for n in orders]
+        largest = max(mass)
+        total = mp.exp(-rate) + mp.fsum(
+            m * mp.gammainc(n * shape, 0, mp.mpf(y) / scale, regularized=True)
+            for n, m in zip(orders, mass, strict=True)
+            if m > largest * mp.mpf(10) ** -45
+        )
+        return float(total)
+
+
+@pytest.mark.parametrize(
+    "row", [(100.0, 0.5, 1.5), (100.0, 0.4, 1.9), (1.0, 0.025, 1.06)], ids=["1.5", "1.9", "1.06"]
+)
+def test_tweedie_quantile_inverts_the_distribution_function_in_the_far_lower_tail(
+    row: tuple[float, float, float],
+) -> None:
+    """At a Poisson rate near 40 the series window drops the lowest few orders, carrying
+    their mass on its first term, so near zero it is right only to an absolute ``1e-12``:
+    at rate 40 and power 1.06 the quantile at ``p = 1e-14`` was 19% off.  Below ``p = 1e-6``
+    the series is summed from the first order, and the law's distribution function at the
+    answer, summed in mpmath, is ``p`` to a relative ``1e-8``; the family's own reads the
+    same."""
+    levels = np.array([1e-14, 1e-10, 1e-8])
+    theta = np.tile(row, (len(levels), 1))
+    quantile = TweedieLSS().quantile(levels, theta)
+    reached = np.array([_mp_series_cdf(q, row) for q in quantile])
+    assert reached == pytest.approx(levels, rel=1e-8, abs=0.0)
+    assert TweedieLSS().cdf(quantile, theta) == pytest.approx(levels, rel=1e-8, abs=0.0)
+
+
 def test_tweedie_far_tail_quantile_does_not_depend_on_how_rows_are_batched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

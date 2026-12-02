@@ -36,7 +36,7 @@ _UNIT_ROUNDOFF = 2.0**-53
 
 
 def _assert_holds_pin(evaluate, inputs, pinned, floor):
-    """``evaluate(*inputs)`` equals its finite pins to the spread that nudging the inputs makes.
+    """``evaluate(*inputs)`` equals its pins to the spread that nudging the inputs makes.
 
     The pins are this machine's float64. Another platform's exp, log and incomplete gamma
     round differently in the last bit, which moves an ill-conditioned answer, such as the
@@ -51,9 +51,8 @@ def _assert_holds_pin(evaluate, inputs, pinned, floor):
         with np.errstate(invalid="ignore"):
             spread = np.fmax(spread, np.abs(evaluate(*moved) - got))
     pinned = np.asarray(pinned)
-    held = np.isfinite(pinned)
     tolerance = 4.0 * spread + 64 * _UNIT_ROUNDOFF * (floor + np.abs(pinned))
-    assert np.all(np.abs(got - pinned)[held] <= tolerance[held]), (got[held], pinned[held])
+    assert np.all(np.abs(got - pinned) <= tolerance), (got, pinned)
 
 
 @pytest.mark.parametrize("case", list(_PINNED))
@@ -63,6 +62,8 @@ def test_gamma_and_log_normal_functionals_keep_the_splice_routines_pinned_values
     The pinned inputs are the whole body, a narrow layer at the mean, the far tail, the deep
     left (the Gamma CDF below float64 at u), shifted means that overflow, quantile levels
     down to -1e5 (the brentq route) and the narrow windows the splice's fallback reads.
+    The splice read two windows of the gamma at mean 1e308 as NaN; their pins are the values
+    :func:`test_gamma_partial_moment_where_the_weighted_mean_overflows` checks against mpmath.
     """
     family, pin = _PINNED[case], PINS[case]
     theta = np.reshape(pin["theta"], (-1, 2))
@@ -212,6 +213,57 @@ def test_log_partial_moment_equals_quadrature_of_y_density(case):
             # An absolute error in the log is that relative error in the moment.
             tolerance = _tolerance(expected, 1e-12, a, b, mu, sigma, q)
             assert got == pytest.approx(expected, rel=0, abs=tolerance), (a, b)
+
+
+def _gamma_log_partial_moment(mean, cv, lower, upper):
+    """``log(m (P(k + 1, b/s) - P(k + 1, a/s)))``, ``k = 1/cv^2``, ``s = m cv^2``, at 50 digits."""
+    with mpmath.workdps(50):
+        k, scale = 1 / mpmath.mpf(cv) ** 2, mpmath.mpf(mean) * mpmath.mpf(cv) ** 2
+        end = mpmath.inf if upper == math.inf else upper / scale
+        mass = mpmath.gammainc(k + 1, lower / scale, end, regularized=True)
+        return float(mpmath.log(mean) + mpmath.log(mass))
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "lower", "upper"),
+    [
+        (1e308, 2.0, 1e-4, 2e-4),
+        (1e308, 2.0, 0.9, 0.9000000001),
+        (1e308, 2.0, 1.0, 2.0),
+        (1.7e308, 0.5, 1e-4, 2e-4),
+    ],
+)
+def test_gamma_partial_moment_where_the_weighted_mean_overflows(mean, cv, lower, upper):
+    """The law weighted by ``y`` has mean ``m (1 + cv^2)``, past the float64 maximum here.
+
+    Below ``a = 11`` the window's ratio to the weighted law's mean is also subnormal.
+    """
+    theta = np.array([[mean, cv]])
+    expected = _gamma_log_partial_moment(mean, cv, lower, upper)
+
+    got = GammaLS().log_partial_moment(np.array([lower]), np.array([upper]), theta)[0]
+
+    assert got == pytest.approx(expected, rel=64 * _UNIT_ROUNDOFF, abs=0)
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "lower", "upper"),
+    [
+        (6.78e299, 1.0, 6.78e-21, 1.36e-20),
+        (1e300, 100.0, 1e-20, 1e-5),
+        (1.0, 30.0, 0.0, 1e-320),
+    ],
+)
+def test_gamma_partial_moment_where_the_window_ratio_lies_below_the_smallest_normal(
+    mean, cv, lower, upper
+):
+    """A window end whose ratio to the weighted law's mean ``m (1 + cv^2)`` is subnormal."""
+    theta = np.array([[mean, cv]])
+    expected = _gamma_log_partial_moment(mean, cv, lower, upper)
+
+    got = GammaLS().log_partial_moment(np.array([lower]), np.array([upper]), theta)[0]
+
+    assert got == pytest.approx(expected, rel=64 * _UNIT_ROUNDOFF, abs=0)
 
 
 def _stacy(mu, sigma, q):
@@ -369,6 +421,88 @@ def test_quantiles_whose_gamma_root_lies_below_float64_normals(case):
     np.testing.assert_allclose(family.quantile(p, theta), expected, rtol=1e-12)
     from_log = family.quantile_from_log_probability(np.log(p), theta, 1e300)
     np.testing.assert_allclose(from_log, expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "weight", "level"),
+    [
+        pytest.param(1e308, 2.0, 1.0, 1e-100, id="2.0-1e-100"),
+        pytest.param(1e308, 2.0, 1.0, 0.1, id="2.0-0.1"),
+        pytest.param(1e308, 2.0, 1.0, 0.5, id="2.0-0.5"),
+        pytest.param(1e308, 5.0, 1.0, 1e-15, id="5.0-1e-15"),
+        pytest.param(1e308, 1.0, 0.5, 0.5, id="weight-0.5-0.5"),
+        pytest.param(1e308, 1.0, 0.5, 0.1, id="weight-0.5-0.1"),
+        pytest.param(5e307, 1.5, 0.25, 0.5, id="weight-0.25-0.5"),
+        pytest.param(1e307, 1.0, 100.0, 0.5, id="weight-100-0.5"),
+    ],
+)
+def test_gamma_quantile_and_cdf_where_the_gamma_scale_overflows(mean, cv, weight, level):
+    """At mean 1e308 the gamma scale ``mean cv^2`` passes the float64 maximum while the
+    quantile does not (at ``1e-100`` and ``1e-15`` its standardised root is also below the
+    smallest normal).  A prior weight below one does the same to the scale ``mean cv^2 / w``,
+    and one above one to the point's ``w y``.  The distribution function at the quantile is
+    checked as well; the law is the generalised gamma ``sigma = Q = cv / sqrt(w)``."""
+    family = GammaLS()
+    theta = np.array([[mean, cv]])
+    weights = np.array([weight])
+    with mpmath.workdps(40):
+        q = mpmath.mpf(cv) / mpmath.sqrt(weight)
+        expected = _gamma_root_quantile(mpmath.log(level), math.log(mean), q, q)
+
+    got = family.quantile_prior_weighted(np.array([level]), theta, weights)[0]
+    assert got == pytest.approx(expected, rel=1e-12, abs=0.0)
+    cdf = family.cdf_prior_weighted(np.array([expected]), theta, weights)[0]
+    assert cdf == pytest.approx(level, rel=1e-12, abs=0.0)
+
+
+@pytest.mark.parametrize(("mean", "cv"), [(0.5, 20.0), (400.0, 0.3)])
+def test_gamma_partial_moment_up_to_a_huge_limit(mean, cv):
+    """``log E[Y; Y <= 1e300]``, a limit written as a huge number, against mpmath: the weighted
+    law's point there lies far past ``2^54``, where its upper tail was NaN on these laws."""
+    expected = _gamma_log_partial_moment(mean, cv, 0.0, 1e300)
+
+    got = GammaLS().log_partial_moment(np.array([0.0]), np.array([1e300]), np.array([[mean, cv]]))
+
+    assert got[0] == pytest.approx(expected, rel=64 * _UNIT_ROUNDOFF, abs=0)
+
+
+@pytest.mark.parametrize(("mean", "cv"), [(30.0, 0.1), (400.0, 0.3)])
+def test_gamma_quantile_below_the_float_range_under_a_huge_cap(mean, cv):
+    """``log p = -800`` is solved on ``log y`` up to the cap ``1e300``; the solver's steps read
+    the window probability at points far past ``2^54``, where it was NaN and the call raised."""
+    with mpmath.workdps(40):
+        expected = _gamma_root_quantile(mpmath.mpf(-800), math.log(mean), cv, cv)
+
+    got = GammaLS().quantile_from_log_probability(np.array([-800.0]), np.array([[mean, cv]]), 1e300)
+
+    assert got[0] == pytest.approx(expected, rel=1e-12, abs=0)
+
+
+@pytest.mark.parametrize(
+    ("mean", "cv", "y", "weight"),
+    [
+        (1.0, 10.0, 1e-315, 1.0),
+        (1.0, 30.0, 1e-320, 1.0),
+        (1.0, 30.0, 1e-320, 0.5),
+        (1.3486876622297386e-202, 0.2256613360029412, 9.7e-322, 0.01),
+        (1.1553477381108367e-292, 0.35853439034580564, 1.93815323e-316, 0.01),
+        (1e-300, 1e-5, 1e-300, 5e-7),
+    ],
+)
+def test_gamma_cdf_where_the_point_lies_below_the_smallest_normal(mean, cv, y, weight):
+    """``P(k, k y/mean)``, ``k = weight/cv^2``, against mpmath at 50 digits, at a subnormal point.
+
+    In the last three rows the point is normal, but a factor rounds to fewer bits below the
+    smallest normal: ``weight y`` at a subnormal claim (3.98e-3 and 8.3e-8 off relative), and
+    ``mean cv^2`` at shape 5000 (1.7e3 u off)."""
+    theta = np.array([[mean, cv]])
+    with mpmath.workdps(50):
+        k = weight / mpmath.mpf(cv) ** 2
+        expected = float(mpmath.gammainc(k, 0, k * mpmath.mpf(y) / mean, regularized=True))
+
+    got = GammaLS().cdf_prior_weighted(np.array([y]), theta, np.array([weight]))[0]
+
+    assert got == pytest.approx(expected, rel=64 * _UNIT_ROUNDOFF, abs=0)
 
 
 def _window_mean_excess(a, w, mu, sigma, q):
