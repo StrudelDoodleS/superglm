@@ -56,7 +56,7 @@ _LOG_SMALL_POINT = -708.0
 # at r = x/a (Chernoff), so P's partials to order 2 are 0 in float64.
 _LOG_LARGE_POINT = 709.0
 _LOG_TWO = math.log(2.0)
-_CALLEE_DIGEST = "c41b95668320c2c738720779dc7b82fd59a58b2a490eb0f7f2217d18b9ee37fe"
+_CALLEE_DIGEST = "74fe629b7c4372c1fb8a1471c38d4baa7a66775a6a183ae4167acd0348828e16"
 
 
 @dataclass

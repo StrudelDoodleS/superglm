@@ -784,6 +784,40 @@ def test_a_huge_finite_truncation_limit_fits_as_no_limit():
     np.testing.assert_allclose(fitted[1e300], fitted[_INF], rtol=1e-12, atol=0)
 
 
+def test_the_fourth_derivative_of_a_row_censored_far_above_its_mean():
+    """A right-censored row about 4e7 times its mean, ``-d^4 log Q/d eta^4`` against mpmath.
+
+    Its tail point is ``x = shape y/mean ~ 3.8e9``.  The order-4 continued fraction's stop on
+    every coefficient's change never fired before ``MAX_TERMS`` there, so the engine wrote NaN
+    and the row's fourth derivative read 0.  The predictors are the row's own, so the kernel
+    forms the same point.  ``mp.diff`` at 50 digits; each entry within ``64 u`` of itself.
+    """
+    log_mean, log_cv, response = -1.9522362280748413, -2.2949127004582897, 5514530.157661931
+    y, plan = _bound_plan(((response, -_INF, _INF, 1),), "prior", np.ones(1))
+    first = np.zeros((3, 1, 2))
+    second = np.zeros_like(first)
+    for index, (q, r) in enumerate(_PAIRS):
+        first[index, :, q] = 1.0
+        second[index, :, r] = 1.0
+    links = (LogLink(), LogLink())
+    eta = np.array([[log_mean, log_cv]])
+    fourth = GammaLS().predictor_curvature_second_directional_derivative(
+        y, eta, first, second, links, plan
+    )
+
+    def log_tail(p0, p1):
+        shape = 1 / mp.exp(p1) ** 2
+        point = shape * mp.mpf(response) / mp.exp(p0)
+        return mp.log(mp.gammainc(shape, point, mp.inf, regularized=True))
+
+    with mp.workdps(50):
+        point = (mp.mpf(log_mean), mp.mpf(log_cv))
+        partials = [-mp.diff(log_tail, point, (4 - j, j)) for j in range(5)]
+    exact = np.array([float(partials[p + q + a + b]) for a, b in _PAIRS for p, q in _PAIRS])
+
+    assert np.all(np.abs(fourth.ravel() - exact) <= 64 * _U * np.abs(exact))
+
+
 def test_truncated_and_censored_pit_is_uniform():
     rng = np.random.default_rng(549)
     shape = 1.0 / 0.9**2
