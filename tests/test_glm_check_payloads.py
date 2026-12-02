@@ -572,3 +572,444 @@ def test_library_text_is_neutral():
         text = pathlib.Path(module.__file__).read_text(encoding="utf-8")
         assert not banned.findall(text), (module.__name__, banned.findall(text))
     assert not banned.findall(SuperGLM.diagnostics_data.__doc__)
+
+
+# ── Review round 1 (#826) ─────────────────────────────────────────
+
+
+def _unpenalised(family, X, y, *, sample_weight=None, **kwargs):
+    model = SuperGLM(family=family, features={"x": Numeric()}, selection_penalty=0.0, **kwargs)
+    model.fit(X, np.asarray(y, dtype=float), sample_weight=sample_weight)
+    return model
+
+
+def test_coefficient_draws_do_not_depend_on_units():
+    """A predictor in other units carries the same uncertainty: the root is taken of the
+    covariance equilibrated by powers of two, so no direction is cut as null for its units. The
+    contrast between rows at -1 and +1 has the least-squares standard deviation ``2 sigma /
+    sqrt(sum (s - s_bar)^2) = 0.20203`` at ``x = s`` and at ``x = 1e8 s``, to Monte Carlo
+    accuracy (4,000 draws: about 1.1%).
+
+    Mutation check: the principal root of the raw block (no equilibration in
+    ``_covariance_draws``) cuts the slope at ``x = 1e8 s``, standard deviation 0.
+    """
+    s = np.tile([-1.0, 1.0], 50)
+    y = 2.0 + s + np.tile([1.0, 1.0, -1.0, -1.0], 25)
+    # The residuals tile([1, 1, -1, -1]) are orthogonal to 1 and s: Pearson's phi is 100 / 98.
+    reference = 2.0 * math.sqrt(100.0 / 98.0) / 10.0
+    for scale in (1.0, 1e8):
+        model = _unpenalised("gaussian", pd.DataFrame({"x": scale * s}), y)
+        ends = pd.DataFrame({"x": scale * np.array([-1.0, 1.0])})
+        shifts = checks._coefficient_shifts(model, ends, 4_000, np.random.default_rng(3))
+        assert np.std(shifts[:, 1] - shifts[:, 0]) == pytest.approx(reference, rel=0.05, abs=0)
+
+
+def test_replicates_draw_around_the_unclipped_predictor():
+    """A held-out row far past the data has the fitted logit ``138.63``, which the working clip
+    stores as 20. A replicate adds its coefficient draw to the unclipped predictor before it
+    reads the mean: the logit's standard error is ``sqrt(0.15625 (1 + 100^2)) = 39.5``, so a
+    draw falls below 0 about twice in 10,000 and the row's success fraction over 1,000
+    replicates is above 0.99.
+
+    Mutation check: drawing around the stabilised predictor (``metrics.eta`` for ``raw_eta`` in
+    ``_residual_rows``) gives 0.70.
+    """
+    x = np.repeat([-1.0, 1.0], 20)
+    y = np.r_[np.ones(4), np.zeros(16), np.ones(16), np.zeros(4)]
+    model = _unpenalised(Binomial(), pd.DataFrame({"x": x}), y)
+    far = pd.DataFrame({"x": [100.0]})
+    rows = checks.glm_residual_rows(model, far, np.array([1.0]))
+    replicates = checks.glm_null_replicates(model, far, rows, n_draws=1_000, seed=8)
+    assert replicates.totals.mean() > 0.99
+
+
+@pytest.fixture(scope="module")
+def structured_model():
+    """A 300-level random effect on the structured backend, whose full block is refused."""
+    g = np.tile(np.arange(300).astype(str), 5)
+    rng = np.random.default_rng(5)
+    x = rng.normal(size=1_500)
+    y = 0.2 * x + rng.normal(size=1_500)
+    X = pd.DataFrame({"x": x, "g": g})
+    model = SuperGLM(
+        family="gaussian",
+        features={
+            "x": Numeric(),
+            "g": superglm.RandomEffect(lambda_policy=superglm.LambdaPolicy.fixed(2)),
+        },
+        selection_penalty=0.0,
+    )
+    model.fit_reml(X, y)
+    return model, X, y
+
+
+def test_structured_covariance_is_drawn_through_its_products(structured_model):
+    """The replicates of a structured fit run without its full covariance block: ``C^{1/2} z``
+    is Lanczos' approximation from the equilibrated covariance's products, which equals the dense
+    principal root of the same matrix (formed here from 302 products) to ``1e-10`` of each draw.
+
+    Mutation check: one Lanczos step (``_LANCZOS_STEPS = 1``) misses the root by more than 10%.
+    """
+    from superglm._weight_units import coefficient_covariance
+
+    model, X, y = structured_model
+    rows = checks.glm_residual_rows(model, X.iloc[:2], y[:2])
+    replicates = checks.glm_null_replicates(model, X.iloc[:2], rows, n_draws=2)
+    assert replicates.parameter_uncertainty and replicates.quantile.shape == (2, 2)
+
+    covariance = coefficient_covariance(model._fit_inference_info["XtWX_inv_aug"], model.result)
+    assert covariance.backend == "structured"
+    with pytest.raises(RuntimeError, match="Refusing to materialize"):
+        np.asarray(covariance)
+    width = covariance.shape[0]
+    dense = covariance.solve(np.eye(width))
+    e = checks._root_exponents(covariance.selected_diagonal(np.arange(width)), 0)
+    values, vectors = np.linalg.eigh(np.ldexp((dense + dense.T) / 2.0, -e[:, None] - e[None, :]))
+    root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
+    z = np.random.default_rng(2).standard_normal((8, width))
+    reference = np.ldexp(z @ root, e)
+    gap = np.linalg.norm(checks._covariance_draws(covariance, z) - reference, axis=1)
+    assert np.all(gap <= 1e-10 * np.linalg.norm(reference, axis=1)), gap
+
+
+def test_gaussian_expected_totals_may_be_zero_or_negative():
+    """A Gaussian model's expected total may be 0 or negative. Where every prediction is 0 the
+    ratios are undefined, ``None`` in JSON, and ``plot_diagnostics`` draws its calibration point
+    at the predicted and actual means, as master's figure did; Codex's fit, predictions -1 and
+    1, draws too. Shifted by -2, the interval is ``ratio -/+ z sd / |E|`` with ``sd^2 = n phi``
+    at the density's ``phi``: ``lower <= upper``.
+
+    Mutation check: ``z sd / expected`` without the absolute value flips the shifted interval,
+    and the overall ratio as a plain division raises ZeroDivisionError.
+    """
+    X = pd.DataFrame({"x": np.tile([-1.0, 1.0], 10)})
+    y = np.tile([-1.0, 1.0, 1.0, -1.0], 5)
+    zero = _unpenalised("gaussian", X, y)
+    payload = json.loads(json.dumps(checks.actual_expected_table(zero, X, y).to_json()))
+    assert payload["overall"]["ratio"] is None and payload["groups"]["ratio"] == [None]
+    fig = zero.plot_diagnostics(X, y)
+    np.testing.assert_array_equal(fig.axes[1].collections[0].get_offsets(), [[0.0, 0.0]])
+    plt.close(fig)
+    codex = _unpenalised("gaussian", pd.DataFrame({"x": [-1.0, -1.0, 1.0, 1.0]}), [-2, 0, 0, 2.0])
+    plt.close(codex.plot_diagnostics(pd.DataFrame({"x": [-1.0, -1.0, 1.0, 1.0]}), [-2, 0, 0, 2.0]))
+
+    shifted = _unpenalised("gaussian", X, y - 2.0)
+    table = checks.actual_expected_table(shifted, X, y - 2.0)
+    phi = np.mean((y - 2.0 - shifted.predict(X)) ** 2)
+    half_width = stats.norm.isf(0.025) * math.sqrt(20.0 * phi) / 40.0
+    np.testing.assert_allclose(table.lower, 1.0 - half_width, rtol=1e-9)
+    np.testing.assert_allclose(table.upper, 1.0 + half_width, rtol=1e-9)
+    assert table.interval == "normal"
+
+
+def test_an_observation_tied_with_every_replicate_is_not_extreme():
+    """Barnard's rule: a statistic tied with the level is not beyond it. A held-out Poisson row
+    at offset -15 has mean ``3e-7``, so every replicate draws the observed 0 and, scored by the
+    rows' own transform, the observed residual. Neither the Q-Q check nor the one-group residual
+    mean flags.
+
+    Mutation check: deciding the Q-Q points by the band's inverted edges on the normal scale
+    (``(z < lower) | (z > upper)``, the rule before this fix) flags the tie; scoring replicates as
+    ``ndtri(pit)`` in ``residual_bins`` flags the residual mean.
+    """
+    X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 20)})
+    model = SuperGLM(family="poisson", features={"x": Numeric()})
+    model.fit(X, np.tile([0.0, 1.0, 2.0, 1.0], 5))
+    first = X.iloc[:1]
+    rows = checks.glm_residual_rows(model, first, [0.0], offset=[-15.0], seed=24)
+    replicates = checks.glm_null_replicates(
+        model, first, rows, n_draws=19, parameter_uncertainty=False
+    )
+    np.testing.assert_array_equal(replicates.pit, np.repeat(rows.pit[None], 19, 0))
+    assert not checks.qq_check(rows, replicates=replicates).flagged
+    assert not checks.residual_bins(rows, ["a"], name="g", replicates=replicates).flagged
+
+
+def _rare_binomial():
+    X = pd.DataFrame({"x": np.zeros(100)})
+    return _unpenalised(Binomial(), X, np.r_[np.ones(10), np.zeros(90)])
+
+
+def test_normal_bands_of_non_gaussian_totals_say_they_are_approximate():
+    """One held-out Bernoulli row at ``p = 0.1``: the normal band at ``alpha = 0.05`` flags
+    ``y = 1``, one time in ten under the model, so the payload names its interval
+    ``normal_approximation``. With 99 replicates the level is Barnard's of totals drawn from the
+    binomial law, and ``y = 1`` does not flag.
+
+    Mutation check: naming every normal interval ``normal`` fails the label.
+    """
+    model = _rare_binomial()
+    one = pd.DataFrame({"x": [0.0]})
+    table = checks.actual_expected_table(model, one, [1.0])
+    assert table.flagged and table.interval == "normal_approximation"
+    rows = checks.glm_residual_rows(model, one, [1.0])
+    replicates = checks.glm_null_replicates(
+        model, one, rows, n_draws=99, seed=3, parameter_uncertainty=False
+    )
+    held = checks.actual_expected_table(model, one, [1.0], replicates=replicates)
+    assert not held.flagged and held.interval == "normal_approximation"
+
+
+def test_a_total_that_is_not_a_poisson_count_is_not_called_exact():
+    """Under frequency weights a row of weight 10.5 is no whole number of copies, and its total
+    ``10.5 y`` no Poisson count: its interval is ``normal_approximation``. Ten whole copies are
+    ``exact_poisson``, and so is a prior-weighted rate whose ``w y`` is a count.
+
+    Mutation check: calling every Poisson total a count (``_poisson_counts`` returning the
+    family test alone) fails the first.
+    """
+    X = pd.DataFrame({"x": np.zeros(40)})
+    counts = np.tile([0.0, 1.0, 2.0, 1.0], 10)
+    one = pd.DataFrame({"x": [0.0]})
+    frequency = _unpenalised("poisson", X, counts, weight_semantics="frequency")
+    with pytest.warns(UserWarning, match="non-integral sample_weight"):
+        fractional = checks.actual_expected_table(frequency, one, [0.0], sample_weight=[10.5])
+    assert fractional.interval == "normal_approximation"
+    whole = checks.actual_expected_table(frequency, one, [0.0], sample_weight=[10.0])
+    assert whole.interval == "exact_poisson"
+    prior = _unpenalised("poisson", X, counts)
+    rate = checks.actual_expected_table(prior, one, [2.0 / 10.5], sample_weight=[10.5])
+    assert rate.interval == "exact_poisson"
+
+
+def test_estimated_dispersion_is_drawn_from_its_scaled_chi_square():
+    """Under the reference prior a Gaussian model's ``phi`` given the data is ``phi_hat nu /
+    chi2_nu``, ``nu = n - edf``: at 8 rows and 2 coefficients ``nu = 6``, so the ratios follow
+    ``InvGamma(3, scale=3)`` (Kolmogorov-Smirnov over 4,000 draws). A Poisson model's
+    dispersion is known and is not drawn.
+
+    Mutation check: ``nu = n`` (8) fails the test of the law.
+    """
+    X = pd.DataFrame({"x": np.tile([-1.0, 1.0], 4)})
+    gaussian = _unpenalised("gaussian", X, np.random.default_rng(4).standard_normal(8))
+    ratios = checks._dispersion_ratios(gaussian, 4_000, np.random.default_rng(6))
+    assert stats.kstest(ratios, stats.invgamma(3.0, scale=3.0).cdf).pvalue > 1e-3
+    rows = checks.glm_residual_rows(gaussian, X, np.zeros(8))
+    assert checks.glm_null_replicates(gaussian, X, rows, n_draws=3).dispersion_drawn
+    poisson = _unpenalised("poisson", X, np.tile([0.0, 1.0, 2.0, 1.0], 2))
+    rows = checks.glm_residual_rows(poisson, X, np.ones(8))
+    assert not checks.glm_null_replicates(poisson, X, rows, n_draws=3).dispersion_drawn
+
+
+@pytest.mark.slow
+def test_held_out_gaussian_checks_hold_their_level_with_estimated_dispersion():
+    """Eight fitted rows, 400 held out, both standard normal: the replicates carry the
+    dispersion's uncertainty, and the PIT check flags 2% to 9% of 200 such books at 5% (39
+    replicates each; measured 4.5% over 400).
+
+    Mutation check: holding the dispersion at its estimate (``_dispersion_ratios`` returning
+    ``None``) flags about 17%.
+    """
+    X = pd.DataFrame({"x": np.tile([-1.0, 1.0], 4)})
+    held = pd.DataFrame({"x": np.tile([-1.0, 1.0], 200)})
+    rng = np.random.default_rng(1263)
+    flags = []
+    for book in range(200):
+        model = _unpenalised("gaussian", X, rng.standard_normal(8))
+        y = rng.standard_normal(400)
+        rows = checks.glm_residual_rows(model, held, y)
+        replicates = checks.glm_null_replicates(model, held, rows, n_draws=39, seed=book)
+        flags.append(checks.pit_check(rows, n_bins=8, replicates=replicates).flagged)
+    assert 0.02 <= np.mean(flags) <= 0.09, np.mean(flags)
+
+
+def test_replicate_residuals_and_totals_read_one_response_set(monkeypatch):
+    """At each replicate index the residuals and the totals come from one set of responses: a
+    Gaussian one-group residual mean and actual over expected are then the same statistic, and
+    their replicate statistics agree (correlation above 0.999, against 0.015 for two sets).
+    Under integer frequency weights whose expansion is capped, the copies left out are drawn as
+    well: the grand total keeps the Poisson law ``Poisson(sum w mu)`` (400 replicates).
+
+    Mutation check: drawing the totals from their own stream fails the correlation; leaving out
+    the copies the cap dropped fails the mean.
+    """
+    X = pd.DataFrame({"x": np.arange(20.0)})
+    y = 10.0 + np.tile([1.0, -1.0, -1.0, 1.0], 5)
+    model = _unpenalised("gaussian", X, y)
+    rows = checks.glm_residual_rows(model, X, y)
+    replicates = checks.glm_null_replicates(
+        model, X, rows, n_draws=999, parameter_uncertainty=False
+    )
+    group = np.full(20, "all")
+    means = checks.residual_bins(rows, group, name="g", replicates=replicates)
+    totals = checks.actual_expected_table(model, X, y, group, name="g", replicates=replicates)
+    assert (
+        np.corrcoef(means.replicate_log_statistics, totals.replicate_log_statistics)[0, 1] > 0.999
+    )
+
+    monkeypatch.setattr(checks, "_FREQUENCY_EXPANSION_CAP", 300)
+    rng = np.random.default_rng(51)
+    frame = pd.DataFrame({"x": rng.uniform(0.0, 2.0, 300)})
+    w = rng.integers(1, 5, 300).astype(float)
+    counts = rng.poisson(np.exp(0.1 + 0.4 * frame["x"].to_numpy())).astype(float)
+    frequency = _unpenalised("poisson", frame, counts, weight_semantics="frequency")
+    capped = checks.glm_residual_rows(frequency, frame, counts, sample_weight=w)
+    assert not capped.complete
+    grand = checks.glm_null_replicates(
+        frequency, frame, capped, n_draws=400, seed=2, parameter_uncertainty=False
+    ).totals.sum(axis=1)
+    mean = float(np.sum(w * frequency.predict(frame)))
+    assert abs(grand.mean() - mean) < 4 * math.sqrt(mean / 400)
+    assert 0.75 < grand.var(ddof=1) / mean < 1.25
+
+
+def _counting_model():
+    X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 20)})
+    model = SuperGLM(family="poisson", features={"x": Numeric()})
+    model.fit(X, np.tile([0.0, 1.0, 2.0, 1.0], 5))
+    return model, X
+
+
+def test_the_pit_band_holds_exactly_the_counts_that_do_not_flag():
+    """One held-out row, 20 bins, 19 replicates: every replicate's statistic is the tail of one
+    row in one bin, so Barnard's level is that tail and the observed count of 1 does not flag.
+    The band is drawn from the same log level as the decision, so it holds that count.
+
+    Mutation check: drawing the band at ``exp`` of the log level (``cut=level.value`` without
+    ``log``) leaves the band at 0 and the count of 1 outside it while unflagged.
+    """
+    model, X = _counting_model()
+    rows = checks.glm_residual_rows(model, X.iloc[:1], [1.0])
+    replicates = checks.glm_null_replicates(
+        model, X.iloc[:1], rows, n_draws=19, parameter_uncertainty=False
+    )
+    pit = checks.pit_check(rows, replicates=replicates)
+    inside = (pit.counts >= pit.band_lower) & (pit.counts <= pit.band_upper)
+    assert pit.outside == np.count_nonzero(~inside) == 0
+
+
+def _log_poisson_tail_at_least(n, x):
+    """``log P(X >= n)`` for ``X ~ Poisson(x)``, the regularised lower gamma ``P(n, x)``, from
+    the Poisson terms in logs."""
+    k = np.arange(n, n + 4_000, dtype=float)
+    return special.logsumexp(k * math.log(x) - special.gammaln(k + 1.0)) - x
+
+
+def _log_poisson_tail_at_most(n, x):
+    """``log P(X <= n)`` for ``X ~ Poisson(x)``, the regularised upper gamma ``Q(n + 1, x)``."""
+    k = np.arange(0.0, n + 1.0)
+    return special.logsumexp(k * math.log(x) - special.gammaln(k + 1.0)) - x
+
+
+def test_poisson_intervals_hold_every_accepted_level():
+    """Garwood's interval at every level the checks accept. Level 0 excludes nothing; level 1
+    meets the medians of ``Gamma(A)`` and ``Gamma(A + 1)``; a level of ``exp(-1000)``, below
+    float64's range, has limits whose Poisson tails are ``exp(-1000) / 2``, checked here from
+    the Poisson terms in logs to ``1e-9`` (``A = 500``).
+
+    Mutation check: the deep level read through its value (``garwood_interval(actual,
+    level.value)`` for every level) raises at ``exp(-1000)``, 0 and 1.
+    """
+    X = pd.DataFrame({"x": np.zeros(40)})
+    model = _unpenalised("poisson", X, np.tile([0.0, 1.0, 2.0, 1.0], 10))
+    held = pd.DataFrame({"x": np.zeros(500)})
+    y, group = np.ones(500), np.full(500, "all")
+
+    def limits(level, log=False):
+        table = checks.actual_expected_table(
+            model, held, y, group, name="g", local_level=level, log=log
+        )
+        return table.lower[0] * table.expected[0], table.upper[0] * table.expected[0]
+
+    assert limits(0.0) == (0.0, math.inf)
+    low, high = limits(1.0)
+    assert low == pytest.approx(stats.gamma.median(500.0), rel=1e-12, abs=0)
+    assert high == pytest.approx(stats.gamma.median(501.0), rel=1e-12, abs=0)
+    low, high = limits(-1000.0, log=True)
+    target = -1000.0 - math.log(2.0)
+    assert _log_poisson_tail_at_least(500, low) == pytest.approx(target, rel=1e-9, abs=0)
+    assert _log_poisson_tail_at_most(500, high) == pytest.approx(target, rel=1e-9, abs=0)
+
+
+def test_residual_means_do_not_depend_on_the_weights_unit():
+    """Five identical weights at 1, ``1e180`` and ``1e-200``: the refitted predictions and
+    quantile residuals agree, and so does the one-group mean's standard error ``1 / sqrt(5)``
+    and its statistic; the weights are scaled by a power of two within their group before they
+    are squared.
+
+    Mutation check: squaring the unscaled weights gives an infinite and a zero standard error.
+    """
+    X = pd.DataFrame({"x": [-2.0, -1.0, 0.0, 1.0, 2.0]})
+    y = np.array([3.0, 1.0, 2.0, 4.0, 5.0])
+    statistics = []
+    for unit in (1.0, 1e180, 1e-200):
+        w = np.full(5, unit)
+        model = _unpenalised("gaussian", X, y, sample_weight=w)
+        rows = checks.glm_residual_rows(model, X, y, sample_weight=w)
+        group = checks.residual_bins(rows, ["a"] * 5, name="g")
+        assert group.se[0] == pytest.approx(1.0 / math.sqrt(5.0), rel=8 * U, abs=0)
+        statistics.append(group.statistic)
+    np.testing.assert_allclose(statistics, statistics[0], rtol=1e-9)
+
+
+def test_nullable_missing_labels_form_their_own_group():
+    """A pandas nullable string column's ``pd.NA`` is a missing value, read as its own group by
+    ``residual_bins`` and by ``diagnostics_data``; its comparisons give NA, not a truth value.
+
+    Mutation check: testing ``value != value`` raises ``boolean value of NA is ambiguous``.
+    """
+    model, X = _counting_model()
+    y = np.tile([0.0, 1.0, 2.0, 1.0], 5)
+    rows = checks.glm_residual_rows(model, X, y)
+    column = pd.array(["a", pd.NA] * 10, dtype="string")
+    groups = checks.residual_bins(rows, column, name="g")
+    assert groups.label == ["(missing)", "a"] and list(groups.n) == [10, 10]
+    payload = model.diagnostics_data("residuals_by", X.assign(g=column), y, covariate="g")
+    assert payload["groups"]["label"] == ["(missing)", "a"]
+
+
+def test_held_binomial_rows_are_scored_from_the_likelihood_tail():
+    """A binomial row at offset 35 with response 0 is past the working clip, and its residual
+    reads the likelihood's tail at the unclipped predictor (``pit`` at the ``1e-10`` floor). The
+    rows' transform reads it the same way, so ``transform(y)`` is ``pit``, and a frequency weight
+    of 2 reads as the duplicated rows do.
+
+    Mutation check: scoring the transform at the clipped mean (``_held`` set to ``None`` in
+    ``_quantile_transform``) gives ``2.3e-8``.
+    """
+    X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 20)})
+    model = SuperGLM(family=Binomial(), features={"x": Numeric()}, weight_semantics="frequency")
+    model.fit(X, np.tile([0.0, 1.0], 10), sample_weight=np.ones(20))
+    first = X.iloc[:1]
+    rows = checks.glm_residual_rows(model, first, [0.0], offset=[35.0])
+    assert rows.pit[0] == pytest.approx(CLIP[0], rel=64 * U, abs=0)
+    np.testing.assert_array_equal(rows.transform(rows.y), rows.pit)
+    weighted = checks.glm_residual_rows(model, first, [0.0], sample_weight=[2.0], offset=[35.0])
+    duplicated = checks.glm_residual_rows(
+        model, pd.concat([first, first]), [0.0, 0.0], offset=[35.0, 35.0]
+    )
+    np.testing.assert_array_equal(weighted.pit, duplicated.pit)
+
+
+def test_stale_inference_gives_plug_in_replicates_and_says_so():
+    """Editing a coefficient leaves the fit's covariance describing coefficients the model no
+    longer has (its summary reports ``inference_stale``). The replicates then keep the edited
+    model's parameters, and the payloads say so.
+
+    Mutation check: ignoring ``_editor_inference_stale`` draws from the old covariance.
+    """
+    from superglm import PSpline
+    from superglm.editor import edit
+
+    x = np.linspace(0.0, 1.0, 160)
+    X = pd.DataFrame({"x": x})
+    y = x + 0.25 * np.sin(4 * np.pi * x)
+    model = SuperGLM(
+        family="gaussian",
+        features={"x": PSpline(n_knots=9)},
+        selection_penalty=0.0,
+        spline_penalty=0.1,
+    )
+    model.fit(X, y)
+    session = edit(model)
+    session.select_x("x", 0.3, 0.5).shift("x", 0.35)
+    edited = session.to_model()
+    rows = checks.glm_residual_rows(edited, X, y)
+    replicates = checks.glm_null_replicates(edited, X, rows, n_draws=19)
+    assert not replicates.parameter_uncertainty and replicates.inference_stale
+    disclosed = checks.pit_check(rows, replicates=replicates).to_json()["replicates"]
+    assert disclosed == {
+        "parameter_uncertainty": False,
+        "dispersion_drawn": False,
+        "inference_stale": True,
+    }

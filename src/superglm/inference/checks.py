@@ -2,8 +2,8 @@
 
 Each builder reads one model on one set of rows and returns a frozen payload
 with ``to_json()``; nothing is held between calls. They do not import
-matplotlib: :func:`superglm.plotting.diagnostics.plot_diagnostics` draws its
-Q-Q and calibration panels from :func:`qq_envelope` and the actual over
+matplotlib: :meth:`superglm.SuperGLM.plot_diagnostics` draws its
+Q-Q and calibration panels from :func:`~superglm.qq_envelope` and the actual over
 expected table, and an editor draws from ``to_json()`` alone.
 
 ``glm_residual_rows``
@@ -19,7 +19,7 @@ expected table, and an editor draws from ``to_json()`` alone.
 ``qq_check``
     The sorted residuals against the equal local levels band (Aldor-Noiman et
     al. 2013; Weine, McPeek and Abney 2023), which holds for every order
-    statistic at once (:func:`superglm.stats.equal_local_levels_band`).
+    statistic at once (:func:`superglm.equal_local_levels_band`).
 ``qq_envelope``
     The simulated pointwise envelope the figure draws: responses redrawn from
     the fitted law, each set's sorted residuals, and their 2.5%, 50% and 97.5%
@@ -28,7 +28,7 @@ expected table, and an editor draws from ``to_json()`` alone.
     The histogram of ``pit`` (Gneiting, Balabdaoui and Raftery 2007, *JRSS B*
     69(2); Czado, Gneiting and Held 2009, *Biometrics* 65(4), for counts), each
     bin's count against its binomial law, Bonferroni over bins
-    (:func:`superglm.stats.bonferroni_binomial_band`). Bonferroni is valid and
+    (:func:`superglm.bonferroni_binomial_band`). Bonferroni is valid and
     conservative whatever the dependence between bins; the simultaneous ECDF
     band of Sailynoja, Burkner and Vehtari (2022, *Stat. Comput.* 32:32) is
     sharper and is not built here.
@@ -42,14 +42,16 @@ expected table, and an editor draws from ``to_json()`` alone.
     bound is Bonferroni over groups.
 ``actual_expected_table``
     Actual over expected, ``sum w y / sum w mu_hat``, in groups. A Poisson
-    model's interval is Garwood's exact one on ``A = sum w y``
-    (:func:`superglm.stats.garwood_interval`; Garwood 1936, *Biometrika* 28),
-    divided by the expected count as for a standardised ratio (Ulm 1990, *Am.
-    J. Epidemiol.* 131(2)). Every other family's is ``ratio -/+ z sd / E`` with
-    ``sd^2 = sum w phi V(mu)``, the model's variance of the total: the negative
-    binomial's ``V`` is ``mu + mu^2 / theta``, which is why it does not take the
-    Poisson interval. Both are Bonferroni over groups and treat ``E`` as known,
-    as the standardised-ratio literature does.
+    model's interval is Garwood's exact one on ``A = sum w y`` where ``A`` is a
+    Poisson count (:func:`superglm.garwood_interval`; Garwood 1936,
+    *Biometrika* 28), divided by the expected count as for a standardised ratio
+    (Ulm 1990, *Am. J. Epidemiol.* 131(2)). Every other total's is ``ratio -/+ z
+    sd / |E|`` with ``sd^2 = sum w phi V(mu)``, the model's variance of the
+    total: exact for a Gaussian model, and a normal approximation otherwise,
+    which the payload says (the negative binomial's ``V`` is ``mu + mu^2 /
+    theta``, which is why it does not take the Poisson interval). Both are
+    Bonferroni over groups and treat ``E`` as known, as the standardised-ratio
+    literature does.
 
 **Levels.** Each check flags when any point or group leaves its band, and
 holds that chance to ``alpha`` for the whole check. By default the band has its
@@ -58,9 +60,9 @@ known-parameter level: the equal local levels band's, or Bonferroni's
 of the noise and these levels are conservative (Durbin 1973). On rows held out
 from the fit the fit's own noise is shared by every row, and they flag a correct
 model too often, by an amount set by the ratio of held-out to fitted rows (West
-1996). There a check takes ``replicates``, :func:`glm_null_replicates`, and its
+1996). There a check takes ``replicates``, :func:`~superglm.glm_null_replicates`, and its
 level is Barnard's Monte Carlo level of its replicates' statistic
-(:func:`superglm.stats.monte_carlo_level`): the holdout predictive check of
+(:func:`superglm.monte_carlo_level`): the holdout predictive check of
 Moran, Blei and Ranganath (2024, *JRSS B*), the single split predictive check
 of Li and Huggins (2024). Each check's statistic is the least level at which some
 point or group leaves the band, so the check flags exactly when it is below
@@ -71,7 +73,11 @@ given its ``local_level``: one band held over several tables at once takes
 Barnard's level of the least of their replicate statistics
 (``replicate_log_statistics``), or ``alpha`` over all their cells without
 replicates. Each payload's ``level_source`` says which: ``"known"``,
-``"simulated"`` or ``"given"``.
+``"simulated"`` or ``"given"``, and its ``replicates`` what the replicates drew
+(``GLMNullReplicates.disclosure()``), or ``None``. Observed and simulated
+rows are scored by one transform and their statistics compared with the
+level in one representation, so a statistic tied with Barnard's level never
+flags.
 """
 
 from __future__ import annotations
@@ -82,6 +88,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
+import pandas as pd
 import scipy.linalg
 import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
@@ -92,9 +99,11 @@ from superglm._weight_units import dispersion_standard_deviation, likelihood_sca
 from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 from superglm.stats.bands import (
     _LOG_BELOW,
+    _beta_tail_levels,
     _binomial_cell_levels,
     _frozen,
     _log_band_lower,
+    _log_beta_tail_levels,
     _log_chi2_tails,
     _monte_carlo_order_statistic_level,
     _stored_median,
@@ -124,6 +133,14 @@ FITTED_BINS = 30
 #: The label of a group whose value is missing.
 _MISSING = "(missing)"
 _LOG_TWO = math.log(2.0)
+_LOG_DEEP = math.log(_LOG_BELOW)
+_EPS = float(np.finfo(np.float64).eps)
+_U = _EPS / 2.0
+#: Lanczos steps a structured covariance's draw takes at most, the change relative to the draw
+#: at which it stops, and the draws one Krylov block carries.
+_LANCZOS_STEPS = 500
+_LANCZOS_TOLERANCE = 1e-10
+_LANCZOS_BLOCK = 16
 
 
 # ── JSON ──────────────────────────────────────────────────────────
@@ -315,12 +332,15 @@ def _diagnostic_rows(
     rng,
     *,
     weight_semantics: str,
+    raw_eta: NDArray | None = None,
 ) -> _DiagnosticRows:
     """Return row-level arrays honoring frequency-weight replication.
 
     The frequency contract, not the family, decides whether rows expand. Under
     the prior contract the weight lives in each row's marginal, which the
-    quantile residual already carries, so there is nothing to expand.
+    quantile residual already carries, so there is nothing to expand. Expanded
+    rows are scored by ``_quantile_transform`` at ``raw_eta``, the unclipped
+    predictor, as the duplicated rows would be.
     """
     n = len(y)
     if np.all(weights == 1.0):
@@ -343,32 +363,31 @@ def _diagnostic_rows(
         return _DiagnosticRows(y[kept], mu[kept], eta[kept], weights[kept], qresid[kept], kept)
 
     row_idx = occurrence_rows(rounded, _FREQUENCY_EXPANSION_CAP, rng)
-    from superglm.inference.metrics import ModelMetrics
-
     row_y = y[row_idx]
     row_mu = mu[row_idx]
     row_weights = np.ones(len(row_idx), dtype=np.float64)
-    row_metrics = ModelMetrics(
-        model,
-        y=row_y,
-        sample_weight=row_weights,
-        _mu=row_mu,
+    row_qresid = _quantile_transform(
+        model, row_y, row_mu, row_weights, seed, None if raw_eta is None else raw_eta[row_idx]
     )
-    row_qresid = row_metrics.residuals("quantile", seed=seed)
     return _DiagnosticRows(row_y, row_mu, eta[row_idx], row_weights, row_qresid, row_idx)
 
 
-def _quantile_transform(model, y, mu, weights, seed: int) -> NDArray:
+def _quantile_transform(model, y, mu, weights, seed: int, raw_eta: NDArray | None) -> NDArray:
     """The quantile residuals of responses ``y`` at the fitted means ``mu``, drawn at ``seed``.
 
-    These are the residuals ``ModelMetrics`` computes from given means, as the envelope's
-    simulated sets are; a row the fit read from the likelihood past its working clip is read at
-    its clipped mean here.
+    ``mu`` are the means a score's sums read and ``raw_eta`` the unclipped predictor they came
+    from: a binomial row past the working clip is read from the likelihood at ``raw_eta``
+    (``base.held_score_rows``), as ``ModelMetrics`` reads the input rows, so a response scored
+    here and the same response read by ``model.metrics`` get the same residual. Without
+    ``raw_eta`` every row is read at its clipped mean.
     """
     from superglm.inference.metrics import ModelMetrics
+    from superglm.model.base import held_score_rows
 
     metrics = ModelMetrics(model, y=y, sample_weight=weights, _mu=mu)
-    metrics.__dict__["_held"] = None
+    metrics.__dict__["_held"] = (
+        None if raw_eta is None else held_score_rows(model, y, weights, raw_eta, mu)
+    )
     return metrics.residuals("quantile", seed=seed)
 
 
@@ -413,6 +432,11 @@ class GLMResidualRows:
         these rows' own, so ``transform(self.y)`` is ``self.pit``, and a replicate's responses
         are scored as these rows are.
         """
+        return special.ndtr(self._quantiles(y))
+
+    def _quantiles(self, y: ArrayLike) -> NDArray[np.float64]:
+        """The quantile residuals ``transform`` maps through ``Phi``: ``self.quantile`` at
+        ``self.y``."""
         if self._transform is None:
             raise ValueError("these rows were built without their transform")
         values = np.asarray(y, dtype=np.float64)
@@ -462,6 +486,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
     )
     metrics = model.metrics(X, y, None if sample_weight is None else weights, offset)
     input_mu, input_eta, input_y = metrics._mu, metrics.eta, metrics._y
+    raw_eta = np.asarray(metrics._raw_eta, dtype=np.float64)
     quantile = metrics.residuals("quantile", seed=observed_seed)
     found = _diagnostic_rows(
         model,
@@ -473,6 +498,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
         observed_seed,
         np.random.default_rng(selection_stream),
         weight_semantics=weight_semantics,
+        raw_eta=raw_eta,
     )
     # The branch of ``_diagnostic_rows`` that reads integer frequency weights as literal rows.
     expanded = bool(
@@ -483,9 +509,12 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
     if expanded:
         complete = len(found.index) == float(np.sum(weights))
 
+        row_eta = raw_eta[found.index]
+
         def transform(values: NDArray) -> NDArray:
-            q = _quantile_transform(model, values, found.mu, found.weights, observed_seed)
-            return special.ndtr(q)
+            return _quantile_transform(
+                model, values, found.mu, found.weights, observed_seed, row_eta
+            )
 
     else:
         complete = True
@@ -494,8 +523,9 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
         def transform(values: NDArray) -> NDArray:
             full = np.array(input_y, dtype=np.float64)
             full[index] = values
-            q = _quantile_transform(model, full, input_mu, weights, observed_seed)
-            return special.ndtr(q[index])
+            return _quantile_transform(model, full, input_mu, weights, observed_seed, raw_eta)[
+                index
+            ]
 
     rows = GLMResidualRows(
         y=_readonly(found.y),
@@ -513,7 +543,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
         expanded=bool(expanded),
         complete=bool(complete),
         _transform=transform,
-        _input_eta=_readonly(input_eta),
+        _input_eta=_readonly(raw_eta),
         _input_weights=_readonly(weights),
     )
     return _ResidualRowSet(rows, metrics, weights)
@@ -537,7 +567,7 @@ def glm_residual_rows(
     ``F(y - 1) <= pit <= F(y)`` on every row, and a continuous family's ``pit`` is ``F(y)``.
     Integer frequency weights are read as literal rows, up to 100,000 of them; beyond that a
     reproducible subset of 100,000 drawn without replacement at ``seed``. These are the rows
-    and the residuals :func:`superglm.plotting.diagnostics.plot_diagnostics` reads at the same
+    and the residuals :meth:`superglm.SuperGLM.plot_diagnostics` reads at the same
     ``seed``.
 
     Raises
@@ -556,40 +586,157 @@ def glm_residual_rows(
 class GLMNullReplicates:
     """Responses simulated from a fitted GLM and scored as the observed rows are.
 
-    ``pit`` is a read-only ``(n_draws, rows.n_rows)`` block: replicate ``b``'s ``pit`` on the
-    rows :func:`glm_residual_rows` gave, each response drawn from the row's own law at the
-    replicate's means and scored at the fitted means with the rows' own seed
-    (:meth:`GLMResidualRows.transform`). :func:`qq_check`, :func:`pit_check` and
-    :func:`residual_bins` read it. ``totals`` is a read-only ``(n_draws, input rows)`` block,
-    each input row's ``w y`` in replicate ``b`` (0 at a row of weight 0), which
-    :func:`actual_expected_table` reads. Each holds ``8 n_draws`` bytes per row: about 95 MB
-    each at 120,000 rows and the default 99 draws.
+    ``quantile`` is a read-only ``(n_draws, rows.n_rows)`` block: replicate ``b``'s quantile
+    residuals on the rows :func:`glm_residual_rows` gave, each response drawn from the row's own
+    law at the replicate's means and scored at the fitted means with the rows' own seed, as
+    ``rows.quantile`` is; ``pit`` is ``Phi(quantile)``, as ``rows.pit`` is. :func:`qq_check`,
+    :func:`pit_check` and :func:`residual_bins` read them. ``totals`` is a read-only
+    ``(n_draws, input rows)`` block, each input row's ``w y`` in replicate ``b`` (0 at a row of
+    weight 0), which :func:`actual_expected_table` reads. Replicate ``b``'s totals and quantile
+    residuals read one set of responses. Each block holds ``8 n_draws`` bytes per row: about 95
+    MB each at 120,000 rows and the default 99 draws.
 
     ``parameter_uncertainty`` says whether each replicate first drew its coefficients from the
-    fit's posterior ``N(beta_hat, V)``, as a check on rows held out from the fit needs, or kept
-    the fitted ones.
+    fit's posterior, as a check on rows held out from the fit needs, or kept the fitted ones;
+    ``dispersion_drawn`` whether it also drew an estimated dispersion; ``inference_stale`` that
+    the model's coefficients were edited after its fit, so its replicates kept them.
     """
 
-    pit: NDArray[np.float64]
+    quantile: NDArray[np.float64]
     totals: NDArray[np.float64]
     n_draws: int
     seed: int
     parameter_uncertainty: bool
+    dispersion_drawn: bool = False
+    inference_stale: bool = False
+
+    @property
+    def pit(self) -> NDArray[np.float64]:
+        """``Phi(quantile)``, each replicate's ``pit`` as ``rows.pit`` is formed."""
+        return special.ndtr(self.quantile)
+
+    def disclosure(self) -> dict[str, bool]:
+        """What the replicates drew, as a check payload reports it."""
+        return {
+            "parameter_uncertainty": self.parameter_uncertainty,
+            "dispersion_drawn": self.dispersion_drawn,
+            "inference_stale": self.inference_stale,
+        }
 
 
-def _coefficient_shifts(model, X, count: int, rng: np.random.Generator) -> NDArray[np.float64]:
+def _root_exponents(diagonal: NDArray, exponent: int) -> NDArray[np.intp]:
+    """Each coefficient's ``e``, ``2^e`` within a factor two of its standard deviation
+    ``sqrt(2^exponent d)``; a variance that is not positive counts as ``2^exponent``."""
+    positive = np.isfinite(diagonal) & (diagonal > 0.0)
+    powers = np.frexp(np.where(positive, diagonal, 1.0))[1] + int(exponent)
+    return (powers // 2).astype(np.intp)
+
+
+def _tridiagonal_root_columns(alphas: list[NDArray], betas: list[NDArray]) -> NDArray:
+    """``T^{1/2} e_1`` for each column's Lanczos tridiagonal ``T``, its negative eigenvalues,
+    rounding, read as 0."""
+    diagonal = np.array(alphas)
+    off = np.array(betas).reshape(len(betas), diagonal.shape[1])
+    roots = np.empty(diagonal.shape)
+    for j in range(diagonal.shape[1]):
+        values, vectors = scipy.linalg.eigh_tridiagonal(diagonal[:, j], off[:, j])
+        roots[:, j] = vectors @ (np.sqrt(np.maximum(values, 0.0)) * vectors[0])
+    return roots
+
+
+def _lanczos_root(apply: Callable[[NDArray], NDArray], normals: NDArray) -> NDArray:
+    """``C^{1/2} z`` for each column ``z`` of ``normals``, ``C`` symmetric positive semidefinite
+    and given by its products ``apply``.
+
+    Lanczos' approximation from the Krylov space of ``C`` and ``z``, ``|z| Q_k T_k^{1/2} e_1``
+    (Chow and Saad 2014, *SIAM J. Sci. Comput.* 36(2), A588-A608), one space per column. It
+    stops when a step moves every column less than ``_LANCZOS_TOLERANCE`` of its size, after
+    ``_LANCZOS_STEPS``, or when every space is exhausted (a step's residual is rounding).
+    """
+    width, columns = normals.shape
+    norms = np.linalg.norm(normals, axis=0)
+    q = normals / np.where(norms > 0.0, norms, 1.0)
+    previous, beta = np.zeros_like(q), np.zeros(columns)
+    basis, alphas, betas = [q], [], []
+    scale = np.zeros(columns)
+    roots = np.zeros((0, columns))
+    for _ in range(min(width, _LANCZOS_STEPS)):
+        w = apply(q) - beta * previous
+        alpha = np.einsum("ij,ij->j", w, q)
+        w -= alpha * q
+        alphas.append(alpha)
+        current = _tridiagonal_root_columns(alphas, betas)
+        change = np.linalg.norm(current[:-1] - roots, axis=0) + np.abs(current[-1])
+        roots = current
+        beta = np.linalg.norm(w, axis=0)
+        scale = np.maximum(scale, np.abs(alpha) + beta)
+        exhausted = beta <= 64.0 * _EPS * scale
+        if np.all((change <= _LANCZOS_TOLERANCE * np.linalg.norm(current, axis=0)) | exhausted):
+            break
+        beta = np.where(exhausted, 0.0, beta)
+        previous, q = q, np.where(exhausted, 0.0, w / np.where(exhausted, 1.0, beta))
+        basis.append(q)
+        betas.append(beta)
+    return norms * np.einsum("kij,kj->ij", np.array(basis[: len(roots)]), roots)
+
+
+def _covariance_draws(covariance, normals: NDArray) -> NDArray[np.float64]:
+    """Rows ``L z`` for each row ``z`` of ``normals``, ``L L' = V`` the covariance's leading
+    ``normals.shape[1]`` block.
+
+    ``V`` is equilibrated first, ``V = D C D`` with ``D`` each standard deviation's nearest
+    power of two, so the scaling is exact and a coefficient's units decide nothing: ``C`` has
+    its diagonal in ``[1/4, 2)``, and ``L = D C^{1/2}``. A dense ``C`` is drawn through its
+    principal root, which treats an eigenvalue within ``k eps`` of the largest as a null
+    direction. A structured covariance is never materialised: ``C^{1/2} z`` is Lanczos'
+    approximation from its products (``solve``).
+    """
+    from superglm.inference._term_covariance import _principal_root
+    from superglm.inference.covariance import (
+        BinaryScaledCovariance,
+        covariance_selected_block,
+        covariance_selected_diagonal,
+    )
+
+    base, exponent = covariance, 0
+    if isinstance(covariance, BinaryScaledCovariance):
+        base, exponent = covariance.base, covariance.exponent
+    width = normals.shape[1]
+    indices = np.arange(width, dtype=np.intp)
+    e = _root_exponents(covariance_selected_diagonal(base, indices), exponent)
+    if getattr(base, "backend", None) != "structured":
+        with np.errstate(over="ignore"):
+            block = np.ldexp(
+                covariance_selected_block(base, indices), exponent - e[:, None] - e[None, :]
+            )
+        return np.ldexp(normals @ _principal_root(block), e)
+
+    def apply(columns: NDArray) -> NDArray:
+        padded = np.zeros((base.shape[0], columns.shape[1]))
+        padded[:width] = np.ldexp(columns, -e[:, None])
+        return np.ldexp(base.solve(padded)[:width], exponent - e[:, None])
+
+    draws = np.empty(normals.shape)
+    for start in range(0, len(normals), _LANCZOS_BLOCK):
+        stop = start + _LANCZOS_BLOCK
+        draws[start:stop] = _lanczos_root(apply, normals[start:stop].T).T
+    return np.ldexp(draws, e)
+
+
+def _coefficient_shifts(
+    model, X, count: int, rng: np.random.Generator, scales: NDArray | None = None
+) -> NDArray[np.float64]:
     """``count`` draws of each input row's linear predictor less its fitted value.
 
     The coefficients, intercept included, are drawn from ``N(beta_hat, V)``, ``V`` the fit's
     phi-scaled Bayesian covariance of its active coefficients (the one ``summary`` reads its
-    standard errors from), through the principal square root, and pushed through the exact
-    design of the rows block by block.
+    standard errors from), by ``_covariance_draws``, and pushed through the exact design of the
+    rows block by block. ``scales``, one per draw, multiply its shift: the square root of a
+    drawn dispersion over the fitted one.
     """
     from superglm._frame import as_eager_frame
     from superglm._weight_units import coefficient_covariance
     from superglm.inference._metrics_design import EvaluationDesign
-    from superglm.inference._term_covariance import _principal_root
-    from superglm.inference.covariance import covariance_selected_block
     from superglm.inference.metrics import _selected_group_state
     from superglm.model.fit_state import fitted_penalty
 
@@ -600,10 +747,11 @@ def _coefficient_shifts(model, X, count: int, rng: np.random.Generator) -> NDArr
         selected = np.asarray(rank_info.selected_columns, dtype=np.intp)
     else:
         selected, _ = _selected_group_state(result, model._groups, penalty=fitted_penalty(model))
-    covariance = covariance_selected_block(
-        coefficient_covariance(augmented, result), np.arange(len(selected) + 1)
+    delta = _covariance_draws(
+        coefficient_covariance(augmented, result), rng.standard_normal((count, len(selected) + 1))
     )
-    delta = rng.standard_normal((count, len(selected) + 1)) @ _principal_root(covariance)
+    if scales is not None:
+        delta *= scales[:, None]
     design = EvaluationDesign(
         model, as_eager_frame(X), selected, shift=getattr(augmented, "intercept_shift", None)
     )
@@ -613,18 +761,42 @@ def _coefficient_shifts(model, X, count: int, rng: np.random.Generator) -> NDArr
     return shifts
 
 
-def _simulate_total(family, mu, phi, weights, rng, row_scale) -> NDArray:
-    """One draw of each row's ``w y`` from its weighted law.
+def _dispersion_ratios(model, count: int, rng: np.random.Generator) -> NDArray | None:
+    """``count`` draws of the dispersion over its Pearson estimate, ``nu / chi2_nu``, or ``None``
+    where the family's dispersion is known or the fit kept no size to count ``nu`` from.
 
-    A row of prior weight ``w`` has that law. A row of frequency weight ``w`` is ``w`` rows of
-    the unit law, and the mean of ``w`` independent draws of an exponential dispersion model
-    ``ED(mu, phi)`` is ``ED(mu, phi / w)`` (Jorgensen 1987, *JRSS B* 49(2), the reproductive
-    property), the prior-weighted law again; so every row is drawn there. The binomial reads
-    ``w y`` as ``Binomial(w, mu)`` where ``w`` is whole.
+    ``nu`` is the Pearson estimate's residual degrees of freedom, ``n - edf``. Under the
+    reference prior a Gaussian model's ``phi`` given the data is ``phi_hat nu / chi2_nu``, and
+    the coefficients given ``phi`` are ``N(beta_hat, V phi / phi_hat)`` (Gelman et al. 2013,
+    *Bayesian Data Analysis*, 3rd ed., section 14.2; Gelman and Hill 2007, section 7.2); for a
+    gamma, inverse Gaussian or Tweedie model the Pearson estimate is approximately a scaled
+    chi-square on the same degrees of freedom (McCullagh and Nelder 1989, section 8.3.6).
+    """
+    from superglm.distributions import scale_is_known
+    from superglm.solvers.dispersion import dispersion_likelihood_size
+
+    if scale_is_known(getattr(model, "_distribution")):
+        return None
+    size = getattr(getattr(model, "_fit_stats", None), "likelihood_size", None)
+    if size is None:
+        weights = getattr(model, "_fit_weights", None)
+        if weights is None:
+            return None
+        size = dispersion_likelihood_size(weights, weight_semantics=model_weight_semantics(model))
+    nu = max(float(size) - float(model.result.effective_df), 1.0)
+    return nu / rng.chisquare(nu, count)
+
+
+def _simulate_total(family, mu, phi, weights, rng, row_scale) -> NDArray:
+    """One draw of each row's ``w y`` from its weighted law: ``w`` rows of the unit law.
+
+    The mean of ``w`` independent draws of an exponential dispersion model ``ED(mu, phi)`` is
+    ``ED(mu, phi / w)`` (Jorgensen 1987, *JRSS B* 49(2), the reproductive property), the
+    prior-weighted law; the binomial reads ``w y`` as ``Binomial(w, mu)``.
     """
     from superglm.distributions import Binomial
 
-    if isinstance(family, Binomial) and np.array_equal(weights, np.rint(weights)):
+    if isinstance(family, Binomial):
         return rng.binomial(n=np.rint(weights).astype(np.int64), p=mu).astype(np.float64)
     drawn = _simulate_response(
         family, mu, phi, weights, rng, weight_semantics=PRIOR_WEIGHTS, row_scale=row_scale
@@ -632,6 +804,19 @@ def _simulate_total(family, mu, phi, weights, rng, row_scale) -> NDArray:
     if drawn is None:
         raise ValueError(f"{type(family).__name__} has no response simulation")
     return weights * drawn
+
+
+def _replicate_mean(family, link, eta: NDArray) -> NDArray:
+    """The mean each replicate draws its responses at: the link's inverse of the unclipped
+    predictor where the pair reads tail rows from the likelihood (a binomial under the logit,
+    probit or cloglog link, as ``predict`` returns it), else the solver's guarded mean."""
+    from superglm._family_link import pair_of
+    from superglm.distributions import clip_mu
+    from superglm.links import stabilize_eta
+
+    if pair_of(family, link).tail_rows:
+        return link.inverse(eta)
+    return clip_mu(link.inverse(stabilize_eta(eta, link)), family)
 
 
 def glm_null_replicates(
@@ -646,19 +831,25 @@ def glm_null_replicates(
     """Simulate ``n_draws`` replicates of ``rows`` from the fitted model and score each one.
 
     ``rows`` are :func:`glm_residual_rows` of ``model`` on ``X``. With
-    ``parameter_uncertainty`` (the default), each replicate first draws the coefficients from
-    the fit's posterior ``N(beta_hat, V)`` at fixed smoothing and dispersion and pushes them to
-    the rows' means; without it every replicate keeps the fitted means. Each replicate then
-    draws one response per row from its law at those means and scores it at the fitted means,
-    exactly as ``rows`` were scored, and draws each input row's weighted total for actual over
-    expected. Pass the result as ``replicates`` to :func:`qq_check`, :func:`pit_check`,
+    ``parameter_uncertainty`` (the default), each replicate first draws the model's parameters
+    from the fit's posterior at fixed smoothing: an estimated dispersion as ``phi_hat nu /
+    chi2_nu`` (``nu = n - edf``), then the coefficients from ``N(beta_hat, V phi / phi_hat)``,
+    ``V`` the covariance ``summary`` reads, and pushes them through the unclipped predictor to
+    the rows' means. Without it every replicate keeps the fitted means and dispersion. Each
+    replicate then draws one set of responses from their laws at those means, which gives both
+    its quantile residuals, scored at the fitted means exactly as ``rows`` were, and each input
+    row's weighted total for actual over expected: under integer frequency weights each literal
+    row is one draw, and the copies a capped expansion left out are drawn by the reproductive
+    law. Pass the result as ``replicates`` to :func:`qq_check`, :func:`pit_check`,
     :func:`residual_bins` and :func:`actual_expected_table`, and each reads its level from it by
     Barnard's rule.
 
     On rows held out from the fit, this is the holdout predictive check (Moran, Blei and
     Ranganath 2024; Li and Huggins 2024): the fit's noise is shared by every held-out row, so
     the replicates must carry it. On the fitted rows the known-parameter levels are
-    conservative and need no replicate.
+    conservative and need no replicate. A model whose coefficients were edited after its fit
+    (its summary reports ``inference_stale``) has no covariance for them: its replicates keep the
+    fitted parameters, and say so (``inference_stale``, ``parameter_uncertainty`` false).
 
     Raises
     ------
@@ -671,56 +862,83 @@ def glm_null_replicates(
     count = int(n_draws)
     if count < 1:
         raise ValueError(f"n_draws must be at least 1; got {n_draws!r}")
-    from superglm.distributions import clip_mu
-    from superglm.links import stabilize_eta
 
     family, link = getattr(model, "_distribution"), getattr(model, "_link")
-    density_scale = likelihood_scale(model.result)
-    phi = density_scale.phi
-    coefficient_stream, response_stream, total_stream = np.random.SeedSequence(seed).spawn(3)
-    shifts = (
-        _coefficient_shifts(model, X, count, np.random.default_rng(coefficient_stream))
-        if parameter_uncertainty
+    stale = bool(getattr(model, "_editor_inference_stale", False))
+    uncertain = bool(parameter_uncertainty) and not stale
+    coefficient_stream, response_stream, total_stream, dispersion_stream = np.random.SeedSequence(
+        seed
+    ).spawn(4)
+    ratios = (
+        _dispersion_ratios(model, count, np.random.default_rng(dispersion_stream))
+        if uncertain
         else None
     )
+    shifts = (
+        _coefficient_shifts(
+            model,
+            X,
+            count,
+            np.random.default_rng(coefficient_stream),
+            None if ratios is None else np.sqrt(ratios),
+        )
+        if uncertain
+        else None
+    )
+    # A drawn dispersion scales the Pearson estimate the covariance pairs with; the fitted
+    # density's own scale is the plug-in replicates'.
+    scale = model.result if ratios is not None else likelihood_scale(model.result)
 
     weights = rows._input_weights
-    kept = np.flatnonzero(weights > 0.0)
     prior = rows.weight_semantics == PRIOR_WEIGHTS
-    row_scale = _row_scale(density_scale, rows.weights, prior=prior)
-    total_scale = _row_scale(density_scale, weights[kept], prior=True)
-    responses, totals_rng = (
-        np.random.default_rng(response_stream),
-        np.random.default_rng(total_stream),
-    )
-    pit = np.empty((count, rows.n_rows))
+    row_scale = _row_scale(scale, rows.weights, prior=prior)
+    # The copies of each input row a capped expansion left out of ``rows``.
+    left = np.rint(weights) - np.bincount(rows.index, minlength=len(weights))
+    extra = np.flatnonzero(left > 0.0) if rows.expanded else np.empty(0, dtype=np.intp)
+    extra_scale = _row_scale(scale, left[extra], prior=True)
+    responses = np.random.default_rng(response_stream)
+    totals_rng = np.random.default_rng(total_stream)
+    quantile = np.empty((count, rows.n_rows))
     totals = np.zeros((count, len(weights)))
     for b in range(count):
         eta = rows._input_eta if shifts is None else rows._input_eta + shifts[b]
-        mu = clip_mu(link.inverse(stabilize_eta(eta, link)), family)
+        mu = _replicate_mean(family, link, eta)
+        ratio = 1.0 if ratios is None else float(ratios[b])
         drawn = _simulate_response(
             family,
             mu[rows.index],
-            phi,
+            scale.phi * ratio,
             rows.weights,
             responses,
             weight_semantics=rows.weight_semantics,
-            row_scale=row_scale,
+            row_scale=None if row_scale is None else row_scale * ratio,
         )
         if drawn is None:
             raise ValueError(f"{type(family).__name__} has no response simulation")
-        pit[b] = rows.transform(drawn)
-        totals[b, kept] = _simulate_total(
-            family, mu[kept], phi, weights[kept], totals_rng, total_scale
-        )
-    pit.setflags(write=False)
+        quantile[b] = rows._quantiles(drawn)
+        if not rows.expanded:
+            totals[b, rows.index] = rows.weights * drawn
+            continue
+        totals[b] = np.bincount(rows.index, weights=drawn, minlength=len(weights))
+        if extra.size:
+            totals[b, extra] += _simulate_total(
+                family,
+                mu[extra],
+                scale.phi * ratio,
+                left[extra],
+                totals_rng,
+                None if extra_scale is None else extra_scale * ratio,
+            )
+    quantile.setflags(write=False)
     totals.setflags(write=False)
     return GLMNullReplicates(
-        pit=pit,
+        quantile=quantile,
         totals=totals,
         n_draws=count,
         seed=int(seed),
-        parameter_uncertainty=bool(parameter_uncertainty),
+        parameter_uncertainty=uncertain,
+        dispersion_drawn=ratios is not None,
+        inference_stale=stale,
     )
 
 
@@ -728,36 +946,50 @@ def glm_null_replicates(
 
 
 class _Level(NamedTuple):
-    """A band's level: the known-parameter one, or Barnard's over replicates.
+    """A band's level: the known-parameter one, a given one, or Barnard's over replicates.
 
-    ``value`` is the level; ``log_value`` its natural log, the one the band is drawn at where
-    the level lies below twice the least normal float, else ``None``.
+    ``value`` is the level and ``log_value`` its natural log, which a statistic read in logs is
+    compared with. It is exact where the level was read or given in logs, so a replicate
+    statistic tied with the level is never below it. ``deep`` says the level lies below twice
+    the least normal float, where its band is drawn from ``log_value``. ``replicates`` is what
+    the replicates drew (``GLMNullReplicates.disclosure``), or ``None``.
     """
 
     value: float
-    log_value: float | None
+    log_value: float
+    deep: bool
     source: str
     n_draws: int
+    replicates: dict[str, bool] | None
 
     def fields(self) -> dict[str, Any]:
-        deep = self.log_value is not None
         return {
-            "local_level": None if deep else self.value,
-            "log_local_level": self.log_value
-            if deep
-            else (math.log(self.value) if self.value > 0.0 else -math.inf),
+            "local_level": None if self.deep else self.value,
+            "log_local_level": self.log_value,
             "level_source": self.source,
             "n_draws": self.n_draws,
+            "replicates": self.replicates,
         }
 
     def log(self) -> float:
-        if self.log_value is not None:
-            return self.log_value
-        return math.log(self.value) if self.value > 0.0 else -math.inf
+        return self.log_value
+
+
+def _level(
+    value: float, log_value: float, source: str, replicates: GLMNullReplicates | None = None
+) -> _Level:
+    return _Level(
+        value,
+        log_value,
+        -math.inf < log_value < _LOG_DEEP,
+        source,
+        0 if replicates is None else replicates.n_draws,
+        None if replicates is None else replicates.disclosure(),
+    )
 
 
 def _known(level: float) -> _Level:
-    return _Level(level, None, "known", 0)
+    return _level(level, math.log(level), "known")
 
 
 def _given(local_level: float, log: bool) -> _Level:
@@ -767,18 +999,10 @@ def _given(local_level: float, log: bool) -> _Level:
     if log:
         if not -math.inf <= value <= 0.0:
             raise ValueError(f"a log local_level must lie in [-inf, 0]; got {local_level!r}")
-        return _Level(math.exp(value), value if value < math.log(_LOG_BELOW) else None, "given", 0)
+        return _level(math.exp(value), value, "given")
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"local_level must lie in [0, 1]; got {local_level!r}")
-    return _Level(value, math.log(value) if 0.0 < value < _LOG_BELOW else None, "given", 0)
-
-
-def _simulated(log_levels: NDArray, alpha: float, n_draws: int) -> _Level:
-    """Barnard's level over replicate statistics given as natural logs, which keep their order
-    below float64's range; the log is kept where the level lies below its normal range."""
-    log_value = monte_carlo_level(log_levels, alpha=alpha)
-    value = math.exp(log_value)
-    return _Level(value, log_value if value < _LOG_BELOW else None, "simulated", n_draws)
+    return _level(value, math.log(value) if value > 0.0 else -math.inf, "given")
 
 
 def _chosen(
@@ -787,13 +1011,15 @@ def _chosen(
     replicate_logs: NDArray | None,
     known: float,
     alpha: float,
-    n_draws: int,
+    replicates: GLMNullReplicates | None,
 ) -> _Level:
-    """A given level, else Barnard's over the replicates, else the known-parameter level."""
+    """A given level, else Barnard's over the replicates' statistics (natural logs, which keep
+    their order below float64's range), else the known-parameter level."""
     if local_level is not None:
         return _given(local_level, log)
     if replicate_logs is not None:
-        return _simulated(replicate_logs, alpha, n_draws)
+        log_value = monte_carlo_level(replicate_logs, alpha=alpha)
+        return _level(math.exp(log_value), log_value, "simulated", replicates)
     return _known(known)
 
 
@@ -834,10 +1060,13 @@ class QQCheck:
     order statistics ``index`` names: up to ``max_points`` evenly spaced, the 10 lowest and
     highest, and those outside the band. ``outside`` counts every order statistic outside the
     band, and ``flagged`` is ``outside > 0``. ``local_level`` is the two-sided level each order
-    statistic is tested at (``log_local_level`` its log). The check's statistic, the least
-    two-sided Beta tail of any order statistic, falls below ``local_level`` exactly when it flags;
-    it costs about a second at 120,000 rows and the flag does not need it, so it is not sent
-    (:func:`superglm.stats.order_statistic_level` reads it from the sorted ``pit``).
+    statistic is tested at (``log_local_level`` its log). An order statistic is outside when its
+    two-sided Beta tail, read as a replicate's statistic reads it, is below ``local_level``; the
+    band's edges, quantiles found by inversion, only choose which tails are read. So the check's
+    statistic, the least such tail, falls below ``local_level`` exactly when it flags, and a
+    statistic tied with the level does not flag. Reading it for every order statistic costs about
+    a second at 120,000 rows and the flag does not need it, so it is not sent
+    (:func:`superglm.order_statistic_level` reads it from the sorted ``pit``).
     """
 
     n: int
@@ -880,18 +1109,31 @@ def _evenly(positions: NDArray[np.intp], budget: int) -> NDArray[np.intp]:
     return positions[np.rint(np.linspace(0, len(positions) - 1, budget)).astype(np.intp)]
 
 
-def _normal_band(n: int, level: _Level, alpha: float) -> tuple[NDArray, NDArray, NDArray]:
-    """The band's edges on the normal scale and the Beta medians; edges below twice the least
-    normal float are found in logs and mapped from their logs."""
-    if level.log_value is not None:
-        lower = special.ndtri_exp(_log_band_lower(n, level.log_value))
-        return lower, -lower[::-1], _frozen(_stored_median(n))
+def _normal_band(
+    n: int, level: _Level, alpha: float
+) -> tuple[NDArray, NDArray, NDArray, Callable[[NDArray], NDArray]]:
+    """The band's edges on the normal scale, the Beta medians, and which of ``n`` sorted ``pit``
+    lie between its edges on the probability scale; edges below twice the least normal float are
+    found in logs and mapped from their logs."""
+    if level.deep:
+        log_lower = _log_band_lower(n, level.log_value)
+        lower = special.ndtri_exp(log_lower)
+
+        def held_in_logs(pit: NDArray) -> NDArray:
+            with np.errstate(divide="ignore"):
+                return (np.log(pit) >= log_lower) & (np.log1p(-pit) >= log_lower[::-1])
+
+        return lower, -lower[::-1], _frozen(_stored_median(n)), held_in_logs
     band = (
         equal_local_levels_band(n, alpha=alpha)  # cached for the process
         if level.source == "known"
         else band_at_level(n, level.value, alpha=alpha)
     )
-    return special.ndtri(band.lower), special.ndtri(band.upper), band.median
+
+    def held(pit: NDArray) -> NDArray:
+        return (pit >= band.lower) & (pit <= band.upper)
+
+    return special.ndtri(band.lower), special.ndtri(band.upper), band.median, held
 
 
 def qq_check(
@@ -914,7 +1156,7 @@ def qq_check(
     ``local_level`` (with ``log``, its natural log) overrides both.
     """
     level_alpha = float(alpha)
-    _check_replicates(replicates, rows.n_rows, "pit")
+    _check_replicates(replicates, rows.n_rows, "quantile")
     pit = np.sort(rows.pit)
     z = np.sort(rows.quantile)
     n = len(pit)
@@ -925,14 +1167,22 @@ def qq_check(
     else:
         block = np.sort(replicates.pit, axis=1)
         value = _monte_carlo_order_statistic_level(block, alpha=level_alpha)
-        deep = (
+        log_value = (
             _monte_carlo_order_statistic_level(block, alpha=level_alpha, log=True)
             if value < _LOG_BELOW
-            else None
+            else math.log(value)
         )
-        level = _Level(value, deep, "simulated", replicates.n_draws)
-    lower, upper, median = _normal_band(n, level, level_alpha)
-    outside = (z < lower) | (z > upper)
+        level = _level(value, log_value, "simulated", replicates)
+    lower, upper, median, held = _normal_band(n, level, level_alpha)
+    # The edges only screen: a point flags when its own Beta tail, read as a replicate's
+    # statistic reads it, is below the level, so a tie with the level never flags.
+    read = np.flatnonzero(~held(pit))
+    if level.deep:
+        below = _log_beta_tail_levels(pit[read], read + 1.0, n) < level.log_value
+    else:
+        below = _beta_tail_levels(pit[read], read + 1.0, n) < level.value
+    outside = np.zeros(n, dtype=bool)
+    outside[read[below]] = True
     tails = np.r_[np.arange(min(_QQ_ENDS, n)), np.arange(max(n - _QQ_ENDS, 0), n)]
     farthest = [np.argmax(gap) for gap in (lower - z, z - upper) if np.any(gap > 0.0)]
     shown = np.r_[
@@ -1201,7 +1451,7 @@ def pit_check(
     if bins < 1:
         raise ValueError(f"n_bins must be at least 1; got {n_bins!r}")
     level_alpha = _check_alpha(alpha)
-    _check_replicates(replicates, rows.n_rows, "pit")
+    _check_replicates(replicates, rows.n_rows, "quantile")
     edges = np.linspace(0.0, 1.0, bins + 1)
     counts = _pit_counts(rows.pit[None, :], edges)[0]
     n = rows.n_rows
@@ -1216,12 +1466,11 @@ def pit_check(
         replicate_logs,
         level_alpha / (2.0 * bins),
         level_alpha,
-        0 if replicates is None else replicates.n_draws,
+        replicates,
     )
-    if level.log_value is not None:
-        lower, upper = bonferroni_binomial_band(n, p, cut=level.log_value, log=True)
-    else:
-        lower, upper = bonferroni_binomial_band(n, p, cut=level.value)
+    # The band and the decision read the same log tails against the same log level, so a count
+    # lies outside the band exactly when it flags.
+    lower, upper = bonferroni_binomial_band(n, p, cut=level.log_value, log=True)
     log_levels = _binomial_cell_levels(counts[:, None], n, p, log=True)
     count = int(np.count_nonzero(log_levels < level.log()))
     log_statistic = float(np.min(log_levels))
@@ -1282,8 +1531,11 @@ def _groups(by: ArrayLike, mass: NDArray, n_bins: int, name: str) -> _Groups:
         np.minimum.at(lo, codes, numbers)
         np.maximum.at(hi, codes, numbers)
         return _Groups(codes.astype(np.intp), None, lo, hi, len(filled))
+    # ``pd.isna`` reads every missing scalar: None, NaN, NaT and pandas' nullable ``pd.NA``,
+    # whose comparisons return NA rather than a truth value.
+    missing = pd.isna(values)
     text = np.array(
-        [_MISSING if value is None or value != value else str(value) for value in values],
+        [_MISSING if gone else str(value) for value, gone in zip(values, missing, strict=True)],
         dtype=object,
     )
     labels, codes = np.unique(text, return_inverse=True)
@@ -1399,31 +1651,30 @@ def residual_bins(
     natural log) overrides both, as when one level is read over several groupings at once.
     """
     level_alpha = _check_alpha(alpha)
-    _check_replicates(replicates, rows.n_rows, "pit")
+    _check_replicates(replicates, rows.n_rows, "quantile")
     w = rows.weights
     groups = _groups(by, np.ones(rows.n_rows), n_bins, "by")
     codes, count = groups.codes, groups.count
     weight = _group_sums(codes, w, count)
-    se = np.sqrt(_group_sums(codes, w * w, count)) / weight
-    mean = _group_sums(codes, w * rows.quantile, count) / weight
+    # A group's mean and standard error depend only on its weights' ratios: each is divided by
+    # the power of two at its group's largest, an exact scaling that keeps every square normal.
+    largest = np.zeros(count)
+    np.maximum.at(largest, codes, w)
+    scaled = np.ldexp(w, -np.frexp(largest)[1][codes])
+    scaled_weight = _group_sums(codes, scaled, count)
+    se = np.sqrt(_group_sums(codes, scaled * scaled, count)) / scaled_weight
+    mean = _group_sums(codes, scaled * rows.quantile, count) / scaled_weight
     log_levels = _two_sided_normal_log_levels(mean / se)
     replicate_logs = None
     if replicates is not None:
-        z_simulated = _group_sums(codes, w * special.ndtri(replicates.pit), count) / weight / se
-        replicate_logs = _two_sided_normal_log_levels(np.max(np.abs(z_simulated), axis=1))
-    level = _chosen(
-        local_level,
-        log,
-        replicate_logs,
-        level_alpha / count,
-        level_alpha,
-        0 if replicates is None else replicates.n_draws,
-    )
+        simulated = _group_sums(codes, scaled * replicates.quantile, count) / scaled_weight
+        replicate_logs = _two_sided_normal_log_levels(np.max(np.abs(simulated / se), axis=1))
+    level = _chosen(local_level, log, replicate_logs, level_alpha / count, level_alpha, replicates)
     z = _normal_critical(level)
     center = None
     if groups.labels is None:
         numbers = np.asarray(by, dtype=np.float64)
-        center = _readonly(_group_sums(codes, w * numbers, count) / weight)
+        center = _readonly(_group_sums(codes, scaled * numbers, count) / scaled_weight)
     order = np.argsort(codes, kind="stable")
     ends = np.cumsum(np.bincount(codes, minlength=count))
     q05, q95 = np.empty(count), np.empty(count)
@@ -1466,12 +1717,25 @@ class ActualExpectedTable:
     Per group: ``label`` or ``lo``/``hi``, ``center`` (the predicted mean ``expected /
     weight`` for bands of the prediction, else the column's weighted mean), ``n`` rows,
     ``weight``, ``actual = sum w y``, ``expected = sum w mu_hat``, ``ratio``, and the interval
-    ``lower``/``upper`` on the ratio. ``interval`` is ``"exact_poisson"`` (Garwood's limits on
-    ``actual``, divided by ``expected``) or ``"normal"`` (``ratio -/+ z sd / expected``, ``sd``
-    the model's standard deviation of the total). ``outside`` counts groups whose interval
-    excludes 1. ``local_level`` is the two-sided level each group is tested at, ``alpha /
-    groups`` by default; ``statistic`` the least two-sided level of any group. ``overall`` is
-    the totals over every row.
+    ``lower``/``upper`` on the ratio; a ratio over an expected total of 0 is undefined (NaN,
+    ``None`` in JSON). ``interval`` names the law its level rests on:
+
+    ``"exact_poisson"``
+        Garwood's limits on ``actual``, divided by ``expected``: every total is a Poisson count.
+    ``"normal"``
+        ``ratio -/+ z sd / |expected|``, ``sd`` the model's standard deviation of the total: a
+        Gaussian model's total is normal.
+    ``"normal_approximation"``
+        The same interval for any other total, whose normal law is an approximation that a group
+        of few rows can miss by a wide margin (one Bernoulli row at ``p = 0.1`` flags one time in
+        ten at ``alpha = 0.05``).
+
+    The flag's level holds as stated only where the interval is ``"exact_poisson"`` or
+    ``"normal"``; with ``replicates`` it is Barnard's level of totals drawn from the model's own
+    law, which holds for every interval. ``outside`` counts groups whose interval excludes 1.
+    ``local_level`` is the two-sided level each group is tested at, ``alpha / groups`` by
+    default; ``statistic`` the least two-sided level of any group. ``overall`` is the totals over
+    every row.
     """
 
     name: str
@@ -1550,6 +1814,81 @@ def _exact_log_levels(actual: NDArray, expected: NDArray) -> NDArray:
     return np.minimum(_LOG_TWO + np.minimum(lower, upper), 0.0)
 
 
+#: Bisection steps of a deep Garwood limit in logs at most: each halves a bracket of ``log m``.
+_GARWOOD_STEPS = 200
+
+
+def _poisson_counts(family, y: NDArray, w: NDArray, weight_semantics: str) -> bool:
+    """Whether every row's ``w y`` is a Poisson count, so that every group's total is one.
+
+    Under prior weights ``w y ~ Poisson(w mu)``, so ``w y`` must be whole, to the two roundings
+    of a rate formed as a count over its weight and multiplied back. Under frequency weights a
+    row is ``w`` copies of a unit-law row, so ``w`` and ``y`` must both be whole: a total such as
+    ``10.5 y`` is no Poisson count.
+    """
+    from superglm.distributions import Poisson
+
+    if not isinstance(family, Poisson):
+        return False
+    if weight_semantics == PRIOR_WEIGHTS:
+        count = w * y
+        return bool(np.all(np.abs(count - np.rint(count)) <= 4.0 * _U * np.abs(count)))
+    return bool(np.all(w == np.rint(w)) and np.all(y == np.rint(y)))
+
+
+def _bisect_logs(rises: Callable[[NDArray], NDArray], lo: NDArray, hi: NDArray) -> NDArray:
+    """The root of ``rises``, increasing in ``x``, between ``lo`` (below 0) and ``hi`` (above)."""
+    for _ in range(_GARWOOD_STEPS):
+        middle = (lo + hi) / 2.0
+        above = rises(middle) > 0.0
+        hi, lo = np.where(above, middle, hi), np.where(above, lo, middle)
+        if np.all(hi - lo <= 4.0 * _U * np.maximum(1.0, np.abs(middle))):
+            break
+    return (lo + hi) / 2.0
+
+
+def _garwood_at(actual: NDArray, level: _Level) -> tuple[NDArray, NDArray]:
+    """Garwood's limits on each total at two-sided ``level``, the same level the totals' log
+    statistics are compared with.
+
+    Level 0 excludes no mean, ``(0, inf)``. A level in float64's normal range is
+    :func:`superglm.garwood_interval`'s, and level 1 meets the medians of the two gamma
+    laws. Below that range the limits solve ``log P(A, m) = log(level / 2)`` and ``log Q(A + 1,
+    m) = log(level / 2)`` in ``log m`` (``_log_chi2_tails``), by bisection between brackets
+    that hold for every total: ``P(A, m) <= m^A / Gamma(A + 1)`` and ``P(A, A + 1) > 1/2`` for
+    the lower limit, and ``Q(A + 1, A + 1/2) > 1/2`` and the gamma law's sub-gamma tail
+    ``Q(a, a + sqrt(2 a L) + L) <= e^-L`` (Boucheron, Lugosi and Massart 2013, section 2.4) for
+    the upper.
+    """
+    if level.log_value == -math.inf:
+        return np.zeros(actual.shape), np.full(actual.shape, np.inf)
+    if not level.deep and level.value < 1.0:
+        return garwood_interval(actual, level.value)
+    positive = actual > 0.0
+    lower = np.zeros(actual.shape)
+    if not level.deep:
+        lower[positive] = special.gammaincinv(actual[positive], 0.5)
+        return lower, special.gammainccinv(actual + 1.0, 0.5)
+    log_half = level.log_value - _LOG_TWO
+    a = actual[positive]
+    lower[positive] = np.exp(
+        _bisect_logs(
+            lambda x: _log_chi2_tails(2.0 * np.exp(x), 2.0 * a, x + _LOG_TWO)[0] - log_half,
+            (log_half + special.gammaln(a + 1.0)) / a,
+            np.log(a + 1.0),
+        )
+    )
+    shape = actual + 1.0
+    upper = np.exp(
+        _bisect_logs(
+            lambda x: log_half - _log_chi2_tails(2.0 * np.exp(x), 2.0 * shape, x + _LOG_TWO)[1],
+            np.log(actual + 0.5),
+            np.log(shape + np.sqrt(-2.0 * shape * log_half) - log_half),
+        )
+    )
+    return lower, upper
+
+
 def _table(
     family,
     density_scale,
@@ -1563,16 +1902,16 @@ def _table(
     weight_semantics: str,
     center: NDArray | None,
     totals: NDArray | None = None,
-    n_draws: int = 0,
+    replicates: GLMNullReplicates | None = None,
     local_level: float | None = None,
     log: bool = False,
 ) -> ActualExpectedTable:
     """The table of rows ``y``, ``mu``, ``w`` (all of positive weight) in ``groups``.
 
-    ``totals``, one ``(draws, rows)`` block of replicate ``w y``, give the level by Barnard's
-    rule; without them it is ``alpha / groups``.
+    ``totals``, one ``(draws, rows)`` block of the ``replicates``' ``w y``, give the level by
+    Barnard's rule; without them it is ``alpha / groups``.
     """
-    from superglm.distributions import Poisson
+    from superglm.distributions import Gaussian
 
     codes, count = groups.codes, groups.count
     mass = np.bincount(codes, weights=w, minlength=count)
@@ -1580,7 +1919,7 @@ def _table(
     actual = np.bincount(codes, weights=w * y, minlength=count)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = actual / expected
-    exact = isinstance(family, Poisson)
+    exact = _poisson_counts(family, y, w, weight_semantics)
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:
@@ -1598,17 +1937,26 @@ def _table(
             replicate_logs = _two_sided_normal_log_levels(
                 np.max(np.abs(simulated - expected) / sd, axis=1)
             )
-    level = _chosen(local_level, log, replicate_logs, alpha / count, alpha, n_draws)
+    level = _chosen(local_level, log, replicate_logs, alpha / count, alpha, replicates)
     z = None
-    if exact:
-        low, high = garwood_interval(actual, level.value)
-        lower, upper = low / expected, high / expected
-    else:
-        z = _normal_critical(level)
-        lower, upper = ratio - z * sd / expected, ratio + z * sd / expected
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if exact:
+            low, high = _garwood_at(actual, level)
+            lower, upper = low / expected, high / expected
+        else:
+            # A Gaussian expected total may be negative or 0: the half-width is over its size.
+            z = _normal_critical(level)
+            half_width = z * sd / np.abs(expected)
+            lower, upper = ratio - half_width, ratio + half_width
     outside = int(np.count_nonzero(log_levels < level.log()))
     total_actual, total_expected = float(np.sum(w * y)), float(np.sum(w * mu))
     log_statistic = float(np.min(log_levels))
+    if exact:
+        interval = "exact_poisson"
+    elif isinstance(family, Gaussian):
+        interval = "normal"
+    else:
+        interval = "normal_approximation"
     return ActualExpectedTable(
         name=str(name),
         label=groups.labels,
@@ -1622,13 +1970,13 @@ def _table(
         ratio=_readonly(ratio),
         lower=_readonly(lower),
         upper=_readonly(upper),
-        interval="exact_poisson" if exact else "normal",
+        interval=interval,
         z=z,
         alpha=alpha,
         overall={
             "actual": total_actual,
             "expected": total_expected,
-            "ratio": total_actual / total_expected,
+            "ratio": total_actual / total_expected if total_expected != 0.0 else math.nan,
         },
         outside=outside,
         flagged=outside > 0,
@@ -1662,9 +2010,10 @@ def actual_expected_table(
     the predicted mean holding equal weight, ties kept together (``score_bins``, as
     :func:`superglm.lift_chart` cuts them); a numeric ``by``, one value per row of ``X``, is cut
     the same way, and any other ``by`` is read one group per value. A Poisson model's interval
-    is Garwood's exact one on ``actual`` (a fractional total needs no rounding); every other
-    family's is normal, with the model's variance of the total ``sum w phi V(mu)``. Each group
-    is tested two-sided at ``alpha / groups`` (Bonferroni), or with ``replicates``
+    is Garwood's exact one on ``actual`` where every row's total is a Poisson count; every other
+    total's is normal, with the model's variance of the total ``sum w phi V(mu)``: exact for a
+    Gaussian model, an approximation otherwise (``ActualExpectedTable.interval`` says which).
+    Each group is tested two-sided at ``alpha / groups`` (Bonferroni), or with ``replicates``
     (:func:`glm_null_replicates` on these rows) at Barnard's level over the replicates' totals,
     whose statistics ``replicate_log_statistics`` holds. A given ``local_level`` (with ``log``,
     its natural log) overrides both, as when one level is read over several tables at once.
@@ -1722,7 +2071,7 @@ def actual_expected_table(
         weight_semantics=weight_semantics,
         center=center,
         totals=None if replicates is None else replicates.totals[:, kept],
-        n_draws=0 if replicates is None else replicates.n_draws,
+        replicates=replicates,
         local_level=local_level,
         log=log,
     )

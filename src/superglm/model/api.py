@@ -2425,16 +2425,16 @@ class SuperGLM:
         and these rows; the dict is that payload's ``to_json()`` with ``check`` (the kind)
         and ``builder`` (the function behind it). ``kwargs`` go to the builder.
 
-        - ``"qq"``: :func:`~superglm.inference.checks.qq_check`, the quantile residuals
+        - ``"qq"``: :func:`~superglm.qq_check`, the quantile residuals
           against a band that holds for every point at once.
-        - ``"qq_envelope"``: :func:`~superglm.inference.checks.qq_envelope`, the simulated
+        - ``"qq_envelope"``: :func:`~superglm.qq_envelope`, the simulated
           pointwise envelope :meth:`plot_diagnostics` draws.
-        - ``"pit"``: :func:`~superglm.inference.checks.pit_check`, the histogram of the
+        - ``"pit"``: :func:`~superglm.pit_check`, the histogram of the
           probability integral transform against its binomial band.
-        - ``"residuals_fitted"``: :func:`~superglm.inference.checks.residual_bins` against the
+        - ``"residuals_fitted"``: :func:`~superglm.residual_bins` against the
           predicted mean, in 30 bins.
         - ``"residuals_by"``: the same against ``covariate=``, a column of ``X``.
-        - ``"actual_expected"``: :func:`~superglm.inference.checks.actual_expected_table`, by
+        - ``"actual_expected"``: :func:`~superglm.actual_expected_table`, by
           band of the predicted mean or by ``covariate=``.
 
         Parameters

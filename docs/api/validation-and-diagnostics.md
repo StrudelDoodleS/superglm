@@ -57,3 +57,10 @@ one band for all its points or groups at once; on rows held out from the fit, pa
    superglm.glm_null_replicates
    superglm.GLMNullReplicates
 ```
+
+The methods behind each check, and how a check reads its level from known parameters or from
+replicates:
+
+```{eval-rst}
+.. automodule:: superglm.inference.checks
+```
