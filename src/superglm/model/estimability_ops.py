@@ -17,11 +17,12 @@ data rank truncated) can read a share near ``tol`` and warn, as it does in
 ``predict.lm``.  The warning is advisory: the price is unchanged.
 
 **Which fits are tested.**  Dense ``SuperGLM`` fits that carry both rank records
-below. A newly binned fit records directions from its fitted bin representatives
+below, and structured fits whose nested factor is retained (``_structured_null``).
+A newly binned fit records directions from its fitted bin representatives
 and tests the exact rows it prices. Older binned saves are silent, as are
-structured fits, fits with a ``FactorSmooth`` term, and fits whose column
-centres make the check unresolvable in float64 (``_resolvable``).
-``SuperLSS`` has its own ``predict``.
+fits with a ``FactorSmooth`` term, structured factors kept for a lazy rebuild,
+and fits whose column centres make the check unresolvable in float64
+(``_resolvable``). ``SuperLSS`` has its own ``predict``.
 
 **The directions.**  The fit's data rank (``RankInfo.data``, the decomposition
 of the centred data Gram ``X_c' W X_c`` the fit already decided) records the
@@ -36,6 +37,11 @@ directions between them whose squared sine is at most ``FREE_SINE_CUT``.
 Penalty null spaces are structural, so a shared direction's squared sine is
 the bases' rounding and any penalised one's is one. The check uses the fit's
 existing rank records without reading any training rows.
+
+A structured fit has no dense records: its nested factor decided the penalised
+Hessian's rank on its border, so the null basis it holds, ``[-F z; z]`` for
+every border direction it dropped, exact or a truncated near copy, is that
+intersection already, read in the centred data columns' norms.
 
 The design with its intercept, ``[1, X]``, has null vectors ``[-c' n; n]`` for
 each such ``n`` (``c`` the record's weighted column centre), so a scoring row
@@ -93,8 +99,8 @@ class NonEstimablePredictionWarning(UserWarning):
     ``rows`` holds their positions in the order predicted, as R's
     ``"non-estim"`` attribute does.  Their predictions are returned unchanged:
     the published fit's values, which its constraint fixes there rather than
-    the data. Dense fits, including fits with binned splines, can give this warning
-    (``superglm.model.estimability_ops``).
+    the data. Dense fits, including fits with binned splines, and structured
+    random-effect fits can give this warning (``superglm.model.estimability_ops``).
     """
 
     def __init__(self, message: str, rows: NDArray) -> None:
@@ -254,14 +260,42 @@ def data_null_directions(model) -> DataNullDirections | None:
 
 
 def _record_directions(model) -> DataNullDirections | None:
-    found = _records(model)
+    result = getattr(model, "_result", None)
+    if result is None:
+        return None
+    width = int(np.asarray(result.beta).size)
+    records = _records(model)
+    found = _structured_null(model) if records is None else _dense_null(records, width)
     if found is None:
         return None
-    result, rank_info, record = found
+    dual, scale, mean_x, sum_w, outside = found
+    from superglm.model.runtime_canonicalize import _public_column_shifts
+
+    terms = (getattr(model, "_runtime_canonical_state", None) or {}).get("terms", {})
+    # Scoring uses the original indicators for held prices. In the free design
+    # their contribution is an offset, and cannot leave the training span.
+    if held_columns := getattr(result, "held_level_columns", ()):
+        held = list(held_columns)
+        scale[held] = 0.0
+        dual[held] = 0.0
+        if not np.any(dual):
+            return None
+    null = DataNullDirections(
+        dual=dual,
+        scale=scale,
+        centre=mean_x - _public_column_shifts(terms, width),
+        alpha_scale=float(np.sqrt(sum_w)) if sum_w > 0.0 else 1.0,
+        outside=outside,
+    )
+    return null if _resolvable(null) else None
+
+
+def _dense_null(records, width: int):
+    """``(dual, scale, mean_x, sum_w, outside)`` from a dense fit's rank records, or ``None``."""
+    _result, rank_info, record = records
     dual_local = _dual_null_basis(record)
     if dual_local is None:
         return None
-    width = int(np.asarray(result.beta).size)
     selected = np.asarray(rank_info.selected_columns, dtype=np.intp)
     mean_x = np.asarray(rank_info.mean_x, dtype=np.float64)
     if selected.size != record.width or mean_x.shape != (width,):
@@ -271,30 +305,45 @@ def _record_directions(model) -> DataNullDirections | None:
     dual_local, outside = _penalty_free(rank_info, dual_local, local_scale)
     if dual_local.shape[1] == 0:
         return None
-    from superglm.model.runtime_canonicalize import _public_column_shifts
-
-    terms = (getattr(model, "_runtime_canonical_state", None) or {}).get("terms", {})
     scale = np.zeros(width)
     scale[selected] = local_scale
     dual = np.zeros((width, dual_local.shape[1]))
     dual[selected] = dual_local
-    # Scoring uses the original indicators for held prices. In the free design
-    # their contribution is an offset, and cannot leave the training span.
-    if held_columns := getattr(result, "held_level_columns", ()):
-        held = list(held_columns)
-        scale[held] = 0.0
-        dual[held] = 0.0
-        if not np.any(dual):
-            return None
-    sum_w = float(rank_info.sum_w)
-    null = DataNullDirections(
-        dual=dual,
-        scale=scale,
-        centre=mean_x - _public_column_shifts(terms, width),
-        alpha_scale=float(np.sqrt(sum_w)) if sum_w > 0.0 else 1.0,
-        outside=outside,
+    return dual, scale, mean_x, float(rank_info.sum_w), outside
+
+
+def _structured_null(model):
+    """``(dual, scale, mean_x, sum_w, outside)`` from a nested structured fit's factor, or ``None``.
+
+    The factor decided the penalised Hessian's rank itself, so its null basis is
+    already the part no penalty curves: every direction its border dropped, exact
+    or a truncated near copy, along which the published split is the factor's
+    convention rather than the data's.  Its columns are read in the centred data
+    columns' norms (``_centered_operator_column_scale``).  A factor kept for a
+    lazy rebuild (a save from another build) is not rebuilt for this.
+    """
+    from superglm.solvers._structured.geometry import _centered_operator_column_scale
+    from superglm.solvers._structured.nested import ProfiledNestedSchurFactor
+
+    state = getattr(model, "_linear_system_state", None)
+    if state is None:
+        return None
+    factor = state.profiled_factor
+    if not isinstance(factor, ProfiledNestedSchurFactor) or "_retired_state" in vars(factor):
+        return None
+    null = factor.null_directions()
+    if null.shape[1] == 0:
+        return None
+    column_scale = _centered_operator_column_scale(state.centered_data_operator)
+    scale = np.where(column_scale > 0.0, column_scale, 1.0)
+    dual = _orthonormal(null * scale[:, None])
+    return (
+        dual,
+        scale,
+        np.asarray(factor.mean_x, dtype=np.float64),
+        factor.sum_w,
+        np.zeros(dual.shape[1]),
     )
-    return null if _resolvable(null) else None
 
 
 def _dense_rows(rows) -> NDArray:

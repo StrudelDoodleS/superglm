@@ -76,6 +76,7 @@ from superglm import (
     Categorical,
     FactorSmooth,
     LambdaPolicy,
+    NonEstimablePredictionWarning,
     Numeric,
     RandomEffect,
     Spline,
@@ -1576,6 +1577,53 @@ def test_dense_and_structured_fits_of_a_near_copy_agree_or_both_name_it() -> Non
         width = len(dense.result.beta) + 1
         bound = 2.0 * spread * contrast + len(frame) * width * EPS / 2 * size
         assert float(np.max(np.abs(fitted[0] - fitted[1]))) <= bound, noise_scale
+
+
+def _off_copy_rows(model: SuperGLM, frame) -> list[int] | None:
+    """The rows ``NonEstimablePredictionWarning`` names among four on and four off ``z = x``.
+
+    Rows 0-3 are training rows with ``z = x``; rows 4-7 the same rows with ``z = x + 0.5``.
+    ``None`` when nothing warns.
+    """
+    on = frame.iloc[:4].assign(z=frame["x"].iloc[:4])
+    off = on.assign(z=on["x"] + 0.5)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.predict(pd.concat([on, off], ignore_index=True))
+    found = [r for r in caught if issubclass(r.category, NonEstimablePredictionWarning)]
+    assert len(found) <= 1
+    return [int(row) for row in found[0].message.rows] if found else None
+
+
+def test_both_routes_warn_on_rows_that_split_a_copy_they_both_dropped() -> None:
+    """#802: a prediction off ``z = x`` warns on both routes when both dropped ``x - z``.
+
+    Along a dropped direction the published split is the route's convention (structured:
+    the minimum-norm ``x = z``; dense: a representative column), so a row with ``z != x``
+    reads the convention, not the data. Both routes test the row against the directions
+    their fit left null (Lenth 2015, ``predict.lm``'s ``"warnif"``): an exact copy and a
+    near copy below both cuts (noise 3e-9).
+    """
+    for noise_scale in (0.0, 3e-9):
+        for direct_solve in ("structured", "gram"):
+            frame, model, _ = _routed_copies_fit(noise_scale, direct_solve)
+            assert model.result.reml_hessian_rank == 32, (noise_scale, direct_solve)
+            assert _off_copy_rows(model, frame) == [4, 5, 6, 7], (noise_scale, direct_solve)
+
+
+def test_a_structured_fit_warns_on_rows_that_split_a_near_copy_only_it_dropped() -> None:
+    """#802: at noise 3e-7 the structured border drops ``x - z`` and a dense fit keeps it.
+
+    The structured fit's ``x = z`` split is its convention, so rows off ``z = x`` warn;
+    the dense fit identified the direction (and names it as weakly identified), so its
+    predictions are the data's and none warns.
+    """
+    frame, structured, _ = _routed_copies_fit(3e-7, "structured")
+    _, dense, _ = _routed_copies_fit(3e-7, "gram")
+    assert structured.result.reml_hessian_rank == 32
+    assert dense.result.reml_hessian_rank == 33
+    assert _off_copy_rows(structured, frame) == [4, 5, 6, 7]
+    assert _off_copy_rows(dense, frame) is None
 
 
 @cache

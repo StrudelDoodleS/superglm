@@ -2615,15 +2615,29 @@ class NestedSchurFactor:
         """
         from superglm.solvers._structured.geometry import _coefficient_estimable_from_null_basis
 
-        null = self._null_border
-        if not null.shape[1]:
+        if not self._null_border.shape[1]:
             return np.ones(self.shape[0], dtype=bool)
+        null_basis = self.null_directions()
+        null_basis[self.small_indices] *= self._border_root[:, None]
+        return _coefficient_estimable_from_null_basis(self.shape[0], null_basis)
+
+    def null_directions(self) -> NDArray:
+        """The null basis of ``H`` ``(p, k)`` in raw coordinates, unscaled: ``[-F z; z]``.
+
+        One column per direction the border decided null, exact or truncated: the
+        coefficient combinations the fit did not identify, whose split it fixed by
+        convention.  The intercept entry is mapped by ``R = I - e_0 c'``.  No
+        column, and no work, when the border kept every direction.
+        """
+        null = self._null_border
+        basis = np.zeros((self.shape[0], null.shape[1]))
+        if not null.shape[1]:
+            return basis
         raw = null.copy()
         raw[0] -= self._center @ null
-        null_basis = np.zeros((self.shape[0], null.shape[1]))
-        null_basis[self.small_indices] = self._border_root[:, None] * raw
-        null_basis[self.structured_indices] = -np.concatenate(self._F) @ null
-        return _coefficient_estimable_from_null_basis(self.shape[0], null_basis)
+        basis[self.small_indices] = raw
+        basis[self.structured_indices] = -np.concatenate(self._F) @ null
+        return basis
 
     def scaled_schur_eigenvalues(self) -> NDArray:
         """Return the ascending eigenvalues of the scaled deflated border matrix, cached.
@@ -2748,6 +2762,10 @@ class ProfiledNestedSchurFactor(_ProfiledInterceptFactor):
     def unresolved_slopes(self, score: NDArray) -> NDArray:
         """``augmented_factor.unresolved_slopes``: the profiled score is the slopes' own."""
         return self.augmented_factor.unresolved_slopes(score)
+
+    def null_directions(self) -> NDArray:
+        """``augmented_factor.null_directions`` in slope coordinates ``(p, k)``."""
+        return self.augmented_factor.null_directions()[1:]
 
     @property
     def near_cut_slopes(self) -> tuple[int, ...]:
