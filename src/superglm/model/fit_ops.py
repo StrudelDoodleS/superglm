@@ -1185,11 +1185,15 @@ def warn_published_coefficient_nonconvergence(model) -> None:
     ):
         return
     result = model._result
-    # Other stops warn where they are found, and an unresolved boundary stop is
-    # named with its rows by the unresolved-row warning.
+    # Other stops warn where they are found, and a boundary stop that rows rising
+    # along a truncated direction decided is named with them by the unresolved-row warning.
     if result.termination_reason not in ("max_iter", "mean_space_boundary", "clip_held"):
         return
-    if result.termination_reason == "mean_space_boundary" and result.mean_space_boundary_unresolved:
+    if (
+        result.termination_reason == "mean_space_boundary"
+        and result.mean_space_boundary_unresolved
+        and any(record.boundary and not record.earlier for record in result.truncated_directions)
+    ):
         return
     from superglm.diagnostics.convergence import warn_coefficient_nonconvergence
 

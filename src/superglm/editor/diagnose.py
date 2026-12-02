@@ -108,6 +108,8 @@ _STOP_TEXT = {
     "gradient_unresolved": "the search could not tell the slope of the REML score from zero",
     "derivative_unavailable": "a slope the search needs could not be computed",
     "score_objective_tolerance": "the REML score is flat to within the set tolerance",
+    "mean_space_wall_optimum": "the REML score is lowest where a fitted probability reaches 1, "
+    "and the search reached that edge to within the set tolerance",
     "newton_step_tolerance": "the next step would change the smoothing parameters by less than "
     "the set tolerance",
     "start_objective_tolerance": "the starting smoothing parameters were already at the optimum",

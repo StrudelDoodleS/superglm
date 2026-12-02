@@ -123,6 +123,7 @@ from superglm.solvers.irls_direct import (
 from superglm.solvers.mode_score import (
     centred_matvec,
     centred_warm_start,
+    linear_predictor,
     prior_weighted_centre,
 )
 from superglm.solvers.pirls import PIRLSResult
@@ -1179,15 +1180,15 @@ def optimize_discrete_reml_cached_w(
         phase: str = "mean_space_restoration",
         S_cold: NDArray | None = None,
         cache_out: dict | None = None,
-        wall_checked: bool = False,
+        wall_state_read: bool = False,
     ):
         """The full penalized fit at these smoothing parameters from a cold start.
 
         A state with rows at the mean-space boundary is no start (its clipped
         deviance is flat there), so a fit that must judge the boundary starts
-        here. ``wall_checked`` certifies a stop the wall may hold
-        (``fit_irls_direct``'s ``_wall_checked``). Returns the result, its
-        inverse factor and ``X'WX``.
+        here. ``wall_state_read``: the search reads a fit's state on the wall
+        (``fit_irls_direct``'s ``_wall_state_discarded`` otherwise). Returns the
+        result, its inverse factor and ``X'WX``.
         """
         nonlocal _t_pirls
         _t0 = _time.perf_counter()
@@ -1219,72 +1220,127 @@ def optimize_discrete_reml_cached_w(
             weight_semantics=weight_semantics,
             cache_out=cache_out,
             _clip_rows=clip_rows,
-            _wall_checked=wall_checked,
+            _wall_state_discarded=not wall_state_read,
         )
         _t_pirls += _time.perf_counter() - _t0
         return result, inverse, xtwx
+
+    def penalty_at(trial_lambdas: dict[str, float]):
+        """The penalty a dense fit at these smoothing parameters holds; ``None`` structured."""
+        if use_structured:
+            return None
+        return build_penalty_matrix(
+            dm.group_matrices, groups, trial_lambdas, p, reml_penalties=penalties
+        )
+
+    def cold_trial(
+        trial_lambdas: dict[str, float],
+        S_trial,
+        iteration: int,
+        phase: str,
+        wall_state_read: bool = False,
+    ):
+        """A cold full fit and its criterion: ``(result, criterion)``.
+
+        ``criterion()`` evaluates the criterion at the fit's mode when called,
+        as ``(value, rounding)``, ``None`` with no mode: a fit that ends on the
+        wall has none, as every PIRLS stop beside it is judged. The fit raises
+        what ``cold_fit`` raises.
+        """
+        trial_cache: dict | None = {} if identified and not use_structured else None
+        result, inverse, xtwx = cold_fit(
+            trial_lambdas, iteration, phase, S_trial, trial_cache, wall_state_read
+        )
+
+        def criterion() -> tuple[float, float] | None:
+            nonlocal _n_refused_structured_trials
+            if not result.converged:
+                return None
+            dense = dense_hessian(trial_cache)
+            try:
+                value = reml_laml_objective(
+                    dm,
+                    distribution,
+                    link,
+                    groups,
+                    y,
+                    result,
+                    trial_lambdas,
+                    sample_weight,
+                    offset_arr,
+                    XtWX=xtwx,
+                    penalty_caches=penalty_caches,
+                    log_det_H=identified.log_det(inverse, result.log_det_H, dense),
+                    hessian_rank=(
+                        identified.rank(result.reml_hessian_rank, inverse, dense)
+                        if identified
+                        else None
+                    ),
+                    S_override=S_trial,
+                    reml_penalties=penalties,
+                    tensor_pair_evaluations=evaluate_tensor_pair_logdet_summaries(
+                        tensor_pair_summaries, trial_lambdas
+                    ),
+                    scale_profile=scale_profile,
+                    weight_semantics=weight_semantics,
+                    return_evaluation=True,
+                )
+            except PenaltyNumericalError:
+                return None
+            except StructuredSolverError:
+                _n_refused_structured_trials += 1
+                return None
+            if isinstance(value, REMLObjectiveEvaluation):
+                return float(value.value), float(value.roundoff)
+            return float(value), 0.0
+
+        return result, criterion
 
     def full_trial_objective(trial_lambdas: dict[str, float], S_trial, iteration: int):
         """A trial's criterion on a cold full fit: ``(result, objective)``, or ``None`` with no mode.
 
         Its cached trials left the domain, so the wall may hold this fit's
-        maximum: a stop beside it counts as converged only where the model's
-        own score certifies it. A fit the structured factor refuses has no
+        maximum (``cold_trial``). A fit the structured factor refuses has no
         objective either, as an exact trial has none; no other solver is tried.
         """
         nonlocal _n_refused_structured_trials
-        trial_cache: dict | None = {} if identified and not use_structured else None
         try:
-            result, inverse, xtwx = cold_fit(
-                trial_lambdas,
-                iteration,
-                "line_search_full_fit",
-                S_trial,
-                trial_cache,
-                wall_checked=True,
+            result, criterion = cold_trial(
+                trial_lambdas, S_trial, iteration, "line_search_full_fit"
             )
         except StructuredSolverError:
             _n_refused_structured_trials += 1
             return None
-        if not result.converged:
-            return None
-        dense = dense_hessian(trial_cache)
-        try:
-            value = reml_laml_objective(
-                dm,
-                distribution,
-                link,
-                groups,
-                y,
-                result,
-                trial_lambdas,
-                sample_weight,
-                offset_arr,
-                XtWX=xtwx,
-                penalty_caches=penalty_caches,
-                log_det_H=identified.log_det(inverse, result.log_det_H, dense),
-                hessian_rank=(
-                    identified.rank(result.reml_hessian_rank, inverse, dense)
-                    if identified
-                    else None
-                ),
-                S_override=S_trial,
-                reml_penalties=penalties,
-                tensor_pair_evaluations=evaluate_tensor_pair_logdet_summaries(
-                    tensor_pair_summaries, trial_lambdas
-                ),
-                scale_profile=scale_profile,
-                weight_semantics=weight_semantics,
-            )
-        except PenaltyNumericalError:
-            return None
-        except StructuredSolverError:
-            _n_refused_structured_trials += 1
-            return None
-        return result, float(value)
+        value = criterion()
+        return None if value is None else (result, value[0])
+
+    def restoration_point(rho_start: NDArray, offset: float):
+        """``(rho, lambdas)`` on the restoration's ray: every estimated log penalty up by ``offset``."""
+        rho_ray = np.where(estimated_mask, np.clip(rho_start + offset, log_lo, log_hi), rho_start)
+        ray_lambdas = lambdas.copy()
+        for name, val in zip(group_names, np.exp(rho_ray), strict=False):
+            ray_lambdas[name] = box.clip(val)
+        ray_lambdas.update(fixed_lambdas)
+        return rho_ray, ray_lambdas
 
     # === POI loop: one PIRLS step + one Newton lambda step ===
     n_mean_space_restorations = 0
+    # The restorations so far, for the rule that ends a search back on the
+    # wall (below): whether one raised the penalties off it, the rows their
+    # boundary fits held on it, and the lowest criterion one reached, with
+    # its rounding.
+    restored = False
+    restored_rows = np.zeros(y.shape[0], dtype=bool)
+    restored_criterion: tuple[float, float] | None = None
+
+    def wall_rows(result) -> NDArray:
+        """The positive-weight rows a fit's state holds on the mean-space wall."""
+        boundary = pair.mean_space_boundary
+        if boundary is None:
+            return np.zeros(0, dtype=np.intp)
+        eta = linear_predictor(dm, result, offset_arr)
+        return np.flatnonzero(boundary(eta) & (sample_weight > 0.0))
+
     # whether a dead line search still scores its largest refused step on a full fit
     refused_step_full_fits = True
     prev_obj = np.inf
@@ -1319,32 +1375,85 @@ def optimize_discrete_reml_cached_w(
             # No interior mode here, as in direct.py: a cold full fit confirms
             # it (a warm one-step update can overshoot), then every estimated
             # penalty rises in doubling log-steps until a cold fit is interior.
+            # The search goes on from that first interior fit: its Newton step
+            # reads the criterion's own gradient and curvature there, which
+            # selects within the bracket better than a point placed by the
+            # bracket's ends.
+            #
+            # A search back on the wall after a restoration restores again
+            # only onto a new wall and to a lower criterion. It stops on the
+            # boundary (B) before doubling, when the rows its boundary fit
+            # holds are none or include a row an earlier restoration's held,
+            # or (A) once interior, when the restored criterion is not below
+            # the lowest an earlier restoration reached by more than both
+            # values' rounding. The one-step updates lag the wall at the
+            # smoothing parameters they step to, so without the rule they
+            # return to the same wall and restore there again, a cycle.
+            # Termination: every restoration after the first holds a
+            # nonempty set of rows disjoint from all earlier ones (B), so a
+            # search restores at most one more time than it has rows,
+            # whatever its budget, each restoration a finite doubling to the
+            # upper bound; and the restored criteria
+            # strictly fall (A), so no restored point recurs, as a filter
+            # method's restoration phase must deliver a point its filter
+            # accepts (Fletcher & Leyffer 2002, Math. Program. 91, 239-269).
             restoration_step = 1.0
-            rho_at_boundary = rho_clipped
-            cold = cold_fit(cand_lambdas, poi_iter + 1)[0]
+            rho_at_boundary, boundary_lambdas = rho_clipped, cand_lambdas
+            cold, cold_criterion = cold_trial(
+                cand_lambdas,
+                penalty_at(cand_lambdas),
+                poi_iter + 1,
+                "mean_space_restoration",
+                wall_state_read=True,
+            )
+            boundary = cold
+            held = wall_rows(cold) if cold.termination_reason == "mean_space_boundary" else None
+            repeated_rows = bool(held is not None and np.any(restored_rows[held]))
+            returned = bool(restored and held is not None and (held.size == 0 or repeated_rows))
+            at_upper_bound = no_lower_criterion = False
             while cold.termination_reason == "mean_space_boundary":
-                if not bool(np.any(estimated_mask & (rho_clipped < log_hi))):
+                at_upper_bound = not bool(np.any(estimated_mask & (rho_clipped < log_hi)))
+                if returned or at_upper_bound:
                     termination_reason = "mean_space_boundary"
                     break
-                rho_clipped = np.where(
-                    estimated_mask,
-                    np.clip(rho_at_boundary + restoration_step, log_lo, log_hi),
-                    rho_at_boundary,
-                )
+                rho_clipped, cand_lambdas = restoration_point(rho_at_boundary, restoration_step)
                 restoration_step *= 2.0
                 n_mean_space_restorations += 1
-                cand_lambdas = lambdas.copy()
-                for name, val in zip(group_names, np.exp(rho_clipped), strict=False):
-                    cand_lambdas[name] = box.clip(val)
-                cand_lambdas.update(fixed_lambdas)
-                cold = cold_fit(cand_lambdas, poi_iter + 1)[0]
+                # a probe on the wall is discarded, except at the upper bound, where it ends the search
+                cold, cold_criterion = cold_trial(
+                    cand_lambdas,
+                    penalty_at(cand_lambdas),
+                    poi_iter + 1,
+                    "mean_space_restoration",
+                    wall_state_read=not bool(np.any(estimated_mask & (rho_clipped < log_hi))),
+                )
+            if restoration_step > 1.0 and termination_reason != "mean_space_boundary":
+                value = cold_criterion()
+                lower = bool(
+                    value is not None
+                    and (
+                        restored_criterion is None
+                        or restored_criterion[0] - value[0] > restored_criterion[1] + value[1]
+                    )
+                )
+                if restored and not lower:
+                    returned = no_lower_criterion = True
+                    termination_reason = "mean_space_boundary"
+                    rho_clipped, cand_lambdas, cold = rho_at_boundary, boundary_lambdas, boundary
+                else:
+                    assert held is not None
+                    restored_rows[held] = True
+                    if lower:
+                        restored_criterion = value
             rho = rho_clipped
-            if restoration_step > 1.0:
+            if restoration_step > 1.0 and not returned:
                 previous_step, previous_idx = np.inf, None
+                restored = True
             warm_beta, warm_intercept = cold.beta.copy(), float(cold.intercept)
             warm_centred, warm_deviance = centred_warm_start(cold), float(cold.deviance)
             if termination_reason == "mean_space_boundary":
-                # No penalty moves the rows: the criterion is undefined there.
+                # No penalty moves the rows, or the search came back to the
+                # wall after a restoration: the criterion is undefined there.
                 pirls_result, candidate_group_matrices = cold, dm.group_matrices
                 if lambda_history[-1] != cand_lambdas:
                     lambda_history.append(cand_lambdas.copy())
@@ -1353,7 +1462,10 @@ def optimize_discrete_reml_cached_w(
                     "iter": poi_iter + 1,
                     "boundary_row_count": int(cold.mean_space_boundary_rows),
                     "unresolved_direction": bool(cold.mean_space_boundary_unresolved),
-                    "estimated_at_upper_bound": bool(np.any(estimated_mask)),
+                    "estimated_at_upper_bound": bool(np.any(estimated_mask)) and at_upper_bound,
+                    "returned_after_restoration": not at_upper_bound,
+                    "restoration_repeated_rows": repeated_rows,
+                    "restoration_no_lower_criterion": no_lower_criterion,
                 }
                 break
             S_cand, pirls_result, XtWX_S_inv, XtWX, cache = working_fit(cand_lambdas, poi_iter + 1)

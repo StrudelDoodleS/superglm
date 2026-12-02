@@ -265,6 +265,25 @@ def _compute_observed_row_bundle(
                     else None
                 )
             return _validate_observed_bundle((observed, first, second))
+        if type(distribution) is Binomial and (
+            (unclipped := mu == np.exp(eta)).all() or np.all(unclipped | (sample_weight == 0.0))
+        ):
+            # Where no row is clipped the mean is e^eta, and Fisher's term plus
+            # the residual's below is w (1 - y) mu / (1 - mu)^2: zero on an
+            # event row, which the sum reaches only to rounding, as a signed
+            # weight that sends the geometry to its chunked row passes.  A
+            # zero-weight row has zero curvature on either form, so its clip
+            # does not decide the form.
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                failure = 1.0 - mu
+                observed = sample_weight * (1.0 - y) * mu / failure**2
+                first = observed * (1.0 + mu) / failure if derivative_order >= 1 else None
+                second = (
+                    observed * (1.0 + mu * (4.0 + mu)) / failure**2
+                    if derivative_order >= 2
+                    else None
+                )
+            return _validate_observed_bundle((observed, first, second))
 
     if not hasattr(link, "deriv2_inverse"):
         raise NotImplementedError("observed curvature requires link.deriv2_inverse")
@@ -982,6 +1001,7 @@ def build_observed_reml_geometry(
     structured_group_index: int | None = None,
     structured_chain_group_indices: tuple[int, ...] = (),
     _data_reuse: _InitialDataReuse | None = None,
+    _same_point: ObservedREMLGeometry | None = None,
 ) -> ObservedREMLGeometry:
     """Build Wood's observed LAML Hessian without altering fit inference state.
 
@@ -989,7 +1009,10 @@ def build_observed_reml_geometry(
     rows use bounded, compensated centred chunks, and the penalized curvature
     must still be PSD. A random effect's nested chain
     (``structured_chain_group_indices``) builds the nested factor through the
-    same refusal seams.
+    same refusal seams. ``_same_point``, a geometry built at the same
+    coefficients (an accepted line-search trial's, for the next candidate),
+    serves the signed rows' sum, means and data Gram when its weights are
+    these, bit for bit: they are functions of the design and the weights alone.
     """
     y = np.asarray(y, dtype=np.float64)
     sample_weight = np.asarray(sample_weight, dtype=np.float64)
@@ -1065,11 +1088,22 @@ def build_observed_reml_geometry(
             )
         )
     nonnegative = bool(np.all(observed_w >= 0.0))
-    sum_w = (
-        float(np.sum(observed_w, dtype=np.float64))
-        if nonnegative
-        else _stable_signed_sum(observed_w)
+    same = (
+        not nonnegative
+        and _same_point is not None
+        and isinstance(_same_point.centered_data_gram, np.ndarray)
+        and np.array_equal(
+            np.asarray(_same_point.weights).view(np.uint64), observed_w.view(np.uint64)
+        )
     )
+    if same:
+        sum_w = _same_point.sum_w
+    else:
+        sum_w = (
+            float(np.sum(observed_w, dtype=np.float64))
+            if nonnegative
+            else _stable_signed_sum(observed_w)
+        )
     if not np.isfinite(sum_w) or sum_w <= 0.0:
         raise ObservedGeometryInfeasibleError(
             "observed intercept curvature must have a positive finite sum"
@@ -1259,15 +1293,20 @@ def build_observed_reml_geometry(
         column_error = None
         if penalty is None:  # pragma: no cover - dense branch invariant
             raise RuntimeError("Dense observed geometry is missing its penalty.")
-        mean_x, centre, centre_lo = _stable_signed_mean_pair(dm, observed_w, sum_w)
-        # No retype: `centered_gram_rhs` checks only shapes supplied here.
-        data_gram, _ = centered_gram_rhs(
-            dm=dm,
-            W=observed_w,
-            mean_x=centre,
-            z_centered=np.zeros(dm.n, dtype=np.float64),
-            mean_lo=centre_lo,
-        )
+        if same:
+            # no centre pair: the row factor below is formed for non-negative rows only
+            mean_x, centre, centre_lo = _same_point.mean_x, None, None
+            data_gram = _same_point.centered_data_gram
+        else:
+            mean_x, centre, centre_lo = _stable_signed_mean_pair(dm, observed_w, sum_w)
+            # No retype: `centered_gram_rhs` checks only shapes supplied here.
+            data_gram, _ = centered_gram_rhs(
+                dm=dm,
+                W=observed_w,
+                mean_x=centre,
+                z_centered=np.zeros(dm.n, dtype=np.float64),
+                mean_lo=centre_lo,
+            )
         hessian = 0.5 * (data_gram + data_gram.T) + penalty
 
     # Where a spline column's rounding may decide the rank, the weighted factor

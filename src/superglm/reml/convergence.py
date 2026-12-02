@@ -750,12 +750,13 @@ class REMLCandidateConvergence:
             "test": {
                 "max_reml_iter": "iteration_limit",
                 "score_objective_tolerance": "score_and_objective",
+                "mean_space_wall_optimum": "wall_kkt",
                 "active_set_stationary": "frozen_active_set",
             }[reason],
             "objective": float(objective),
             "gradient_norm": self.projected_gradient_norm,
             "gradient_bar": self.gradient_bar
-            if reason in ("max_reml_iter", "score_objective_tolerance")
+            if reason in ("max_reml_iter", "score_objective_tolerance", "mean_space_wall_optimum")
             else None,
             "objective_change_bar": bar,
             **objective_change_evidence(change, roundoff if change is not None else None),
@@ -789,9 +790,22 @@ def bound_held_directions(
     estimated = np.asarray(estimated_mask, dtype=bool)
     if score.shape != log_lambda.shape or score.shape != estimated.shape:
         raise ValueError("gradient, rho, and estimated_mask must have identical shapes")
-    upper = (log_lambda >= log_upper - bound_window) & (score < 0.0)
-    lower = (log_lambda <= log_lower + bound_window) & (score > 0.0)
-    return estimated & (upper | lower)
+    on_lower, on_upper = bound_sides(
+        log_lambda, log_lower=log_lower, log_upper=log_upper, bound_window=bound_window
+    )
+    return estimated & ((on_upper & (score < 0.0)) | (on_lower & (score > 0.0)))
+
+
+def bound_sides(
+    rho: NDArray,
+    *,
+    log_lower: float | NDArray,
+    log_upper: float | NDArray,
+    bound_window: float = 0.01,
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """``(on_lower, on_upper)``: the directions within ``bound_window`` of each bound."""
+    log_lambda = np.asarray(rho, dtype=np.float64)
+    return log_lambda <= log_lower + bound_window, log_lambda >= log_upper - bound_window
 
 
 def bound_held_step(

@@ -87,7 +87,7 @@ class _IRLSDirectConvergence:
         self._criterion(fit, it)
         mean_space = fit.mean_space
         if mean_space is not None:
-            mean_space.judge(fit, self.stagnation_window)
+            mean_space.judge(fit, self.stagnation_window, it)
         self._terminate(fit, it)
 
     def _criterion(self, fit: _IRLSDirectFit, it: int) -> None:

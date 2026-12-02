@@ -336,13 +336,17 @@ class PIRLSResult:
     centred_sum_compensated: bool = False
     # Positive-weight rows the returned state holds at the boundary of the
     # family's mean space (``irls_state.mean_space_boundary_rows``), or, when
-    # it holds none, the rows the returned state's own judgement found rising
-    # towards it along a direction the factorization truncates
-    # (``mean_space_boundary_unresolved``); nonzero only with
+    # it holds none, the rows found rising towards it along a direction the
+    # factorization truncates: the returned state's own judgement, or the
+    # relaxed problem's certified direction of unbounded increase; 0 when the
+    # relaxed problem certified the maximum on the boundary at a point the
+    # returned state stopped short of (``mean_space_boundary_unresolved``
+    # covers all three); nonzero only with
     # ``termination_reason == "mean_space_boundary"``.
     mean_space_boundary_rows: int = 0
-    # The boundary verdict came from such truncated rows, not from rows the
-    # clip holds (``irls_direct``; ``TruncatedDirection.boundary``).
+    # The boundary verdict came from a judgement, not from rows the clip holds:
+    # truncated rows (``irls_direct``; ``TruncatedDirection.boundary``) or the
+    # relaxed problem's (``irls_direct._mean_space._relaxed_wall_rows``).
     mean_space_boundary_unresolved: bool = False
     # The returned state was certified on the binomial/log true score: it is
     # the model's own penalized mode, where the clipped objective need not be
