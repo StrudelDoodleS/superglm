@@ -72,6 +72,7 @@ if _typing.TYPE_CHECKING:
     )
     from superglm.distributions import Binomial, Gamma, Gaussian, NegativeBinomial, Poisson, Tweedie
     from superglm.evaluation.forecast import Forecast
+    from superglm.evaluation.ladder import GGMap, ScoreLadder, gg_map, score_ladder
     from superglm.evaluation.paired import compare
     from superglm.evaluation.refit import RefitUndo, refit_undo
     from superglm.evaluation.reliability import MeanReliability, mean_reliability
@@ -289,6 +290,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "Tweedie",
     ),
     "superglm.evaluation.forecast": ("Forecast",),
+    "superglm.evaluation.ladder": ("GGMap", "ScoreLadder", "gg_map", "score_ladder"),
     "superglm.evaluation.paired": ("compare",),
     "superglm.evaluation.refit": ("RefitUndo", "refit_undo"),
     "superglm.evaluation.reliability": ("MeanReliability", "mean_reliability"),
@@ -749,5 +751,10 @@ __all__ = [
     "OffsetCheck",
     "offset_check",
     "offset_smooth",
+    # Body choice on held-out rows
+    "score_ladder",
+    "ScoreLadder",
+    "gg_map",
+    "GGMap",
 ]
 __version__ = "0.43.0"
