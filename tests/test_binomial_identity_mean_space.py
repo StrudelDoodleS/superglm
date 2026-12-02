@@ -325,16 +325,19 @@ def test_exact_reml_starts_inside_the_space_where_no_intercept_can():
         )
         for discrete in (False, True)
     }
-    with warnings.catch_warnings():
-        # the intercept-only fit behind the smoothing bounds has no start inside
-        warnings.simplefilter("ignore", ConvergenceWarning)
+    with warnings.catch_warnings(record=True) as caught:
+        # An internal fit that has no start inside, such as the intercept-only
+        # fit behind the smoothing bounds, must not tell a user whose own fit
+        # converged that it did not.
+        warnings.simplefilter("always", ConvergenceWarning)
         try:
             models[False].fit_reml(X, y, offset=offset)
         except ObservedModeNotConvergedError as error:
             pytest.fail(f"exact REML found no mode from a start outside (0, 1): {error}")
         models[True].fit_reml(X, y, offset=offset)
 
-    assert models[False]._reml_result.converged and models[False].result.converged
+    assert [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)] == []
+    assert all(m._reml_result.converged and m.result.converged for m in models.values())
     exact, binned = (models[d].predict(X, offset=offset) for d in (False, True))
     assert np.all((exact > 0.0) & (exact < 1.0))
     np.testing.assert_allclose(exact, binned, rtol=0.0, atol=np.sqrt(NEWTON_REML_TOL_DEFAULT))

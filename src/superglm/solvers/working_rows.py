@@ -34,6 +34,7 @@ from superglm.links import (
     SqrtLink,
     stabilize_eta,
 )
+from superglm.solvers.irls_state import interior_start_intercept
 
 
 @dataclass(frozen=True)
@@ -193,10 +194,28 @@ def _fitted_null_intercept(
     offset: NDArray,
     weight_semantics: str,
 ) -> float | None:
-    """The intercept of the converged intercept-only direct IRLS fit given ``offset``, else None."""
+    """The intercept of the converged intercept-only direct IRLS fit given ``offset``, else None.
+
+    None without fitting when the fit's own cold-start move
+    (``interior_start_intercept``) leaves a row outside the link's domain,
+    as it does for a binomial/identity offset spanning 1 or more, where no
+    intercept is inside: the line search keeps states inside only from a
+    start inside, so the fit could only end outside, and its warning would
+    describe this internal fit, not the caller's model.
+    """
     from superglm.group_matrix import DesignMatrix
     from superglm.solvers.irls_direct import fit_irls_direct
 
+    outside = pair_of(distribution, link).link_domain_violation
+    if outside is not None:
+        level = coefficient_initial_intercept(
+            distribution=distribution, link=link, y=y, sample_weight=sample_weight
+        )
+        start = interior_start_intercept(
+            distribution, link, offset + level, sample_weight, level, level
+        )
+        if outside(offset + start, sample_weight):
+            return None
     result, _ = fit_irls_direct(
         X=DesignMatrix([], n=len(y), p=0),
         y=y,
