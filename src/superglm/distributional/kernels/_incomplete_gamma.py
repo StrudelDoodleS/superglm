@@ -366,21 +366,14 @@ def _series_log_sum(a, x, k_max, n, w, along_ratio):
 def _continued_fraction_log_h(a, x, n, w, along_ratio):
     """``log h`` into ``w[_TMP2]``; returns the iteration count, or -1 at the cap.
 
-    Along ``x/a`` mixed coefficients of ``h`` change sign, so each is held to
-    its scale in ``log h`` as well as its own size, and the fixed point keeps
-    a few ``u`` of rounding noise in every coefficient (``b``'s ``da``
+    Along ``x/a`` each coefficient of ``h`` is held to its scale in ``log h``
+    and keeps a few ``u`` of rounding noise at the fixed point (``b``'s ``da``
     coefficient is ``x/a - 1``), so the change allowed is
-    :data:`_ALONG_RATIO_STOP`.
-
-    From ``b_0 >= 2^40`` with ``a + 2 <= 2^-40 b_0^2`` it is its first two
-    levels, ``h = 1/(b_0 + a_1/b_1)``, with no iteration.  With ``alpha_k =
-    a_k/(b_(k-1) b_k)`` and ``|a_k| <= k (a + k)``, the third level adds
-    ``alpha_1 alpha_2`` of ``h`` and ``a/b_0^3`` of its ``da`` coefficients, to
-    leading order (Gautschi's series form, Gil, Segura and Temme 2012, eqs.
-    2.25-2.28), below ``2^-78`` there.  The iteration cannot stop out there:
-    from about ``b_0 = 2^54`` ``b_i + 2`` rounds to ``b_i``, so each step
-    multiplies ``h`` by the same factor ``d c``, a rounding from one, and the
-    stop on ``h``'s change never fires.
+    :data:`_ALONG_RATIO_STOP`.  From ``b_0 >= 2^40`` with ``a + 2 <= 2^-40
+    b_0^2``, ``h = 1/(b_0 + a_1/b_1)`` with no iteration: the third level adds
+    below ``2^-78`` of ``h`` and of its ``da`` coefficients (Gautschi's series
+    form, Gil, Segura and Temme 2012, eqs. 2.25-2.28), and from ``b_0`` near
+    ``2^54`` the iteration's stop on ``h``'s change never fires.
     """
     d = _TERM
     c = _LENTZ_C
