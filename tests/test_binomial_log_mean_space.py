@@ -2957,6 +2957,137 @@ def test_a_weight_ratio_never_certifies_a_level_away_from_its_maximum(
                 assert converged, case
 
 
+def _light_level_fit(weights: np.ndarray, offset: np.ndarray, base: str) -> SuperGLM:
+    """One Categorical, each level one event and one non-event: every level's maximum is ``p = 1/2``."""
+    levels = [name for name in "abc"[: len(weights) // 2] for _ in range(2)]
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        features={"g": Categorical(base=base)},
+    )
+    model.fit(
+        pd.DataFrame({"g": levels}),
+        np.tile([0.0, 1.0], len(levels) // 2),
+        offset=offset,
+        sample_weight=weights,
+        record_diagnostics=True,
+    )
+    return model
+
+
+def _level_errors(model: SuperGLM, offset: np.ndarray) -> np.ndarray:
+    """Each level's ``|eta - log(1/2)|``."""
+    eta = model._dm.matvec(model.result.beta) + model.result.intercept + offset
+    return np.abs(eta[::2] - math.log(0.5))
+
+
+def _level_stop_bound(tol: float) -> float:
+    """How far a level of these fixtures can sit from ``log(1/2)`` when the deviance stop passes on its rows.
+
+    The stop is held on each level's own rows (``_mean_space._change_stop_misses_a_set``):
+    the decrease a Fisher step along the level predicts, ``g^2 / F``, within ``tol``
+    of its deviance and response mass.  A level ``delta`` from ``log(1/2)`` has
+    score ``g = w (1 - p / (1 - p)) ~ -2 w delta``, Fisher information ``F = 2 w p /
+    (1 - p) ~ 2 w``, deviance ``4 w log 2`` and response mass ``w``, so ``2 w
+    delta^2 <= tol w (4 log 2 + 1)``; doubled for the curvature's change on the way.
+    The weight cancels: the bound is the same for a light level as for a heavy one.
+    """
+    return 2.0 * math.sqrt(tol * (4.0 * math.log(2.0) + 1.0) / 2.0)
+
+
+@pytest.mark.parametrize("base", ["b", "a"])
+@pytest.mark.parametrize("weight", [1e-310, 1e-300, 1e-100, 1e-8, 1e-6, 3e-6, 1e-2, 1.0])
+def test_a_light_level_is_never_published_converged_away_from_its_maximum(
+    weight: float, base: str
+) -> None:
+    """#431: level a at weight ``w`` and offset -15 beside level b at weight 1 and offset 0.
+
+    The start is inside the mean space and above the clip, so nothing sent the
+    stop to the certificate, and the deviance stop ``|dD| < tol (|D| + m)``
+    reads a level only through its share of the deviance.  Master published
+    level a converged at ``p = 0.0398`` for ``w`` up to 1e-7, ``0.715`` at 1e-6
+    and ``0.529`` at 3e-6.  The stop now holds on each level's own rows, and a
+    level it leaves short goes to the true-score certificate.  Level a with its
+    own column reaches its maximum at every normal weight.  As the reference
+    level it is reached down to 1e-8; below that the direction moving it alone
+    is past the gram route's resolution beside level b, and the fit says it did
+    not converge.  At ``w`` of 1e-2 and 1 the deviance stop reads both levels,
+    and it still decides the fit, as on master.
+    """
+    weights = np.array([weight, weight, 1.0, 1.0])
+    offset = np.array([-15.0, -15.0, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = _light_level_fit(weights, offset, base)
+    errors = _level_errors(model, offset)
+    case = (weight, base, model.result.termination_reason, errors)
+    if model.result.converged:
+        assert np.max(errors) <= _level_stop_bound(model._tol), case
+    if base == "b" or weight >= 1e-8:
+        assert model.result.converged, case
+    if weight >= 1e-2:
+        assert model.result.iteration_log[-1].convergence_criterion == "deviance", case
+
+
+@pytest.mark.parametrize("base", ["b", "a"])
+def test_a_subnormal_level_is_published_not_converged_and_says_so(base: str) -> None:
+    """#431: level a at weight 1e-317 and offset -15 beside level b at weight 1.
+
+    Level a starts at ``p = 0.5 e^-15 = 1.5e-7``, where its Fisher information
+    ``w p / (1 - p)`` underflows to zero, so no step moves it; master published
+    that start as converged.  Its own score cannot be resolved at a subnormal
+    weight, so the certificate refuses every stop, the refusals stall, and the
+    fit is returned not converged with a warning naming the stop.
+    """
+    weights = np.array([1e-317, 1e-317, 1.0, 1.0])
+    offset = np.array([-15.0, -15.0, 0.0, 0.0])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _light_level_fit(weights, offset, base)
+    assert not model.result.converged
+    assert model.result.termination_reason == "score_stagnated"
+    assert any(
+        issubclass(record.category, ConvergenceWarning)
+        and "termination_reason='score_stagnated'" in str(record.message)
+        for record in caught
+    )
+
+
+@pytest.mark.parametrize("weight", [1e-317, 1e-310, 1e-300])
+def test_three_levels_beside_a_subnormal_level_publish_and_never_a_wrong_maximum(
+    weight: float,
+) -> None:
+    """#431: level a at offset -2 and a subnormal or tiny weight beside levels b and c at weight 1.
+
+    Master raised "fit candidate scalar results must be finite" at 1e-317 and
+    1e-310: the effective degrees of freedom ``diag((D + S)^+ D)`` overflowed,
+    and its refactorisation scaled every coordinate by one power of two, which
+    cannot bring level a's subnormal curvature to unit scale beside level b's.
+    At 1e-300 it published ``p_a = 0.334`` as converged after one step.  Each
+    coordinate now takes its own power of two.  Unpenalized, ``D = H``, so the
+    total is the rank, 3 (the intercept and two slopes), within a few
+    roundings per coordinate of the equilibrated pseudo-inverse.  Level a is at
+    its maximum whenever the fit says converged; at 1e-317 its score cannot be
+    resolved and the fit is not converged.
+    """
+    weights = np.array([weight, weight, 1.0, 1.0, 1.0, 1.0])
+    offset = np.array([-2.0, -2.0, 0.0, 0.0, 0.0, 0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            model = _light_level_fit(weights, offset, "b")
+        except RuntimeError as error:
+            pytest.fail(f"the fit raised instead of publishing: {error}")
+    edf = float(model.result.effective_df)
+    assert abs(edf - 3.0) <= 3.0 * 32.0 * _U, edf
+    errors = _level_errors(model, offset)
+    if model.result.converged:
+        assert np.max(errors) <= _level_stop_bound(model._tol), errors
+    if weight >= np.finfo(np.float64).tiny:
+        assert model.result.converged, errors
+
+
 @pytest.mark.parametrize("direct_solve", ["auto", "gram", "qr"])
 @pytest.mark.parametrize(("ratio", "light_offset"), [(1e8, -5.0), (1e8, -20.0), (1e16, -30.0)])
 def test_a_light_base_cell_of_an_interaction_is_never_certified_away_from_its_maximum(

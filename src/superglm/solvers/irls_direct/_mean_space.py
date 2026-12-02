@@ -42,6 +42,7 @@ from superglm.solvers.mode_score import (
     centred_data_score,
     has_stagnated,
     null_basis_angle,
+    one_hot_blocks,
     penalized_mode_residual,
     row_abs_sums,
     row_set_quadratics,
@@ -234,6 +235,75 @@ def _certificate_may_hold(eta: NDArray, eta_step: NDArray, decrement: float) -> 
     if decrement == 0.0:
         return True
     return _newton_point_error(eta, (eta_step / decrement) ** 2, decrement) is not None
+
+
+def _change_stop_misses_a_set(fit: _IRLSDirectFit) -> bool:
+    """Whether a stop on the objective's change left a set of rows the model moves alone short of its maximum.
+
+    The change stop holds the penalized deviance's change within ``tol`` of
+    ``|D| + m``, ``m`` the response mass (``_irls_objective_relative_change``).
+    It reads a set of rows only through the set's share of that size, so it
+    holds a level carrying a share ``s`` to about ``tol / s`` of the level's
+    own deviance, and to nothing once that whole deviance is below the
+    tolerance: a test in one scale for an objective whose parts have their
+    own (Dennis & Schnabel 1983, sections 7.1 and 7.2).  The same test is
+    therefore made in each set's own scale, on every set ``R`` an unpenalized
+    one-hot block moves on its own (each level, and the block's reference
+    rows): the decrease of the deviance a Fisher step along ``R``'s direction
+    alone predicts, ``g_R^2 / F_R`` with ``R``'s score ``g_R`` and Fisher
+    information ``F_R`` (the step's quadratic model; Boyd & Vandenberghe 2004,
+    section 9.5.1), within ``tol`` of ``D_R + m_R``.  A set without both an
+    event and a non-event has no interior maximum along its direction (the
+    separation the certificate discloses), and a penalized set's maximum
+    along its direction is the penalty's; neither is read.  A set read short
+    of its maximum, or not resolved, sends the stop to the certificate
+    (``_IRLSDirectMeanSpaceOverlay.judge``).
+    """
+    if fit.convergence != "deviance":  # the stop did not read the objective's change
+        return False
+    blocks = one_hot_blocks(fit.dm)
+    if not blocks:
+        return False
+    _penalty_curvature = fit._penalty_curvature
+    if not _penalty_curvature:
+        _penalty_curvature.append(fit.penalty_curvature())
+    free_columns = np.asarray(_penalty_curvature[0]) == 0.0
+    retained, y, weights, tol = fit.retained, fit.y, fit.weights, fit.tol
+    score, fisher = mean_space_score_rows(y, weights, retained.eta_unclipped)
+    mass = weights * y
+    deviance = None
+    positive = weights > 0.0
+    for start, matrix in blocks:
+        levels, codes = matrix.n_levels, matrix.codes
+        # the block's levels, then its reference rows (the intercept less its columns)
+        free = free_columns[start : start + levels]
+        free = np.append(free, np.all(free))
+        if not np.any(free):
+            continue
+        g, f, m = (
+            np.bincount(codes, weights=values, minlength=levels + 1)
+            for values in (score, fisher, mass)
+        )
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore", under="ignore"):
+            # D_R >= 0, so a set within tol of its response mass alone passes
+            short = free & ~((g / f) * (g / m) <= tol)
+        if not np.any(short):
+            continue
+        if deviance is None:
+            with np.errstate(under="ignore", over="ignore", invalid="ignore"):
+                deviance = weights * fit.family.deviance_unit(y, retained.mu)
+        d = np.bincount(codes, weights=deviance, minlength=levels + 1)
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore", under="ignore"):
+            short &= ~((g / f) * (g / (d + m)) <= tol)
+        if not np.any(short):
+            continue
+        events, non_events = (
+            np.bincount(codes, weights=(positive & side).astype(np.float64), minlength=levels + 1)
+            for side in (y > 0.0, y < 1.0)
+        )
+        if np.any(short & (events > 0.0) & (non_events > 0.0)):
+            return True
+    return False
 
 
 def _recession_rows(
@@ -887,9 +957,26 @@ class _IRLSDirectMeanSpaceOverlay:
             else 0
         )
         _true_confirmed = False
+        # a change stop that holds a set of rows the model moves alone short
+        # of its own maximum (``_change_stop_misses_a_set``), read only where
+        # nothing below already sends the stop to the certificate
+        missed_set = bool(
+            converged_this_iter
+            and not (
+                newton_stop
+                or at_boundary
+                or clipped_rows
+                or self.start_lowered
+                or self.repair_lowered
+            )
+            and _change_stop_misses_a_set(fit)
+        )
         if not at_boundary and (
             newton_stop
-            or (converged_this_iter and (clipped_rows or self.start_lowered or self.repair_lowered))
+            or (
+                converged_this_iter
+                and (clipped_rows or self.start_lowered or self.repair_lowered or missed_set)
+            )
         ):
             # On a row whose mean leaves clip_mu's band the clipped deviance
             # is flat and the step's score is not the binomial/log score, and
@@ -898,7 +985,8 @@ class _IRLSDirectMeanSpaceOverlay:
             # only where the model's own penalized score certifies it
             # (``certify``), as is one after a repair lowered the state into
             # the space, whose QP certificate is for its working quadratic
-            # alone.  A refused stop goes on.  Each refused
+            # alone, and a change stop too light to read a set of rows the
+            # model moves on its own.  A refused stop goes on.  Each refused
             # stop sits where the iteration's own rule passed, so a score that
             # has stopped contracting across them (``stagnation_window``) will
             # not reach the bar: the fit ends uncertified, as under

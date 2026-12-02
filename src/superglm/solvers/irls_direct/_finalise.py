@@ -199,10 +199,15 @@ def _feature_edf(
     ``diag(Z (Z'(D + S)Z)^+ Z'D)``. Where the factor decided the face decomposition, the EDF and
     ``edf1`` are read off the projected rows ``factor(0)`` (``_face_factor_edf``); elsewhere
     ``edf1`` is ``None``. If the diagonal is not finite (subnormal weights overflow the
-    pseudo-inverse), ``D`` and ``S`` are scaled by the power of two bringing the Hessian's
-    largest entry into ``[1/2, 1)`` and refactored; PSD gives ``|S_ij| <= max diag(D + S)``, so
-    the penalty cannot overflow. ``factor(exponent)`` gives the rows at scale ``2^-exponent``;
-    ``inverse`` is ``face_pseudo_inverse(decomposition, face)`` when already formed.
+    pseudo-inverse), the system is scaled and refactored. Off a face each coordinate takes
+    its own power of two, ``J = diag(2^k_j)`` bringing the Hessian's diagonal into
+    ``[1/4, 1)``: ``diag((J H J)^+ J D J) = diag(J^-1 H^+ D J) = diag(H^+ D)`` (van der Sluis
+    1969's diagonal scaling), so a subnormal coordinate beside a normal one is read at unit
+    scale, and PSD bounds every scaled entry of ``H``, ``D`` and the factor's columns by 1. On
+    a face, ``D`` and ``S`` are scaled by the power of two bringing the Hessian's largest
+    entry into ``[1/2, 1)``; PSD gives ``|S_ij| <= max diag(D + S)``, so the penalty cannot
+    overflow. ``factor(exponent)`` gives the rows at scale ``2^-exponent``; ``inverse`` is
+    ``face_pseudo_inverse(decomposition, face)`` when already formed.
     """
     if face is not None and decomposition.method == "qr_svd":
         return _face_factor_edf(factor(0), centered_penalty_factor(centered), face)
@@ -216,14 +221,24 @@ def _feature_edf(
     largest = float(np.max(np.abs(hessian), initial=0.0))
     if largest == 0.0 or not math.isfinite(largest):
         return unscaled, None
+    if face is None:
+        diagonal = np.diag(hessian)
+        shift = np.where(diagonal > 0.0, -((np.frexp(diagonal)[1] + 1) // 2), 0)
+        pair = shift[:, None] + shift[None, :]
+        equilibrated = decompose_gram_if_authoritative(
+            np.ldexp(hessian, pair), psd_by_construction=True
+        )
+        if equilibrated is None:
+            equilibrated = decompose_factor(np.ldexp(factor(0), shift[None, :]))
+        return np.diag(
+            equilibrated.pseudo_inverse() @ np.ldexp(centered.data_gram, pair)
+        ).copy(), None
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
     )
-    if scaled is None and face is not None:
-        return _face_factor_edf(factor(exponent), centered_penalty_factor(centered, exponent), face)
     if scaled is None:
-        scaled = decompose_factor(factor(exponent))
+        return _face_factor_edf(factor(exponent), centered_penalty_factor(centered, exponent), face)
     scaled_gram = np.ldexp(centered.data_gram, -exponent)
     return np.diag(face_pseudo_inverse(scaled, face) @ scaled_gram).copy(), None
 
