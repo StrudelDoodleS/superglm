@@ -672,6 +672,33 @@ def test_structured_covariance_is_drawn_through_its_products(structured_model):
     assert np.all(gap <= 1e-10 * np.linalg.norm(reference, axis=1)), gap
 
 
+def test_structured_draws_cross_their_lanczos_blocks(structured_model):
+    """``_covariance_draws`` runs Lanczos over blocks of ``_LANCZOS_BLOCK`` draws; 40 draws cross
+    two block boundaries and end in a partial block, and every draw still equals the dense
+    principal root of the equilibrated covariance to ``1e-10`` of its size.
+
+    Mutation check: ``stop = start + _LANCZOS_BLOCK - 1`` leaves one row of each block unwritten,
+    and the gap at those rows fails.
+    """
+    from superglm._weight_units import coefficient_covariance
+
+    model, _, _ = structured_model
+    covariance = coefficient_covariance(model._fit_inference_info["XtWX_inv_aug"], model.result)
+    width = covariance.shape[0]
+    dense = covariance.solve(np.eye(width))
+    e = checks._root_exponents(covariance.selected_diagonal(np.arange(width)), 0)
+    values, vectors = np.linalg.eigh(np.ldexp((dense + dense.T) / 2.0, -e[:, None] - e[None, :]))
+    root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
+    count = 2 * checks._LANCZOS_BLOCK + 8
+    z = np.random.default_rng(3).standard_normal((count, width))
+    draws = checks._covariance_draws(
+        covariance, z
+    )  # before the reference, so no freed buffer holds it
+    reference = np.ldexp(z @ root, e)
+    gap = np.linalg.norm(draws - reference, axis=1)
+    assert np.all(gap <= 1e-10 * np.linalg.norm(reference, axis=1)), gap
+
+
 def test_gaussian_expected_totals_may_be_zero_or_negative():
     """A Gaussian model's expected total may be 0 or negative. Where every prediction is 0 the
     ratios are undefined, ``None`` in JSON, and ``plot_diagnostics`` draws its calibration point
