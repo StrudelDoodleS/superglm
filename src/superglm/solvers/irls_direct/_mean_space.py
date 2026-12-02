@@ -43,6 +43,7 @@ from superglm.solvers.mode_score import (
     has_stagnated,
     null_basis_angle,
     penalized_mode_residual,
+    row_abs_sums,
     row_set_quadratics,
     row_set_residual,
     row_sets,
@@ -268,6 +269,34 @@ def _recession_rows(
     return None
 
 
+def _truncation_is_aliasing(
+    fit: _IRLSDirectFit, system: CenteredSystem, rank: RankDecomposition, positive: NDArray
+) -> bool:
+    """Whether every direction the relaxed Hessian truncates moves no positive-weight row.
+
+    Along such a direction no row's ``eta`` moves, so the relaxed problem is
+    the same on the subspace the Hessian identifies: its Newton step and
+    leverages read a generalized inverse ``G``, and a row's ``a_i' G a_i`` is
+    the same for every one once ``a_i`` lies in the Hessian's range.  A
+    computed basis direction ``d`` moves row ``i`` within ``4 l1_i (angle
+    ||d||_2 + gamma_{p+2} max |d|)`` of the true one, ``l1_i`` the row's
+    centred l1 sum, as ``mode_score.truncated_direction_ratio`` reads
+    aliasing; where that error reaches ``max |d|``, the most a row can move per
+    unit of ``l1_i``, no movement is told from it and the answer is no.
+    """
+    angle = null_basis_angle(rank, fit.n)
+    reach = row_abs_sums(fit.dm)[positive] + float(np.sum(np.abs(system.mean_x)))
+    for direction in rank.null_basis().T:
+        peak = float(np.max(np.abs(direction), initial=0.0))
+        error = 4.0 * (angle * float(np.linalg.norm(direction)) + _gamma(fit.p + 2) * peak)
+        if not error < peak:
+            return False
+        moved = fit.dm.matvec(direction)[positive] - float(system.mean_x @ direction)
+        if np.any(np.abs(moved) > reach * error):
+            return False
+    return True
+
+
 def _relaxed_rows(fit: _IRLSDirectFit) -> tuple[NDArray, NDArray, NDArray]:
     """``(positive, event, barrier)``: the positive-weight rows, its events and the rest.
 
@@ -354,9 +383,11 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
     failed line search, a bound straddling the cap at rounding, or the budget.
     """
     # The lemma decides only whether an interior maximiser exists: with no
-    # relaxed maximum, or many along directions the Hessian truncates, it
+    # relaxed maximum, or many along truncated directions that move rows, it
     # names no active rows, so those yield a verdict only along a certified
-    # direction of increase.
+    # direction of increase.  Truncated directions that move no row (exact
+    # aliases) leave every maximiser's rows where they are, and the verdict is
+    # read on the subspace the Hessian identifies.
     if fit.qp is not None or fit.S is None:
         return None
     dm = fit.dm
@@ -374,7 +405,7 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
         score, system, data_score = relaxed
         fit.recorder.count("irls_wall_verdict_steps")
         rank = decompose_gram(system.hessian)
-        if rank.rank_truncated:
+        if rank.rank_truncated and not _truncation_is_aliasing(fit, system, rank, positive):
             rising = _recession_rows(fit, system, rank, event, barrier)
             return None if rising is None else _WallVerdict(rising.size, True, rising)
         beta_step = rank.solve(data_score - fit.penalty_matvec(beta))

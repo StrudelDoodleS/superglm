@@ -927,6 +927,41 @@ def test_a_failure_row_far_below_the_wall_leaves_the_certificate_finite() -> Non
     assert model.predict(frame, offset=offset)[4] == pytest.approx(1.0, abs=1e-6)
 
 
+def test_a_duplicated_column_keeps_the_walls_verdict() -> None:
+    """An exact alias leaves the wall's verdict to the subspace the data identify.
+
+    Two heavy rows at x = 0 (frequency weight 1e6, one event, one failure)
+    and, at x = 1, an event of weight 5 beside a failure of weight 1 offset
+    by -0.19: the relaxed maximum puts that event at ``eta = 0.19 + log(5/6)
+    > 0``, so the maximum holds it on the wall, at probability 1. A second
+    column equal to x moves no row, yet the relaxed Hessian truncates it:
+    the verdict gave up there and the deviance stop published
+    ``converged=True`` at probability 0.920 for that row. Read on the
+    identified subspace, the verdict and the fit are those of the single
+    column.
+
+    Mutation: giving up on every truncated Hessian publishes 0.920, converged.
+    """
+    frame = pd.DataFrame({"x": [0.0, 0.0, 1.0, 1.0], "copy": [0.0, 0.0, 1.0, 1.0]})
+    y = np.array([1.0, 0.0, 1.0, 0.0])
+    weights = np.array([1e6, 1e6, 5.0, 1.0])
+    offset = np.array([0.0, 0.0, 0.0, -0.19])
+    fitted = []
+    for features in ({"x": Numeric()}, {"x": Numeric(), "copy": Numeric()}):
+        model = SuperGLM(
+            family="binomial", link="log", weight_semantics="frequency", features=features
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(frame, y, offset=offset, sample_weight=weights)
+        assert model.result.termination_reason == "mean_space_boundary"
+        assert not model.result.converged
+        fitted.append(model.predict(frame, offset=offset))
+
+    assert fitted[1][2] == pytest.approx(1.0, abs=1e-6)
+    np.testing.assert_allclose(fitted[1], fitted[0], rtol=1e-9)
+
+
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("heavy", [1e14, 1e15])
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact-design", "binned-design"])
