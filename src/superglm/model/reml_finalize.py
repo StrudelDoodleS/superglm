@@ -476,13 +476,11 @@ def _disclose_weak_identification(
     Once per fit: the final-mode test (``final_mode_weak_slopes``; ``at_mode``), the slopes
     the Laplace term left out, and the directions the border factor or certificate flagged.
     ``profile["reml_weakly_identified"]`` holds their indices, ``model.diagnostics()`` their
-    names, and one ``WeakIdentificationWarning`` names them. Slopes a border direction in the
-    window about its rank cut touches (``near_cut_slopes``), or a dense fit's kept direction
-    near the cut a structured fit applies (``dense_near_cut_slopes`` of ``dense_geometry``),
-    are named beside them and held apart in ``profile["reml_near_cut_slopes"]``: they never
-    enter the standard-error rule or any exclusion. An NB2 theta alternation's refits hold
-    the warning and that read for the fit it publishes, as they hold ``smoothing_note``'s
-    (``smoothing_identification``) ``SmoothingIdentificationWarning``.
+    names, and one ``WeakIdentificationWarning`` names them. Slopes near either route's rank
+    cut (``near_cut_slopes``, ``dense_near_cut_slopes``) are named beside them and held in
+    ``profile["reml_near_cut_slopes"]``, outside the standard-error rule and any exclusion.
+    An NB2 theta alternation's refits hold the warning, and ``smoothing_note``'s, for the
+    fit it publishes.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
