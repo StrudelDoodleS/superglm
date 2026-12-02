@@ -2240,16 +2240,31 @@ class TestDirectSolverBasic:
             )
         return model.result
 
-    def test_nb2_rows_past_opposite_guards_never_stop_converged(self):
-        """An NB2 fit whose likelihood maximum lies past both predictor guards is not converged.
+    def test_nb2_rows_past_opposite_guards_never_stop_converged(self, monkeypatch):
+        """A step that leaves NB2 rows past the guard stops the fit only where its model agrees.
 
-        Counts 1 and 4 at offsets -96.14 and 274.77 (``theta = 1``) peak at
-        predictors -185 and 186, past the guards at +-80.  The first Newton step
-        sends both rows past the upper guard, where the deviance reads them
-        flat, and its model decrease is ``sum W s^2 = 13``; as the difference of
-        two quadratics whose responses are of order 1e34 it rounded to 0, and
-        the fit stopped converged at an intercept of 3e17.
+        Counts 1 and 4 at offsets -96.14 and 274.77 (``theta = 1``) start past
+        opposite guards at +-80, with scores +1 and -1 on curvatures near 1e-34.
+        The first step's right-hand side is their cancelling sum, which rounds
+        to 0 without a fused multiply-add and to about 1e-16 with one; the
+        second sends the intercept to 3e17, both rows past the upper guard,
+        where the deviance reads them flat.  That jump is forced here, at the
+        intercept OpenBLAS's SkylakeX kernel solves to.  Its model decrease is
+        ``sum W s^2 = 13``; as the difference of two quadratics whose responses
+        are of order 1e34 it rounded to 0, and the fit stopped converged there.
         """
+        import superglm.solvers.irls_direct._search as search
+
+        search_from = search._IRLSDirectTrialSearch.search
+
+        def jump_first(self, fit, it):
+            if it == 0:
+                fit.intercept = 3.2125522273709536e17
+                if fit.proposal_centred_intercept is not None:
+                    fit.proposal_centred_intercept = fit.intercept
+            search_from(self, fit, it)
+
+        monkeypatch.setattr(search._IRLSDirectTrialSearch, "search", jump_first)
         result = self._intercept_only_nb2(1.0, [1.0, 4.0], offset=[-96.14, 274.77])
         assert np.isfinite(result.intercept)
         assert not result.converged

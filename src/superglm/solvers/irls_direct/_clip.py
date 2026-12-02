@@ -77,15 +77,17 @@ class _IRLSDirectClipOverlay:
     Held (``clip``) when the clip can hold a row against its outcome
     (``FamilyLinkPair.clip_can_hold_against``), else ``None``; it keeps no reference to the fit.
     While ``ClipRows`` is ``working`` it does nothing until the loop ends, so a fit ending
-    clear of such rows is the solver's own bit for bit; ``moves_to_likelihood`` then counts
-    rows held against their outcome, once. With any, or with rows a Newton fit read flat
-    whose likelihood score could move its stop (``_flat_scores_matter``), a pair declaring
-    tail rows moves to ``likelihood`` and carries on; one declaring none, or past float64,
-    ends ``clip_held``.
+    clear of such rows is the solver's own bit for bit; ``moves_to_likelihood`` then moves
+    it to ``likelihood`` to carry on, or ends it ``clip_held``.
     Under ``likelihood`` held rows read the likelihood in their unclipped predictor
     (``clip_rows.tail_rows``): ``deviance`` (merit, stop, published) and ``patched``
     (working weight and response); rows inside the guard keep the solver's arithmetic.
     """
+
+    # ``moves_to_likelihood`` counts rows held against their outcome, once.  With any, or
+    # with rows a Newton fit read flat whose likelihood score could move its stop
+    # (``_flat_scores_matter``), a pair declaring tail rows moves to ``likelihood``; one
+    # declaring none, or past float64, ends ``clip_held``.
 
     __slots__ = ("rows", "declared", "held_against", "unfinished", "information_underflowed")
 
