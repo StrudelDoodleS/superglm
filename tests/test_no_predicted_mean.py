@@ -1227,3 +1227,25 @@ def test_metrics_warns_once_that_it_scores_capped_rows_at_the_cap():
     [message] = caught
     assert re.search(r"1 of 3 rows .* \(row positions 0; ", str(message))
     assert "metrics computes their deviance and likelihood" in str(message)
+
+
+@pytest.mark.parametrize("family", ["poisson", "gamma"])
+def test_a_positive_family_row_with_mean_below_zero_is_capped_with_a_warning(family):
+    """Under the identity link row 1's mean is negative: predict returns the floor and names it.
+
+    Row 0 is interior. Mutation: only a family bounded above (a binomial) was
+    checked, so the row was held at ``1e-50`` silently.
+    """
+    x = np.linspace(0.0, 1.0, 40)
+    y = np.tile([0.9, 1.1], 20) * (2.0 - 1.5 * x)
+    model = SuperGLM(family=family, link="identity", features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+    rows = pd.DataFrame({"x": [0.5, 3.0]})
+    eta = model._predict_eta_raw_exact(rows)
+    assert eta[0] > 0.0 > eta[1]
+    predicted, caught = _caught(lambda: model.predict(rows))
+    assert predicted.tolist() == [eta[0], 1e-50]
+    [message] = caught
+    assert re.search(r"1 of 2 rows .*range \[0, inf\] .*\(row positions 1; ", str(message))
+    assert "refit with the log link" in str(message)

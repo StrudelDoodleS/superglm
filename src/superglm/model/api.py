@@ -2600,10 +2600,12 @@ class SuperGLM:
             fit.
         CappedPredictionWarning
             When a row's model mean lies outside the family's range, as a
-            binomial's can past ``[0, 1]`` under the log or identity link: the
-            row is returned, as before, at the nearest end of the band
-            ``[1e-7, 1 - 1e-7]`` the fit holds means in, and the warning names
-            it. A logit, probit or cloglog link cannot leave the range.
+            binomial's can past ``[0, 1]`` under the log or identity link, or a
+            positive family's below 0 under the identity link: the row is
+            returned, as before, at the nearest end of the band the fit holds
+            means in (``[1e-7, 1 - 1e-7]`` for a binomial, ``[1e-50, 1e50]``
+            otherwise), and the warning names it. A logit, probit or cloglog
+            link cannot leave ``[0, 1]``, nor the log link ``[0, inf]``.
         NonEstimablePredictionWarning
             When a row combines covariate values neither the training data
             nor the penalty determine: its design row leans on a direction of

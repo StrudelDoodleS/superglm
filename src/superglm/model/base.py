@@ -739,26 +739,28 @@ def _no_mean_warning(model, eta: NDArray[np.floating], missing: NDArray[np.bool_
 class CappedPredictionWarning(UserWarning):
     """A row's model mean lies outside the family's mean range, so its value is capped.
 
-    Under a binomial's log or identity link a linear predictor can give a mean
-    above 1 or below 0, which is no probability. ``predict`` returns such a row
-    at the nearest end of the band the fit holds means in (``1e-7`` or
-    ``1 - 1e-7``) and ``metrics`` scores it there; each says so with this
-    warning. A logit, probit or cloglog link cannot leave the range.
+    Under a link whose inverse can leave the family's range a linear predictor
+    can give a mean no data could have: above 1 or below 0 for a binomial's log
+    or identity link, below 0 for a positive family's (Poisson, gamma, Tweedie,
+    negative binomial) identity link. ``predict`` returns such a row at the
+    nearest end of the band the fit holds means in (``clip_mu``) and
+    ``metrics`` scores it there; each says so with this warning. A logit,
+    probit or cloglog link cannot leave ``[0, 1]``, nor the log link ``[0, inf]``.
     """
 
 
 def outside_mean_range(model, eta: NDArray[np.floating]) -> NDArray[np.bool_]:
     """The rows whose model mean at the raw predictor ``eta`` lies outside the family's closed range.
 
-    Only a family whose means are bounded above (a binomial's ``[0, 1]``) under
-    a link that can leave that range has such rows. A mean on the range's edge,
-    or one the band holds because it rounds to the edge from inside, is not
-    outside; nor is a row with no mean (``_no_mean_rows``).
+    Only a family whose means the fit holds in a band (``clip_mu``) under a link
+    that can leave the range has such rows. A mean on the range's edge, or one
+    the band holds because it rounds to the edge from inside, is not outside;
+    nor is a row with no mean (``_no_mean_rows``).
     """
     eta = np.asarray(eta, dtype=np.float64)
     family, link = model._distribution, model._link
     domain = mean_domain(family)
-    if not np.isfinite(domain.upper) or pair_of(family, link).tail_rows:
+    if domain.clip is None or pair_of(family, link).tail_rows:
         return np.zeros(eta.shape, dtype=bool)
     with np.errstate(over="ignore", invalid="ignore"):
         mean = np.asarray(link.inverse(eta), dtype=np.float64)
@@ -781,6 +783,9 @@ def _capped_mean_warning(
         if means.min() == means.max()
         else f"from {means.min():.4g} to {means.max():.4g}"
     )
+    bounded_link = (
+        "a bounded link such as logit or cloglog" if domain.bounded_above else "the log link"
+    )
     return CappedPredictionWarning(
         f"{positions.size} of {outside.size} rows have a model mean outside the "
         f"{type(model._distribution).__name__} family's range [{lower:g}, {domain.upper:g}] "
@@ -788,8 +793,8 @@ def _capped_mean_warning(
         f"model means {span}), so {consequence} at the nearest end of the band "
         f"[{low:.7g}, {high:.7g}] the fit holds means in. The model extrapolates past the "
         "range the training data supported on these rows' combination of covariate values "
-        "or offsets. Check those rows' values, or refit with a bounded link such as logit "
-        "or cloglog, which cannot leave the range."
+        f"or offsets. Check those rows' values, or refit with {bounded_link}, which cannot "
+        "leave the range."
     )
 
 
