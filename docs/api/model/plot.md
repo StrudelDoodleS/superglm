@@ -40,6 +40,8 @@ and metadata behind those figures so you can rebuild them in matplotlib,
 plotly, Excel or a reporting system.
 {py:meth}`~superglm.SuperGLM.plot_diagnostics` is the four-panel residual
 figure on quantile residuals, with a simulation-based Q-Q envelope.
+{py:meth}`~superglm.SuperGLM.diagnostics_data` returns the JSON-ready data behind each
+model check (Q-Q, PIT, residual means, actual over expected), one kind per call.
 
 ```{eval-rst}
 .. autosummary::
@@ -49,6 +51,7 @@ figure on quantile residuals, with a simulation-based Q-Q envelope.
    ~superglm.SuperGLM.plot
    ~superglm.SuperGLM.plot_data
    ~superglm.SuperGLM.plot_diagnostics
+   ~superglm.SuperGLM.diagnostics_data
 ```
 
 ## Example
