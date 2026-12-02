@@ -1803,6 +1803,13 @@ class SuperGLM:
             those rows weight zero or leave them out; zero-weight rows are
             excluded from loss metrics, their residuals and Cook's distance read
             NaN, and ``eta`` reports their raw linear predictor.
+
+        Warns
+        -----
+        CappedPredictionWarning
+            Once, naming the rows of positive weight whose model mean lies
+            outside the family's range (see :meth:`predict`): their deviance
+            and likelihood are computed at the capped mean.
         """
         with self._parallel_scope():
             return explain_ops.metrics(self, X, y, sample_weight, offset)
@@ -2591,6 +2598,12 @@ class SuperGLM:
             but a new combination of covariate values or offsets can cross, and
             so can the exact design on the training rows of a coarsely binned
             fit.
+        CappedPredictionWarning
+            When a row's model mean lies outside the family's range, as a
+            binomial's can past ``[0, 1]`` under the log or identity link: the
+            row is returned, as before, at the nearest end of the band
+            ``[1e-7, 1 - 1e-7]`` the fit holds means in, and the warning names
+            it. A logit, probit or cloglog link cannot leave the range.
         NonEstimablePredictionWarning
             When a row combines covariate values neither the training data
             nor the penalty determine: its design row leans on a direction of

@@ -1151,3 +1151,79 @@ def test_a_superlss_fold_with_a_row_with_no_value_keeps_its_fit_and_names_it_in_
         )
     [message] = [str(w.message) for w in caught if "no predicted" in str(w.message)]
     assert "out-of-fold predictions are NaN (row positions 33)" in message
+
+
+_CAP = 1.0 - 1e-7
+
+
+def _capped_fit(link):
+    """A binomial fit on ``x`` in ``[0, 1]`` whose line leaves ``[0, 1]`` beyond it."""
+    rng = np.random.default_rng(42)
+    x = rng.uniform(0.0, 1.0, 500)
+    y = (rng.uniform(size=500) < np.exp(-0.1 - 1.5 * x)).astype(float)
+    return SuperGLM(family="binomial", link=link, features={"x": Numeric()}).fit(
+        pd.DataFrame({"x": x}), y
+    )
+
+
+def _caught(call):
+    """``call``'s value and the ``CappedPredictionWarning``s it gave."""
+    from superglm import CappedPredictionWarning
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        value = call()
+    return value, [w.message for w in caught if isinstance(w.message, CappedPredictionWarning)]
+
+
+def test_a_log_link_binomial_row_with_mean_above_one_is_capped_with_a_warning():
+    """Row 0 has ``eta > 0``: predict returns the cap unchanged and names the row.
+
+    A row whose mean rounds onto the cap from inside (``eta = -1e-9``) and an
+    interior row are not outside the range and give no warning. Mutation: no
+    warning was given for row 0.
+    """
+    model = _capped_fit("log")
+    rows = pd.DataFrame({"x": [-0.5, 0.5]})
+    eta = model._predict_eta_raw_exact(rows)
+    assert eta[0] > 0.0 > eta[1]
+    predicted, caught = _caught(lambda: model.predict(rows))
+    assert predicted[0] == _CAP
+    assert_allclose(predicted[1], np.exp(eta[1]), rtol=1e-14)
+    [message] = caught
+    assert re.search(r"1 of 2 rows have a model mean outside .* \(row positions 0; ", str(message))
+    assert f"model means {np.exp(eta[0]):.4g})" in str(message)
+
+    inside = model.predict(rows, offset=np.array([-eta[0] - 1e-9, 0.0]))
+    assert inside[0] == _CAP
+    assert _caught(lambda: model.predict(rows, offset=np.array([-eta[0] - 1e-9, 0.0])))[1] == []
+
+
+def test_an_identity_link_binomial_caps_rows_on_both_sides_with_one_warning():
+    """Rows 0 and 2 have means above 1 and below 0; row 1 is interior.
+
+    Mutation: no warning was given for either capped row.
+    """
+    model = _capped_fit("identity")
+    rows = pd.DataFrame({"x": [-0.5, 0.5, 2.0]})
+    eta = model._predict_eta_raw_exact(rows)
+    assert eta[0] > 1.0 and 0.0 < eta[1] < 1.0 and eta[2] < 0.0
+    predicted, caught = _caught(lambda: model.predict(rows))
+    assert predicted.tolist() == [_CAP, eta[1], 1e-7]
+    [message] = caught
+    assert re.search(r"2 of 3 rows .* \(row positions 0, 2; ", str(message))
+    assert f"from {eta[2]:.4g} to {eta[0]:.4g})" in str(message)
+
+
+def test_metrics_warns_once_that_it_scores_capped_rows_at_the_cap():
+    """``metrics`` reads the capped mean and says so once; a zero-weight capped row is not named.
+
+    Mutation: ``metrics`` gave no warning and its deviance read the cap silently.
+    """
+    model = _capped_fit("log")
+    rows = pd.DataFrame({"x": [-0.5, 0.5, -0.4]})
+    weights = np.array([1.0, 1.0, 0.0])
+    _, caught = _caught(lambda: model.metrics(rows, np.zeros(3), sample_weight=weights))
+    [message] = caught
+    assert re.search(r"1 of 3 rows .* \(row positions 0; ", str(message))
+    assert "metrics computes their deviance and likelihood" in str(message)
