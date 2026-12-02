@@ -1705,3 +1705,45 @@ def test_a_share_is_read_in_its_coefficients_own_units() -> None:
     assert names == ["x[0]", "z[0]"]
     assert model._linear_system_state.profiled_factor.weakly_identified_slopes == (0, 1)
     assert bool(model._reml_result.converged)
+
+
+def test_a_near_cut_cluster_names_by_its_span_not_its_basis(monkeypatch) -> None:
+    """Kept directions the bound cannot resolve apart name by their span, whatever their basis.
+
+    Each of 64 levels of ``g`` takes the 16 rows of a Hadamard matrix, and ``x_j = h_1 +
+    sqrt(1e-11) h_j`` (j = 2..5) for distinct non-constant columns ``h``: the three
+    contrasts of the ``x`` are kept at one eigenvalue, about 10 times the cut. Davis-Kahan
+    resolves their span and no basis of it, so the eigensolver picks the basis (OpenBLAS's
+    Haswell and SkylakeX kernels named different columns). The cluster's shares are its
+    directions' summed, so every rotation of the basis within it names the same columns.
+    """
+    h = scipy.linalg.hadamard(16).astype(float)
+    rows = np.tile(h, (64, 1))
+    frame = pd.DataFrame(
+        {f"x{j}": rows[:, 1] + math.sqrt(1e-11) * rows[:, j + 1] for j in range(1, 5)}
+    )
+    frame["g"] = np.repeat(np.arange(64), 16).astype(str)
+    y = np.random.default_rng(5).normal(size=len(frame)) + 0.3 * rows[:, 1]
+    features = {f"x{j}": Numeric() for j in range(1, 5)}
+    features["g"] = RandomEffect(lambda_policy=LambdaPolicy.fixed(1.0))
+    model = SuperGLM(
+        family="gaussian", features=features, direct_solve="structured", selection_penalty=0
+    )
+    model, names = _fit_warned(model, frame, y)
+    assert names == ["x1[0]", "x2[0]", "x3[0]", "x4[0]"]
+
+    border = model._linear_system_state.profiled_factor.augmented_factor._border
+    values, vectors, near = border.near_cut_spectrum()
+    place = np.flatnonzero(near)
+    assert len(place) == 3
+    for seed in range(4):
+        rotation = np.linalg.qr(np.random.default_rng(seed).normal(size=(3, 3)))[0]
+        turned = vectors.copy()
+        turned[:, place] = vectors[:, place] @ rotation
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                BorderFactor,
+                "near_cut_spectrum",
+                lambda _self, turned=turned: (values, turned, near),
+            )
+            assert border.near_cut_named_columns() == (0, 1, 2, 3)

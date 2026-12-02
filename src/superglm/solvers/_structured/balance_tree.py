@@ -2069,16 +2069,16 @@ class SumToZeroTreeFactor:
     def near_cut_coefficients(self) -> tuple[int, ...]:
         """The coefficients a kept border direction within the band of the cut names.
 
-        ``_named`` on ``BorderFactor.near_cut_reading``'s kept cluster, each at its
-        own eigenvalue and resolved by its separation from the eigenvalues on either
-        side (augmented indices); disclosed only, never excluded. One
+        ``_named`` on ``BorderFactor.near_cut_reading``'s kept band, each direction at
+        its own eigenvalue and resolved by its cluster's separation from the eigenvalues
+        beside it (augmented indices); disclosed only, never excluded. One
         eigendecomposition per read, kept nowhere.
         """
         border = self._border
         reading = border.near_cut_reading(self._lift_rest)
         if reading is None:
             return ()
-        (directions, noise), (computed, unresolved), curvature = reading
+        (directions, noise), (computed, unresolved), curvature, _clusters = reading
         variance = self._border_variance(border.null_directions(math.inf, self._lift_rest)[0])
         shares = self._shares(directions, noise, curvature, variance)
         whole = self._shares(computed, unresolved, curvature, variance)
