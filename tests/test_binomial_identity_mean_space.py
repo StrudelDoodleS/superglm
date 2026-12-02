@@ -494,8 +494,9 @@ def test_a_column_s_units_do_not_decide_the_phase_one_start():
     np.testing.assert_allclose(fitted[1], fitted[0], rtol=0.0, atol=1e-3)
 
 
+@pytest.mark.pins_behaviour
 def test_a_one_sided_domain_runs_the_null_fit_behind_the_smoothing_bounds():
-    """Gamma/identity has an intercept inside for any offset, so its null fit runs.
+    """Pins master's behaviour: Gamma/identity has an intercept inside for any offset, so its null fit runs.
 
     The cold start rounds the first row's mean to zero against an offset of
     ``-1e16``, but the fit recovers to the predictors ``(8, 1e16)``; the box
