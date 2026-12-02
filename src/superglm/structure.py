@@ -48,6 +48,7 @@ from typing import Any
 
 import numpy as np
 
+from superglm._warn import quiet_warnings
 from superglm.features._spline_ranges import SHAPE_NAMES, PolynomialRange, RangeError
 from superglm.features.grouping import native_by_text
 from superglm.features.ordered_categorical import OrderedCategorical, _spline_kind_name
@@ -972,8 +973,7 @@ def _refusal(name: str, ranges: list, fits, boundary) -> StructureError | None:
 
 def _quiet(probe):
     """``probe()`` with its warnings silenced: the fit gives them, once."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with quiet_warnings():
         return probe()
 
 

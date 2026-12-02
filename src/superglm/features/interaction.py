@@ -29,6 +29,7 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support
+from superglm._warn import quiet_warnings
 from superglm.features import _basis_kernels
 from superglm.features._spline_build import (
     _rows_identify_null_products,
@@ -191,8 +192,7 @@ def interaction_spline_spec(
     if knot_strategy == "uniform" and spec._explicit_knots is None:
         knot_strategy = "quantile"
     # The parent already warned about any option outside its accepted values.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", SplineOptionWarning)
+    with quiet_warnings(SplineOptionWarning):
         cardinal = _cardinal_margin(spec, n_knots_override, knot_strategy)
     cardinal._place_knots(
         np.asarray(x, dtype=np.float64).ravel(),
@@ -2435,8 +2435,7 @@ class TensorInteraction:
             if type(spec) in _BUILT_IN_SPLINES:
                 kwargs["extrapolation"] = spec.extrapolation
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", SplineOptionWarning)
+                with quiet_warnings(SplineOptionWarning):
                     clone = type(spec)(**kwargs)
             except TypeError as exc:
                 raise TypeError(

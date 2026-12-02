@@ -9,11 +9,11 @@ model came from (``SuperLSS._replay_fit``), so the settings that made it
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from collections.abc import Mapping
 from typing import Any
 
 from superglm._frame import as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.layout import _qualify_local_component
 from superglm.distributional.predictor import compile_predictors
@@ -134,8 +134,7 @@ def lss_probe_build(view: LSSModelView, key: str, replacement, X, sample_weight)
         offset=None,
     )
     spec = next(p for p in lss.family.parameters if p.name == parameter)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with quiet_warnings():
         (compiled,) = compile_predictors(
             frame,
             resolved,

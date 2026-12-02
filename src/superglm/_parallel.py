@@ -50,6 +50,8 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
+from superglm._warn import quiet_warnings
+
 _N_JOBS_ENV = "SUPERGLM_N_JOBS"
 _MAX_MEMORY_ENV = "SUPERGLM_MAX_MEMORY"
 # Share of physical memory the pooled tasks may hold by default, and the
@@ -295,10 +297,9 @@ def physical_cores() -> int:
     try:
         import joblib
 
-        with warnings.catch_warnings():
+        with quiet_warnings():
             # joblib warns when it falls back to logical cores; that fallback
             # is still a usable worker count.
-            warnings.simplefilter("ignore")
             count = int(joblib.cpu_count(only_physical_cores=True))
     except Exception:  # pragma: no cover - joblib is a dependency
         count = os.cpu_count() or 1

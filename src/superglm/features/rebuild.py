@@ -12,13 +12,13 @@ from __future__ import annotations
 import copy
 import dataclasses
 import re
-import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple, cast
 
 import numpy as np
 import pandas as pd
 
+from superglm._warn import quiet_warnings
 from superglm.features._spline_build import saved_on_scop
 from superglm.features._spline_config import (
     SplineKindName,
@@ -272,12 +272,7 @@ def rebuilt_ordered_spec(
     source = pristine_basis(spec) if basis is None else basis
     # Collapsing levels routinely clamps the pristine spline's ``n_knots``; the
     # user-facing construction already warned, so an internal rebuild does not.
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=re.escape(_CLAMP_WARNING_PREFIX),
-            category=UserWarning,
-        )
+    with quiet_warnings(UserWarning, re.escape(_CLAMP_WARNING_PREFIX)):
         rebuilt = OrderedCategorical(
             values=values,
             basis=source,

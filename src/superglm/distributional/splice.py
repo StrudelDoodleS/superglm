@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import copy
-import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -19,6 +18,7 @@ from scipy import special
 
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.binding import BoundPredictor, bind_predictor
 from superglm.distributional.families.gamma import GammaLS
@@ -416,9 +416,8 @@ def _glm_components(model: SuperGLM, X: FrameLike, y: NDArray, weights: NDArray 
         if kept is not None:
             return list(kept)
         design = model.clone_unfitted()
-        with warnings.catch_warnings():
+        with quiet_warnings():
             # The fit has already warned about these rows.
-            warnings.simplefilter("ignore")
             model_build_design_matrix(
                 design, X, y, np.ones(len(y)) if weights is None else weights, None
             )
@@ -913,9 +912,8 @@ class Splice:
             model.lambda2 = dict(given)
         elif given:
             start = {"lambda2_init": dict(given)}
-        with warnings.catch_warnings():
-            # The splice refuses an unknown name itself, below.
-            warnings.filterwarnings("ignore", "lambda2_init names no smoothing parameter")
+        # The splice refuses an unknown name itself, below.
+        with quiet_warnings(message="lambda2_init names no smoothing parameter"):
             response = is_tail.astype(np.float64)
             getattr(model, fit_method)(X, response, weights, offset, **options, **start)
         components = _glm_components(model, X, response, weights)

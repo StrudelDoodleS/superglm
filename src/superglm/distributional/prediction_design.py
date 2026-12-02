@@ -220,9 +220,8 @@ def _group_term_constants(
 ) -> dict[tuple[str, str], list[NDArray[np.float64]]]:
     """Each folding sz term's ``group_level_values`` per coefficient of its group's term.
 
-    They depend on the terms and their levels, not on the rows, and ``at_each_level`` reads them
-    inside ``warnings.catch_warnings``, which changes the process's filter list: they are read once
-    per call on the caller's thread, never on a pool's helper. Keyed by ``(predictor, term)``.
+    They depend on the terms and their levels, not on the rows, so they are read once per call
+    on the caller's thread, never on a pool's helper. Keyed by ``(predictor, term)``.
     """
     found: dict[tuple[str, str], list[NDArray[np.float64]]] = {}
     for predictor in predictors:

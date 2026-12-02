@@ -15,7 +15,7 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._warn import warn_feature
+from superglm._warn import quiet_warnings, warn_feature
 from superglm.features.constraint import ConstraintRules, ConstraintSpec
 from superglm.types import GroupInfo, LinearConstraintSet
 
@@ -498,8 +498,7 @@ class Categorical:
         # NaN checks stay single-sourced in `build` -- a second inference path
         # here is a second thing to keep in step.
         probe = copy.deepcopy(self)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with quiet_warnings():
             probe.build(values, sample_weight=sample_weight)
         if self._grouping is None:
             return LevelBinding(levels=tuple(probe._levels), base=probe._base_level)

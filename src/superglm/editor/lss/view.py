@@ -11,7 +11,6 @@ stay as they are.
 from __future__ import annotations
 
 import copy
-import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType, SimpleNamespace
@@ -22,6 +21,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.offsets import offset_columns, prediction_offsets
 from superglm.distributional.prediction_design import _required_columns
@@ -426,8 +426,7 @@ class LSSModelView:
         reading = self._reading
         if key not in reading.term_inferences:
             parameter, term = split_key(name)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", ShapeRepairedWarning)
+            with quiet_warnings(ShapeRepairedWarning):
                 effect = self.lss.term_inference(
                     parameter, term, X_train=self.X_train, n_points=n_points, simultaneous=False
                 )

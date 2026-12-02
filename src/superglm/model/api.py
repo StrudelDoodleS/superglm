@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 from superglm._blas_threads import solver_blas_threads
 from superglm._fit_gate import fit_record
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._warn import quiet_warnings
 from superglm.distributions import Distribution
 from superglm.links import Link
 from superglm.penalties.base import Penalty
@@ -421,7 +422,6 @@ class SuperGLM:
             return self._config.materialize(SuperGLM)
 
         import inspect
-        import warnings
 
         base_parameters = set(inspect.signature(SuperGLM.__init__).parameters) - {"self"}
         subclass_parameters = inspect.signature(type(self).__init__).parameters
@@ -440,17 +440,10 @@ class SuperGLM:
                 "to preserve it explicitly"
             )
 
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="convergence='coefficients' is experimental",
-                category=UserWarning,
-            )
-            warnings.filterwarnings(
-                "ignore",
-                message=re.escape(_SPLINES_DEPRECATION_MESSAGE) + r"\Z",
-                category=FutureWarning,
-            )
+        with (
+            quiet_warnings(UserWarning, "convergence='coefficients' is experimental"),
+            quiet_warnings(FutureWarning, re.escape(_SPLINES_DEPRECATION_MESSAGE) + r"\Z"),
+        ):
             try:
                 cloned = type(self)(**self._config.constructor_kwargs())
             except TypeError as exc:

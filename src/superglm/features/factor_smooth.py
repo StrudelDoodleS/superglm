@@ -15,6 +15,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._lambda_box import LAMBDA_CEILING
+from superglm._warn import quiet_warnings
 from superglm.factor_smooth_geometry import expand_sum_to_zero_blocks
 from superglm.types import GroupInfo, LambdaPolicy
 
@@ -1518,8 +1519,7 @@ def at_each_level(call: Any, levels: Any) -> list:
     the term's unseen-level warnings are silenced.
     """
     labels = np.asarray(list(levels), dtype=object)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with quiet_warnings():
         try:
             return list(call(labels))
         except ValueError:
