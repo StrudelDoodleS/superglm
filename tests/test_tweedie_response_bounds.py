@@ -209,6 +209,26 @@ def test_gamma_windows_whose_point_lies_below_e_minus_708(lower, upper, shape, l
 
 
 @pytest.mark.parametrize(
+    "lower,upper,shape,log_scale",
+    [
+        (0.0, 1e300, 2.0, -20.72326583694641),
+        (1e-9, 1e300, 2.0, -20.72326583694641),
+        (1.0, 1e300, 0.3, -30.0),
+    ],
+)
+def test_gamma_windows_whose_upper_end_lies_beyond_e_709(lower, upper, shape, log_scale):
+    """Window upper ends whose gamma point ``y/scale`` lies beyond ``e^709``: order-2 jets against
+    mpmath's incomplete gamma.  Each was refused ("gamma argument outside normal float64 range",
+    or "gamma window outside normal float64 argument range")."""
+    from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
+
+    expected = log_jet(lambda a, b: gamma_window(lower, upper, a, b), (shape, log_scale))
+    got = gamma_shape_scale_window_jets([lower], [upper], [shape], [log_scale], order=2)
+    for actual, reference in zip(got, expected, strict=True):
+        np.testing.assert_allclose(actual, reference, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize(
     "lower,upper,theta",
     [
         # F4: the gamma point lies below e^-708.
@@ -220,6 +240,10 @@ def test_gamma_windows_whose_point_lies_below_e_minus_708(lower, upper, shape, l
         (1.0, 1e20, (0.05, 5.0, 1.2)),
         (1.0, 1e300, (1.0, 5.0, 1.8)),
         (1.0, 1e300, (0.05, 0.3, 1.5)),
+        # F6: gamma scale 1e-9, so the upper end's gamma point lies beyond e^709.
+        (0.0, 1e300, (2e-9, 4.4721359549995795e-05, 1.5)),
+        (1e-9, 1e300, (2e-9, 4.4721359549995795e-05, 1.5)),
+        (1e-8, 1e300, (8e-9, 2.0813830185046813e-07, 1.2)),
     ],
 )
 def test_windows_at_points_beyond_the_gamma_engines_ordinary_range(lower, upper, theta):

@@ -15,6 +15,9 @@ therefore has the same small-width bound, with a conservative factor 13!
 at zero always use tails; smooth quadrature is never applied at a singularity.
 A point below e^-708, where x keeps few bits or underflows, stays log x: its
 tail is the series' leading term and a quadrature node's deviance reads log x.
+An upper end beyond e^709 and at least twice the shape reads x = inf, the
+engine's exact limit: there Q(a, x) <= exp(-0.15 x), so log P and its partials
+round to 0 at every order, and the window is its lower end's upper tail.
 """
 
 from __future__ import annotations
@@ -49,6 +52,10 @@ _U = 2.0**-53
 _MIN_NORMAL = 2.0**-1022
 # Below e^-708 the point x keeps few bits or underflows, so it stays log x.
 _LOG_SMALL_POINT = -708.0
+# Beyond e^709, with x >= 2a, Q(a, x) <= exp(-a (r - 1 - log r)) <= exp(-0.15 x)
+# at r = x/a (Chernoff), so P's partials to order 2 are 0 in float64.
+_LOG_LARGE_POINT = 709.0
+_LOG_TWO = math.log(2.0)
 _CALLEE_DIGEST = "ebaf3de8d32d4cce00090f8a41ed6bc82f44ff889e0dd5cff65876401b663f4f"
 
 
@@ -277,6 +284,9 @@ def gamma_shape_scale_window_jets(lower, upper, shape, log_scale, *, order, _wor
             result[row] = 0.0
             result[row, 0] = -np.inf
             continue
+        log_right = math.log(right) - b
+        if log_right >= _LOG_LARGE_POINT and log_right - math.log(a) >= _LOG_TWO:
+            right = np.inf
         if left <= 0 and right == np.inf:
             result[row] = 0.0
             continue
