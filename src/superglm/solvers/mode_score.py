@@ -383,7 +383,11 @@ def _buffer_digest(matrix: Any, positive: NDArray) -> bytes:
     names = [name for kind in type(matrix).__mro__ for name in getattr(kind, "__slots__", ())]
     for name in (*names, *getattr(matrix, "__dict__", ())):
         value = getattr(matrix, name, None)
-        held = (value.data, value.indices, value.indptr) if sparse.issparse(value) else (value,)
+        held = (value,)
+        if sparse.issparse(value):
+            # The format joins the key: a square CSR array and its CSC transpose share their arrays.
+            digest.update(f"{name}{value.format}{value.shape}".encode())
+            held = (value.data, value.indices, value.indptr)
         for array in held:
             if not isinstance(array, np.ndarray) or array.dtype.hasobject or id(array) in seen:
                 continue

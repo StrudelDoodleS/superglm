@@ -262,16 +262,23 @@ def test_the_screen_reads_the_current_buffers():
     assert before[0][0] < sums[0, 0] <= after[0][0]
 
 
-def test_the_screen_reads_a_transposed_square_buffer():
-    """Mutation: a digest that ignores the array's layout (red: a square transpose kept the old bound)."""
+@pytest.mark.parametrize("storage", ["dense", "sparse"])
+def test_the_screen_reads_a_transposed_square_buffer(storage):
+    """Mutation: a digest that ignores the array's layout or sparse format (red: the old bound)."""
     block = np.zeros((3, 3))
     block[0] = [0.0, 1.0, -1.0]
-    matrix = DenseGroupMatrix(block)
+    if storage == "dense":
+        matrix = DenseGroupMatrix(block)
+    else:
+        matrix = SparseSSPGroupMatrix(sp.csr_matrix(block), np.eye(3))
     dm = DesignMatrix([matrix], n=3, p=3)
     w, positive, rows = np.ones(3), np.ones(3, dtype=bool), np.ones(3)
     arguments = (np.zeros(3), rows, rows, w, positive, np.zeros(3), np.ones(3, dtype=bool))
     before = mode_score._column_sum_screen(dm, np.arange(3), *arguments)
-    matrix.M = matrix.M.T
+    if storage == "dense":
+        matrix.M = matrix.M.T
+    else:
+        matrix.B = matrix.B.T
     after = mode_score._column_sum_screen(dm, np.arange(3), *arguments)
     sums = mode_score.column_sums(dm, np.arange(3), np.zeros(3), (rows, rows, w), positive)
     assert before[0][0] < sums[0, 0]
