@@ -2084,8 +2084,8 @@ class SumToZeroTreeFactor:
         whole = self._shares(computed, unresolved, curvature, variance)
         return tuple(sorted(self._named(shares, whole, range(len(curvature)))))
 
-    def _border_variance(self, null: NDArray) -> NDArray:
-        """Each border coefficient's variance over the whole spectrum ``(q,)`` (``whole_variance``).
+    def _border_variance(self, null: NDArray) -> tuple[NDArray, NDArray]:
+        """Each border coefficient's variance over the whole spectrum ``(q,)``, with its scale (``whole_variance``).
 
         The factor's own ``diag(H^-1)`` sums every retained direction.
         """
@@ -2094,7 +2094,11 @@ class SumToZeroTreeFactor:
         return whole_variance(np.diag(self._Bx)[first:], null[first:], tau)
 
     def _shares(
-        self, x: NDArray, noise: NDArray, curvature: NDArray, border_variance: NDArray
+        self,
+        x: NDArray,
+        noise: NDArray,
+        curvature: NDArray,
+        border_variance: tuple[NDArray, NDArray],
     ) -> tuple[NDArray, NDArray]:
         """Each direction's share of each coefficient's variance: levels ``(K, k, d)``, border ``(q, d)``.
 

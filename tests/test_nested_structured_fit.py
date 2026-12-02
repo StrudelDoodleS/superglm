@@ -1398,8 +1398,10 @@ def test_a_kept_near_copy_is_named_and_moves_no_number(monkeypatch) -> None:
     assert _published(silent) == published
 
 
-def _copies_spline_fit(noise_scale: float, z_units: float = 1.0) -> tuple[SuperGLM, list[str]]:
-    """``z = x + noise_scale * noise`` (times ``z_units``) beside a P-spline of ``t``, 4,000 rows."""
+def _copies_spline_fit(
+    noise_scale: float, z_units: float = 1.0, x_units: float = 1.0
+) -> tuple[SuperGLM, list[str]]:
+    """``z = x + noise_scale * noise`` (times ``z_units``, ``x`` times ``x_units``) beside a P-spline of ``t``, 4,000 rows."""
     rng = np.random.default_rng(89231)
     n = 4000
     x, noise = rng.normal(size=(2, n))
@@ -1409,7 +1411,7 @@ def _copies_spline_fit(noise_scale: float, z_units: float = 1.0) -> tuple[SuperG
     y = 0.8 * x + effects[region] + np.sin(2 * np.pi * t) + rng.normal(0, 0.4, n)
     weight = rng.uniform(0.7, 1.3, n)
     z = z_units * (x + noise_scale * noise)
-    frame = pd.DataFrame({"x": x, "z": z, "t": t, "region": region.astype(str)})
+    frame = pd.DataFrame({"x": x_units * x, "z": z, "t": t, "region": region.astype(str)})
     features = {
         "x": Numeric(),
         "z": Numeric(),
@@ -1684,4 +1686,22 @@ def test_a_nested_mode_is_certified_on_the_directions_the_border_keeps() -> None
     assert factor.weakly_identified_slopes == (0, 1)
     profile = model._reml_profile
     assert profile["irls_mode_score"] <= profile["irls_mode_bar"]
+    assert bool(model._reml_result.converged)
+
+
+def test_a_share_is_read_in_its_coefficients_own_units() -> None:
+    """A column's units never move a share, nor overflow one.
+
+    With ``x`` and ``z`` in units of 1e-151 the border's inverse holds their variances near
+    6.5e297, and the dropped direction ``x - z`` adds ``entry^2 / tau`` beyond the largest
+    double: in coefficient units that variance overflowed and the shares were ``inf / inf``.
+    Read in units of each coefficient's largest entry nothing overflows, and the names,
+    weak slopes and convergence are the unit book's.
+    """
+    overflows: list[str] = []
+    with np.errstate(over="call", call=lambda kind, _flag: overflows.append(kind)):
+        model, names = _copies_spline_fit(2e-6, z_units=1e-151, x_units=1e-151)
+    assert overflows == []
+    assert names == ["x[0]", "z[0]"]
+    assert model._linear_system_state.profiled_factor.weakly_identified_slopes == (0, 1)
     assert bool(model._reml_result.converged)

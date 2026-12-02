@@ -74,6 +74,8 @@ from superglm.solvers.rank import SHARED_RANK_POLICY
 
 # directions over the rest columns ``(m, d)`` and each entry's resolution ``(m, d)``
 _Directions = tuple[NDArray, NDArray]
+# each coefficient's variance in units of its ``scale`` squared, and that ``scale`` ``(q,)``
+_Variance = tuple[NDArray, NDArray]
 
 # LAPACK's double-precision Cholesky, pivoted Cholesky and Cholesky inverse
 dpotrf, dpstrf, dpotri = scipy.linalg.get_lapack_funcs(
@@ -689,32 +691,39 @@ def _lifted(values: NDArray, lift) -> NDArray:
     return np.array(values, dtype=np.float64, copy=True) if lift is None else lift(values)
 
 
-def whole_variance(retained: NDArray, null: NDArray, tau: float) -> NDArray:
-    """Each coefficient's variance over the whole spectrum: ``retained + sum_k null_k^2 / tau``.
+def whole_variance(retained: NDArray, null: NDArray, tau: float) -> _Variance:
+    """``(variance, scale)``: each coefficient's variance over the whole spectrum, in units of ``scale^2``.
 
-    ``retained`` is the factor's ``diag(H^-1)``, which sums every retained direction;
-    the truncated directions ``null`` are in no inverse, and each joins at the cut
-    ``tau``, which its curvature is at most; at a zero cut that variance is infinite.
+    The variance is ``retained + sum_k null_k^2 / tau``: ``retained`` is the factor's
+    ``diag(H^-1)``, which sums every retained direction; the truncated directions
+    ``null`` are in no inverse, and each joins at the cut ``tau``, which its curvature
+    is at most; at a zero cut that variance is infinite. ``scale`` is each
+    coefficient's largest entry (``null``'s, or the root of ``retained``), so no term
+    in its units overflows or underflows, whatever the column's own units.
     """
+    root = np.sqrt(np.maximum(retained, 0.0))
+    scale = np.maximum(root, np.max(np.abs(null), axis=1, initial=0.0))
+    scale = np.where(scale > 0.0, scale, 1.0)
     with np.errstate(divide="ignore", invalid="ignore"):
-        return retained + np.sum(null**2, axis=1) / tau
+        return (root / scale) ** 2 + np.sum((null / scale[:, None]) ** 2, axis=1) / tau, scale
 
 
 def variance_shares(
-    directions: NDArray, noise: NDArray, curvature: NDArray, variance: NDArray
+    directions: NDArray, noise: NDArray, curvature: NDArray, variance: _Variance
 ) -> NDArray:
     """Each direction's share of each coefficient's variance ``(q, d)``.
 
     Belsley, Kuh & Welsch's (1980, ch. 3) variance-decomposition proportion: a
     direction of curvature ``lambda`` and entry ``v_j`` adds ``v_j^2 / lambda`` to
     coefficient ``j``'s variance, and its share is that over the whole ``variance``
-    (``whole_variance``). Read on the Jacobi-scaled border, so no column's units move
-    it. An entry within its ``noise`` is no part of its direction; a kept entry on a
+    (``whole_variance``), in that coefficient's units, which no column's units move.
+    An entry within its ``noise`` is no part of its direction; a kept entry on a
     direction whose variance is infinite carries all of an infinite variance, share 1.
     """
-    kept = np.where(np.abs(directions) > noise, directions, 0.0) ** 2
+    total, scale = variance
+    kept = np.where(np.abs(directions) > noise, directions / scale[:, None], 0.0) ** 2
     with np.errstate(divide="ignore", invalid="ignore"):
-        share = kept / curvature / variance[:, None]
+        share = kept / curvature / total[:, None]
     return np.where(np.isnan(share) & (kept > 0.0), 1.0, np.nan_to_num(share))
 
 
