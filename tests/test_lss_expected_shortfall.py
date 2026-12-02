@@ -597,6 +597,66 @@ def test_generalized_gamma_survival_one_boundary_rounds_expected_shortfall_to_me
     assert got >= quantile
 
 
+def _mp_gamma_log_root(k, log_p):
+    """``log g`` with ``P(k, g) = p`` in mpmath, bracketed about the series' leading term."""
+    import mpmath as mp
+
+    start = (log_p + mp.loggamma(k + 1)) / k
+    return mp.findroot(
+        lambda t: mp.log(mp.gammainc(k, 0, mp.exp(t), regularized=True)) - log_p,
+        (start - 1, start + 1),
+        solver="anderson",
+    )
+
+
+@pytest.mark.parametrize(
+    ("parametrisation", "p", "sigma", "shape"),
+    [
+        ("mean", 1.0e-15, 0.5, 5.0),
+        ("mean", 1.0e-8, 0.1, 8.0),
+        ("location", 1.0e-12, 0.5, 8.0),
+        ("mean", 1.0 - 1.0e-15, 0.1, -5.0),
+        ("location", 1.0 - 1.0e-8, 0.1, -8.0),
+    ],
+)
+def test_generalized_gamma_reads_a_gamma_root_below_the_smallest_normal(
+    parametrisation, p, sigma, shape
+):
+    """At gamma shape ``k = Q^-2 < 0.05`` the root of the gamma's lower tail, ``p`` for
+    ``Q > 0`` and ``1 - p`` for ``Q < 0``, lies below the smallest normal float64 while
+    ``1 - p`` is still below one; the incomplete gamma inverse returns 0 there.
+
+    Closed form against mpmath at 50 digits: with ``r = sigma/Q`` the shortfall over the mean
+    is ``Q(k + r, g)/(1 - p)`` for ``Q > 0`` and ``P(k + r, g)/(1 - p)`` for ``Q < 0``, and the
+    location form's mean is ``e^mu k^-r Gamma(k + r)/Gamma(k)``.
+    """
+    mp = pytest.importorskip("mpmath")
+    family = GeneralizedGammaLSS(parametrisation=parametrisation)
+    first = 2.0 if parametrisation == "mean" else 0.3
+    theta = np.array([[first, sigma, shape]])
+    with mp.workdps(50):
+        k, r, level = 1 / mp.mpf(shape) ** 2, mp.mpf(sigma) / mp.mpf(shape), mp.mpf(p)
+        mean = (
+            mp.mpf(first)
+            if parametrisation == "mean"
+            else mp.exp(first) * k**-r * mp.gamma(k + r) / mp.gamma(k)
+        )
+        lower = level if shape > 0 else 1 - level
+        g = mp.exp(_mp_gamma_log_root(k, mp.log(lower)))
+        assert g < np.finfo(np.float64).tiny
+        share = (
+            mp.gammainc(k + r, g, mp.inf, regularized=True)
+            if shape > 0
+            else mp.gammainc(k + r, 0, g, regularized=True)
+        )
+        want = float(mean * share / (1 - level))
+
+    got = family.expected_shortfall(np.array([p]), theta)[0]
+
+    assert got == pytest.approx(want, rel=256.0 * _EPS, abs=0.0)
+    assert got >= family.quantile(np.array([p]), theta)[0]
+
+
 @pytest.mark.parametrize("shape", [-2.0e-8, -5.0e-9, 0.0, 5.0e-9, 2.0e-8])
 def test_generalized_gamma_tail_dominates_its_quantile_across_the_zero_shape_threshold(shape):
     family = GeneralizedGammaLSS(parametrisation="location")
