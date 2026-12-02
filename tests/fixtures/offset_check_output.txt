@@ -1,0 +1,52 @@
+book: 678,007 policies, 26,383 claims, 358,359 policy-years
+
+In sample, calendar bands: 4 of 6 bands outside; free slope 0.67 ± 0.01 (fixed at 1)
+  interval garwood, each band at level 0.00833
+       under 1 month: rows 114,790  A/E 1.856  (1.706-2.016)  OUTSIDE
+          1-3 months: rows 108,019  A/E 1.537  (1.456-1.622)  OUTSIDE
+          3-6 months: rows 131,299  A/E 1.143  (1.100-1.186)  OUTSIDE
+          6-9 months: rows  92,494  A/E 1.027  (0.988-1.067)  inside
+         9-12 months: rows  62,056  A/E 0.971  (0.931-1.012)  inside
+         a full year: rows 169,349  A/E 0.828  (0.805-0.851)  OUTSIDE
+  note: On the rows the model was fitted on, other terms have absorbed part of this; read it on held-out rows
+
+held out: 135,454 policies, trained on 542,553
+
+Held out, offset only: 6 of 9 bands outside; free slope 0.67 ± 0.02 (fixed at 1)
+  interval garwood, each band at level 0.00556
+    0.03-0.84 months: rows  14,037  A/E 2.552  (1.941-3.286)  OUTSIDE
+    0.96-1.32 months: rows  12,393  A/E 1.576  (1.239-1.974)  OUTSIDE
+    1.44-2.76 months: rows  14,332  A/E 1.544  (1.314-1.800)  OUTSIDE
+    2.88-4.20 months: rows  13,298  A/E 1.241  (1.075-1.425)  OUTSIDE
+    4.32-5.88 months: rows  14,354  A/E 1.118  (0.994-1.252)  inside
+    6.00-7.80 months: rows  12,946  A/E 0.975  (0.866-1.093)  inside
+   7.92-10.32 months: rows  13,522  A/E 1.030  (0.933-1.134)  inside
+  10.44-11.88 months: rows   6,781  A/E 0.865  (0.751-0.991)  OUTSIDE
+  12.00-12.00 months: rows  33,791  A/E 0.830  (0.778-0.885)  OUTSIDE
+
+Held out, offset + smooth of it: 0 of 9 bands outside; free slope 1.01 ± 0.02 (fixed at 1)
+  interval garwood, each band at level 0.00556
+    0.03-0.84 months: rows  14,037  A/E 0.957  (0.728-1.232)  inside
+    0.96-1.32 months: rows  12,393  A/E 0.992  (0.779-1.242)  inside
+    1.44-2.76 months: rows  14,332  A/E 0.990  (0.843-1.154)  inside
+    2.88-4.20 months: rows  13,298  A/E 0.986  (0.854-1.132)  inside
+    4.32-5.88 months: rows  14,354  A/E 0.983  (0.874-1.102)  inside
+    6.00-7.80 months: rows  12,946  A/E 0.914  (0.812-1.025)  inside
+   7.92-10.32 months: rows  13,522  A/E 1.093  (0.990-1.204)  inside
+  10.44-11.88 months: rows   6,781  A/E 1.025  (0.890-1.174)  inside
+  12.00-12.00 months: rows  33,791  A/E 0.967  (0.906-1.031)  inside
+
+held-out Poisson deviance change per policy-year: -0.0048 ± 0.0006
+  fix's factor at  0.1 months: 0.146 (the offset alone: 0.008)
+  fix's factor at  1.0 months: 0.168 (the offset alone: 0.083)
+  fix's factor at  3.0 months: 0.418 (the offset alone: 0.250)
+  fix's factor at  6.0 months: 0.702 (the offset alone: 0.500)
+
+figure offset_check.png: size=1650x630
+  ring 1 (problem): cx=309 cy=159 rx=28 ry=75 r=0 bx=251 by=159
+  ring 2 (fine): cx=475 cy=395 rx=188 ry=76 r=0 bx=417 by=291
+  ring 3 (note): cx=754 cy=413 rx=28 ry=52 r=0 bx=744 by=319
+  ring 4 (note): cx=1222 cy=212 rx=150 ry=31 r=0 bx=1234 by=153
+  ring 5 (ignore): cx=1003 cy=315 rx=45 ry=66 r=0 bx=1076 by=347
+
+wrote docs/images/offset-check/offset_check.png

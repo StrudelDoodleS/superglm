@@ -94,3 +94,18 @@ Statistician* 44(4), 316–321.
    superglm.normal_moment_bands
    superglm.normal_moment_levels
 ```
+
+## Exact Poisson intervals
+
+`superglm.stats.garwood_interval` returns the exact two-sided $1 - \alpha$
+confidence limits for a Poisson mean (Garwood 1936, *Biometrika* 28(3/4),
+437–442), used by {py:func}`~superglm.offset_check` to form whole-graph
+actual-over-expected bands for Poisson GLMs.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   superglm.stats.garwood_interval
+```

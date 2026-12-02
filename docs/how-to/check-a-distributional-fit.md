@@ -562,6 +562,7 @@ each modelling question to the chart that answers it — see:
 - [Read a return-level plot](read-return-levels.md)
 - [Read a centile fan](read-centile-fan.md)
 - [Read posterior curves](read-posterior-curves.md)
+- [Read the offset check](read-the-offset-check.md)
 
 ## Weights: rates are ratios of sums
 

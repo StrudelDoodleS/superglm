@@ -27,5 +27,6 @@ read-threshold-stability
 read-return-levels
 read-centile-fan
 read-posterior-curves
+read-the-offset-check
 start-fast-on-ephemeral-clusters
 ```

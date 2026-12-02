@@ -16,6 +16,10 @@ MLflow, files, logs or a governance system. After a
 {py:meth}`~superglm.SuperGLM.ncv_heldout` and
 {py:meth}`~superglm.SuperGLM.ncv_heldout_groups` return the held-out
 predictions per scored row and summed per group.
+{py:meth}`~superglm.SuperGLM.offset_check` checks whether a fitted model's
+offset scales predictions as assumed, reporting actual over expected by offset
+band and the free slope; see
+[Read the offset check](../../how-to/read-the-offset-check.md).
 
 ```{eval-rst}
 .. autosummary::
@@ -25,6 +29,7 @@ predictions per scored row and summed per group.
    ~superglm.SuperGLM.diagnostics
    ~superglm.SuperGLM.spline_redundancy
    ~superglm.SuperGLM.discretization_impact
+   ~superglm.SuperGLM.offset_check
    ~superglm.SuperGLM.iteration_diagnostics
    ~superglm.SuperGLM.reml_diagnostics
    ~superglm.SuperGLM.ncv_diagnostics

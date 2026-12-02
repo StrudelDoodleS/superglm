@@ -98,6 +98,33 @@ def print_check(title: str, check: sg.OffsetCheck, labels=None) -> None:
         print(f"  note: {note}")
 
 
+def _data_to_pixel(ax: plt.Axes, x: float, y: float, height_px: int) -> tuple[float, float]:
+    disp_x, disp_y = ax.transData.transform((x, y))
+    return float(disp_x), float(height_px - disp_y)
+
+
+def _box_to_ring(
+    ax: plt.Axes,
+    x_lo: float,
+    x_hi: float,
+    y_lo: float,
+    y_hi: float,
+    height_px: int,
+    *,
+    pad_x: float = 14.0,
+    pad_y: float = 14.0,
+    min_rx: float = 28.0,
+    min_ry: float = 28.0,
+) -> tuple[int, int, int, int]:
+    p00 = _data_to_pixel(ax, x_lo, y_lo, height_px)
+    p11 = _data_to_pixel(ax, x_hi, y_hi, height_px)
+    cx = 0.5 * (p00[0] + p11[0])
+    cy = 0.5 * (p00[1] + p11[1])
+    rx = max(0.5 * abs(p11[0] - p00[0]) + pad_x, min_rx)
+    ry = max(0.5 * abs(p11[1] - p00[1]) + pad_y, min_ry)
+    return int(round(cx)), int(round(cy)), int(round(rx)), int(round(ry))
+
+
 def draw(before: sg.OffsetCheck, after: sg.OffsetCheck, curves: dict, path: Path) -> None:
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": "#cccccc"})
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(11, 4.2), dpi=150)
@@ -159,7 +186,133 @@ def draw(before: sg.OffsetCheck, after: sg.OffsetCheck, curves: dict, path: Path
     bx.legend(loc="lower right", frameon=False, fontsize=8)
     fig.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path)
+    fig.canvas.draw()
+    width_px, height_px = fig.canvas.get_width_height()
+    with plt.rc_context({"savefig.bbox": "standard"}):
+        fig.savefig(path, dpi=fig.dpi)
+
+    # Ring positions in exact top-left PNG pixel coordinates, matching marked-chart.js.
+    before_x = 12 * np.exp(0.5 * (before.bands.o_lo + before.bands.o_hi)) * 0.96
+    after_x = 12 * np.exp(0.5 * (after.bands.o_lo + after.bands.o_hi)) * 1.04
+    cx1, cy1, rx1, ry1 = _box_to_ring(
+        ax,
+        float(before_x.iloc[0]),
+        float(before_x.iloc[0]),
+        float(before.bands.lower.iloc[0]),
+        float(before.bands.upper.iloc[0]),
+        height_px,
+        pad_x=26.0,
+        pad_y=12.0,
+    )
+    cx2, cy2, rx2, ry2 = _box_to_ring(
+        ax,
+        float(after_x.iloc[0]),
+        float(after_x.iloc[3]),
+        float(after.bands.lower.iloc[:4].min()),
+        float(after.bands.upper.iloc[:4].max()),
+        height_px,
+        pad_x=30.0,
+        pad_y=12.0,
+    )
+    cx3, cy3, rx3, ry3 = _box_to_ring(
+        ax,
+        float(before_x.iloc[7]),
+        float(after_x.iloc[8]),
+        float(before.bands.lower.iloc[7:].min()),
+        float(after.bands.upper.iloc[8]),
+        height_px,
+        pad_x=16.0,
+        pad_y=14.0,
+    )
+    plateau_mask = (months >= 0.1) & (months <= 1.2)
+    plateau_y = np.exp(curves["fixed"][plateau_mask])
+    cx4, cy4, rx4, ry4 = _box_to_ring(
+        bx,
+        0.1,
+        1.2,
+        float(plateau_y.min()),
+        float(plateau_y.max()),
+        height_px,
+        pad_x=18.0,
+        pad_y=18.0,
+    )
+    edge_mask = months <= 0.06
+    edge_y = np.exp(curves["fixed"][edge_mask])
+    cx5, cy5, rx5, ry5 = _box_to_ring(
+        bx,
+        float(months[edge_mask].min()),
+        float(months[edge_mask].max()),
+        float(edge_y.min()),
+        float(edge_y.max()),
+        height_px,
+        pad_x=14.0,
+        pad_y=12.0,
+    )
+    rings = [
+        {
+            "id": 1,
+            "kind": "problem",
+            "cx": cx1,
+            "cy": cy1,
+            "rx": rx1,
+            "ry": ry1,
+            "r": 0,
+            "bx": cx1 - rx1 - 30,
+            "by": cy1,
+        },
+        {
+            "id": 2,
+            "kind": "fine",
+            "cx": cx2,
+            "cy": cy2,
+            "rx": rx2,
+            "ry": ry2,
+            "r": 0,
+            "bx": cx2 - 58,
+            "by": cy2 - ry2 - 28,
+        },
+        {
+            "id": 3,
+            "kind": "note",
+            "cx": cx3,
+            "cy": cy3,
+            "rx": rx3,
+            "ry": ry3,
+            "r": 0,
+            "bx": cx3 - 10,
+            "by": cy3 - ry3 - 42,
+        },
+        {
+            "id": 4,
+            "kind": "note",
+            "cx": cx4,
+            "cy": cy4,
+            "rx": rx4,
+            "ry": ry4,
+            "r": 0,
+            "bx": cx4 + 12,
+            "by": cy4 - ry4 - 28,
+        },
+        {
+            "id": 5,
+            "kind": "ignore",
+            "cx": cx5,
+            "cy": cy5,
+            "rx": rx5,
+            "ry": ry5,
+            "r": 0,
+            "bx": cx5 + rx5 + 28,
+            "by": cy5 + 32,
+        },
+    ]
+    plt.close(fig)
+    print(f"\nfigure {path.name}: size={int(width_px)}x{int(height_px)}")
+    for ring in rings:
+        print(
+            f"  ring {ring['id']} ({ring['kind']}): "
+            f"cx={ring['cx']} cy={ring['cy']} rx={ring['rx']} ry={ring['ry']} "
+            f"r={ring['r']} bx={ring['bx']} by={ring['by']}"
+        )
     print(f"\nwrote {path.relative_to(ROOT)}")
 
 

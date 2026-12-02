@@ -1,7 +1,7 @@
 # Validation and diagnostics
 
-Cross-validation, the actuarial ranking and lift charts, and the
-model-adequacy tests for dispersion, zero inflation and non-nested
+Cross-validation, the actuarial ranking and lift charts, the offset check, and
+the model-adequacy tests for dispersion, zero inflation and non-nested
 comparison.
 
 ```{eval-rst}
@@ -19,6 +19,8 @@ comparison.
    superglm.DoubleLiftChartResult
    superglm.loss_ratio_chart
    superglm.LossRatioChartResult
+   superglm.offset_check
+   superglm.OffsetCheck
    superglm.dispersion_test
    superglm.DispersionTestResult
    superglm.score_test_zi
