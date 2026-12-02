@@ -34,7 +34,10 @@ part, ``S`` the border penalty and ``U`` a running bound with
    above its rounding marks it weakly identified rather than aliased. A kept
    direction within ``certification_band`` times ``tau`` is read on demand
    (``BorderFactor.near_cut_spectrum``), and the nested, fs and sz factors name
-   its columns as they name a truncated direction's.
+   its columns as they name a truncated direction's. The nested and sz factors
+   name a coefficient when the direction carries at least half its variance
+   (``variance_shares``, ``named_by_share``); the fs factor names the columns a
+   direction touches.
 
 The generalized inverse is the Moore-Penrose inverse of the Rayleigh-Ritz
 compression ``A = P Q_s P``, ``P = I - ZZ'`` (Parlett, *The Symmetric
@@ -54,6 +57,7 @@ No rank decision or bound reads a lazily formed quantity.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -67,6 +71,9 @@ from superglm._roundoff import SMALLEST_SUBNORMAL as _UNDERFLOW_UNIT
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._roundoff import gamma as _gamma
 from superglm.solvers.rank import SHARED_RANK_POLICY
+
+# directions over the rest columns ``(m, d)`` and each entry's resolution ``(m, d)``
+_Directions = tuple[NDArray, NDArray]
 
 # LAPACK's double-precision Cholesky, pivoted Cholesky and Cholesky inverse
 dpotrf, dpstrf, dpotri = scipy.linalg.get_lapack_funcs(
@@ -534,6 +541,195 @@ class BorderFactor:
         size = np.abs(self.near_cut_directions)
         touched = size > np.sqrt(_EPS) * np.max(size, axis=0, initial=0.0)
         return tuple(int(column) for column in np.flatnonzero(np.any(touched, axis=1)))
+
+    # -- naming by variance share (module docstring, step 5) ----------------------
+    def weak_named_columns(self) -> tuple[int, ...]:
+        """The rest columns the weak truncated directions name (``variance_shares``, ``named_by_share``).
+
+        Each direction is read at the cut: its curvature is at most the cut, and the
+        data place it no higher. Exact aliases name nothing. Forms ``inverse`` and one
+        eigendecomposition of the live ``Q_s``, only when a direction is weak.
+        """
+        weak = np.flatnonzero(self.certificate.weak)
+        if not len(weak):
+            return ()
+        computed = self.null_directions(math.inf)[0]
+        cut = np.full(computed.shape[1], self.certificate.tau)
+        resolved = self.null_directions(self.null_sine())
+        return self._named_columns(resolved, (computed, np.zeros_like(computed)), cut, weak)
+
+    def near_cut_named_columns(self) -> tuple[int, ...]:
+        """The rest columns the kept directions within the band of the cut name (``near_cut_reading``)."""
+        reading = self.near_cut_reading()
+        if reading is None:
+            return ()
+        resolved, whole, curvature = reading
+        return self._named_columns(resolved, whole, curvature, range(len(curvature)))
+
+    def _named_columns(
+        self, resolved: _Directions, whole: _Directions, curvature: NDArray, directions
+    ) -> tuple[int, ...]:
+        """The rest columns ``named_by_share`` names for each of ``directions``.
+
+        ``resolved`` and ``whole`` are ``(directions, noise)`` pairs over the rest
+        columns; each column's variance is ``whole_variance`` of ``inverse``.
+        """
+        variance = whole_variance(
+            np.diag(self.inverse), self.null_directions(math.inf)[0], self.certificate.tau
+        )
+        shares = variance_shares(*resolved, curvature, variance)
+        computed = variance_shares(*whole, curvature, variance)
+        named: set[int] = set()
+        for index in directions:
+            (side,) = named_by_share((shares[:, index],), (computed[:, index],))
+            named.update(int(column) for column in np.flatnonzero(side))
+        return tuple(sorted(named))
+
+    def near_cut_reading(self, lift=None) -> tuple[_Directions, _Directions, NDArray] | None:
+        """``(resolved, whole, curvature)`` of the kept directions within the band of the cut.
+
+        ``near_cut_spectrum``'s kept cluster, each direction at its own eigenvalue
+        (``curvature``), resolved by the cluster's separation from the eigenvalues on
+        either side (``cluster_sine``); ``resolved`` and ``whole`` are ``resolved``'s
+        pairs at that resolution and unresolved. ``None`` with no such direction.
+        """
+        values, vectors, near = self.near_cut_spectrum()
+        place = np.flatnonzero(near)
+        if not len(place):
+            return None
+        below = float(values[place[0] - 1]) if place[0] else -math.inf
+        above = float(values[place[-1] + 1]) if place[-1] + 1 < len(values) else math.inf
+        cluster, curvature = vectors[:, place], values[place]
+        sine = self.cluster_sine(self.scaled_matrix, cluster, below, above)
+        return (
+            self.resolved(cluster, 0, sine, lift),
+            self.resolved(cluster, 0, math.inf, lift),
+            curvature,
+        )
+
+    def cluster_sine(self, Qs: NDArray, basis: NDArray, below: float, above: float) -> float:
+        """Davis-Kahan's bound on the angle of the computed cluster ``basis`` of ``Q_s``.
+
+        With ``||dQ_s||_2 <= u_s`` the residual-form theorem (Davis & Kahan 1970;
+        Stewart & Sun 1990, Theorem V.3.6) gives ``sin <= (||R|| + u_s) / delta``,
+        ``delta`` the cluster's separation from the nearest eigenvalues outside it,
+        ``below`` and ``above``, less ``u_s`` (Weyl); ``inf`` without a separation.
+        """
+        u_s = self.certificate.u_s
+        product = Qs @ basis
+        rayleigh = basis.T @ product
+        rayleigh = 0.5 * (rayleigh + rayleigh.T)
+        residual = float(np.linalg.norm(product - basis @ rayleigh, 2))
+        ritz = np.linalg.eigvalsh(rayleigh)
+        separation = min(float(ritz[0]) - u_s - below, above - u_s - float(ritz[-1]))
+        return (residual + u_s) / separation if separation > 0.0 else math.inf
+
+    def null_sine(self) -> float:
+        """The resolution ``sin`` of the truncated basis ``Z`` (``cluster_sine``).
+
+        ``Z`` of the scaled matrix ``Q_s`` is resolved by its separation from the
+        retained spectrum; exact nulls alone are known exactly (``0``).
+        """
+        source = self.source
+        if source is None:
+            return 0.0
+        scaled = source.null_scaled
+        exact = self.certificate.exact_null
+        live = np.asarray(source.live, dtype=np.intp)
+        trailing = scaled.shape[1] - exact
+        if not trailing:
+            return 0.0
+        Qs = self.scaled_matrix[np.ix_(live, live)]
+        spectrum = np.linalg.eigvalsh(0.5 * (Qs + Qs.T))
+        # (no retained spectrum: nothing is resolved, and every entry counts, as a rank decision)
+        above = float(spectrum[trailing]) if trailing < len(live) else -math.inf
+        basis = scaled[np.ix_(live, np.arange(exact, exact + trailing))]
+        return self.cluster_sine(Qs, basis, -math.inf, above)
+
+    def null_directions(self, sine: float, lift=None) -> _Directions:
+        """The null directions ``(m, k)``, lifted by ``lift``, known to ``sine`` (``resolved``).
+
+        Exact nulls are unit columns, known exactly.
+        """
+        if self.source is None:
+            lifted = _lifted(self.null, lift)
+            return lifted, np.zeros_like(lifted)
+        return self.resolved(self.source.null_scaled, self.certificate.exact_null, sine, lift)
+
+    def resolved(self, scaled: NDArray, first: int, sine: float, lift=None) -> _Directions:
+        """Scaled deflated directions over the rest columns, lifted by ``lift``, and each entry's resolution.
+
+        ``E`` maps scaled deflated coordinates to the rest columns (``lift`` maps those
+        on, linearly; the identity when ``None``). Columns from ``first`` on are known to
+        ``sine``, so each entry to ``sqrt(2) sin ||E_j||`` (Yu, Wang & Samworth 2015,
+        Theorem 2): entries within it are zeroed, and without a resolution below one the
+        directions are returned whole.
+        """
+        source = self.source
+        assert source is not None  # a factor with a null basis has a source
+        width = len(source.scale)
+        E = np.zeros((self.null.shape[0], width))
+        E[source.M, np.arange(width)] = source.scale
+        if source.deflation is not None:
+            N, _references = source.deflation
+            E += N @ (-(source.G.T * source.scale[None, :]))
+        E_x = _lifted(E, lift)
+        scaled = np.array(scaled, dtype=np.float64, copy=True)
+        resolution = math.sqrt(2.0) * sine
+        noise = np.zeros((E_x.shape[0], scaled.shape[1]))
+        if first < scaled.shape[1] and resolution < 1.0:
+            block = scaled[:, first:]
+            block[np.abs(block) <= resolution] = 0.0
+            noise[:, first:] = (resolution * np.linalg.norm(E_x, axis=1))[:, None]
+        return E_x @ scaled, noise
+
+
+def _lifted(values: NDArray, lift) -> NDArray:
+    """``lift(values)``, or a copy of ``values`` when ``lift`` is ``None``."""
+    return np.array(values, dtype=np.float64, copy=True) if lift is None else lift(values)
+
+
+def whole_variance(retained: NDArray, null: NDArray, tau: float) -> NDArray:
+    """Each coefficient's variance over the whole spectrum: ``retained + sum_k null_k^2 / tau``.
+
+    ``retained`` is the factor's ``diag(H^-1)``, which sums every retained direction;
+    the truncated directions ``null`` are in no inverse, and each joins at the cut
+    ``tau``, which its curvature is at most.
+    """
+    return retained + np.sum(null**2, axis=1) / tau
+
+
+def variance_shares(
+    directions: NDArray, noise: NDArray, curvature: NDArray, variance: NDArray
+) -> NDArray:
+    """Each direction's share of each coefficient's variance ``(q, d)``.
+
+    Belsley, Kuh & Welsch's (1980, ch. 3) variance-decomposition proportion: a
+    direction of curvature ``lambda`` and entry ``v_j`` adds ``v_j^2 / lambda`` to
+    coefficient ``j``'s variance, and its share is that over the whole ``variance``
+    (``whole_variance``). Read on the Jacobi-scaled border, so no column's units move
+    it. An entry within its ``noise`` is no part of its direction.
+    """
+    kept = np.where(np.abs(directions) > noise, directions, 0.0) ** 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.nan_to_num(kept / curvature / variance[:, None])
+
+
+def named_by_share(resolved: Sequence[NDArray], whole: Sequence[NDArray]) -> list[NDArray]:
+    """The coefficients one direction names, as masks over each of its share arrays.
+
+    A direction names a coefficient when it carries at least half its variance,
+    the convention Belsley, Kuh & Welsch (1980) give for a coefficient involved in
+    a near-dependency, and at least its largest share: read on its ``resolved``
+    entries, or on its computed ones (``whole``) when the resolution leaves none,
+    so every direction names its strongest coefficient.
+    """
+    if not max(float(np.max(share, initial=0.0)) for share in resolved) > 0.0:
+        resolved = whole
+    bar = min(0.5, max(float(np.max(share, initial=0.0)) for share in resolved))
+    if not bar > 0.0:
+        return [np.zeros(share.shape, dtype=bool) for share in resolved]
+    return [share >= bar for share in resolved]
 
 
 def _row_norms(matrix: NDArray) -> NDArray:

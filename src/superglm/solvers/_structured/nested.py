@@ -1608,21 +1608,13 @@ class NestedSchurFactor:
         self._intercept_pivot = D0
         self._border = border
         self.border_certificate: BorderCertificate = border.certificate
-        # §3.6 step 5 / §3.9: coefficients a truncated direction with certified
-        # penalty curvature touches are weakly identified, not aliased
-        # (augmented-global indices; the rest columns sit one after the intercept).
-        certificate = border.certificate
+        # §3.6 step 5 / §3.9: the coefficients a truncated direction with certified
+        # penalty curvature names (it carries at least half their variance) are
+        # weakly identified, not aliased; the mode certificate leaves their scores
+        # ungated (augmented-global indices; the rest columns sit one after the
+        # intercept).
         self.weakly_identified_coefficients: tuple[int, ...] = tuple(
-            sorted(
-                {
-                    int(self.small_indices[column + 1])
-                    for direction, weak in zip(
-                        certificate.directions, certificate.weak, strict=True
-                    )
-                    if weak
-                    for column in direction
-                }
-            )
+            sorted(int(self.small_indices[column + 1]) for column in border.weak_named_columns())
         )
         # Q^+ and its data side (``_Q_inverse``, ``_Q_inverse_data``) are formed
         # on first read: a PIRLS iterate only solves (``solve_data``).
@@ -2620,13 +2612,13 @@ class NestedSchurFactor:
 
     @property
     def near_cut_coefficients(self) -> tuple[int, ...]:
-        """The border coefficients a kept direction near the rank cut touches (augmented indices).
+        """The border coefficients a kept direction near the rank cut names (augmented indices).
 
-        ``BorderFactor.near_cut_columns`` mapped as ``weakly_identified_coefficients`` maps a
-        truncated direction's columns; disclosed only, never excluded from anything.
+        ``BorderFactor.near_cut_named_columns`` mapped as ``weakly_identified_coefficients``
+        maps a truncated direction's; disclosed only, never excluded from anything.
         """
-        columns = self._border.near_cut_columns
-        return tuple(sorted({int(self.small_indices[column + 1]) for column in columns}))
+        columns = self._border.near_cut_named_columns()
+        return tuple(sorted(int(self.small_indices[column + 1]) for column in columns))
 
 
 class ProfiledNestedSchurFactor(_ProfiledInterceptFactor):
