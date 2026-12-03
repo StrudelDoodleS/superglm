@@ -10,6 +10,7 @@ from types import MappingProxyType
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._roundoff import newton_step_within_noise
 from superglm.distributional._score import ScoreUnits
 from superglm.distributional.results.endpoint_evidence import (
     CoefficientCurvature,
@@ -503,11 +504,18 @@ def _newton_decrement_is_certified(
     return bool(math.isfinite(bound) and bound <= limit)
 
 
-def _resolution_limited_decrement_is_within_objective_ulp(
+def _newton_step_is_within_evaluation_error(
     score: NDArray[np.float64],
     correction: NDArray[np.float64],
-    objective: float,
+    error: float,
+    armijo_constant: float,
 ) -> bool:
+    """Whether objective values, each within ``error``, cannot judge the full correction.
+
+    ``g'p`` is certified positive and enclosed upward with its dot product's rounding
+    (Higham 2002, (3.5)); ``newton_step_within_noise`` compares its Armijo margin with
+    ``2 error``.
+    """
     score = np.asarray(score, dtype=np.float64)
     correction = np.asarray(correction, dtype=np.float64)
     if (
@@ -516,7 +524,7 @@ def _resolution_limited_decrement_is_within_objective_ulp(
         or score.size == 0
         or not np.all(np.isfinite(score))
         or not np.all(np.isfinite(correction))
-        or not math.isfinite(objective)
+        or not math.isfinite(error)
     ):
         return False
     operation_error = 2.0 * score.size * np.finfo(np.float64).eps
@@ -537,16 +545,11 @@ def _resolution_limited_decrement_is_within_objective_ulp(
             )
         )
         enclosed_dot = float(np.nextafter(directional_dot + dot_error, math.inf))
-        predicted_gain = float(np.nextafter(0.5 * enclosed_dot, math.inf))
-        objective_ulp = float(np.nextafter(objective, math.inf) - objective)
     return bool(
-        math.isfinite(directional_dot)
-        and math.isfinite(dot_error)
+        math.isfinite(dot_error)
         and directional_dot > dot_error
-        and math.isfinite(predicted_gain)
-        and math.isfinite(objective_ulp)
-        and objective_ulp > 0.0
-        and predicted_gain <= objective_ulp
+        and math.isfinite(enclosed_dot)
+        and newton_step_within_noise(enclosed_dot, armijo_constant, error)
     )
 
 
@@ -560,6 +563,7 @@ def _validate_resolution_limited_stationarity(
     penalized_objective: float,
     face: PenaltyFace | None,
     retained_rank: RankDecomposition | None,
+    evaluation_error: float,
     score_units: ScoreUnits | None = None,
 ) -> None:
     if not converged:
@@ -627,12 +631,11 @@ def _validate_resolution_limited_stationarity(
             )
         if not math.isfinite(residual) or residual > config.residual_tolerance:
             raise ValueError("resolution-limited stationarity violates the retained solve residual")
-    if not _resolution_limited_decrement_is_within_objective_ulp(
-        retained_score,
-        correction,
-        penalized_objective,
+    # The stop claims the whole predicted gain ``g'p / 2`` is within the rounding: ``c1 = 0``.
+    if not _newton_step_is_within_evaluation_error(
+        retained_score, correction, evaluation_error, 0.0
     ):
-        raise ValueError("resolution-limited stationarity exceeds one optimizing-objective ULP")
+        raise ValueError("resolution-limited stationarity exceeds the objective's evaluation error")
 
 
 @dataclass(frozen=True)
