@@ -89,6 +89,25 @@ def _user_offset(model) -> tuple[NDArray | None, str | None]:
     )
 
 
+def _factor_reference(
+    values: NDArray, what: str, multiplies: bool, note: str | None
+) -> tuple[float, str | None]:
+    """The link-scale value a panel's factor is read relative to, and its note.
+
+    0, unless a value lies past ``_FACTOR_EXPONENT_LIMIT``, where ``exp`` nears
+    float64's range: then the middle of the values' range, which the note of a
+    panel that shows the factor says.
+    """
+    lo, hi = float(np.min(values)), float(np.max(values))
+    if max(abs(lo), abs(hi)) <= _FACTOR_EXPONENT_LIMIT:
+        return 0.0, note
+    reference = 0.5 * (lo + hi)
+    if not multiplies:
+        return reference, note
+    relative = f"factor relative to {what} {reference:.6g}"
+    return reference, relative if note is None else f"{note}; {relative}"
+
+
 def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fields) -> LockedPanel:
     """The offset's locked panel: ``effect = x`` on a grid over the fit rows' offsets.
 
@@ -99,13 +118,9 @@ def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fiel
     values = np.asarray(offset, dtype=np.float64)
     lo, hi = float(values.min()), float(values.max())
     grid = np.linspace(lo, hi, n_points) if hi > lo else np.linspace(lo - 1.0, lo + 1.0, n_points)
-    reference = 0.0
-    if max(abs(float(grid[0])), abs(float(grid[-1]))) > _FACTOR_EXPONENT_LIMIT:
-        reference = 0.5 * (float(grid[0]) + float(grid[-1]))
-    if reference != 0.0 and fields.get("multiplies", True):
-        relative = f"factor relative to offset {reference:.6g}"
-        note = fields.get("note")
-        fields["note"] = relative if note is None else f"{note}; {relative}"
+    fields["reference"], fields["note"] = _factor_reference(
+        grid, "offset", fields.get("multiplies", True), fields.get("note")
+    )
     density = (
         None
         if weights is None or len(weights) != len(values)
@@ -119,7 +134,6 @@ def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fiel
         x=grid,
         density_x=None if density is None else grid,
         density=density,
-        reference=reference,
         **fields,
     )
 
@@ -201,44 +215,47 @@ def lss_locked_json(panel: LockedPanel) -> dict[str, Any]:
     }
 
 
-def _held_panel(entry: dict[str, Any], n_points: int) -> LockedPanel:
-    name = str(entry["name"])
+def _held_panel(entry: dict[str, Any], n_points: int, multiplies: bool) -> LockedPanel:
+    """A held term's locked panel from its stored curve, read under the model's link."""
+    fields: dict[str, Any] = {}
     if entry["kind"] == "levels":
-        return LockedPanel(
-            name=name,
-            kind="held",
-            label=HELD_LABEL,
-            levels=[str(level) for level in entry["levels"]],
-            log_relativity=np.asarray(entry["log_values"], dtype=np.float64),
-        )
-    if entry["kind"] == "per_unit":
+        fields["levels"] = [str(level) for level in entry["levels"]]
+        values = np.asarray(entry["log_values"], dtype=np.float64)
+    elif entry["kind"] == "per_unit":
         stored = entry.get("x")
         grid = (
             np.linspace(0.0, 1.0, n_points)
             if stored is None
             else np.asarray(stored, dtype=np.float64)
         )
-        return LockedPanel(
-            name=name,
-            kind="held",
-            label=HELD_LABEL,
-            x=grid,
-            log_relativity=grid * float(entry["slope"]),
-        )
+        fields["x"], values = grid, grid * float(entry["slope"])
+    else:
+        fields["x"] = np.asarray(entry["x"], dtype=np.float64)
+        values = np.asarray(entry["log_values"], dtype=np.float64)
+    reference, note = _factor_reference(values, "effect", multiplies, None)
     return LockedPanel(
-        name=name,
+        name=str(entry["name"]),
         kind="held",
         label=HELD_LABEL,
-        x=np.asarray(entry["x"], dtype=np.float64),
-        log_relativity=np.asarray(entry["log_values"], dtype=np.float64),
+        log_relativity=values,
+        note=note,
+        multiplies=multiplies,
+        reference=reference,
+        **fields,
     )
 
 
 def locked_panels(model, n_points: int = 200) -> list[LockedPanel]:
-    """The model's locked panels in drawing order: held terms, then the offset last."""
+    """The model's locked panels in drawing order: held terms, then the offset last.
+
+    Each reads as a factor under a link that multiplies, and as the amount it adds otherwise.
+    """
+    from superglm.links import is_multiplicative
+
     tag = _editor_tag(model)
+    multiplies = is_multiplicative(model._link)
     held = (
-        [_held_panel(entry, n_points) for entry in tag.get("held", [])]
+        [_held_panel(entry, n_points, multiplies) for entry in tag.get("held", [])]
         if tag is not None and tag.get("format") == EDITOR_OFFSET_V2
         else []
     )

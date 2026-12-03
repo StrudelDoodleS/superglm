@@ -22,6 +22,8 @@ import pytest
 import superglm as sg
 from superglm.editor import EditorSession
 
+U = np.finfo(np.float64).eps / 2
+
 
 def _book(seed: int = 4, n: int = 2_000):
     rng = np.random.default_rng(seed)
@@ -148,6 +150,55 @@ def test_a_refit_offsets_clone_draws_its_held_terms_and_the_user_offset_alone(of
     # The offset panel draws the caller's offset alone, not the held curves added to it.
     user = terms[sg.OFFSET]["effect"]
     np.testing.assert_array_equal(user["x"], np.linspace(o.min(), o.max(), 30))
+
+
+@pytest.mark.parametrize("scale", [1.0, 50.0], ids=["amounts", "amounts_past_exp_range"])
+def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(scale):
+    """Held terms read under the model's link: an identity link adds, so each renderer draws
+    the held amounts themselves on a linear axis, as it does the caller's offset.
+
+    At amounts past 700, ``plot_data``'s factor stays finite, read relative to the middle
+    of the held range, as the offset's panel is.
+    """
+    rng = np.random.default_rng(0)
+    n = 600
+    X = pd.DataFrame({"g": rng.choice(["a", "b", "c"], n), "x": rng.uniform(0.0, 1.0, n)})
+    o = rng.uniform(0.0, 1.0, n)
+    amounts = X["g"].map({"a": 0.0, "b": 11.0, "c": 20.0}).to_numpy() * scale
+    y = o + amounts + 2.0 * X["x"].to_numpy() + rng.standard_normal(n)
+    model = sg.SuperGLM(
+        family="gaussian",
+        selection_penalty=0,
+        features={"g": sg.Categorical(), "x": sg.Numeric()},
+    ).fit(X, y, offset=o)
+    session = EditorSession.from_model(model, terms=["g"])
+    clone = session.refit_with_edited_offset(terms=["g"], method="fit")
+    by_level = session.edited_offset("g", X=pd.DataFrame({"g": ["a", "b", "c"]}))
+
+    locked = next(ax for ax in clone.plot().axes if ax.get_title() == "g (locked)")
+    assert locked.get_yscale() == "linear"
+    (points,) = [line for line in locked.lines if len(line.get_xdata()) == 3]
+    np.testing.assert_array_equal(points.get_ydata(), by_level)
+
+    held = {term["name"]: term for term in clone.plot_data()["terms"]}["g"]
+    effect = held["effect"]
+    reference = held["metadata"]["reference"]
+    assert np.max(np.abs(effect["log_relativity"])) <= 700.0
+    np.testing.assert_array_equal(effect["relativity"], np.exp(effect["log_relativity"]))
+    np.testing.assert_allclose(
+        effect["log_relativity"] + reference,
+        by_level,
+        rtol=0,
+        atol=8 * U * np.max(np.abs(by_level)),
+    )
+
+    pytest.importorskip("plotly")
+    figure = clone.plot(engine="plotly")
+    names = [trace.name for trace in figure.data]
+    trace = figure.data[names.index("g: held at the edit, not estimated")]
+    np.testing.assert_array_equal(trace.y, by_level)
+    relayouts = {button.label: button.args[1] for button in figure.layout.updatemenus[1].buttons}
+    assert all(relayout.get("yaxis.type", "linear") == "linear" for relayout in relayouts.values())
 
 
 def test_a_refit_offsets_clone_without_a_user_offset_draws_only_held_terms():
