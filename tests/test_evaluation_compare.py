@@ -386,6 +386,36 @@ def test_the_share_and_its_standard_error_are_statsmodels_weighted_slope() -> No
     assert result.to_json()["n_rows"] == n
 
 
+def test_a_share_under_frequency_weights_is_the_expanded_rows_share() -> None:
+    """Under frequency weights a row stands for that many identical rows, so the share and its
+    standard error are those of the rows expanded: 100 rows of weight 10 read by a model fitted
+    with ``weight_semantics="frequency"`` give statsmodels' weighted slope on the 1,000 rows
+    they stand for. Mutation check: counting the 100 rows in the slope's degrees of freedom
+    gives 3.2 times its SE (Sol's case on #832)."""
+    sm = pytest.importorskip("statsmodels.api")
+    rng = np.random.default_rng(36)
+    n, repeat = 100, 10
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(list("abc"), n)})
+    y = rng.poisson(np.exp(0.2 + X["x"].to_numpy())) * 1.0
+    weight = np.full(n, float(repeat))
+    model = SuperGLM(
+        family="poisson",
+        weight_semantics="frequency",
+        features={"x": Numeric(), "g": Categorical()},
+    ).fit(X, y, sample_weight=weight)
+    mu = model.predict(X)
+    edited = mu * np.exp(0.3 * X["x"].to_numpy())
+    refit = edited * np.exp(-0.1 * X["x"].to_numpy() + rng.normal(0.0, 0.05, n))
+    result = refit_undo(model, edited, refit, X, sample_weight=weight)
+    rows = np.repeat(np.arange(n), repeat)
+    reference = sm.WLS(
+        np.log(refit / edited)[rows], np.log(edited / mu)[rows], weights=mu[rows]
+    ).fit()
+    assert result.share == pytest.approx(-reference.params[0], rel=1e-12, abs=0)
+    assert result.se == pytest.approx(reference.bse[0], rel=1e-10, abs=0)
+    assert result.n_rows == n * repeat
+
+
 def test_the_share_reads_a_glm_family_and_refuses_an_empty_edit(two_glms) -> None:
     full, _, X, e, _ = two_glms
     mu = full.predict(X)
