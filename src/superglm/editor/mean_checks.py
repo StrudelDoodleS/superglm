@@ -740,10 +740,15 @@ def _segments(groups: _Groups, by_segment: Any, forecast: Forecast) -> list[dict
     return segments
 
 
-def _pinball(quantile: NDArray, y: NDArray, level: float) -> NDArray[np.float64]:
-    """The quantile score ``(1{y <= q} - level)(q - y)``, which each elementary score integrates
-    to."""
-    return ((y <= quantile).astype(np.float64) - level) * (quantile - y)
+def _pinball_gap(a: NDArray, b: NDArray, y: NDArray, level: float) -> NDArray[np.float64]:
+    """``rho(a, y) - rho(b, y)`` for the quantile score ``rho(q, y) = (1{y <= q} - level)(q - y)``,
+    which each elementary score integrates to, formed without subtracting two losses: it is
+    ``1{y <= a}(a - y) - 1{y <= b}(b - y) - level (a - b)``, whose first part is ``a - b`` or 0
+    when ``y`` lies on one side of both quantiles and is at most ``|a - b|`` between them."""
+    below_a = (y <= a).astype(np.float64)
+    below_b = (y <= b).astype(np.float64)
+    near = np.where(below_a == below_b, below_a * (a - b), below_a * (a - y) - below_b * (b - y))
+    return near - level * (a - b)
 
 
 def _quantile_mode(
@@ -780,7 +785,7 @@ def _quantile_mode(
             alpha=CHECK_ALPHA,
             seed=CHECK_SEED,
         )
-        gap = _pinball(a, response, level) - _pinball(b, response, level)
+        gap = _pinball_gap(a, b, response, level)
         curves[str(level)] = {**diagram.to_json(), "total": _paired_summary(gap, mass)}
     return {"levels": list(COMPARE_QUANTILES), "curves": curves}, None
 

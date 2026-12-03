@@ -559,6 +559,39 @@ def test_quantile_curves_equal_library(calm, halved):
         assert total["n"] == len(d)
 
 
+def test_a_quantile_total_survives_a_large_common_outcome(calm, halved):
+    """A quantile score's paired difference is formed without subtracting two losses. With every
+    held-out outcome at 1e20, above both models' quantiles, each row's difference is
+    ``-level (a - b)``, and each level's total is its mean ± SE from SciPy's Gamma quantiles.
+    The difference is walked below both quantiles, between them and above both, at outcomes to
+    1e20, against exact rationals. Mutation check: subtracting the two losses reads 0 ± 0 at the
+    0.9 level (Sol's case; 0.2587 ± 0.0640 is right)."""
+    from fractions import Fraction
+
+    a = np.array([1.0, 2.0, 2.0, 1e10, 3.0, 1.0, 5.0, 1e-3])
+    b = np.array([2.0, 1.0, 1.0 + 2**-40, 1e10 + 1.0, 3.5, 1.0 + 1e-9, 4.0, 2e-3])
+    for y in (0.0, 1.5, 1.0 + 2**-41, 3.2, 4.5, 1e10 + 0.5, 1e16, 1e20):
+        for level in COMPARE_QUANTILES:
+            got = mean_checks._pinball_gap(a, b, np.full(a.size, y), level)
+            for i in range(a.size):
+                q, r, t, z = Fraction(a[i]), Fraction(b[i]), Fraction(level), Fraction(y)
+                exact = ((z <= q) - t) * (q - z) - ((z <= r) - t) * (r - z)
+                assert got[i] == pytest.approx(float(exact), rel=0, abs=8 * U * abs(a[i] - b[i]))
+    far = dataclasses.replace(calm.validation, y=np.full(calm.validation.n_obs, 1e20))
+    body = compare_body(halved, calm.lss, far, None)
+    X = far.X
+    edited, fitted = (_lss(model).predict_parameters(X).to_numpy() for model in (halved, calm.lss))
+    for level in COMPARE_QUANTILES:
+        q_a, q_b = (
+            stats.gamma.ppf(level, 1 / t[:, 1] ** 2, scale=t[:, 0] * t[:, 1] ** 2)
+            for t in (edited, fitted)
+        )
+        d = -level * (q_a - q_b)
+        total = body["quantile"]["curves"][str(level)]["total"]
+        assert total["mean_diff"] == pytest.approx(d.mean(), rel=1e-9, abs=0)
+        assert total["se"] == pytest.approx(d.std(ddof=1) / np.sqrt(len(d)), rel=1e-9, abs=0)
+
+
 #: Edit against fit's bodies as stage A (797ad6bfb) gave them, from ``_compare_pin_bodies``.
 COMPARE_PIN_FIXTURE = Path(__file__).parent / "fixtures" / "editor_compare_body_stage_a.json"
 #: A sup-t critical value is a quantile of 10,000 Gaussian draws pushed through an
