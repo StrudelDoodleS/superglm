@@ -100,6 +100,8 @@ _STOP_TEXT = {
     "before it passed its stopping test",
     "line_search_failed": "no smoothing step improved the REML score",
     "line_search_stalled": "no smoothing step improved the REML score",
+    "overflow_guard": "the link's overflow guard held the coefficient fit short of a mode, "
+    "where the REML score is defined",
     "coefficient_not_converged": "the coefficients did not settle",
     "stationary": "the search reached an optimum: the REML score no longer improves in any "
     "direction",

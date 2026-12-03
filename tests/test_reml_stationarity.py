@@ -635,3 +635,39 @@ def test_a_binned_fit_cannot_stop_on_terms_held_at_the_looser_bar(monkeypatch, s
     result = model._reml_result
     assert result.converged is converged
     assert converged or result.termination_reason == "max_reml_iter"
+
+
+@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
+def test_a_binned_search_the_overflow_guard_stalls_ends_at_once():
+    """A binned Gaussian/log fit whose few huge responses hold its working
+    updates at the link's overflow guard has no coefficient mode there. After
+    two such updates in a row whose line searches rejected every trial, it
+    ends as ``overflow_guard``, not converged, and says a larger budget does
+    not help. Mutation check: without the rule it runs to the cap of 50 and
+    ends on ``max_reml_iter``."""
+    import pandas as pd
+
+    from superglm import Categorical, ConvergenceWarning, Spline, SuperGLM
+
+    rng = np.random.default_rng(0)
+    n = 2000
+    X = pd.DataFrame(
+        {
+            "a": rng.uniform(0, 1, n),
+            "b": rng.uniform(0, 1, n),
+            "g": rng.choice(list("ABCDEFGH"), n),
+        }
+    )
+    y = np.exp(0.5 * np.sin(2 * np.pi * X["a"]) + 0.3 * X["b"] + rng.normal(0, 3.0, n))
+    model = SuperGLM(
+        family="gaussian",
+        link="log",
+        discrete=True,
+        features={"a": Spline(n_knots=8), "b": Spline(n_knots=8), "g": Categorical()},
+        interactions=[("a", "g")],
+    )
+    with pytest.warns(ConvergenceWarning, match="max_reml_iter does not help"):
+        model.fit_reml(X, y, max_reml_iter=50)
+    result = model._reml_result
+    assert (result.converged, result.termination_reason) == (False, "overflow_guard")
+    assert result.n_reml_iter == result.stop_evidence["consecutive_iterations"] == 2

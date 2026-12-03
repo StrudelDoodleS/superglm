@@ -131,6 +131,12 @@ from superglm.solvers.rank import SHARED_RANK_POLICY, decompose_factor, decompos
 from superglm.solvers.working_rows import fisher_working_weights, null_fit_eta
 from superglm.types import GroupSlice, PenaltyComponent
 
+# A working update the link's overflow guard stopped reached no coefficient mode
+# at its smoothing parameters, and the REML score is defined only at one. After
+# two such updates in a row whose line searches rejected every trial, the search
+# has nothing left to act on and ends there, not converged (``"overflow_guard"``).
+_GUARD_STALL_ITERATIONS = 2
+
 
 def _profiled_formation_error(
     centered_XtWX: NDArray, S: NDArray, mean_x: NDArray, sum_W: float, n_rows: int
@@ -845,6 +851,8 @@ def optimize_discrete_reml_cached_w(
     converged = False
     termination_reason = "max_reml_iter"
     all_lambdas_fixed = not bool(np.any(estimated_mask))
+    # consecutive iterations ending on a guard-stopped working update and a dead line search
+    guard_stalls = 0
 
     _n_newton_steps = 0
     _n_linesearch_evals = 0
@@ -2370,6 +2378,22 @@ def optimize_discrete_reml_cached_w(
                 if profile is not None:
                     profile["reml_dead_line_search"] = stop_evidence
                 break
+
+        guard_stalls = (
+            guard_stalls + 1
+            if not accepted and had_feasible_trial and coefficient_walk_guard_stopped(pirls_result)
+            else 0
+        )
+        if guard_stalls >= _GUARD_STALL_ITERATIONS:
+            termination_reason = "overflow_guard"
+            stop_evidence = {
+                "test": "overflow_guard",
+                "iter": poi_iter + 1,
+                "consecutive_iterations": guard_stalls,
+                "objective": float(obj),
+                "gradient_norm": float(proj_grad_norm),
+            }
+            break
 
         current_lambdas = lambdas.copy()
         for name, val in zip(group_names, np.exp(np.clip(rho, log_lo, log_hi)), strict=False):

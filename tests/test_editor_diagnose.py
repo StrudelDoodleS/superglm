@@ -260,6 +260,7 @@ def test_a_fit_with_no_search_says_so():
     [
         "line_search_failed",
         "line_search_stalled",
+        "overflow_guard",
         "lambda_tolerance",
         "bootstrap_uncertified",
         "coefficients_revised",

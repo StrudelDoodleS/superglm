@@ -927,6 +927,11 @@ for poi_iter in 1, 2, ..., max_reml_iter:
         λ_trial = exp(clip(ρ + step ⋅ δ, box))
         β̂_trial = cholesky_solve(centred XᵀWX + S(λ_trial), centred XᵀWz)
         if reml_objective(trial) is low enough: accept; break
+
+    # No coefficient mode: the REML score is defined only at one
+    if the link's overflow guard stopped this IRLS step and the last,
+       and the line search accepted no trial after either: stop,
+       not converged (termination_reason "overflow_guard")
 ```
 
 The mental model is:
