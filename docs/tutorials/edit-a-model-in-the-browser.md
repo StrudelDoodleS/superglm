@@ -908,8 +908,9 @@ against the predicted Mean. On the dashed diagonal, predictions come true.
 - **The numbers:** under the chart, the view lists the score and its unit (`per row` or `per unit
   of weight`), `MCB` (miscalibration) with its luck line and $p$-value, `DSC` (discrimination),
   `UNC` (uncertainty), `R*` (`(DSC − MCB) ÷ UNC`), and for count families the **Pearson dispersion**
-  (because the band is redrawn from the model's law, counts that vary more widely than the law
-  allows can push a calibrated staircase outside). The score splits as $\text{MCB} - \text{DSC} +
+  against the model's own law, near 1 when the counts vary as it says (because the band is redrawn
+  from that law, counts that vary more widely than it allows can push a calibrated staircase
+  outside). The score splits as $\text{MCB} - \text{DSC} +
   \text{UNC}$: recalibrating removes miscalibration, a rescale removes its level, and only better
   inputs raise discrimination. Calibrated is not the same as good: read **Edit against fit** and
   `DSC` alongside it. See also [Read a reliability diagram](../how-to/read-reliability-diagram.md).
@@ -932,8 +933,9 @@ on linear percentage axes with no zero strip, scored under the Brier score ($\te
 - **Card, band and numbers:** the card counts steps outside the 95% whole-staircase band and notes
   `MCB` against its luck line on one scale; under the chart the large view lists Brier score,
   `MCB`, luck line, $p$, `DSC`, `UNC` and `R*`. The band follows the same 99-replicate
-  whole-staircase rule as **Mean reliability** (about 19 times in 20). One threshold checks one
-  event; **Quantile calibration** checks the whole distribution. Added graphs are drawn whole (no
+  whole-staircase rule as **Mean reliability** (about 19 times in 20). A threshold no row reaches,
+  or every row reaches, still draws its staircase, at 0% or 100%, with a note saying so: the band
+  says whether the model's chances allow it. One threshold checks one event; **Quantile calibration** checks the whole distribution. Added graphs are drawn whole (no
   zoom). See also [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md).
 
 ### Edit against fit
@@ -971,7 +973,8 @@ on every row predicted above it.
 - **Split the gap by:** chooses any column of the split's rows (even a column the model does not
   use) to retarget the graph in place (its list entry reads, for example, **Edit against fit · by
   year**) and display a table under the score line with each group's fit minus edit `±` SE, a 95%
-  interval glyph about zero, $t$ and weight. Numeric columns with more than 30 distinct values are
+  interval glyph about zero, $t$ and weight, under the score the chart draws (in **Quantile** mode,
+  the quantile score at the chosen level). Numeric columns with more than 30 distinct values are
   cut into 5 equal-weight bands; non-numeric columns with more than 30 values are refused with a
   message; missing values form a `(missing)` row. A gap held in one group points at a bias there; a
   gap even across groups is a stable pattern. See also
