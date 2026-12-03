@@ -227,7 +227,10 @@ def test_a_trace_reads_the_fit_s_own_search(make):
         assert trace["rounds"] == fitted.fitted_result.n_smoothing_iter
         assert trace["path"][-1] == fitted.smoothing.objective
         assert trace["stop"] == fitted.smoothing.convergence_reason
-        assert trace["phases"] and trace["findings"]
+        assert trace["phases"]
+        assert sorted(found["headline"] for found in trace["findings"]) == sorted(
+            found.headline for found in model.diagnose().findings
+        )
         assert set(trace["terms"]) == set(fitted.inference.term_edf)
     else:
         reml = model._reml_result
