@@ -21,6 +21,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm.offset_input import offset_frame
 
 if TYPE_CHECKING:
     from superglm.model import SuperGLM
@@ -1245,6 +1246,8 @@ def discretization_impact(
     )
     if offset is not None:
         offset = _finite_vector("offset", offset, n)
+    # The model's own offset as a column when a term reads it, as fit and predict read it.
+    frame = as_eager_frame(offset_frame(model, X, offset))
     if isinstance(n_bins, bool) or not isinstance(n_bins, int | np.integer) or n_bins < 1:
         raise ValueError(f"n_bins must be a positive integer, got {n_bins!r}")
     n_bins = int(n_bins)

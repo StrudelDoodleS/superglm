@@ -242,6 +242,69 @@ def test_cross_validate_compares_the_offset_smooth_across_folds():
 
 
 # --------------------------------------------------------------------------- #
+# Rating-table export: the smooth of the offset is read from offset=
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("continuous_kind", ["binned", "ppform"])
+def test_the_rating_tables_read_the_smooth_of_the_offset_as_a_user_copy(
+    fitted_pair, continuous_kind
+):
+    model, reference, X, y, o = fitted_pair
+    payload = model.rating_table_payload(X, y, offset=o, continuous_kind=continuous_kind)
+    copy = reference.rating_table_payload(
+        X.assign(o=o), y, offset=o, continuous_kind=continuous_kind
+    )
+    assert [block.name for block in payload.main_effects] == [
+        sg.OFFSET if block.name == "o" else block.name for block in copy.main_effects
+    ]
+    assert payload.base_relativity == pytest.approx(copy.base_relativity, rel=1e-10, abs=0)
+    for block, expected in zip(payload.main_effects, copy.main_effects, strict=True):
+        pd.testing.assert_frame_equal(
+            block.table, expected.table.rename(columns={"o": sg.OFFSET}), rtol=1e-10, atol=0
+        )
+
+
+def test_discretization_impact_reads_the_offset_or_says_to_pass_it(fitted_pair):
+    model, reference, X, y, o = fitted_pair
+    impact = model.discretization_impact(X, y, offset=o, features=[sg.OFFSET])
+    copy = reference.discretization_impact(X.assign(o=o), y, offset=o, features=["o"])
+    pd.testing.assert_frame_equal(impact.tables[sg.OFFSET], copy.tables["o"], rtol=1e-10, atol=0)
+    with pytest.raises(ValueError) as refusal:
+        model.discretization_impact(X, y)
+    assert str(refusal.value) == (
+        "This model has a smooth of its offset (a term on '(offset)'), so it reads the offset "
+        "as an input; pass offset= with the same values the rows carry"
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_an_offset_model_without_the_smooth_exports_from_the_callers_columns(
+    fitted_pair, monkeypatch
+):
+    """Pins that a model with an offset and no smooth of it exports from the caller's frame.
+
+    No ``(offset)`` column is added: discretisation receives exactly the
+    caller's columns and the blocks are the model's own terms and the offset's.
+    """
+    _, reference, X, y, o = fitted_pair
+    frame = X.assign(o=o)
+    seen = []
+    original = reference.discretization_impact
+
+    def spy(X, *args, **kwargs):
+        seen.append(list(X.columns))
+        return original(X, *args, **kwargs)
+
+    monkeypatch.setattr(reference, "discretization_impact", spy)
+    for kind in ("binned", "ppform"):
+        payload = reference.rating_table_payload(frame, y, offset=o, continuous_kind=kind)
+        names = [block.name for block in payload.main_effects]
+        assert names == ["area", "age", "o", "Offset Multiplier"]
+    assert seen and all(columns == list(frame.columns) for columns in seen)
+
+
+# --------------------------------------------------------------------------- #
 # O10: binned fits bin the smooth's input, never the offset
 # --------------------------------------------------------------------------- #
 
