@@ -168,6 +168,15 @@ def _regressor(side: Side) -> np.ndarray:
     return np.append(estimator.predict(held), estimator.score(held, side.yv))
 
 
+def _regressor_offset_only(side: Side) -> np.ndarray:
+    # Declared as features= holding the smooth of the offset alone: no caller column.
+    features = {side.name: _features(side.name)[side.name]}
+    estimator = SuperGLMRegressor(family="poisson", features=features, offset="log_e")
+    estimator.fit(side.wrapped(side.X, side.o), side.y)
+    held = side.wrapped(side.V, side.ov)
+    return np.append(estimator.predict(held), estimator.score(held, side.yv))
+
+
 def _classifier(side: Side) -> np.ndarray:
     estimator = SuperGLMClassifier(features=_features(side.name), offset="log_e")
     estimator.fit(side.wrapped(side.X, side.o), (side.y > 0).astype(float))
@@ -357,6 +366,10 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
         ("SuperGLMRegressor.fit", "SuperGLMRegressor.predict", "SuperGLMRegressor.score"),
         _regressor,
     ),
+    "regressor_offset_only": (
+        ("SuperGLMRegressor.fit", "SuperGLMRegressor.predict", "SuperGLMRegressor.score"),
+        _regressor_offset_only,
+    ),
     "classifier": (
         (
             "SuperGLMClassifier.fit",
@@ -432,6 +445,25 @@ def test_every_public_entry_point_that_takes_rows_is_walked():
     walked = {entry for entries, _ in CASES.values() for entry in entries}
     assert sorted(found - walked - set(EXEMPT)) == []
     assert sorted((walked | set(EXEMPT)) - found) == []
+
+
+def test_a_wrapper_whose_features_are_the_smooth_of_the_offset_alone_fits_that_smooth():
+    """The reviewer's book: ``features={OFFSET: ...}`` predicts what ``offset_smooth()`` does.
+
+    No caller column is read, and the mapping is still the model's, not an intercept-only one.
+    """
+    o = np.linspace(-2, 0, 200)
+    X = pd.DataFrame({"o": o})
+    y = 2 * np.exp(0.4 * o)
+    by_features = SuperGLMRegressor(
+        family="poisson", features={sg.OFFSET: sg.Spline(k=5, select=True)}, offset="o"
+    ).fit(X, y)
+    by_terms = SuperGLMRegressor(family="poisson", terms=[sg.offset_smooth(k=5)], offset="o").fit(
+        X, y
+    )
+    expected = by_terms.predict(X)
+    scale = np.max(np.abs(expected))
+    np.testing.assert_allclose(by_features.predict(X), expected, rtol=0, atol=1e3 * U * scale)
 
 
 @pytest.mark.parametrize("method", ["term_importance", "spline_redundancy"])

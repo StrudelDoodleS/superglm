@@ -585,14 +585,13 @@ def _fit_common(
             categorical_base=cat_base,
             weight_semantics=wrapper.weight_semantics,
         )
-        if features_dict is not None:
+        if not feature_cols:
+            # Every column is the offset: an intercept-only model.
+            model_kwargs["features"] = {}
+        elif features_dict is not None:
             model_kwargs["features"] = features_dict
         else:
             model_kwargs["splines"] = splines_list or []
-
-    if not feature_cols and "terms" not in model_kwargs:
-        model_kwargs.pop("splines", None)
-        model_kwargs["features"] = {}
 
     if wrapper.smoothing not in _SMOOTHING_METHODS:
         raise ValueError(
