@@ -26,6 +26,8 @@
   --blue: #83a8e8;
   --blue-soft: #283244;
   --blue-band: rgba(131, 168, 232, 0.12);
+  --check-band-inner: #2b3c5c;
+  --check-band-inner-edge: #83a8e8;
   --orange: #fe8019;
   /* gruvbox's orange already reads as text on the ground, at 6.5:1. */
   --orange-text: #fe8019;

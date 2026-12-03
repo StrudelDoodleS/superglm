@@ -7,6 +7,8 @@
  * near the null; a wrong one moves the skewness (`wrong`) or the mean (`wrong_mean`).
  */
 
+import { MEAN_BODIES } from "./mean_payloads.js";
+
 /** A seeded uniform generator (Park and Miller's minimal standard). */
 function generator(seed) {
   let state = seed % 2147483647 || 1;
@@ -136,7 +138,7 @@ export function wormBody(name, seed = 13) {
   };
 }
 
-const BODIES = { check_residuals: residualsBody, check_residual_map: residualMapBody, check_worm: wormBody };
+const BODIES = { check_residuals: residualsBody, check_residual_map: residualMapBody, check_worm: wormBody, ...MEAN_BODIES };
 
 /**
  * A /report payload of `report` for the fixture set `name`: on Validation rows, comparing an edit
@@ -144,6 +146,14 @@ const BODIES = { check_residuals: residualsBody, check_residual_map: residualMap
  */
 export function graphPayload(report, name = "calm") {
   const body = BODIES[report];
+  // Edit against fit is one body, the edit against the fit, so it has no fitted body of its own,
+  // and a model as fitted has nothing to compare.
+  if (report === "check_compare") {
+    const compares = ["edited", "split", "counts", "train"].includes(name);
+    const split = name === "train" ? { label: "Train", n_obs: 6000, name: "train" } : { label: "Validation", n_obs: 8846, name: "validation" };
+    const edited = compares ? body(name) : { available: false, reason: NO_EDIT, flagged: false, outside: 0, cells: 0 };
+    return { report, available: true, reason: null, compares_edit: compares, split, models: { edited, original: null } };
+  }
   const compares = name === "edited";
   return {
     report, available: true, reason: null, compares_edit: compares,
@@ -151,3 +161,6 @@ export function graphPayload(report, name = "calm") {
     models: { edited: body(name), original: compares ? body("calm", 101) : null },
   };
 }
+
+/** Edit against fit's sentence where the model is as fitted. */
+export const NO_EDIT = "There is no edit to compare: the model is as fitted. Change it in the Editor and this view shows where these rows prefer the edit or the fit.";

@@ -116,6 +116,75 @@ Pointer drag, brush, and pan details stay in `interactions.js`, and Knots mode's
 `knot_gestures.js`. They update too frequently to belong in durable state; only the finished
 operation is sent to Python.
 
+### Assess Graphs: `GRAPH_ARGUMENTS`, the Compare Group, and `COMPARE_VIEW`
+
+Assess lists its checks in `state/graph_choice.js` (`GRAPH_GROUPS` and `GRAPH_CATALOGUE`) and
+builds `ASSESS_GROUPS` in `state/assess.js` from **Reports** followed by the four check groups:
+
+- **Distribution** (`distribution`): `check_qq`, `check_pit` (default);
+- **Calibration** (`calibration`): `check_ae`, `check_mean`, `check_calibration` (default), plus
+  `check_exceedance` (added);
+- **Residuals** (`residuals`): `check_residuals` (default), plus `check_residual_map` and
+  `check_worm` (added);
+- **Compare** (`compare`): `check_compare` (**Edit against fit**, added, single per choice).
+
+Because **Compare** has no default entry, `assessGroups` and the overview omit its section until
+**Edit against fit** is added. `CHECK_REPORTS` in both `app/api/contracts.js` and
+`src/superglm/editor/checks.py` orders the six default checks cheapest first (`check_pit`,
+`check_ae`, `check_mean`, `check_residuals`, `check_calibration`, `check_qq`). Python keeps
+`SIMULATED_REPORTS` for the default checks that share `null_replicates`, while `check_mean`,
+`check_exceedance` and `check_compare` are answered by `src/superglm/editor/mean_checks.py`.
+
+Every added check (`AddedCheck`) declares what arguments it reads in `GRAPH_ARGUMENTS` (mirrored in
+`app/api/contracts.js` and `src/superglm/editor/checks.py`):
+
+| Check | `kind` | `min` / `max` | `single` | What it reads |
+|---|---|---|---|---|
+| `check_residual_map` | `"columns"` | 2 / 2 | — | two distinct model inputs (`check_inputs`) |
+| `check_worm` | `"columns"` | 1 / 1 | — | one model input (`check_inputs`) |
+| `check_exceedance` | `"threshold"` | 1 / 1 | — | one finite threshold in canonical text |
+| `check_compare` | `"split"` | 0 / 1 | `true` | optional column of the split's rows (`split_columns`) |
+
+- `canonicalThreshold` strips spaces and thousands commas and returns the shortest round-trip
+  number string (`"0"` for `-0`, `null` when non-finite). Python keys threshold jobs and cached
+  fitted bodies by `repr(float(text) + 0.0)`, so `"25000"` and `"2.5e4"` share one key.
+- `readsArguments(kind, args, among)` validates each kind's arguments; `graphKey(kind, args)` and
+  `parseGraphKey(key)` serialize added graphs as `<kind>:<encoded-args-joined-by-|>` (for example,
+  `check_exceedance:25000`, `check_compare:` with no split, `check_compare:year`), URI-encoding
+  each argument so names containing `:` or `|` round-trip. An empty tail means zero arguments.
+- A `single: true` kind (`check_compare`) is limited to one entry per choice: `chooseGraph` refuses
+  a second add, `normaliseGraphChoice` keeps only the first from storage, and the picker marks it
+  **Added** once held.
+- `shownGraphs(choice, offered, inputs, columns)` hides an added **Edit against fit** whose split
+  column is absent from the snapshot's `split_columns` (`[{name, kind}]`, where `kind` is
+  `"number"` or `"levels"`), while keeping it in the stored choice (`superglm.editor.graphs`).
+- Changing a threshold or a split retargets the graph in place through
+  `withGraphChoice({ type: "retarget", key, inputs })`, moving `view.activeView` to the new key and
+  dropping the old key's evidence in one store update. Every control that changes the choice
+  (adding or removing graphs, the threshold box, and **Split the gap by**) checks `canChangeGraphs`,
+  so the second Assess window draws them disabled.
+
+`app/state/compare_view.js` owns **Edit against fit**'s per-window diagram mode in
+`view.compareView` (`{ state: "mean" | "quantile", level: 0.5 | 0.75 | 0.9 | 0.95 }`, starting at
+`{ state: "mean", level: 0.5 }` via `initialCompareView()` in `store.js`). Its lifecycle table
+`COMPARE_VIEW` is declared with `defineMachine`:
+
+| From | `quantile` | `mean` | `level` | `fallback` |
+|---|---|---|---|---|
+| `mean` | `quantile` | — | — | — |
+| `quantile` | — | `mean` | `quantile` | `mean` |
+
+- `moveCompareView(view, event)` and `withCompareView(state, event)` are the sole writer of
+  `view.compareView` (verified by `tests/editor_frontend/compare_view.test.js`). Any unlisted event
+  or level outside `COMPARE_LEVELS` (`0.5`, `0.75`, `0.9`, `0.95`) leaves the state unchanged;
+  returning to `mean` preserves the last selected `level`.
+- `fallback` is sent only by `syncCompareView(state, body)` when the drawn `CompareStats` body has
+  no quantile mode (`body.quantile` is `null`, as for count families or when a model switches under
+  an open view).
+- Because the mean Murphy diagram and all four quantile diagrams arrive in one `check_compare`
+  body (with `models.original` set to `null`), `COMPARE_VIEW` is window-local, never stored, never
+  posted to Python, and works in the second Assess window without sending a `/report` request.
+
 ## JSON Requests and Semantic Revisions
 
 `app/api/client.js` adds the per-widget token and throws a typed error for non-success JSON.
@@ -347,7 +416,14 @@ one of the fixed sentences in `rating_preview.py`, never builder text.
   a pure model function that `tests/editor_frontend/risk.test.js` reads without a DOM.
 - `views/summary_view.js` decides which summary rows a search and the All / Edited / Waiting filter
   keep and which term sections are open as Summary follows the chart; `summary.js` turns the
-  result into markup and reapplies it after every render.
+  result into markup and reapplies it after every render, and renders the `Undone by the refit`
+  tile when `/refit_offset` (or a `refit` summary) carries `refit_undo`.
+- Assess check scenes and views: `chart/scene_kit.js` holds the shared SVG helpers (`ROLES`, frame,
+  clipping, `bandLabel` and ticks) used by `chart/check_plots.js` and `chart/mean_plots.js`
+  (`meanScene`, `exceedanceScene`, `compareScene`), keeping the module graph acyclic;
+  `views/mean_view.js` renders the threshold box, **Mode** / **Quantile** / **Split the gap by**
+  controls, score lines and split table; `views/guide_content.js` and `views/reading_guide.js` hold
+  every check's reading guide and sketches.
 
 ## DOM Events and Focus
 

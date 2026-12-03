@@ -6,10 +6,10 @@
  * `state/graph_choice.js` moves. Opening and closing it asks Python for nothing.
  */
 
-import { graphKey } from "../api/contracts.js";
+import { GRAPH_ARGUMENTS, graphKey, isAddedCheck } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import {
-  GRAPH_CATALOGUE, GRAPH_GROUPS, graphKind, graphLabel, hiddenDefaults, pickerAddition,
+  GRAPH_CATALOGUE, GRAPH_GROUPS, graphKind, graphLabel, hiddenDefaults, holdsSingle, pickerAddition, thresholdText,
 } from "../state/graph_choice.js";
 
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
@@ -19,52 +19,62 @@ import {
 /** @typedef {import('../state/graph_choice.js').Picker} Picker */
 /** @typedef {import('../state/graph_choice.js').PickerEvent} PickerEvent */
 /**
- * A graph's row in the choice: shown already, to add, or not addable with the reason.
- * @typedef {{kind: GraphKind, label: string, line: string, status: 'shown'|'add'|'unavailable',
+ * A graph's row in the choice: shown already (a default), added already (a graph added once per
+ * choice), to add, or not addable with the reason.
+ * @typedef {{kind: GraphKind, label: string, line: string, status: 'shown'|'added'|'add'|'unavailable',
  *   reason: string, selected: boolean}} PickerRow
  */
 /**
  * What the choice draws: whether it is open, its rows under their groups, the picked graph's
- * inputs column (null in the list), and whether Restore is offered.
+ * slots column (null in the list): a list of the model's inputs per slot, or for a threshold
+ * (`slot` "threshold") a number box with the thresholds suggested; and whether Restore is offered.
  * @typedef {{open: boolean, groups: {name: string, rows: PickerRow[]}[],
- *   inputs: {kind: GraphKind, axes: readonly string[], picked: readonly string[], options: readonly CheckInput[],
- *     preview: string, addable: boolean, reason: string}|null, restore: boolean}} PickerModel
+ *   inputs: {kind: GraphKind, slot: 'columns'|'threshold', axes: readonly string[], picked: readonly string[],
+ *     options: readonly CheckInput[], suggestions: readonly number[], preview: string, addable: boolean,
+ *     reason: string}|null, restore: boolean}} PickerModel
  */
 
 const NEEDS = Object.freeze({ 1: "Needs an input", 2: "Needs two inputs" });
 
 /**
- * The choice as drawn, from the panel's state, the choice, the graphs the model offers and its
- * inputs.
+ * The choice as drawn, from the panel's state, the choice, the graphs the model offers, its
+ * inputs, and the thresholds Mean reliability's answer suggests (none until it has loaded).
  * @param {Picker} picker
- * @param {{choice: GraphChoice, offered: readonly GraphKind[], inputs: readonly CheckInput[]}} context
+ * @param {{choice: GraphChoice, offered: readonly GraphKind[], inputs: readonly CheckInput[],
+ *   suggestions?: readonly number[]}} context
  * @returns {PickerModel}
  */
-export function pickerModel(picker, { choice, offered, inputs }) {
+export function pickerModel(picker, { choice, offered, inputs, suggestions = [] }) {
   const groups = GRAPH_GROUPS.map((group) => ({
     name: group.name,
     rows: GRAPH_CATALOGUE.filter((entry) => entry.group === group.key && offered.includes(entry.kind)).map((entry) => {
       /** @type {PickerRow['status']} */
       let status = "add";
       let reason = "";
-      if (entry.arity === 0 && !choice.hidden.includes(/** @type {any} */ (entry.kind))) status = "shown";
-      else if (entry.arity > inputs.length) [status, reason] = ["unavailable", NEEDS[/** @type {1|2} */ (entry.arity)]];
+      const reads = isAddedCheck(entry.kind) ? GRAPH_ARGUMENTS[entry.kind].kind : null;
+      if (reads === null && !choice.hidden.includes(/** @type {any} */ (entry.kind))) status = "shown";
+      else if (holdsSingle(choice, entry.kind)) status = "added";
+      else if (reads === "columns" && entry.arity > inputs.length) [status, reason] = ["unavailable", NEEDS[/** @type {1|2} */ (entry.arity)]];
       return { kind: entry.kind, label: entry.label, line: entry.line, status, reason, selected: picker.kind === entry.kind };
     }),
   })).filter((group) => group.rows.length > 0);
   let column = null;
   if (picker.state === "inputs" && picker.kind !== null) {
     const { axes } = graphKind(picker.kind);
+    /** @type {'columns'|'threshold'} */
+    const slot = isAddedCheck(picker.kind) && GRAPH_ARGUMENTS[picker.kind].kind === "threshold" ? "threshold" : "columns";
     const among = inputs.map((input) => input.name);
     const adds = pickerAddition(picker, { type: "add", among });
     const key = adds ? graphKey(adds.kind, adds.inputs) : null;
     const taken = key !== null && choice.added.some((graph) => graphKey(graph.kind, graph.inputs) === key);
     const gone = picker.picked.find((name) => name !== "" && !among.includes(name));
     const reason = taken ? "Already added" : adds ? ""
-      : gone !== undefined ? `${gone} is no longer in the model. Pick another input.`
-        : axes.length === 2 ? "Pick two different inputs" : "Pick an input";
+      : slot === "threshold" ? (picker.picked[0] === "" ? "Type a threshold, or pick one" : "The threshold must be a number")
+        : gone !== undefined ? `${gone} is no longer in the model. Pick another input.`
+          : axes.length === 2 ? "Pick two different inputs" : "Pick an input";
     column = {
-      kind: picker.kind, axes, picked: picker.picked, options: inputs,
+      kind: picker.kind, slot, axes, picked: picker.picked, options: inputs,
+      suggestions: slot === "threshold" ? suggestions.filter(Number.isFinite).slice(0, 3) : [],
       preview: adds ? graphLabel(adds.kind, adds.inputs) : "", addable: adds !== null && !taken, reason,
     };
   }
@@ -80,6 +90,9 @@ const SKETCHES = Object.freeze({
   check_residuals: '<path class="check-band" d="M3 7H53V15H3ZM3 21H53V29H3Z"></path><path class="check-reference" d="M3 11H53M3 25H53"></path>',
   check_residual_map: '<path class="check-map-n2" d="M14 2h7v7h-7zM21 9h7v7h-7z"></path><path class="check-map-zero" d="M21 2h7v7h-7zM28 2h7v7h-7zM14 9h7v7h-7zM28 9h7v7h-7zM14 16h7v7h-7zM21 16h7v7h-7z"></path><path class="check-map-p3" d="M35 16h7v7h-7zM35 23h7v7h-7zM28 23h7v7h-7z"></path><path class="check-map-p1" d="M35 2h7v7h-7zM35 9h7v7h-7zM28 16h7v7h-7zM14 23h7v7h-7zM21 23h7v7h-7z"></path>',
   check_worm: '<path class="check-band" d="M3 13C9 15 19 15 25 13V21C19 19 9 19 3 21ZM31 13C37 15 47 15 53 13V21C47 19 37 19 31 21Z"></path><path class="check-reference" d="M3 17H25M31 17H53"></path>',
+  check_mean: '<path class="check-band" d="M4 30V24H16V17H28V11H40V5H52V11H44V17H32V23H20V30Z"></path><path class="check-reference" d="M4 30L52 4"></path><path class="check-edited" d="M4 28H14V21H26V15H38V9H52"></path>',
+  check_exceedance: '<path class="check-band" d="M4 31V25H18V18H34V10H52V16H38V22H22V31Z"></path><path class="check-reference" d="M4 30L52 4"></path><path class="check-edited" d="M4 29H16V22H32V13H52"></path>',
+  check_compare: '<path class="check-band" d="M3 13C15 9 29 7 53 11V25C29 21 15 19 3 23Z"></path><path class="check-reference" d="M3 17H53"></path><path class="check-edited" d="M3 18C15 14 29 12 53 16"></path>',
 });
 
 /** @param {GraphKind} kind */
@@ -90,8 +103,9 @@ const TICK_ICON = "M5 12.5l4.5 4.5L19 7.5";
 
 /** @param {PickerRow} row */
 function rowMarkup(row) {
-  const status = row.status === "shown"
-    ? `<span class="graph-status"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${TICK_ICON}"></path></svg>Shown</span>`
+  const status = row.status === "shown" || row.status === "added"
+    ? `<span class="graph-status"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${TICK_ICON}"></path></svg>`
+      + `${row.status === "shown" ? "Shown" : "Added"}</span>`
     : row.status === "add" ? '<span class="graph-status graph-status-add">Add</span>'
       : `<span class="graph-status">${escapeHTML(row.reason)}</span>`;
   const disabled = row.status === "add" ? "" : ' aria-disabled="true"';
@@ -100,15 +114,31 @@ function rowMarkup(row) {
     + `<span class="graph-line">${escapeHTML(row.line)}</span></span>${status}</button>`;
 }
 
+/**
+ * A threshold slot: "at least", its number box with the text typed, and each suggestion as a
+ * button that puts it in the box.
+ * @param {NonNullable<PickerModel['inputs']>} column
+ */
+function thresholdMarkup(column) {
+  const chips = column.suggestions.map((value) => `<button class="graph-input graph-suggestion" type="button" data-slot="0"`
+    + ` data-input="${escapeHTML(String(value))}" aria-pressed="${column.picked[0] === String(value)}">${escapeHTML(thresholdText(value))}</button>`).join("");
+  return `<div class="graph-input-list graph-threshold" role="group" aria-label="${escapeHTML(column.axes[0] ?? "Threshold")}">`
+    + `<div class="graph-input-head">${escapeHTML(column.axes[0] ?? "Threshold")}</div>`
+    + '<label class="graph-threshold-box">at least <input type="text" inputmode="decimal" data-threshold="0"'
+    + ` value="${escapeHTML(column.picked[0] ?? "")}" aria-label="Threshold"></label>`
+    + (chips ? `<div class="graph-suggestions">${chips}</div>` : "") + "</div>";
+}
+
 /** @param {NonNullable<PickerModel['inputs']>} column */
 function inputsMarkup(column) {
-  const lists = column.axes.map((axis, slot) => `<div class="graph-input-list" role="group" aria-label="${escapeHTML(axis)}">`
+  const lists = column.slot === "threshold" ? thresholdMarkup(column) : column.axes.map((axis, slot) => `<div class="graph-input-list" role="group" aria-label="${escapeHTML(axis)}">`
     + `<div class="graph-input-head">${escapeHTML(axis)}</div>`
     + column.options.map((input) => `<button class="graph-input" type="button" data-slot="${slot}" data-input="${escapeHTML(input.name)}"`
       + ` aria-pressed="${column.picked[slot] === input.name}">${escapeHTML(input.name)}`
       + `<span class="graph-input-kind">${input.kind}</span></button>`).join("")
     + "</div>").join("");
-  return '<div class="graph-picker-col graph-picker-inputs"><div class="graph-col-head">Inputs</div>'
+  const head = column.slot === "threshold" ? "Threshold" : "Inputs";
+  return `<div class="graph-picker-col graph-picker-inputs"><div class="graph-col-head">${head}</div>`
     + `<div class="graph-input-lists">${lists}</div>`
     + `<div class="graph-preview">${escapeHTML(column.preview || column.reason)}</div>`
     + '<div class="graph-actions"><button class="graph-action" type="button" data-picker="back">Back</button>'
@@ -137,10 +167,15 @@ export function graphPickerMarkup(model) {
 // The markup each choice was last drawn with, so a redraw of the same choice writes nothing.
 /** @type {WeakMap<Element, string>} */
 const DRAWN = new WeakMap();
+// The choices being written: the browser blurs a focused box it removes, and the change that
+// blur fires is the redraw's, not the analyst's.
+/** @type {WeakSet<Element>} */
+const WRITING = new WeakSet();
 
 /**
  * The one writer of the choice's node: hidden while closed, and else its markup, written only
- * when it changes. The control that had focus inside it keeps it across a redraw.
+ * when it changes. The control that had focus inside it keeps it across a redraw, and the
+ * threshold box keeps the text typed in it, and its caret, while its slot is unchanged.
  * @param {HTMLElement} root @param {PickerModel} model
  */
 export function renderGraphPicker(root, model) {
@@ -149,18 +184,30 @@ export function renderGraphPicker(root, model) {
   if (DRAWN.get(root) === markup) return;
   const active = root.ownerDocument.activeElement;
   const focused = active instanceof HTMLElement && root.contains(active) ? focusKey(active) : null;
-  root.innerHTML = markup;
+  const box = root.querySelector("[data-threshold]");
+  const typing = box instanceof HTMLInputElement && box.value !== box.defaultValue
+    ? { slot: box.defaultValue, value: box.value, start: box.selectionStart, end: box.selectionEnd } : null;
+  WRITING.add(root);
+  try {
+    root.innerHTML = markup;
+  } finally {
+    WRITING.delete(root);
+  }
   DRAWN.set(root, markup);
   if (focused) findByKey(root, focused)?.focus();
+  const next = root.querySelector("[data-threshold]");
+  if (!typing || !(next instanceof HTMLInputElement) || next.defaultValue !== typing.slot) return;
+  next.value = typing.value;
+  if (focused === "threshold") next.setSelectionRange(typing.start, typing.end);
 }
 
 /** @param {HTMLElement} node a control's key across a redraw */
-const focusKey = (node) => node.dataset.pickKind ? `kind ${node.dataset.pickKind}`
+const focusKey = (node) => node.dataset.threshold !== undefined ? "threshold" : node.dataset.pickKind ? `kind ${node.dataset.pickKind}`
   : node.dataset.input !== undefined ? `input ${node.dataset.slot} ${node.dataset.input}` : node.dataset.picker ? `action ${node.dataset.picker}` : null;
 
 /** @param {HTMLElement} root @param {string} key @returns {HTMLElement|null} */
 function findByKey(root, key) {
-  for (const node of root.querySelectorAll("button")) {
+  for (const node of root.querySelectorAll("button, input")) {
     if (node instanceof HTMLElement && focusKey(node) === key) return node;
   }
   return null;
@@ -172,16 +219,17 @@ function findByKey(root, key) {
  * @param {HTMLElement} root
  */
 export function focusGraphPicker(root) {
-  const target = root.querySelector(".graph-input") ?? root.querySelector('.graph-row:not([aria-disabled="true"])') ?? root.querySelector(".graph-row");
+  const target = root.querySelector("[data-threshold]") ?? root.querySelector(".graph-input") ?? root.querySelector('.graph-row:not([aria-disabled="true"])') ?? root.querySelector(".graph-row");
   if (target instanceof HTMLElement) target.focus();
 }
 
 const STEPS = /** @type {Readonly<Record<string, number>>} */ (Object.freeze({ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }));
 
 /**
- * Wire the choice once: a click on a graph to add picks it (or adds a graph that reads no input),
- * on an input puts it in its slot, and Back, Add, Restore and Close do as named; the arrows move
- * between the graphs, or the inputs of one list, and Escape closes.
+ * Wire the choice once: a click on a graph to add picks it (or adds a graph that fills no slot),
+ * on an input or a suggested threshold puts it in its slot, and Back, Add, Restore and Close do
+ * as named; the arrows move between the graphs, or the inputs of one list, and Escape closes. A
+ * threshold typed is put in its slot when the box is left, and before Add reads it; Enter adds.
  * @param {HTMLElement} root
  * @param {{onEvent: (event: PickerEvent) => unknown, onRestore: () => unknown}} handlers
  * @returns {{destroy(): void}}
@@ -190,8 +238,11 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
   /** @param {MouseEvent} event */
   function onClick(event) {
     const target = event.target instanceof Element ? event.target.closest("button") : null;
-    if (!(target instanceof HTMLElement) || !root.contains(target) || target.getAttribute("aria-disabled") === "true") return;
+    if (!(target instanceof HTMLElement) || !root.contains(target)) return;
     const { pickKind, input, slot, picker } = target.dataset;
+    // Add is drawn disabled until the threshold typed is in its slot; its click reads the box first.
+    if (target.getAttribute("aria-disabled") === "true" && !(picker === "add" && pending() !== null)) return;
+    if (picker === "add") typed();
     if (pickKind) {
       const kind = /** @type {GraphKind} */ (pickKind);
       onEvent(graphKind(kind).arity === 0 ? { type: "add", kind } : { type: "pick", kind });
@@ -204,8 +255,39 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
     }
   }
 
+  // The threshold box's text where it differs from what its slot holds, else null.
+  function pending() {
+    const box = root.querySelector("[data-threshold]");
+    return box instanceof HTMLInputElement && box.value !== box.defaultValue ? box.value : null;
+  }
+
+  // The threshold box's text, put in its slot where it differs from what the slot holds.
+  function typed() {
+    const text = pending();
+    if (text !== null) onEvent({ type: "set", slot: 0, input: text });
+  }
+
+  // The box left by the analyst puts its text in the slot; one a redraw removes keeps it.
+  function onChange() {
+    if (!WRITING.has(root)) typed();
+  }
+
+  // A press on Add keeps focus in the threshold box: leaving the box would put its text in the
+  // slot and redraw the choice under the pointer, and the click would land on no button.
+  /** @param {MouseEvent} event */
+  function onMouseDown(event) {
+    const add = event.target instanceof Element ? event.target.closest('[data-picker="add"]') : null;
+    if (add && root.contains(add) && pending() !== null) event.preventDefault();
+  }
+
   /** @param {KeyboardEvent} event */
   function onKeyDown(event) {
+    if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.dataset.threshold !== undefined) {
+      event.preventDefault();
+      typed();
+      onEvent({ type: "add" });
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -227,14 +309,25 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
   }
 
   root.addEventListener("click", onClick);
+  root.addEventListener("mousedown", onMouseDown);
   root.addEventListener("keydown", onKeyDown);
+  root.addEventListener("change", onChange);
   return Object.freeze({
     destroy() {
       root.removeEventListener("click", onClick);
+      root.removeEventListener("mousedown", onMouseDown);
       root.removeEventListener("keydown", onKeyDown);
+      root.removeEventListener("change", onChange);
     },
   });
 }
+
+/**
+ * The names of a graph's input selects: those of a graph of the model's inputs; a threshold or a
+ * split has its own controls (views/mean_view.js).
+ * @param {{kind: GraphKind, inputs: readonly string[]}|null} graph @returns {readonly string[]}
+ */
+const inputAxes = (graph) => (graph && isAddedCheck(graph.kind) && GRAPH_ARGUMENTS[graph.kind].kind === "columns" ? graphKind(graph.kind).axes : []);
 
 /**
  * The markup of an added graph's input selects: a select per input, Across and Up for two or
@@ -245,7 +338,7 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
  * @returns {string}
  */
 export function graphInputsMarkup(graph, options, editable) {
-  const axes = graph ? graphKind(graph.kind).axes : [];
+  const axes = inputAxes(graph);
   const names = options.map((input) => input.name);
   // An input the model lacks stays listed, so the select can show the graph's own.
   const listed = graph ? [...names, ...graph.inputs.filter((name) => !names.includes(name))] : [];
@@ -262,7 +355,7 @@ export function graphInputsMarkup(graph, options, editable) {
  * @param {readonly CheckInput[]} options @param {boolean} editable
  */
 export function renderGraphInputs(node, graph, options, editable) {
-  const axes = graph ? graphKind(graph.kind).axes : [];
+  const axes = inputAxes(graph);
   if (node.hidden !== (axes.length === 0)) node.hidden = axes.length === 0;
   const markup = graphInputsMarkup(graph, options, editable);
   if (DRAWN.get(node) !== markup) {

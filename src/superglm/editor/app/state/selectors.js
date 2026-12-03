@@ -107,6 +107,18 @@ export function selectCheckInputs(state) {
   return inputs.every(isCheckInput) ? inputs : inputs.filter(isCheckInput);
 }
 
+/**
+ * The columns of the default split's rows, as the snapshot lists them, which Edit against fit's
+ * "Split the gap by" offers.
+ * @param {EditorState} state
+ * @returns {readonly CheckInput[]}
+ */
+export function selectSplitColumns(state) {
+  const columns = /** @type {unknown} */ (selectSnapshot(state)?.split_columns);
+  if (!Array.isArray(columns) || columns.length === 0) return NO_INPUTS;
+  return columns.every(isCheckInput) ? columns : columns.filter(isCheckInput);
+}
+
 /** @type {{choice: unknown, offered: unknown, inputs: unknown, keys: readonly GraphKey[]}} */
 let shownMemo = { choice: null, offered: null, inputs: null, keys: Object.freeze([]) };
 

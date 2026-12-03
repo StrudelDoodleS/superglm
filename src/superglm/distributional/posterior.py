@@ -868,28 +868,53 @@ def posterior_parameters(
     offsets: Mapping[str, NDArray] | None = None,
     chunk_rows: int | None = None,
     name_levels: bool = True,
+    shift: NDArray[np.float64] | None = None,
+    designs: list[tuple[slice, dict[str, Any]]] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64]], None, None]:
     """Yield ``(row_slice, theta)`` blocks of shape ``(draws, rows, parameters)``.
 
     ``name_levels`` gives the prediction warning for ``sz`` levels predicted
     at the population curve; a caller that already predicted the frame
-    through ``predict_parameters`` passes ``False``.
+    through ``predict_parameters`` passes ``False``. ``shift``, one value per
+    row and parameter, is added to every draw's predictors on the link scale
+    before the inverse link: a hand edit's change in predictor, which moves
+    each draw as it moved the fit.
 
     Each predictor's local prediction design multiplies the draw matrix on the
     link scale, the predictor offset is added there, and the fitted inverse link
     maps to the natural parameter. The design is formed in blocks of
     ``DESIGN_BLOCK_ROWS`` rows, never for the whole frame; changing chunk or
-    block sizes may change matrix-product roundoff.
+    block sizes may change matrix-product roundoff. ``designs``, the frame's
+    blocks as ``_frame_designs`` forms them, is read in their place by a caller
+    that pushes several sets of draws to the same rows: the parameters then
+    come as one block of every row, from the same products.
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
     parameter: that cell is NaN.
     """
     for rows, block, outside in _posterior_blocks(
-        fitted, X, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=name_levels
+        fitted,
+        X,
+        draws,
+        offsets=offsets,
+        chunk_rows=chunk_rows,
+        name_levels=name_levels,
+        shift=shift,
+        designs=designs,
     ):
-        block[outside] = np.nan
+        if outside.any():
+            block[outside] = np.nan
         yield rows, block
+
+
+def _frame_designs(fitted: Any, X: FrameLike | EagerFrame) -> list[tuple[slice, dict[str, Any]]]:
+    """Every predictor's prediction design on ``X``'s rows, in the ``DESIGN_BLOCK_ROWS``
+    blocks ``posterior_parameters`` forms them in, for its ``designs``. The caller holds a
+    matrix with a row per observation, so it bounds the frame's size."""
+    return map_design_blocks(
+        as_eager_frame(X), fitted.compiled_predictors, fitted.layout, lambda r, local: (r, local)
+    )
 
 
 def _posterior_blocks(
@@ -900,6 +925,8 @@ def _posterior_blocks(
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int | None,
     name_levels: bool,
+    shift: NDArray[np.float64] | None = None,
+    designs: list[tuple[slice, dict[str, Any]]] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
     """``posterior_parameters``' blocks, a stand-in where a draw has no value, and where that is.
 
@@ -921,6 +948,8 @@ def _posterior_blocks(
     rows_per_chunk = _resolved_chunk_rows(
         chunk_rows, n_draws=draws.n_draws, n_parameters=n_parameters
     )
+    if designs is not None:
+        rows_per_chunk = max(n_observations, 1)
     resolved_offsets = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
     if name_levels:
         # Design blocks leave out the unseen-level and population-level notices, since each would
@@ -928,12 +957,18 @@ def _posterior_blocks(
         fitted._predict_eta_resolved(fitted.prediction_coefficients, frame, resolved_offsets)
     coefficients = draws.coefficients
     parameters = fitted.family.parameters
+    if shift is not None:
+        shift = np.asarray(shift, dtype=np.float64)
+        if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
+            raise ValueError("shift must be finite, one value per row and parameter")
 
     def pushforward(rows: slice, local: dict[str, NDArray]) -> list[tuple[NDArray, NDArray]]:
         pieces = []
         for index, state in enumerate(layout.predictors):
             eta = coefficients[:, state.coefficient_slice] @ local[state.name].T
             eta += resolved_offsets[state.name][rows][None, :]
+            if shift is not None:
+                eta += shift[rows, index][None, :]
             values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
             if not np.all(parameters[index].support.contains(values)):
                 raise ValueError(f"Posterior draws put {state.name} outside its supported range")
@@ -944,19 +979,34 @@ def _posterior_blocks(
         stop = min(start + rows_per_chunk, n_observations)
         block = np.empty((draws.n_draws, stop - start, n_parameters), dtype=np.float64)
         outside = np.zeros(block.shape, dtype=bool)
-        spans = map_design_blocks(
-            frame,
-            fitted.compiled_predictors,
-            layout,
-            lambda rows, local: (rows, pushforward(rows, local)),
-            start=start,
-            stop=stop,
+        spans = (
+            map_design_blocks(
+                frame,
+                fitted.compiled_predictors,
+                layout,
+                lambda rows, local: (rows, pushforward(rows, local)),
+                start=start,
+                stop=stop,
+            )
+            if designs is None
+            else _pushed(designs, pushforward)
         )
         for rows, pieces in spans:
             for index, (values, lost) in enumerate(pieces):
                 block[:, rows.start - start : rows.stop - start, index] = values
                 outside[:, rows.start - start : rows.stop - start, index] = lost
         yield slice(start, stop), block, outside
+
+
+def _pushed(designs: list[tuple[slice, dict[str, Any]]], pushforward: Callable) -> list:
+    """``pushforward`` over held design blocks, with the single-threaded BLAS a pooled run of
+    more than one block gives each block, so held and formed designs give the same products."""
+    from contextlib import nullcontext
+
+    from superglm._blas_threads import pooled_blas_threads
+
+    with pooled_blas_threads() if len(designs) > 1 else nullcontext():
+        return [(rows, pushforward(rows, local)) for rows, local in designs]
 
 
 def _no_value_error(fitted: Any, rows: NDArray[np.bool_], parameters: NDArray[np.bool_], what: str):

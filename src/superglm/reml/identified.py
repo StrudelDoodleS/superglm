@@ -37,6 +37,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
+from superglm._roundoff import SQRT_EPS
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._roundoff import gamma as _gamma
 from superglm.group_matrix import (
@@ -239,31 +240,61 @@ def separated_directions(
     penalized: NDArray,
     generator_columns: NDArray,
     weak: NDArray | Sequence[int] = (),
+    boundaries: Sequence[str] = ("zero", "one"),
 ) -> tuple[NDArray, tuple]:
-    """``(pivots, sets)``: a binomial/log fit's separated unpenalized directions.
+    """``(pivots, sets)`` of ``separated_bases``."""
+    pivots, sets, _ = separated_bases(
+        dm, y, sample_weight, penalized, generator_columns, weak, boundaries
+    )
+    return pivots, sets
+
+
+def separated_bases(
+    dm: DesignMatrix,
+    y: NDArray,
+    sample_weight: NDArray,
+    penalized: NDArray,
+    generator_columns: NDArray,
+    weak: NDArray | Sequence[int] = (),
+    boundaries: Sequence[str] = ("zero", "one"),
+) -> tuple[NDArray, tuple, NDArray]:
+    """``(pivots, sets, bases)``: a fit's separated unpenalized directions.
 
     **The class.** A set of rows the one-hot blocks move on their own
     (``mode_score.row_sets``) whose positive-weight responses are all 0, or
     all 1, along a direction no penalty touches has no interior maximum: the
     supremum is at ``eta -> -infinity`` (or the mean-space boundary), where
     the rows' log-likelihood and curvature are both 0. Where a fit stops along
-    that drift would move ``log|H|``, so these directions are left out of the
-    Laplace approximation, as the weakly identified slopes are. Decided once
+    that drift would move ``log|H|``, so a binomial/log fit leaves these
+    directions out of the Laplace approximation, as the weakly identified
+    slopes are, and a fit with no mean-space wall holds them
+    (``model.reml_level_hold.REMLLevelHold``). Decided once
     per fit from the design, responses, prior weights and penalty coverage. A
     penalized set has a finite maximum and is not in the class.
 
     **Pivots.** Each direction is reduced by those already taken (Gaussian
     elimination) and stands for the coordinate where it is largest among the
-    unpenalized columns outside a random-effect block. A level's direction is
-    its own column; a block's reference direction, ``-1_B`` once the
-    intercept is profiled, stands for one of the block's other columns. The
-    change of basis is unimodular, so the leftover determinant differs by a
-    constant no smoothing parameter moves. ``weak`` slopes come first, so no
+    unpenalized columns outside a random-effect block that hold a
+    positive-weight row (pinning an empty column holds nothing); entries
+    within ``sqrt(eps)`` of the largest tie, and the first such column is
+    taken. That band is far above an SVD-solved direction's rounding (``u``
+    times its conditioning) and far below the gap between distinct entries of
+    these small-denominator rational directions, so no rounding picks the
+    pivot. A level's direction is its own column; a block's reference
+    direction, ``-1_B`` once the intercept is profiled, stands for one of the
+    block's other columns. The change of basis is unimodular, so the leftover
+    determinant differs by a constant no smoothing parameter moves. ``weak`` slopes come first, so no
     pivot is a weak column. ``pivots`` are in discovery order and ``sets``
     match them, each a tuple of ``(block's first column, level code or None
-    for its reference)`` (``separated_set_labels``).
+    for its reference)`` (``separated_set_labels``). ``bases`` is ``(p, k)``:
+    each pivot's direction as found, moving its own set's rows alone.
+
+    ``boundaries`` (``diagnostics.separation.response_boundaries``) names the
+    response values a set may sit at: ``"zero"``, all 0, and ``"one"``, all 1.
+    Every set is a union of the one-hot blocks' joint cells, so one pass over the
+    rows sums each cell, and a design with no cell at a boundary has none.
     """
-    from superglm.solvers.mode_score import row_sets
+    from superglm.solvers.mode_score import _joint_cells, one_hot_blocks, row_sets
 
     width = dm.p
     response = np.asarray(y, dtype=np.float64)
@@ -277,16 +308,25 @@ def separated_directions(
     rising = (positive & (response > 0.0)).astype(np.float64)
     falling = (positive & (response < 1.0)).astype(np.float64)
     carried = positive.astype(np.float64)
+    none = (np.zeros(0, dtype=np.intp), (), np.zeros((width, 0)))
+    blocks = one_hot_blocks(dm)
+    if not blocks:
+        return none
+    joint, row_cell = _joint_cells(blocks)
+    sums = [
+        np.bincount(row_cell, weights=values, minlength=len(joint))
+        for values in (carried, rising, falling)
+    ]
+    if not np.any((sums[0] > 0.0) & _on_boundary(sums[1], sums[2], boundaries)):
+        return none
     candidates: list[tuple[NDArray, tuple]] = []
-    sets = row_sets(dm)
-    for start, matrix in sets.blocks:
+    for column, (start, matrix) in enumerate(blocks):
         levels = matrix.n_levels
-        codes = matrix.codes
         count, up, down = (
-            np.bincount(codes, weights=values, minlength=levels + 1)
-            for values in (carried, rising, falling)
+            np.bincount(joint[:, column], weights=total, minlength=levels + 1) for total in sums
         )
-        separated = (count > 0.0) & ((up == 0.0) | (down == 0.0))
+        allowed[start : start + levels] &= count[:levels] > 0.0
+        separated = (count > 0.0) & _on_boundary(up, down, boundaries)
         for level in np.flatnonzero(separated).tolist():
             if level < levels:
                 if covered[start + level]:
@@ -299,17 +339,13 @@ def separated_directions(
                 direction = np.zeros(width)
                 direction[start : start + levels] = -1.0
             candidates.append((direction, ((start, level if level < levels else None),)))
+    sets = row_sets(dm)
     if sets.row_cell is not None:
         held = sets.cell_directions
+        # the same joint cells, numbered alike (``mode_score._joint_cells``)
         membership = sets.cell_sets.T.tocsr()
-        cells = sets.cell_sets.shape[0]
-        count, up, down = (
-            np.asarray(
-                membership @ np.bincount(sets.row_cell, weights=values, minlength=cells)
-            ).ravel()
-            for values in (carried, rising, falling)
-        )
-        separated = (count > 0.0) & ((up == 0.0) | (down == 0.0)) & ~sets.bounded
+        count, up, down = (np.asarray(membership @ total).ravel() for total in sums)
+        separated = (count > 0.0) & _on_boundary(up, down, boundaries) & ~sets.bounded
         for index in np.flatnonzero(separated).tolist():
             direction = held[[index]].toarray().ravel()
             if np.any(covered & (direction != 0.0)):
@@ -324,6 +360,7 @@ def separated_directions(
             candidates.append((direction, described))
     pivots: list[int] = []
     taken: list[NDArray] = []
+    found: list[NDArray] = []
     named: list[tuple] = []
     for direction, described in candidates:
         reduced = direction.copy()
@@ -333,13 +370,20 @@ def separated_directions(
                 reduced = reduced - (reduced[pivot] / basis[pivot]) * basis
         size = float(np.max(np.abs(direction)))
         magnitude = np.where(allowed, np.abs(reduced), 0.0)
-        pivot = int(np.argmax(magnitude))
-        if magnitude[pivot] <= width * _UNIT_ROUNDOFF * size:
+        largest = float(np.max(magnitude))
+        if largest <= width * _UNIT_ROUNDOFF * size:
             continue
-        pivots.append(pivot)
+        pivots.append(int(np.argmax(magnitude >= (1.0 - SQRT_EPS) * largest)))
         taken.append(reduced)
+        found.append(direction)
         named.append(described)
-    return np.asarray(pivots, dtype=np.intp), tuple(named)
+    bases = np.column_stack(found) if found else none[2]
+    return np.asarray(pivots, dtype=np.intp), tuple(named), bases
+
+
+def _on_boundary(up: NDArray, down: NDArray, boundaries: Sequence[str]) -> NDArray:
+    """Where no row rises above 0 (``"zero"``) or none falls below 1 (``"one"``)."""
+    return (("zero" in boundaries) & (up == 0.0)) | (("one" in boundaries) & (down == 0.0))
 
 
 def separated_set_labels(

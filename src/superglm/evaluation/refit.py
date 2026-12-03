@@ -15,7 +15,9 @@ effect back through the other terms). The weights are the Fisher information of 
 log mean at the original fit, ``W = w mu^2 / V(mu)``: the metric a log-scale refit projects
 in (``w mu`` for a Poisson model, ``w`` for a Gamma model, ``w mu^(2 - p)`` for a Tweedie
 model). The standard error is that of the weighted regression's slope, which says how far a
-single share describes every row.
+single share describes every row. A model fitted under frequency weights reads each row as
+that many identical rows, so its slope's degrees of freedom count them, as the expanded rows'
+regression does.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.evaluation.forecast import _retained_glm_rows
+from superglm.solvers.dispersion import model_weight_semantics
 
 
 @dataclass(frozen=True, eq=False)
@@ -36,7 +39,8 @@ class RefitUndo:
     ``share`` is minus the weighted slope of the refit's change in log prediction on the
     edit's change (0: the refit left the edit alone; 1: it undid it), ``se`` the slope's
     weighted least-squares standard error, ``weights`` the weight of each row used, and
-    ``n_rows`` the rows read. ``to_json`` carries every field but the weights.
+    ``n_rows`` the rows read, frequency weights counted. ``to_json`` carries every field but
+    the weights.
     """
 
     share: float
@@ -100,7 +104,9 @@ def refit_undo(
     X : DataFrame, optional
         The rows, required when any of the three is a model.
     sample_weight : array-like, optional
-        Prior weights (exposure); rows of weight zero are left out.
+        The rows' weights, read as ``original`` reads them: prior weights (exposure), or under
+        a model fitted with ``weight_semantics="frequency"`` that many identical rows each;
+        predictions given as arrays read prior weights. Rows of weight zero are left out.
     offset : array-like, optional
         A prediction offset shared by the three models.
     power : float, optional
@@ -165,13 +171,15 @@ def refit_undo(
         raise ValueError("the edit changes no prediction on these rows, so nothing was undone")
     slope = float(np.dot(w, delta * response)) / spread
     residual = response - slope * delta
-    rows = int(np.count_nonzero(kept))
+    rows = float(np.count_nonzero(kept))
+    if hasattr(original, "predict") and model_weight_semantics(original) == "frequency":
+        rows = float(np.sum(weight[weighted][kept]))
     se = (
-        float(np.sqrt(np.dot(w, residual * residual) / (rows - 1) / spread))
-        if rows > 1
+        float(np.sqrt(np.dot(w, residual * residual) / (rows - 1.0) / spread))
+        if rows > 1.0
         else float("nan")
     )
-    return RefitUndo(share=-slope, se=se, weights=information, n_rows=rows)
+    return RefitUndo(share=-slope, se=se, weights=information, n_rows=int(round(rows)))
 
 
 __all__ = ["RefitUndo", "refit_undo"]

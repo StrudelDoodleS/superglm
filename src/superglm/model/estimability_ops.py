@@ -523,20 +523,56 @@ def prediction_shares(model, frame, plan, random_effects: str) -> NDArray | None
     return accumulated.shares()
 
 
+def held_direction_rows(model, frame, plan, random_effects: str) -> NDArray | None:
+    """Which predicted rows a held separated set's direction moves, or ``None`` without one.
+
+    A direction ``(d_0, d)`` (``PIRLSResult.held_directions``) moves a row ``[1, x]`` by
+    ``d_0 + x @ d``, one on its set's rows and none on the fit's other rows; the data do not
+    determine a row it moves (``reml_level_hold.held_direction_moves``). One pass forms the
+    design rows of the terms a direction reaches, in blocks.
+    """
+    held = getattr(getattr(model, "_result", None), "held_directions", None)
+    if held is None:
+        return None
+    from superglm.features.categorical import unseen_routing_quiet
+    from superglm.model.base import _term_columns
+
+    n = len(frame)
+    moved = np.repeat(held[:1], n, axis=0)
+    size = np.abs(moved)
+    with unseen_routing_quiet():
+        for term in (*plan["features"], *plan["interactions"]):
+            slopes = held[1:][np.asarray(term["beta_idx"], dtype=np.intp)]
+            if not np.any(slopes) or _population_skipped(term["spec"], random_effects):
+                continue
+            columns = _term_columns(term, frame)
+            block = max(1, _BLOCK_ENTRIES // max(1, slopes.shape[0]))
+            for start in range(0, n, block):
+                rows = slice(start, min(n, start + block))
+                design = _dense_rows(term["spec"].transform(*(column[rows] for column in columns)))
+                moved[rows] += design @ slopes
+                size[rows] += np.abs(design) @ np.abs(slopes)
+    return np.any(np.abs(moved) > PREDICTION_TOLERANCE * size, axis=1)
+
+
 def disclose_non_estimable(model, frame, random_effects: str) -> None:
     """Warn once, naming the predicted rows off the determined space.
 
     Nothing when the fit has no tested direction, inside
-    ``non_estimable_warning_quiet``, or when every row is on the space.
+    ``non_estimable_warning_quiet``, or when every row is on the space.  A
+    row a held separated set's direction moves is off it (``held_direction_rows``).
     """
     if _QUIET.get():
         return
     from superglm.model.base import _prediction_plan
 
-    shares = prediction_shares(model, frame, _prediction_plan(model), random_effects)
-    if shares is None:
+    plan = _prediction_plan(model)
+    shares = prediction_shares(model, frame, plan, random_effects)
+    held = held_direction_rows(model, frame, plan, random_effects)
+    if shares is None and held is None:
         return
-    rows = np.flatnonzero(shares > PREDICTION_TOLERANCE)
+    off = np.zeros(len(frame), dtype=bool) if shares is None else shares > PREDICTION_TOLERANCE
+    rows = np.flatnonzero(off if held is None else off | held)
     if rows.size == 0:
         return
     from superglm._warn import warn_caller

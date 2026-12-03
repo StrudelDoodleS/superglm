@@ -884,3 +884,25 @@ test("state-only recovery publishes a stale summary payload when remote summary 
   assert.match(nodes.summaryFrame.innerHTML, /refresh/i);
   assert.doesNotMatch(nodes.summaryFrame.innerHTML, /old manual summary html/);
 });
+
+test("after Refit offsets the header gains the share of the edit the refit undid, and none without one", () => {
+  const nodes = () => ({
+    ...compactSummaryNodes(),
+    summaryHeader: { hidden: false },
+    summaryModelChips: { innerHTML: "" },
+    summaryTiles: { innerHTML: "" },
+    summaryView: () => ({ query: "", termNames: ["region", "bonus"] })
+  });
+  const payload = bonusSummary();
+  payload.compact.model = { family: "Poisson", link: "Log", method: "MLE", deviance: 445.3, aic: 1125.7, bic: 1177.3, effective_df: 12.93 };
+  const shown = nodes();
+  renderSummary({ ...payload, refit_undo: { share: 0.3812, se: 0.0412, n_rows: 1200 } }, shown);
+  const tiles = [...shown.summaryTiles.innerHTML.matchAll(/<span>([^<]+)<\/span><strong[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(tiles.at(-1), ["Undone by the refit", "38.1% ± 4.1%"]);
+  assert.match(shown.summaryTiles.innerHTML, /data-popover-title="Undone by the refit" data-popover-body="How much of your edit the refit's other terms moved back: 0% leaves the edit alone, 100% undoes it\. Read on the rows the refit used\."/);
+  for (const undo of [null, undefined, { share: null, se: null, n_rows: 10 }]) {
+    const hidden = nodes();
+    renderSummary({ ...payload, refit_undo: undo }, hidden);
+    assert.doesNotMatch(hidden.summaryTiles.innerHTML, /Undone by the refit/);
+  }
+});

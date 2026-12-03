@@ -107,6 +107,13 @@ ALLOWED = (
         )
         for where in ("session.py", "widget.py")
     ),
+    (
+        "metrics.py",
+        r"(^    from superglm\.distributions import Gamma, Gaussian, Poisson, Tweedie$"
+        r"|^    return type\(family\) in \(Poisson, Gamma, Tweedie, Gaussian\)$)",
+        "compare scores a SuperGLM by the Tweedie deviance, which is the family's own only for "
+        "the laws whose variance is exactly mu^p (Jorgensen 1987); no family declares its power",
+    ),
 )
 
 

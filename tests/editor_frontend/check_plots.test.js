@@ -505,8 +505,8 @@ const ticksOf = (scene) => ({
   x: scene.labels.filter((l) => !l.axis && l.anchor === "middle"),
   y: scene.labels.filter((l) => !l.axis && l.anchor === "end"),
 });
-const ZOOMED = { check_qq: [0.55, 0.8], check_pit: [0.3, 0.6], check_ae: [0.35, 0.6], check_calibration: [0.2, 0.7] };
-test("the graphs that zoom are the four with a zoom frame", () => {
+const ZOOMED = { check_qq: [0.55, 0.8], check_pit: [0.3, 0.6], check_ae: [0.35, 0.6], check_calibration: [0.2, 0.7], check_mean: [0.3, 0.7] };
+test("the graphs that zoom are the five with a zoom frame", () => {
   assert.deepEqual([...ZOOMING_GRAPHS].sort(), Object.keys(ZOOMED).sort());
   for (const report of CHECK_REPORTS) assert.equal(checkScene(report, FIXTURE.wrong[report], BOX, { compare: false, highlight: false }).zoom !== null, ZOOMING_GRAPHS.includes(report), report);
 });

@@ -2,6 +2,7 @@
 import {
   EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isAddedGraphKey
 } from "../api/contracts.js";
+import { initialCompareView } from "./compare_view.js";
 import { holdsGraph, initialGraphView } from "./graph_choice.js";
 import { defineMachine } from "./machine.js";
 import { createRiskProfiles } from "./risk.js";
@@ -45,7 +46,8 @@ export function createInitialEditorState(snapshot = null) {
       preview: null,
       selectionAnchor: null,
       selectionSpan: null,
-      ...initialGraphView()
+      ...initialGraphView(),
+      ...initialCompareView()
     },
     request: {
       mutation: { status: "idle", operation: null, error: null },
@@ -243,6 +245,12 @@ function invalidatePriorEvidence(state, revision) {
     changed ||= evidence[panel] !== current;
   }
   for (const key of /** @type {AddedGraphKey[]} */ (Object.keys(graphEvidence))) {
+    // A graph the choice no longer holds was kept only for its request, which this lapses.
+    if (!holdsGraph(state.view.graphChoice, key)) {
+      delete graphEvidence[key];
+      changed = true;
+      continue;
+    }
     const current = /** @type {EvidenceState} */ (graphEvidence[key]);
     graphEvidence[key] = moveEvidence(current, { type: "lapse", revision }, state.remote.snapshot);
     changed ||= graphEvidence[key] !== current;
@@ -545,8 +553,9 @@ export function moveEvidence(evidence, event, snapshot) {
 }
 
 /**
- * Move one panel's evidence, or an added graph's, which is made on its first ask; an added
- * graph the choice no longer holds takes no move (state/graph_choice.js drops its evidence).
+ * Move one panel's evidence, or an added graph's, which is made on its first ask. An added graph
+ * the choice no longer holds is never asked, and its evidence, kept only while its request is
+ * out (state/graph_choice.js), goes once that request ends: its answer never lands.
  * @param {EditorState} state @param {EvidenceKey} panel @param {EvidenceEvent} event
  * @returns {EditorState} `state` itself where the panel does not move
  */
@@ -557,8 +566,12 @@ function movePanel(state, panel, event) {
   if (!isAddedGraphKey(panel)) {
     return { ...state, request: { ...state.request, evidence: { ...state.request.evidence, [panel]: next } } };
   }
-  if (!holdsGraph(state.view.graphChoice, panel)) return state;
-  return { ...state, request: { ...state.request, graphEvidence: { ...state.request.graphEvidence, [panel]: next } } };
+  if (holdsGraph(state.view.graphChoice, panel)) {
+    return { ...state, request: { ...state.request, graphEvidence: { ...state.request.graphEvidence, [panel]: next } } };
+  }
+  if (!(panel in state.request.graphEvidence) || next.status === "updating") return state;
+  const { [panel]: _ended, ...graphEvidence } = state.request.graphEvidence;
+  return { ...state, request: { ...state.request, graphEvidence } };
 }
 
 /**

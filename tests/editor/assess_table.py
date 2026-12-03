@@ -2,8 +2,10 @@
 
 Run ``uv run python -m tests.editor.assess_table`` to print one Markdown row per
 model: the top bar, the Assess list, the overview cards, the check groups and the
-check cards with their value, note and flag, the graphs "+" offers, each report's
-heading, and where Open in new window is offered. It reads whatever page the head
+check cards with their value, note and flag, the graphs "+" offers, the cards of
+the graphs "+" adds with no input (Exceedance reliability at its middle suggested
+threshold, and Edit against fit), each report's heading, and where Open in new
+window is offered. It reads whatever page the head
 serves, so on a page without Assess the Assess columns read "—".
 
 The session builders and the ``open_report`` / ``wait_for_report`` /
@@ -35,6 +37,7 @@ COLUMNS = (
     "check groups",
     "check cards",
     "add",
+    "added",
     "reports",
     "new window",
 )
@@ -134,6 +137,30 @@ def bare_glm_session() -> EditorSession:
     """The Poisson model opened with no data and no ``cv=``."""
     X, counts, _claims = _poisson_rows()
     return EditorSession.from_model(_glm("poisson").fit_reml(X.iloc[:_N_TRAIN], counts[:_N_TRAIN]))
+
+
+def mean_cards_session() -> EditorSession:
+    """A Gamma SuperLSS on 600 rows read on 1,000 validation rows, its Mean's curve in ``x``
+    halved about its mean: the mean cards, Edit against fit included, all have something to
+    draw."""
+    from superglm import GammaLS, SuperLSS, cat, s
+
+    rng = np.random.default_rng(20261203)
+    n = 1600
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(["a", "b", "c"], n)})
+    mean = np.exp(1.0 + 0.5 * np.sin(2.0 * np.pi * X["x"].to_numpy()) + 0.2 * (X["g"] == "b"))
+    y = rng.gamma(4.0, mean / 4.0)
+    family = GammaLS()
+    spec = SuperLSS(family, family.mean(s("x", k=6), cat("g")), family.scale(cat("g")))
+    lss = spec.fit(X.iloc[:600], y[:600], lambdas={"mean:x#wiggle": 1.0})
+    session = EditorSession.from_model(
+        lss,
+        train_data=(X.iloc[:600], y[:600]),
+        validation_data=(X.iloc[600:].reset_index(drop=True), y[600:]),
+    )
+    curve = session.terms["mean:x"].edited_log_effect
+    session.set_values("mean:x", np.arange(curve.size), curve.mean() + 0.5 * (curve - curve.mean()))
+    return session
 
 
 def bundle_session(path: str | Path) -> EditorSession:
@@ -345,6 +372,49 @@ def _read_add(root) -> str:
     return "; ".join(rows)
 
 
+#: The graphs "+" adds with no input of the model's, in the order they are added.
+ADDED_KINDS = ("check_exceedance", "check_compare")
+
+
+def _add_without_inputs(picker, kind: str) -> bool:
+    """Add ``kind`` from the open choice: Exceedance reliability at its middle suggestion, Edit
+    against fit as it is. False when the choice does not offer it or suggests no threshold."""
+    row = picker.locator(f'[data-pick-kind="{kind}"]')
+    if row.count() == 0 or row.get_attribute("aria-disabled") == "true":
+        return False
+    row.click()
+    if kind != "check_exceedance":
+        return True
+    chips = picker.locator(".graph-suggestion")
+    if chips.count() == 0:
+        picker.locator('[data-picker="back"]').click()
+        return False
+    chips.nth(chips.count() // 2).click()
+    picker.locator('[data-picker="add"]').click()
+    return True
+
+
+def _read_added(root) -> str:
+    """The cards of the graphs "+" adds with no input, added and read once they settle, as
+    "**title**: value / note / flagged or calm"; "None" with no "+" or nothing added."""
+    if not _present(root, "#assessOverview"):
+        return MISSING
+    plus = root.locator("#assessCards [data-plus]")
+    if plus.count() == 0:
+        return "None"
+    plus.click()
+    picker = root.locator("#graphPicker")
+    picker.wait_for(state="visible")
+    added = [kind for kind in ADDED_KINDS if _add_without_inputs(picker, kind)]
+    picker.locator('[data-picker="close"]').click()
+    picker.wait_for(state="hidden")
+    cards = _settled_cards(root) or []
+    read = [
+        card for card in cards if (card.get_attribute("data-card") or "").split(":", 1)[0] in added
+    ]
+    return _read_check_cards(read) if read else "None"
+
+
 def _window_button_shown(root) -> bool:
     return root.locator("[data-assess-window]:visible").count() > 0
 
@@ -370,6 +440,7 @@ def read_page(page_or_frame) -> dict[str, str]:
         "check cards": _read_check_cards(shown_cards),
         "add": _read_add(root),
     }
+    read["added"] = _read_added(root)
     has_window_button = _present(root, "[data-assess-window]")
     window_shown = []
     if has_window_button and _present(root, "#assessOverview"):
@@ -473,6 +544,7 @@ def _table(rows: list[tuple[str, dict[str, str] | str]]) -> str:
         "Check groups",
         "Check cards: value / note / flag",
         "Add a graph",
+        "Added cards: value / note / flag",
         "Each report",
         "New window",
     ]

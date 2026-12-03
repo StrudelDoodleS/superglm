@@ -21,6 +21,7 @@ from superglm.editor import checks
 from superglm.editor import widget as widget_module
 from superglm.editor.checks import (
     CHECK_ALPHA,
+    GRAPH_ARGUMENTS,
     MAP_BINS,
     WORM_DISPLAY_POINTS,
     check_body,
@@ -911,7 +912,7 @@ def test_snapshot_lists_input_kinds(calm_session, poisson_glm_session):
         {"name": "x", "kind": "number"},
         {"name": "g", "kind": "levels"},
     ]
-    assert state["checks"][-2:] == ["check_residual_map", "check_worm"]
+    assert state["checks"][-4:] == list(GRAPH_ARGUMENTS)
     assert poisson_glm_session.widget()._state()["check_inputs"] == []
     assert check_input_kinds(calm_session.model, ["scale:g"]) == [{"name": "g", "kind": "levels"}]
 

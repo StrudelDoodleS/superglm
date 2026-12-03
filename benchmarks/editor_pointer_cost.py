@@ -31,7 +31,16 @@ renderer main thread's busy time, over its gestures:
 - hovering across a residual map of the first two inputs, added from "+", 120 moves
   (a page or model that cannot add one reads "—");
 - opening the choice of graphs with "+" and closing it with Escape 20 times, as ms
-  per open or close (a page with no "+" reads "—").
+  per open or close (a page with no "+" reads "—");
+- on a third session, ``mean_cards_session()`` (a SuperLSS with an edit), Mean
+  reliability's staircase at 42 steps and at 2,000 steps, the view's cap: 120 hover
+  moves, then the zoom and pan above. The step count is forced: a route answers the
+  page's ``/report`` for Mean reliability with the session's own body cut into that
+  many steps, each step of the body split evenly, so both trees draw the same staircase
+  (a page with no Mean reliability reads "—");
+- hovering across Edit against fit, added from "+", 120 moves; and switching its Mode
+  between Mean and Quantile 20 times, as ms per switch, one redraw each (a page without
+  it reads "—").
 
 For each CPU rate, the runs go old, new, old again, ``--pairs`` times. The table
 gives the median old and new figures and the old-against-old drift, the median
@@ -82,7 +91,16 @@ SCENARIOS = (
     ("residuals", "Hover across Residuals by input", "ms/move"),
     ("map", "Hover across a residual map", "ms/move"),
     ("choice", 'Open and close the choice of graphs ("+", Escape)', "ms/toggle"),
+    ("mean_42", "Hover across Mean reliability, 42 steps", "ms/move"),
+    ("mean_42_wheel", "Zoom Mean reliability, 42 steps, per wheel step", "ms/step"),
+    ("mean_42_pan", "Pan Mean reliability, 42 steps, per drag move", "ms/move"),
+    ("mean_2000", "Hover across Mean reliability, 2,000 steps", "ms/move"),
+    ("mean_2000_wheel", "Zoom Mean reliability, 2,000 steps, per wheel step", "ms/step"),
+    ("mean_2000_pan", "Pan Mean reliability, 2,000 steps, per drag move", "ms/move"),
+    ("compare", "Hover across Edit against fit", "ms/move"),
+    ("mode", "Switch Edit against fit's Mode (Mean ↔ Quantile)", "ms/redraw"),
 )
+MEAN_STEPS = (42, 2000)
 
 CHECK_PLOTS = ("check_qq", "check_ae")
 # Build the session named on the command line, print the URL and the superglm it imported,
@@ -260,13 +278,14 @@ def measure_check(page, cdp) -> float | None:
     return statistics.mean(costs)
 
 
-def measure_zoom(page, cdp) -> tuple[float | None, float | None]:
-    """ms per wheel step zooming the Q-Q plot in and out, and per move of a drag panning it."""
-    if page.locator(f'[data-assess-entry="{CHECK_PLOTS[0]}"]').count() == 0:
+def measure_zoom(page, cdp, name: str = CHECK_PLOTS[0]) -> tuple[float | None, float | None]:
+    """ms per wheel step zooming check ``name`` (the Q-Q plot) in and out, and per move of a
+    drag panning it."""
+    if page.locator(f'[data-assess-entry="{name}"]').count() == 0:
         return None, None
     if page.locator("#assessView").is_hidden():
         page.locator("#assessTab").click()
-    open_check(page, CHECK_PLOTS[0])
+    open_check(page, name)
     if page.locator("#checkHome").count() == 0:
         return None, None
     x, y = centre(page.locator("#checkFrame svg").first.bounding_box())
@@ -351,6 +370,94 @@ def measure_choice(page, cdp) -> float | None:
         picker.wait_for(state="hidden")
     settle(page)
     return (task_seconds(cdp) - before) * 1000.0 / (2 * SWITCHES)
+
+
+def _split_steps(blocks: dict, steps: int) -> dict:
+    """``blocks`` (a reliability body's steps, one list per field) cut into ``steps`` steps:
+    each step split evenly across its x range, its weight and rows shared out, its other
+    fields kept."""
+    n = len(blocks["x_lo"])
+    parts = [steps // n + (1 if j < steps % n else 0) for j in range(n)]
+    out: dict[str, list] = {key: [] for key in blocks}
+    for j, count in enumerate(parts):
+        lo, hi = blocks["x_lo"][j], blocks["x_hi"][j]
+        for k in range(count):
+            for key, values in blocks.items():
+                if key == "x_lo":
+                    out[key].append(lo + (hi - lo) * k / count)
+                elif key == "x_hi":
+                    out[key].append(lo + (hi - lo) * (k + 1) / count)
+                elif key in ("weight", "rows", "expected") and values[j] is not None:
+                    out[key].append(values[j] / count)
+                else:
+                    out[key].append(values[j])
+    return out
+
+
+def force_mean_steps(page, steps: int) -> None:
+    """Answer the page's ``/report`` for Mean reliability with its own body in ``steps`` steps."""
+
+    def answer(route) -> None:
+        if (route.request.post_data_json or {}).get("report") != "check_mean":
+            route.continue_()
+            return
+        response = route.fetch()
+        payload = response.json()
+        for body in (payload.get("models") or {}).values():
+            blocks = ((body or {}).get("reliability") or {}).get("blocks")
+            if blocks and blocks.get("x_lo"):
+                body["reliability"]["blocks"] = _split_steps(blocks, steps)
+                body["cells"] = steps
+                body["outside"] = sum(bool(v) for v in body["reliability"]["blocks"]["flagged"])
+        route.fulfill(response=response, json=payload)
+
+    page.route("**/report", answer)
+
+
+def measure_mean(page, cdp) -> tuple[float | None, float | None, float | None]:
+    """ms per move over Mean reliability, then per wheel step and per pan move zooming it."""
+    if page.locator('[data-assess-entry="check_mean"]').count() == 0:
+        return None, None, None
+    if page.locator("#assessView").is_hidden():
+        page.locator("#assessTab").click()
+    open_check(page, "check_mean")
+    hover = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    wheel, pan = measure_zoom(page, cdp, "check_mean")
+    return hover, wheel, pan
+
+
+def measure_compare(page, cdp) -> tuple[float | None, float | None]:
+    """ms per move over Edit against fit, added from "+", and per switch of its Mode."""
+    if page.locator("#assessTab").count() == 0:
+        return None, None
+    _open_overview(page)
+    plus = page.locator("#assessCards [data-plus]")
+    if plus.count() == 0:
+        return None, None
+    plus.click()
+    row = page.locator('#graphPicker [data-pick-kind="check_compare"]')
+    if row.count() == 0 or row.get_attribute("aria-disabled") == "true":
+        page.keyboard.press("Escape")
+        return None, None
+    row.click()
+    page.keyboard.press("Escape")
+    open_check(page, "check_compare:")
+    hover = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    modes = page.locator("#checkMeanControls button[data-mode]")
+    if modes.count() < 2:
+        return hover, None
+    settle(page)
+    before = task_seconds(cdp)
+    for step in range(SWITCHES):
+        mode = ("quantile", "mean")[step % 2]
+        page.locator(f'#checkMeanControls button[data-mode="{mode}"]').click()
+        page.locator(
+            f'#checkMeanControls button[data-mode="{mode}"][aria-pressed="true"]'
+        ).wait_for()
+        settle(page)
+    return hover, (task_seconds(cdp) - before) * 1000.0 / SWITCHES
 
 
 def measure_switch(page, cdp) -> tuple[float, int]:
@@ -456,7 +563,17 @@ def run_once(browser, urls: dict[str, str], rate: float) -> dict[str, float | in
         residuals = measure_residuals(page, cdp)
         added_map = measure_map(page, cdp)
         choice = measure_choice(page, cdp)
+    mean = {}
+    for steps in MEAN_STEPS:
+        page = open_check_page(browser, urls["mean"])
+        force_mean_steps(page, steps)
+        with throttled(page, rate) as cdp:
+            hover, wheel, pan = measure_mean(page, cdp)
+            mean |= {f"mean_{steps}": hover, f"mean_{steps}_wheel": wheel, f"mean_{steps}_pan": pan}
+            if steps == MEAN_STEPS[0]:
+                mean["compare"], mean["mode"] = measure_compare(page, cdp)
     return {
+        **mean,
         "drag": drag,
         "legend": legend,
         "cards": cards,
@@ -501,7 +618,7 @@ def table(
         for rate, runs in results.items():
             old, new, again = runs["old"], runs["new"], runs["old again"]
             new_median = _median(new, key)
-            if unit in ("ms/switch", "ms/toggle"):
+            if unit in ("ms/switch", "ms/toggle", "ms/redraw"):
                 within = "n/a, one click"
             elif new_median is None:
                 within = MISSING
@@ -530,7 +647,7 @@ def table(
         f"Old tree {shas['old']}, new tree {shas['new']}, driver head {shas['head']}; "
         f"{pairs} old/new/old runs per CPU rate, {MOVES} moves per hover or drag, "
         f"{SWITCHES} switches, {WHEEL_STEPS} wheel steps and a {PAN_MOVES}-move pan; "
-        f"the check plots on `{check}`. Main-thread `TaskDuration` only, in headless Chromium's "
+        f"the check plots on `{check}`, the mean cards on `mean_cards_session`. Main-thread `TaskDuration` only, in headless Chromium's "
         "software renderer: raster and GPU work are not measured."
         + ("" if drags == 0 else f" The cancelled drags still sent {drags} `/drag` requests."),
     ]
@@ -576,6 +693,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.check_bundle
             else ["pareto_lss_session"]
         ),
+        "mean": ["mean_cards_session"],
     }
     if set(trees) != {"old", "new"}:
         parser.error("give both --tree old=PATH and --tree new=PATH")

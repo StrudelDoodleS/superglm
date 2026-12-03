@@ -8,19 +8,31 @@
 /** @typedef {'validation'|'cv'|'final'|'diagnose'} ReportView a report drawn by renderReport */
 /**
  * A check shown by default, with an evidence panel of its own, drawn by its own view.
- * @typedef {'check_pit'|'check_ae'|'check_residuals'|'check_calibration'|'check_qq'} CheckReport
+ * @typedef {'check_pit'|'check_ae'|'check_mean'|'check_residuals'|'check_calibration'|'check_qq'} CheckReport
  */
-/** @typedef {'check_residual_map'|'check_worm'} InputCheck a check of inputs the analyst picks, added from "+" */
-/** @typedef {CheckReport|InputCheck} GraphKind every check a graph in Assess draws */
 /**
- * An added graph: its kind and its inputs, each URI-encoded and joined by "|" (`graphKey`).
- * @typedef {`${InputCheck}:${string}`} AddedGraphKey
+ * A graph the analyst adds from "+", with its arguments (`GRAPH_ARGUMENTS`): inputs of the model,
+ * a threshold, or the column that splits the gap.
+ * @typedef {'check_residual_map'|'check_worm'|'check_exceedance'|'check_compare'} AddedCheck
+ */
+/** @typedef {'check_residual_map'|'check_worm'} InputCheck an added check whose arguments are the model's inputs */
+/** @typedef {CheckReport|AddedCheck} GraphKind every check a graph in Assess draws */
+/**
+ * An added graph: its kind and its arguments, each URI-encoded and joined by "|" (`graphKey`).
+ * @typedef {`${AddedCheck}:${string}`} AddedGraphKey
+ */
+/**
+ * What an added check reads: `columns`, distinct inputs of the model; `threshold`, one number in
+ * its canonical text (`canonicalThreshold`); or `split`, a column of the rows, or none. `min` and
+ * `max` bound how many; a `single` kind is added once per choice.
+ * @typedef {{kind:'columns'|'threshold'|'split', min:number, max:number, single?:boolean}} GraphArguments
  */
 /** @typedef {CheckReport|AddedGraphKey} GraphKey a graph in Assess: a default check by its name, an added one by its key */
 /** @typedef {ReportView|CheckReport} ReportName every panel asked through /report by its name alone */
 /** @typedef {'metrics'|'summary'|ReportName} EvidencePanel */
 /** @typedef {EvidencePanel|AddedGraphKey} EvidenceKey a panel's evidence or an added graph's */
 /** @typedef {{name:string, kind:"number"|"levels"}} CheckInput an input a check can read, as the snapshot lists it */
+/** @typedef {'count'|'amount'} ResponseKind whether the family's outcome is a count of events or an amount */
 /** @typedef {'expanded'|'grouped'} SummaryLevelDisplay */
 /**
  * @typedef {Object} SummaryPayload
@@ -564,6 +576,71 @@
  * @typedef {{input:string, panels:WormPanel[], q_statistics:QStatisticsRow[], q_band:number|null}} WormStats
  */
 /**
+ * A staircase as the library sends it (`MeanReliability.to_json()`, its notes emptied): per step,
+ * in increasing prediction, its predictions' range, height (`recalibrated`), weight, rows, sum of
+ * w·y and of w·x, whether it holds no event (`zero`), its band and whether it left it; then the
+ * score's parts (`mean_score = mcb - dsc + unc`), the luck line of MCB and its p, R*, the Pearson
+ * dispersion (a count's against its own law, from the editor), the steps outside, the rows and the
+ * redraws. A value with no finite number is null.
+ * @typedef {{blocks:{x_lo:Array<number|null>, x_hi:Array<number|null>, recalibrated:Array<number|null>,
+ *   weight:Array<number|null>, rows:Array<number|null>, actual:Array<number|null>, expected:Array<number|null>,
+ *   zero:boolean[], lower:Array<number|null>|null, upper:Array<number|null>|null, flagged:boolean[]|null},
+ *   band_level:number, band_source:string, score:string, mean_score:number|null, mcb:number|null,
+ *   dsc:number|null, unc:number|null, r_star:number|null, mcb_luck:number|null, mcb_p:number|null,
+ *   unit:string, weight_reading:string, pearson_dispersion:number|null, outside:number|null,
+ *   n_rows:number, n_redraws:number, seed:number}} ReliabilityJSON
+ */
+/**
+ * The weight strip under a staircase: `MEAN_STRIP_BINS` bins of weight by prediction, on the
+ * staircase's axis (`log` when it is logarithmic), `edges` one longer than `weight`.
+ * @typedef {{edges:number[], weight:number[], log:boolean}} WeightStrip
+ */
+/**
+ * Mean reliability's body: the staircase, its strip, the outcome's kind with the thresholds the
+ * picker suggests for Exceedance reliability, the score's name and unit, the band's source and
+ * the editor's own sentences.
+ * @typedef {{reliability:ReliabilityJSON, strip:WeightStrip|null,
+ *   response:{kind:ResponseKind, suggested:number[]}, score_label:string, unit_label:string,
+ *   level_source?:string, n_draws?:number, level_note?:string|null, notes:string[]}} MeanStats
+ */
+/**
+ * Exceedance reliability's body: the staircase of the event "at least `threshold`", read under the
+ * Brier score, `event_label` naming it ("at least 25,000").
+ * @typedef {{reliability:ReliabilityJSON, strip:WeightStrip|null, threshold:number, event_label:string,
+ *   score_label:string, unit_label:string, level_source?:string, n_draws?:number,
+ *   level_note?:string|null, notes:string[]}} ExceedanceStats
+ */
+/**
+ * A Murphy diagram as the library sends it: each model's mean elementary score at each cut-off
+ * (`a` the edit, `b` the fit), `difference = a - b` (below zero the edit scores better there), its
+ * pointwise SE and the sup-t critical value of the band for every cut-off at once.
+ * @typedef {{level:number, n_observations:number, thresholds:Array<number|null>, a:Array<number|null>,
+ *   b:Array<number|null>, difference:Array<number|null>, difference_se:Array<number|null>,
+ *   functional:'mean'|'quantile', sup_t:number|null, unit:string}} MurphyJSON
+ */
+/**
+ * One score of the power sweep: its name, and the edit's difference from the fit under it.
+ * @typedef {{power:number, score:string, mean_diff:number|null, se:number|null, t:number|null,
+ *   defined:boolean, heavy_tail:boolean, note:string|null}} SweepEntry
+ */
+/**
+ * One group of "Split the gap by": its label, rows, weight, and the difference with its SE and t.
+ * @typedef {{label:string, n:number, weight:number|null, mean_diff:number|null, se:number|null,
+ *   t:number|null}} GapSegment
+ */
+/**
+ * Edit against fit's body: the score and the overall difference, edit minus fit (below zero these
+ * rows prefer the edit); the power sweep; the mean diagram; the quantile diagram at each level with
+ * its total and, under a split, its own table of groups, or null with its reason; the split, or
+ * null; and whether the rows are the fitted ones.
+ * @typedef {{fitted_rows:boolean, score:string, score_label:string, unit_label:string,
+ *   overall:{mean_diff:number|null, se:number|null, t:number|null, n:number},
+ *   power_sweep:SweepEntry[]|null, mean:MurphyJSON,
+ *   quantile:{levels:number[], curves:Record<string, MurphyJSON & {total?:{mean_diff:number|null,
+ *     se:number|null, t:number|null, n:number}, segments?:GapSegment[]}>}|null, quantile_reason:string|null,
+ *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[]}} CompareStats
+ */
+/**
  * What Undo and Redo would take next, edits and structural steps alike; null
  * when there is nothing.
  * @typedef {Object} UndoRedo
@@ -604,6 +681,9 @@
  * @property {GraphKind[]} [checks] the checks the model's family supports, those of inputs
  *   included; none for a SuperGLM
  * @property {CheckInput[]} [check_inputs] the inputs a check of inputs can read, in term order
+ * @property {ResponseKind} [response_kind] SuperLSS sessions only: the family's outcome
+ * @property {CheckInput[]} [split_columns] the columns of the default split's rows, by kind, which
+ *   Edit against fit's "Split the gap by" lists
  */
 /**
  * @typedef {Object} StructuralTransitionTiming
@@ -675,6 +755,8 @@
  * @property {import('../state/graph_choice.js').GraphChoice} graphChoice the graphs chosen in
  *   Assess, kept in this browser (state/graph_choice.js)
  * @property {import('../state/graph_choice.js').Picker} picker the choice panel below the cards
+ * @property {import('../state/compare_view.js').CompareView} compareView Edit against fit's mode
+ *   and quantile level in this window (state/compare_view.js)
  * @property {'summary'|'history'|'settings'|'help'} inspectorPane
  * @property {boolean} inspectorOpen
  * @property {{term:string, payload:TermPayload, selection:number[]}|null} preview
@@ -812,15 +894,22 @@ export const REPORT_VIEWS = Object.freeze(
   /** @type {const} */ (["validation", "cv", "final", "diagnose"])
 );
 
-/** The checks shown by default, in the order the overview asks them: cheapest first. */
+/**
+ * The checks shown by default, in the order the overview asks them: cheapest first. Actual over
+ * expected and Mean reliability read no simulated replicates; the first simulated check pays for
+ * the replicates the others share.
+ */
 export const CHECK_REPORTS = Object.freeze(
-  /** @type {const} */ (["check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq"])
+  /** @type {const} */ (["check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"])
 );
 
-/** The checks of inputs, each with how many distinct inputs it reads. */
-export const INPUT_CHECKS = Object.freeze(
-  /** @type {const} */ ({ check_residual_map: 2, check_worm: 1 })
-);
+/** The added checks, each with what it reads (`GraphArguments`). */
+export const GRAPH_ARGUMENTS = Object.freeze(/** @type {Readonly<Record<AddedCheck, Readonly<GraphArguments>>>} */ ({
+  check_residual_map: Object.freeze({ kind: "columns", min: 2, max: 2 }),
+  check_worm: Object.freeze({ kind: "columns", min: 1, max: 1 }),
+  check_exceedance: Object.freeze({ kind: "threshold", min: 1, max: 1 }),
+  check_compare: Object.freeze({ kind: "split", min: 0, max: 1, single: true }),
+}));
 
 /** Every panel asked through /report, each with its own evidence. */
 export const REPORT_NAMES = Object.freeze(
@@ -846,33 +935,61 @@ export function isCheckReport(value) {
   return typeof value === "string" && /** @type {readonly string[]} */ (CHECK_REPORTS).includes(value);
 }
 
-/** @param {unknown} value @returns {value is InputCheck} */
-export function isInputCheck(value) {
-  return typeof value === "string" && Object.hasOwn(INPUT_CHECKS, value);
+/** @param {unknown} value @returns {value is AddedCheck} */
+export function isAddedCheck(value) {
+  return typeof value === "string" && Object.hasOwn(GRAPH_ARGUMENTS, value);
 }
 
 /** @param {unknown} value @returns {value is GraphKind} */
 export function isGraphKind(value) {
-  return isCheckReport(value) || isInputCheck(value);
+  return isCheckReport(value) || isAddedCheck(value);
+}
+
+/**
+ * A threshold's canonical text: the shortest text that reads back as the same number, "0" for
+ * -0, or null for text that is no finite number. Spaces and thousands commas are dropped first.
+ * @param {unknown} value a number, or its text as typed @returns {string|null}
+ */
+export function canonicalThreshold(value) {
+  const text = typeof value === "string" ? value.replace(/[\s,]/g, "") : value;
+  if (text === "" || (typeof text !== "string" && typeof text !== "number")) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? String(number === 0 ? 0 : number) : null;
+}
+
+/**
+ * Whether `args` are arguments a graph of `kind` reads: as many as it takes, each a name given
+ * once, or for a threshold its one canonical number; columns, where `among` is given, each among
+ * it.
+ * @param {AddedCheck} kind @param {readonly unknown[]} args @param {readonly string[]|null} [among]
+ * @returns {args is readonly string[]}
+ */
+export function readsArguments(kind, args, among = null) {
+  const { kind: reads, min, max } = GRAPH_ARGUMENTS[kind];
+  if (args.length < min || args.length > max) return false;
+  if (!args.every((value) => typeof value === "string" && value !== "") || new Set(args).size !== args.length) return false;
+  if (reads === "threshold") return args.every((value) => canonicalThreshold(value) === value);
+  return reads !== "columns" || among === null || args.every((name) => among.includes(/** @type {string} */ (name)));
 }
 
 const KEY_KIND = ":";
 const KEY_INPUTS = "|";
 
 /**
- * A graph's key: a default check's name, or an added graph's kind and inputs, each input
- * URI-encoded so a name holding ":" or "|" keeps its place.
- * @param {GraphKind} kind @param {readonly string[]} inputs
+ * A graph's key: a default check's name, or an added graph's kind and arguments, each
+ * URI-encoded so a name holding ":" or "|" keeps its place; no argument leaves the tail empty.
+ * @param {GraphKind} kind @param {readonly string[]} args
  * @returns {GraphKey}
  */
-export function graphKey(kind, inputs) {
+export function graphKey(kind, args) {
   if (isCheckReport(kind)) return kind;
-  return /** @type {AddedGraphKey} */ (`${kind}${KEY_KIND}${inputs.map(encodeURIComponent).join(KEY_INPUTS)}`);
+  return /** @type {AddedGraphKey} */ (`${kind}${KEY_KIND}${args.map(encodeURIComponent).join(KEY_INPUTS)}`);
 }
 
 /**
- * The graph a key names, or null for a key no graph has: an unknown kind, the wrong number of
- * inputs, an input given twice or empty, or an encoding `graphKey` does not write.
+ * The graph a key names, or null for a key no graph has: an unknown kind, arguments its kind does
+ * not read (`readsArguments`), or an encoding `graphKey` does not write. An empty tail is no
+ * argument.
  * @param {unknown} key
  * @returns {{kind:GraphKind, inputs:string[]}|null}
  */
@@ -881,17 +998,17 @@ export function parseGraphKey(key) {
   if (isCheckReport(key)) return { kind: key, inputs: [] };
   const at = key.indexOf(KEY_KIND);
   const kind = key.slice(0, at);
-  if (at < 0 || !isInputCheck(kind)) return null;
+  if (at < 0 || !isAddedCheck(kind)) return null;
+  const tail = key.slice(at + 1);
   /** @type {string[]} */
   let inputs;
   try {
-    inputs = key.slice(at + 1).split(KEY_INPUTS).map(decodeURIComponent);
+    inputs = tail === "" ? [] : tail.split(KEY_INPUTS).map(decodeURIComponent);
   } catch {
     return null;
   }
-  const distinct = new Set(inputs).size === inputs.length && inputs.every((name) => name !== "");
-  if (inputs.length !== INPUT_CHECKS[kind] || !distinct || graphKey(kind, inputs) !== key) return null;
-  return { kind, inputs };
+  if (!readsArguments(kind, inputs) || graphKey(kind, inputs) !== key) return null;
+  return { kind, inputs: [...inputs] };
 }
 
 /** @param {unknown} value @returns {value is AddedGraphKey} */

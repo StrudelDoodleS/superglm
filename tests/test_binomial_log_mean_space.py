@@ -4575,6 +4575,29 @@ def _random_blocks(rng: np.random.Generator, count: int) -> tuple[list, int]:
     return blocks, int(levels.sum())
 
 
+def test_joint_cells_are_the_row_sort_of_the_codes() -> None:
+    """``_joint_cells`` equals ``np.unique(codes, axis=0, return_inverse=True)``, cells and
+    inverse, on its counting, integer-sort and row-sort routes (radix products up to 2**77).
+    """
+    from superglm.group_matrix import CategoricalGroupMatrix
+    from superglm.solvers import mode_score
+
+    rng = np.random.default_rng(1)
+    for count, top in [(1, 9), (2, 9), (3, 60), (4, 400), (7, 2000)] * 20:
+        rows = int(rng.integers(1, 400))
+        levels = rng.integers(1, top, size=count)
+        blocks = tuple(
+            (0, CategoricalGroupMatrix(rng.integers(0, level + 1, size=rows), int(level)))
+            for level in levels
+        )
+        cells, inverse = mode_score._joint_cells(blocks)
+        expected = np.unique(
+            np.column_stack([m.codes for _, m in blocks]), axis=0, return_inverse=True
+        )
+        np.testing.assert_array_equal(cells, expected[0])
+        np.testing.assert_array_equal(inverse, np.asarray(expected[1]).reshape(-1))
+
+
 def test_two_blocks_joint_sets_are_the_bridges_the_svd_keeps() -> None:
     """On 200 random two-block designs the bridge sets are the cells the incidence's SVD keeps.
 

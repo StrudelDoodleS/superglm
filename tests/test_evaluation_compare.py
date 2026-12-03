@@ -192,6 +192,39 @@ def test_the_sup_t_band_covers_zero_for_equal_models() -> None:
     assert pointwise / 400 < 0.60
 
 
+def test_the_sup_t_value_is_one_whatever_basis_an_eigensolver_returns(monkeypatch) -> None:
+    """A correlation of six identical 2 x 2 blocks has two eigenvalues, each six times, and the
+    identity one, twelve times; any orthonormal basis of an eigenspace is a correct
+    eigendecomposition, and another LAPACK may return another. The sup-t value is the same
+    from each basis to rounding, since its draws go through the principal root, and the
+    identity's is within Monte Carlo error of Sidak's exact ``z_{(1 + 0.95^(1/12)) / 2}``.
+    Mutation check: drawing through ``vectors sqrt(values)`` moves it with the basis, from 2.861
+    to 2.825 on the blocks."""
+    from superglm.evaluation.murphy import sup_t_critical
+
+    m, rho = 6, 0.6
+    low = np.kron(np.eye(m), [[1.0], [-1.0]]) / np.sqrt(2.0)
+    high = np.kron(np.eye(m), [[1.0], [1.0]]) / np.sqrt(2.0)
+    rotation, _ = np.linalg.qr(np.random.default_rng(5).standard_normal((m, m)))
+    cases = (
+        (
+            np.kron(np.eye(m), [[1.0, rho], [rho, 1.0]]),
+            np.repeat([1.0 - rho, 1.0 + rho], m),
+            lambda q: np.hstack([low @ q, high @ q]),
+        ),
+        (np.eye(2 * m), np.ones(2 * m), lambda q: np.kron(np.eye(2), q)),
+    )
+    for correlation, values, basis in cases:
+        found = []
+        for q in (np.eye(m), rotation):
+            eigh = lambda *_, v=values, b=basis(q), **__: (v.copy(), b.copy())  # noqa: E731
+            monkeypatch.setattr(np.linalg, "eigh", eigh)
+            found.append(sup_t_critical(correlation, alpha=0.05, seed=42))
+        assert found[1] == pytest.approx(found[0], rel=64 * U, abs=0)
+    sidak = stats.norm.ppf((1.0 + 0.95 ** (1.0 / (2 * m))) / 2.0)
+    assert found[0] == pytest.approx(sidak, rel=0.02, abs=0)
+
+
 def test_the_mean_murphy_curves_and_power_sweep(two_glms) -> None:
     sm = pytest.importorskip("statsmodels.api")
     full, small, X, e, y = two_glms
@@ -386,6 +419,36 @@ def test_the_share_and_its_standard_error_are_statsmodels_weighted_slope() -> No
     assert result.to_json()["n_rows"] == n
 
 
+def test_a_share_under_frequency_weights_is_the_expanded_rows_share() -> None:
+    """Under frequency weights a row stands for that many identical rows, so the share and its
+    standard error are those of the rows expanded: 100 rows of weight 10 read by a model fitted
+    with ``weight_semantics="frequency"`` give statsmodels' weighted slope on the 1,000 rows
+    they stand for. Mutation check: counting the 100 rows in the slope's degrees of freedom
+    gives 3.2 times its SE (Sol's case on #832)."""
+    sm = pytest.importorskip("statsmodels.api")
+    rng = np.random.default_rng(36)
+    n, repeat = 100, 10
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(list("abc"), n)})
+    y = rng.poisson(np.exp(0.2 + X["x"].to_numpy())) * 1.0
+    weight = np.full(n, float(repeat))
+    model = SuperGLM(
+        family="poisson",
+        weight_semantics="frequency",
+        features={"x": Numeric(), "g": Categorical()},
+    ).fit(X, y, sample_weight=weight)
+    mu = model.predict(X)
+    edited = mu * np.exp(0.3 * X["x"].to_numpy())
+    refit = edited * np.exp(-0.1 * X["x"].to_numpy() + rng.normal(0.0, 0.05, n))
+    result = refit_undo(model, edited, refit, X, sample_weight=weight)
+    rows = np.repeat(np.arange(n), repeat)
+    reference = sm.WLS(
+        np.log(refit / edited)[rows], np.log(edited / mu)[rows], weights=mu[rows]
+    ).fit()
+    assert result.share == pytest.approx(-reference.params[0], rel=1e-12, abs=0)
+    assert result.se == pytest.approx(reference.bse[0], rel=1e-10, abs=0)
+    assert result.n_rows == n * repeat
+
+
 def test_the_share_reads_a_glm_family_and_refuses_an_empty_edit(two_glms) -> None:
     full, _, X, e, _ = two_glms
     mu = full.predict(X)
@@ -430,6 +493,65 @@ def test_pandas_series_of_predictions_are_read_as_predictions(two_glms) -> None:
     from_series = sg.compare(mu, small, X, y, sample_weight=e, which="poisson")
     from_model = sg.compare(full, small, X, y, sample_weight=e, which="poisson")
     assert from_series.overall == from_model.overall
+
+
+def test_zero_weight_rows_leave_the_paired_summary_unchanged() -> None:
+    """Rows of weight zero are not rows: the mean, the HC1 SE, ``n`` and the degrees of freedom
+    equal those of the rows of weight alone, and the weighted HC1 on them (written out, and
+    statsmodels' where it is installed), under prior or frequency masses and with clusters of
+    such rows."""
+    rng = np.random.default_rng(41)
+    d, w = rng.normal(size=60), rng.uniform(0.5, 2.0, 60)
+    junk, zeros = np.array([1e6, -1e6, 3.0]), np.zeros(3)
+    kept = paired_summary(d, PairedUnits(w, np.ones(60)))
+    padded = paired_summary(np.r_[d, junk], PairedUnits(np.r_[w, zeros], np.ones(63)))
+    assert (padded["n"], padded["df"]) == (kept["n"], kept["df"]) == (60, 59)
+    for key in ("mean_diff", "se", "t", "p"):
+        assert padded[key] == pytest.approx(kept[key], rel=1e-12, abs=0)
+    hc1 = np.sqrt(60 / 59 * np.sum(w**2 * (d - np.average(d, weights=w)) ** 2)) / w.sum()
+    assert kept["se"] == pytest.approx(hc1, rel=1e-12)
+    try:
+        import statsmodels.api as sm
+    except ImportError:  # the written-out HC1 above stands in
+        sm = None
+    if sm is not None:
+        reference = sm.WLS(d, np.ones(60), weights=w).fit(cov_type="HC1")
+        assert kept["se"] == pytest.approx(reference.bse[0], rel=1e-9)
+    frequency = paired_summary(np.r_[d, junk], PairedUnits(np.r_[w, zeros], np.r_[w, zeros]))
+    assert frequency["n"] == round(w.sum()) and np.isfinite(frequency["se"])
+    labels = np.r_[np.arange(60) // 3, [100, 101, 102]]
+    clustered = paired_summary(np.r_[d, junk], PairedUnits(np.r_[w, zeros], np.ones(63), labels))
+    alone = paired_summary(d, PairedUnits(w, np.ones(60), labels[:60]))
+    assert clustered["df"] == alone["df"] == 19
+    assert clustered["se"] == pytest.approx(alone["se"], rel=1e-12)
+
+
+def _exchangeable_quantiles(rng, n: int):
+    """Two forecasts of the median, each the true median times its own noise: neither is
+    better at any cut-off in expectation."""
+    median = rng.gamma(2.0, 1.0, n)
+    y = median * rng.exponential(1.0, n) / np.log(2.0)
+    return median * np.exp(rng.normal(0, 0.3, n)), median * np.exp(rng.normal(0, 0.3, n)), y
+
+
+@pytest.mark.slow
+def test_quantile_sup_t_band_covers_zero_for_equal_models() -> None:
+    """The quantile Murphy diagram carries the mean diagram's sup-t band: over 400 books of
+    exchangeable median forecasts it covers zero at every cut-off in at least 93%; the
+    pointwise band at 1.96 SEs in under 60%."""
+    from superglm.evaluation.murphy import murphy_diagram
+
+    rng = np.random.default_rng(20261205)
+    grid = np.geomspace(0.3, 6.0, 40)
+    simultaneous = pointwise = 0
+    for _ in range(400):
+        a, b, y = _exchangeable_quantiles(rng, 2000)
+        murphy = murphy_diagram(a, b, y, level=0.5, thresholds=grid)
+        reach = np.abs(murphy.difference)
+        simultaneous += np.all(reach <= murphy.sup_t * murphy.difference_se)
+        pointwise += np.all(reach <= 1.96 * murphy.difference_se)
+    assert simultaneous / 400 >= 0.93
+    assert pointwise / 400 < 0.60
 
 
 def test_paired_summary_of_one_row_has_no_standard_error() -> None:
@@ -511,6 +633,136 @@ def test_clusters_reach_the_quantile_murphy_standard_error(monkeypatch) -> None:
     np.testing.assert_allclose(
         blocked.murphy.difference_se, result.murphy.difference_se, rtol=1e-12, atol=0
     )
+
+
+def _gamma_n(n: int) -> float:
+    return n * U / (1.0 - n * U)
+
+
+@pytest.mark.pins_behaviour
+def test_counted_quantile_murphy_is_its_definition(monkeypatch) -> None:
+    """Pins the counted quantile Murphy diagram to its definition: the elementary scores formed
+    as a rows-by-cut-offs matrix, their mass-weighted means, and the covariance of their
+    differences about the mean that the sup-t band reads. Unsorted cut-offs hold a tie, both
+    infinities, an outcome and a forecast; rows carry frequency masses of 1 to 3.
+
+    Each figure is a sum of ``n`` row terms, which the definition and the count take in other
+    orders: both are within ``gamma_{n + 4}`` of the terms' magnitudes, so they agree within
+    twice that (eight times for the covariance, whose count subtracts three such sums)."""
+    from superglm.evaluation import murphy
+
+    rng = np.random.default_rng(268)
+    n, level = 53, 0.3
+    y = rng.gamma(2.0, 1.0, n)
+    a = y + rng.normal(scale=0.5, size=n)
+    b = 0.8 * y + 0.3
+    mass = rng.integers(1, 4, n).astype(float)
+    grid = np.concatenate((rng.uniform(-0.5, 5.0, 9), [2.0, 2.0, np.inf, -np.inf, y[3], a[5]]))
+    seen = []
+    monkeypatch.setattr(
+        murphy, "sup_t_critical", lambda covariance, **_: seen.append(covariance) or 2.0
+    )
+    counted = murphy._murphy_diagram(a, b, y, level=level, thresholds=grid, aggregation_mass=mass)
+
+    def scores(x):
+        below_y, below_x = y[:, None] <= grid, x[:, None] <= grid
+        return np.where(below_y != below_x, np.where(below_y, 1.0 - level, level), 0.0)
+
+    count = int(mass.sum())
+    s_a, s_b = scores(a), scores(b)
+    gap = s_a - s_b
+    difference = mass @ gap / count
+    centred = gap - difference
+    covariance = (centred * mass[:, None]).T @ centred / (count * (count - 1))
+    size = mass @ (s_a + s_b) / count
+    for name, reference in (("a", mass @ s_a / count), ("b", mass @ s_b / count)):
+        assert np.all(np.abs(getattr(counted, name) - reference) <= 2 * _gamma_n(n + 4) * size)
+    assert np.all(np.abs(counted.difference - difference) <= 2 * _gamma_n(n + 4) * size)
+    np.testing.assert_allclose(
+        counted.difference_se, np.sqrt(np.diag(covariance)), rtol=2 * _gamma_n(n + 4), atol=0
+    )
+    spread = np.abs(gap) + np.abs(difference)
+    bound = 8 * _gamma_n(n + 4) * (spread * mass[:, None]).T @ spread / (count * (count - 1))
+    assert np.all(np.abs(seen[0] - covariance) <= bound)
+    assert counted.sup_t == 2.0 and counted.n_observations == count
+
+
+def test_quantile_murphy_never_forms_a_rows_by_cut_offs_matrix(monkeypatch) -> None:
+    """The quantile Murphy diagram of 20,000 rows over 101 cut-offs allocates well under one
+    rows-by-cut-offs matrix of doubles (16 MB): its sums are counted on intervals of the
+    sorted cut-offs and on rectangles of pairs of them. The sup-t draws, which grow with the
+    cut-offs and not the rows, are left out."""
+    import tracemalloc
+
+    from superglm.evaluation import murphy
+
+    monkeypatch.setattr(murphy, "sup_t_critical", lambda covariance, **_: 2.0)
+    rng = np.random.default_rng(5)
+    n = 20_000
+    y = rng.gamma(2.0, 1.0, n)
+    a, b = y * rng.uniform(0.5, 1.5, n), y * rng.uniform(0.5, 1.5, n)
+    grid = np.linspace(0.1, 6.0, 101)
+    tracemalloc.start()
+    try:
+        murphy._murphy_diagram(a, b, y, level=0.9, thresholds=grid, aggregation_mass=None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 101 * n * 8 / 4
+
+
+def test_mean_murphy_forms_each_row_block_once(monkeypatch) -> None:
+    """The mean diagram's elementary scores are the costly part, so each row block is formed
+    once: its sandwich is taken about the block's own centre and merged, and the curves and
+    covariance equal those read in one block."""
+
+    class Reads(np.ndarray):
+        taken = 0
+
+        def __getitem__(self, key):
+            if isinstance(key, np.ndarray):
+                Reads.taken += 1
+            return np.asarray(super().__getitem__(key))
+
+    rng = np.random.default_rng(33)
+    a, b, y = _exchangeable(rng, 300)
+    w = rng.uniform(0.2, 1.0, 300)
+    grid = np.geomspace(0.05, 0.5, 9)
+    units = PairedUnits(w, np.ones(300))
+    whole = sg.evaluation.murphy.mean_murphy_diagram(a, b, y, units, thresholds=grid, unit="")
+    monkeypatch.setattr(moments, "_BLOCK_CELLS", 9 * 13)
+    blocks = len(units._bounds(9)) - 1
+    blocked = sg.evaluation.murphy.mean_murphy_diagram(
+        a, b, y.view(Reads), units, thresholds=grid, unit=""
+    )
+    assert blocks == 24 and Reads.taken == blocks
+    np.testing.assert_allclose(blocked.difference, whole.difference, rtol=1e-12)
+    np.testing.assert_allclose(blocked.difference_se, whole.difference_se, rtol=1e-12)
+    assert blocked.sup_t == pytest.approx(whole.sup_t, rel=1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_mean_murphy_cluster_errors_are_cv1_in_one_pass(monkeypatch) -> None:
+    """Pins the mean diagram's cluster standard errors, now merged from blocks in one pass, to
+    CV1 written out here over 70 policies in blocks of a few clusters each: ``G / (G - 1)``
+    times ``sum_g S_g^2 / (sum w)^2``, with ``S_g = sum_{i in g} w_i (d_i - D)``."""
+    rng = np.random.default_rng(34)
+    a, b, y = _exchangeable(rng, 300)
+    w = rng.uniform(0.2, 1.0, 300)
+    policy = rng.integers(0, 70, 300)
+    grid = np.geomspace(0.05, 0.5, 9)
+    monkeypatch.setattr(moments, "_BLOCK_CELLS", 9 * 13)
+    units = PairedUnits(w, np.ones(300), policy)
+    got = sg.evaluation.murphy.mean_murphy_diagram(a, b, y, units, thresholds=grid, unit="")
+    d = elementary_mean_scores(a, y, grid) - elementary_mean_scores(b, y, grid)
+    mean = w @ d / w.sum()
+    codes = np.unique(policy, return_inverse=True)[1]
+    sums = np.zeros((codes.max() + 1, len(grid)))
+    np.add.at(sums, codes, w[:, None] * (d - mean))
+    groups = len(sums)
+    reference = np.sqrt(groups / (groups - 1) * np.sum(sums**2, axis=0)) / w.sum()
+    assert len(units._bounds(9)) > 3
+    np.testing.assert_allclose(got.difference_se, reference, rtol=1e-12)
 
 
 def test_a_paired_gain_survives_a_large_common_loss() -> None:

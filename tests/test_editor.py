@@ -5322,11 +5322,14 @@ def test_http_evidence_failure_echoes_revision_and_sequence(editor_model, monkey
         widget.close()
 
 
+@pytest.mark.pins_behaviour
 def test_live_metrics_and_report_share_validation_scalars(
     editor_model,
     editor_frame,
     monkeypatch,
 ):
+    """Pins one scoring per model on the validation rows for the live metrics and the report
+    together, now that Validation asks ``compute_dataset_metrics`` for its per-row scores too."""
     import superglm.editor.metrics as metrics_module
     import superglm.editor.reports as reports_module
 
@@ -5342,9 +5345,9 @@ def test_live_metrics_and_report_share_validation_scalars(
     calls: list[tuple[int, str]] = []
     original = metrics_module.compute_dataset_metrics
 
-    def counted(model, dataset):
+    def counted(model, dataset, **kwargs):
         calls.append((id(model.result), dataset.name))
-        return original(model, dataset)
+        return original(model, dataset, **kwargs)
 
     monkeypatch.setattr(metrics_module, "compute_dataset_metrics", counted)
     monkeypatch.setattr(reports_module, "compute_dataset_metrics", counted)
