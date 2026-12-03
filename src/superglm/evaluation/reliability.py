@@ -233,22 +233,24 @@ def directional_envelope(
 
     Myllymaki et al. (2017), eqs. 18 and 22: each point is scaled by its replicates' 2.5% and
     97.5% quantiles about their median; a replicate's statistic is its largest scaled
-    deviation; the scale ``u`` is Barnard's rank of the statistics. A point whose replicates
-    never move has a band of its median alone.
+    deviation; the scale ``u`` is Barnard's rank of the statistics. Discrete replicates can sit
+    on their median at a quantile while a few still move past it; there a direction's width is
+    the largest such move, so every statistic is finite and a replicate lies outside the band
+    exactly when its statistic exceeds ``u`` (their intrinsic graphical interpretation). A
+    point whose replicates never move in a direction has the median as that edge.
     """
     from superglm.stats.bands import monte_carlo_level
 
     lo_q, median, hi_q = np.quantile(sims, _ENVELOPE_QUANTILES, axis=0)
-    below, above = median - lo_q, hi_q - median
+    excess = sims - median
+    below = np.where(lo_q < median, median - lo_q, np.max(-excess, axis=0, initial=0.0))
+    above = np.where(hi_q > median, hi_q - median, np.max(excess, axis=0, initial=0.0))
     with np.errstate(divide="ignore", invalid="ignore"):
-        rise = np.where(above > 0.0, (sims - median) / above, np.where(sims > median, np.inf, 0.0))
-        fall = np.where(below > 0.0, (median - sims) / below, np.where(sims < median, np.inf, 0.0))
+        rise = np.where(above > 0.0, excess / above, 0.0)
+        fall = np.where(below > 0.0, -excess / below, 0.0)
     statistic = np.max(np.maximum(rise, fall), axis=1)
     scale = monte_carlo_level(statistic, alpha=alpha, larger_is_extreme=True)
-    with np.errstate(invalid="ignore", over="ignore"):
-        lower = np.where(below > 0.0, median - scale * below, median)
-        upper = np.where(above > 0.0, median + scale * above, median)
-    return lower, upper, float(scale)
+    return median - scale * below, median + scale * above, float(scale)
 
 
 class _Steps:
@@ -274,16 +276,18 @@ def _redraw_statistics(
     redraws: Callable[[], NDArray[np.float64]],
     count: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Each redraw's staircase at the steps, and its MCB.
+    """Each redraw's staircase at the steps, and its MCB, from group totals ``T = sum w y``.
 
-    Within a step of the redraw's own staircase the recalibrated value is the step's weighted
-    mean outcome, so ``sum w phi'(rc)(y - rc)`` vanishes and the MCB of a Bregman score needs
-    only group totals: ``MCB = [sum_steps W phi(rc) - sum_groups (W phi(x) + phi'(x)(T - W x))]
-    / sum W`` with ``T`` each group's ``sum w y``. No per-row logarithm is formed.
+    Per row ``L(x, y) - L(rc, y) = phi(rc) - phi(x) - phi'(x)(y - x) + phi'(rc)(y - rc)``, so
+    ``MCB sum W = sum_steps [W phi(rc) + phi'(rc) R] - sum_groups [W phi(x) + phi'(x)(T - W x)]``
+    with ``R`` a step's ``sum (T - W rc)``: zero for an exact step mean, kept because ``rc``
+    is rounded. The generator is centred at the weighted mean prediction ``c``,
+    ``phi_c(t) = L(c, t)`` and ``phi_c'(t) = phi'(t) - phi'(c)``, so a common location never
+    enters the sums; ``phi_c`` is formed per step, not per row.
     """
-    generator_total = float(np.dot(pooled.group_weight, score.generator(x_groups)))
-    slope = score.slope(x_groups)
-    anchor = float(np.dot(slope, pooled.group_weight * x_groups))
+    centre = float(np.dot(pooled.group_weight, x_groups)) / total_weight
+    generator_total = float(np.dot(pooled.group_weight, score.loss(centre, x_groups)))
+    slope = score.slope_gap(centre, x_groups)
     sims = np.empty((count, len(steps.starts)), dtype=np.float64)
     null_mcb = np.empty(count, dtype=np.float64)
     for index in range(count):
@@ -291,9 +295,18 @@ def _redraw_statistics(
         totals = pooled.group_totals(outcome)
         fit = pooled.fit_totals(totals)
         sims[index] = fit.groups[steps.representative]
-        recalibrated = float(np.dot(fit.block_weight, score.generator(fit.block_values)))
+        heights = fit.block_values
+        unexplained = np.add.reduceat(totals - pooled.group_weight * fit.groups, fit.block_starts)
+        with np.errstate(invalid="ignore"):
+            # a step of height 0 has phi_c' = -inf there and nothing unexplained
+            rounding = np.where(
+                unexplained == 0.0, 0.0, score.slope_gap(centre, heights) * unexplained
+            )
+        recalibrated = float(np.dot(fit.block_weight, score.loss(centre, heights)))
+        recalibrated += float(np.sum(rounding))
+        residual = totals - pooled.group_weight * x_groups
         null_mcb[index] = (
-            recalibrated - generator_total - float(np.dot(slope, totals)) + anchor
+            recalibrated - generator_total - float(np.dot(slope, residual))
         ) / total_weight
     return sims, null_mcb
 
@@ -487,6 +500,8 @@ def _reliability(
             pooled, steps, pooled.levels, float(np.sum(weight)), score, lambda: draw(rng), count
         )
         source = "model_law" if forecast.kind != "mean" else "supplied"
+    elif forecast.sampler_note is not None:
+        notes.append(f"the staircase has no band and MCB no luck line: {forecast.sampler_note}")
     else:
         notes.append(
             "no law to redraw outcomes from, so the staircase has no band and MCB no luck line; "

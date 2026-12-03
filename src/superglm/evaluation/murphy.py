@@ -150,8 +150,10 @@ def _murphy_diagram(
     level: float,
     thresholds: NDArray,
     aggregation_mass: NDArray[np.float64] | None,
+    clusters: NDArray | None = None,
 ) -> MurphyPayload:
-    """Build Murphy curves, treating aggregation mass as literal replication."""
+    """Build Murphy curves, treating aggregation mass as literal replication; with
+    ``clusters`` (one label per row) the standard errors are cluster-robust CV1."""
     alpha = float(level)
     if not 0.0 < alpha < 1.0:
         raise ValueError("level must be a quantile level strictly inside (0, 1)")
@@ -183,6 +185,10 @@ def _murphy_diagram(
         raise ValueError("the Murphy diagram needs at least one threshold")
     if np.any(np.isnan(grid)):
         raise ValueError("thresholds must not contain NaN")
+    if clusters is not None:
+        return _clustered_quantile_murphy(
+            forecasts, response, grid, alpha, PairedUnits(mass, mass, clusters)
+        )
 
     curves = [np.empty(len(grid), dtype=np.float64) for _ in range(2)]
     difference = np.empty(len(grid), dtype=np.float64)
@@ -213,6 +219,37 @@ def _murphy_diagram(
         difference=difference,
         difference_se=difference_se,
         n_observations=count,
+    )
+
+
+def _clustered_quantile_murphy(
+    forecasts: list[NDArray[np.float64]],
+    response: NDArray[np.float64],
+    grid: NDArray[np.float64],
+    level: float,
+    units: PairedUnits,
+) -> MurphyPayload:
+    """The quantile Murphy curves with CV1 standard errors over ``units``' clusters, read in
+    row blocks that never split a cluster, as the mean diagram's are."""
+
+    def block(rows: NDArray[np.intp]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        below_response = response[rows][None, :] <= grid[:, None]
+        a_scores, b_scores = (
+            _elementary_quantile_scores(forecast[rows], below_response, grid, level).T
+            for forecast in forecasts
+        )
+        return a_scores - b_scores, np.concatenate((a_scores, b_scores), axis=1)
+
+    moments = units.moments(block, len(grid))
+    assert moments.extra is not None
+    return MurphyPayload(
+        level=level,
+        thresholds=grid,
+        a=moments.extra[: len(grid)],
+        b=moments.extra[len(grid) :],
+        difference=moments.mean,
+        difference_se=np.sqrt(np.clip(np.diag(moments.covariance), 0.0, None)),
+        n_observations=moments.n_rows,
     )
 
 

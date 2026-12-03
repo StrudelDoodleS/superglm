@@ -2004,9 +2004,11 @@ class SuperLSS:
         into segments, and ``murphy_quantile`` adds the Murphy diagram of Ehm,
         Gneiting, Jordan and Krüger (2016), which shows at which thresholds one
         candidate's advantage actually comes from; ``murphy="mean"`` adds the mean
-        Murphy diagram of the two predicted means with its sup-t band instead.
+        Murphy diagram of the two predicted means with its sup-t band instead
+        (``alpha`` and ``seed`` set the band's level and draws).
         ``clusters`` (a column or labels, such as a policy key over repeated years)
-        makes the standard errors cluster-robust on ``G - 1`` degrees of freedom.
+        makes every standard error cluster-robust on ``G - 1`` degrees of freedom,
+        the Murphy diagram's included.
         ``sample_weight`` follows
         the candidates' declared likelihood-weight semantics; incompatible
         non-unit semantics are refused.  A negative mean difference favours

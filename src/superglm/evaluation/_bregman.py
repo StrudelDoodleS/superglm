@@ -107,6 +107,41 @@ class BregmanScore:
             return -2.0 / theta
         return 2.0 * np.power(theta, 1.0 - p) / (1.0 - p)
 
+    def slope_gap(self, a: NDArray, b: NDArray) -> NDArray[np.float64]:
+        """``phi_p'(b) - phi_p'(a)``, formed from ``b - a`` so no common term cancels.
+
+        With ``t = (b - a) / a`` it is ``2 a t`` (squared error), ``2 log1p(t)`` (Poisson),
+        ``2 t / b`` (Gamma) and ``2 a^(1 - p) expm1((1 - p) log1p(t)) / (1 - p)`` otherwise.
+        """
+        a = np.asarray(a, dtype=np.float64)
+        b = np.asarray(b, dtype=np.float64)
+        p = self.power
+        if p == _SQUARED:
+            return 2.0 * (b - a)
+        with np.errstate(divide="ignore"):
+            log_ratio = np.log1p((b - a) / a)
+        if p == _POISSON:
+            return 2.0 * log_ratio
+        if p == _GAMMA:
+            return 2.0 * ((b - a) / a) / b
+        return 2.0 * np.power(a, 1.0 - p) * np.expm1((1.0 - p) * log_ratio) / (1.0 - p)
+
+    def difference(self, a: NDArray, b: NDArray, y: NDArray) -> NDArray[np.float64]:
+        """Per-row ``L_p(a, y) - L_p(b, y)`` without subtracting two large losses.
+
+        The three-point identity of a Bregman score gives
+        ``L(a, y) - L(b, y) = L(a, b) + (phi'(b) - phi'(a)) (y - b)``: ``a``'s loss at the
+        outcome ``b``, plus the slope gap times ``y - b``. Every ingredient is a difference,
+        so a common location in ``a``, ``b`` and ``y`` never enters. Where ``y = b`` the
+        second term is 0, its value even where ``phi'(b)`` is infinite (``b = 0``).
+        """
+        a = np.asarray(a, dtype=np.float64)
+        b = np.asarray(b, dtype=np.float64)
+        residual = np.asarray(y, dtype=np.float64) - b
+        with np.errstate(invalid="ignore"):
+            moved = np.where(residual == 0.0, 0.0, self.slope_gap(a, b) * residual)
+        return self.loss(a, b) + moved
+
     def curvature(self, theta: NDArray) -> NDArray[np.float64]:
         """``phi_p''(theta) = 2 theta^(-p)``, the elementary scores' mixing weight."""
         return 2.0 * np.power(np.asarray(theta, dtype=np.float64), -self.power)

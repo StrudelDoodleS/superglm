@@ -99,8 +99,8 @@ def refit_undo(
     Raises
     ------
     ValueError
-        When the edit changes no prediction, so there is no share to read, or a prediction is
-        not positive and finite.
+        When the edit changes no prediction, so there is no share to read, or a prediction on
+        a row of positive weight is not positive and finite.
 
     Examples
     --------
@@ -118,22 +118,25 @@ def refit_undo(
     n = len(base)
     if changed.shape != (n,) or moved.shape != (n,):
         raise ValueError("the three models must predict the same rows")
-    for name, values in (("original", base), ("edited", changed), ("refit", moved)):
-        if not np.all(np.isfinite(values) & (values > 0.0)):
-            raise ValueError(
-                f"the {name} model's predictions must be positive and finite: a share is read on "
-                "the log scale"
-            )
     weight = np.ones(n) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
     if weight.shape != (n,) or not np.all(np.isfinite(weight) & (weight >= 0.0)):
         raise ValueError("sample_weight must give one finite nonnegative weight per row")
+    # A row of weight zero carries no mass, so its predictions are never read.
+    weighted = np.flatnonzero(weight > 0.0)
+    for name, values in (("original", base), ("edited", changed), ("refit", moved)):
+        if not np.all(np.isfinite(values[weighted]) & (values[weighted] > 0.0)):
+            raise ValueError(
+                f"the {name} model's predictions must be positive and finite on every row of "
+                "positive weight: a share is read on the log scale"
+            )
     if power is not None:
-        variance = np.power(base, float(power))
+        variance = np.power(base[weighted], float(power))
     elif not hasattr(original, "predict"):
         raise ValueError("pass power=, the variance power of V(mu) = mu^p, with predicted means")
     else:
-        variance = np.asarray(original._distribution.variance(base), dtype=np.float64)
-    information = weight * base * base / variance
+        variance = np.asarray(original._distribution.variance(base[weighted]), dtype=np.float64)
+    information = np.zeros(n)
+    information[weighted] = weight[weighted] * base[weighted] ** 2 / variance
     kept = information > 0.0
     delta = np.log(changed[kept]) - np.log(base[kept])
     response = np.log(moved[kept]) - np.log(changed[kept])

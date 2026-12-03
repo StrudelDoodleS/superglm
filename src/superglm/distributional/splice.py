@@ -155,6 +155,36 @@ def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDA
         return np.minimum(np.exp(np.log(q) + log_survival + log_area), w)
 
 
+def _law_quantile(u: float, p: NDArray, law: tuple) -> NDArray:
+    """Each row's ``p``-quantile of predicted components ``law``, ``p`` inside (0, 1)."""
+    family, _, body, tail, q, cut, valid = law
+    out = np.full(len(q), np.nan)
+    out[valid & (p == cut)] = u
+    below = valid & (p < cut)
+    if np.any(below):
+        probability, mass = p[below], cut[below]
+        relative = probability / mass
+        log_relative = np.log(relative)
+        near = relative > 0.5
+        log_relative[near] = np.log1p((probability[near] - mass[near]) / mass[near])
+        params = body[below]
+        log_p = log_relative + _log_window(family, 0.0, u, params)
+        out[below] = family.quantile_from_log_probability(log_p, params, u)
+    above = valid & (p > cut)
+    scale, shape = tail[above].T
+    remaining = 1.0 - p[above]
+    q_above = q[above]
+    distance = -np.log(remaining / q_above)
+    near = remaining > 0.5 * q_above
+    # For q >= 1/2 the cutoff is exact, so subtract from p before it
+    # disappears in 1-p. For smaller q, use the exact complement of p.
+    delta = np.where(q_above >= 0.5, p[above] - cut[above], q_above - remaining)
+    distance[near] = -np.log1p(-delta[near] / q_above[near])
+    with np.errstate(over="ignore"):
+        out[above] = u + scale * (distance * special.exprel(shape * distance))
+    return out
+
+
 def _window_probability(u: float, y: NDArray, survival: bool, law: tuple) -> NDArray:
     """``P(Y > y)`` or ``P(Y <= y)`` per row of predicted components ``law``."""
     family, tail_family, body, tail, q, mass, valid = law
@@ -1170,33 +1200,7 @@ class Splice:
         p = _row_values(X, p, "p")
         if np.any(~((p > 0.0) & (p < 1.0))):
             raise ValueError("quantile probabilities must lie strictly inside (0, 1)")
-        family, _, body, tail, q, cut, valid = self._law(X, offsets)
-        u = self.threshold
-        out = np.full(len(q), np.nan)
-        out[valid & (p == cut)] = u
-        below = valid & (p < cut)
-        if np.any(below):
-            probability, mass = p[below], cut[below]
-            relative = probability / mass
-            log_relative = np.log(relative)
-            near = relative > 0.5
-            log_relative[near] = np.log1p((probability[near] - mass[near]) / mass[near])
-            params = body[below]
-            log_p = log_relative + _log_window(family, 0.0, u, params)
-            out[below] = family.quantile_from_log_probability(log_p, params, u)
-        above = valid & (p > cut)
-        scale, shape = tail[above].T
-        remaining = 1.0 - p[above]
-        q_above = q[above]
-        distance = -np.log(remaining / q_above)
-        near = remaining > 0.5 * q_above
-        # For q >= 1/2 the cutoff is exact, so subtract from p before it
-        # disappears in 1-p. For smaller q, use the exact complement of p.
-        delta = np.where(q_above >= 0.5, p[above] - cut[above], q_above - remaining)
-        distance[near] = -np.log1p(-delta[near] / q_above[near])
-        with np.errstate(over="ignore"):
-            out[above] = u + scale * (distance * special.exprel(shape * distance))
-        return out
+        return _law_quantile(self.threshold, p, self._law(X, offsets))
 
     def predict(self, X: FrameLike, *, offsets: Mapping[str, ArrayLike] | None = None) -> NDArray:
         """Return each row's mean severity on the original scale."""

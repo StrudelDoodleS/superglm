@@ -267,6 +267,8 @@ def compare_models(
     n_nodes: int = 64,
     clusters: str | Sequence[Any] | NDArray | None = None,
     murphy: Literal["mean"] | None = None,
+    alpha: float = 0.05,
+    seed: int = 42,
 ) -> Comparison:
     """Compare two fits on the same rows by their per-row score differences.
 
@@ -281,7 +283,8 @@ def compare_models(
     diagram of the two predicted means instead, per unit of sample weight, with
     its sup-t band. ``clusters`` (a column of ``X`` or labels, such as a policy
     key over repeated years) makes every standard error cluster-robust, read on
-    ``G - 1`` degrees of freedom.
+    ``G - 1`` degrees of freedom, the Murphy diagram's included. ``alpha`` and ``seed``
+    set the mean diagram's sup-t band: one minus its level, and its Gaussian draws.
     """
     if which not in ("log", "crps"):
         raise ValueError(f"unknown score {which!r}; compare_models scores 'log' or 'crps'")
@@ -392,7 +395,13 @@ def compare_models(
     diagram = None
     if murphy == "mean":
         diagram = _mean_murphy(
-            (a_fitted, b_fitted), rows, aggregation_mass, cluster_labels, thresholds
+            (a_fitted, b_fitted),
+            rows,
+            aggregation_mass,
+            cluster_labels,
+            thresholds,
+            alpha=float(alpha),
+            seed=int(seed),
         )
     if murphy_quantile is not None:
         level = float(murphy_quantile)
@@ -416,6 +425,7 @@ def compare_models(
             level=level,
             thresholds=grid,
             aggregation_mass=aggregation_mass,
+            clusters=cluster_labels,
         )
 
     cluster_record = None
@@ -467,6 +477,9 @@ def _mean_murphy(
     aggregation_mass: NDArray[np.float64],
     cluster_labels: NDArray | None,
     thresholds: NDArray | None,
+    *,
+    alpha: float,
+    seed: int,
 ) -> MurphyPayload:
     """The mean Murphy diagram of two distributional fits' predicted means, per unit of
     sample weight: a prior weight is the exposure, a frequency weight a count of rows."""
@@ -511,6 +524,8 @@ def _mean_murphy(
         PairedUnits(weight, aggregation_mass, cluster_labels),
         thresholds=np.asarray(grid, dtype=np.float64),
         unit=unit,
+        alpha=alpha,
+        seed=seed,
     )
 
 

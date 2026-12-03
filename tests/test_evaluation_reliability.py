@@ -15,9 +15,19 @@ from scipy import stats
 from scipy.optimize import isotonic_regression
 
 import superglm as sg
-from superglm import Categorical, GammaLS, GeneralizedParetoLSS, Splice, SuperGLM, SuperLSS, cat
+from superglm import (
+    Categorical,
+    GammaLS,
+    GeneralizedParetoLSS,
+    Splice,
+    SuperGLM,
+    SuperLSS,
+    TwoPieceNormalLSS,
+    cat,
+)
 from superglm.distributional.checks.calibration import reliability_curve
 from superglm.evaluation import Forecast
+from superglm.evaluation.reliability import directional_envelope
 
 U = 2.0**-53
 
@@ -369,3 +379,144 @@ def test_the_exceedance_curve_carries_its_brier_parts_worked_by_hand() -> None:
     assert curve.unc == pytest.approx(brier_mg, rel=4 * U, abs=0)
     assert abs(curve.brier - (curve.mcb - curve.dsc + curve.unc)) <= 1e-15
     assert curve.to_json()["mcb"] == curve.mcb
+
+
+# --------------------------------------------------------------------------- #
+# Discrete redraws, a common location, a saved splice, a law with no sampler
+# --------------------------------------------------------------------------- #
+
+
+def test_redraws_that_rarely_leave_their_median_stay_inside_the_band() -> None:
+    """Fifty points stepping by 2; each redraw moves a point up by one 1% of the time, so at
+    every point the 97.5% quantile is the median, yet 90 of 199 redraws move somewhere. The
+    band holds all but at most ``alpha (s + 1) - 1`` of its own redraws (Barnard's rank,
+    Myllymaki et al. 2017, Theorem 5.1), a staircase that is one of them is not flagged, and
+    a point no redraw left keeps its median as both edges."""
+    steps = 2.0 * np.arange(50)
+    sims = steps + np.random.default_rng(30).binomial(1, 0.01, (199, 50))
+    lower, upper, scale = directional_envelope(sims, 0.05)
+    assert np.count_nonzero(np.any(sims != steps, axis=1)) == 90
+    assert np.isfinite(scale)
+    assert np.count_nonzero(np.any((sims < lower) | (sims > upper), axis=1)) <= 9
+    still = np.all(sims == steps, axis=0)
+    assert np.any(still)
+    np.testing.assert_array_equal(upper[still], steps[still])
+    chart = sg.mean_reliability(steps + 0.01, None, sims[1], replicates=sims)
+    assert chart.outside == 0
+
+
+def test_the_luck_line_reads_the_same_under_a_common_location() -> None:
+    """Predictions, outcomes and 199 redraws all moved by 1e8. Each redraw's MCB is that of
+    the rows as given, which exact rational arithmetic computes from their isotonic fits; the
+    luck line is its Barnard rank and ``mcb_p`` its Monte Carlo p."""
+    from fractions import Fraction
+
+    from superglm.stats.bands import monte_carlo_level
+
+    rng = np.random.default_rng(42)
+    base = np.linspace(-2.0, 2.0, 300)
+    x = base + 1e8
+    y = base + rng.normal(size=300) + 1e8
+    replicates = base + rng.normal(size=(199, 300)) + 1e8
+    chart = sg.mean_reliability(x, None, y, replicates=replicates)
+    exact = np.empty(len(replicates))
+    forecast = [Fraction(value) for value in x]
+    for index, redraw in enumerate(replicates):
+        outcome = [Fraction(value) for value in redraw]
+        fitted = [Fraction(value) for value in isotonic_regression(redraw).x]
+        total = sum(
+            (r - f) ** 2 - (r - c) ** 2 for r, f, c in zip(outcome, forecast, fitted, strict=True)
+        )
+        exact[index] = float(total / len(x))
+    luck = monte_carlo_level(exact, alpha=0.05, larger_is_extreme=True)
+    assert chart.mcb_luck == pytest.approx(luck, rel=1e-12, abs=0)
+    assert chart.mcb_p == (1 + np.count_nonzero(exact >= chart.mcb)) / 200
+
+
+def test_a_saved_splice_forecast_keeps_the_law_it_was_built_from() -> None:
+    """A Forecast of a fitted splice, then the splice refitted on twice the claims: the
+    forecast's staircase and band are those of the law it was built from."""
+    rng = np.random.default_rng(570)
+    n = 500
+    X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, n)})
+    u = 100.0
+    large = rng.random(n) < 0.25
+    y = stats.gamma.ppf(rng.random(n) * stats.gamma.cdf(u, 3, scale=20), 3, scale=20)
+    y[large] = u + stats.genpareto.rvs(0.25, scale=35, size=large.sum(), random_state=rng)
+    body, tail = GammaLS(), GeneralizedParetoLSS()
+    splice = Splice.from_models(
+        body=SuperLSS(body, body.mean(), body.scale(), weight_semantics="frequency"),
+        tail=SuperLSS(tail, tail.scale(), tail.shape(), weight_semantics="frequency"),
+        exceedance=SuperGLM(family="binomial", features={}, weight_semantics="frequency"),
+        threshold=u,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+        before = sg.mean_reliability(splice, X, y, n_redraws=19).to_json()
+        saved = Forecast.from_model(splice, X, y)
+        splice.fit(X, 2.0 * y)
+    assert sg.mean_reliability(saved, n_redraws=19).to_json() == before
+
+
+def test_a_binomial_law_without_whole_trials_keeps_its_mean_checks() -> None:
+    """Weights of one half are no number of trials, so the law has no redraws: the staircase
+    and scores are still those of its predictions, the band is absent with the reason, and
+    supplied redraws make one."""
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame({"g": rng.choice(list("ab"), 100)})
+    y = rng.binomial(1, 0.3, 100).astype(float)
+    w = np.full(100, 0.5)
+    model = SuperGLM(family="binomial", features={"g": Categorical()}).fit(X, y)
+    chart = sg.mean_reliability(model, X, y, sample_weight=w)
+    by_arrays = sg.mean_reliability(model.predict(X), None, y, sample_weight=w)
+    assert chart.band_source == "none" and "whole numbers of trials" in chart.notes[0]
+    assert chart.to_json()["blocks"] == by_arrays.to_json()["blocks"]
+    assert chart.mean_score == by_arrays.mean_score
+    replicates = rng.binomial(1, 0.3, (19, 100)).astype(float)
+    supplied = sg.mean_reliability(model, X, y, sample_weight=w, replicates=replicates)
+    assert supplied.band_source == "supplied" and supplied.outside is not None
+    flat = np.full(100, 0.3)
+    compared = sg.compare(model, flat, X, y, sample_weight=w)
+    assert compared.overall == sg.compare(model.predict(X), flat, None, y, sample_weight=w).overall
+
+
+def test_the_default_score_is_defined_across_each_familys_support() -> None:
+    """Every family a mean check reads defaults to a score defined on outcomes inside its
+    support: squared error where they can be negative, a deviance where they are amounts."""
+    import superglm.distributional.families as families
+    from superglm.distributional.family import DefaultPredictionFamily
+    from superglm.evaluation.forecast import _lss_score
+
+    checked = []
+    for name in families.__all__:
+        kind = getattr(families, name)
+        # the two that take arguments are a vector law, which has no mean check, and a link
+        if not isinstance(kind, type) or name in ("DirichletLSS", "LowerBoundedLogLink"):
+            continue
+        family = kind()
+        support = getattr(family, "response_support", None)
+        if not isinstance(family, DefaultPredictionFamily) or support is None:
+            continue
+        score = _lss_score(family, np.full((1, len(family.parameters)), 1.5))
+        outcomes = np.array([-2.0, 0.0, 3.0] if support.lower is None else [0.5, 3.0])
+        assert score.undefined(np.ones(len(outcomes)), outcomes) is None, name
+        checked.append(name)
+    assert {"TwoPieceNormalLSS", "GaussianLS", "GammaLS", "LogNormalLS"} <= set(checked)
+
+
+def test_a_two_piece_normal_is_scored_by_squared_error() -> None:
+    rng = np.random.default_rng(9)
+    X = pd.DataFrame({"g": rng.choice(list("ab"), 500)})
+    y = rng.normal(0.0, 1.0, 500)
+    family = TwoPieceNormalLSS()
+    model = SuperLSS(family, family.location(), family.scale(), family.skew()).fit(X, y)
+    mean = model.predict(X)
+    chart = sg.mean_reliability(model, X, y, n_redraws=19)
+    assert chart.score == "squared_error"
+    assert chart.mean_score == pytest.approx(np.mean((y - mean) ** 2), rel=1e-12, abs=0)
+    flat = np.full(500, y.mean())
+    result = sg.compare(model, flat, X, y)
+    gain = np.mean((y - mean) ** 2 - (y - flat) ** 2)
+    assert result.score == "squared_error"
+    assert result.overall["mean_diff"] == pytest.approx(gain, rel=1e-10, abs=0)

@@ -17,7 +17,7 @@ from scipy import integrate, stats
 import superglm as sg
 import superglm.evaluation._moments as moments
 from superglm import Categorical, GammaLS, Numeric, SuperGLM, SuperLSS, cat, s
-from superglm.evaluation import elementary_mean_scores, refit_undo
+from superglm.evaluation import Forecast, elementary_mean_scores, refit_undo
 from superglm.evaluation._bregman import BregmanScore
 from superglm.evaluation._moments import PairedUnits, paired_summary
 
@@ -408,3 +408,165 @@ def test_pandas_series_of_predictions_are_read_as_predictions(two_glms) -> None:
 def test_paired_summary_of_one_row_has_no_standard_error() -> None:
     summary = paired_summary(np.array([0.5]), PairedUnits(np.ones(1), np.ones(1)))
     assert summary["n"] == 1 and np.isnan(summary["se"])
+
+
+# --------------------------------------------------------------------------- #
+# Every route takes alpha, seed and clusters; large common losses; mixed candidates
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def two_gamma_lss():
+    rng = np.random.default_rng(34)
+    n = 600
+    X = pd.DataFrame({"g": rng.choice(list("ab"), n)})
+    y = rng.gamma(2.0, np.where(X["g"] == "a", 3.0, 2.0) / 2.0)
+    family = GammaLS()
+    a = SuperLSS(family, family.mean(cat("g")), family.scale()).fit(X, y)
+    b = SuperLSS(family, family.mean(), family.scale()).fit(X, y)
+    return a, b, X, y
+
+
+def test_alpha_and_seed_reach_the_superlss_mean_murphy(two_gamma_lss) -> None:
+    """Two SuperLSS means compared row by row get the sup-t band their stored predictions
+    get, at any level and seed, through ``compare`` and ``SuperLSS.compare`` alike."""
+    a, b, X, y = two_gamma_lss
+    grid = [2.2, 2.7]
+    for alpha, seed in ((0.01, 42), (0.05, 7)):
+        stored = sg.compare(
+            a.predict(X),
+            b.predict(X),
+            None,
+            y,
+            murphy="mean",
+            thresholds=grid,
+            alpha=alpha,
+            seed=seed,
+        )
+        routed = sg.compare(
+            a, b, X, y, which="log", murphy="mean", thresholds=grid, alpha=alpha, seed=seed
+        )
+        method = a.compare(b, X, y, murphy="mean", thresholds=grid, alpha=alpha, seed=seed)
+        for result in (routed, method):
+            assert result.murphy.sup_t == pytest.approx(stored.murphy.sup_t, rel=1e-12, abs=0)
+
+
+def test_clusters_reach_the_quantile_murphy_standard_error(monkeypatch) -> None:
+    """100 policies seen four times with the same outcome: each cut-off's elementary-score
+    difference has statsmodels' cluster standard error, in one row block or many."""
+    sm = pytest.importorskip("statsmodels.api")
+    rng = np.random.default_rng(5)
+    policy = np.repeat(np.arange(100), 4)
+    g = np.repeat(rng.choice(list("ab"), 100), 4)
+    y = np.repeat(rng.gamma(2.0, np.where(g[::4] == "a", 3.0, 2.0) / 2.0), 4)
+    X = pd.DataFrame({"g": g, "policy": policy})
+    family = GammaLS()
+    a = SuperLSS(family, family.mean(cat("g")), family.scale()).fit(X, y)
+    b = SuperLSS(family, family.mean(), family.scale()).fit(X, y)
+    grid = np.array([1.8, 2.0, 2.3])
+    result = sg.compare(a, b, X, y, murphy_quantile=0.5, thresholds=grid, clusters="policy")
+
+    def elementary(q: np.ndarray) -> np.ndarray:
+        under = (y[:, None] <= grid) & (grid < q[:, None])
+        over = (q[:, None] <= grid) & (grid < y[:, None])
+        return 0.5 * under + 0.5 * over
+
+    d = elementary(a.predict_quantile(X, 0.5)) - elementary(b.predict_quantile(X, 0.5))
+    for j in range(len(grid)):
+        reference = sm.OLS(d[:, j], np.ones(len(y))).fit(
+            cov_type="cluster", cov_kwds={"groups": policy}
+        )
+        assert result.murphy.difference[j] == pytest.approx(reference.params[0], rel=1e-12)
+        assert result.murphy.difference_se[j] == pytest.approx(reference.bse[0], rel=1e-10)
+    assert np.all(result.murphy.difference_se > 0.0)
+    monkeypatch.setattr(moments, "_BLOCK_CELLS", 3 * len(grid) * 4)
+    blocked = sg.compare(a, b, X, y, murphy_quantile=0.5, thresholds=grid, clusters="policy")
+    np.testing.assert_allclose(
+        blocked.murphy.difference_se, result.murphy.difference_se, rtol=1e-12, atol=0
+    )
+
+
+def test_a_paired_gain_survives_a_large_common_loss() -> None:
+    """Predictions 1 to 4 against outcomes a million million times larger: each squared
+    error is about 1e24 and the pair differ by about 1e7. The paired mean and standard error
+    equal exact rational arithmetic, under the score and in the power sweep; the Poisson
+    difference equals a 60-digit reference."""
+    import math
+    from fractions import Fraction
+
+    mp = pytest.importorskip("mpmath")
+    a = np.arange(1.0, 5.0)
+    b = a + 1e-6
+    y = a * 1e12
+    exact = [
+        (Fraction(r) - Fraction(f)) ** 2 - (Fraction(r) - Fraction(g)) ** 2
+        for f, g, r in zip(a, b, y, strict=True)
+    ]
+    mean = sum(exact) / 4
+    se = math.sqrt(float(sum((value - mean) ** 2 for value in exact) / 12))
+    result = sg.compare(a, b, None, y, murphy="mean", thresholds=[2.0, 3.0])
+    assert result.overall["mean_diff"] == pytest.approx(float(mean), rel=1e-12, abs=0)
+    assert result.overall["se"] == pytest.approx(se, rel=1e-12, abs=0)
+    squared = result.power_sweep[0]
+    assert squared["power"] == 0.0
+    assert squared["mean_diff"] == pytest.approx(float(mean), rel=1e-12, abs=0)
+
+    mp.mp.dps = 60
+    near = a * (1.0 + 2.0**-40)
+
+    def deviance(x: float, outcome: float):
+        x, outcome = mp.mpf(x), mp.mpf(outcome)
+        return 2 * (outcome * mp.log(outcome / x) - (outcome - x))
+
+    poisson = [deviance(f, r) - deviance(g, r) for f, g, r in zip(a, near, y, strict=True)]
+    result = sg.compare(a, near, None, y, which="poisson")
+    assert result.overall["mean_diff"] == pytest.approx(float(sum(poisson) / 4), rel=1e-10, abs=0)
+
+
+def test_forecasts_that_read_weights_differently_are_refused() -> None:
+    """Weights of 4 read as prior weights are four rows; read as frequency weights, sixteen.
+    Such a pair is refused in either order; read alike, swapping them only flips the sign."""
+    outcomes = [0.0, 1.0, 0.0, 1.0]
+    prior = Forecast.from_arrays([0.1, 0.2, 0.3, 0.4], outcomes, sample_weight=[4.0] * 4)
+    frequency = Forecast.from_arrays(
+        [0.2, 0.3, 0.4, 0.5], outcomes, sample_weight=[4.0] * 4, weight_semantics="frequency"
+    )
+    for first, second in ((prior, frequency), (frequency, prior)):
+        with pytest.raises(ValueError, match="same weight_semantics"):
+            sg.compare(first, second)
+    alike = Forecast.from_arrays(
+        [0.1, 0.2, 0.3, 0.4], outcomes, sample_weight=[4.0] * 4, weight_semantics="frequency"
+    )
+    forward, backward = sg.compare(alike, frequency), sg.compare(frequency, alike)
+    assert forward.overall["n"] == backward.overall["n"] == 16
+    assert forward.overall["mean_diff"] == pytest.approx(
+        -backward.overall["mean_diff"], rel=1e-14, abs=0
+    )
+    assert forward.overall["se"] == pytest.approx(backward.overall["se"], rel=1e-14, abs=0)
+
+
+def test_a_forecast_compares_with_stored_predictions() -> None:
+    """``y`` goes to the stored predictions, the Forecast keeps its own rows, and the two
+    must read the same outcomes."""
+    forecast = Forecast.from_arrays([0.1, 0.2], [0.0, 1.0])
+    reference = sg.compare([0.1, 0.2], [0.2, 0.3], None, [0.0, 1.0])
+    assert sg.compare(forecast, [0.2, 0.3], y=[0.0, 1.0]).overall == reference.overall
+    swapped = sg.compare([0.2, 0.3], forecast, y=[0.0, 1.0])
+    assert swapped.overall["mean_diff"] == pytest.approx(
+        -reference.overall["mean_diff"], rel=1e-14, abs=0
+    )
+    with pytest.raises(ValueError, match="same rows, outcomes and weights"):
+        sg.compare(forecast, [0.2, 0.3], y=[1.0, 1.0])
+    with pytest.raises(ValueError, match="already holds its rows"):
+        sg.compare(forecast, forecast, y=[0.0, 1.0])
+
+
+def test_a_row_of_zero_weight_is_never_read() -> None:
+    """A row given weight zero, with no prediction at all, leaves the share that of the
+    other rows."""
+    result = refit_undo(
+        [1.0, np.nan], [2.0, np.nan], [np.sqrt(2.0), np.nan], sample_weight=[1.0, 0.0], power=1.0
+    )
+    alone = refit_undo([1.0], [2.0], [np.sqrt(2.0)], power=1.0)
+    assert result.share == alone.share == pytest.approx(0.5, rel=4 * U, abs=0)
+    assert result.n_rows == 1 and result.weights.tolist() == [1.0, 0.0]

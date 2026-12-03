@@ -65,6 +65,13 @@ def _same_rows(a: Forecast, b: Forecast) -> None:
             "the two forecasts must read the same rows, outcomes and weights; give both the same "
             "y, sample_weight and exposure"
         )
+    if not np.array_equal(a.mass, b.mass):
+        raise ValueError(
+            f"model a reads the sample weights as {a.weight_reading} weights and model b as "
+            f"{b.weight_reading} weights, so the same rows stand for different numbers of "
+            "observations; compare models declared with the same weight_semantics, or build "
+            "both Forecasts with the same weight_semantics"
+        )
 
 
 def _heavy_note(shape: float | None, what: str) -> str | None:
@@ -90,7 +97,7 @@ def _sweep(
                 mean_diff=None, se=None, t=None, defined=False, heavy_tail=False, note=undefined
             )
         else:
-            d = score.loss(a.mean, a.response) - score.loss(b.mean, b.response)
+            d = score.difference(a.mean, b.mean, a.response)
             summary = paired_summary(d, units)
             note = _heavy_note(tail_shape(a.weight * (d - summary["mean_diff"])), score.name)
             entry.update(
@@ -175,9 +182,9 @@ def compare(
     offsets, a_offsets, b_offsets : mapping, optional
         A SuperLSS's or Splice's prediction offsets, shared or per model.
     alpha : float, default 0.05
-        One minus the sup-t band's level.
+        One minus the sup-t band's level, on every route that draws one.
     seed : int, default 42
-        Seeds the sup-t band's Gaussian draws.
+        Seeds the sup-t band's Gaussian draws, on every route that draws one.
     n_nodes : int, default 64
         Quadrature nodes for a numerical CRPS (``which="crps"``).
 
@@ -222,13 +229,20 @@ def compare(
             a_offsets,
             b_offsets,
             n_nodes,
+            alpha,
+            seed,
         )
     if offset is not None and (a_offset is not None or b_offset is not None):
         raise ValueError("cannot mix a shared offset with a_offset or b_offset")
     if offsets is not None and (a_offsets is not None or b_offsets is not None):
         raise ValueError("cannot mix shared offsets with a_offsets or b_offsets")
+    # A Forecast holds its own rows: the shared row arguments go to the other candidate, and
+    # _same_rows then checks the two read the same rows.
+    either_reads = not (isinstance(a, Forecast) and isinstance(b, Forecast))
     forecasts = [
-        as_forecast(
+        as_forecast(model, offset=own_offset, offsets=own_offsets)
+        if isinstance(model, Forecast) and either_reads
+        else as_forecast(
             model,
             None if _is_array(model) else X,
             y,
@@ -254,7 +268,7 @@ def compare(
             raise ValueError(undefined)
     cluster_labels = None if clusters is None else _labels("clusters", clusters, X, fa)
     units = PairedUnits(fa.weight, fa.mass, cluster_labels)
-    d = score.loss(fa.mean, fa.response) - score.loss(fb.mean, fb.response)
+    d = score.difference(fa.mean, fb.mean, fa.response)
     summary = paired_summary(d, units)
     heavy = _heavy_note(tail_shape(fa.weight * (d - summary["mean_diff"])), score.name)
     if heavy is not None:
@@ -346,6 +360,8 @@ def _distributional(
     a_offsets: Any,
     b_offsets: Any,
     n_nodes: int,
+    alpha: float,
+    seed: int,
 ) -> Any:
     """The log score, CRPS or quantile Murphy diagram of two SuperLSS laws."""
     from superglm.distributional.api import SuperLSS
@@ -380,6 +396,8 @@ def _distributional(
         a_offsets=a_offsets,
         b_offsets=b_offsets,
         n_nodes=n_nodes,
+        alpha=alpha,
+        seed=seed,
     )
 
 

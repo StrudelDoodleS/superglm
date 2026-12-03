@@ -72,15 +72,19 @@ class Forecast:
         of exposure"``, ``"per unit of sample weight times exposure"`` or ``"per row"``.
     default_score : BregmanScore
         The score the model's family suggests: Poisson deviance for counts, Gamma deviance
-        for positive amounts, the Tweedie deviance at the model's power, otherwise squared
-        error.
+        for positive amounts, the Tweedie deviance at the model's power, and squared error
+        for a family whose outcomes can be negative or for any other.
     source : str
         ``"SuperGLM"``, ``"SuperLSS"``, ``"Splice"`` or ``"arrays"``.
     sampler : callable or None
         ``sampler(rng)`` draws one outcome per retained row, per unit of exposure, from the
-        model's law (``None`` when there is no law to draw from).
+        law the forecast was built from (``None`` when there is no law to draw from). It
+        reads that law as it was then, so refitting the model later does not change it.
     exposure : ndarray or None
         Each retained row's exposure, when one was given.
+    sampler_note : str or None
+        Why a model's law has no sampler here, such as a binomial law under weights that are
+        not whole numbers of trials; the mean checks still run, without a band.
     """
 
     kind: ForecastKind
@@ -96,6 +100,7 @@ class Forecast:
     source: str
     sampler: Sampler | None = None
     exposure: NDArray[np.float64] | None = None
+    sampler_note: str | None = None
 
     @property
     def n_rows(self) -> int:
@@ -417,6 +422,7 @@ def _assemble(
     score: BregmanScore,
     source: str,
     sampler: Sampler | None,
+    sampler_note: str | None = None,
 ) -> Forecast:
     """The one place a forecast is built: retained rows, rates and weights."""
     n_input = len(mean)
@@ -454,6 +460,7 @@ def _assemble(
         source=source,
         sampler=sampler,
         exposure=scale,
+        sampler_note=sampler_note,
     )
 
 
@@ -573,17 +580,25 @@ def _glm_forecast(
     rate = _log_link_rate(model, X, offset, exposure_values)
     positions = np.flatnonzero(weights > 0.0)
     precision = weights[positions]
+    kept = mean[positions]
+    sampler = note = None
     if (
         isinstance(family, NegativeBinomial)
         and semantics == "prior"
         and not np.all(precision == 1.0)
     ):
-        sampler = None
-    else:
+        note = (
+            "a negative binomial law under prior weights other than 1 has no generator here; "
+            "pass replicates= with outcomes drawn under the law you claim"
+        )
+    elif np.all(np.isfinite(kept)):
         phi = float(likelihood_scale(model.result).phi)
-        kept = mean[positions]
-        draw = _glm_law_sampler(family, kept, precision, phi) if np.all(np.isfinite(kept)) else None
-        sampler = None if draw is None else _scaled(draw, _kept(exposure_values, positions))
+        try:
+            draw = _glm_law_sampler(family, kept, precision, phi)
+        except ValueError as error:
+            note = str(error)
+        else:
+            sampler = _scaled(draw, _kept(exposure_values, positions))
     forecast = _assemble(
         "law",
         mean,
@@ -596,6 +611,7 @@ def _glm_forecast(
         _glm_score(family),
         "SuperGLM",
         sampler,
+        note,
     )
     if rate is None:
         return forecast
@@ -626,19 +642,21 @@ def _kept(values: NDArray[np.float64] | None, positions: NDArray[np.intp]) -> An
 
 
 def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
-    from superglm.distributional.families.gaussian import GaussianLS
+    """The family's score: Poisson for counts, the Tweedie power, Gamma for amounts whose
+    support starts at zero, and squared error where outcomes can be negative or the family
+    declares no support."""
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.families.tweedie import TweedieLSS
 
     if isinstance(family, NegativeBinomialLS):
         return BregmanScore(1.0)
-    if isinstance(family, GaussianLS):
-        return BregmanScore(0.0)
     if isinstance(family, TweedieLSS):
         names = [spec.name for spec in family.parameters]
         power = float(np.median(theta[:, names.index("power")]))
         return BregmanScore(round(min(max(power, 1.01), 1.99), 2))
-    return BregmanScore(2.0)
+    support = getattr(family, "response_support", None)
+    lower = None if support is None else support.lower
+    return BregmanScore(2.0 if lower is not None and lower >= 0.0 else 0.0)
 
 
 def _direct_sampler(
@@ -731,7 +749,7 @@ def _lss_forecast(
     response = np.zeros(n, dtype=np.float64)
     response[rows.positions] = rows.response
     exposure_values = _exposure(exposure, n)
-    sampler = None
+    sampler = note = None
     if np.all(np.isfinite(kept_mean)):
         draw = _direct_sampler(family, theta, np.asarray(rows.weights, dtype=np.float64))
         if draw is None:
@@ -739,8 +757,8 @@ def _lss_forecast(
             mass = rows.weights if rows.semantics == "frequency" else np.ones(len(rows.positions))
             try:
                 draw = _occurrence_sampler(quantile, theta, mass)
-            except ValueError:
-                draw = None
+            except ValueError as error:
+                note = str(error)
         sampler = None if draw is None else _scaled(draw, _kept(exposure_values, rows.positions))
     return _assemble(
         "law",
@@ -754,6 +772,7 @@ def _lss_forecast(
         _lss_score(family, theta),
         "SuperLSS",
         sampler,
+        note,
     )
 
 
@@ -783,7 +802,10 @@ def _splice_forecast(
         if offsets is None
         else {key: np.asarray(value)[positions] for key, value in offsets.items()}
     )
-    _, _, _, tail, _, _, valid = splice._law(kept_frame, kept_offsets)
+    from superglm.distributional.splice import _law_quantile
+
+    law = splice._law(kept_frame, kept_offsets)
+    family, tail_family, body, tail, q, cut, valid = law
     infinite = valid & (tail[:, 1] >= 1.0)
     if np.any(infinite):
         first = int(positions[np.flatnonzero(infinite)[0]])
@@ -795,23 +817,21 @@ def _splice_forecast(
     mean = np.full(n, np.nan)
     mean[positions] = splice.predict(kept_frame, offsets=kept_offsets)
     exposure_values = _exposure(exposure, n)
+    threshold = float(splice.threshold)
 
     def quantile(uniform: NDArray, rows: NDArray) -> NDArray:
-        return splice.predict_quantile(
-            as_eager_frame(kept_frame.take_rows(rows)),
-            uniform,
-            offsets=None
-            if kept_offsets is None
-            else {key: value[rows] for key, value in kept_offsets.items()},
-        )
+        """The quantile of the law read above, never of the splice as later refitted."""
+        picked = (family, tail_family, body[rows], tail[rows], q[rows], cut[rows], valid[rows])
+        return _law_quantile(threshold, uniform, picked)
 
     rows_index = np.arange(len(positions), dtype=np.float64)[:, None]
+    draw = note = None
     try:
         draw = _occurrence_sampler(
             lambda u, r: quantile(u, r[:, 0].astype(np.intp)), rows_index, weights[positions]
         )
-    except ValueError:
-        draw = None
+    except ValueError as error:
+        note = str(error)
     return _assemble(
         "spliced",
         mean,
@@ -824,6 +844,7 @@ def _splice_forecast(
         BregmanScore(2.0),
         "Splice",
         None if draw is None else _scaled(draw, _kept(exposure_values, positions)),
+        note,
     )
 
 
