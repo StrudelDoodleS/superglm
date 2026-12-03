@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -158,6 +158,7 @@ def _population_grid_determined(
     transfer can keep the sz blocks level-constant, its centered effect also equals
     that on the average identified level curve. A data-estimable row of that average
     then certifies the reported row. Otherwise only the reported row itself can certify it.
+    No native row is determined where the summary's intercept is not (``Determinacy``).
     """
     from superglm.features.factor_smooth import population_curve_level_constants
 
@@ -168,21 +169,29 @@ def _population_grid_determined(
         own[group.sl] = group.feature_name in own_names
     if np.all(determines.coefficient_estimable[own]):
         return np.ones(len(M), dtype=bool)
+    # The native curve's level is the intercept's other share: where the summary
+    # withholds the intercept, it withholds every native row with it.
+    if not center and determines.intercept is not None and not determines.intercept():
+        return np.zeros(len(M), dtype=bool)
+    mask, decide = determines.coefficient_estimable, determines.contrast_estimable
     shared = population_curve_level_constants(terms, groups, width)
-    if function_determined(own, *determines, shared=shared):
+    # A level constant moves the native curve by a constant, so it certifies only the centred one.
+    if center and function_determined(own, mask, decide, shared=shared):
         return np.ones(len(M), dtype=bool)
-    actual = B @ lifted.T
-    actual[:, indices] = M
     original = {group.name: group for group in groups}
     active = np.concatenate(
         [np.arange(original[g.name].start, original[g.name].end) for g in active_groups]
     )
     # The sz reader needs the tree's level rows of the null space as well as its border.
-    decide = determines.contrast_estimable
-    point_rule = Determinacy(
-        determines.coefficient_estimable, None if decide is None else partial(decide, shared=shared)
-    )
-    determined = _determined_rows(point_rule, active, actual)
+    point_rule = Determinacy(mask, None if decide is None else partial(decide, shared=shared))
+
+    def row(i: int) -> NDArray:
+        """Grid row ``i`` over the active coefficients, formed alone and never the whole grid."""
+        values = lifted @ B[i]
+        values[indices] = M[i]
+        return values
+
+    determined = _determined_rows(point_rule, active, map(row, range(len(M))))
     if not center or decide is None or np.all(determined):
         return determined
 
@@ -193,12 +202,12 @@ def _population_grid_determined(
         shape=(width, len(indices)),
     )
     if not function_determined(
-        own, *determines, shared=sp.hstack((shared, main_axes), format="csr")
+        own, mask, decide, shared=sp.hstack((shared, main_axes), format="csr")
     ):
         return determined
-    average = actual[~determined]
-    column = 0
     by_feature = {g.feature_name: g for g in active_groups}
+    level_weights = []
+    column = 0
     for key, term in terms:
         excluded = term._left_out
         weights = np.array([i not in excluded for i in range(len(term._levels))], dtype=float)
@@ -206,12 +215,20 @@ def _population_grid_determined(
             return determined
         weights /= weights.sum()
         # Free blocks store every level but the last, which is minus their sum.
-        basis = B[~determined, column : column + term.k]
-        average[:, by_feature[key].sl] = (
-            basis[:, None, :] * (weights[:-1] - weights[-1])[None, :, None]
-        ).reshape(len(average), -1)
+        level_weights.append(
+            (by_feature[key].sl, slice(column, column + term.k), weights[:-1] - weights[-1])
+        )
         column += term.k
-    determined[~determined] = _determined_rows(point_rule, active, average)
+
+    def averaged(i: int) -> NDArray:
+        """Row ``i`` on the average identified level curve of each term."""
+        values = row(i)
+        for block, basis, weights in level_weights:
+            values[block] = np.outer(weights, B[i, basis]).ravel()
+        return values
+
+    open_rows = np.flatnonzero(~determined)
+    determined[open_rows] = _determined_rows(point_rule, active, map(averaged, open_rows))
     return determined
 
 
@@ -340,11 +357,14 @@ def _held_level_se(
 class Determinacy(NamedTuple):
     """What ``contrast_determined`` reads of a covariance: its coefficient mask over the
     fitted coefficients, and the decider of the decomposition the mask came from
-    (``RankDecomposition.is_estimable``), or ``None``.
+    (``RankDecomposition.is_estimable``), or ``None``.  ``intercept`` answers, on request,
+    whether the same covariance determines the summary's intercept
+    (``intercept_determined``); without it the intercept is taken as determined.
     """
 
     coefficient_estimable: NDArray
     contrast_estimable: Callable[..., bool] | None
+    intercept: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -422,6 +442,38 @@ def contrast_determined(
     return bool(contrast_estimable(contrast))
 
 
+def intercept_determined(
+    specs: Mapping[Any, Any],
+    groups: list[GroupSlice],
+    selected: set[str],
+    intercept_centre: NDArray | None,
+    coefficient_estimable: NDArray,
+    contrast_estimable: Callable[..., bool] | None,
+) -> bool:
+    """Whether a covariance determines the summary's intercept, by its coefficient mask's rule.
+
+    The reported intercept is the one at each ordered term's base level
+    (``ordered_reference_beta_contrast``) on the ``selected`` groups' coefficients, less
+    ``intercept_centre' beta`` when the decider's decomposition was centred there; the
+    centred intercept's unit weight is then decided with it (``contrast_determined``).
+    """
+    from superglm.inference._ordered_reference import ordered_reference_beta_contrast
+
+    width = len(coefficient_estimable)
+    contrast = ordered_reference_beta_contrast(width, list(specs), specs, groups)
+    if intercept_centre is not None:
+        contrast = contrast - np.asarray(intercept_centre, dtype=np.float64)
+    selected_columns = np.zeros(width, dtype=bool)
+    for group in groups:
+        selected_columns[group.sl] = group.name in selected
+    return contrast_determined(
+        np.where(selected_columns, contrast, 0.0),
+        coefficient_estimable,
+        contrast_estimable,
+        intercept=0.0 if intercept_centre is None else 1.0,
+    )
+
+
 def function_determined(
     columns: NDArray,
     coefficient_estimable: NDArray,
@@ -463,14 +515,19 @@ def withhold_undetermined(
     return np.where(_determined_rows(determines, columns, rows), se, np.nan)
 
 
-def _determined_rows(determines: Determinacy, columns: NDArray, rows: NDArray) -> NDArray:
-    """Apply the coefficient mask's contrast rule to report rows on selected columns."""
-    contrast = np.zeros(len(determines.coefficient_estimable))
-    determined = np.empty(len(rows), dtype=bool)
-    for i, row in enumerate(rows):
+def _determined_rows(determines: Determinacy, columns: NDArray, rows: Iterable[NDArray]) -> NDArray:
+    """Apply the coefficient mask's contrast rule to report rows on selected columns.
+
+    ``rows`` is read one row at a time, so a caller can form each on demand.
+    """
+    mask, rule = determines.coefficient_estimable, determines.contrast_estimable
+    contrast = np.zeros(len(mask))
+
+    def decide(row: NDArray) -> bool:
         contrast[columns] = row
-        determined[i] = contrast_determined(contrast, *determines)
-    return determined
+        return contrast_determined(contrast, mask, rule)
+
+    return np.fromiter(map(decide, rows), dtype=bool)
 
 
 def _withhold_undetermined_levels(
@@ -500,7 +557,9 @@ def _withhold_undetermined_levels(
         contrast = -centre
         if row in column_of_row:
             contrast[column_of_row[row]] += 1.0
-        determined[row] = contrast_determined(contrast, *determines)
+        determined[row] = contrast_determined(
+            contrast, determines.coefficient_estimable, determines.contrast_estimable
+        )
     return np.where(determined, se, np.nan)
 
 

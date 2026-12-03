@@ -1893,6 +1893,10 @@ class SuperGLM:
             so the geometric mean of its relativities is 1 — a reporting
             convenience, not the fitted term decomposition. Because this changes
             the identifiability contrast, ``se_log_relativity`` changes with it.
+            A curve an ``sz`` term moves onto its population curve has no native
+            errors where its level trades against the intercept; its
+            ``"mean"`` report keeps them where the curve's shape is determined,
+            as centring removes only the constant.
         covariance : SandwichCovariance, optional
             Fit-bound robust covariance returned by
             :meth:`sandwich_covariance`. When supplied with ``with_se=True``,
@@ -1968,6 +1972,10 @@ class SuperGLM:
             geometric mean of relativities is 1; standard errors and intervals
             then describe the centred contrast and the reference level no longer
             has zero width.
+            A curve an ``sz`` term moves onto its population curve has no native
+            errors or band where its level trades against the intercept; its
+            ``"mean"`` report keeps them where the curve's shape is determined,
+            as centring removes only the constant.
         covariance : SandwichCovariance, optional
             Fit-bound robust covariance returned by
             :meth:`sandwich_covariance`. When supplied, replaces the default

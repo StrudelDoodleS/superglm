@@ -1868,6 +1868,20 @@ class ModelMetrics:
         _ = self._active_info
         return self.__dict__.get("_intercept_centre")
 
+    def _current_intercept_determined(self) -> bool:
+        """Whether the summary's intercept row is determined (``intercept_determined``)."""
+        from superglm.inference._term_covariance import intercept_determined
+
+        active_groups = self._active_info[4]
+        return intercept_determined(
+            self._model._specs,
+            self._groups,
+            {group.name for group in active_groups},
+            self._current_intercept_centre,
+            self._current_coefficient_estimable,
+            self._current_contrast_estimable,
+        )
+
     @cached_property
     def _current_coefficient_estimable(self) -> NDArray:
         """Coefficient estimability under this diagnostic design and weights."""
@@ -2152,7 +2166,9 @@ class ModelMetrics:
             return {"se": np.sqrt(np.maximum(variance, 0.0))}
         # Each error the fit does not determine is NaN, as on the summary's rows.
         determines = Determinacy(
-            self._current_coefficient_estimable, self._current_contrast_estimable
+            self._current_coefficient_estimable,
+            self._current_contrast_estimable,
+            self._current_intercept_determined,
         )
         if isinstance(spec, _SplineBase) and population_curve_terms(
             name, self._model._interaction_specs
