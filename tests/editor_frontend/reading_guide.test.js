@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { GRAPH_FACETS } from "../../src/superglm/editor/app/api/contracts.js";
 import { bandLabel, checkScene, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { GRAPH_CATALOGUE } from "../../src/superglm/editor/app/state/graph_choice.js";
 import { ANY_PARAMETER, GUIDES, guideDirection, guideParameter, hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
@@ -14,9 +15,10 @@ import { CHECK_FIXTURE as FIXTURE } from "./check_evidence.js";
 import { graphPayload } from "./graph_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
 
-/** The graphs whose guide is still to be written; the page shows them with no Reading guide button. */
-const AWAITING_GUIDE = ["check_threshold_calibration"];
-const KINDS = GRAPH_CATALOGUE.map((entry) => entry.kind).filter((kind) => !AWAITING_GUIDE.includes(kind));
+/** Every graph's kind, and every facet's a mode draws. */
+const KINDS = [...GRAPH_CATALOGUE.map((entry) => entry.kind), ...Object.keys(GRAPH_FACETS)];
+/** The guides whose band holds something other than a model that fits: a difference, or a luck line. */
+const NOT_A_FIT_BAND = ["check_compare", "check_compare_threshold", "check_threshold_calibration"];
 /** A guide's shape by its name. */
 const shape = (kind, name) => GUIDES[kind].shapes.find((s) => s.name === name);
 /** The text a guide's markup shows, its tags dropped. */
@@ -24,12 +26,13 @@ const shownText = (markup) => markup.replace(/<[^>]+>/g, " ").replace(/&#39;/g, 
 
 test("every graph has a guide: the band first, then at least four shapes, each with its own sketch, then sources", () => {
   assert.deepEqual(Object.keys(GUIDES).sort(), [...KINDS].sort());
-  assert.deepEqual(GRAPH_CATALOGUE.map((entry) => entry.kind).filter((kind) => !hasGuide(kind)), AWAITING_GUIDE);
+  assert.deepEqual(KINDS.filter((kind) => !hasGuide(kind)), []);
   for (const kind of KINDS) {
     const guide = GUIDES[kind];
     assert.match(guide.band[0], /about 19 times in 20/, kind);
-    // Edit against fit's band holds a difference, not a model that fits: outside it is a gap, not a miss.
-    if (kind !== "check_compare") assert.ok(guide.band.includes("Outside is evidence of a miss. Inside is no evidence either way."), kind);
+    // Edit against fit's band holds a difference, not a model that fits: outside it is a gap, not a miss. Calibration
+    // by threshold's is a luck line, read above and below.
+    if (!NOT_A_FIT_BAND.includes(kind)) assert.ok(guide.band.includes("Outside is evidence of a miss. Inside is no evidence either way."), kind);
     assert.ok(guide.band.some((line) => /judge how far, not only whether/.test(line)), kind);
     assert.ok(guide.shapes.length >= 4, kind);
     const sketches = guide.shapes.map((s) => {
@@ -143,6 +146,104 @@ test("Edit against fit's guide reads above zero as these rows preferring the edi
   assert.doesNotMatch(text, /\b(keep|undo)/i);
   // §7.5: a band that never clears zero is not "no difference" when t is large.
   assert.ok(guide.band.some((line) => /never clears zero is not "no difference" when the score line's t is large/.test(line)));
+});
+
+test("the threshold guides: the luck line or band first, six shapes each, the numbers, then sources", () => {
+  for (const kind of ["check_threshold_calibration", "check_compare_threshold"]) {
+    const guide = GUIDES[kind];
+    assert.equal(guide.shapes.length, 6, kind);
+    const text = shownText(guideMarkup(kind, "CV", "widens"));
+    const headings = ["The band", "Shapes", "The numbers", ...(guide.readings ? ["Readings"] : []), "Notes", "Sources"];
+    const at = headings.map((heading) => text.indexOf(` ${heading} `));
+    assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
+    for (const [name] of guide.numbers.rows) assert.ok(text.includes(` ${name} `), `${kind} ${name}`);
+    assert.ok(guide.shapes.every((s) => sketchMarkup(guide.plot, s).includes('class="check-reference"')), kind);
+  }
+  const calibration = GUIDES.check_threshold_calibration;
+  assert.match(calibration.band[0], /^Each threshold asks one question of every row: is the value at most this threshold\?/);
+  assert.match(calibration.band[0], /most miscalibration a model whose distribution is right reaches by chance at each threshold, for the whole curve at once, about 19 times in 20/);
+  assert.ok(calibration.band.includes("Above the luck line is evidence of a miss at those values; below is no evidence either way."));
+  assert.ok(calibration.band.some((line) => /^On validation rows the luck line comes from simulating new data/.test(line)));
+  assert.match(calibration.numbers.lead, /a rescale, or a better fitted \{param\}, lowers MCB\. Only better inputs raise discrimination\. CRPS = MCB − DSC \+ UNC\./);
+  assert.deepEqual(calibration.numbers.rows.map(([name]) => name), ["MCB", "Luck", "p", "DSC", "UNC", "CRPS"]);
+  assert.ok(calibration.also.some((line) => line.startsWith("Calibrated is not the same as good") && /By threshold mode/.test(line)));
+  assert.ok(calibration.also.some((line) => /far tail/.test(line) && /Exceedance reliability/.test(line)));
+  // MCB is never negative, so it says where a chance is off and not which way: every shape's advice but the calm one's
+  // ends by sending the reader to Exceedance reliability.
+  for (const s of calibration.shapes.slice(1)) assert.match(s.tryText, /Exceedance reliability at that value shows which way\.$/, s.name);
+  const sources = calibration.sources.join(" ");
+  for (const author of ["Gneiting and Ranjan (2011)", "Arnold, Walz, Ziegel and Gneiting (2024)", "Dimitriadis, Gneiting and Jordan (2021)",
+    "Gneiting and Resin (2023)", "Barnard's (1963)", "Myllymäki et al. (2017)", "Moran, Blei and Ranganath"]) assert.ok(sources.includes(author), author);
+  const gain = GUIDES.check_compare_threshold.sources.join(" ");
+  for (const author of ["Gneiting and Ranjan (2011)", "Gneiting and Raftery (2007)", "Arnold, Walz, Ziegel and Gneiting (2024)",
+    "Montiel Olea and Plagborg-Møller (2019)", "Diebold and Mariano (1995)"]) assert.ok(gain.includes(author), author);
+});
+
+test("Calibration by threshold's shapes sit above the luck line exactly where their names say, and counts are bars", () => {
+  const guide = GUIDES.check_threshold_calibration;
+  assert.deepEqual(guide.shapes.map((s) => s.name), ["Below the luck line everywhere", "Above the luck line at high values",
+    "Above the luck line at low values", "Above the luck line across the range", "A narrow spike at one value",
+    "Counts: one bar above its luck tick"]);
+  // High thresholds are the ones few rows pass: above the line there, the chances of large values are off.
+  assert.match(shape("check_threshold_calibration", "Above the luck line at high values").means, /The chances of large values are off/);
+  assert.match(shape("check_threshold_calibration", "Above the luck line at low values").means, /The chances of small values are off/);
+  assert.match(shape("check_threshold_calibration", "Counts: one bar above its luck tick").means, /that many events, such as none/);
+  // Where each amount sketch's line is above its luck line on the page (y down), along the axis from 0 to 1.
+  const above = (s) => {
+    const markup = sketchMarkup("luck", s);
+    const [line, luck] = [sketchPoints(markup, "line"), sketchPoints(markup, "reference")];
+    assert.equal(line.length, luck.length, s.name);
+    return line.map(([x, y], i) => ({ at: (x - line[0][0]) / (line.at(-1)[0] - line[0][0]), above: y < luck[i][1] - 0.5 }));
+  };
+  const where = (s) => above(s).filter((p) => p.above).map((p) => p.at);
+  assert.deepEqual(where(guide.shapes[0]), []);
+  const high = where(guide.shapes[1]);
+  assert.ok(high.length > 0 && Math.min(...high) > 0.6, `${high}`);
+  const low = where(guide.shapes[2]);
+  assert.ok(low.length > 0 && Math.max(...low) < 0.4, `${low}`);
+  assert.ok(above(guide.shapes[3]).every((p) => p.above));
+  const spike = where(guide.shapes[4]);
+  assert.ok(spike.length > 0 && Math.max(...spike) - Math.min(...spike) < 0.12, `${spike}`);
+  // Counts: a bar per count with its luck tick, and the bar at no events alone above its tick.
+  const counts = guide.shapes[5];
+  const markup = sketchMarkup("luck", counts);
+  assert.doesNotMatch(markup, /class="check-line"/);
+  const tops = sketchPoints(markup, "edited").filter(([, , op]) => op === "M").map(([, y]) => y);
+  const ticks = sketchPoints(markup, "reference").filter(([, , op]) => op === "M").map(([, y]) => y);
+  assert.equal(tops.length, counts.counts);
+  assert.equal(ticks.length, counts.counts);
+  assert.deepEqual(tops.map((y, i) => y < ticks[i]), [true, false, false, false, false, false]);
+});
+
+test("By threshold's guide reads above zero as these rows preferring the edit, its darker band apart, and never keep or undo", () => {
+  const guide = GUIDES.check_compare_threshold;
+  assert.deepEqual(guide.shapes.map((s) => s.name), ["Above zero in one range", "Below zero in one range", "Crosses zero",
+    "Hugs zero inside the band", "The darker band clears zero, the pale one does not", "Big swings, wide band"]);
+  assert.match(guide.band[0], /is the value at most this threshold\?/);
+  assert.match(guide.band[0], /each curve's area is that model's CRPS\. Below is fit minus edit, so above zero these rows prefer the edit there/);
+  assert.match(guide.band[0], /The pale band holds the difference at every threshold at once, about 19 times in 20; the darker band, each threshold alone\./);
+  // §7.5: a band that never clears zero is not "no difference" when t is large.
+  assert.ok(guide.band.some((line) => /never clears zero is not "no difference" when the CRPS line's t is large/.test(line)));
+  assert.match(shape("check_compare_threshold", "Above zero in one range").means, /prefer the edit/);
+  assert.match(shape("check_compare_threshold", "Below zero in one range").means, /prefer the fit/);
+  assert.match(shape("check_compare_threshold", "Crosses zero").means, /trade-off between low and high values/);
+  // Each band's lower edge, as heights above the zero line: the darker one clears zero at its peak, the pale one never.
+  const darker = shape("check_compare_threshold", "The darker band clears zero, the pale one does not");
+  const markup = sketchMarkup("gain", darker);
+  const zero = sketchPoints(markup, "reference")[0][1];
+  const lowerEdge = (role) => {
+    const points = sketchPoints(markup, role);
+    return points.slice(Math.ceil(points.length / 2)).map(([, y]) => zero - y);
+  };
+  assert.ok(Math.max(...lowerEdge("band-inner")) > 1, "the darker band's lower edge rises above zero");
+  assert.ok(Math.max(...lowerEdge("band")) < -1, "the pale band's lower edge stays below zero");
+  // Only that shape draws a darker band, and Edit against fit's sketches draw none.
+  assert.equal(guide.shapes.filter((s) => sketchMarkup("gain", s).includes('class="check-band-inner"')).length, 1);
+  assert.ok(GUIDES.check_compare.shapes.every((s) => !sketchMarkup("gain", s).includes("band-inner")));
+  // §7.13: Edit against fit's readings and the split, in place of advice to keep or undo the edit.
+  assert.deepEqual(guide.readings, GUIDES.check_compare.readings);
+  const text = shownText(guideMarkup("check_compare_threshold", "CV", "widens"));
+  assert.doesNotMatch(text, /\b(keep|undo)/i);
 });
 
 test("the directions are the sources': rising PIT bars and a Q-Q or worm above its line mean the Mean is too low", () => {

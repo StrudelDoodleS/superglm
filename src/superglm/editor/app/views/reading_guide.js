@@ -207,9 +207,27 @@ const SKETCHES = Object.freeze({
     const xs = Array.from({ length: 41 }, (_, i) => i / 40);
     const width = shape.width ?? (() => 0.15);
     const at = (/** @type {number} */ x) => shape.sketch(x, 0);
+    const inner = shape.inner;
     return path("band", band(xs.map((x) => [sx(x), sy(at(x) + width(x))]), xs.map((x) => [sx(x), sy(at(x) - width(x))])))
+      + (inner ? path("band-inner", band(xs.map((x) => [sx(x), sy(at(x) + inner(x))]), xs.map((x) => [sx(x), sy(at(x) - inner(x))]))) : "")
       + path("reference", line([[SKETCH.left, sy(0)], [SKETCH.right, sy(0)]]))
       + path("line", line(xs.map((x) => [sx(x), sy(at(x))])));
+  },
+  luck(shape) {
+    const sx = linear(0, 1, SKETCH.left, SKETCH.right);
+    const sy = (/** @type {number} */ v) => linear(0, 1, SKETCH.bottom, SKETCH.top)(clamp(v, 0, 1));
+    const luck = shape.luck ?? (() => 0);
+    const along = (/** @type {number} */ x) => (x - SKETCH.left) / (SKETCH.right - SKETCH.left);
+    if (shape.counts) {
+      // A count model's bars, with the luck line a tick across each.
+      const counts = slots(shape.counts);
+      return path("edited", counts.map(({ middle, left, right }) => box(left + 2, sy(shape.sketch(along(middle), 0)), right - 2, SKETCH.bottom)).join(""))
+        + path("reference", counts.map(({ middle, left, right }) => `M${n(left + 0.5)} ${n(sy(luck(along(middle))))}H${n(right - 0.5)}`).join(""));
+    }
+    // Fine enough to draw a spike at one value.
+    const xs = Array.from({ length: 121 }, (_, i) => i / 120);
+    return path("reference", line(xs.map((x) => [sx(x), sy(luck(x))])))
+      + path("line", line(xs.map((x) => [sx(x), sy(shape.sketch(x, 0))])));
   },
 });
 

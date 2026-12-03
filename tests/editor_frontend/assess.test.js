@@ -156,7 +156,8 @@ const helpEntry = (id) => CHECK_HELP[id] ?? CONTROL_HELP[id];
 const helpText = (id) => `${helpEntry(id).title} ${helpEntry(id).body}`;
 
 test("Help for every check is in neutral words", () => {
-  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "check_exceedance", "check_compare", "compare_original", "highlight_outside", "band", "reading_guide"]) {
+  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "check_exceedance", "check_compare", "check_threshold_calibration",
+    "compare_original", "highlight_outside", "band", "reading_guide"]) {
     assert.deepEqual(neutralCopy(helpText(id)), [], id);
   }
 });
@@ -188,7 +189,8 @@ test("each check has its Help entry ending the same way, and each switch its own
     const ending = check ? ` ${SHARED_ENDING} ${GUIDE_ENDING}` : "";
     assert.deepEqual({ ...helpEntry(id) }, { title: titles[id], body: `${body}${ending}`, ...(check ? { guide: id } : {}) }, id);
   }
-  for (const id of ["check_residuals", "check_residual_map", "check_worm", "check_mean", "check_exceedance", "check_compare"]) {
+  for (const id of ["check_residuals", "check_residual_map", "check_worm", "check_mean", "check_exceedance", "check_compare",
+    "check_threshold_calibration"]) {
     assert.ok(CHECK_HELP[id].body.endsWith(GUIDE_ENDING), id);
     assert.equal(CHECK_HELP[id].guide, id);
   }
@@ -204,7 +206,8 @@ test("each check has its Help entry ending the same way, and each switch its own
   const section = HELP_SECTIONS.find((s) => s.title === "Checks");
   assert.deepEqual(section?.keys,
     ["check_qq", "check_pit", "check_ae", "check_mean", "check_exceedance", "check_calibration", "check_residuals",
-      "check_residual_map", "check_worm", "check_compare", "compare_original", "highlight_outside", "band", "reading_guide"]);
+      "check_residual_map", "check_worm", "check_compare", "check_threshold_calibration", "compare_original", "highlight_outside",
+      "band", "reading_guide"]);
   assert.deepEqual(neutralCopy(JSON.stringify(section)), []);
 });
 

@@ -21,23 +21,34 @@
  * - Edit against fit: every score for the Mean is a mixture of the elementary scores at each
  *   cut-off, so one side ahead at every cut-off is ahead under every such score (Ehm, Gneiting,
  *   Jordan and Krüger 2016, Theorem 1b and section 3.3). The lower panel is fit minus edit.
+ * - Calibration by threshold and By threshold: the CRPS is the Brier score of "the value is at
+ *   most z" added up over every threshold z (Gneiting and Raftery 2007; Arnold, Walz, Ziegel and
+ *   Gneiting 2024, eqs. 6 and 14), so each curve's area is its CRPS. A model is threshold
+ *   calibrated where the chance it gives at z comes true, Q(Y ≤ z | F(z)) = F(z) (Gneiting and
+ *   Resin 2023, eq. 5), and MCB(z) measures the miss at z by its own recalibration (Dimitriadis,
+ *   Gneiting and Jordan 2021); MCB is never negative, so it says where a chance is off and not
+ *   which way. Each threshold is recalibrated on its own, which reads less than calibration of
+ *   the whole distribution (Arnold et al. 2024, sections 2.3 and 2.6).
  */
 
 import { normQuantile, normSf } from "../distribution/math.js";
 
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
-/** @typedef {'qq'|'pit'|'ae'|'calibration'|'residuals'|'map'|'worm'|'stair'|'gain'} SketchPlot */
+/** @typedef {'qq'|'pit'|'ae'|'calibration'|'residuals'|'map'|'worm'|'stair'|'gain'|'luck'} SketchPlot */
 /** Which way the spread moves as the second parameter rises; null where no one way holds. @typedef {'widens'|'narrows'|null} GuideDirection */
 /**
  * A shape a plot can take: its name, what it means, what to try, and its sketch, the value the
  * plot shows at `x` (and for the map at `y`) on the plot's own axes: a normal quantile on the Q-Q
  * and worm plots, a predicted quantile's level on quantile calibration, and a place from 0 to 1
  * along the others. `reference` is the line Residuals by input's row is read against, and
- * `chord` draws a Q-Q bow's chord; `zero` drops a staircase's first step into its zero strip,
- * and `width` is a difference's band half-width at `x`.
+ * `chord` draws a Q-Q bow's chord; `zero` drops a staircase's first step into its zero strip;
+ * `width` is a difference's band half-width at `x`, and `inner` its darker band's, each
+ * threshold alone; `luck` is the luck line at `x`, and `counts` draws that many bars, one per
+ * count, with the luck line a tick on each.
  * @typedef {{name:string, means:string, tryText:string, sketch:(x:number, y:number)=>number,
- *   reference?:number, chord?:boolean, zero?:boolean, width?:(x:number)=>number}} Shape
+ *   reference?:number, chord?:boolean, zero?:boolean, width?:(x:number)=>number,
+ *   inner?:(x:number)=>number, luck?:(x:number)=>number, counts?:number}} Shape
  */
 /** A guide's numbers: a lead line, then each number's name and meaning. @typedef {{lead:string, rows:readonly (readonly [string, string])[]}} GuideNumbers */
 /**
@@ -149,6 +160,31 @@ const R_STAR = Object.freeze(["R*", "(DSC − MCB) ÷ UNC: the share of the unce
 
 /** @param {number} x @param {number} at @param {number} width @returns {number} a bump of height 1 at `at` */
 const bump = (x, at, width) => Math.exp(-(((x - at) / width) ** 2));
+
+// Edit against fit's readings and its first note, in each of its modes (§7.13): readings of a gap, never advice to
+// keep or undo the edit.
+const COMPARE_READINGS = Object.freeze([
+  "Within luck: the edit is free on these rows.",
+  "A real gap where you edited: your judgement against these rows, now with a number to record.",
+  "A real gap where you did not edit: a side effect of the edit.",
+  "Split the gap by a column, such as a year or a channel: a gap held in one group points at a bias there; a gap "
+    + "even across the groups is a stable pattern.",
+]);
+const GAP_IS_A_COST = "A gap is a cost on these rows, not a verdict: rows from the same source carry the same bias, so "
+  + "they catch noise the fit learned, never a pattern that should not be predicted on.";
+
+// Calibration by threshold's sketches, along a log axis of values from 0 to 1: threshold × MCB and its luck line, both
+// falling to zero at the two ends as few rows sit beyond them.
+/** @param {number} x @returns {number} the luck line */
+const LUCK_LINE = (x) => 0.04 + 0.5 * bump(x, 0.5, 0.3);
+/** @param {number} x @param {number} [scale] @returns {number} a curve below the luck line, `scale` of its height */
+const underLuck = (x, scale = 0.55) => scale * LUCK_LINE(x) * (1 + 0.08 * Math.sin(17 * x));
+// A count model's six counts, 0 to 5 events: the luck line's tick on each bar, highest at no events.
+const COUNT_LUCK = [0.5, 0.34, 0.2, 0.11, 0.06, 0.03];
+const EXCEEDANCE_TELLS = "Exceedance reliability at that value shows which way.";
+const LUCK_SPLIT = "On validation rows the luck line comes from simulating new data from the fit, its parameter "
+  + "uncertainty included. On the rows the model was fitted on, it comes from the model's own distributions, and a "
+  + "model that fits stays below it more often, so a validation split is the sharper test.";
 
 /**
  * A guide's numbers, frozen: `lead`, then each number's name and meaning.
@@ -592,16 +628,9 @@ export const GUIDES = Object.freeze({
         ["Split the gap by", "The difference in each group of a column, with its standard error, t and weight."],
       ],
     ),
-    readings: [
-      "Within luck: the edit is free on these rows.",
-      "A real gap where you edited: your judgement against these rows, now with a number to record.",
-      "A real gap where you did not edit: a side effect of the edit.",
-      "Split the gap by a column, such as a year or a channel: a gap held in one group points at a bias there; a gap "
-        + "even across the groups is a stable pattern.",
-    ],
+    readings: COMPARE_READINGS,
     also: [
-      "A gap is a cost on these rows, not a verdict: rows from the same source carry the same bias, so they catch "
-        + "noise the fit learned, never a pattern that should not be predicted on.",
+      GAP_IS_A_COST,
       "In Quantile mode each cut-off scores the predicted quantile at the level chosen, and the same reading holds. "
         + "Counts have no Quantile mode: their quantiles take one or two values.",
     ],
@@ -610,6 +639,151 @@ export const GUIDES = Object.freeze({
       "Montiel Olea and Plagborg-Møller (2019), Journal of Applied Econometrics 34(1): the band for every cut-off "
         + "at once.",
       "Diebold and Mariano (1995), as Ehm et al. use it: the paired standard error.",
+    ],
+    lineup: false,
+  }),
+  check_threshold_calibration: Object.freeze({
+    title: "Calibration by threshold",
+    plot: "luck",
+    band: [
+      "Each threshold asks one question of every row: is the value at most this threshold? The line is the model's "
+        + "miscalibration on that question at each threshold, its MCB. The dashed luck line is the most miscalibration a "
+        + "model whose distribution is right reaches by chance at each threshold, for the whole curve at once, about 19 "
+        + "times in 20.",
+      "Amounts are drawn as threshold × MCB on a log axis of values, so a stretch's area is its share of the total; "
+        + "counts are bars at 0, 1, 2, … events.",
+      "Above the luck line is evidence of a miss at those values; below is no evidence either way.",
+      LUCK_SPLIT,
+      "With many rows the line is low: judge how far, not only whether.",
+    ],
+    shapes: shapeList([
+      { name: "Below the luck line everywhere", sketch: (x) => underLuck(x), luck: LUCK_LINE,
+        means: "At every threshold the predicted chances are as right as these rows can show.",
+        tryText: "Read Edit against fit's By threshold mode: calibrated is not the same as good." },
+      { name: "Above the luck line at high values", sketch: (x) => underLuck(x) + 0.62 * bump(x, 0.8, 0.08),
+        luck: LUCK_LINE,
+        means: "The chances of large values are off: how often values pass the highest thresholds is not what the "
+          + "model says.",
+        tryText: `Let {param} vary with an input, or try a family with a heavier upper tail. ${EXCEEDANCE_TELLS}` },
+      { name: "Above the luck line at low values", sketch: (x) => underLuck(x) + 0.62 * bump(x, 0.2, 0.08),
+        luck: LUCK_LINE,
+        means: "The chances of small values are off: the body of the distribution, or its level, misses there.",
+        tryText: `Read Mean reliability for the level, and the low end of the Q-Q plot for the body. ${EXCEEDANCE_TELLS}` },
+      { name: "Above the luck line across the range", sketch: (x) => 1.5 * LUCK_LINE(x), luck: LUCK_LINE,
+        means: "The chances are off at every threshold: most often the level is off for every row.",
+        tryText: `A rescale: move the Mean's base level, and read Mean reliability. ${EXCEEDANCE_TELLS}` },
+      { name: "A narrow spike at one value", sketch: (x) => underLuck(x) + 0.75 * bump(x, 0.42, 0.018),
+        luck: LUCK_LINE,
+        means: "Many rows share one value, such as a rounded one, that the model's distributions smear across nearby values: the share "
+          + "of rows at most that value jumps there, and the model's chance does not.",
+        tryText: `Check the values for rounding, or for one value given to many rows. ${EXCEEDANCE_TELLS}` },
+      { name: "Counts: one bar above its luck tick", sketch: bars([0.86, 0.16, 0.09, 0.05, 0.03, 0.015]),
+        luck: bars(COUNT_LUCK), counts: COUNT_LUCK.length,
+        means: "The chance of that many events, such as none, is off.",
+        tryText: `Let Overdispersion vary with an input. ${EXCEEDANCE_TELLS}` },
+    ]),
+    numbers: numberList(
+      "Recalibrating removes miscalibration: a rescale, or a better fitted {param}, lowers MCB. Only better inputs "
+        + "raise discrimination. CRPS = MCB − DSC + UNC.",
+      [
+        ["MCB", "Miscalibration: what the predicted chances lose against their own recalibration, added up over the "
+          + "thresholds."],
+        ["Luck", "The MCB a model whose distribution is right reaches by chance, 19 times in 20, from 39 redraws. Above "
+          + "it is a note, never a flag: the thresholds above the luck line carry the flag."],
+        ["p", "The share of the redraws whose MCB is at least this model's. With 39 redraws the smallest is 0.025."],
+        ["DSC", "Discrimination: what ordering the rows by their chance earns at each threshold, added up. Only better "
+          + "inputs raise it."],
+        ["UNC", "Uncertainty: the CRPS of one distribution for every row, the rows' own. Nothing to fix."],
+        ["CRPS", "MCB − DSC + UNC: each threshold's Brier score added up over the thresholds. Lower is better."],
+      ],
+    ),
+    also: [
+      "Calibrated is not the same as good: a model can stay below the luck line and still order its rows poorly. Read "
+        + "Edit against fit's By threshold mode, and DSC.",
+      "The far tail flattens here: few rows pass the highest thresholds, so the line falls toward zero there whatever "
+        + "the tail. Exceedance reliability at a high threshold reads the tail.",
+      "Each threshold is recalibrated on its own, so a model below the luck line at every threshold can still miss "
+        + "the distribution as a whole. The PIT histogram and the Q-Q plot read it whole.",
+      "It reads the model as edited. Edit against fit's By threshold mode compares it with the fit.",
+    ],
+    sources: [
+      "Gneiting and Ranjan (2011), Journal of Business & Economic Statistics 29(3): the CRPS as each threshold's "
+        + "Brier score, read threshold by threshold.",
+      "Gneiting and Resin (2023), Electronic Journal of Statistics 17: threshold calibration, and MCB, DSC and UNC.",
+      "Dimitriadis, Gneiting and Jordan (2021), PNAS 118(8): each threshold's recalibration by "
+        + "pool-adjacent-violators, and the Brier score's three parts.",
+      "Arnold, Walz, Ziegel and Gneiting (2024), Electronic Journal of Statistics 18(2): the CRPS's three parts as "
+        + "each threshold's added up, and what reading the thresholds one at a time misses.",
+      "Myllymäki et al. (2017), JRSS B 79(2), extending Barnard's (1963) Monte Carlo test: one luck line for the "
+        + "whole curve.",
+      "Moran, Blei and Ranganath, population predictive checks: the luck line on validation rows.",
+    ],
+    lineup: false,
+  }),
+  check_compare_threshold: Object.freeze({
+    title: "Edit against fit, By threshold",
+    plot: "gain",
+    band: [
+      "Each threshold asks one question of every row: is the value at most this threshold? The top panel is each "
+        + "model's Brier score on that question, and each curve's area is that model's CRPS. Below is fit minus edit, "
+        + "so above zero these rows prefer the edit there. The pale band holds the difference at every threshold at "
+        + "once, about 19 times in 20; the darker band, each threshold alone.",
+      "Where the pale band clears zero, the gap there is more than luck.",
+      "A band that never clears zero is not \"no difference\" when the CRPS line's t is large: a small gap across "
+        + "every threshold can be real.",
+      BAND_SIZE, COMPARE_SPLIT,
+    ],
+    shapes: shapeList([
+      { name: "Above zero in one range", sketch: (x) => 0.55 * bump(x, 0.62, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.35, 0.2),
+        means: "These rows prefer the edit's chances of values in that range, and neither side elsewhere.",
+        tryText: "Check that the range is where the edit moved the distributions." },
+      { name: "Below zero in one range", sketch: (x) => -0.55 * bump(x, 0.38, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.7, 0.2),
+        means: "These rows prefer the fit's chances of values in that range, and neither side elsewhere.",
+        tryText: "If the edit moved those values, it is the cost of your edit; if not, a side effect: look at what else "
+          + "the edit moved." },
+      { name: "Crosses zero", sketch: (x) => 0.45 * Math.cos(Math.PI * x), width: () => 0.13,
+        means: "A trade-off between low and high values: these rows prefer one model's chances of small values and the "
+          + "other's of large ones.",
+        tryText: "Read the CRPS line for the whole, and split the gap by a column to see which rows sit where." },
+      { name: "Hugs zero inside the band", sketch: (x) => 0.05 * Math.sin(9 * x), width: () => 0.22,
+        means: "No gap at any threshold that these rows can detect.",
+        tryText: "Read the CRPS line's t: a large t is a small gap across every threshold; a small one means the edit is "
+          + "free here." },
+      { name: "The darker band clears zero, the pale one does not", sketch: (x) => 0.3 * bump(x, 0.5, 0.1),
+        width: () => 0.42, inner: () => 0.22,
+        means: "At one threshold alone the gap looks real, but across 200 thresholds a few clear zero by luck.",
+        tryText: "Read it as luck, unless the CRPS line's t says otherwise." },
+      { name: "Big swings, wide band", sketch: (x) => 0.42 * Math.sin(13 * x), width: () => 0.62,
+        means: "Too few rows to tell the edit and the fit apart.",
+        tryText: "Judge on more rows: a larger validation split." },
+    ]),
+    numbers: numberList(
+      "Each curve's area is that model's CRPS, so the difference panel's area is the CRPS gap, which the CRPS line "
+        + "adds up.",
+      [
+        ["CRPS line", "The CRPS per row of one model against the other, ± its standard error. Both models score the "
+          + "same rows, so the noise they share cancels."],
+        ["t", "The difference over its standard error. Beyond about 2 either way, the gap is more than luck."],
+        ["Split the gap by", "The CRPS difference in each group of a column, with its standard error, t and weight."],
+      ],
+    ),
+    readings: COMPARE_READINGS,
+    also: [
+      GAP_IS_A_COST,
+      "Mean and Quantile modes score one number per row; By threshold scores the whole distribution, so it also sees "
+        + "an edit to {param}.",
+      "For counts each threshold holds from one whole number to the next, so both panels are bars.",
+    ],
+    sources: [
+      "Gneiting and Ranjan (2011), Journal of Business & Economic Statistics 29(3): comparing two models threshold by "
+        + "threshold.",
+      "Gneiting and Raftery (2007), Journal of the American Statistical Association 102: the CRPS is proper, and is "
+        + "each threshold's Brier score added up.",
+      "Arnold, Walz, Ziegel and Gneiting (2024), Electronic Journal of Statistics 18(2): the CRPS as an integral of "
+        + "Brier scores over thresholds.",
+      "Montiel Olea and Plagborg-Møller (2019), Journal of Applied Econometrics 34(1): the band for every threshold "
+        + "at once.",
+      "Diebold and Mariano (1995): the paired standard error.",
     ],
     lineup: false,
   }),
