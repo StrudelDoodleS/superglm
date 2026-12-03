@@ -191,7 +191,9 @@ def test_held_out_band_draws_its_outcomes_apart_from_the_posterior(calm):
 def test_held_out_band_forms_the_rows_design_once(calm, monkeypatch):
     """The band pushes its 99 draws to the rows ten at a time (forced by a block of 4,000
     floats on 200 rows of two parameters) and forms the rows' prediction design once for all
-    ten blocks, with the same band. Mutation check: forming it for each block makes 10."""
+    ten blocks, with the same band to the rounding of the route (``_assert_pinned``): another
+    BLAS forms the blocks' products in another order. Mutation check: forming it for each block
+    makes 10."""
     from superglm.distributional import posterior
 
     rows = calm.validation
@@ -207,7 +209,7 @@ def test_held_out_band_forms_the_rows_design_once(calm, monkeypatch):
     monkeypatch.setattr(mean_checks, "_DRAW_BLOCK_FLOATS", 4000)
     blocked = mean_body(calm.lss, None, rows)
     assert len(calls) == 1
-    assert blocked["reliability"]["blocks"] == whole["reliability"]["blocks"]
+    _assert_pinned(blocked["reliability"]["blocks"], whole["reliability"]["blocks"], "blocks")
 
 
 def _known_truth_book(seed: int, n_fit: int = 400, n_held: int = 4000):
@@ -269,13 +271,14 @@ def test_an_edit_that_scales_the_mean_scales_its_band(calm):
 
 def test_zero_weight_rows_leave_the_mean_body_unchanged(calm):
     """Rows of weight zero, with outcomes and inputs no row of weight has, are not rows of the
-    card: the body equals the one on the split without them, band included."""
+    card: the body equals the one on the split without them, band included, to the rounding of
+    the route (``_assert_pinned``)."""
     rows = calm.validation
     X = pd.concat([rows.X, pd.DataFrame({"x": [5.0, -3.0], "g": ["a", "c"]})], ignore_index=True)
     y = np.concatenate([rows.y, [1e9, 1e-9]])
     weights = np.concatenate([np.ones(rows.n_obs), [0.0, 0.0]])
     padded = _validation(X, y, weights)
-    assert mean_body(calm.lss, None, padded) == mean_body(calm.lss, None, rows)
+    _assert_pinned(mean_body(calm.lss, None, padded), mean_body(calm.lss, None, rows))
 
 
 def test_staircase_over_the_cap_is_unavailable(calm, monkeypatch):
