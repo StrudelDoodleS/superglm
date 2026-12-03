@@ -122,6 +122,9 @@ const logAxes = (stairs) => stairs.every((steps) => steps.every((s) => s.lo > 0 
 export const COLUMN = 0.5;
 // The px a flagged step is drawn across at least, so one narrower than a pixel still shows.
 const FLAG_WIDTH = 1;
+// The px a level piece of the staircase is drawn across at least, about its middle, with its band:
+// a staircase whose rows share one prediction (an intercept-only model) is one step at one point.
+const DOT = { view: 6, thumb: 3 };
 
 /**
  * Each answer's staircases, by the edited body and then the fitted one (null when not compared).
@@ -201,6 +204,21 @@ function extend(points, x, y) {
   points.push([x, y]);
 }
 
+/**
+ * A level piece narrower than `width` px as one `width` across about its middle, kept inside the
+ * plot's sides; a piece with an upright join, or at least that wide, as it is.
+ * @param {Array<[number, number]>} points @param {number} width @param {Rect} plot
+ * @returns {Array<[number, number]>}
+ */
+function dotWide(points, width, plot) {
+  if (points.length === 0 || points.some((p) => p[1] !== points[0][1])) return points;
+  const [l, r] = [points[0][0], points[points.length - 1][0]];
+  if (r - l >= width) return points;
+  const mid = (l + r) / 2;
+  const y = points[0][1];
+  return [[Math.max(plot.left, mid - width / 2), y], [Math.min(plot.right, mid + width / 2), y]];
+}
+
 /** @param {number} p @param {number} q @param {number} r whether q lies between p and r */
 const between = (p, q, r) => (p - q) * (r - q) <= 0;
 
@@ -241,6 +259,7 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
   const stripH = !thumb && edited.strip && edited.strip.weight.length > 0 ? STRIP : 0;
   const gap = STRIP_GAP[thumb ? "thumb" : "view"];
   const plot = { ...rect, bottom: rect.bottom - (stripH ? stripH + gap : 0) - (zeroH ? zeroH + gap : 0) };
+  const dot = DOT[thumb ? "thumb" : "view"];
   // The plot a zoom reads: the staircase's own part and the zero strip under it.
   const framed = { ...plot, bottom: plot.bottom + (zeroH ? zeroH + gap : 0) };
   const zeroY = plot.bottom + gap + zeroH / 2;
@@ -281,7 +300,7 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
       extend(lower, l, yl);
       extend(lower, r, yl);
     }
-    [upper, lower] = [thin(upper), thin(lower)];
+    [upper, lower] = [thin(dotWide(upper, dot, plot)), thin(dotWide(lower, dot, plot))];
     if (upper.length > 1) parts.band.push(`${levels([...upper, ...[...lower].reverse()])} Z`);
   }
   const diagonal = clipPolyline([[sx(x0), sy(x0)], [sx(x1), sy(x1)]], plot);
@@ -297,7 +316,8 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
     /** @type {Array<[number, number]>} */
     let run = [];
     const flush = () => {
-      const d = run.length > 1 ? levels(thin(run), plot) : "";
+      const piece = dotWide(run, dot, plot);
+      const d = piece.length > 1 ? levels(thin(piece), plot) : "";
       if (d) parts[role].push(d);
       run = [];
     };
@@ -319,12 +339,15 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
       marked = null;
     };
     const endZero = () => {
-      if (zero) parts[zero.role].push(hline(zero.from, zero.to, zeroY));
+      if (zero) {
+        const [[l], [r]] = dotWide([[zero.from, zeroY], [zero.to, zeroY]], dot, plot);
+        parts[zero.role].push(hline(l, r, zeroY));
+      }
       zero = null;
     };
     const endFlag = () => {
       if (!flag) return;
-      const half = Math.max(flag.to - flag.from, FLAG_WIDTH) / 2;
+      const half = Math.max(flag.to - flag.from, flag.to === flag.from ? dot : FLAG_WIDTH) / 2;
       const mid = (flag.from + flag.to) / 2;
       const piece = clipPolyline([[mid - half, flag.y], [mid + half, flag.y]], plot);
       if (piece) parts.outside.push(piece);

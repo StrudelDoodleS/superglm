@@ -341,3 +341,33 @@ test("a flagged step narrower than a pixel still shows, at least a px across, at
     assert.ok(piece[2] - piece[0] >= 1 - 0.02, `flagged step at ${s.lo} drawn ${piece[2] - piece[0]} px across`);
   }
 });
+
+test("a staircase at one prediction is drawn a dot across, with its band, its flag and its zero strip", () => {
+  // An intercept-only model: every row predicts the same, so its staircase is one step at one point.
+  const width = (points) => Math.max(...points.map(([x]) => x)) - Math.min(...points.map(([x]) => x));
+  const exceedance = { ...stairBody([[0.4, 0.4, 0.55, 100, 0.45, 0.6]]), threshold: 2, event_label: "at least 2", score_label: "Brier score" };
+  for (const [report, body] of [["check_mean", stairBody([[2, 2, 3, 100, 2.5, 3.5]])], ["check_exceedance", exceedance]]) {
+    for (const [box, dot] of [[BOX, 6], [THUMB, 3]]) {
+      const scene = checkScene(report, payload(report, body), box, OFF);
+      const lines = subpaths(layer(scene, "line"));
+      assert.equal(lines.length, 1, `${report} ${dot}: ${layer(scene, "line")}`);
+      assert.ok(width(lines[0]) >= dot - 0.02 && lines[0].every(([, y]) => y === lines[0][0][1]), `${report} ${dot}: ${lines[0]}`);
+      const band = polygons(layer(scene, "band"));
+      assert.equal(band.length, 1, `${report} ${dot}: no band`);
+      assert.ok(width(band[0]) >= dot - 0.02);
+      const mid = (Math.max(...lines[0].map(([x]) => x)) + Math.min(...lines[0].map(([x]) => x))) / 2;
+      assert.ok(inside(band, mid, lines[0][0][1]), `${report} ${dot}: the step is outside its band`);
+    }
+  }
+  // Outside its band under Highlight: the flag is as wide as the step it marks.
+  const flagged = checkScene("check_mean", payload("check_mean", stairBody([[2, 2, 4, 100, 2.5, 3.5]])), BOX, ON);
+  const flags = subpaths(layer(flagged, "outside"));
+  assert.equal(flags.length, 1);
+  assert.ok(width(flags[0]) >= 6 - 0.02, `${flags[0]}`);
+  // A count of no events at one prediction: its piece of the zero strip.
+  const none = checkScene("check_mean", payload("check_mean", stairBody([[2, 2, 0, 100, 0, 0.5]], { count: true })), BOX, OFF);
+  const foot = Math.max(...none.zoom.plots[0].y);
+  const strip = subpaths(layer(none, "line")).filter((points) => points.every(([, y]) => y > foot));
+  assert.equal(strip.length, 1, layer(none, "line"));
+  assert.ok(width(strip[0]) >= 6 - 0.02, `${strip[0]}`);
+});
