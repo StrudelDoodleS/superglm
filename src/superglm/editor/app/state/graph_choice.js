@@ -19,25 +19,27 @@
  */
 
 import {
-  CHECK_REPORTS, INPUT_CHECKS, graphKey, isAddedGraphKey, isCheckReport, isInputCheck, parseGraphKey
+  CHECK_REPORTS, GRAPH_ARGUMENTS, canonicalThreshold, graphKey, isAddedCheck, isAddedGraphKey, isCheckReport,
+  parseGraphKey, readsArguments
 } from "../api/contracts.js";
 import { defineMachine } from "./machine.js";
 
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
-/** @typedef {import('../api/contracts.js').InputCheck} InputCheck */
+/** @typedef {import('../api/contracts.js').AddedCheck} AddedCheck */
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
 /** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
 /** @typedef {import('../api/contracts.js').AddedGraphKey} AddedGraphKey */
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
-/** @typedef {"distribution"|"calibration"|"residuals"} GraphGroup */
+/** @typedef {"distribution"|"calibration"|"residuals"|"compare"} GraphGroup */
 /**
  * A graph Assess can draw: its kind, its name (which heads its large view), its group, how many
- * inputs it reads, whether it is shown by default, the choice panel's one line, the list's
- * popover sentence, its icon's path in the 24-unit toolbar box, and the names of its inputs.
+ * slots the choice panel fills before adding it (inputs, or a threshold), whether it is shown by
+ * default, the choice panel's one line, the list's popover sentence, its icon's path in the
+ * 24-unit toolbar box, and the names of its slots.
  * @typedef {{kind: GraphKind, label: string, group: GraphGroup, arity: 0|1|2, byDefault: boolean,
  *   line: string, hint: string, icon: string, axes: readonly string[]}} GraphKindEntry
  */
-/** @typedef {{kind: InputCheck, inputs: readonly string[]}} AddedGraph */
+/** @typedef {{kind: AddedCheck, inputs: readonly string[]}} AddedGraph */
 /** @typedef {'local'|'stored'} ChoiceOrigin */
 /**
  * The choice: the defaults it hides and the graphs it adds, and its origin (`CHOICE_ORIGIN`).
@@ -72,6 +74,7 @@ export const GRAPH_GROUPS = Object.freeze(/** @type {const} */ ([
   Object.freeze({ key: "distribution", name: "Distribution" }),
   Object.freeze({ key: "calibration", name: "Calibration" }),
   Object.freeze({ key: "residuals", name: "Residuals" }),
+  Object.freeze({ key: "compare", name: "Compare" }),
 ]));
 
 /**
@@ -111,6 +114,28 @@ export const GRAPH_CATALOGUE = Object.freeze([
     hint: "Observed total over predicted total, by band of predicted Mean and by each input, with 95% intervals that hold for every group at once.",
     icon: "M3 12h18M6 8v8M12 5v8M18 10v6",
     axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_mean"),
+    label: "Mean reliability",
+    group: /** @type {GraphGroup} */ ("calibration"),
+    arity: /** @type {0} */ (0),
+    byDefault: true,
+    line: "Average outcome against predicted Mean, in steps",
+    hint: "The average observed value in steps of predicted Mean against the prediction, with a 95% band that holds for the whole staircase at once.",
+    icon: "M4 20h4v-4h4v-4h4V8h4M4 20 20 4",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_exceedance"),
+    label: "Exceedance reliability",
+    group: /** @type {GraphGroup} */ ("calibration"),
+    arity: /** @type {1} */ (1),
+    byDefault: false,
+    line: "How often values reach a threshold, against the predicted chance",
+    hint: "The share of rows at least a threshold, in steps of predicted chance, against that chance, with a 95% band that holds for the whole staircase at once.",
+    icon: "M4 20h5v-5h5v-5h6M4 7h16",
+    axes: Object.freeze(["Threshold"]),
   }),
   Object.freeze({
     kind: /** @type {GraphKind} */ ("check_calibration"),
@@ -156,6 +181,17 @@ export const GRAPH_CATALOGUE = Object.freeze([
     icon: "M3 12c2-3 4-3 6 0s4 3 6 0 4-3 6 0M3 18h18",
     axes: Object.freeze(["Input"]),
   }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_compare"),
+    label: "Edit against fit",
+    group: /** @type {GraphGroup} */ ("compare"),
+    arity: /** @type {0} */ (0),
+    byDefault: false,
+    line: "Where these rows prefer the edit or the fit",
+    hint: "The edit's and the fit's scores at each cut-off, and their difference with a 95% band that holds for every cut-off at once.",
+    icon: "M3 12h18M3 16c3-6 6-8 9-4s6 2 9-4",
+    axes: Object.freeze([]),
+  }),
 ]);
 
 /** @type {ReadonlyMap<GraphKind, Readonly<GraphKindEntry>>} */
@@ -165,12 +201,23 @@ const BY_KIND = new Map(GRAPH_CATALOGUE.map((entry) => [entry.kind, entry]));
 export const graphKind = (kind) => /** @type {Readonly<GraphKindEntry>} */ (BY_KIND.get(kind));
 
 /**
- * A graph's name: its kind's, with its inputs after a middle dot, two of them joined by ×.
+ * A threshold as a label writes it, its digits grouped: "25,000".
+ * @param {string|number} value @returns {string}
+ */
+export const thresholdText = (value) => Number(value).toLocaleString("en-US", { maximumSignificantDigits: 15 });
+
+/**
+ * A graph's name: its kind's, with its arguments after a middle dot: inputs, two of them joined by
+ * ×; a threshold as "at least 25,000"; a split as "by year".
  * @param {GraphKind} kind @param {readonly string[]} inputs
  */
 export function graphLabel(kind, inputs) {
   const { label } = graphKind(kind);
-  return inputs.length === 0 ? label : `${label} · ${inputs.join(" × ")}`;
+  if (inputs.length === 0) return label;
+  const reads = isAddedCheck(kind) ? GRAPH_ARGUMENTS[kind].kind : "columns";
+  if (reads === "threshold") return `${label} · at least ${thresholdText(inputs[0])}`;
+  if (reads === "split") return `${label} · by ${inputs[0]}`;
+  return `${label} · ${inputs.join(" × ")}`;
 }
 
 /** A default graph: shown, or hidden by Remove until Restore or Add shows it again. */
@@ -188,9 +235,9 @@ export const ADDED_GRAPH = defineMachine({
 });
 
 /**
- * The choice panel: closed; its list of graphs, where a graph that reads no input is added
- * at once; or a graph's inputs, set one slot at a time, which Add takes back to the list.
- * Picking another graph while one's inputs show starts on that graph's, empty.
+ * The choice panel: closed; its list of graphs, where a graph that fills no slot is added at
+ * once; or a graph's slots (inputs, or a threshold as typed), set one at a time, which Add takes
+ * back to the list. Picking another graph while one's slots show starts on that graph's, empty.
  */
 export const GRAPH_PICKER = defineMachine({
   name: "graph picker",
@@ -227,18 +274,6 @@ const AT_KINDS = Object.freeze({ state: "kinds", kind: null, picked: Object.free
 export const GRAPH_CHOICE_KEY = "superglm.editor.graphs";
 
 /**
- * Whether `inputs` are inputs a graph of `kind` can read: as many as it reads, each a name
- * given once.
- * @param {InputCheck} kind @param {readonly unknown[]} inputs
- * @returns {inputs is readonly string[]}
- */
-function readsInputs(kind, inputs) {
-  return inputs.length === INPUT_CHECKS[kind]
-    && inputs.every((name) => typeof name === "string" && name !== "")
-    && new Set(inputs).size === inputs.length;
-}
-
-/**
  * @param {readonly CheckReport[]} hidden @param {readonly Readonly<AddedGraph>[]} added
  * @param {ChoiceOrigin} origin
  * @returns {GraphChoice}
@@ -269,9 +304,9 @@ export function normaliseGraphChoice(value) {
   for (const item of Array.isArray(source.added) ? source.added : []) {
     if (item === null || typeof item !== "object") continue;
     const { kind, inputs } = /** @type {Record<string, unknown>} */ (item);
-    if (!isInputCheck(kind) || !Array.isArray(inputs) || !readsInputs(kind, inputs)) continue;
+    if (!isAddedCheck(kind) || !Array.isArray(inputs) || !readsArguments(kind, inputs)) continue;
     const key = graphKey(kind, inputs);
-    if (seen.has(key)) continue;
+    if (seen.has(key) || (GRAPH_ARGUMENTS[kind].single && added.some((each) => each.kind === kind))) continue;
     seen.add(key);
     added.push({ kind, inputs });
   }
@@ -283,7 +318,8 @@ const stored = (choice) => JSON.stringify({ version: 1, hidden: choice.hidden, a
 
 /**
  * Make one move of the choice. A default graph moves by `DEFAULT_GRAPH`, an added one by
- * `ADDED_GRAPH`; Retarget is refused onto inputs the graph cannot read or a graph already added.
+ * `ADDED_GRAPH`; a single kind (`GRAPH_ARGUMENTS`) refuses a second add, whatever its arguments.
+ * Retarget is refused onto arguments the graph cannot read or a graph already added.
  * A load's choice is from storage, and every other move's a change made here (`CHOICE_ORIGIN`).
  * @param {GraphChoice} choice @param {GraphMove} move
  * @returns {GraphChoice} `choice` itself where nothing moves
@@ -312,18 +348,22 @@ export function chooseGraph(choice, move) {
   const key = graphKey(kind, graph.inputs);
   const at = choice.added.findIndex((each) => keyOf(each) === key);
   if (ADDED_GRAPH.next(at < 0 ? "absent" : "added", move.type) === null) return choice;
-  if (move.type === "add") return choiceOf(choice.hidden, [...choice.added, { kind, inputs: graph.inputs }], origin);
+  if (move.type === "add") {
+    if (holdsSingle(choice, kind)) return choice;
+    return choiceOf(choice.hidden, [...choice.added, { kind, inputs: graph.inputs }], origin);
+  }
   if (move.type === "remove") return choiceOf(choice.hidden, choice.added.filter((_, i) => i !== at), origin);
-  if (!readsInputs(kind, move.inputs) || choice.added.some((each) => keyOf(each) === graphKey(kind, move.inputs))) {
+  if (!readsArguments(kind, move.inputs) || choice.added.some((each) => keyOf(each) === graphKey(kind, move.inputs))) {
     return choice;
   }
   return choiceOf(choice.hidden, choice.added.map((each, i) => (i === at ? { kind, inputs: move.inputs } : each)), origin);
 }
 
 /**
- * The graph `event` adds from `picker`, or null: a graph named in it that reads no input, from
- * the list, or else the picked graph once its inputs are all picked, distinct, and each still
- * `among` the model's inputs (none, where the event names none).
+ * The graph `event` adds from `picker`, or null: a graph named in it that fills no slot, from the
+ * list, or else the picked graph once its slots read (`readsArguments`): its inputs all picked,
+ * distinct, and each still `among` the model's inputs (none, where the event names none), or its
+ * threshold, as typed, a finite number, which it takes in its canonical text.
  * @param {Picker} picker @param {PickerEvent} event
  * @returns {{kind: GraphKind, inputs: readonly string[]}|null}
  */
@@ -332,9 +372,10 @@ export function pickerAddition(picker, event) {
   if (event.kind !== undefined) return graphKind(event.kind).arity === 0 ? { kind: event.kind, inputs: [] } : null;
   if (picker.state !== "inputs") return null;
   const { kind, picked } = picker;
-  const among = event.among ?? [];
-  if (kind === null || !isInputCheck(kind) || !readsInputs(kind, picked)) return null;
-  return picked.every((name) => among.includes(name)) ? { kind, inputs: picked } : null;
+  if (kind === null || !isAddedCheck(kind)) return null;
+  const threshold = GRAPH_ARGUMENTS[kind].kind === "threshold";
+  const inputs = threshold ? picked.map((text) => canonicalThreshold(text) ?? "") : picked;
+  return readsArguments(kind, inputs, threshold ? null : event.among ?? []) ? { kind, inputs } : null;
 }
 
 /**
@@ -370,13 +411,25 @@ export function movePicker(picker, event) {
 }
 
 /**
+ * Whether an added graph's arguments are there to read: its inputs among the model's, its split
+ * among the rows' `columns`; a threshold always is.
+ * @param {Readonly<AddedGraph>} graph @param {readonly string[]} inputs @param {readonly string[]} columns
+ */
+function readable(graph, inputs, columns) {
+  const reads = GRAPH_ARGUMENTS[graph.kind].kind;
+  const names = reads === "columns" ? inputs : reads === "split" ? columns : null;
+  return names === null || graph.inputs.every((name) => names.includes(name));
+}
+
+/**
  * The graphs shown, by key, in list order: each group's offered defaults not hidden, then its
- * added graphs in the order added, those of a kind not offered or of an input the model lacks
- * left out but kept.
+ * added graphs in the order added, those of a kind not offered, of an input the model lacks or of
+ * a split column the rows lack left out but kept.
  * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
+ * @param {readonly string[]} [columns] the columns of the rows, which a split reads
  * @returns {GraphKey[]}
  */
-export function shownGraphs(choice, offered, inputs) {
+export function shownGraphs(choice, offered, inputs, columns = []) {
   /** @type {GraphKey[]} */
   const keys = [];
   for (const group of GRAPH_GROUPS) {
@@ -386,7 +439,7 @@ export function shownGraphs(choice, offered, inputs) {
     }
     for (const graph of choice.added) {
       if (graphKind(graph.kind).group !== group.key || !offered.includes(graph.kind)) continue;
-      if (graph.inputs.every((name) => inputs.includes(name))) keys.push(keyOf(graph));
+      if (readable(graph, inputs, columns)) keys.push(keyOf(graph));
     }
   }
   return keys;
@@ -419,13 +472,32 @@ export function graphViewGone(state) {
 export const hiddenDefaults = (choice, offered) => CHECK_REPORTS.filter((kind) => offered.includes(kind) && choice.hidden.includes(kind));
 
 /**
- * Whether the choice panel has anything to give: a graph of inputs the model has enough inputs
- * for, or a hidden default.
+ * Whether the choice holds a graph of a single kind (`GRAPH_ARGUMENTS`), which a second add
+ * would be refused.
+ * @param {GraphChoice} choice @param {GraphKind} kind
+ */
+export const holdsSingle = (choice, kind) => isAddedCheck(kind) && Boolean(GRAPH_ARGUMENTS[kind].single)
+  && choice.added.some((graph) => graph.kind === kind);
+
+/**
+ * Whether the choice can add an offered graph of `entry`'s kind now: a default it hides; a single
+ * kind it does not hold; a threshold; or a graph of inputs the model has enough inputs for.
+ * @param {Readonly<GraphKindEntry>} entry @param {GraphChoice} choice @param {readonly string[]} inputs
+ */
+export function addableGraph(entry, choice, inputs) {
+  const { kind } = entry;
+  if (isCheckReport(kind)) return choice.hidden.includes(kind);
+  if (holdsSingle(choice, kind)) return false;
+  return GRAPH_ARGUMENTS[/** @type {AddedCheck} */ (kind)].kind !== "columns" || inputs.length >= entry.arity;
+}
+
+/**
+ * Whether the choice panel has anything to give: a graph `addableGraph` can add, a hidden default
+ * among them.
  * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
  */
 export function canAddGraph(choice, offered, inputs) {
-  const addable = GRAPH_CATALOGUE.some((entry) => entry.arity > 0 && offered.includes(entry.kind) && inputs.length >= entry.arity);
-  return addable || hiddenDefaults(choice, offered).length > 0;
+  return GRAPH_CATALOGUE.some((entry) => offered.includes(entry.kind) && addableGraph(entry, choice, inputs));
 }
 
 /** @typedef {Pick<Storage, 'getItem'|'setItem'>} ChoiceStorage */

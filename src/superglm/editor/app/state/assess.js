@@ -129,10 +129,11 @@ export function assessEntry(view) {
  * The Assess list's groups with the entries shown: the reports, then each group of graphs with
  * the graphs `shownGraphs` shows of it, in list order; a group with none shown has no entries.
  * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
+ * @param {readonly string[]} [columns] the split's columns, which Edit against fit's split reads
  * @returns {Readonly<AssessGroup>[]}
  */
-export function assessGroups(choice, offered, inputs) {
-  const shown = shownGraphs(choice, offered, inputs);
+export function assessGroups(choice, offered, inputs, columns = []) {
+  const shown = shownGraphs(choice, offered, inputs, columns);
   return ASSESS_GROUPS.map((group) => {
     if (group.key === "reports") return group;
     const entries = shown.flatMap((key) => {

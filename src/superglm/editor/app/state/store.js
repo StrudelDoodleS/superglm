@@ -2,6 +2,7 @@
 import {
   EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isAddedGraphKey
 } from "../api/contracts.js";
+import { initialCompareView } from "./compare_view.js";
 import { holdsGraph, initialGraphView } from "./graph_choice.js";
 import { defineMachine } from "./machine.js";
 import { createRiskProfiles } from "./risk.js";
@@ -45,7 +46,8 @@ export function createInitialEditorState(snapshot = null) {
       preview: null,
       selectionAnchor: null,
       selectionSpan: null,
-      ...initialGraphView()
+      ...initialGraphView(),
+      ...initialCompareView()
     },
     request: {
       mutation: { status: "idle", operation: null, error: null },

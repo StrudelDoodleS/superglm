@@ -265,7 +265,8 @@ test("under Compare a fitted bar reads the model as fitted, and an edited bar th
 });
 
 test("under Compare every point or bar of either model reads its own values and names its model", () => {
-  for (const report of CHECK_REPORTS) {
+  // A staircase's steps are lines, not points: mean_plots.test.js reads them under Compare.
+  for (const report of CHECK_REPORTS.filter((name) => name !== "check_mean")) {
     const dom = fakeFrame();
     const payload = FIXTURE.edited[report];
     const scene = renderCheckView(dom.nodes, report, payload, { ...VIEW, compare: true });

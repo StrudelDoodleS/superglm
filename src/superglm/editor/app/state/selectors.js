@@ -107,12 +107,35 @@ export function selectCheckInputs(state) {
   return inputs.every(isCheckInput) ? inputs : inputs.filter(isCheckInput);
 }
 
-/** @type {{choice: unknown, offered: unknown, inputs: unknown, keys: readonly GraphKey[]}} */
-let shownMemo = { choice: null, offered: null, inputs: null, keys: Object.freeze([]) };
+/**
+ * The columns of the default split's rows, as the snapshot lists them, which Edit against fit's
+ * "Split the gap by" offers.
+ * @param {EditorState} state
+ * @returns {readonly CheckInput[]}
+ */
+export function selectSplitColumns(state) {
+  const columns = /** @type {unknown} */ (selectSnapshot(state)?.split_columns);
+  if (!Array.isArray(columns) || columns.length === 0) return NO_INPUTS;
+  return columns.every(isCheckInput) ? columns : columns.filter(isCheckInput);
+}
+
+/**
+ * Whether the model's outcome is a count of events or an amount, as the snapshot says; null where
+ * it says neither.
+ * @param {EditorState} state
+ * @returns {import('../api/contracts.js').ResponseKind|null}
+ */
+export function selectResponseKind(state) {
+  const kind = selectSnapshot(state)?.response_kind;
+  return kind === "count" || kind === "amount" ? kind : null;
+}
+
+/** @type {{choice: unknown, offered: unknown, inputs: unknown, columns: unknown, keys: readonly GraphKey[]}} */
+let shownMemo = { choice: null, offered: null, inputs: null, columns: null, keys: Object.freeze([]) };
 
 /**
  * The graphs Assess shows, by key in list order (state/graph_choice.js), the same array for as
- * long as the choice, the offer and the inputs are the same.
+ * long as the choice, the offer, the inputs and the split's columns are the same.
  * @param {EditorState} state
  * @returns {readonly GraphKey[]}
  */
@@ -120,9 +143,12 @@ export function selectShownGraphs(state) {
   const choice = state.view.graphChoice;
   const offered = selectOfferedGraphs(state);
   const inputs = selectCheckInputs(state);
-  if (shownMemo.choice !== choice || shownMemo.offered !== offered || shownMemo.inputs !== inputs) {
-    const keys = Object.freeze(shownGraphs(choice, offered, inputs.map((input) => input.name)));
-    shownMemo = { choice, offered, inputs, keys };
+  const columns = selectSplitColumns(state);
+  const same = shownMemo.choice === choice && shownMemo.offered === offered && shownMemo.inputs === inputs;
+  if (!same || shownMemo.columns !== columns) {
+    const names = columns.map((column) => column.name);
+    const keys = Object.freeze(shownGraphs(choice, offered, inputs.map((input) => input.name), names));
+    shownMemo = { choice, offered, inputs, columns, keys };
   }
   return shownMemo.keys;
 }

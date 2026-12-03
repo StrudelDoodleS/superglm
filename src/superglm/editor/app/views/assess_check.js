@@ -7,7 +7,7 @@
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { parseGraphKey } from "../api/contracts.js";
-import { escapeHTML } from "../format.js";
+import { escapeHTML, fmtEstimate } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { defineMachine } from "../state/machine.js";
@@ -24,6 +24,9 @@ import { defineMachine } from "../state/machine.js";
 /** @typedef {import('../api/contracts.js').EvidenceState} EvidenceState */
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
 /** @typedef {import('../chart/check_plots.js').PITStats} PITStats */
+/** @typedef {import('../api/contracts.js').MeanStats} MeanStats */
+/** @typedef {import('../api/contracts.js').ExceedanceStats} ExceedanceStats */
+/** @typedef {import('../api/contracts.js').CompareStats} CompareStats */
 /** @typedef {import('../chart/check_plots.js').CalibrationStats} CalibrationStats */
 /** @typedef {import('../chart/check_plots.js').Scene} Scene */
 /** @typedef {import('../chart/check_plots.js').Mark} Mark */
@@ -80,6 +83,45 @@ const shareText = (value) => (typeof value === "number" && Number.isFinite(value
 function answered(payload) {
   return payload?.available && payload.models.edited.available ? payload.models.edited : null;
 }
+
+/**
+ * Where MCB sits against its luck line, as a note: a reading, never a flag. Null where the body
+ * has no luck line.
+ * @param {{mcb: number|null, mcb_luck: number|null}} rel
+ */
+const luckText = ({ mcb, mcb_luck: luck }) => (typeof mcb !== "number" || typeof luck !== "number" ? null
+  : `MCB ${mcb > luck ? "above" : "below"} its luck line`);
+
+const SUPERSCRIPT = Object.freeze(/** @type {Record<string, string>} */ ({ "-": "⁻", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" }));
+
+/**
+ * Two small numbers on one scale, a power of a thousand that puts the larger below 1000:
+ * "0.15 against luck 0.12 (× 10⁻³)".
+ * @param {number} a @param {number} b @returns {string}
+ */
+function scaledPair(a, b) {
+  const most = Math.max(Math.abs(a), Math.abs(b));
+  const power = most > 0 && Number.isFinite(most) ? Math.min(0, 3 * Math.ceil(Math.log10(most) / 3)) : 0;
+  const unit = power === 0 ? "" : ` (× 10${String(power).split("").map((c) => SUPERSCRIPT[c]).join("")})`;
+  return `${(a / 10 ** power).toFixed(2)} against luck ${(b / 10 ** power).toFixed(2)}${unit}`;
+}
+
+/**
+ * Edit against fit's headline: which side these rows prefer, by how much, ± its SE, in the
+ * score's own units; the edit and the fit scoring alike where the difference is zero.
+ * @param {{mean_diff: number|null, se: number|null}} overall @returns {string}
+ */
+export function preferenceText(overall) {
+  const { mean_diff: d, se } = overall;
+  if (typeof d !== "number" || !Number.isFinite(d)) return MISSING;
+  if (d === 0) return "These data score the edit and the fit alike";
+  const text = fmtEstimate(Math.abs(d), typeof se === "number" ? se : NaN);
+  // The difference is the edit's score minus the fit's: above zero the fit scores better.
+  return `These data prefer the ${d > 0 ? "fit" : "edit"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
+}
+
+/** Edit against fit's face where the model in force is the fit. */
+export const NO_EDIT_FACE = Object.freeze({ value: "No edit to compare", note: "The model is as fitted." });
 
 /** The name of each moment of Residuals by input, as its card's note gives it. */
 const MOMENT_NAMES = Object.freeze({ mean: "Mean", sd: "SD", skew: "Skewness" });
@@ -138,6 +180,23 @@ function answeredFace(report, payload, body) {
       const largest = z.flat().reduce((/** @type {number} */ most, v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(most, Math.abs(v)) : most), 0);
       return { value: `${outside} of ${cells} cells outside the band`, note: `Largest |z| ${zText(largest, 1)} against ${zText(band, 2)}` };
     }
+    case "check_mean": {
+      const { reliability: rel, response } = /** @type {CheckBody & MeanStats} */ (body);
+      const parts = [typeof rel.r_star === "number" ? `R* ${(100 * rel.r_star).toFixed(2)}%` : null, luckText(rel)];
+      // The Pearson dispersion reads near 1 for a count law whose spread is right; an amount's has no such mark.
+      if (response?.kind === "count" && typeof rel.pearson_dispersion === "number") parts.push(`Pearson dispersion ${rel.pearson_dispersion.toFixed(2)}`);
+      return { value: `${outside} of ${cells} steps outside the band`, note: parts.filter(Boolean).join(" · ") };
+    }
+    case "check_exceedance": {
+      const { mcb, mcb_luck: luck } = /** @type {CheckBody & ExceedanceStats} */ (body).reliability;
+      const note = typeof mcb === "number" && typeof luck === "number" ? `MCB ${scaledPair(mcb, luck)}` : "";
+      return { value: `${outside} of ${cells} steps outside the band`, note };
+    }
+    case "check_compare": {
+      const { overall, score_label: score, unit_label: unit } = /** @type {CheckBody & CompareStats} */ (body);
+      const t = typeof overall.t === "number" && Number.isFinite(overall.t) ? ` · t ${overall.t.toFixed(1)}` : "";
+      return { value: preferenceText(overall), note: `${score} ${unit}${t}` };
+    }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
       // The table holds a row per panel, in order, then the overall row.
@@ -161,12 +220,14 @@ export function checkFace(report, payload, status) {
   if (payload === null) {
     return { value: MISSING, note: status === "error" ? "Check unavailable." : "Loading check...", flagged: false };
   }
+  if (report === "check_compare" && payload.available && !payload.compares_edit) return { ...NO_EDIT_FACE, flagged: false };
   const body = answered(payload);
   if (body === null) {
     const reason = payload.available ? payload.models.edited.reason : payload.reason;
     return { value: MISSING, note: reason ?? "", flagged: false };
   }
-  return { ...answeredFace(report, payload, body), flagged: Boolean(body.flagged) };
+  // Edit against fit is a cost on these rows, never a flag.
+  return { ...answeredFace(report, payload, body), flagged: report !== "check_compare" && Boolean(body.flagged) };
 }
 
 /**

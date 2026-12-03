@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import test from "node:test";
 
-import { CHECK_REPORTS, graphKey, isAddedGraphKey, parseGraphKey } from "../../src/superglm/editor/app/api/contracts.js";
+import {
+  CHECK_REPORTS, canonicalThreshold, graphKey, isAddedGraphKey, parseGraphKey, readsArguments
+} from "../../src/superglm/editor/app/api/contracts.js";
 import { createEditorActions } from "../../src/superglm/editor/app/state/actions.js";
 import { assessEntry, assessGroups, openableView, tabOf } from "../../src/superglm/editor/app/state/assess.js";
 import {
@@ -80,8 +82,10 @@ test("a graph's key names its kind and inputs, and only a key graphKey writes pa
 test("the catalogue lists every graph once, with its group, inputs and neutral words", () => {
   assert.deepEqual(GRAPH_CATALOGUE.map((entry) => [entry.kind, entry.group, entry.arity, entry.byDefault]), [
     ["check_qq", "distribution", 0, true], ["check_pit", "distribution", 0, true],
-    ["check_ae", "calibration", 0, true], ["check_calibration", "calibration", 0, true],
+    ["check_ae", "calibration", 0, true], ["check_mean", "calibration", 0, true],
+    ["check_exceedance", "calibration", 1, false], ["check_calibration", "calibration", 0, true],
     ["check_residuals", "residuals", 0, true], [MAP, "residuals", 2, false], [WORM, "residuals", 1, false],
+    ["check_compare", "compare", 0, false],
   ]);
   for (const entry of GRAPH_CATALOGUE) assert.equal(entry.axes.length, entry.arity, entry.kind);
   assert.deepEqual(neutralCopy(JSON.stringify(GRAPH_CATALOGUE)), []);
@@ -262,8 +266,9 @@ test("an added graph whose input the model lacks is hidden, kept, and shown agai
   const map = graphKey(MAP, ["age", "power"]);
   const worm = graphKey(WORM, ["region"]);
   assert.deepEqual(shownGraphs(choice, OFFERED, INPUTS),
-    ["check_qq", "check_ae", "check_calibration", "check_residuals", map, worm]);
-  assert.deepEqual(shownGraphs(choice, OFFERED, ["age", "region"]), ["check_qq", "check_ae", "check_calibration", "check_residuals", worm]);
+    ["check_qq", "check_ae", "check_mean", "check_calibration", "check_residuals", map, worm]);
+  assert.deepEqual(shownGraphs(choice, OFFERED, ["age", "region"]),
+    ["check_qq", "check_ae", "check_mean", "check_calibration", "check_residuals", worm]);
   assert.deepEqual(shownGraphs(choice, OFFERED, INPUTS).includes(map), true);
   // A kind the model does not offer shows nothing of it.
   assert.deepEqual(shownGraphs(choice, ["check_qq", WORM], INPUTS), ["check_qq", worm]);
@@ -293,8 +298,9 @@ test("the list's groups carry each shown graph under its own, by name", () => {
   assert.deepEqual(groups.map((g) => [g.key, g.entries.map((e) => e.label)]), [
     ["reports", ["Validation", "Cross-validation", "Final fit", "Smoothing search"]],
     ["distribution", ["Q-Q plot", "PIT histogram"]],
-    ["calibration", ["Actual over expected", "Quantile calibration"]],
+    ["calibration", ["Actual over expected", "Mean reliability", "Quantile calibration"]],
     ["residuals", ["Residuals by input", "Residual map · age × power"]],
+    ["compare", []],
   ]);
   const key = graphKey(MAP, ["age", "power"]);
   assert.deepEqual([assessEntry(key)?.label, tabOf(key), openableView(key, { assessWindow: true })],
@@ -590,4 +596,121 @@ test("one writer: only state/graph_choice.js writes the choice and the panel, an
     if (path !== "state/graph_choice.js") assert.doesNotMatch(code, writes, path);
     if (path !== "state/graph_choice.js" && path !== "state/store.js") assert.doesNotMatch(code, evidence, path);
   }
+});
+
+const EXCEED = "check_exceedance";
+const COMPARE = "check_compare";
+
+test("an added check's key round-trips its arguments: thresholds in canonical text, a split, or none", () => {
+  for (const [kind, args] of [[EXCEED, ["0.30000000000000004"]], [EXCEED, ["1e+21"]], [EXCEED, ["-25000"]],
+    [COMPARE, []], [COMPARE, ["year"]], [COMPARE, ["a:b|c"]], [WORM, ["x:y"]]]) {
+    const key = graphKey(kind, args);
+    assert.deepEqual(parseGraphKey(key), { kind, inputs: args }, key);
+    assert.equal(isAddedGraphKey(key), true, key);
+  }
+  assert.equal(graphKey(COMPARE, []), "check_compare:");
+  assert.equal(graphKey(COMPARE, ["year"]), "check_compare:year");
+  assert.equal(graphKey(EXCEED, [canonicalThreshold(-0)]), "check_exceedance:0");
+  // -0, a threshold not in its shortest text, none, two, or a split given twice is no key.
+  for (const key of ["check_exceedance:-0", "check_exceedance:25000.0", "check_exceedance:1e21", "check_exceedance:",
+    "check_exceedance:1|2", "check_exceedance:Infinity", "check_exceedance:abc", "check_compare:a|b", "check_compare:%79ear"]) {
+    assert.equal(parseGraphKey(key), null, key);
+  }
+});
+
+test("a threshold's canonical text is the shortest that reads back, with spaces and grouping commas dropped", () => {
+  assert.deepEqual(["25,000", " 25000 ", "2.5e4", "0.1", "-0", "1e21", 0.30000000000000004, -0].map(canonicalThreshold),
+    ["25000", "25000", "25000", "0.1", "0", "1e+21", "0.30000000000000004", "0"]);
+  for (const text of ["", "  ", "abc", "Infinity", "NaN", "1e400", null, true]) assert.equal(canonicalThreshold(text), null, String(text));
+});
+
+test("readsArguments per kind: columns distinct and among the inputs, a threshold canonical, a split none or one", () => {
+  assert.equal(readsArguments(MAP, ["age", "power"], INPUTS), true);
+  assert.equal(readsArguments(MAP, ["age", "age"], INPUTS), false);
+  assert.equal(readsArguments(MAP, ["age", "gone"], INPUTS), false);
+  assert.equal(readsArguments(MAP, ["age", "gone"]), true);
+  assert.equal(readsArguments(WORM, [], INPUTS), false);
+  assert.equal(readsArguments(EXCEED, ["25000"]), true);
+  for (const args of [[], ["25,000"], ["25000.0"], ["x"], ["1", "2"]]) assert.equal(readsArguments(EXCEED, args), false, String(args));
+  assert.equal(readsArguments(COMPARE, []), true);
+  assert.equal(readsArguments(COMPARE, ["anything the rows hold"]), true);
+  assert.equal(readsArguments(COMPARE, ["year", "channel"]), false);
+  assert.equal(readsArguments(COMPARE, [""]), false);
+});
+
+test("a retargeted threshold keeps its place; a single kind refuses a second add whatever its split", () => {
+  const two = added(added(DEFAULT_GRAPH_CHOICE, EXCEED, ["25000"]), EXCEED, ["5000"]);
+  const at = graphKey(EXCEED, ["25000"]);
+  const moved = chooseGraph(two, { type: "retarget", key: at, inputs: ["10000"] });
+  assert.deepEqual(moved.added.map((g) => g.inputs[0]), ["10000", "5000"]);
+  // Not onto the other threshold, nor onto text that is no canonical number.
+  assert.equal(chooseGraph(two, { type: "retarget", key: at, inputs: ["5000"] }), two);
+  assert.equal(chooseGraph(two, { type: "retarget", key: at, inputs: ["10,000"] }), two);
+  const once = added(DEFAULT_GRAPH_CHOICE, COMPARE, []);
+  assert.equal(added(once, COMPARE, []), once);
+  assert.equal(added(once, COMPARE, ["year"]), once);
+  const split = chooseGraph(once, { type: "retarget", key: graphKey(COMPARE, []), inputs: ["year"] });
+  assert.deepEqual(split.added, [{ kind: COMPARE, inputs: ["year"] }]);
+  assert.deepEqual(chooseGraph(split, { type: "retarget", key: graphKey(COMPARE, ["year"]), inputs: [] }).added, [{ kind: COMPARE, inputs: [] }]);
+  // Storage holding two of a single kind loads the first.
+  const loaded = chooseGraph(DEFAULT_GRAPH_CHOICE, { type: "load", value: { version: 1, hidden: [], added: [
+    { kind: COMPARE, inputs: ["year"] }, { kind: COMPARE, inputs: [] }, { kind: EXCEED, inputs: ["25,000"] }] } });
+  assert.deepEqual(loaded.added, [{ kind: COMPARE, inputs: ["year"] }]);
+});
+
+test("a retarget of the threshold on screen moves the view with it in the one update", () => {
+  let state = createInitialEditorState(snapshot());
+  state = withGraphChoice(state, { type: "add", kind: EXCEED, inputs: ["25000"] });
+  const at = graphKey(EXCEED, ["25000"]);
+  state = patchView(state, { activeView: at });
+  const next = withGraphChoice(state, { type: "retarget", key: at, inputs: ["10000"] });
+  assert.equal(next.view.activeView, graphKey(EXCEED, ["10000"]));
+  assert.equal(holdsGraph(next.view.graphChoice, next.view.activeView), true);
+});
+
+test("an Edit against fit whose split the rows lack is hidden and kept; a threshold always shows", () => {
+  const offered = [...OFFERED, EXCEED, COMPARE];
+  const choice = added(added(DEFAULT_GRAPH_CHOICE, COMPARE, ["year"]), EXCEED, ["25000"]);
+  const compare = graphKey(COMPARE, ["year"]);
+  assert.equal(shownGraphs(choice, offered, INPUTS, ["year", "channel"]).includes(compare), true);
+  assert.equal(shownGraphs(choice, offered, INPUTS, ["channel"]).includes(compare), false);
+  assert.equal(shownGraphs(choice, offered, INPUTS).includes(graphKey(EXCEED, ["25000"])), true);
+  assert.equal(holdsGraph(choice, compare), true);
+  // A no-split Edit against fit reads no column.
+  assert.equal(shownGraphs(added(DEFAULT_GRAPH_CHOICE, COMPARE, []), offered, [], []).includes("check_compare:"), true);
+  // The new kinds sit in their groups: Exceedance reliability under Calibration, Edit against fit under Compare.
+  assert.deepEqual(assessGroups(choice, offered, INPUTS, ["year"]).slice(2).map((g) => [g.key, g.entries.map((e) => e.label)]), [
+    ["calibration", ["Actual over expected", "Mean reliability", "Quantile calibration", "Exceedance reliability · at least 25,000"]],
+    ["residuals", ["Residuals by input"]],
+    ["compare", ["Edit against fit · by year"]],
+  ]);
+  assert.equal(graphLabel(COMPARE, []), "Edit against fit");
+  assert.equal(graphLabel(EXCEED, ["1e+21"]), "Exceedance reliability · at least 1,000,000,000,000,000,000,000");
+});
+
+test("the picker adds Edit against fit at once and a threshold once typed, in its canonical text", () => {
+  let state = createInitialEditorState({ ...snapshot(), checks: [...OFFERED, EXCEED, COMPARE] });
+  state = withPicker(state, { type: "open" });
+  state = withPicker(state, { type: "add", kind: COMPARE });
+  assert.deepEqual(state.view.graphChoice.added, [{ kind: COMPARE, inputs: [] }]);
+  assert.equal(withPicker(state, { type: "add", kind: COMPARE }).view.graphChoice, state.view.graphChoice);
+  // A threshold kind is picked into its slot, and Add waits for a number.
+  assert.equal(withPicker(state, { type: "add", kind: EXCEED }).view.graphChoice, state.view.graphChoice);
+  state = withPicker(state, { type: "pick", kind: EXCEED });
+  assert.deepEqual([state.view.picker.state, state.view.picker.picked], ["inputs", [""]]);
+  assert.equal(withPicker(state, { type: "add" }).view.graphChoice, state.view.graphChoice);
+  assert.equal(withPicker(withPicker(state, { type: "set", slot: 0, input: "lots" }), { type: "add" }).view.graphChoice, state.view.graphChoice);
+  state = withPicker(withPicker(state, { type: "set", slot: 0, input: "25,000" }), { type: "add" });
+  assert.deepEqual(state.view.graphChoice.added.at(-1), { kind: EXCEED, inputs: ["25000"] });
+  assert.equal(state.view.picker.state, "kinds");
+  assert.equal(canAddGraph(state.view.graphChoice, [...CHECK_REPORTS, COMPARE], []), false);
+  assert.equal(canAddGraph(state.view.graphChoice, [...CHECK_REPORTS, EXCEED], []), true);
+});
+
+test("an old stored choice loads unchanged (pins_behaviour: version 1 choices of PR C stay readable)", () => {
+  const old = { version: 1, hidden: ["check_qq", "check_ae"], added: [{ kind: MAP, inputs: ["age", "power"] }, { kind: WORM, inputs: ["region"] }] };
+  const loaded = loadGraphChoice(memoryStorage({ [GRAPH_CHOICE_KEY]: JSON.stringify(old) }));
+  assert.deepEqual({ version: loaded.version, hidden: loaded.hidden, added: loaded.added }, old);
+  // A choice that hides Mean reliability, added after it was stored, keeps it hidden; one that does not, shows it.
+  assert.equal(shownGraphs(loaded, OFFERED, INPUTS).includes("check_mean"), true);
 });

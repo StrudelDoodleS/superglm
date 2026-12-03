@@ -523,7 +523,7 @@ test("each report keeps its own evidence, and a new revision lapses each", () =>
   );
   const next = commitRemote(state, snapshot(1));
   assert.deepEqual(REPORT_NAMES.map((name) => next.request.evidence[name].status),
-    ["stale", "stale", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]);
+    ["stale", "stale", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]);
 });
 
 test("a finished job lapses Cross-validation, Final fit and Smoothing search", () => {
@@ -531,7 +531,7 @@ test("a finished job lapses Cross-validation, Final fit and Smoothing search", (
   REPORT_NAMES.forEach((name, i) => { state = answered(state, name, 0, i + 1); });
   const lapsed = lapseReports(state, ["cv", "final", "diagnose"]);
   assert.deepEqual(REPORT_NAMES.map((name) => lapsed.request.evidence[name].status),
-    ["current", "stale", "stale", "stale", "current", "current", "current", "current", "current"]);
+    ["current", "stale", "stale", "stale", "current", "current", "current", "current", "current", "current"]);
   assert.equal(lapseReports(state, []), state);
 });
 
@@ -888,8 +888,10 @@ test("state modules expose only their requested public symbols", () => {
     "selectPendingSteps",
     "selectRenderableTerm",
     "selectReportNeedsAsk",
+    "selectResponseKind",
     "selectShownGraphs",
     "selectSnapshot",
+    "selectSplitColumns",
     "selectSummaryLevelDisplay",
     "selectVisibleEvidencePanels",
     "selectWaitingTerms"
