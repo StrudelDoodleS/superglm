@@ -52,7 +52,7 @@ _SOURCE_RTOL = 1e-10
 _SOURCE_LEVELS = 20
 #: Newton steps the two-parameter recalibration may take.
 _MAX_NEWTON_STEPS = 100
-#: Step halvings before a recalibration step is accepted as it stands.
+#: Halvings of a recalibration step before it is given up.
 _MAX_HALVINGS = 30
 #: An offset whose rows spread over no more than this many unit roundoffs of its
 #: size is one value rounded more than one way: it has no slope to read.
@@ -378,8 +378,89 @@ def _finish(
     )
 
 
+def _closed_form_level(response: NDArray, mean: NDArray, weights: NDArray, link) -> float:
+    """The level ``a`` the link gives in closed form at ``gamma = 0``, else 0 (predict's predictor).
+
+    Log link: actual over expected, ``log(sum w y / sum w mu_hat)`` (Poisson's level
+    exactly). Identity link: the weighted mean residual (Gaussian's level exactly).
+    """
+    from superglm.links import IdentityLink, LogLink
+
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        if isinstance(link, LogLink):
+            level = np.log(np.dot(weights, response)) - np.log(np.dot(weights, mean))
+        elif isinstance(link, IdentityLink):
+            level = np.dot(weights, response - mean) / np.sum(weights)
+        else:
+            level = 0.0
+    return float(level) if np.isfinite(level) else 0.0
+
+
+def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivatives):
+    """Safeguarded Newton ascent of the recalibration's likelihood: ``(params, state)``, else None.
+
+    Every recalibration steps by this rule, from ``(start, 0)`` or, where that has no likelihood,
+    predict's predictor: Newton on the observed curvature, Levenberg-shifted where it is not
+    negative definite (Nocedal and Wright 2006, 3.4), its largest move of a weighted row's
+    predictor capped at a radius that starts at the distributional solver's ``max_predictor_step``
+    and doubles after a capped step is taken whole (their Algorithm 4.1), halved until it gives
+    sufficient increase (Armijo, their 3.1). An undamped step settles at a zero score or where its
+    predicted gain is within one ulp of the likelihood (the Newton decrement; Boyd and Vandenberghe
+    2004, 9.5); no comparison can judge it, and near the maximum the full Newton step passes Armijo
+    (Nocedal and Wright, Theorem 3.6), so it is taken whole.
+    """
+    from superglm.distributional.results.solver import (
+        DenseSolverConfig,
+        _resolution_limited_decrement_is_within_objective_ulp,
+    )
+    from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
+
+    config = DenseSolverConfig()
+    params = np.array([start, 0.0])
+    current = evaluate(params)
+    if current is None and start != 0.0:
+        params, current = np.zeros(2), evaluate(np.zeros(2))
+    if current is None:
+        return None
+    moves = columns[weighted]
+    radius = config.max_predictor_step
+    for _ in range(_MAX_NEWTON_STEPS):
+        gradient_rows, hessian_rows = derivatives(current[0])
+        gradient = columns.T @ gradient_rows
+        if not np.any(gradient):
+            return params, current[0]
+        try:
+            direction = _solve_direction(
+                -(columns * hessian_rows[:, None]).T @ columns, gradient, config
+            )
+        except DenseSolverError:
+            return None
+        step = np.asarray(direction.step)
+        if (
+            direction.levenberg_shift == 0.0
+            and _resolution_limited_decrement_is_within_objective_ulp(gradient, step, current[1])
+        ):
+            final = evaluate(params + step)
+            return (params, current[0]) if final is None else (params + step, final[0])
+        move = float(np.max(np.abs(moves @ step), initial=0.0))
+        capped = move > radius
+        step = step * (radius / move) if capped else step
+        for halving in range(_MAX_HALVINGS + 1):
+            trial = evaluate(params + step)
+            required = current[1] + max(config.armijo_constant * float(gradient @ step), 0.0)
+            if trial is not None and trial[1] >= required:
+                break
+            step = step * config.backtrack_factor
+        else:
+            return None
+        radius = 2.0 * radius if capped and halving == 0 else radius
+        params, current = params + step, trial
+    return None
+
+
 def _glm_recalibration(
     y: NDArray,
+    mu_hat: NDArray,
     eta_hat: NDArray,
     offset: NDArray,
     weights: NDArray,
@@ -387,17 +468,16 @@ def _glm_recalibration(
     distribution,
     link,
 ) -> _Slope:
-    """Fisher scoring for ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
+    """Maximum likelihood of ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
 
-    The bread is the Jacobian of the score solved (the M-estimation sandwich;
-    Stefanski and Boos 2002, *Am. Stat.* 56, 29-38): the observed information
-    ``sum w h z z'`` with each row's observed curvature ``h``
-    (``inference.sandwich._observed_score_and_curvature``), which equals the
-    expected ``(dmu/deta)^2 / V(mu)`` only under a canonical link. The meat
-    sums each row's squared score times ``meat_factor`` (``w^2`` for prior
-    weights, ``w`` for frequency weights). The dispersion cancels. A trial with
-    no mean on a weighted row (``links.outside_eta_domain``) is rejected and the
-    step halved; a recalibration that does not settle has no slope.
+    The steps are ``_ascend``'s on ``-deviance / 2``. The bread is the Jacobian of the score
+    solved (the M-estimation sandwich; Stefanski and Boos 2002, *Am. Stat.* 56, 29-38): the
+    observed information ``sum w h z z'`` with each row's observed curvature ``h``
+    (``inference.sandwich._observed_score_and_curvature``), the expected ``(dmu/deta)^2 / V(mu)``
+    where the family declares none. The meat sums each row's squared score times
+    ``meat_factor`` (``w^2`` for prior weights, ``w`` for frequency weights); the dispersion
+    cancels. A trial with no mean on a weighted row (``links.outside_eta_domain``) has no
+    likelihood; a recalibration that does not settle has no slope.
     """
     from superglm.distributions import clip_mu
     from superglm.inference.sandwich import _observed_score_and_curvature
@@ -411,55 +491,38 @@ def _glm_recalibration(
     outside = outside_eta_domain(link)
     weighted = weights > 0.0
 
-    def state(params: NDArray):
-        """The trial's predictor, mean and deviance, or None where a weighted row has no mean."""
+    def evaluate(params: NDArray):
+        """The trial's predictor and mean, and ``-deviance / 2``; None where it has no likelihood."""
         raw = eta_hat + columns @ params
         if outside is not None and np.any(outside(raw[weighted])):
             return None
         eta = stabilize_eta(raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
-        deviance = float(np.dot(weights, distribution.deviance_unit(y, mu)))
-        return eta, mu, deviance
+        value = -0.5 * float(np.dot(weights, distribution.deviance_unit(y, mu)))
+        return ((eta, mu), value) if math.isfinite(value) else None
 
-    # predict's own predictor, which has a mean on every weighted row (``predict_priced``).
-    params = np.zeros(2)
-    eta, mu, deviance = state(params)
-    settled = False
-    for _ in range(_MAX_NEWTON_STEPS):
-        slope_mu = link.deriv_inverse(eta)
-        variance = distribution.variance(mu)
-        information = (columns * (weights * slope_mu**2 / variance)[:, None]).T @ columns
-        gradient = columns.T @ (weights * (y - mu) * slope_mu / variance)
-        try:
-            step = np.linalg.solve(information, gradient)
-        except np.linalg.LinAlgError:
-            break
-        accepted = None
-        for _ in range(_MAX_HALVINGS + 1):
-            trial = state(params + step)
-            if trial is not None:
-                accepted = params + step, trial
-                if trial[2] <= deviance or not math.isfinite(deviance):
-                    break
-            step = step / 2.0
-        if accepted is None:
-            break
-        taken = accepted[0] - params
-        params, (eta, mu, deviance) = accepted
-        if np.all(np.abs(taken) <= 1e-12 * (1.0 + np.abs(params))):
-            settled = True
-            break
-    if not settled:
-        return _unsettled(y, weights)
-    observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
-    if observed is None:
+    def rows(state) -> tuple[NDArray, NDArray, bool]:
+        """Each row's unit score and information, and whether that information is observed."""
+        eta, mu = state
+        observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
+        if observed is not None:
+            return observed[0], observed[1], True
         slope_mu, variance = link.deriv_inverse(eta), distribution.variance(mu)
-        score, curvature = (y - mu) * slope_mu / variance, slope_mu**2 / variance
-    else:
-        score, curvature = observed[0], observed[1]
+        return (y - mu) * slope_mu / variance, slope_mu**2 / variance, False
+
+    def derivatives(state) -> tuple[NDArray, NDArray]:
+        score, curvature, _ = rows(state)
+        return weights * score, -weights * curvature
+
+    start = _closed_form_level(y, mu_hat, weights, link)
+    found = _ascend(columns, weighted, start, evaluate, derivatives)
+    if found is None:
+        return _unsettled(y, weights)
+    params, state = found
+    score, curvature, observed = rows(state)
     information = (columns * (weights * curvature)[:, None]).T @ columns
     covariance = _covariance(information, score, columns, meat_factor)
-    return _finish(params, covariance, centre, FISHER_BREAD_NOTE if observed is None else None)
+    return _finish(params, covariance, centre, None if observed else FISHER_BREAD_NOTE)
 
 
 def _lss_recalibration(
@@ -473,25 +536,18 @@ def _lss_recalibration(
     meat_factor: NDArray,
     weights: NDArray,
 ) -> _Slope:
-    """Newton for ``eta_k = eta_hat_k + a + gamma * o`` on the family likelihood, others held.
+    """Maximum likelihood of ``eta_k = eta_hat_k + a + gamma * o``, the other parameters held.
 
-    Through ``k``'s inverse link ``h``, each row's natural score ``s`` and Hessian ``H`` give
-    ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. Where that is not negative
-    definite, the step is the solver's Levenberg-Marquardt ascent direction (a Hessian
-    modification; Nocedal and Wright 2006, section 3.4), halved until a trial keeps the support
-    and does not lower the likelihood. Only an undamped step settles: a negligible one, or one
-    whose predicted gain is within one ulp of the likelihood (the Newton decrement; Boyd and
-    Vandenberghe 2004, section 9.5); an unsettled recalibration has no slope. The bread inverts the
-    negated observed Hessian; the meat sums each row's squared score times ``meat_factor``
-    (1 for prior weights, ``1 / w`` for frequency weights, which the family already weights).
+    The steps are ``_ascend``'s on the family likelihood, from the closed-form level when ``k``
+    is the predicted mean. Through ``k``'s inverse link ``h``, each row's natural score ``s``
+    and Hessian ``H`` give ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. A trial
+    outside the family's support has no likelihood; an unsettled recalibration has no slope.
+    The bread inverts the negated observed Hessian; the meat sums each row's squared score
+    times ``meat_factor`` (1 for prior weights, ``1 / w`` for frequency weights, which the
+    family already weights).
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
-    from superglm.distributional.results.solver import (
-        DenseSolverConfig,
-        _resolution_limited_decrement_is_within_objective_ulp,
-    )
     from superglm.distributional.solver.packing import packed_pairs
-    from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
 
     centred = _centred(offset, weights)
     if centred is None:
@@ -505,7 +561,7 @@ def _lss_recalibration(
     base = np.array(theta, dtype=np.float64, copy=True)
 
     def evaluate(params: NDArray):
-        """The trial's predictor, evaluation and log-likelihood, or None outside the support."""
+        """The trial's predictor and evaluation, and its log-likelihood; None outside the support."""
         moved = eta[:, index] + columns @ params
         trial = base.copy()
         try:
@@ -515,57 +571,24 @@ def _lss_recalibration(
         except (ValueError, FloatingPointError, OverflowError):
             return None
         value = float(np.sum(evaluation.optimizing_log_likelihood))
-        return (moved, evaluation, value) if math.isfinite(value) else None
+        return ((moved, evaluation), value) if math.isfinite(value) else None
 
-    def derivatives(moved: NDArray, evaluation) -> tuple[NDArray, NDArray]:
+    def derivatives(state) -> tuple[NDArray, NDArray]:
+        moved, evaluation = state
         score = np.asarray(evaluation.score)[:, index]
         hessian = np.asarray(evaluation.hessian_packed)[:, channel]
         first = link.deriv_inverse(moved)
         second = link.deriv2_inverse(moved)
         return score * first, hessian * first**2 + score * second
 
-    params = np.zeros(2)
-    current = evaluate(params)
-    if current is None:
-        return _no_slope(NO_ESTIMATE_NOTE)
-    config = DenseSolverConfig()
-    settled = False
-    for _ in range(_MAX_NEWTON_STEPS):
-        gradient_rows, curvature_rows = derivatives(current[0], current[1])
-        gradient = columns.T @ gradient_rows
-        if not np.any(gradient):
-            # A zero score is stationary: no step moves from it.
-            settled = True
-            break
-        hessian = (columns * curvature_rows[:, None]).T @ columns
-        try:
-            direction = _solve_direction(-hessian, gradient, config)
-        except DenseSolverError:
-            break
-        step = direction.step
-        # Where the information is positive definite, a Newton step that is negligible, or
-        # whose predicted gain g's / 2 is within one ulp of the likelihood, is the maximum:
-        # comparing likelihoods past it compares rounding. A damped step is short however
-        # far the maximum is.
-        if direction.levenberg_shift == 0.0 and (
-            np.all(np.abs(step) <= 1e-12 * (1.0 + np.abs(params)))
-            or _resolution_limited_decrement_is_within_objective_ulp(gradient, step, current[2])
-        ):
-            settled = True
-            break
-        accepted = None
-        for _ in range(_MAX_HALVINGS + 1):
-            trial = evaluate(params + step)
-            if trial is not None and trial[2] >= current[2]:
-                accepted = params + step, trial
-                break
-            step = step / 2.0
-        if accepted is None:
-            break
-        params, current = accepted
-    if not settled:
+    mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+    is_mean = np.array_equal(mean, theta[:, index])
+    start = _closed_form_level(response, mean, weights, link) if is_mean else 0.0
+    found = _ascend(columns, weights > 0.0, start, evaluate, derivatives)
+    if found is None:
         return _unsettled(response, weights)
-    gradient_rows, curvature_rows = derivatives(current[0], current[1])
+    params, state = found
+    gradient_rows, curvature_rows = derivatives(state)
     hessian = (columns * curvature_rows[:, None]).T @ columns
     covariance = _covariance(-hessian, gradient_rows, columns, meat_factor)
     return _finish(params, covariance, centre)
@@ -663,7 +686,7 @@ def _glm_check(
     table = _band_table(codes, o, source, weights, actual, expected, lower, upper)
 
     meat_factor = weights**2 if semantics == PRIOR_WEIGHTS else weights
-    slope = _glm_recalibration(response, eta, o, weights, meat_factor, distribution, link)
+    slope = _glm_recalibration(response, mu, eta, o, weights, meat_factor, distribution, link)
     fitted_rows = _rows_fitted(model, response, o)
     return _payload(
         None, source, table, interval, band_level, alpha, slope, fitted_rows, semantics, n

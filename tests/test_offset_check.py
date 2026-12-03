@@ -249,6 +249,149 @@ def test_a_recalibration_that_cannot_reach_a_mean_reads_no_slope(monkeypatch):
     assert check.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
 
 
+def test_a_gamma_log_check_reads_one_slope_at_a_hundred_times_the_response():
+    """The reviewer's book: ``100 y`` raises the level by ``log 100`` and leaves the slope.
+
+    The gamma deviance is unchanged when y and mu scale together, so under the log link
+    the recalibration of ``100 y`` is that of ``y`` with its level ``log 100`` higher.
+    """
+    o = np.linspace(-0.5, 0.5, 200)
+    y = np.exp(2 + o) * (1 + 0.05 * np.random.default_rng(2).normal(size=200))
+    X = pd.DataFrame({"x": np.zeros(200)})
+    glm = sg.SuperGLM(family="gamma", features={}).fit(X, y, offset=o)
+    check = glm.offset_check(X, y, offset=o)
+    scaled = glm.offset_check(X, 100 * y, offset=o)
+    assert scaled.notes == ()
+    assert round(check.slope, 6) == 0.995122
+    assert scaled.slope == pytest.approx(check.slope, rel=1e4 * U, abs=0)
+    assert scaled.slope_se == pytest.approx(check.slope_se, rel=1e4 * U, abs=0)
+    assert scaled.level_shift - check.level_shift == pytest.approx(np.log(100), rel=1e4 * U, abs=0)
+
+
+def _walk_draws(rng, eta, o, x):
+    """Each GLM family's responses on ``eta``, whose slope on the offset is 0.8."""
+    mu, p = np.exp(eta), special.expit(eta)
+    return {
+        "poisson": lambda: rng.poisson(mu).astype(float),
+        "gamma": lambda: rng.gamma(2.0, mu / 2.0),
+        "gamma_inverse": lambda: rng.gamma(2.0, 0.5 / (2.0 + 0.5 * o + 0.3 * x)),
+        "gaussian": lambda: 2.0 + eta + 0.3 * rng.normal(size=len(o)),
+        "gaussian_log": lambda: mu + 0.1 * rng.normal(size=len(o)),
+        "tweedie": lambda: np.where(rng.random(len(o)) < 0.3, 0.0, rng.gamma(2.0, mu)),
+        "nb": lambda: rng.negative_binomial(2.0, 2.0 / (2.0 + mu)).astype(float),
+        "binomial": lambda: rng.binomial(1, p).astype(float),
+    }
+
+
+def _walk_glm(family, link, draw):
+    rng = np.random.default_rng(11)
+    o, x = rng.uniform(-1, 1, 400), rng.normal(size=400)
+    y = _walk_draws(rng, 0.3 + 0.8 * o + 0.2 * x, o, x)[draw]()
+    X = pd.DataFrame({"x": x})
+    glm = sg.SuperGLM(family=family, link=link, selection_penalty=0, features={"x": sg.Numeric()})
+    glm.fit(X, y, offset=o)
+    return lambda response, shift: glm.offset_check(X, response, offset=o + shift), y
+
+
+def _walk_lss(name):
+    rng = np.random.default_rng(11)
+    o, x = rng.uniform(-1, 1, 400), rng.normal(size=400)
+    X = pd.DataFrame({"o": o, "s": 0.5 * x})
+    gamma, gaussian, lognormal = sg.GammaLS(), sg.GaussianLS(), sg.LogNormalLS()
+    if name.startswith("gamma"):
+        shape = 1 / (0.6 * np.exp(0.4 * x)) ** 2
+        y = rng.gamma(shape, 50 * np.exp(0.8 * o) / shape)
+        model = sg.SuperLSS(gamma, gamma.mean(offset="o"), gamma.scale(offset="s"))
+    elif name == "lognormal_mean":
+        y = rng.lognormal(np.log(30 * np.exp(0.8 * o)) - 0.18, 0.6)
+        model = sg.SuperLSS(lognormal, lognormal.mean(offset="o"), lognormal.scale())
+    else:
+        link = "log" if name == "gaussian_log_location" else "identity"
+        y = (np.exp(2 + 0.8 * o) if link == "log" else 5 + 0.8 * o) * (
+            1 + 0.05 * rng.normal(size=400)
+        )
+        model = sg.SuperLSS(gaussian, gaussian.location(offset="o", link=link), gaussian.scale())
+    model.fit(X, y)
+    keyword = {"gamma_mean": {"parameter": "Mean"}, "gamma_cv": {"parameter": "CV"}}.get(name, {})
+    column = "s" if name == "gamma_cv" else "o"
+
+    def check(response, shift):
+        return model.offset_check(X.assign(**{column: X[column] + shift}), response, **keyword)
+
+    return check, y
+
+
+_WALK = {
+    # name: (the check and its response, the departure, its size)
+    "poisson_log": (lambda: _walk_glm("poisson", "log", "poisson"), "scale", 2.0**10),
+    "gamma_log_up": (lambda: _walk_glm("gamma", "log", "gamma"), "scale", 2.0**100),
+    "gamma_log_down": (lambda: _walk_glm("gamma", "log", "gamma"), "scale", 2.0**-40),
+    "gamma_inverse": (lambda: _walk_glm("gamma", "inverse", "gamma_inverse"), "offset", 30.0),
+    "gaussian_identity": (lambda: _walk_glm("gaussian", "identity", "gaussian"), "shift", 2.0**10),
+    "gaussian_log": (lambda: _walk_glm("gaussian", "log", "gaussian_log"), "scale", 2.0**20),
+    "tweedie_log": (lambda: _walk_glm(sg.Tweedie(1.5), "log", "tweedie"), "scale", 2.0**20),
+    "nb_log": (lambda: _walk_glm(sg.NegativeBinomial(2.0), "log", "nb"), "offset", -20.0),
+    "binomial_logit": (lambda: _walk_glm("binomial", "logit", "binomial"), "offset", 12.0),
+    "binomial_probit": (lambda: _walk_glm("binomial", "probit", "binomial"), "offset", -3.5),
+    "binomial_cloglog": (lambda: _walk_glm("binomial", "cloglog", "binomial"), "offset", -8.0),
+    "lss_gamma_mean": (lambda: _walk_lss("gamma_mean"), "scale", 2.0**200),
+    "lss_gamma_cv": (lambda: _walk_lss("gamma_cv"), "offset", 8.0),
+    "lss_gaussian_log_location": (lambda: _walk_lss("gaussian_log_location"), "scale", 2.0**20),
+    "lss_gaussian_location": (lambda: _walk_lss("gaussian_location"), "shift", 2.0**10),
+    "lss_lognormal_mean": (lambda: _walk_lss("lognormal_mean"), "scale", 2.0**-60),
+}
+
+
+@pytest.mark.parametrize("case", list(_WALK))
+def test_every_family_and_link_reads_one_slope_under_a_level_departure(case):
+    """Moving only the level moves only the recalibration's level, as the link says.
+
+    A log link's response scaled by ``c`` (a power of two, so exactly) moves the level by
+    ``log c``; an identity link's response shifted by ``c`` moves it by ``c``; for counts
+    and binomial rows, an offset shifted by ``c`` (keeping every mean inside the family's
+    clip) moves it by ``-c * slope``. Slope and SE are unchanged. The tolerance is
+    ``1e4 u``: a sum over these 400 rows rounds to about ``n u``.
+    """
+    build, departure, c = _WALK[case]
+    check, y = build()
+    base = check(y, 0.0)
+    if departure == "scale":
+        moved, rise = check(c * y, 0.0), np.log(c)
+    elif departure == "shift":
+        moved, rise = check(y + c, 0.0), c
+    else:
+        moved, rise = check(y, c), -c * base.slope
+    assert offset_diagnostics.NO_ESTIMATE_NOTE not in moved.notes
+    assert moved.slope == pytest.approx(base.slope, rel=1e4 * U, abs=0)
+    assert moved.slope_se == pytest.approx(base.slope_se, rel=1e4 * U, abs=0)
+    assert moved.level_shift == pytest.approx(base.level_shift + rise, rel=1e4 * U, abs=0)
+
+
+@pytest.mark.pins_behaviour
+def test_an_identity_link_reads_a_slope_correction_of_thousands_in_the_responses_units():
+    """Pins that the step cap grows: its radius doubles until a step is no longer capped.
+
+    Under the Gaussian identity link the recalibration is least squares of ``y - mu_hat``
+    on ``[1, o]``. With offsets over ``[0, 10^4]`` and rows whose slope is 0.5, the full
+    step moves the predictor by about 2,500, far past the starting radius of 3.
+    """
+    rng = np.random.default_rng(4)
+    o, x = rng.uniform(0, 1e4, 300), rng.normal(size=300)
+    y = 100 + 0.5 * o + 3 * x + 10 * rng.normal(size=300)
+    X = pd.DataFrame({"x": x})
+    glm = sg.SuperGLM(family="gaussian", selection_penalty=0, features={"x": sg.Numeric()})
+    check = glm.fit(X, y, offset=o).offset_check(X, y, offset=o)
+    columns = np.column_stack([np.ones_like(o), o - o.mean()])
+    residual = y - glm.predict(X, offset=o)
+    bread = np.linalg.inv(columns.T @ columns)
+    params = bread @ columns.T @ residual
+    scores = columns * (residual - columns @ params)[:, None]
+    se = np.sqrt((bread @ (scores.T @ scores) @ bread)[1, 1])
+    assert offset_diagnostics.NO_ESTIMATE_NOTE not in check.notes
+    assert check.slope == pytest.approx(1 + params[1], rel=1e4 * U, abs=0)
+    assert check.slope_se == pytest.approx(se, rel=1e4 * U, abs=0)
+
+
 @pytest.mark.parametrize(
     "value, spread",
     [(np.log(0.3), "equal"), (np.log(0.7), "equal"), (0.0, "equal"), (np.log(0.3), "one ulp")],
@@ -655,6 +798,32 @@ def test_a_superlss_recalibration_reads_no_slope_from_a_step_it_cannot_trust(tur
     check = model.offset_check(X, y)
     assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
     assert offset_diagnostics.NO_ESTIMATE_NOTE in check.notes
+
+
+@pytest.mark.parametrize("book", ["glm", "superlss"])
+def test_a_step_too_long_for_its_halvings_is_capped_and_reads_the_same_slope(book, monkeypatch):
+    """Forced: the first step ``2^60`` times the Newton step, as where the curvature vanishes.
+
+    Thirty halvings would leave it ``2^30`` times too long; the cap on the predictor's move
+    shortens it at once, and the check reads the slope it reads unforced.
+    """
+    from superglm.distributional.solver import solver
+
+    check, y = _walk_glm("gamma", "log", "gamma") if book == "glm" else _walk_lss("gamma_cv")
+    unforced = check(y, 0.0)
+    ascent = solver._solve_direction
+    calls = []
+
+    def direction(matrix, score, config):
+        calls.append(None)
+        found = ascent(matrix, score, config)
+        return replace(found, step=found.step * 2.0**60) if len(calls) == 1 else found
+
+    monkeypatch.setattr(solver, "_solve_direction", direction)
+    forced = check(y, 0.0)
+    assert calls and forced.notes == unforced.notes
+    assert forced.slope == pytest.approx(unforced.slope, rel=1e4 * U, abs=0)
+    assert forced.slope_se == pytest.approx(unforced.slope_se, rel=1e4 * U, abs=0)
 
 
 def test_a_series_source_reads_the_retained_superlss_rows_as_the_column_does():
