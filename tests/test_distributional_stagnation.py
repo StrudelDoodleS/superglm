@@ -302,7 +302,8 @@ def test_objective_noise_within_its_rounding_leaves_a_score_only_fit_as_read(
     The step's predicted gain is above one ulp of the objective and below the rows' summed
     rounding, so whether Armijo's test passes depends on that rounding. The fit must read the
     same with and without it: the step judged on the score, or, with the score held, the stop
-    certified as resolution-limited.
+    certified as resolution-limited. A full step the score refuses goes to Armijo's test, so
+    there only the run whose objective is exact may still move.
     """
     with monkeypatch.context() as scoped:
         plain, initial, gain, ulp, _ = _noisy_score_only_fit(
@@ -315,8 +316,94 @@ def test_objective_noise_within_its_rounding_leaves_a_score_only_fit_as_read(
     assert ulp < gain and hidden
     for result in (plain, noisy):
         assert (result.converged, result.convergence_reason) == (True, reason)
-        assert np.array_equal(result.coefficients, initial) is held
-    np.testing.assert_array_equal(noisy.coefficients, plain.coefficients)
+    if held:
+        np.testing.assert_array_equal(noisy.coefficients, initial)
+    else:
+        assert not np.array_equal(plain.coefficients, initial)
+        np.testing.assert_array_equal(noisy.coefficients, plain.coefficients)
+
+
+def _one_slope_refit(x, y, *, weights, offset, link, start, tolerance, chunk_size):
+    """A score-only unit-Gaussian refit of one slope, random effects held at zero."""
+    family = _UnitGaussian()
+    prior = resolved_prior(weights)
+    labels = np.array(["a", "b", "c"])[np.arange(len(x)) % 3]
+    predictor = Predictor(
+        "mean",
+        {"x": Numeric(), "effect": RandomEffect()},
+        link=link,
+        intercept=False,
+        offset=offset,
+    )
+    frame = as_eager_frame(pd.DataFrame({"x": x, "effect": labels}))
+    layout = build_stacked_layout(compile_predictors(frame, prior, family.parameters, (predictor,)))
+    face = build_penalty_face(layout, (layout.penalty_names[0],))
+    return solver_module._fit_dense_fixed_lambda_score_only(
+        family,
+        layout,
+        y,
+        family.bind_likelihood(y, prior, COMPLETE_OBSERVATION),
+        layout.penalty_matrix({layout.penalty_names[0]: 0.0}),
+        initial=face.project(np.array([start, 0.0, 0.0, 0.0])),
+        config=DenseSolverConfig(tolerance=tolerance),
+        chunk_size=chunk_size,
+        coefficient_face=face,
+    )
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+def test_a_full_step_the_score_refuses_is_backtracked_from(chunk_size) -> None:
+    """Kills stopping at the start when the full Newton step's score test fails.
+
+    One row of weight ``1e-11`` carries the slope, so the full step's Armijo margin is within
+    the 511 other rows' rounding; from a log mean of 0 the step overshoots the optimum
+    ``log 1.7`` and leaves a larger score. Only a shorter step can make progress. The score
+    tolerance, not rounding, sets how near 1.7 the stop lands.
+    """
+    n = 512
+    x, y, weights = np.zeros(n), np.full(n, 2.0), np.ones(n)
+    x[-1], y[-1], weights[-1] = 1.0, 1.7, 1e-11
+    result = _one_slope_refit(
+        x,
+        y,
+        weights=weights,
+        offset=None,
+        link="log",
+        start=0.0,
+        tolerance=1e-12,
+        chunk_size=chunk_size,
+    )
+
+    assert (result.converged, result.convergence_reason) == (True, "score")
+    assert result.score_relative <= result.config.tolerance
+    assert np.exp(result.coefficients[0]) == pytest.approx(1.7, abs=1e-4)
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+def test_evaluation_error_of_a_far_offset_does_not_overflow(chunk_size) -> None:
+    """Kills forming a row's predictor rounding before scaling it by ``gamma``.
+
+    Rows at an offset of ``1e165`` one ulp from their response have a score near ``1e149``,
+    whose product with ``|eta| + 1`` overflows though ``gamma`` times it is finite. The
+    active row's exact optimum is a slope of 1, one Newton step from 0.
+    """
+    n = 64
+    x, offset, y = np.zeros(n), np.full(n, 1e165), np.full(n, np.nextafter(1e165, np.inf))
+    x[-1], offset[-1], y[-1] = 1.0, 0.0, 1.0
+    with np.errstate(over="raise"):
+        result = _one_slope_refit(
+            x,
+            y,
+            weights=np.ones(n),
+            offset=offset,
+            link=None,
+            start=0.0,
+            tolerance=1e-305,
+            chunk_size=chunk_size,
+        )
+
+    assert (result.converged, result.convergence_reason) == (True, "score")
+    assert result.coefficients[0] == pytest.approx(1.0, abs=8 * U)
 
 
 @pytest.mark.parametrize("case", ["certified", "material_score", "shifted", "invalid_trials"])

@@ -964,17 +964,19 @@ def _evaluation_error(context: _SolverContext, state: _AcceptedState) -> float:
                 likelihood_cache=context.likelihood_cache,
             )
         )
-    rows, size, spread = 0, 0.0, np.zeros(len(context.layout.predictors))
-    for values, score, eta in chunks:
-        rows += len(values)
-        size += float(np.sum(np.abs(values)))
-        spread += np.sum(np.abs(score) * (np.abs(eta) + 1.0), axis=0)
-    coefficients = np.abs(state.coefficients)
-    size += 0.5 * float(coefficients @ (np.abs(context.penalty) @ coefficients))
     widths = np.array(
         [p.coefficient_slice.stop - p.coefficient_slice.start for p in context.layout.predictors]
     )
-    return float(gamma(rows + 4) * size + gamma(widths + 4) @ spread)
+    # Scaled by gamma before the product, so a finite term cannot overflow on the way.
+    unit = gamma(widths + 4)
+    rows, size, spread = 0, 0.0, 0.0
+    for values, score, eta in chunks:
+        rows += len(values)
+        size += float(np.sum(np.abs(values)))
+        spread += float(np.sum((unit * np.abs(score)) * (np.abs(eta) + 1.0)))
+    coefficients = np.abs(state.coefficients)
+    size += 0.5 * float(coefficients @ (np.abs(context.penalty) @ coefficients))
+    return float(gamma(rows + 4) * size + spread)
 
 
 def _objective_cannot_judge_the_correction(
@@ -1358,13 +1360,15 @@ def _run_iterations(
                     derivative_order=0 if screen else 2,
                 )
             )
-            if refines:
+            # The score judges only the full step; a full step it refuses may have
+            # overshot, so the ordinary test backtracks from it.
+            if refines and attempt == 0:
                 refined = _refined_geometry(
                     context, config, candidate, direction, optimization_score, phase_recorder
                 )
                 if refined is not None:
                     accepted, accepted_geometry = candidate, refined
-                break
+                    break
             directional_derivative = float(geometry.score_penalized @ applied_step)
             required = (
                 state.penalized_optimizing_log_likelihood
