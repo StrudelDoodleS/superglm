@@ -106,6 +106,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "documents SuperLSS.posterior_bounds(return_draws=True); exercised with real APIs in "
         "tests/docs/test_model_check_guides.py"
     ),
+    "docs/how-to/read-the-offset-check.md": (
+        "documents SuperGLM/SuperLSS offset_check, offset_smooth and locked plot panels; "
+        "exercised with real APIs in tests/docs/test_model_check_guides.py"
+    ),
     "docs/how-to/read-reliability-diagram.md": (
         "documents superglm.mean_reliability on fitted SuperGLM rate and count models; "
         "exercised with real APIs in tests/docs/test_model_check_guides.py"

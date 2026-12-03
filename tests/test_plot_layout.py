@@ -9,9 +9,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from superglm import Spline, SuperGLM
 from superglm.inference._term_types import SmoothCurve, TermInference
-from superglm.plotting import plot_relativities, plot_term
+from superglm.plotting import common, plot_relativities, plot_term
 from superglm.plotting.common import _exposure_kde
+
+U = np.finfo(np.float64).eps / 2
 
 
 def _term(kind):
@@ -160,6 +163,88 @@ def test_degenerate_density_strips_are_finite_and_empty(values, weights, grid):
     with np.errstate(divide="raise", invalid="raise"):
         density = _exposure_kde(values, weights, grid)
     np.testing.assert_array_equal(density, np.zeros_like(grid))
+
+
+def _exact_strip(values, weights, grid):
+    """The weighted Gaussian KDE at bandwidth 0.03 of the grid's range, scaled to peak 1."""
+    h = 0.03 * (grid[-1] - grid[0])
+    exact = np.exp(-0.5 * ((grid[:, None] - values[None, :]) / h) ** 2) @ weights
+    return exact / exact.max()
+
+
+@pytest.mark.pins_behaviour
+def test_the_density_strip_is_the_exact_kde():
+    """Pins the strip to the exact weighted Gaussian KDE scaled to peak 1, to rounding.
+
+    Rows sit on few values, as an integer age does, and beyond both ends of the grid,
+    whose kernels still reach it.
+    """
+    rng = np.random.default_rng(7)
+    values = rng.integers(18, 91, 20_000).astype(np.float64)
+    weights = rng.uniform(0.1, 2.0, values.size)
+    grid = np.linspace(25.0, 80.0, 200)
+    np.testing.assert_allclose(
+        _exposure_kde(values, weights, grid),
+        _exact_strip(values, weights, grid),
+        rtol=0,
+        atol=values.size * U,
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_a_strip_whose_rows_all_lie_past_its_grid_keeps_its_scaled_shape():
+    """Pins a strip read from kernel tails 10 to 33 bandwidths out: still scaled to peak 1."""
+    values, weights = np.linspace(1.3, 1.4, 100), np.ones(100)
+    grid = np.linspace(0.0, 1.0, 200)
+    strip = _exposure_kde(values, weights, grid)
+    assert strip.max() == 1.0
+    np.testing.assert_allclose(
+        strip, _exact_strip(values, weights, grid), rtol=0, atol=values.size * U
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_a_model_without_an_offset_draws_the_strip_of_rows_past_its_spline_boundary():
+    """Pins ``plot_data``'s strip when every row lies past a spline's declared boundary."""
+    x = np.linspace(1.3, 1.4, 100)
+    X = pd.DataFrame({"x": x})
+    spline = Spline(knots=[0.25, 0.5, 0.75], boundary=(0, 1), select=True)
+    model = SuperGLM(family="gaussian", selection_penalty=0, features={"x": spline})
+    model.fit(X, 1 + 0.1 * np.sin(np.arange(100)))
+    strip = {term["name"]: term for term in model.plot_data(X=X)["terms"]}["x"]["density"]
+    grid = strip["x"].to_numpy()
+    np.testing.assert_allclose(
+        strip["density"], _exact_strip(x, np.ones(100), grid), rtol=0, atol=x.size * U
+    )
+
+
+def test_the_density_strip_is_the_same_across_its_row_blocks(monkeypatch):
+    """Rows summed 61 at a time, with a ragged last block, give the strip of one block."""
+    rng = np.random.default_rng(9)
+    values, weights = rng.normal(40.0, 12.0, 600), rng.uniform(0.1, 2.0, 600)
+    grid = np.linspace(10.0, 70.0, 50)
+    whole = _exposure_kde(values, weights, grid)
+    monkeypatch.setattr(common, "_KDE_BLOCK_VALUES", 61 * grid.size)
+    np.testing.assert_allclose(
+        _exposure_kde(values, weights, grid), whole, rtol=0, atol=values.size * U
+    )
+
+
+def test_the_density_strip_never_forms_a_grid_by_row_matrix():
+    """Summed over blocks of rows, the strip's memory is one block's kernel values."""
+    import tracemalloc
+
+    rng = np.random.default_rng(8)
+    n_rows = 100_000
+    values, weights = rng.normal(40.0, 12.0, n_rows), rng.uniform(0.1, 2.0, n_rows)
+    grid = np.linspace(10.0, 70.0, 200)
+    tracemalloc.start()
+    try:
+        _exposure_kde(values, weights, grid)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < grid.size * n_rows * 8 / 10
 
 
 def test_manual_axis_position_survives_automatic_layout_draw():

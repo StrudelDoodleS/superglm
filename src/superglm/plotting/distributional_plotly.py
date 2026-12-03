@@ -28,6 +28,7 @@ from superglm.plotting.editor_style import (
     TOKENS,
     register_plotly_template,
 )
+from superglm.plotting.offset_panel import LockedPanel
 
 try:  # pragma: no cover - exercised by the absence of the dependency
     import plotly.graph_objects as go
@@ -1336,8 +1337,55 @@ def plotly_term_effect(effect: Any, *, exposure: Any = None) -> go.Figure:
     return _finalise(fig, rows=2, title=_effect_title(effect))
 
 
+def _locked_traces(fig: go.Figure, panel: LockedPanel, *, row: int, col: int) -> None:
+    """A locked offset panel: ``effect = offset`` on the link scale and the weight strip under it."""
+    x = np.asarray(panel.x, dtype=np.float64)
+    effect = np.asarray(panel.log_relativity, dtype=np.float64)
+    cell = _cell(row, col)
+    if panel.density is not None:
+        low, high = float(effect.min()), float(effect.max())
+        fig.add_trace(
+            go.Bar(
+                x=x,
+                y=0.18 * (high - low) * np.asarray(panel.density, dtype=np.float64),
+                base=low,
+                width=float(x[1] - x[0]) if len(x) > 1 else None,
+                marker=dict(_EXPOSURE_MARKER),
+                name="weight density",
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            **cell,
+        )
+    fig.add_trace(_flat_line(x, 0.0, name="zero", style=_ZERO), **cell)
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=effect,
+            mode="lines",
+            line=_line(_FITTED),
+            name=f"{panel.title}: {panel.label}",
+            showlegend=False,
+            hovertemplate=(
+                f"{panel.name} %{{x:.4g}}<br>effect %{{y:.4f}}, {panel.label}<extra></extra>"
+            ),
+        ),
+        **cell,
+    )
+
+
+def _grid_title(item: Any) -> str:
+    """A panel's title: ``parameter:term``, or a locked panel's own, marked locked."""
+    if isinstance(item, LockedPanel):
+        return f"{item.title} (locked)"
+    return f"{item.parameter}:{item.term}"
+
+
 def plotly_term_grid(effects: Sequence[Any], *, parameter: str | None = None) -> go.Figure:
-    """A grid of term panels, optionally only those of one parameter."""
+    """A grid of term panels, optionally only those of one parameter.
+
+    A locked panel (a parameter's offset) is drawn as the line it is, with no band.
+    """
     selected = [effect for effect in effects if parameter is None or effect.parameter == parameter]
     if not selected:
         raise ValueError(
@@ -1348,12 +1396,16 @@ def plotly_term_grid(effects: Sequence[Any], *, parameter: str | None = None) ->
     fig = make_subplots(
         rows=rows,
         cols=cols,
-        subplot_titles=[f"{item.parameter}:{item.term}" for item in selected],
+        subplot_titles=[_grid_title(item) for item in selected],
         vertical_spacing=0.14,
         horizontal_spacing=0.08,
     )
     for index, effect in enumerate(selected):
         row, col = divmod(index, cols)
+        if isinstance(effect, LockedPanel):
+            _locked_traces(fig, effect, row=row + 1, col=col + 1)
+            _axis_titles(fig, x=effect.name, row=row + 1, col=col + 1)
+            continue
         _effect_traces(fig, effect, row=row + 1, col=col + 1, showlegend=index == 0)
         _axis_titles(fig, x=effect.term, row=row + 1, col=col + 1)
     _style_titles(fig)

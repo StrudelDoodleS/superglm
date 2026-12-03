@@ -794,6 +794,7 @@ def _priced(
     """
     import pandas as pd
 
+    from superglm._frame import as_eager_frame
     from superglm.model.base import _eta_to_mu, _predict_eta, _prediction_plan
 
     specs = {**model._specs, **model._interaction_specs}
@@ -807,9 +808,10 @@ def _priced(
     offset = None if found.offset is None else found.offset[rows]
 
     def mean(frame: dict[str, NDArray]) -> NDArray:
+        # The library's own frame: a term on ``OFFSET`` reads its column as moved here.
         eta = _predict_eta(
             model,
-            pd.DataFrame(frame),
+            as_eager_frame(pd.DataFrame(frame)),
             offset,
             random_effects="conditional",
             fitted=True,

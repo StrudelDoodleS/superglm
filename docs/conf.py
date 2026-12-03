@@ -283,3 +283,28 @@ if html_theme == "pydata_sphinx_theme":
     }
 
 copybutton_exclude = ".linenos, .gp, .go"
+
+
+def _resolve_lazy_data_docstring(app, what, name, obj, options, lines) -> None:
+    """Use the defining module's ``#:`` comment for lazily re-exported data constants."""
+    if what != "data" or "." not in name:
+        return
+    mod_name, attr_name = name.rsplit(".", 1)
+    if mod_name != "superglm":
+        return
+    from sphinx.pycode import ModuleAnalyzer
+
+    import superglm
+
+    for origin_mod, exported in superglm._LAZY_EXPORTS.items():
+        if attr_name in exported:
+            analyzer = ModuleAnalyzer.for_module(origin_mod)
+            analyzer.analyze()
+            doc = analyzer.attr_docs.get(("", attr_name))
+            if doc:
+                lines[:] = doc
+            return
+
+
+def setup(app) -> None:
+    app.connect("autodoc-process-docstring", _resolve_lazy_data_docstring)

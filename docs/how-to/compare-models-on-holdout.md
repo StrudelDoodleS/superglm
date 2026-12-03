@@ -168,6 +168,7 @@ marked-up visual guides for reading each chart — see:
 - [Read a return-level plot](read-return-levels.md)
 - [Read a centile fan](read-centile-fan.md)
 - [Read posterior curves](read-posterior-curves.md)
+- [Read the offset check](read-the-offset-check.md)
 
 See the [Plotting & Diagnostics Demo](../examples/plotting_diagnostics_demo.ipynb)
 for a worked example on French MTPL2.

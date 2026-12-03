@@ -45,6 +45,7 @@ from superglm.model.fit_state import (
     fitted_penalty,
 )
 from superglm.model.input_validation import validate_prediction_offset, validate_x_columns
+from superglm.offset_input import offset_frame
 from superglm.penalties.base import (
     Penalty,
     penalty_has_targets,
@@ -465,7 +466,7 @@ def _predict_eta(
     from superglm.features.factor_smooth import SZ_POPULATION_PREDICTION, FactorSmooth
     from superglm.features.random_effect import RandomEffect
 
-    frame = as_eager_frame(X)
+    frame = as_eager_frame(offset_frame(model, X, offset))
     plan = _prediction_plan(model)
     required_columns = tuple(
         dict.fromkeys(

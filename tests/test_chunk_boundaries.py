@@ -705,6 +705,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "ncv/rows.py::row_chunks": (
         "test_ncv_engine.py::test_large_neighbourhoods_are_read_in_bounded_blocks"
     ),
+    "plotting/common.py::_exposure_kde": (
+        "test_plot_layout.py::test_the_density_strip_is_the_same_across_its_row_blocks"
+    ),
     "reml/_leverage_rows.py::_support_block.pieces": (
         "test_reml_leverage_hessian.py::test_a_pooled_block_forms_its_solved_rows_a_piece_at_a_time"
     ),

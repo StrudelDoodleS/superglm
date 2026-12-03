@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 IMAGES = DOCS / "images" / "model-checks"
 STAGE1_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage1_output.txt"
+OFFSET_CHECK_OUTPUT = ROOT / "tests" / "fixtures" / "offset_check_output.txt"
 STAGE2_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage2_output.txt"
 EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
 FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
@@ -51,6 +52,7 @@ STAGE1_HOW_TO_PAGES = (
     "read-return-levels.md",
     "read-centile-fan.md",
     "read-posterior-curves.md",
+    "read-the-offset-check.md",
 )
 STAGE2_HOW_TO_PAGES = (
     "read-reliability-diagram.md",
@@ -59,6 +61,20 @@ STAGE2_HOW_TO_PAGES = (
 HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES
 TWO_STEP_PAGE = "compare-an-old-model-with-new-data.md"
 ALL_GUIDE_PAGES = (*HOW_TO_PAGES, TWO_STEP_PAGE)
+PAGE_FIGURE_SOURCES: dict[str, tuple[str, Path, Path]] = {
+    "read-exceedance-reliability.md": ("../_static/model-checks/", IMAGES, STAGE1_OUTPUT),
+    "read-threshold-stability.md": ("../_static/model-checks/", IMAGES, STAGE1_OUTPUT),
+    "read-return-levels.md": ("../_static/model-checks/", IMAGES, STAGE1_OUTPUT),
+    "read-centile-fan.md": ("../_static/model-checks/", IMAGES, STAGE1_OUTPUT),
+    "read-posterior-curves.md": ("../_static/model-checks/", IMAGES, STAGE1_OUTPUT),
+    "read-reliability-diagram.md": ("../_static/model-checks/", IMAGES, STAGE2_OUTPUT),
+    "read-murphy-diagram.md": ("../_static/model-checks/", IMAGES, STAGE2_OUTPUT),
+    "read-the-offset-check.md": (
+        "../_static/offset-check/",
+        DOCS / "images" / "offset-check",
+        OFFSET_CHECK_OUTPUT,
+    ),
+}
 VALID_RING_KINDS = frozenset({"problem", "fine", "note", "ignore"})
 FORBIDDEN_WORDS = re.compile(r"\b(price|priced|prices|pricing|charged)\b", re.IGNORECASE)
 UNBUILT_NAMES = (
@@ -75,6 +91,7 @@ SIX_QUESTIONS = (
     "Which claim-size law, and at which amounts?",
     "Where does the tail start?",
     "Old model, new data, new features?",
+    "Is my offset right?",
 )
 
 
@@ -181,7 +198,10 @@ class _MarkedPageParser(HTMLParser):
         ):
             self.has_live_notes = True
             self.in_live_notes = True
-        if tag == "img" and "../_static/model-checks/" in attr_map.get("src", ""):
+        if tag == "img" and (
+            "../_static/model-checks/" in attr_map.get("src", "")
+            or "../_static/offset-check/" in attr_map.get("src", "")
+        ):
             self.img_attrs.append(attr_map)
         if (
             tag == "script"
@@ -533,10 +553,14 @@ def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
         )
 
     # JSON payload & exact PNG size verification
-    assert len(parsed.img_attrs) == 1, f"{filename} should reference exactly one model-checks image"
+    src_prefix, img_dir, fixture_path = PAGE_FIGURE_SOURCES[filename]
+    assert len(parsed.img_attrs) == 1, f"{filename} should reference exactly one marked-chart image"
     img_attr = parsed.img_attrs[0]
-    img_name = img_attr["src"].removeprefix("../_static/model-checks/")
-    img_path = IMAGES / img_name
+    assert img_attr["src"].startswith(src_prefix), (
+        f"{filename} image src {img_attr['src']!r} does not start with {src_prefix!r}"
+    )
+    img_name = img_attr["src"].removeprefix(src_prefix)
+    img_path = img_dir / img_name
     assert img_path.exists(), f"missing figure PNG {img_path}"
     png_w, png_h = _png_size(img_path)
 
@@ -546,8 +570,8 @@ def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
 
     rings = payload["rings"]
     assert len(rings) >= 4
-    expected_figs = _parse_fixture_geometry(STAGE1_OUTPUT, STAGE2_OUTPUT)
-    assert img_name in expected_figs, f"{img_name} missing from recorded figure script output"
+    expected_figs = _parse_fixture_geometry(fixture_path)
+    assert img_name in expected_figs, f"{img_name} missing from {fixture_path.name}"
     exp_w, exp_h, exp_rings = expected_figs[img_name]
     assert (png_w, png_h) == (exp_w, exp_h)
     assert len(rings) == len(exp_rings)
@@ -694,6 +718,48 @@ _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
         "-2,034",
         "+413",
     ),
+    "read-the-offset-check.md": (
+        "678,007",
+        "26,383",
+        "358,359",
+        "542,553",
+        "135,454",
+        "14,037",
+        "33,791",
+        "0.03-0.84",
+        "2.552",
+        "1.941-3.286",
+        "1.576",
+        "1.544",
+        "1.241",
+        "0.830",
+        "0.778-0.885",
+        "10.44-11.88",
+        "0.865",
+        "0.751-0.991",
+        "0.957",
+        "0.728-1.232",
+        "0.967",
+        "0.906-1.031",
+        "0.67 ± 0.02",
+        "1.01 ± 0.02",
+        "0.67 ± 0.01",
+        "1.856",
+        "1.706-2.016",
+        "0.828",
+        "0.805-0.851",
+        "-0.0048 ± 0.0006",
+        "0.00556",
+        "0.00833",
+        "0.008",
+        "0.083",
+        "0.250",
+        "0.500",
+        "0.146",
+        "0.168",
+        "0.418",
+        "0.702",
+    ),
     "read-reliability-diagram.md": (
         "542,406",
         "135,601",
@@ -782,14 +848,10 @@ _TWO_STEP_QUOTED_NUMBERS: tuple[str, ...] = (
 )
 
 
-def _fixture_for(filename: str) -> Path:
-    return STAGE2_OUTPUT if filename in STAGE2_HOW_TO_PAGES else STAGE1_OUTPUT
-
-
 @pytest.mark.parametrize("filename", HOW_TO_PAGES)
 def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> None:
+    _, _, fixture_path = PAGE_FIGURE_SOURCES[filename]
     page_text = (DOCS / "how-to" / filename).read_text(encoding="utf-8")
-    fixture_path = _fixture_for(filename)
     script_out = fixture_path.read_text(encoding="utf-8")
     parsed = _parse_page(DOCS / "how-to" / filename)
 
@@ -1211,3 +1273,91 @@ def test_real_public_chart_functions_execute_on_synthetic_data() -> None:
     )
     assert draws.shape == (40, 10)
     assert len(frame) == 10
+
+
+def test_offset_check_guide_closing_line_fix_and_locked_panel() -> None:
+    """Offset check guide states the closing line, SuperGLM/SuperLSS fix rules, and locked panel."""
+    page = DOCS / "how-to" / "read-the-offset-check.md"
+    text = page.read_text(encoding="utf-8")
+    parsed = _parse_page(page)
+
+    closing = "This check says the offset's slope does not fit these data. It does not say why."
+    assert closing in text
+    assert any(closing in line for line in parsed.say_paragraphs)
+
+    # Fix rules (SuperGLM + single-column SuperLSS offset, refusal otherwise) and locked plot panel
+    for required in (
+        "sg.offset_smooth",
+        'offset="log_e"',
+        "refuses",
+        "6 of 9",
+        "0 of 9",
+        "0.67 ± 0.02",
+        "1.01 ± 0.02",
+        "fixed at 1, not estimated",
+        "model.plot(",
+        "sg.OFFSET",
+    ):
+        assert required in text, f"read-the-offset-check.md missing {required!r}"
+
+    # Red marks only the real model defect (ring 1)
+    assert parsed.note_items[0]["kind"] == "problem"
+    assert [n["kind"] for n in parsed.note_items].count("problem") == 1
+
+
+def test_offset_check_guide_public_apis_execute_on_synthetic_data() -> None:
+    """Public offset_check, offset_smooth and locked plot APIs documented in the guide work."""
+    import superglm as sg
+
+    rng = np.random.default_rng(20261202)
+    n = 600
+    exposure = rng.uniform(0.05, 1.0, n)
+    log_e = np.log(exposure)
+    X = pd.DataFrame(
+        {
+            "age": rng.uniform(20.0, 70.0, n),
+            "Region": rng.choice(["A", "B"], n),
+            "Exposure": exposure,
+            "log_e": log_e,
+        }
+    )
+    y = rng.poisson(0.25 * exposure**0.7).astype(float)
+
+    base = sg.SuperGLM(
+        family="poisson",
+        features={"Region": sg.Categorical()},
+    ).fit(X, y, offset=log_e)
+    chk = base.offset_check(X, y, offset=log_e, offset_source="Exposure")
+    assert chk.source == "Exposure"
+    assert chk.relation == "per_unit"
+    assert chk.n_bands >= 2
+    assert sg.offset_check(base, X, y, offset=log_e).slope == pytest.approx(chk.slope, abs=0)
+
+    fig_all = base.plot(X=X, engine="matplotlib")
+    plt.close(fig_all)
+    fig_off = base.plot(sg.OFFSET, engine="matplotlib")
+    plt.close(fig_off)
+
+    fixed = sg.SuperGLM(
+        family="poisson",
+        terms=[sg.cat("Region"), sg.offset_smooth(k=6)],
+    ).fit_reml(X, y, offset=log_e)
+    pred = fixed.predict(X.head(5), offset=log_e[:5])
+    assert pred.shape == (5,) and np.all(np.isfinite(pred))
+    after = fixed.offset_check(X, y, offset=log_e)
+    assert np.isfinite(after.slope)
+
+    fam = sg.GammaLS()
+    y_pos = rng.gamma(shape=3.0, scale=(100.0 * exposure**0.7) / 3.0)
+    lss = sg.SuperLSS(
+        fam,
+        fam.mean(sg.s("age", k=5), sg.offset_smooth(k=6), offset="log_e"),
+        fam.scale(),
+    ).fit_reml(X, y_pos)
+    lss_chk = lss.offset_check(X, y_pos)
+    assert lss_chk.parameter == "Mean"
+    assert np.isfinite(lss_chk.slope)
+
+    # SuperLSS refuses offset_smooth when the offset is a row array rather than one column of X
+    with pytest.raises(ValueError, match="column"):
+        fam.mean(sg.s("age", k=5), sg.offset_smooth(k=6), offset=log_e)

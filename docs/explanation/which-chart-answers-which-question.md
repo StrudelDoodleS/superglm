@@ -7,7 +7,7 @@ average away a real miss in one corner of the book.
 These charts check **predictions**, never a commercial tariff: expected claim
 frequency, expected claim size, or pure premium (expected loss cost).
 
-## The six questions at a glance
+## The seven questions at a glance
 
 | Question | Chart to open | Public call | Guide |
 |---|---|---|---|
@@ -17,6 +17,7 @@ frequency, expected claim size, or pure premium (expected loss cost).
 | Which claim-size law, and at which amounts? | Residual diagnostics, centile fan, posterior curves, proper scores | `SuperLSS.plot_diagnostics`, `SuperLSS.check`, `SuperLSS.risk_curves` + `plot_risk_curves`, `SuperLSS.posterior_bounds`, `SuperLSS.scores` | [Read a centile fan](../how-to/read-centile-fan.md), [Read posterior curves](../how-to/read-posterior-curves.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#1-is-the-family-right) |
 | Where does the tail start? | Threshold stability, mean excess, return levels | `threshold_stability` + `plot_threshold_stability`, `mean_excess` + `plot_mean_excess`, `Splice.predict_quantile` + `splice.tail_.posterior_bounds` | [Read a threshold stability plot](../how-to/read-threshold-stability.md), [Read a return-level plot](../how-to/read-return-levels.md) |
 | Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperLSS(...)`, `superglm.compare(..., clusters=...)`, `superglm.mean_reliability` | [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md) |
+| Is my offset right? | Offset check (actual over expected by offset band and free slope) and locked offset panel | `offset_check`, `SuperGLM.offset_check`, `SuperLSS.offset_check`, `offset_smooth`, `plot` | [Read the offset check](../how-to/read-the-offset-check.md) |
 
 ## 1. Do policies with a predicted loss cost of £300 a year cost £300?
 
@@ -158,6 +159,28 @@ deployed coefficients and the refit.
 
 See [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md).
 
+## 7. Is my offset right?
+
+An offset enters a linear predictor with its coefficient fixed at 1 — assuming,
+for example, that expected claim counts scale strictly in proportion to
+exposure.
+
+- **Check it on held-out rows:** call `offset_check(model, X_holdout, y_holdout, offset=...)`
+  (or `model.offset_check(...)` on a `SuperGLM` or `SuperLSS`) to see actual
+  over expected across equal-weight offset bands with whole-graph intervals,
+  beside the free slope from a two-parameter recalibration. Pass
+  `offset_source=` to read bands in the source column's units, and `parameter=`
+  on a `SuperLSS` when more than one parameter carries an offset. Check a
+  `Splice` part by part (`splice.body_`, `splice.tail_`, `splice.exceedance_`).
+- **See the offset itself:** `model.plot()` draws every offset last as a locked
+  panel (`fixed at 1, not estimated`).
+- **Fix a departure without dropping the offset:** keep the offset and add
+  `offset_smooth()` (`SuperGLM`, or a `SuperLSS` predictor whose offset is one
+  column of `X`) so REML can keep the fixed line, tilt to a free slope, or bend
+  where the data require it.
+
+See [Read the offset check](../how-to/read-the-offset-check.md).
+
 ## What no overall score can see: the far tail
 
 ```{admonition} Blind spot of book-wide scores
@@ -201,3 +224,4 @@ away:
 - [Read a return-level plot](../how-to/read-return-levels.md)
 - [Read a centile fan](../how-to/read-centile-fan.md)
 - [Read posterior curves](../how-to/read-posterior-curves.md)
+- [Read the offset check](../how-to/read-the-offset-check.md)

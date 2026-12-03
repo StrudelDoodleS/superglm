@@ -756,6 +756,7 @@ def _refresh_fit_statistics(
     fit ending on these coefficients reads them (``clip_rows.rescored_held_rows``): from
     the likelihood where one is held against its outcome, else at the clipped mean.
     """
+    from superglm._frame import as_eager_frame
     from superglm.model.base import (
         clipped_rows,
         predict_priced,
@@ -769,6 +770,7 @@ def _refresh_fit_statistics(
         _required_fit_columns,
     )
     from superglm.model.input_validation import validate_fit_input
+    from superglm.offset_input import OFFSET, model_reads_offset, offset_frame
     from superglm.solvers.clip_rows import (
         clip_may_hold,
         record_rescored,
@@ -804,8 +806,9 @@ def _refresh_fit_statistics(
     if X_ref is not None and (
         explicit_scoring_data or sample_weight is not None or offset is not None
     ):
+        # The rows as the model reads them: a smooth of its own offset reads that offset.
         validated_override = validate_fit_input(
-            X_ref if X is None or frame is None else frame,
+            offset_frame(model, X_ref if X is None or frame is None else frame, validation_offset),
             y_ref,
             validation_weight,
             validation_offset,
@@ -946,7 +949,8 @@ def _refresh_fit_statistics(
     model._fit_mu = mu
     model._fit_null_mu = null_mu
     if X is not None:
-        model._fit_X_ref = X
+        # A model reading its own offset keeps the frame it read, as its fit does.
+        model._fit_X_ref = as_eager_frame(X_ref).native if model_reads_offset(model) else X
     if y is not None:
         model._fit_y_ref = y
     if sample_weight is not None or explicit_scoring_data:
@@ -965,10 +969,11 @@ def _refresh_fit_statistics(
     ):
         from superglm.model.fit_data_guard import FitDataGuard
 
+        # The offset is guarded as the fit offset, not as a column of the caller's frame.
         model._fit_data_guard = FitDataGuard.capture(
             X_ref,
             y_arr,
-            columns=tuple(model._feature_order),
+            columns=tuple(name for name in model._feature_order if name != OFFSET),
         )
     return scored
 

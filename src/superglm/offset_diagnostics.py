@@ -1,0 +1,1072 @@
+"""Check a fitted model's offset: actual over expected by offset band, and its free slope.
+
+An offset is a regressor whose coefficient is fixed at 1 (CAS Monograph 5,
+Goldburd, Khare, Tevet and Guller, section 2.6). Checking it tests that one
+restriction. :func:`offset_check` reads it two ways on the rows it is given:
+
+* **Bands.** Rows cut into equal-weight bands of the offset, tied offsets kept
+  in one band (``superglm._utils.score_bins``), or by explicit ``edges=``, or
+  one band per level of a discrete source. Each band reports actual
+  ``sum w y`` over expected ``sum w mu_hat`` (CAS Monograph 5, sections 6.3.2
+  and 7.1) with an interval held for the whole graph by Bonferroni over the
+  bands: exact Poisson limits (Garwood 1936) for a Poisson GLM, and otherwise
+  ``ratio -/+ z se`` with the standard error from the fitted law, as
+  ``SuperLSS.actual_expected`` reads it.
+* **Free slope.** The recalibration of Cox (1958, *Biometrika* 45, 562-565)
+  taken along the offset: with each row's fitted linear predictor held, fit
+  ``eta = eta_hat + a + gamma * offset`` by the model's own family, link and
+  weights, and report the slope ``1 + gamma`` with an HC0 sandwich standard
+  error (the robust variance of Boos 1992, *Am. Stat.* 46(4), 327-333), since
+  counts are commonly overdispersed. For a SuperLSS the same two-parameter
+  fit runs on one parameter's predictor, maximising the family likelihood
+  with the other parameters held.
+
+On held-out rows nothing else is estimated, so the slope's Wald test is the
+recalibration test. On the rows the model was fitted on, the other terms have
+already absorbed part of any departure: the estimate is pulled toward 1 and
+the test is conservative (the payload's note says so).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+import scipy.spatial  # noqa: F401  (scipy.stats enters scipy.spatial; see tests/test_import_compat.py)
+from numpy.typing import NDArray
+from scipy import stats
+
+from superglm._frame import as_eager_frame
+from superglm._roundoff import newton_step_within_noise
+from superglm._utils import score_bins
+from superglm.stats.intervals import garwood_interval
+
+#: Bands a check cuts the offset into by default.
+DEFAULT_BANDS = 10
+#: The export's rules for a source column: per-unit to this relative tolerance,
+#: or one offset value per level up to this many levels.
+_SOURCE_RTOL = 1e-10
+_SOURCE_LEVELS = 20
+#: Newton steps the two-parameter recalibration may take.
+_MAX_NEWTON_STEPS = 100
+#: Halvings of a recalibration step before it is given up.
+_MAX_HALVINGS = 30
+#: An offset whose rows spread over no more than this many unit roundoffs of its
+#: size is one value rounded more than one way: it has no slope to read.
+_CONSTANT_ROUNDOFFS = 8
+_U = np.finfo(np.float64).eps / 2
+
+FITTED_ROWS_NOTE = (
+    "On the rows the model was fitted on, other terms have absorbed part of this; "
+    "read it on held-out rows"
+)
+CONSTANT_OFFSET_NOTE = "Every row carries the same offset, so its slope cannot be read"
+NO_EVENTS_NOTE = (
+    "These rows have no events (every response is 0), so the recalibration's level has no "
+    "finite estimate and the free slope is not read"
+)
+NO_ESTIMATE_NOTE = (
+    "The recalibration has no finite estimate on these rows (it did not settle in "
+    f"{_MAX_NEWTON_STEPS} steps), as when the offset separates zero from nonzero "
+    "responses, so the free slope is not read"
+)
+NO_START_NOTE = (
+    "Neither the model's own prediction nor the level read from actual over expected gives "
+    "every row a likelihood (a mean outside what the family allows under its link, or one too "
+    "far in a tail for float64), so the recalibration has no valid start and the free slope "
+    "is not read"
+)
+#: ``_ascend``'s answer when neither its start nor predict's predictor has a likelihood.
+_NO_START = object()
+FISHER_BREAD_NOTE = (
+    "This family and link declare no observed curvature, so the slope's standard error "
+    "reads the expected information"
+)
+
+Relation = Literal["per_unit", "discrete"]
+
+
+@dataclass(frozen=True)
+class OffsetCheck:
+    """Actual over expected by offset band, and the offset's free slope.
+
+    ``bands`` has one row per filled band, in increasing offset: ``o_lo`` and
+    ``o_hi`` (the band's offset range), ``source_lo`` and ``source_hi`` (the
+    same in source units, or the level for a discrete source; NaN without a
+    source), ``rows``, ``weight``, ``actual`` (``sum w y``), ``expected``
+    (``sum w mu_hat``), ``ratio``, ``lower`` and ``upper`` (the interval) and
+    ``outside`` (whether it excludes 1).
+
+    ``interval`` names how the limits were read: ``"garwood"`` (exact Poisson)
+    or ``"normal"`` (``ratio -/+ z se`` from the fitted law). ``band_level`` is
+    each band's two-sided level, ``alpha`` over the number of bands, so the
+    whole graph keeps every band inside with probability at least
+    ``1 - alpha`` when the offset is right.
+
+    ``slope`` is ``1 + gamma`` from the recalibration
+    ``eta = eta_hat + a + gamma * offset``, ``slope_se`` its HC0 sandwich
+    standard error, ``z = gamma / slope_se`` and ``level_shift`` is ``a``.
+    They are NaN, with a note saying why, when every row carries the same
+    offset, the recalibration has no valid start, or it has no finite estimate
+    (rows with no events, or responses the offset separates). ``rows_fitted`` says
+    the rows are the ones the model was fitted on, which turns on the note
+    that the slope is attenuated there.
+    """
+
+    parameter: str | None
+    source: str | None
+    relation: Relation | None
+    bands: pd.DataFrame
+    interval: Literal["garwood", "normal"]
+    band_level: float
+    alpha: float
+    slope: float
+    slope_se: float
+    z: float
+    level_shift: float
+    rows_fitted: bool
+    weight_semantics: str
+    n_rows: int
+    notes: tuple[str, ...]
+    kind: str = "offset_check"
+    schema_version: int = 1
+
+    @property
+    def n_bands(self) -> int:
+        """How many filled bands the rows were cut into."""
+        return len(self.bands)
+
+    @property
+    def n_outside(self) -> int:
+        """How many bands' intervals exclude 1."""
+        return int(self.bands["outside"].sum())
+
+    @property
+    def headline(self) -> str:
+        """The check in one line: bands outside, then the free slope."""
+        slope = (
+            "free slope not read"
+            if not math.isfinite(self.slope)
+            else f"free slope {self.slope:.2f} ± {self.slope_se:.2f} (fixed at 1)"
+        )
+        return f"{self.n_outside} of {self.n_bands} bands outside; {slope}"
+
+    def to_json(self) -> dict[str, Any]:
+        """A JSON-clean dict: lists for the band columns, None for NaN."""
+        bands = {
+            column: [_json_value(value) for value in self.bands[column].tolist()]
+            for column in self.bands.columns
+        }
+        return {
+            "kind": self.kind,
+            "schema_version": int(self.schema_version),
+            "parameter": self.parameter,
+            "source": self.source,
+            "relation": self.relation,
+            "bands": bands,
+            "interval": self.interval,
+            "band_level": _json_value(self.band_level),
+            "alpha": _json_value(self.alpha),
+            "slope": _json_value(self.slope),
+            "slope_se": _json_value(self.slope_se),
+            "z": _json_value(self.z),
+            "level_shift": _json_value(self.level_shift),
+            "rows_fitted": bool(self.rows_fitted),
+            "weight_semantics": self.weight_semantics,
+            "n_rows": int(self.n_rows),
+            "n_outside": self.n_outside,
+            "notes": list(self.notes),
+        }
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(float(value)) else None
+    return None if value is None else str(value)
+
+
+# --------------------------------------------------------------------------- #
+# Bands
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class _Source:
+    name: str
+    relation: Relation
+    values: NDArray
+
+
+def _source_relation(offset: NDArray, frame, offset_source, weights: NDArray) -> _Source:
+    """The named source and the relation the export's rule finds between it and the offset."""
+    from superglm.export.rating_tables import (
+        OffsetRelationError,
+        _offset_source_block,
+        _resolve_offset_source,
+    )
+
+    source, name = _resolve_offset_source(offset_source, frame, offset_name=None)
+    try:
+        block = _offset_source_block(
+            offset,
+            offset_source,
+            frame,
+            weights,
+            offset_name=None,
+            offset_kind="auto",
+            offset_max_exact_levels=_SOURCE_LEVELS,
+            offset_mapping_rtol=_SOURCE_RTOL,
+        )
+    except ValueError as exc:
+        raise OffsetRelationError(
+            f"offset_source {name!r} does not carry the offset: the offset is neither "
+            f"log(c * {name}) on every row to {_SOURCE_RTOL:g} relative, nor one value per "
+            f"level of at most {_SOURCE_LEVELS} levels. Name the column the offset "
+            "was computed from, or leave offset_source unset to band the offset itself"
+        ) from exc
+    relation: Relation = "per_unit" if block.kind == "offset_per_unit" else "discrete"
+    values = source.to_numpy()
+    if relation == "per_unit":
+        values = values.astype(np.float64)
+    return _Source(str(name), relation, values)
+
+
+def _edge_codes(values: NDArray, edges) -> NDArray[np.intp]:
+    """Right-closed bands ``(e_j, e_j+1]``, the first closed at its lower edge."""
+    cuts = np.asarray(edges, dtype=np.float64)
+    if cuts.ndim != 1 or len(cuts) < 2 or not np.all(np.isfinite(cuts)):
+        raise ValueError("edges must be at least two finite cut points in increasing order")
+    if np.any(np.diff(cuts) <= 0.0):
+        raise ValueError("edges must be at least two finite cut points in increasing order")
+    outside = (values < cuts[0]) | (values > cuts[-1])
+    if np.any(outside):
+        raise ValueError(
+            f"edges must cover every row: {int(outside.sum())} rows lie outside "
+            f"[{cuts[0]:g}, {cuts[-1]:g}]; widen the first or last edge"
+        )
+    return np.maximum(np.searchsorted(cuts, values, side="left") - 1, 0).astype(np.intp)
+
+
+def _band_codes(
+    offset: NDArray, weights: NDArray, source: _Source | None, n_bins: int, edges
+) -> NDArray[np.intp]:
+    """Each row's filled band, numbered from 0 in increasing offset."""
+    if edges is not None:
+        raw = _edge_codes(offset if source is None else source.values, edges)
+    elif source is not None and source.relation == "discrete":
+        # One band per source level, the levels in the order of their offsets, ties by level.
+        level, _ = pd.factorize(source.values, sort=True)
+        level_offset = np.bincount(level, weights=offset) / np.bincount(level)
+        raw = np.argsort(np.argsort(level_offset, kind="stable"))[level]
+    else:
+        if not isinstance(n_bins, (int, np.integer)) or isinstance(n_bins, bool) or n_bins < 1:
+            raise ValueError(f"n_bins must be a positive integer, got {n_bins!r}")
+        raw = score_bins(offset, weights, int(n_bins))
+    filled, codes = np.unique(raw, return_inverse=True)
+    del filled
+    return codes.astype(np.intp)
+
+
+def _band_table(
+    codes: NDArray[np.intp],
+    offset: NDArray,
+    source: _Source | None,
+    weights: NDArray,
+    actual: NDArray,
+    expected: NDArray,
+    lower: NDArray,
+    upper: NDArray,
+) -> pd.DataFrame:
+    count = int(codes.max()) + 1 if len(codes) else 0
+    frame = pd.DataFrame({"band": codes, "o": offset})
+    grouped = frame.groupby("band", sort=True)["o"]
+    table = pd.DataFrame(
+        {
+            "o_lo": grouped.min().to_numpy(),
+            "o_hi": grouped.max().to_numpy(),
+        }
+    )
+    if source is None:
+        table["source_lo"] = np.nan
+        table["source_hi"] = np.nan
+    else:
+        by_source = pd.DataFrame({"band": codes, "s": source.values}).groupby("band", sort=True)
+        table["source_lo"] = by_source["s"].min().to_numpy()
+        table["source_hi"] = by_source["s"].max().to_numpy()
+    table["rows"] = np.bincount(codes, minlength=count).astype(np.int64)
+    table["weight"] = np.bincount(codes, weights=weights, minlength=count)
+    table["actual"] = actual
+    table["expected"] = expected
+    with np.errstate(divide="ignore", invalid="ignore"):
+        table["ratio"] = actual / expected
+    table["lower"] = lower
+    table["upper"] = upper
+    table["outside"] = (lower > 1.0) | (upper < 1.0)
+    return table
+
+
+def _normal_limits(ratio: NDArray, ratio_se: NDArray, band_level: float) -> tuple[NDArray, NDArray]:
+    critical = float(stats.norm.isf(band_level / 2.0))
+    return ratio - critical * ratio_se, ratio + critical * ratio_se
+
+
+# --------------------------------------------------------------------------- #
+# The two-parameter recalibration
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class _Slope:
+    slope: float
+    slope_se: float
+    z: float
+    level_shift: float
+    #: Why the slope is not read, or how its error was read, when that needs saying.
+    note: str | None = None
+
+
+def _no_slope(note: str) -> _Slope:
+    return _Slope(math.nan, math.nan, math.nan, math.nan, note)
+
+
+def _centred(offset: NDArray, weights: NDArray) -> tuple[NDArray, float] | None:
+    """The offset less its weighted mean, or None when it does not vary.
+
+    Constancy is read on the offset as given, before centring: rows of positive
+    weight spread over at most ``8 u`` of its size hold one value rounded more
+    than one way, which centring would turn into a column of rounding residue.
+    """
+    kept = offset[weights > 0.0]
+    if kept.size == 0 or np.ptp(kept) <= _CONSTANT_ROUNDOFFS * _U * np.max(np.abs(kept)):
+        return None
+    centre = float(np.dot(weights, offset) / np.sum(weights))
+    return offset - centre, centre
+
+
+def _covariance(
+    information: NDArray, scores: NDArray, columns: NDArray, meat_factor: NDArray
+) -> NDArray | None:
+    """``B (sum m_i s_i^2 z_i z_i') B`` with ``B`` the inverse information; None if singular."""
+    try:
+        bread = np.linalg.inv(information)
+    except np.linalg.LinAlgError:
+        return None
+    weighted = meat_factor * scores**2
+    meat = (columns * weighted[:, None]).T @ columns
+    return bread @ meat @ bread
+
+
+def _unsettled(response: NDArray, weights: NDArray) -> _Slope:
+    """No slope from a recalibration that did not settle, saying why when the rows show it."""
+    no_events = not np.any(response[weights > 0.0] != 0.0)
+    return _no_slope(NO_EVENTS_NOTE if no_events else NO_ESTIMATE_NOTE)
+
+
+def _finish(
+    params: NDArray, covariance: NDArray | None, centre: float, note: str | None = None
+) -> _Slope:
+    """The slope on the caller's offset: the level moves back by ``gamma * centre``."""
+    if covariance is None:
+        return _no_slope("The recalibration's information is singular on these rows")
+    gamma = float(params[1])
+    se = float(math.sqrt(max(covariance[1, 1], 0.0)))
+    return _Slope(
+        slope=1.0 + gamma,
+        slope_se=se,
+        z=gamma / se if se > 0.0 else math.nan,
+        level_shift=float(params[0]) - gamma * centre,
+        note=note,
+    )
+
+
+def _closed_form_level(response: NDArray, mean: NDArray, weights: NDArray, link) -> float:
+    """The level ``a`` the link gives in closed form at ``gamma = 0``, else 0 (predict's predictor).
+
+    Log link: actual over expected, ``log(sum w y / sum w mu_hat)`` (Poisson's level
+    exactly). Identity link: the weighted mean residual (Gaussian's level exactly).
+    """
+    from superglm.links import IdentityLink, LogLink
+
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        if isinstance(link, LogLink):
+            level = np.log(np.dot(weights, response)) - np.log(np.dot(weights, mean))
+        elif isinstance(link, IdentityLink):
+            level = np.dot(weights, response - mean) / np.sum(weights)
+        else:
+            level = 0.0
+    return float(level) if np.isfinite(level) else 0.0
+
+
+def _gamma_k(k: int) -> float:
+    """Higham's ``gamma_k = k u / (1 - k u)``, which bounds ``k`` roundings (2002, 3.1)."""
+    return k * _U / (1.0 - k * _U)
+
+
+def _evaluation_error(
+    size: float, gradient_rows: NDArray, base: NDArray, columns: NDArray, params: NDArray
+) -> float:
+    """A first-order bound on the rounding error of one evaluation of ``sum_i w_i l_i``.
+
+    The rows' values, each a few roundings from exact, and their sum err by at most
+    ``gamma_{n+4} sum |w_i l_i|`` (``size``; Higham 2002, (3.5)). Each row's predictor
+    ``eta_hat_i + a + gamma c_i``, formed in three roundings and passed through the inverse
+    link in a fourth, is the exact one moved by at most ``gamma_4 (|eta_hat_i| + |a| +
+    |gamma c_i| + 1)``, the 1 being the log link's ``u |h / h'|``; that moves the row by its
+    score ``d (w_i l_i) / d eta_i`` times as much. The rows are the weighted ones.
+    """
+    parts = np.abs(base) + np.abs(columns) @ np.abs(params) + 1.0
+    spread = float(np.abs(gradient_rows) @ parts)
+    return _gamma_k(len(base) + 4) * size + _gamma_k(4) * spread
+
+
+def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivatives, base):
+    """Safeguarded Newton ascent of the recalibration's likelihood: ``(params, state)`` or None.
+
+    From ``(start, 0)`` or, where that has no likelihood, predict's predictor (``_NO_START`` if
+    neither has, where ``glm.fit`` stops too): Newton on the observed curvature, Levenberg-shifted
+    where not negative definite (Nocedal and Wright 2006, 3.4), its largest move of a weighted
+    row's predictor ``base + a + gamma c`` capped at a radius that starts at the distributional
+    solver's ``max_predictor_step`` and doubles after a capped step is taken whole (their
+    Algorithm 4.1), halved until it gives sufficient increase (Armijo, their 3.1). An undamped
+    ascent settles at a zero score or where two evaluations within ``_evaluation_error`` cannot
+    confirm a full step's gain ``g'p / 2`` (``newton_step_within_noise`` at ``c1 = 0``; Moré
+    and Wild 2011, 9), and takes it: near the maximum it passes Armijo (Theorem 3.6).
+    """
+    from superglm.distributional.results.solver import DenseSolverConfig
+    from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
+
+    config = DenseSolverConfig()
+    params = np.array([start, 0.0])
+    current = evaluate(params)
+    if current is None and start != 0.0:
+        params, current = np.zeros(2), evaluate(np.zeros(2))
+    if current is None:
+        return _NO_START
+    moves, held = columns[weighted], base[weighted]
+    radius = config.max_predictor_step
+    for _ in range(_MAX_NEWTON_STEPS):
+        gradient_rows, hessian_rows = derivatives(current[0])
+        gradient = columns.T @ gradient_rows
+        if not np.any(gradient):
+            return params, current[0]
+        try:
+            direction = _solve_direction(
+                -(columns * hessian_rows[:, None]).T @ columns, gradient, config
+            )
+        except DenseSolverError:
+            return None
+        step = np.asarray(direction.step)
+        error = _evaluation_error(current[2], gradient_rows[weighted], held, moves, params)
+        if direction.levenberg_shift == 0.0 and newton_step_within_noise(
+            float(gradient @ step), 0.0, error
+        ):
+            final = evaluate(params + step)
+            return (params, current[0]) if final is None else (params + step, final[0])
+        move = float(np.max(np.abs(moves @ step), initial=0.0))
+        capped = move > radius
+        step = step * (radius / move) if capped else step
+        for halving in range(_MAX_HALVINGS + 1):
+            trial = evaluate(params + step)
+            required = current[1] + max(config.armijo_constant * float(gradient @ step), 0.0)
+            if trial is not None and trial[1] >= required:
+                break
+            step = step * config.backtrack_factor
+        else:
+            return None
+        radius = 2.0 * radius if capped and halving == 0 else radius
+        params, current = params + step, trial
+    return None
+
+
+def _glm_recalibration(
+    y: NDArray,
+    mu_hat: NDArray,
+    eta_hat: NDArray,
+    offset: NDArray,
+    weights: NDArray,
+    meat_factor: NDArray,
+    distribution,
+    link,
+) -> _Slope:
+    """Maximum likelihood of ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
+
+    The steps are ``_ascend``'s on ``-deviance / 2``. A pair with tail rows reads each row's
+    log-likelihood, score and observed information at its unclipped ``eta`` (``eta_hat`` too),
+    as the solver does (``clip_rows.tail_rows``); any other reads the clipped mean. A trial
+    leaving what the family and link allow on a weighted row (the fit's own test,
+    ``FamilyLinkPair.predictor_violation``), or whose likelihood float64 cannot hold, has none.
+    The bread is the Jacobian of the score solved (Stefanski and Boos 2002, *Am. Stat.* 56,
+    29-38): ``sum w h z z'``, ``h`` the observed curvature (``_observed_score_and_curvature``),
+    else ``(dmu/deta)^2 / V(mu)``. The meat sums each row's squared score times
+    ``meat_factor`` (``w^2`` prior, ``w`` frequency weights).
+    """
+    from superglm._family_link import pair_of
+    from superglm.distributions import clip_mu
+    from superglm.inference.sandwich import _observed_score_and_curvature
+    from superglm.links import stabilize_eta
+    from superglm.solvers.clip_rows import tail_rows
+
+    centred = _centred(offset, weights)
+    if centred is None:
+        return _no_slope(CONSTANT_OFFSET_NOTE)
+    deviation, centre = centred
+    columns = np.column_stack([np.ones_like(deviation), deviation])
+    pair = pair_of(distribution, link)
+    outside = pair.predictor_violation
+    weighted = weights > 0.0
+    unclipped = pair.tail_rows
+
+    def evaluate(params: NDArray):
+        """The trial's state, ``-deviance / 2`` and ``sum |w l|``; None where it has no likelihood."""
+        raw = eta_hat + columns @ params
+        if outside is not None and outside(raw, weights):
+            return None
+        if unclipped:
+            # a row of weight zero is read at eta = 0, where every row is finite, and adds 0
+            log_likelihood, score, _, curvature = tail_rows(link, y, np.where(weighted, raw, 0.0))
+            value = float(np.dot(weights, log_likelihood))
+            size = float(np.dot(weights, np.abs(log_likelihood)))
+            return ((score, curvature), value, size) if math.isfinite(value) else None
+        eta = stabilize_eta(raw, link)
+        mu = clip_mu(link.inverse(eta), distribution)
+        half = 0.5 * distribution.deviance_unit(y, mu)
+        value, size = -float(np.dot(weights, half)), float(np.dot(weights, np.abs(half)))
+        return ((eta, mu), value, size) if math.isfinite(value) else None
+
+    def rows(state) -> tuple[NDArray, NDArray, bool]:
+        """Each row's unit score and information, and whether that information is observed."""
+        if unclipped:
+            return state[0], state[1], True
+        eta, mu = state
+        observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
+        if observed is not None:
+            return observed[0], observed[1], True
+        slope_mu, variance = link.deriv_inverse(eta), distribution.variance(mu)
+        return (y - mu) * slope_mu / variance, slope_mu**2 / variance, False
+
+    def derivatives(state) -> tuple[NDArray, NDArray]:
+        score, curvature, _ = rows(state)
+        return weights * score, -weights * curvature
+
+    start = _closed_form_level(y, mu_hat, weights, link)
+    found = _ascend(columns, weighted, start, evaluate, derivatives, eta_hat)
+    if found is _NO_START:
+        return _no_slope(NO_START_NOTE)
+    if found is None:
+        return _unsettled(y, weights)
+    params, state = found
+    score, curvature, observed = rows(state)
+    information = (columns * (weights * curvature)[:, None]).T @ columns
+    covariance = _covariance(information, score, columns, meat_factor)
+    return _finish(params, covariance, centre, None if observed else FISHER_BREAD_NOTE)
+
+
+def _lss_recalibration(
+    fitted,
+    response: NDArray,
+    theta: NDArray,
+    eta: NDArray,
+    index: int,
+    offset: NDArray,
+    resolved_weights,
+    meat_factor: NDArray,
+    weights: NDArray,
+) -> _Slope:
+    """Maximum likelihood of ``eta_k = eta_hat_k + a + gamma * o``, the other parameters held.
+
+    The steps are ``_ascend``'s on the family likelihood, from the closed-form level when ``k``
+    is the predicted mean. Through ``k``'s inverse link ``h``, each row's natural score ``s``
+    and Hessian ``H`` give ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. A trial
+    outside the family's support has no likelihood; an unsettled recalibration has no slope.
+    The bread inverts the negated observed Hessian; the meat sums each row's squared score
+    times ``meat_factor`` (1 for prior weights, ``1 / w`` for frequency weights, which the
+    family already weights).
+    """
+    from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.solver.packing import packed_pairs
+
+    centred = _centred(offset, weights)
+    if centred is None:
+        return _no_slope(CONSTANT_OFFSET_NOTE)
+    deviation, centre = centred
+    columns = np.column_stack([np.ones_like(deviation), deviation])
+    family = fitted.family
+    link = fitted.layout.predictors[index].link
+    plan = family.bind_likelihood(response, resolved_weights, COMPLETE_OBSERVATION)
+    channel = packed_pairs(theta.shape[1]).index((index, index))
+    base = np.array(theta, dtype=np.float64, copy=True)
+
+    def evaluate(params: NDArray):
+        """The trial's predictor and evaluation, log-likelihood and ``sum |l|``; None outside."""
+        moved = eta[:, index] + columns @ params
+        trial = base.copy()
+        try:
+            with np.errstate(over="ignore", under="ignore"):
+                trial[:, index] = link.inverse(moved)
+            evaluation = family.evaluate_natural(response, trial, plan, derivative_order=2)
+        except (ValueError, FloatingPointError, OverflowError):
+            return None
+        rows = np.asarray(evaluation.optimizing_log_likelihood)
+        value, size = float(np.sum(rows)), float(np.sum(np.abs(rows)))
+        return ((moved, evaluation), value, size) if math.isfinite(value) else None
+
+    def derivatives(state) -> tuple[NDArray, NDArray]:
+        moved, evaluation = state
+        score = np.asarray(evaluation.score)[:, index]
+        hessian = np.asarray(evaluation.hessian_packed)[:, channel]
+        first = link.deriv_inverse(moved)
+        second = link.deriv2_inverse(moved)
+        return score * first, hessian * first**2 + score * second
+
+    mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+    is_mean = np.array_equal(mean, theta[:, index])
+    start = _closed_form_level(response, mean, weights, link) if is_mean else 0.0
+    found = _ascend(columns, weights > 0.0, start, evaluate, derivatives, eta[:, index])
+    if found is _NO_START:
+        return _no_slope(NO_START_NOTE)
+    if found is None:
+        return _unsettled(response, weights)
+    params, state = found
+    gradient_rows, curvature_rows = derivatives(state)
+    hessian = (columns * curvature_rows[:, None]).T @ columns
+    covariance = _covariance(-hessian, gradient_rows, columns, meat_factor)
+    return _finish(params, covariance, centre)
+
+
+# --------------------------------------------------------------------------- #
+# Entry points
+# --------------------------------------------------------------------------- #
+
+
+def _rows_fitted(model, y: NDArray, offset: NDArray) -> bool:
+    """Whether these are the fit's own rows: the same offset and response, row for row."""
+    fit_offset = getattr(model, "_fit_offset", None)
+    if fit_offset is None or len(fit_offset) != len(offset):
+        return False
+    if not np.array_equal(np.asarray(fit_offset, dtype=np.float64), offset):
+        return False
+    fit_y = getattr(model, "_fit_y_ref", None)
+    return fit_y is None or np.array_equal(np.asarray(fit_y, dtype=np.float64), y)
+
+
+def _validated_alpha(alpha) -> float:
+    level = float(alpha)
+    if not 0.0 < level < 1.0:
+        raise ValueError(f"alpha must lie strictly inside (0, 1), got {alpha!r}")
+    return level
+
+
+def _glm_check(
+    model,
+    X,
+    y,
+    *,
+    sample_weight,
+    offset,
+    offset_source,
+    n_bins: int,
+    edges,
+    alpha: float,
+) -> OffsetCheck:
+    from superglm._family_link import pair_of
+    from superglm._utils import contract_weights
+    from superglm.distributions import Poisson, scale_is_known
+    from superglm.model.base import predict_eta_exact, predict_eta_raw_exact, predict_priced
+    from superglm.model.input_validation import validate_prediction_offset
+    from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
+
+    if model._result is None:
+        raise RuntimeError("Fit the model before checking its offset")
+    if not getattr(model, "_fit_used_offset", False):
+        raise ValueError(
+            "This model was fitted without an offset, so there is no offset to check; "
+            "fit with offset= to check one"
+        )
+    frame = as_eager_frame(X)
+    n = len(frame)
+    o = validate_prediction_offset(offset, n)
+    if o is None:
+        raise ValueError(
+            "offset_check needs these rows' offset; pass offset= with the values the "
+            "rows carry, as predict takes them"
+        )
+    response = np.asarray(y, dtype=np.float64)
+    if response.shape != (n,) or not np.all(np.isfinite(response)):
+        raise ValueError(f"y must be {n} finite values, one per row of X")
+    distribution, link = model._distribution, model._link
+    semantics = model_weight_semantics(model)
+    weights = contract_weights(sample_weight, n, family=distribution, weight_semantics=semantics)
+    # predict's means, with its checks: a weighted row with no mean is refused by name, and a
+    # capped one is named; a row of weight zero adds nothing and may have none.
+    mu = predict_priced(model, frame, o, weights, "offset_check")
+    mu = np.where(weights > 0.0, mu, 0.0)
+    # a pair with tail rows reads its likelihood at the unclipped predictor (_glm_recalibration)
+    unclipped = pair_of(distribution, link).tail_rows
+    reader = predict_eta_raw_exact if unclipped else predict_eta_exact
+    eta = np.asarray(reader(model, frame, o, warn=False), dtype=np.float64)
+
+    source = None if offset_source is None else _source_relation(o, frame, offset_source, weights)
+    codes = _band_codes(o, weights, source, n_bins, edges)
+    count = int(codes.max()) + 1
+    actual = np.bincount(codes, weights=weights * response, minlength=count)
+    expected = np.bincount(codes, weights=weights * mu, minlength=count)
+    band_level = alpha / count
+    if isinstance(distribution, Poisson):
+        low, high = garwood_interval(actual, band_level)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lower, upper = low / expected, high / expected
+        interval: Literal["garwood", "normal"] = "garwood"
+    else:
+        phi = 1.0 if scale_is_known(distribution) else float(model.result.phi)
+        total_variance = phi * np.bincount(
+            codes, weights=weights * distribution.variance(mu), minlength=count
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lower, upper = _normal_limits(
+                actual / expected, np.sqrt(total_variance) / np.abs(expected), band_level
+            )
+        interval = "normal"
+    table = _band_table(codes, o, source, weights, actual, expected, lower, upper)
+
+    meat_factor = weights**2 if semantics == PRIOR_WEIGHTS else weights
+    slope = _glm_recalibration(response, mu, eta, o, weights, meat_factor, distribution, link)
+    fitted_rows = _rows_fitted(model, response, o)
+    return _payload(
+        None, source, table, interval, band_level, alpha, slope, fitted_rows, semantics, n
+    )
+
+
+def _offset_parameter(fitted, offsets: Mapping | None, parameter: str | None) -> int:
+    """The index of the parameter whose offset is checked."""
+    from superglm.distributional.offsets import sources_of
+
+    templates = fitted.fit_state.predictor_templates
+    specs = fitted.family.parameters
+    supplied = {} if offsets is None else dict(offsets)
+    with_offset = [
+        index
+        for index, template in enumerate(templates)
+        if sources_of(template) or template.name in supplied
+    ]
+    if parameter is None:
+        if len(with_offset) == 1:
+            return with_offset[0]
+        if not with_offset:
+            raise ValueError(
+                "No parameter of this model has an offset, so there is no offset to check; "
+                "declare one with offset= on a parameter's predictor"
+            )
+        names = ", ".join(repr(templates[index].name) for index in with_offset)
+        raise ValueError(
+            f"Several parameters have an offset ({names}); name the one to check with parameter="
+        )
+    wanted = str(parameter).casefold()
+    for index, spec in enumerate(specs):
+        if wanted in {spec.name.casefold(), str(getattr(spec, "label", spec.name)).casefold()}:
+            if index not in with_offset:
+                raise ValueError(
+                    f"Parameter {parameter!r} has no offset to check; the parameters with one "
+                    f"are {[templates[i].name for i in with_offset]}"
+                )
+            return index
+    raise ValueError(
+        f"Unknown parameter {parameter!r}; this model's parameters are "
+        f"{[spec.name for spec in specs]}"
+    )
+
+
+def _lss_check(
+    model,
+    X,
+    y,
+    *,
+    sample_weight,
+    offsets,
+    parameter,
+    offset_source,
+    n_bins: int,
+    edges,
+    alpha: float,
+) -> OffsetCheck:
+    import functools
+
+    from superglm.distributional.checks.binned import _Binning
+    from superglm.distributional.checks.calibration import (
+        _actual_expected,
+        _retained_rows,
+        _row_variance,
+    )
+    from superglm.distributional.offsets import prediction_offsets
+    from superglm.distributional.response import require_scalar_response
+    from superglm.distributional.weights import resolve_likelihood_weights
+
+    fitted = model._require_fitted()
+    require_scalar_response(fitted.family, "offset_check")
+    model._warn_bounds_unread("offset_check", None, None, stacklevel=None, takes_bounds=False)
+    index = _offset_parameter(fitted, offsets, parameter)
+    name = fitted.fit_state.predictor_templates[index].name
+    rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
+    resolved_offsets = prediction_offsets(
+        fitted.fit_state.predictor_templates, rows.frame, rows.offsets
+    )
+    o = np.asarray(resolved_offsets[name], dtype=np.float64)
+    eta = np.asarray(fitted.predict_eta(rows.frame, offsets=rows.offsets), dtype=np.float64)
+    theta = np.asarray(fitted.parameters_from_eta(eta), dtype=np.float64)
+
+    source = (
+        None
+        if offset_source is None
+        else _source_relation(
+            o, rows.frame, _retained_source(offset_source, X, rows.positions), rows.weights
+        )
+    )
+    codes = _band_codes(o, rows.weights, source, n_bins, edges)
+    count = int(codes.max()) + 1
+    binning = _Binning(
+        codes=codes,
+        n_groups=count,
+        edges=None,
+        levels=None,
+        centers=np.zeros(count),
+    )
+    variance = functools.partial(_row_variance, fitted, rows, theta, n_draws=200, seed=42)
+    table_ae = _actual_expected(fitted, rows, theta, binning, name=name, variance=variance)
+    band_level = alpha / count
+    ratio = np.asarray(table_ae.ratio, dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        lower, upper = _normal_limits(ratio, np.asarray(table_ae.ratio_se), band_level)
+    table = _band_table(
+        codes,
+        o,
+        source,
+        rows.weights,
+        np.asarray(table_ae.actual),
+        np.asarray(table_ae.expected),
+        lower,
+        upper,
+    )
+
+    resolved = resolve_likelihood_weights(
+        sample_weight,
+        n_observations=len(as_eager_frame(X)),
+        contract=fitted.fit_state.weight_contract,
+    )
+    meat_factor = np.ones_like(rows.weights) if rows.semantics == "prior" else 1.0 / rows.weights
+    slope = _lss_recalibration(
+        fitted, rows.response, theta, eta, index, o, resolved, meat_factor, rows.weights
+    )
+    fitted_rows = _lss_rows_fitted(model, rows.response, o, name)
+    label = str(getattr(fitted.family.parameters[index], "label", name))
+    return _payload(
+        label,
+        source,
+        table,
+        "normal",
+        band_level,
+        alpha,
+        slope,
+        fitted_rows,
+        rows.semantics,
+        len(rows.response),
+    )
+
+
+def _retained_source(offset_source, X, positions: NDArray[np.intp]):
+    """A Series source checked against the caller's rows, then cut to the retained ones as a column is."""
+    if not isinstance(offset_source, pd.Series):
+        return offset_source
+    from superglm.export.rating_tables import _resolve_offset_source
+
+    source, _ = _resolve_offset_source(offset_source, as_eager_frame(X), offset_name=None)
+    return source.iloc[positions].reset_index(drop=True)
+
+
+def _lss_rows_fitted(model, response: NDArray, offset: NDArray, name: str) -> bool:
+    """Whether these are the fit's retained rows: the same response and this parameter's offset."""
+    retained = model._require_fitted().fit_state.retained_rows
+    if retained is None or name not in retained.offsets:
+        return False
+    fit_offsets, fit_y = retained.offsets, retained.response
+    fit_offset = np.asarray(fit_offsets[name], dtype=np.float64)
+    return (
+        fit_offset.shape == offset.shape
+        and np.array_equal(fit_offset, offset)
+        and np.array_equal(np.asarray(fit_y, dtype=np.float64), response)
+    )
+
+
+def _payload(
+    parameter, source, table, interval, band_level, alpha, slope: _Slope, fitted_rows, semantics, n
+) -> OffsetCheck:
+    notes: list[str] = []
+    if fitted_rows:
+        notes.append(FITTED_ROWS_NOTE)
+    if slope.note is not None:
+        notes.append(slope.note)
+    return OffsetCheck(
+        parameter=parameter,
+        source=None if source is None else source.name,
+        relation=None if source is None else source.relation,
+        bands=table,
+        interval=interval,
+        band_level=float(band_level),
+        alpha=float(alpha),
+        slope=slope.slope,
+        slope_se=slope.slope_se,
+        z=slope.z,
+        level_shift=slope.level_shift,
+        rows_fitted=bool(fitted_rows),
+        weight_semantics=str(semantics),
+        n_rows=int(n),
+        notes=tuple(notes),
+    )
+
+
+def offset_check(
+    model,
+    X,
+    y,
+    *,
+    sample_weight=None,
+    offset=None,
+    offsets: Mapping[str, NDArray] | None = None,
+    parameter: str | None = None,
+    offset_source=None,
+    n_bins: int = DEFAULT_BANDS,
+    edges=None,
+    alpha: float = 0.05,
+) -> OffsetCheck:
+    """Check that a fitted model's offset scales its predictions as assumed.
+
+    The offset enters the linear predictor with its coefficient fixed at 1.
+    This reads that restriction on the rows given, which should be held-out
+    rows (CAS Monograph 5, section 7.1): on the rows the model was fitted on,
+    other terms have already absorbed part of any departure.
+
+    It reports two things (see :class:`OffsetCheck`):
+
+    * actual over expected in bands of the offset, each with an interval
+      held for the whole graph (Bonferroni over the bands; exact Poisson
+      limits for a Poisson GLM). A band outside its interval is the flag;
+    * the free slope, the offset's coefficient refitted with each row's
+      prediction held (``eta = eta_hat + a + gamma * offset``, Cox 1958),
+      ``1 + gamma`` with an HC0 sandwich standard error. It is a note: a slope
+      near 1 can hide one end that misses, which the bands show.
+
+    The check says whether the offset's fixed slope fits these data. It does
+    not say why it does not. A departure is fitted by keeping the offset and
+    adding :func:`superglm.offset_smooth` to the model.
+
+    Parameters
+    ----------
+    model : SuperGLM or SuperLSS
+        A fitted model with an offset. A splice is checked part by part.
+    X : pandas or eager Polars DataFrame
+        The rows to read.
+    y : array-like
+        Their responses.
+    sample_weight : array-like, optional
+        Their weights, read under the model's weight semantics. Frequency
+        weights replicate rows; band mass is the weight.
+    offset : array-like, optional
+        A SuperGLM's offset for these rows, as ``predict`` takes it. Required
+        for a SuperGLM.
+    offsets : mapping, optional
+        A SuperLSS's replacement offsets by parameter, as ``predict`` takes
+        them. Declared column offsets are read from ``X``.
+    parameter : str, optional
+        For a SuperLSS, the parameter whose offset is checked, by name or
+        label (``"mean"``, ``"CV"``). Defaults to the only one with an offset.
+    offset_source : str or pandas.Series, optional
+        The column the offset was computed from, such as ``"Exposure"``. The
+        band ranges are then also given in its units. It must hold the
+        rating-table export's relation: ``offset = log(c * source)`` on every
+        row to 1e-10 relative, or one offset value per level with at most 20
+        levels (then one band per level). Otherwise it is refused.
+    n_bins : int, default 10
+        Equal-weight bands of the offset; tied offsets stay in one band, so
+        fewer bands may fill.
+    edges : array-like, optional
+        Explicit right-closed band edges, in source units when a source is
+        named and offset units otherwise. They must cover every row.
+    alpha : float, default 0.05
+        The whole graph's level: where the offset is right, every band stays
+        inside its interval with probability at least ``1 - alpha``.
+
+    Returns
+    -------
+    OffsetCheck
+
+    Examples
+    --------
+    >>> import numpy as np, pandas as pd
+    >>> import superglm as sg
+    >>> rng = np.random.default_rng(1)
+    >>> n = 20_000
+    >>> X = pd.DataFrame({"area": rng.choice(["a", "b"], n)})
+    >>> exposure = rng.uniform(0.05, 1.0, n)
+    >>> y = rng.poisson(0.2 * exposure**0.7)
+    >>> glm = sg.SuperGLM(family="poisson", features={"area": sg.Categorical()})
+    >>> glm = glm.fit(X, y, offset=np.log(exposure))
+    >>> check = sg.offset_check(glm, X, y, offset=np.log(exposure))
+    >>> check.n_bands
+    10
+    >>> round(check.slope, 1)
+    0.7
+    >>> check.slope + 2 * check.slope_se < 1
+    True
+    """
+    from superglm.distributional.api import SuperLSS
+    from superglm.distributional.splice import Splice
+
+    level = _validated_alpha(alpha)
+    if isinstance(model, Splice):
+        raise TypeError(
+            "Check a splice's parts on their own rows: splice.body_ and splice.tail_ "
+            "(SuperLSS) and splice.exceedance_ (SuperGLM)"
+        )
+    if isinstance(model, SuperLSS):
+        if offset is not None:
+            raise TypeError(
+                "A SuperLSS takes its offsets by parameter: pass offsets={parameter: values}, "
+                "not offset="
+            )
+        return _lss_check(
+            model,
+            X,
+            y,
+            sample_weight=sample_weight,
+            offsets=offsets,
+            parameter=parameter,
+            offset_source=offset_source,
+            n_bins=n_bins,
+            edges=edges,
+            alpha=level,
+        )
+    if offsets is not None or parameter is not None:
+        raise TypeError(
+            "A SuperGLM has one offset: pass offset=values; offsets= and parameter= are "
+            "for a SuperLSS"
+        )
+    return _glm_check(
+        model,
+        X,
+        y,
+        sample_weight=sample_weight,
+        offset=offset,
+        offset_source=offset_source,
+        n_bins=n_bins,
+        edges=edges,
+        alpha=level,
+    )
+
+
+__all__ = ["DEFAULT_BANDS", "FITTED_ROWS_NOTE", "OffsetCheck", "offset_check"]

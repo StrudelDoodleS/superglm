@@ -27,9 +27,11 @@ from superglm.model.base import NoPredictedMeanError, unpriced_rows
 
 # The full-frame binding pass lives in a neutral module so the public
 # SuperGLM.bind_levels runs this exact resolution without importing this one.
+from superglm.model.binding_ops import binding_frame
 from superglm.model.binding_ops import resolve_level_bindings as _resolve_level_bindings
 from superglm.model.fit_method import FIT_METHODS, FitMethod
 from superglm.model.reml_setup import live_reml_lambdas
+from superglm.offset_input import OFFSET
 from superglm.solvers.clip_rows import unheld_weights, weighted_deviance_sum
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.validation import _normalized_gini
@@ -283,7 +285,9 @@ def _fingerprint_columns(model, frame) -> tuple[str, ...]:
 
     A model that takes its features from ``X`` reads every column. Fold
     replay needs only the rows the model reads to be the same, so a column it
-    never reads stays out of the fingerprint and may hold anything.
+    never reads stays out of the fingerprint and may hold anything. A smooth
+    of the model's own offset reads no column of ``X``: the offset enters the
+    fingerprint as the offset.
     """
     if isinstance(model, SuperLSS):
         return LSSFolds(model).read_columns()
@@ -292,7 +296,7 @@ def _fingerprint_columns(model, frame) -> tuple[str, ...]:
     names = [*model._specs]
     for spec in getattr(model, "_interaction_specs", {}).values():
         names.extend(spec.parent_names)
-    return tuple(sorted(dict.fromkeys(names), key=repr))
+    return tuple(sorted((name for name in dict.fromkeys(names) if name != OFFSET), key=repr))
 
 
 # The recipe of _data_fingerprint, recorded beside it; a fingerprint of another
@@ -728,9 +732,15 @@ class _GLMFolds:
     def fit_offset_kwargs(self, offset) -> dict:
         return {"offset": offset}
 
-    def level_bindings(self, frame, sample_weight) -> dict[Any, Any]:
-        """One level vocabulary for every fold; a ``bind_levels`` binding on a wider frame outranks it."""
+    def level_bindings(self, frame, sample_weight, offset=None) -> dict[Any, Any]:
+        """One level vocabulary for every fold; a ``bind_levels`` binding on a wider frame outranks it.
+
+        A term on the model's own offset reads its levels from ``offset``; without one it is
+        left unbound, as an absent column is, and its folds report under ``error_score``.
+        """
         existing = dict(getattr(getattr(self.model, "_config", None), "level_bindings", None) or ())
+        if offset is not None:
+            frame = binding_frame(self.model, frame, offset)
         return {**_resolve_level_bindings(self.model, frame, sample_weight), **existing}
 
     def estimator(self, bindings: Mapping[Any, Any], *, rows=None):
@@ -783,7 +793,7 @@ class _GLMFolds:
         """The rows of ``predict``'s values that have no mean (``base.unpriced_rows``)."""
         return unpriced_rows(est, predictions)
 
-    def curve_similarity(self, estimators, X, sample_weight) -> dict[str, Any]:
+    def curve_similarity(self, estimators, X, sample_weight, offset) -> dict[str, Any]:
         from superglm.plotting.curve_similarity import build_cv_curve_similarity
 
         return build_cv_curve_similarity(
@@ -791,6 +801,7 @@ class _GLMFolds:
             X=X,
             sample_weight=sample_weight,
             n_points=200,
+            offset=offset,
         )
 
 
@@ -1117,7 +1128,7 @@ def cross_validate(
 
     # One level vocabulary for every fold, resolved before the split, so a level
     # missing from a training fold does not fail it at predict time.
-    level_bindings = folds.level_bindings(frame, sample_weight)
+    level_bindings = folds.level_bindings(frame, sample_weight, offset)
     # A model that cannot be copied is refused here, not once per fold.
     folds.estimator(level_bindings)
 
@@ -1379,7 +1390,7 @@ def cross_validate(
 
     curve_similarity = None
     if estimators_list is not None:
-        curve_similarity = folds.curve_similarity(estimators_list, X, sample_weight)
+        curve_similarity = folds.curve_similarity(estimators_list, X, sample_weight, offset)
 
     columns = _fingerprint_columns(model, frame)
     try:

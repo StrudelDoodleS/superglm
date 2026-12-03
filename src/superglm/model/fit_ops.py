@@ -66,6 +66,7 @@ from superglm.model.reml_setup import (
     strip_qp_constraints,
     warm_start_lambdas,
 )
+from superglm.offset_input import OFFSET, model_reads_offset, offset_frame
 from superglm.solvers.clip_rows import (
     HeldRows,
     held_likelihood_rows,
@@ -730,8 +731,11 @@ def _required_fit_columns(model) -> tuple[str, ...]:
 
 
 def _validate_entrypoint_input(model, X, y, sample_weight, offset, *, theta_role=None):
+    from superglm.offset_input import offset_frame
+
     distribution = resolve_distribution(configured_family(model))
     config = model._config
+    X = offset_frame(model, X, offset, fitting=True)
     validated = validate_fit_input(
         X,
         y,
@@ -1231,7 +1235,8 @@ def _prime_fit_caches(
     guard_columns = list(model._feature_order)
     for name in model._interaction_order:
         guard_columns.extend(model._interaction_specs[name].parent_names)
-    guard_columns = list(dict.fromkeys(guard_columns))
+    # The offset is guarded as the fit offset below, not as a column of the caller's frame.
+    guard_columns = [name for name in dict.fromkeys(guard_columns) if name != OFFSET]
 
     if mu is None:
         fit_space_result = (
@@ -1255,6 +1260,9 @@ def _prime_fit_caches(
     nb_profile_result = getattr(model, "_nb_profile_result", None)
     if nb_profile_result is not None:
         model._nb_profile_result = nb_profile_result._at_mean(y_arr, mu, model._fit_weights)
+    # A model reading its own offset keeps the frame it read, so training-column readers find it.
+    if model_reads_offset(model):
+        X_ref = as_eager_frame(offset_frame(model, X_ref, offset_ref)).native
     model._fit_X_ref = X_ref
     model._fit_y_ref = y_ref
     model._fit_sample_weight_ref = sample_weight_ref

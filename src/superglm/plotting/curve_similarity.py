@@ -147,8 +147,11 @@ def build_cv_curve_similarity(
     X: FrameLike,
     sample_weight: NDArray | None = None,
     n_points: int = 200,
+    offset: NDArray | None = None,
 ) -> dict[str, Any]:
     """Build fold-curve similarity diagnostics for all comparable main effects.
+
+    ``offset`` is the rows' offset, which a smooth of the models' own offset reads.
 
     A correlation is NaN where two curves share fewer than two finite points
     or either is flat there, and a fold's distance to the fold mean is NaN
@@ -164,6 +167,7 @@ def build_cv_curve_similarity(
         X=X,
         sample_weight=sample_weight,
         n_points=n_points,
+        offset=offset,
     )
     result: dict[str, Any] = {}
 

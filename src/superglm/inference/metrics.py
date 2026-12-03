@@ -752,6 +752,13 @@ class ModelMetrics:
         return eta, mu
 
     @cached_property
+    def _design_frame(self) -> FrameLike | EagerFrame:
+        """These rows as the model reads them (``offset_frame``), for their evaluation design."""
+        from superglm.offset_input import offset_frame
+
+        return offset_frame(self._model, self._X, self._offset)
+
+    @cached_property
     def _raw_eta(self) -> NDArray:
         """``predict``'s linear predictor on these rows before the stabilizer, without its warning."""
         from superglm.model import base
@@ -795,8 +802,7 @@ class ModelMetrics:
         # no observation-level matrix or transformed columns are retained.
         columns = np.arange(len(self._result.beta), dtype=np.intp)
         # This non-compact evaluation's frame was validated by predict().
-        frame = cast("FrameLike | EagerFrame", self._X)
-        design = EvaluationDesign(self._model, frame, columns)
+        design = EvaluationDesign(self._model, self._design_frame, columns)
         eta, mu = self._working_eta_mu
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             moment_weights = fisher_working_weights(
@@ -1389,7 +1395,7 @@ class ModelMetrics:
                 # weights moved the fit's centring; released rows are mapped back.
                 X_a = EvaluationDesign(
                     self._model,
-                    self._X,
+                    self._design_frame,
                     selected_columns,
                     shift=getattr(augmented, "intercept_shift", None),
                 )
@@ -1425,7 +1431,7 @@ class ModelMetrics:
                 self._groups,
                 penalty=fitted_penalty(self._model),
             )
-            X_a = EvaluationDesign(self._model, self._X, selected_columns)
+            X_a = EvaluationDesign(self._model, self._design_frame, selected_columns)
             # public rows: the decomposition's centre is theirs
             inverse, augmented = self._reformed_covariance(
                 X_a, W, active_groups, self._model._dm.group_matrices, face, centre_shift=None

@@ -26,6 +26,8 @@ def term_importance(
     model,
     X: FrameLike,
     sample_weight: NDArray | None = None,
+    *,
+    offset: NDArray | None = None,
 ) -> pd.DataFrame:
     """Weighted variance of each term's contribution to eta.
 
@@ -42,6 +44,9 @@ def term_importance(
     sample_weight : array-like, optional
         Nonnegative observation weights, read under the declared contract. For
         Tweedie models, finite, strictly positive EDM prior weights.
+    offset : array-like, optional
+        The rows' offset. Read only by a model with a smooth of its own offset
+        (``offset_smooth``), which needs it, as ``predict`` does.
 
     Returns
     -------
@@ -67,6 +72,10 @@ def term_importance(
     w_sum = float(np.sum(weights, dtype=np.float64))
     if not np.isfinite(w_sum):
         raise ValueError("sample_weight must have a finite sum")
+    from superglm.offset_input import offset_frame
+
+    # The rows as the model reads them: a smooth of its own offset reads ``offset``.
+    frame = as_eager_frame(offset_frame(model, X, offset))
     weighted = weights > 0.0
     group_edf = model._group_edf or {}
     reml_lam = getattr(model, "_reml_lambdas", None) or {}
@@ -230,9 +239,11 @@ def term_drop_diagnostics(
                 "holdout diagnostics for an offset-fitted model require offset_val "
                 "or the matching training offset on same-object validation rows"
             )
+        from superglm.offset_input import offset_frame
+
         return _drop_term_holdout(
             model,
-            as_eager_frame(X_val),
+            as_eager_frame(offset_frame(model, X_val, offset_val)),
             y_val,
             sample_weight_val=sample_weight_val,
             offset_val=offset_val,
