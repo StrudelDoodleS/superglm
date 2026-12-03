@@ -53,12 +53,17 @@ class PooledIsotonic:
         self.starts = np.flatnonzero(boundary)
         self.levels = sorted_forecast[self.starts]
         self.sorted_weight = weight[self.order]
-        self.group_weight = np.add.reduceat(self.sorted_weight, self.starts)
+        # Without ties every group is one row, and a grouped sum is the rows themselves.
+        self.untied = len(self.starts) == len(sorted_forecast)
+        self.group_weight = (
+            self.sorted_weight if self.untied else np.add.reduceat(self.sorted_weight, self.starts)
+        )
         self.group_of_sorted = np.cumsum(boundary) - 1
 
     def group_totals(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """``sum w * value`` per tie group of ``values`` given in input row order."""
-        return np.add.reduceat(self.sorted_weight * values[self.order], self.starts)
+        weighted = self.sorted_weight * values[self.order]
+        return weighted if self.untied else np.add.reduceat(weighted, self.starts)
 
     def fit_totals(self, totals: NDArray[np.float64]) -> PooledFit:
         """The isotonic fit of the groups whose weighted outcome sums are ``totals``."""

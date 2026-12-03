@@ -2360,3 +2360,31 @@ def test_a_link_sensitive_declaration_names_the_familys_parameters(names):
     model = SuperLSS(family, family.location(cat("g")), family.scale())
     with pytest.raises(ValueError, match="censored_recession_link_sensitive must be a tuple"):
         model.fit(X, paid, censored=censored)
+
+
+def test_the_law_routes_warn_for_a_bounded_fit():
+    """``crps_by_threshold`` warns once per bounded candidate, at the caller's line, when it
+    reads a bounded fit's rows as complete, as the mean checks do; ``compare``'s law route
+    with a SuperGLM warns for its bounded candidate; a complete fit never warns."""
+    import superglm as sg
+
+    body, u = _truncated_body(800, seed=566)
+    X = _intercepts(len(body))
+    bounded = _bounded_model(body, truncation=(None, u))
+    complete = _bounded_model(body)
+    glm = sg.SuperGLM(family="gamma", features={}).fit(X, body)
+    cases = [
+        (lambda: sg.crps_by_threshold(bounded, X, body), "crps_by_threshold"),
+        (lambda: sg.crps_by_threshold(glm, X, body, b=bounded), "crps_by_threshold"),
+        (lambda: sg.crps_by_threshold(complete, X, body, b=glm), None),
+        (lambda: sg.compare(glm, bounded, X, body, which="crps"), "compare"),
+    ]
+    for call, method in cases:
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            call()
+        bounded_warnings = [w for w in seen if " was fitted with " in str(w.message)]
+        assert len(bounded_warnings) == (0 if method is None else 1)
+        line = (__file__, call.__code__.co_firstlineno)
+        assert all((w.filename, w.lineno) == line for w in bounded_warnings)
+        assert all(f"and {method}" in str(w.message) for w in bounded_warnings)

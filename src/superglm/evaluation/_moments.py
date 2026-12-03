@@ -184,6 +184,70 @@ class PairedUnits:
         )
 
 
+def one_pass_moments(
+    units: PairedUnits, block: BlockValues, columns: int, *, width: int | None = None
+) -> Moments:
+    """:meth:`PairedUnits.moments` in one pass over the blocks, for blocks that cost more to
+    form than to sum.
+
+    Each block's sandwich is taken about its own centre and the blocks are merged about the
+    overall mean ``D`` (Chan, Golub and LeVeque 1983, *Amer. Statist.* 37(3); weighted,
+    Schubert and Gertz 2018, SSDBM): a unit's term (a row's ``f d`` with ``f = v / sqrt(m)``, or
+    a cluster's ``sum v d`` with ``f = sum v``) is ``z - f D``, and about the block's centre
+    ``c = sum f z / sum f^2`` the terms ``z - f c`` sum to zero against ``f``, so the block adds
+    ``sum (z - f c)(z - f c)' + sum f^2 (c - D)(c - D)'``. Every difference is first shifted by
+    the first row's (Chan et al.'s shifted data), so a column no row moves along is exactly 0
+    and has no standard error. ``columns`` is the width of the differences; ``width``, by
+    default the same, is the cells a block holds per row, which sizes the blocks.
+    """
+    bounds = units._bounds(columns if width is None else width)
+    total = np.zeros(columns, dtype=np.float64)
+    covariance = np.zeros((columns, columns), dtype=np.float64)
+    extra_total = None
+    shift: NDArray[np.float64] | None = None
+    masses, centres = [], []
+    for start, stop in zip(bounds[:-1], bounds[1:], strict=True):
+        rows = units.order[start:stop]
+        values, extra = block(rows)
+        weight = units.weight[rows]
+        if extra is not None:
+            part = weight @ extra
+            extra_total = part if extra_total is None else extra_total + part
+        if shift is None:
+            shift = np.array(values[0], dtype=np.float64)
+        shifted = values - shift
+        total += weight @ shifted
+        if units.groups is None:
+            f = weight / np.sqrt(units.mass[rows])
+            z = shifted
+            z *= f[:, None]
+        else:
+            local = units.unit_starts[(units.unit_starts >= start) & (units.unit_starts < stop)]
+            f = np.add.reduceat(weight, local - start)
+            z = np.add.reduceat(weight[:, None] * shifted, local - start, axis=0)
+        mass = float(f @ f)
+        if mass == 0.0:
+            continue
+        centre = (f @ z) / mass
+        z -= f[:, None] * centre
+        covariance += z.T @ z
+        masses.append(mass)
+        centres.append(centre)
+    mean = total / units.total
+    if centres:
+        gaps = np.asarray(centres) - mean
+        covariance += gaps.T @ (np.asarray(masses)[:, None] * gaps)
+    covariance *= units.factor / (units.total * units.total)
+    return Moments(
+        mean=mean if shift is None else shift + mean,
+        covariance=covariance,
+        extra=None if extra_total is None else extra_total / units.total,
+        n_rows=units.n_rows,
+        groups=units.groups,
+        df=units.df,
+    )
+
+
 def paired_summary(differences: NDArray[np.float64], units: PairedUnits) -> dict[str, Any]:
     """Mean difference per unit of weight, its HC1 or CV1 standard error, ``t``, df and p."""
     import scipy.spatial
@@ -216,4 +280,4 @@ def tail_shape(values: NDArray[np.float64]) -> float | None:
     return float(np.mean(np.log(top / magnitude[-k - 1])))
 
 
-__all__ = ["Moments", "PairedUnits", "paired_summary", "tail_shape"]
+__all__ = ["Moments", "PairedUnits", "one_pass_moments", "paired_summary", "tail_shape"]
