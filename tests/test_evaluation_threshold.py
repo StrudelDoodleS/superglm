@@ -1245,13 +1245,21 @@ class _CountedCdf:
     def bdtrc(self, *args):
         return self._counted(special.bdtrc, *args)
 
+    def betainc(self, *args):
+        return self._counted(special.betainc, *args)
+
+    def betaincc(self, *args):
+        return self._counted(special.betaincc, *args)
+
 
 def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeypatch):
     """Three hundred binomial shares of 90,000 to 110,000 trials each (prior weights), at
     chances near 1e-4, 0.3 and 0.97, with outcomes from the law, at 0 and 1 (runs of about
     30,000 cells whose Brier term is 1), and between whole counts inside and outside the law.
     The CRPS is ``sum_k (F(k) - 1{s <= k})^2`` over every cell of the support, written out
-    here with ``math.fsum`` from SciPy's ``F(k)`` below ``s`` and ``1 - F(k)`` from it, and
+    here with ``math.fsum`` from the incomplete beta's ``F(k)`` below ``s`` and ``1 - F(k)`` from it
+    (on a row at chance 1e-4 within 7e-16 of a 40-digit sum, where SciPy's ``bdtr`` is 2e-12
+    away), and
     the cell holding a count that is not whole split at it; the law's CRPS is that to within
     ``m u`` of the score, ``m`` the 4,000 cells a window sums at most (Higham 2002, sec.
     4.2). Its distribution function is read about 20 times per standard deviation of each
@@ -1291,8 +1299,8 @@ def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeyp
     def every_cell(i: int) -> float:
         whole, count = int(trials[i]), trials[i] * y[i]
         k = np.arange(whole, dtype=np.float64)
-        below = special.bdtr(k, whole, p[i])
-        cells = np.where(count <= k, special.bdtrc(k, whole, p[i]), below) ** 2
+        below = special.betaincc(k + 1.0, whole - k, p[i])
+        cells = np.where(count <= k, special.betainc(k + 1.0, whole - k, p[i]), below) ** 2
         cell = min(math.floor(count), whole - 1)
         split = (cell + 1.0 - count) * (1.0 - 2.0 * below[cell]) if count > cell else 0.0
         return math.fsum([*cells, split]) / trials[i]
@@ -1301,6 +1309,75 @@ def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeyp
     reference = np.array([every_cell(i) for i in picked])
     assert reference[0] > 2e4 / trials[b] and reference[1] > 6e4 / trials[b + 1]
     np.testing.assert_allclose(scores[picked], reference, rtol=4000 * U, atol=0)
+
+
+def test_a_binomial_law_reads_a_count_of_trials_past_a_c_int():
+    """Ten billion trials, beyond the ``2**31 - 1`` SciPy's ``bdtr`` can read, at the chance
+    a fit gives (about 4e-7) and one success: the share's distribution function at its mean
+    count is SciPy's binomial ``P(C <= k)``, and its CRPS is ``sum_k (F(k) - 1{1 <= k})^2 / n``
+    over the cells up to forty standard deviations past the mean, beyond which ``F`` is 1 in
+    float64. SciPy's binomial distribution is itself good to about 1e-12 here, so the
+    tolerance is 1e-10. Mutation check: ``bdtr`` wraps the trials and gives a NaN
+    distribution function."""
+    import math
+
+    fitted_on = pd.DataFrame({"g": ["a", "a", "b", "b"]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperGLM(family="binomial", features={"g": sg.Categorical()}).fit(
+            fitted_on, np.tile([0.0, 1.0], 2), sample_weight=np.array([1.0, 1e-10, 1.0, 0.5])
+        )
+    X = pd.DataFrame({"g": ["a"]})
+    p = float(model.predict(X)[0])
+    trials = 1e10
+    mean = trials * p
+    assert trials > 2**31 and 1e3 < mean < 1e4
+    law = row_law(model, X, np.array([1.0 / trials]), sample_weight=np.array([trials]))
+    k = np.arange(int(mean + 40.0 * math.sqrt(mean)))
+    cells = stats.binom.cdf(k, int(trials), p)
+    assert cells[-1] == 1.0
+    reference = math.fsum((cells - (k >= 1)) ** 2) / trials
+    np.testing.assert_allclose(law.crps(), [reference], rtol=1e-10, atol=0)
+    middle = int(mean)
+    found = law.cdf(middle / trials, np.array([0]))
+    np.testing.assert_allclose(found, cells[[middle]], rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("family", ["poisson", "nb2", "binomial"])
+def test_a_threshold_at_a_weighted_count_holds_that_counts_mass(family):
+    """Under prior weights a count law's outcome ``y = k / w`` is the count ``k``, and a
+    threshold at it is the same rounded ``k / w``, whose product with ``w`` can land one
+    rounding below ``k``: ``0.7 (3 / 0.7)`` and ``49 (1 / 49)`` do. The Brier score at that
+    threshold reads the law at the whole count, ``F(k)``, as SciPy's distribution function
+    does, for the Poisson, NB2 and binomial laws. Mutation check: flooring ``w z`` reads
+    ``F(k - 1)``, a Poisson Brier score of 0.33 against 0.12."""
+    w, k = (49.0, 1.0) if family == "binomial" else (0.7, 3.0)
+    z = k / w
+    assert w * z < k
+    fitted_on = pd.DataFrame({"g": ["a", "a", "b", "b"]})
+    spec = sg.NegativeBinomial(theta=2.0) if family == "nb2" else family
+    y_fit = (
+        np.array([0.0, 1.0, 0.0, 1.0]) if family == "binomial" else np.array([2.0, 5.0, 1.0, 4.0])
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperGLM(
+            family=spec, features={"g": sg.Categorical()}, weight_semantics="prior"
+        ).fit(fitted_on, y_fit, sample_weight=np.array([1.0, 3.0, 2.0, 1.0]))
+    X = pd.DataFrame({"g": ["a", "b", "a", "b"]})
+    y = np.array([z, z, 2.0 * z, 0.0])
+    weight = np.full(4, w)
+    mean = np.asarray(model.predict(X), dtype=np.float64)
+    if family == "poisson":
+        at_k = stats.poisson.cdf(k, w * mean)
+    elif family == "nb2":
+        size = 2.0 * w
+        at_k = stats.nbinom.cdf(k, size, size / (size + w * mean))
+    else:
+        at_k = stats.binom.cdf(k, int(w), mean)
+    chart = sg.crps_by_threshold(model, X, y, sample_weight=weight, thresholds=[0.5 * z, z])
+    expected = np.mean((at_k - (y <= z)) ** 2)
+    np.testing.assert_allclose(chart.brier_a[1], expected, rtol=64 * U, atol=0)
 
 
 # --------------------------------------------------------------------------- #

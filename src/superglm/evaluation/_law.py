@@ -595,6 +595,18 @@ def _lss_family_law(
     return cdf, log_score, lambda: crps_closed_form(family, y, theta)
 
 
+def _lattice_count(z: float, w: NDArray) -> NDArray[np.float64]:
+    """``floor(z w)``, the greatest count ``k`` with ``k / w <= z``.
+
+    A threshold ``k / w`` is stored rounded, so ``z w`` can land one rounding below ``k``. The
+    outcome reads ``y`` as the count ``k`` when ``rint(w y) / w == y``, and the same test reads
+    such a threshold as ``k``, so a threshold at an outcome holds that outcome's mass.
+    """
+    scaled = float(z) * w
+    whole = np.rint(scaled)
+    return np.where(whole / w == float(z), whole, np.floor(scaled))
+
+
 def _poisson_law(
     rate: NDArray, count: NDArray, w: NDArray
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
@@ -606,7 +618,7 @@ def _poisson_law(
     from superglm.distributions import _poisson_log_density
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = np.floor(float(z) * w[at])
+        k = _lattice_count(z, w[at])
         return np.where(k >= 0.0, special.pdtr(np.maximum(k, 0.0), rate[at]), 0.0)
 
     def log_score() -> NDArray[np.float64]:
@@ -660,7 +672,7 @@ def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
     by_success = success <= failure
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = np.floor(float(z) * w[at])
+        k = _lattice_count(z, w[at])
         upper = np.maximum(k, 0.0) + 1.0
         near, sizes = by_success[at], size[at]
         below = np.empty(len(at))
@@ -678,9 +690,10 @@ def _binomial_law(
     """The share ``C / n`` with ``C`` binomial of ``n`` trials, at ``successes = n y``."""
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = np.floor(float(z) * trials[at])
-        inside = special.bdtr(np.clip(k, 0.0, trials[at]), trials[at], p[at])
-        return np.where(k < 0.0, 0.0, np.where(k >= trials[at], 1.0, inside))
+        n = trials[at]
+        k = _lattice_count(z, n)
+        inside = _binomial_below(np.clip(k, 0.0, n - 1.0), n, p[at])
+        return np.where(k < 0.0, 0.0, np.where(k >= n, 1.0, inside))
 
     def log_score() -> NDArray[np.float64]:
         log_pmf = (
@@ -702,6 +715,22 @@ def _binomial_law(
 #: ``_BINOMIAL_CELLS`` cells more, each side of its mean.
 _BINOMIAL_REACH = 10.0
 _BINOMIAL_CELLS = 16.0
+
+
+def _binomial_below(k: NDArray, n: NDArray, p: NDArray) -> NDArray[np.float64]:
+    """``P(C <= k) = 1 - I_p(k + 1, n - k)`` for ``C`` binomial of ``n`` trials, ``k < n``.
+
+    The incomplete beta takes any count of trials and reads the chance ``p`` itself; SciPy's
+    ``bdtr`` reads ``n`` as a C ``int``, which wraps above ``2**31 - 1``.
+    """
+    return special.betaincc(k + 1.0, n - k, p)
+
+
+def _binomial_above(k: NDArray, n: NDArray, p: NDArray) -> NDArray[np.float64]:
+    """``P(C > k) = I_p(k + 1, n - k)``, read directly so a far upper tail keeps its digits."""
+    return special.betainc(k + 1.0, n - k, p)
+
+
 #: The windows' cells are read in blocks of rows holding about this many.
 _BINOMIAL_BLOCK = 1 << 20
 
@@ -740,8 +769,6 @@ def _binomial_window(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Each row's score from its cells ``[lo, hi]`` and the count of 1s outside them, and the
     most the cells outside can differ from that count."""
-    # SciPy reads a count of trials given as an integer; as a float it warns.
-    trials = n.astype(np.int64)
     width = (hi - lo + 1.0).astype(np.int64)
     starts = np.cumsum(width) - width
     inside = np.empty(len(p))
@@ -753,8 +780,8 @@ def _binomial_window(
         k = lo[owner] + (np.arange(int(np.sum(cells))) - np.repeat(local, cells))
         below = k < s[owner]
         term = np.empty(len(k))
-        term[below] = special.bdtr(k[below], trials[owner][below], p[owner][below])
-        term[~below] = special.bdtrc(k[~below], trials[owner][~below], p[owner][~below])
+        term[below] = _binomial_below(k[below], n[owner][below], p[owner][below])
+        term[~below] = _binomial_above(k[~below], n[owner][~below], p[owner][~below])
         inside[first:stop] = np.add.reduceat(term * term, local)
     up = np.ceil(s)
     ones = np.maximum(lo - up, 0.0) + np.maximum(up - 1.0 - hi, 0.0)
@@ -762,11 +789,11 @@ def _binomial_window(
     rest = np.where(s > cell, np.maximum(cell + 1.0 - s, 0.0), 0.0)
     split = np.flatnonzero(rest)
     step = np.zeros(len(p))
-    step[split] = rest[split] * (1.0 - 2.0 * special.bdtr(cell[split], trials[split], p[split]))
+    step[split] = rest[split] * (1.0 - 2.0 * _binomial_below(cell[split], n[split], p[split]))
     outside = np.zeros(len(p))
     left, right = np.flatnonzero(lo > 0.0), np.flatnonzero(hi < n - 1.0)
-    outside[left] = lo[left] * special.bdtr(lo[left], trials[left], p[left])
-    beyond = special.bdtrc(hi[right], trials[right], p[right])
+    outside[left] = lo[left] * _binomial_below(lo[left], n[left], p[left])
+    beyond = _binomial_above(hi[right], n[right], p[right])
     outside[right] += (n[right] - 1.0 - hi[right]) * beyond
     return inside + ones + step, 2.0 * outside
 
