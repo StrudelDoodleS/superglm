@@ -1198,8 +1198,12 @@ def test_shape_polygammas_store_only_the_rows_that_read_them() -> None:
     assert stored.values.shape == (len(stored.rows), 3)
 
 
+@pytest.mark.pins_behaviour
 def test_expected_scale_information_at_the_float64_edge_stays_finite() -> None:
-    """Kills a refusal when the compiled trigamma's rounding tips a finite channel over."""
+    """Kills a refusal when the compiled trigamma's rounding tips a finite channel over.
+
+    Pins master's finite answer, which the SciPy route already gave.
+    """
     import mpmath as mp
 
     family = GammaLS()
