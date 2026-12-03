@@ -150,14 +150,96 @@ def build_splice_against_log_normal(out_dir: Path) -> None:
     clear = (gain - half) > 0
     drawn = (z >= 150) & (z <= y.max() * 1.05)
     runs = [r for r in _runs(clear & drawn) if len(r) > 1]
-    rings = []
-    for i, run in enumerate(runs):
-        peak = int(run[np.argmax(z[run] * gain[run])])
-        cx, cy, rx, ry = base.box_to_ring(
-            bottom, z[run[0]], z[run[-1]], 0.0, z[peak] * gain[peak], height
-        )
-        rings.append({"id": f"wins-{i + 1}", "kind": "green", "cx": cx, "cy": cy, "rx": rx, "ry": ry,
-                      "bx": cx, "by": cy})  # fmt: skip
+    peak_all = int(np.argmax(z * gain))
+    body_mask = (z >= 1_500) & (z <= 6_000)
+    body_idx = np.flatnonzero(body_mask)
+    body_peak = int(body_idx[np.argmax(z[body_idx] * gain[body_idx])])
+
+    # Ring 1 (fine): splice win around the 25k threshold where the whole-graph band clears zero.
+    cx1, cy1, rx1, ry1 = base.box_to_ring(
+        bottom,
+        float(z[runs[0][0]]),
+        float(z[runs[-1][-1]]),
+        0.0,
+        float(z[peak_all] * (gain[peak_all] + half[peak_all])),
+        height,
+        pad_x=16,
+        pad_y=12,
+    )
+    # Ring 2 (note): top panel Brier curve whose area equals mean CRPS.
+    cx2, cy2, rx2, ry2 = base.box_to_ring(
+        top, 1_800.0, 7_000.0, 380.0, 585.0, height, pad_x=16, pad_y=12
+    )
+    # Ring 3 (note): body hump where pointwise dots peek above zero while sup-t still covers it.
+    cx3, cy3, rx3, ry3 = base.box_to_ring(
+        bottom, 1_900.0, 4_600.0, -1.1, 2.65, height, pad_x=14, pad_y=12
+    )
+    # Ring 4 (note): splice threshold line at 25,000 in the top panel.
+    cx4, cy4, rx4, ry4 = base.box_to_ring(
+        top, 20_000.0, 31_000.0, 250.0, 420.0, height, pad_x=14, pad_y=12
+    )
+    # Ring 5 (ignore): far-tail region where both curves flatten to near zero.
+    cx5, cy5, rx5, ry5 = base.box_to_ring(
+        bottom, 80_000.0, 165_000.0, -0.35, 0.55, height, pad_x=12, pad_y=12, min_ry=28
+    )
+
+    rings = [
+        {
+            "id": 1,
+            "kind": "fine",
+            "cx": cx1,
+            "cy": cy1,
+            "rx": rx1,
+            "ry": ry1,
+            "r": 0,
+            "bx": cx1 + rx1 + 28,
+            "by": cy1 - 32,
+        },
+        {
+            "id": 2,
+            "kind": "note",
+            "cx": cx2,
+            "cy": cy2,
+            "rx": rx2,
+            "ry": ry2,
+            "r": 0,
+            "bx": cx2 + rx2 + 28,
+            "by": cy2 - 10,
+        },
+        {
+            "id": 3,
+            "kind": "note",
+            "cx": cx3,
+            "cy": cy3,
+            "rx": rx3,
+            "ry": ry3,
+            "r": 0,
+            "bx": cx3 - rx3 - 28,
+            "by": cy3 - 20,
+        },
+        {
+            "id": 4,
+            "kind": "note",
+            "cx": cx4,
+            "cy": cy4,
+            "rx": rx4,
+            "ry": ry4,
+            "r": 0,
+            "bx": cx4 + rx4 + 28,
+            "by": cy4 - 16,
+        },
+        {
+            "id": 5,
+            "kind": "ignore",
+            "cx": cx5,
+            "cy": cy5,
+            "rx": rx5,
+            "ry": ry5,
+            "r": 0,
+            "bx": cx5,
+            "by": cy5 - ry5 - 28,
+        },
+    ]
     plt.close(fig)
 
     print("\n=== 1. Splice against one log-normal (simulated gallery book) ===")
@@ -177,6 +259,10 @@ def build_splice_against_log_normal(out_dir: Path) -> None:
         f"difference={d.mean():.4f} t={tail_t:.3f}"
     )
     print(f"thresholds={len(chart.z)} sup_t={chart.sup_t:.3f}")
+    print(
+        f"peak_gain: z={z[peak_all]:,.0f} z_times_gain={z[peak_all] * gain[peak_all]:.2f} "
+        f"body_peak_z={z[body_peak]:,.0f}"
+    )
     for run in runs:
         print(
             f"whole-graph band clear of zero (splice wins): {z[run[0]]:,.0f} to {z[run[-1]]:,.0f}"
@@ -219,6 +305,69 @@ def build_spread_decomposition(out_dir: Path) -> None:
     fig.subplots_adjust(left=0.1, right=0.98, top=0.93, bottom=0.1)
     path = out_dir / "crps-calibration-by-threshold.png"
     width, height = base.save_exact(fig, path)
+
+    # Ring 1 (problem): constant-spread model's MCB(z) punches above its dashed blue luck line.
+    cx1, cy1, rx1, ry1 = base.box_to_ring(
+        ax, 15_500.0, 31_000.0, 2.2, 4.65, height, pad_x=14, pad_y=12
+    )
+    # Ring 2 (fine): age-varying spread model stays below its luck line across the body.
+    cx2, cy2, rx2, ry2 = base.box_to_ring(
+        ax, 2_200.0, 7_500.0, 1.5, 3.9, height, pad_x=14, pad_y=12
+    )
+    # Ring 3 (note): whole-curve luck line drawn from each model's own law (39 redraws, 50 nodes).
+    cx3, cy3, rx3, ry3 = base.box_to_ring(
+        ax, 13_000.0, 31_000.0, 12.8, 22.9, height, pad_x=16, pad_y=12
+    )
+    # Ring 4 (ignore): far-tail drop where sparse large claims carry little CRPS area.
+    cx4, cy4, rx4, ry4 = base.box_to_ring(
+        ax, 75_000.0, 165_000.0, 0.0, 2.2, height, pad_x=12, pad_y=12, min_ry=28
+    )
+    rings = [
+        {
+            "id": 1,
+            "kind": "problem",
+            "cx": cx1,
+            "cy": cy1,
+            "rx": rx1,
+            "ry": ry1,
+            "r": 0,
+            "bx": cx1 - rx1 - 28,
+            "by": cy1 - 26,
+        },
+        {
+            "id": 2,
+            "kind": "fine",
+            "cx": cx2,
+            "cy": cy2,
+            "rx": rx2,
+            "ry": ry2,
+            "r": 0,
+            "bx": cx2 - rx2 - 28,
+            "by": cy2 - 20,
+        },
+        {
+            "id": 3,
+            "kind": "note",
+            "cx": cx3,
+            "cy": cy3,
+            "rx": rx3,
+            "ry": ry3,
+            "r": 0,
+            "bx": cx3 - rx3 - 28,
+            "by": cy3 - 20,
+        },
+        {
+            "id": 4,
+            "kind": "ignore",
+            "cx": cx4,
+            "cy": cy4,
+            "rx": rx4,
+            "ry": ry4,
+            "r": 0,
+            "bx": cx4,
+            "by": cy4 - ry4 - 28,
+        },
+    ]
     plt.close(fig)
 
     print("\n=== 2. Calibration by threshold (simulated gallery book, 900 thresholds) ===")
@@ -232,7 +381,7 @@ def build_spread_decomposition(out_dir: Path) -> None:
             f"luck_thresholds_above={e['outside']} of 50; thresholds_above_line={reach}"
         )
     print(f"redraws={chart.n_redraws}")
-    base.print_rings(path.name, width, height, [])
+    base.print_rings(path.name, width, height, rings)
 
 
 # =============================================================================
@@ -298,9 +447,13 @@ def build_fremtpl2_counts(data_dir: Path, out_dir: Path) -> None:
         print(
             f"{label}: mean_crps={e['crps']:.6f} bars_sum={e['area']:.6f} gap={e['gap']:.1e} "
             f"mcb={e['mcb']:.2e} dsc={e['dsc']:.2e} unc={e['unc']:.6f} mcb_luck={e['mcb_luck']:.2e} "
-            f"mcb_p={e['mcb_p']:.3f}"
+            f"mcb_p={e['mcb_p']:.3f} outside={e['outside']}"
         )
-    print("brier_by_count:", {int(k): (round(a, 7), round(b, 7)) for k, a, b in zip(chart.z, chart.brier_a, chart.brier_b, strict=True)})  # fmt: skip
+    brier_rows = {
+        int(k): (round(float(a), 7), round(float(b), 7))
+        for k, a, b in zip(chart.z, chart.brier_a, chart.brier_b, strict=True)
+    }
+    print("brier_by_count:", brier_rows)
     print(
         f"paired_crps_poisson_minus_nb={crps['mean_diff']:.3e} se={crps['se']:.3e} t={crps['t']:.2f}"
     )

@@ -1,0 +1,37 @@
+
+=== 1. Splice against one log-normal (simulated gallery book) ===
+held_out_claims=8,846 above_threshold=133 largest=178,444
+splice: mean_crps=1750.0019 curve_area=1750.0000 gap=1.91e-03
+log-normal: mean_crps=1753.0004 curve_area=1753.0102 gap=-9.86e-03
+paired_crps_splice_minus_lognormal=-2.9985 se=0.7349 t=-4.080
+tail_crps_above_25k: splice=280.0590 lognormal=280.9443 difference=-0.8853 t=-3.019
+thresholds=200 sup_t=3.313
+peak_gain: z=24,310 z_times_gain=3.03 body_peak_z=2,844
+whole-graph band clear of zero (splice wins): 17,620 to 27,064
+whole-graph band clear of zero (splice wins): 30,129 to 31,789
+figure crps-by-threshold-splice.png: size=1440x990
+  ring 1 (fine): cx=1052 cy=640 rx=67 ry=175 r=0 bx=1147 by=608
+  ring 2 (note): cx=722 cy=138 rx=134 ry=69 r=0 bx=884 by=128
+  ring 3 (note): cx=691 cy=755 rx=91 ry=128 r=0 bx=572 by=735
+  ring 4 (note): cx=1061 cy=221 rx=52 ry=60 r=0 bx=1141 by=205
+  ring 5 (ignore): cx=1326 cy=797 rx=75 ry=40 r=0 bx=1326 by=729
+
+=== 2. Calibration by threshold (simulated gallery book, 900 thresholds) ===
+spread varies with age: crps=1753.0004 mcb=8.572 dsc=16.374 unc=1760.803 mcb_luck=8.105 mcb_p=0.050 luck_thresholds_above=0 of 50; thresholds_above_line=none
+one spread for every age: crps=1756.2199 mcb=12.071 dsc=16.654 unc=1760.803 mcb_luck=4.984 mcb_p=0.025 luck_thresholds_above=6 of 50; thresholds_above_line=17 to 109,331
+redraws=39
+figure crps-calibration-by-threshold.png: size=1440x900
+  ring 1 (problem): cx=1030 cy=702 rx=76 ry=51 r=0 bx=926 by=676
+  ring 2 (fine): cx=730 cy=725 rx=123 ry=50 r=0 bx=579 by=705
+  ring 3 (note): cx=1014 cy=247 rx=93 ry=171 r=0 bx=893 by=227
+  ring 4 (ignore): cx=1319 cy=775 rx=82 ry=47 r=0 bx=1319 by=700
+
+=== 3. Counts: Poisson against negative binomial (freMTPL2, recounted claims) ===
+held_out_policies=135,135 thresholds=[0, 1, 2, 3, 4, 5, 6]
+Poisson: mean_crps=0.037710 bars_sum=0.037710 gap=1.7e-16 mcb=1.04e-04 dsc=1.03e-03 unc=0.038636 mcb_luck=6.95e-05 mcb_p=0.025 outside=1
+negative binomial: mean_crps=0.037722 bars_sum=0.037722 gap=4.3e-11 mcb=1.11e-04 dsc=1.02e-03 unc=0.038636 mcb_luck=8.53e-05 mcb_p=0.025 outside=0
+brier_by_count: {0: (0.035671, 0.0356805), 1: (0.0019794, 0.0019809), 2: (5.94e-05, 6.06e-05), 3: (0.0, 1e-07), 4: (0.0, 0.0), 5: (0.0, 0.0), 6: (0.0, 0.0)}
+paired_crps_poisson_minus_nb=-1.249e-05 se=6.119e-06 t=-2.04
+paired_log_poisson_minus_nb=1.331e-04 se=8.240e-05 t=1.62
+notes: ('the outcomes are counts, so each Brier score holds from one whole number to the next: draw the curves as bars over the counts',)
+figure crps-by-count-fremtpl2.png: size=1440x810

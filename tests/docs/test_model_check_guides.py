@@ -6,16 +6,17 @@ names the far tail as a blind spot of overall scores, documents drift without
 refitting or calling ``SuperGLM``-only ``clone_unfitted()`` on ``SuperLSS``,
 and links to the guides.
 
-Row 31: Each of the seven ``docs/how-to/read-*.md`` guides carries a real chart
+Row 31: Each of the eight ``docs/how-to/read-*.md`` guides carries real chart(s)
 from ``docs/images/model-checks/`` with numbered notes rendered unconditionally
 as ordinary HTML in ``<ol class="sg-marked__notes">``, ring geometry in a
 ``{raw} html`` JSON block, light- and dark-theme ring styles in
 ``docs/_static/custom.css``, progressive enhancement in
 ``docs/_static/marked-chart.js``, six shapes, say-it lines, a Deeper section,
 and every ring coordinate and quoted empirical number grounded in
-``docs/scripts/model_checks_figures.py`` or ``docs/scripts/model_checks_mean_figures.py``'s
-recorded output. ``docs/how-to/compare-an-old-model-with-new-data.md`` carries the
-two-step drift and feature recipe grounded in the Stage 2 script output.
+``docs/scripts/model_checks_figures.py``, ``docs/scripts/model_checks_mean_figures.py``,
+or ``docs/scripts/model_checks_threshold_figures.py``'s recorded output.
+``docs/how-to/compare-an-old-model-with-new-data.md`` carries the two-step drift
+and feature recipe grounded in the Stage 2 script output.
 """
 
 from __future__ import annotations
@@ -41,9 +42,11 @@ DOCS = ROOT / "docs"
 IMAGES = DOCS / "images" / "model-checks"
 STAGE1_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage1_output.txt"
 STAGE2_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage2_output.txt"
+STAGE5_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage5_output.txt"
 EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
 FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
 STAGE2_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_mean_figures.py"
+STAGE5_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_threshold_figures.py"
 
 STAGE1_HOW_TO_PAGES = (
     "read-exceedance-reliability.md",
@@ -56,13 +59,19 @@ STAGE2_HOW_TO_PAGES = (
     "read-reliability-diagram.md",
     "read-murphy-diagram.md",
 )
-HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES
+STAGE5_HOW_TO_PAGES = ("read-crps-by-threshold.md",)
+HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES + STAGE5_HOW_TO_PAGES
 TWO_STEP_PAGE = "compare-an-old-model-with-new-data.md"
 ALL_GUIDE_PAGES = (*HOW_TO_PAGES, TWO_STEP_PAGE)
+PAGE_FIGURE_SOURCES: dict[str, Path] = {
+    **{name: STAGE1_OUTPUT for name in STAGE1_HOW_TO_PAGES},
+    **{name: STAGE2_OUTPUT for name in STAGE2_HOW_TO_PAGES},
+    **{name: STAGE5_OUTPUT for name in STAGE5_HOW_TO_PAGES},
+    TWO_STEP_PAGE: STAGE2_OUTPUT,
+}
 VALID_RING_KINDS = frozenset({"problem", "fine", "note", "ignore"})
 FORBIDDEN_WORDS = re.compile(r"\b(price|priced|prices|pricing|charged)\b", re.IGNORECASE)
 UNBUILT_NAMES = (
-    "crps_by_threshold",
     "score_ladder",
     "gg_map",
     "SplitSplice",
@@ -138,6 +147,9 @@ class _MarkedPageParser(HTMLParser):
         self.in_noscript = False
         self.in_live_notes = False
         self.in_json_script = False
+        self.marked_charts: list[dict[str, object]] = []
+        self._current_chart: dict[str, object] | None = None
+        self._marked_depth = 0
         self.json_chunks: list[str] = []
         self.img_attrs: list[dict[str, str]] = []
         self.note_items: list[dict[str, str]] = []
@@ -168,8 +180,22 @@ class _MarkedPageParser(HTMLParser):
 
         if tag == "div" and "sg-marked" in classes and "data-marked-chart" in attr_map:
             self.has_marked_root = True
+            self._marked_depth = 1
+            self._current_chart = {
+                "has_overlay_svg": False,
+                "has_live_notes": False,
+                "img_attrs": [],
+                "json_chunks": [],
+                "note_items": [],
+            }
+            self.marked_charts.append(self._current_chart)
+        elif self._current_chart is not None and tag == "div":
+            self._marked_depth += 1
+
         if tag == "svg" and "sg-marked__overlay" in classes:
             self.has_overlay_svg = True
+            if self._current_chart is not None:
+                self._current_chart["has_overlay_svg"] = True
         if tag == "noscript":
             self.has_noscript = True
             self.in_noscript = True
@@ -181,8 +207,12 @@ class _MarkedPageParser(HTMLParser):
         ):
             self.has_live_notes = True
             self.in_live_notes = True
+            if self._current_chart is not None:
+                self._current_chart["has_live_notes"] = True
         if tag == "img" and "../_static/model-checks/" in attr_map.get("src", ""):
             self.img_attrs.append(attr_map)
+            if self._current_chart is not None:
+                self._current_chart["img_attrs"].append(attr_map)
         if (
             tag == "script"
             and "sg-marked__data" in classes
@@ -285,7 +315,13 @@ class _MarkedPageParser(HTMLParser):
                     self.noscript_items.append(self._current_li)
                 else:
                     self.note_items.append(self._current_li)
+                    if self._current_chart is not None:
+                        self._current_chart["note_items"].append(self._current_li)
                 self._current_li = None
+        if self._current_chart is not None and tag == "div":
+            self._marked_depth -= 1
+            if self._marked_depth == 0:
+                self._current_chart = None
         if self._in_shape:
             if tag in ("h3", "p") and self._shape_text_tag is not None:
                 self.shapes[-1][self._shape_text_tag] = "".join(self._shape_text_chunks).strip()
@@ -306,6 +342,8 @@ class _MarkedPageParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.in_json_script:
             self.json_chunks.append(data)
+            if self._current_chart is not None:
+                self._current_chart["json_chunks"].append(data)
         if self._in_li_strong:
             self._strong_chunks.append(data)
         if self._in_li_tag:
@@ -345,8 +383,10 @@ def test_explanation_page_maps_six_questions_and_excludes_unbuilt_charts() -> No
         "superglm.mean_reliability",
         "superglm.compare",
         "SuperGLM.compare",
+        "superglm.crps_by_threshold",
+        "Splice.scores",
     ):
-        assert built_name in text, f"explanation page missing built Stage 2 API {built_name!r}"
+        assert built_name in text, f"explanation page missing built API {built_name!r}"
 
     # Unbuilt charts and private helpers must stay absent
     for name in UNBUILT_NAMES:
@@ -532,45 +572,58 @@ def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
             f"{filename} shape {i} incomplete: {shape}"
         )
 
-    # JSON payload & exact PNG size verification
-    assert len(parsed.img_attrs) == 1, f"{filename} should reference exactly one model-checks image"
-    img_attr = parsed.img_attrs[0]
-    img_name = img_attr["src"].removeprefix("../_static/model-checks/")
-    img_path = IMAGES / img_name
-    assert img_path.exists(), f"missing figure PNG {img_path}"
-    png_w, png_h = _png_size(img_path)
+    # JSON payload & exact PNG size verification for every marked chart on the page
+    assert len(parsed.marked_charts) >= 1, f"{filename} should have at least one marked chart"
+    expected_figs = _parse_fixture_geometry(STAGE1_OUTPUT, STAGE2_OUTPUT, STAGE5_OUTPUT)
+    for chart_idx, chart in enumerate(parsed.marked_charts, start=1):
+        assert chart["has_overlay_svg"], f"{filename} chart {chart_idx} missing .sg-marked__overlay"
+        assert chart["has_live_notes"], (
+            f"{filename} chart {chart_idx} missing visible .sg-marked__notes"
+        )
+        chart_imgs = chart["img_attrs"]
+        assert len(chart_imgs) == 1, (
+            f"{filename} chart {chart_idx} should reference exactly one model-checks image"
+        )
+        img_attr = chart_imgs[0]
+        img_name = img_attr["src"].removeprefix("../_static/model-checks/")
+        img_path = IMAGES / img_name
+        assert img_path.exists(), f"missing figure PNG {img_path}"
+        png_w, png_h = _png_size(img_path)
 
-    payload = json.loads("".join(parsed.json_chunks))
-    assert (payload["width"], payload["height"]) == (png_w, png_h)
-    assert (int(img_attr["width"]), int(img_attr["height"])) == (png_w, png_h)
+        payload = json.loads("".join(chart["json_chunks"]))
+        assert (payload["width"], payload["height"]) == (png_w, png_h)
+        assert (int(img_attr["width"]), int(img_attr["height"])) == (png_w, png_h)
 
-    rings = payload["rings"]
-    assert len(rings) >= 4
-    expected_figs = _parse_fixture_geometry(STAGE1_OUTPUT, STAGE2_OUTPUT)
-    assert img_name in expected_figs, f"{img_name} missing from recorded figure script output"
-    exp_w, exp_h, exp_rings = expected_figs[img_name]
-    assert (png_w, png_h) == (exp_w, exp_h)
-    assert len(rings) == len(exp_rings)
+        rings = payload["rings"]
+        assert len(rings) >= 4
+        assert img_name in expected_figs, f"{img_name} missing from recorded figure script output"
+        exp_w, exp_h, exp_rings = expected_figs[img_name]
+        assert (png_w, png_h) == (exp_w, exp_h)
+        assert len(rings) == len(exp_rings)
 
-    # Every ring has an unconditionally rendered HTML note and every note has a ring
-    assert len(parsed.note_items) == len(rings), (
-        f"{filename}: {len(rings)} JSON rings vs {len(parsed.note_items)} visible HTML notes"
-    )
-    for idx, (ring, note) in enumerate(zip(rings, parsed.note_items, strict=True), start=1):
-        assert ring["id"] == idx
-        assert ring["kind"] in VALID_RING_KINDS
-        assert 0 <= ring["cx"] <= png_w and 0 <= ring["cy"] <= png_h
-        assert 0 <= ring["bx"] <= png_w and 0 <= ring["by"] <= png_h
-        assert ring["rx"] > 0 and ring["ry"] > 0
-        # Geometry matches figure script output verbatim
-        exp = exp_rings[idx]
-        for key in ("kind", "cx", "cy", "rx", "ry", "r", "bx", "by"):
-            assert ring.get(key, 0) == exp[key], f"{filename} ring {idx} {key} drifted from script"
-        # Visible HTML note matches ring 1-to-1 and carries complete copy
-        assert int(note["id"]) == idx
-        assert note["kind"] == ring["kind"]
-        assert note["tag"] == ring["kind"]
-        assert note["title"].strip() and note["body"].strip()
+        # Every ring has an unconditionally rendered HTML note and every note has a ring
+        chart_notes = chart["note_items"]
+        assert len(chart_notes) == len(rings), (
+            f"{filename} chart {chart_idx}: {len(rings)} JSON rings vs "
+            f"{len(chart_notes)} visible HTML notes"
+        )
+        for idx, (ring, note) in enumerate(zip(rings, chart_notes, strict=True), start=1):
+            assert ring["id"] == idx
+            assert ring["kind"] in VALID_RING_KINDS
+            assert 0 <= ring["cx"] <= png_w and 0 <= ring["cy"] <= png_h
+            assert 0 <= ring["bx"] <= png_w and 0 <= ring["by"] <= png_h
+            assert ring["rx"] > 0 and ring["ry"] > 0
+            # Geometry matches figure script output verbatim
+            exp = exp_rings[idx]
+            for key in ("kind", "cx", "cy", "rx", "ry", "r", "bx", "by"):
+                assert ring.get(key, 0) == exp[key], (
+                    f"{filename} chart {chart_idx} ring {idx} {key} drifted from script"
+                )
+            # Visible HTML note matches ring 1-to-1 and carries complete copy
+            assert int(note["id"]) == idx
+            assert note["kind"] == ring["kind"]
+            assert note["tag"] == ring["kind"]
+            assert note["title"].strip() and note["body"].strip()
 
 
 # Empirical numbers quoted in each page's prose / ring notes / say-it lines; every
@@ -753,6 +806,70 @@ _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
         "-15.21",
         "130590",
     ),
+    "read-crps-by-threshold.md": (
+        "8,846",
+        "133",
+        "178,444",
+        "1750.0019",
+        "1750.0000",
+        "1.91e-03",
+        "1753.0004",
+        "1753.0102",
+        "-9.86e-03",
+        "-2.9985",
+        "0.7349",
+        "-4.080",
+        "280.0590",
+        "280.9443",
+        "-0.8853",
+        "-3.019",
+        "200",
+        "3.313",
+        "24,310",
+        "3.03",
+        "2,844",
+        "17,620",
+        "27,064",
+        "30,129",
+        "31,789",
+        "900",
+        "39",
+        "8.572",
+        "16.374",
+        "1760.803",
+        "8.105",
+        "0.050",
+        "1756.2199",
+        "12.071",
+        "16.654",
+        "4.984",
+        "0.025",
+        "109,331",
+        "135,135",
+        "0.037710",
+        "1.7e-16",
+        "0.037722",
+        "4.3e-11",
+        "0.035671",
+        "0.0356805",
+        "0.0019794",
+        "0.0019809",
+        "5.94e-05",
+        "6.06e-05",
+        "-1.249e-05",
+        "6.119e-06",
+        "-2.04",
+        "1.331e-04",
+        "8.240e-05",
+        "1.62",
+        "1.04e-04",
+        "6.95e-05",
+        "1.03e-03",
+        "0.038636",
+        "1.11e-04",
+        "8.53e-05",
+        "1.02e-03",
+    ),
 }
 
 _TWO_STEP_QUOTED_NUMBERS: tuple[str, ...] = (
@@ -783,7 +900,7 @@ _TWO_STEP_QUOTED_NUMBERS: tuple[str, ...] = (
 
 
 def _fixture_for(filename: str) -> Path:
-    return STAGE2_OUTPUT if filename in STAGE2_HOW_TO_PAGES else STAGE1_OUTPUT
+    return PAGE_FIGURE_SOURCES[filename]
 
 
 @pytest.mark.parametrize("filename", HOW_TO_PAGES)
@@ -807,6 +924,7 @@ def test_every_quoted_number_appears_in_figure_script_output(filename: str) -> N
         "1.96",
         "10,000",
         "20,000",
+        "25,000",
         "40,000",
         "45,000",
         "12,500",
@@ -1211,3 +1329,122 @@ def test_real_public_chart_functions_execute_on_synthetic_data() -> None:
     )
     assert draws.shape == (40, 10)
     assert len(frame) == 10
+
+
+def test_crps_by_threshold_guide_covers_splice_split_counts_far_tail_and_unresolved_note() -> None:
+    """CRPS-by-threshold guide covers splice, calibration split, counts, far tail and notes."""
+    page = DOCS / "how-to" / "read-crps-by-threshold.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    parsed = _parse_page(page)
+
+    # Two marked charts (comparison + calibration split) and one counts bar figure
+    assert len(parsed.marked_charts) == 2
+    comp_chart, cal_chart = parsed.marked_charts
+    assert comp_chart["img_attrs"][0]["src"].endswith("crps-by-threshold-splice.png")
+    assert cal_chart["img_attrs"][0]["src"].endswith("crps-calibration-by-threshold.png")
+
+    # Red marks only a real model problem: no red ring on the splice comparison,
+    # one red ring on the miscalibrated constant-spread model in the calibration chart.
+    assert all(n["kind"] != "problem" for n in comp_chart["note_items"])
+    cal_problems = [n for n in cal_chart["note_items"] if n["kind"] == "problem"]
+    assert len(cal_problems) == 1 and "one spread" in cal_problems[0]["body"].lower()
+
+    # Counts figure is embedded and matches fixture dimensions
+    assert "crps-by-count-fremtpl2.png" in text
+    expected_figs = _parse_fixture_geometry(STAGE5_OUTPUT)
+    assert (
+        _png_size(IMAGES / "crps-by-count-fremtpl2.png")
+        == expected_figs["crps-by-count-fremtpl2.png"][:2]
+    )
+
+    # Calibration split: age-varying spread sits at its luck line (never claimed below it)
+    assert "sits at its luck line" in low
+    assert "sits right at its luck" in low
+    assert "a sits below its luck line" not in low
+
+    # Splice section, counts bars, far-tail blind spot, and unresolved-law note
+    for required in (
+        "Splice.scores",
+        "twcrps_",
+        "splice.residuals",
+        "splice.actual_expected",
+        "sg.compare(splice",
+        "bars over the counts",
+        "far tail",
+        "read-threshold-stability.md",
+        "read-exceedance-reliability.md",
+        "read-return-levels.md",
+        "the thresholds cannot resolve",
+        "thresholds=",
+    ):
+        assert required in text, f"read-crps-by-threshold.md missing {required!r}"
+
+    # Every relative Markdown link resolves to an existing document or image
+    for target in re.findall(r"\]\((?!https?://|#)([^)#]+)", text):
+        resolved = (page.parent / target).resolve()
+        assert resolved.exists(), f"broken relative link {target!r} on {page.name}"
+
+
+def test_stage5_documented_distribution_tools_execute_on_synthetic_data() -> None:
+    """Every Stage 5 public call documented in read-crps-by-threshold.md runs on synthetic data."""
+    import superglm as sg
+    from superglm import Categorical, LogNormalLS, NegativeBinomial, Splice, SuperGLM, SuperLSS, s
+
+    rng = np.random.default_rng(31)
+    n = 400
+    age = rng.uniform(20.0, 75.0, n)
+    big = rng.random(n) < 0.08
+    body_draw = np.minimum(rng.lognormal(7.2 + 0.008 * (age - 45.0), 0.7), 10_000.0)
+    tail_draw = 10_000.0 + rng.pareto(3.0, n) * 5_000.0
+    y = np.where(big, tail_draw, body_draw)
+    X = pd.DataFrame({"driver_age": age})
+
+    fam_a = LogNormalLS()
+    moving = SuperLSS(
+        fam_a,
+        fam_a.mean(s("driver_age", kind="cr", k=5)),
+        fam_a.scale(s("driver_age", kind="cr", k=5)),
+    ).fit_reml(X, y)
+    fam_b = LogNormalLS()
+    flat = SuperLSS(
+        fam_b,
+        fam_b.mean(s("driver_age", kind="cr", k=5)),
+        fam_b.scale(),
+    ).fit_reml(X, y)
+    splice = Splice(
+        LogNormalLS(), threshold=10_000.0, terms=[s("driver_age", kind="cr", k=5)]
+    ).fit_reml(X, y)
+
+    chart = sg.crps_by_threshold(splice, X, y, b=moving, n_points=60)
+    assert chart.sup_t is not None and chart.difference is not None
+    assert abs(chart.totals["a"]["gap"]) < 1e-2 * chart.totals["a"]["crps"]
+
+    split = sg.crps_by_threshold(moving, X, y, b=flat, decompose=True, n_points=60, n_redraws=19)
+    assert split.mcb_a is not None and split.luck_a is not None
+    assert split.totals["a"]["mcb"] >= 0.0
+
+    scores = splice.scores(X, y, thresholds=(10_000.0,))
+    assert list(scores.columns) == ["log", "crps", "twcrps_10000"]
+    paired = splice.compare(moving, X, y, which="crps")
+    assert np.isfinite(paired.overall["mean_diff"])
+    resid = splice.residuals(X, y)
+    assert resid.shape == (n,) and np.all(np.isfinite(resid))
+    ae = splice.actual_expected(X, y, "driver_age", n_bins=5)
+    assert len(ae.ratio) == 5
+
+    # Counts route (lattice=True)
+    Xc = pd.DataFrame({"g": rng.choice(["A", "B"], n)})
+    yc = rng.poisson(np.where(Xc["g"] == "A", 0.3, 1.2)).astype(float)
+    pois = SuperGLM(family="poisson", features={"g": Categorical()}).fit(Xc, yc)
+    nb = SuperGLM(family=NegativeBinomial(theta=1.0), features={"g": Categorical()}).fit(Xc, yc)
+    count_chart = sg.crps_by_threshold(pois, Xc, yc, b=nb, decompose=True, n_redraws=19)
+    assert count_chart.lattice is True
+    assert any("bars over the counts" in note for note in count_chart.notes)
+
+    # Unresolved-law note on an exact-fit point-mass Gaussian GLM
+    X_exact = pd.DataFrame({"g": ["a"] * 20})
+    y_exact = np.full(20, 5.0)
+    exact_glm = SuperGLM(family="gaussian", features={}).fit(X_exact, y_exact)
+    exact_chart = sg.crps_by_threshold(exact_glm, X_exact, y_exact)
+    assert any("cannot resolve" in note for note in exact_chart.notes)

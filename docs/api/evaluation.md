@@ -17,13 +17,15 @@ miscalibration, discrimination and uncertainty
 ({py:func}`~superglm.crps_by_threshold`, {py:class}`~superglm.ThresholdScores`),
 and log score or CRPS comparisons of any two of them
 ({py:func}`~superglm.compare` with `which="log"` or `"crps"`). A splice's own
-scores, residuals and actual over expected are its methods
-{py:meth}`~superglm.Splice.scores`, {py:meth}`~superglm.Splice.residuals` and
-{py:meth}`~superglm.Splice.actual_expected`.
+scores, residuals, actual over expected and paired comparisons are its methods
+{py:meth}`~superglm.Splice.scores`, {py:meth}`~superglm.Splice.residuals`,
+{py:meth}`~superglm.Splice.actual_expected` and
+{py:meth}`~superglm.Splice.compare`.
 
 For worked examples and reading guides, see
 [Read a reliability diagram](../how-to/read-reliability-diagram.md),
-[Read a Murphy diagram](../how-to/read-murphy-diagram.md) and
+[Read a Murphy diagram](../how-to/read-murphy-diagram.md),
+[Read CRPS by threshold](../how-to/read-crps-by-threshold.md) and
 [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md).
 
 ```{eval-rst}

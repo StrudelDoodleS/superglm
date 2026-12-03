@@ -162,6 +162,7 @@ marked-up visual guides for reading each chart — see:
 - [Which chart answers which question](../explanation/which-chart-answers-which-question.md)
 - [Read a reliability diagram](read-reliability-diagram.md)
 - [Read a Murphy diagram](read-murphy-diagram.md)
+- [Read CRPS by threshold](read-crps-by-threshold.md)
 - [Compare an old model with new data](compare-an-old-model-with-new-data.md)
 - [Read an exceedance reliability diagram](read-exceedance-reliability.md)
 - [Read a threshold stability plot](read-threshold-stability.md)
