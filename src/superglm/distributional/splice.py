@@ -1512,9 +1512,15 @@ class Splice:
         The PIT is ``F(y)`` from :meth:`predict_cdf` and the quantile residual
         ``Phi^-1(F(y))`` (Dunn and Smyth 1996, *J. Comput. Graph. Statist.* 5(3)): standard
         normal when the splice is right, so a mean away from zero in a group of rows says the
-        splice is off there. A censored row's PIT is drawn uniformly on ``(F(c), 1)``, the
-        values its loss can take, as :meth:`~superglm.SuperLSS.residuals` draws it. Rows of
-        count zero are left out, as :meth:`~superglm.SuperLSS.residuals` leaves them.
+        splice is off there. The residual is read on the side that keeps its digits:
+        ``Phi^-1(F)`` where ``F <= 1/2`` and ``-Phi^-1(S)`` above, with ``S`` the survival from
+        :meth:`predict_survival`, so a loss far in the tail, whose ``F`` rounds to 1, keeps
+        its residual. A side probability of exactly 0 (a loss whose probability underflows,
+        or past a tail of probability 0) is read at
+        :meth:`~superglm.SuperLSS.residuals`'s clip, ``1e-12``. A censored row's PIT is drawn
+        uniformly on ``(F(c), 1)``, the values its loss can take, as
+        :meth:`~superglm.SuperLSS.residuals` draws it, and its survival with it. Rows of count
+        zero are left out, as :meth:`~superglm.SuperLSS.residuals` leaves them.
 
         Examples
         --------
@@ -1529,15 +1535,29 @@ class Splice:
         >>> bool(abs(splice.residuals(X, y).mean()) < 0.1)
         True
         """
-        from superglm.distributional.residuals import _residual_rng
+        from superglm.distributional.residuals import (
+            _PROBABILITY_CEILING,
+            _PROBABILITY_FLOOR,
+            _residual_rng,
+        )
 
         if kind not in ("quantile", "pit"):
             raise ValueError("kind must be 'quantile' or 'pit'")
         rows = self._scored_rows(X, y, sample_weight, censored, offsets, "residuals")
         pit = _window_probability(self.threshold, rows.response, False, rows.law)
-        upper = np.where(rows.censored, 1.0, pit)
-        pit = np.where(rows.censored, _residual_rng(seed, 0).uniform(pit, upper), pit)
-        return pit if kind == "pit" else special.ndtri(pit)
+        survival = _window_probability(self.threshold, rows.response, True, rows.law)
+        # A censored row's draw on (F(c), 1) is F(c) + S(c) v, so its survival is S(c) (1 - v).
+        draw = _residual_rng(seed, 0).random(len(pit))
+        pit = np.where(rows.censored, pit + survival * draw, pit)
+        survival = np.where(rows.censored, survival * (1.0 - draw), survival)
+        if kind == "pit":
+            return pit
+        lower = pit <= 0.5
+        side = np.where(lower, pit, survival)
+        # A side of exactly 0 takes SuperLSS's clip into [1e-12, 1 - 1e-12].
+        clip = np.where(lower, _PROBABILITY_FLOOR, 1.0 - _PROBABILITY_CEILING)
+        side = np.where(side == 0.0, clip, side)
+        return np.where(lower, 1.0, -1.0) * special.ndtri(side)
 
     def actual_expected(
         self,

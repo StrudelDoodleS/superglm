@@ -17,14 +17,14 @@ figure crps-by-threshold-splice.png: size=1440x990
   ring 5 (ignore): cx=1326 cy=797 rx=75 ry=40 r=0 bx=1326 by=729
 
 === 2. Calibration by threshold (simulated gallery book, 900 thresholds) ===
-spread varies with age: crps=1753.0004 mcb=8.572 dsc=16.374 unc=1760.803 mcb_luck=8.105 mcb_p=0.050 luck_thresholds_above=0 of 50; thresholds_above_line=none
-one spread for every age: crps=1756.2199 mcb=12.071 dsc=16.654 unc=1760.803 mcb_luck=4.984 mcb_p=0.025 luck_thresholds_above=8 of 50; thresholds_above_line=17 to 111,776
+spread varies with age: crps=1753.0004 mcb=8.572 dsc=16.374 unc=1760.803 mcb_luck=7.856 mcb_p=0.050 luck_thresholds_above=0 of 900; thresholds_above_line=none
+one spread for every age: crps=1756.2199 mcb=12.071 dsc=16.654 unc=1760.803 mcb_luck=4.954 mcb_p=0.025 luck_thresholds_above=110 of 900; thresholds_above_line=15,618 to 111,776
 redraws=39
 figure crps-calibration-by-threshold.png: size=1440x900
-  ring 1 (problem): cx=1030 cy=632 rx=76 ry=76 r=0 bx=926 by=606
-  ring 2 (fine): cx=730 cy=670 rx=123 ry=74 r=0 bx=579 by=650
-  ring 3 (note): cx=1014 cy=212 rx=93 ry=142 r=0 bx=893 by=192
-  ring 4 (ignore): cx=1319 cy=753 rx=82 ry=69 r=0 bx=1319 by=656
+  ring 1 (problem): cx=1030 cy=682 rx=76 ry=58 r=0 bx=926 by=656
+  ring 2 (fine): cx=730 cy=709 rx=123 ry=57 r=0 bx=579 by=689
+  ring 3 (note): cx=1014 cy=382 rx=93 ry=105 r=0 bx=893 by=362
+  ring 4 (ignore): cx=1319 cy=769 rx=82 ry=53 r=0 bx=1319 by=688
 
 === 3. Counts: Poisson against negative binomial (freMTPL2, recounted claims) ===
 held_out_policies=135,135 thresholds=[0, 1, 2, 3, 4, 5, 6]

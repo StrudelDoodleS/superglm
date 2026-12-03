@@ -28,10 +28,25 @@ Brier score's MCB is ``(sum m F^2 - 2 sum m F e + sum T^2 / W) / sum m`` (Gneiti
 both by Sum2, TwoSum's errors carried beside the sum (Ogita, Rump and Oishi 2005, *SIAM J. Sci.
 Comput.* 26(6), Algorithm 4.4): within ``u`` of the sum and ``gamma_{n-1}^2`` of the terms'
 absolute sum, as if summed in twice the working precision. Means are compared by
-cross-multiplied totals, so counts compare exactly. The observed outcomes and every redraw go
-through the one kernel, so outcomes no redraw can move give the same bits. A redraw is a fresh
-outcome vector on the same order, so each costs one pass: reusing a neighbour's fit (their
-abridged PAVA) needs a fixed order and outcomes that change in a few rows.
+cross-multiplied totals, so counts compare exactly.
+
+**The minority side.** ``sum m F e`` is read from the threshold's minority side: summed over
+the events where at most half are expected (``sum m F <= sum m / 2``), else as ``sum m F``
+less the sum over the non-events. A row of the majority side adds exactly 0, so a pass may skip
+it, and the redraws' passes do (``unit_redrawn_mcbs`` for rows of one outcome each,
+``count_redrawn_mcbs`` for rows of several): each gathers the sorted positions of the rows with
+outcomes on the minority side, and ``_minority_fit`` hands the fit each stretch of majority
+rows between them as one point of mean 0 or 1, since adjacent points of equal mean pool
+without changing the fit (Henzi et al.'s Fact 2, the modified PAVA's run of equal responses),
+and each tie run holding minority rows as one mixed point. Its points, block totals and sums
+are ``pav_fit``'s, term for term, so the two give the same bits on the same outcomes, and its
+cost is a gather per row plus the minority rows' work, which most thresholds of a wide grid
+keep below a few per cent. The observed outcomes go through ``pav_fit`` and every redraw
+through ``_minority_fit``, so outcomes no redraw can move give the same bits. Reusing a
+neighbouring threshold's fit (their abridged PAVA, section 3.1) keeps only the blocks below the
+lowest outcome that changed, under a fixed order; here the order moves wherever the laws cross,
+and the outcomes a redraw changes between neighbouring thresholds are spread over every
+forecast level, so each threshold is read afresh.
 """
 
 from __future__ import annotations
@@ -146,19 +161,42 @@ def _push(totals, weights, ends, top, total, weight, end):
 
 
 @njit(cache=True, nogil=True)
-def pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends):
+def whole_sum(sorted_forecast, sorted_mass):
+    """``sum m F`` in sorted order by Sum2, as its sum and carry: the minority side's whole."""
+    total = carry = 0.0
+    for i in range(len(sorted_forecast)):
+        total, carry = _compensated(total, carry, sorted_mass[i] * sorted_forecast[i])
+    return total, carry
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _cross(minor, carry, ones_minor, whole, whole_carry):
+    """``sum m F e`` from the minority side's sum: itself, or the whole less it."""
+    if ones_minor:
+        return minor + carry
+    return (whole - minor) + (whole_carry - carry)
+
+
+@njit(cache=True, nogil=True)
+def pav_fit(
+    order, sorted_forecast, sorted_mass, outcome, ones_minor, whole, whole_carry, totals,
+    weights, ends,
+):  # fmt: skip
     """The CORP fit of ``outcome`` on the forecast: ``(sum m F e, sum T^2 / W, blocks)``.
 
     ``outcome`` holds each row's outcomes at or below the threshold, summed (``m e``), in
-    input order; ``order`` sorts the forecast. The blocks' totals, weights and last sorted
-    positions are left in the first ``blocks`` entries of ``totals``, ``weights``, ``ends``.
+    input order; ``order`` sorts the forecast. ``sum m F e`` is read from the minority side
+    ``ones_minor`` names, with ``whole`` and ``whole_carry`` from :func:`whole_sum`. The
+    blocks' totals, weights and last sorted positions are left in the first ``blocks``
+    entries of ``totals``, ``weights``, ``ends``.
     """
     count = len(order)
     top, last = -1, -1
-    cross = cross_carry = total = weight = run = run_weight = 0.0
+    minor = minor_carry = total = weight = run = run_weight = 0.0
     for i in range(count):
         value = 1.0 * outcome[order[i]]  # a count, or a redraw's event as 0 or 1
-        cross, cross_carry = _compensated(cross, cross_carry, sorted_forecast[i] * value)
+        side = value if ones_minor else sorted_mass[i] - value
+        minor, minor_carry = _compensated(minor, minor_carry, sorted_forecast[i] * side)
         run += value
         run_weight += sorted_mass[i]
         # A run of tied forecasts is one point, met once read whole: the point being formed
@@ -172,20 +210,30 @@ def pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends)
             total, weight, last = total + run, weight + run_weight, i
             run = run_weight = 0.0
     top = _push(totals, weights, ends, top, total, weight, count - 1)
+    cross = _cross(minor, minor_carry, ones_minor, whole, whole_carry)
+    return cross, _fitted(totals, weights, top), top + 1
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _fitted(totals, weights, top):
+    """``sum T^2 / W`` over the blocks on the stack, by Sum2 in stack order."""
     fitted = fitted_carry = 0.0
     for block in range(top + 1):
         term = totals[block] * totals[block] / weights[block]
         fitted, fitted_carry = _compensated(fitted, fitted_carry, term)
-    return cross + cross_carry, fitted + fitted_carry, top + 1
+    return fitted + fitted_carry
 
 
 @njit(cache=True, nogil=True)
-def observed_fit(order, sorted_forecast, sorted_mass, outcome):
+def observed_fit(order, sorted_forecast, sorted_mass, outcome, ones_minor, whole, whole_carry):
     """``pav_fit`` of the observed outcomes, and each row's recalibrated value in input order."""
     count = len(order)
     totals, weights = np.empty(count), np.empty(count)
     ends = np.empty(count, dtype=np.intp)
-    cross, fitted, _ = pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends)
+    cross, fitted, _ = pav_fit(
+        order, sorted_forecast, sorted_mass, outcome, ones_minor, whole, whole_carry, totals,
+        weights, ends,
+    )  # fmt: skip
     recalibrated = np.empty(count)
     block, value = 0, totals[0] / weights[0]
     for i in range(count):
@@ -197,21 +245,142 @@ def observed_fit(order, sorted_forecast, sorted_mass, outcome):
 
 
 @njit(cache=True, nogil=True)
-def redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, squares, total):
-    """Each redraw's MCB at one threshold; ``outcomes`` holds one redraw per row of it.
+def tie_runs(sorted_forecast):
+    """Each sorted position's tie run of equal forecasts, as its first and last position."""
+    count = len(sorted_forecast)
+    start = np.empty(count, dtype=np.intp)
+    end = np.empty(count, dtype=np.intp)
+    first = 0
+    for i in range(1, count + 1):
+        if i == count or sorted_forecast[i] != sorted_forecast[i - 1]:
+            start[first:i] = first
+            end[first:i] = i - 1
+            first = i
+    return start, end
 
-    ``squares`` is ``sum m F^2`` and ``total`` is ``sum m``: the MCB of every redraw is formed
-    as the observed one is, from ``pav_fit``'s two sums.
+
+@njit(cache=True, nogil=True)
+def _minority_fit(
+    found, side, held, sorted_forecast, start, end, cumulative, unit, ones_minor, whole,
+    whole_carry, totals, weights,
+):  # fmt: skip
+    """``pav_fit``'s ``(sum m F e, sum T^2 / W)`` from the minority rows alone.
+
+    ``found[:held]`` are the sorted positions of the rows with outcomes on the minority side,
+    ``side`` their outcomes there (``m e``, or ``m - m e`` when the ones are the majority), and
+    ``cumulative`` the sorted masses' running sum. The fit is handed, in sorted order, each
+    stretch of majority rows between them as one point of mean 0 or 1 and each tie run holding
+    minority rows as one point: ``pav_fit``'s runs with those of equal mean already joined, so
+    its join tests, blocks and sums, and its bits. ``unit`` rows have mass and side 1.
+    """
+    count = len(sorted_forecast)
+    majority = 0.0 if ones_minor else 1.0
+    top = -1
+    minor = minor_carry = total_events = weight = 0.0
+    q = position = 0
+    # Each step reads the next point; the step past the last row pushes the point formed.
+    while position <= count:
+        run_start = start[found[q]] if q < held else count
+        if position == count:
+            value = width = 0.0
+            stop = count + 1
+        elif run_start > position:
+            if unit:
+                width = float(run_start - position)
+            else:
+                width = cumulative[run_start] - cumulative[position]
+            value, stop = majority * width, run_start
+        else:
+            run_end = end[run_start]
+            moved = 0.0
+            while q < held and found[q] <= run_end:
+                share = 1.0 if unit else side[q]
+                minor, minor_carry = _compensated(
+                    minor, minor_carry, sorted_forecast[found[q]] * share
+                )
+                moved += share
+                q += 1
+            if unit:
+                width = float(run_end + 1 - run_start)
+            else:
+                width = cumulative[run_end + 1] - cumulative[run_start]
+            value = moved if ones_minor else width - moved
+            stop = run_end + 1
+        if position == count or value * weight != total_events * width:
+            # _push written out: a helper handed the stack's arrays costs reference counts
+            # at every call, and here a push can come at every other row.
+            top += 1
+            totals[top], weights[top] = total_events, weight
+            while top > 0 and totals[top - 1] * weights[top] >= totals[top] * weights[top - 1]:
+                totals[top - 1] += totals[top]
+                weights[top - 1] += weights[top]
+                top -= 1
+            total_events = weight = 0.0
+        total_events, weight = total_events + value, weight + width
+        position = stop
+    cross = _cross(minor, minor_carry, ones_minor, whole, whole_carry)
+    return cross, _fitted(totals, weights, top)
+
+
+@njit(cache=True, nogil=True)
+def unit_redrawn_mcbs(
+    order, sorted_forecast, start, end, events, ones_minor, whole, whole_carry, squares, total
+):
+    """Each redraw's MCB at one threshold for rows of one outcome each, from the minority rows.
+
+    ``events`` holds one redraw's events per row of it, in input order; ``start`` and ``end``
+    are :func:`tie_runs`. A gather in sorted order keeps the positions whose event is on the
+    minority side, and :func:`_minority_fit` fits them. ``squares`` is ``sum m F^2`` and
+    ``total`` is ``sum m``: the MCB of every redraw is formed as the observed one is.
     """
     count = len(order)
     totals, weights = np.empty(count), np.empty(count)
-    ends = np.empty(count, dtype=np.intp)
-    out = np.empty(outcomes.shape[0])
-    # One PAV pass per redraw: a loop over redraws around a loop over rows.
-    for r in range(outcomes.shape[0]):
-        cross, fitted, _ = pav_fit(
-            order, sorted_forecast, sorted_mass, outcomes[r], totals, weights, ends
-        )
+    found = np.empty(count, dtype=np.intp)
+    none = np.empty(0)
+    out = np.empty(events.shape[0])
+    # One pass per redraw: a loop over redraws around a gather over rows.
+    for r in range(events.shape[0]):
+        seen = events[r]
+        held = 0
+        for i in range(count):
+            found[held] = i
+            held += seen[order[i]] == ones_minor
+        cross, fitted = _minority_fit(
+            found, none, held, sorted_forecast, start, end, none, True, ones_minor, whole,
+            whole_carry, totals, weights,
+        )  # fmt: skip
+        out[r] = (squares - 2.0 * cross + fitted) / total
+    return out
+
+
+@njit(cache=True, nogil=True)
+def count_redrawn_mcbs(
+    order, sorted_forecast, sorted_mass, cumulative, start, end, hits, ones_minor, whole,
+    whole_carry, squares, total,
+):  # fmt: skip
+    """``unit_redrawn_mcbs`` for rows of several outcomes: ``hits`` holds each redraw's count of
+    each row's outcomes at or below the threshold, and a row is on the minority side when it
+    has any there (or, the ones the majority, any above). ``cumulative`` is the sorted masses'
+    running sum from 0."""
+    count = len(order)
+    totals, weights = np.empty(count), np.empty(count)
+    found = np.empty(count, dtype=np.intp)
+    side = np.empty(count)
+    out = np.empty(hits.shape[0])
+    # One pass per redraw: a loop over redraws around a gather over rows.
+    for r in range(hits.shape[0]):
+        drawn = hits[r]
+        held = 0
+        for i in range(count):
+            below = 1.0 * drawn[order[i]]
+            above = sorted_mass[i] - below
+            found[held] = i
+            side[held] = below if ones_minor else above
+            held += (below > 0.0) if ones_minor else (above > 0.0)
+        cross, fitted = _minority_fit(
+            found, side, held, sorted_forecast, start, end, cumulative, False, ones_minor,
+            whole, whole_carry, totals, weights,
+        )  # fmt: skip
         out[r] = (squares - 2.0 * cross + fitted) / total
     return out
 
@@ -223,9 +392,18 @@ def _warmup_threshold_kernels() -> None:
     mass, y = native(np.ones(3)), native([1.0, 2.0, 3.0])
     row_cell_areas(native(np.ones((3, 2))), y, native([0.0, 1.0]))
     cell_split(0.0, 1.0, y, mass, forecast, forecast, 0.5, forecast, forecast, 0.5)
-    observed_fit(order, forecast, mass, forecast)
-    for outcomes in (native(np.ones((2, 3)), np.bool_), native(np.ones((2, 3)), np.int64)):
-        redrawn_mcbs(order, forecast, mass, outcomes, 1.0, 3.0)
+    whole, carry = whole_sum(forecast, mass)
+    start, end = tie_runs(forecast)
+    observed_fit(order, forecast, mass, forecast, True, whole, carry)
+    events = native(np.ones((2, 3)), np.bool_)
+    cumulative = native([0.0, 1.0, 2.0, 3.0])
+    hits = native(np.ones((2, 3)), np.int64)
+    for ones_minor in (True, False):
+        unit_redrawn_mcbs(order, forecast, start, end, events, ones_minor, whole, carry, 1.0, 3.0)
+        count_redrawn_mcbs(
+            order, forecast, mass, cumulative, start, end, hits, ones_minor, whole, carry, 1.0,
+            3.0,
+        )  # fmt: skip
 
 
 #: The kernels that release the GIL: the luck line's redraws run them on the worker pool.
@@ -236,9 +414,24 @@ _POOLED_ROW_KERNELS = (
     row_cell_areas,
     cell_split,
     _push,
+    whole_sum,
+    _cross,
     pav_fit,
+    _fitted,
     observed_fit,
-    redrawn_mcbs,
+    tie_runs,
+    _minority_fit,
+    unit_redrawn_mcbs,
+    count_redrawn_mcbs,
 )
 
-__all__ = ["cell_split", "native", "observed_fit", "redrawn_mcbs", "row_cell_areas"]
+__all__ = [
+    "cell_split",
+    "native",
+    "count_redrawn_mcbs",
+    "observed_fit",
+    "row_cell_areas",
+    "tie_runs",
+    "unit_redrawn_mcbs",
+    "whole_sum",
+]

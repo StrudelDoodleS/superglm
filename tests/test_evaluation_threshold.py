@@ -277,11 +277,19 @@ def _tied_corp(
 def test_the_pav_pass_pools_each_run_of_tied_forecasts_for_the_split_and_every_redraw():
     """Row 19: one PAV pass serves the observed split (summed outcomes) and every redraw
     (events of unit rows, counts of a row's outcomes), and each run of tied forecasts is one
-    point in it. On random tie cases every row's recalibration and every redraw's MCB are
-    SciPy's isotonic CORP fit over the distinct forecasts. Mutation check: a pass that
-    pools a run on its first row's outcome, gives each row its own point, or merges the
-    last run unconditionally fails it."""
-    from superglm.evaluation._threshold_kernels import native, observed_fit, redrawn_mcbs
+    point in it, whichever side of the events the cross term is read from. On random tie cases
+    every row's recalibration and every redraw's MCB are SciPy's isotonic CORP fit over the
+    distinct forecasts, and the redraws' passes over their minority rows give the full pass's
+    bits. Mutation check: a pass that pools a run on its first row's outcome, gives each row
+    its own point, or merges the last run unconditionally fails it."""
+    from superglm.evaluation._threshold_kernels import (
+        count_redrawn_mcbs,
+        native,
+        observed_fit,
+        tie_runs,
+        unit_redrawn_mcbs,
+        whole_sum,
+    )
 
     rng = np.random.default_rng(11)
     for _ in range(300):
@@ -290,21 +298,108 @@ def test_the_pav_pass_pools_each_run_of_tied_forecasts_for_the_split_and_every_r
         mass = rng.choice([1.0, 2.0, 3.0], n)
         order = native(np.argsort(forecast), np.intp)
         sorted_forecast, sorted_mass = native(forecast[order]), native(mass[order])
+        start, end = tie_runs(sorted_forecast)
         hits = rng.integers(0, mass.astype(np.int64) + 1)
-        _, _, recalibrated = observed_fit(order, sorted_forecast, sorted_mass, native(hits))
-        np.testing.assert_allclose(
-            recalibrated, _tied_corp(forecast, mass, hits)[0], rtol=0, atol=64 * U
-        )
-        for unit in (True, False):
-            weights = np.ones(n) if unit else mass
-            draws = rng.integers(0, weights.astype(np.int64) + 1, (3, n))
-            outcomes = native(draws, np.bool_) if unit else native(draws, np.int64)
-            squares = float(np.dot(weights, forecast * forecast))
-            mcb = redrawn_mcbs(
-                order, sorted_forecast, native(weights[order]), outcomes, squares, weights.sum()
+        for ones_minor in (True, False):
+            side = (ones_minor, *whole_sum(sorted_forecast, sorted_mass))
+            _, _, recalibrated = observed_fit(
+                order, sorted_forecast, sorted_mass, native(hits), *side
             )
-            expected = [_tied_corp(forecast, weights, draw)[1] for draw in draws]
-            np.testing.assert_allclose(mcb, expected, rtol=0, atol=64 * U)
+            np.testing.assert_allclose(
+                recalibrated, _tied_corp(forecast, mass, hits)[0], rtol=0, atol=64 * U
+            )
+            for unit in (True, False):
+                weights = np.ones(n) if unit else mass
+                sorted_weights = native(weights[order])
+                draws = rng.integers(0, weights.astype(np.int64) + 1, (3, n))
+                squares, total = float(np.dot(weights, forecast * forecast)), float(weights.sum())
+                sides = (ones_minor, *whole_sum(sorted_forecast, sorted_weights))
+                if unit:
+                    events = native(draws, np.bool_)
+                    mcb = unit_redrawn_mcbs(
+                        order, sorted_forecast, start, end, events, *sides, squares, total
+                    )
+                else:
+                    cumulative = native(np.concatenate(([0.0], np.cumsum(sorted_weights))))
+                    mcb = count_redrawn_mcbs(
+                        order, sorted_forecast, sorted_weights, cumulative, start, end,
+                        native(draws, np.int64), *sides, squares, total,
+                    )  # fmt: skip
+                expected = [_tied_corp(forecast, weights, draw)[1] for draw in draws]
+                np.testing.assert_allclose(mcb, expected, rtol=0, atol=64 * U)
+                full = []
+                for draw in draws:
+                    outcome = native(draw.astype(np.float64))
+                    cross, fitted, _ = observed_fit(
+                        order, sorted_forecast, sorted_weights, outcome, *sides
+                    )
+                    full.append((squares - 2.0 * cross + fitted) / total)
+                assert np.array_equal(mcb, full)
+
+
+@pytest.fixture(scope="module")
+def narrow_gaussian():
+    """The review's law: an intercept-only Gaussian fitted to 100 alternating 100.9 and 101.1,
+    so mean 101 and spread 0.1. At whole-number thresholds it rises wholly between 100 and 102,
+    between two of the 50 thresholds a coarser luck line would read (98 and 102)."""
+    X = pd.DataFrame({"g": np.zeros(100)})
+    y = np.where(np.arange(100) % 2 == 0, 100.9, 101.1)
+    model = sg.SuperGLM(family="gaussian", features={}).fit(X, y)
+    spread = float(np.sqrt(likelihood_scale(model.result).phi))
+    return model, X, float(model.predict(X)[0]), spread
+
+
+def _null_mcb_quantile(chance: float, n: int, level: float) -> float:
+    """The ``level`` quantile of a right model's MCB at a threshold where all ``n`` rows share
+    the chance ``F``: every forecast is tied, so the recalibration is the events' share and the
+    MCB is ``(F - B / n)^2``, ``B`` binomial of ``n`` trials at ``F``."""
+    k = np.arange(n + 1)
+    values, mass = (chance - k / n) ** 2, stats.binom.pmf(k, n, chance)
+    order = np.argsort(values)
+    return float(values[order][np.searchsorted(np.cumsum(mass[order]), level)])
+
+
+def test_the_luck_line_is_read_at_every_threshold_a_law_can_rise_between(narrow_gaussian):
+    """Row 19, the review's case: at thresholds 0 to 200 the law rises wholly between 100 and
+    102, and at 101 a right model's MCB is above 0 with chance 0.92. At every threshold the
+    luck line is at least the redraws' own envelope there, so above the null's 75% quantile,
+    which the second largest of 40 curves falls below with chance under 1e-3. Mutation check:
+    redrawing at 50 thresholds spread evenly and joining the line between them leaves it at 0
+    at 101 (the review saw ``mcb_a[101] = 0.0004`` above it)."""
+    model, X, mean, spread = narrow_gaussian
+    z = np.arange(201.0)
+    y = np.random.default_rng(3).normal(mean, spread, 100)
+    chart = sg.crps_by_threshold(model, X, y, thresholds=z, decompose=True)
+    floor = np.array([_null_mcb_quantile(f, 100, 0.75) for f in stats.norm.cdf(z, mean, spread)])
+    assert floor[101] > 1e-3
+    # Where no redraw can move, the line and the null's quantile are the same F^2 to its last bits.
+    assert np.all(chart.luck_a >= floor * (1.0 - 64 * U))
+    assert chart.totals["a"]["outside"] == np.count_nonzero(chart.mcb_a > chart.luck_a)
+
+
+@pytest.mark.slow
+def test_a_right_model_leaves_its_luck_line_no_more_often_than_its_level_anywhere(
+    narrow_gaussian,
+):
+    """Row 19: 200 samples drawn from the review's law itself, each with its own redraws. The
+    line holds for the whole curve at once, so a sample leaves it anywhere with chance at most
+    ``floor(0.05 * 40) / 40``, and at each threshold no more often: both counts stay within
+    the 99.9% bound of a binomial of 200 at that chance. Mutation check: the line joined
+    between 50 thresholds is left at 101 by about 92% of the samples."""
+    model, X, mean, spread = narrow_gaussian
+    z = np.arange(201.0)
+    samples = 200
+    left = np.zeros(len(z), dtype=np.int64)
+    anywhere = 0
+    for seed in range(samples):
+        y = np.random.default_rng(1000 + seed).normal(mean, spread, 100)
+        chart = sg.crps_by_threshold(model, X, y, thresholds=z, decompose=True, seed=seed)
+        outside = chart.mcb_a > chart.luck_a
+        left += outside
+        anywhere += int(outside.any())
+    bound = stats.binom.ppf(0.999, samples, 2 / 40)
+    assert anywhere <= bound
+    assert np.all(left <= bound)
 
 
 def test_the_luck_line_flags_one_spread_and_not_the_spread_that_moves(spread_models):
@@ -701,13 +796,13 @@ def test_the_luck_line_has_the_same_bits_at_one_and_four_threads(spread_models, 
 
     right, flat, X, y = spread_models
     threads = set()
-    kernel = kernels.redrawn_mcbs
+    kernel = kernels.unit_redrawn_mcbs
 
     def spy(*args):
         threads.add(threading.get_ident())
         return kernel(*args)
 
-    monkeypatch.setattr(kernels, "redrawn_mcbs", spy)
+    monkeypatch.setattr(kernels, "unit_redrawn_mcbs", spy)
     charts = []
     for workers in (1, 4):
         with parallel_config(n_jobs=workers):
@@ -1203,6 +1298,105 @@ def test_count_log_scores_keep_their_digits_to_a_hundred_trillion_trials():
     assert paired["mean_diff"] == pytest.approx(expected, rel=1e-6, abs=0)
 
 
+def test_the_uncertainty_reads_the_share_above_from_its_own_count():
+    """Row 19: ``UNC(z) = c (1 - c)`` reads the share above the threshold from the count above,
+    not as one minus the rounded share below. Rows standing for 1e15 outcomes at or below and
+    one outcome above give ``c = 1e15 / (1e15 + 1)``, whose rounded complement is off by
+    8e-4 of itself; the split's UNC is ``1e15 / (1e15 + 1)^2`` to ``4 u``. Mutation check:
+    ``1 - c`` misses it by 8e-4."""
+    X = pd.DataFrame({"g": np.zeros(4)})
+    model = sg.SuperGLM(family="gaussian", features={}, weight_semantics="frequency").fit(
+        X, np.array([0.0, 2.0, 4.0, 10.0]), sample_weight=np.ones(4)
+    )
+    rows = X.iloc[:2]
+    chart = sg.crps_by_threshold(
+        model, rows, np.array([0.0, 10.0]), sample_weight=np.array([1e15, 1.0]),
+        thresholds=[5.0, 6.0], decompose=True, n_redraws=0,
+    )  # fmt: skip
+    assert chart.unc[0] == pytest.approx(1e15 / (1e15 + 1.0) ** 2, rel=4 * U, abs=0)
+
+
+def test_a_binomial_chance_that_rounds_to_one_keeps_the_complement_the_model_holds():
+    """Row 20, the review's case: an intercept-only binomial on five zeros and five ones read
+    at offsets 40 and 41, where the chance rounds to 1 and the model holds its complement
+    (4.2e-18 at 40). A zero scores ``-log q``, 40 and 41, so ``compare(..., which="log")``
+    gives -0.5 per row, and ``P(Y <= 0) = q``. Then the binomial at chances ``1 - 1e-12`` and
+    ``1e-12``, 1 to 1e9 trials, at the counts where its mass lies and at the far end: each
+    log mass and CRPS is mpmath's at 60 digits to ``64 u``, the law taken at the smaller
+    chance the model holds, and each probability to ``512 u``, the incomplete beta's own
+    accuracy in a tail of 1e-28. Mutation checks: ``1 - p`` in the log mass refuses the
+    review's comparison; the incomplete beta read at ``p`` near 1 misses the far probabilities
+    and the CRPS by about 1e-4 of themselves."""
+    mp = pytest.importorskip("mpmath")
+    mp.mp.dps = 60
+    X = pd.DataFrame({"g": np.zeros(10)})
+    model = sg.SuperGLM(family="binomial", features={}, weight_semantics="prior").fit(
+        X, np.repeat([0.0, 1.0], 5), sample_weight=np.ones(10)
+    )
+    y = np.repeat([0.0, 1.0], 5)
+    paired = sg.compare(
+        model, model, X, y, which="log", a_offset=np.full(10, 40.0), b_offset=np.full(10, 41.0)
+    ).overall
+    assert paired["mean_diff"] == pytest.approx(-0.5, rel=64 * U, abs=0)
+    law = row_law(model, X, y, offset=np.full(10, 40.0))
+    _, q = model._predict_with_complement(X, offset=np.full(10, 40.0))
+    np.testing.assert_allclose(law.log_score()[:5], -np.log(q[:5]), rtol=4 * U, atol=0)
+    np.testing.assert_allclose(law.cdf(0.0, np.arange(10)), q, rtol=4 * U, atol=0)
+
+    def reference(n: int, rare: float, near_one: bool, counts: list[int], cells: list[int]):
+        """Log masses and CRPS at ``counts`` and ``F`` at ``cells``, the rare outcome (a
+        failure near chance 1, a success near 0) at chance ``rare``; past 60 of it the mass
+        is below 1e-200, so the sums stop there."""
+        chance, reach = mp.mpf(rare), min(n, 60)
+        tail = [mp.binomial(n, i) * chance**i * (1 - chance) ** (n - i) for i in range(reach + 1)]
+
+        def below(k: int):
+            if near_one:
+                return mp.fsum(tail[n - k :]) if n - k <= reach else mp.mpf(0)
+            return mp.fsum(tail[: k + 1]) if k <= reach else mp.mpf(1)
+
+        def crps(s: int):
+            first, last = (max(0, n - reach - 1), n - 1) if near_one else (0, min(n - 1, reach))
+            ones = max(0, first - s) + max(0, min(s, n) - (last + 1))
+            return ones + mp.fsum((below(k) - (s <= k)) ** 2 for k in range(first, last + 1))
+
+        def log_mass(x: int):
+            i = n - x if near_one else x
+            return mp.log(mp.binomial(n, i)) + i * mp.log(chance) + (n - i) * mp.log1p(-chance)
+
+        return (
+            [float(-log_mass(x)) for x in counts],
+            [float(crps(x) / n) for x in counts],
+            [float(below(k)) for k in cells],
+        )
+
+    for rare in (1e-12, 1.0 - 1e-12):
+        eta = float(mp.log(mp.mpf(rare) / (1 - mp.mpf(rare))))
+        for n in (1, 2, 10, 1000, 10**6, 10**9):
+            offset = np.full(4, eta)
+            rows = X.iloc[:4]
+            p, q = (float(v[0]) for v in model._predict_with_complement(rows, offset=offset))
+            near_one = q < p
+            ends = [0, 1, 2] if not near_one else [n - 2, n - 1, n]
+            counts = sorted({min(max(c, 0), n) for c in (*ends, 0 if near_one else n)})
+            cells = sorted({min(max(c, 0), n - 1) for c in (*ends, n - 3)})
+            logs, crps, probabilities = reference(n, q if near_one else p, near_one, counts, cells)
+            share = np.array(counts, dtype=float) / n
+            weights = np.full(len(counts), float(n))
+            law = row_law(
+                model, rows.iloc[: len(counts)], share, sample_weight=weights,
+                offset=offset[: len(counts)],
+            )  # fmt: skip
+            np.testing.assert_allclose(law.log_score(), logs, rtol=64 * U, atol=0)
+            np.testing.assert_allclose(law.crps(), crps, rtol=64 * U, atol=0)
+            one = row_law(
+                model, rows.iloc[:1], np.zeros(1), sample_weight=np.full(1, float(n)),
+                offset=offset[:1],
+            )  # fmt: skip
+            read = [float(one.cdf(k / n, np.arange(1))[0]) for k in cells]
+            np.testing.assert_allclose(read, probabilities, rtol=512 * U, atol=0)
+
+
 def _squared_survival(law) -> float:
     """``int_0^inf S(x)^2 dx``, the CRPS of an amount's law at outcome 0, by quadrature
     between the law's quantiles."""
@@ -1266,7 +1460,7 @@ def test_every_score_at_the_edge_of_its_laws_support_is_its_integral():
         for chance in (1e-9, 0.3, 1.0 - 1e-9):
             p, n = np.array([chance]), np.array([trials])
             for share, outcome in ((0.0, stats.binom.sf), (1.0, stats.binom.cdf)):
-                _, log_score, crps = _binomial_law(p, share * n, n)
+                _, log_score, crps = _binomial_law(p, 1.0 - p, share * n, n)
                 tail = outcome(cells, int(trials), chance)
                 assert crps()[0] == pytest.approx(np.sum(tail**2) / trials, rel=1e-10, abs=1e-300)
                 closed = -trials * (np.log1p(-chance) if share == 0.0 else np.log(chance))

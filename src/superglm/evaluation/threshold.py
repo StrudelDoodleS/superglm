@@ -28,11 +28,15 @@ Integrated by the same cell rule (each recalibrated forecast linear between thre
 total is formed in each cell from its rows' differences (at each threshold for counts), so an
 MCB small beside the areas it separates keeps its digits, and ``mcb - dsc + unc = area`` to
 rounding. Their isotonic (IDR) decomposition is not used: it needs stochastically ordered
-forecasts, and laws whose spreads vary cross (their section 3.2). **The luck line** is the MCB a model that is right reaches by chance: each redraw
-draws every row's outcome from the model's own law (Gneiting and Resin 2023, Appendix B) through
-one uniform per row, ``1{y* <= z} = 1{U <= F(z)}``, so one draw serves every threshold, and the
-line holds for the whole curve at once by Barnard's Monte Carlo rank of each redraw's largest
-scaled excess (Myllymaki et al. 2017, *JRSS B* 79(2)), as the mean reliability band does.
+forecasts, and laws whose spreads vary cross (their section 3.2).
+
+**The luck line** is the MCB a model that is right reaches by chance: each redraw draws every
+row's outcome from the model's own law (Gneiting and Resin 2023, Appendix B) through one uniform
+per row, ``1{y* <= z} = 1{U <= F(z)}``, so one draw serves every threshold. Every redraw's MCB
+is read at every threshold the payload reports, since a law can rise wholly between two
+thresholds a coarser line would join, and the line holds for the whole curve at once by
+Barnard's Monte Carlo rank of each redraw's largest scaled excess (Myllymaki et al. 2017,
+*JRSS B* 79(2)), as the mean reliability band does.
 
 **Weights** follow the log score and CRPS: a prior weight is inside each row's law and the row
 counts once; a frequency weight counts that many identical rows (``weight_reading``).
@@ -54,8 +58,6 @@ SCHEMA_VERSION = 1
 _DEFAULT_POINTS = 200
 #: Redraws behind a luck line by default: Barnard's rank at 5% is then the 2nd largest.
 _DEFAULT_REDRAWS = 39
-#: The luck line is redrawn at this many thresholds at most, evenly spread over the grid.
-_LUCK_POINTS = 50
 #: The default grid stops where what it leaves out is below this share of the mean CRPS.
 _END_SHARE = 1.0e-7
 #: A whole-line end found by doubling is halved back this many times toward the least one.
@@ -426,33 +428,44 @@ class _Split:
         #: Redraws stand for the rows only where each row is a whole count of them.
         self.redrawn = bool(redraws) and np.array_equal(whole, law.mass)
         self.rng = np.random.default_rng(seed)
-        self.uniforms = self.counts = self.hits = self.below = None
+        self.uniforms = self.counts = self.hits = self.next = None
         if self.redrawn and np.all(whole == 1.0):
             self.uniforms = self.rng.random((redraws, len(whole)))
         elif self.redrawn:
             self.counts = whole.astype(np.int64)
             self.hits = np.zeros((redraws, len(whole)), dtype=np.int64)
-            self.below = np.zeros(len(whole))
+            #: Each redraw's least uniform level among each row's outcomes not yet reached.
+            self.next = self._least(
+                np.zeros(self.hits.shape), np.broadcast_to(self.counts, self.hits.shape)
+            )
 
-    def step(
-        self, j: int, z: NDArray, forecast: NDArray, events: NDArray, lattice: bool, luck: bool
-    ) -> None:
-        from superglm.evaluation._threshold_kernels import cell_split, native, observed_fit
+    def step(self, j: int, z: NDArray, forecast: NDArray, events: NDArray, lattice: bool) -> None:
+        from superglm.evaluation._threshold_kernels import (
+            cell_split,
+            native,
+            observed_fit,
+            whole_sum,
+        )
 
         mass, total = self.mass, self.total
         forecast = native(forecast)
         order = native(np.argsort(forecast), np.intp)
         sorted_forecast, sorted_mass = native(forecast[order]), native(mass[order])
         squares = float(np.dot(mass, forecast * forecast))
+        # The side of the events the law expects fewer of, read the same by every redraw.
+        whole, whole_carry = whole_sum(sorted_forecast, sorted_mass)
+        side = (2.0 * (whole + whole_carry) <= total, whole, whole_carry)
         outcome = native(mass * events)
-        cross, fitted, recalibrated = observed_fit(order, sorted_forecast, sorted_mass, outcome)
+        cross, fitted, recalibrated = observed_fit(
+            order, sorted_forecast, sorted_mass, outcome, *side
+        )
         at_or_below = float(np.sum(outcome))
         climate = at_or_below / total
         # The redraws' own formula, so an MCB no draw can move ties its redraws exactly.
         self.mcb.append((squares - 2.0 * cross + fitted) / total)
         # Events are 0 or 1: sum m (R - e)^2 = sum m e - fitted, sum m (c - e)^2 = sum m e (1 - c).
         self.dsc.append((fitted - climate * at_or_below) / total)
-        self.unc.append(climate * (1.0 - climate))
+        self.unc.append(climate * ((total - at_or_below) / total))
         current = (forecast, native(recalibrated), climate)
         if lattice:
             width = (z[j + 1] - z[j]) if j + 1 < len(z) else 1.0
@@ -463,10 +476,10 @@ class _Split:
             cell = cell_split(z[j - 1], z[j], self.response, mass, *self.previous, *current)
             self.totals += np.asarray(cell) / total
         self.previous = current
-        if luck and self.redrawn:
+        if self.redrawn:
             outcomes = self._redrawn_counts(forecast)
             self.null.append(
-                _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, squares, total)
+                _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, side, squares, total)
             )
 
     def _inside_cell(
@@ -500,70 +513,105 @@ class _Split:
         """Each redraw's count of each row's outcomes at or below this threshold, by rows.
 
         A row of one outcome reads one uniform, ``1{U <= F(z)}``, at every threshold. A row of
-        ``m`` outcomes holds its count below the previous threshold and adds a binomial count
-        of the rest, each below ``z`` with chance ``(F(z) - F_prev) / (1 - F_prev)``: the
-        empirical distribution of ``m`` draws, never expanded into ``m`` rows.
+        ``m`` outcomes is ``m`` uniforms, of which it keeps the count at or below the last
+        threshold that reached one and the least of the rest, ``V``; the others are uniform
+        above ``V``. A threshold with ``V <= F(z)`` adds ``V``'s outcome and a binomial count
+        of the other ``k - 1`` left, each below with chance ``(F(z) - V) / (1 - V)``, and keeps
+        the least of those still above ``F(z)``. So the counts are the empirical distribution
+        of ``m`` draws at every threshold, never expanded into ``m`` rows, and a threshold
+        draws only for the rows it reaches.
         """
         from superglm.evaluation._threshold_kernels import native
 
         if self.uniforms is not None:
             return native(self.uniforms <= forecast, np.bool_)
-        assert self.counts is not None and self.hits is not None and self.below is not None
-        level = np.maximum(forecast, self.below)
+        assert self.counts is not None and self.hits is not None and self.next is not None
+        hits, least = self.hits.reshape(-1), self.next.reshape(-1)
+        reached = np.flatnonzero(self.next <= forecast)
+        rows = reached % len(forecast)
+        level, floor = forecast[rows], least[reached]
+        left = self.counts[rows] - hits[reached] - 1
         with np.errstate(divide="ignore", invalid="ignore"):
-            chance = np.where(self.below < 1.0, (level - self.below) / (1.0 - self.below), 0.0)
-        self.hits += self.rng.binomial(self.counts - self.hits, np.clip(chance, 0.0, 1.0))
-        self.below = level
+            chance = np.where(level < 1.0, (level - floor) / (1.0 - floor), 1.0)
+        more = self.rng.binomial(left, np.clip(chance, 0.0, 1.0))
+        hits[reached] += 1 + more
+        rest = left - more
+        least[reached] = np.inf
+        above = rest > 0
+        least[reached[above]] = self._least(level[above], rest[above])
         return native(self.hits, np.int64)
+
+    def _least(self, floor: NDArray, left: NDArray) -> NDArray:
+        """The least of ``left`` uniform levels on ``(floor, 1)``: ``floor + (1 - floor) B``,
+        ``B = 1 - W^(1 / left)`` the least of ``left`` standard uniforms for ``W`` uniform,
+        read as ``-expm1(log W / left)``."""
+        with np.errstate(divide="ignore"):
+            share = -np.expm1(np.log(self.rng.random(np.shape(floor))) / left)
+        return floor + (1.0 - floor) * share
 
 
 def _redrawn_mcbs(
     order: NDArray, sorted_forecast: NDArray, sorted_mass: NDArray, outcomes: NDArray,
-    squares: float, total: float,
+    side: tuple[bool, float, float], squares: float, total: float,
 ) -> NDArray[np.float64]:  # fmt: skip
-    """Each redraw's MCB at one threshold, one redraw per pooled task.
+    """Each redraw's MCB at one threshold, in one block of redraws per pooled task.
 
-    A redraw's MCB reads only its own outcomes, so the values are the same at any thread count.
+    Rows of one outcome each (events as booleans) and rows of several (counts) each take a
+    pass over their minority rows, which gives ``pav_fit``'s bits. A redraw's MCB reads
+    only its own outcomes, so the values are the same at any thread count and any blocking.
     """
-    from superglm._parallel import pooled_for
-    from superglm.evaluation._threshold_kernels import redrawn_mcbs
+    from superglm._parallel import pool_workers, pooled_for, section_threads
+    from superglm.evaluation._threshold_kernels import (
+        count_redrawn_mcbs,
+        native,
+        tie_runs,
+        unit_redrawn_mcbs,
+    )
 
-    def fit(r: int) -> NDArray[np.float64]:
-        return redrawn_mcbs(
-            order, sorted_forecast, sorted_mass, outcomes[r : r + 1], squares, total
-        )
+    count, redraws = len(order), len(outcomes)
+    unit = outcomes.dtype == np.bool_
+    # A block holds the PAV stack's scratch vectors and the minority rows' positions and sides.
+    scratch = (24 if unit else 32) * count
+    workers = min(pool_workers(redraws, scratch), section_threads())
+    edges = np.linspace(0, redraws, workers + 1).astype(np.intp)
+    blocks = [(int(lo), int(hi)) for lo, hi in zip(edges[:-1], edges[1:], strict=True) if hi > lo]
+    start, end = tie_runs(sorted_forecast)
+    ones_minor, whole, carry = side
+    cumulative = None if unit else native(np.concatenate(([0.0], np.cumsum(sorted_mass))))
 
-    # Each task holds the PAV stack's three scratch vectors.
-    return np.concatenate(pooled_for(fit, list(range(len(outcomes))), 24 * len(order)))
+    def fit(block: tuple[int, int]) -> NDArray[np.float64]:
+        drawn = outcomes[block[0] : block[1]]
+        if cumulative is None:
+            return unit_redrawn_mcbs(
+                order, sorted_forecast, start, end, drawn, ones_minor, whole, carry, squares, total
+            )
+        return count_redrawn_mcbs(
+            order, sorted_forecast, sorted_mass, cumulative, start, end, drawn, ones_minor,
+            whole, carry, squares, total,
+        )  # fmt: skip
 
-
-def _luck_nodes(points: int) -> NDArray[np.intp]:
-    """The thresholds a luck line is redrawn at: every one, or ``_LUCK_POINTS`` spread evenly."""
-    if points <= _LUCK_POINTS:
-        return np.arange(points)
-    return np.unique(np.rint(np.linspace(0, points - 1, _LUCK_POINTS)).astype(np.intp))
+    return np.concatenate(pooled_for(fit, blocks, scratch))
 
 
 def _luck(
-    split: _Split, z: NDArray, nodes: NDArray[np.intp], lattice: bool, alpha: float
+    split: _Split, z: NDArray, lattice: bool, alpha: float
 ) -> tuple[NDArray | None, dict[str, Any]]:
-    """The luck line, joined by straight lines between its thresholds, and the totals'
-    Monte Carlo reading on those thresholds' trapezoid (steps for counts)."""
+    """The luck line at every threshold, and the totals' Monte Carlo reading on the thresholds'
+    trapezoid (steps for counts)."""
     if not split.null:
         return None, {"mcb_luck": None, "mcb_p": None, "mcb_on_thresholds": None, "outside": None}
     from superglm.stats.bands import monte_carlo_level
 
     sims = np.column_stack(split.null)
-    observed = np.asarray(split.mcb)[nodes]
+    observed = np.asarray(split.mcb)
     line, live, _ = _upper_envelope(sims, alpha, observed)
-    at = z[nodes]
     if lattice:
-        widths = np.append(np.diff(at), 1.0)
+        widths = np.append(np.diff(z), 1.0)
         null_totals, seen = sims @ widths, float(observed @ widths)
     else:
-        null_totals = np.trapezoid(sims, at, axis=1)
-        seen = float(np.trapezoid(observed, at))
-    return np.interp(np.arange(len(z)), nodes, line), {
+        null_totals = np.trapezoid(sims, z, axis=1)
+        seen = float(np.trapezoid(observed, z))
+    return line, {
         "mcb_luck": monte_carlo_level(null_totals, alpha=alpha, larger_is_extreme=True),
         "mcb_p": float((1 + np.count_nonzero(null_totals >= seen)) / (len(null_totals) + 1)),
         "mcb_on_thresholds": seen,
@@ -573,20 +621,17 @@ def _luck(
 
 def _decompose(
     laws: list[RowLaw], z: NDArray, lattice: bool, redraws: int, seed: int
-) -> tuple[list[_Split], NDArray, NDArray[np.intp]]:
+) -> tuple[list[_Split], NDArray]:
     """Sweep the thresholds once: every model's CORP split, its totals and its redraws."""
     first = laws[0]
     every = np.arange(len(first.response))
-    nodes = _luck_nodes(len(z))
-    luck = np.zeros(len(z), dtype=bool)
-    luck[nodes] = True
     inside = _inside_steps(first.response, z) if lattice else None
     splits = [_Split(law, redraws, seed + 7919 * i, inside) for i, law in enumerate(laws)]
     for j, level in enumerate(z):
         events = (first.response <= level).astype(np.float64)
         for law, split in zip(laws, splits, strict=True):
-            split.step(j, z, law.cdf(level, every), events, lattice, bool(luck[j]))
-    return splits, np.asarray(splits[0].unc), nodes
+            split.step(j, z, law.cdf(level, every), events, lattice)
+    return splits, np.asarray(splits[0].unc)
 
 
 # --------------------------------------------------------------------------- #
@@ -755,10 +800,10 @@ def crps_by_threshold(
                 "df": int(moments.df),
             }
     if decompose:
-        splits, unc, nodes = _decompose(laws, z, lattice, int(n_redraws), int(seed))
+        splits, unc = _decompose(laws, z, lattice, int(n_redraws), int(seed))
         extra["unc"] = unc
         for name, split in zip(names, splits, strict=True):
-            line, reading = _luck(split, z, nodes, lattice, float(alpha))
+            line, reading = _luck(split, z, lattice, float(alpha))
             mcb, dsc, unc = (float(value) for value in split.totals)
             totals[name].update(mcb=mcb, dsc=dsc, unc=unc, **reading)
             extra[f"mcb_{name}"] = np.asarray(split.mcb)

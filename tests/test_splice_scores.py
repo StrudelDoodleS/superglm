@@ -211,10 +211,13 @@ def test_compare_refuses_a_law_score_of_stored_means_in_words(grouped_splice):
 
 
 def test_residuals_are_the_normal_quantile_of_the_cdf_and_censored_ones_lie_above(grouped_splice):
-    """Row 17: ``residuals`` is ``Phi^-1(predict_cdf)``; a censored row's PIT is drawn above
-    ``F(c)``, so its residual is never below the complete reading."""
+    """Row 17: ``residuals`` is ``Phi^-1(predict_cdf)``, read as ``-Phi^-1(predict_survival)``
+    above the median; a censored row's PIT is drawn above ``F(c)``, so its residual is never
+    below the complete reading."""
     splice, X, y = grouped_splice
-    np.testing.assert_array_equal(splice.residuals(X, y), special.ndtri(splice.predict_cdf(X, y)))
+    cdf, survival = splice.predict_cdf(X, y), splice.predict_survival(X, y)
+    reference = np.where(cdf <= 0.5, stats.norm.ppf(cdf), stats.norm.isf(survival))
+    np.testing.assert_allclose(splice.residuals(X, y), reference, rtol=1e-13, atol=1e-15)
     censored = np.zeros(len(y), dtype=bool)
     censored[::7] = True
     pit = splice.residuals(X, y, kind="pit", censored=censored)
@@ -222,6 +225,43 @@ def test_residuals_are_the_normal_quantile_of_the_cdf_and_censored_ones_lie_abov
     assert np.all(pit[censored] >= floor[censored]) and np.all(pit[censored] <= 1.0)
     np.testing.assert_array_equal(pit[~censored], floor[~censored])
     assert np.any(pit[censored] > floor[censored])
+
+
+def test_a_loss_far_in_the_tail_keeps_its_residual_from_the_survival(flat_splice):
+    """Losses far past the threshold, whose ``F`` rounds to 1, keep the residual of their
+    survival, SciPy's ``norm.isf`` of ``q`` times the generalized Pareto survival; a loss in
+    the body keeps ``norm.ppf`` of its CDF. Where the side read is exactly 0 (a body CDF that
+    underflows at ``1e-300``, a tail survival that underflows at ``1e300``) the residual is
+    SuperLSS's, the normal quantile of its clip ``1e-12``, not an infinity. A censored loss
+    far in the tail draws its survival below ``S(c)``, so its residual is finite and above the
+    complete one. Mutation check: ``Phi^-1(F)`` read on every row gives ``inf`` past
+    about ``u + 1e4 s``, and no clip at a side of 0 gives ``-inf`` and ``inf``."""
+    from superglm.distributional.residuals import _PROBABILITY_CEILING, _PROBABILITY_FLOOR
+
+    splice, X, _ = flat_splice
+    y = np.array([1e-300, 1.0, 3000.0, 2.0e4, 1e6, 1e8, 1e10, 1e30, 1e300])
+    rows = pd.DataFrame({"g": np.zeros(len(y))})
+    _, _, body, tail, q, mass, _ = splice._law(rows.iloc[:1], None)
+    mean, sigma = body[0]
+    log_normal = stats.lognorm(sigma, scale=np.exp(np.log(mean) - 0.5 * sigma * sigma))
+    pareto = stats.genpareto(tail[0, 1], scale=tail[0, 0])
+    lower = mass[0] * log_normal.cdf(y) / log_normal.cdf(U)
+    upper = q[0] * pareto.sf(y - U)
+    residuals = splice.residuals(rows, y)
+    body_rows, tail_rows = slice(1, 3), slice(3, 8)
+    np.testing.assert_allclose(
+        residuals[body_rows], stats.norm.ppf(lower[body_rows]), rtol=1e-12, atol=0
+    )
+    np.testing.assert_allclose(
+        residuals[tail_rows], stats.norm.isf(upper[tail_rows]), rtol=1e-12, atol=0
+    )
+    assert np.all(splice.predict_cdf(rows, y)[6:8] == 1.0) and residuals[6] > 8.0
+    assert residuals[0] == special.ndtri(_PROBABILITY_FLOOR)
+    assert residuals[-1] == -special.ndtri(1.0 - _PROBABILITY_CEILING)
+    censored = np.zeros(len(y), dtype=bool)
+    censored[6] = True
+    drawn = splice.residuals(rows, y, censored=censored)
+    assert np.isfinite(drawn[6]) and drawn[6] > residuals[6]
 
 
 def test_actual_over_expected_is_the_ratio_of_sums_with_the_laws_variance(

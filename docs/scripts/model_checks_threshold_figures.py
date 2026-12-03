@@ -314,7 +314,7 @@ def build_spread_decomposition(out_dir: Path) -> None:
     cx2, cy2, rx2, ry2 = base.box_to_ring(
         ax, 2_200.0, 7_500.0, 1.5, 3.9, height, pad_x=14, pad_y=12
     )
-    # Ring 3 (note): whole-curve luck line drawn from each model's own law (39 redraws, 50 nodes).
+    # Ring 3 (note): whole-curve luck line drawn from each model's own law (39 redraws read at every threshold).
     cx3, cy3, rx3, ry3 = base.box_to_ring(
         ax, 13_000.0, 31_000.0, 9.0, 14.0, height, pad_x=16, pad_y=12
     )
@@ -378,7 +378,7 @@ def build_spread_decomposition(out_dir: Path) -> None:
         print(
             f"{label}: crps={e['crps']:.4f} mcb={e['mcb']:.3f} dsc={e['dsc']:.3f} "
             f"unc={e['unc']:.3f} mcb_luck={e['mcb_luck']:.3f} mcb_p={e['mcb_p']:.3f} "
-            f"luck_thresholds_above={e['outside']} of 50; thresholds_above_line={reach}"
+            f"luck_thresholds_above={e['outside']} of {len(chart.z)}; thresholds_above_line={reach}"
         )
     print(f"redraws={chart.n_redraws}")
     base.print_rings(path.name, width, height, rings)
