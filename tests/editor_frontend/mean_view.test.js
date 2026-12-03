@@ -96,6 +96,10 @@ test("under a staircase: the score's parts, the Pearson dispersion for counts on
   assert.doesNotMatch(markup, /Pearson/);
   assert.equal(checkNotesMarkup("check_qq", graphPayload("check_mean", "calm"), INITIAL_COMPARE_VIEW), "");
   assert.equal(checkNotesMarkup("check_mean", null, INITIAL_COMPARE_VIEW), "");
+  // The body's own sentences follow the parts.
+  const noted = graphPayload("check_mean", "calm");
+  noted.models.edited = { ...noted.models.edited, notes: ["One sentence the editor wrote."] };
+  assert.match(checkNotesMarkup("check_mean", noted, INITIAL_COMPARE_VIEW), /<\/dl><p class="check-note">One sentence the editor wrote\.<\/p>$/);
   assert.ok(exceedanceBody());
 });
 

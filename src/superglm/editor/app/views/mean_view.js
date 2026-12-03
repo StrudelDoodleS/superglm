@@ -264,19 +264,21 @@ export function splitTableMarkup(by) {
 }
 
 /**
- * The lines under a plot drawn large, for the mean cards; empty for the other checks, or before
- * the body is in.
+ * The lines under a plot drawn large, for the mean cards, then the body's own sentences; empty
+ * for the other checks, or before the body is in.
  * @param {string} kind @param {CheckPayload|null} payload @param {CompareView} view @returns {string}
  */
 export function checkNotesMarkup(kind, payload, view) {
   const body = answered(payload);
-  if (!body) return "";
-  if (kind === "check_compare") return compareNotesMarkup(/** @type {CompareStats} */ (/** @type {unknown} */ (body)), view);
-  if (kind !== "check_mean" && kind !== "check_exceedance") return "";
+  if (!body || !["check_mean", "check_exceedance", "check_compare"].includes(kind)) return "";
+  // The body's own sentences, which the editor writes, follow what the view draws.
+  const notes = (Array.isArray(body.notes) ? body.notes : []).filter((note) => typeof note === "string" && note)
+    .map((note) => `<p class="check-note">${escapeHTML(note)}</p>`).join("");
+  if (kind === "check_compare") return compareNotesMarkup(/** @type {CompareStats} */ (/** @type {unknown} */ (body)), view) + notes;
   const stats = /** @type {MeanStats|ExceedanceStats} */ (/** @type {unknown} */ (body));
   const count = kind === "check_mean" && /** @type {MeanStats} */ (stats).response?.kind === "count";
   const items = cornerItems(stats, count).map(([name, value]) => `<div><dt>${escapeHTML(name)}</dt><dd>${escapeHTML(value)}</dd></div>`);
-  return `<dl class="check-corner">${items.join("")}</dl>`;
+  return `<dl class="check-corner">${items.join("")}</dl>${notes}`;
 }
 
 /**

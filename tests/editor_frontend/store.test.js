@@ -888,7 +888,6 @@ test("state modules expose only their requested public symbols", () => {
     "selectPendingSteps",
     "selectRenderableTerm",
     "selectReportNeedsAsk",
-    "selectResponseKind",
     "selectShownGraphs",
     "selectSnapshot",
     "selectSplitColumns",

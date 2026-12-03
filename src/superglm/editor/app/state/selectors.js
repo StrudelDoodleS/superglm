@@ -119,17 +119,6 @@ export function selectSplitColumns(state) {
   return columns.every(isCheckInput) ? columns : columns.filter(isCheckInput);
 }
 
-/**
- * Whether the model's outcome is a count of events or an amount, as the snapshot says; null where
- * it says neither.
- * @param {EditorState} state
- * @returns {import('../api/contracts.js').ResponseKind|null}
- */
-export function selectResponseKind(state) {
-  const kind = selectSnapshot(state)?.response_kind;
-  return kind === "count" || kind === "amount" ? kind : null;
-}
-
 /** @type {{choice: unknown, offered: unknown, inputs: unknown, columns: unknown, keys: readonly GraphKey[]}} */
 let shownMemo = { choice: null, offered: null, inputs: null, columns: null, keys: Object.freeze([]) };
 
