@@ -12,7 +12,7 @@ import pytest
 
 import superglm
 import superglm.distributional.solver.solver as solver_module
-from superglm import SuperLSS, s
+from superglm import SuperLSS
 from superglm.diagnostics.fit_report import (
     FitDiagnosticReport,
     FitPhaseProfile,
@@ -25,6 +25,7 @@ from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.predictor import Predictor
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
+from superglm.distributional.smoothing.derivatives import LamlDerivativeError
 from superglm.distributional.timing import FitPhaseRecorder, FitPhaseSnapshot
 from superglm.distributional.weights import WeightContract
 from superglm.features import Numeric, RandomEffect, Spline
@@ -719,29 +720,37 @@ def test_the_default_search_measures_no_plain_efs_slope() -> None:
     assert model._require_fitted().smoothing.efs_stop_gradient is None
 
 
-@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
-def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_nothing() -> None:
-    """Sol's case: at lambda 1e158 the pass's penalty Hessian overflows (it squares lambda).
+@pytest.mark.parametrize(
+    "error", [ValueError, FloatingPointError, OverflowError, LamlDerivativeError]
+)
+def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_nothing(
+    monkeypatch, error
+) -> None:
+    """The pass is disclosure only: whatever failure its derivatives raise (Sol's case was
+    lambda 1e158, whose penalty Hessian overflows), the plain search's stop is returned as
+    it was, with no slope, no reason and no warning."""
+    from superglm.distributional.smoothing import newton as newton_module
+    from tests.test_distributional_newton_practical_handoff import _two_smooth_gaussian
 
-    The pass is disclosure only, so the plain search's stop is returned with no slope, no
-    reason and no warning. Which stop the search takes there is rounding's choice; the pass
-    runs at any converged one.
-    """
-    x = np.linspace(0.0, 1.0, 100)
-    y = np.sin(x) + np.random.default_rng(42).normal(0.0, 0.15, 100)
-    family = GaussianLS()
-    model = SuperLSS(family, family.location(s("x", kind="cr", k=5)), family.scale())
-    model.fit_reml(
-        pd.DataFrame({"x": x}),
-        y,
-        outer="efs",
-        reml_tol=2,
-        initial_lambda=1e158,
-        max_lambda=1e158,
+    reference, frame, response = _two_smooth_gaussian()
+    reference.fit_reml(frame, response, outer="efs")
+    raised = []
+
+    def fail(*args, **kwargs):
+        raised.append(error)
+        raise error("forced")
+
+    monkeypatch.setattr(newton_module, "laml_derivatives", fail)
+    model, _, _ = _two_smooth_gaussian()
+    model.fit_reml(frame, response, outer="efs")
+
+    smoothing, unpatched = model._require_fitted().smoothing, reference._require_fitted().smoothing
+    assert raised == [error]
+    assert (smoothing.converged, smoothing.convergence_reason, smoothing.objective) == (
+        unpatched.converged,
+        unpatched.convergence_reason,
+        unpatched.objective,
     )
-
-    smoothing = model._require_fitted().smoothing
-    assert smoothing.converged
     assert smoothing.efs_stop_gradient is None
     assert smoothing.efs_stop_gradient_withheld is None
     assert "fit.stop_not_stationary" not in {f.code for f in model.diagnose().findings}
