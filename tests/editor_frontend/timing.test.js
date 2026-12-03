@@ -53,7 +53,7 @@ test("evidence timing follows the active sequence and reports panel completion",
   const summaryThree = { status: "updating", sequence: 3 };
   tracker.observe("summary", summaryThree, summaryTwo);
   clock = 250;
-  tracker.observe("summary", { status: "stale", sequence: 3 }, summaryThree);
+  tracker.observe("summary", { status: "stale", sequence: 3, error: "offline" }, summaryThree);
   clock = 270;
   tracker.observe("summary", { status: "current", sequence: 2 }, summaryThree);
 

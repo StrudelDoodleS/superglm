@@ -440,6 +440,7 @@
   display: none;
 }
 
+.evidence-freshness[data-freshness="queued"],
 .evidence-freshness[data-freshness="updating"] {
   color: var(--blue);
 }

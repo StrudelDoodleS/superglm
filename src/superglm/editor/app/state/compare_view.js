@@ -9,13 +9,15 @@
  * One lifecycle lives here, `COMPARE_VIEW`, moved by `moveCompareView`; `withCompareView` puts
  * its moves into the editor's state, and nothing else writes `view.compareView`. `fallback` is
  * sent from one place only, `syncCompareView`, when the body drawn has no quantile mode (a count
- * family's, or a model switched under an open view) or no By threshold mode.
+ * family's, or a model switched under an open view) or no By threshold mode, or the graph
+ * answered with no body at all, as it does once there is no edit to compare.
  */
 
 import { defineMachine } from "./machine.js";
 
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../api/contracts.js').CompareStats} CompareStats */
+/** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
 /** @typedef {0.5|0.75|0.9|0.95} QuantileLevel */
 /** @typedef {'mean'|'quantile'|'threshold'} CompareMode */
 /**
@@ -90,13 +92,18 @@ export const hasQuantileMode = (body) => body !== null && body.quantile !== null
 export const hasThresholdMode = (body) => body?.threshold_mode?.available === true;
 
 /**
- * The view kept in step with the body drawn: the quantile mode, or By threshold, falls back to
- * the mean where the body lacks it. A body not yet answered moves nothing.
- * @param {EditorState} state @param {CompareStats|null} body the body on screen, or null
+ * The view kept in step with Edit against fit's answer on screen: the quantile mode, or By
+ * threshold, falls back to the mean where the answer's body lacks it, and where the answer is a
+ * refusal, such as "the model is as fitted", whose reason the mean view then shows. An answer
+ * not yet given moves nothing.
+ * @param {EditorState} state @param {CheckPayload|null} payload the answer on screen, or null
+ *   before one (state/selectors.js `selectShownCompare`)
  * @returns {EditorState}
  */
-export function syncCompareView(state, body) {
-  if (body === null) return state;
+export function syncCompareView(state, payload) {
+  if (payload === null) return state;
+  const edited = payload.available && payload.models.edited.available ? payload.models.edited : null;
+  const body = /** @type {CompareStats|null} */ (edited);
   const mode = state.view.compareView.state;
   const has = mode === "quantile" ? hasQuantileMode(body) : mode === "threshold" ? hasThresholdMode(body) : true;
   return has ? state : withCompareView(state, { type: "fallback" });

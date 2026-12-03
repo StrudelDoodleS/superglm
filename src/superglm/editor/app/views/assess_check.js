@@ -266,9 +266,11 @@ export function checkFace(report, payload, status) {
 
 /**
  * What a large view asked on open says above its plot while it is read, and after: the moving
- * bar and the sentence while it computes, from the second time on with how long the last one
- * took; "From before your last edit" with Update once an edit lapsed it, since nothing asks it
- * again by itself; Update before it was ever read; and a failure with Retry.
+ * bar and the sentence while it waits its turn or computes, from the second time on with how
+ * long the last finished read took; once an edit lapsed it, since nothing asks it again by
+ * itself, Update with "From before your last edit" over an earlier body, or with
+ * "Interrupted before it finished" where there is none; Update before it was ever read; and a
+ * failure with Retry.
  * @typedef {{text: string, busy: boolean, update: boolean, retry: boolean}} OnOpenStatus
  */
 
@@ -292,7 +294,7 @@ export const clockText = (ms) => {
  */
 export function onOpenStatus(kind, evidence, lastMs) {
   const { status, error } = evidence;
-  if (status === "updating") {
+  if (status === "queued" || status === "updating") {
     const body = answered(checkPayload(evidence));
     const scores = /** @type {{scores?: {lattice?: boolean}}|null} */ (body)?.scores;
     const where = scores?.lattice ? "at each count" : "at 200 thresholds";
@@ -304,6 +306,9 @@ export function onOpenStatus(kind, evidence, lastMs) {
   }
   if (status === "error" || (status === "stale" && error)) {
     return { text: error || "Check unavailable.", busy: false, update: false, retry: true };
+  }
+  if (status === "stale" && evidence.payload === null) {
+    return { text: "Interrupted before it finished.", busy: false, update: true, retry: false };
   }
   if (status === "stale") return { text: "From before your last edit.", busy: false, update: true, retry: false };
   if (status === "idle") return { text: "Not read yet.", busy: false, update: true, retry: false };

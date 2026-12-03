@@ -43,6 +43,7 @@ import {
   selectOfferedGraphs,
   selectPendingSteps,
   selectRenderableTerm,
+  selectShownCompare,
   selectShownGraphs,
   selectSnapshot,
   selectSummaryLevelDisplay,
@@ -441,15 +442,16 @@ let latestTimingNote = "";
 const store = createEditorStore(createInitialEditorState());
 // The graphs chosen in Assess are this browser's, kept beside the Settings; another window's
 // change arrives through the storage event and is not written back (state/graph_choice.js,
-// views/window_sync.js).
+// views/window_sync.js). Loading the stored choice here asks nothing; another window's
+// retarget of the graph on screen asks what its view draws on open (state/actions.js).
 store.update((state) => withGraphChoice(state, { type: "load", value: loadGraphChoice() }));
 store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice));
-followGraphChoice(window, (value) => store.update((state) => withGraphChoice(state, { type: "load", value })));
 const actions = createEditorActions({
   store,
   client: editorClient,
   scheduleVisibleEvidence
 });
+followGraphChoice(window, (value) => actions.takeGraphChoice(value));
 const evidenceTiming = createEvidenceTimingTracker({
   onComplete: (panel) => {
     renderTimingReadout();
@@ -611,14 +613,15 @@ async function openGuide(kind) {
   const view = state.view.activeView;
   const target = guideView(view, selectShownGraphs(state), kind);
   if (target === null) {
-    await showView("assess");
+    moveView("assess");
     if (!graphAddable(store.getState()) || !selectOfferedGraphs(store.getState()).includes(kind)) return;
     store.update((next) => withPicker(next, { type: "open" }));
     store.update((next) => withPicker(next, { type: "pick", kind }));
     focusGraphPicker(graphPicker);
     return;
   }
-  if (target !== view) await showView(target);
+  // A guide's sketches need no body: the view moves to its graph and asks nothing.
+  if (target !== view) moveView(target);
   // The guide opened is the one the view draws: a mode's own where it has one.
   const model = guideModel();
   if (model) readingGuide.open(model.kind);
@@ -1352,28 +1355,26 @@ function formatMilliseconds(value) {
 }
 
 // The one writer of the view on screen, beside a retarget, which takes the view of the graph it
-// moves along (state/graph_choice.js). Leaving the overview closes its choice of graphs. A view
-// that draws a body asked on open asks it here, as opening it is the analyst's act.
-async function showView(view) {
+// moves along (state/graph_choice.js). Leaving the overview closes its choice of graphs.
+function moveView(view) {
   const activeView = openableView(view, { assessWindow });
   actions.patchView({ activeView });
   if (activeView !== "assess") store.update((state) => withPicker(state, { type: "close" }));
-  if (activeView === "editor") {
-    scheduleVisibleEvidenceCatchUp();
-    return;
-  }
-  refreshVisibleReports();
+  if (activeView === "editor") scheduleVisibleEvidenceCatchUp();
+  else refreshVisibleReports();
+}
+
+// Open a view: a view that draws a body asked on open asks it here, as opening it is the
+// analyst's act. A reading guide's link only moves the view (openGuide).
+async function showView(view) {
+  moveView(view);
   askOpenView();
 }
 
 // Ask the body the open graph's large view draws, where it is asked on open (api/contracts.js
 // `ON_OPEN_REPORTS`): opening the view, choosing a mode that draws one, Update and a retarget.
 function askOpenView() {
-  const state = store.getState();
-  const view = state.view.activeView;
-  if (!isGraphView(view)) return;
-  const shown = drawnKey(state, view);
-  if (isOnOpenKey(shown)) void actions.askOnOpen(shown);
+  void actions.askShownOnOpen();
 }
 
 function renderAppView(activeView) {
@@ -1506,7 +1507,7 @@ function renderCheckPanel() {
   renderHighlightSwitch(checkHighlight, highlight, shown.length > 0 && !ownPair);
 
   checkPanel.dataset.report = activeView;
-  checkFrame.setAttribute("aria-busy", evidence.status === "updating" ? "true" : "false");
+  checkFrame.setAttribute("aria-busy", evidence.status === "updating" || evidence.status === "queued" ? "true" : "false");
   checkFrame.dataset.freshness = evidence.status;
   const payload = checkPayload(evidence);
   const drawn = payload?.report === drawnKind ? payload : null;
@@ -3429,17 +3430,9 @@ store.subscribe(
   renderCheckPanel,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
 );
-// Edit against fit's quantile mode falls back to the mean where the body on screen has none
-// (state/compare_view.js), the one place that sends it.
-store.subscribe(
-  (state) => {
-    const view = state.view.activeView;
-    if (!isAddedGraphKey(view) || kindOf(view) !== "check_compare") return null;
-    const payload = checkPayload(evidenceAt(state, view));
-    return payload?.available && payload.models.edited.available ? payload.models.edited : null;
-  },
-  (body) => store.update((state) => syncCompareView(state, body))
-);
+// Edit against fit's quantile mode, or By threshold, falls back to the mean where its answer on
+// screen has none or refuses (state/compare_view.js), the one place that sends it.
+store.subscribe(selectShownCompare, (payload) => store.update((state) => syncCompareView(state, payload)));
 // A zoom draws the open check's plot alone again, from what it was drawn from; with no plot of
 // it drawn, the check is drawn afresh.
 store.subscribe(

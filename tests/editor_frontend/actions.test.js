@@ -1523,6 +1523,7 @@ test("action module exposes only the controller factory, paint helper, and exact
   assert.deepEqual(Object.keys(actionsModule).sort(), ["createEditorActions", "nextPaint"]);
   assert.deepEqual(Object.keys(actions).sort(), [
     "askOnOpen",
+    "askShownOnOpen",
     "askVisibleReports",
     "dismissRecovery",
     "executeStateMutation",
@@ -1541,7 +1542,8 @@ test("action module exposes only the controller factory, paint helper, and exact
     "setActiveTerm",
     "setSelection",
     "settleJob",
-    "showNotice"
+    "showNotice",
+    "takeGraphChoice"
   ]);
 });
 
