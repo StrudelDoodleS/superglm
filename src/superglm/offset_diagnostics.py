@@ -41,6 +41,7 @@ from numpy.typing import NDArray
 from scipy import stats
 
 from superglm._frame import as_eager_frame
+from superglm._roundoff import newton_step_within_noise
 from superglm._utils import score_bins
 from superglm.stats.intervals import garwood_interval
 
@@ -435,9 +436,9 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
     row's predictor ``base + a + gamma c`` capped at a radius that starts at the distributional
     solver's ``max_predictor_step`` and doubles after a capped step is taken whole (their
     Algorithm 4.1), halved until it gives sufficient increase (Armijo, their 3.1). An undamped
-    ascent settles at a zero score or where two evaluations, each within ``_evaluation_error``,
-    cannot confirm a full step's increase ``(1 - 2 c1) g'p / 2`` (Moré and Wild 2011, 9; Shi et
-    al., arXiv:2010.04352, 4.2), and takes it: near the maximum it passes Armijo (Theorem 3.6).
+    ascent settles at a zero score or where two evaluations within ``_evaluation_error`` cannot
+    confirm a full step's gain ``g'p / 2`` (``newton_step_within_noise`` at ``c1 = 0``; Moré
+    and Wild 2011, 9), and takes it: near the maximum it passes Armijo (Theorem 3.6).
     """
     from superglm.distributional.results.solver import DenseSolverConfig
     from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
@@ -463,9 +464,9 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         except DenseSolverError:
             return None
         step = np.asarray(direction.step)
-        margin = (0.5 - config.armijo_constant) * float(gradient @ step)
-        if direction.levenberg_shift == 0.0 and 0.0 < margin <= 2.0 * _evaluation_error(
-            current[2], gradient_rows[weighted], held, moves, params
+        error = _evaluation_error(current[2], gradient_rows[weighted], held, moves, params)
+        if direction.levenberg_shift == 0.0 and newton_step_within_noise(
+            float(gradient @ step), 0.0, error
         ):
             final = evaluate(params + step)
             return (params, current[0]) if final is None else (params + step, final[0])
