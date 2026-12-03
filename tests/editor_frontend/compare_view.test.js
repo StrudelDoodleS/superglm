@@ -1,0 +1,73 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import test from "node:test";
+
+import {
+  COMPARE_LEVELS, COMPARE_VIEW, INITIAL_COMPARE_VIEW, moveCompareView, syncCompareView, withCompareView,
+} from "../../src/superglm/editor/app/state/compare_view.js";
+import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
+import { compareBody } from "./mean_payloads.js";
+
+/** A view in each state, the quantile one at 75%. */
+const INTO = { mean: INITIAL_COMPARE_VIEW, quantile: moveCompareView(INITIAL_COMPARE_VIEW, { type: "quantile", level: 0.75 }) };
+/** Each event the table names, as a move sends it. */
+const SEND = { mean: { type: "mean" }, quantile: { type: "quantile" }, level: { type: "level", level: 0.9 }, fallback: { type: "fallback" } };
+
+test("Edit against fit's view walks its table: every listed move lands where it says, every other leaves it", () => {
+  assert.deepEqual([...COMPARE_VIEW.states], ["mean", "quantile"]);
+  assert.deepEqual([...COMPARE_VIEW.events].sort(), ["fallback", "level", "mean", "quantile"]);
+  assert.equal(INITIAL_COMPARE_VIEW.state, "mean");
+  for (const state of COMPARE_VIEW.states) {
+    for (const event of COMPARE_VIEW.events) {
+      const before = INTO[state];
+      const after = moveCompareView(before, SEND[event]);
+      const target = COMPARE_VIEW.next(state, event);
+      if (target === null) assert.equal(after, before, `${state} takes no ${event}`);
+      else assert.equal(after.state, target, `${state} --${event}-->`);
+    }
+  }
+});
+
+test("a level moves only within the quantile mode, only to a level the body draws, and is kept across the mean", () => {
+  const at90 = moveCompareView(INTO.quantile, { type: "level", level: 0.9 });
+  assert.deepEqual(at90, { state: "quantile", level: 0.9 });
+  for (const level of [0.6, 1, "0.9", null]) assert.equal(moveCompareView(at90, { type: "level", level }), at90, String(level));
+  assert.equal(moveCompareView(at90, { type: "level", level: 0.9 }), at90);
+  const mean = moveCompareView(at90, { type: "mean" });
+  assert.deepEqual(mean, { state: "mean", level: 0.9 });
+  assert.deepEqual(moveCompareView(mean, { type: "quantile" }), { state: "quantile", level: 0.9 });
+  assert.deepEqual([...COMPARE_LEVELS], [0.5, 0.75, 0.9, 0.95]);
+});
+
+test("the view falls back to the mean only where the body drawn has no quantile mode", () => {
+  let state = withCompareView(createInitialEditorState(null), { type: "quantile", level: 0.95 });
+  assert.equal(state.view.compareView.state, "quantile");
+  // An answer not yet in, or one with the quantile mode, keeps it.
+  assert.equal(syncCompareView(state, null), state);
+  assert.equal(syncCompareView(state, compareBody("edited")), state);
+  state = syncCompareView(state, compareBody("counts"));
+  assert.deepEqual(state.view.compareView, { state: "mean", level: 0.95 });
+  // Already on the mean, nothing moves.
+  assert.equal(syncCompareView(state, compareBody("counts")), state);
+});
+
+/** Every editor module's source, by its path under app/. */
+function appSources(dir = new URL("../../src/superglm/editor/app/", import.meta.url), prefix = "") {
+  return readdirSync(dir).flatMap((name) => {
+    const url = new URL(name, dir);
+    if (statSync(url).isDirectory()) return appSources(new URL(`${name}/`, dir), `${prefix}${name}/`);
+    return name.endsWith(".js") ? [[`${prefix}${name}`, readFileSync(url, "utf8")]] : [];
+  });
+}
+
+test("one writer: only state/compare_view.js writes the Edit against fit view", () => {
+  const writes = /\bcompareView\s*:(?!:)|\.compareView\s*=(?!=)/;
+  const sources = appSources();
+  assert.ok(sources.length > 50);
+  for (const [path, source] of sources) {
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    if (path !== "state/compare_view.js") assert.doesNotMatch(code, writes, path);
+  }
+});

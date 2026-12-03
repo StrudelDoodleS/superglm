@@ -52,9 +52,10 @@ from superglm.editor import widget as widget_module
 from superglm.editor.checks import (
     CHECK_REPORTS,
     CHECK_SEED,
-    INPUT_CHECKS,
+    GRAPH_ARGUMENTS,
     QQ_DISPLAY_POINTS,
     QUANTILE_GRID,
+    SIMULATED_REPORTS,
     check_body,
     check_inputs,
     check_report_payload,
@@ -759,14 +760,15 @@ def test_a_family_without_a_predicted_variance_offers_no_ae():
         "outside": 0,
         "cells": 0,
     }
-    assert offered_checks(lss) == []
+    mean_cards = ["check_mean", "check_exceedance", "check_compare"]
+    assert offered_checks(lss) == mean_cards
     assert check_body("check_ae", lss, _validation(held, y[80:]), inputs=[]) == unavailable
     session = EditorSession.from_model(
         lss, train_data=(X.iloc[:80], y[:80]), validation_data=(held, y[80:])
     )
     try:
         widget = session.widget()
-        assert widget._state()["checks"] == []
+        assert widget._state()["checks"] == mean_cards
         assert _ask(widget, "check_ae")["models"]["edited"] == unavailable
     finally:
         _close_widgets(session)
@@ -1182,7 +1184,7 @@ def test_a_held_out_qq_band_left_open_counts_its_edge_as_infinite():
 
 
 def test_offered_checks_and_inputs(calm, poisson_glm):
-    offered = [*CHECK_REPORTS, *INPUT_CHECKS]
+    offered = [*CHECK_REPORTS, *GRAPH_ARGUMENTS]
     assert offered_checks(calm.lss) == offered and offered_checks(poisson_glm) == []
     assert check_inputs(calm.lss, ["mean:x", "mean:g", "scale:g"]) == ["x", "g"]
 
@@ -1428,13 +1430,13 @@ def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
     assert (replicates.n_draws, replicates.seed, replicates.note) == (99, 42, None)
     fields = [field.name for field in dataclasses.fields(replicates)]
     assert fields == ["levels", "n_draws", "seed", "note", "log_levels", "transforms"]
-    assert all(type(replicates.levels[report]) is float for report in CHECK_REPORTS)
+    assert all(type(replicates.levels[report]) is float for report in SIMULATED_REPORTS)
     statistics = _replicate_statistics(
         checks._scored_replicates(calm.lss, calm.validation, inputs=["x", "g"])
     )
     bodies = {
         r: check_body(r, calm.lss, calm.validation, inputs=["x", "g"], replicates=replicates)
-        for r in CHECK_REPORTS
+        for r in SIMULATED_REPORTS
     }
     for report, body in bodies.items():
         assert (body["level_source"], body["n_draws"], body["level_note"]) == (
@@ -1705,7 +1707,7 @@ def _average(session: EditorSession, count: int) -> None:
 
 def test_each_check_report_answers_with_the_model_as_edited(calm_session):
     widget = calm_session.widget()
-    assert widget._state()["checks"] == [*CHECK_REPORTS, *INPUT_CHECKS]
+    assert widget._state()["checks"] == [*CHECK_REPORTS, *GRAPH_ARGUMENTS]
     for report in CHECK_REPORTS:
         payload = _ask(widget, report)
         assert payload["report"] == report and payload["request_sequence"] == 5
@@ -1797,7 +1799,7 @@ def test_a_hand_edit_reads_its_checks_against_the_fitted_models_levels(
     widget = calm_session.widget()
     curve = calm_session.terms["mean:x"].edited_log_effect
     calm_session.set_values("mean:x", np.arange(curve.size), np.full(curve.size, curve.mean()))
-    payloads = {report: _ask(widget, report) for report in CHECK_REPORTS}
+    payloads = {report: _ask(widget, report) for report in SIMULATED_REPORTS}
     reference = calm_session.reference_model
     assert drawn == [reference]
     split = calm_session._evaluation_data["validation"]
@@ -1830,10 +1832,10 @@ def test_a_hand_edit_after_a_refit_reads_the_refits_levels(calm_session, monkeyp
     calm_session.replace_with_knots("mean:x", {"count": 5, "strategy": "uniform"})
     refit, reference = calm_session.model, calm_session.reference_model
     assert refit is not reference
-    refitted = {report: _ask(widget, report)["models"]["edited"] for report in CHECK_REPORTS}
+    refitted = {report: _ask(widget, report)["models"]["edited"] for report in SIMULATED_REPORTS}
     assert sorted(map(id, drawn)) == sorted([id(refit), id(reference)])
     _average(calm_session, 6)
-    for report in CHECK_REPORTS:
+    for report in SIMULATED_REPORTS:
         ours = _ask(widget, report)["models"]["edited"]
         level = "z" if report == "check_ae" else "local_level"
         assert ours["level_source"] == "simulated" and ours[level] == refitted[report][level]

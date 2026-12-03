@@ -22,7 +22,7 @@ test("frontend tests execute as native ES modules", () => {
 test("foundation contracts define all evidence panels", () => {
   assert.deepEqual(EVIDENCE_PANELS, [
     "metrics", "summary", "validation", "cv", "final", "diagnose",
-    "check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq"
+    "check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"
   ]);
   assert.equal(Object.isFrozen(EVIDENCE_PANELS), true);
   assert.deepEqual(createEmptyEvidenceState(), {

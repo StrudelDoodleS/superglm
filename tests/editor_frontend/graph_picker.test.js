@@ -25,13 +25,13 @@ test("the choice lists each graph under its group: the defaults Shown, the graph
   assert.equal(model.open, true);
   assert.deepEqual(model.groups.map((g) => [g.name, g.rows.map((r) => [r.label, r.status])]), [
     ["Distribution", [["Q-Q plot", "shown"], ["PIT histogram", "shown"]]],
-    ["Calibration", [["Actual over expected", "shown"], ["Quantile calibration", "shown"]]],
+    ["Calibration", [["Actual over expected", "shown"], ["Mean reliability", "shown"], ["Quantile calibration", "shown"]]],
     ["Residuals", [["Residuals by input", "shown"], ["Residual map", "add"], ["Worm plot", "add"]]],
   ]);
   assert.equal(model.inputs, null);
   assert.equal(model.restore, false);
   const markup = graphPickerMarkup(model);
-  assert.equal((markup.match(/>Shown</g) ?? []).length, 5);
+  assert.equal((markup.match(/>Shown</g) ?? []).length, 6);
   assert.equal((markup.match(/graph-status-add">Add</g) ?? []).length, 2);
   assert.deepEqual(neutralCopy(markup.replace(/<[^>]+>/g, " ")), []);
   // A hidden default reads Add, and Restore the default graphs is offered.
@@ -90,4 +90,34 @@ test("an added graph's input selects are disabled in a window that may not chang
   assert.equal(watching.length, 2);
   assert.ok(editable.every((tag) => !/\bdisabled\b/.test(tag)));
   assert.ok(watching.every((tag) => /\bdisabled\b/.test(tag)));
+});
+
+test("Exceedance reliability's slot is a threshold box with its suggestions; Edit against fit reads Added once held", () => {
+  const offered = [...OFFERED, "check_exceedance", "check_compare"];
+  const ctx = (choice, picker, suggestions = [2600, 9100, 25000]) => pickerModel(picker, { choice, offered, inputs: CHECK_INPUTS, suggestions });
+  const open = movePicker(CLOSED_PICKER, { type: "open" });
+  const rows = (model) => model.groups.map((g) => [g.name, g.rows.map((r) => [r.label, r.status])]);
+  assert.deepEqual(rows(ctx(DEFAULT_GRAPH_CHOICE, open)).slice(1).map(([name, r]) => [name, r.filter(([label]) => /Exceed|Edit/.test(label))]), [
+    ["Calibration", [["Exceedance reliability", "add"]]], ["Residuals", []], ["Compare", [["Edit against fit", "add"]]],
+  ]);
+  const held = added(DEFAULT_GRAPH_CHOICE, "check_compare", []);
+  const model = ctx(held, open);
+  assert.equal(model.groups.at(-1).rows[0].status, "added");
+  assert.match(graphPickerMarkup(model), /data-pick-kind="check_compare" aria-pressed="false" aria-disabled="true"[^]*?>Added</);
+  const picked = movePicker(open, { type: "pick", kind: "check_exceedance" });
+  const empty = ctx(held, picked);
+  assert.deepEqual([empty.inputs.slot, empty.inputs.addable, empty.inputs.reason, empty.inputs.suggestions],
+    ["threshold", false, "Type a threshold, or pick one", [2600, 9100, 25000]]);
+  const markup = graphPickerMarkup(empty);
+  assert.match(markup, /at least <input type="text" inputmode="decimal" data-threshold="0" value=""/);
+  assert.deepEqual([...markup.matchAll(/graph-suggestion"[^>]*data-input="([^"]+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]),
+    [["2600", "2,600"], ["9100", "9,100"], ["25000", "25,000"]]);
+  const typed = ctx(held, movePicker(picked, { type: "set", slot: 0, input: "25,000" }));
+  assert.deepEqual([typed.inputs.addable, typed.inputs.preview], [true, "Exceedance reliability · at least 25,000"]);
+  assert.equal(ctx(held, movePicker(picked, { type: "set", slot: 0, input: "x" })).inputs.reason, "The threshold must be a number");
+  const taken = ctx(added(held, "check_exceedance", ["25000"]), movePicker(picked, { type: "set", slot: 0, input: "25000" }));
+  assert.deepEqual([taken.inputs.addable, taken.inputs.reason], [false, "Already added"]);
+  // With Mean reliability not loaded, the box stands alone.
+  assert.doesNotMatch(graphPickerMarkup(ctx(held, picked, [])), /graph-suggestion/);
+  assert.deepEqual(neutralCopy(markup.replace(/<[^>]+>/g, " ")), []);
 });

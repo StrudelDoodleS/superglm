@@ -258,6 +258,31 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
       + "wrong in that group. The table gives each group's Q-statistics. Worm plots: van Buuren and Fredriks "
       + `(2001); Q-statistics: Royston and Wright (2000). ${CHECKS_END}`,
   }),
+  check_mean: Object.freeze({
+    title: "Mean reliability",
+    body: "The rows sorted by predicted Mean and grouped into steps that only rise, each step's actual Mean against "
+      + "its predicted Mean; on the diagonal, predictions come true. The band holds for the whole staircase at once, "
+      + "so a step outside is evidence. The corner splits the score into miscalibration (MCB), discrimination (DSC) "
+      + "and uncertainty (UNC); MCB above its luck line is a note, never a flag. A step with no events sits in a "
+      + "strip below the axis. Steps: Dimitriadis, Gneiting and Jordan (2021); Gneiting and Resin (2023). "
+      + `${CHECKS_END} ${CHECK_ZOOM}`,
+  }),
+  check_exceedance: Object.freeze({
+    title: "Exceedance reliability",
+    body: "The same staircase for the chance of a value at least a threshold: each step's share of rows at least "
+      + "the threshold against its predicted chance. The corner splits the Brier score into MCB, DSC and UNC. The "
+      + "threshold is typed or picked when the graph is added, and changed in its header; each threshold is its own "
+      + `graph. ${CHECKS_END}`,
+  }),
+  check_compare: Object.freeze({
+    title: "Edit against fit",
+    body: "The model as edited against the model as fitted, cut-off by cut-off: each model's score at every "
+      + "cut-off, and below, fit minus edit with a band that holds for every cut-off at once. Above zero these rows "
+      + "prefer the edit. The card says which side these rows prefer and by how much, ± its standard error: a cost "
+      + "on these rows, never a verdict, and never orange. Mode switches to a quantile, and Split the gap by gives "
+      + "the difference in each group of a column. It reads the validation rows, else the training rows, which "
+      + "favour the fit.",
+  }),
 }).map(([check, entry]) => [check, Object.freeze({ ...entry, body: `${entry.body} ${GUIDE_END}`, guide: check })])));
 
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
@@ -488,8 +513,8 @@ export const HELP_SECTIONS = Object.freeze([
   Object.freeze({
     title: "Checks",
     keys: Object.freeze([
-      "check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals", "check_residual_map", "check_worm",
-      "compare_original", "highlight_outside", "band", "reading_guide",
+      "check_qq", "check_pit", "check_ae", "check_mean", "check_exceedance", "check_calibration", "check_residuals",
+      "check_residual_map", "check_worm", "check_compare", "compare_original", "highlight_outside", "band", "reading_guide",
     ]),
     items: Object.freeze([
       "Hover over a check's plot to read out the nearest point. With the plot focused, the arrow keys step from point to point, + and - zoom about its middle, and 0 shows it whole.",

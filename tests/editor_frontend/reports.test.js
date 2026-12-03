@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderReport } from "../../src/superglm/editor/app/reports.js";
+import { pairedNote, renderReport } from "../../src/superglm/editor/app/reports.js";
 
 function render(payload) {
   const nodes = { reportTitle: {}, reportStatus: {}, reportFrame: { innerHTML: "" } };
@@ -185,4 +185,39 @@ test("a Final fit lists its scores on the held-out test split, skipping one the 
 
 test("a validation report with no supplied CV report has no empty section for one", () => {
   assert.doesNotMatch(render(LSS_REPORT), /CV Report|No CV report/);
+});
+
+// A GLM's Validation report after an edit: the held-out row carries each change's paired SE in
+// the table's own scale, a total for Deviance, with the change per unit of weight; Train none.
+const PAIRED_REPORT = {
+  report: "validation", available: true, compares_edit: true,
+  metric_labels: { deviance: "Deviance", aic: "AIC" },
+  splits: [
+    { name: "train", label: "Train", n_obs: 30000, metrics: { edited: { deviance: 120000.4 }, delta: { deviance: 12.5 } } },
+    {
+      name: "validation", label: "Validation", n_obs: 92000,
+      metrics: {
+        edited: { deviance: 46099.6 }, delta: { deviance: 20.2 },
+        paired: { deviance: { difference: 20.2, se: 8.97, t: 2.25, n: 92000, per_weight: { mean_diff: 0.000219, se: 0.000097 } } },
+      },
+    },
+  ],
+  cv_report: null,
+};
+
+test("a held-out row's change carries its ± inside the cell, with a popover; the Train row has none", () => {
+  const html = render(PAIRED_REPORT);
+  const rows = html.split("<tr>").slice(2);
+  assert.doesNotMatch(rows[0], /class="report-se"/);
+  assert.match(rows[1], /Δ \+20\.2 <span class="report-se" tabindex="0" data-popover-title="± SE" data-popover-body="([^"]+)">± 9\.0<\/span>/);
+  const note = rows[1].match(/data-popover-body="([^"]+)"/)[1];
+  assert.equal(note, "From each row's own change in deviance: t 2.3 on 92,000 rows. Per unit of weight: +0.000219 ± 0.000097.");
+  // An unedited model shows no change and no ±.
+  assert.doesNotMatch(render({ ...PAIRED_REPORT, compares_edit: false }), /class="report-se"|Δ/);
+  // A SuperLSS's per-row figures carry no per-weight line.
+  const lss = render({ ...LSS_REPORT, splits: [{ ...LSS_REPORT.splits[0], metrics: { ...LSS_REPORT.splits[0].metrics,
+    paired: { log_score: { difference: -0.05, se: 0.0151, t: -3.31, n: 200, per_weight: null } } } }] });
+  assert.match(lss, /Δ -0\.05 <span class="report-se"[^>]*data-popover-body="From each row's own change in log score: t -3\.3 on 200 rows\.">± 0\.015</);
+  // An acronym keeps its capitals inside the sentence.
+  assert.equal(pairedNote({ t: 0.08, n: 8846, per_weight: null }, "CRPS"), "From each row's own change in CRPS: t 0.1 on 8,846 rows.");
 });
