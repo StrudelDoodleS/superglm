@@ -1,6 +1,6 @@
 // @ts-check
 
-import { isAddedGraphKey, isCheckReport, isReportName, isReportView } from "../api/contracts.js";
+import { isAddedGraphKey, isCheckReport, isOnOpenKey, isReportName, isReportView } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import { countText, deltaText, metricColumns, metricText, pairedText } from "../reports.js";
 import { ASSESS_GROUPS } from "../state/assess.js";
@@ -208,6 +208,8 @@ function overviewCard(entry, evidence, options, removable) {
     return { ...card, ...face, note: `Update failed. ${error}`, marker: EARLIER, markerShown: true };
   }
   if (status === "updating") return { ...card, ...face, marker: `${EARLIER}, updating` };
+  // A graph asked on open is not asked again after an edit: its earlier numbers say so in view.
+  if (status === "stale" && isOnOpenKey(id)) return { ...card, ...face, marker: EARLIER, markerShown: true };
   if (status === "stale") return { ...card, ...face, marker: `${EARLIER}, may be out of date` };
   return { ...card, ...face };
 }
@@ -244,13 +246,15 @@ export function overviewCards(evidence, options = NO_CHECKS) {
 
 /**
  * A card as built: its title, and the parts its renderer (`renderCard`) writes, empty. A check
- * card's plot is its own for as long as the card is, whatever it draws.
+ * card's plot is its own for as long as the card is, whatever it draws. A graph asked only on
+ * open says so (`data-asked="on-open"`): it stays unread on the overview by design.
  * @param {CardModel} card
  */
 function cardMarkup(card) {
   const id = escapeHTML(card.id);
   const plot = card.kind !== null ? '<span class="assess-card-plot" aria-hidden="true"></span>' : "";
-  const button = `<button class="assess-card" type="button" data-card="${id}">` +
+  const asked = isOnOpenKey(card.id) ? ' data-asked="on-open"' : "";
+  const button = `<button class="assess-card" type="button" data-card="${id}"${asked}>` +
     `<span class="assess-card-title"><span class="assess-flag" aria-hidden="true"></span>${escapeHTML(card.title)}</span>` +
     plot +
     '<span class="assess-card-value"></span><span class="assess-card-marker"></span><span class="assess-card-note"></span>' +

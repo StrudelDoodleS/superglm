@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { bandLabel, checkScene, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
 import { GRAPH_CATALOGUE } from "../../src/superglm/editor/app/state/graph_choice.js";
-import { ANY_PARAMETER, GUIDES, guideDirection, guideParameter } from "../../src/superglm/editor/app/views/guide_content.js";
+import { ANY_PARAMETER, GUIDES, guideDirection, guideParameter, hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
 import {
   CLOSED_GUIDE, LINEUP_PANELS, READING_GUIDE, bindReadingGuide, guideMarkup, lineupMarkup, lineupPanels, lineupSeed,
   moveGuide, sketchMarkup,
@@ -14,7 +14,9 @@ import { CHECK_FIXTURE as FIXTURE } from "./check_evidence.js";
 import { graphPayload } from "./graph_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
 
-const KINDS = GRAPH_CATALOGUE.map((entry) => entry.kind);
+/** The graphs whose guide is still to be written; the page shows them with no Reading guide button. */
+const AWAITING_GUIDE = ["check_threshold_calibration"];
+const KINDS = GRAPH_CATALOGUE.map((entry) => entry.kind).filter((kind) => !AWAITING_GUIDE.includes(kind));
 /** A guide's shape by its name. */
 const shape = (kind, name) => GUIDES[kind].shapes.find((s) => s.name === name);
 /** The text a guide's markup shows, its tags dropped. */
@@ -22,6 +24,7 @@ const shownText = (markup) => markup.replace(/<[^>]+>/g, " ").replace(/&#39;/g, 
 
 test("every graph has a guide: the band first, then at least four shapes, each with its own sketch, then sources", () => {
   assert.deepEqual(Object.keys(GUIDES).sort(), [...KINDS].sort());
+  assert.deepEqual(GRAPH_CATALOGUE.map((entry) => entry.kind).filter((kind) => !hasGuide(kind)), AWAITING_GUIDE);
   for (const kind of KINDS) {
     const guide = GUIDES[kind];
     assert.match(guide.band[0], /about 19 times in 20/, kind);

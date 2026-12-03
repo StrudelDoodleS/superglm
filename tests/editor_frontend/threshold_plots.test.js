@@ -1,0 +1,195 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { checkScene, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
+import { PREFERS } from "../../src/superglm/editor/app/chart/mean_plots.js";
+import { plotRect } from "../../src/superglm/editor/app/chart/scene_kit.js";
+import {
+  countReach, countTailNote, thresholdAxis, thresholdCalibrationScene, thresholdGainScene,
+} from "../../src/superglm/editor/app/chart/threshold_plots.js";
+import { neutralCopy } from "./neutral_copy.js";
+import { calibrationBody, thresholdCompareBody, thresholdPayload } from "./threshold_payloads.js";
+
+const BOX = { width: 820, height: 520 };
+const THUMB = { width: 160, height: 62, thumb: true };
+const DRAW = { highlight: false, domain: null, label: true, mode: null };
+
+/** A layer's path by its role, or "". */
+const layer = (scene, role) => scene.layers.find((each) => each.role === role)?.d ?? "";
+/** The points a path's dots are centred on: each dot is a move to its centre, then two arcs. */
+const dotCentres = (d) => [...d.matchAll(/M (-?[\d.]+) (-?[\d.]+) m/g)].map((m) => [Number(m[1]), Number(m[2])]);
+/** How many closed bars a path holds. */
+const barCount = (d) => (d.match(/Z/g) ?? []).length;
+/** Every coordinate pair a path visits. */
+const vertices = (d) => [...d.matchAll(/[ML] (-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+
+test("amounts on [0, ∞) are drawn against a log axis: the threshold at 0 has no place, every other one does", () => {
+  const body = calibrationBody("amounts");
+  const scene = thresholdCalibrationScene(body, null, BOX, DRAW);
+  const z = body.scores.z;
+  assert.equal(z[0], 0);
+  assert.equal(scene.marks.length, z.length - 1);
+  assert.ok(scene.marks.every((mark) => !mark.text.startsWith("At most 0 ")), "z = 0 is dropped");
+  const rect = plotRect(BOX);
+  for (const role of ["line", "reference"]) {
+    const points = vertices(layer(scene, role));
+    assert.ok(points.length > 100, role);
+    for (const [x, y] of points) assert.ok(x >= rect.left - 1e-6 && x <= rect.right + 1e-6 && y >= rect.top - 1e-6 && y <= rect.bottom + 1e-6, `${role} ${x} ${y}`);
+  }
+  // Each curve is drawn times the value, so its area is true on the log axis: the largest drawn
+  // height is at the threshold with the largest z·MCB.
+  const tops = body.scores.mcb_a.map((m, i) => (z[i] > 0 ? m * z[i] : -1));
+  const at = tops.indexOf(Math.max(...tops));
+  const highest = scene.marks.reduce((best, mark) => (mark.y < best.y ? mark : best));
+  assert.ok(highest.text.includes(`MCB ${highest.text.match(/MCB ([\d.e-]+)/)[1]}`));
+  assert.equal(scene.marks.indexOf(highest), at - 1);
+  assert.equal(scene.columns, true);
+  assert.deepEqual(thresholdAxis(body.scores, body, [[body.scores.mcb_a]]).kind, "log");
+});
+
+test("a law on the whole line is drawn against its values, below 0 too", () => {
+  const body = calibrationBody("line");
+  const axis = thresholdAxis(body.scores, body, [[body.scores.mcb_a]]);
+  assert.equal(axis.kind, "linear");
+  const scene = thresholdCalibrationScene(body, null, BOX, DRAW);
+  assert.equal(scene.marks.length, body.scores.z.length);
+  assert.ok(scene.labels.some((label) => label.axis && label.text === "Value"));
+});
+
+test("Highlight colours exactly the thresholds above the luck line, and nothing without it", () => {
+  const body = calibrationBody("wrong");
+  const { mcb_a: mcb, luck_a: luck, z } = body.scores;
+  const above = z.flatMap((v, i) => (v > 0 && mcb[i] > luck[i] ? [i] : []));
+  assert.ok(above.length > 10 && above.length < z.length - 10);
+  assert.equal(body.outside, above.length);
+  assert.equal(layer(thresholdCalibrationScene(body, null, BOX, DRAW), "outside"), "");
+  const lit = thresholdCalibrationScene(body, null, BOX, { ...DRAW, highlight: true });
+  const centres = dotCentres(layer(lit, "outside"));
+  assert.equal(centres.length, above.length);
+  // Each dot sits on the line's own point at that threshold: the mark of that threshold.
+  for (const [k, i] of above.entries()) {
+    const mark = lit.marks[i - 1];
+    assert.ok(Math.abs(centres[k][0] - mark.x) < 0.01 && Math.abs(centres[k][1] - mark.y) < 0.01, `threshold ${i}`);
+    assert.match(mark.text, /above the luck line$/);
+  }
+  // A count body lights bars: as many as thresholds above, the rest stay blue.
+  const counts = calibrationBody("counts");
+  counts.scores.mcb_a = counts.scores.mcb_a.map((m, i) => (i === 2 ? counts.scores.luck_a[i] * 2 : m));
+  const countsAbove = counts.scores.mcb_a.filter((m, i) => m > counts.scores.luck_a[i]).length;
+  const bars = thresholdCalibrationScene(counts, null, BOX, { ...DRAW, highlight: true });
+  assert.equal(barCount(layer(bars, "outside")), countsAbove);
+  assert.equal(barCount(layer(thresholdCalibrationScene(counts, null, BOX, DRAW), "outside")), 0);
+});
+
+test("counts draw a bar for each of 0 … K, K the largest observed count or the last that holds 0.1% of a curve", () => {
+  // Outcomes up to 6 events; past it no curve holds 0.1% of its largest: K is the largest observed.
+  const body = calibrationBody("counts", { top: 40, largest: 6 });
+  assert.equal(countReach(body.scores, body, [[body.scores.mcb_a, body.scores.luck_a]]), 6);
+  let scene = thresholdCalibrationScene(body, null, BOX, DRAW);
+  assert.equal(barCount(layer(scene, "edited")), 7);
+  assert.equal((layer(scene, "reference").match(/M/g) ?? []).length, 7, "a luck tick per bar");
+  assert.equal(countTailNote(thresholdAxis(body.scores, body, [[body.scores.mcb_a, body.scores.luck_a]]), body.scores),
+    "Counts above 6 are left out: every curve there is under 0.1% of its largest.");
+  // A luck line that still holds 0.1% of its largest at 11 events takes K past the outcomes.
+  const wide = calibrationBody("counts", { top: 40, largest: 6 });
+  const most = Math.max(...wide.scores.luck_a);
+  wide.scores.luck_a = wide.scores.luck_a.map((v, k) => (k <= 11 ? Math.max(v, most * 0.002) : v));
+  assert.equal(countReach(wide.scores, wide, [[wide.scores.mcb_a, wide.scores.luck_a]]), 11);
+  scene = thresholdCalibrationScene(wide, null, BOX, DRAW);
+  assert.equal((layer(scene, "reference").match(/M/g) ?? []).length, 12);
+  // A body that names its largest count reads it where it has no UNC.
+  const pair = thresholdCompareBody("counts", { top: 40, largest: 6 });
+  assert.equal(countReach(pair.scores, { largest_count: 9 }, []), 9);
+  // Every count drawn: no note.
+  const all = calibrationBody("counts", { top: 6, largest: 6 });
+  assert.equal(countTailNote(thresholdAxis(all.scores, all, [[all.scores.mcb_a]]), all.scores), null);
+});
+
+test("By threshold draws both models above and fit minus edit below, never orange, above zero preferring the edit", () => {
+  const body = thresholdCompareBody("amounts");
+  const scene = thresholdGainScene(body, null, BOX, DRAW);
+  const roles = scene.layers.map((each) => each.role);
+  for (const role of ["line", "original", "band", "band-inner", "reference", "grid"]) assert.ok(roles.includes(role), role);
+  assert.equal(roles.includes("outside"), false);
+  const prefers = scene.labels.filter((label) => label.text === PREFERS.edit || label.text === PREFERS.fit);
+  assert.deepEqual(prefers.map((label) => label.text), [PREFERS.edit, PREFERS.fit]);
+  assert.ok(prefers[0].y < prefers[1].y, "the edit's side is above");
+  // Where the edit scores less (difference below zero), its mark sits above the zero line.
+  const zero = Number(layer(scene, "reference").match(/M [\d.]+ ([\d.]+) H/)[1]);
+  const editWins = scene.marks.find((mark) => mark.text.includes(PREFERS.edit));
+  const fitWins = scene.marks.find((mark) => mark.text.includes(PREFERS.fit));
+  assert.ok(editWins.y < zero && fitWins.y > zero);
+  assert.match(editWins.text, /^At most [\d,.]+ · fit minus edit \+/);
+  // The band's direct label sits on the lower panel.
+  assert.equal(scene.band?.text, "95% band");
+  // A thumbnail draws the difference alone, with no labels.
+  const thumb = thresholdGainScene(body, null, THUMB, DRAW);
+  assert.deepEqual(thumb.labels, []);
+  assert.equal(thumb.layers.some((each) => each.role === "original"), false);
+});
+
+test("By threshold for counts: paired bars above, difference bars with their bands below, a bar per count", () => {
+  const body = thresholdCompareBody("counts", { top: 40, largest: 6 });
+  body.largest_count = 6;
+  const scene = thresholdGainScene(body, null, BOX, DRAW);
+  const axis = thresholdAxis(body.scores, body, [[body.scores.brier_a, body.scores.brier_b], [body.scores.difference]]);
+  const k = axis.index.length;
+  assert.equal(barCount(layer(scene, "original-interval")), k);
+  // The edit's bars above and its difference bars below.
+  assert.equal(barCount(layer(scene, "edited")), 2 * k);
+  assert.equal(barCount(layer(scene, "band")), k);
+  assert.equal(barCount(layer(scene, "band-inner")), k);
+  assert.equal(scene.layers.some((each) => each.role === "outside"), false);
+  assert.ok(scene.marks.some((mark) => /^At most 1 event ·/.test(mark.text)));
+  assert.ok(scene.marks.some((mark) => /^As fitted · At most 2 events · Brier score/.test(mark.text)));
+});
+
+test("a scene stays a handful of paths at 2,048 bars, and the hover reads the bar under the pointer", () => {
+  const body = calibrationBody("counts", { top: 2047, largest: 2047 });
+  // Every count up to 2,047 holds a share of the curve: 2,048 bars.
+  body.scores.mcb_a = body.scores.mcb_a.map((_, k) => 0.001 + (k % 5) * 1e-4);
+  body.scores.luck_a = body.scores.luck_a.map(() => 0.0012);
+  const scene = thresholdCalibrationScene(body, null, BOX, { ...DRAW, highlight: true });
+  assert.equal(barCount(layer(scene, "edited")) + barCount(layer(scene, "outside")), 2048);
+  assert.ok(scene.layers.length <= 6, scene.layers.map((each) => each.role).join());
+  assert.ok(sceneMarkup(scene).split("<path").length - 1 <= 6);
+  const pair = thresholdCompareBody("counts", { top: 2047, largest: 2047 });
+  const gain = thresholdGainScene(pair, null, BOX, DRAW);
+  assert.ok(gain.layers.length <= 8, gain.layers.map((each) => each.role).join());
+  // The pointer over bar k reads count k.
+  for (const k of [0, 1, 700, 2047]) {
+    const mark = scene.marks.find((each) => each.text.startsWith(`At most ${k.toLocaleString("en-US")} event`));
+    const index = nearestMark(scene.marks, mark.x + 0.05);
+    assert.ok(scene.marks[index].text.startsWith(`At most ${k.toLocaleString("en-US")} event`), String(k));
+  }
+});
+
+test("the readouts say the threshold, the MCB, the luck and the side; every label is in neutral words", () => {
+  const body = calibrationBody("wrong");
+  const scene = thresholdCalibrationScene(body, null, BOX, DRAW);
+  assert.match(scene.marks.findLast((mark) => mark.text.includes("above")).text,
+    /^At most [\d,]+ · MCB [\d.e-]+ · luck [\d.e-]+ · above the luck line$/);
+  assert.match(scene.marks[3].text, /^At most [\d,.]+ · MCB [\d.e-]+ · luck [\d.e-]+ · below the luck line$/);
+  const counts = thresholdCalibrationScene(calibrationBody("counts"), null, BOX, DRAW);
+  assert.match(counts.marks[2].text, /^At most 2 events · MCB /);
+  for (const each of [scene, counts, thresholdGainScene(thresholdCompareBody("amounts"), null, BOX, DRAW),
+    thresholdGainScene(thresholdCompareBody("counts"), null, BOX, DRAW)]) {
+    const words = [...each.labels.map((label) => label.text), ...each.marks.map((mark) => mark.text)].join(" ");
+    assert.deepEqual(neutralCopy(words), []);
+  }
+});
+
+test("both views are drawn through checkScene by their kind, and a card's thumbnail is the same scene, small", () => {
+  const card = thresholdPayload("check_threshold_calibration", calibrationBody("wrong"));
+  const large = checkScene("check_threshold_calibration", card, BOX, { compare: true, highlight: true });
+  assert.equal(large.layers.some((each) => each.role === "outside"), true);
+  const thumb = checkScene("check_threshold_calibration", card, THUMB, { compare: false, highlight: false });
+  assert.deepEqual(thumb.labels, []);
+  assert.ok(thumb.layers.some((each) => each.role === "line"));
+  const facet = thresholdPayload("check_compare_threshold", thresholdCompareBody("amounts"));
+  const pair = checkScene("check_compare_threshold", facet, BOX, { compare: false, highlight: true });
+  assert.equal(pair.layers.some((each) => each.role === "outside"), false);
+  assert.ok(pair.layers.some((each) => each.role === "original"));
+});

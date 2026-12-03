@@ -6,8 +6,8 @@
  */
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
-import { parseGraphKey } from "../api/contracts.js";
-import { escapeHTML, fmtEstimate } from "../format.js";
+import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../api/contracts.js";
+import { escapeHTML, fmt, fmtEstimate } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { defineMachine } from "../state/machine.js";
@@ -15,6 +15,9 @@ import { defineMachine } from "../state/machine.js";
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
 /** @typedef {import('../api/contracts.js').GraphKey} GraphKey */
+/** @typedef {import('../api/contracts.js').FacetKey} FacetKey */
+/** @typedef {import('../api/contracts.js').FacetKind} FacetKind */
+/** @typedef {import('../api/contracts.js').ThresholdCalibrationStats} ThresholdCalibrationStats */
 /** @typedef {import('../api/contracts.js').ResidualsStats} ResidualsStats */
 /** @typedef {import('../api/contracts.js').ResidualMapStats} ResidualMapStats */
 /** @typedef {import('../api/contracts.js').WormStats} WormStats */
@@ -123,6 +126,27 @@ export function preferenceText(overall) {
   return `These data prefer the ${d > 0 ? "fit" : "edit"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
 }
 
+/** The face of a graph asked on open (`ON_OPEN_REPORTS`) that holds no answer yet. */
+export const NOT_READ_FACE = Object.freeze({ value: "Not read yet · open it to compute", note: "" });
+
+/**
+ * Whether a graph of `kind` is asked only when its view is opened.
+ * @param {string} kind
+ */
+export const asksOnOpen = (kind) => /** @type {readonly string[]} */ (ON_OPEN_REPORTS).includes(kind);
+
+/**
+ * Calibration by threshold's reading of its total, a note and never the flag: the MCB on the
+ * thresholds, which the luck total reads, against that total, with its p.
+ * @param {Record<string, number|string|null>} totals the model's `totals` entry
+ */
+function luckTotalText(totals) {
+  const mcb = totals.mcb_on_thresholds ?? totals.mcb;
+  const { mcb_luck: luck, mcb_p: p } = totals;
+  if (typeof mcb !== "number" || typeof luck !== "number") return "";
+  return `MCB ${scaledPair(mcb, luck)}${typeof p === "number" ? ` · p ${fmt(p)}` : ""}`;
+}
+
 /** Edit against fit's face where the model in force is the fit. */
 export const NO_EDIT_FACE = Object.freeze({ value: "No edit to compare", note: "The model is as fitted." });
 
@@ -200,6 +224,10 @@ function answeredFace(report, payload, body) {
       const t = typeof overall.t === "number" && Number.isFinite(overall.t) ? ` · t ${overall.t.toFixed(1)}` : "";
       return { value: preferenceText(overall), note: `${score} ${unit}${t}` };
     }
+    case "check_threshold_calibration": {
+      const { scores } = /** @type {CheckBody & ThresholdCalibrationStats} */ (body);
+      return { value: `${outside} of ${cells} thresholds above the luck line`, note: luckTotalText(scores.totals.a ?? {}) };
+    }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
       // The table holds a row per panel, in order, then the overall row.
@@ -215,13 +243,15 @@ function answeredFace(report, payload, body) {
 
 /**
  * A check's card face: what left its band, one figure, and whether to flag it. A check with no
- * answer for this model says why, and one not yet answered that it is loading or failed.
+ * answer for this model says why, and one not yet answered that it is loading or failed, or for
+ * a graph asked on open, that it is not read yet.
  * @param {GraphKind} report @param {CheckPayload|null} payload @param {EvidenceStatus} status
  * @returns {CheckFace}
  */
 export function checkFace(report, payload, status) {
   if (payload === null) {
-    return { value: MISSING, note: status === "error" ? "Check unavailable." : "Loading check...", flagged: false };
+    if (status === "error") return { value: MISSING, note: "Check unavailable.", flagged: false };
+    return { ...(asksOnOpen(report) ? NOT_READ_FACE : { value: MISSING, note: "Loading check..." }), flagged: false };
   }
   // With no edit there is nothing to compare, whatever else the answer says.
   if (report === "check_compare" && !payload.compares_edit) return { ...NO_EDIT_FACE, flagged: false };
@@ -235,6 +265,52 @@ export function checkFace(report, payload, status) {
 }
 
 /**
+ * What a large view asked on open says above its plot while it is read, and after: the moving
+ * bar and the sentence while it computes, from the second time on with how long the last one
+ * took; "From before your last edit" with Update once an edit lapsed it, since nothing asks it
+ * again by itself; Update before it was ever read; and a failure with Retry.
+ * @typedef {{text: string, busy: boolean, update: boolean, retry: boolean}} OnOpenStatus
+ */
+
+/** What each body asked on open reads, as its loading line says. */
+export const ON_OPEN_READING = Object.freeze({
+  check_threshold_calibration: ", with 39 redraws behind the luck line",
+  check_compare_threshold: " for the edit and the fit",
+});
+
+/** @param {number} ms a duration, as m:ss */
+export const clockText = (ms) => {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+};
+
+/**
+ * The status line of a large view asked on open (`OnOpenStatus`).
+ * @param {keyof typeof ON_OPEN_READING} kind @param {EvidenceState} evidence
+ * @param {number|undefined} lastMs how long its last read took, where one finished
+ * @returns {OnOpenStatus}
+ */
+export function onOpenStatus(kind, evidence, lastMs) {
+  const { status, error } = evidence;
+  if (status === "updating") {
+    const body = answered(checkPayload(evidence));
+    const scores = /** @type {{scores?: {lattice?: boolean}}|null} */ (body)?.scores;
+    const where = scores?.lattice ? "at each count" : "at 200 thresholds";
+    const last = typeof lastMs === "number" ? ` Last time: ${clockText(lastMs)}.` : "";
+    return {
+      text: `Reading every row ${where}${ON_OPEN_READING[kind]}. On a large split this takes several seconds.${last}`,
+      busy: true, update: false, retry: false,
+    };
+  }
+  if (status === "error" || (status === "stale" && error)) {
+    return { text: error || "Check unavailable.", busy: false, update: false, retry: true };
+  }
+  if (status === "stale") return { text: "From before your last edit.", busy: false, update: true, retry: false };
+  if (status === "idle") return { text: "Not read yet.", busy: false, update: true, retry: false };
+  return { text: "", busy: false, update: false, retry: false };
+}
+
+/**
  * The payload a check's evidence holds, or null.
  * @param {EvidenceState} evidence @returns {CheckPayload|null}
  */
@@ -243,10 +319,16 @@ export function checkPayload(evidence) {
 }
 
 /**
- * The kind of graph a key draws.
- * @param {GraphKey} key @returns {GraphKind}
+ * The kind of graph a key draws; a facet's key names its parent graph's.
+ * @param {GraphKey|FacetKey} key @returns {GraphKind}
  */
-export const kindOf = (key) => /** @type {{kind: GraphKind}} */ (parseGraphKey(key)).kind;
+export const kindOf = (key) => /** @type {{kind: GraphKind}} */ (parseGraphKey(parseFacetKey(key)?.parent ?? key)).kind;
+
+/**
+ * The kind a key's scene and body are: a graph's, or a facet's.
+ * @param {GraphKey|FacetKey} key @returns {GraphKind|FacetKind}
+ */
+export const sceneKindOf = (key) => /** @type {GraphKind|FacetKind} */ (reportKindOf(key));
 
 /**
  * A card's thumbnail: the check's scene at the card's size, an empty plot until it is answered.
@@ -300,12 +382,19 @@ const NOT_ASKED = Object.freeze({ status: "idle", revision: null, inForce: null,
 const stillAsked = ({ status, error }) => status === "idle" || status === "updating" || (status === "stale" && error === null);
 
 /**
+ * Whether a graph of `kind` reads Compare with the fit: Edit against fit draws the fit on its
+ * own, and Calibration by threshold reads the model in force only.
+ * @param {string|undefined} kind
+ */
+const readsSwitch = (kind) => kind !== "check_compare" && kind !== "check_threshold_calibration";
+
+/**
  * Compare with the fit, derived from the snapshot and the offered checks' evidence
  * (`COMPARE_CONTROL`): ready while the model in force differs from the fit and an offered check
  * draws the fit beside it, and on when the analyst turned it on while ready. A payload kept from
- * an edit since undone draws no fit. Edit against fit draws the fit on its own and never reads
- * the switch, so it is no offered check here: its large view has the switch hidden. The on/off
- * preference is the store's alone.
+ * an edit since undone draws no fit. A graph that never reads the switch (`readsSwitch`) is no
+ * offered check here: its large view has the switch hidden. The on/off preference is the
+ * store's alone.
  * @template {string} Key
  * @param {Readonly<Partial<Record<Key, EvidenceState>>>} evidence @param {readonly Key[]} offered
  * @param {boolean} compareOriginal @param {EditorSnapshot|null} snapshot
@@ -314,7 +403,7 @@ const stillAsked = ({ status, error }) => status === "idle" || status === "updat
 export function compareSwitch(evidence, offered, compareOriginal, snapshot) {
   /** @param {Key} name @returns {EvidenceState} an added graph not yet asked has none */
   const of = (name) => evidence[name] ?? NOT_ASKED;
-  const reading = offered.filter((name) => parseGraphKey(name)?.kind !== "check_compare");
+  const reading = offered.filter((name) => readsSwitch(parseGraphKey(name)?.kind));
   /** @type {CompareState} */
   let state = "comparisonUnavailable";
   if (reading.length === 0) state = "hidden";
@@ -373,15 +462,17 @@ const KEY_STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, Ar
 const BAND_WRITTEN = new WeakMap();
 
 /**
- * The band's chip under a plot drawn large, whose Help is the band's: "95% band", and for Actual
- * over expected, whose band is one interval per group, "95% intervals". Hidden with no plot.
- * @param {HTMLElement} node @param {GraphKind} kind @param {boolean} shown
+ * The band's chip under a plot drawn large, whose Help is the band's: "95% band", for Actual over
+ * expected, whose band is one interval per group, "95% intervals", and for Calibration by
+ * threshold, whose reference is a dashed line, "Luck line". Hidden with no plot.
+ * @param {HTMLElement} node @param {GraphKind|FacetKind} kind @param {boolean} shown
  */
 export function renderBandKey(node, kind, shown) {
   node.hidden = !shown;
-  const text = kind === "check_ae" ? "95% intervals" : BAND_TEXT;
+  const luck = kind === "check_threshold_calibration";
+  const text = kind === "check_ae" ? "95% intervals" : luck ? "Luck line" : BAND_TEXT;
   const markup = `<span class="check-chip" tabindex="0" data-help-control="band">`
-    + `<span class="check-swatch check-swatch-band" aria-hidden="true"></span>${text}</span>`;
+    + `<span class="check-swatch check-swatch-${luck ? "luck" : "band"}" aria-hidden="true"></span>${text}</span>`;
   if (BAND_WRITTEN.get(node) === markup) return;
   node.innerHTML = markup;
   BAND_WRITTEN.set(node, markup);
@@ -426,20 +517,21 @@ export const FITTED_ROWS = "These are the rows the model was fitted on, which fa
  * What surrounds a check drawn large: its label and its Help icon, its split line, the legend when
  * the fit is drawn beside the edit, and the band's chip when a plot is. It reads the answer alone,
  * so a caller writes it before measuring the frame, and the plot is drawn once, at the size it
- * leaves. Writing it again unchanged moves nothing.
- * @param {CheckNodes} nodes @param {GraphKey} report @param {CheckPayload|null} payload
+ * leaves. Writing it again unchanged moves nothing. A facet is headed as its parent graph.
+ * @param {CheckNodes} nodes @param {GraphKey|FacetKey} report @param {CheckPayload|null} payload
  * @param {boolean} compare
  */
 export function renderCheckHeading(nodes, report, payload, compare) {
-  const label = assessEntry(report)?.label ?? "";
+  const label = assessEntry(parseFacetKey(report)?.parent ?? report)?.label ?? "";
   const kind = kindOf(report);
+  const drawn = sceneKindOf(report);
   if (nodes.title.textContent !== label) nodes.title.textContent = label;
   nodes.help.dataset.helpCheck = kind;
   nodes.help.setAttribute("aria-label", `About the ${assessEntry(kind)?.label ?? label}`);
   const plotted = payload !== null && answered(payload) !== null;
   // As the legend does, the split line counts the fit when the plot has a fitted series to draw:
   // compared, available and drawable on the whole plot, so a zoom never changes either.
-  const fitDrawn = plotted && drawsFit(kind, payload, compare);
+  const fitDrawn = plotted && drawsFit(drawn, payload, compare);
   const line = splitLine(payload, fitDrawn);
   const split = escapeHTML(line.text) + (line.level === null || line.note === null ? ""
     : ` · <span class="check-level" tabindex="0" data-popover-title="${LEVEL_TITLE}"`
@@ -448,8 +540,8 @@ export function renderCheckHeading(nodes, report, payload, compare) {
     nodes.split.innerHTML = split;
     SPLIT_WRITTEN.set(nodes.split, split);
   }
-  if (nodes.band) renderBandKey(nodes.band, kind, plotted);
-  // Edit against fit draws the edit and the fit on its own, compared or not.
+  if (nodes.band) renderBandKey(nodes.band, drawn, plotted);
+  // Edit against fit draws the edit and the fit on its own, compared or not, in every mode.
   nodes.legend.hidden = !(fitDrawn || (kind === "check_compare" && plotted));
 }
 
@@ -457,14 +549,14 @@ export function renderCheckHeading(nodes, report, payload, compare) {
  * Draw a check large: what surrounds it (renderCheckHeading), and the plot at `width` by `height`
  * (a taller A/E grows past it, and the frame scrolls), at `domain` when it is zoomed. A check with
  * no answer for this model says why in the frame. The svg is written once per call.
- * @param {CheckNodes} nodes @param {GraphKey} report @param {CheckPayload|null} payload
+ * @param {CheckNodes} nodes @param {GraphKey|FacetKey} report @param {CheckPayload|null} payload
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
  */
 export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, mode = null, width, height }) {
   renderCheckHeading(nodes, report, payload, compare);
   const scene = payload === null || answered(payload) === null ? null
-    : checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, mode });
+    : checkScene(sceneKindOf(report), payload, { width, height }, { compare, highlight, domain, mode });
   const { frame } = nodes;
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
@@ -489,12 +581,12 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
  * is drawn, which they read, does not change with the domain. The svg on screen is written in
  * place; its readout is the hover's to place on the new scene. With `label` false, the band's
  * label is taken off the plot.
- * @param {HTMLElement} frame @param {GraphKey} report @param {CheckPayload} payload
+ * @param {HTMLElement} frame @param {GraphKey|FacetKey} report @param {CheckPayload} payload
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
  */
 export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, mode = null, width, height }) {
-  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label, mode });
+  const scene = checkScene(sceneKindOf(report), payload, { width, height }, { compare, highlight, domain, label, mode });
   frame.dataset.zoomed = String(domain !== null);
   const svg = frame.querySelector("svg");
   if (!svg) {

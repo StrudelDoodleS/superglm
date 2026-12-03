@@ -1,8 +1,8 @@
 import { canShowContributions, showsRelativity } from "./chart/display.js";
 import { EditorAPIError, editorClient } from "./api/client.js";
 import {
-  CHECK_REPORTS, REPORT_NAMES, canonicalThreshold, graphKey, isAddedGraphKey, isCheckReport, isReportName, isReportView,
-  parseGraphKey
+  CHECK_REPORTS, REPORT_NAMES, canonicalThreshold, graphKey, isAddedGraphKey, isCheckReport, isGraphEvidenceKey,
+  isOnOpenKey, isReportName, isReportView, parseGraphKey
 } from "./api/contracts.js";
 import {
   bindPointLens,
@@ -29,6 +29,7 @@ import {
   canAddGraph, graphViewGone, holdsGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
 } from "./state/graph_choice.js";
 import {
+  drawnKey,
   evidenceAt,
   selectActiveTermName,
   selectCheckInputs,
@@ -97,9 +98,12 @@ import {
   differsFromFit,
   flaggedChecks,
   kindOf,
+  asksOnOpen,
+  onOpenStatus,
   renderCheckHeading,
   renderCompareSwitch,
-  renderHighlightSwitch
+  renderHighlightSwitch,
+  sceneKindOf
 } from "./views/assess_check.js";
 import {
   bindGraphInputs, bindGraphPicker, focusGraphPicker, pickerModel, renderGraphInputs, renderGraphPicker, retargetedInputs
@@ -120,7 +124,7 @@ import {
 } from "./views/feature_list.js";
 import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
-import { guideDirection, guideParameter } from "./views/guide_content.js";
+import { guideDirection, guideParameter, hasGuide } from "./views/guide_content.js";
 import {
   bindMeanControls, checkNotesMarkup, meanControls, renderCheckNotes, renderMeanControls, restoreMeanControls
 } from "./views/mean_view.js";
@@ -233,6 +237,8 @@ const overviewHighlight = document.getElementById("overviewHighlight");
 const checkPanel = document.getElementById("checkPanel");
 const checkFreshness = document.getElementById("checkFreshness");
 const checkRetry = document.getElementById("checkRetry");
+const checkUpdate = document.getElementById("checkUpdate");
+const checkProgress = document.getElementById("checkProgress");
 const checkCompare = document.getElementById("checkCompare");
 const checkHighlight = document.getElementById("checkHighlight");
 const checkFrame = document.getElementById("checkFrame");
@@ -252,14 +258,17 @@ const checkNodes = Object.freeze({
 });
 // The open graph's reading guide: its kind, the model's second parameter, the edited model's
 // answer, and the revision that answer was made at, which seeds its lineup; nothing while no
-// graph is drawn large. An ask moves the evidence's revision before its answer lands, so the
-// answer's revision is its payload's own.
+// graph is drawn large, or while what it draws has no guide. Edit against fit in By threshold
+// mode reads its facet's guide and answer. An ask moves the evidence's revision before its
+// answer lands, so the answer's revision is its payload's own.
 function guideModel() {
   const state = store.getState();
   const view = state.view.activeView;
   if (!isGraphView(view) || checkPanel.hidden) return null;
-  const kind = kindOf(view);
-  const evidence = evidenceAt(state, view);
+  const shown = drawnKey(state, view);
+  const kind = sceneKindOf(shown);
+  if (!hasGuide(kind)) return null;
+  const evidence = evidenceAt(state, shown);
   const payload = checkPayload(evidence);
   const answered = payload?.report === kind && payload.available && payload.models.edited.available;
   return {
@@ -442,7 +451,11 @@ const actions = createEditorActions({
   scheduleVisibleEvidence
 });
 const evidenceTiming = createEvidenceTimingTracker({
-  onComplete: () => renderTimingReadout()
+  onComplete: (panel) => {
+    renderTimingReadout();
+    // A view asked on open says how long its last read took.
+    if (asksOnOpen(panel)) renderCheckPanel();
+  }
 });
 
 // A re-read of the session asked for by another view of it: once for a burst.
@@ -606,7 +619,9 @@ async function openGuide(kind) {
     return;
   }
   if (target !== view) await showView(target);
-  readingGuide.open(kind);
+  // The guide opened is the one the view draws: a mode's own where it has one.
+  const model = guideModel();
+  if (model) readingGuide.open(model.kind);
 }
 const inspector = bindInspector({
   root: inspectorNode,
@@ -1097,7 +1112,7 @@ function scheduleVisibleEvidence(
   if (state.remote.snapshot?.model_revision !== revision) return;
   if (!onlyStale) resetSummarySourceAfterInvalidatingEdit();
   for (const panel of selectVisibleEvidencePanels(state, { summaryCommitted })) {
-    if (isReportName(panel) || isAddedGraphKey(panel)) continue;
+    if (isReportName(panel) || isGraphEvidenceKey(panel)) continue;
     if (onlyStale && !selectEvidenceNeedsRefresh(state, panel)) continue;
     if (panel === "metrics") {
       actions.schedulePanelEvidence(
@@ -1337,7 +1352,8 @@ function formatMilliseconds(value) {
 }
 
 // The one writer of the view on screen, beside a retarget, which takes the view of the graph it
-// moves along (state/graph_choice.js). Leaving the overview closes its choice of graphs.
+// moves along (state/graph_choice.js). Leaving the overview closes its choice of graphs. A view
+// that draws a body asked on open asks it here, as opening it is the analyst's act.
 async function showView(view) {
   const activeView = openableView(view, { assessWindow });
   actions.patchView({ activeView });
@@ -1347,6 +1363,17 @@ async function showView(view) {
     return;
   }
   refreshVisibleReports();
+  askOpenView();
+}
+
+// Ask the body the open graph's large view draws, where it is asked on open (api/contracts.js
+// `ON_OPEN_REPORTS`): opening the view, choosing a mode that draws one, Update and a retarget.
+function askOpenView() {
+  const state = store.getState();
+  const view = state.view.activeView;
+  if (!isGraphView(view)) return;
+  const shown = drawnKey(state, view);
+  if (isOnOpenKey(shown)) void actions.askOnOpen(shown);
 }
 
 function renderAppView(activeView) {
@@ -1460,8 +1487,11 @@ function renderCheckPanel() {
   // The switch reads the check on screen: only it is asked again after an edit or an Undo here.
   const held = isCheckReport(activeView) ? selectOfferedChecks(state).includes(activeView) : selectShownGraphs(state).includes(activeView);
   const shown = held ? [activeView] : [];
-  const evidence = evidenceAt(state, activeView);
-  const compare = compareSwitch({ [activeView]: evidence }, shown, state.view.compareOriginal, state.remote.snapshot);
+  // What the view draws: its own evidence, or in Edit against fit's By threshold mode its facet's.
+  const drawnFrom = drawnKey(state, activeView);
+  const drawnKind = sceneKindOf(drawnFrom);
+  const evidence = evidenceAt(state, drawnFrom);
+  const compare = compareSwitch({ [activeView]: evidenceAt(state, activeView) }, shown, state.view.compareOriginal, state.remote.snapshot);
   // An added graph's inputs are selects in the header. Any graph the choice holds can be removed
   // here, an added one whose input the model lacks too; a default the model does not offer cannot.
   const graph = isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null;
@@ -1479,29 +1509,45 @@ function renderCheckPanel() {
   checkFrame.setAttribute("aria-busy", evidence.status === "updating" ? "true" : "false");
   checkFrame.dataset.freshness = evidence.status;
   const payload = checkPayload(evidence);
-  const drawn = payload?.report === kindOf(activeView) ? payload : null;
+  const drawn = payload?.report === drawnKind ? payload : null;
+  // The header's controls read the graph's own body, which says which modes it has.
+  const own = drawnFrom === activeView ? payload : checkPayload(evidenceAt(state, activeView));
   const mode = state.view.compareView;
   renderMeanControls(checkMeanControls, meanControls(kindOf(activeView), graph?.inputs ?? [], {
-    payload: drawn, view: mode, suggestions: thresholdSuggestions(state), columns: selectSplitColumns(state), editable: canChangeGraphs
+    payload: own?.report === kindOf(activeView) ? own : null, view: mode, suggestions: thresholdSuggestions(state),
+    columns: selectSplitColumns(state), editable: canChangeGraphs
   }));
-  renderCheckNotes(checkNotes, checkNotesMarkup(kindOf(activeView), drawn, mode));
+  renderCheckNotes(checkNotes, checkNotesMarkup(drawnKind, drawn, mode));
   // Home shows a zoomed check whole; a graph that does not zoom has none.
   checkHome.hidden = shown.length === 0 || !ZOOMING_GRAPHS.includes(kindOf(activeView));
-  renderEvidenceFreshness(evidence, {
-    statusNode: checkFreshness,
-    retryButton: checkRetry,
-    loading: "Loading check...",
-    updating: "Updating check...",
-    stale: "Check may be stale.",
-    error: "Check unavailable."
-  });
+  if (drawnKind === "check_threshold_calibration" || drawnKind === "check_compare_threshold") {
+    // A body asked on open is never asked again by itself: its view says when it is computing,
+    // and offers Update once an edit leaves it from before that edit.
+    const status = onOpenStatus(drawnKind, evidence, evidenceTiming.durations()[drawnKind]);
+    checkFreshness.dataset.freshness = evidence.status;
+    checkFreshness.textContent = status.text;
+    checkRetry.hidden = !status.retry;
+    checkUpdate.hidden = !status.update;
+    checkProgress.hidden = !status.busy;
+  } else {
+    checkUpdate.hidden = true;
+    checkProgress.hidden = true;
+    renderEvidenceFreshness(evidence, {
+      statusNode: checkFreshness,
+      retryButton: checkRetry,
+      loading: "Loading check...",
+      updating: "Updating check...",
+      stale: "Check may be stale.",
+      error: "Check unavailable."
+    });
+  }
   readingGuide.sync();
   // Everything around the frame is written before the frame is measured, so the plot is drawn
   // once, at the size they leave it.
-  renderCheckHeading(checkNodes, activeView, drawn, compare.checked);
+  renderCheckHeading(checkNodes, drawnFrom, drawn, compare.checked);
   const { width, height } = checkFrameSize();
   const domain = checkDomain(state, activeView);
-  checkDrawing.draw(activeView, drawn, { compare: compare.checked, highlight, width, height, domain, mode });
+  checkDrawing.draw(drawnFrom, drawn, { compare: compare.checked, highlight, width, height, domain, mode });
   popovers.anchorUpdated();
 }
 
@@ -2954,8 +3000,9 @@ bindGraphInputs(checkInputs, (selected) => {
 // input selects do; the Mode and the level only change what Edit against fit draws, in any window.
 bindMeanControls(checkMeanControls, (event) => {
   if (event.type === "mode" || event.type === "level") {
-    store.update((state) => withCompareView(state, event.type === "level" ? event
-      : event.mode === "quantile" ? { type: "quantile" } : { type: "mean" }));
+    store.update((state) => withCompareView(state, event.type === "level" ? event : { type: event.mode }));
+    // By threshold draws a body asked when chosen; one the page holds for this model sends nothing.
+    askOpenView();
     return;
   }
   const key = store.getState().view.activeView;
@@ -3155,9 +3202,13 @@ if (reportRetry) {
   });
 }
 checkRetry.addEventListener("click", () => {
-  const activeView = store.getState().view.activeView;
-  if (isGraphView(activeView)) void actions.retryEvidence(activeView);
+  const state = store.getState();
+  const activeView = state.view.activeView;
+  if (isGraphView(activeView)) void actions.retryEvidence(drawnKey(state, activeView));
 });
+// Update asks again a body asked on open that an edit left from before it; it changes no
+// graph, so it works in every window.
+checkUpdate.addEventListener("click", askOpenView);
 summarySource.addEventListener("change", refreshSummaryView);
 refitOffset.addEventListener("click", async () => {
   const payload = await runOffsetRefit(summaryNodes(), refreshMetricsView);
@@ -3372,7 +3423,8 @@ store.subscribe(
     // Only Exceedance reliability's view reads Mean reliability's answer, for its suggestions.
     isAddedGraphKey(state.view.activeView) && kindOf(state.view.activeView) === "check_exceedance"
       ? evidenceAt(state, "check_mean") : null,
-    isGraphView(state.view.activeView) ? evidenceAt(state, state.view.activeView) : null
+    isGraphView(state.view.activeView) ? evidenceAt(state, state.view.activeView) : null,
+    isGraphView(state.view.activeView) ? evidenceAt(state, drawnKey(state, state.view.activeView)) : null
   ],
   renderCheckPanel,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
@@ -3432,6 +3484,17 @@ for (const name of REPORT_NAMES) {
     (evidence, previous) => evidenceTiming.observe(name, evidence, previous)
   );
 }
+// Each body asked on open is timed by its kind, so its view can say how long the last read took
+// whichever graph of the kind asked it.
+store.subscribe(
+  (state) => state.request.graphEvidence,
+  (next, previous) => {
+    for (const [key, evidence] of Object.entries(next)) {
+      const kind = sceneKindOf(/** @type {any} */ (key));
+      if (evidence && isOnOpenKey(key)) evidenceTiming.observe(kind, evidence, previous[key] ?? { status: "idle", sequence: 0 });
+    }
+  }
+);
 
 for (const input of summaryLevelDisplayInputs) {
   input.checked = input.value === selectSummaryLevelDisplay(store.getState());

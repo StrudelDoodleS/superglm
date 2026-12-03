@@ -5,21 +5,25 @@
  *
  * Exceedance reliability's header holds its threshold, a number box with "at least" before it and
  * the suggested thresholds in its list; Enter or leaving the box points the graph at the number
- * typed. Edit against fit's holds its Mode (Mean, and Quantile where the body has a quantile
- * mode), the quantile level in Quantile mode, and "Split the gap by" (None, or a column of the
- * rows). The threshold and the split change the graph, so a window that may not change the graphs
+ * typed. Edit against fit's holds its Mode (Mean, Quantile where the body has a quantile
+ * mode, and By threshold where the model has a distribution function, or in its place one line
+ * saying why not), the quantile level in Quantile mode, and "Split the gap by" (None, or a column
+ * of the rows). The threshold and the split change the graph, so a window that may not change the graphs
  * draws them disabled, saying where to change them; the Mode and level only change what is drawn,
  * and work in every window. Nothing here asks Python for anything: the page turns each control
  * into a graph retarget or an Edit against fit view move.
  *
  * Under the chart, Mean reliability and Exceedance reliability give the score's parts; Edit
  * against fit gives the difference under each score, the reason a mode is left out, and the
- * split's table. None of it is ever orange.
+ * split's table, and in By threshold the CRPS difference, the split's CRPS table and each
+ * curve's area. Calibration by threshold gives its totals: MCB against its luck line, DSC, UNC
+ * and the CRPS they make. None of it is ever orange.
  */
 
 import { COMPARE_LEVELS, hasQuantileMode } from "../state/compare_view.js";
 import { thresholdText } from "../state/graph_choice.js";
-import { escapeHTML, fmt, fmtEstimate } from "../format.js";
+import { countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
+import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
 
 /** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
 /** @typedef {import('../api/contracts.js').CheckInput} CheckInput */
@@ -27,19 +31,22 @@ import { escapeHTML, fmt, fmtEstimate } from "../format.js";
 /** @typedef {import('../api/contracts.js').ExceedanceStats} ExceedanceStats */
 /** @typedef {import('../api/contracts.js').CompareStats} CompareStats */
 /** @typedef {import('../api/contracts.js').GapSegment} GapSegment */
+/** @typedef {import('../api/contracts.js').ThresholdCalibrationStats} ThresholdCalibrationStats */
+/** @typedef {import('../api/contracts.js').ThresholdCompareStats} ThresholdCompareStats */
 /** @typedef {import('../state/compare_view.js').CompareView} CompareView */
 /**
  * The header's controls for the graph on screen: none; a threshold, as its canonical text, with
- * its suggestions; or Edit against fit's mode, level and split, with the rows' columns. `editable`
- * says whether this window may change the graph.
+ * its suggestions; or Edit against fit's mode, level and split, with the rows' columns, and By
+ * threshold offered (`threshold`) or, where the model cannot have it, the reason in its place.
+ * `editable` says whether this window may change the graph.
  * @typedef {{kind: 'none'}
  *   | {kind: 'threshold', value: string, suggestions: readonly number[], editable: boolean}
- *   | {kind: 'compare', view: CompareView, quantile: boolean, split: string, columns: readonly CheckInput[],
- *     editable: boolean}} MeanControls
+ *   | {kind: 'compare', view: CompareView, quantile: boolean, threshold: boolean, thresholdReason: string|null,
+ *     split: string, columns: readonly CheckInput[], editable: boolean}} MeanControls
  */
 /**
  * What a control asks for: a threshold as typed, a mode, a level, or a split ("" for none).
- * @typedef {{type: 'threshold', text: string} | {type: 'mode', mode: 'mean'|'quantile'}
+ * @typedef {{type: 'threshold', text: string} | {type: 'mode', mode: 'mean'|'quantile'|'threshold'}
  *   | {type: 'level', level: number} | {type: 'split', column: string}} MeanControlEvent
  */
 
@@ -63,7 +70,11 @@ export function meanControls(kind, args, { payload, view, suggestions, columns, 
   // Until the body is in, the mode it may lack is not offered, unless the view is in it: a body
   // that lands without it sends the view back to the mean (state/compare_view.js).
   const quantile = body === null ? view.state === "quantile" : hasQuantileMode(body);
-  return { kind: "compare", view, quantile, split: args[0] ?? "", columns, editable };
+  // By threshold likewise, and where the body says the model cannot have it, its reason instead.
+  const mode = body?.threshold_mode;
+  const threshold = mode ? mode.available : view.state === "threshold";
+  const thresholdReason = mode && !mode.available ? mode.reason ?? null : null;
+  return { kind: "compare", view, quantile, threshold, thresholdReason, split: args[0] ?? "", columns, editable };
 }
 
 /** @param {boolean} editable the attributes of a control a window may not change */
@@ -95,9 +106,11 @@ export function meanControlsMarkup(model) {
       + '<datalist id="checkThresholdList"></datalist>';
   }
   if (model.kind !== "compare") return "";
-  const modes = [["mean", "Mean"], ...(model.quantile ? [["quantile", "Quantile"]] : [])]
+  const modes = [["mean", "Mean"], ...(model.quantile ? [["quantile", "Quantile"]] : []),
+    ...(model.threshold ? [["threshold", "By threshold"]] : [])]
     .map(([mode, label]) => `<button class="check-mode-button" type="button" data-mode="${mode}"`
       + ` aria-pressed="${model.view.state === mode}">${label}</button>`).join("");
+  const why = model.thresholdReason ? `<span class="check-mode-note">${escapeHTML(model.thresholdReason)}</span>` : "";
   const level = model.quantile && model.view.state === "quantile"
     ? `<label class="check-input">Quantile <select data-level aria-label="Quantile">`
       + COMPARE_LEVELS.map((value) => `<option value="${value}">${levelText(value)}</option>`).join("") + "</select></label>"
@@ -108,7 +121,7 @@ export function meanControlsMarkup(model) {
   const split = `<label class="check-input"${lockNote(model.editable, "Split the gap by")}>Split the gap by `
     + `<select data-split aria-label="Split the gap by"${lock(model.editable)}><option value="">None</option>`
     + listed.map((name) => `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join("") + "</select></label>";
-  return `<span class="check-mode" role="group" aria-label="Mode">${modes}</span>${level}${split}`;
+  return `<span class="check-mode" role="group" aria-label="Mode">${modes}</span>${why}${level}${split}`;
 }
 
 // The markup each node was last written with, so a redraw of the same controls keeps the box
@@ -202,7 +215,7 @@ export function bindMeanControls(node, onEvent) {
   node.addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest("button[data-mode]") : null;
     if (!(button instanceof HTMLElement) || !node.contains(button)) return;
-    const mode = button.dataset.mode === "quantile" ? "quantile" : "mean";
+    const mode = button.dataset.mode === "quantile" || button.dataset.mode === "threshold" ? button.dataset.mode : "mean";
     send({ type: "mode", mode }, `button[data-mode="${mode}"]`);
   });
 }
@@ -315,21 +328,79 @@ export function splitTableMarkup(by) {
     + `<th scope="col">t</th><th scope="col">Weight</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
+/** @param {unknown} v a total, to three significant figures, or a dash */
+const total = (v) => (finite(v) ? (v === 0 ? "0" : fmtSignificant(v, 3)) : "—");
+
+/** Calibration by threshold's line where the model in force is an edit (it reads that model alone). */
+export const READS_THE_EDIT = "Reads the model as edited. Edit against fit's By threshold mode compares it with the fit.";
+
 /**
- * The lines under a plot drawn large, for the mean cards, then the body's own sentences; empty
- * for the other checks, or before the body is in.
+ * Calibration by threshold's lines under the chart: MCB against its luck line with p, DSC, UNC
+ * and the CRPS they make, the identity and the redraws behind the line; with an edit, that it
+ * reads the edit alone; and for counts, the counts left out past the last drawn.
+ * @param {ThresholdCalibrationStats} body @param {boolean} edited whether the model in force is an edit
+ * @returns {string}
+ */
+export function calibrationNotesMarkup(body, edited) {
+  const { scores } = body;
+  const a = scores.totals.a ?? {};
+  /** @type {Array<[string, string]>} */
+  const items = [
+    ["MCB", total(a.mcb_on_thresholds ?? a.mcb)], ["Luck line", total(a.mcb_luck)], ["p", finite(a.mcb_p) ? fmt(a.mcb_p) : "—"],
+    ["DSC", total(a.dsc)], ["UNC", total(a.unc)], [`CRPS ${body.unit_label}`, total(a.crps)],
+  ];
+  const redraws = finite(scores.n_redraws) ? ` · luck line from ${scores.n_redraws} redraws` : "";
+  const tail = countTailNote(thresholdAxis(scores, body, [[scores.mcb_a, scores.luck_a]]), scores);
+  return `<dl class="check-corner">${items.map(([name, value]) => `<div><dt>${escapeHTML(name)}</dt><dd>${escapeHTML(value)}</dd></div>`).join("")}</dl>`
+    + `<p class="check-note">CRPS = MCB − DSC + UNC${redraws}</p>`
+    + (edited ? `<p class="check-note">${READS_THE_EDIT}</p>` : "")
+    + (tail ? `<p class="check-note">${escapeHTML(tail)}</p>` : "");
+}
+
+/**
+ * Edit against fit's lines under the By threshold chart: the CRPS difference these rows show,
+ * which side they prefer by how much ± its SE, and t; each curve's area; the split's CRPS table;
+ * and for counts, the counts left out past the last drawn.
+ * @param {ThresholdCompareStats} body @returns {string}
+ */
+export function thresholdNotesMarkup(body) {
+  const { overall, scores } = body;
+  const d = overall.mean_diff;
+  const text = finite(d) ? fmtEstimate(Math.abs(d), finite(overall.se) ? overall.se : NaN) : null;
+  // The difference is the edit's CRPS minus the fit's: above zero the fit scores better.
+  const prefer = !text ? "—" : d === 0 ? "these data score the edit and the fit alike"
+    : `these data prefer the ${/** @type {number} */ (d) > 0 ? "fit" : "edit"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
+  const t = finite(overall.t) ? ` · t ${Math.abs(overall.t).toFixed(1)}` : "";
+  const [a, b] = [scores.totals.a ?? {}, scores.totals.b ?? {}];
+  const tail = countTailNote(thresholdAxis(scores, body, [[scores.brier_a, scores.brier_b], [scores.difference]]), scores);
+  return `<div class="check-score-line"><span class="check-score-head">CRPS per row</span>`
+    + `<span class="check-score">${escapeHTML(prefer + t)}</span></div>`
+    + `<p class="check-note">Each curve's area is its CRPS: edit ${escapeHTML(total(a.crps))}, fit ${escapeHTML(total(b.crps))}.</p>`
+    + (body.by ? splitTableMarkup(body.by) : "")
+    + (tail ? `<p class="check-note">${escapeHTML(tail)}</p>` : "");
+}
+
+/**
+ * The lines under a plot drawn large, for the mean cards and the threshold views, then the body's
+ * own sentences; empty for the other checks, or before the body is in.
  * @param {string} kind @param {CheckPayload|null} payload @param {CompareView} view @returns {string}
  */
 export function checkNotesMarkup(kind, payload, view) {
   const body = answered(payload);
-  if (!body || !["check_mean", "check_exceedance", "check_compare"].includes(kind)) return "";
+  const kinds = ["check_mean", "check_exceedance", "check_compare", "check_threshold_calibration", "check_compare_threshold"];
+  if (!body || !kinds.includes(kind)) return "";
   // The body's own sentences, which the editor writes, follow what the view draws.
   const notes = (Array.isArray(body.notes) ? body.notes : []).filter((note) => typeof note === "string" && note)
     .map((note) => `<p class="check-note">${escapeHTML(note)}</p>`).join("");
-  if (kind === "check_compare") return compareNotesMarkup(/** @type {CompareStats} */ (/** @type {unknown} */ (body)), view) + notes;
-  const stats = /** @type {MeanStats|ExceedanceStats} */ (/** @type {unknown} */ (body));
-  const count = kind === "check_mean" && /** @type {MeanStats} */ (stats).response?.kind === "count";
-  const items = cornerItems(stats, count).map(([name, value]) => `<div><dt>${escapeHTML(name)}</dt><dd>${escapeHTML(value)}</dd></div>`);
+  const stats = /** @type {unknown} */ (body);
+  if (kind === "check_compare") return compareNotesMarkup(/** @type {CompareStats} */ (stats), view) + notes;
+  if (kind === "check_compare_threshold") return thresholdNotesMarkup(/** @type {ThresholdCompareStats} */ (stats)) + notes;
+  if (kind === "check_threshold_calibration") {
+    return calibrationNotesMarkup(/** @type {ThresholdCalibrationStats} */ (stats), Boolean(payload?.compares_edit)) + notes;
+  }
+  const mean = /** @type {MeanStats|ExceedanceStats} */ (stats);
+  const count = kind === "check_mean" && /** @type {MeanStats} */ (mean).response?.kind === "count";
+  const items = cornerItems(mean, count).map(([name, value]) => `<div><dt>${escapeHTML(name)}</dt><dd>${escapeHTML(value)}</dd></div>`);
   return `<dl class="check-corner">${items.join("")}</dl>${notes}`;
 }
 

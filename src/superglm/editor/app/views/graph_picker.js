@@ -93,6 +93,7 @@ const SKETCHES = Object.freeze({
   check_mean: '<path class="check-band" d="M4 30V24H16V17H28V11H40V5H52V11H44V17H32V23H20V30Z"></path><path class="check-reference" d="M4 30L52 4"></path><path class="check-edited" d="M4 28H14V21H26V15H38V9H52"></path>',
   check_exceedance: '<path class="check-band" d="M4 31V25H18V18H34V10H52V16H38V22H22V31Z"></path><path class="check-reference" d="M4 30L52 4"></path><path class="check-edited" d="M4 29H16V22H32V13H52"></path>',
   check_compare: '<path class="check-band" d="M3 13C15 9 29 7 53 11V25C29 21 15 19 3 23Z"></path><path class="check-reference" d="M3 17H53"></path><path class="check-edited" d="M3 18C15 14 29 12 53 16"></path>',
+  check_threshold_calibration: '<path class="check-reference" d="M3 22C13 21 21 15 29 15S45 21 53 23"></path><path class="check-line" d="M3 30C11 29 17 24 25 19S39 9 45 12S51 26 53 28"></path>',
 });
 
 /** @param {GraphKind} kind */

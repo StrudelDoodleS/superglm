@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as actionsModule from "../../src/superglm/editor/app/state/actions.js";
-import { CHECK_REPORTS } from "../../src/superglm/editor/app/api/contracts.js";
+import { CHECK_REPORTS, facetKey, graphKey } from "../../src/superglm/editor/app/api/contracts.js";
+import { withCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
+import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choice.js";
 import {
   beginEvidence,
   commitRemote,
@@ -17,7 +19,8 @@ import {
 import {
   selectActiveTermName,
   selectCurrentSelection,
-  selectReportNeedsAsk
+  selectReportNeedsAsk,
+  selectVisibleEvidencePanels as selectVisibleEvidencePanelsOf
 } from "../../src/superglm/editor/app/state/selectors.js";
 
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').EditorState} EditorState */
@@ -1519,6 +1522,7 @@ test("action module exposes only the controller factory, paint helper, and exact
 
   assert.deepEqual(Object.keys(actionsModule).sort(), ["createEditorActions", "nextPaint"]);
   assert.deepEqual(Object.keys(actions).sort(), [
+    "askOnOpen",
     "askVisibleReports",
     "dismissRecovery",
     "executeStateMutation",
@@ -3061,4 +3065,126 @@ test("a change refused after a restart says first why the restart happened", asy
   assert.equal(
     store.getState().request.recovery?.message, `${notice} No points selected for term 'x'.`
   );
+});
+
+// The bodies asked on open (api/contracts.js `ON_OPEN_REPORTS`): Calibration by threshold's card,
+// and Edit against fit's By threshold facet.
+const CARD = /** @type {import('../../src/superglm/editor/app/api/contracts.js').AddedGraphKey} */ (graphKey("check_threshold_calibration", []));
+const PAIR = /** @type {import('../../src/superglm/editor/app/api/contracts.js').AddedGraphKey} */ (graphKey("check_compare", []));
+const FACET = facetKey("check_compare_threshold", PAIR);
+
+/**
+ * A page whose model offers every check and both threshold views, with the card and Edit against
+ * fit added, on `view`; its /report replies are held until answered, and `sent` names each
+ * request by its kind.
+ * @param {import('../../src/superglm/editor/app/api/contracts.js').AppView} view
+ */
+function onOpenPage(view) {
+  const reports = heldReportClient(async () => snapshot(0));
+  const timers = manualTimers();
+  /** @type {import('../../src/superglm/editor/app/api/contracts.js').GraphKind[]} */
+  const checks = [...CHECK_REPORTS, "check_threshold_calibration", "check_compare"];
+  const offered = { ...snapshot(0), checks };
+  let state = createInitialEditorState(offered);
+  state = withGraphChoice(state, { type: "add", kind: "check_threshold_calibration", inputs: [] });
+  state = withGraphChoice(state, { type: "add", kind: "check_compare", inputs: [] });
+  const store = createEditorStore(patchViewState(state, { activeView: view }));
+  const actions = createEditorActions({ store, client: reports.client, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+  /** @param {number} i @param {number} revision */
+  const answer = async (i, revision) => {
+    const { body, reply } = reports.held[i];
+    reply.resolve({ report: body.report, model_revision: revision, request_sequence: body.request_sequence, available: true });
+    await settled();
+  };
+  return { ...reports, answer, timers, store, actions };
+}
+
+test("the overview and an open card's generic asks never ask a body asked on open", async () => {
+  const { sent, answer, timers, store, actions } = onOpenPage("assess");
+  actions.askVisibleReports();
+  for (let i = 0; i < 20 && sent.length > i; i += 1) await answer(i, 0);
+  timers.fire();
+  await settled();
+  assert.equal(sent.includes("check_threshold_calibration"), false);
+  assert.ok(sent.includes("check_compare"));
+  // Its own view open, the page's own asks still leave it to the analyst's act.
+  actions.patchView({ activeView: CARD });
+  actions.askVisibleReports();
+  timers.fire();
+  await settled();
+  assert.equal(sent.includes("check_threshold_calibration"), false);
+  assert.equal(store.getState().request.graphEvidence[CARD], undefined);
+});
+
+test("askOnOpen asks once, and nothing while its body is asked or current for this model", async () => {
+  const { sent, answer, store, actions } = onOpenPage(CARD);
+  const first = actions.askOnOpen(CARD);
+  const again = actions.askOnOpen(CARD);
+  await settled();
+  assert.deepEqual(sent, ["check_threshold_calibration"]);
+  await answer(0, 0);
+  assert.equal(await first, true);
+  assert.equal(await again, true);
+  assert.equal(store.getState().request.graphEvidence[CARD]?.status, "current");
+  assert.equal(await actions.askOnOpen(CARD), true);
+  assert.deepEqual(sent, ["check_threshold_calibration"]);
+  // A key not asked on open is never asked through it.
+  assert.equal(await actions.askOnOpen(PAIR), false);
+  assert.deepEqual(sent, ["check_threshold_calibration"]);
+});
+
+test("an edit leaves an open threshold view stale and asks nothing until Update asks it once", async () => {
+  const { sent, answer, timers, store, actions } = onOpenPage(CARD);
+  void actions.askOnOpen(CARD);
+  await settled();
+  await answer(0, 0);
+  store.update((state) => commitRemote(state, snapshot(1)));
+  assert.equal(store.getState().request.graphEvidence[CARD]?.status, "stale");
+  for (let i = 0; i < 3; i += 1) {
+    actions.askVisibleReports({ onlyStale: true });
+    actions.patchView({ inspectorOpen: i % 2 === 0 });
+    timers.fire();
+    await settled();
+  }
+  assert.deepEqual(sent, ["check_threshold_calibration"]);
+  void actions.askOnOpen(CARD);
+  await settled();
+  assert.deepEqual(sent, ["check_threshold_calibration", "check_threshold_calibration"]);
+  await answer(1, 1);
+  assert.equal(store.getState().request.graphEvidence[CARD]?.status, "current");
+});
+
+test("By threshold's facet is shown and asked on open by its parent's arguments; the parent alone by the page", async () => {
+  const { sent, held, answer, store, actions } = onOpenPage(PAIR);
+  assert.deepEqual(selectVisibleEvidencePanelsOf(store.getState()), [PAIR]);
+  store.update((state) => withCompareView(state, { type: "threshold" }));
+  assert.deepEqual(selectVisibleEvidencePanelsOf(store.getState()), [PAIR, FACET]);
+  actions.askVisibleReports();
+  await settled();
+  assert.deepEqual(sent, ["check_compare"]);
+  await answer(0, 0);
+  void actions.askOnOpen(FACET);
+  await settled();
+  assert.deepEqual(sent, ["check_compare", "check_compare_threshold"]);
+  assert.deepEqual(held[1].body.inputs, []);
+  await answer(1, 0);
+  assert.equal(store.getState().request.graphEvidence[FACET]?.status, "current");
+  // Back to the mean and to By threshold again: the page holds it, and nothing is sent.
+  store.update((state) => withCompareView(state, { type: "mean" }));
+  store.update((state) => withCompareView(state, { type: "threshold" }));
+  actions.askVisibleReports();
+  assert.equal(await actions.askOnOpen(FACET), true);
+  assert.deepEqual(sent, ["check_compare", "check_compare_threshold"]);
+});
+
+test("the drain sends a body asked on open and moves on: a check queued after it is asked while it computes", async () => {
+  const { sent, answer, store, actions } = onOpenPage(CARD);
+  void actions.askOnOpen(CARD);
+  actions.scheduleReports(["check_qq"], { immediate: true });
+  await settled();
+  // The threshold request never answers here; the check behind it went at once.
+  assert.deepEqual(sent, ["check_threshold_calibration", "check_qq"]);
+  await answer(1, 0);
+  assert.equal(store.getState().request.evidence.check_qq.status, "current");
+  assert.equal(store.getState().request.graphEvidence[CARD]?.status, "updating");
 });

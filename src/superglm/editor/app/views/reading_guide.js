@@ -17,7 +17,7 @@ import { escapeHTML } from "../format.js";
 import { defineMachine } from "../state/machine.js";
 import { GUIDES, fillParameter } from "./guide_content.js";
 
-/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../api/contracts.js').GraphKind|import('../api/contracts.js').FacetKind} GraphKind a graph's kind, or a facet's a mode draws */
 /** @typedef {import('../api/contracts.js').CheckBody} CheckBody */
 /** @typedef {import('./guide_content.js').Guide} Guide */
 /** @typedef {import('./guide_content.js').Shape} Shape */
@@ -232,7 +232,8 @@ const list = (lines) => `<ul>${lines.map((text) => `<li>${escapeHTML(text)}</li>
  * @param {GraphKind} kind @param {string} param @param {GuideDirection} direction @returns {string}
  */
 export function guideMarkup(kind, param, direction) {
-  const guide = GUIDES[kind];
+  // The page opens a guide only on a kind that has one (`hasGuide`).
+  const guide = /** @type {import('./guide_content.js').Guide} */ (GUIDES[kind]);
   const fill = (/** @type {string} */ text) => escapeHTML(fillParameter(text, param, direction));
   const calm = guide.shapes[0];
   const shapes = guide.shapes.map((shape) => `<div class="guide-shape">${sketchMarkup(guide.plot, shape)}<div>`

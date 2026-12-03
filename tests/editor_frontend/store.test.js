@@ -873,6 +873,7 @@ test("state modules expose only their requested public symbols", () => {
     "waitingListChanged"
   ]);
   assert.deepEqual(Object.keys(selectors).sort(), [
+    "drawnKey",
     "evidenceAt",
     "selectActiveTermName",
     "selectCheckInputs",

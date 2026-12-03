@@ -1,0 +1,427 @@
+// @ts-check
+/**
+ * CRPS by threshold's plots as scenes, drawn as check_plots.js draws the other checks: pure
+ * functions from a body to one path per role, labels and hover targets.
+ *
+ * The CRPS is the Brier score of "the outcome is at most z" integrated over every threshold z
+ * (Gneiting and Ranjan 2011, JBES 29(3); Arnold, Walz, Ziegel and Gneiting 2024, EJS 18(2)), so
+ * each curve is drawn where its area is the quantity it splits. Counts are whole numbers: a bar
+ * per count from 0 to K, each curve a step of width 1. Amounts on [0, ∞) are drawn against a log
+ * axis of the value with each curve times the value, z·f(z), so equal areas still mean equal
+ * parts of the score (∫ f dz = ∫ z f d log z); the threshold at 0 has no place on it and is left
+ * out. A law on the whole line is drawn against the value itself.
+ *
+ * Calibration by threshold draws the model in force's miscalibration (MCB, the CORP split of the
+ * Brier score at each threshold; Dimitriadis, Gneiting and Jordan 2021) and its luck line, the
+ * most MCB a model whose distribution is right reaches by chance for the whole curve at once
+ * (Gneiting and Resin 2023, App. B, at Barnard's rank). With Highlight, the thresholds whose MCB
+ * is above the line are `outside`: a point no redraw rises at has its line on the curves' median,
+ * which the observed curve cannot pass, so above the line is exactly the library's `outside`.
+ *
+ * Edit against fit's By threshold mode draws each model's Brier score above, and below the fit's
+ * minus the edit's with the band for every threshold at once (`band`, sup-t; Montiel Olea and
+ * Plagborg-Møller 2019) and each threshold's own (`band-inner`): above zero these rows prefer the
+ * edit. It is a cost on these rows, never a verdict, so nothing in it is `outside`.
+ */
+
+import { fmt, fmtCount, fmtSignificant } from "../format.js";
+import { niceTicks } from "./fan.js";
+import {
+  bandLabel, bar, clipPolygon, clipPolyline, dot, emptyParts, finish, frame, hline, linear, logTicks, named, plotRect,
+  polyline, radius, tickTexts, vline,
+} from "./scene_kit.js";
+import { PREFERS } from "./mean_plots.js";
+
+/** @typedef {import('../api/contracts.js').CheckBody} CheckBody */
+/** @typedef {import('../api/contracts.js').ThresholdScoresJSON} ThresholdScoresJSON */
+/** @typedef {import('../api/contracts.js').ThresholdCalibrationStats} ThresholdCalibrationStats */
+/** @typedef {import('../api/contracts.js').ThresholdCompareStats} ThresholdCompareStats */
+/** @typedef {import('./scene_kit.js').Box} Box */
+/** @typedef {import('./scene_kit.js').Scene} Scene */
+/** @typedef {import('./scene_kit.js').Mark} Mark */
+/** @typedef {import('./scene_kit.js').Label} Label */
+/** @typedef {import('./scene_kit.js').Rect} Rect */
+/** @typedef {import('./scene_kit.js').Parts} Parts */
+/** @typedef {import('./mean_plots.js').MeanDraw} Draw */
+/**
+ * The thresholds a scene draws and how: `count` bars over whole numbers 0 … `reach`, `log` the
+ * positive values on a log axis with each curve times the value, `linear` the values as they are.
+ * `index` lists the thresholds drawn, in order; `weight(i)` is what a curve is multiplied by.
+ * @typedef {{kind: 'count'|'log'|'linear', index: number[], weight: (i: number) => number,
+ *   at: (i: number) => number, reach: number|null}} ThresholdAxis
+ */
+
+/** @param {unknown} v @returns {v is number} */
+const finite = (v) => typeof v === "number" && Number.isFinite(v);
+
+/** A curve's share of its panel's largest value below which a count past every other is left out. */
+export const COUNT_TAIL_SHARE = 1e-3;
+// A bar's half width, in counts; the paired bars of By threshold each take one half.
+const HALF_BAR = 0.4;
+// The share of a large By threshold scene given to its top panel, and the gap between the panels.
+const TOP_SHARE = 0.48;
+const PANEL_GAP = 40;
+// The per-threshold band's critical value: a two-sided 95% normal interval.
+const POINTWISE_Z = 1.959963984540054;
+
+/**
+ * The largest count the outcomes reach, where the body tells it: past the largest observed count
+ * every event "at most z" holds, so UNC(z), the events' own Brier score, is 0 there and above 0
+ * just below. A body with no UNC may name it (`largest_count`); else null.
+ * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null}} body @returns {number|null}
+ */
+function largestObserved(scores, body) {
+  if (finite(body.largest_count)) return body.largest_count;
+  const unc = scores.unc;
+  if (!unc) return null;
+  let last = -1;
+  for (const [i, v] of unc.entries()) if (finite(v) && v > 0) last = i;
+  const next = scores.z[last + 1];
+  return last >= 0 && finite(next) ? next : null;
+}
+
+/**
+ * The last count drawn: the larger of the largest observed count and the last count at which any
+ * curve of `panels` is at least `COUNT_TAIL_SHARE` of its panel's largest magnitude; past it, no
+ * curve holds that share. Null where no count has a finite value.
+ * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null}} body
+ * @param {ReadonlyArray<ReadonlyArray<ReadonlyArray<number|null>|null|undefined>>} panels each panel's curves
+ * @returns {number|null}
+ */
+export function countReach(scores, body, panels) {
+  let reach = largestObserved(scores, body);
+  for (const curves of panels) {
+    const values = curves.flatMap((curve) => (curve ?? []).map((v, i) => [i, finite(v) ? Math.abs(v) : 0]));
+    const largest = Math.max(0, ...values.map(([, v]) => v));
+    if (!(largest > 0)) continue;
+    for (const [i, v] of values) {
+      const z = scores.z[i];
+      if (v >= COUNT_TAIL_SHARE * largest && finite(z) && (reach === null || z > reach)) reach = z;
+    }
+  }
+  return reach;
+}
+
+/**
+ * How a body's thresholds are drawn (`ThresholdAxis`): counts as bars to their reach; amounts on
+ * a log axis of their positive values when every threshold is at or above 0; else the values.
+ * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null}} body
+ * @param {ReadonlyArray<ReadonlyArray<ReadonlyArray<number|null>|null|undefined>>} panels
+ * @returns {ThresholdAxis}
+ */
+export function thresholdAxis(scores, body, panels) {
+  const z = scores.z;
+  const all = z.flatMap((v, i) => (finite(v) ? [i] : []));
+  const at = (/** @type {number} */ i) => /** @type {number} */ (z[i]);
+  if (scores.lattice) {
+    const reach = countReach(scores, body, panels);
+    return { kind: "count", index: reach === null ? all : all.filter((i) => at(i) <= reach), weight: () => 1, at, reach };
+  }
+  if (all.every((i) => at(i) >= 0)) return { kind: "log", index: all.filter((i) => at(i) > 0), weight: at, at, reach: null };
+  return { kind: "linear", index: all, weight: () => 1, at, reach: null };
+}
+
+/**
+ * The counts a body leaves out past its reach, as one sentence; null where it draws every count.
+ * @param {ThresholdAxis} axis @param {ThresholdScoresJSON} scores @returns {string|null}
+ */
+export function countTailNote(axis, scores) {
+  if (axis.kind !== "count" || axis.reach === null) return null;
+  const last = scores.z.reduce((/** @type {number} */ most, v) => (finite(v) ? Math.max(most, v) : most), -Infinity);
+  return last > axis.reach ? `Counts above ${fmtCount(axis.reach)} are left out: every curve there is under 0.1% of its largest.` : null;
+}
+
+/** @param {number} v a small score, to two significant figures */
+const small = (v) => (v === 0 ? "0" : fmtSignificant(v, 2));
+
+/** @param {ThresholdAxis} axis @param {number} i @returns {string} a threshold as its readout opens */
+const atMost = (axis, i) => {
+  const z = axis.at(i);
+  if (axis.kind === "count") return `At most ${fmtCount(z)} ${z === 1 ? "event" : "events"}`;
+  return `At most ${axis.kind === "log" ? fmtCount(z) : fmt(z)}`;
+};
+
+/**
+ * The x scale of `axis` across `rect`: whole counts with half a bar of room at each end, the log
+ * of positive values, or the values.
+ * @param {ThresholdAxis} axis @param {Rect} rect
+ * @returns {{sx: (v: number) => number, domain: [number, number], xOf: (i: number) => number}}
+ */
+function xScale(axis, rect) {
+  const values = axis.index.map(axis.at);
+  const tf = axis.kind === "log" ? Math.log10 : (/** @type {number} */ v) => v;
+  const lo = values.length ? tf(Math.min(...values)) : 0;
+  const hi = values.length ? tf(Math.max(...values)) : 1;
+  const pad = axis.kind === "count" ? 0.5 : 0;
+  /** @type {[number, number]} */
+  const domain = hi > lo || pad > 0 ? [lo - pad, hi + pad] : [lo - 0.5, hi + 0.5];
+  const sx = linear(domain[0], domain[1], rect.left, rect.right);
+  return { sx, domain, xOf: (i) => sx(tf(axis.at(i))) };
+}
+
+/**
+ * The x axis's ticks and texts: whole counts, a log axis's decades or round values, or round
+ * values.
+ * @param {ThresholdAxis} axis @param {[number, number]} domain @param {(v: number) => number} sx
+ * @returns {Array<[number, string]>}
+ */
+function xTicks(axis, domain, sx) {
+  if (axis.kind === "log") {
+    const ticks = logTicks(domain[0], domain[1]);
+    const texts = tickTexts(ticks.map((t) => 10 ** t), fmtCount);
+    return ticks.map((t, k) => [sx(t), texts[k]]);
+  }
+  const ticks = niceTicks(domain[0], domain[1], 6).filter((t) => t >= domain[0] && t <= domain[1]
+    && (axis.kind !== "count" || Number.isInteger(t)));
+  const texts = tickTexts(ticks, axis.kind === "count" ? fmtCount : fmt);
+  return ticks.map((t, k) => [sx(t), texts[k]]);
+}
+
+/**
+ * The y axis's ticks and texts on a panel.
+ * @param {[number, number]} range @param {(v: number) => number} sy @returns {Array<[number, string]>}
+ */
+function yTicks(range, sy) {
+  const values = niceTicks(range[0], range[1], 4);
+  const texts = tickTexts(values, small);
+  return values.map((v, k) => [sy(v), texts[k]]);
+}
+
+/**
+ * A value range from 0 to the largest of `values`, with room above; a range of 0 to 1 where
+ * nothing is above 0.
+ * @param {number[]} values @returns {[number, number]}
+ */
+function fromZero(values) {
+  const most = Math.max(0, ...values.filter(finite));
+  return [0, most > 0 ? most * 1.04 : 1];
+}
+
+/**
+ * A curve's polyline over `index`, broken where its value is null, clipped to `rect`.
+ * @param {number[]} index @param {(i: number) => number} xOf @param {(i: number) => number|null} value
+ * @param {(v: number) => number} sy @param {Rect} rect @returns {string}
+ */
+function curvePath(index, xOf, value, sy, rect) {
+  /** @type {string[]} */
+  const out = [];
+  /** @type {Array<[number, number]>} */
+  let run = [];
+  const flush = () => {
+    const d = run.length > 1 ? clipPolyline(run, rect) : "";
+    if (d) out.push(d);
+    run = [];
+  };
+  for (const i of index) {
+    const v = value(i);
+    if (v === null) flush();
+    else run.push([xOf(i), sy(v)]);
+  }
+  flush();
+  return out.join(" ");
+}
+
+/** @param {ReadonlyArray<number|null>|null|undefined} values @param {(i: number) => number} weight */
+const weighted = (values, weight) => (/** @type {number} */ i) => {
+  const v = values?.[i];
+  return finite(v) ? v * weight(i) : null;
+};
+
+/** The x titles of each way of drawing the thresholds. */
+const X_TITLES = Object.freeze({ count: "Events", log: "Value (log scale)", linear: "Value" });
+
+/**
+ * Calibration by threshold: the model in force's MCB at each threshold (`line`, or `edited` bars
+ * for counts) and its luck line (`reference`, a tick per bar for counts); with Highlight, the
+ * thresholds whose MCB is above the luck line in `outside`, and only those. A thumbnail draws the
+ * same without labels.
+ * @param {CheckBody} editedBody @param {CheckBody|null} _original @param {Box} box @param {Draw} draw
+ * @returns {Scene}
+ */
+export function thresholdCalibrationScene(editedBody, _original, box, { highlight }) {
+  const body = /** @type {ThresholdCalibrationStats} */ (/** @type {unknown} */ (editedBody));
+  const { scores } = body;
+  const axis = thresholdAxis(scores, body, [[scores.mcb_a, scores.luck_a]]);
+  const rect = plotRect(box);
+  const { sx, domain, xOf } = xScale(axis, rect);
+  const mcb = weighted(scores.mcb_a, axis.weight);
+  const luck = weighted(scores.luck_a, axis.weight);
+  const yRange = fromZero(axis.index.flatMap((i) => [mcb(i), luck(i)]).filter(finite));
+  const sy = linear(yRange[0], yRange[1], rect.bottom, rect.top);
+  const parts = emptyParts();
+  /** @type {Label[]} */
+  const labels = [];
+  /** @type {Mark[]} */
+  const marks = [];
+  const above = (/** @type {number} */ i) => {
+    const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
+    return finite(m) && finite(l) && m > l;
+  };
+  if (axis.kind === "count") {
+    const half = Math.max(0.5, (sx(1) - sx(0)) * HALF_BAR);
+    for (const i of axis.index) {
+      const [m, l, x] = [mcb(i), luck(i), xOf(i)];
+      if (m !== null) parts[highlight && above(i) ? "outside" : "edited"].push(bar(x - half, x + half, sy(0), sy(m)));
+      if (l !== null) parts.reference.push(hline(x - half, x + half, sy(l)));
+    }
+  } else {
+    const line = curvePath(axis.index, xOf, mcb, sy, rect);
+    if (line) parts.line.push(line);
+    const reference = curvePath(axis.index, xOf, luck, sy, rect);
+    if (reference) parts.reference.push(reference);
+    if (highlight) {
+      for (const i of axis.index) {
+        const m = mcb(i);
+        if (m !== null && above(i)) parts.outside.push(dot(xOf(i), sy(m), radius(box)));
+      }
+    }
+  }
+  for (const i of axis.index) {
+    const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
+    const y = mcb(i);
+    if (!finite(m) || y === null) continue;
+    const reading = finite(l) ? ` · luck ${small(l)} · ${m > l ? "above" : "below"} the luck line` : "";
+    marks.push({ x: xOf(i), y: sy(y), text: `${atMost(axis, i)} · MCB ${small(m)}${reading}` });
+  }
+  if (!box.thumb) {
+    frame(parts, labels, rect, xTicks(axis, domain, sx), yTicks(yRange, sy), {
+      x: X_TITLES[axis.kind], y: axis.kind === "log" ? "Miscalibration × value" : "Miscalibration (MCB)", xGrid: axis.kind !== "count",
+    });
+  }
+  return { ...finish(box, parts, labels, marks, null), columns: true };
+}
+
+/**
+ * Edit against fit, By threshold: above, the edit's (`line`) and the fit's (`original`) Brier
+ * score at each threshold, paired bars for counts (`edited` and `original-interval`); below, the
+ * fit's minus the edit's with the band for every threshold at once (`band`) and each threshold's
+ * own (`band-inner`), bars with their bands for counts, the zero line and the side each prefers.
+ * A thumbnail draws the difference panel alone. Nothing is ever `outside`.
+ * @param {CheckBody} editedBody @param {CheckBody|null} _original @param {Box} box @param {Draw} draw
+ * @returns {Scene}
+ */
+export function thresholdGainScene(editedBody, _original, box, { label: placed }) {
+  const body = /** @type {ThresholdCompareStats} */ (/** @type {unknown} */ (editedBody));
+  const { scores } = body;
+  const axis = thresholdAxis(scores, body, [[scores.brier_a, scores.brier_b], [scores.difference]]);
+  const thumb = Boolean(box.thumb);
+  const rect = plotRect(box);
+  const topH = thumb ? 0 : (rect.bottom - rect.top - PANEL_GAP) * TOP_SHARE;
+  const top = { ...rect, bottom: rect.top + topH };
+  const bottom = thumb ? rect : { ...rect, top: top.bottom + PANEL_GAP };
+  const { sx, domain, xOf } = xScale(axis, rect);
+  const parts = emptyParts();
+  /** @type {Label[]} */
+  const labels = [];
+  /** @type {Mark[]} */
+  const marks = [];
+  // The difference drawn: the fit's minus the edit's, so above zero the edit scores less.
+  const diff = (/** @type {number} */ i) => {
+    const d = scores.difference?.[i];
+    return finite(d) ? -d * axis.weight(i) : null;
+  };
+  const se = (/** @type {number} */ i) => {
+    const s = scores.difference_se?.[i];
+    return finite(s) ? s * axis.weight(i) : null;
+  };
+  const supT = finite(scores.sup_t) ? scores.sup_t : null;
+  const reach = supT ?? POINTWISE_Z;
+  const spread = axis.index.flatMap((i) => {
+    const [d, s] = [diff(i), se(i)];
+    return d === null ? [] : s === null ? [d] : [d - reach * s, d + reach * s];
+  });
+  const lo = Math.min(0, ...spread);
+  const hi = Math.max(0, ...spread);
+  const room = (hi - lo) * 0.04 || 1;
+  /** @type {[number, number]} */
+  const yDiff = [lo - room, hi + room];
+  const sd = linear(yDiff[0], yDiff[1], bottom.bottom, bottom.top);
+  const count = axis.kind === "count";
+  const half = Math.max(0.5, (sx(1) - sx(0)) * HALF_BAR);
+  /** @param {number} z @returns {{upper: Array<[number, number]>, lower: Array<[number, number]>}} */
+  const edges = (z) => {
+    /** @type {{upper: Array<[number, number]>, lower: Array<[number, number]>}} */
+    const out = { upper: [], lower: [] };
+    for (const i of axis.index) {
+      const [d, s] = [diff(i), se(i)];
+      if (d === null || s === null) continue;
+      out.upper.push([xOf(i), sd(d + z * s)]);
+      out.lower.push([xOf(i), sd(d - z * s)]);
+    }
+    return out;
+  };
+  const whole = supT === null ? null : edges(supT);
+  if (count) {
+    for (const i of axis.index) {
+      const [d, s, x] = [diff(i), se(i), xOf(i)];
+      if (d === null) continue;
+      if (s !== null && supT !== null) parts.band.push(bar(x - half, x + half, sd(d - supT * s), sd(d + supT * s)));
+      if (s !== null) parts["band-inner"].push(bar(x - half / 2, x + half / 2, sd(d - POINTWISE_Z * s), sd(d + POINTWISE_Z * s)));
+      parts.edited.push(bar(x - half / 4, x + half / 4, sd(0), sd(d)));
+    }
+  } else {
+    for (const [role, band] of /** @type {const} */ ([["band", whole], ["band-inner", edges(POINTWISE_Z)]])) {
+      if (!band || band.upper.length < 2) continue;
+      const polygon = clipPolygon([...band.upper, ...[...band.lower].reverse()], bottom);
+      if (polygon.length > 0) parts[role].push(`${polyline(polygon)} Z`);
+    }
+    const line = curvePath(axis.index, xOf, diff, sd, bottom);
+    if (line) parts.line.push(line);
+  }
+  parts.reference.push(hline(bottom.left, bottom.right, sd(0)));
+  for (const i of axis.index) {
+    const d = diff(i);
+    if (d === null) continue;
+    const s = scores.difference_se?.[i];
+    const raw = -(/** @type {number} */ (scores.difference?.[i]));
+    marks.push({
+      x: xOf(i), y: sd(d),
+      text: `${atMost(axis, i)} · fit minus edit ${signed(raw)}${finite(s) ? ` ± ${small(s)}` : ""} · `
+        + `${d > 0 ? PREFERS.edit : d < 0 ? PREFERS.fit : "no difference"}`,
+    });
+  }
+  if (!thumb) {
+    const a = weighted(scores.brier_a, axis.weight);
+    const b = weighted(scores.brier_b, axis.weight);
+    const yTop = fromZero(axis.index.flatMap((i) => [a(i), b(i)]).filter(finite));
+    const st = linear(yTop[0], yTop[1], top.bottom, top.top);
+    if (count) {
+      for (const i of axis.index) {
+        const [va, vb, x] = [a(i), b(i), xOf(i)];
+        if (va !== null) parts.edited.push(bar(x - half, x, st(0), st(va)));
+        if (vb !== null) parts["original-interval"].push(bar(x, x + half, st(0), st(vb)));
+      }
+    } else {
+      const [da, db] = [curvePath(axis.index, xOf, a, st, top), curvePath(axis.index, xOf, b, st, top)];
+      if (da) parts.line.push(da);
+      if (db) parts.original.push(db);
+    }
+    for (const [values, model] of /** @type {const} */ ([[scores.brier_a, "edited"], [scores.brier_b, "fitted"]])) {
+      for (const i of axis.index) {
+        const v = values?.[i];
+        const y = weighted(values, axis.weight)(i);
+        if (finite(v) && y !== null) marks.push({ x: xOf(i), y: st(y), text: named(true, model, `${atMost(axis, i)} · Brier score ${small(v)}`) });
+      }
+    }
+    for (const [x, text] of xTicks(axis, domain, sx)) {
+      if (!count) parts.grid.push(vline(x, top.top, top.bottom), vline(x, bottom.top, bottom.bottom));
+      labels.push({ x, y: bottom.bottom + 16, text, anchor: "middle" });
+    }
+    for (const [panel, scale, range] of /** @type {const} */ ([[top, st, yTop], [bottom, sd, yDiff]])) {
+      for (const [y, text] of yTicks(range, scale)) {
+        parts.grid.push(hline(panel.left, panel.right, y));
+        labels.push({ x: panel.left - 6, y: y + 4, text, anchor: "end" });
+      }
+    }
+    labels.push({ x: (rect.left + rect.right) / 2, y: bottom.bottom + 36, text: X_TITLES[axis.kind], anchor: "middle", axis: true });
+    labels.push({ x: 8, y: top.top - 14, text: axis.kind === "log" ? "Brier score × value" : "Brier score", anchor: "start", axis: true });
+    labels.push({ x: 8, y: bottom.top - 14, text: "Fit minus edit", anchor: "start", axis: true });
+    labels.push({ x: bottom.left + 6, y: bottom.top + 14, text: PREFERS.edit, anchor: "start" });
+    labels.push({ x: bottom.left + 6, y: bottom.bottom - 6, text: PREFERS.fit, anchor: "start" });
+  }
+  const label = thumb || !placed || !whole || count ? null : bandLabel(bottom, whole.upper, whole.lower, marks);
+  return finish(box, parts, labels, marks, null, label);
+}
+
+/** @param {number} v a difference, signed: "+0.003", "−0.002" */
+const signed = (v) => (v > 0 ? `+${small(v)}` : v < 0 ? `−${small(-v)}` : "0");

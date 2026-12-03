@@ -20,7 +20,7 @@
 
 import {
   CHECK_REPORTS, GRAPH_ARGUMENTS, canonicalThreshold, graphKey, isAddedCheck, isAddedGraphKey, isCheckReport,
-  parseGraphKey, readsArguments
+  parseFacetKey, parseGraphKey, readsArguments
 } from "../api/contracts.js";
 import { defineMachine } from "./machine.js";
 
@@ -146,6 +146,17 @@ export const GRAPH_CATALOGUE = Object.freeze([
     line: "How often each predicted quantile is exceeded",
     hint: "How often each predicted quantile is exceeded against how often it should be, with a 95% band that holds for every quantile at once.",
     icon: "M4 20h16M4 20V4M7 17l3-4 3 1 3-5 2-3",
+    axes: Object.freeze([]),
+  }),
+  Object.freeze({
+    kind: /** @type {GraphKind} */ ("check_threshold_calibration"),
+    label: "Calibration by threshold",
+    group: /** @type {GraphGroup} */ ("calibration"),
+    arity: /** @type {0} */ (0),
+    byDefault: false,
+    line: "How far the predicted chance of each value is off, against luck",
+    hint: "The miscalibration of the predicted chance of a value at most each threshold, against a luck line that holds for the whole curve at once. It is computed when you open it.",
+    icon: "M3 20h18M4 17c3-1 4-8 7-8s3 5 5 5 3-3 4-4M4 13h16",
     axes: Object.freeze([]),
   }),
   Object.freeze({
@@ -445,10 +456,12 @@ export function shownGraphs(choice, offered, inputs) {
 
 /**
  * Whether the choice holds the graph `key`, shown or not: a default it does not hide, or a graph
- * it has added, whatever inputs the model has now.
- * @param {GraphChoice} choice @param {GraphKey} key
+ * it has added, whatever inputs the model has now. A facet is held exactly while its parent is.
+ * @param {GraphChoice} choice @param {GraphKey|import('../api/contracts.js').FacetKey} key
  */
 export function holdsGraph(choice, key) {
+  const facet = parseFacetKey(key);
+  if (facet !== null) return holdsGraph(choice, facet.parent);
   return isCheckReport(key) ? !choice.hidden.includes(key) : choice.added.some((graph) => keyOf(graph) === key);
 }
 
@@ -545,15 +558,15 @@ export function saveGraphChoice(choice, storage) {
 }
 
 /**
- * The evidence of the added graphs `choice` holds: a graph removed, or pointed at other inputs,
- * leaves its evidence behind once no request for it is out. While one is, its evidence stays
- * until the request ends (state/store.js), so pointing the graph back takes that answer.
+ * The evidence of the added graphs `choice` holds, and of their facets: a graph removed, or
+ * pointed at other inputs, leaves its evidence and its facets' behind once no request for it is
+ * out. While one is, its evidence stays until the request ends (state/store.js), so pointing the
+ * graph back takes that answer.
  * @param {EditorState['request']['graphEvidence']} evidence @param {GraphChoice} choice
  */
 function keptEvidence(evidence, choice) {
-  /** @type {Set<string>} */
-  const keys = new Set(choice.added.map(keyOf));
-  const kept = Object.entries(evidence).filter(([key, held]) => keys.has(key) || held?.status === "updating");
+  const kept = Object.entries(evidence).filter(([key, held]) => holdsGraph(choice, /** @type {GraphKey} */ (key))
+    || held?.status === "updating");
   return kept.length === Object.keys(evidence).length ? evidence : Object.fromEntries(kept);
 }
 
