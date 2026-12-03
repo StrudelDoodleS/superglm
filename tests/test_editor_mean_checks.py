@@ -33,6 +33,7 @@ from superglm import (
     s,
 )
 from superglm.distributional.checks.calibration import reliability_curve
+from superglm.distributional.posterior import posterior_draws, posterior_parameters
 from superglm.editor import EditorSession, checks, mean_checks
 from superglm.editor import widget as widget_module
 from superglm.editor.apply import model_for_split_scoring
@@ -157,6 +158,33 @@ def test_mean_body_equals_library_on_fitted_rows(calm):
     json.dumps(body, allow_nan=False)
 
 
+def test_held_out_band_draws_its_outcomes_apart_from_the_posterior(calm):
+    """The held-out band by hand: 99 coefficient sets from the fit's posterior at fixed
+    smoothing and ``MEAN_SEED``, each pushed to the rows, and each row's outcome drawn from its
+    Gamma law there by a generator of ``MEAN_OUTCOME_SEED``, a stream apart from the one the
+    coefficients read. The card's band is the library's band of those replicates. Mutation
+    check: outcomes drawn from ``MEAN_SEED``, the coefficients' own stream, move the band."""
+    rows = calm.validation
+    fit = calm.lss._require_fitted()
+    draws = posterior_draws(fit, 99, covariance="fixed", seed=mean_checks.MEAN_SEED)
+    blocks = posterior_parameters(fit, rows.X, draws, name_levels=False)
+    theta = np.concatenate([block for _, block in blocks], axis=1)
+    rng = np.random.default_rng(mean_checks.MEAN_OUTCOME_SEED)
+    replicates = []
+    for mean, cv in theta.transpose(0, 2, 1):
+        shape = 1.0 / (cv * cv)
+        replicates.append(rng.gamma(shape, mean / shape))
+    library = sg.mean_reliability(
+        calm.lss, rows.X, rows.y, replicates=replicates, band_source="holdout_predictive"
+    ).to_json()["blocks"]
+    body = mean_body(calm.lss, None, rows)
+    assert body["level_source"] == "simulated"
+    mine = body["reliability"]["blocks"]
+    for key in ("lower", "upper"):
+        np.testing.assert_allclose(mine[key], library[key], rtol=1e-12, atol=0)
+    assert mine["flagged"] == library["flagged"]
+
+
 def _known_truth_book(seed: int, n_fit: int = 400, n_held: int = 4000):
     """A GammaLS whose log Mean is linear in ``x`` (in the spline's null space), fitted on
     ``n_fit`` rows and read on ``n_held`` more from the same law."""
@@ -177,16 +205,17 @@ def _known_truth_book(seed: int, n_fit: int = 400, n_held: int = 4000):
 @pytest.mark.slow
 def test_mean_band_flags_about_one_calibrated_book_in_twenty():
     """200 correct GammaLS fits on 400 rows, each read on 4,000 held-out rows: the holdout
-    predictive band flags between 2% and 12% of them. Measured: 6.5% here, 9.2% over 1,000 other
-    books (7.8% at 199 replicates), above the nominal 5% (see the stage report). Mutation check:
-    the model law's band on the held-out rows ignores the fit's noise and flags 69%."""
+    predictive band flags between 2% and 9% of them, near its rank test's 5%. Measured: 6.5%
+    here and 5.9% over 5,000 other books; 9.2% when the band's quantiles were read from the
+    replicates alone. Mutation check: the model law's band on the held-out rows ignores the
+    fit's noise and flags 63%."""
     flags = 0
     for seed in range(200):
         lss, held = _known_truth_book(20261203 + seed)
         body = mean_body(lss, None, held)
         assert body["level_source"] == "simulated"
         flags += body["flagged"]
-    assert 0.02 <= flags / 200 <= 0.12
+    assert 0.02 <= flags / 200 <= 0.09
 
 
 def test_an_edit_that_scales_the_mean_scales_its_band(calm):
@@ -305,16 +334,16 @@ def test_exceedance_numbers_equal_reliability_curve():
 @pytest.mark.slow
 def test_exceedance_band_flags_about_one_calibrated_book_in_twenty():
     """200 correct GammaLS fits on 400 rows, read on 4,000 held-out rows at the event "at least
-    4": the band for the whole staircase flags between 2% and 12% of them. Measured: 9.5% here,
-    8.1% over 1,000 other books (6.4% at 199 replicates), above the nominal 5% (see the stage
-    report). Mutation check: a pointwise band flags 58%."""
+    4": the band for the whole staircase flags between 2% and 9% of them, near its rank test's
+    5%. Measured: 7.0% here and 5.8% over 5,000 other books; 9.5% here when the band's quantiles
+    were read from the replicates alone. Mutation check: a pointwise band flags 54%."""
     flags = 0
     for seed in range(200):
         lss, held = _known_truth_book(20261203 + seed)
         body = exceedance_body(lss, None, held, 4.0)
         assert body["level_source"] == "simulated"
         flags += body["flagged"]
-    assert 0.02 <= flags / 200 <= 0.12
+    assert 0.02 <= flags / 200 <= 0.09
 
 
 def _nb_at_least(count: int, mean: float, size: float) -> float:

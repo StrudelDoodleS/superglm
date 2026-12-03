@@ -83,6 +83,10 @@ from superglm.model.base import NoPredictedMeanError
 #: The mean cards' replicates and seed: the other checks'.
 MEAN_DRAWS = CHECK_DRAWS
 MEAN_SEED = CHECK_SEED
+#: The seed of a held-out band's outcome draws: a child stream of ``MEAN_SEED``, whose own
+#: stream the posterior's coefficient draws read; one stream never serves both, as in
+#: ``posterior_predictive`` and the other checks' replicates.
+MEAN_OUTCOME_SEED = int(np.random.SeedSequence(MEAN_SEED, spawn_key=(9,)).generate_state(1)[0])
 #: Steps a staircase sends at most; one with more is a sentence, never a payload.
 MEAN_MAX_STEPS = 2000
 #: Bins of the weight strip under a staircase.
@@ -247,7 +251,8 @@ class ReplicateSource:
 
     ``kind`` is ``"model_law"`` (every replicate at the model's own parameters) or
     ``"holdout_predictive"`` (replicate ``b`` at the fit's posterior draw ``b``, shifted by the
-    model's edit). ``count`` replicates are drawn with ``seed``. ``note`` is the page's sentence
+    model's edit). ``count`` replicates' outcomes are drawn with ``seed``: ``MEAN_SEED`` at the
+    model law, ``MEAN_OUTCOME_SEED`` beside the posterior's draws. ``note`` is the page's sentence
     when a held-out split keeps the model law. :meth:`theta` gives replicate ``b``'s parameters
     on the retained rows.
     """
@@ -358,7 +363,7 @@ def _source(scored: Any, fit: Any, dataset: EvaluationDataset, split: _Split) ->
         if not np.all(np.isfinite(shift)):
             return _known(split, _UNSIMULATED_ROWS)
     blocks = _DrawBlocks(fit, split.rows, draws, shift)
-    return ReplicateSource("holdout_predictive", draws.n_draws, MEAN_SEED, None, blocks)
+    return ReplicateSource("holdout_predictive", draws.n_draws, MEAN_OUTCOME_SEED, None, blocks)
 
 
 def replicate_source(model: Any, fit: Any, dataset: EvaluationDataset) -> ReplicateSource:
@@ -881,6 +886,7 @@ __all__ = [
     "COMPARE_QUANTILES",
     "MEAN_DRAWS",
     "MEAN_MAX_STEPS",
+    "MEAN_OUTCOME_SEED",
     "MEAN_REPORTS",
     "MEAN_SEED",
     "MEAN_STRIP_BINS",
