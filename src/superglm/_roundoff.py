@@ -46,9 +46,10 @@ def newton_step_within_noise(directional: float, armijo_constant: float, error: 
     """Whether two evaluations, each within ``error``, cannot confirm a full Newton step.
 
     Near a maximum the full step ``p`` raises the objective by about ``g'p / 2``, so it passes
-    Armijo's test ``f(b + p) >= f(b) + c1 g'p`` by ``(1/2 - c1) g'p`` (Nocedal and Wright 2006,
-    3.1). Two evaluations each within ``error`` of exact can reverse any margin up to
-    ``2 error`` (Moré and Wild 2011, sec. 9): such a step is judged by its score, not by them.
+    or fails Armijo's test ``f(b + p) >= f(b) + c1 g'p`` by ``|1/2 - c1| g'p`` (Nocedal and
+    Wright 2006, 3.1). Two evaluations each within ``error`` of exact can reverse any verdict
+    whose margin is at most ``2 error`` (Moré and Wild 2011, sec. 9): such a step is judged by
+    its score, not by them.
     """
-    margin = (0.5 - armijo_constant) * directional
-    return bool(0.0 < margin <= 2.0 * error)
+    margin = abs(0.5 - armijo_constant) * directional
+    return bool(directional > 0.0 and margin <= 2.0 * error)

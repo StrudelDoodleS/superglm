@@ -1121,11 +1121,10 @@ def test_resolution_limited_decrement_encloses_subnormal_dot_underflow() -> None
     diagonal = np.full(32, 0.25, dtype=np.float64)
     diagonal[:2] = 0.75
 
-    # Exactly, the dot is 9*tiny and the Armijo margin about 4.5*tiny, above
-    # twice an evaluation error of 2*tiny; computed, the dot underflows to 2*tiny.
+    # Exactly, the dot is 9*tiny and the Armijo margin about 4.5*tiny, above twice an
+    # evaluation error of 2*tiny; computed, the dot may underflow anywhere below that.
     np.testing.assert_array_equal(diagonal * correction, score)
     assert np.all(diagonal > 0.0)
-    assert np.dot(score, correction) == 2.0 * tiny
     assert not _newton_step_is_within_evaluation_error(score, correction, 2.0 * tiny, 1.0e-4)
     assert (
         solver_module._newton_step_is_within_evaluation_error
@@ -1138,10 +1137,19 @@ def test_noise_stop_compares_the_armijo_margin_with_two_evaluation_errors() -> N
 
     With ``c1 = 1/8`` the full step's margin is ``3 g'p / 8``: two evaluations within 1 each
     cannot judge it up to ``g'p = 16 / 3``. The gain mutant stops at 4, the one-error at 8/3.
+    With ``c1 = 5/8`` the full step fails Armijo by ``g'p / 8``, reversible up to ``g'p = 16``.
     """
-    for directional, within in ((5.0, True), (6.0, False), (0.0, False), (-1.0, False)):
+    cases = (
+        (5.0, 0.125, True),
+        (6.0, 0.125, False),
+        (15.0, 0.625, True),
+        (17.0, 0.625, False),
+        (0.0, 0.125, False),
+        (-1.0, 0.625, False),
+    )
+    for directional, armijo_constant, within in cases:
         verdict = _newton_step_is_within_evaluation_error(
-            np.array([directional]), np.array([1.0]), 1.0, 0.125
+            np.array([directional]), np.array([1.0]), 1.0, armijo_constant
         )
         assert verdict is within
 

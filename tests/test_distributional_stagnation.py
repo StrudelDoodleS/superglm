@@ -149,7 +149,7 @@ def test_unshifted_resolution_limited_identical_step_keeps_certificate(
     assert result.score_relative > result.config.tolerance
 
 
-def _one_ulp_noise_problem(monkeypatch: pytest.MonkeyPatch):
+def _one_ulp_noise_problem(monkeypatch: pytest.MonkeyPatch, armijo_constant: float | None = None):
     """A correctable score whose every trial objective reads one ulp worse."""
     family, _, layout, face, _, _, config, penalty = _no_op_problem()
     response = np.array([-1.0, 0.0, 1.0])
@@ -178,18 +178,24 @@ def _one_ulp_noise_problem(monkeypatch: pytest.MonkeyPatch):
             plan,
             penalty,
             initial=initial,
-            config=replace(config, tolerance=1e-12, max_iterations=8),
+            config=replace(
+                config,
+                tolerance=1e-12,
+                max_iterations=8,
+                armijo_constant=armijo_constant or config.armijo_constant,
+            ),
             coefficient_face=face,
         )
 
     return fit, initial
 
 
+@pytest.mark.parametrize("armijo_constant", [None, 0.5, 0.75])
 def test_a_correction_the_objective_cannot_see_is_judged_on_the_score(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, armijo_constant: float | None
 ) -> None:
     """Kills letting objective round-off refuse a Newton correction that fixes the score."""
-    fit, initial = _one_ulp_noise_problem(monkeypatch)
+    fit, initial = _one_ulp_noise_problem(monkeypatch, armijo_constant)
     result = fit()
 
     assert result.converged is True
