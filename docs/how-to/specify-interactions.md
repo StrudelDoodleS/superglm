@@ -268,6 +268,16 @@ and `relativities()` report on the same footing: each level's curve is its
 deviation from the population curve, and the global curve is the population
 curve.
 
+The population curve's level can trade against the intercept in the same way:
+the fit predicts the same values whichever way that constant is split. When it
+can, `summary()` gives the intercept no standard error, and the global curve's
+native report (`term_inference()`, `relativities(with_se=True)` and
+`simultaneous_bands()`) keeps its values but gives no standard errors, intervals
+or band, and the summary prints no curve-error range for it. The shape of the
+curve is still determined: read it, with its errors, from
+`term_inference(name, centering="mean")` (add `simultaneous=True` for its band)
+or `relativities(with_se=True, centering="mean")`.
+
 If every level is in this position, or has a line that separates the response
 (next section), no level identifies the population curve.
 Its unpenalized part is then set by a convention: each level's unidentified

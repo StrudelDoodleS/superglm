@@ -169,7 +169,8 @@ def _population_grid_determined(
     if np.all(determines.coefficient_estimable[own]):
         return np.ones(len(M), dtype=bool)
     shared = population_curve_level_constants(terms, groups, width)
-    if function_determined(own, *determines, shared=shared):
+    # A level constant moves the native curve by a constant, so it certifies only the centred one.
+    if center and function_determined(own, *determines, shared=shared):
         return np.ones(len(M), dtype=bool)
     actual = B @ lifted.T
     actual[:, indices] = M

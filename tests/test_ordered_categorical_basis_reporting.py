@@ -1892,25 +1892,28 @@ def _population_fit(names, direct_solve, bound=None):
 
 
 def _assert_population_errors_are_the_contrasts(model) -> np.ndarray:
-    """``x``'s reported errors are ``sqrt(diag(G V G'))`` on its population contrast ``G``,
-    less its column means when centred, to the rounding of that sum of products
-    (``gamma_(2 p)`` of ``|G| |V| |G|'``, Higham 2002, section 3.5); returns the native ones."""
+    """``x``'s centred errors are ``sqrt(diag(G V G'))`` on its population contrast ``G`` less
+    its column means, to the rounding of that sum of products (``gamma_(2 p)`` of
+    ``|G| |V| |G|'``, Higham 2002, section 3.5); returns them.  The native curve's level
+    trades against the intercept, so it has no errors, as the intercept has none (#771)."""
     covariance = model._coef_covariance[0]
     width = covariance.shape[0]
     solve = getattr(covariance, "solve", None)
     V = np.asarray(covariance if solve is None else solve(np.eye(width)), dtype=float)
+    assert model.summary()._coef_rows[0].se is None
     inference = model.term_inference("x")
+    assert np.all(np.isnan(inference.se_log_relativity))
+    assert model.relativities(with_se=True)["x"]["se_log_relativity"].isna().all()
     G = _population_contrasts(model, inference.x, active=True)
-    for centering, contrast in (("native", G), ("mean", G - G.mean(axis=0))):
-        variance = np.einsum("ij,jk,ik->i", contrast, V, contrast)
-        reach = np.einsum("ij,jk,ik->i", np.abs(contrast), np.abs(V), np.abs(contrast))
-        got = np.asarray(model.term_inference("x", centering=centering).se_log_relativity)
-        assert np.all(np.abs(got * got - variance) <= 8 * width * np.finfo(float).eps * reach)
-        frame = model.relativities(with_se=True, centering=centering)["x"]
-        np.testing.assert_array_equal(frame["se_log_relativity"].to_numpy(), got)
-    native = np.asarray(inference.se_log_relativity)
-    assert np.all(native > 0.0)
-    return native
+    contrast = G - G.mean(axis=0)
+    variance = np.einsum("ij,jk,ik->i", contrast, V, contrast)
+    reach = np.einsum("ij,jk,ik->i", np.abs(contrast), np.abs(V), np.abs(contrast))
+    got = np.asarray(model.term_inference("x", centering="mean").se_log_relativity)
+    assert np.all(np.abs(got * got - variance) <= 8 * width * np.finfo(float).eps * reach)
+    frame = model.relativities(with_se=True, centering="mean")["x"]
+    np.testing.assert_array_equal(frame["se_log_relativity"].to_numpy(), got)
+    assert np.all(got > 0.0)
+    return got
 
 
 def _population_contrasts(model, grid, active=False):
@@ -1960,30 +1963,28 @@ def test_a_population_curve_traded_against_a_twin_carries_no_error(direct_solve)
     assert "curve SE" not in str(summary)
 
 
-@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("direct_solve", ["structured", "gram"])
 def test_a_population_curve_keeps_the_errors_of_its_contrast(direct_solve) -> None:
-    """Control (pins): a population curve no other term is traded against keeps every error.
+    """A population curve no other term is traded against keeps every centred error.
 
     The thin level leaves two directions open, both inside ``x`` and its smooth, and the
     mask shows none of ``x``'s coefficients: the curve is decided as the fitted function
     of the terms its smooth binds, which no other term shares.  Its errors are those of
-    the population contrast (``_assert_population_errors_are_the_contrasts``), the band is
-    drawn and the summary prints the range, as at 07ceaec50.
+    the centred population contrast (``_assert_population_errors_are_the_contrasts``) and
+    its band is drawn.  The native curve's level trades against the intercept, so its
+    errors, band and summary range are withheld with the intercept's (#771).
     """
     model = _population_fit(["x"], direct_solve)
     group = next(g for g in model._groups if g.name == "x")
     assert not np.any(model._fit_inference_info["coefficient_estimable"][group.sl])
-    native = _assert_population_errors_are_the_contrasts(model)
-    banded = model.term_inference("x", simultaneous=True, n_sim=200)
+    _assert_population_errors_are_the_contrasts(model)
+    assert model.term_inference("x", simultaneous=True, n_sim=200).ci_upper_simultaneous is None
+    banded = model.term_inference("x", centering="mean", simultaneous=True, n_sim=200)
     assert np.all(banded.ci_upper_simultaneous >= banded.ci_upper)
     row = _numeric_test_rows(model.summary(), ("x",))["x"]
-    np.testing.assert_allclose(
-        [row.curve_se_min, row.curve_se_max], [native.min(), native.max()], rtol=1e-9
-    )
+    assert np.isnan(row.curve_se_min) and np.isnan(row.curve_se_max)
 
 
-@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("bound", "direct_solve"),
     [("group term", "structured"), ("group term", "gram"), ("second smooth", "gram")],
@@ -1991,14 +1992,14 @@ def test_a_population_curve_keeps_the_errors_of_its_contrast(direct_solve) -> No
 def test_a_population_curve_keeps_its_errors_beside_the_terms_its_smooth_shares(
     bound, direct_solve
 ) -> None:
-    """Control (pins): the terms an ``sz`` smooth shares its levels with do not blank its curve.
+    """The terms an ``sz`` smooth shares its levels with do not blank its centred curve.
 
     An ordered term on the group repeats each level's constant, and a second ``sz`` smooth
     on the group shares them (``share_group_levels``): null directions of the data then
     run between ``x``'s smooth and those terms, so the smooth and its main term alone are
     not a function the data determine.  The curve is decided on the whole family
     (``population_curve_family``), which no other term is traded against, and keeps the
-    errors of its contrast, as at 07ceaec50.
+    centred errors of its contrast; the native ones go with the intercept's (#771).
     """
     model = _population_fit(["x"], direct_solve, bound)
     marked = np.zeros(len(model.result.beta), dtype=bool)
@@ -2010,14 +2011,14 @@ def test_a_population_curve_keeps_its_errors_beside_the_terms_its_smooth_shares(
     _assert_population_errors_are_the_contrasts(model)
 
 
-@pytest.mark.pins_behaviour
 def test_a_population_curve_closes_its_family_across_connected_sz_groups() -> None:
-    """Control (pins): connected ``sz`` groups keep an unaliased curve's errors (#752).
+    """Connected ``sz`` groups keep an unaliased curve's centred errors (#752, #771).
 
     ``sz(x, g)``, ``sz(w, g)``, and ``sz(w, h)`` with thin levels in both ``g`` and ``h``
     couple ``sz(x, g)``'s level constants to ``sz(w, g)`` and ``sz(w, h)``.  Because all
     null directions split cleanly into those level constants plus the other terms' blocks,
-    ``x``'s curve stays determined and keeps its SEs, band, and summary range.
+    ``x``'s centred curve stays determined and keeps its SEs and band; the native curve's
+    level trades against the intercept, so its SEs, band and summary range are withheld.
     """
     x = np.r_[np.tile(np.linspace(0.0, 1.0, 30), 3), 0.4]
     g = np.array([*np.repeat(["a", "b", "c"], 30), "d"])
@@ -2045,13 +2046,12 @@ def test_a_population_curve_closes_its_family_across_connected_sz_groups() -> No
             direct_solve="gram",
         ).fit_reml(X, y)
     assert model._interaction_specs["w:h:sz"]._has_population_offset
-    native = _assert_population_errors_are_the_contrasts(model)
-    banded = model.term_inference("x", simultaneous=True, n_sim=200)
+    _assert_population_errors_are_the_contrasts(model)
+    assert model.term_inference("x", simultaneous=True, n_sim=200).ci_upper_simultaneous is None
+    banded = model.term_inference("x", centering="mean", simultaneous=True, n_sim=200)
     assert np.all(banded.ci_upper_simultaneous >= banded.ci_upper)
     row_x = _numeric_test_rows(model.summary(), ("x",))["x"]
-    np.testing.assert_allclose(
-        [row_x.curve_se_min, row_x.curve_se_max], [native.min(), native.max()], rtol=1e-9
-    )
+    assert np.isnan(row_x.curve_se_min) and np.isnan(row_x.curve_se_max)
 
 
 @pytest.mark.parametrize("chained", [False, True], ids=["two-smooth", "three-smooth-chain"])
@@ -2063,7 +2063,8 @@ def test_a_population_curve_keeps_its_errors_when_only_a_sibling_sz_term_is_alia
     ``x`` and ``w`` each carry a thin-level ``sz`` smooth on group ``g`` (and ``sz(w, h)`` when
     ``chained``), while ``z = w`` aliases only ``w``'s linear component.  Previously, closing
     over ``population_curve_family`` pulled ``w`` into ``x``'s test and blanked ``x``; now
-    ``x`` keeps all 200 errors, band, and summary range while ``w`` is blanked.
+    ``x`` keeps all 200 centred errors and band while ``w`` is blanked.  ``x``'s native
+    level trades against the intercept, so its native errors go with the intercept's (#771).
     """
     x = np.r_[np.tile(np.linspace(0.0, 1.0, 30), 3), 0.4]
     g = np.array([*np.repeat(["a", "b", "c"], 30), "d"])
@@ -2102,19 +2103,18 @@ def test_a_population_curve_keeps_its_errors_when_only_a_sibling_sz_term_is_alia
             direct_solve="gram",
         ).fit_reml(pd.DataFrame({**base_data, "z": w}), y)
 
-    native = _assert_population_errors_are_the_contrasts(model)
+    _assert_population_errors_are_the_contrasts(model)
     ref_ti = ref.term_inference("x", centering="mean")
     mod_ti = model.term_inference("x", centering="mean")
     np.testing.assert_allclose(mod_ti.log_relativity, ref_ti.log_relativity, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(
         mod_ti.se_log_relativity, ref_ti.se_log_relativity, rtol=1e-10, atol=1e-12
     )
-    banded_x = model.term_inference("x", simultaneous=True, n_sim=200)
+    assert model.term_inference("x", simultaneous=True, n_sim=200).ci_upper_simultaneous is None
+    banded_x = model.term_inference("x", centering="mean", simultaneous=True, n_sim=200)
     assert np.all(banded_x.ci_upper_simultaneous >= banded_x.ci_upper)
     row_x = _numeric_test_rows(model.summary(), ("x",))["x"]
-    np.testing.assert_allclose(
-        [row_x.curve_se_min, row_x.curve_se_max], [native.min(), native.max()], rtol=1e-9
-    )
+    assert np.isnan(row_x.curve_se_min) and np.isnan(row_x.curve_se_max)
 
     for centering in ("native", "mean"):
         inf_w = model.term_inference("w", centering=centering)
@@ -2132,7 +2132,8 @@ def test_a_population_curve_blanks_twin_variables_sharing_an_sz_group() -> None:
 
     - Twin variables ``w = x`` with ``sz(x, g)`` + ``sz(w, g)`` leave both curves open -> both blank.
     - Mixed alias ``z = x + 1_{g=='a'}`` beside ``x + sz(x, g)`` couples ``x`` to ``z`` -> blank.
-    - Pure group constant ``z = 1_{g=='a'}`` couples only to level constants -> keeps ``x``'s errors.
+    - Pure group constant ``z = 1_{g=='a'}`` couples only to level constants -> keeps ``x``'s
+      centred errors (the native ones go with the intercept's, #771).
     """
     x = np.r_[np.tile(np.linspace(0.0, 1.0, 30), 3), 0.4]
     g = np.array([*np.repeat(["a", "b", "c"], 30), "d"])
@@ -2192,14 +2193,12 @@ def test_a_population_curve_blanks_twin_variables_sharing_an_sz_group() -> None:
                 )
             assert np.isnan(rows[name].curve_se_min) and np.isnan(rows[name].curve_se_max)
 
-    native = _assert_population_errors_are_the_contrasts(pure_g)
+    _assert_population_errors_are_the_contrasts(pure_g)
     ref_ti = base.term_inference("x", centering="mean")
     got_ti = pure_g.term_inference("x", centering="mean")
     np.testing.assert_allclose(got_ti.log_relativity, ref_ti.log_relativity, rtol=1e-10, atol=1e-12)
     row_g = _numeric_test_rows(pure_g.summary(), ("x",))["x"]
-    np.testing.assert_allclose(
-        [row_g.curve_se_min, row_g.curve_se_max], [native.min(), native.max()], rtol=1e-9
-    )
+    assert np.isnan(row_g.curve_se_min) and np.isnan(row_g.curve_se_max)
 
 
 def _thin_population_with_numeric(alias, solve, *, degree=3, thin=0.4):
@@ -2238,15 +2237,14 @@ def test_population_level_indicator_preserves_centered_errors_on_both_solvers() 
     centered = []
     for solve in ("structured", "gram"):
         model, X, y = _thin_population_with_numeric("indicator", solve)
-        native = _assert_population_errors_are_the_contrasts(model)
+        mean = _assert_population_errors_are_the_contrasts(model)
         inf = model.term_inference("x", centering="mean", simultaneous=True, n_sim=200)
         assert np.isfinite(inf.ci_lower_simultaneous).all()
-        np.testing.assert_allclose(model.simultaneous_bands("x", n_sim=200)["se"], native)
-        np.testing.assert_allclose(model.metrics(X, y).feature_se("x")["se_log_relativity"], native)
+        np.testing.assert_array_equal(inf.se_log_relativity, mean)
+        assert model.simultaneous_bands("x", n_sim=200)["se"].isna().all()
+        assert np.isnan(model.metrics(X, y).feature_se("x")["se_log_relativity"]).all()
         row = _numeric_test_rows(model.summary(), ("x",))["x"]
-        np.testing.assert_allclose(
-            [row.curve_se_min, row.curve_se_max], [native.min(), native.max()]
-        )
+        assert np.isnan(row.curve_se_min) and np.isnan(row.curve_se_max)
         centered.append(inf.se_log_relativity)
     np.testing.assert_allclose(*centered, rtol=1e-9)
 

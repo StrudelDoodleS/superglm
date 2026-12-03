@@ -960,6 +960,67 @@ def test_a_thin_level_follows_the_shape_of_the_population_curve(m) -> None:
     assert abs(float(curve[0])) > 0.1
 
 
+def test_a_thin_levels_native_population_curve_has_no_errors_on_either_backend() -> None:
+    """The native population curve's level trades against the intercept; its errors are withheld (#771).
+
+    A level seen at one ``x`` lets the intercept and the population curve's constant
+    trade, so the backends differ there by their intercepts' difference (0.047 here).
+    The summary withholds the intercept's error, and the native curve's errors,
+    intervals and band are withheld with it; the centred curve and its errors are
+    kept and agree across backends.  Mutation: certifying the native grid by the sz
+    level constants, as master did (finite native errors, ratio 0.43 to 1.62).
+    """
+    rng = np.random.default_rng(5)
+    K, n = 8, 4000
+    g = rng.integers(0, K, n)
+    x = rng.uniform(size=n)
+    x[g == 0] = 0.1
+    y = np.sin(3 * x) + 0.3 * rng.normal(0, 1, K)[g] + 0.5 * (g == 0) + 0.2 * rng.normal(size=n)
+    frame = pd.DataFrame({"x": x, "g": np.array([f"g{v}" for v in g], dtype=object)})
+    centred = {}
+    for solve in ("gram", "structured"):
+        model = SuperGLM(
+            family="gaussian",
+            features={"x": Spline(n_knots=6, lambda_policy=LambdaPolicy.fixed(1.0))},
+            interactions=[
+                FactorSmooth(
+                    "x",
+                    group="g",
+                    basis="sz",
+                    k=6,
+                    lambda_policy={"wiggle": LambdaPolicy.fixed(1.0)},
+                )
+            ],
+            selection_penalty=0,
+            direct_solve=solve,
+        )
+        model = _fit(model, frame, y, None)
+        assert model.result.direct_backend == solve
+        assert model._interaction_specs["x:g:sz"]._unidentified_levels == (0,)
+        intercept = model.summary()._coef_rows[0]
+        assert intercept.name == "Intercept" and intercept.se is None
+        native = model.term_inference("x", simultaneous=True)
+        assert np.all(np.isfinite(native.log_relativity))
+        for values in (native.se_log_relativity, native.ci_lower, native.ci_upper):
+            assert np.all(np.isnan(values)), solve
+        assert native.ci_lower_simultaneous is None
+        assert np.all(np.isnan(model.relativities(with_se=True)["x"]["se_log_relativity"]))
+        mean = model.term_inference("x", centering="mean")
+        assert np.all(np.isfinite(mean.se_log_relativity)) and np.all(mean.se_log_relativity > 0)
+        assert np.all(np.isfinite(model.relativities(True, "mean")["x"]["se_log_relativity"]))
+        centred[solve] = mean
+    dense, structured = centred["gram"], centred["structured"]
+    # Each Gram entry sums n rows (gamma_n); the curves are on the response's scale.
+    curve_tol = _gamma(n) * (np.max(np.abs(dense.log_relativity)) + np.max(np.abs(y)))
+    np.testing.assert_allclose(
+        structured.log_relativity, dense.log_relativity, rtol=0, atol=curve_tol
+    )
+    se_tol = _gamma(n) * np.max(dense.se_log_relativity)
+    np.testing.assert_allclose(
+        structured.se_log_relativity, dense.se_log_relativity, rtol=0, atol=se_tol
+    )
+
+
 def _all_thin_frame():
     """The Sol review's reproduction: ten levels, each with 100 rows at one ``x``."""
     rng = np.random.default_rng(4)
@@ -3464,9 +3525,10 @@ def test_term_inference_and_bands_report_the_population_curve() -> None:
     ``with_population_curve`` and its errors from ``_population_curve_map``:
     ``term_inference`` equals ``relativities`` bit for bit, values and errors,
     and the bands' values and errors are the same curve to the rounding of
-    their own products, ``gamma_(p + k)`` of ``|M||gamma| + |b||c|`` and
-    ``gamma_(2p + 4k)`` of ``|g|'|V||g|`` on a gram fit's dense covariance.
-    Mutation: ``term_inference`` unshifted.
+    their own products, ``gamma_(p + k)`` of ``|M||gamma| + |b||c|``.  The curve's level
+    trades against the intercept, so its native errors are withheld on every surface (#771);
+    the centred errors are ``gamma_(2p + 4k)`` of ``|g|'|V||g|`` from those of the centred
+    contrast on a gram fit's dense covariance.  Mutation: ``term_inference`` unshifted.
     """
     frame, y, weight = _signed_aliased_frame("weightless", response="fisher")
     model = _fit(_model("gaussian", "gram", lam=None, numerics=("x1", "x10")), frame, y, weight)
@@ -3474,7 +3536,9 @@ def test_term_inference_and_bands_report_the_population_curve() -> None:
     relativity = model.relativities(with_se=True)["x"]
     inference = model.term_inference("x", with_se=True)
     assert np.array_equal(inference.log_relativity, relativity["log_relativity"].to_numpy())
-    assert np.array_equal(inference.se_log_relativity, relativity["se_log_relativity"].to_numpy())
+    assert model.summary()._coef_rows[0].se is None
+    assert np.all(np.isnan(inference.se_log_relativity))
+    assert relativity["se_log_relativity"].isna().all()
 
     bands = model.simultaneous_bands("x", n_sim=2_000)
     grid = bands["x"].to_numpy()
@@ -3498,12 +3562,14 @@ def test_term_inference_and_bands_report_the_population_curve() -> None:
     G = np.zeros((len(grid), len(V)))
     G[:, main_active.start : main_active.end] = M
     G[:, term_active.start : term_active.end] = B @ spec._population_contrast()
+    G -= G.mean(axis=0)
     reach = np.einsum("ij,jk,ik->i", np.abs(G), np.abs(V), np.abs(G))
-    se = bands["se"].to_numpy()
-    reference = relativity["se_log_relativity"].to_numpy()
-    assert np.all(
-        np.abs(se * se - reference * reference) <= 4.0 * _gamma(2 * len(V) + 4 * spec.k) * reach
-    )
+    assert bands["se"].isna().all()
+    se = model.term_inference("x", centering="mean").se_log_relativity
+    reference = model.relativities(with_se=True, centering="mean")["x"]["se_log_relativity"]
+    assert np.array_equal(se, reference.to_numpy())
+    quad = np.einsum("ij,jk,ik->i", G, V, G)
+    assert np.all(np.abs(se * se - quad) <= 4.0 * _gamma(2 * len(V) + 4 * spec.k) * reach)
 
 
 def test_an_editor_edit_of_the_main_spline_moves_predictions_by_the_edit() -> None:
@@ -3557,7 +3623,8 @@ def test_the_reported_curves_errors_are_those_of_their_contrasts() -> None:
     ``factor_smooth``'s level curve ``b(x)' Q_t (beta_t - c)``
     (``_population_deviations``) and the global curve ``T(x) gamma + b(x)'
     c`` (``_population_curve_se``) are linear in the coefficients, so each
-    error is ``sqrt(g' V g)`` for its contrast ``g``.  On a gram fit the
+    error is ``sqrt(g' V g)`` for its contrast ``g``, the global curve's centred (its
+    native level trades against the intercept and has no error, #771).  On a gram fit the
     covariance is dense, and both routes are sums of products of its entries:
     each within ``gamma_(2 p + 4 k)`` of ``|g|' |V| |g|`` (Higham 2002,
     section 3.5).  A weightless level's curve has no error.  Mutation: the
@@ -3578,12 +3645,13 @@ def test_the_reported_curves_errors_are_those_of_their_contrasts() -> None:
     V = np.asarray(covariance, dtype=np.float64)
     main = next(group for group in active if group.feature_name == "x")
     term = next(group for group in active if group.feature_name == "x:g:sz")
-    relativity = model.relativities(with_se=True)["x"]
+    assert model.relativities(with_se=True)["x"]["se_log_relativity"].isna().all()
+    relativity = model.relativities(with_se=True, centering="mean")["x"]
     grid = relativity["x"].to_numpy()
     G = np.zeros((len(grid), len(V)))
     G[:, main.start : main.end] = model._specs["x"].transform(grid)
     G[:, term.start : term.end] = spec.marginal_basis(grid) @ contrast
-    check(G, V, relativity["se_log_relativity"].to_numpy())
+    check(G - G.mean(axis=0), V, relativity["se_log_relativity"].to_numpy())
 
     inference = model._fit_inference_info
     augmented = float(model.result.phi) * np.asarray(inference["XtWX_inv_aug"], dtype=np.float64)
