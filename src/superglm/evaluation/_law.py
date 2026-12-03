@@ -48,9 +48,10 @@ class RowLaw:
 
     ``positions`` are the retained rows' places among the ``n_input`` rows (a row of weight
     zero is left out), ``response`` their outcomes on the model's scale and ``mass`` the
-    identical rows each stands for. ``lattice`` is true when every law and outcome lives on
-    the whole numbers, so a CRPS is a sum over them. ``cdf`` reads ``P(Y <= z)``; ``log_score``
-    and ``crps`` return one score per retained row, for one of the rows it stands for.
+    identical rows each stands for. ``lattice`` is true when every law lives on the whole
+    numbers, so its distribution function holds from one to the next; an outcome need not.
+    ``cdf`` reads ``P(Y <= z)``; ``log_score`` and ``crps`` return one score per retained row,
+    for one of the rows it stands for.
     """
 
     kind: LawKind
@@ -648,12 +649,16 @@ def _binomial_law(
         return -log_pmf
 
     def crps() -> NDArray[np.float64]:
-        # A sum over the support's unit cells, crps(C, s) = sum_k (F(k) - 1{s <= k})^2.
+        # A sum over the support's unit cells, crps(C, s) = sum_k (F(k) - 1{s <= k})^2, with
+        # the step of a count s inside cell k placed there: (k + 1 - s)(1 - 2F(k)) more.
         total = np.zeros(len(p))
         for k in range(int(np.max(trials))):
             live = k < trials
             below = special.bdtr(float(k), trials, p)
             total += np.where(live, (below - (successes <= k)) ** 2, 0.0)
+        cell = np.clip(np.floor(successes), 0.0, trials - 1.0)
+        rest = np.where(successes > cell, np.maximum(cell + 1.0 - successes, 0.0), 0.0)
+        total += rest * (1.0 - 2.0 * special.bdtr(cell, trials, p))
         return total / trials
 
     return cdf, log_score, crps

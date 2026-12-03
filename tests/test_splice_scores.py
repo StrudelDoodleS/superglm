@@ -309,6 +309,63 @@ def test_every_splice_score_checks_an_offsets_index_against_x_as_predict_does(fl
     pd.testing.assert_frame_equal(table, plain)
 
 
+def test_a_tail_a_row_never_reaches_adds_nothing_to_its_law(flat_splice):
+    """Exceedance offsets of -800 give two rows ``q = 0``, with tail shapes of about 0.92 and
+    the last float below 1, whose tail variance is infinite; +800 gives a fourth row a body
+    mass of 0; the third keeps its fitted pieces. A tail of probability 0 is absent, so the
+    first two rows' law is the body truncated at ``u``, and the fourth's is ``u`` plus the
+    tail. Their variance, CRPS, mean excess and residual are those laws' by SciPy quadrature,
+    ``actual_expected``'s ``ratio_se`` is finite on every row, and ``crps_by_threshold``'s
+    CRPS and area are finite. Mutation check: ``q Var_G`` without asking whether ``q`` is 0
+    gives the first two rows a NaN variance and ratio standard error, as the review found."""
+    from superglm.distributional.splice_scores import splice_crps
+
+    splice, X, _ = flat_splice
+    rows = X.iloc[:4].reset_index(drop=True)
+    offsets = {
+        "exceedance": np.array([-800.0, -800.0, 0.0, 800.0]),
+        "tail.shape": np.array([3.0, 800.0, 0.0, 0.0]),
+    }
+    law = splice._law(rows, offsets)
+    _, _, body, tail, q, mass, valid = law
+    assert valid.all() and q[0] == q[1] == mass[3] == 0.0
+    assert 0.5 < tail[0, 1] < tail[1, 1] < 1.0
+    y = np.array([3000.0, 3000.0, 3000.0, 2.0e4])
+    sigma = body[:, 1]
+    medians = np.exp(np.log(body[:, 0]) - 0.5 * sigma * sigma)
+    pareto = stats.genpareto(tail[3, 1], scale=tail[3, 0])
+
+    def cdf(i):
+        if i == 3:
+            return lambda z: pareto.cdf(z - U)
+        body_law = stats.lognorm(sigma[i], scale=medians[i])
+        return lambda z: min(body_law.cdf(z) / body_law.cdf(U), 1.0)
+
+    variance = splice_variance(law, U)
+    crps = splice_crps(law, U, y)
+    excess = splice.predict_mean_excess(rows, 2000.0, offsets=offsets)
+    for i in (0, 1):
+        body_law = stats.lognorm(sigma[i], scale=medians[i])
+        first, second = (
+            integrate.quad(lambda z, m=m: z**m * body_law.pdf(z), 0, U, limit=400)[0]
+            / body_law.cdf(U)
+            for m in (1, 2)
+        )
+        assert variance[i] == pytest.approx(second - first * first, rel=1e-8, abs=0)
+        survival = integrate.quad(lambda z, i=i: 1.0 - cdf(i)(z), 2000.0, U, limit=400)[0]
+        assert excess[i] == pytest.approx(survival / (1.0 - cdf(i)(2000.0)), rel=1e-8, abs=0)
+    assert variance[3] == pytest.approx(pareto.var(), rel=1e-8, abs=0)
+    for i in (0, 1, 3):
+        assert crps[i] == pytest.approx(_quad_crps(cdf(i), y[i]), rel=1e-9, abs=0)
+    residuals = np.asarray(splice.residuals(rows, y, offsets=offsets))
+    reference = [stats.norm.ppf(cdf(i)(y[i])) for i in (0, 1, 3)]
+    np.testing.assert_allclose(residuals[[0, 1, 3]], reference, rtol=1e-9, atol=0)
+    table = splice.actual_expected(rows, y, np.array(["a", "b", "c", "d"]), offsets=offsets)
+    assert table.ratio_se.shape == (4,) and np.all(np.isfinite(table.ratio_se))
+    chart = sg.crps_by_threshold(splice, rows, y, offsets=offsets)
+    assert np.isfinite(chart.totals["a"]["crps"]) and np.isfinite(chart.totals["a"]["area"])
+
+
 # --------------------------------------------------------------------------- #
 # The lessons' own numbers (slow: the gallery book's fits)
 # --------------------------------------------------------------------------- #

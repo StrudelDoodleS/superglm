@@ -177,8 +177,33 @@ def _row_areas(
 
     if lattice:
         events = y[:, None] <= z[None, :]
-        return ((forecasts - events) ** 2) @ np.append(np.diff(z), 1.0)
+        areas = ((forecasts - events) ** 2) @ np.append(np.diff(z), 1.0)
+        inside = _inside_steps(y, z)
+        if inside is not None:
+            cell, rest = inside
+            areas += rest * (1.0 - 2.0 * forecasts[np.arange(len(y)), cell])
+        return areas
     return row_cell_areas(native(forecasts), native(y), native(z))
+
+
+def _inside_steps(
+    y: NDArray[np.float64], z: NDArray[np.float64]
+) -> tuple[NDArray[np.intp], NDArray[np.float64]] | None:
+    """The step cell holding each outcome off the thresholds, and the width from it to the
+    cell's end; ``None`` when every outcome is on a threshold or outside the cells.
+
+    A count law's cell runs from one threshold to the next, the last to one past it, and its
+    forecast holds across it. An outcome strictly inside a cell is not on the law's lattice:
+    its event is 0 from the cell's start and 1 from the outcome on, so the cell's
+    ``(F - e)^2`` is the held event's ``F^2`` plus ``(end - y)(1 - 2F)``, and the outcome's
+    step is placed exactly, as the cell rule places an amount's. Other rows' widths are 0.
+    """
+    ends = np.append(z[1:], z[-1] + 1.0)
+    cell = np.maximum(np.searchsorted(z, y, side="left") - 1, 0)
+    rest = np.where((y > z[cell]) & (y < ends[cell]), ends[cell] - y, 0.0)
+    if not np.any(rest):
+        return None
+    return cell, rest
 
 
 # --------------------------------------------------------------------------- #
@@ -328,10 +353,22 @@ def _upper_envelope(
 class _Split:
     """One model's CORP split at each threshold, its cell-rule totals and its redraws."""
 
-    def __init__(self, law: RowLaw, redraws: int, seed: int) -> None:
+    def __init__(
+        self,
+        law: RowLaw,
+        redraws: int,
+        seed: int,
+        inside: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None,
+    ) -> None:
         from superglm.evaluation._threshold_kernels import native
 
         self.response, self.mass = native(law.response), native(law.mass)
+        #: Outcomes inside a count's step cell (``_inside_steps``), grouped by their cell.
+        self.inside = None
+        if inside is not None:
+            held = np.flatnonzero(inside[1])
+            held = held[np.argsort(inside[0][held], kind="stable")]
+            self.inside = (held, inside[0][held], self.mass[held] * inside[1][held])
         self.total = float(np.sum(law.mass))
         self.mcb: list[float] = []
         self.dsc: list[float] = []
@@ -375,6 +412,8 @@ class _Split:
         if lattice:
             width = (z[j + 1] - z[j]) if j + 1 < len(z) else 1.0
             self.totals += width * np.array([self.mcb[-1], self.dsc[-1], self.unc[-1]])
+            if self.inside is not None:
+                self.totals += self._inside_cell(j, forecast, recalibrated, climate)
         elif self.previous is not None:
             cell = cell_split(z[j - 1], z[j], self.response, mass, *self.previous, *current)
             self.totals += np.asarray(cell) / total
@@ -384,6 +423,33 @@ class _Split:
             self.null.append(
                 _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, squares, total)
             )
+
+    def _inside_cell(
+        self, j: int, forecast: NDArray, recalibrated: NDArray, climate: float
+    ) -> NDArray[np.float64]:
+        """Step cell ``j``'s MCB, DSC and UNC from each outcome inside it to the cell's end.
+
+        There the event is 1 where the held threshold's is 0, which adds ``2 (end - y)(R -
+        F)`` to MCB's ``(F - e)^2 - (R - e)^2``, ``2 (end - y)(R - c)`` to DSC's and
+        ``(end - y)(1 - 2c)`` to UNC's ``(c - e)^2``: together the area's ``(end - y)(1 - 2F)``.
+        """
+        assert self.inside is not None
+        rows, cells, weight = self.inside
+        first, stop = np.searchsorted(cells, [j, j + 1])
+        if first == stop:
+            return np.zeros(3)
+        at, share = rows[first:stop], weight[first:stop]
+        lifted = recalibrated[at]
+        return (
+            np.array(
+                [
+                    2.0 * float(share @ (lifted - forecast[at])),
+                    2.0 * float(share @ (lifted - climate)),
+                    float(np.sum(share)) * (1.0 - 2.0 * climate),
+                ]
+            )
+            / self.total
+        )
 
     def _redrawn_counts(self, forecast: NDArray) -> NDArray:
         """Each redraw's count of each row's outcomes at or below this threshold, by rows.
@@ -469,7 +535,8 @@ def _decompose(
     nodes = _luck_nodes(len(z))
     luck = np.zeros(len(z), dtype=bool)
     luck[nodes] = True
-    splits = [_Split(law, redraws, seed + 7919 * i) for i, law in enumerate(laws)]
+    inside = _inside_steps(first.response, z) if lattice else None
+    splits = [_Split(law, redraws, seed + 7919 * i, inside) for i, law in enumerate(laws)]
     for j, level in enumerate(z):
         events = (first.response <= level).astype(np.float64)
         for law, split in zip(laws, splits, strict=True):
@@ -650,7 +717,8 @@ def crps_by_threshold(
             extra[f"mcb_{name}"] = np.asarray(split.mcb)
             extra[f"dsc_{name}"] = np.asarray(split.dsc)
             extra[f"luck_{name}"] = line
-    notes = _notes(totals, lattice)
+    fractional = int(np.count_nonzero(first.response != np.floor(first.response)))
+    notes = _notes(totals, lattice, fractional if lattice else 0)
     if decompose and n_redraws:
         notes += tuple(
             f"model {name}'s frequency weights are not whole counts, so no redraw stands for "
@@ -673,7 +741,9 @@ def crps_by_threshold(
     )
 
 
-def _notes(totals: Mapping[str, Mapping[str, Any]], lattice: bool) -> tuple[str, ...]:
+def _notes(
+    totals: Mapping[str, Mapping[str, Any]], lattice: bool, fractional: int
+) -> tuple[str, ...]:
     """The payload's notes on the counts and on each curve's area against its CRPS.
 
     The cell rule places each outcome's step exactly, so its area misses the CRPS only by the
@@ -683,10 +753,18 @@ def _notes(totals: Mapping[str, Mapping[str, Any]], lattice: bool) -> tuple[str,
     share of a CRPS near 0 cannot describe.
     """
     notes = []
-    if lattice:
+    if lattice and not fractional:
         notes.append(
             "the outcomes are counts, so each Brier score holds from one whole number to the "
             "next: draw the curves as bars over the counts"
+        )
+    elif lattice:
+        notes.append(
+            f"{fractional} outcomes are not whole numbers, which the models' count laws never "
+            "give: the area places each one's step where it falls, so it is still the CRPS, "
+            "but a Brier score no longer holds to the next whole number. If the outcomes are "
+            'rates, fit with weight_semantics="prior" and the exposure as sample_weight, or '
+            "model the counts with the exposure as an offset"
         )
     for name, entry in totals.items():
         crps, gap = entry["crps"], abs(entry["gap"])

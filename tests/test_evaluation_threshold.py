@@ -1046,3 +1046,105 @@ def test_a_tweedie_near_power_two_reads_the_gamma_of_its_mean_and_variance():
     first = sg.SuperGLM(family=sg.Tweedie(p=float(np.nextafter(1.0, 2.0))), features={}).fit(X, y)
     with pytest.raises(ValueError, match="is the nearest float to 1"):
         sg.compare(first, first, X, y, which="log")
+
+
+def _crps_by_unit_cells(cdf, y: float, top: int = 400) -> float:
+    """``int (F - 1{y <= z})^2 dz`` for a law on the whole numbers from 0, cell by cell: the
+    distribution function holds on ``[k, k + 1)`` and the cell holding ``y`` is split there."""
+    total = 0.0
+    for k in range(top):
+        f = float(cdf(k))
+        if y <= k:
+            total += (f - 1.0) ** 2
+        elif y >= k + 1:
+            total += f * f
+        else:
+            total += (y - k) * f * f + (k + 1 - y) * (1.0 - f) ** 2
+    return total
+
+
+@pytest.mark.parametrize("family", ["poisson", "nb2", "binomial"])
+def test_an_outcome_between_a_count_laws_whole_numbers_has_its_step_where_it_falls(family):
+    """A count SuperGLM scored on outcomes between whole numbers (0.5, 2.25 and 3.75, or a
+    one-trial binomial's 0.3 and 0.9) beside whole ones. Its law's distribution function holds
+    from one whole number to the next, but each outcome's event turns on where the outcome
+    falls. The CRPS, summed by hand over unit cells from SciPy's distribution with the
+    outcome's cell split at it, is the law's exact CRPS, the default grid's area (up to its
+    omitted ends, ``1e-7`` of the CRPS) and ``mcb - dsc + unc``; the note says the outcomes are
+    not whole numbers. Mutation checks: holding each threshold's event across its cell gives
+    the Poisson an area of 0.212 against a CRPS of 0.344 at 0.5 (as the review found); the
+    binomial's sum without the split cell misses its CRPS."""
+    rng = np.random.default_rng(61)
+    counts = rng.poisson(1.3, 200).astype(float)
+    if family == "binomial":
+        counts = (counts > 1.0).astype(float)
+        y = np.array([0.3, 0.9, 0.0, 1.0])
+    else:
+        y = np.array([0.5, 2.25, 1.0, 3.75])
+    spec = sg.NegativeBinomial(theta=2.0) if family == "nb2" else family
+    model = sg.SuperGLM(family=spec, features={}).fit(pd.DataFrame(index=range(200)), counts)
+    X = pd.DataFrame(index=range(len(y)))
+    mu = float(model.predict(X)[0])
+    if family == "poisson":
+        law = stats.poisson(mu)
+    elif family == "binomial":
+        law = stats.binom(1, mu)
+    else:
+        size = float(model._distribution.theta)
+        law = stats.nbinom(size, size / (size + mu))
+    reference = np.array([_crps_by_unit_cells(law.cdf, value) for value in y])
+    np.testing.assert_allclose(row_law(model, X, y).crps(), reference, rtol=1e-9, atol=0)
+    chart = sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=0)
+    totals = chart.totals["a"]
+    assert chart.lattice
+    assert totals["area"] == pytest.approx(np.mean(reference), rel=1e-6, abs=0)
+    split = totals["mcb"] - totals["dsc"] + totals["unc"]
+    assert split == pytest.approx(totals["area"], rel=1e-12, abs=0)
+    fractional = int(np.count_nonzero(y != np.floor(y)))
+    assert any(note.startswith(f"{fractional} outcomes are not whole") for note in chart.notes)
+
+
+def test_rates_under_exposure_read_their_own_lattice_or_a_counts_placed_steps():
+    """Claim rates ``k / e`` on exposures ``e`` from 0.05 to 1. Under the default prior
+    reading each row's law is ``C / e``, on its own lattice ``k / e``, so no grid of whole
+    numbers holds every law: the rows are integrated by the cell rule as amounts are, and the
+    area nears the exact CRPS as the thresholds are refined. Read as frequency weights, or
+    with no weight, the law is a count, and the rates are outcomes between its whole numbers:
+    each one's step is placed where it falls, so the default grid's area is the exact CRPS
+    and ``mcb - dsc + unc`` that area, and the note points to the prior reading. Mutation
+    check: holding each threshold's event across its cell misses both counts' CRPS by more
+    than 10%."""
+    rng = np.random.default_rng(62)
+    n = 4000
+    X = pd.DataFrame({"g": rng.choice(["a", "b"], n)})
+    exposure = rng.uniform(0.05, 1.0, n)
+    rate = rng.poisson(np.where(X["g"] == "a", 0.1, 0.3) * exposure) / exposure
+    features = {"g": sg.Categorical()}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        prior = sg.SuperGLM(family="poisson", features=features).fit(
+            X, rate, sample_weight=exposure
+        )
+        frequency = sg.SuperGLM(
+            family="poisson", features=features, weight_semantics="frequency"
+        ).fit(X, rate, sample_weight=exposure)
+        unweighted = sg.SuperGLM(family="poisson", features=features).fit(X, rate)
+    chart = sg.crps_by_threshold(prior, X, rate, sample_weight=exposure)
+    assert not chart.lattice
+    gaps = [abs(chart.totals["a"]["gap"])]
+    for points in (2_000, 20_000):
+        grid = np.linspace(0.0, chart.z[-1], points)
+        finer = sg.crps_by_threshold(prior, X, rate, sample_weight=exposure, thresholds=grid)
+        gaps.append(abs(finer.totals["a"]["gap"]))
+    assert gaps[2] < gaps[1] < gaps[0]
+    assert gaps[2] < 1e-3 * chart.totals["a"]["crps"]
+    for model, weight in ((frequency, exposure), (unweighted, None)):
+        chart = sg.crps_by_threshold(
+            model, X, rate, sample_weight=weight, decompose=True, n_redraws=0
+        )
+        totals = chart.totals["a"]
+        assert chart.lattice
+        assert totals["area"] == pytest.approx(totals["crps"], rel=1e-6, abs=0)
+        split = totals["mcb"] - totals["dsc"] + totals["unc"]
+        assert split == pytest.approx(totals["area"], rel=1e-12, abs=0)
+        assert any('weight_semantics="prior"' in note for note in chart.notes)

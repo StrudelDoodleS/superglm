@@ -239,18 +239,22 @@ def splice_variance(law: tuple, u: float, *, n_nodes: int = DEFAULT_NODES) -> ND
 
     ``m Var_B + q Var_G + m q (E_B Y - u - E_G)^2``, with the generalized Pareto excess's
     ``Var_G = s^2 / ((1 - xi)^2 (1 - 2 xi))``, infinite from ``xi = 1/2``. The truncated body's
-    variance is the quantile integral ``int (Q_B(s) - E_B Y)^2 ds`` on the CRPS's panels.
+    variance is the quantile integral ``int (Q_B(s) - E_B Y)^2 ds`` on the CRPS's panels. A
+    tail of probability 0 is absent, so a row that never reaches it has its body's variance,
+    however heavy the tail. Every other piece and term is finite: the shape link keeps
+    ``xi`` below 1, and an empty body's pieces are read in logs.
     """
     family, _, body, tail, q, mass, _ = law
     scale, shape = tail[:, 0], tail[:, 1]
     body_mean = _excess(family, np.zeros(len(q)), u, body)
     body_variance = _body_moment(family, body, body_mean, u, n_nodes)
-    with np.errstate(divide="ignore", over="ignore"):
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         tail_variance = np.where(
             shape < 0.5, scale**2 / ((1.0 - shape) ** 2 * (1.0 - 2.0 * shape)), np.inf
         )
+        tail_part = np.where(q > 0.0, q * tail_variance, 0.0)
     gap = body_mean - u - scale / (1.0 - shape)
-    return mass * body_variance + q * tail_variance + mass * q * gap * gap
+    return mass * body_variance + tail_part + mass * q * gap * gap
 
 
 def _body_moment(
