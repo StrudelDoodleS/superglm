@@ -264,7 +264,8 @@ def test_a_loss_far_in_the_tail_keeps_its_residual_from_the_survival(flat_splice
         rtol=1e-12,
         atol=0,
     )
-    assert np.all(splice.predict_cdf(rows, y)[6:8] == 1.0)
+    # F sits within rounding of 1 there, so it cannot carry the survival's digits.
+    assert np.all(1.0 - splice.predict_cdf(rows, y)[6:8] <= 4.0 * np.finfo(np.float64).eps)
     assert residuals[6] == -special.ndtri(1.0 - _PROBABILITY_CEILING)
     assert residuals[0] == special.ndtri(_PROBABILITY_FLOOR)
     assert residuals[-1] == -special.ndtri(1.0 - _PROBABILITY_CEILING)
