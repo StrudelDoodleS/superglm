@@ -25,6 +25,12 @@ _VARIANCE_FLOOR = 1e-100  # V(mu) floor for IRLS working weights
 _FLOAT64_MIN_NORMAL = np.finfo(np.float64).tiny
 
 
+def _zero_dispersion_floor(phi: float) -> float:
+    """``phi``, or the smallest normal float where an exact fit leaves it 0; a positive ``phi``,
+    subnormal included, is the law's own and is kept."""
+    return _FLOAT64_MIN_NORMAL if phi == 0.0 else phi
+
+
 def _poisson_half_deviance(y: NDArray, mu: NDArray) -> NDArray:
     """Return y*log(y/mu)-y+mu, centering its near-equality remainder."""
     result = np.array(mu, dtype=np.float64, copy=True)
@@ -419,8 +425,7 @@ class Gamma:
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
         """Gamma log-likelihood. Shape k = 1/φ."""
-        # Only zero (an exact fit) is floored, as in the prior-weight form.
-        k = 1.0 / max(phi, _FLOAT64_MIN_NORMAL)
+        k = 1.0 / _zero_dispersion_floor(phi)
         carried = weights != 0.0
         return float(np.sum(weights[carried] * _gamma_log_density(y[carried], mu[carried], k)))
 
@@ -669,8 +674,7 @@ class Tweedie:
         """Tweedie log-likelihood via the Dunn–Smyth series."""
         from superglm._tweedie import tweedie_logpdf
 
-        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
-        logpdf = tweedie_logpdf(y, mu, max(phi, _FLOAT64_MIN_NORMAL), self.p, weights=weights)
+        logpdf = tweedie_logpdf(y, mu, _zero_dispersion_floor(phi), self.p, weights=weights)
         return float(np.sum(logpdf))
 
 
@@ -883,8 +887,7 @@ def prior_weight_log_density(
         # the weight into its own normalizer.
         from superglm._tweedie import tweedie_logpdf
 
-        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
-        phi_safe = max(phi, _FLOAT64_MIN_NORMAL)
+        phi_safe = _zero_dispersion_floor(phi)
         return np.asarray(tweedie_logpdf(y, mu, phi_safe, family.p, weights=w), dtype=np.float64)
     return None
 
@@ -910,11 +913,10 @@ def _frequency_weight_log_likelihood(
             return 0.0
         y_carried = np.asarray(y, dtype=np.float64)[carried]
         mu_carried = np.asarray(mu, dtype=np.float64)[carried]
-        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
         logpdf = tweedie_logpdf(
             y_carried,
             mu_carried,
-            max(phi, _FLOAT64_MIN_NORMAL),
+            _zero_dispersion_floor(phi),
             family.p,
             weights=np.ones(y_carried.size),
         )

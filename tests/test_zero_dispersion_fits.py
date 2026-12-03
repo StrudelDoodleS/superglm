@@ -206,3 +206,27 @@ def test_a_fit_with_spread_keeps_its_residuals_bit_for_bit(family):
     np.testing.assert_array_equal(
         metrics.residuals("quantile", seed=SEED), stats.norm.ppf(np.clip(pit, *CLIP))
     )
+
+
+@pytest.mark.parametrize("semantics", ["prior", "frequency"])
+def test_a_positive_subnormal_dispersion_is_the_laws_own(semantics):
+    """Only a dispersion of exactly 0 is floored. At ``phi = 1e-310`` a Tweedie row of weight
+    ``1e-310`` has dispersion ``phi / w = 1``; its log-likelihood is the evaluator's own at that
+    ``phi`` under either weight contract (the prior one is -1.02861522 at ``y = mu = 1``,
+    ``p = 1.5``: the reviewers' case on #830).
+
+    Mutation check: flooring every ``phi`` below the smallest normal float (``max(phi, tiny)``)
+    reads -9.44156277 under the prior contract.
+    """
+    from superglm._tweedie import tweedie_logpdf
+    from superglm.distributions import weighted_log_likelihood
+
+    phi, y, mu, w = 1e-310, np.array([1.0]), np.array([1.0]), np.array([1e-310])
+    family = families.tweedie(p=1.5)
+    got = weighted_log_likelihood(family, y, mu, w, phi, weight_semantics=semantics)
+    if semantics == "prior":
+        expected = float(np.sum(tweedie_logpdf(y, mu, phi, 1.5, weights=w)))
+        assert expected == pytest.approx(-1.02861522, rel=1e-8, abs=0)
+    else:
+        expected = float(np.sum(w * tweedie_logpdf(y, mu, phi, 1.5, weights=np.ones(1))))
+    assert got == pytest.approx(expected, rel=64 * 2.0**-53, abs=0)
