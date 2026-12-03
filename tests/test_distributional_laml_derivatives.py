@@ -1082,6 +1082,38 @@ def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, mon
     assert grams == []
 
 
+def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
+    """The Hessian's cross-products sweep the directions in sets that keep their row weights
+    within a quarter of ``max_memory``. Sets of one direction give the Hessian one set gives,
+    within rounding of the problem's scale: each set's products are their own GEMMs."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.solver import binned_rows as rows_module
+
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    matrices = bounded_predictor_matrices(layout)
+    whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    sets = []
+    crosses = rows_module.BinnedRows.crosses
+
+    def counted(self, weights, *args):
+        sets.append(weights.shape[2])
+        return crosses(self, weights, *args)
+
+    n_observations = layout.predictors[0].design.n
+    per_direction = 8 * n_observations * (len(packed_pairs(2)) + 2)
+    monkeypatch.setattr(rows_module.BinnedRows, "crosses", counted)
+    monkeypatch.setattr(derivatives_module, "resolve_max_memory", lambda: 4 * per_direction)
+    split = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert sets == [1] * len(whole.names)
+    for name in _LAML_RESULTS:
+        reference = getattr(whole, name)
+        tolerance = 2.0**-53 * 64 * layout.n_coefficients * np.max(np.abs(reference), initial=1.0)
+        np.testing.assert_allclose(
+            getattr(split, name), reference, rtol=0.0, atol=tolerance, err_msg=name
+        )
+
+
 def test_a_row_weight_past_float64_stops_the_derivative_not_the_fit(monkeypatch) -> None:
     """Newton catches ``LamlDerivativeError`` and reports the derivative as unavailable; anything
     else ends the fit. One row past float64's range forces each of the binned route's guards."""
