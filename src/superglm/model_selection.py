@@ -783,7 +783,7 @@ class _GLMFolds:
         """The rows of ``predict``'s values that have no mean (``base.unpriced_rows``)."""
         return unpriced_rows(est, predictions)
 
-    def curve_similarity(self, estimators, X, sample_weight) -> dict[str, Any]:
+    def curve_similarity(self, estimators, X, sample_weight, offset) -> dict[str, Any]:
         from superglm.plotting.curve_similarity import build_cv_curve_similarity
 
         return build_cv_curve_similarity(
@@ -791,6 +791,7 @@ class _GLMFolds:
             X=X,
             sample_weight=sample_weight,
             n_points=200,
+            offset=offset,
         )
 
 
@@ -1379,7 +1380,7 @@ def cross_validate(
 
     curve_similarity = None
     if estimators_list is not None:
-        curve_similarity = folds.curve_similarity(estimators_list, X, sample_weight)
+        curve_similarity = folds.curve_similarity(estimators_list, X, sample_weight, offset)
 
     columns = _fingerprint_columns(model, frame)
     try:

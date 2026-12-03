@@ -390,7 +390,10 @@ class SuperGLM:
             release_undetermined_row_summaries,
             release_v0_35_nb_summaries,
         )
+        from superglm.offset_input import remember_retained_frame
 
+        # A retained frame carrying the model's own offset column is still the library's.
+        remember_retained_frame(self)
         mark_retired_linear_state(self)
         release_retired_tweedie_state(self)
         release_v0_35_nb_summaries(self)

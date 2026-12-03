@@ -21,6 +21,7 @@ column (``predictor_offset_features``) and no frame changes.
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Mapping
 from typing import Any
 
@@ -35,6 +36,10 @@ OFFSET = "(offset)"
 
 #: Fewer distinct offset values than this is a categorical, not a smooth.
 _MIN_SMOOTH_VALUES = 4
+
+#: The native frames ``offset_frame`` made, by id: their :data:`OFFSET` column is the
+#: library's, holding the offset of the call that made them.
+_LIBRARY_FRAMES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 
 
 def offset_smooth(k: int | None = None, **spline_options: Any):
@@ -159,6 +164,16 @@ def model_reads_offset(model) -> bool:
     return OFFSET in _required_fit_columns(model)
 
 
+def _smooths_offset(model) -> bool:
+    """Whether a SuperGLM fits a smooth (a spline) on :data:`OFFSET`, not another term."""
+    from superglm.features.spline import _SplineBase
+
+    config = model._config
+    return OFFSET in (config.splines or ()) or any(
+        name == OFFSET and isinstance(spec, _SplineBase) for name, spec in config.feature_templates
+    )
+
+
 def _offset_vector(offset, n_rows: int) -> NDArray[np.float64]:
     from superglm.model.input_validation import validate_prediction_offset
 
@@ -172,14 +187,29 @@ def _offset_vector(offset, n_rows: int) -> NDArray[np.float64]:
 
 
 def _with_column(frame: EagerFrame, values: NDArray[np.float64]) -> EagerFrame:
-    """``frame`` with :data:`OFFSET` appended, in the same backend."""
+    """``frame`` with :data:`OFFSET` set to ``values``, in the same backend, remembered as the library's."""
     if frame.backend == "pandas":
         native = frame.native
         assert isinstance(native, pd.DataFrame)
-        return as_eager_frame(native.assign(**{OFFSET: values}))
-    import polars as pl
+        made = native.assign(**{OFFSET: values})
+    else:
+        import polars as pl
 
-    return as_eager_frame(frame.native.with_columns(pl.Series(OFFSET, values)))  # type: ignore[attr-defined]
+        made = frame.native.with_columns(pl.Series(OFFSET, values))  # type: ignore[attr-defined]
+    _LIBRARY_FRAMES[id(made)] = made
+    return as_eager_frame(made)
+
+
+def _made_here(native) -> bool:
+    """Whether ``offset_frame`` made ``native``, so its :data:`OFFSET` column is the library's."""
+    return _LIBRARY_FRAMES.get(id(native)) is native
+
+
+def remember_retained_frame(model) -> None:
+    """Mark a restored model's retained frame as the library's, as it was when the fit made it."""
+    native = getattr(model, "_fit_X_ref", None)
+    if native is not None and OFFSET in as_eager_frame(native).columns:
+        _LIBRARY_FRAMES[id(native)] = native
 
 
 def offset_frame(model, X, offset, *, fitting: bool = False):
@@ -187,9 +217,12 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
 
     A model without such a term gets ``X`` back unchanged. A caller's frame
     that already has a column named :data:`OFFSET` is refused, as is a
-    missing offset. A library frame that already carries the column (an
-    internal re-entry, or the fit's retained frame) passes through. ``fitting`` adds the fit-time rule
-    that a smooth needs at least four distinct offset values.
+    missing offset. A library frame that already carries the column passes
+    through when it is an internal re-entry or this model's retained frame;
+    any other frame the library made (another model's retained frame, as a
+    refit clone receives it) has the column rebuilt from ``offset``.
+    ``fitting`` adds the fit-time rule that a smooth needs at least four
+    distinct offset values.
     """
     if not model_reads_offset(model):
         return X
@@ -199,12 +232,18 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
         return X
     frame = as_eager_frame(X)
     if OFFSET in frame.columns:
-        raise ValueError(
-            f"X already has a column named {OFFSET!r}, which is the name this model gives its "
-            "own offset; rename that column and pass the offset as offset="
-        )
+        if not _made_here(frame.native):
+            raise ValueError(
+                f"X already has a column named {OFFSET!r}, which is the name this model gives "
+                "its own offset; rename that column and pass the offset as offset="
+            )
+        native = frame.native
+        if isinstance(native, pd.DataFrame):
+            frame = as_eager_frame(native.drop(columns=[OFFSET]))
+        else:
+            frame = as_eager_frame(native.drop(OFFSET))
     values = _offset_vector(offset, len(frame))
-    if fitting:
+    if fitting and _smooths_offset(model):
         distinct = int(np.unique(values).size)
         if distinct < _MIN_SMOOTH_VALUES:
             raise ValueError(
@@ -220,4 +259,5 @@ __all__ = [
     "offset_frame",
     "offset_smooth",
     "predictor_offset_features",
+    "remember_retained_frame",
 ]

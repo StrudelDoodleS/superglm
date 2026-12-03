@@ -1562,6 +1562,7 @@ class EditorSession:
             raise RuntimeError("Cannot refit without a source model.")
         names = self._resolve_offset_terms(terms)
         self._require_not_interaction_parent(names, operation="fixed-offset refit")
+        self._require_offset_smooth_held(names)
         X_ref, y_ref, sample_weight_ref, base_offset = self._resolve_refit_data(
             X,
             y,
@@ -2181,6 +2182,23 @@ class EditorSession:
         for name in names:
             self._require_term(name)
         return names
+
+    def _require_offset_smooth_held(self, names: list[str]) -> None:
+        """Refuse a fixed-offset refit whose clone would still smooth its own offset.
+
+        The refit adds the held curves to the clone's offset, so a term on
+        ``OFFSET`` left free would read them as offset and rescale the edits.
+        """
+        from superglm.offset_input import OFFSET, model_reads_offset
+
+        if is_lss(self.model) or OFFSET in names or not model_reads_offset(self.model):
+            return
+        raise EditorValueError(
+            f"This model fits a smooth of its own offset ({OFFSET!r}), and Refit offsets "
+            "holds the edited terms by adding their curves to that offset, where the smooth "
+            f"would read and rescale them. Hold the smooth too: add {OFFSET!r} to the terms "
+            "you hold"
+        )
 
     def _require_not_interaction_parent(self, terms: list[str], *, operation: str) -> None:
         blocked: dict[str, list[str]] = {}

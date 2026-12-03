@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 import superglm as sg
+from superglm.distributions import NegativeBinomial
 
 U = np.finfo(np.float64).eps / 2
 
@@ -140,11 +141,104 @@ def test_an_offset_with_three_values_is_too_few_for_a_smooth():
     )
 
 
+def test_a_numeric_term_on_the_offset_is_fitted_from_two_values():
+    """The four-value floor is a smooth's: a free slope on the offset needs only two."""
+    o = np.tile([-1.0, 0.0], 50)
+    y = (np.arange(100) % 3).astype(float)
+    X = pd.DataFrame({"z": np.zeros(100)})
+    model = sg.SuperGLM(family="poisson", selection_penalty=0, features={sg.OFFSET: sg.Numeric()})
+    reference = sg.SuperGLM(family="poisson", selection_penalty=0, features={"o": sg.Numeric()})
+    model.fit(X, y, offset=o)
+    reference.fit(X.assign(o=o), y, offset=o)
+    np.testing.assert_allclose(
+        model.predict(X, offset=o), reference.predict(X.assign(o=o), offset=o), rtol=1e-10, atol=0
+    )
+
+
 def test_a_model_without_the_term_ignores_a_column_named_like_the_offset():
     X, y, o = _book(n=500)
     model = sg.SuperGLM(family="poisson", features={"area": sg.Categorical()})
     model.fit(X.assign(**{sg.OFFSET: o}), y, offset=o)
     assert model.predict(X.assign(**{sg.OFFSET: o}), offset=o).shape == (500,)
+
+
+# --------------------------------------------------------------------------- #
+# Clones of a model with a smooth of its offset, and fold curve comparisons
+# --------------------------------------------------------------------------- #
+
+
+def _overdispersed_book(n: int = 2_000):
+    rng = np.random.default_rng(6)
+    X = pd.DataFrame({"area": rng.choice(["a", "b", "c"], n)})
+    o = np.log(rng.uniform(0.05, 1.0, n))
+    mean = 0.4 * np.exp(0.8 * o) * np.where(X["area"] == "b", 1.3, 1.0)
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
+    return X, y, o
+
+
+def _offset_smooth_model(family):
+    return sg.SuperGLM(family=family, terms=[sg.cat("area"), sg.offset_smooth(k=5)])
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["fitted", "loaded"])
+def test_a_clone_refits_on_the_retained_frame_with_its_own_offset_column(saved):
+    """The retained frame's offset column is the library's, rebuilt from the clone's offset.
+
+    The editor's re-profile refits a clone on the source's retained frame, as its
+    other refits do, whether the source was fitted here or loaded from a pickle.
+    """
+    from superglm.editor import EditorSession
+
+    X, y, o = _overdispersed_book()
+    model = _offset_smooth_model(NegativeBinomial(theta=1.0)).fit(X, y, offset=o)
+    source = pickle.loads(pickle.dumps(model)) if saved else model
+    session = EditorSession.from_model(source, terms=["area"])
+    session.reprofile_distribution("nb2_theta", theta_bounds=(0.2, 20.0))
+    theta = session.model._distribution.theta
+    reference = _offset_smooth_model(NegativeBinomial(theta=theta)).fit(X, y, offset=o)
+    np.testing.assert_allclose(
+        session.model.predict(X, offset=o), reference.predict(X, offset=o), rtol=1e-10, atol=0
+    )
+
+
+def test_refit_offsets_holds_a_smooth_of_the_offset_or_says_to():
+    """A held curve joins the clone's offset, so a free smooth of that offset is refused."""
+    from superglm.editor import EditorSession
+
+    X, y, o = _overdispersed_book(n=1_500)
+    model = _offset_smooth_model("poisson").fit(X, y, offset=o)
+    session = EditorSession.from_model(model, terms=["area", sg.OFFSET])
+    session.select_levels("area", ["b"]).shift("area", 0.2)
+    with pytest.raises(ValueError) as refusal:
+        session.refit_with_edited_offset(terms=["area"], method="fit")
+    assert str(refusal.value) == (
+        "This model fits a smooth of its own offset ('(offset)'), and Refit offsets holds the "
+        "edited terms by adding their curves to that offset, where the smooth would read and "
+        "rescale them. Hold the smooth too: add '(offset)' to the terms you hold"
+    )
+    # Held with the edit, the smooth stays the curve it was: only the level is refitted.
+    clone = session.refit_with_edited_offset(terms=["area", sg.OFFSET], method="fit")
+    offset = o + session.edited_offset(["area", sg.OFFSET], X=X.assign(**{sg.OFFSET: o}))
+    level = np.log(clone.predict(X, offset=offset)) - offset
+    np.testing.assert_allclose(level, level[0], rtol=0, atol=64 * U * np.max(np.abs(offset)))
+
+
+def test_cross_validate_compares_the_offset_smooth_across_folds():
+    X, y, o = _overdispersed_book(n=1_500)
+    model = _offset_smooth_model("poisson")
+
+    class _Halves:
+        n_splits = 2
+
+        def split(self, X, y=None, groups=None):
+            rows = np.arange(len(X))
+            for fold in np.array_split(rows, 2):
+                yield np.setdiff1d(rows, fold), fold
+
+    result = sg.cross_validate(model, X, y, offset=o, cv=_Halves(), return_estimators=True)
+    curves = result.curve_similarity[sg.OFFSET]
+    np.testing.assert_array_equal(curves["domain"]["x"], np.linspace(o.min(), o.max(), 200))
+    assert set(curves["curves"]["link"]) == {"fold_0", "fold_1"}
 
 
 # --------------------------------------------------------------------------- #

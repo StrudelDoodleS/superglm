@@ -352,6 +352,6 @@ class LSSFolds:
         values = np.asarray(predictions)
         return np.isnan(values).reshape(len(values), -1).any(axis=1)
 
-    def curve_similarity(self, estimators, X, sample_weight) -> None:
+    def curve_similarity(self, estimators, X, sample_weight, offset) -> None:
         """None: the editor's Cross-validation tab draws a SuperLSS's fold curves."""
-        del estimators, X, sample_weight
+        del estimators, X, sample_weight, offset
