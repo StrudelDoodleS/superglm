@@ -9,24 +9,29 @@ separates, is then formed from per-row differences rather than as the difference
 large integrals.
 
 **The PAV fit.** At one threshold the CORP recalibration is the weighted isotonic regression
-of the rows' outcomes on their forecast probabilities, rows tied in the forecast pooled first
-(Dimitriadis, Gneiting and Jordan 2021, *PNAS* 118(8)). ``pav_fit`` runs the
-pool-adjacent-violators algorithm in its stack form (Ayer et al. 1955, *Ann. Math. Stat.*
-26(4)), one pass over the rows in forecast order, as Henzi, Moesching and Duembgen's modified
-PAVA (2022, *Methodol. Comput. Appl. Probab.* 24(4), section 3.1): each tie group, once read
-whole, joins the point being formed when they share a mean, since pooling equal means leaves
-the fit as it is, so the stack moves only where the outcomes change. It keeps what the split
-reads: ``sum m F e`` and, over the blocks, ``sum T^2 / W``. Within a block the recalibrated
-value is ``T / W``, so ``sum m (R - e)^2 = sum m e^2 - sum T^2 / W``, and the Brier score's
-MCB is ``(sum m F^2 - 2 sum m F e + sum T^2 / W) / sum m`` (Gneiting and Resin 2023, *EJS* 17(2),
-Theorem 3.3). The MCB is a small difference of those sums, so the pass forms both by Sum2,
-TwoSum's errors carried beside the sum (Ogita, Rump and Oishi 2005, *SIAM J. Sci. Comput.*
-26(6), Algorithm 4.4): within ``u`` of the sum and ``gamma_{n-1}^2`` of the terms' absolute
-sum, as if summed in twice the working precision. Means are compared by cross-multiplied
-totals, so counts compare exactly. The observed outcomes and every redraw go through the one
-kernel, so outcomes no redraw can move give the same bits. A redraw is a fresh outcome vector
-on the same order, so each costs one pass: reusing a neighbour's fit (their abridged PAVA)
-needs a fixed order and outcomes that change in a few rows.
+of the rows' outcomes on their forecast probabilities, one value to each distinct forecast
+(Dimitriadis, Gneiting and Jordan 2021, *PNAS* 118(8)): the secondary approach to ties of de
+Leeuw, Hornik and Mair (2009, *J. Stat. Softw.* 32(5), section 2.1). For least squares each run
+of tied forecasts is then one point, its outcomes' total over its summed mass, and the fit
+runs over those points, as Henzi, Moesching and Duembgen reduce isotonic distributional
+regression to the distinct covariate values (2022, *Methodol. Comput. Appl. Probab.* 24(4),
+section 3.2). ``pav_fit`` does both in one pass over the rows in forecast order: a run is
+summed as it is read, and once read whole it meets the stack of the pool-adjacent-violators
+algorithm (Ayer et al. 1955, *Ann. Math. Stat.* 26(4)), so the pass is linear after the sort
+and tied rows share their block's value by construction. As in Henzi et al.'s modified PAVA
+(section 3.1), a run joins the point being formed when they share a mean, since pooling equal
+means leaves the fit as it is, so the stack moves only where the outcomes change. It keeps
+what the split reads: ``sum m F e`` and, over the blocks, ``sum T^2 / W``. Within a block the
+recalibrated value is ``T / W``, so ``sum m (R - e)^2 = sum m e^2 - sum T^2 / W``, and the
+Brier score's MCB is ``(sum m F^2 - 2 sum m F e + sum T^2 / W) / sum m`` (Gneiting and Resin
+2023, *EJS* 17(2), Theorem 3.3). The MCB is a small difference of those sums, so the pass forms
+both by Sum2, TwoSum's errors carried beside the sum (Ogita, Rump and Oishi 2005, *SIAM J. Sci.
+Comput.* 26(6), Algorithm 4.4): within ``u`` of the sum and ``gamma_{n-1}^2`` of the terms'
+absolute sum, as if summed in twice the working precision. Means are compared by
+cross-multiplied totals, so counts compare exactly. The observed outcomes and every redraw go
+through the one kernel, so outcomes no redraw can move give the same bits. A redraw is a fresh
+outcome vector on the same order, so each costs one pass: reusing a neighbour's fit (their
+abridged PAVA) needs a fixed order and outcomes that change in a few rows.
 """
 
 from __future__ import annotations
@@ -140,16 +145,6 @@ def _push(totals, weights, ends, top, total, weight, end):
     return top
 
 
-@njit(cache=True, nogil=True, inline="always")
-def _join(totals, weights, ends, top, total, weight, group, group_weight, end):
-    """Add a whole tie group to the point being formed, or push the point (last sorted
-    position ``end``) and start the next with the group when their means differ."""
-    if group * weight != total * group_weight:
-        top = _push(totals, weights, ends, top, total, weight, end)
-        total = weight = 0.0
-    return top, total + group, weight + group_weight
-
-
 @njit(cache=True, nogil=True)
 def pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends):
     """The CORP fit of ``outcome`` on the forecast: ``(sum m F e, sum T^2 / W, blocks)``.
@@ -159,23 +154,23 @@ def pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends)
     positions are left in the first ``blocks`` entries of ``totals``, ``weights``, ``ends``.
     """
     count = len(order)
-    top, start = -1, 0
-    cross = cross_carry = total = weight = group = group_weight = 0.0
+    top, last = -1, -1
+    cross = cross_carry = total = weight = run = run_weight = 0.0
     for i in range(count):
-        # Rows tied in the forecast are one point: a group is joined only once read whole.
-        if i and sorted_forecast[i] != sorted_forecast[i - 1]:
-            top, total, weight = _join(
-                totals, weights, ends, top, total, weight, group, group_weight, start - 1
-            )
-            group = group_weight = 0.0
-            start = i
         value = 1.0 * outcome[order[i]]  # a count, or a redraw's event as 0 or 1
         cross, cross_carry = _compensated(cross, cross_carry, sorted_forecast[i] * value)
-        group += value
-        group_weight += sorted_mass[i]
-    top, total, weight = _join(
-        totals, weights, ends, top, total, weight, group, group_weight, start - 1
-    )
+        run += value
+        run_weight += sorted_mass[i]
+        # A run of tied forecasts is one point, met once read whole: the point being formed
+        # (last sorted position ``last``) takes it if they share a mean, else is pushed. Only
+        # a push hands the stack's arrays to a helper, as Numba counts references to the
+        # arrays a call is handed, atomically, at every call.
+        if i + 1 == count or sorted_forecast[i + 1] != sorted_forecast[i]:
+            if run * weight != total * run_weight:
+                top = _push(totals, weights, ends, top, total, weight, last)
+                total = weight = 0.0
+            total, weight, last = total + run, weight + run_weight, i
+            run = run_weight = 0.0
     top = _push(totals, weights, ends, top, total, weight, count - 1)
     fitted = fitted_carry = 0.0
     for block in range(top + 1):

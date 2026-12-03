@@ -259,6 +259,54 @@ def test_forecasts_tied_within_a_level_split_as_scipys_isotonic_corp():
     assert np.all(chart.mcb_a >= -64 * U)
 
 
+def _tied_corp(
+    forecast: np.ndarray, mass: np.ndarray, hits: np.ndarray
+) -> tuple[np.ndarray, float]:
+    """SciPy's isotonic fit over the distinct forecasts, per row, and the CORP Brier MCB of
+    ``hits`` outcomes at or below the threshold among each row's ``mass``."""
+    _, level = np.unique(forecast, return_inverse=True)
+    weight, total = np.bincount(level, weights=mass), np.bincount(level, weights=hits)
+    fit = isotonic_regression(total / weight, weights=weight).x[level]
+
+    def brier(p: np.ndarray) -> float:
+        return float(np.sum(hits * (1.0 - p) ** 2 + (mass - hits) * p**2) / np.sum(mass))
+
+    return fit, brier(forecast) - brier(fit)
+
+
+def test_the_pav_pass_pools_each_run_of_tied_forecasts_for_the_split_and_every_redraw():
+    """Row 19: one PAV pass serves the observed split (summed outcomes) and every redraw
+    (events of unit rows, counts of a row's outcomes), and each run of tied forecasts is one
+    point in it. On random tie cases every row's recalibration and every redraw's MCB are
+    SciPy's isotonic CORP fit over the distinct forecasts. Mutation check: a pass that
+    pools a run on its first row's outcome, gives each row its own point, or merges the
+    last run unconditionally fails it."""
+    from superglm.evaluation._threshold_kernels import native, observed_fit, redrawn_mcbs
+
+    rng = np.random.default_rng(11)
+    for _ in range(300):
+        n = int(rng.integers(1, 12))
+        forecast = rng.integers(0, int(rng.integers(1, 5)), n) / 4.0
+        mass = rng.choice([1.0, 2.0, 3.0], n)
+        order = native(np.argsort(forecast), np.intp)
+        sorted_forecast, sorted_mass = native(forecast[order]), native(mass[order])
+        hits = rng.integers(0, mass.astype(np.int64) + 1)
+        _, _, recalibrated = observed_fit(order, sorted_forecast, sorted_mass, native(hits))
+        np.testing.assert_allclose(
+            recalibrated, _tied_corp(forecast, mass, hits)[0], rtol=0, atol=64 * U
+        )
+        for unit in (True, False):
+            weights = np.ones(n) if unit else mass
+            draws = rng.integers(0, weights.astype(np.int64) + 1, (3, n))
+            outcomes = native(draws, np.bool_) if unit else native(draws, np.int64)
+            squares = float(np.dot(weights, forecast * forecast))
+            mcb = redrawn_mcbs(
+                order, sorted_forecast, native(weights[order]), outcomes, squares, weights.sum()
+            )
+            expected = [_tied_corp(forecast, weights, draw)[1] for draw in draws]
+            np.testing.assert_allclose(mcb, expected, rtol=0, atol=64 * U)
+
+
 def test_the_luck_line_flags_one_spread_and_not_the_spread_that_moves(spread_models):
     """Row 19: on amounts whose spread falls with ``x``, the model with one spread has its MCB
     above its luck line and above the MCB a right model reaches by chance; the model whose
