@@ -1197,8 +1197,9 @@ class TestMaximumLikelihoodPhi:
         # Disclosed, not refused: the interval exists.
         assert 0.05 in result._ci_cache
 
+    @pytest.mark.pins_behaviour
     def test_power_search_candidates_keep_their_own_reml_budget(self, monkeypatch):
-        """A candidate fit only ranks a power, so it keeps the search's budget of
+        """Pins master's behaviour (20 iterations). A candidate fit only ranks a power, so it keeps the search's budget of
         20 outer iterations while the publication refit resolves fit_reml's
         default. Mutation check: dropping ``max_reml_iter`` from the candidate's
         fit_reml call gives the candidates the publication default."""

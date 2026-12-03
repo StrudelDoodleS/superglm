@@ -3155,8 +3155,9 @@ class TestExactPresolve:
         assert "bootstrap" not in phases
         assert "candidate" in phases
 
+    @pytest.mark.pins_behaviour
     def test_a_screening_fit_skips_the_presolve(self):
-        """A ``fast_candidate`` screening fit is ranked, never published, and
+        """Pins master's behaviour. A ``fast_candidate`` screening fit is ranked, never published, and
         its 5-iteration search pays for itself only: it starts cold (mutation
         check: dropping ``cold_start`` at the fit's call pre-solves it)."""
         model, X, y = _ten_penalty_poisson()

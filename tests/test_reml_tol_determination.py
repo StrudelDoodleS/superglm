@@ -1387,8 +1387,9 @@ class TestDeadSearchNewtonDecrement:
             by_iteration.setdefault(iteration, []).append(alpha)
         return model, by_iteration
 
+    @pytest.mark.pins_behaviour
     def test_a_decrease_no_quadratic_criterion_allows_ends_the_search(self, monkeypatch):
-        """After a stationary trial rejects the full step, a shorter step whose
+        """Pins master's behaviour. After a stationary trial rejects the full step, a shorter step whose
         decrease exceeds what any quadratic criterion rejecting the full step
         allows, ``2 P alpha (1 - (1 - c) alpha)``, and is within the stop
         resolution is discarded where ``P`` is below that resolution, the
