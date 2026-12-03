@@ -25,6 +25,7 @@ from superglm.distributional.kernels._common import (
 )
 from superglm.distributional.kernels._declared import channels, density_rows
 from superglm.distributional.kernels._declared import gamma as _declared_gamma
+from superglm.distributional.kernels._severity_primitives import polygamma_0123
 
 _FLOAT = np.float64
 _MIN_FLOAT = np.nextafter(_FLOAT(0.0), _FLOAT(1.0))
@@ -230,8 +231,50 @@ def _scaled_digamma_residual(shape: NDArray) -> NDArray[np.float64]:
     return result
 
 
-def _scaled_trigamma_residual(shape: NDArray) -> NDArray[np.float64]:
-    """Return ``a * (a * trigamma(a) - 1)`` as a bounded combination."""
+# The trigamma channels below read polygammas only for shapes in [1/4, 32): the origin
+# series covers smaller shapes and each channel's Bernoulli expansion larger ones.
+_POLYGAMMA_SHAPES = (0.25, 32.0)
+
+
+@njit(cache=True)
+def _polygamma_123(values: NDArray) -> NDArray[np.float64]:
+    """Trigamma, tetragamma and pentagamma of each value, as three columns.
+
+    ``polygamma_0123``'s shift recurrence and Bernoulli series (DLMF 5.15.5,
+    5.15.9) replace one ``scipy.special.polygamma`` (Hurwitz zeta) pass per order.
+    """
+    result = np.empty((len(values), 3))
+    for row in range(len(values)):
+        _, trigamma, tetragamma, pentagamma = polygamma_0123(values[row])
+        result[row, 0] = trigamma
+        result[row, 1] = tetragamma
+        result[row, 2] = pentagamma
+    return result
+
+
+def _shape_polygammas(shape: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``_polygamma_123`` on the rows the trigamma channels read; NaN elsewhere."""
+    result = np.full((len(shape), 3), np.nan)
+    rows = (shape >= _POLYGAMMA_SHAPES[0]) & (shape < _POLYGAMMA_SHAPES[1])
+    result[rows] = _polygamma_123(shape[rows])
+    return result
+
+
+def _direct_polygammas(
+    values: NDArray[np.float64], rows: NDArray[np.bool_], polygammas: NDArray | None
+) -> NDArray[np.float64]:
+    if polygammas is None:
+        return _polygamma_123(values[rows])
+    return polygammas[rows]
+
+
+def _scaled_trigamma_residual(
+    shape: NDArray, polygammas: NDArray | None = None
+) -> NDArray[np.float64]:
+    """Return ``a * (a * trigamma(a) - 1)`` as a bounded combination.
+
+    ``polygammas`` is ``_shape_polygammas(shape)`` when the caller shares one pass.
+    """
 
     values = _as_positive_vector(shape, name="shape")
     result = np.empty_like(values)
@@ -245,13 +288,16 @@ def _scaled_trigamma_residual(shape: NDArray) -> NDArray[np.float64]:
     result[asymptotic] = _large_j_residual(values[asymptotic])
     direct = ~(small | asymptotic)
     direct_values = values[direct]
-    result[direct] = direct_values * (direct_values * special.polygamma(1, direct_values) - 1.0)
+    trigamma = _direct_polygammas(values, direct, polygammas)[:, 0]
+    result[direct] = direct_values * (direct_values * trigamma - 1.0)
     if not np.all(np.isfinite(result)) or np.any(result <= 0.0):
         raise ValueError("Gamma shape information is not representable")
     return result
 
 
-def _scaled_trigamma_log_derivative(shape: NDArray) -> NDArray[np.float64]:
+def _scaled_trigamma_log_derivative(
+    shape: NDArray, polygammas: NDArray | None = None
+) -> NDArray[np.float64]:
     """Return the log-shape derivative of the bounded trigamma residual."""
 
     values = _as_positive_vector(shape, name="shape")
@@ -263,10 +309,9 @@ def _scaled_trigamma_log_derivative(shape: NDArray) -> NDArray[np.float64]:
     result[large] = _large_j_log_derivative(values[large])
     direct = ~(small | large)
     direct_values = values[direct]
-    j_residual = direct_values * (direct_values * special.polygamma(1, direct_values) - 1.0)
-    result[direct] = (
-        2.0 * j_residual + direct_values + direct_values**3 * special.polygamma(2, direct_values)
-    )
+    direct_polygammas = _direct_polygammas(values, direct, polygammas)
+    j_residual = direct_values * (direct_values * direct_polygammas[:, 0] - 1.0)
+    result[direct] = 2.0 * j_residual + direct_values + direct_values**3 * direct_polygammas[:, 1]
     if not np.all(np.isfinite(result)):
         raise ValueError("Gamma shape-curvature derivative is not representable")
     return result
@@ -1122,8 +1167,9 @@ def _gamma_predictor_curvature_channels(
     az, at, ad = _scaled_ratio_terms(response, mean, shape, derivative_order=2)
     assert az is not None and at is not None
     a_residual = _scaled_digamma_residual(shape)
-    j_residual = _scaled_trigamma_residual(shape)
-    j_log_derivative = _scaled_trigamma_log_derivative(shape)
+    polygammas = _shape_polygammas(shape)
+    j_residual = _scaled_trigamma_residual(shape, polygammas)
+    j_log_derivative = _scaled_trigamma_log_derivative(shape, polygammas)
     b = _stable_row_sum(a_residual, ad)
     mean_direction = direction[..., 0]
     scale_direction = direction[..., 1]
@@ -1235,13 +1281,18 @@ _TRIGAMMA_BERNOULLI = (
 )
 
 
-def _scaled_trigamma_log_second_derivative(shape: NDArray) -> NDArray[np.float64]:
+def _scaled_trigamma_log_second_derivative(
+    shape: NDArray,
+    polygammas: NDArray | None = None,
+    log_derivative: NDArray | None = None,
+) -> NDArray[np.float64]:
     """Return ``Jdd = a d/da[a dJ/da]`` for ``J = a (a psi'(a) - 1)``.
 
     Near the origin the zeta series; for large shape the Bernoulli expansion
     ``sum_k (2k - 1)^2 B_2k a^-(2k-1)`` once its next term is below
     ``eps/8`` of the value; between, ``2 Jd + a + 3 a^3 psi''(a) + a^4 psi'''(a)``,
     which cancels by about ``6 a^2`` (below 2.5e3 where it is used).
+    ``log_derivative`` is ``Jd`` on every row when the caller already has it.
     """
     values = _as_positive_vector(shape, name="shape")
     result = np.empty_like(values)
@@ -1266,9 +1317,13 @@ def _scaled_trigamma_log_second_derivative(shape: NDArray) -> NDArray[np.float64
     direct = ~(small | large)
     if np.any(direct):
         a = values[direct]
-        jd = _scaled_trigamma_log_derivative(a)
+        if log_derivative is None:
+            jd = _scaled_trigamma_log_derivative(a)
+        else:
+            jd = log_derivative[direct]
+        direct_polygammas = _direct_polygammas(values, direct, polygammas)
         result[direct] = (
-            2.0 * jd + a + 3.0 * a**3 * special.polygamma(2, a) + a**4 * special.polygamma(3, a)
+            2.0 * jd + a + 3.0 * a**3 * direct_polygammas[:, 1] + a**4 * direct_polygammas[:, 2]
         )
     if not np.all(np.isfinite(result)):
         raise ValueError("Gamma shape-curvature second derivative is not representable")
@@ -1308,6 +1363,8 @@ def gamma_predictor_fourth_derivatives(
     az, at, ad = _scaled_ratio_terms(response_values, mean, shape, derivative_order=2)
     assert az is not None and at is not None
     b = _stable_row_sum(_scaled_digamma_residual(shape), ad)
+    polygammas = _shape_polygammas(shape)
+    j_log_derivative = _scaled_trigamma_log_derivative(shape, polygammas)
     with np.errstate(over="ignore", invalid="ignore"):
         fourth = stack_columns(
             gamma_log_fourth(
@@ -1315,9 +1372,9 @@ def gamma_predictor_fourth_derivatives(
                 at,
                 0.0,
                 b,
-                _scaled_trigamma_residual(shape),
-                _scaled_trigamma_log_derivative(shape),
-                _scaled_trigamma_log_second_derivative(shape),
+                _scaled_trigamma_residual(shape, polygammas),
+                j_log_derivative,
+                _scaled_trigamma_log_second_derivative(shape, polygammas, j_log_derivative),
             ),
             len(response_values),
         )
@@ -1328,5 +1385,6 @@ def gamma_predictor_fourth_derivatives(
 
 
 def _warmup_gamma() -> None:
-    """Compile the small-shape series a SuperLSS gamma fit calls (empty operand)."""
+    """Compile the small-shape series and polygammas a SuperLSS gamma fit calls (empty operand)."""
     _small_shape_series(np.zeros(0, dtype=np.float64), 0)
+    _polygamma_123(np.zeros(0, dtype=np.float64))
