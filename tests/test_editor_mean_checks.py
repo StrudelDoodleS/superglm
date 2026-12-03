@@ -509,17 +509,31 @@ def test_a_near_poisson_negative_binomial_band_holds_poisson_rows(monkeypatch):
         assert min(body["reliability"]["blocks"]["upper"]) > 0.0
 
 
-def test_an_event_no_row_reaches_or_every_row_reaches_is_a_sentence(calm):
-    huge = exceedance_body(calm.lss, None, calm.validation, 1e9)["reason"]
-    assert huge == (
-        "No row in Validation is at least 1,000,000,000, so there is nothing to check at this "
-        "threshold. Pick a lower one."
+def test_an_event_no_row_reaches_or_every_row_reaches_is_still_checked(calm):
+    """Outcomes all on one side of the threshold still test the chances, which say how many
+    rows should cross it. Sol's NB split with every held-out count 0, read at 1 where the model
+    expects 46.5 rows to reach it, is a staircase at 0% that leaves its band, with the sentence
+    that says no row reaches 1; a Gamma split at 1e9 and at 0 is a staircase at 0% and at 100%,
+    each inside its band. Mutation check: refusing a constant event reads "nothing to check"."""
+    full, _, held, _ = _two_nb_models()
+    zero = dataclasses.replace(held, y=np.zeros(held.n_obs))
+    body = exceedance_body(full, None, zero, 1.0)
+    assert body["available"] and body["flagged"]
+    blocks = body["reliability"]["blocks"]
+    assert set(blocks["recalibrated"]) == {0.0}
+    assert sum(blocks["expected"]) == pytest.approx(46.49, abs=0.005)
+    assert body["notes"][0] == (
+        "No row in Validation is at least 1: every step's actual is 0%, and the band says whether "
+        "the model's chances allow that."
     )
-    low = exceedance_body(calm.lss, None, calm.validation, 0.0)["reason"]
-    assert low == (
-        "Every row in Validation is at least 0, so there is nothing to check at this threshold. "
-        "Pick a higher one."
-    )
+    for threshold, height, sentence in (
+        (1e9, 0.0, "No row in Validation is at least 1,000,000,000: every step's actual is 0%"),
+        (0.0, 1.0, "Every row in Validation is at least 0: every step's actual is 100%"),
+    ):
+        body = exceedance_body(calm.lss, None, calm.validation, threshold)
+        assert body["available"] and not body["flagged"]
+        assert set(body["reliability"]["blocks"]["recalibrated"]) == {height}
+        assert body["notes"][0].startswith(sentence)
 
 
 # --------------------------------------------------------------------------- #

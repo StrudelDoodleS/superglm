@@ -124,12 +124,12 @@ _NO_BAND = (
     "The staircase has no band: these rows' outcomes cannot be redrawn from the model's family."
 )
 _NO_EVENT = (
-    "No row in {split} is at least {threshold}, so there is nothing to check at this threshold. "
-    "Pick a lower one."
+    "No row in {split} is at least {threshold}: every step's actual is 0%, and the band says "
+    "whether the model's chances allow that."
 )
 _ALL_EVENTS = (
-    "Every row in {split} is at least {threshold}, so there is nothing to check at this "
-    "threshold. Pick a higher one."
+    "Every row in {split} is at least {threshold}: every step's actual is 100%, and the band "
+    "says whether the model's chances allow that."
 )
 _NO_EDIT = (
     "There is no edit to compare: the model is as fitted. Change it in the Editor and this view "
@@ -656,10 +656,9 @@ def _exceedance(
     rows, family = split.rows, scored.family
     event = (np.asarray(rows.response) >= threshold).astype(np.float64)
     named = {"split": dataset.label, "threshold": number_text(threshold)}
-    if not np.any(event):
-        raise CheckUnavailable(_NO_EVENT.format(**named))
-    if np.all(event):
-        raise CheckUnavailable(_ALL_EVENTS.format(**named))
+    # Outcomes all on one side of t still test the chances, which say how many should cross it.
+    notes = [_NO_EVENT.format(**named)] if not np.any(event) else []
+    notes += [_ALL_EVENTS.format(**named)] if np.all(event) else []
     chance = exceedance_probability(family, split.estimate, threshold, rows.prior_law)
     mass = np.asarray(rows.weights, dtype=np.float64)
     if rows.semantics != "frequency":
@@ -682,7 +681,7 @@ def _exceedance(
         "event_label": f"at least {named['threshold']}",
         "score_label": "Brier score",
         "unit_label": _unit_label(forecast),
-        "notes": _band_notes(chart),
+        "notes": notes + _band_notes(chart),
     }
     return _answered(body, outside=int(chart.outside or 0), cells=chart.n_steps)
 
