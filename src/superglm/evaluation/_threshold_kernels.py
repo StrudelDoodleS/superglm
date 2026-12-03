@@ -228,4 +228,17 @@ def _warmup_threshold_kernels() -> None:
         redrawn_mcbs(order, forecast, mass, outcomes, 1.0, 3.0)
 
 
+#: The kernels that release the GIL: the luck line's redraws run them on the worker pool.
+_POOLED_ROW_KERNELS = (
+    _cell_square,
+    _cell_gap,
+    _compensated,
+    row_cell_areas,
+    cell_split,
+    _push,
+    pav_fit,
+    observed_fit,
+    redrawn_mcbs,
+)
+
 __all__ = ["cell_split", "native", "observed_fit", "redrawn_mcbs", "row_cell_areas"]
