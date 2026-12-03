@@ -398,6 +398,96 @@ def test_logit_with_no_healthy_reference_keeps_the_cold_odds_ratio(monkeypatch):
     assert np.all((probabilities > 0) & (probabilities < 1))
 
 
+def _margin_book():
+    """A logit cross with two single-row margin cells (a level by ``b``'s base), one all 0, one all 1.
+
+    Neither cell has an indicator of its own, so no label hold reaches it.
+    """
+    rng = np.random.default_rng(3)
+    n = 3000
+    a, b = rng.choice(list("ABCDE"), n), rng.choice(list("PQRST"), n)
+    b[a != "A"] = rng.choice(list("QRST"), int((a != "A").sum()))
+    x, z = rng.uniform(size=n), rng.uniform(size=n)
+    eta = -1 + np.sin(4 * x) + 0.5 * z + 0.3 * (a == "B") - 0.4 * (b == "R")
+    y = (rng.uniform(size=n) < 1 / (1 + np.exp(-eta))).astype(float)
+    a[:2], b[:2], y[:2] = ["B", "C"], "P", [0.0, 1.0]
+    return pd.DataFrame({"a": a, "b": b, "x": x, "z": z}), y
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_separated_margin_cell_is_held_and_the_search_converges(discrete):
+    """Left free, the margin cells' rows drift toward their boundaries, the trial solves
+    and the candidate's take different ranks on that direction, and the exact search
+    stopped as line_search_failed (credit default, #604). Their sets' pivots are held at
+    the first cold fit's values whatever the budget, as a labelled cell's own column is.
+    """
+    from superglm.model.estimability_ops import NonEstimablePredictionWarning
+
+    X, y = _margin_book()
+    model = SuperGLM(
+        family="binomial",
+        discrete=discrete,
+        features={
+            "a": Categorical(base="A"),
+            "b": Categorical(base="P"),
+            "x": Spline(n_knots=8),
+            "z": Spline(n_knots=6),
+        },
+        interactions=[("a", "b")],
+    )
+    model.fit_reml(X, y, max_reml_iter=1)
+    held = list(model.result.held_level_columns)
+    first = model.result.beta[held]
+    model.fit_reml(X, y)
+    assert model._reml_result.converged
+    assert len(model._reml_profile["reml_held_separated_labels"]) == 2
+    assert held and list(model.result.held_level_columns) == held
+    np.testing.assert_array_equal(model.result.beta[held], first)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", NonEstimablePredictionWarning)
+        model.predict(X)
+
+
+def test_a_set_no_term_scan_names_is_held_and_disclosed():
+    """Cell (B, R) is the only link between two blocks of levels, so the main effects move
+    it alone; its one row is 1, yet every level of ``a`` and of ``b`` holds both responses.
+    """
+    from superglm.reml.identified import WeakIdentificationWarning
+
+    rng = np.random.default_rng(5)
+    cells = [(a, b) for a in "AB" for b in "PQ"] + [(a, b) for a in "CD" for b in "RS"]
+    a, b = np.repeat(cells, 150, axis=0).T
+    a, b = np.append(a, "B"), np.append(b, "R")
+    x = rng.uniform(size=a.size)
+    y = (rng.uniform(size=a.size) < 1 / (1 + np.exp(1 - np.sin(4 * x)))).astype(float)
+    y[-1] = 1.0
+    model = SuperGLM(
+        family="binomial",
+        features={"a": Categorical(base="A"), "b": Categorical(base="P"), "x": Spline(n_knots=6)},
+    )
+    with pytest.warns(WeakIdentificationWarning, match=r"rows of a\[B\] x b\[R\] is at the same"):
+        model.fit_reml(pd.DataFrame({"a": a, "b": b, "x": x}), y)
+    assert model._reml_result.converged
+    assert model._reml_profile["reml_held_separated_labels"] == ("a[B] x b[R]",)
+
+
+def test_a_count_response_is_separated_at_zero_only():
+    """``boundaries`` names where a set may sit: a count level of all ones or more is no set."""
+    from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+    from superglm.reml.identified import separated_directions
+
+    dm = DesignMatrix([CategoricalGroupMatrix(np.repeat([0, 1, 2], 4), 2)], n=12, p=2)
+    y = np.array([0, 0, 0, 0, 1, 1, 2, 3, 0, 2, 0, 1], dtype=float)
+    w, free, none = np.ones(12), np.zeros(2, dtype=bool), np.zeros(0, dtype=np.intp)
+    for boundaries, pivots in ((("zero", "one"), [0, 1]), (("zero",), [0])):
+        found, _ = separated_directions(dm, y, w, free, none, boundaries=boundaries)
+        assert found.tolist() == pivots
+    y[0] = 1.0
+    for boundaries, pivots in ((("zero", "one"), [1]), (("zero",), [])):
+        found, _ = separated_directions(dm, y, w, free, none, boundaries=boundaries)
+        assert found.tolist() == pivots
+
+
 @pytest.mark.parametrize("route", ["smooth", "ordinary", "fixed_qp"])
 @pytest.mark.pins_behaviour
 def test_power_profile_publishes_the_separated_price_at_its_selected_power(route):

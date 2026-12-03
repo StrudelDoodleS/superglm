@@ -5,8 +5,14 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from superglm._family_link import pair_of
+from superglm.diagnostics.separation import response_boundaries
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.model.separated_levels import separated_labels
+from superglm.reml.identified import (
+    penalized_columns,
+    random_effect_columns,
+    separated_directions,
+)
 
 
 @dataclass(frozen=True)
@@ -37,16 +43,56 @@ def inference_design(model):
     return DesignMatrix(matrices, dm.n, dm.p)
 
 
+def _free_separated_sets(model, blocks, y, weights, penalties):
+    """``(pivots, sets)`` of the separated sets the labelled holds leave free (``separated_directions``).
+
+    A set of rows the one-hot columns move on their own, every response at a boundary
+    the link reaches only at infinite eta, has no finite maximum along that direction.
+    The build-time scan labels levels and cells term by term, so it misses a set formed
+    across terms, a margin cell and a pruned cell, and a label-held cell whose rows other
+    columns can still move. Any column of a set's reduced direction holds it exactly, a
+    weakly identified one too. A binomial/log fit leaves its sets out of the Laplace
+    approximation (``IdentifiedLaplace``) and holds none here. Only ``separation="warn"``
+    holds: ``"ignore"`` turns the check and its holds off, ``"error"`` keeps its refusals.
+    """
+    boundaries = response_boundaries(model._distribution, model._link)
+    if (
+        not boundaries
+        or getattr(model, "_separation", "warn") != "warn"
+        or pair_of(model._distribution, model._link).mean_space_violation is not None
+    ):
+        return np.zeros(0, dtype=np.intp), ()
+    matrices = list(model._dm.group_matrices)
+    for i, block in blocks.items():
+        matrices[i] = block.free
+    free = DesignMatrix(matrices, model._dm.n, model._dm.p)
+    return separated_directions(
+        free,
+        y,
+        weights,
+        penalized_columns(free.p, penalties),
+        random_effect_columns(free),
+        boundaries=boundaries,
+    )
+
+
 class REMLLevelHold:
     """Keep native column indices for the penalty, factor and inference consumers.
 
     Map held indicator columns to the base (zero) bin. Their exactly zero
     columns have no free coordinate in the solver's rank decomposition.
     Only their original, finite contribution enters the offset.
+
+    With ``y``, every separated set the labelled holds leave free is held too,
+    by its pivot (``_free_separated_sets``): the pivot's direction moves that
+    set's rows alone, so holding it fixes the set's own effect and leaves every
+    other contrast free, and no direction of recession is left for the search
+    to drift along (Geyer 2009, *Electron. J. Statist.* 3, sec. 3.4).
+    ``held_sets`` names them for the disclosure.
     """
 
     @classmethod
-    def for_model(cls, model, weights, offset, anchors):
+    def for_model(cls, model, weights, offset, anchors, *, y=None, penalties=None):
         blocks = {}
         separated_columns = []
         for i, (group, matrix) in enumerate(
@@ -87,6 +133,20 @@ class REMLLevelHold:
                 free = _free_indicators(matrix, local)
                 blocks[i] = _HeldIndicators(matrix, free, local, group.start + local)
                 separated_columns.extend(blocks[i].columns[:n_separated])
+        pivots, held_sets = (
+            (np.zeros(0, dtype=np.intp), ())
+            if y is None
+            else _free_separated_sets(model, blocks, y, weights, penalties)
+        )
+        for pivot in pivots.tolist():
+            # a pivot is an unpenalized one-hot column outside every random effect
+            i = next(k for k, group in enumerate(model._groups) if group.start <= pivot < group.end)
+            group, matrix = model._groups[i], model._dm.group_matrices[i]
+            known = blocks[i].levels if i in blocks else ()
+            local = np.union1d(known, [pivot - group.start]).astype(np.intp)
+            blocks[i] = _HeldIndicators(
+                matrix, _free_indicators(matrix, local), local, group.start + local
+            )
         if not blocks:
             return None
         return cls(
@@ -94,14 +154,16 @@ class REMLLevelHold:
             np.zeros_like(weights) if offset is None else offset.copy(),
             anchors,
             separated_columns,
+            held_sets,
         )
 
-    def __init__(self, blocks, offset, anchors, separated_columns):
+    def __init__(self, blocks, offset, anchors, separated_columns, held_sets=()):
         self.blocks = blocks
         self.offset = offset
         self.anchors = anchors
         self.columns = np.concatenate([block.columns for block in blocks.values()])
         self.separated_columns = separated_columns
+        self.held_sets = held_sets
         if anchors:
             self._add_offset()
 

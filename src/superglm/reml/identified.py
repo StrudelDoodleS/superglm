@@ -239,16 +239,19 @@ def separated_directions(
     penalized: NDArray,
     generator_columns: NDArray,
     weak: NDArray | Sequence[int] = (),
+    boundaries: Sequence[str] = ("zero", "one"),
 ) -> tuple[NDArray, tuple]:
-    """``(pivots, sets)``: a binomial/log fit's separated unpenalized directions.
+    """``(pivots, sets)``: a fit's separated unpenalized directions.
 
     **The class.** A set of rows the one-hot blocks move on their own
     (``mode_score.row_sets``) whose positive-weight responses are all 0, or
     all 1, along a direction no penalty touches has no interior maximum: the
     supremum is at ``eta -> -infinity`` (or the mean-space boundary), where
     the rows' log-likelihood and curvature are both 0. Where a fit stops along
-    that drift would move ``log|H|``, so these directions are left out of the
-    Laplace approximation, as the weakly identified slopes are. Decided once
+    that drift would move ``log|H|``, so a binomial/log fit leaves these
+    directions out of the Laplace approximation, as the weakly identified
+    slopes are, and a fit with no mean-space wall holds them
+    (``model.reml_level_hold.REMLLevelHold``). Decided once
     per fit from the design, responses, prior weights and penalty coverage. A
     penalized set has a finite maximum and is not in the class.
 
@@ -262,8 +265,13 @@ def separated_directions(
     pivot is a weak column. ``pivots`` are in discovery order and ``sets``
     match them, each a tuple of ``(block's first column, level code or None
     for its reference)`` (``separated_set_labels``).
+
+    ``boundaries`` (``diagnostics.separation.response_boundaries``) names the
+    response values a set may sit at: ``"zero"``, all 0, and ``"one"``, all 1.
+    Every set is a union of the one-hot blocks' joint cells, so one pass over the
+    rows sums each cell, and a design with no cell at a boundary has none.
     """
-    from superglm.solvers.mode_score import row_sets
+    from superglm.solvers.mode_score import _joint_cells, one_hot_blocks, row_sets
 
     width = dm.p
     response = np.asarray(y, dtype=np.float64)
@@ -277,16 +285,23 @@ def separated_directions(
     rising = (positive & (response > 0.0)).astype(np.float64)
     falling = (positive & (response < 1.0)).astype(np.float64)
     carried = positive.astype(np.float64)
+    blocks = one_hot_blocks(dm)
+    if not blocks:
+        return np.zeros(0, dtype=np.intp), ()
+    joint, row_cell = _joint_cells(blocks)
+    sums = [
+        np.bincount(row_cell, weights=values, minlength=len(joint))
+        for values in (carried, rising, falling)
+    ]
+    if not np.any((sums[0] > 0.0) & _on_boundary(sums[1], sums[2], boundaries)):
+        return np.zeros(0, dtype=np.intp), ()
     candidates: list[tuple[NDArray, tuple]] = []
-    sets = row_sets(dm)
-    for start, matrix in sets.blocks:
+    for column, (start, matrix) in enumerate(blocks):
         levels = matrix.n_levels
-        codes = matrix.codes
         count, up, down = (
-            np.bincount(codes, weights=values, minlength=levels + 1)
-            for values in (carried, rising, falling)
+            np.bincount(joint[:, column], weights=total, minlength=levels + 1) for total in sums
         )
-        separated = (count > 0.0) & ((up == 0.0) | (down == 0.0))
+        separated = (count > 0.0) & _on_boundary(up, down, boundaries)
         for level in np.flatnonzero(separated).tolist():
             if level < levels:
                 if covered[start + level]:
@@ -299,17 +314,13 @@ def separated_directions(
                 direction = np.zeros(width)
                 direction[start : start + levels] = -1.0
             candidates.append((direction, ((start, level if level < levels else None),)))
+    sets = row_sets(dm)
     if sets.row_cell is not None:
         held = sets.cell_directions
+        # the same joint cells, numbered alike (``mode_score._joint_cells``)
         membership = sets.cell_sets.T.tocsr()
-        cells = sets.cell_sets.shape[0]
-        count, up, down = (
-            np.asarray(
-                membership @ np.bincount(sets.row_cell, weights=values, minlength=cells)
-            ).ravel()
-            for values in (carried, rising, falling)
-        )
-        separated = (count > 0.0) & ((up == 0.0) | (down == 0.0)) & ~sets.bounded
+        count, up, down = (np.asarray(membership @ total).ravel() for total in sums)
+        separated = (count > 0.0) & _on_boundary(up, down, boundaries) & ~sets.bounded
         for index in np.flatnonzero(separated).tolist():
             direction = held[[index]].toarray().ravel()
             if np.any(covered & (direction != 0.0)):
@@ -340,6 +351,11 @@ def separated_directions(
         taken.append(reduced)
         named.append(described)
     return np.asarray(pivots, dtype=np.intp), tuple(named)
+
+
+def _on_boundary(up: NDArray, down: NDArray, boundaries: Sequence[str]) -> NDArray:
+    """Where no row rises above 0 (``"zero"``) or none falls below 1 (``"one"``)."""
+    return (("zero" in boundaries) & (up == 0.0)) | (("one" in boundaries) & (down == 0.0))
 
 
 def separated_set_labels(
