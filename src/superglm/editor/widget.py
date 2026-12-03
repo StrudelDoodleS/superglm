@@ -718,12 +718,10 @@ class EditorWidget:
         )
 
         def compute_metrics(request: DatasetMetricRequest = request) -> dict[str, Any]:
-            return {
-                "metrics": metrics_module.compute_dataset_metrics(
-                    request.model,
-                    request.dataset,
-                )
-            }
+            metrics, scores = metrics_module.compute_dataset_metrics(
+                request.model, request.dataset, keep_scores=True
+            )
+            return {"metrics": metrics, "scores": scores}
 
         outcome = self._evidence.submit(evidence_key, compute_metrics).result()
         if outcome.status == "superseded" or outcome.payload is None:
@@ -733,7 +731,7 @@ class EditorWidget:
             if not source.describes(self.session):
                 return None
             if revision == self.session.model_revision:
-                self._evaluation_cache.put(request.key, values)
+                self._evaluation_cache.put(request.key, values, outcome.payload.get("scores"))
             return dict(values)
 
     def _paired_for_evidence(
@@ -743,13 +741,27 @@ class EditorWidget:
         (``metrics.paired_metrics``), or None once ``source`` is no longer in force.
 
         Computed on the Editor's lane and kept in the evaluation cache's current map beside the
-        revision's scalars, keyed by both models' metric signatures, and cleared with them.
+        revision's scalars, keyed by both models' metric signatures, and cleared with them. The
+        per-row scores the two models' scalars were summed from, where the cache holds them,
+        are paired rather than scored again.
         """
         with self._lock:
             if not source.describes(self.session):
                 return None
             revision = self.session.model_revision
             self._evaluation_cache.advance_current_revision(revision)
+            scores = tuple(
+                self._evaluation_cache.scores(
+                    EvaluationKey(
+                        role=role,
+                        model_revision=0 if role == "original" else revision,
+                        dataset_epoch=0,
+                        split=dataset.name,
+                        metric_signature=model_metric_signature(model),
+                    )
+                )
+                for role, model in (("current", edited), ("original", reference))
+            )
             key = EvaluationKey(
                 role="current",
                 model_revision=revision,
@@ -769,7 +781,7 @@ class EditorWidget:
         )
 
         def compute_paired() -> dict[str, Any]:
-            return {"paired": metrics_module.paired_metrics(edited, reference, dataset)}
+            return {"paired": metrics_module.paired_metrics(edited, reference, dataset, scores)}
 
         outcome = self._evidence.submit(evidence_key, compute_paired).result()
         if outcome.status == "superseded" or outcome.payload is None:

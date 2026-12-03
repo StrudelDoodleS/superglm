@@ -187,6 +187,28 @@ def test_held_out_band_draws_its_outcomes_apart_from_the_posterior(calm):
     assert mine["flagged"] == library["flagged"]
 
 
+def test_held_out_band_forms_the_rows_design_once(calm, monkeypatch):
+    """The band pushes its 99 draws to the rows ten at a time (forced by a block of 4,000
+    floats on 200 rows of two parameters) and forms the rows' prediction design once for all
+    ten blocks, with the same band. Mutation check: forming it for each block makes 10."""
+    from superglm.distributional import posterior
+
+    rows = calm.validation
+    whole = mean_body(calm.lss, None, rows)
+    formed = posterior.map_design_blocks
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return formed(*args, **kwargs)
+
+    monkeypatch.setattr(posterior, "map_design_blocks", counted)
+    monkeypatch.setattr(mean_checks, "_DRAW_BLOCK_FLOATS", 4000)
+    blocked = mean_body(calm.lss, None, rows)
+    assert len(calls) == 1
+    assert blocked["reliability"]["blocks"] == whole["reliability"]["blocks"]
+
+
 def _known_truth_book(seed: int, n_fit: int = 400, n_held: int = 4000):
     """A GammaLS whose log Mean is linear in ``x`` (in the spline's null space), fitted on
     ``n_fit`` rows and read on ``n_held`` more from the same law."""
@@ -492,11 +514,15 @@ def _compare_pin_bodies(calm, halved) -> dict:
 
 def _assert_pinned(new, old, path: str = "") -> None:
     """``new`` equals ``old``: numbers within ``64 u`` times the largest magnitude of the list
-    they sit in (their own for a scalar), sup-t within ``SUP_T_PIN_RTOL``, the rest exactly."""
+    they sit in (their own for a scalar, the mean score's for MCB, DSC and R*), sup-t within
+    ``SUP_T_PIN_RTOL``, the rest exactly."""
     if isinstance(old, dict):
         assert isinstance(new, dict) and new.keys() == old.keys(), path
         for key in old:
-            _assert_pinned(new[key], old[key], f"{path}.{key}")
+            if key in _DECOMPOSITION and isinstance(old[key], float):
+                _assert_decomposition(new, old, key, f"{path}.{key}")
+            else:
+                _assert_pinned(new[key], old[key], f"{path}.{key}")
     elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
         assert isinstance(new, list) and len(new) == len(old), path
         size = max(abs(v) for v in old)
@@ -511,6 +537,19 @@ def _assert_pinned(new, old, path: str = "") -> None:
         assert isinstance(new, float) and abs(new - old) <= 64 * U * abs(old), path
     else:
         assert new == old and type(new) is type(old), path
+
+
+#: A reliability body's parts that are differences of mean scores.
+_DECOMPOSITION = ("mcb", "dsc", "r_star")
+
+
+def _assert_decomposition(new: dict, old: dict, key: str, path: str) -> None:
+    """MCB and DSC within ``64 u`` times the mean score's size, and ``R* = (DSC - MCB) / UNC``
+    within that over UNC: a difference of mean scores carries their rounding, not its own."""
+    size = max(abs(old["mean_score"]), abs(old["unc"]))
+    size = size / old["unc"] if key == "r_star" else size
+    assert isinstance(new[key], float), path
+    assert abs(new[key] - old[key]) <= 64 * U * size, path
 
 
 @pytest.mark.pins_behaviour
@@ -546,6 +585,44 @@ def test_compare_body_reads_each_quantile_once(calm, halved, monkeypatch):
     monkeypatch.setattr(compare_module, "_retained_log_score", logged)
     assert compare_body(halved, calm.lss, calm.validation, None)["available"]
     assert calls == {"quantile": 2 * len(COMPARE_QUANTILES), "log": 0}
+
+
+#: Mean and Exceedance reliability's bodies before the speed-up (9f90b02e7), from
+#: ``_reliability_pin_bodies``.
+RELIABILITY_PIN_FIXTURE = Path(__file__).parent / "fixtures" / "editor_mean_bodies_stage_a2.json"
+
+
+def _reliability_pin_bodies(calm, halved) -> dict:
+    """The bodies the pin reads: a Gamma fit and its edit on held-out rows (band drawn from the
+    posterior, the edit's shifted), the fitted rows, held-out rows under prior weights, and
+    log-normal and negative binomial fits, each card at a threshold inside the outcomes."""
+    rows, fit = calm.validation, calm.lss._require_fitted()
+    middle = float(np.median(rows.y))
+    rng = np.random.default_rng(15)
+    weighted = dataclasses.replace(rows, sample_weight=rng.uniform(0.5, 2.0, rows.n_obs))
+    bodies = {
+        "fit_held_out": mean_body(calm.lss, None, rows),
+        "edit_held_out": mean_body(halved, fit, rows),
+        "fit_rows": mean_body(calm.lss, None, calm.train),
+        "weighted": mean_body(calm.lss, None, weighted),
+        "event_fit": exceedance_body(calm.lss, None, rows, middle),
+        "event_edit": exceedance_body(halved, fit, rows, middle),
+        "event_weighted": exceedance_body(calm.lss, None, weighted, middle),
+    }
+    for name, full, _, (_, held), threshold in _family_cases():
+        if name in ("lognormal", "nb"):
+            bodies[f"{name}_mean"] = mean_body(full, None, held)
+            bodies[f"{name}_event"] = exceedance_body(full, None, held, threshold)
+    return bodies
+
+
+@pytest.mark.pins_behaviour
+def test_mean_and_exceedance_bodies_are_stage_a2_bodies(calm, halved):
+    """Pins Mean and Exceedance reliability's bodies to those before the speed-up (9f90b02e7):
+    numbers to ``64 u`` times the size of the list they sit in, flags and counts exactly. The
+    speed-up forms each design and each window boundary once; it draws the same numbers."""
+    pinned = json.loads(RELIABILITY_PIN_FIXTURE.read_text(encoding="utf-8"))
+    _assert_pinned(json.loads(json.dumps(_reliability_pin_bodies(calm, halved))), pinned)
 
 
 def _two_nb_models():
@@ -984,6 +1061,35 @@ def test_validation_se_equals_compare_on_the_split(calm, poisson_session):
     assert paired["per_weight"] == {"mean_diff": overall["mean_diff"], "se": overall["se"]}
     assert (paired["t"], paired["n"]) == (overall["t"], overall["n"])
     assert "paired" not in rows["train"]["metrics"]
+
+
+def test_validation_pairs_the_scores_it_formed(calm, monkeypatch):
+    """With an edit, Validation scores each model's CRPS once per split, four in all; the ±
+    pairs the held-out scores those formed rather than scoring the rows again, with the same
+    numbers ``compare`` gives (``test_validation_se_equals_compare_on_the_split``). Mutation
+    check: the ± scored through ``compare`` makes six."""
+    from superglm.distributional.checks import compare as compare_module
+    from superglm.distributional.checks import scores as scores_module
+    from superglm.editor.lss import validation as validation_module
+
+    calls = []
+    crps = scores_module._retained_crps
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return crps(*args, **kwargs)
+
+    for module in (scores_module, compare_module, validation_module):
+        monkeypatch.setattr(module, "_retained_crps", counted, raising=False)
+    session = _session(calm)
+    try:
+        widget = session.widget()
+        _halved(session)
+        row = next(r for r in _ask(widget, "validation")["splits"] if r["name"] == "validation")
+    finally:
+        _close_widgets(session)
+    assert set(row["metrics"]["paired"]) == {"log_score", "crps"}
+    assert len(calls) == 4
 
 
 def test_train_row_has_no_se(calm):

@@ -17,7 +17,7 @@ from superglm.editor.evaluation import (
     named_metrics_dataset,
 )
 from superglm.editor.lss.availability import unavailable_evidence
-from superglm.editor.lss.validation import lss_dataset_metrics
+from superglm.editor.lss.validation import RowScores, lss_dataset_scores
 from superglm.editor.lss.view import is_lss
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.solvers.working_rows import pearson_chi2
@@ -158,7 +158,12 @@ def metrics_payload(
 _FIT_ROWS = "train"
 
 
-def paired_metrics(edited, reference, dataset: EvaluationDataset) -> dict[str, dict[str, Any]]:
+def paired_metrics(
+    edited,
+    reference,
+    dataset: EvaluationDataset,
+    scores: tuple[RowScores | None, RowScores | None] | None = None,
+) -> dict[str, dict[str, Any]]:
     """Each Validation metric's change from ``reference`` to ``edited`` on a held-out split,
     with its paired standard error (:func:`superglm.compare`), in the table's own scale.
 
@@ -168,6 +173,10 @@ def paired_metrics(edited, reference, dataset: EvaluationDataset) -> dict[str, d
     family whose deviance ``compare`` scores row by row has one (``_scores_its_deviance``: a
     Poisson, Gamma, Tweedie or Gaussian law). The rows the model was fitted on have none:
     there the SE understates the noise. A value with no finite number is ``None``.
+
+    ``scores``, the two models' per-row scores on the split as Validation formed them
+    (``compute_dataset_metrics(..., keep_scores=True)``), are paired as ``compare`` pairs its own when both are there
+    and comparable (``_paired_scores``): the same numbers, without scoring the rows again.
     """
     from superglm.evaluation.forecast import Forecast
     from superglm.evaluation.paired import compare
@@ -175,6 +184,9 @@ def paired_metrics(edited, reference, dataset: EvaluationDataset) -> dict[str, d
     if dataset.name == _FIT_ROWS:
         return {}
     if is_lss(edited):
+        held = None if scores is None else _paired_scores(*scores)
+        if held is not None:
+            return held
         found = {}
         asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
         for metric, which in (("log_score", "log"), ("crps", "crps")):
@@ -209,6 +221,36 @@ def paired_metrics(edited, reference, dataset: EvaluationDataset) -> dict[str, d
     ]
     overall = compare(*forecasts).overall
     return {"deviance": _paired(overall, float(np.sum(forecasts[0].weight)))}
+
+
+def _paired_scores(
+    edited: RowScores | None, reference: RowScores | None
+) -> dict[str, dict[str, Any]] | None:
+    """``paired_metrics`` of a SuperLSS from the two models' per-row scores, as ``compare``
+    pairs them: ``score(edited) - score(reference)`` on the shared rows, summarised over their
+    aggregation mass. ``None`` (score them again through ``compare``) unless both models
+    scored the same rows under the same weights and family, every score finite."""
+    from superglm.distributional.checks.compare import _paired_summary
+
+    if edited is None or reference is None:
+        return None
+    shared = (
+        edited.semantics == reference.semantics
+        and edited.family == reference.family
+        and np.array_equal(edited.positions, reference.positions)
+        and np.array_equal(edited.aggregation_mass, reference.aggregation_mass)
+    )
+    if not shared or (edited.crps is None) != (reference.crps is None):
+        return None
+    found = {}
+    for metric in ("log_score", "crps"):
+        a, b = getattr(edited, metric), getattr(reference, metric)
+        if a is None:  # a family with no CRPS here has no CRPS in the table either
+            continue
+        if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+            return None
+        found[metric] = _paired(_paired_summary(a - b, edited.aggregation_mass), None)
+    return found
 
 
 def _scores_its_deviance(family) -> bool:
@@ -247,7 +289,7 @@ def _paired(overall, total: float | None) -> dict[str, Any]:
     }
 
 
-def compute_dataset_metrics(model, dataset: EvaluationDataset) -> dict[str, Any]:
+def compute_dataset_metrics(model, dataset: EvaluationDataset, *, keep_scores: bool = False) -> Any:
     """Score ``dataset`` with the model's predictions, as ``model.metrics`` does.
 
     A dataset holding the fit's own objects is scored the same way: the fit's
@@ -260,9 +302,18 @@ def compute_dataset_metrics(model, dataset: EvaluationDataset) -> dict[str, Any]
 
     Where a SuperGLM gives a weighted row no quote (``predict`` returns NaN for
     it), the dataset has no scores: the result is ``{"error": reason}``.
+
+    ``keep_scores`` returns ``(metrics, scores)``: with a SuperLSS's per-row scores on a
+    held-out split (``RowScores``), which ``paired_metrics`` reads, and ``None`` for a
+    SuperGLM, the fitted rows or a split with no scores.
     """
     if is_lss(model):
-        return lss_dataset_metrics(model, dataset)
+        metrics, scores = lss_dataset_scores(model, dataset)
+        if not keep_scores:
+            return metrics
+        return metrics, None if dataset.name == _FIT_ROWS else scores
+    if keep_scores:
+        return compute_dataset_metrics(model, dataset), None
     validated_weights = _validate_evaluation_weights(
         dataset.sample_weight,
         dataset.n_obs,

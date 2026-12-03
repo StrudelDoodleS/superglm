@@ -10,15 +10,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
-from superglm.distributional.checks.scores import _scoring_rows, has_closed_form_crps
+from superglm.distributional.checks.scores import (
+    _aligned_contributions,
+    _retained_crps,
+    _retained_log_score,
+    _scoring_rows,
+    has_closed_form_crps,
+)
 from superglm.distributional.family import COMPLETE_OBSERVATION, DistributionFunctionFamily
+from superglm.distributional.response import require_scalar_response
 from superglm.distributional.weights import (
     LikelihoodWeightError,
     UnsupportedLikelihoodContractError,
@@ -179,6 +186,20 @@ def _refused_among(read: Callable[[NDArray], object], values: NDArray, limit: in
     return [*head, *_refused_among(read, values[half:], limit - len(head))]
 
 
+class RowScores(NamedTuple):
+    """A split's per-row scores as ``compare`` pairs them, on the rows scoring retains: the log
+    score per replicated row and the CRPS (``None`` for a family without one), with what two
+    such scores must share to be paired: the rows, their aggregation mass, the weight
+    semantics and the family."""
+
+    positions: NDArray[np.intp]
+    aggregation_mass: NDArray[np.float64]
+    semantics: str
+    family: str
+    log_score: NDArray[np.float64]
+    crps: NDArray[np.float64] | None
+
+
 def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
     """Score ``dataset`` with a SuperLSS (or the editor's view of one).
 
@@ -196,10 +217,16 @@ def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
     link's declared domain), the split has no scores: the result is
     ``{"error": reason}``, as a SuperGLM's split with rows that have no quote.
     """
+    return lss_dataset_scores(model, dataset)[0]
+
+
+def lss_dataset_scores(model: Any, dataset) -> tuple[dict[str, Any], RowScores | None]:
+    """``lss_dataset_metrics`` with the per-row scores it sums, for the paired SE to read
+    rather than score the rows again; ``None`` beside a split with no scores."""
     lss = _fitted(model)
     reason = lss_rows_reason(lss, dataset)
     if reason is not None:
-        return {"error": reason}
+        return {"error": reason}, None
     weights = dataset.sample_weight
     y = np.asarray(dataset.y, dtype=np.float64).ravel()
     w = np.ones(y.size) if weights is None else np.asarray(weights, dtype=np.float64).ravel()
@@ -210,37 +237,52 @@ def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
     except NoPredictedMeanError as refused:
         # The scores read the split's rows of positive weight: named among the split's own.
         framed = refused._restated(rows.positions[refused.positions], dataset.n_obs)
-        return {"error": no_quote_message(framed)}
+        return {"error": no_quote_message(framed)}, None
 
 
-def _scored_split(lss, dataset, y, w, kwargs, rows) -> dict[str, float]:
-    """``lss_dataset_metrics`` for a split whose scored rows each have every parameter."""
+def _scored_split(lss, dataset, y, w, kwargs, rows) -> tuple[dict[str, float], RowScores]:
+    """``lss_dataset_scores`` for a split whose scored rows each have every parameter.
+
+    The scores are ``lss.scores``' columns, formed from the rows already resolved: the log
+    score first, so a bad row raises from it, then the CRPS, dropped alone if it fails."""
     mass = float(rows.aggregation_mass.sum())
-    family = lss._require_fitted().family
-    scores = None
+    fitted = lss._require_fitted()
+    family = fitted.family
+    retained_log = _retained_log_score(fitted, rows)
+    log = np.full(rows.n_observations, np.nan, dtype=np.float64)
+    log[rows.positions] = retained_log
+    retained_crps = None
     # A family with neither a closed form nor a distribution function has no CRPS to try.
     if has_closed_form_crps(family) or isinstance(family, DistributionFunctionFamily):
         try:
-            scores = lss.scores(dataset.X, y, which=("log", "crps"), **kwargs)
+            require_scalar_response(family, "CRPS")
+            retained_crps = _retained_crps(fitted, rows, method="auto", n_nodes=64)
         except (NotImplementedError, ValueError):
-            # A bad row raises again from the log score alone, so only the CRPS is dropped here.
-            scores = None
-    crps_score = float("nan") if scores is None else float(np.nansum(scores["crps"]) / mass)
-    if scores is None:
-        scores = lss.scores(dataset.X, y, which=("log",), **kwargs)
-    log = scores["log"]
+            retained_crps = None
+    crps_score = (
+        float("nan")
+        if retained_crps is None
+        else float(np.nansum(_aligned_contributions(rows, retained_crps)) / mass)
+    )
     mean = np.asarray(
-        lss._require_fitted().family.default_prediction(
-            lss._require_fitted()._predict_parameters_resolved(rows.frame, rows.offsets)
-        ),
+        family.default_prediction(fitted._predict_parameters_resolved(rows.frame, rows.offsets)),
         dtype=np.float64,
     )
     kept = w[rows.positions]
-    return {
+    metrics = {
         "log_score": float(np.nansum(log) / mass),
         "crps": crps_score,
         "actual_expected": float(np.sum(kept * rows.response) / np.sum(kept * mean)),
     }
+    row_scores = RowScores(
+        rows.positions,
+        rows.aggregation_mass,
+        fitted.fit_state.weight_contract.semantics,
+        repr((type(lss.family).__qualname__, lss.family.to_config())),
+        retained_log / rows.aggregation_mass,
+        retained_crps,
+    )
+    return metrics, row_scores
 
 
 def lss_metric_signature(model: Any) -> tuple[Any, ...]:

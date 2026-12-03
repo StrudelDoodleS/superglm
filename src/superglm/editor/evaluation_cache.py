@@ -71,13 +71,16 @@ class EvaluationCache:
 
     The current map also holds, per held-out split, the edit's paired changes against the
     reference model (``metrics.paired_metrics``), keyed by both models' metric signatures and
-    cleared with the revision's scalars.
+    cleared with the revision's scalars. Beside a SuperLSS's scalars on a held-out split sit
+    the per-row scores they sum (``metrics.compute_dataset_metrics``), under the same key and
+    for the same lifetime, which the paired changes read rather than score the rows again.
     """
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._original: dict[EvaluationKey, dict[str, float | str]] = {}
         self._current: dict[EvaluationKey, dict[str, float | str]] = {}
+        self._scores: dict[str, dict[EvaluationKey, Any]] = {"original": {}, "current": {}}
         self._current_revision: int | None = None
 
     def advance_current_revision(self, revision: int) -> None:
@@ -86,6 +89,7 @@ class EvaluationCache:
         with self._lock:
             if self._current_revision != revision:
                 self._current.clear()
+                self._scores["current"].clear()
                 self._current_revision = revision
 
     def get(self, key: EvaluationKey) -> dict[str, Any] | None:
@@ -95,11 +99,17 @@ class EvaluationCache:
             payload = target.get(key)
             return None if payload is None else copy.deepcopy(payload)
 
-    def put(self, key: EvaluationKey, values: dict[str, Any]) -> bool:
+    def scores(self, key: EvaluationKey) -> Any:
+        """The per-row scores stored beside ``key``'s scalars, or ``None``; never written to."""
+        with self._lock:
+            return self._scores[key.role].get(key)
+
+    def put(self, key: EvaluationKey, values: dict[str, Any], scores: Any = None) -> bool:
         """Store scalarized values unless a current-model key is superseded.
 
         A text value is kept as text: it is the reason a split has no scores. A mapping is
         kept as a copy: a metric's paired change and SE (``metrics.paired_metrics``).
+        ``scores``, the per-row scores the scalars sum, are kept beside them as given.
         """
         payload = {
             str(name): value
@@ -114,6 +124,8 @@ class EvaluationCache:
                 return False
             target = self._original if key.role == "original" else self._current
             target[key] = payload
+            if scores is not None:
+                self._scores[key.role][key] = scores
             return True
 
 

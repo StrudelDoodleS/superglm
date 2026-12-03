@@ -46,7 +46,7 @@ from superglm.distributional.family import (
     ResponseWindowFamily,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
-from superglm.distributional.posterior import posterior_parameters
+from superglm.distributional.posterior import _frame_designs, posterior_parameters
 from superglm.distributional.response import response_spec
 from superglm.editor.checks import (
     _FIT_ROWS,
@@ -279,7 +279,11 @@ class ReplicateSource:
 
 class _DrawBlocks:
     """The fit's posterior draws pushed to the rows a block of draws at a time, each block's
-    parameters served one replicate at a time and dropped when the next block is read."""
+    parameters served one replicate at a time and dropped when the next block is read.
+
+    The rows' prediction design is formed once and read by every block, when it holds no more
+    than ``_DRAW_BLOCK_FLOATS`` floats, the size of a block of parameters; a wider one is formed
+    again for each block. Either way each block is the same products."""
 
     def __init__(self, fit: Any, rows: Any, draws: Any, shift: NDArray | None) -> None:
         self.fit, self.rows, self.draws, self.shift = fit, rows, draws, shift
@@ -287,6 +291,8 @@ class _DrawBlocks:
         self.size = max(1, _DRAW_BLOCK_FLOATS // max(width, 1))
         self.start = -1
         self.block: NDArray[np.float64] | None = None
+        self.held = len(rows.positions) * len(fit.layout.coefficient_names) <= _DRAW_BLOCK_FLOATS
+        self.designs: list | None = None
 
     def __call__(self, b: int) -> NDArray[np.float64]:
         start = b - b % self.size
@@ -294,6 +300,8 @@ class _DrawBlocks:
             subset = dataclasses.replace(
                 self.draws, coefficients=self.draws.coefficients[start : start + self.size]
             )
+            if self.held and self.designs is None:
+                self.designs = _frame_designs(self.fit, self.rows.frame)
             blocks = posterior_parameters(
                 self.fit,
                 self.rows.frame,
@@ -301,8 +309,10 @@ class _DrawBlocks:
                 offsets=self.rows.offsets,
                 name_levels=False,
                 shift=self.shift,
+                designs=self.designs,
             )
-            block = np.concatenate([theta for _, theta in _within_support(blocks)], axis=1)
+            pieces = [theta for _, theta in _within_support(blocks)]
+            block = pieces[0] if len(pieces) == 1 else np.concatenate(pieces, axis=1)
             if not np.all(np.isfinite(block)):
                 raise _NotSampled(_UNSIMULATED_ROWS)
             self.block, self.start = block, start
