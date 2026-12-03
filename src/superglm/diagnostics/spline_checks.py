@@ -84,6 +84,8 @@ def spline_redundancy(
     model,
     X: FrameLike,
     sample_weight: NDArray | None = None,
+    *,
+    offset: NDArray | None = None,
 ) -> dict[str, SplineRedundancyReport]:
     """Spline redundancy diagnostics for all spline features.
 
@@ -93,9 +95,11 @@ def spline_redundancy(
     fractions, correlations, and weighted-basis singular values match literal
     integer row replication. Under the prior contract ``sample_weight`` is a
     precision; it is validated but does not alter the physical-row spline
-    geometry summarized here.
+    geometry summarized here. ``offset`` is the rows' offset, which a smooth of
+    the model's own offset (``offset_smooth``) reads.
     """
     from superglm.features.spline import _SplineBase
+    from superglm.offset_input import offset_frame
 
     if model._result is None:
         raise RuntimeError("Model must be fitted.")
@@ -103,6 +107,8 @@ def spline_redundancy(
     frame = as_eager_frame(X)
     geometry_weight = _redundancy_geometry_weights(model, sample_weight, len(frame))
     geometry_total = float(np.sum(geometry_weight, dtype=np.float64))
+    # The rows as the model reads them: a smooth of its own offset reads ``offset``.
+    frame = as_eager_frame(offset_frame(model, X, offset))
     results = {}
 
     for name, spec in model._specs.items():

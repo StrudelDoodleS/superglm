@@ -57,6 +57,7 @@ from superglm.features._spline_ranges import (
     UndeterminedStretchError,
 )
 from superglm.features.ordered_categorical import GroupNamedAsSpecialError
+from superglm.offset_input import OFFSET, offset_frame
 
 if TYPE_CHECKING:
     from superglm.editor.session import EditorSession
@@ -180,6 +181,13 @@ def draft_spec(session: EditorSession, term: str):
     return session.model._specs[term] if waiting is None else waiting
 
 
+def _term_rows(session: EditorSession, term: str, X, offset):
+    """``X`` as ``term`` reads it: a smooth of the model's own offset reads ``offset`` (``offset_frame``)."""
+    if is_lss(session.model) or term != OFFSET:
+        return X
+    return offset_frame(session.model, X, offset)
+
+
 def stage_structural(
     session: EditorSession,
     operation: str,
@@ -189,6 +197,7 @@ def stage_structural(
     keep_reference: bool = True,
     X=None,
     sample_weight=None,
+    offset=None,
 ) -> PendingStep:
     """Stage one structural change to wait for a Refit.
 
@@ -200,9 +209,9 @@ def stage_structural(
     with an optional ``alpha``, ``positions`` in chart coordinates, or
     ``reset``) or ``"basis"`` (``kind``, or ``select``); levels are display
     labels. A change its builder refuses is refused now. Nothing is fitted:
-    the model, curves and model revision stay as they are. ``X`` and
-    ``sample_weight`` are the frame and weights the refit will read (default:
-    the session's refit data).
+    the model, curves and model revision stay as they are. ``X``,
+    ``sample_weight`` and ``offset`` are the rows, weights and offset the refit
+    will read (default: the session's refit data).
     """
     editable = session._require_term(term)
     if operation not in _REFIT_AT_ONCE:
@@ -211,9 +220,10 @@ def stage_structural(
         raise EditorValueError("params must be an object.")
     if X is None:
         # The session's frame with the caller's weights, if given, as the refit reads them.
-        X_ref, _y, weights, _offset = session._resolve_refit_data(None, None, sample_weight, None)
+        X_ref, _y, weights, offset = session._resolve_refit_data(None, None, sample_weight, None)
     else:
         X_ref, weights = X, sample_weight
+    X_ref = _term_rows(session, term, X_ref, offset)
     try:
         replacement, metadata = _draft_for(
             session,
@@ -596,7 +606,7 @@ def _require_fits(session, operation, term, replacement, metadata, X, sample_wei
 
 def _refit_refusal(session: EditorSession, refit_kwargs: dict[str, Any]) -> str | None:
     """The refusal of the first waiting change whose draft the fit refuses, named, or None."""
-    X, _y, weights, _offset = session._resolve_refit_data(
+    X, _y, weights, offset = session._resolve_refit_data(
         refit_kwargs.get("X"),
         refit_kwargs.get("y"),
         refit_kwargs.get("sample_weight"),
@@ -604,8 +614,9 @@ def _refit_refusal(session: EditorSession, refit_kwargs: dict[str, Any]) -> str 
     )
     for step in session.pending:
         try:
+            rows = _term_rows(session, step.term, X, offset)
             _require_fits(
-                session, step.operation, step.term, step.draft_spec, step.metadata, X, weights
+                session, step.operation, step.term, step.draft_spec, step.metadata, rows, weights
             )
         except EditorValueError as exc:
             return _REFIT_NAMED.format(sentence=str(exc))

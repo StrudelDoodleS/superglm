@@ -96,6 +96,7 @@ from scipy import special
 
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
+from superglm.offset_input import offset_frame
 from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 from superglm.stats.bands import (
     _LOG_BELOW,
@@ -449,6 +450,8 @@ class GLMResidualRows:
     _transform: Callable[[NDArray], NDArray] | None = field(default=None, repr=False)
     _input_eta: NDArray[np.float64] | None = field(default=None, repr=False)
     _input_weights: NDArray[np.float64] | None = field(default=None, repr=False)
+    #: The input rows' offset, which ``glm_null_replicates`` reads them with.
+    _input_offset: NDArray[np.float64] | None = field(default=None, repr=False)
 
     def transform(self, y: ArrayLike) -> NDArray[np.float64]:
         """Each of these rows' ``pit`` had its response been ``y``, read exactly as ``pit`` is.
@@ -570,6 +573,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
         _transform=transform,
         _input_eta=_readonly(raw_eta),
         _input_weights=_readonly(weights),
+        _input_offset=None if offset is None else _readonly(offset),
     )
     return _ResidualRowSet(rows, metrics, weights)
 
@@ -1019,7 +1023,7 @@ def glm_null_replicates(
     shifts = (
         _coefficient_shifts(
             model,
-            X,
+            offset_frame(model, X, rows._input_offset),
             count,
             np.random.default_rng(coefficient_stream),
             None if ratios is None else np.sqrt(ratios),

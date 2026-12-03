@@ -46,6 +46,7 @@ from superglm._frame import (
 )
 from superglm.distributions import Distribution
 from superglm.model import SuperGLM
+from superglm.offset_input import OFFSET
 from superglm.penalties.base import Penalty
 from superglm.terms import TermInput, normalize_terms
 
@@ -314,6 +315,22 @@ def _resolve_native_feature_cols(
     return list(features.keys())
 
 
+def _caller_columns(read: dict, offset_cols: list[str], argument: str) -> dict:
+    """``read`` without :data:`~superglm.OFFSET`, the column the model builds from its offset.
+
+    A smooth of the model's own offset reads the offset the wrapper resolves
+    from ``offset=``, so a wrapper without one is refused.
+    """
+    if OFFSET not in read:
+        return read
+    if not offset_cols:
+        raise ValueError(
+            f"{argument}= has a term on the model's own offset ({OFFSET!r}), which reads the "
+            'offset; name the offset column with offset=, as in offset="log_exposure"'
+        )
+    return {name: value for name, value in read.items() if name != OFFSET}
+
+
 def _resolve_wrapper_penalty(
     penalty,
     selection_penalty,
@@ -483,7 +500,7 @@ def _fit_common(
         for spec in normalized.interaction_specs.values():
             read.update(dict.fromkeys(spec.parent_names))
         feature_cols = _resolve_native_feature_cols(
-            read,
+            _caller_columns(read, offset_cols, "terms"),
             columns,
             offset_cols,
             synthetic,
@@ -500,7 +517,7 @@ def _fit_common(
     elif wrapper.features is not None:
         # ── Native features= path ────────────────────────────
         feature_cols = _resolve_native_feature_cols(
-            wrapper.features,
+            _caller_columns(dict.fromkeys(wrapper.features), offset_cols, "features"),
             columns,
             offset_cols,
             synthetic,

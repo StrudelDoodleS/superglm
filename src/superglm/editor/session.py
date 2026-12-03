@@ -1297,6 +1297,7 @@ class EditorSession:
         keep_reference: bool = True,
         X=None,
         sample_weight=None,
+        offset=None,
     ) -> PendingStep:
         """Stage one structural change to wait for a Refit.
 
@@ -1310,6 +1311,7 @@ class EditorSession:
             keep_reference=keep_reference,
             X=X,
             sample_weight=sample_weight,
+            offset=offset,
         )
 
     def refit_pending(self, *, method: str = "auto", **refit_kwargs: Any) -> StructuralStep:
@@ -1508,16 +1510,25 @@ class EditorSession:
         terms: str | list[str] | tuple[str, ...] | None = None,
         *,
         X=None,
+        offset=None,
     ) -> NDArray:
         """Return the link-scale offset implied by edited term curves.
 
         This is the additive offset to pass to ``fit``/``fit_reml`` when the
         edited terms should be treated as fixed rating factors. If ``terms`` is
-        omitted, all changed terms in the session are used.
+        omitted, all changed terms in the session are used. A held smooth of
+        the model's own offset (``OFFSET``) reads the rows' offset: ``offset``
+        with ``X``, else the training rows' own.
         """
+        from superglm.offset_input import OFFSET, offset_frame
+
         require_available(self.model, "refit_offset")
         names = self._resolve_offset_terms(terms)
         X_ref = self._resolve_offset_frame(X)
+        if OFFSET in names:
+            train = self._evaluation_data.get("train")
+            rows_offset = offset if X is not None or train is None else train.offset
+            X_ref = offset_frame(self.model, X_ref, rows_offset)
         frame = as_eager_frame(X_ref)
         for name in names:
             if name not in frame.columns:
@@ -1533,9 +1544,10 @@ class EditorSession:
         terms: str | list[str] | tuple[str, ...] | None = None,
         *,
         X=None,
+        offset=None,
     ) -> NDArray:
         """Return the multiplicative factor represented by ``edited_offset``."""
-        return np.exp(self.edited_offset(terms, X=X))
+        return np.exp(self.edited_offset(terms, X=X, offset=offset))
 
     def refit_with_edited_offset(
         self,
@@ -1572,7 +1584,7 @@ class EditorSession:
         if y_ref is None:
             raise RuntimeError("Fit response data was not retained on the source model.")
 
-        editor_offset = self.edited_offset(names, X=X_ref)
+        editor_offset = self.edited_offset(names, X=X_ref, offset=base_offset)
         combined_offset = editor_offset
         if base_offset is not None:
             combined_offset = np.asarray(base_offset, dtype=np.float64).ravel() + editor_offset

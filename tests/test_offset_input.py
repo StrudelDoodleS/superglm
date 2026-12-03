@@ -218,7 +218,7 @@ def test_refit_offsets_holds_a_smooth_of_the_offset_or_says_to():
     )
     # Held with the edit, the smooth stays the curve it was: only the level is refitted.
     clone = session.refit_with_edited_offset(terms=["area", sg.OFFSET], method="fit")
-    offset = o + session.edited_offset(["area", sg.OFFSET], X=X.assign(**{sg.OFFSET: o}))
+    offset = o + session.edited_offset(["area", sg.OFFSET], X=X, offset=o)
     level = np.log(clone.predict(X, offset=offset)) - offset
     np.testing.assert_allclose(level, level[0], rtol=0, atol=64 * U * np.max(np.abs(offset)))
 

@@ -464,7 +464,13 @@ class SuperGLM:
         cloned._config = type(self._config).capture(cloned)
         return cloned
 
-    def bind_levels(self, X: FrameLike, sample_weight: NDArray | None = None) -> SuperGLM:
+    def bind_levels(
+        self,
+        X: FrameLike,
+        sample_weight: NDArray | None = None,
+        *,
+        offset: NDArray | None = None,
+    ) -> SuperGLM:
         """Bind categorical level universes from the outermost frame.
 
         Runs the same pre-pass ``cross_validate`` applies to its own input:
@@ -478,11 +484,16 @@ class SuperGLM:
         Explicit ``levels=`` on a term always wins, and a frame value outside
         such a declared universe fails here rather than at fit.  Re-calling
         replaces the stored bindings.  Returns ``self`` so construction chains:
-        ``model = SuperGLM(...).bind_levels(df)``.
+        ``model = SuperGLM(...).bind_levels(df)``.  ``offset`` is the rows'
+        offset, which a term on the model's own offset (``OFFSET``) reads.
         """
-        from superglm.model.binding_ops import resolve_level_bindings, validate_binding_weight
+        from superglm.model.binding_ops import (
+            binding_frame,
+            resolve_level_bindings,
+            validate_binding_weight,
+        )
 
-        frame = as_eager_frame(X)
+        frame = binding_frame(self, as_eager_frame(X), offset)
         # The weight decides the pinned base and which levels count as empty
         # for every later fit, so it is validated here as `fit` validates its own.
         sample_weight = validate_binding_weight(sample_weight, len(frame))
@@ -2809,15 +2820,18 @@ class SuperGLM:
         self,
         X: FrameLike,
         sample_weight: NDArray | None = None,
+        *,
+        offset: NDArray | None = None,
     ) -> pd.DataFrame:
         """Weighted variance of each term's contribution to eta.
 
         Returns a DataFrame with columns: ``term``, ``feature``,
         ``subgroup_type``, ``variance_eta``, ``sd_eta``, ``edf``,
-        ``lambda``, ``group_norm``.
+        ``lambda``, ``group_norm``. ``offset`` is the rows' offset, which
+        a model with a smooth of its own offset (``offset_smooth``) reads.
         """
         with self._parallel_scope():
-            return explain_ops.term_importance(self, X, sample_weight)
+            return explain_ops.term_importance(self, X, sample_weight, offset=offset)
 
     def term_drop_diagnostics(
         self,
@@ -2891,10 +2905,16 @@ class SuperGLM:
         self,
         X: FrameLike,
         sample_weight: NDArray | None = None,
+        *,
+        offset: NDArray | None = None,
     ) -> dict:
-        """Spline redundancy diagnostics: knot spacing, basis correlation, effective rank."""
+        """Spline redundancy diagnostics: knot spacing, basis correlation, effective rank.
+
+        ``offset`` is the rows' offset, which a model with a smooth of its own
+        offset (``offset_smooth``) reads.
+        """
         with self._parallel_scope():
-            return explain_ops.spline_redundancy(self, X, sample_weight)
+            return explain_ops.spline_redundancy(self, X, sample_weight, offset=offset)
 
     # ── Discretization ────────────────────────────────────────────
 

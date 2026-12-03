@@ -269,13 +269,14 @@ class LSSFolds:
         """The public fit receives no offsets; its declarations have been sliced."""
         return {}
 
-    def level_bindings(self, frame, sample_weight) -> dict[str, dict[Any, Any]]:
+    def level_bindings(self, frame, sample_weight, offset=None) -> dict[str, dict[Any, Any]]:
         """Each predictor's level universes and bases on the rows the fit keeps.
 
         A SuperLSS fit drops a row of weight zero before it reads anything, so the
         levels are read from the retained rows alone, under the weights the fit
         reads them under: physical rows under prior weights, the counts under
-        frequency weights.
+        frequency weights. ``offset`` is not read: every predictor's offset
+        term is a term on its own column of ``frame``.
         """
         resolved = resolve_likelihood_weights(
             sample_weight, n_observations=len(frame), contract=self.model._weight_contract
