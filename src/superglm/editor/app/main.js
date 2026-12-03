@@ -120,7 +120,7 @@ import {
 } from "./views/feature_list.js";
 import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
-import { GUIDES, guideDirection, guideParameter } from "./views/guide_content.js";
+import { guideDirection, guideParameter } from "./views/guide_content.js";
 import {
   bindMeanControls, checkNotesMarkup, meanControls, renderCheckNotes, renderMeanControls
 } from "./views/mean_view.js";
@@ -259,8 +259,6 @@ function guideModel() {
   const view = state.view.activeView;
   if (!isGraphView(view) || checkPanel.hidden) return null;
   const kind = kindOf(view);
-  // A graph whose guide is not written yet has no Reading guide button.
-  if (!Object.hasOwn(GUIDES, kind)) return null;
   const evidence = evidenceAt(state, view);
   const payload = checkPayload(evidence);
   const answered = payload?.report === kind && payload.available && payload.models.edited.available;

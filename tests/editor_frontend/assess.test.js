@@ -156,7 +156,7 @@ const helpEntry = (id) => CHECK_HELP[id] ?? CONTROL_HELP[id];
 const helpText = (id) => `${helpEntry(id).title} ${helpEntry(id).body}`;
 
 test("Help for every check is in neutral words", () => {
-  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "compare_original", "highlight_outside", "band", "reading_guide"]) {
+  for (const id of [...CHECK_REPORTS, "check_residual_map", "check_worm", "check_exceedance", "check_compare", "compare_original", "highlight_outside", "band", "reading_guide"]) {
     assert.deepEqual(neutralCopy(helpText(id)), [], id);
   }
 });
@@ -188,16 +188,23 @@ test("each check has its Help entry ending the same way, and each switch its own
     const ending = check ? ` ${SHARED_ENDING} ${GUIDE_ENDING}` : "";
     assert.deepEqual({ ...helpEntry(id) }, { title: titles[id], body: `${body}${ending}`, ...(check ? { guide: id } : {}) }, id);
   }
-  for (const id of ["check_residuals", "check_residual_map", "check_worm"]) {
+  for (const id of ["check_residuals", "check_residual_map", "check_worm", "check_mean", "check_exceedance", "check_compare"]) {
     assert.ok(CHECK_HELP[id].body.endsWith(GUIDE_ENDING), id);
     assert.equal(CHECK_HELP[id].guide, id);
   }
+  // Edit against fit is never orange, so its Help does not say what orange means; it zooms only Mean reliability.
+  assert.doesNotMatch(CHECK_HELP.check_compare.body, /Orange|orange marks/);
+  assert.match(CHECK_HELP.check_compare.body, /never a verdict, and never orange/);
+  assert.ok(CHECK_HELP.check_mean.body.includes("the wheel zooms it"));
+  assert.ok(!CHECK_HELP.check_exceedance.body.includes("the wheel zooms it"));
+  assert.equal(CHECK_HELP.check_exceedance.title, "Exceedance reliability");
+  assert.equal(CHECK_HELP.check_compare.title, "Edit against fit");
   // Each Help title is the entry's list label.
   for (const entry of ASSESS_GROUPS.slice(1).flatMap((group) => group.entries)) assert.equal(CHECK_HELP[entry.id].title, entry.label);
   const section = HELP_SECTIONS.find((s) => s.title === "Checks");
   assert.deepEqual(section?.keys,
-    ["check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals", "check_residual_map", "check_worm",
-      "compare_original", "highlight_outside", "band", "reading_guide"]);
+    ["check_qq", "check_pit", "check_ae", "check_mean", "check_exceedance", "check_calibration", "check_residuals",
+      "check_residual_map", "check_worm", "check_compare", "compare_original", "highlight_outside", "band", "reading_guide"]);
   assert.deepEqual(neutralCopy(JSON.stringify(section)), []);
 });
 

@@ -487,6 +487,26 @@
   margin: 3px 0;
 }
 
+.guide-numbers-lead {
+  margin: 0 0 6px;
+}
+
+.guide-numbers {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+}
+
+.guide-numbers dt {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-numbers dd {
+  margin: 0;
+}
+
 .guide-sketch {
   display: block;
   border-radius: var(--radius-sm);

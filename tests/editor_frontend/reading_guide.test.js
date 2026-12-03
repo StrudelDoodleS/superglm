@@ -25,7 +25,8 @@ test("every graph has a guide: the band first, then at least four shapes, each w
   for (const kind of KINDS) {
     const guide = GUIDES[kind];
     assert.match(guide.band[0], /about 19 times in 20/, kind);
-    assert.ok(guide.band.includes("Outside is evidence of a miss. Inside is no evidence either way."), kind);
+    // Edit against fit's band holds a difference, not a model that fits: outside it is a gap, not a miss.
+    if (kind !== "check_compare") assert.ok(guide.band.includes("Outside is evidence of a miss. Inside is no evidence either way."), kind);
     assert.ok(guide.band.some((line) => /judge how far, not only whether/.test(line)), kind);
     assert.ok(guide.shapes.length >= 4, kind);
     const sketches = guide.shapes.map((s) => {
@@ -38,9 +39,107 @@ test("every graph has a guide: the band first, then at least four shapes, each w
     assert.equal(new Set(sketches).size, sketches.length, `${kind}: two shapes share a sketch`);
     assert.ok(guide.sources.length > 0, kind);
     const text = shownText(guideMarkup(kind, "CV", "widens"));
-    const at = ["The band", "Shapes", "Notes", "Sources"].map((heading) => text.indexOf(` ${heading} `));
+    const headings = ["The band", "Shapes", ...(guide.numbers ? ["The numbers"] : []), ...(guide.readings ? ["Readings"] : []), "Notes", "Sources"];
+    const at = headings.map((heading) => text.indexOf(` ${heading} `));
     assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
   }
+});
+
+/** A sketch's path of `role`, as its points: each step's or line's [x, y], y down. */
+const sketchPoints = (markup, role) => {
+  const d = markup.match(new RegExp(`class="check-${role}" d="([^"]*)"`))?.[1] ?? "";
+  const points = [];
+  let [x, y] = [0, 0];
+  for (const [, op, args] of d.matchAll(/([MLHV])([^MLHVZ]*)/g)) {
+    const v = args.trim().split(/\s+/).map(Number);
+    if (op === "M" || op === "L") [x, y] = v;
+    else if (op === "H") x = v[0];
+    else y = v[0];
+    points.push([x, y, op]);
+  }
+  return points;
+};
+
+test("the mean guides: the band, the shapes, the numbers, then sources; six, five and seven shapes", () => {
+  const counts = { check_mean: 6, check_exceedance: 5, check_compare: 7 };
+  for (const [kind, count] of Object.entries(counts)) {
+    const guide = GUIDES[kind];
+    assert.equal(guide.shapes.length, count, kind);
+    assert.ok(guide.numbers && guide.numbers.lead && guide.numbers.rows.length > 0, kind);
+    const text = shownText(guideMarkup(kind, "CV", "widens"));
+    const headings = ["The band", "Shapes", "The numbers", ...(kind === "check_compare" ? ["Readings"] : []), "Notes", "Sources"];
+    const at = headings.map((heading) => text.indexOf(` ${heading} `));
+    assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
+    for (const [name] of guide.numbers.rows) assert.ok(text.includes(` ${name} `), `${kind} ${name}`);
+  }
+  assert.equal(GUIDES.check_exceedance.numbers.lead, "Brier score = MCB − DSC + UNC.");
+  assert.match(GUIDES.check_mean.numbers.lead, /only better inputs raise discrimination/);
+  assert.ok(GUIDES.check_mean.also.some((line) => line.startsWith("Calibrated is not the same as good")));
+  assert.deepEqual(GUIDES.check_mean.numbers.rows.map(([name]) => name), ["MCB", "DSC", "UNC", "R*", "Pearson dispersion"]);
+});
+
+test("a staircase above the diagonal means the level is too low, and each staircase shape is drawn as it reads", () => {
+  // Gneiting and Resin (2023), Definition 2.20: a step shows its rows' recalibrated value, so above the diagonal
+  // its rows come in above their prediction.
+  for (const kind of ["check_mean", "check_exceedance"]) {
+    const above = shape(kind, "The whole staircase above the diagonal");
+    assert.ok([0.1, 0.5, 0.9].every((x) => above.sketch(x) > x), kind);
+    assert.match(above.means, kind === "check_mean" ? /the level is too low\. Below the diagonal, the level is too high/
+      : /the chances are too low\. Below the diagonal, too high/);
+    assert.match(shape(kind, "Top steps above the diagonal").means, /The highest (predictions|chances) are too low/);
+    const flatter = shape(kind, "Flatter than the diagonal");
+    const steeper = shape(kind, "Steeper than the diagonal");
+    assert.ok(flatter.sketch(0.9) - flatter.sketch(0.1) < 0.8 && steeper.sketch(0.9) - steeper.sketch(0.1) > 0.8, kind);
+    assert.match(flatter.means, /too far apart: the high ones too high, the low ones too low/);
+    assert.match(steeper.means, /bunched/);
+  }
+  const svgY = (markup) => sketchPoints(markup, "line").map(([, y]) => y);
+  // A sketch that falls is drawn flat where it would fall, as pool-adjacent-violators pools it.
+  const falling = { name: "falling", means: "", tryText: "", sketch: (x) => 1 - x };
+  for (const s of [...GUIDES.check_mean.shapes, falling]) {
+    const markup = sketchMarkup("stair", s);
+    const ys = svgY(markup);
+    // Steps only rise: y falls on the page, step after step.
+    const plotted = s.zero ? ys.slice(2) : ys;
+    assert.ok(plotted.every((y, i) => i === 0 || y <= plotted[i - 1] + 1e-9), `${s.name}: ${ys}`);
+    if (s.zero) {
+      // The zero step sits in its strip below every plotted step and below the band.
+      const band = sketchPoints(markup, "band").map(([, y]) => y);
+      assert.ok(ys[0] > Math.max(...plotted) && ys[0] > Math.max(...band), `${ys}`);
+    }
+  }
+  assert.ok(shape("check_mean", "A zero step").zero);
+  assert.equal(GUIDES.check_mean.shapes.filter((s) => s.zero).length, 1);
+});
+
+test("Edit against fit's guide reads above zero as these rows preferring the edit, and gives readings, never keep or undo", () => {
+  const guide = GUIDES.check_compare;
+  const names = guide.shapes.map((s) => s.name);
+  assert.deepEqual(names, ["Above zero everywhere", "Above zero in one range", "Crosses zero", "Hugs zero inside the band",
+    "Below zero everywhere", "Below zero in one range", "Big swings, wide band"]);
+  // The lower panel is fit minus edit: above zero, the edit scores lower.
+  assert.match(guide.band[0], /fit minus edit, so above zero these rows prefer the edit/);
+  for (const name of ["Above zero everywhere", "Above zero in one range"]) assert.match(shape("check_compare", name).means, /prefer the edit/);
+  for (const name of ["Below zero everywhere", "Below zero in one range"]) assert.match(shape("check_compare", name).means, /prefer the fit/);
+  // Each shape's sketch sits on the side its name says, drawn above the zero line on the page when above zero.
+  const side = (s) => {
+    const markup = sketchMarkup("gain", s);
+    const zero = sketchPoints(markup, "reference")[0][1];
+    return sketchPoints(markup, "line").map(([, y]) => Math.sign(zero - y) * (Math.abs(zero - y) > 1 ? 1 : 0));
+  };
+  assert.ok(side(shape("check_compare", "Above zero everywhere")).every((v) => v === 1));
+  assert.ok(side(shape("check_compare", "Below zero everywhere")).every((v) => v === -1));
+  const range = side(shape("check_compare", "Below zero in one range"));
+  assert.ok(range.includes(-1) && !range.includes(1));
+  assert.ok(new Set(side(shape("check_compare", "Crosses zero"))).size === 3);
+  // §7.13: three readings and the split, in place of advice to keep or undo the edit.
+  assert.deepEqual(guide.readings.slice(0, 3).map((line) => line.split(":")[0]),
+    ["Within luck", "A real gap where you edited", "A real gap where you did not edit"]);
+  assert.match(guide.readings[3], /^Split the gap by/);
+  const text = shownText(guideMarkup("check_compare", "CV", "widens"));
+  assert.doesNotMatch(text, /\b(keep|undo)/i);
+  // §7.5: a band that never clears zero is not "no difference" when t is large.
+  assert.ok(guide.band.some((line) => /never clears zero is not "no difference" when the score line's t is large/.test(line)));
 });
 
 test("the directions are the sources': rising PIT bars and a Q-Q or worm above its line mean the Mean is too low", () => {
