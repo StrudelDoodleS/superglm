@@ -470,18 +470,21 @@ def _glm_recalibration(
 ) -> _Slope:
     """Maximum likelihood of ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
 
-    The steps are ``_ascend``'s on ``-deviance / 2``. The bread is the Jacobian of the score
-    solved (the M-estimation sandwich; Stefanski and Boos 2002, *Am. Stat.* 56, 29-38): the
-    observed information ``sum w h z z'`` with each row's observed curvature ``h``
-    (``inference.sandwich._observed_score_and_curvature``), the expected ``(dmu/deta)^2 / V(mu)``
-    where the family declares none. The meat sums each row's squared score times
-    ``meat_factor`` (``w^2`` for prior weights, ``w`` for frequency weights); the dispersion
-    cancels. A trial with no mean on a weighted row (``links.outside_eta_domain``) has no
-    likelihood; a recalibration that does not settle has no slope.
+    The steps are ``_ascend``'s on ``-deviance / 2``. A pair with tail rows reads each row's
+    log-likelihood, score and observed information at its unclipped ``eta`` (``eta_hat``
+    unclipped too), as the solver reads a row its clip holds (``clip_rows.tail_rows``); any
+    other reads the clipped mean. The bread is the Jacobian of the score solved (Stefanski and
+    Boos 2002, *Am. Stat.* 56, 29-38): ``sum w h z z'``, ``h`` each row's observed curvature
+    (``inference.sandwich._observed_score_and_curvature``), else ``(dmu/deta)^2 / V(mu)``. The
+    meat sums each row's squared score times ``meat_factor`` (``w^2`` prior, ``w`` frequency
+    weights). A trial with no mean on a weighted row (``links.outside_eta_domain``), or whose
+    likelihood float64 cannot hold, has none; a recalibration that does not settle has no slope.
     """
+    from superglm._family_link import pair_of
     from superglm.distributions import clip_mu
     from superglm.inference.sandwich import _observed_score_and_curvature
     from superglm.links import outside_eta_domain, stabilize_eta
+    from superglm.solvers.clip_rows import tail_rows
 
     centred = _centred(offset, weights)
     if centred is None:
@@ -490,12 +493,18 @@ def _glm_recalibration(
     columns = np.column_stack([np.ones_like(deviation), deviation])
     outside = outside_eta_domain(link)
     weighted = weights > 0.0
+    unclipped = pair_of(distribution, link).tail_rows
 
     def evaluate(params: NDArray):
-        """The trial's predictor and mean, and ``-deviance / 2``; None where it has no likelihood."""
+        """The trial's state and ``-deviance / 2``; None where it has no likelihood."""
         raw = eta_hat + columns @ params
         if outside is not None and np.any(outside(raw[weighted])):
             return None
+        if unclipped:
+            # a row of weight zero is read at eta = 0, where every row is finite, and adds 0
+            log_likelihood, score, _, curvature = tail_rows(link, y, np.where(weighted, raw, 0.0))
+            value = float(np.dot(weights, log_likelihood))
+            return ((score, curvature), value) if math.isfinite(value) else None
         eta = stabilize_eta(raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
         value = -0.5 * float(np.dot(weights, distribution.deviance_unit(y, mu)))
@@ -503,6 +512,8 @@ def _glm_recalibration(
 
     def rows(state) -> tuple[NDArray, NDArray, bool]:
         """Each row's unit score and information, and whether that information is observed."""
+        if unclipped:
+            return state[0], state[1], True
         eta, mu = state
         observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
         if observed is not None:
@@ -629,9 +640,10 @@ def _glm_check(
     edges,
     alpha: float,
 ) -> OffsetCheck:
+    from superglm._family_link import pair_of
     from superglm._utils import contract_weights
     from superglm.distributions import Poisson, scale_is_known
-    from superglm.model.base import predict_eta_exact, predict_priced
+    from superglm.model.base import predict_eta_exact, predict_eta_raw_exact, predict_priced
     from superglm.model.input_validation import validate_prediction_offset
     from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 
@@ -660,7 +672,10 @@ def _glm_check(
     # capped one is named; a row of weight zero adds nothing and may have none.
     mu = predict_priced(model, frame, o, weights, "offset_check")
     mu = np.where(weights > 0.0, mu, 0.0)
-    eta = np.asarray(predict_eta_exact(model, frame, o, warn=False), dtype=np.float64)
+    # a pair with tail rows reads its likelihood at the unclipped predictor (_glm_recalibration)
+    unclipped = pair_of(distribution, link).tail_rows
+    reader = predict_eta_raw_exact if unclipped else predict_eta_exact
+    eta = np.asarray(reader(model, frame, o, warn=False), dtype=np.float64)
 
     source = None if offset_source is None else _source_relation(o, frame, offset_source, weights)
     codes = _band_codes(o, weights, source, n_bins, edges)

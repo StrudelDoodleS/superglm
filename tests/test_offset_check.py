@@ -283,13 +283,17 @@ def _walk_draws(rng, eta, o, x):
     }
 
 
-def _walk_glm(family, link, draw):
+def _walk_book(family, link, draw):
     rng = np.random.default_rng(11)
     o, x = rng.uniform(-1, 1, 400), rng.normal(size=400)
     y = _walk_draws(rng, 0.3 + 0.8 * o + 0.2 * x, o, x)[draw]()
     X = pd.DataFrame({"x": x})
     glm = sg.SuperGLM(family=family, link=link, selection_penalty=0, features={"x": sg.Numeric()})
-    glm.fit(X, y, offset=o)
+    return glm.fit(X, y, offset=o), X, y, o
+
+
+def _walk_glm(family, link, draw):
+    glm, X, y, o = _walk_book(family, link, draw)
     return lambda response, shift: glm.offset_check(X, response, offset=o + shift), y
 
 
@@ -365,6 +369,58 @@ def test_every_family_and_link_reads_one_slope_under_a_level_departure(case):
     assert moved.slope == pytest.approx(base.slope, rel=1e4 * U, abs=0)
     assert moved.slope_se == pytest.approx(base.slope_se, rel=1e4 * U, abs=0)
     assert moved.level_shift == pytest.approx(base.level_shift + rise, rel=1e4 * U, abs=0)
+
+
+_PAST_THE_CLIP = {
+    # link: the check's offset shift, and how many of the 400 rows it puts past the clip
+    "cloglog": (3.0, 150),
+    "logit": (25.0, 400),
+    "probit": (9.0, 400),
+}
+
+
+@pytest.mark.parametrize("link", list(_PAST_THE_CLIP))
+def test_a_binomial_check_near_certainty_reads_the_slope_of_its_likelihood(link):
+    """Rows whose mean the binomial clip holds read the likelihood at their own predictor.
+
+    Shifting the walk's binomial offset by ``c`` puts rows past the clip: SciPy gives their
+    chance of no event below the clip's ``1e-7``. There the clipped mean is frozen while the
+    row's score still pushes. The likelihood is the unshifted one with its level lower by
+    ``c * slope``, so slope and SE are unchanged to the walk's ``1e4 u``.
+    """
+    glm, X, y, o = _walk_book("binomial", link, "binomial")
+    c, rows = _PAST_THE_CLIP[link]
+    eta = glm._predict_eta_raw_exact(X, o + c)
+    complement = {
+        "logit": special.expit(-eta),
+        "probit": special.ndtr(-eta),
+        "cloglog": np.exp(-np.exp(eta)),
+    }[link]
+    assert np.count_nonzero(complement < 1e-7) >= rows
+    base, moved = glm.offset_check(X, y, offset=o), glm.offset_check(X, y, offset=o + c)
+    assert moved.notes == ()
+    assert moved.slope == pytest.approx(base.slope, rel=1e4 * U, abs=0)
+    assert moved.slope_se == pytest.approx(base.slope_se, rel=1e4 * U, abs=0)
+    assert moved.level_shift == pytest.approx(base.level_shift - c * base.slope, rel=1e4 * U, abs=0)
+
+
+@pytest.mark.pins_behaviour
+def test_a_row_of_weight_zero_whose_likelihood_float64_cannot_hold_adds_nothing():
+    """Pins that a row of weight zero leaves a binomial check's slope as it is.
+
+    Its cloglog log-likelihood at a predictor of 800 with no event, ``-e^800``, is not a
+    float64 value, and a zero weight times it would not be 0.
+    """
+    glm, X, y, o = _walk_book("binomial", "cloglog", "binomial")
+    base = glm.offset_check(X, y, offset=o)
+    padded = glm.offset_check(
+        pd.concat([X, X.iloc[:1]], ignore_index=True),
+        np.append(y, 0.0),
+        sample_weight=np.append(np.ones(400), 0.0),
+        offset=np.append(o, 800.0),
+    )
+    assert padded.slope == pytest.approx(base.slope, rel=1e4 * U, abs=0)
+    assert padded.slope_se == pytest.approx(base.slope_se, rel=1e4 * U, abs=0)
 
 
 @pytest.mark.pins_behaviour
