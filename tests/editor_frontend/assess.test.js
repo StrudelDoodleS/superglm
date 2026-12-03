@@ -77,7 +77,7 @@ test("Help names Assess and no removed tab", () => {
 });
 
 test("check reports are asked like reports and drawn by their own view", () => {
-  assert.deepEqual([...CHECK_REPORTS], ["check_pit", "check_ae", "check_mean", "check_residuals", "check_calibration", "check_qq"]);
+  assert.deepEqual([...CHECK_REPORTS], ["check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"]);
   assert.deepEqual([...REPORT_VIEWS], ["validation", "cv", "final", "diagnose"]);
   for (const name of CHECK_REPORTS) {
     assert.ok(isReportName(name)); assert.ok(isCheckReport(name)); assert.ok(!isReportView(name));
@@ -90,7 +90,7 @@ test("the overview asks the reports, then each offered check, cheapest first", (
   assert.deepEqual([...OVERVIEW_REPORTS], ["validation", "cv", "diagnose"]);
   assert.deepEqual(overviewReports(["check_qq", "check_pit"]), ["validation", "cv", "diagnose", "check_pit", "check_qq"]);
   assert.deepEqual(overviewReports([...CHECK_REPORTS].reverse()),
-    ["validation", "cv", "diagnose", "check_pit", "check_ae", "check_mean", "check_residuals", "check_calibration", "check_qq"]);
+    ["validation", "cv", "diagnose", "check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"]);
   assert.deepEqual(overviewReports([]), ["validation", "cv", "diagnose"]);
   // An added graph is asked after the defaults, in the order the list shows it.
   assert.deepEqual(overviewReports(["check_qq", "check_worm:b", "check_residual_map:x|y", "check_pit"]),

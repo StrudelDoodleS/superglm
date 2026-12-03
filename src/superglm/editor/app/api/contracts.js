@@ -892,9 +892,13 @@ export const REPORT_VIEWS = Object.freeze(
   /** @type {const} */ (["validation", "cv", "final", "diagnose"])
 );
 
-/** The checks shown by default, in the order the overview asks them: cheapest first. */
+/**
+ * The checks shown by default, in the order the overview asks them: cheapest first. Actual over
+ * expected and Mean reliability read no simulated replicates; the first simulated check pays for
+ * the replicates the others share.
+ */
 export const CHECK_REPORTS = Object.freeze(
-  /** @type {const} */ (["check_pit", "check_ae", "check_mean", "check_residuals", "check_calibration", "check_qq"])
+  /** @type {const} */ (["check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"])
 );
 
 /** The added checks, each with what it reads (`GraphArguments`). */

@@ -1710,7 +1710,7 @@ test("the overview asks its reports and then each offered check, never two at on
     assert.equal(sent.length, i + 1);
     await answer(i, 0);
   }
-  assert.deepEqual(sent, ["validation", "cv", "diagnose", "check_pit", "check_ae", "check_mean", "check_residuals", "check_calibration", "check_qq"]);
+  assert.deepEqual(sent, ["validation", "cv", "diagnose", "check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"]);
   assert.equal(most, 1);
   for (const name of CHECK_REPORTS) assert.equal(store.getState().request.evidence[name].status, "current");
 });

@@ -142,11 +142,13 @@ from superglm.stats.bands import (
     normal_moment_levels,
 )
 
-#: The checks the overview shows by default, cheapest first.
+#: The checks the overview shows by default, in the order it asks them: cheapest first. Actual
+#: over expected and Mean reliability read no simulated replicates; the first simulated check
+#: pays for the replicates the others share.
 CHECK_REPORTS = (
-    "check_pit",
     "check_ae",
     "check_mean",
+    "check_pit",
     "check_residuals",
     "check_calibration",
     "check_qq",
