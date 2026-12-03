@@ -176,7 +176,8 @@ def test_a_count_of_claims_multiplies_the_score_and_a_count_of_zero_leaves_the_r
     weighted = splice.scores(X, y, thresholds=(U,), sample_weight=counts)
     np.testing.assert_allclose(weighted.iloc[:10], 3.0 * single.iloc[:10], rtol=1e-15)
     assert weighted.iloc[10:20].isna().all().all()
-    np.testing.assert_array_equal(weighted.iloc[20:], single.iloc[20:])
+    # the same rows' scores, read from a different set of retained rows
+    np.testing.assert_allclose(weighted.iloc[20:], single.iloc[20:], rtol=64 * 2.0**-53, atol=0)
 
 
 def test_compare_pairs_the_splices_crps_with_a_superlss_row_by_row(grouped_splice):

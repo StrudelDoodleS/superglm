@@ -868,15 +868,20 @@ def test_explicit_thresholds_integrate_the_area_and_the_split_by_one_rule():
     given = sg.crps_by_threshold(
         poisson, frame, counts, thresholds=default.z, decompose=True, n_redraws=0
     )
-    assert given.lattice and given.totals["a"]["area"] == default.totals["a"]["area"]
-    assert given.totals["a"]["mcb"] == default.totals["a"]["mcb"]
+    # Two calls on one grid: equal to a few roundings of the area, on any BLAS.
+    area = default.totals["a"]["area"]
+    assert given.lattice and given.totals["a"]["area"] == pytest.approx(area, rel=64 * U, abs=0)
+    mcb = default.totals["a"]["mcb"]
+    assert given.totals["a"]["mcb"] == pytest.approx(mcb, rel=0, abs=64 * U * area)
 
 
 def test_one_models_curve_forms_no_covariance_across_its_thresholds():
     """One Poisson model of 50 rows at 3,000 whole-number thresholds: no difference, so no
     3,000 by 3,000 covariance (72 MB, with as much again in temporaries). The call's traced
-    peak stays under a quarter of one such matrix, and its curve is the pair's first one.
-    Mutation check: forming the covariance at the thresholds' width peaks above 200 MB."""
+    peak stays under a quarter of one such matrix, and its curve is the pair's first one, to
+    the roundings of a mean of 50 squares in [0, 1] that the two routes sum in their own
+    order. Mutation check: forming the covariance at the thresholds' width peaks above
+    200 MB."""
     import tracemalloc
 
     rng = np.random.default_rng(51)
@@ -893,7 +898,7 @@ def test_one_models_curve_forms_no_covariance_across_its_thresholds():
         tracemalloc.stop()
     assert peak < 0.25 * 8 * len(grid) ** 2
     pair = sg.crps_by_threshold(model, X, y, b=model, thresholds=grid[:40])
-    np.testing.assert_array_equal(chart.brier_a[:40], pair.brier_a)
+    np.testing.assert_allclose(chart.brier_a[:40], pair.brier_a, rtol=64 * U, atol=0)
 
 
 # --------------------------------------------------------------------------- #
