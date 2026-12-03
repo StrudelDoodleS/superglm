@@ -116,7 +116,7 @@ offset_fig = model.plot(sg.OFFSET)        # or ask for the offset panel alone
 
 - On the link scale the panel is the exact line $y = x$ — a factor $\exp(\text{offset})$ on a log axis — labelled `"fixed at 1, not estimated"`, with the fit rows' weight density strip underneath and no uncertainty band (nothing is estimated).
 - On a `SuperLSS`, each parameter that has an offset gets its own locked panel last inside that parameter's grid (for example `"Mean · log_e"`), selectable with `plot_data("term", term=sg.OFFSET)`.
-- Models fitted without an offset are unchanged. A clone created by the editor's "Refit offsets" also shows its held curves as locked panels (`"held at the edit, not estimated"`) alongside the caller's own offset.
+- Models fitted without an offset are unchanged. A clone created by the editor's "Refit offsets" also shows its held curves as locked panels (`"held at the edit, not estimated"`) alongside the caller's own offset; refitted again from that clone, it keeps the earlier held curves too.
 
 ## Say it like this
 

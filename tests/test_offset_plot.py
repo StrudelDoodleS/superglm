@@ -152,6 +152,69 @@ def test_a_refit_offsets_clone_draws_its_held_terms_and_the_user_offset_alone(of
     np.testing.assert_array_equal(user["x"], np.linspace(o.min(), o.max(), 30))
 
 
+def _held_region_clone(offset_model):
+    model, *_ = offset_model
+    first = EditorSession.from_model(model, terms=["region", "x"])
+    first.select_levels("region", ["B"]).shift("region", 0.3)
+    return first, first.refit_with_edited_offset(terms=["region"], method="fit")
+
+
+def test_a_refit_offsets_clone_refitted_again_keeps_both_held_terms_and_the_user_offset(
+    offset_model,
+):
+    """The reviewer's reproduction: hold ``region``, open that clone, hold ``x``.
+
+    The second clone's offset is the user's, ``region``'s curve and ``x``'s; it draws both
+    held terms from the edits, in the order they were held, and its offset panel the user's
+    offset alone.
+    """
+    _, X, _, o, _ = offset_model
+    first, clone = _held_region_clone(offset_model)
+    second = EditorSession.from_model(clone, terms=["x"])
+    second.select_x("x", 2.0, 6.0).shift("x", -0.2)
+    again = second.refit_with_edited_offset(terms=["x"], method="fit")
+    held = first.edited_offset("region", X=X) + second.edited_offset("x", X=X)
+    np.testing.assert_allclose(again._fit_offset, o + held, rtol=0, atol=8 * U * np.abs(o).max())
+    assert again._editor_offset["terms"] == ["region", "x"]
+
+    payload = again.plot_data(n_points=30)
+    terms = {term["name"]: term for term in payload["terms"]}
+    assert [term["name"] for term in payload["terms"]][-3:] == ["region", "x", sg.OFFSET]
+    levels = terms["region"]["effect"]["level"].tolist()
+    np.testing.assert_array_equal(
+        terms["region"]["effect"]["log_relativity"].to_numpy(),
+        first.edited_offset("region", X=pd.DataFrame({"region": levels})),
+    )
+    grid = terms["x"]["effect"]["x"].to_numpy()
+    np.testing.assert_array_equal(
+        terms["x"]["effect"]["log_relativity"].to_numpy(),
+        second.edited_offset("x", X=pd.DataFrame({"x": grid})),
+    )
+    np.testing.assert_array_equal(
+        terms[sg.OFFSET]["effect"]["x"], np.linspace(o.min(), o.max(), 30)
+    )
+
+
+def test_a_refit_of_a_clone_saved_without_curves_names_every_held_term(offset_model):
+    """A clone tagged before held curves were stored cannot draw them apart from the offset.
+
+    Refitted again on its own offset, the new clone says that of both held terms.
+    """
+    from superglm.plotting.offset_panel import EDITOR_OFFSET_V1
+
+    _, clone = _held_region_clone(offset_model)
+    clone._editor_offset = {"format": EDITOR_OFFSET_V1, "terms": ["region"], "link_scale": True}
+    second = EditorSession.from_model(clone, terms=["x"])
+    second.select_x("x", 2.0, 6.0).shift("x", -0.2)
+    again = second.refit_with_edited_offset(terms=["x"], method="fit")
+    assert again._editor_offset["format"] == EDITOR_OFFSET_V1
+    panels = {term["name"]: term for term in again.plot_data(n_points=30)["terms"]}
+    assert "region" not in panels and "x" not in panels
+    assert panels[sg.OFFSET]["metadata"]["note"].startswith(
+        "This offset includes the held terms (region, x)"
+    )
+
+
 @pytest.mark.parametrize("scale", [1.0, 50.0], ids=["amounts", "amounts_past_exp_range"])
 def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(scale):
     """Held terms read under the model's link: an identity link adds, so each renderer draws

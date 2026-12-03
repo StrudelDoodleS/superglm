@@ -73,6 +73,14 @@ NO_ESTIMATE_NOTE = (
     f"{_MAX_NEWTON_STEPS} steps), as when the offset separates zero from nonzero "
     "responses, so the free slope is not read"
 )
+NO_START_NOTE = (
+    "Neither the model's own prediction nor the level read from actual over expected gives "
+    "every row a likelihood (a mean outside what the family allows under its link, or one too "
+    "far in a tail for float64), so the recalibration has no valid start and the free slope "
+    "is not read"
+)
+#: ``_ascend``'s answer when neither its start nor predict's predictor has a likelihood.
+_NO_START = object()
 FISHER_BREAD_NOTE = (
     "This family and link declare no observed curvature, so the slope's standard error "
     "reads the expected information"
@@ -102,8 +110,8 @@ class OffsetCheck:
     ``eta = eta_hat + a + gamma * offset``, ``slope_se`` its HC0 sandwich
     standard error, ``z = gamma / slope_se`` and ``level_shift`` is ``a``.
     They are NaN, with a note saying why, when every row carries the same
-    offset or the recalibration has no finite estimate (rows with no events,
-    or responses the offset separates). ``rows_fitted`` says
+    offset, the recalibration has no valid start, or it has no finite estimate
+    (rows with no events, or responses the offset separates). ``rows_fitted`` says
     the rows are the ones the model was fitted on, which turns on the note
     that the slope is attenuated there.
     """
@@ -419,17 +427,17 @@ def _evaluation_error(
 
 
 def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivatives, base):
-    """Safeguarded Newton ascent of the recalibration's likelihood: ``(params, state)``, else None.
+    """Safeguarded Newton ascent of the recalibration's likelihood: ``(params, state)`` or None.
 
-    From ``(start, 0)`` or, where that has no likelihood, predict's predictor: Newton on the
-    observed curvature, Levenberg-shifted where it is not negative definite (Nocedal and Wright
-    2006, 3.4), its largest move of a weighted row's predictor ``base + a + gamma c`` capped at a
-    radius that starts at the distributional solver's ``max_predictor_step`` and doubles after a
-    capped step is taken whole (their Algorithm 4.1), halved until it gives sufficient increase
-    (Armijo, their 3.1). An undamped ascent settles at a zero score or where two evaluations, each
-    within ``_evaluation_error``, cannot confirm a full step's increase ``(1 - 2 c1) g'p / 2``
-    (Moré and Wild 2011, 9; Shi et al., arXiv:2010.04352, 4.2); the score and curvature hold, and
-    near the maximum the full step passes Armijo (Nocedal and Wright, Theorem 3.6): it is taken.
+    From ``(start, 0)`` or, where that has no likelihood, predict's predictor (``_NO_START`` if
+    neither has, where ``glm.fit`` stops too): Newton on the observed curvature, Levenberg-shifted
+    where not negative definite (Nocedal and Wright 2006, 3.4), its largest move of a weighted
+    row's predictor ``base + a + gamma c`` capped at a radius that starts at the distributional
+    solver's ``max_predictor_step`` and doubles after a capped step is taken whole (their
+    Algorithm 4.1), halved until it gives sufficient increase (Armijo, their 3.1). An undamped
+    ascent settles at a zero score or where two evaluations, each within ``_evaluation_error``,
+    cannot confirm a full step's increase ``(1 - 2 c1) g'p / 2`` (Moré and Wild 2011, 9; Shi et
+    al., arXiv:2010.04352, 4.2), and takes it: near the maximum it passes Armijo (Theorem 3.6).
     """
     from superglm.distributional.results.solver import DenseSolverConfig
     from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
@@ -440,7 +448,7 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
     if current is None and start != 0.0:
         params, current = np.zeros(2), evaluate(np.zeros(2))
     if current is None:
-        return None
+        return _NO_START
     moves, held = columns[weighted], base[weighted]
     radius = config.max_predictor_step
     for _ in range(_MAX_NEWTON_STEPS):
@@ -490,19 +498,19 @@ def _glm_recalibration(
     """Maximum likelihood of ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
 
     The steps are ``_ascend``'s on ``-deviance / 2``. A pair with tail rows reads each row's
-    log-likelihood, score and observed information at its unclipped ``eta`` (``eta_hat``
-    unclipped too), as the solver reads a row its clip holds (``clip_rows.tail_rows``); any
-    other reads the clipped mean. The bread is the Jacobian of the score solved (Stefanski and
-    Boos 2002, *Am. Stat.* 56, 29-38): ``sum w h z z'``, ``h`` each row's observed curvature
-    (``inference.sandwich._observed_score_and_curvature``), else ``(dmu/deta)^2 / V(mu)``. The
-    meat sums each row's squared score times ``meat_factor`` (``w^2`` prior, ``w`` frequency
-    weights). A trial with no mean on a weighted row (``links.outside_eta_domain``), or whose
-    likelihood float64 cannot hold, has none; a recalibration that does not settle has no slope.
+    log-likelihood, score and observed information at its unclipped ``eta`` (``eta_hat`` too),
+    as the solver does (``clip_rows.tail_rows``); any other reads the clipped mean. A trial
+    leaving what the family and link allow on a weighted row (the fit's own test,
+    ``FamilyLinkPair.predictor_violation``), or whose likelihood float64 cannot hold, has none.
+    The bread is the Jacobian of the score solved (Stefanski and Boos 2002, *Am. Stat.* 56,
+    29-38): ``sum w h z z'``, ``h`` the observed curvature (``_observed_score_and_curvature``),
+    else ``(dmu/deta)^2 / V(mu)``. The meat sums each row's squared score times
+    ``meat_factor`` (``w^2`` prior, ``w`` frequency weights).
     """
     from superglm._family_link import pair_of
     from superglm.distributions import clip_mu
     from superglm.inference.sandwich import _observed_score_and_curvature
-    from superglm.links import outside_eta_domain, stabilize_eta
+    from superglm.links import stabilize_eta
     from superglm.solvers.clip_rows import tail_rows
 
     centred = _centred(offset, weights)
@@ -510,14 +518,15 @@ def _glm_recalibration(
         return _no_slope(CONSTANT_OFFSET_NOTE)
     deviation, centre = centred
     columns = np.column_stack([np.ones_like(deviation), deviation])
-    outside = outside_eta_domain(link)
+    pair = pair_of(distribution, link)
+    outside = pair.predictor_violation
     weighted = weights > 0.0
-    unclipped = pair_of(distribution, link).tail_rows
+    unclipped = pair.tail_rows
 
     def evaluate(params: NDArray):
         """The trial's state, ``-deviance / 2`` and ``sum |w l|``; None where it has no likelihood."""
         raw = eta_hat + columns @ params
-        if outside is not None and np.any(outside(raw[weighted])):
+        if outside is not None and outside(raw, weights):
             return None
         if unclipped:
             # a row of weight zero is read at eta = 0, where every row is finite, and adds 0
@@ -548,6 +557,8 @@ def _glm_recalibration(
 
     start = _closed_form_level(y, mu_hat, weights, link)
     found = _ascend(columns, weighted, start, evaluate, derivatives, eta_hat)
+    if found is _NO_START:
+        return _no_slope(NO_START_NOTE)
     if found is None:
         return _unsettled(y, weights)
     params, state = found
@@ -618,6 +629,8 @@ def _lss_recalibration(
     is_mean = np.array_equal(mean, theta[:, index])
     start = _closed_form_level(response, mean, weights, link) if is_mean else 0.0
     found = _ascend(columns, weights > 0.0, start, evaluate, derivatives, eta[:, index])
+    if found is _NO_START:
+        return _no_slope(NO_START_NOTE)
     if found is None:
         return _unsettled(response, weights)
     params, state = found

@@ -375,6 +375,133 @@ def test_every_family_and_link_reads_one_slope_under_a_level_departure(case):
     assert moved.level_shift == pytest.approx(base.level_shift + rise, rel=1e4 * U, abs=0)
 
 
+def _scored_outside_the_range(monkeypatch) -> list[bool]:
+    """Each ``clip_mu`` call's verdict: whether it scored a mean outside the family's range."""
+    from superglm import distributions
+
+    clip, verdicts = distributions.clip_mu, []
+
+    def recording(mu, family):
+        domain = distributions.mean_domain(family)
+        lower = 0.0 if domain.positive else -np.inf
+        verdicts.append(bool(np.any((mu <= lower) | (mu >= domain.upper))))
+        return clip(mu, family)
+
+    monkeypatch.setattr(distributions, "clip_mu", recording)
+    return verdicts
+
+
+def _identity_book():
+    o = np.linspace(0.1, 0.2, 100)
+    return pd.DataFrame({"x": np.zeros(100)}), (2 + o) * (1 + 0.05 * np.sin(np.arange(100))), o
+
+
+_SCALED = 2.0**-7
+_IDENTITY_SCALED = {
+    # the family checked at y, and the one checked at the scaled y
+    "gamma": ("gamma", "gamma"),
+    "poisson": ("poisson", "poisson"),
+    "tweedie": (sg.Tweedie(1.5), sg.Tweedie(1.5)),
+    "nb": (sg.NegativeBinomial(2.0), sg.NegativeBinomial(2.0 * _SCALED)),
+}
+
+
+@pytest.mark.parametrize("family", list(_IDENTITY_SCALED))
+def test_an_identity_link_check_of_a_scaled_response_reads_the_scaled_slope(family, monkeypatch):
+    """The reviewer's book: under the identity link the slope on ``c y`` is ``c`` times that on ``y``.
+
+    An intercept-only fit's predictor ``b + o`` lies in the recalibration's span, so the check of
+    ``c y`` fits ``c`` times the means of ``y``'s: the gamma, Poisson and Tweedie deviances scale
+    by a constant when ``y`` and ``mu`` do, and the negative binomial's does with ``theta``
+    scaled too. Slope and SE scale by ``c``, and the level so the means do. At ``c = 2^-7`` the
+    level read from actual over expected gives rows a mean below 0, which these families do not
+    allow under the identity link: no trial is scored on a clipped mean.
+    """
+    X, y, o = _identity_book()
+    at_y, at_scaled = _IDENTITY_SCALED[family]
+    fitted = sg.SuperGLM(family=at_y, link="identity", features={}).fit(X, y, offset=o)
+    base = fitted.offset_check(X, y, offset=o)
+    glm = sg.SuperGLM(family=at_scaled, link="identity", features={}).fit(X, y, offset=o)
+    mu = glm.predict(X, offset=o)
+    assert np.any(mu + np.mean(_SCALED * y - mu) <= 0)
+    scored_outside = _scored_outside_the_range(monkeypatch)
+    scaled = glm.offset_check(X, _SCALED * y, offset=o)
+    assert not any(scored_outside)
+    fitted_rows = offset_diagnostics.FITTED_ROWS_NOTE
+    assert scaled.notes == tuple(note for note in base.notes if note != fitted_rows)
+    assert scaled.slope == pytest.approx(_SCALED * base.slope, rel=1e4 * U, abs=0)
+    assert scaled.slope_se == pytest.approx(_SCALED * base.slope_se, rel=1e4 * U, abs=0)
+    level = _SCALED * (fitted.result.intercept + base.level_shift) - glm.result.intercept
+    assert scaled.level_shift == pytest.approx(level, rel=1e4 * U, abs=0)
+
+
+def _binary_book(link):
+    """A binomial fit, and rows whose actual over expected puts some starting means outside (0, 1)."""
+    rng = np.random.default_rng(7)
+    if link == "identity":
+        o = rng.uniform(0.0, 0.4, 400)
+        y, checked = rng.binomial(1, 0.3 + o), rng.binomial(1, 0.1 + 0.25 * o)
+    else:
+        o = rng.uniform(-1.0, 0.0, 400)
+        y, checked = rng.binomial(1, 0.3 * np.exp(o)), rng.binomial(1, 0.9 * np.exp(0.5 * o))
+    X = pd.DataFrame({"x": np.zeros(400)})
+    glm = sg.SuperGLM(family="binomial", link=link, features={}).fit(X, y.astype(float), offset=o)
+    return glm, X, checked.astype(float), o
+
+
+@pytest.mark.parametrize("link", ["identity", "log"])
+def test_a_binomial_link_that_can_leave_the_unit_interval_reads_its_maximum(link, monkeypatch):
+    """Binomial identity and log links reach means outside ``(0, 1)``; no trial is scored there.
+
+    The level read from actual over expected puts some rows' starting means outside the unit
+    interval. The likelihood is concave in ``(a, gamma)`` under either link, so the estimate is
+    the maximum when its score, summed by hand, is zero: within ``1e4 u`` of the rows' sizes.
+    The SE is the HC0 sandwich from the hand score and observed curvature (identity:
+    ``y / mu - (1 - y) / (1 - mu)`` and ``y / mu^2 + (1 - y) / (1 - mu)^2``; log, in ``eta``:
+    ``y - (1 - y) mu / (1 - mu)`` and ``(1 - y) mu / (1 - mu)^2``).
+    """
+    glm, X, y, o = _binary_book(link)
+    mu = glm.predict(X, offset=o)
+    start = mu + np.mean(y - mu) if link == "identity" else mu * np.sum(y) / np.sum(mu)
+    assert np.any((start <= 0) | (start >= 1))
+    scored_outside = _scored_outside_the_range(monkeypatch)
+    check = glm.offset_check(X, y, offset=o)
+    assert not any(scored_outside)
+    assert check.notes == ()
+    columns = np.column_stack([np.ones_like(o), o])
+    eta = (mu if link == "identity" else np.log(mu)) + check.level_shift + (check.slope - 1) * o
+    if link == "identity":
+        score = y / eta - (1 - y) / (1 - eta)
+        curvature = y / eta**2 + (1 - y) / (1 - eta) ** 2
+    else:
+        mean = np.exp(eta)
+        score, curvature = y - (1 - y) * mean / (1 - mean), (1 - y) * mean / (1 - mean) ** 2
+    rows = score[:, None] * columns
+    assert np.all(np.abs(rows.sum(axis=0)) <= 1e4 * U * np.abs(rows).sum(axis=0))
+    bread = np.linalg.inv((columns * curvature[:, None]).T @ columns)
+    se = np.sqrt((bread @ (rows.T @ rows) @ bread)[1, 1])
+    assert check.slope_se == pytest.approx(se, rel=1e4 * U, abs=0)
+
+
+def test_a_check_with_no_valid_start_reads_no_slope_and_says_why():
+    """No valid start: no slope, and a note that says so, where R's ``glm.fit`` stops too.
+
+    One row's gamma prediction under the identity link is below 0, and the level read from
+    actual over expected, ``mean(y - mu_hat) <= max y``, does not lift it above 0 either.
+    """
+    from superglm.model.base import CappedPredictionWarning
+
+    X, y, o = _identity_book()
+    glm = sg.SuperGLM(family="gamma", link="identity", features={}).fit(X, y, offset=o)
+    shifted = o.copy()
+    shifted[0] = -5.0
+    assert glm.result.intercept + shifted[0] + y.max() <= 0
+    with pytest.warns(CappedPredictionWarning):
+        check = glm.offset_check(X, y, offset=shifted)
+    assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
+    assert check.notes == (offset_diagnostics.NO_START_NOTE,)
+
+
 _PAST_THE_CLIP = {
     # link: the check's offset shift, and how many of the 400 rows it puts past the clip
     "cloglog": (3.0, 150),

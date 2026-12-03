@@ -208,6 +208,48 @@ def _warn_refit_with(name: str, replacement: str) -> None:
     )
 
 
+def _held_offset_tag(source, names: list[str], held: list[dict], base_offset) -> dict[str, Any]:
+    """The tag of a refit of ``source`` holding ``names`` (curves ``held``) on ``base_offset``.
+
+    It names the held terms, their curves, which the clone draws as locked panels, and the
+    caller's own offset, which its offset panel draws alone. On the offset ``source`` was
+    fitted with, a fixed-offset refit is extended: its held terms come first and its caller's
+    offset stays the caller's; one tagged before curves were stored keeps that form, naming
+    every held term. Any other offset is the caller's own.
+    """
+    from superglm.plotting.offset_panel import EDITOR_OFFSET_V1, EDITOR_OFFSET_V2
+
+    tag: dict[str, Any] = {
+        "format": EDITOR_OFFSET_V2,
+        "terms": list(names),
+        "link_scale": True,
+        "message": (
+            "Manual editor terms are fixed as an offset; inference is "
+            "conditional on those fixed offset factors."
+        ),
+        "held": held,
+        "user_offset": None if base_offset is None else np.asarray(base_offset, dtype=np.float64),
+    }
+    source_tag = getattr(source, "_editor_offset", None)
+    if (
+        not isinstance(source_tag, dict)
+        or tag["user_offset"] is None
+        or not np.array_equal(tag["user_offset"].ravel(), source._fit_offset)
+    ):
+        return tag
+    tag["terms"] = [*source_tag.get("terms", []), *names]
+    if source_tag.get("format") != EDITOR_OFFSET_V2:
+        return {
+            "format": EDITOR_OFFSET_V1,
+            "terms": tag["terms"],
+            "link_scale": True,
+            "message": tag["message"],
+        }
+    tag["held"] = [*source_tag["held"], *held]
+    tag["user_offset"] = source_tag["user_offset"]
+    return tag
+
+
 def _moved_curve(stale: EditableTerm, fresh: EditableTerm) -> tuple[EditableTerm, NDArray] | None:
     """``stale``'s edits moved onto ``fresh``'s curve, and the change of curve on its grid.
 
@@ -1607,21 +1649,9 @@ class EditorSession:
             fit_kwargs=fit_kwargs,
         )
 
-        refit_model._editor_offset = {
-            "format": "superglm.editor.offset.v2",
-            "terms": list(names),
-            "link_scale": True,
-            "message": (
-                "Manual editor terms are fixed as an offset; inference is "
-                "conditional on those fixed offset factors."
-            ),
-            # Each held curve, so the clone draws its held terms as locked panels.
-            "held": [held_curve(self.terms[name]) for name in names],
-            # The caller's own offset, which the clone's offset panel draws alone.
-            "user_offset": None
-            if base_offset is None
-            else np.asarray(base_offset, dtype=np.float64),
-        }
+        refit_model._editor_offset = _held_offset_tag(
+            self.model, names, [held_curve(self.terms[name]) for name in names], base_offset
+        )
         return refit_model
 
     def reprofile_distribution(
