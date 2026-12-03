@@ -18,7 +18,7 @@ deviance can be checked under the others.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -28,13 +28,16 @@ from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
 from superglm.evaluation.forecast import Forecast, _read_forecast
 
+if TYPE_CHECKING:
+    from superglm.evaluation._law import RowLaw
+
 #: The powers a sweep reads: the squared error, then Tweedie from Poisson to Gamma.
 SWEEP_POWERS = (0.0, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0)
 #: A tail shape at or above this leaves the score differences without a finite variance.
 _HEAVY_TAIL = 0.5
 
 
-def _labels(name: str, value: Any, X: Any, forecast: Forecast) -> NDArray:
+def _labels(name: str, value: Any, X: Any, forecast: Forecast | RowLaw) -> NDArray:
     """A column of ``X`` or one label per input row, at the retained rows."""
     if isinstance(value, str):
         if X is None:
@@ -155,8 +158,11 @@ def compare(
         A score for the mean: ``"squared_error"``, ``"poisson"``, ``"gamma"`` or a Tweedie
         power from 1 to 2; by default the one ``a``'s family suggests (Poisson deviance for
         counts, Gamma for positive amounts, Tweedie 1.5 for amounts that can be zero, the
-        Tweedie deviance at the model's power, otherwise squared error). ``"log"`` or ``"crps"`` compare two SuperLSS laws row by
-        row, as :meth:`superglm.SuperLSS.compare` does.
+        Tweedie deviance at the model's power, otherwise squared error). ``"log"`` or
+        ``"crps"`` compare the two models' whole laws row by row: two SuperLSS as
+        :meth:`superglm.SuperLSS.compare` does, and any other pair of SuperGLM, SuperLSS and
+        Splice per row of the law (a frequency weight counts that many rows, a prior weight is
+        inside the row's law).
     by : str or array-like, optional
         A column of ``X`` or one label per row: the comparison per segment as well.
     clusters : str or array-like, optional
@@ -219,17 +225,7 @@ def compare(
             "murphy='mean' or murphy_quantile= with it, or leave it out"
         )
     if which in ("log", "crps") or murphy_quantile is not None:
-        given = [
-            name
-            for name, value in (("offset", offset), ("a_offset", a_offset), ("b_offset", b_offset))
-            if value is not None
-        ]
-        if given:
-            raise ValueError(
-                f"{', '.join(given)} is a SuperGLM's prediction offset, and which={which!r} or "
-                "murphy_quantile= compares two SuperLSS laws; pass their offsets as offsets=, "
-                "a_offsets= or b_offsets="
-            )
+        # The one place compare chooses a score of the whole law rather than of the mean.
         return _distributional(
             a,
             b,
@@ -249,6 +245,7 @@ def compare(
             n_nodes,
             alpha,
             seed,
+            (offset, a_offset, b_offset),
         )
     if offset is not None and (a_offset is not None or b_offset is not None):
         raise ValueError("cannot mix a shared offset with a_offset or b_offset")
@@ -393,24 +390,56 @@ def _distributional(
     n_nodes: int,
     alpha: float,
     seed: int,
+    glm_offsets: tuple[Any, Any, Any],
 ) -> Any:
-    """The log score, CRPS or quantile Murphy diagram of two SuperLSS laws."""
+    """The log score, CRPS or quantile Murphy diagram of two laws, paired row by row.
+
+    Two SuperLSS go to :func:`~superglm.distributional.checks.compare.compare_models`, as
+    before; any other pair of SuperGLM, SuperLSS and Splice is read through
+    :func:`~superglm.evaluation._law.row_law` and compared on its per-row scores.
+    """
     from superglm.distributional.api import SuperLSS
     from superglm.distributional.checks.compare import compare_models
     from superglm.distributional.model import DenseDistributionalModel
 
-    fitted = []
-    for model in (a, b):
+    def lss(model: Any) -> Any:
         if isinstance(model, SuperLSS):
-            fitted.append(model._require_fitted())
-        elif isinstance(model, DenseDistributionalModel):
-            fitted.append(model)
-        else:
+            return model._require_fitted()
+        return model if isinstance(model, DenseDistributionalModel) else None
+
+    fitted = [lss(model) for model in (a, b)]
+    if any(model is None for model in fitted):
+        if murphy_quantile is not None or murphy is not None:
             raise ValueError(
-                f"which={which!r} and murphy_quantile= compare two SuperLSS laws row by row; "
-                f"a {type(model).__name__} is compared on a mean score instead "
-                "(which='poisson', 'gamma', 'squared_error' or a Tweedie power)"
+                "a Murphy diagram of the whole law compares two SuperLSS models; for a SuperGLM "
+                "or Splice compare the means with murphy='mean' and which= a score for the mean"
             )
+        return _law_comparison(
+            a,
+            b,
+            X,
+            y,
+            which,
+            by,
+            clusters,
+            sample_weight,
+            offsets,
+            a_offsets,
+            b_offsets,
+            glm_offsets,
+            n_nodes,
+        )
+    given = [
+        name
+        for name, value in zip(("offset", "a_offset", "b_offset"), glm_offsets, strict=True)
+        if value is not None
+    ]
+    if given:
+        raise ValueError(
+            f"{', '.join(given)} is a SuperGLM's prediction offset, and which={which!r} or "
+            "murphy_quantile= compares two SuperLSS laws; pass their offsets as offsets=, "
+            "a_offsets= or b_offsets="
+        )
     return compare_models(
         fitted[0],
         fitted[1],
@@ -430,6 +459,106 @@ def _distributional(
         n_nodes=n_nodes,
         alpha=alpha,
         seed=seed,
+    )
+
+
+def _law_comparison(
+    a: Any,
+    b: Any,
+    X: Any,
+    y: Any,
+    which: str,
+    by: Any,
+    clusters: Any,
+    sample_weight: Any,
+    offsets: Any,
+    a_offsets: Any,
+    b_offsets: Any,
+    glm_offsets: tuple[Any, Any, Any],
+    n_nodes: int,
+) -> Any:
+    """Paired log scores or CRPS of any two of SuperGLM, SuperLSS and Splice, per row."""
+    from superglm.distributional.checks.compare import Comparison
+    from superglm.evaluation._law import row_law, same_rows
+
+    if which not in ("log", "crps"):
+        raise ValueError(f"unknown score {which!r}; the law scores are 'log' and 'crps'")
+    if offsets is not None and (a_offsets is not None or b_offsets is not None):
+        raise ValueError("cannot mix shared offsets with a_offsets or b_offsets")
+    offset, a_offset, b_offset = glm_offsets
+    if offset is not None and (a_offset is not None or b_offset is not None):
+        raise ValueError("cannot mix a shared offset with a_offset or b_offset")
+    laws = []
+    for model, own_offset, own_offsets in ((a, a_offset, a_offsets), (b, b_offset, b_offsets)):
+        if _is_array(model) or isinstance(model, Forecast):
+            raise ValueError(
+                f"which={which!r} scores each row's whole law, and stored predictions carry only "
+                "a mean; pass the fitted models, or compare the means with a score for the mean"
+            )
+        from superglm.model.api import SuperGLM
+
+        laws.append(
+            row_law(
+                model,
+                X,
+                y,
+                sample_weight=sample_weight,
+                offset=(offset if offset is not None else own_offset)
+                if isinstance(model, SuperGLM)
+                else None,
+                offsets=None
+                if isinstance(model, SuperGLM)
+                else (offsets if offsets is not None else own_offsets),
+                n_nodes=n_nodes,
+            )
+        )
+    la, lb = laws
+    same_rows(la, lb)
+    d = la.scores(which) - lb.scores(which)
+    unusable = int(np.count_nonzero(~np.isfinite(d)))
+    if unusable:
+        raise ValueError(
+            f"{unusable} of {len(d)} rows score non-finite under the {which!r} score; a paired "
+            "mean over those rows would not be a comparison"
+        )
+    cluster_labels = None if clusters is None else _labels("clusters", clusters, X, la)
+    units = PairedUnits(la.mass, la.mass, cluster_labels)
+    summary = paired_summary(d, units)
+    segments = None
+    if by is not None:
+        labels = _labels("by", by, X, la)
+        codes, names = pd.factorize(pd.Series(labels), sort=True)
+        table = []
+        for code, name in enumerate(names):
+            inside = codes == code
+            part = PairedUnits(
+                la.mass[inside],
+                la.mass[inside],
+                None if cluster_labels is None else cluster_labels[inside],
+            )
+            table.append({"segment": name, **paired_summary(d[inside], part)})
+        segments = pd.DataFrame(table).set_index("segment")[["n", "mean_diff", "se", "t"]]
+    notes = []
+    heavy = _heavy_note(tail_shape(la.mass * (d - summary["mean_diff"])), which)
+    if heavy is not None:
+        notes.append(heavy)
+    clusters_record = None
+    if cluster_labels is not None:
+        clusters_record = {
+            "by": clusters if isinstance(clusters, str) else None,
+            "groups": int(units.groups or 0),
+            "df": int(summary["df"]),
+            "p": summary["p"],
+        }
+    return Comparison(
+        score=which,
+        overall={key: summary[key] for key in ("mean_diff", "se", "t", "n")},
+        by_segment=segments,
+        murphy=None,
+        averaged="per_row",
+        clusters=clusters_record,
+        notes=tuple(notes),
+        unit="per row",
     )
 
 

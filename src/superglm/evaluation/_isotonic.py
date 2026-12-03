@@ -44,8 +44,18 @@ class PooledIsotonic:
     gather, one grouped sum and one SciPy call.
     """
 
-    def __init__(self, forecast: NDArray[np.float64], weight: NDArray[np.float64]) -> None:
-        self.order = np.argsort(forecast, kind="stable")
+    def __init__(
+        self,
+        forecast: NDArray[np.float64],
+        weight: NDArray[np.float64],
+        hint: NDArray[np.intp] | None = None,
+    ) -> None:
+        # A hint, such as a nearby forecast's order, leaves the stable sort a few runs to merge.
+        self.order = (
+            np.argsort(forecast, kind="stable")
+            if hint is None
+            else hint[np.argsort(forecast[hint], kind="stable")]
+        )
         sorted_forecast = forecast[self.order]
         boundary = np.empty(len(sorted_forecast), dtype=bool)
         boundary[0] = True
@@ -53,12 +63,17 @@ class PooledIsotonic:
         self.starts = np.flatnonzero(boundary)
         self.levels = sorted_forecast[self.starts]
         self.sorted_weight = weight[self.order]
-        self.group_weight = np.add.reduceat(self.sorted_weight, self.starts)
+        # Without ties every group is one row, and a grouped sum is the rows themselves.
+        self.untied = len(self.starts) == len(sorted_forecast)
+        self.group_weight = (
+            self.sorted_weight if self.untied else np.add.reduceat(self.sorted_weight, self.starts)
+        )
         self.group_of_sorted = np.cumsum(boundary) - 1
 
     def group_totals(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """``sum w * value`` per tie group of ``values`` given in input row order."""
-        return np.add.reduceat(self.sorted_weight * values[self.order], self.starts)
+        weighted = self.sorted_weight * values[self.order]
+        return weighted if self.untied else np.add.reduceat(weighted, self.starts)
 
     def fit_totals(self, totals: NDArray[np.float64]) -> PooledFit:
         """The isotonic fit of the groups whose weighted outcome sums are ``totals``."""

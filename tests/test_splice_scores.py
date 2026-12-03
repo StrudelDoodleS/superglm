@@ -1,0 +1,332 @@
+"""A splice's proper scores, its paired comparison, residuals and actual over expected.
+
+Acceptance rows 15 to 17 of the model-checking scope. The references are independent of the
+closed form under test: a SciPy mixture of the same body and tail integrated by
+``scipy.integrate.quad``, the gallery lesson 13c's quadrature over thresholds (ported here),
+``predict_pdf``, ``predict_cdf`` and ``predict_survival``, and numbers the lessons printed.
+"""
+
+from __future__ import annotations
+
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import integrate, special, stats
+
+import superglm as sg
+from superglm.distributional.splice_scores import splice_variance
+
+U = 1.0e4
+
+
+@pytest.fixture(autouse=True)
+def _quiet_experimental():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", sg.ExperimentalWarning)
+        yield
+
+
+def _amounts(rng: np.random.Generator, n: int, groups: np.ndarray) -> np.ndarray:
+    level = np.where(groups == "a", 6.6, np.where(groups == "b", 7.0, 7.4))
+    body = np.minimum(np.exp(level + rng.normal(0.0, 1.0, n)), U)
+    tail = U + stats.genpareto.rvs(0.3, scale=4000.0, size=n, random_state=rng)
+    return np.where(rng.random(n) < 0.06, tail, body)
+
+
+@pytest.fixture(scope="module")
+def flat_splice():
+    """An intercept-only splice: one law for every row, so SciPy can write it down."""
+    rng = np.random.default_rng(15)
+    n = 3000
+    y = _amounts(rng, n, np.full(n, "b"))
+    X = pd.DataFrame({"g": np.zeros(n)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return sg.Splice(sg.LogNormalLS(), threshold=U).fit(X, y), X, y
+
+
+@pytest.fixture(scope="module")
+def grouped_splice():
+    """A splice whose body, tail and exceedance move with a three-level factor."""
+    rng = np.random.default_rng(16)
+    n = 4000
+    g = rng.choice(["a", "b", "c"], n)
+    y = _amounts(rng, n, g)
+    X = pd.DataFrame({"g": g})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.Splice(sg.LogNormalLS(), threshold=U, terms=[sg.cat("g")]).fit(X, y)
+    return model, X, y
+
+
+def _scipy_mixture(splice, X):
+    """The intercept-only splice's law built from SciPy pieces: CDF and density."""
+    family, _, body, tail, q, mass, _ = splice._law(X.iloc[:1], None)
+    mean, sigma = body[0]
+    log_normal = stats.lognorm(sigma, scale=np.exp(np.log(mean) - 0.5 * sigma * sigma))
+    pareto = stats.genpareto(tail[0, 1], scale=tail[0, 0])
+    reach, below, above = log_normal.cdf(U), mass[0], q[0]
+
+    def cdf(z):
+        return np.where(
+            z <= U, below * log_normal.cdf(z) / reach, below + above * pareto.cdf(z - U)
+        )
+
+    def pdf(z):
+        return np.where(z <= U, below * log_normal.pdf(z) / reach, above * pareto.pdf(z - U))
+
+    return cdf, pdf
+
+
+def _quad_crps(cdf, y: float, threshold: float = 0.0) -> float:
+    """``int_threshold^inf (F(z) - 1{y <= z})^2 dz`` by adaptive quadrature, split at y and U."""
+
+    def integrand(z):
+        return (float(cdf(z)) - (1.0 if y <= z else 0.0)) ** 2
+
+    edges = sorted({threshold, *(e for e in (y, U) if e > threshold)})
+    total = sum(
+        integrate.quad(integrand, lo, hi, limit=400, epsabs=0.0, epsrel=1e-12)[0]
+        for lo, hi in zip(edges[:-1], edges[1:], strict=True)
+    )
+    return total + integrate.quad(integrand, edges[-1], np.inf, limit=400, epsrel=1e-12)[0]
+
+
+def test_an_intercept_only_splice_scores_as_the_scipy_mixture_of_its_pieces(flat_splice):
+    """Row 15: the log score is ``-log`` of the mixture's density and the CRPS and tail CRPS
+    are the quadrature of its CDF, to the quadrature's ``1e-9`` of the score."""
+    splice, X, _ = flat_splice
+    cdf, pdf = _scipy_mixture(splice, X)
+    y = np.array([35.0, 900.0, 5000.0, U, 1.5e4, 9.0e4])
+    rows = X.iloc[: len(y)]
+    table = splice.scores(rows, y, thresholds=(U, 3000.0))
+    np.testing.assert_allclose(table["log"], -np.log(pdf(y)), rtol=1e-12)
+    for column, threshold in (("crps", 0.0), ("twcrps_10000", U), ("twcrps_3000", 3000.0)):
+        reference = [_quad_crps(cdf, value, threshold) for value in y]
+        np.testing.assert_allclose(table[column], reference, rtol=1e-9, atol=0)
+
+
+def _lesson_13c_quadrature(splice, X, y, per_decade: int):
+    """Lesson 13c's rule: thresholds geometric from 1 to 1e9 with U a node, F linear between
+    them, each claim's own step placed exactly (ported from the lesson's script)."""
+    lower = np.geomspace(1.0, U, round(np.log10(U) * per_decade) + 1)
+    upper = np.geomspace(U, 1e9, round(np.log10(1e9 / U) * per_decade) + 1)
+    z = np.r_[lower[:-1], U, upper[1:]]
+    n = len(y)
+    frames = []
+    for start in range(0, len(z), 2000):
+        block = z[start : start + 2000]
+        tiled = pd.concat([X] * len(block), ignore_index=True)
+        frames.append(splice.predict_cdf(tiled, np.repeat(block, n)).reshape(len(block), n))
+    F = np.vstack(frames)
+    a, b = z[:-1, None], z[1:, None]
+    fa, fb = F[:-1], F[1:]
+    at = np.clip((y[None, :] - a) / (b - a), 0.0, 1.0)
+    fy = fa + (fb - fa) * at
+    left = (b - a) * at * (fa * fa + fa * fy + fy * fy) / 3.0
+    gy, gb = 1.0 - fy, 1.0 - fb
+    right = (b - a) * (1.0 - at) * (gy * gy + gy * gb + gb * gb) / 3.0
+    return np.sum(left + right, axis=0)
+
+
+def test_the_crps_is_lesson_13cs_quadrature_and_a_finer_node_count_agrees(grouped_splice):
+    """Row 15: on a splice that moves with its inputs, each row's CRPS equals the lesson's
+    quadrature at 1,600 thresholds a decade, whose own 4x finer grid agrees with it to 1e-6
+    (the rule's error falls as the square of the spacing, so the finer grid's is about 16
+    times smaller again); and the body integral at four times its nodes agrees to 1e-6."""
+    splice, X, y = grouped_splice
+    pick = np.r_[np.argsort(y)[[0, 1, 2000, 3998, 3999]], np.flatnonzero(X["g"] == "a")[:4]]
+    rows, outcome = X.iloc[pick].reset_index(drop=True), y[pick]
+    coarse = _lesson_13c_quadrature(splice, rows, outcome, 1600)
+    fine = _lesson_13c_quadrature(splice, rows, outcome, 6400)
+    np.testing.assert_allclose(fine, coarse, rtol=1e-6, atol=0)
+    scores = splice.scores(rows, outcome, which=("crps",))["crps"].to_numpy()
+    np.testing.assert_allclose(scores, fine, rtol=1e-7, atol=0)
+    finer = splice.scores(rows, outcome, which=("crps",), n_nodes=48)["crps"].to_numpy()
+    np.testing.assert_allclose(finer, scores, rtol=1e-6, atol=0)
+
+
+def test_log_scores_read_the_density_and_censored_rows_their_survival(grouped_splice):
+    """Row 15: a complete row's log score is ``-log predict_pdf``; a censored row's is
+    ``-log predict_survival`` at its limit, and its CRPS is refused with what to do."""
+    splice, X, y = grouped_splice
+    censored = np.zeros(len(y), dtype=bool)
+    censored[::50] = True
+    table = splice.scores(X, y, which=("log",), censored=censored)
+    np.testing.assert_allclose(
+        table["log"][~censored], -np.log(splice.predict_pdf(X, y))[~censored], rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        table["log"][censored], -np.log(splice.predict_survival(X, y))[censored], rtol=1e-12
+    )
+    with pytest.raises(ValueError, match=r"80 rows are censored.*which=\('log',\)"):
+        splice.scores(X, y, censored=censored)
+
+
+def test_a_count_of_claims_multiplies_the_score_and_a_count_of_zero_leaves_the_row_out(
+    grouped_splice,
+):
+    """Row 15: a row of count three holds three times its score, as SuperLSS.scores does."""
+    splice, X, y = grouped_splice
+    counts = np.ones(len(y))
+    counts[:10], counts[10:20] = 3.0, 0.0
+    single = splice.scores(X, y, thresholds=(U,))
+    weighted = splice.scores(X, y, thresholds=(U,), sample_weight=counts)
+    np.testing.assert_allclose(weighted.iloc[:10], 3.0 * single.iloc[:10], rtol=1e-15)
+    assert weighted.iloc[10:20].isna().all().all()
+    np.testing.assert_array_equal(weighted.iloc[20:], single.iloc[20:])
+
+
+def test_compare_pairs_the_splices_crps_with_a_superlss_row_by_row(grouped_splice):
+    """Row 16: ``compare(splice, lss, which="crps")`` is the paired mean of the two models'
+    own per-row scores with its HC1 standard error, ``sqrt(n / (n - 1) sum (d - D)^2) / n``,
+    worked here by hand."""
+    splice, X, y = grouped_splice
+    family = sg.LogNormalLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        lss = sg.SuperLSS(family, family.mean(sg.cat("g")), family.scale()).fit(X, y)
+    n = len(y)
+    for which in ("crps", "log"):
+        result = sg.compare(splice, lss, X, y, which=which)
+        d = (
+            splice.scores(X, y, which=(which,))[which].to_numpy()
+            - lss.scores(X, y, which=(which,))[which].to_numpy()
+        )
+        se = np.sqrt(n / (n - 1) * np.sum((d - d.mean()) ** 2)) / n
+        assert result.overall["mean_diff"] == pytest.approx(d.mean(), rel=1e-12, abs=0)
+        assert result.overall["se"] == pytest.approx(se, rel=1e-10, abs=0)
+        assert result.score == which and result.averaged == "per_row"
+    method = splice.compare(lss, X, y, which="crps")
+    assert method.overall == sg.compare(splice, lss, X, y, which="crps").overall
+
+
+def test_compare_refuses_a_law_score_of_stored_means_in_words(grouped_splice):
+    splice, X, y = grouped_splice
+    with pytest.raises(ValueError, match="stored predictions carry only a mean"):
+        sg.compare(splice, np.full(len(y), y.mean()), X, y, which="crps")
+
+
+def test_residuals_are_the_normal_quantile_of_the_cdf_and_censored_ones_lie_above(grouped_splice):
+    """Row 17: ``residuals`` is ``Phi^-1(predict_cdf)``; a censored row's PIT is drawn above
+    ``F(c)``, so its residual is never below the complete reading."""
+    splice, X, y = grouped_splice
+    np.testing.assert_array_equal(splice.residuals(X, y), special.ndtri(splice.predict_cdf(X, y)))
+    censored = np.zeros(len(y), dtype=bool)
+    censored[::7] = True
+    pit = splice.residuals(X, y, kind="pit", censored=censored)
+    floor = splice.predict_cdf(X, y)
+    assert np.all(pit[censored] >= floor[censored]) and np.all(pit[censored] <= 1.0)
+    np.testing.assert_array_equal(pit[~censored], floor[~censored])
+    assert np.any(pit[censored] > floor[censored])
+
+
+def test_actual_over_expected_is_the_ratio_of_sums_with_the_laws_variance(
+    flat_splice, grouped_splice
+):
+    """Row 17: each level's ratio is ``sum y / sum mu``; its standard error is the law's,
+    whose variance is the SciPy mixture's to quadrature accuracy."""
+    splice, X, y = grouped_splice
+    table = splice.actual_expected(X, y, "g")
+    mean = splice.predict(X)
+    for i, level in enumerate(table.levels):
+        inside = X["g"].to_numpy() == level
+        assert table.ratio[i] == pytest.approx(y[inside].sum() / mean[inside].sum(), rel=1e-13)
+    flat, Xf, _ = flat_splice
+    cdf, pdf = _scipy_mixture(flat, Xf)
+    first = integrate.quad(lambda z: z * pdf(z), 0, U, limit=400)[0]
+    first += integrate.quad(lambda z: z * pdf(z), U, np.inf, limit=400)[0]
+    second = integrate.quad(lambda z: z * z * pdf(z), 0, U, limit=400)[0]
+    second += integrate.quad(lambda z: z * z * pdf(z), U, np.inf, limit=400)[0]
+    variance = splice_variance(flat._law(Xf.iloc[:1], None), U)[0]
+    assert variance == pytest.approx(second - first * first, rel=1e-8)
+
+
+# --------------------------------------------------------------------------- #
+# The lessons' own numbers (slow: the gallery book's fits)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def gallery():
+    from . import _gallery_book as book
+
+    _, train = book.book(book.SEED)
+    _, held = book.book(book.SEED + 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fits = {
+            "A": book.severity_lss(train, spread_by_age=True),
+            "S": book.splice(train, age=True),
+            "S_noage": book.splice(train, age=False),
+        }
+    return fits, held
+
+
+@pytest.mark.slow
+def test_the_splice_beats_the_log_normal_by_lesson_13cs_crps(gallery):
+    """Row 16: lesson 13c's paired CRPS, splice minus log-normal, -2.9990 (t = -4.081), and
+    its tail CRPS above 25k, -0.8853 (t = -3.019), from its seed. The lesson's quadrature
+    moved each model's mean CRPS by up to 4e-4 between its grid and the 4x grid, so the
+    difference is held to 1e-3 of it and t to 0.005."""
+    from . import _gallery_book as book
+
+    fits, held = gallery
+    X, y = held[["driver_age", "vehicle_power"]], held["amount"].to_numpy()
+    assert len(y) == 8846
+    crps = sg.compare(fits["S"], fits["A"], X, y, which="crps").overall
+    assert crps["mean_diff"] == pytest.approx(-2.9990, abs=1e-3)
+    assert crps["t"] == pytest.approx(-4.081, abs=5e-3)
+    tail = f"twcrps_{book.U:g}"
+    s = fits["S"].scores(X, y, which=("crps",), thresholds=(book.U,))
+    a = fits["A"].scores(X[["driver_age"]], y, which=("crps",), thresholds=(book.U,))
+    d = (s[tail] - a[tail]).to_numpy()
+    assert d.mean() == pytest.approx(-0.8853, abs=1e-3)
+    assert d.mean() / (d.std(ddof=1) / np.sqrt(len(d))) == pytest.approx(-3.019, abs=5e-3)
+    assert s["crps"].mean() == pytest.approx(1750.0019, abs=1e-3)
+
+
+@pytest.mark.slow
+def test_severity_by_age_finds_the_missing_factor_the_pure_premium_chart_misses(gallery):
+    """Row 17: lessons 16 and 17. Without driver age, the 18-21 band's actual over expected
+    claim size has its 95% interval above 1 (lesson 17: 1.365); with age it holds 1. Control:
+    the pure-premium CORP of the same severity on the 120,000-policy held-out book flags no
+    step of its whole-graph band (lesson 16: MCB 0.379 against its luck 0.497). Frequency is
+    the book's true rate here, so the control reads the severity alone; its MCB then sits at
+    its luck line (0.437 against 0.436) rather than under it, and no step leaves the band."""
+    from . import _gallery_book as book
+
+    fits, held = gallery
+    X, y = held[["driver_age", "vehicle_power"]], held["amount"].to_numpy()
+    bands = pd.cut(
+        held["driver_age"], [18, 21, 24, 27, 30, 35, 40, 50, 60, 70, 85.01], right=False
+    ).astype(str)
+    without = fits["S_noage"].actual_expected(X, y, bands.to_numpy(), name="age band")
+    young = without.levels.index("[18.0, 21.0)")
+    assert without.ratio[young] == pytest.approx(1.365, abs=5e-3)
+    assert without.ratio[young] - 1.96 * without.ratio_se[young] > 1.0
+    with_age = fits["S"].actual_expected(X, y, bands.to_numpy(), name="age band")
+    assert abs(with_age.ratio[young] - 1.0) < 1.96 * with_age.ratio_se[young]
+
+    policies, claims = book.book(book.SEED + 1)
+    exposure = policies["exposure"].to_numpy()
+    rate = np.exp(
+        book.log_rate(policies["driver_age"], policies["vehicle_power"], policies["region"])
+    )
+    frame = policies[["driver_age", "vehicle_power"]]
+    severity = fits["S_noage"]
+    premium = rate * severity.predict(frame)
+    cost = np.bincount(claims["policy"], weights=claims["amount"], minlength=len(policies))
+
+    def redraw(rng):
+        counts = rng.poisson(rate * exposure)
+        index = np.repeat(np.arange(len(counts)), counts)
+        amounts = severity.predict_quantile(frame.iloc[index], rng.random(len(index)))
+        return np.bincount(index, weights=amounts, minlength=len(counts)) / exposure
+
+    chart = sg.mean_reliability(
+        premium, None, cost / exposure, sample_weight=exposure, sampler=redraw, score=1.5
+    )
+    assert chart.outside == 0

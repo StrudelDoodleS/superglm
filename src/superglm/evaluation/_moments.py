@@ -122,6 +122,53 @@ class PairedUnits:
         )
 
 
+def one_pass_moments(units: PairedUnits, block: BlockValues, columns: int) -> Moments:
+    """:meth:`PairedUnits.moments` in one pass over the blocks, from uncentred sums.
+
+    With ``a_u = sum v d`` and ``b_u = sum v`` over each unit (a row, or a cluster), the
+    sandwich's ``sum_u (a_u - D b_u)(a_u - D b_u)'`` expands into ``sum a a'``, ``sum b a`` and
+    ``sum b^2``, all formed in the one pass that forms ``D``. It suits differences bounded by a
+    few units, such as Brier scores, where the expansion loses no digits a standard error
+    shows; it halves the work of a block that is costly to form.
+    """
+    bounds = units._bounds(columns)
+    total = np.zeros(columns, dtype=np.float64)
+    cross = np.zeros((columns, columns), dtype=np.float64)
+    paired = np.zeros(columns, dtype=np.float64)
+    squares = 0.0
+    extra_total = None
+    for start, stop in zip(bounds[:-1], bounds[1:], strict=True):
+        rows = units.order[start:stop]
+        values, extra = block(rows)
+        weight = units.weight[rows]
+        total += weight @ values
+        if extra is not None:
+            part = weight @ extra
+            extra_total = part if extra_total is None else extra_total + part
+        if units.groups is None:
+            scale = weight / np.sqrt(units.mass[rows])
+            sums, unit_weight = scale[:, None] * values, scale
+        else:
+            local = units.unit_starts[(units.unit_starts >= start) & (units.unit_starts < stop)]
+            sums = np.add.reduceat(weight[:, None] * values, local - start, axis=0)
+            unit_weight = np.add.reduceat(weight, local - start)
+        cross += sums.T @ sums
+        paired += unit_weight @ sums
+        squares += float(unit_weight @ unit_weight)
+    mean = total / units.total
+    covariance = cross - np.outer(mean, paired) - np.outer(paired, mean)
+    covariance += squares * np.outer(mean, mean)
+    covariance *= units.factor / (units.total * units.total)
+    return Moments(
+        mean=mean,
+        covariance=covariance,
+        extra=None if extra_total is None else extra_total / units.total,
+        n_rows=units.n_rows,
+        groups=units.groups,
+        df=units.df,
+    )
+
+
 def paired_summary(differences: NDArray[np.float64], units: PairedUnits) -> dict[str, Any]:
     """Mean difference per unit of weight, its HC1 or CV1 standard error, ``t``, df and p."""
     import scipy.spatial
@@ -154,4 +201,4 @@ def tail_shape(values: NDArray[np.float64]) -> float | None:
     return float(np.mean(np.log(top / magnitude[-k - 1])))
 
 
-__all__ = ["Moments", "PairedUnits", "paired_summary", "tail_shape"]
+__all__ = ["Moments", "PairedUnits", "one_pass_moments", "paired_summary", "tail_shape"]

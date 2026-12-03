@@ -9,6 +9,18 @@ power sweep ({py:func}`~superglm.compare`), and the share of a manual edit
 undone by refitting the remaining terms ({py:func}`~superglm.refit_undo`,
 {py:class}`~superglm.RefitUndo`).
 
+Checks of the whole predicted law, for a `SuperGLM` (Gaussian, Gamma, Tweedie,
+Poisson, negative binomial or binomial), a `SuperLSS` or a `Splice`: CRPS by
+threshold, each model's Brier score of "outcome at most z" over every amount z,
+whose area is its CRPS, with the difference's band and the split into
+miscalibration, discrimination and uncertainty
+({py:func}`~superglm.crps_by_threshold`, {py:class}`~superglm.ThresholdScores`),
+and log score or CRPS comparisons of any two of them
+({py:func}`~superglm.compare` with `which="log"` or `"crps"`). A splice's own
+scores, residuals and actual over expected are its methods
+{py:meth}`~superglm.Splice.scores`, {py:meth}`~superglm.Splice.residuals` and
+{py:meth}`~superglm.Splice.actual_expected`.
+
 For worked examples and reading guides, see
 [Read a reliability diagram](../how-to/read-reliability-diagram.md),
 [Read a Murphy diagram](../how-to/read-murphy-diagram.md) and
@@ -25,4 +37,6 @@ For worked examples and reading guides, see
    superglm.Forecast
    superglm.refit_undo
    superglm.RefitUndo
+   superglm.crps_by_threshold
+   superglm.ThresholdScores
 ```
