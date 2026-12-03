@@ -139,6 +139,30 @@ def bare_glm_session() -> EditorSession:
     return EditorSession.from_model(_glm("poisson").fit_reml(X.iloc[:_N_TRAIN], counts[:_N_TRAIN]))
 
 
+def mean_cards_session() -> EditorSession:
+    """A Gamma SuperLSS on 600 rows read on 1,000 validation rows, its Mean's curve in ``x``
+    halved about its mean: the mean cards, Edit against fit included, all have something to
+    draw."""
+    from superglm import GammaLS, SuperLSS, cat, s
+
+    rng = np.random.default_rng(20261203)
+    n = 1600
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(["a", "b", "c"], n)})
+    mean = np.exp(1.0 + 0.5 * np.sin(2.0 * np.pi * X["x"].to_numpy()) + 0.2 * (X["g"] == "b"))
+    y = rng.gamma(4.0, mean / 4.0)
+    family = GammaLS()
+    spec = SuperLSS(family, family.mean(s("x", k=6), cat("g")), family.scale(cat("g")))
+    lss = spec.fit(X.iloc[:600], y[:600], lambdas={"mean:x#wiggle": 1.0})
+    session = EditorSession.from_model(
+        lss,
+        train_data=(X.iloc[:600], y[:600]),
+        validation_data=(X.iloc[600:].reset_index(drop=True), y[600:]),
+    )
+    curve = session.terms["mean:x"].edited_log_effect
+    session.set_values("mean:x", np.arange(curve.size), curve.mean() + 0.5 * (curve - curve.mean()))
+    return session
+
+
 def bundle_session(path: str | Path) -> EditorSession:
     """A saved demo bundle ``{model, train, validation, cv}``, opened as the demo server does."""
     import joblib
