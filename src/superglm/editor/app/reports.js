@@ -118,7 +118,9 @@ export function pairedText(paired) {
 export function pairedNote(paired, label) {
   const t = Number.isFinite(paired.t) ? `t ${paired.t.toFixed(1)}` : "t —";
   const rows = Number.isFinite(Number(paired.n)) ? Number(paired.n).toLocaleString("en-US") : "--";
-  const lines = [`From each row's own change in ${String(label).toLowerCase()}: ${t} on ${rows} rows.`];
+  // A score is named in lower case inside the sentence; an acronym (CRPS) keeps its capitals.
+  const name = /^[A-Z0-9*]+$/.test(String(label)) ? String(label) : String(label).toLowerCase();
+  const lines = [`From each row's own change in ${name}: ${t} on ${rows} rows.`];
   const per = paired.per_weight;
   if (per && Number.isFinite(per.mean_diff) && Number.isFinite(per.se)) {
     const text = fmtEstimate(per.mean_diff, per.se, { signed: true });

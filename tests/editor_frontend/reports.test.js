@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderReport } from "../../src/superglm/editor/app/reports.js";
+import { pairedNote, renderReport } from "../../src/superglm/editor/app/reports.js";
 
 function render(payload) {
   const nodes = { reportTitle: {}, reportStatus: {}, reportFrame: { innerHTML: "" } };
@@ -218,4 +218,6 @@ test("a held-out row's change carries its ± inside the cell, with a popover; th
   const lss = render({ ...LSS_REPORT, splits: [{ ...LSS_REPORT.splits[0], metrics: { ...LSS_REPORT.splits[0].metrics,
     paired: { log_score: { difference: -0.05, se: 0.0151, t: -3.31, n: 200, per_weight: null } } } }] });
   assert.match(lss, /Δ -0\.05 <span class="report-se"[^>]*data-popover-body="From each row's own change in log score: t -3\.3 on 200 rows\.">± 0\.015</);
+  // An acronym keeps its capitals inside the sentence.
+  assert.equal(pairedNote({ t: 0.08, n: 8846, per_weight: null }, "CRPS"), "From each row's own change in CRPS: t 0.1 on 8,846 rows.");
 });
