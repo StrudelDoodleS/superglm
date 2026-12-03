@@ -5,14 +5,14 @@ splice: mean_crps=1750.0019 curve_area=1750.0000 gap=1.91e-03
 log-normal: mean_crps=1753.0004 curve_area=1753.0102 gap=-9.86e-03
 paired_crps_splice_minus_lognormal=-2.9985 se=0.7349 t=-4.080
 tail_crps_above_25k: splice=280.0590 lognormal=280.9443 difference=-0.8853 t=-3.019
-thresholds=200 sup_t=3.313
+thresholds=200 sup_t=3.279
 peak_gain: z=24,310 z_times_gain=3.03 body_peak_z=2,844
 whole-graph band clear of zero (splice wins): 17,620 to 27,064
-whole-graph band clear of zero (splice wins): 30,129 to 31,789
+whole-graph band clear of zero (splice wins): 30,129 to 33,541
 figure crps-by-threshold-splice.png: size=1440x990
-  ring 1 (fine): cx=1052 cy=640 rx=67 ry=175 r=0 bx=1147 by=608
+  ring 1 (fine): cx=1057 cy=640 rx=72 ry=175 r=0 bx=1157 by=608
   ring 2 (note): cx=722 cy=138 rx=134 ry=69 r=0 bx=884 by=128
-  ring 3 (note): cx=691 cy=755 rx=91 ry=128 r=0 bx=572 by=735
+  ring 3 (note): cx=691 cy=755 rx=91 ry=129 r=0 bx=572 by=735
   ring 4 (note): cx=1061 cy=221 rx=52 ry=60 r=0 bx=1141 by=205
   ring 5 (ignore): cx=1326 cy=797 rx=75 ry=40 r=0 bx=1326 by=729
 

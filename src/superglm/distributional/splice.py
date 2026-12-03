@@ -1515,9 +1515,9 @@ class Splice:
         splice is off there. The residual is read on the side that keeps its digits:
         ``Phi^-1(F)`` where ``F <= 1/2`` and ``-Phi^-1(S)`` above, with ``S`` the survival from
         :meth:`predict_survival`, so a loss far in the tail, whose ``F`` rounds to 1, keeps
-        its residual. A side probability of exactly 0 (a loss whose probability underflows,
-        or past a tail of probability 0) is read at
-        :meth:`~superglm.SuperLSS.residuals`'s clip, ``1e-12``. A censored row's PIT is drawn
+        its residual. The side probability is clipped at
+        :meth:`~superglm.SuperLSS.residuals`'s ``1e-12``, so a residual is at most about 7.03
+        from 0, as a SuperLSS residual is. A censored row's PIT is drawn
         uniformly on ``(F(c), 1)``, the values its loss can take, as
         :meth:`~superglm.SuperLSS.residuals` draws it, and its survival with it. Rows of count
         zero are left out, as :meth:`~superglm.SuperLSS.residuals` leaves them.
@@ -1554,9 +1554,9 @@ class Splice:
             return pit
         lower = pit <= 0.5
         side = np.where(lower, pit, survival)
-        # A side of exactly 0 takes SuperLSS's clip into [1e-12, 1 - 1e-12].
+        # SuperLSS's clip into [1e-12, 1 - 1e-12], applied on the side read.
         clip = np.where(lower, _PROBABILITY_FLOOR, 1.0 - _PROBABILITY_CEILING)
-        side = np.where(side == 0.0, clip, side)
+        side = np.maximum(side, clip)
         return np.where(lower, 1.0, -1.0) * special.ndtri(side)
 
     def actual_expected(

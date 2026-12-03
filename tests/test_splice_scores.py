@@ -212,11 +212,17 @@ def test_compare_refuses_a_law_score_of_stored_means_in_words(grouped_splice):
 
 def test_residuals_are_the_normal_quantile_of_the_cdf_and_censored_ones_lie_above(grouped_splice):
     """Row 17: ``residuals`` is ``Phi^-1(predict_cdf)``, read as ``-Phi^-1(predict_survival)``
-    above the median; a censored row's PIT is drawn above ``F(c)``, so its residual is never
-    below the complete reading."""
+    above the median, each side clipped at SuperLSS's ``1e-12``; a censored row's PIT is drawn
+    above ``F(c)``, so its residual is never below the complete reading."""
+    from superglm.distributional.residuals import _PROBABILITY_CEILING, _PROBABILITY_FLOOR
+
     splice, X, y = grouped_splice
     cdf, survival = splice.predict_cdf(X, y), splice.predict_survival(X, y)
-    reference = np.where(cdf <= 0.5, stats.norm.ppf(cdf), stats.norm.isf(survival))
+    reference = np.where(
+        cdf <= 0.5,
+        stats.norm.ppf(np.maximum(cdf, _PROBABILITY_FLOOR)),
+        stats.norm.isf(np.maximum(survival, 1.0 - _PROBABILITY_CEILING)),
+    )
     np.testing.assert_allclose(splice.residuals(X, y), reference, rtol=1e-13, atol=1e-15)
     censored = np.zeros(len(y), dtype=bool)
     censored[::7] = True
@@ -230,12 +236,12 @@ def test_residuals_are_the_normal_quantile_of_the_cdf_and_censored_ones_lie_abov
 def test_a_loss_far_in_the_tail_keeps_its_residual_from_the_survival(flat_splice):
     """Losses far past the threshold, whose ``F`` rounds to 1, keep the residual of their
     survival, SciPy's ``norm.isf`` of ``q`` times the generalized Pareto survival; a loss in
-    the body keeps ``norm.ppf`` of its CDF. Where the side read is exactly 0 (a body CDF that
-    underflows at ``1e-300``, a tail survival that underflows at ``1e300``) the residual is
-    SuperLSS's, the normal quantile of its clip ``1e-12``, not an infinity. A censored loss
-    far in the tail draws its survival below ``S(c)``, so its residual is finite and above the
+    the body keeps ``norm.ppf`` of its CDF. Each side is clipped at SuperLSS's ``1e-12``, so a
+    loss past it (a body CDF that underflows at ``1e-300``, a tail survival below ``1e-12``)
+    reads SuperLSS's residual there, about 7.03, not an infinity. A censored loss far in the
+    tail draws its survival below ``S(c)``, so its residual is finite and not below the
     complete one. Mutation check: ``Phi^-1(F)`` read on every row gives ``inf`` past
-    about ``u + 1e4 s``, and no clip at a side of 0 gives ``-inf`` and ``inf``."""
+    about ``u + 1e4 s`` and is off by 2.8e-3 at ``1e8``; no clip gives ``-inf`` and ``inf``."""
     from superglm.distributional.residuals import _PROBABILITY_CEILING, _PROBABILITY_FLOOR
 
     splice, X, _ = flat_splice
@@ -253,15 +259,19 @@ def test_a_loss_far_in_the_tail_keeps_its_residual_from_the_survival(flat_splice
         residuals[body_rows], stats.norm.ppf(lower[body_rows]), rtol=1e-12, atol=0
     )
     np.testing.assert_allclose(
-        residuals[tail_rows], stats.norm.isf(upper[tail_rows]), rtol=1e-12, atol=0
+        residuals[tail_rows],
+        stats.norm.isf(np.maximum(upper[tail_rows], 1.0 - _PROBABILITY_CEILING)),
+        rtol=1e-12,
+        atol=0,
     )
-    assert np.all(splice.predict_cdf(rows, y)[6:8] == 1.0) and residuals[6] > 8.0
+    assert np.all(splice.predict_cdf(rows, y)[6:8] == 1.0)
+    assert residuals[6] == -special.ndtri(1.0 - _PROBABILITY_CEILING)
     assert residuals[0] == special.ndtri(_PROBABILITY_FLOOR)
     assert residuals[-1] == -special.ndtri(1.0 - _PROBABILITY_CEILING)
     censored = np.zeros(len(y), dtype=bool)
     censored[6] = True
     drawn = splice.residuals(rows, y, censored=censored)
-    assert np.isfinite(drawn[6]) and drawn[6] > residuals[6]
+    assert np.isfinite(drawn[6]) and drawn[6] >= residuals[6]
 
 
 def test_actual_over_expected_is_the_ratio_of_sums_with_the_laws_variance(
