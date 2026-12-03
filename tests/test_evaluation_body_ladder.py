@@ -218,21 +218,61 @@ def test_compare_on_truncated_and_censored_rows_equals_difference_of_scores(body
         assert segment["mean_diff"] == pytest.approx(float(np.mean(part)), rel=1e-12, abs=0)
 
 
-def test_bounds_omitted_on_a_bounded_model_are_refused(body):
+def test_compare_clusters_bounded_rows_as_statsmodels_does(body):
+    """The bounded log route takes ``clusters=``: its standard error is statsmodels' cluster
+    covariance of the paired score columns, on ``G - 1`` degrees of freedom."""
+    sm = pytest.importorskip("statsmodels.api")
+    fits, X, y = body
+    a, b = fits["gg"], fits["lognormal"]
+    policy = np.arange(len(y)) // 3
+    result = sg.compare(a, b, X, y, truncation=WINDOW, clusters=policy)
+    d = (
+        a.scores(X, y, which=("log",), truncation=WINDOW)["log"]
+        - b.scores(X, y, which=("log",), truncation=WINDOW)["log"]
+    ).to_numpy()
+    reference = sm.OLS(d, np.ones(len(d))).fit(cov_type="cluster", cov_kwds={"groups": policy})
+    groups = len(np.unique(policy))
+    assert result.overall["se"] == pytest.approx(reference.bse[0], rel=1e-10, abs=0)
+    assert result.clusters["groups"] == groups and result.clusters["df"] == groups - 1
+
+
+def test_superlss_compare_reads_bounds_as_the_top_level_compare(body):
+    """``SuperLSS.compare`` given the rows' bounds is ``sg.compare`` on them; given none, it
+    reads a bounded fit's rows as complete and its warning names the bounds to pass."""
+    fits, X, y = body
+    a, b = fits["gg"], fits["lognormal"]
+    segment = np.arange(len(y)) % 2
+    method = a.compare(b, X, y, truncation=WINDOW, by=segment)
+    function = sg.compare(a, b, X, y, truncation=WINDOW, by=segment)
+    assert method.to_json() == function.to_json()
+    with pytest.warns(UserWarning, match="pass the same truncation= and censored= for training"):
+        a.compare(b, X, y)
+
+
+def test_bounds_omitted_refuse_the_ladder_and_warn_in_compare(body):
+    """A ladder of bounded fits given no bounds is refused; ``compare`` reads such rows as
+    complete with a warning that names the bounds to pass. The CRPS and a score for the mean
+    read no bounds, so given them they are refused; ``truncation=(None, None)`` says the rows
+    are complete, and every score then reads them silently."""
     fits, X, y = body
     with pytest.raises(ValueError, match=r"fitted with \d+ truncated and 0 censored rows"):
-        sg.compare(fits["gg"], fits["gamma"], X, y)
-    with pytest.raises(ValueError, match=r"pass truncation= and censored="):
         sg.score_ladder(fits, X, y)
+    with pytest.warns(UserWarning, match=r"pass the rows' truncation= and censored= to compare"):
+        sg.compare(fits["gg"], fits["gamma"], X, y, which="log")
     with pytest.raises(NotImplementedError, match="complete rows only"):
         sg.compare(fits["gg"], fits["gamma"], X, y, which="crps", truncation=WINDOW)
-    # Rows from a complete source are read as complete when said so.
-    complete = sg.compare(fits["gg"], fits["gamma"], X, y, truncation=(None, None))
+    with pytest.raises(ValueError, match="reads no truncation or censoring"):
+        sg.compare(fits["gg"], fits["gamma"], X, y, which="gamma", truncation=WINDOW)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        complete = sg.compare(fits["gg"], fits["gamma"], X, y, which="log", truncation=(None, None))
+        means = sg.compare(fits["gg"], fits["gamma"], X, y, which="gamma", truncation=(None, None))
     unbounded = fits["gg"].scores(X, y, which=("log",), truncation=(None, None))["log"]
     other = fits["gamma"].scores(X, y, which=("log",), truncation=(None, None))["log"]
     assert complete.overall["mean_diff"] == pytest.approx(
         float(np.mean(unbounded - other)), rel=1e-12, abs=0
     )
+    assert means.score == "gamma"
 
 
 # --------------------------------------------------------------------------

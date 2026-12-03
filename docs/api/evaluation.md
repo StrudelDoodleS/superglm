@@ -22,6 +22,13 @@ scores, residuals, actual over expected and paired comparisons are its methods
 {py:meth}`~superglm.Splice.actual_expected` and
 {py:meth}`~superglm.Splice.compare`.
 
+Choosing a claim-size body on held-out rows, read under their truncation or
+censoring: candidate bodies ranked by log score, each with its paired gap to the
+best ({py:func}`~superglm.score_ladder`, {py:class}`~superglm.ScoreLadder`),
+{py:func}`~superglm.compare` with `truncation=` and `censored=` for two of them,
+and a generalized gamma fit placed against its log-normal, Weibull and gamma
+special cases ({py:func}`~superglm.gg_map`, {py:class}`~superglm.GGMap`).
+
 For worked examples and reading guides, see
 [Read a reliability diagram](../how-to/read-reliability-diagram.md),
 [Read a Murphy diagram](../how-to/read-murphy-diagram.md),
@@ -41,4 +48,8 @@ For worked examples and reading guides, see
    superglm.RefitUndo
    superglm.crps_by_threshold
    superglm.ThresholdScores
+   superglm.score_ladder
+   superglm.ScoreLadder
+   superglm.gg_map
+   superglm.GGMap
 ```

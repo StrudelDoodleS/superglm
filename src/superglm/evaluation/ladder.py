@@ -41,11 +41,11 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional._common import json_floats, json_number, readonly_float
-from superglm.distributional.checks.compare import _paired_summary
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.observation import BoundPair, CensoredRows
 from superglm.distributional.posterior import CovarianceKind, posterior_covariance
 from superglm.distributional.prediction_design import map_design_blocks
+from superglm.evaluation._moments import PairedUnits, paired_summary
 from superglm.evaluation.bounded import fitted_model, paired_bounded_scores
 
 
@@ -255,12 +255,13 @@ def score_ladder(
         censored=censored,
         sample_weight=sample_weight,
     )
-    means = [_paired_summary(score.values, mass)["mean_diff"] for score in scored]
+    units = PairedUnits(mass, mass)
+    means = [paired_summary(score.values, units)["mean_diff"] for score in scored]
     order = sorted(range(len(names)), key=lambda index: means[index])
     best = scored[order[0]].values
     rungs = []
     for index in order:
-        summary = _paired_summary(scored[index].values - best, mass)
+        summary = paired_summary(scored[index].values - best, units)
         gap, se = summary["mean_diff"], summary["se"]
         result = fitted[index].fitted_result
         rungs.append(

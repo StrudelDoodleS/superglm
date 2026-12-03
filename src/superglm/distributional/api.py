@@ -2064,6 +2064,8 @@ class SuperLSS:
         offsets: Mapping[str, NDArray] | None = None,
         a_offsets: Mapping[str, NDArray] | None = None,
         b_offsets: Mapping[str, NDArray] | None = None,
+        truncation: BoundPair = None,
+        censored: CensoredRows = None,
         **kwargs: Any,
     ) -> Comparison:
         """Return the paired score difference against another fitted candidate.
@@ -2084,12 +2086,34 @@ class SuperLSS:
         this model.
         Use ``a_offsets`` and ``b_offsets`` for different predictor offsets;
         ``offsets`` is shared shorthand and cannot be mixed with either.
+        ``truncation`` and ``censored`` are the bounds the rows were recorded
+        under, read as in :meth:`fit`: such rows are compared by the log score of
+        each row's bounded law, as :func:`superglm.compare` compares them, and
+        ``truncation=(None, None)`` says the rows come from a complete source.
         """
-        self._warn_bounds_unread("compare", None, None, takes_bounds=False)
+        self._warn_bounds_unread("compare", truncation, censored)
         candidate = other._require_fitted() if isinstance(other, SuperLSS) else other
         if isinstance(candidate, DenseDistributionalModel):
             self._warn_bounds_unread(
-                "compare", None, None, takes_bounds=False, fitted=candidate, subject="other"
+                "compare", truncation, censored, fitted=candidate, subject="other"
+            )
+        from superglm.evaluation.paired import _reads_bounds, compare
+
+        if _reads_bounds(truncation, censored):
+            return compare(
+                self,
+                candidate,
+                X,
+                y,
+                which=which,
+                by=by,
+                sample_weight=sample_weight,
+                offsets=offsets,
+                a_offsets=a_offsets,
+                b_offsets=b_offsets,
+                truncation=truncation,
+                censored=censored,
+                **kwargs,
             )
         return compare_models(
             self._require_fitted(),
