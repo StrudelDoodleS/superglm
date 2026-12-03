@@ -1596,7 +1596,8 @@ stop:
    and accepted by Armijo backtracking; a term whose diagonal is not more than
    ten times the Hessian's certificate (a concave term among them) steps by
    damped BFGS on its own, while the others keep the Newton step on theirs
-   (Wood, Pya and Säfken 2016, §3.1 steps 4(b) and 4(e)). The search stops at a stationary point of the box-constrained
+   (Wood, Pya and Säfken 2016, §3.1 steps 4(b) and 4(e)); when that step's
+   line search fails, the full BFGS step is tried from the same point. The search stops at a stationary point of the box-constrained
    problem: the largest projected gradient component below
    `reml_tol * (1 + |LAML|)`, the objective change below the same bar, and the
    estimated remaining quadratic improvement below the same bar.

@@ -709,7 +709,8 @@ def run_newton_endgame(
     exact Hessian pass reusing the gradient pass's stencils (damped BFGS on
     the terms whose diagonal that Hessian's certificate does not sign), with Armijo
     backtracking through warm-started fits; a refused quasi-Newton step is
-    retried from the same point with a fresh exact Hessian.  ``upper_bounds``
+    retried from the same point with a fresh exact Hessian, and a refused mixed
+    step with the full quasi-Newton step on that Hessian's pass.  ``upper_bounds``
     raises the box for components released beyond the cap.  ``cap_tolerance``
     is the bar for outward pressure at a bound, so a search tighter than
     ``reml_tol`` can keep that bar at ``reml_tol``; ``None`` reads the config's.
