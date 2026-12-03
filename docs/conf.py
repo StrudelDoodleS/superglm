@@ -94,8 +94,8 @@ numpydoc_show_class_members = False
 numpydoc_class_members_toctree = False
 numpydoc_xref_param_type = False
 
-# Each inventory is fetched live, with a copy in docs/_intersphinx as the fallback
-# when the site does not answer, so a network timeout cannot fail a -W build.
+# Inventories are read from the copies in docs/_intersphinx, never fetched, so a site
+# that does not answer cannot fail a -W build; links still point at each site.
 # Refresh the copies with `docs/_intersphinx/refresh.sh`.
 _INTERSPHINX = {
     "python": "https://docs.python.org/3",
@@ -106,9 +106,8 @@ _INTERSPHINX = {
     "matplotlib": "https://matplotlib.org/stable",
 }
 intersphinx_mapping = {
-    name: (url, (None, f"_intersphinx/{name}-objects.inv")) for name, url in _INTERSPHINX.items()
+    name: (url, f"_intersphinx/{name}-objects.inv") for name, url in _INTERSPHINX.items()
 }
-intersphinx_timeout = 30
 
 nitpicky = True
 # Docstring type shorthands that are prose, not importable objects, followed
