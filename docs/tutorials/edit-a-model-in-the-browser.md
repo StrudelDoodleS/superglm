@@ -789,17 +789,29 @@ The top bar has two tabs: **Editor** and **Assess** (plus **Explain** for a Supe
   SuperLSS model, one card per check, grouped as the list groups them. Click a card, or a name in
   the list, to open it large.
 - Under **Reports**, the list holds four reports:
-  - **Validation** scores the model as edited on each split beside the model as fitted.
+  - **Validation** scores the model as edited on each split beside the model as fitted, with `±`
+    paired standard errors on held-out splits once an edit is made.
   - **Cross-validation** shows fold scores and term curves from a `cross_validate` result, and
     starts Run CV and Final fit.
   - **Final fit** shows the model refitted on train and validation rows with your hand edits put
     back.
   - **Smoothing search** (formerly Diagnose) reports whether each fit's smoothing search converged
     and what to try if not, without refitting.
-- For a SuperLSS model, two groups of checks follow **Reports**:
-  - **Distribution**: **Q-Q plot** and **PIT histogram**.
-  - **Calibration**: **Actual over expected** and **Quantile calibration**.
-  SuperGLM models show **Reports** only; their check groups are not yet shown.
+- For a SuperLSS model, four groups of checks follow **Reports**:
+  - **Distribution**: **Q-Q plot** and **PIT histogram** (on by default).
+  - **Calibration**: **Actual over expected**, **Mean reliability** (on by default for every family
+    with a predicted Mean), **Quantile calibration** (on by default), and **Exceedance reliability**
+    (added from **+**).
+  - **Residuals**: **Residuals by input** (on by default), plus **Residual map** and **Worm plot**
+    (added from **+**).
+  - **Compare**: **Edit against fit** (added from **+**, at most once).
+  SuperGLM models show **Reports** only (including the Validation `±` where supported); their check
+  groups are not yet shown.
+
+Below the overview's cards, the **+** (**Add a graph**) card opens the graph choice panel to add
+optional graphs (**Exceedance reliability**, **Edit against fit**, **Residual map**, **Worm plot**)
+or bring back any default graph you removed. Removing a graph removes its card and list entry;
+**Restore the default graphs** puts hidden defaults back. The choice is kept in this browser.
 
 Overview cards show these states:
 
@@ -818,64 +830,205 @@ current view in a second browser window for another monitor. That window shows *
 only watches:
 
 - it has no editing controls, and **Run CV**, **Final fit** and **Cancel** are not offered there;
+- controls that change the set of graphs — adding or removing graphs, **Exceedance reliability**'s
+  threshold box and **Edit against fit**'s **Split the gap by** — are disabled there with the
+  popover "Change it in the main window.";
+- controls that only change what is drawn (**Compare with the fit**, **Highlight outside the band**,
+  and **Edit against fit**'s **Mode** and **Quantile** level) work in both windows;
 - it follows every change made in the main window;
 - it is not offered inside a notebook cell, because a second window cannot reach the notebook.
 
 Below 1086 pixels wide, the list shows its icons only; hover over or focus an entry for its name.
 Arrow keys, Home and End step through the list, and Enter opens an entry.
 
-### Distribution and Calibration checks
+### Distribution, Calibration and Residuals checks
 
-The four checks inspect a SuperLSS model's predicted distribution on one split:
+The default checks inspect a SuperLSS model's predicted distribution on one split:
 
 - **Q-Q plot** plots sorted quantile residuals against their expected normal quantiles.
 - **PIT histogram** places each observed value at its predicted cumulative probability across 20
   bars; a well-fitting model gives flat bars.
 - **Actual over expected** compares observed totals with predicted totals across bands of the
   predicted Mean and groups of each input, with variance-based intervals around 1.
+- **Mean reliability** plots the average observed outcome against the predicted Mean as a rising
+  staircase; see [Mean reliability](#mean-reliability) below.
 - **Quantile calibration** plots the share of rows above each of 11 predicted quantiles against the
   nominal exceedance share.
+- **Residuals by input** plots the mean, SD and skewness of the quantile residuals across bins of
+  the predicted Mean and of each input. From **+**, **Residual map** checks the mean residual over
+  a grid of two inputs and **Worm plot** draws one detrended Q-Q plot per group of an input.
 
-Each check has an overview card with a small plot, a count of what left its band (for example,
-"0 of 100 points outside the band", or bins, groups or quantiles), and one summary figure under it.
-When anything lies outside its band, an orange dot marks both the card and its row in the Assess
-list. Checks run in the background on their own lane, so the Editor tab's scores never wait behind
-them.
+Each check (other than **Edit against fit**) has an overview card with a small plot, a count of
+what left its band (for example, "0 of 100 points outside the band", or bins, groups, quantiles or
+steps), and one summary figure under it. When anything lies outside its band, an orange dot marks
+both the card and its row in the Assess list. Checks run in the background on their own lane, so
+the Editor tab's scores never wait behind them.
 
 Click a card or list entry to open a check large:
 
-- **Hover readout:** move the pointer over the plot to read out the nearest point, bar or group.
-  With the plot focused, the arrow keys step between points, Home and End jump to the ends, and
-  Escape hides the readout.
+- **Hover readout:** move the pointer over the plot to read out the nearest point, bar, group, step
+  or cut-off. With the plot focused, the arrow keys step between marks, Home and End jump to the
+  ends, and Escape hides the readout.
 - **Compare with the fit:** draws the model as fitted in grey beside the model as edited in blue, on
-  every check. It is available once the model differs from the fit.
-- **Highlight outside the band:** off by default; colours the points, bars or groups outside their
-  band. The counts on the overview cards do not change with it.
-- **Help icon:** beside the check's title, explains what the plot draws, how to read its band and
-  how to zoom it.
+  every check that supports it, without sending a new request. It is available once the model
+  differs from the fit (hidden on **Edit against fit**, which always draws both).
+- **Highlight outside the band:** off by default; colours the points, bars, groups or steps outside
+  their band in orange. The counts on the overview cards do not change with it (hidden on **Edit
+  against fit**, which is never orange).
+- **Reading guide:** opens a side panel beside the plot (never opened by itself) showing **The
+  band**, **Shapes** with sketches and what to try, **The numbers** (plus **Readings** on **Edit
+  against fit**), **Notes**, and **Sources**.
+- **Help icon:** beside the check's title, explains what the plot draws, how to read its band and,
+  where supported, how to zoom it.
+
+### Mean reliability
+
+**Mean reliability** sits under **Calibration** and is on by default for every SuperLSS family with
+a predicted Mean. It answers whether rows come in at their predicted Mean at every level of
+prediction: the rows are sorted by predicted Mean and grouped into steps that only rise
+(pool-adjacent-violators, weighted by each row's weight), plotting the average observed outcome
+against the predicted Mean. On the dashed diagonal, predictions come true.
+
+- **Card and flag:** the overview card counts how many steps lie outside the band ("… steps outside
+  the band"), with `R*`, whether `MCB` sits above or below its luck line, and for count families
+  the **Pearson dispersion**. Only steps outside the band trigger the orange dot (and orange steps
+  when **Highlight outside the band** is on); `MCB` above its luck line is a note, never a flag.
+- **Reading the band:** the 95% band is where a model whose distribution is right keeps the whole
+  staircase at once, about 19 times in 20. On validation rows it comes from 99 replicates drawn from
+  the fit's posterior at fixed smoothing with outcomes redrawn on an independent stream; for an
+  edited model, each replicate shifts the fit's draw by the edit's change on the link scale so the
+  fit and the edit share random numbers. On training rows it redraws from the model's own law at
+  its parameters, so a validation split is the sharper test. Outside is evidence of a miss; inside
+  is no evidence either way; with many rows the band is narrow, so judge how far, not only whether.
+- **Plot and hover:** when every prediction is positive and every step height is non-negative, both
+  axes are logarithmic; the large view adds a weight strip below the plot. Any step with no events
+  sits in a zero strip below a broken axis: hover it for its weight and expected count (below about
+  3 expected events, no events is luck). Hovering any step reads its predicted range, actual value,
+  row count and band. Staircases with more than 2,000 steps display a sentence instead of a plot.
+- **The numbers:** under the chart, the view lists the score and its unit (`per row` or `per unit
+  of weight`), `MCB` (miscalibration) with its luck line and $p$-value, `DSC` (discrimination),
+  `UNC` (uncertainty), `R*` (`(DSC − MCB) ÷ UNC`), and for count families the **Pearson dispersion**
+  (because the band is redrawn from the model's law, counts that vary more widely than the law
+  allows can push a calibrated staircase outside). The score splits as $\text{MCB} - \text{DSC} +
+  \text{UNC}$: recalibrating removes miscalibration, a rescale removes its level, and only better
+  inputs raise discrimination. Calibrated is not the same as good: read **Edit against fit** and
+  `DSC` alongside it. See also [Read a reliability diagram](../how-to/read-reliability-diagram.md).
+
+### Exceedance reliability
+
+**Exceedance reliability** sits under **Calibration** and is added from **+**. It answers whether
+predicted chances of a value being at least a threshold $t$ come true at every level of predicted
+chance. It draws the same rising staircase as **Mean reliability** for the event "at least $t$",
+on linear percentage axes with no zero strip, scored under the Brier score ($\text{Brier score} =
+\text{MCB} - \text{DSC} + \text{UNC}$).
+
+- **Adding and changing the threshold:** in **+**, pick **Exceedance reliability**, type a
+  threshold or choose one of three suggestions (for amounts, the split response's 50%, 90% and 99%
+  weighted quantiles rounded to two significant figures, shown once **Mean reliability** has
+  loaded; for counts, 1, 2 and 3), and click **Add**. Each threshold is its own graph, labelled
+  with its value (for example, **Exceedance reliability · at least 25,000**). In the large view,
+  **Threshold at least** retargets the graph in place (Enter or leaving the box requests the new
+  threshold; Escape restores the current one) and keeps an open **Reading guide** open.
+- **Card, band and numbers:** the card counts steps outside the 95% whole-staircase band and notes
+  `MCB` against its luck line on one scale; under the chart the large view lists Brier score,
+  `MCB`, luck line, $p$, `DSC`, `UNC` and `R*`. The band follows the same 99-replicate
+  whole-staircase rule as **Mean reliability** (about 19 times in 20). One threshold checks one
+  event; **Quantile calibration** checks the whole distribution. Added graphs are drawn whole (no
+  zoom). See also [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md).
+
+### Edit against fit
+
+**Edit against fit** sits in the **Compare** group and is added from **+** (at most once; once
+held, **+** marks it **Added**). It answers where and by how much these rows prefer the model as
+edited or the model as fitted, cut-off by cut-off, where each cut-off represents one decision: act
+on every row predicted above it.
+
+- **A cost on these data, never a verdict:** the overview card reads "These data prefer the fit by
+  …" or "These data prefer the edit by …" with `±` its paired standard error (or "These data score
+  the edit and the fit alike", and "No edit to compare / The model is as fitted." before any edit),
+  with the score, unit and $t$-statistic under it. Nothing in **Edit against fit** is ever orange
+  and it carries no flag dot: rows from the same source share the same bias, so a gap is the edit's
+  cost on these rows to record, never an instruction to keep or undo it. Within luck, the edit is
+  free on these rows; a real gap where you edited puts a number on your judgement against these
+  rows; a real gap where you did not edit is a side effect.
+- **Plot and bands:** the top panel draws each model's mean elementary score at every cut-off (edit
+  in blue, fit in grey). The bottom panel draws fit minus edit, so above zero these rows prefer the
+  edit and below zero they prefer the fit. Two bands surround the difference: a pale **95% band**
+  (simultaneous sup-$t$ band) that holds the difference at every cut-off at once about 19 times in
+  20, and a darker inner band that holds each cut-off alone. Where the pale band clears zero, the
+  gap there is more than luck; a band that never clears zero is not "no difference" when the score
+  line's $t$ is large, because a small gap across every cut-off can still be real. When no
+  validation split is supplied and the card reads the training rows, the split line notes: "These
+  are the rows the model was fitted on, which favour the fit." Added graphs are drawn whole (no
+  zoom).
+- **Mode and score line:** the view opens on **Mean**; **Mode** switches to **Quantile** (50%, 75%,
+  90% or 95%) without sending a request, because every mode rides in the one response. For count
+  families, **Quantile** mode is left out with a one-line note because count quantiles take only
+  one or two values. Under the chart in **Mean** mode, the score line gives fit minus edit `±` SE
+  and $t$ under each score for the Mean (squared error, Poisson deviance, Gamma deviance and
+  Tweedie deviances, with heavy-tailed or undefined scores greyed and explained on hover or focus);
+  in **Quantile** mode it gives the paired quantile score difference at the chosen level.
+- **Split the gap by:** chooses any column of the split's rows (even a column the model does not
+  use) to retarget the graph in place (its list entry reads, for example, **Edit against fit · by
+  year**) and display a table under the score line with each group's fit minus edit `±` SE, a 95%
+  interval glyph about zero, $t$ and weight. Numeric columns with more than 30 distinct values are
+  cut into 5 equal-weight bands; non-numeric columns with more than 30 values are refused with a
+  message; missing values form a `(missing)` row. A gap held in one group points at a bias there; a
+  gap even across groups is a stable pattern. See also
+  [Read a Murphy diagram](../how-to/read-murphy-diagram.md).
+
+### Validation ± and Undone by the refit
+
+Two paired summaries accompany hand edits across both model types:
+
+- **Validation table's `±`:** once the model differs from the fit, every held-out split row in
+  **Validation** (such as Validation and Test) appends `±` and a paired standard error to each
+  supported score's `Δ`, in the table's own scale. The standard error comes from each row's own
+  change in that score, so noise shared by the fit and the edit cancels:
+  - for a SuperLSS model, `±` appears on **Log score** and **CRPS**;
+  - for a SuperGLM, `±` appears on **Deviance** (total, scaled by total weight) when the family's
+    variance function has the form $V(\mu) = \mu^p$ (such as Poisson, Gamma, Tweedie and Gaussian;
+    families without a matching deviance in `compare`, such as NB2 or Binomial, carry no `±`).
+  Hovering or focusing `±` gives the $t$-statistic and row count, and for a SuperGLM total deviance
+  also shows the change `±` SE per unit of weight. The **Train** row never shows `±`, and the
+  Validation overview card's note repeats the validation split's `Δ` and `±`.
+- **Undone by the refit (after Refit offsets):** on a SuperGLM session, clicking **Refit offsets**
+  in the inspector's **Summary** tab refits the unedited terms with the edited terms held as an
+  offset. Whenever the edit changes predictions on the rows the refit used, the refit summary's
+  header gains an **Undone by the refit** tile beside Deviance, AIC, BIC and Total EDF showing the
+  share `±` SE as percentages. Hovering or focusing the tile explains its scale: `0%` leaves the
+  edit alone and `100%` undoes it, read on the rows the refit used. When the edit moves no
+  prediction, the tile is hidden.
 
 ### Bands and splits
 
-Every band holds for the whole plot at once. On training rows, a flag is evidence of a wrong model
-form. On validation rows, it is evidence that the predictions miss new rows, either from a wrong
-form or from estimates too noisy for the data; a correctly specified model with few coefficients for
-its rows leaves the band about 5% of the time. Checks read the validation rows when supplied,
-otherwise the training rows: on validation rows, the band level is set by simulation from the fit's
-posterior (99 replicates) to allow for uncertainty in the fitted parameters, and if the simulation
-cannot run it falls back to treating the parameters as exact and the split line says so. On training
-rows, the band uses the known-parameter level, which is conservative because the fit absorbs part of
-the noise on its own rows, making a validation split the sharper test; hand edits reuse the levels
-of the fit in force.
+Every check's band holds for the whole plot at once. On training rows, a flag on a distribution,
+calibration or residual check is evidence of a wrong model form. On validation rows, it is evidence
+that the predictions miss new rows, either from a wrong form or from estimates too noisy for the
+data; a correctly specified model with few coefficients for its rows leaves the band about 5% of
+the time. Checks read the validation rows when supplied, otherwise the training rows: on validation
+rows, the band is set by simulation from the fit's posterior (99 replicates) to allow for
+uncertainty in the fitted parameters, and if the simulation cannot run it falls back to treating
+the parameters as exact and the split line says so. On training rows, the band uses the
+known-parameter level (or model-law redraws for **Mean reliability** and **Exceedance
+reliability**), which is conservative because the fit absorbs part of the noise on its own rows,
+making a validation split the sharper test; hand edits reuse the levels of the fit in force (or,
+for the reliability staircases, shift the fit's posterior draws by the edit). **Edit against fit**
+is different: its bands are simultaneous and pointwise confidence bands about the paired score
+difference rather than redraws from a model that fits.
 
 ### Zoom and pan
 
-Check views share the click-to-activate wheel rule with the Editor chart: click a plot (or focus it
-with the keyboard) and the wheel zooms about the pointer, with a slight border showing which chart
-is active; click outside it, or press Escape, and the wheel scrolls the page. (When a tall **Actual
-over expected** plot scrolls inside its frame, a plain wheel scrolls the frame.) Ctrl or Cmd with
-the wheel, or a pinch, zooms at any time. Shift and drag zooms to a box, drag pans once zoomed, and
-a double-click, Home or `0` resets to the whole plot (`+` and `-` zoom about the middle while the
-plot has focus).
+The five zooming default checks (**Q-Q plot**, **PIT histogram**, **Actual over expected**, **Mean
+reliability** and **Quantile calibration**) share the click-to-activate wheel rule with the Editor
+chart: click a plot (or focus it with the keyboard) and the wheel zooms about the pointer, with a
+slight border showing which chart is active; click outside it, or press Escape, and the wheel
+scrolls the page. (When a tall **Actual over expected** plot scrolls inside its frame, a plain
+wheel scrolls the frame.) Ctrl or Cmd with the wheel, or a pinch, zooms at any time. Shift and drag
+zooms to a box, drag pans once zoomed, and a double-click, Home or `0` resets to the whole plot
+(`+` and `-` zoom about the middle while the plot has focus). **Residuals by input** and added
+graphs (**Exceedance reliability**, **Edit against fit**, **Residual map** and **Worm plot**) are
+drawn whole.
 
 ## Cross-validation
 
