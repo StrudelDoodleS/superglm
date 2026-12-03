@@ -1173,8 +1173,76 @@ def gather_channels(codes: NDArray, pairs: NDArray, tables: NDArray, n_channels:
     return out
 
 
+@njit(cache=True, nogil=True)
+def _gather_dots(start, stop, codes, dots, Q, A, out):  # pragma: no cover - compiled
+    """``out[r, channel] += Q[k_x(r)] . A[k_y(r)]`` on ``[start, stop)``, one pair at a time.
+
+    ``dots`` holds ``(channel, x, y, q_offset, a_offset, width)``: an accumulated
+    pair's rows ``Q = T_x V_xy`` and ``A = T_y``, both ``width`` wide, each row in
+    the fixed pair order, whatever the block.
+    """
+    for q in range(dots.shape[0]):
+        channel = dots[q, 0]
+        cx = codes[dots[q, 1]]
+        cy = codes[dots[q, 2]]
+        q0 = dots[q, 3]
+        a0 = dots[q, 4]
+        width = dots[q, 5]
+        for r in range(start, stop):
+            left = q0 + cx[r] * width
+            right = a0 + cy[r] * width
+            total = 0.0
+            for c in range(width):
+                total += Q[left + c] * A[right + c]
+            out[r, channel] += total
+
+
+def gather_dots(codes: NDArray, dots: NDArray, Q: NDArray, A: NDArray, out: NDArray) -> None:
+    """Add :func:`_gather_dots`'s per-row sums to ``out``, in fixed blocks of ``_BLOCK_ROWS``.
+
+    Rows run on ``pool_workers`` threads; the result is bitwise the serial one.
+    """
+    n = codes.shape[1]
+
+    def job(start: int):
+        stop = min(start + _BLOCK_ROWS, n)
+        return lambda: _gather_dots(start, stop, codes, dots, Q, A, out)
+
+    _pool_run([job(start) for start in range(0, n, _BLOCK_ROWS)], 1 << 12)
+
+
+@njit(cache=True, nogil=True)
+def _hist_columns(ca, cb, mb, W, out):  # pragma: no cover - compiled
+    """``out[k_a(r) mb + k_b(r), j] += W[r, j]`` for every column of ``W``, in row order.
+
+    ``mb`` 0 reads ``cb`` alone: the 1-D table of a pair whose two index columns agree.
+    """
+    columns = W.shape[1]
+    for r in range(ca.shape[0]):
+        cell = ca[r] * mb + cb[r]
+        for j in range(columns):
+            out[cell, j] += W[r, j]
+
+
+@njit(cache=True, nogil=True)
+def _acc_columns(cx, cy, W, Y, out):  # pragma: no cover - compiled
+    """``out[k_x(r), j] += W[r, j] Y[k_y(r)]`` for every column of ``W``, in row order."""
+    columns = W.shape[1]
+    width = Y.shape[1]
+    for r in range(cx.shape[0]):
+        k = cx[r]
+        y = cy[r]
+        for j in range(columns):
+            w = W[r, j]
+            for c in range(width):
+                out[k, j, c] += w * Y[y, c]
+
+
 _POOLED_ROW_KERNELS = (
     _gather_channels,
+    _gather_dots,
+    _hist_columns,
+    _acc_columns,
     _gather_leverages,
     _margins_sweep,
     _hist_sweep,
@@ -1387,6 +1455,9 @@ def _warmup_lookup_tables() -> None:
     frozen = np.zeros((0, 0), dtype=np.float64)
     frozen.setflags(write=False)
     _gather_channels(0, 0, codes, i64_2d, f64, f64_2d)
+    _gather_dots(0, 0, codes, i64_2d, f64, f64, f64_2d)
+    _hist_columns(i32, i32, 0, f64_2d, f64_2d)
+    _acc_columns(i32, i32, f64_2d, f64_2d, np.zeros((0, 0, 0), dtype=np.float64))
     _margins_sweep(i32, f64, f64, f64, f64)
     _hist_sweep(i32, i32, f64, 0, f64)
     _acc_sweep(i32, i32, f64, f64, i32, i32, 0, f64)

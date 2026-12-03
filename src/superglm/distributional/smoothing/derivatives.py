@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 
 import superglm.distributional.kernels._curvature_direction as curvature_kernels
 from superglm._group_matrix._group_matrix_algebra import PassFactors
+from superglm._parallel import resolve_max_memory
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
     PredictorMatrix,
@@ -368,23 +369,37 @@ def _binned_crosses(
     directions: NDArray[np.float64],
     slices: tuple[slice, ...],
 ) -> NDArray[np.float64]:
-    """``X' V_k X`` as ``(m, P, P)``: one Gram per direction, ``V_k = sum_q (X_q beta_k) D1_q``.
+    """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
-    The Grams share one set of pass factors, so each support is projected once.
+    ``BinnedRows.crosses`` reads each term pair's index columns once for a set of directions,
+    the sets sized to keep their row weights within a quarter of ``max_memory``. Where it
+    declines, each direction is one Gram on the group route, sharing one set of pass factors.
     """
     width = layout.n_coefficients
-    crosses = np.empty((directions.shape[1], width, width), dtype=np.float64)
-    factors = PassFactors()
+    count = directions.shape[1]
+    n_observations, n_channels = first[0].shape
     every_row = slice(0, tables.n)
-    for k in range(directions.shape[1]):
-        weights = np.zeros_like(first[0])
+    per_direction = 8 * n_observations * (n_channels + len(first))
+    batch = max(1, min(count, resolve_max_memory() // 4 // per_direction))
+    crosses = np.empty((count, width, width), dtype=np.float64)
+    factors = PassFactors()
+    for start in range(0, count, batch):
+        stop = min(start + batch, count)
+        weights = np.zeros((n_channels, n_observations, stop - start), dtype=np.float64)
         for q, derivative in enumerate(first):
-            weights += (
-                tables.row_products(q, directions[slices[q], k : k + 1])(every_row) * derivative
-            )
+            eta = tables.row_products(q, directions[slices[q], start:stop])(every_row)
+            weights += derivative.T[:, :, None] * eta[None, :, :]
         if not np.all(np.isfinite(weights)):
             raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
-        crosses[k] = grouped_curvature(layout, weights.T, factors=factors)
+        block = tables.crosses(weights, slices, width)
+        if block is None:
+            block = np.stack(
+                [
+                    grouped_curvature(layout, weights[:, :, k], factors=factors)
+                    for k in range(stop - start)
+                ]
+            )
+        crosses[start:stop] = block
     return crosses
 
 

@@ -79,8 +79,8 @@ class DistributionalEFSConfig:
     # An optional cap on the endgame's own iterations (``None``: what remains of
     # ``max_iterations``, which bounds warm-up and endgame together), the
     # finite-difference step of the row-curvature derivatives (link scale), the
-    # fraction of the smallest active Hessian diagonal that its certificate may
-    # reach before the iteration steps by damped BFGS instead, and the
+    # fraction of an active Hessian diagonal that its certificate may reach
+    # before that term steps by damped BFGS instead of Newton, and the
     # conditioning limit a component released beyond ``maximum_lambda`` by the
     # bracketed search may reach.
     max_newton_iterations: int | None = None

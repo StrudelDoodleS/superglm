@@ -168,3 +168,132 @@ def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failu
             value <= smoothing.stationarity_bar
             for value in smoothing.terminal_gradient_certificate.values()
         )
+
+
+class _EndgameEntryError(Exception):
+    """Raised in place of the endgame, carrying the call the search made."""
+
+
+def _controlled_endgame(monkeypatch, value, gradient, hessian, certificate, budget):
+    """The endgame from log lambdas ``(0, 0)`` on a controlled objective with exact derivatives.
+
+    The entry call is the two-smooth Gaussian search's own. Every trial fit returns the entry fit
+    with ``value`` at the trial's log lambdas; every derivative pass reports ``gradient`` and, when
+    asked, ``hessian`` with a Hessian certificate of ``certificate`` in every entry. Returns the
+    outcome, the iteration records and each ``newton``/``bfgs`` direction's active mask.
+    """
+    from superglm.distributional.smoothing import loop
+
+    from .test_distributional_newton_practical_handoff import _two_smooth_gaussian
+
+    def capture(*args, **kwargs):
+        raise _EndgameEntryError(args, kwargs)
+
+    model, frame, y = _two_smooth_gaussian()
+    with monkeypatch.context() as patch, pytest.raises(_EndgameEntryError) as entry:
+        patch.setattr(loop, "run_newton_endgame", capture)
+        model.fit_reml(frame, y, outer="efs+newton", practical_reml=False)
+    args, kwargs = entry.value.args
+    state = kwargs["state"]
+    real_derivatives, real = newton.laml_derivatives, {}
+
+    def derivatives(*a, **kw):
+        result = real.setdefault("pass", real_derivatives(*a, **kw))
+        rho = np.log([kw["lambdas"][name] for name in result.names])
+        h = hessian(rho) if kw["want_hessian"] else None
+        return replace(
+            result,
+            gradient=gradient(rho),
+            gradient_certificate=np.zeros(rho.size),
+            penalty_hessian=np.eye(rho.size),
+            hessian=h,
+            hessian_certificate=None if h is None else np.full_like(h, certificate),
+        )
+
+    events = []
+    real_newton, real_bfgs = newton.newton_direction, newton.bfgs_direction
+    monkeypatch.setattr(newton, "laml_derivatives", derivatives)
+    monkeypatch.setattr(
+        newton,
+        "newton_direction",
+        lambda g, h, active, **kw: (
+            events.append(("newton", active.copy())) or real_newton(g, h, active, **kw)
+        ),
+    )
+    monkeypatch.setattr(
+        newton,
+        "bfgs_direction",
+        lambda g, m, active, **kw: (
+            events.append(("bfgs", active.copy())) or real_bfgs(g, m, active, **kw)
+        ),
+    )
+    monkeypatch.setattr(
+        newton._TrialFitter,
+        "fit",
+        lambda self, lambdas, **kw: (kw["reuse_source"], value(np.log(list(lambdas.values())))),
+    )
+    monkeypatch.setattr(newton, "_fresh_raw_evidence", lambda *a, **kw: state.evidence)
+    start = replace(state, lambdas=dict.fromkeys(state.lambdas, 1.0), objective=value(np.zeros(2)))
+    history = []
+    outcome = newton.run_newton_endgame(
+        *args,
+        **{
+            **kwargs,
+            "state": start,
+            "history": history,
+            "coefficient_fits": [state.fit],
+            "budget": budget,
+            "endpoint_trial": None,
+            "upper_bounds": None,
+        },
+    )
+    return outcome, [item for item in history if item.stage == "newton"], events
+
+
+def test_a_hessian_with_an_uncertified_diagonal_steps_the_rest_by_newton(monkeypatch):
+    """WPS16 §3.1 4(b), (e): an exact Hessian whose certificate signs some active diagonals but
+    not all steps the signed terms by Newton on their block and the others by the quasi-Newton
+    step on theirs, so the step descends. Hessian ``diag(1, 0.05)`` under a certificate of
+    ``0.05``, which signs only the first, as ``lss_gamma``'s did on ``VehPower`` (#758); the
+    unfixed search discarded the Hessian and stepped every term by BFGS from the identity."""
+    outcome, steps, events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * r[0] ** 2 + 0.025 * r[1] ** 2,
+        lambda r: np.array([0.02 + r[0], 0.02 + 0.05 * r[1]]),
+        lambda r: np.diag([1.0, 0.05]),
+        certificate=0.05,
+        budget=1,
+    )
+    assert [(kind, mask.tolist()) for kind, mask in events[:2]] == [
+        ("newton", [True, False]),
+        ("bfgs", [False, True]),
+    ]
+    (step,) = steps
+    assert step.step_source == "newton" and step.accepted
+    np.testing.assert_allclose(list(step.proposed_log_steps.values()), [-0.02, -0.02], rtol=1e-12)
+    assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
+
+
+def test_a_refused_mixed_step_retries_the_full_quasi_newton_step(monkeypatch):
+    """WPS16 §3.1 4(e): when every backtrack of the mixed step is refused, the full quasi-Newton
+    step from the same point is tried on the Hessian pass already formed. On
+    ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - y^2 / 2`` from ``(0, 0)`` the mixed step ``(-5, -0.02)``
+    fails all its trials and the step ``(-0.02, -0.02)`` is accepted at a quarter of its length.
+    Mutation check: without the retry the search ends ``objective_rejected`` where it started."""
+    hessian_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 0.5 * r[1] ** 2,
+        lambda r: np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - r[1]]),
+        lambda r: hessian_passes.append(r) or np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1.0]),
+        certificate=0.0,
+        budget=2,
+    )
+    mixed, retry = steps
+    np.testing.assert_allclose(list(mixed.proposed_log_steps.values()), [-5.0, -0.02], rtol=1e-12)
+    assert mixed.step_source == "newton" and not mixed.accepted
+    assert retry.step_source == "bfgs" and retry.accepted
+    np.testing.assert_allclose(list(retry.proposed_log_steps.values()), [-0.02, -0.02], rtol=1e-12)
+    np.testing.assert_allclose(np.log(list(outcome.state.lambdas.values())), [-0.005, -0.005])
+    assert len(hessian_passes) == 1
+    assert outcome.kind == "max_iterations" and outcome.bfgs_iterations == 1

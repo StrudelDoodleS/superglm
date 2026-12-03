@@ -527,6 +527,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::gather_channels": (
         "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
     ),
+    "_group_matrix/_lookup_tables.py::gather_dots": (
+        "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
+    ),
     "_group_matrix/_lookup_tables.py::table_leverages": (
         "test_reml_leverage_tables.py::test_a_random_effect_is_a_lookup_on_both_leverage_routes"
     ),
@@ -595,6 +598,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "distributional/smoothing/derivatives.py::_analytic_second_derivatives": (
         "test_distributional_laml_derivatives.py::test_generalized_pareto_natural_thirds_are_row_blocked"
+    ),
+    "distributional/smoothing/derivatives.py::_binned_crosses": (
+        "test_distributional_laml_derivatives.py::test_direction_sets_of_one_agree_with_one_set"
     ),
     "distributional/smoothing/derivatives.py::_cross_all": (
         "test_distributional_laml_derivatives.py::test_cross_all_matches_the_per_component_assembly"

@@ -1593,9 +1593,11 @@ stop:
    absolute-eigenvalue modification (Gill, Murray and Wright 1981, as Wood 2008
    applies it), so only its indefinite directions change, and the next step
    forms the exact Hessian again; the step is capped at `max_log_step`
-   and accepted by Armijo backtracking; when the Hessian's certificate exceeds
-   a tenth of its smallest active diagonal the iteration steps by damped BFGS
-   instead. The search stops at a stationary point of the box-constrained
+   and accepted by Armijo backtracking; a term whose diagonal is not more than
+   ten times the Hessian's certificate (a concave term among them) steps by
+   damped BFGS on its own, while the others keep the Newton step on theirs
+   (Wood, Pya and Säfken 2016, §3.1 steps 4(b) and 4(e)); when that step's
+   line search fails, the full BFGS step is tried from the same point. The search stops at a stationary point of the box-constrained
    problem: the largest projected gradient component below
    `reml_tol * (1 + |LAML|)`, the objective change below the same bar, and the
    estimated remaining quadratic improvement below the same bar.
