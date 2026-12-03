@@ -1334,22 +1334,18 @@ class _SmoothingSearch:
         """Run the endgame and take the state it ends at; whether a plateau's finish stalled.
 
         A finish ``max_iterations`` cut short, below its own budget, did not stall:
-        the limit only stops the search, at the state the finish reached. A plateau
-        that stands on its own (earned, off every face and cap) keeps its verdict,
-        as a stall leaves it.
+        the limit only stops the search, at the state the finish reached, whatever
+        the plateau it started from.
         """
         entry = self.state
         entry_fits = list(self.coefficient_fits) if self.mode.finishes_plateau else []
         entry_iterations = len(self.history)
         outcome = self._endgame_at(entry, budget)
         cut = outcome.kind == "max_iterations" and budget < self.newton_budget
-        plateau_stands = (
-            not self.unearned and entry.face is None and not entry.evidence.unresolved_upper_bound
-        )
         stalled = (
             self.mode.finishes_plateau
             and outcome.kind not in ("stationary", "cap_pressure")
-            and (plateau_stands or not cut)
+            and not cut
         )
         if stalled:
             # The plateau held where the finish started, not where it stalled, so a

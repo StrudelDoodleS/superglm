@@ -1285,11 +1285,34 @@ def _handed_cap_search(max_reml_iter):
     return _fit("efs+newton", max_reml_iter=max_reml_iter)[1]
 
 
+def _interior_plateau_search(max_reml_iter):
+    """A GaussianLS search with an earned interior plateau at step 12; its finish takes steps
+    13 and 14 and is stationary at 15."""
+    from superglm import SuperLSS, s
+    from superglm.distributional import GaussianLS
+
+    rng = np.random.default_rng(9)
+    x = rng.uniform(-1.0, 1.0, 100)
+    y = 0.6 * np.sin(2.4 * x) + np.exp(-1.0 + 0.5 * np.cos(1.8 * x)) * rng.standard_normal(100)
+    family = GaussianLS()
+    model = SuperLSS(
+        family,
+        family.location(s("x", kind="cr", k=7)),
+        family.scale(s("x", kind="cr", k=5)),
+    )
+    model.fit_reml(pd.DataFrame({"x": x}), y, max_reml_iter=max_reml_iter)
+    return model._require_fitted().smoothing
+
+
 @pytest.mark.filterwarnings("ignore::superglm.ConvergenceWarning")
 @pytest.mark.parametrize(
     ("search", "limit"),
-    [(_gamma_ls_search, 9), (_handed_cap_search, 6)],
-    ids=["a finish the limit cuts short", "a cap handed over one step before the limit"],
+    [(_gamma_ls_search, 9), (_handed_cap_search, 6), (_interior_plateau_search, 14)],
+    ids=[
+        "a finish the limit cuts short",
+        "a cap handed over one step before the limit",
+        "a finish from an earned plateau the limit cuts short",
+    ],
 )
 def test_a_smoothing_limit_only_stops_the_search(search, limit) -> None:
     """``max_reml_iter`` stops the search and changes no step before it.
@@ -1298,10 +1321,13 @@ def test_a_smoothing_limit_only_stops_the_search(search, limit) -> None:
     stall, it was rolled back and the fit ended at step 7 as ``objective_rejected``.
     Under a limit of 6 the GaussianLS endgame kept its pressed cap from the face
     assessor, as no round was left for it, and ended converged at step 5 without
-    the face the longer search promotes. Each now runs the longer search's steps
-    up to the limit and ends there, not converged. Mutation checks: dropping the
-    cut from ``_endgame_from_here``'s stall test, or putting the limit's term back
-    in ``_handed_caps``, fails the respective case.
+    the face the longer search promotes. Under a limit of 14 the GaussianLS
+    finish from an earned interior plateau accepted steps 13 and 14, which were
+    rolled back to publish step 12 as ``practical_plateau``. Each now runs the
+    longer search's steps up to the limit and ends there, not converged.
+    Mutation checks: dropping the cut from ``_endgame_from_here``'s stall test,
+    or putting the limit's term back in ``_handed_caps``, fails the respective
+    case; letting an earned plateau stand through the cut fails the third.
     """
     full, capped = search(100), search(limit)
 
