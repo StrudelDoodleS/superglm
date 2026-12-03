@@ -475,17 +475,20 @@ def _lss_recalibration(
 ) -> _Slope:
     """Newton for ``eta_k = eta_hat_k + a + gamma * o`` on the family likelihood, others held.
 
-    The family gives each row's weighted log-likelihood score ``s`` and Hessian
-    ``H`` in the natural parameter; through parameter ``k``'s inverse link
-    ``h``, ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. The
-    bread inverts the negated observed Hessian; the meat sums each row's
-    squared score times ``meat_factor`` (1 for prior weights, ``1 / w`` for
-    frequency weights, whose rows the family already weights). A trial outside
-    the family's support is rejected and the step halved, as the solver's own
-    trials are (``solver._evaluate_state``); an unsettled recalibration has no slope.
+    Through parameter ``k``'s inverse link ``h``, each row's natural score ``s`` and
+    Hessian ``H`` give ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``.
+    Where that observed Hessian is not negative definite, the step is the solver's
+    Levenberg-Marquardt ascent direction (``solver._solve_direction``, a Hessian modification;
+    Nocedal and Wright 2006, section 3.4), halved until a trial keeps the family's support and
+    does not lower the likelihood; a step that cannot is not taken, only an undamped step
+    reads as settled, and an unsettled recalibration has no slope. The bread inverts the negated observed Hessian; the
+    meat sums each row's squared score times ``meat_factor`` (1 for prior weights,
+    ``1 / w`` for frequency weights, whose rows the family already weights).
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.results.solver import DenseSolverConfig
     from superglm.distributional.solver.packing import packed_pairs
+    from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
 
     centred = _centred(offset, weights)
     if centred is None:
@@ -522,30 +525,38 @@ def _lss_recalibration(
     current = evaluate(params)
     if current is None:
         return _no_slope(NO_ESTIMATE_NOTE)
+    config = DenseSolverConfig()
     settled = False
     for _ in range(_MAX_NEWTON_STEPS):
         gradient_rows, curvature_rows = derivatives(current[0], current[1])
         gradient = columns.T @ gradient_rows
+        if not np.any(gradient):
+            # A zero score is stationary: no step moves from it.
+            settled = True
+            break
         hessian = (columns * curvature_rows[:, None]).T @ columns
         try:
-            step = -np.linalg.solve(hessian, gradient)
-        except np.linalg.LinAlgError:
+            direction = _solve_direction(-hessian, gradient, config)
+        except DenseSolverError:
+            break
+        step = direction.step
+        # A negligible Newton step where the information is positive definite is the
+        # maximum; a damped step is short however far the maximum is.
+        if direction.levenberg_shift == 0.0 and np.all(
+            np.abs(step) <= 1e-12 * (1.0 + np.abs(params))
+        ):
+            settled = True
             break
         accepted = None
         for _ in range(_MAX_HALVINGS + 1):
             trial = evaluate(params + step)
-            if trial is not None:
+            if trial is not None and trial[2] >= current[2]:
                 accepted = params + step, trial
-                if trial[2] >= current[2]:
-                    break
+                break
             step = step / 2.0
         if accepted is None:
             break
-        taken = accepted[0] - params
         params, current = accepted
-        if np.all(np.abs(taken) <= 1e-12 * (1.0 + np.abs(params))):
-            settled = True
-            break
     if not settled:
         return _unsettled(response, weights)
     gradient_rows, curvature_rows = derivatives(current[0], current[1])

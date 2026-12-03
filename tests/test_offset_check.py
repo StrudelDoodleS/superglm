@@ -9,6 +9,8 @@ log-density for a SuperLSS parameter's slope.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -560,6 +562,64 @@ def test_a_superlss_recalibration_halves_trials_that_leave_the_familys_support()
     assert scaled.slope == pytest.approx(check.slope, rel=1e-8, abs=0)
     assert scaled.slope_se == pytest.approx(check.slope_se, rel=1e-8, abs=0)
     assert scaled.level_shift - check.level_shift == pytest.approx(np.log(0.001), rel=1e-8, abs=0)
+
+
+def _log_mean_gaussian():
+    rng = np.random.default_rng(0)
+    o = np.linspace(-0.5, 0.5, 200)
+    y = np.exp(2 + o) * (1 + 0.05 * rng.standard_normal(200))
+    X = pd.DataFrame({"o": o})
+    family = sg.GaussianLS()
+    model = sg.SuperLSS(family, family.location(offset="o", link="log"), family.scale())
+    return model.fit(X, y), X, y
+
+
+def test_a_superlss_recalibration_climbs_where_its_likelihood_is_not_concave():
+    """Checking ``10 y`` reads the slope ``y`` reads, with the level raised by ``log 10``.
+
+    The scale is held, so the scaled rows' loss is 100 times the loss at a mean ten
+    times as large: the same slope and SE, and a level ``log 10`` higher. At the start,
+    where the mean is a tenth of the rows', ``d2 l / d eta2 = (y - 2 mu) mu / sigma^2`` is
+    positive: the observed Hessian is not negative definite.
+    """
+    model, X, y = _log_mean_gaussian()
+    check = model.offset_check(X, y)
+    scaled = model.offset_check(X, 10 * y)
+    assert scaled.notes == ()
+    assert scaled.slope == pytest.approx(check.slope, rel=1e-8, abs=0)
+    assert scaled.slope_se == pytest.approx(check.slope_se, rel=1e-8, abs=0)
+    assert scaled.level_shift - check.level_shift == pytest.approx(np.log(10), rel=1e-8, abs=0)
+
+
+def _downhill_first(found, calls: int):
+    return replace(found, step=-found.step) if calls == 1 else found
+
+
+def _damped(found, calls: int):
+    return replace(found, step=found.step * 2.0**-45, levenberg_shift=1.0)
+
+
+@pytest.mark.parametrize("turn", [_downhill_first, _damped], ids=["downhill", "damped"])
+def test_a_superlss_recalibration_reads_no_slope_from_a_step_it_cannot_trust(turn, monkeypatch):
+    """No trial that lowers the likelihood is taken, and a damped step is never "settled".
+
+    Forced: the first direction turned downhill, whose every halving lowers the
+    likelihood; or every direction damped to a step far inside the convergence test.
+    """
+    from superglm.distributional.solver import solver
+
+    model, X, y = _log_mean_gaussian()
+    ascent = solver._solve_direction
+    calls = []
+
+    def direction(matrix, score, config):
+        calls.append(None)
+        return turn(ascent(matrix, score, config), len(calls))
+
+    monkeypatch.setattr(solver, "_solve_direction", direction)
+    check = model.offset_check(X, y)
+    assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
+    assert offset_diagnostics.NO_ESTIMATE_NOTE in check.notes
 
 
 def test_a_series_source_reads_the_retained_superlss_rows_as_the_column_does():
