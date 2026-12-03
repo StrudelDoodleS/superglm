@@ -1051,6 +1051,37 @@ def test_binned_layout_derivatives_equal_the_dense_row_chunks(case, authority, m
         )
 
 
+@pytest.mark.parametrize("case", ["K2-lookup", "K3-lookup", "compressed-lookup"])
+def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, monkeypatch) -> None:
+    """Work count: ``X' V_k X`` for every direction ``k`` reads each term pair's index columns
+    once, and the pass forms no group-route Gram. The route it replaces formed one Gram per
+    direction, each sweeping every pair: ``m`` times the sweeps."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.solver import binned_rows as rows_module
+
+    family, layout, y, plan, options = _binned_case(case)
+    sweeps, grams = [], []
+    pair_gram, curvature = rows_module._pair_gram, derivatives_module.grouped_curvature
+
+    def sweep(*args):
+        sweeps.append(args[0])
+        return pair_gram(*args)
+
+    def gram(*args, **kwargs):
+        grams.append(args)
+        return curvature(*args, **kwargs)
+
+    monkeypatch.setattr(rows_module, "_pair_gram", sweep)
+    monkeypatch.setattr(derivatives_module, "grouped_curvature", gram)
+    matrices = bounded_predictor_matrices(layout)
+    result = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    terms = len(rows_module.binned_rows(layout)._flat_terms())
+    assert len(result.names) > 1
+    assert len(sweeps) == terms * (terms + 1) // 2
+    assert grams == []
+
+
 def test_a_row_weight_past_float64_stops_the_derivative_not_the_fit(monkeypatch) -> None:
     """Newton catches ``LamlDerivativeError`` and reports the derivative as unavailable; anything
     else ends the fit. One row past float64's range forces each of the binned route's guards."""
