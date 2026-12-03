@@ -116,11 +116,11 @@ def test_scoring_does_not_hold_widget_lock(evidence_widget, monkeypatch):
     errors: list[BaseException] = []
     original = metrics_module.compute_dataset_metrics
 
-    def blocked(model, captured_dataset):
+    def blocked(model, captured_dataset, **kwargs):
         captured_datasets.append(captured_dataset)
         started.set()
         release.wait(timeout=5)
-        return original(model, captured_dataset)
+        return original(model, captured_dataset, **kwargs)
 
     def request_metrics():
         try:

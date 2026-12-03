@@ -5342,9 +5342,9 @@ def test_live_metrics_and_report_share_validation_scalars(
     calls: list[tuple[int, str]] = []
     original = metrics_module.compute_dataset_metrics
 
-    def counted(model, dataset):
+    def counted(model, dataset, **kwargs):
         calls.append((id(model.result), dataset.name))
-        return original(model, dataset)
+        return original(model, dataset, **kwargs)
 
     monkeypatch.setattr(metrics_module, "compute_dataset_metrics", counted)
     monkeypatch.setattr(reports_module, "compute_dataset_metrics", counted)
