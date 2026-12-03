@@ -781,3 +781,65 @@ def test_auto_theta_uses_the_cold_reml_price_at_the_published_theta(monkeypatch)
     ).fit_reml(X, y)
     assert len(cold) > 1
     assert _effect(model, "r", "Z") == cold[-1]
+
+
+def test_a_capped_level_at_zero_is_left_to_the_constrained_fit():
+    """A cap bounds level Z's relativity, so its all-zero rows have a finite constrained
+    optimum, the cap's lower end; the hold must not freeze the unconstrained REML stage's
+    drift there. Mutation: holding Z publishes about 2e-6.
+    """
+    from superglm import Constraint
+    from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
+
+    rng = np.random.default_rng(0)
+    x = rng.uniform(size=1200)
+    r = rng.choice(["A", "B", "Z"], size=x.size, p=[0.6, 0.3, 0.1])
+    y = rng.poisson(np.exp(0.3 * np.sin(6 * x) + 0.2 * (r == "B"))).astype(float)
+    y[r == "Z"] = 0.0
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0,
+        features={
+            "r": Categorical(base="A", constraint=Constraint.fit.cap(0.7, 1.5)),
+            "x": Spline(n_knots=6),
+        },
+    ).fit_reml(pd.DataFrame({"r": r, "x": x}), y)
+    term = model.term_inference("r", with_se=False)
+    printed = float(term.relativity[list(term.levels).index("Z")])
+    # The QP certifies a scaled slack within its tolerance plus a dot-product rounding
+    # allowance over the p coefficients; exp adds a few roundings.
+    assert printed == pytest.approx(0.7, rel=_QP_FEASIBILITY_TOL + (model._dm.p + 4) * 2.0**-53)
+    assert model.result.held_level_columns == ()
+
+
+def test_a_held_direction_is_zero_on_columns_held_in_earlier_rounds():
+    """Round one pins columns the next round's free design leaves empty; a basis found there
+    may carry entries on them, which on the full design would move their rows. Only the
+    separated cells (B, Q, Z), (B, R, Z) and (C, P, Y) are along a held direction; the
+    balanced (A, S, W) is not. Mutation: lifting the basis unchanged moves (A, S, W) by -1
+    and leaves (B, R, Z) unmoved.
+    """
+    from superglm.model.estimability_ops import NonEstimablePredictionWarning
+
+    cells = [("A", "S", "W"), ("B", "P", "Z"), ("B", "Q", "X")]
+    cells += [("B", "Q", "Z"), ("B", "R", "Z"), ("C", "P", "Y")]
+    response = [None, None, None, 0.0, 1.0, 1.0]  # None: half 0, half 1
+    frame = pd.DataFrame(np.repeat(cells, 40, axis=0), columns=list("abc"))
+    frame["x"] = np.random.default_rng(1).uniform(size=len(frame))
+    y = np.concatenate([np.arange(40) % 2.0 if v is None else np.full(40, v) for v in response])
+    model = SuperGLM(
+        family="binomial",
+        selection_penalty=0,
+        features={
+            "a": Categorical(base="C"),
+            "b": Categorical(base="S"),
+            "c": Categorical(base="Z"),
+            "x": Spline(n_knots=5),
+        },
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(frame, y)
+    with pytest.warns(NonEstimablePredictionWarning) as caught:
+        model.predict(frame.iloc[::40])
+    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[3, 4, 5]]

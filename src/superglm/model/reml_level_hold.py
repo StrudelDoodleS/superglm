@@ -6,6 +6,7 @@ import numpy as np
 
 from superglm._family_link import pair_of
 from superglm.diagnostics.separation import response_boundaries
+from superglm.features.constraint import rules_of
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 from superglm.model.separated_levels import separated_labels
@@ -94,6 +95,22 @@ def _set_rows(dm, described):
     return rows
 
 
+def _bounded_columns(model) -> np.ndarray:
+    """``(p,)`` bool: the columns of a term with a fit-time rule.
+
+    A cap or shape bounds every direction through such a column, so the constrained
+    fit has a finite optimum along it: no direction of recession, nothing to hold.
+    """
+    mask = np.zeros(model._dm.p, dtype=bool)
+    for group in model._groups:
+        spec = model._specs.get(
+            group.feature_name, model._interaction_specs.get(group.feature_name)
+        )
+        if any(rule.mode == "fit" for rule in rules_of(spec)):
+            mask[group.start : group.end] = True
+    return mask
+
+
 def _hold_separated_sets(model, blocks, y, weights, penalties):
     """Pin, in ``blocks``, every separated set they leave free; ``(sets, directions)``.
 
@@ -105,6 +122,7 @@ def _hold_separated_sets(model, blocks, y, weights, penalties):
     (``1 + p`` rows, intercept first) move one set's rows by one, zero within ``predict.lm``'s
     estimability tolerance (Lenth 2015). Only ``separation="warn"`` holds; a binomial/log
     fit leaves its sets out of the Laplace approximation (``IdentifiedLaplace``) instead.
+    A set through a column a fit-time rule bounds is left to the constrained fit.
     """
     boundaries = response_boundaries(model._distribution, model._link)
     if (
@@ -113,6 +131,7 @@ def _hold_separated_sets(model, blocks, y, weights, penalties):
         or pair_of(model._distribution, model._link).mean_space_violation is not None
     ):
         return (), None
+    bounded = _bounded_columns(model)
     sets, rows, directions = [], [], []
     while True:
         matrices = list(model._dm.group_matrices)
@@ -123,13 +142,18 @@ def _hold_separated_sets(model, blocks, y, weights, penalties):
             free,
             y,
             weights,
-            penalized_columns(free.p, penalties),
+            penalized_columns(free.p, penalties) | bounded,
             random_effect_columns(free),
             boundaries=boundaries,
         )
         if not pivots.size:
             break
+        # Columns held in earlier rounds are empty in ``free``: a basis entry on one moves
+        # no free row, but would move that column's rows on the original design.
+        sunk = np.concatenate([block.columns for block in blocks.values()]) if blocks else []
         for pivot, described, basis in zip(pivots.tolist(), found, bases.T, strict=True):
+            basis = basis.copy()
+            basis[sunk] = 0.0
             _pin(model, blocks, pivot)
             members = _set_rows(free, described)
             # the intercept part that, with ``basis``, moves no row outside the set
