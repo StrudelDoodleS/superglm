@@ -121,8 +121,8 @@ class Forecast:
     def with_sampler(self, sampler: Sampler, *, source: SamplerSource) -> Forecast:
         """This forecast with ``sampler`` in place of its own, named ``source``.
 
-        ``sampler(rng)`` draws one outcome per retained row, per unit of exposure, as
-        :attr:`sampler` does. A band built from it names ``source``, such as
+        ``sampler(rng)`` draws one outcome per retained row, per unit of exposure, as the
+        forecast's own ``sampler`` field does. A band built from it names ``source``, such as
         ``"holdout_predictive"`` for redraws at the fit's posterior draws rather than at its
         estimates. A sampler that changes with each call is read by one chart only.
 
