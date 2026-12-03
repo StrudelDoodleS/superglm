@@ -164,6 +164,18 @@ export function drawnKey(state, view) {
 }
 
 /**
+ * Edit against fit's answer on screen, which its view's mode follows (state/compare_view.js
+ * `syncCompareView`): the payload of the Edit against fit graph the view shows, a refusal
+ * included, or null where none is shown or it has not answered.
+ * @param {EditorState} state @returns {import('../api/contracts.js').CheckPayload|null}
+ */
+export function selectShownCompare(state) {
+  const view = state.view.activeView;
+  if (!isAddedGraphKey(view) || parseGraphKey(view)?.kind !== "check_compare") return null;
+  return /** @type {import('../api/contracts.js').CheckPayload|null} */ (evidenceAt(state, view).payload);
+}
+
+/**
  * The structural changes waiting for Refit, oldest first.
  * @param {EditorState} state
  * @returns {readonly import('../api/contracts.js').PendingStep[]}

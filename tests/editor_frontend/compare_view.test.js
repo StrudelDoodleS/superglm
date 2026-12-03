@@ -9,6 +9,10 @@ import {
 } from "../../src/superglm/editor/app/state/compare_view.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
 import { compareBody } from "./mean_payloads.js";
+import { thresholdPayload } from "./threshold_payloads.js";
+
+/** Edit against fit's answer with `body` as the edited model's. */
+const answer = (body) => thresholdPayload("check_compare", body);
 
 /** A view in each state, the quantile one at 75%. */
 const INTO = {
@@ -58,11 +62,11 @@ test("the view falls back to the mean only where the body drawn has no quantile 
   assert.equal(state.view.compareView.state, "quantile");
   // An answer not yet in, or one with the quantile mode, keeps it.
   assert.equal(syncCompareView(state, null), state);
-  assert.equal(syncCompareView(state, compareBody("edited")), state);
-  state = syncCompareView(state, compareBody("counts"));
+  assert.equal(syncCompareView(state, answer(compareBody("edited"))), state);
+  state = syncCompareView(state, answer(compareBody("counts")));
   assert.deepEqual(state.view.compareView, { state: "mean", level: 0.95 });
   // Already on the mean, nothing moves.
-  assert.equal(syncCompareView(state, compareBody("counts")), state);
+  assert.equal(syncCompareView(state, answer(compareBody("counts"))), state);
 });
 
 test("By threshold falls back to the mean only where the body says the model cannot have it", () => {
@@ -71,16 +75,16 @@ test("By threshold falls back to the mean only where the body says the model can
   state = withCompareView(state, { type: "threshold" });
   assert.deepEqual(state.view.compareView, { state: "threshold", level: 0.9 });
   assert.equal(syncCompareView(state, null), state);
-  assert.equal(syncCompareView(state, body({ available: true, reason: null })), state);
+  assert.equal(syncCompareView(state, answer(body({ available: true, reason: null }))), state);
   assert.equal(hasThresholdMode(body({ available: true, reason: null })), true);
   // A body with no By threshold mode, or one that says why not, sends the view to the mean.
   for (const lacking of [body({ available: false, reason: "No distribution function." }), compareBody("edited")]) {
     assert.equal(hasThresholdMode(lacking), false);
-    assert.deepEqual(syncCompareView(state, lacking).view.compareView, { state: "mean", level: 0.9 });
+    assert.deepEqual(syncCompareView(state, answer(lacking)).view.compareView, { state: "mean", level: 0.9 });
   }
   // A count body with By threshold but no quantile mode keeps By threshold.
   const counts = { ...compareBody("counts"), threshold_mode: { available: true, reason: null } };
-  assert.equal(syncCompareView(state, counts), state);
+  assert.equal(syncCompareView(state, answer(counts)), state);
 });
 
 /** Every editor module's source, by its path under app/. */

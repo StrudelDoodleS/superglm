@@ -25,7 +25,9 @@ export function clientTransitionTiming(envelope, milestones) {
 }
 
 /**
- * Track the latest completed request duration independently for each evidence panel.
+ * Track the latest finished request duration independently for each evidence panel. A request
+ * finishes when it is answered or fails. One an edit lapsed, or the lane gave away, records
+ * nothing then; its answer, landing once an undo gives its model back, still finishes it.
  *
  * @param {{now?:()=>number, onComplete?:(panel:string, duration:number)=>void}} [options]
  */
@@ -41,7 +43,7 @@ export function createEvidenceTimingTracker({
   return {
     /**
      * @param {string} panel
-     * @param {{status:string, sequence:number}} next
+     * @param {{status:string, sequence:number, error?:string|null}} next
      * @param {{status:string, sequence:number}} previous
      */
     observe(panel, next, previous) {
@@ -53,9 +55,8 @@ export function createEvidenceTimingTracker({
         return;
       }
       const start = starts.get(panel);
-      const terminal = next.status === "current" || next.status === "stale" ||
-        next.status === "error";
-      if (!terminal || start === undefined || start.sequence !== next.sequence) return;
+      const finished = next.status === "current" || Boolean(next.error);
+      if (!finished || start === undefined || start.sequence !== next.sequence) return;
       const duration = elapsed(now(), start.startedAt);
       starts.delete(panel);
       completed.set(panel, duration);

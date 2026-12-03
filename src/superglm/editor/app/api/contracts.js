@@ -4,7 +4,7 @@
 /** @typedef {'select'|'move'|'zoom'|'handles'|'knots'} EditorMode */
 /** @typedef {'chart'|'table'} TermView */
 /** @typedef {'idle'|'running'|'error'} MutationStatus */
-/** @typedef {'idle'|'updating'|'current'|'stale'|'error'} EvidenceStatus */
+/** @typedef {'idle'|'queued'|'updating'|'current'|'stale'|'error'} EvidenceStatus */
 /** @typedef {'validation'|'cv'|'final'|'diagnose'} ReportView a report drawn by renderReport */
 /**
  * A check shown by default, with an evidence panel of its own, drawn by its own view.

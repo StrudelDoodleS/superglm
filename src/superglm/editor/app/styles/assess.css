@@ -180,6 +180,7 @@
 
 /* A number from an earlier model, or one being asked again, reads as not current. A flag is
    the dot beside the title alone, so the number keeps the text's colour. */
+.assess-card[data-freshness="queued"] .assess-card-value,
 .assess-card[data-freshness="updating"] .assess-card-value,
 .assess-card[data-freshness="stale"] .assess-card-value {
   color: var(--muted);

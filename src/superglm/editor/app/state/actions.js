@@ -11,15 +11,17 @@ import {
   lapseReports as lapseReportEvidence,
   normalizeSelectionIndices,
   patchView as patchViewState,
+  queueEvidence,
   sessionKey,
   waitingListChanged
 } from "./store.js";
-import { holdsGraph } from "./graph_choice.js";
+import { holdsGraph, withGraphChoice } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
 import {
-  isCheckReport, isGraphEvidenceKey, isOnOpenKey, isReportName, parseFacetKey, parseGraphKey
+  isAddedGraphKey, isCheckReport, isGraphEvidenceKey, isOnOpenKey, isReportName, parseFacetKey, parseGraphKey
 } from "../api/contracts.js";
 import {
+  drawnKey,
   evidenceAt,
   selectModelRevision,
   selectReportNeedsAsk,
@@ -270,10 +272,10 @@ export function createEditorActions({
   let reportsDraining = false;
   /** The session key each report was last asked at. @type {Map<ReportKey, string>} */
   const reportAskedAt = new Map();
-  // A report asked on open whose request the drain sent without waiting: a turn for it queued
-  // meanwhile waits for that request's end rather than asking again.
-  /** @type {Map<ReportKey, ReportTurn>} */
-  const servedOnOpen = new Map();
+  // The callers of askOnOpen waiting on a body: one answer per body, given when a turn of it ends
+  // with the body neither queued nor computing (`answerOnOpen`).
+  /** @type {Map<ReportKey, {ended: Promise<boolean>, end: (current:boolean)=>void}>} */
+  const onOpenAsks = new Map();
 
   /** @returns {boolean} whether a change is running and the next must wait for it */
   const held = () => isHeld(store.getState().request);
@@ -899,17 +901,27 @@ export function createEditorActions({
    * @param {ReportKey} panel @param {ReportTurn} turn @param {number} sequence
    */
   async function serveTurn(panel, turn, sequence) {
-    const onOpen = isOnOpenKey(panel);
-    if (onOpen) servedOnOpen.set(panel, turn);
     const outcome = await askEvidence(panel, "/report", reportRequest(panel));
-    if (onOpen && servedOnOpen.get(panel) === turn) servedOnOpen.delete(panel);
     if (outcome === "displaced") deferTurn(panel, turn, sequence);
     else settleTurn(panel, turn);
   }
 
   /**
-   * Ask each queued report in turn, those the page shows first, skipping one the page already
-   * holds by its turn; a turn the lane displaced asks again for the request it still waits on.
+   * Whether `panel`'s `turn` sends a request now: a turn the lane displaced, while its request
+   * still waits; a body asked on open only while it is `queued`, which an edit lapses
+   * (state/store.js `EVIDENCE`), so the request asks about the model it was queued for; and any
+   * other report while the page holds nothing current for it.
+   * @param {EditorState} state @param {ReportKey} panel @param {ReportTurn} turn
+   */
+  function turnDue(state, panel, turn) {
+    const { status } = evidenceAt(state, panel);
+    if (turn.displaced > 0 && status === "updating") return true;
+    return isOnOpenKey(panel) ? status === "queued" : selectReportNeedsAsk(state, panel);
+  }
+
+  /**
+   * Ask each queued report in turn, those the page shows first, skipping one whose turn is not
+   * due (`turnDue`); a turn the lane displaced asks again for the request it still waits on.
    * A report asked on open runs on Python's own lane for it, so the drain sends it and moves on
    * without waiting for its answer. Before the first snapshot the queue waits, and `initialize`
    * resumes it; every caller waiting on a turn the drain cannot serve is answered false, as a
@@ -923,12 +935,9 @@ export function createEditorActions({
         const [panel, turn] = nextQueued();
         reportQueue.delete(panel);
         const state = store.getState();
-        const waiting = turn.displaced > 0 && evidenceAt(state, panel).status === "updating";
         // An added graph the choice no longer holds has nothing left to ask for.
-        if ((!waiting && !selectReportNeedsAsk(state, panel)) || !choiceHolds(state, panel)) {
-          const served = servedOnOpen.get(panel);
-          if (served && evidenceAt(state, panel).status === "updating") served.waiters.push(...turn.waiters.splice(0));
-          else settleTurn(panel, turn);
+        if (!choiceHolds(state, panel) || !turnDue(state, panel, turn)) {
+          settleTurn(panel, turn);
           continue;
         }
         reportAskedAt.set(panel, sessionKey(state.remote.snapshot));
@@ -951,6 +960,7 @@ export function createEditorActions({
   function settleTurn(panel, turn) {
     const current = evidenceAt(store.getState(), panel).status === "current";
     for (const resolve of turn.waiters.splice(0)) resolve(current);
+    answerOnOpen(panel);
   }
 
   /**
@@ -1078,15 +1088,80 @@ export function createEditorActions({
   }
 
   /**
-   * Ask a report asked on open (`ON_OPEN_REPORTS`), as the analyst opening its view, Update or
-   * Retry does: queued at once, and skipped by its turn where the page already holds it for this
-   * model or asks it now. Answers, once its turn is over, whether it is current; a key not asked
-   * on open, or one the choice does not hold, is answered false and sends nothing.
+   * Ask a body asked on open (`ON_OPEN_REPORTS`), as the analyst opening its view, Update or
+   * Retry does. One the page holds for this model is not asked again, and one queued or
+   * computing is joined; any other is queued for the model in force (state/store.js `EVIDENCE`),
+   * and the queue sends it only while it is still queued, so an edit before then leaves it for
+   * Update. Answers, when a turn of it ends with it neither queued nor computing, whether it is
+   * current (`answerOnOpen`); a key not asked on open, one the choice does not hold, or any before
+   * the first snapshot is answered false and sends nothing.
    * @param {ReportKey} key @returns {Promise<boolean>}
    */
   function askOnOpen(key) {
-    if (!isOnOpenKey(key) || !choiceHolds(store.getState(), key)) return Promise.resolve(false);
-    return queueReport(key);
+    const state = store.getState();
+    if (!isOnOpenKey(key) || !choiceHolds(state, key) || state.remote.snapshot === null) {
+      return Promise.resolve(false);
+    }
+    const { status } = evidenceAt(state, key);
+    if (status === "current") return Promise.resolve(true);
+    const ended = onOpenEnd(key);
+    if (status !== "queued" && status !== "updating") {
+      store.update((next) => queueEvidence(next, key));
+      scheduleReports([key], { immediate: true });
+    }
+    return ended;
+  }
+
+  /**
+   * The answer the callers of askOnOpen for `key` wait on, made by the first of them.
+   * @param {ReportKey} key @returns {Promise<boolean>}
+   */
+  function onOpenEnd(key) {
+    const held = onOpenAsks.get(key);
+    if (held) return held.ended;
+    /** @type {(current:boolean)=>void} */
+    let end = () => {};
+    const ended = new Promise((resolve) => { end = resolve; });
+    onOpenAsks.set(key, { ended, end });
+    return ended;
+  }
+
+  /**
+   * Answer the callers of askOnOpen for `key`, as a turn of it ends: whether it is current, once
+   * it is neither queued nor computing. A turn lapsed in the queue ends there; one sent ends with
+   * its reply, which an undo may let land; a newer ask still out answers them when it ends.
+   * @param {ReportKey} key
+   */
+  function answerOnOpen(key) {
+    const asked = onOpenAsks.get(key);
+    const { status } = evidenceAt(store.getState(), key);
+    if (asked === undefined || status === "queued" || status === "updating") return;
+    onOpenAsks.delete(key);
+    asked.end(status === "current");
+  }
+
+  /**
+   * Ask the body the view on screen draws, where it is asked on open (`askOnOpen`): the analyst
+   * opening the view, choosing a mode that draws one, Update, or a retarget of the graph shown,
+   * made here or in another window (`takeGraphChoice`).
+   * @returns {Promise<boolean>}
+   */
+  function askShownOnOpen() {
+    const state = store.getState();
+    const view = state.view.activeView;
+    return isAddedGraphKey(view) ? askOnOpen(drawnKey(state, view)) : Promise.resolve(false);
+  }
+
+  /**
+   * Take the graph choice another window stored. A load that moves the view on screen is that
+   * window's retarget of the graph shown here (state/graph_choice.js), and asks the body the view
+   * then draws on open, as a retarget made here does; any other load asks nothing.
+   * @param {unknown} value the choice as stored
+   */
+  function takeGraphChoice(value) {
+    const before = store.getState().view.activeView;
+    store.update((state) => withGraphChoice(state, { type: "load", value }));
+    if (store.getState().view.activeView !== before) void askShownOnOpen();
   }
 
   /** @param {readonly ReportName[]} [names] every report by default @returns {void} */
@@ -1168,11 +1243,12 @@ export function createEditorActions({
 
   /**
    * Ask a failed or lapsed panel again. A report takes its turn in the queue, so Python
-   * still answers one report at a time.
+   * still answers one report at a time; a body asked on open is asked as Update asks it.
    *
    * @param {EvidenceKey} panel @returns {Promise<boolean>}
    */
   function retryEvidence(panel) {
+    if (isOnOpenKey(panel)) return askOnOpen(/** @type {ReportKey} */ (panel));
     const retry = evidenceAt(store.getState(), panel).retry;
     if (!retry) return Promise.resolve(false);
     return isReportKey(panel) ? queueReport(panel) : askEvidence(panel, retry.path, retry.payload).then(accepted);
@@ -1211,6 +1287,8 @@ export function createEditorActions({
     scheduleReports,
     askVisibleReports,
     askOnOpen,
+    askShownOnOpen,
+    takeGraphChoice,
     lapseReports,
     retryMutation,
     retryEvidence,
