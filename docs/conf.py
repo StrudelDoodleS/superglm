@@ -94,15 +94,20 @@ numpydoc_show_class_members = False
 numpydoc_class_members_toctree = False
 numpydoc_xref_param_type = False
 
-intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "numpy": ("https://numpy.org/doc/stable", None),
-    "scipy": ("https://docs.scipy.org/doc/scipy", None),
-    "pandas": ("https://pandas.pydata.org/docs", None),
-    "sklearn": ("https://scikit-learn.org/stable", None),
-    "matplotlib": ("https://matplotlib.org/stable", None),
+# Inventories are read from the copies in docs/_intersphinx, never fetched, so a site
+# that does not answer cannot fail a -W build; links still point at each site.
+# Refresh the copies with `docs/_intersphinx/refresh.sh`.
+_INTERSPHINX = {
+    "python": "https://docs.python.org/3",
+    "numpy": "https://numpy.org/doc/stable",
+    "scipy": "https://docs.scipy.org/doc/scipy",
+    "pandas": "https://pandas.pydata.org/docs",
+    "sklearn": "https://scikit-learn.org/stable",
+    "matplotlib": "https://matplotlib.org/stable",
 }
-intersphinx_timeout = 30
+intersphinx_mapping = {
+    name: (url, f"_intersphinx/{name}-objects.inv") for name, url in _INTERSPHINX.items()
+}
 
 nitpicky = True
 # Docstring type shorthands that are prose, not importable objects, followed
