@@ -228,6 +228,14 @@ def _staged_knots(side: Side) -> np.ndarray:
     return session.model.predict(side.V, offset=side.ov)
 
 
+def _replaced_knots(side: Side) -> np.ndarray:
+    """A structural replacement refitted at once, given the caller's own rows and offset."""
+    session = side.session()
+    params = {"count": 4, "strategy": "quantile"}
+    session.replace_with_knots(side.name, params, X=side.X, y=side.y, offset=side.o)
+    return session.model.predict(side.V, offset=side.ov)
+
+
 def _editor(side: Side) -> np.ndarray:
     from superglm.editor.diagnose import all_rows_worst_rows
     from superglm.editor.payloads import session_payload
@@ -410,6 +418,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
     ),
     "refit_with_edited_offset": (("EditorSession.refit_with_edited_offset",), _held_refit),
     "stage_structural": (("EditorSession.stage_structural",), _staged_knots),
+    "replace_with_knots": ((), _replaced_knots),
     "to_model": (
         ("EditorSession.to_model",),
         lambda s: _edited(s).to_model(X=s.X, y=s.y, offset=s.o).predict(s.V, offset=s.ov),
@@ -468,6 +477,30 @@ def test_a_replaced_offset_on_the_training_rows_is_the_offset_the_smooth_reads(p
     """
     model, reference = pair
     found, expected = _replaced_offset(model), _replaced_offset(reference)
+    scale = np.max(np.abs(expected), initial=1.0)
+    np.testing.assert_allclose(found, expected, rtol=0, atol=1e3 * U * scale)
+
+
+def _knots_at_a_new_offset(side: Side) -> np.ndarray:
+    """A knot replacement on the training rows given only a new ``offset=``."""
+    new_o = 1.5 * side.o + 0.25
+    own = side.name == sg.OFFSET
+    X = None if own else side.X.assign(o=new_o)
+    session = side.session()
+    params = {"count": 4, "strategy": "quantile"}
+    session.replace_with_knots(side.name, params, X=X, y=None if own else side.y, offset=new_o)
+    return session.model.predict(side.V, offset=side.ov)
+
+
+@pytest.mark.pins_behaviour
+def test_a_knot_replacement_given_a_new_offset_places_its_knots_at_that_offset(pair):
+    """Pins that, given only ``offset=``, the knots of the smooth follow that offset.
+
+    The refit places the knots from the rows it reads, and staging reads the same rows,
+    so the user copy given those rows carrying the new offset in its column agrees.
+    """
+    model, reference = pair
+    found, expected = _knots_at_a_new_offset(model), _knots_at_a_new_offset(reference)
     scale = np.max(np.abs(expected), initial=1.0)
     np.testing.assert_allclose(found, expected, rtol=0, atol=1e3 * U * scale)
 

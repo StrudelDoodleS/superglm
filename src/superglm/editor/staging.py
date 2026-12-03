@@ -219,8 +219,11 @@ def stage_structural(
     if not isinstance(params, dict):
         raise EditorValueError("params must be an object.")
     if X is None:
-        # The session's frame with the caller's weights, if given, as the refit reads them.
-        X_ref, _y, weights, offset = session._resolve_refit_data(None, None, sample_weight, None)
+        # The session's frame with the caller's weights and offset, if given, as the refit reads them.
+        X_ref, _y, weights, session_offset = session._resolve_refit_data(
+            None, None, sample_weight, None
+        )
+        offset = session_offset if offset is None else offset
     else:
         X_ref, weights = X, sample_weight
     X_ref = _term_rows(session, term, X_ref, offset)
@@ -315,6 +318,7 @@ def stage_and_refit(
             keep_reference=keep_reference,
             X=refit_kwargs.get("X"),
             sample_weight=refit_kwargs.get("sample_weight"),
+            offset=refit_kwargs.get("offset"),
         )
         _apply_pending(session, before=before, alone=change, **refit_kwargs)
     except BaseException as exc:
