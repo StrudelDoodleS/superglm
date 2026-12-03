@@ -551,9 +551,6 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "evaluation/forecast.py::_blocked_occurrences.draw": (
         "test_evaluation_reliability.py::test_frequency_weighted_redraws_read_the_same_across_occurrence_blocks"
     ),
-    "evaluation/murphy.py::_murphy_diagram": (
-        "test_chunk_boundaries_distributional.py::test_murphy_curves_are_the_same_in_threshold_blocks"
-    ),
     "distributional/checks/qq.py::_simulated_envelope": (
         "test_chunk_boundaries_distributional.py::test_qq_envelope_is_the_same_in_simulation_blocks"
     ),

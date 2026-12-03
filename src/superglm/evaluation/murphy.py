@@ -40,9 +40,6 @@ from superglm.evaluation._moments import PairedUnits
 _DEFAULT_MURPHY_POINTS = 101
 #: Cut-offs of a mean diagram of counts, fewer so the curve reads (the integral is unaffected).
 _COUNT_MURPHY_POINTS = 61
-#: Elementary scores are evaluated in blocks of about this many (threshold, row)
-#: cells, so a fine grid over a long book never materialises one dense matrix.
-_MURPHY_BLOCK_CELLS = 4_000_000
 #: Gaussian draws behind a sup-t critical value.
 _SUP_T_DRAWS = 10_000
 #: The pooled forecasts' central share a default mean grid spans.
@@ -198,64 +195,114 @@ def _murphy_diagram(
             band=(float(alpha), int(seed)),
         )
 
-    curves = [np.empty(len(grid), dtype=np.float64) for _ in range(2)]
-    difference = np.empty(len(grid), dtype=np.float64)
-    difference_se = np.empty(len(grid), dtype=np.float64)
-    block = max(1, _MURPHY_BLOCK_CELLS // len(response))
-    for start in range(0, len(grid), block):
-        panel = grid[start : start + block]
-        below_response = response[None, :] <= panel[:, None]
-        scores = [
-            _elementary_quantile_scores(forecast, below_response, panel, level)
-            for forecast in forecasts
-        ]
-        for curve, block_scores in zip(curves, scores, strict=True):
-            curve[start : start + len(panel)] = (block_scores @ mass) / count
-        gap = scores[0] - scores[1]
-        gap_mean = (gap @ mass) / count
-        difference[start : start + len(panel)] = gap_mean
-        centred = gap - gap_mean[:, None]
-        difference_se[start : start + len(panel)] = np.sqrt(
-            ((centred * centred) @ mass) / (count * (count - 1))
-        )
-
-    covariance = _quantile_difference_covariance(forecasts, response, grid, level, mass, difference)
-    return MurphyPayload(
-        level=level,
-        thresholds=grid,
-        a=curves[0],
-        b=curves[1],
-        difference=difference,
-        difference_se=difference_se,
-        n_observations=count,
-        sup_t=sup_t_critical(
-            covariance / (count * (count - 1)), alpha=float(alpha), seed=int(seed)
-        ),
+    return _counted_quantile_murphy(
+        forecasts, response, grid, level, mass, count, band=(float(alpha), int(seed))
     )
 
 
-def _quantile_difference_covariance(
+def _interval_mass(
+    lo: NDArray[np.intp], hi: NDArray[np.intp], mass: NDArray[np.float64], k: int
+) -> NDArray[np.float64]:
+    """At each sorted cut-off ``j < k``, the mass of the rows whose interval ``[lo, hi)``
+    holds ``j``: a difference array summed (an empty interval adds nothing)."""
+    held = np.where(lo < hi, mass, 0.0)
+    steps = np.bincount(lo, held, minlength=k + 1) - np.bincount(hi, held, minlength=k + 1)
+    return np.cumsum(steps)[:k]
+
+
+def _rectangle_mass(
+    corners: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp], NDArray[np.intp]],
+    mass: NDArray[np.float64],
+    k: int,
+) -> NDArray[np.float64]:
+    """At each pair of sorted cut-offs, the mass of the rows whose rectangle
+    ``[r0, r1) x [c0, c1)`` holds it: a two-dimensional difference array summed, as a
+    summed-area table is (Crow 1984, *SIGGRAPH* 18(3))."""
+    r0, r1, c0, c1 = corners
+    held = np.where((r0 < r1) & (c0 < c1), mass, 0.0)
+    side = k + 1
+    cells = np.concatenate((r0 * side + c0, r1 * side + c0, r0 * side + c1, r1 * side + c1))
+    signed = np.concatenate((held, -held, -held, held))
+    table = np.bincount(cells, signed, minlength=side * side).reshape(side, side)
+    return np.cumsum(np.cumsum(table, axis=0), axis=1)[:k, :k]
+
+
+def _counted_quantile_murphy(
     forecasts: list[NDArray[np.float64]],
     response: NDArray[np.float64],
     grid: NDArray[np.float64],
     level: float,
     mass: NDArray[np.float64],
-    difference: NDArray[np.float64],
-) -> NDArray[np.float64]:
-    """``sum m (g - D)(g - D)^T`` of the rows' elementary score differences ``g`` about their
-    mean ``D``, over all cut-offs at once, read in row blocks; its diagonal is the sum each
-    pointwise standard error squares."""
-    covariance = np.zeros((len(grid), len(grid)), dtype=np.float64)
-    block = max(1, _MURPHY_BLOCK_CELLS // len(grid))
-    for start in range(0, len(response), block):
-        rows = slice(start, start + block)
-        below_response = response[rows][None, :] <= grid[:, None]
-        gap = _elementary_quantile_scores(
-            forecasts[0][rows], below_response, grid, level
-        ) - _elementary_quantile_scores(forecasts[1][rows], below_response, grid, level)
-        centred = (gap - difference[:, None]) * np.sqrt(mass[rows])
-        covariance += centred @ centred.T
-    return covariance
+    count: int,
+    *,
+    band: tuple[float, int],
+) -> MurphyPayload:
+    """The quantile Murphy curves, their HC1 standard errors and sup-t band, counted.
+
+    Over the sorted cut-offs a row's elementary score is ``1 - level`` on ``[p_y, p_x)`` and
+    ``level`` on ``[p_x, p_y)``, ``p_v`` the first cut-off at or above ``v``, so each sum over
+    rows is a mass on intervals and each product a mass on rectangles: no rows-by-cut-offs
+    matrix is formed. The difference ``g = S_a - S_b`` is ``(1 - level) s`` on
+    ``U = [max(p_y, min p), max p)`` and ``-level s`` on ``L = [min p, min(max p, p_y))``,
+    ``s`` the sign of ``p_a - p_b``; each standard error sums its rows' squared deviations
+    ``m (g - D)^2`` by the value ``g`` takes, so nothing cancels.
+    """
+    k = len(grid)
+    order = np.argsort(grid, kind="stable")
+    ranked = grid[order]
+    # ``v <= theta_j`` exactly when sorted position ``j >= searchsorted(ranked, v, "left")``.
+    p_y, p_a, p_b = (np.searchsorted(ranked, v, side="left") for v in (response, *forecasts))
+    low_p, high_p = np.minimum(p_a, p_b), np.maximum(p_a, p_b)
+    upper = (np.maximum(p_y, low_p), high_p)
+    lower = (low_p, np.minimum(high_p, p_y))
+    sign_a = p_a > p_b
+    curves = [
+        ((1.0 - level) * _interval_mass(p_y, p, mass, k) + level * _interval_mass(p, p_y, mass, k))
+        / count
+        for p in (p_a, p_b)
+    ]
+    # Mass of the rows where ``g`` is each of its four nonzero values, and zero.
+    mass_a, mass_b = np.where(sign_a, mass, 0.0), np.where(sign_a, 0.0, mass)
+    up_pos, up_neg = _interval_mass(*upper, mass_a, k), _interval_mass(*upper, mass_b, k)
+    low_pos, low_neg = _interval_mass(*lower, mass_b, k), _interval_mass(*lower, mass_a, k)
+    total_mass = float(np.sum(mass))
+    zero = total_mass - (up_pos + up_neg + low_pos + low_neg)
+    gap_sum = (1.0 - level) * (up_pos - up_neg) + level * (low_pos - low_neg)
+    difference = gap_sum / count
+    centred = (
+        up_pos * (1.0 - level - difference) ** 2
+        + up_neg * (level - 1.0 - difference) ** 2
+        + low_pos * (level - difference) ** 2
+        + low_neg * (-level - difference) ** 2
+        + zero * difference**2
+    )
+    # ``sum m g_j g_l`` over the rectangles U x U, L x L and U x L (and its transpose).
+    cross = _rectangle_mass((*lower, *upper), mass, k)
+    products = (
+        (1.0 - level) ** 2 * _rectangle_mass((*upper, *upper), mass, k)
+        + level**2 * _rectangle_mass((*lower, *lower), mass, k)
+        - level * (1.0 - level) * (cross + cross.T)
+    )
+    covariance = (
+        products
+        - np.outer(difference, gap_sum)
+        - np.outer(gap_sum, difference)
+        + total_mass * np.outer(difference, difference)
+    )
+    np.fill_diagonal(covariance, centred)
+    unsort = np.empty(k, dtype=np.intp)
+    unsort[order] = np.arange(k, dtype=np.intp)
+    covariance = covariance[np.ix_(unsort, unsort)] / (count * (count - 1))
+    return MurphyPayload(
+        level=level,
+        thresholds=grid,
+        a=curves[0][unsort],
+        b=curves[1][unsort],
+        difference=difference[unsort],
+        difference_se=np.sqrt(np.diag(covariance)),
+        n_observations=count,
+        sup_t=sup_t_critical(covariance, alpha=band[0], seed=band[1]),
+    )
 
 
 def _clustered_quantile_murphy(
@@ -279,7 +326,7 @@ def _clustered_quantile_murphy(
         )
         return a_scores - b_scores, np.concatenate((a_scores, b_scores), axis=1)
 
-    moments = units.moments(block, len(grid))
+    moments = units.moments_once(block, len(grid))
     assert moments.extra is not None
     return MurphyPayload(
         level=level,
@@ -420,18 +467,26 @@ def mean_murphy_diagram(
 
     The curves are weighted means of the elementary scores; the difference's pointwise
     standard error and sup-t critical value come from its HC1 or cluster covariance across the
-    cut-offs, read in row blocks that never split a cluster.
+    cut-offs, read in one pass of row blocks that never split a cluster.
     """
     grid = np.asarray(thresholds, dtype=np.float64)
     if grid.ndim != 1 or len(grid) < 1 or not np.all(np.isfinite(grid)):
         raise ValueError("a Murphy diagram needs at least one finite threshold")
 
-    def block(rows: NDArray[np.intp]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        a_scores = elementary_mean_scores(a_mean[rows], y[rows], grid)
-        b_scores = elementary_mean_scores(b_mean[rows], y[rows], grid)
-        return a_scores - b_scores, np.concatenate((a_scores, b_scores), axis=1)
+    k = len(grid)
 
-    moments = units.moments(block, len(grid))
+    def block(rows: NDArray[np.intp]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        outcome = y[rows][:, None]
+        reach = np.abs(outcome - grid)
+        below = outcome <= grid
+        scores = np.zeros((len(rows), 2 * k), dtype=np.float64)
+        for half, forecast in ((scores[:, :k], a_mean), (scores[:, k:], b_mean)):
+            # ``theta`` lies in ``[y, x)`` or ``[x, y)`` exactly when it is below the forecast
+            # on the side it is at or above the outcome, and at or above it on the other.
+            np.copyto(half, reach, where=(forecast[rows][:, None] > grid) == below)
+        return scores[:, :k] - scores[:, k:], scores
+
+    moments = units.moments_once(block, k)
     assert moments.extra is not None
     return MurphyPayload(
         level=0.5,

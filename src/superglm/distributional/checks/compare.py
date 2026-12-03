@@ -241,13 +241,25 @@ def _quantile_family(fitted: Any) -> Any:
     return family
 
 
-def _level_quantiles(fitted: Any, rows: _ScoringRows, level: float) -> NDArray[np.float64]:
+def _quantiles_at(
+    fitted: Any, rows: _ScoringRows, levels: Sequence[float]
+) -> list[NDArray[np.float64]]:
+    """Each level's quantile per retained row, from the parameters predicted once."""
     family = _row_law(fitted, rows)
     theta = np.asarray(
         fitted._predict_parameters_resolved(rows.frame, rows.offsets), dtype=np.float64
     )
-    levels = np.full(len(theta), float(level), dtype=np.float64)
-    return np.asarray(family.quantile(levels, theta), dtype=np.float64)
+    return [
+        np.asarray(
+            family.quantile(np.full(len(theta), float(level), dtype=np.float64), theta),
+            dtype=np.float64,
+        )
+        for level in levels
+    ]
+
+
+def _level_quantiles(fitted: Any, rows: _ScoringRows, level: float) -> NDArray[np.float64]:
+    return _quantiles_at(fitted, rows, (level,))[0]
 
 
 def compare_models(

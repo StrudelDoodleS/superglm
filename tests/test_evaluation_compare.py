@@ -572,6 +572,136 @@ def test_clusters_reach_the_quantile_murphy_standard_error(monkeypatch) -> None:
     )
 
 
+def _gamma_n(n: int) -> float:
+    return n * U / (1.0 - n * U)
+
+
+@pytest.mark.pins_behaviour
+def test_counted_quantile_murphy_is_its_definition(monkeypatch) -> None:
+    """Pins the counted quantile Murphy diagram to its definition: the elementary scores formed
+    as a rows-by-cut-offs matrix, their mass-weighted means, and the covariance of their
+    differences about the mean that the sup-t band reads. Unsorted cut-offs hold a tie, both
+    infinities, an outcome and a forecast; rows carry frequency masses of 1 to 3.
+
+    Each figure is a sum of ``n`` row terms, which the definition and the count take in other
+    orders: both are within ``gamma_{n + 4}`` of the terms' magnitudes, so they agree within
+    twice that (eight times for the covariance, whose count subtracts three such sums)."""
+    from superglm.evaluation import murphy
+
+    rng = np.random.default_rng(268)
+    n, level = 53, 0.3
+    y = rng.gamma(2.0, 1.0, n)
+    a = y + rng.normal(scale=0.5, size=n)
+    b = 0.8 * y + 0.3
+    mass = rng.integers(1, 4, n).astype(float)
+    grid = np.concatenate((rng.uniform(-0.5, 5.0, 9), [2.0, 2.0, np.inf, -np.inf, y[3], a[5]]))
+    seen = []
+    monkeypatch.setattr(
+        murphy, "sup_t_critical", lambda covariance, **_: seen.append(covariance) or 2.0
+    )
+    counted = murphy._murphy_diagram(a, b, y, level=level, thresholds=grid, aggregation_mass=mass)
+
+    def scores(x):
+        below_y, below_x = y[:, None] <= grid, x[:, None] <= grid
+        return np.where(below_y != below_x, np.where(below_y, 1.0 - level, level), 0.0)
+
+    count = int(mass.sum())
+    s_a, s_b = scores(a), scores(b)
+    gap = s_a - s_b
+    difference = mass @ gap / count
+    centred = gap - difference
+    covariance = (centred * mass[:, None]).T @ centred / (count * (count - 1))
+    size = mass @ (s_a + s_b) / count
+    for name, reference in (("a", mass @ s_a / count), ("b", mass @ s_b / count)):
+        assert np.all(np.abs(getattr(counted, name) - reference) <= 2 * _gamma_n(n + 4) * size)
+    assert np.all(np.abs(counted.difference - difference) <= 2 * _gamma_n(n + 4) * size)
+    np.testing.assert_allclose(
+        counted.difference_se, np.sqrt(np.diag(covariance)), rtol=2 * _gamma_n(n + 4), atol=0
+    )
+    spread = np.abs(gap) + np.abs(difference)
+    bound = 8 * _gamma_n(n + 4) * (spread * mass[:, None]).T @ spread / (count * (count - 1))
+    assert np.all(np.abs(seen[0] - covariance) <= bound)
+    assert counted.sup_t == 2.0 and counted.n_observations == count
+
+
+def test_quantile_murphy_never_forms_a_rows_by_cut_offs_matrix(monkeypatch) -> None:
+    """The quantile Murphy diagram of 20,000 rows over 101 cut-offs allocates well under one
+    rows-by-cut-offs matrix of doubles (16 MB): its sums are counted on intervals of the
+    sorted cut-offs and on rectangles of pairs of them. The sup-t draws, which grow with the
+    cut-offs and not the rows, are left out."""
+    import tracemalloc
+
+    from superglm.evaluation import murphy
+
+    monkeypatch.setattr(murphy, "sup_t_critical", lambda covariance, **_: 2.0)
+    rng = np.random.default_rng(5)
+    n = 20_000
+    y = rng.gamma(2.0, 1.0, n)
+    a, b = y * rng.uniform(0.5, 1.5, n), y * rng.uniform(0.5, 1.5, n)
+    grid = np.linspace(0.1, 6.0, 101)
+    tracemalloc.start()
+    try:
+        murphy._murphy_diagram(a, b, y, level=0.9, thresholds=grid, aggregation_mass=None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 101 * n * 8 / 4
+
+
+def test_mean_murphy_forms_each_row_block_once(monkeypatch) -> None:
+    """The mean diagram's elementary scores are the costly part, so each row block is formed
+    once: its sandwich is taken about the block's own centre and merged, and the curves and
+    covariance equal those read in one block."""
+
+    class Reads(np.ndarray):
+        taken = 0
+
+        def __getitem__(self, key):
+            if isinstance(key, np.ndarray):
+                Reads.taken += 1
+            return np.asarray(super().__getitem__(key))
+
+    rng = np.random.default_rng(33)
+    a, b, y = _exchangeable(rng, 300)
+    w = rng.uniform(0.2, 1.0, 300)
+    grid = np.geomspace(0.05, 0.5, 9)
+    units = PairedUnits(w, np.ones(300))
+    whole = sg.evaluation.murphy.mean_murphy_diagram(a, b, y, units, thresholds=grid, unit="")
+    monkeypatch.setattr(moments, "_BLOCK_CELLS", 9 * 13)
+    blocks = len(units._bounds(9)) - 1
+    blocked = sg.evaluation.murphy.mean_murphy_diagram(
+        a, b, y.view(Reads), units, thresholds=grid, unit=""
+    )
+    assert blocks == 24 and Reads.taken == blocks
+    np.testing.assert_allclose(blocked.difference, whole.difference, rtol=1e-12)
+    np.testing.assert_allclose(blocked.difference_se, whole.difference_se, rtol=1e-12)
+    assert blocked.sup_t == pytest.approx(whole.sup_t, rel=1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_mean_murphy_cluster_errors_are_cv1_in_one_pass(monkeypatch) -> None:
+    """Pins the mean diagram's cluster standard errors, now merged from blocks in one pass, to
+    CV1 written out here over 70 policies in blocks of a few clusters each: ``G / (G - 1)``
+    times ``sum_g S_g^2 / (sum w)^2``, with ``S_g = sum_{i in g} w_i (d_i - D)``."""
+    rng = np.random.default_rng(34)
+    a, b, y = _exchangeable(rng, 300)
+    w = rng.uniform(0.2, 1.0, 300)
+    policy = rng.integers(0, 70, 300)
+    grid = np.geomspace(0.05, 0.5, 9)
+    monkeypatch.setattr(moments, "_BLOCK_CELLS", 9 * 13)
+    units = PairedUnits(w, np.ones(300), policy)
+    got = sg.evaluation.murphy.mean_murphy_diagram(a, b, y, units, thresholds=grid, unit="")
+    d = elementary_mean_scores(a, y, grid) - elementary_mean_scores(b, y, grid)
+    mean = w @ d / w.sum()
+    codes = np.unique(policy, return_inverse=True)[1]
+    sums = np.zeros((codes.max() + 1, len(grid)))
+    np.add.at(sums, codes, w[:, None] * (d - mean))
+    groups = len(sums)
+    reference = np.sqrt(groups / (groups - 1) * np.sum(sums**2, axis=0)) / w.sum()
+    assert len(units._bounds(9)) > 3
+    np.testing.assert_allclose(got.difference_se, reference, rtol=1e-12)
+
+
 def test_a_paired_gain_survives_a_large_common_loss() -> None:
     """Predictions 1 to 4 against outcomes a million million times larger: each squared
     error is about 1e24 and the pair differ by about 1e7. The paired mean and standard error

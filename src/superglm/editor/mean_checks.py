@@ -740,9 +740,12 @@ def _quantile_mode(
     scored: Any, reference: Any, dataset: EvaluationDataset, y: NDArray
 ) -> tuple[dict[str, Any] | None, str | None]:
     """The quantile Murphy diagram at each of ``COMPARE_QUANTILES`` with its total, the quantile
-    score's paired difference, or ``None`` and the reason the mode is left out."""
-    from superglm.distributional.checks.compare import _level_quantiles, _paired_summary
+    score's paired difference, or ``None`` and the reason the mode is left out. Each model's
+    rows and parameters are read once and its quantiles once per level, and each diagram is the
+    one ``compare(..., murphy_quantile=level)`` draws from them."""
+    from superglm.distributional.checks.compare import _paired_summary, _quantiles_at
     from superglm.distributional.checks.scores import _scoring_rows
+    from superglm.evaluation.murphy import _default_thresholds, _murphy_diagram
 
     if response_kind(scored.family) == "count":
         return None, _COUNT_QUANTILES
@@ -750,28 +753,25 @@ def _quantile_mode(
         return None, _NO_QUANTILES
     asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
     rows = [_scoring_rows(model, dataset.X, y, **asked) for model in (scored, reference)]
+    response, mass = rows[0].response, rows[0].aggregation_mass
+    scored_at, reference_at = (
+        _quantiles_at(model, at, COMPARE_QUANTILES)
+        for model, at in zip((scored, reference), rows, strict=True)
+    )
     curves = {}
-    for level in COMPARE_QUANTILES:
-        diagram = compare(
-            scored,
-            reference,
-            dataset.X,
-            y,
-            murphy_quantile=level,
+    for level, a, b in zip(COMPARE_QUANTILES, scored_at, reference_at, strict=True):
+        diagram = _murphy_diagram(
+            a,
+            b,
+            response,
+            level=level,
+            thresholds=_default_thresholds(response, a, b, aggregation_mass=mass),
+            aggregation_mass=mass,
             alpha=CHECK_ALPHA,
             seed=CHECK_SEED,
-            **asked,
-        ).murphy
-        a, b = (
-            _level_quantiles(model, at, level)
-            for model, at in zip((scored, reference), rows, strict=True)
         )
-        response = rows[0].response
         gap = _pinball(a, response, level) - _pinball(b, response, level)
-        curves[str(level)] = {
-            **diagram.to_json(),
-            "total": _paired_summary(gap, rows[0].aggregation_mass),
-        }
+        curves[str(level)] = {**diagram.to_json(), "total": _paired_summary(gap, mass)}
     return {"levels": list(COMPARE_QUANTILES), "curves": curves}, None
 
 

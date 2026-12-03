@@ -131,6 +131,58 @@ class PairedUnits:
             df=self.df,
         )
 
+    def moments_once(self, block: BlockValues, columns: int) -> Moments:
+        """:meth:`moments` in one pass over the blocks, for blocks that cost more to form than
+        to sum: each block's sandwich is taken about its own centre, and the blocks are merged
+        about the overall mean (Chan, Golub and LeVeque 1983, *Amer. Statist.* 37(3); weighted,
+        Schubert and Gertz 2018, SSDBM). The means are summed as :meth:`moments` sums them."""
+        bounds = self._bounds(columns)
+        total = np.zeros(columns, dtype=np.float64)
+        extra_total = None
+        covariance = np.zeros((columns, columns), dtype=np.float64)
+        centres = []
+        for start, stop in zip(bounds[:-1], bounds[1:], strict=True):
+            rows = self.order[start:stop]
+            values, extra = block(rows)
+            total += self.weight[rows] @ values
+            if extra is not None:
+                part = self.weight[rows] @ extra
+                extra_total = part if extra_total is None else extra_total + part
+            # A row's (or cluster's) term of the sandwich is ``z - f D``: ``z = f d`` and
+            # ``f = v / sqrt(m)`` for a row, ``z = sum v d`` and ``f = sum v`` for a cluster.
+            if self.groups is None:
+                f = self.scale[rows]
+                z = f[:, None] * values
+            else:
+                local = (
+                    self.unit_starts[(self.unit_starts >= start) & (self.unit_starts < stop)]
+                    - start
+                )
+                f = np.add.reduceat(self.weight[rows], local)
+                z = np.add.reduceat(self.weight[rows][:, None] * values, local, axis=0)
+            mass = float(f @ f)
+            if mass == 0.0:
+                continue
+            # About ``c = sum f z / sum f^2`` the terms ``z - f c`` sum to zero against ``f``,
+            # so the sandwich about ``D`` is theirs plus ``sum f^2 (c - D)(c - D)^T``.
+            centre = (f @ z) / mass
+            centred = z - f[:, None] * centre
+            covariance += centred.T @ centred
+            centres.append((mass, centre))
+        mean = total / self.total
+        for mass, centre in centres:
+            gap = centre - mean
+            covariance += mass * np.outer(gap, gap)
+        covariance *= self.factor / (self.total * self.total)
+        return Moments(
+            mean=mean,
+            covariance=covariance,
+            extra=None if extra_total is None else extra_total / self.total,
+            n_rows=self.n_rows,
+            groups=self.groups,
+            df=self.df,
+        )
+
 
 def paired_summary(differences: NDArray[np.float64], units: PairedUnits) -> dict[str, Any]:
     """Mean difference per unit of weight, its HC1 or CV1 standard error, ``t``, df and p."""

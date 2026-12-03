@@ -71,6 +71,8 @@ BANNED = (
     "pricing", "priced", "price", "charged", "book", "burning cost", "underpriced",
     "insurance", "actuarial",
 )  # fmt: skip
+#: The unit roundoff of float64.
+U = 2.0**-53
 
 
 @pytest.fixture(scope="module")
@@ -455,6 +457,95 @@ def test_quantile_curves_equal_library(calm, halved):
         assert total["mean_diff"] == pytest.approx(d.mean(), rel=1e-9, abs=1e-15)
         assert total["se"] == pytest.approx(d.std(ddof=1) / np.sqrt(len(d)), rel=1e-9)
         assert total["n"] == len(d)
+
+
+#: Edit against fit's bodies as stage A (797ad6bfb) gave them, from ``_compare_pin_bodies``.
+COMPARE_PIN_FIXTURE = Path(__file__).parent / "fixtures" / "editor_compare_body_stage_a.json"
+#: A sup-t critical value is a quantile of 10,000 Gaussian draws pushed through an
+#: eigenvector root of the correlation across cut-offs. Where eigenvalues repeat (models of
+#: a few groups give repeated blocks), any rotation within their eigenspace is a root, and a
+#: covariance summed in another order picks another one: the draws' law is the same, the
+#: draws are not. The Gaussian 0.9 diagram moved 2.2e-3, within its Monte Carlo error (about
+#: 3e-3); elsewhere moves are 1e-10 or less. The covariance itself is pinned to its
+#: definition in ``test_counted_quantile_murphy_is_its_definition``.
+SUP_T_PIN_RTOL = 1e-2
+
+
+def _compare_pin_bodies(calm, halved) -> dict:
+    """The bodies the pin reads: held-out rows split by a column, the fitted rows, held-out
+    rows with weights (some zero), and a log-normal and a Gaussian edit split by group."""
+    rows = _with_columns(calm.validation)
+    rng = np.random.default_rng(14)
+    weights = np.where(rng.uniform(size=rows.n_obs) < 0.1, 0.0, rng.uniform(0.5, 2.0, rows.n_obs))
+    bodies = {
+        "validation_by_year": compare_body(halved, calm.lss, rows, "year"),
+        "train": compare_body(halved, calm.lss, calm.train, None),
+        "weighted": compare_body(
+            halved, calm.lss, dataclasses.replace(rows, sample_weight=weights), None
+        ),
+    }
+    for name, full, flat, (_, held), _ in _family_cases():
+        if name in ("lognormal", "gaussian"):
+            bodies[name] = compare_body(full, flat, held, "g")
+    return bodies
+
+
+def _assert_pinned(new, old, path: str = "") -> None:
+    """``new`` equals ``old``: numbers within ``64 u`` times the largest magnitude of the list
+    they sit in (their own for a scalar), sup-t within ``SUP_T_PIN_RTOL``, the rest exactly."""
+    if isinstance(old, dict):
+        assert isinstance(new, dict) and new.keys() == old.keys(), path
+        for key in old:
+            _assert_pinned(new[key], old[key], f"{path}.{key}")
+    elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
+        assert isinstance(new, list) and len(new) == len(old), path
+        size = max(abs(v) for v in old)
+        assert all(abs(a - b) <= 64 * U * size for a, b in zip(new, old, strict=True)), path
+    elif isinstance(old, list):
+        assert isinstance(new, list) and len(new) == len(old), path
+        for i, (a, b) in enumerate(zip(new, old, strict=True)):
+            _assert_pinned(a, b, f"{path}[{i}]")
+    elif isinstance(old, float) and path.endswith(".sup_t"):
+        assert new == pytest.approx(old, rel=SUP_T_PIN_RTOL, abs=0), path
+    elif isinstance(old, float):
+        assert isinstance(new, float) and abs(new - old) <= 64 * U * abs(old), path
+    else:
+        assert new == old and type(new) is type(old), path
+
+
+@pytest.mark.pins_behaviour
+def test_compare_body_is_stage_a_body(calm, halved):
+    """Pins Edit against fit's body to stage A's (797ad6bfb) on five splits: held-out rows split
+    by a column, the fitted rows, weighted rows with zero weights, and log-normal and Gaussian
+    edits. Numbers agree to ``64 u`` times the size of the list they sit in, sup-t values to
+    ``SUP_T_PIN_RTOL`` (see there), everything else exactly; the speed-up changed only the
+    order sums are taken in."""
+    pinned = json.loads(COMPARE_PIN_FIXTURE.read_text(encoding="utf-8"))
+    _assert_pinned(json.loads(json.dumps(_compare_pin_bodies(calm, halved))), pinned)
+
+
+def test_compare_body_reads_each_quantile_once(calm, halved, monkeypatch):
+    """Each model's quantile at each of the four levels is computed once, and no log score is
+    computed: the quantile mode reads the quantiles alone."""
+    calls = {"quantile": 0, "log": 0}
+    quantile = GammaLS.quantile
+
+    def counted(self, *args, **kwargs):
+        calls["quantile"] += 1
+        return quantile(self, *args, **kwargs)
+
+    from superglm.distributional.checks import compare as compare_module
+
+    log_score = compare_module._retained_log_score
+
+    def logged(*args, **kwargs):
+        calls["log"] += 1
+        return log_score(*args, **kwargs)
+
+    monkeypatch.setattr(GammaLS, "quantile", counted)
+    monkeypatch.setattr(compare_module, "_retained_log_score", logged)
+    assert compare_body(halved, calm.lss, calm.validation, None)["available"]
+    assert calls == {"quantile": 2 * len(COMPARE_QUANTILES), "log": 0}
 
 
 def _two_nb_models():
