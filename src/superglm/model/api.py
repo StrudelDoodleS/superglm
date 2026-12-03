@@ -789,12 +789,15 @@ class SuperGLM:
             Offset added to the linear predictor (not supplied by
             ``sample_weight``).
         max_reml_iter : int, optional
-            Maximum REML outer iterations (default 20). A fit that reaches the
-            cap is returned with a ``ConvergenceWarning``,
+            Maximum REML outer iterations (default 50). The cap only stops
+            the search: no step before it depends on it, so a fit's path up
+            to any cap is the same. A fit that reaches the cap is returned
+            with a ``ConvergenceWarning``,
             ``reml_diagnostics()["converged"]`` is ``False``, and ``summary()``
             states why. A cold exact fit with at least eight smoothing
             parameters and no ``RandomEffect`` or ``FactorSmooth`` term may
-            first run up to this many fast approximate pre-solve updates;
+            first run up to 20 fast approximate pre-solve updates, whatever
+            the cap;
             ``reml_diagnostics()["n_reml_iter"]`` counts the exact loop and
             ``["n_presolve_iter"]`` the pre-solve.
         reml_tol : float, optional
@@ -2059,10 +2062,11 @@ class SuperGLM:
             and recorded in ``result.warnings``.
         max_reml_iter : int, optional
             Outer-iteration budget (integer ``>= 1``) for the REML publication
-            refit alone; candidate search fits keep their own budget. Requires
-            ``fit_mode="reml"`` or ``"inherit"`` resolving to REML; raises
-            ``ValueError`` under an ordinary ML publication. Defaults to the
-            same budget as :meth:`fit_reml` (20).
+            refit alone; candidate search fits keep their own budget of 20.
+            Requires ``fit_mode="reml"`` or ``"inherit"`` resolving to REML;
+            raises ``ValueError`` under an ordinary ML publication. Defaults
+            to the same budget as :meth:`fit_reml` (50), which only stops the
+            refit's search and never changes a step before it.
         progress_callback : callable, optional
             Called as ``progress_callback(phase, payload)``: ``"profiling"``
             with ``{"profile_trace": [row]}`` for each feasible search
@@ -2145,7 +2149,8 @@ class SuperGLM:
             Outer-iteration budget for the REML publication refit. Requires
             ``fit_mode="reml"`` or ``"inherit"`` resolving to REML. The theta
             alternation uses its own ordinary fits. Defaults to the same
-            budget as ``fit_reml()`` (20).
+            budget as ``fit_reml()`` (50), which only stops the refit's
+            search and never changes a step before it.
         progress_callback : callable, optional
             Called as ``progress_callback(phase, payload)``: ``"profiling"``
             with ``{"profile_trace": [row]}`` for each alternation step, then

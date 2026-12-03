@@ -62,6 +62,7 @@ from superglm.reml.convergence import (
     newton_step_same_terms,
     newton_step_settled,
     newton_step_stop_bar,
+    objective_change_evidence,
     project_reml_gradient,
     revalidate_stop,
     trial_counts_as_precision_evidence,
@@ -130,6 +131,19 @@ from superglm.solvers.pirls import PIRLSResult
 from superglm.solvers.rank import SHARED_RANK_POLICY, decompose_factor, decompose_gram
 from superglm.solvers.working_rows import fisher_working_weights, null_fit_eta
 from superglm.types import GroupSlice, PenaltyComponent
+
+# A working update the link's overflow guard stopped reached no coefficient mode
+# at its smoothing parameters, and the REML score is defined only at one. After
+# two such updates in a row whose line searches rejected every trial, the second
+# of which left the score where the first did, within the rounding of the two
+# values, neither the smoothing parameters nor the coefficients move: the search
+# ends there, not converged (``"overflow_guard"``). A guard-stopped update that
+# moves the score seeds the next one, so it does not end the search.
+_GUARD_STALL_ITERATIONS = 2
+# A search the guard holds at this many outer iterations in a row, whatever its
+# line searches do, is not converging and ends there as ``"overflow_guard"``.
+# The ``max_reml_iter`` cap above it only stops runaway searches.
+_GUARD_HELD_ITERATIONS = 20
 
 
 def _profiled_formation_error(
@@ -845,6 +859,10 @@ def optimize_discrete_reml_cached_w(
     converged = False
     termination_reason = "max_reml_iter"
     all_lambdas_fixed = not bool(np.any(estimated_mask))
+    # consecutive iterations ending on a guard-stopped working update and a dead line search
+    guard_stalls = 0
+    # consecutive iterations whose working update the guard stopped
+    guard_held = 0
 
     _n_newton_steps = 0
     _n_linesearch_evals = 0
@@ -2370,6 +2388,42 @@ def optimize_discrete_reml_cached_w(
                 if profile is not None:
                     profile["reml_dead_line_search"] = stop_evidence
                 break
+
+        guard_stopped = coefficient_walk_guard_stopped(pirls_result)
+        guard_held = guard_held + 1 if guard_stopped else 0
+        guard_stalls = (
+            guard_stalls + 1 if not accepted and had_feasible_trial and guard_stopped else 0
+        )
+        roundoff = (
+            None
+            if current_roundoff is None or previous_roundoff is None
+            else current_roundoff + previous_roundoff
+        )
+        if (
+            guard_stalls >= _GUARD_STALL_ITERATIONS
+            and roundoff is not None
+            and obj_change <= roundoff
+        ):
+            termination_reason = "overflow_guard"
+            stop_evidence = {
+                "test": "overflow_guard",
+                "iter": poi_iter + 1,
+                "consecutive_iterations": guard_stalls,
+                "objective": float(obj),
+                "gradient_norm": float(proj_grad_norm),
+                **objective_change_evidence(float(obj_change), float(roundoff)),
+            }
+            break
+        if guard_held >= _GUARD_HELD_ITERATIONS:
+            termination_reason = "overflow_guard"
+            stop_evidence = {
+                "test": "overflow_guard",
+                "iter": poi_iter + 1,
+                "guard_held_iterations": guard_held,
+                "objective": float(obj),
+                "gradient_norm": float(proj_grad_norm),
+            }
+            break
 
         current_lambdas = lambdas.copy()
         for name, val in zip(group_names, np.exp(np.clip(rho, log_lo, log_hi)), strict=False):

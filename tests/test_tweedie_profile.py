@@ -1197,6 +1197,38 @@ class TestMaximumLikelihoodPhi:
         # Disclosed, not refused: the interval exists.
         assert 0.05 in result._ci_cache
 
+    @pytest.mark.pins_behaviour
+    def test_power_search_candidates_keep_their_own_reml_budget(self, monkeypatch):
+        """Pins master's behaviour (20 iterations). A candidate fit only ranks a power, so it keeps the search's budget of
+        20 outer iterations while the publication refit resolves fit_reml's
+        default. Mutation check: dropping ``max_reml_iter`` from the candidate's
+        fit_reml call gives the candidates the publication default."""
+        from superglm.model.reml_execute import NEWTON_MAX_REML_ITER_DEFAULT
+
+        real_fit = fit_ops_module._fit_reml_in_workspace
+        budgets = []
+
+        def recorded(model, *args, **kwargs):
+            out = real_fit(model, *args, **kwargs)
+            budgets.append(
+                (
+                    bool(getattr(model, "_in_power_search", False)),
+                    model._reml_profile["effective_max_reml_iter"],
+                )
+            )
+            return out
+
+        monkeypatch.setattr(fit_ops_module, "_fit_reml_in_workspace", recorded)
+        rng = np.random.default_rng(6)
+        x = rng.uniform(0.0, 1.0, 800)
+        y = generate_tweedie_cpg(800, np.exp(0.3 + 0.5 * np.sin(4 * x)), 1.3, 1.5, rng=rng)
+        model = SuperGLM(family=TweedieDistribution(p=1.5), features={"x": Spline(n_knots=8)})
+        model.estimate_p(pd.DataFrame({"x": x}), y, fit_mode="reml")
+        assert {budget for search, budget in budgets if search} == {20}
+        assert [budget for search, budget in budgets if not search] == [
+            NEWTON_MAX_REML_ITER_DEFAULT
+        ]
+
     def test_a_decoupled_search_keeps_its_own_fit_mode(self):
         import pandas as pd
 
