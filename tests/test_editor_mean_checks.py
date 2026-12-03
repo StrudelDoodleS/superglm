@@ -438,6 +438,55 @@ def test_a_count_threshold_reads_the_least_count_whose_recorded_rate_reaches_it(
         assert got == pytest.approx(want, rel=1e-9, abs=0), (t, w, k)
 
 
+@pytest.mark.parametrize("size", [0.5, 1e8, 1e16, 1e20])
+def test_both_negative_binomial_samplers_draw_their_law_into_the_poisson_limit(size):
+    """The SuperLSS and SuperGLM NB2 samplers draw ``N / w``, ``N ~ NB(w m, w theta)``: over
+    200,000 rows at ``m = 2`` and weights 1 and 3, each weight's average is ``m`` and its share
+    of zeros ``(1 + m / theta)^(-w theta)`` within six standard errors, at sizes from 0.5 to
+    past ``m / u``, where the law is Poisson. Mutation check: forming the success probability
+    ``theta / (theta + m)`` draws only zeros at 1e20 and averages 2.24 at 1e16."""
+    from superglm.distributions import NegativeBinomial
+    from superglm.evaluation.forecast import _direct_sampler, _glm_law_sampler
+
+    n, m = 200_000, 2.0
+    w = np.tile([1.0, 3.0], n // 2)
+    samplers = {
+        "lss": _direct_sampler(NegativeBinomialLS(), np.tile([m, size], (n, 1)), w),
+        "glm": _glm_law_sampler(NegativeBinomial(theta=size), np.full(n, m), w, 1.0),
+    }
+    for name, draw in samplers.items():
+        y = draw(np.random.default_rng(42))
+        for weight in (1.0, 3.0):
+            at = y[w == weight]
+            sd = np.sqrt((m + m * m / size) / weight / at.size)
+            assert abs(at.mean() - m) < 6.0 * sd, (name, weight, at.mean())
+            zero = np.exp(-weight * size * np.log1p(m / size))
+            share = np.mean(at == 0.0)
+            assert abs(share - zero) < 6.0 * np.sqrt(zero * (1.0 - zero) / at.size), (name, share)
+
+
+def test_a_near_poisson_negative_binomial_band_holds_poisson_rows(monkeypatch):
+    """An NB2 law whose size passes its Mean by far more than ``1 / u`` is Poisson in float64,
+    and its band is drawn from that law: on Sol's 10,000 Poisson(2) rows (seed 42) read at Mean
+    2 and size 1e20, neither Mean reliability nor Exceedance reliability at 1 flags, and each
+    band's top is above zero. The size is forced through the fitted model's parameters.
+    Mutation check: forming ``theta / (theta + m)`` draws only zeros, and both cards flag a
+    band at zero."""
+    n = 10_000
+    y = np.random.default_rng(42).poisson(2.0, n) * 1.0
+    X = pd.DataFrame({"g": np.random.default_rng(1).choice(GROUPS, n)})
+    family = NegativeBinomialLS()
+    lss = SuperLSS(family, family.mean(), family.theta()).fit(X, y)
+    fitted = lss._require_fitted()
+    forced = lambda self, eta, **_: np.tile([2.0, 1e20], (len(eta), 1))  # noqa: E731
+    monkeypatch.setattr(type(fitted), "parameters_from_eta", forced)
+    rows = EvaluationDataset(name="train", label="Train", X=X, y=y)
+    for body in (mean_body(lss, None, rows), exceedance_body(lss, None, rows, 1.0)):
+        assert body["available"] and body["level_source"] == "known"
+        assert not body["flagged"]
+        assert min(body["reliability"]["blocks"]["upper"]) > 0.0
+
+
 def test_an_event_no_row_reaches_or_every_row_reaches_is_a_sentence(calm):
     huge = exceedance_body(calm.lss, None, calm.validation, 1e9)["reason"]
     assert huge == (

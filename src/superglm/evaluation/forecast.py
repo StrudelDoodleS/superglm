@@ -624,9 +624,7 @@ def _glm_law_sampler(
             )
         return lambda rng: rng.binomial(trials.astype(np.int64), mu) / trials
     if isinstance(family, NegativeBinomial):
-        size = precision * float(family.theta)
-        success = size / (size + precision * mu)
-        return lambda rng: rng.negative_binomial(size, success) / precision
+        return _negative_binomial_sampler(mu, np.full(len(mu), float(family.theta)), precision)
     raise ValueError(
         f"no law to draw from for a {type(family).__name__} SuperGLM; pass replicates="
     )
@@ -819,8 +817,8 @@ def _direct_sampler(
     * ``GammaLS`` with mean ``m`` and CV ``c`` is ``Gamma(w / c^2, m c^2 / w)``; a row whose
       shape ``w / c^2`` overflows draws its mean.
     * ``NegativeBinomialLS`` with mean ``m`` and size ``theta`` is ``N / w`` with
-      ``N ~ NB(w m, w theta)``, the count law its window probabilities read; NumPy's
-      ``negative_binomial(w theta, theta / (theta + m))`` draws ``N``.
+      ``N ~ NB(w m, w theta)``, the count law its window probabilities read
+      (:func:`_negative_binomial_sampler`).
     """
     from superglm.distributional.families.gamma import GammaLS
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
@@ -830,11 +828,21 @@ def _direct_sampler(
         with np.errstate(divide="ignore", over="ignore"):
             return _gamma_sampler(theta[:, 0], precision / (cv * cv))
     if isinstance(family, NegativeBinomialLS):
-        mean, size = theta[:, 0], theta[:, 1]
-        success = size / (size + mean)
-        total = precision * size
-        return lambda rng: rng.negative_binomial(total, success) / precision
+        return _negative_binomial_sampler(theta[:, 0], theta[:, 1], precision)
     return None
+
+
+def _negative_binomial_sampler(
+    mean: NDArray[np.float64], size: NDArray[np.float64], precision: NDArray[np.float64]
+) -> Sampler:
+    """Draws ``N / w`` with ``N ~ NB(w m, w theta)`` as the gamma mixture of Poissons that
+    defines the NB2 law: ``N ~ Poisson(G)``, ``G ~ Gamma(w theta, m / theta)``, the draw NumPy's
+    own ``negative_binomial`` makes through its intermediate Poisson rate. The success probability
+    ``theta / (theta + m)`` is never formed: it rounds to one once ``theta`` passes ``m / u``,
+    where the gamma's scale ``m / theta`` keeps the law's Poisson limit."""
+    shape = precision * size
+    scale = mean / size
+    return lambda rng: rng.poisson(rng.gamma(shape, scale)) / precision
 
 
 def _lss_sampler(
