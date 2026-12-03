@@ -692,12 +692,25 @@ def _exceedance(
 
 
 class _Groups(NamedTuple):
-    """ "Split the gap by"'s groups: each input row's label, the labels in the table's order,
-    and whether the column was read by level or cut into bands of numbers."""
+    """ "Split the gap by"'s groups: each input row's group, an index into ``names``, the groups'
+    names in the table's order, and whether the column was read by level or cut into bands of
+    numbers. Rows are grouped by index, never by name, so two groups whose names read alike
+    stay apart."""
 
-    labels: NDArray[np.object_]
-    order: list[str]
+    codes: NDArray[np.int64]
+    names: list[str]
     kind: Literal["levels", "number"]
+
+
+def _distinct_texts(values: Sequence[Any]) -> list[str]:
+    """Each value as the table writes it (``_label_text``); numbers whose short texts coincide
+    are written in full, the shortest text that reads back as each."""
+    texts = [_label_text(value) for value in values]
+    shared = pd.Series(texts).duplicated(keep=False).to_numpy()
+    return [
+        repr(float(value)) if alike and isinstance(value, float | np.floating) else text
+        for value, text, alike in zip(values, texts, shared, strict=True)
+    ]
 
 
 def _groups(dataset: EvaluationDataset, column: str, forecast: Forecast) -> _Groups:
@@ -710,49 +723,58 @@ def _groups(dataset: EvaluationDataset, column: str, forecast: Forecast) -> _Gro
     values = np.asarray(frame.column_array(column))
     missing = np.asarray(pd.isna(values), dtype=bool)
     present = pd.unique(values[~missing])
-    labels = np.full(len(values), _MISSING, dtype=object)
-    tail = [_MISSING] if np.any(missing) else []
+    codes = np.empty(len(values), dtype=np.int64)
     if len(present) <= COMPARE_MAX_SEGMENTS:
         ordered = sorted(present, key=lambda value: (str(type(value)), value))
-        names = {value: _label_text(value) for value in ordered}
-        labels[~missing] = [names[value] for value in values[~missing]]
-        return _Groups(labels, [names[value] for value in ordered] + tail, "levels")
-    if values.dtype.kind not in "iuf":
+        index = {value: code for code, value in enumerate(ordered)}
+        codes[~missing] = [index[value] for value in values[~missing]]
+        names, kind = _distinct_texts(ordered), "levels"
+    elif values.dtype.kind not in "iuf":
         raise CheckUnavailable(
             _WIDE_COLUMN.format(column=column, count=len(present), limit=COMPARE_MAX_SEGMENTS)
         )
-    numbers = values.astype(np.float64)
+    else:
+        numbers = values.astype(np.float64)[~missing]
+        band = np.searchsorted(_band_cuts(values.astype(np.float64), missing, forecast), numbers)
+        used, inverse = np.unique(band, return_inverse=True)
+        codes[~missing] = inverse
+        ends = [(numbers[band == k].min(), numbers[band == k].max()) for k in used]
+        lows, highs = (
+            _distinct_texts([lo for lo, _ in ends]),
+            _distinct_texts([hi for _, hi in ends]),
+        )
+        names, kind = [f"{lo} to {hi}" for lo, hi in zip(lows, highs, strict=True)], "number"
+    codes[missing] = len(names)
+    return _Groups(codes, names + ([_MISSING] if np.any(missing) else []), kind)
+
+
+def _band_cuts(numbers: NDArray, missing: NDArray, forecast: Forecast) -> NDArray[np.float64]:
+    """The values that cut ``COMPARE_NUMBER_BANDS`` bands of equal weight from the retained rows
+    with a value; none when no row of weight has one, so every value is one band of no weight."""
     kept = forecast.positions[~missing[forecast.positions]]
+    if kept.size == 0:
+        return np.empty(0)
     order = np.argsort(numbers[kept], kind="stable")
     share = np.cumsum(forecast.weight[np.searchsorted(forecast.positions, kept)][order])
     steps = np.arange(1, COMPARE_NUMBER_BANDS) / COMPARE_NUMBER_BANDS
-    cuts = numbers[kept][order][np.searchsorted(share / share[-1], steps)]
-    band = np.searchsorted(cuts, numbers[~missing], side="left")
-    names = []
-    for index in range(COMPARE_NUMBER_BANDS):
-        inside = numbers[~missing][band == index]
-        if inside.size:
-            text = f"{_label_text(inside.min())} to {_label_text(inside.max())}"
-            names.append(text)
-            labels[np.flatnonzero(~missing)[band == index]] = text
-    return _Groups(labels, names + tail, "number")
+    return numbers[kept][order][np.searchsorted(share / share[-1], steps)]
 
 
 def _segments(groups: _Groups, by_segment: Any, forecast: Forecast) -> list[dict[str, Any]]:
     """A row per group in the table's order: its rows, weight and difference; a group with no
     row of positive weight reads ``None``."""
-    kept = groups.labels[forecast.positions]
+    kept = groups.codes[forecast.positions]
     weights = pd.Series(forecast.weight).groupby(kept).sum()
-    table = {} if by_segment is None else {str(name): row for name, row in by_segment.iterrows()}
+    table = {} if by_segment is None else {int(code): row for code, row in by_segment.iterrows()}
     segments = []
-    for label in groups.order:
-        row = table.get(label)
+    for code, label in enumerate(groups.names):
+        row = table.get(code)
         numbers = (
             {"n": 0, "mean_diff": None, "se": None, "t": None}
             if row is None
             else {"n": int(row["n"]), **{key: row[key] for key in ("mean_diff", "se", "t")}}
         )
-        segments.append({"label": label, **numbers, "weight": float(weights.get(label, 0.0))})
+        segments.append({"label": label, **numbers, "weight": float(weights.get(code, 0.0))})
     return segments
 
 
@@ -853,7 +875,7 @@ def _compare(
     groups = None if by is None else _groups(dataset, by, forecasts[0])
     comparison = compare(
         *forecasts,
-        by=None if groups is None else groups.labels,
+        by=None if groups is None else groups.codes,
         murphy="mean",
         alpha=CHECK_ALPHA,
         seed=CHECK_SEED,

@@ -864,6 +864,58 @@ def test_split_by_bands_a_numeric_column(calm, halved):
         assert segment["mean_diff"] == row["mean_diff"] and segment["se"] == row["se"]
 
 
+def test_split_groups_keep_their_identities_when_their_names_read_alike(calm, halved):
+    """Rows are grouped by value, never by the text the table writes. Numbers whose six-figure
+    texts coincide (Sol's 0.12345671 and 0.12345672, Codex's 1.0000001 and 1.0000002) are two
+    groups of half the rows, each written in full with ``compare``'s numbers for its value, and
+    a literal "(missing)" level and missing values are two groups. Mutation check: grouping by
+    the written text gives one group of every row and one of none."""
+    rows = calm.validation
+    n = rows.n_obs
+    alternate = np.arange(n) % 2 == 0
+    for pair in ((0.12345671, 0.12345672), (1.0000001, 1.0000002)):
+        z = np.where(alternate, *pair)
+        split = dataclasses.replace(rows, X=rows.X.assign(z=z))
+        segments = compare_body(halved, calm.lss, split, "z")["by"]["segments"]
+        library = sg.compare(halved, calm.lss, split.X, split.y, by=z).by_segment
+        assert [segment["label"] for segment in segments] == [repr(value) for value in pair]
+        for segment, (_, row) in zip(segments, library.iterrows(), strict=True):
+            assert segment["n"] == row["n"] == segment["weight"] == n // 2
+            assert [segment[key] for key in ("mean_diff", "se", "t")] == [
+                row[key] for key in ("mean_diff", "se", "t")
+            ]
+    holes = np.where(alternate, "(missing)", None).astype(object)
+    split = dataclasses.replace(rows, X=rows.X.assign(hole=holes))
+    segments = compare_body(halved, calm.lss, split, "hole")["by"]["segments"]
+    labels = np.where(alternate, "a literal level", "a missing value")
+    library = sg.compare(halved, calm.lss, split.X, split.y, by=labels).by_segment
+    assert [segment["n"] for segment in segments] == [n // 2, n // 2]
+    assert [segment["mean_diff"] for segment in segments] == list(library["mean_diff"])
+
+
+def test_split_by_a_column_whose_values_sit_only_on_rows_of_no_weight(calm, halved):
+    """A numeric column of more than 30 values, each on a row of weight zero, with every
+    weighted row missing (Sol's case: 0 to 30 on the first 31 rows): its one band has no weight
+    and reads None, and the missing group holds every scored row with the overall difference.
+    Mutation check: cutting bands from no retained value raises IndexError."""
+    rows = calm.validation
+    n = rows.n_obs
+    z = np.full(n, np.nan)
+    z[:31] = np.arange(31)
+    weight = np.where(np.arange(n) < 31, 0.0, 1.0)
+    split = dataclasses.replace(rows, X=rows.X.assign(z=z), sample_weight=weight)
+    body = compare_body(halved, calm.lss, split, "z")
+    assert body["by"]["kind"] == "number"
+    first, last = body["by"]["segments"]
+    assert first == {
+        "label": "0 to 30", "n": 0, "mean_diff": None, "se": None, "t": None, "weight": 0.0,
+    }  # fmt: skip
+    assert last["label"] == "(missing)" and last["n"] == last["weight"] == n - 31
+    assert [last[key] for key in ("mean_diff", "se", "t")] == [
+        body["overall"][key] for key in ("mean_diff", "se", "t")
+    ]
+
+
 def test_split_by_refuses_a_wide_text_column(calm, halved):
     rows = _with_columns(calm.validation)
     assert compare_body(halved, calm.lss, rows, "code")["reason"] == (
