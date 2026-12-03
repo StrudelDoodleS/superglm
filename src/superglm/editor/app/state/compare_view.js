@@ -1,13 +1,15 @@
 // @ts-check
 /**
- * Edit against fit's view: which diagram its large view draws, the mean Murphy diagram or the
- * quantile one at a level. It is a value of this window's view, never stored and never sent:
- * every mode rides in the one body, so changing it asks Python for nothing.
+ * Edit against fit's view: which diagram its large view draws, the mean Murphy diagram, the
+ * quantile one at a level, or CRPS by threshold. It is a value of this window's view, never
+ * stored and never sent. The mean and quantile modes ride in the one body, so changing between
+ * them asks Python for nothing; By threshold is a facet of the graph (api/contracts.js
+ * `GRAPH_FACETS`), asked when the analyst chooses it, and held afterwards like any body.
  *
  * One lifecycle lives here, `COMPARE_VIEW`, moved by `moveCompareView`; `withCompareView` puts
  * its moves into the editor's state, and nothing else writes `view.compareView`. `fallback` is
  * sent from one place only, `syncCompareView`, when the body drawn has no quantile mode (a count
- * family's, or a model switched under an open view).
+ * family's, or a model switched under an open view) or no By threshold mode.
  */
 
 import { defineMachine } from "./machine.js";
@@ -15,7 +17,7 @@ import { defineMachine } from "./machine.js";
 /** @typedef {import('../api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../api/contracts.js').CompareStats} CompareStats */
 /** @typedef {0.5|0.75|0.9|0.95} QuantileLevel */
-/** @typedef {'mean'|'quantile'} CompareMode */
+/** @typedef {'mean'|'quantile'|'threshold'} CompareMode */
 /**
  * The view: the mode drawn, and the quantile level the quantile mode draws, kept while the mean
  * mode is drawn.
@@ -23,19 +25,24 @@ import { defineMachine } from "./machine.js";
  */
 /**
  * How the view moves: to the mean diagram; to the quantile one, at `level` when given; to another
- * level within the quantile mode; or back to the mean when the body has no quantile mode.
+ * level within the quantile mode; to By threshold; or back to the mean when the body has not the
+ * mode in view.
  * @typedef {{type: 'mean'} | {type: 'quantile', level?: number} | {type: 'level', level: number}
- *   | {type: 'fallback'}} CompareViewEvent
+ *   | {type: 'threshold'} | {type: 'fallback'}} CompareViewEvent
  */
 
 /** The levels the quantile mode draws, as the body carries them. */
 export const COMPARE_LEVELS = Object.freeze(/** @type {const} */ ([0.5, 0.75, 0.9, 0.95]));
 
-/** The view's modes: the mean diagram, or the quantile diagram at a level. */
+/** The view's modes: the mean diagram, the quantile diagram at a level, or By threshold. */
 export const COMPARE_VIEW = defineMachine({
   name: "edit against fit view",
   initial: "mean",
-  moves: { mean: { quantile: "quantile" }, quantile: { mean: "mean", level: "quantile", fallback: "mean" } },
+  moves: {
+    mean: { quantile: "quantile", threshold: "threshold" },
+    quantile: { mean: "mean", level: "quantile", fallback: "mean", threshold: "threshold" },
+    threshold: { mean: "mean", quantile: "quantile", fallback: "mean" },
+  },
 });
 
 /** @type {CompareView} */
@@ -76,14 +83,23 @@ export function withCompareView(state, event) {
 export const hasQuantileMode = (body) => body !== null && body.quantile !== null && body.quantile !== undefined;
 
 /**
- * The view kept in step with the body drawn: the quantile mode falls back to the mean where the
- * body has no quantile mode. A body not yet answered moves nothing.
+ * Whether a body drawn has the By threshold mode: its `threshold_mode` says the model has a
+ * distribution function under these rows' weights.
+ * @param {CompareStats|null} body
+ */
+export const hasThresholdMode = (body) => body?.threshold_mode?.available === true;
+
+/**
+ * The view kept in step with the body drawn: the quantile mode, or By threshold, falls back to
+ * the mean where the body lacks it. A body not yet answered moves nothing.
  * @param {EditorState} state @param {CompareStats|null} body the body on screen, or null
  * @returns {EditorState}
  */
 export function syncCompareView(state, body) {
-  if (body === null || hasQuantileMode(body)) return state;
-  return withCompareView(state, { type: "fallback" });
+  if (body === null) return state;
+  const mode = state.view.compareView.state;
+  const has = mode === "quantile" ? hasQuantileMode(body) : mode === "threshold" ? hasThresholdMode(body) : true;
+  return has ? state : withCompareView(state, { type: "fallback" });
 }
 
 /** The view's starting field. @returns {{compareView: CompareView}} */

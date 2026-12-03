@@ -20,11 +20,12 @@ import {
 } from "./scene_kit.js";
 
 import { compareScene, exceedanceScene, meanScene, staircaseSteps } from "./mean_plots.js";
+import { thresholdCalibrationScene, thresholdGainScene } from "./threshold_plots.js";
 
 export { BAND_TEXT, bandLabel };
 
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
-/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../api/contracts.js').GraphKind|import('../api/contracts.js').FacetKind} GraphKind a graph's kind, or a facet's */
 /** @typedef {import('../api/contracts.js').ResidualsStats} ResidualsStats */
 /** @typedef {import('../api/contracts.js').ResidualPanel} ResidualPanel */
 /** @typedef {import('../api/contracts.js').ResidualMoment} ResidualMoment */
@@ -1070,6 +1071,7 @@ const SCENES = {
   check_qq: qqScene, check_pit: pitScene, check_ae: aeScene, check_calibration: calibrationScene,
   check_residuals: residualScene, check_residual_map: residualMapScene, check_worm: wormScene,
   check_mean: meanScene, check_exceedance: exceedanceScene, check_compare: compareScene,
+  check_threshold_calibration: thresholdCalibrationScene, check_compare_threshold: thresholdGainScene,
 };
 
 /**
@@ -1103,8 +1105,11 @@ const FIT_DRAWN = /** @type {Record<GraphKind, (fit: CheckBody, edited: CheckBod
     edited.panels.some((panel) => (fit.panels.find((each) => each.key === panel.key)?.z.length ?? 0) > 0),
   check_mean: (/** @type {MeanStats} */ fit) => staircaseSteps(fit.reliability).length > 0,
   check_exceedance: (/** @type {ExceedanceStats} */ fit) => staircaseSteps(fit.reliability).length > 0,
-  // Edit against fit is one body, the edit against the fit: it draws both on its own.
+  // Edit against fit is one body, the edit against the fit: it draws both on its own, and so
+  // does its By threshold facet. Calibration by threshold reads the model in force only.
   check_compare: () => false,
+  check_compare_threshold: () => false,
+  check_threshold_calibration: () => false,
 }));
 
 /**

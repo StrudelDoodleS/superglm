@@ -156,7 +156,11 @@ const bump = (x, at, width) => Math.exp(-(((x - at) / width) ** 2));
  */
 const numberList = (lead, rows) => Object.freeze({ lead, rows: Object.freeze(rows) });
 
-/** @type {Readonly<Record<GraphKind, Guide>>} */
+/**
+ * Each graph's guide, and each facet's that a mode draws, by its kind; a kind with none has no
+ * Reading guide button (`hasGuide`).
+ * @type {Readonly<Partial<Record<GraphKind|import('../api/contracts.js').FacetKind, Guide>>>}
+ */
 export const GUIDES = Object.freeze({
   check_pit: Object.freeze({
     title: "PIT histogram",
@@ -610,3 +614,9 @@ export const GUIDES = Object.freeze({
     lineup: false,
   }),
 });
+
+/**
+ * Whether `kind` has a Reading guide.
+ * @param {string} kind @returns {kind is keyof typeof GUIDES}
+ */
+export const hasGuide = (kind) => Object.hasOwn(GUIDES, kind);

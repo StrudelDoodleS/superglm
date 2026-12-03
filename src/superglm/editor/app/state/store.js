@@ -1,6 +1,6 @@
 // @ts-check
 import {
-  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isAddedGraphKey
+  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isGraphEvidenceKey
 } from "../api/contracts.js";
 import { initialCompareView } from "./compare_view.js";
 import { holdsGraph, initialGraphView } from "./graph_choice.js";
@@ -244,8 +244,9 @@ function invalidatePriorEvidence(state, revision) {
     evidence[panel] = moveEvidence(current, { type: "lapse", revision }, state.remote.snapshot);
     changed ||= evidence[panel] !== current;
   }
-  for (const key of /** @type {AddedGraphKey[]} */ (Object.keys(graphEvidence))) {
-    // A graph the choice no longer holds was kept only for its request, which this lapses.
+  for (const key of /** @type {Array<AddedGraphKey|import('../api/contracts.js').FacetKey>} */ (Object.keys(graphEvidence))) {
+    // A graph the choice no longer holds, or a facet of one, was kept only for its request,
+    // which this lapses.
     if (!holdsGraph(state.view.graphChoice, key)) {
       delete graphEvidence[key];
       changed = true;
@@ -563,7 +564,7 @@ function movePanel(state, panel, event) {
   const current = evidenceAt(state, panel);
   const next = moveEvidence(current, event, state.remote.snapshot);
   if (next === current) return state;
-  if (!isAddedGraphKey(panel)) {
+  if (!isGraphEvidenceKey(panel)) {
     return { ...state, request: { ...state.request, evidence: { ...state.request.evidence, [panel]: next } } };
   }
   if (holdsGraph(state.view.graphChoice, panel)) {

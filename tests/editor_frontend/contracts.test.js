@@ -6,10 +6,23 @@ import {
   EVIDENCE_PANELS,
   REPORT_NAMES,
   REPORT_VIEWS,
+  GRAPH_ARGUMENTS,
+  GRAPH_FACETS,
+  ON_OPEN_REPORTS,
   createEmptyEvidenceState,
+  facetKey,
+  graphKey,
+  isAddedGraphKey,
   isCheckReport,
+  isFacetKey,
+  isGraphEvidenceKey,
+  isOnOpenKey,
   isReportName,
-  isReportView
+  isReportView,
+  parseFacetKey,
+  parseGraphKey,
+  readsArguments,
+  reportKindOf
 } from "../../src/superglm/editor/app/api/contracts.js";
 
 test("frontend tests execute as native ES modules", () => {
@@ -50,5 +63,45 @@ test("every panel asked through /report is a report view or a check, never both"
   }
   for (const value of ["metrics", "assess", "check", "", null, undefined, 3]) {
     assert.ok(!isReportName(value)); assert.ok(!isReportView(value)); assert.ok(!isCheckReport(value));
+  }
+});
+
+test("Calibration by threshold reads no arguments, once per choice", () => {
+  assert.deepEqual(GRAPH_ARGUMENTS.check_threshold_calibration, { kind: "none", min: 0, max: 0, single: true });
+  assert.equal(readsArguments("check_threshold_calibration", []), true);
+  for (const args of [["age"], [""], ["0"]]) assert.equal(readsArguments("check_threshold_calibration", args), false, String(args));
+  const key = graphKey("check_threshold_calibration", []);
+  assert.equal(key, "check_threshold_calibration:");
+  assert.deepEqual(parseGraphKey(key), { kind: "check_threshold_calibration", inputs: [] });
+  assert.equal(parseGraphKey("check_threshold_calibration:age"), null);
+});
+
+test("a facet's key is its parent's with the facet's kind, and parses back to it, whatever the split's name", () => {
+  assert.deepEqual(GRAPH_FACETS, { check_compare_threshold: { of: "check_compare", mode: "threshold" } });
+  for (const split of [[], ["year"], ["a:b"], ["c|d"], ["50%"], ["a:b|c"]]) {
+    const parent = /** @type {import('../../src/superglm/editor/app/api/contracts.js').AddedGraphKey} */ (graphKey("check_compare", split));
+    const key = facetKey("check_compare_threshold", parent);
+    assert.equal(key, `check_compare_threshold${parent.slice("check_compare".length)}`, String(split));
+    assert.deepEqual(parseFacetKey(key), { kind: "check_compare_threshold", parent, inputs: split });
+    assert.equal(isFacetKey(key), true);
+    assert.equal(isGraphEvidenceKey(key), true);
+    // A facet is never a graph: never a view, never in the choice.
+    assert.equal(parseGraphKey(key), null);
+    assert.equal(isAddedGraphKey(key), false);
+    assert.equal(reportKindOf(key), "check_compare_threshold");
+  }
+  // A tail its parent does not read, or an unknown kind, is no facet.
+  for (const key of ["check_compare_threshold:a|b", "check_compare_threshold", "check_compare_threshold:%E0", "check_mean_threshold:",
+    "check_compare:", "", null]) {
+    assert.equal(parseFacetKey(key), null, String(key));
+  }
+});
+
+test("the bodies asked on open are Calibration by threshold and the By threshold facet, by any key of theirs", () => {
+  assert.deepEqual([...ON_OPEN_REPORTS], ["check_threshold_calibration", "check_compare_threshold"]);
+  assert.equal(isOnOpenKey("check_threshold_calibration:"), true);
+  assert.equal(isOnOpenKey(facetKey("check_compare_threshold", /** @type {any} */ (graphKey("check_compare", ["year"])))), true);
+  for (const key of ["check_compare:", "check_compare:year", "check_qq", "check_exceedance:25000", "validation", "nonsense", null]) {
+    assert.equal(isOnOpenKey(key), false, String(key));
   }
 });

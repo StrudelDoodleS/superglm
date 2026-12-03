@@ -1,0 +1,166 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { CHECK_REPORTS, facetKey, graphKey } from "../../src/superglm/editor/app/api/contracts.js";
+import { withCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
+import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choice.js";
+import { drawnKey } from "../../src/superglm/editor/app/state/selectors.js";
+import { createInitialEditorState, patchView } from "../../src/superglm/editor/app/state/store.js";
+import {
+  NOT_READ_FACE, checkFace, clockText, compareSwitch, onOpenStatus, renderCheckHeading, sceneKindOf,
+} from "../../src/superglm/editor/app/views/assess_check.js";
+import { overviewGroups, overviewMarkup } from "../../src/superglm/editor/app/views/assess_overview.js";
+import { hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
+import {
+  READS_THE_EDIT, checkNotesMarkup, meanControls, meanControlsMarkup,
+} from "../../src/superglm/editor/app/views/mean_view.js";
+import { INITIAL_COMPARE_VIEW, moveCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
+import { compareBody } from "./mean_payloads.js";
+import { neutralCopy } from "./neutral_copy.js";
+import { calibrationBody, thresholdCompareBody, thresholdPayload } from "./threshold_payloads.js";
+
+const CARD = graphKey("check_threshold_calibration", []);
+const PAIR = graphKey("check_compare", []);
+const KIND = "check_threshold_calibration";
+const evidence = (status, payload = null, error = null) => ({ status, revision: 0, inForce: null, sequence: 1, payload, error, retry: null });
+const THRESHOLD_VIEW = moveCompareView(INITIAL_COMPARE_VIEW, { type: "threshold" });
+
+test("Calibration by threshold's face: not read until opened, then the thresholds above the luck line and its total", () => {
+  for (const status of ["idle", "updating", "stale"]) assert.deepEqual(checkFace(KIND, null, status), { ...NOT_READ_FACE, flagged: false }, status);
+  assert.equal(NOT_READ_FACE.value, "Not read yet · open it to compute");
+  assert.equal(checkFace(KIND, null, "error").note, "Check unavailable.");
+  const wrong = calibrationBody("wrong");
+  const face = checkFace(KIND, thresholdPayload(KIND, wrong), "current");
+  assert.equal(face.value, `${wrong.outside} of 200 thresholds above the luck line`);
+  assert.equal(face.note, "MCB 12.00 against luck 4.95 · p 0.025");
+  assert.equal(face.flagged, true);
+  // The flag is the card's own `outside`: none above, no dot, whatever the total says.
+  const calm = calibrationBody("amounts");
+  calm.outside = 0;
+  calm.flagged = false;
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, calm), "current").flagged, false);
+  // A model that cannot have it says why.
+  const unavailable = { ...thresholdPayload(KIND, calm), models: { edited: {
+    available: false, reason: "This model's family gives no distribution function under weights other than 1, so it has no calibration by threshold.",
+    flagged: false, outside: 0, cells: 0 }, original: null } };
+  assert.match(checkFace(KIND, unavailable, "current").note, /no calibration by threshold\.$/);
+});
+
+test("the overview card says it is read on open, keeps its numbers under Earlier result after an edit, and asks nothing", () => {
+  const groups = (held) => overviewGroups({ [CARD]: held }, {
+    offered: CHECK_REPORTS, compare: false,
+    groups: [{ key: "calibration", name: "Calibration", entries: [{ id: CARD, label: "Calibration by threshold", hint: "", icon: "", kind: KIND, inputs: [] }] }],
+  });
+  const [unread] = groups(evidence("idle")).flatMap((group) => group.cards);
+  assert.equal(unread.value, NOT_READ_FACE.value);
+  assert.match(overviewMarkup(groups(evidence("idle"))), new RegExp(`data-card="${CARD}" data-asked="on-open"`));
+  const payload = thresholdPayload(KIND, calibrationBody("wrong"));
+  const [stale] = groups(evidence("stale", payload)).flatMap((group) => group.cards);
+  assert.equal(stale.marker, "Earlier result");
+  assert.equal(stale.markerShown, true);
+  assert.match(stale.value, /thresholds above the luck line$/);
+  assert.equal(stale.flagged, true);
+  // A check asked by the page says "may be out of date" to a screen reader only, as before.
+  assert.doesNotMatch(overviewMarkup(overviewGroups({}, { offered: CHECK_REPORTS, compare: false })), /data-asked/);
+});
+
+test("the open view's line: the moving bar and what it reads, from the second time how long it took, then Update after an edit", () => {
+  const reading = onOpenStatus(KIND, evidence("updating"), undefined);
+  assert.equal(reading.text, "Reading every row at 200 thresholds, with 39 redraws behind the luck line. On a large split this takes several seconds.");
+  assert.deepEqual([reading.busy, reading.update, reading.retry], [true, false, false]);
+  assert.match(onOpenStatus(KIND, evidence("updating"), 9400).text, / Last time: 0:09\.$/);
+  assert.equal(clockText(75_000), "1:15");
+  const counts = thresholdPayload("check_compare_threshold", thresholdCompareBody("counts"));
+  assert.equal(onOpenStatus("check_compare_threshold", evidence("updating", counts), undefined).text,
+    "Reading every row at each count for the edit and the fit. On a large split this takes several seconds.");
+  const stale = onOpenStatus(KIND, evidence("stale", thresholdPayload(KIND, calibrationBody())), 1000);
+  assert.deepEqual(stale, { text: "From before your last edit.", busy: false, update: true, retry: false });
+  assert.deepEqual(onOpenStatus(KIND, evidence("error", null, "The lane failed."), undefined),
+    { text: "The lane failed.", busy: false, update: false, retry: true });
+  assert.equal(onOpenStatus(KIND, evidence("idle"), undefined).update, true);
+  assert.deepEqual(onOpenStatus(KIND, evidence("current", thresholdPayload(KIND, calibrationBody())), 1000),
+    { text: "", busy: false, update: false, retry: false });
+});
+
+test("Edit against fit's Mode gains By threshold, or one line saying why the model cannot have it", () => {
+  const payload = (mode) => ({ report: "check_compare", available: true, reason: null, compares_edit: true, split: null,
+    models: { edited: { ...compareBody("edited"), threshold_mode: mode }, original: null } });
+  const context = { view: INITIAL_COMPARE_VIEW, suggestions: [], columns: [], editable: true };
+  const offered = meanControls("check_compare", [], { ...context, payload: payload({ available: true, reason: null }) });
+  assert.equal(offered.threshold, true);
+  assert.match(meanControlsMarkup(offered), /data-mode="threshold" aria-pressed="false">By threshold</);
+  const why = "This model's family gives no distribution function under weights other than 1, so it has no calibration by threshold.";
+  const refused = meanControls("check_compare", [], { ...context, payload: payload({ available: false, reason: why }) });
+  const markup = meanControlsMarkup(refused);
+  assert.doesNotMatch(markup, /data-mode="threshold"/);
+  assert.match(markup, /<span class="check-mode-note">This model&#39;s|<span class="check-mode-note">This model's/);
+  // Until the body is in, By threshold stays offered while it is the mode in view.
+  assert.equal(meanControls("check_compare", [], { ...context, view: THRESHOLD_VIEW, payload: null }).threshold, true);
+  assert.equal(meanControls("check_compare", [], { ...context, payload: null }).threshold, false);
+  // In a second window the Mode, By threshold among it, still works; the split is locked.
+  const second = meanControlsMarkup(meanControls("check_compare", [], { ...context, editable: false, payload: payload({ available: true, reason: null }) }));
+  assert.match(second, /<button class="check-mode-button" type="button" data-mode="threshold" aria-pressed="false">/);
+  assert.match(second, /data-split aria-label="Split the gap by" disabled/);
+});
+
+test("under the By threshold chart: the CRPS line, each curve's area, the split's table, and never a library note", () => {
+  const body = thresholdCompareBody("amounts", { split: true });
+  body.notes = ["The laws agree on these rows."];
+  const markup = checkNotesMarkup("check_compare_threshold", thresholdPayload("check_compare_threshold", body), THRESHOLD_VIEW);
+  assert.match(markup, /CRPS per row<\/span><span class="check-score">these data prefer the fit by 0\.00120 ± 0\.00040 · t 3\.0</);
+  assert.match(markup, /Each curve's area is its CRPS: edit 812, fit 811\./);
+  assert.match(markup, /aria-label="Split the gap by year"/);
+  assert.equal((markup.match(/<tr><th scope="row">/g) ?? []).length, 3);
+  assert.match(markup, /The laws agree on these rows\./);
+  assert.deepEqual(neutralCopy(markup), []);
+});
+
+test("under Calibration by threshold: MCB against its luck line, DSC, UNC and CRPS, and with an edit that it reads the edit alone", () => {
+  const payload = thresholdPayload(KIND, calibrationBody("wrong"));
+  const markup = checkNotesMarkup(KIND, payload, INITIAL_COMPARE_VIEW);
+  for (const [name, value] of [["MCB", "12.0"], ["Luck line", "4.95"], ["p", "0.025"], ["DSC", "40.2"], ["UNC", "840"], ["CRPS per row", "812"]]) {
+    assert.match(markup, new RegExp(`<dt>${name}</dt><dd>${value.replace(".", "\\.")}</dd>`), name);
+  }
+  assert.match(markup, /CRPS = MCB − DSC \+ UNC · luck line from 39 redraws/);
+  assert.ok(markup.includes(READS_THE_EDIT));
+  assert.ok(!checkNotesMarkup(KIND, { ...payload, compares_edit: false }, INITIAL_COMPARE_VIEW).includes(READS_THE_EDIT));
+  const counts = checkNotesMarkup(KIND, thresholdPayload(KIND, calibrationBody("counts")), INITIAL_COMPARE_VIEW);
+  assert.match(counts, /Counts above 6 are left out/);
+});
+
+test("neither threshold view reads Compare with the fit, and an unread card keeps no other check waiting for it", () => {
+  const snapshot = { in_force_is_original: false, terms: {} };
+  const control = compareSwitch({ [CARD]: evidence("idle") }, [CARD], true, snapshot);
+  assert.equal(control.state, "hidden");
+  // Beside a check that draws the fit, the unread card does not hold the switch at "waiting".
+  const qq = { status: "current", payload: { report: "check_qq", available: true, compares_edit: true,
+    models: { edited: { available: true }, original: { available: true } } } };
+  assert.equal(compareSwitch({ [CARD]: evidence("idle"), check_qq: qq }, [CARD, "check_qq"], true, snapshot).state, "ready");
+});
+
+test("the large view draws Edit against fit's facet in By threshold mode, headed as Edit against fit, with its own guide kind", () => {
+  let state = createInitialEditorState({ model_revision: 0, terms: {}, checks: [...CHECK_REPORTS, "check_compare"] });
+  state = patchView(withGraphChoice(state, { type: "add", kind: "check_compare", inputs: ["year"] }), { activeView: graphKey("check_compare", ["year"]) });
+  const view = state.view.activeView;
+  assert.equal(drawnKey(state, view), view);
+  const threshold = withCompareView(state, { type: "threshold" });
+  const facet = facetKey("check_compare_threshold", view);
+  assert.equal(drawnKey(threshold, view), facet);
+  assert.equal(sceneKindOf(facet), "check_compare_threshold");
+  assert.equal(drawnKey(withCompareView(threshold, { type: "mean" }), view), view);
+  // Any other graph draws its own key whatever the mode.
+  assert.equal(drawnKey(threshold, CARD), CARD);
+  assert.equal(hasGuide("check_compare"), true);
+  // Headed as its parent, with the parent's Help.
+  const node = () => ({ textContent: "", dataset: {}, hidden: false, innerHTML: "", setAttribute() {}, });
+  const nodes = { title: node(), help: node(), split: node(), legend: node(), frame: node(), band: node() };
+  renderCheckHeading(nodes, facet, thresholdPayload("check_compare_threshold", thresholdCompareBody("amounts")), false);
+  assert.equal(nodes.title.textContent, "Edit against fit · by year");
+  assert.equal(nodes.help.dataset.helpCheck, "check_compare");
+  assert.equal(nodes.legend.hidden, false);
+  assert.match(nodes.band.innerHTML, /95% band/);
+  renderCheckHeading(nodes, CARD, thresholdPayload(KIND, calibrationBody()), false);
+  assert.match(nodes.band.innerHTML, /check-swatch-luck" aria-hidden="true"><\/span>Luck line/);
+});
