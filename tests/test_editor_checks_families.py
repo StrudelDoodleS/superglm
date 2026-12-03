@@ -174,6 +174,10 @@ def test_a_replicate_past_float64s_range_keeps_the_known_level():
     bodies = {report: check_body(report, lss, held, inputs=["x"]) for report in CHECK_REPORTS}
     json.dumps(bodies, allow_nan=False)
     assert bodies.pop("check_ae")["reason"] == checks._NO_FINITE_MEAN
+    assert bodies.pop("check_mean")["reason"] == (
+        "The predicted distribution has no finite Mean on 20 rows of Validation, so it has no "
+        "mean reliability."
+    )
     for report, body in bodies.items():
         assert (body["level_source"], body["n_draws"], body["level_note"]) == (
             "known",

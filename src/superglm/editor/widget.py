@@ -11,6 +11,7 @@ import hashlib
 import html
 import io
 import logging
+import math
 import os
 import secrets
 import threading
@@ -28,7 +29,7 @@ from superglm.editor import persistence, rating_preview, staging
 from superglm.editor.apply import materialize_edit_request, model_for_split_scoring
 from superglm.editor.checks import (
     CHECK_REPORTS,
-    INPUT_CHECKS,
+    GRAPH_ARGUMENTS,
     NullReplicates,
     SimulationCancelled,
     check_body,
@@ -78,6 +79,7 @@ from superglm.editor.lss.availability import (
 )
 from superglm.editor.lss.panel import NOT_SUPERLSS, distribution_panel_payload
 from superglm.editor.lss.risk import risk_payload, risk_row
+from superglm.editor.mean_checks import MEAN_REPORTS, response_kind, split_columns
 from superglm.editor.metrics import metric_comparison_payload, metrics_payload
 from superglm.editor.native_dialogs import open_directory_path
 from superglm.editor.notebook import NotebookTransport, notebook_view_class
@@ -370,6 +372,8 @@ class EditorWidget:
             if is_lss(self.session.model):
                 state["unavailable"] = session_availability(self.session)
                 state["spread_parameters"] = spread_parameters(self.session.model)
+                state["response_kind"] = response_kind(self.session.model.lss.family)
+                state["split_columns"] = split_columns(default_metrics_dataset(self.session))
             state["checks"] = offered_checks(self.session.model)
             state["check_inputs"] = check_input_kinds(self.session.model, self.session.terms)
             self._state_generation += 1
@@ -809,15 +813,15 @@ class EditorWidget:
         request_sequence: int | None = None,
         in_force: str | None = None,
     ) -> dict[str, Any]:
-        """The ``/report`` payload of ``report``. ``inputs`` are the inputs a check of
-        ``INPUT_CHECKS`` reads, as many as it takes; any other report takes none."""
+        """The ``/report`` payload of ``report``. ``inputs`` are the arguments a check of
+        ``GRAPH_ARGUMENTS`` reads, as many as it takes; any other report takes none."""
         graph_inputs = _graph_inputs(report, inputs)
         with self._lock:
             revision = self.session.model_revision
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
-        if report in CHECK_REPORTS or report in INPUT_CHECKS:
+        if report in CHECK_REPORTS or report in GRAPH_ARGUMENTS:
             return self._check_report(
                 report,
                 graph_inputs=graph_inputs,
@@ -912,10 +916,10 @@ class EditorWidget:
         request_sequence: int | None,
         in_force: str | None,
     ) -> dict[str, Any]:
-        """``report``, one of ``CHECK_REPORTS`` or ``INPUT_CHECKS`` with the ``graph_inputs`` it
-        reads, for the model in force and, after an edit, the fitted model, on the default
-        split."""
-        named = graph_inputs if report in INPUT_CHECKS else None
+        """``report``, one of ``CHECK_REPORTS`` or ``GRAPH_ARGUMENTS`` with the ``graph_inputs``
+        it reads, for the model in force and, after an edit, the fitted model, on the default
+        split. Edit against fit is one body, the edit against the fitted model."""
+        named = graph_inputs if report in GRAPH_ARGUMENTS else None
         with self._lock:
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
@@ -955,9 +959,12 @@ class EditorWidget:
             return _superseded_payload(revision, request_sequence, source.token)
 
         def compute_bodies() -> dict[str, Any]:
-            replicates = self._check_replicates_for(
-                asked.model, asked.fit, reference_fit, dataset, inputs
-            )
+            # The mean cards draw their own replicates, from the fit the edit was made on.
+            replicates = None
+            if report not in MEAN_REPORTS:
+                replicates = self._check_replicates_for(
+                    asked.model, asked.fit, reference_fit, dataset, inputs
+                )
             bodies = {
                 "edited": check_body(
                     report,
@@ -966,10 +973,12 @@ class EditorWidget:
                     inputs=inputs,
                     graph_inputs=graph_inputs,
                     replicates=replicates,
+                    posterior=asked.fit,
+                    against=reference_fit if compares_edit else None,
                 ),
                 "original": None,
             }
-            if compares_edit:
+            if compares_edit and report != "check_compare":
                 bodies["original"] = self._fitted_check(
                     report, graph_inputs, reference, reference_fit, dataset, inputs
                 )
@@ -981,9 +990,10 @@ class EditorWidget:
         fitted = repr(_check_signature(reference_fit)).encode()
         fitted = hashlib.blake2b(fitted, digest_size=16).hexdigest()
         fitted = f"{_fit_serial(reference_fit)}-{fitted}"
-        # The inputs join the key: two graphs of one check read other inputs.
+        # The arguments join the key: two graphs of one check read other inputs or thresholds.
+        arguments = _argument_key(report, graph_inputs)
         key = EvidenceKey(
-            source.token, "check", f"{report}:{list(graph_inputs)!r}:{dataset.name}:{fitted}"
+            source.token, "check", f"{report}:{list(arguments)!r}:{dataset.name}:{fitted}"
         )
         # Admitted only while its model is in force: a request that fell behind an edit on its
         # way here would otherwise take the lane's one waiting place from the newer request.
@@ -1064,14 +1074,17 @@ class EditorWidget:
         alike, and kept while that fit, the split and the inputs stand. Run only inside a check
         job."""
         fitted = _check_signature(reference_fit)
-        held = self._original_checks.get((report, graph_inputs, dataset.name))
+        arguments = _argument_key(report, graph_inputs)
+        held = self._original_checks.get((report, arguments, dataset.name))
         if held is not None:
             key, held_fit, held_dataset, body = held
             if key == (fitted, inputs) and held_fit is reference_fit and held_dataset is dataset:
                 return body
-        replicates = self._check_replicates_for(
-            reference, reference_fit, reference_fit, dataset, inputs
-        )
+        replicates = None
+        if report not in MEAN_REPORTS:
+            replicates = self._check_replicates_for(
+                reference, reference_fit, reference_fit, dataset, inputs
+            )
         body = check_body(
             report,
             reference,
@@ -1091,7 +1104,7 @@ class EditorWidget:
                 for key, entry in self._original_checks.items()
                 if entry[1] is reference_fit
             }
-            self._original_checks[(report, graph_inputs, dataset.name)] = (
+            self._original_checks[(report, arguments, dataset.name)] = (
                 (fitted, inputs),
                 reference_fit,
                 dataset,
@@ -1813,14 +1826,39 @@ def _superseded_payload(
 
 
 def _graph_inputs(report: str, inputs: Sequence[str] | None) -> tuple[str, ...]:
-    """The inputs a ``/report`` request names for ``report``: as many as a check of
-    ``INPUT_CHECKS`` reads, and none for any other report."""
+    """The arguments a ``/report`` request names for ``report``: as many as a check of
+    ``GRAPH_ARGUMENTS`` reads, and none for any other report. A threshold is text a finite
+    number reads from."""
     given = () if inputs is None else tuple(inputs)
-    takes = INPUT_CHECKS.get(report, 0)
-    if len(given) != takes:
-        reads = f"reads {takes} inputs" if takes else "reads no inputs"
+    kind, least, most = GRAPH_ARGUMENTS.get(report, ("", 0, 0))
+    if not least <= len(given) <= most:
+        takes = f"{least}" if least == most else f"{least} or {most}"
+        reads = f"reads {takes} inputs" if most else "reads no inputs"
         raise EditorValueError(f"The {report} report {reads}; the request named {list(given)!r}.")
+    if kind == "threshold":
+        _threshold(given[0])
     return given
+
+
+def _threshold(text: str) -> float:
+    """The finite number a threshold's text reads as; any other text is refused in words."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if not math.isfinite(value):
+        raise EditorValueError(
+            f"The threshold must be a finite number; the request named {text!r}. Type a number."
+        )
+    return value
+
+
+def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]:
+    """``graph_inputs`` as a key reads them: a threshold by its number's shortest text, so two
+    texts of one number name one graph; any other argument as given."""
+    if GRAPH_ARGUMENTS.get(report, ("",))[0] != "threshold":
+        return graph_inputs
+    return (repr(_threshold(graph_inputs[0]) + 0.0),)
 
 
 def _check_signature(fit) -> tuple[Any, ...]:

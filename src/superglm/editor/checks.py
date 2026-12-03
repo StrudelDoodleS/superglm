@@ -18,6 +18,10 @@ the overview shows by default:
   and Wood 2020), each against its exact null law
   (:func:`superglm.stats.normal_moment_bands`).
 
+``check_mean``, Mean reliability, is also shown by default, and Exceedance reliability
+(``check_exceedance``) and Edit against fit (``check_compare``) are added by a user; their
+bodies are :mod:`superglm.editor.mean_checks`'s.
+
 Two more read inputs a user picks (``INPUT_CHECKS``):
 
 * ``check_residual_map``: the mean residual over a grid of two inputs, each
@@ -139,9 +143,31 @@ from superglm.stats.bands import (
 )
 
 #: The checks the overview shows by default, cheapest first.
-CHECK_REPORTS = ("check_pit", "check_ae", "check_residuals", "check_calibration", "check_qq")
+CHECK_REPORTS = (
+    "check_pit",
+    "check_ae",
+    "check_mean",
+    "check_residuals",
+    "check_calibration",
+    "check_qq",
+)
 #: The checks a user adds, each with the number of the model's inputs it reads.
 INPUT_CHECKS: Mapping[str, int] = MappingProxyType({"check_residual_map": 2, "check_worm": 1})
+#: The checks a user adds, each with what its arguments are and how many it takes: the model's
+#: inputs, a threshold's text, or a column of the split's rows.
+GRAPH_ARGUMENTS: Mapping[str, tuple[str, int, int]] = MappingProxyType(
+    {
+        "check_residual_map": ("columns", 2, 2),
+        "check_worm": ("columns", 1, 1),
+        "check_exceedance": ("threshold", 1, 1),
+        "check_compare": ("split", 0, 1),
+    }
+)
+#: The checks :mod:`superglm.editor.mean_checks` answers, which draw their own replicates.
+_MEAN_REPORTS = frozenset({"check_mean", "check_exceedance", "check_compare"})
+#: The default checks whose held-out level the split's one simulation gives
+#: (:func:`null_replicates`).
+SIMULATED_REPORTS = tuple(report for report in CHECK_REPORTS if report not in _MEAN_REPORTS)
 #: Global level of each check: a calibrated model is flagged with chance at most this.
 CHECK_ALPHA = 0.05
 #: Seed of the randomised residuals, any simulated variance and the replicates, for every model.
@@ -221,6 +247,9 @@ _LABELS = {
     "check_residuals": "residuals by input",
     "check_residual_map": "residual map",
     "check_worm": "worm plot",
+    "check_mean": "mean reliability",
+    "check_exceedance": "exceedance reliability",
+    "check_compare": "comparison of the edit with the fit",
 }
 _NOT_LSS = "This check is available for SuperLSS models."
 _DROPPED_INPUT = (
@@ -296,6 +325,13 @@ def _lss(model: Any) -> SuperLSS | None:
 
 def _unsupported(report: str, family: Any) -> str | None:
     """Why ``family`` cannot give ``report``; ``None`` when it can."""
+    if report == "check_compare":
+        # Offered for every SuperLSS; its body says why a family without a Mean has no gap.
+        return None
+    if report in ("check_mean", "check_exceedance"):
+        if response_spec(family).shape or not isinstance(family, DefaultPredictionFamily):
+            return f"This model's family names no predicted Mean, so it has no {_LABELS[report]}."
+        return None
     if report == "check_ae":
         if response_spec(family).shape or not isinstance(family, DefaultPredictionFamily):
             return _NO_MEAN
@@ -311,11 +347,11 @@ def _unsupported(report: str, family: Any) -> str | None:
 
 def offered_checks(model: Any) -> list[str]:
     """The checks ``model``'s family supports: ``CHECK_REPORTS`` in order, then the checks a
-    user adds (``INPUT_CHECKS``); none for a SuperGLM."""
+    user adds (``GRAPH_ARGUMENTS``); none for a SuperGLM."""
     lss = _lss(model)
     if lss is None:
         return []
-    reports = (*CHECK_REPORTS, *INPUT_CHECKS)
+    reports = (*CHECK_REPORTS, *GRAPH_ARGUMENTS)
     return [report for report in reports if _unsupported(report, lss.family) is None]
 
 
@@ -1272,11 +1308,19 @@ def _body(
     graph_inputs: Sequence[str],
     replicates: NullReplicates | None,
     fitted: Any,
+    drawn: tuple[Any, Any] = (None, None),
 ):
     lss = _lss(model)
     if lss is None:
         raise CheckUnavailable(_NOT_LSS)
     fitted = lss._require_fitted() if fitted is None else fitted
+    if report in _MEAN_REPORTS:
+        from superglm.editor.mean_checks import report_body  # it imports this module
+
+        posterior, against = drawn
+        return report_body(
+            report, model, dataset, graph_inputs, scored=fitted, fit=posterior, against=against
+        )
     reason = (
         _unsupported(report, fitted.family)
         or lss_rows_reason(lss, dataset, fitted)
@@ -1323,12 +1367,20 @@ def check_body(
     graph_inputs: Sequence[str] = (),
     replicates: NullReplicates | None = None,
     fitted: Any = None,
+    posterior: Any = None,
+    against: Any = None,
 ) -> dict[str, Any]:
     """One model's body of ``report`` on ``dataset``; ``inputs`` are the model's inputs that
     read one column (:func:`check_inputs`), which actual over expected and residuals by input
-    group by. ``graph_inputs`` are the inputs a check of ``INPUT_CHECKS`` reads, as many as it
-    takes: the residual map's two axes, or the worm plot's one. One given twice, or one
-    ``inputs`` lacks, gives the unavailable body with its sentence.
+    group by. ``graph_inputs`` are the arguments a check of ``GRAPH_ARGUMENTS`` reads, as many
+    as it takes: the residual map's two axes, the worm plot's one, Exceedance reliability's
+    threshold as text, or the column Edit against fit splits its gap by (or none). An input
+    given twice, or one ``inputs`` lacks, gives the unavailable body with its sentence.
+
+    The mean cards (:mod:`superglm.editor.mean_checks`) draw their own replicates, so they read
+    no ``replicates``. ``posterior`` is the fitted model whose posterior their held-out band
+    draws (``fitted`` when omitted): the fit a hand edit was made on. ``against`` is the fitted
+    model Edit against fit compares ``model`` with; without one there is no edit to compare.
 
     On the rows the model was fitted on (the split named ``"train"``) the band
     has its known-parameter level. On any other split the level is read from ``replicates``,
@@ -1342,15 +1394,24 @@ def check_body(
     when omitted), is the fit scored, as :func:`null_replicates` simulates it: a refit in place
     replaces ``model``'s, so a body read against a captured fit's levels reads that fit too.
     """
-    reports = (*CHECK_REPORTS, *INPUT_CHECKS)
+    reports = (*CHECK_REPORTS, *GRAPH_ARGUMENTS)
     if report not in reports:
         raise ValueError(f"report must be one of {reports}; got {report!r}")
-    if len(graph_inputs) != INPUT_CHECKS.get(report, 0):
-        raise ValueError(
-            f"{report} reads {INPUT_CHECKS.get(report, 0)} inputs; got {list(graph_inputs)!r}"
-        )
+    _, least, most = GRAPH_ARGUMENTS.get(report, ("", 0, 0))
+    if not least <= len(graph_inputs) <= most:
+        takes = least if least == most else f"{least} or {most}"
+        raise ValueError(f"{report} reads {takes} inputs; got {list(graph_inputs)!r}")
     try:
-        return _body(report, model, dataset, inputs, graph_inputs, replicates, fitted)
+        return _body(
+            report,
+            model,
+            dataset,
+            inputs,
+            graph_inputs,
+            replicates,
+            fitted,
+            (posterior, against),
+        )
     except CheckUnavailable as unavailable:
         return _unavailable(unavailable.reason)
 
@@ -1392,7 +1453,7 @@ def _unless_cancelled(
 class NullReplicates:
     """One split's simulated null: each check's level, read from ``n_draws`` replicates.
 
-    ``levels`` maps each of ``CHECK_REPORTS`` to the level its band is drawn at, Barnard's rule
+    ``levels`` maps each of ``SIMULATED_REPORTS`` to the level its band is drawn at, Barnard's rule
     at ``CHECK_ALPHA`` over its replicate statistics: Q-Q's local level, the PIT and quantile
     per-cell cuts, and actual over expected's ``z``. Each is one float, exactly the statistic of
     the replicate at that rank. A check maps to ``None`` when it has no level: it is
@@ -1431,7 +1492,7 @@ class NullReplicates:
             given = getattr(self, name)
             floats = {
                 report: None if (level := given.get(report)) is None else float(level)
-                for report in CHECK_REPORTS
+                for report in SIMULATED_REPORTS
             }
             object.__setattr__(self, name, MappingProxyType(floats))
         if self.transforms is not None:
@@ -1964,8 +2025,8 @@ def check_report_payload(
 
     ``split`` is ``None`` for a session with no rows to read, whose bodies are unavailable; its
     ``rows_id`` names the rows (``EvaluationDataset.rows_id``), which the page's zoom is kept on.
-    A check of ``INPUT_CHECKS`` names the ``inputs`` it read, so the page files the reply under
-    its graph.
+    A check of ``GRAPH_ARGUMENTS`` names the ``inputs`` it read, so the page files the reply
+    under its graph.
     """
     split = (
         None
@@ -1995,6 +2056,7 @@ __all__ = [
     "CHECK_DRAWS",
     "CHECK_REPORTS",
     "CHECK_SEED",
+    "GRAPH_ARGUMENTS",
     "INPUT_CHECKS",
     "MAP_BINS",
     "MAP_MAX_CELLS",
@@ -2002,6 +2064,7 @@ __all__ = [
     "QQ_DISPLAY_POINTS",
     "QUANTILE_GRID",
     "RESIDUAL_BINS",
+    "SIMULATED_REPORTS",
     "WORM_DISPLAY_POINTS",
     "WORM_GROUPS",
     "WORM_MAX_PANELS",

@@ -868,12 +868,16 @@ def posterior_parameters(
     offsets: Mapping[str, NDArray] | None = None,
     chunk_rows: int | None = None,
     name_levels: bool = True,
+    shift: NDArray[np.float64] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64]], None, None]:
     """Yield ``(row_slice, theta)`` blocks of shape ``(draws, rows, parameters)``.
 
     ``name_levels`` gives the prediction warning for ``sz`` levels predicted
     at the population curve; a caller that already predicted the frame
-    through ``predict_parameters`` passes ``False``.
+    through ``predict_parameters`` passes ``False``. ``shift``, one value per
+    row and parameter, is added to every draw's predictors on the link scale
+    before the inverse link: a hand edit's change in predictor, which moves
+    each draw as it moved the fit.
 
     Each predictor's local prediction design multiplies the draw matrix on the
     link scale, the predictor offset is added there, and the fitted inverse link
@@ -886,7 +890,13 @@ def posterior_parameters(
     parameter: that cell is NaN.
     """
     for rows, block, outside in _posterior_blocks(
-        fitted, X, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=name_levels
+        fitted,
+        X,
+        draws,
+        offsets=offsets,
+        chunk_rows=chunk_rows,
+        name_levels=name_levels,
+        shift=shift,
     ):
         block[outside] = np.nan
         yield rows, block
@@ -900,6 +910,7 @@ def _posterior_blocks(
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int | None,
     name_levels: bool,
+    shift: NDArray[np.float64] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
     """``posterior_parameters``' blocks, a stand-in where a draw has no value, and where that is.
 
@@ -928,12 +939,18 @@ def _posterior_blocks(
         fitted._predict_eta_resolved(fitted.prediction_coefficients, frame, resolved_offsets)
     coefficients = draws.coefficients
     parameters = fitted.family.parameters
+    if shift is not None:
+        shift = np.asarray(shift, dtype=np.float64)
+        if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
+            raise ValueError("shift must be finite, one value per row and parameter")
 
     def pushforward(rows: slice, local: dict[str, NDArray]) -> list[tuple[NDArray, NDArray]]:
         pieces = []
         for index, state in enumerate(layout.predictors):
             eta = coefficients[:, state.coefficient_slice] @ local[state.name].T
             eta += resolved_offsets[state.name][rows][None, :]
+            if shift is not None:
+                eta += shift[rows, index][None, :]
             values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
             if not np.all(parameters[index].support.contains(values)):
                 raise ValueError(f"Posterior draws put {state.name} outside its supported range")

@@ -1,0 +1,809 @@
+"""The editor's mean cards (Mean reliability, Exceedance reliability, Edit against fit), the
+Validation table's paired SE and the share of an edit a refit undid, against the library and
+independent references."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+import re
+import warnings
+from pathlib import Path
+
+import mpmath as mp
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+from scipy.optimize import isotonic_regression
+
+import superglm as sg
+from superglm import (
+    Categorical,
+    GammaLS,
+    GaussianLS,
+    LogNormalLS,
+    NegativeBinomialLS,
+    Spline,
+    SuperGLM,
+    SuperLSS,
+    TweedieLSS,
+    cat,
+    s,
+)
+from superglm.distributional.checks.calibration import reliability_curve
+from superglm.editor import EditorSession, checks, mean_checks
+from superglm.editor.apply import model_for_split_scoring
+from superglm.editor.checks import GRAPH_ARGUMENTS, check_body, offered_checks
+from superglm.editor.errors import EditorValueError
+from superglm.editor.evaluation import EvaluationDataset
+from superglm.editor.lss.validation import lss_dataset_metrics
+from superglm.editor.mean_checks import (
+    COMPARE_QUANTILES,
+    compare_body,
+    exceedance_body,
+    exceedance_probability,
+    mean_body,
+)
+from superglm.evaluation import Forecast
+from tests.test_editor_checks import (
+    GROUPS,
+    Case,
+    _ask,
+    _average,
+    _calm_case,
+    _close_widgets,
+    _session,
+    _validation,
+    _with_covariance,
+)
+
+#: The PR C payloads of the checks this PR leaves alone, as master gave them.
+PR_C_FIXTURE = Path(__file__).parent / "fixtures" / "editor_pr_c_check_payloads.json"
+#: The words the editor never shows (``tests/editor_frontend/neutral_copy.js``), with the
+#: insurance words of the owner's list.
+BANNED = (
+    "claim", "exposure", "premium", "policy", "frequency", "severity", "loss", "losses",
+    "pricing", "priced", "price", "charged", "book", "burning cost", "underpriced",
+    "insurance", "actuarial",
+)  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def calm() -> Case:
+    return _calm_case()
+
+
+def _halved(session: EditorSession) -> None:
+    """The edit every card sees: the Mean's curve in ``x`` scaled by half about its mean."""
+    curve = session.terms["mean:x"].edited_log_effect
+    session.set_values("mean:x", np.arange(curve.size), curve.mean() + 0.5 * (curve - curve.mean()))
+
+
+@pytest.fixture(scope="module")
+def halved(calm):
+    session = _session(calm)
+    _halved(session)
+    yield model_for_split_scoring(session.model, session.terms)
+    _close_widgets(session)
+
+
+def _lss(model):
+    return getattr(model, "lss", model)
+
+
+def _with_columns(dataset: EvaluationDataset) -> EvaluationDataset:
+    """``dataset`` with columns the model does not read: a year, a number of many values, a code
+    of 40 values and a label with holes."""
+    rng = np.random.default_rng(11)
+    n = dataset.n_obs
+    holes = np.where(rng.uniform(size=n) < 0.2, None, rng.choice(["u", "v"], n)).astype(object)
+    X = dataset.X.assign(
+        year=rng.choice([2019, 2020, 2021, 2022], n),
+        z=rng.normal(size=n),
+        code=[f"c{i % 40}" for i in range(n)],
+        hole=holes,
+    )
+    return dataclasses.replace(dataset, X=X)
+
+
+def _strings(value, found: list[str]) -> list[str]:
+    if isinstance(value, str):
+        found.append(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _strings(key, found)
+            _strings(item, found)
+    elif isinstance(value, list):
+        for item in value:
+            _strings(item, found)
+    return found
+
+
+def _banned(text: str) -> list[str]:
+    def pattern(word: str) -> str:
+        stem = word.replace(" ", r"\s+")
+        return rf"\b(?:{stem}|{stem[:-1]}ies)\b" if word.endswith("y") else rf"\b{stem}(?:s|es)?\b"
+
+    return [word for word in BANNED if re.search(pattern(word), text, re.IGNORECASE)]
+
+
+# --------------------------------------------------------------------------- #
+# Mean reliability
+# --------------------------------------------------------------------------- #
+
+
+def test_mean_body_equals_library_on_fitted_rows(calm):
+    """On the rows the model was fitted on, Mean reliability is the library's chart at 99
+    redraws and the checks' seed, read at the model's own law, its notes left to the editor.
+    Mutation check: 199 redraws fail it."""
+    body = mean_body(calm.lss, None, calm.train)
+    library = sg.mean_reliability(
+        calm.lss, calm.train.X, calm.train.y, n_redraws=99, seed=42
+    ).to_json()
+    library["notes"] = []
+    assert body["reliability"] == library
+    assert (body["level_source"], body["n_draws"], body["level_note"]) == ("known", 0, None)
+    steps = len(library["blocks"]["recalibrated"])
+    assert (body["available"], body["cells"], body["outside"]) == (True, steps, library["outside"])
+    assert body["flagged"] is (library["outside"] > 0)
+    assert len(body["strip"]["edges"]) == 41 and body["strip"]["log"] is True
+    assert sum(body["strip"]["weight"]) == pytest.approx(calm.train.n_obs, rel=1e-12)
+    assert body["response"]["kind"] == "amount" and body["notes"] == []
+    assert (body["score_label"], body["unit_label"]) == ("Gamma deviance", "per row")
+    json.dumps(body, allow_nan=False)
+
+
+def _known_truth_book(seed: int, n_fit: int = 400, n_held: int = 4000):
+    """A GammaLS whose log Mean is linear in ``x`` (in the spline's null space), fitted on
+    ``n_fit`` rows and read on ``n_held`` more from the same law."""
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n_fit + n_held)})
+    mean = np.exp(0.5 + X["x"].to_numpy())
+    y = rng.gamma(1.0 / 0.36, mean * 0.36)
+    family = GammaLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        lss = SuperLSS(family, family.mean(s("x", k=4)), family.scale()).fit(
+            X.iloc[:n_fit], y[:n_fit], lambdas={"mean:x#wiggle": 1.0}
+        )
+    held = _validation(X.iloc[n_fit:].reset_index(drop=True), y[n_fit:])
+    return lss, held
+
+
+@pytest.mark.slow
+def test_mean_band_flags_about_one_calibrated_book_in_twenty():
+    """200 correct GammaLS fits on 400 rows, each read on 4,000 held-out rows: the holdout
+    predictive band flags between 2% and 12% of them. Measured: 6.5% here, 9.2% over 1,000 other
+    books (7.8% at 199 replicates), above the nominal 5% (see the stage report). Mutation check:
+    the model law's band on the held-out rows ignores the fit's noise and flags 69%."""
+    flags = 0
+    for seed in range(200):
+        lss, held = _known_truth_book(20261203 + seed)
+        body = mean_body(lss, None, held)
+        assert body["level_source"] == "simulated"
+        flags += body["flagged"]
+    assert 0.02 <= flags / 200 <= 0.12
+
+
+def test_an_edit_that_scales_the_mean_scales_its_band(calm):
+    """Every level of the Mean's categorical term raised by log 1.1 multiplies every predicted
+    Mean by 1.1. A Gamma law at a fixed CV scales with its mean, and the edit's replicates are
+    the fit's draws shifted by the edit with the fit's random numbers, so the staircase keeps
+    its heights and its predictions and band scale by 1.1. Mutation check: the edit's
+    replicates drawn about the fit (no shift) keep the fit's band."""
+    session = _session(calm)
+    try:
+        values = session.terms["mean:g"].edited_log_effect
+        session.set_values("mean:g", np.arange(values.size), values + np.log(1.1))
+        edited = model_for_split_scoring(session.model, session.terms)
+        fit = _lss(session.model)._require_fitted()
+        ours = mean_body(edited, fit, calm.validation)
+        theirs = mean_body(calm.lss, None, calm.validation)
+    finally:
+        _close_widgets(session)
+    assert ours["level_source"] == theirs["level_source"] == "simulated"
+    mine, fitted = ours["reliability"]["blocks"], theirs["reliability"]["blocks"]
+    assert mine["recalibrated"] == fitted["recalibrated"]
+    for key in ("x_lo", "x_hi", "lower", "upper"):
+        np.testing.assert_allclose(mine[key], 1.1 * np.asarray(fitted[key]), rtol=1e-12, atol=0)
+
+
+def test_zero_weight_rows_leave_the_mean_body_unchanged(calm):
+    """Rows of weight zero, with outcomes and inputs no row of weight has, are not rows of the
+    card: the body equals the one on the split without them, band included."""
+    rows = calm.validation
+    X = pd.concat([rows.X, pd.DataFrame({"x": [5.0, -3.0], "g": ["a", "c"]})], ignore_index=True)
+    y = np.concatenate([rows.y, [1e9, 1e-9]])
+    weights = np.concatenate([np.ones(rows.n_obs), [0.0, 0.0]])
+    padded = _validation(X, y, weights)
+    assert mean_body(calm.lss, None, padded) == mean_body(calm.lss, None, rows)
+
+
+def test_staircase_over_the_cap_is_unavailable(calm, monkeypatch):
+    """A staircase of more steps than a view draws is a sentence, never a payload. Forced by
+    a cap of 3; the steps are SciPy's isotonic regression's blocks."""
+    monkeypatch.setattr(mean_checks, "MEAN_MAX_STEPS", 3)
+    predicted = Forecast.from_model(calm.lss, calm.train.X, calm.train.y).mean
+    order = np.argsort(predicted, kind="stable")
+    steps = len(isotonic_regression(calm.train.y[order]).blocks) - 1
+    body = mean_body(calm.lss, None, calm.train)
+    assert body == {
+        "available": False,
+        "reason": f"The staircase has {steps:,} steps, more than the 3 this view draws.",
+        "flagged": False,
+        "outside": 0,
+        "cells": 0,
+    }
+
+
+def test_a_score_undefined_on_the_rows_is_a_sentence_never_another_score():
+    """An amount of exactly zero has no Gamma deviance: the card says so, in the split's words,
+    and does not switch scores. A Lomax law admits zero, so its card reads Tweedie 1.5 there."""
+    from superglm.editor.mean_checks import _score_reason
+
+    zeros = Forecast.from_arrays(np.full(6, 2.0), np.r_[np.zeros(3), 1.0, 2.0, 3.0], score=2.0)
+    assert _score_reason(zeros.default_score, zeros, "Validation") == (
+        "Gamma deviance needs every value above zero; 3 rows in Validation are zero."
+    )
+    family = sg.LomaxLSS()
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"g": rng.choice(GROUPS, 400)})
+    y = rng.pareto(4.0, 400) * 3.0 + 0.01
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        lss = SuperLSS(family, family.scale(cat("g")), family.shape()).fit(X, y)
+    held = _validation(X.iloc[:50].reset_index(drop=True), np.r_[np.zeros(3), y[3:50]])
+    body = mean_body(lss, None, held)
+    assert body["available"] and body["score_label"] == "Tweedie deviance, power 1.5"
+
+
+# --------------------------------------------------------------------------- #
+# Exceedance reliability
+# --------------------------------------------------------------------------- #
+
+
+def test_exceedance_numbers_equal_reliability_curve():
+    """Rows under prior weights are each read once, the weight inside the row's law, as
+    ``reliability_curve`` reads a binary forecast: the Brier score's MCB, DSC and UNC and the
+    staircase equal it on SciPy's chances of the prior-weighted Gamma law. Mutation check:
+    weighting the rows by their prior weights fails it."""
+    rng = np.random.default_rng(7)
+    n = 800
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(GROUPS, n)})
+    w = rng.uniform(0.5, 3.0, n)
+    mean = np.exp(1.0 + 0.5 * X["x"].to_numpy())
+    y = rng.gamma(w / 0.36, mean * 0.36 / w)
+    family = GammaLS()
+    lss = SuperLSS(family, family.mean(s("x", k=5), cat("g")), family.scale()).fit(
+        X, y, sample_weight=w, lambdas={"mean:x#wiggle": 1.0}
+    )
+    rows = EvaluationDataset(name="train", label="Train", X=X, y=y, sample_weight=w)
+    body = exceedance_body(lss, None, rows, 3.5)
+    theta = lss.predict_parameters(X).to_numpy()
+    shape = w / theta[:, 1] ** 2
+    chance = stats.gamma.sf(3.5, shape, scale=theta[:, 0] / shape)
+    curve = reliability_curve(chance, (y >= 3.5).astype(float))
+    chart = body["reliability"]
+    for ours, theirs in (("mcb", "mcb"), ("dsc", "dsc"), ("unc", "unc"), ("mean_score", "brier")):
+        assert chart[ours] == pytest.approx(getattr(curve, theirs), rel=1e-12, abs=1e-15)
+    blocks = chart["blocks"]
+    by_row = np.repeat(blocks["recalibrated"], np.asarray(blocks["rows"], dtype=int))
+    np.testing.assert_allclose(by_row, np.repeat(curve.calibrated, curve.count), rtol=1e-12)
+    assert (body["threshold"], body["event_label"], body["score_label"]) == (
+        3.5,
+        "at least 3.5",
+        "Brier score",
+    )
+    assert body["unit_label"] == "per row"
+
+
+@pytest.mark.slow
+def test_exceedance_band_flags_about_one_calibrated_book_in_twenty():
+    """200 correct GammaLS fits on 400 rows, read on 4,000 held-out rows at the event "at least
+    4": the band for the whole staircase flags between 2% and 12% of them. Measured: 9.5% here,
+    8.1% over 1,000 other books (6.4% at 199 replicates), above the nominal 5% (see the stage
+    report). Mutation check: a pointwise band flags 58%."""
+    flags = 0
+    for seed in range(200):
+        lss, held = _known_truth_book(20261203 + seed)
+        body = exceedance_body(lss, None, held, 4.0)
+        assert body["level_source"] == "simulated"
+        flags += body["flagged"]
+    assert 0.02 <= flags / 200 <= 0.12
+
+
+def _nb_at_least(count: int, mean: float, size: float) -> float:
+    """``P(N >= count)`` of an NB2 count, the regularised incomplete beta ``I_q(count, size)``
+    with ``q = mean / (size + mean)``, at 300 digits."""
+    with mp.workdps(300):
+        m, r = mp.mpf(mean), mp.mpf(size)
+        return float(mp.betainc(count, r, 0, m / (r + m), regularized=True))
+
+
+def test_exceedance_probability_at_extreme_parameters():
+    """``P(Y >= t)`` far in the tail, against mpmath: a Gamma at CV 1e-3 with ``t`` ten SDs above
+    its Mean, and a negative binomial at the largest size its kernels take. Every value lies in
+    [0, 1], and a threshold at or below the support is certain. Mutation check: ``1 - cdf``
+    rounds the Gamma's tail to zero."""
+    gamma = GammaLS()
+    shape, threshold = 1e6, 1.0 + 10.0 * 1e-3
+    got = exceedance_probability(gamma, np.array([[1.0, 1e-3]]), threshold, None)[0]
+    with mp.workdps(50):
+        want = mp.gammainc(mp.mpf(shape), mp.mpf(threshold) * shape, mp.inf, regularized=True)
+    assert got == pytest.approx(float(want), rel=1e-9, abs=0)
+    from superglm.distributional.kernels._negative_binomial_numba import DOMAIN_MAX
+
+    nb = NegativeBinomialLS()
+    theta = np.array([[2.0, 2.5], [2.0, DOMAIN_MAX], [0.01, 0.4]])
+    want = [_nb_at_least(6, mean, size) for mean, size in theta]
+    for t in (6.0, 5.5):
+        got = exceedance_probability(nb, theta, t, None)
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=0)
+    weights = np.array([2.0, 0.5, 4.0])
+    got = exceedance_probability(nb, theta[:1].repeat(3, axis=0), 1.5, weights)
+    # N / w >= 1.5 is N >= 3, 1 and 6, for counts of mean w mu and size w theta.
+    want = [_nb_at_least(k, 2.0 * v, 2.5 * v) for k, v in zip((3, 1, 6), weights, strict=True)]
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=0)
+    assert exceedance_probability(gamma, np.array([[1.0, 0.5]]), 0.0, None).tolist() == [1.0]
+    tweedie = TweedieLSS()
+    assert exceedance_probability(tweedie, np.array([[1.0, 1.0, 1.5]]), 0.0, None).tolist() == [1.0]
+    spread = exceedance_probability(gamma, np.array([[1.0, 0.5]] * 4), 1e300, None)
+    assert np.all((spread >= 0.0) & (spread <= 1.0))
+
+
+def test_an_event_no_row_reaches_or_every_row_reaches_is_a_sentence(calm):
+    huge = exceedance_body(calm.lss, None, calm.validation, 1e9)["reason"]
+    assert huge == (
+        "No row in Validation is at least 1,000,000,000, so there is nothing to check at this "
+        "threshold. Pick a lower one."
+    )
+    low = exceedance_body(calm.lss, None, calm.validation, 0.0)["reason"]
+    assert low == (
+        "Every row in Validation is at least 0, so there is nothing to check at this threshold. "
+        "Pick a higher one."
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Edit against fit
+# --------------------------------------------------------------------------- #
+
+
+def test_compare_body_equals_library(calm, halved):
+    """The mean diagram, the overall difference and the power sweep are ``compare``'s, edit
+    minus fit; the sweep's names are the card's own and its notes the editor's. Mutation check:
+    the fit compared against the edit flips every sign."""
+    body = compare_body(halved, calm.lss, calm.validation, None)
+    library = sg.compare(
+        halved, calm.lss, calm.validation.X, calm.validation.y, murphy="mean"
+    ).to_json()
+    assert body["mean"] == library["murphy"]
+    assert body["overall"] == library["overall"]
+    keys = ("power", "mean_diff", "se", "t", "defined", "heavy_tail")
+    assert [{k: e[k] for k in keys} for e in body["power_sweep"]] == [
+        {k: e[k] for k in keys} for e in library["power_sweep"]
+    ]
+    assert [e["score"] for e in body["power_sweep"]][:3] == [
+        "Squared error",
+        "Poisson deviance",
+        "Tweedie deviance, power 1.1",
+    ]
+    assert all(e["note"] is None for e in body["power_sweep"])
+    assert (body["score_label"], body["unit_label"], body["fitted_rows"]) == (
+        "Gamma deviance",
+        "per row",
+        False,
+    )
+    assert (body["flagged"], body["outside"], body["cells"]) == (False, 0, 101)
+
+
+def _pinball(q, y, level):
+    return ((y <= q).astype(float) - level) * (q - y)
+
+
+def test_quantile_curves_equal_library(calm, halved):
+    """Each quantile level's diagram is ``compare``'s at that level, with its sup-t band, and
+    its total is the quantile score's paired difference read from SciPy's Gamma quantiles."""
+    body = compare_body(halved, calm.lss, calm.validation, None)
+    X, y = calm.validation.X, calm.validation.y
+    assert body["quantile"]["levels"] == list(COMPARE_QUANTILES) and body["quantile_reason"] is None
+    edited, fitted = (_lss(model).predict_parameters(X).to_numpy() for model in (halved, calm.lss))
+    for level in COMPARE_QUANTILES:
+        curve = dict(body["quantile"]["curves"][str(level)])
+        total = curve.pop("total")
+        assert curve == sg.compare(halved, calm.lss, X, y, murphy_quantile=level).murphy.to_json()
+        assert curve["sup_t"] is not None and curve["sup_t"] > 1.96
+        a, b = (
+            stats.gamma.ppf(level, 1 / t[:, 1] ** 2, scale=t[:, 0] * t[:, 1] ** 2)
+            for t in (edited, fitted)
+        )
+        d = _pinball(a, y, level) - _pinball(b, y, level)
+        assert total["mean_diff"] == pytest.approx(d.mean(), rel=1e-9, abs=1e-15)
+        assert total["se"] == pytest.approx(d.std(ddof=1) / np.sqrt(len(d)), rel=1e-9)
+        assert total["n"] == len(d)
+
+
+def _two_nb_models():
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame({"g": rng.choice(GROUPS, 600)})
+    mean = np.where(X["g"] == "b", 0.6, 0.25)
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
+    family = NegativeBinomialLS()
+    full = SuperLSS(family, family.mean(cat("g")), family.theta()).fit(X.iloc[:400], y[:400])
+    flat = SuperLSS(family, family.mean(), family.theta()).fit(X.iloc[:400], y[:400])
+    held = _validation(X.iloc[400:].reset_index(drop=True), y[400:])
+    return full, flat, held, (X.iloc[:400], y[:400])
+
+
+def test_count_family_has_no_quantile_mode():
+    """Counts' quantiles take one or two values, so a count family's body has no quantile mode
+    and says why; its mean mode reads the Poisson deviance."""
+    full, flat, held, _ = _two_nb_models()
+    body = compare_body(full, flat, held, None)
+    assert body["available"] and body["quantile"] is None
+    assert body["quantile_reason"] == (
+        "Quantile mode is left out for counts: their quantiles take one or two values, so the "
+        "chart would be one or two steps."
+    )
+    assert body["score_label"] == "Poisson deviance" and body["cells"] == 61
+
+
+def test_no_edit_and_the_fitted_rows_are_said(calm):
+    body = compare_body(calm.lss, calm.lss, calm.validation, None)
+    assert body["reason"] == (
+        "There is no edit to compare: the model is as fitted. Change it in the Editor and this "
+        "view shows where these rows prefer the edit or the fit."
+    )
+
+
+def test_split_by_equals_compare_by(calm, halved):
+    """A column the model does not read, by level: each group's difference, SE and t are
+    ``compare``'s by segment, its weight the group's rows."""
+    rows = _with_columns(calm.validation)
+    body = compare_body(halved, calm.lss, rows, "year")
+    library = sg.compare(halved, calm.lss, rows.X, rows.y, by="year").by_segment
+    assert body["by"]["column"] == "year" and body["by"]["kind"] == "levels"
+    segments = body["by"]["segments"]
+    assert [segment["label"] for segment in segments] == ["2019", "2020", "2021", "2022"]
+    for segment, (year, row) in zip(segments, library.iterrows(), strict=True):
+        assert segment["label"] == str(year)
+        assert segment["n"] == row["n"] == segment["weight"]
+        for key in ("mean_diff", "se", "t"):
+            assert segment[key] == row[key]
+
+
+def test_split_by_bands_a_numeric_column(calm, halved):
+    """A numeric column of more than 30 values is cut into five bands of equal weight, each
+    labelled by its least and greatest value."""
+    rows = _with_columns(calm.validation)
+    body = compare_body(halved, calm.lss, rows, "z")
+    z = rows.X["z"].to_numpy()
+    band = np.empty(len(z), dtype=int)
+    band[np.argsort(z, kind="stable")] = np.arange(len(z)) * 5 // len(z)
+    labels = np.array([f"{z[band == k].min():.6g} to {z[band == k].max():.6g}" for k in band])
+    library = sg.compare(halved, calm.lss, rows.X, rows.y, by=labels).by_segment
+    segments = body["by"]["segments"]
+    assert body["by"]["kind"] == "number"
+    assert [segment["label"] for segment in segments] == [
+        f"{z[band == k].min():.6g} to {z[band == k].max():.6g}" for k in range(5)
+    ]
+    for segment in segments:
+        row = library.loc[segment["label"]]
+        assert segment["n"] == row["n"] == segment["weight"] == len(z) // 5
+        assert segment["mean_diff"] == row["mean_diff"] and segment["se"] == row["se"]
+
+
+def test_split_by_refuses_a_wide_text_column(calm, halved):
+    rows = _with_columns(calm.validation)
+    assert compare_body(halved, calm.lss, rows, "code")["reason"] == (
+        "code has 40 values; Split the gap by reads at most 30 groups. Pick a column with fewer "
+        "values."
+    )
+    assert compare_body(halved, calm.lss, rows, "region")["reason"] == (
+        "These rows have no column region. Pick another."
+    )
+
+
+def test_split_by_missing_values_are_one_segment(calm, halved):
+    """A missing label is one group, "(missing)", after the levels."""
+    rows = _with_columns(calm.validation)
+    body = compare_body(halved, calm.lss, rows, "hole")
+    labels = rows.X["hole"].fillna("(missing)").to_numpy()
+    library = sg.compare(halved, calm.lss, rows.X, rows.y, by=labels).by_segment
+    segments = body["by"]["segments"]
+    assert [segment["label"] for segment in segments] == ["u", "v", "(missing)"]
+    for segment in segments:
+        assert segment["mean_diff"] == library.loc[segment["label"], "mean_diff"]
+
+
+def test_split_segment_of_zero_weight_reads_none(calm, halved):
+    """A group whose rows all have weight zero has no rows to read: its numbers are None and
+    its weight 0, and the other groups read the rows of weight."""
+    rows = _with_columns(calm.validation)
+    weights = np.where(rows.X["year"] == 2022, 0.0, 1.0)
+    weighted = dataclasses.replace(rows, sample_weight=weights)
+    segments = compare_body(halved, calm.lss, weighted, "year")["by"]["segments"]
+    assert segments[-1] == {
+        "label": "2022", "n": 0, "mean_diff": None, "se": None, "t": None, "weight": 0.0,
+    }  # fmt: skip
+    kept = rows.X["year"] != 2022
+    library = sg.compare(
+        halved, calm.lss, rows.X[kept], rows.y[kept.to_numpy()], by="year"
+    ).by_segment
+    np.testing.assert_allclose(
+        [s["mean_diff"] for s in segments[:3]], library["mean_diff"], rtol=1e-12, atol=0
+    )
+
+
+def test_unscorable_split_gives_every_new_card_the_split_sentence(calm, halved):
+    """A level the fit never saw: every new card gives the sentence Validation and the other
+    checks give, never an internal editor error."""
+    X = calm.validation.X.copy()
+    X.loc[:4, "g"] = "unseen"
+    rows = dataclasses.replace(calm.validation, X=X)
+    sentence = lss_dataset_metrics(calm.lss, rows)["error"]
+    assert check_body("check_ae", calm.lss, rows, inputs=["x", "g"])["reason"] == sentence
+    assert mean_body(calm.lss, None, rows)["reason"] == sentence
+    assert exceedance_body(calm.lss, None, rows, 5.0)["reason"] == sentence
+    assert compare_body(halved, calm.lss, rows, None)["reason"] == sentence
+
+
+def test_payloads_stay_small_at_their_caps(calm, halved):
+    """A staircase of 2,000 steps, a split of 30 groups and four quantile levels each send
+    well under a megabyte."""
+    rng = np.random.default_rng(12)
+    n = 2000
+    X = pd.DataFrame(
+        {"x": rng.uniform(0.0, 1.0, n), "g": rng.choice(GROUPS, n), "k": rng.integers(0, 30, n)}
+    )
+    # Outcomes equal to the predictions: every prediction is a step of its own.
+    y = Forecast.from_model(calm.lss, X, np.ones(n)).mean
+    rows = _validation(X, y)
+    staircase = mean_body(calm.lss, None, rows)
+    assert staircase["cells"] == n
+    assert len(json.dumps(staircase, allow_nan=False)) < 1_000_000
+    gap = compare_body(halved, calm.lss, rows, "k")
+    assert len(gap["by"]["segments"]) == 30 and len(gap["quantile"]["curves"]) == 4
+    assert len(json.dumps(gap, allow_nan=False)) < 1_000_000
+
+
+def _family_cases():
+    """A fitted model and an intercept-only one for each family read here, with their splits."""
+    rng = np.random.default_rng(21)
+    n = 500
+    X = pd.DataFrame({"g": rng.choice(GROUPS, n)})
+    level = np.where(X["g"] == "b", 1.5, 1.0)
+    cases = {
+        "gamma": (GammaLS(), rng.gamma(4.0, 2.0 * level / 4.0), "scale"),
+        "lognormal": (LogNormalLS(), 2.0 * level * np.exp(0.4 * rng.normal(size=n)), "scale"),
+        "nb": (NegativeBinomialLS(), rng.negative_binomial(2.0, 2.0 / (2.0 + level)) * 1.0, "theta"),
+        "gaussian": (GaussianLS(), 3.0 * level + rng.normal(size=n), "scale"),
+    }  # fmt: skip
+    for name, (family, y, spread) in cases.items():
+        first = "location" if name == "gaussian" else "mean"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            full = SuperLSS(
+                family, getattr(family, first)(cat("g")), getattr(family, spread)()
+            ).fit(X.iloc[:300], y[:300])
+            flat = SuperLSS(family, getattr(family, first)(), getattr(family, spread)()).fit(
+                X.iloc[:300], y[:300]
+            )
+        train = EvaluationDataset(name="train", label="Train", X=X.iloc[:300], y=y[:300])
+        held = _validation(X.iloc[300:].reset_index(drop=True), y[300:])
+        yield name, full, flat, (train, held), float(np.median(y))
+
+
+def test_no_body_string_holds_a_banned_word():
+    """Every string of every body, keys included: four families, counts and amounts, the fitted
+    and the held-out rows, and the sentences of an event no row reaches and of no edit."""
+    found = []
+    for _, full, flat, splits, middle in _family_cases():
+        for rows in splits:
+            bodies = [
+                mean_body(full, None, rows),
+                exceedance_body(full, None, rows, middle),
+                exceedance_body(full, None, rows, 1e12),
+                compare_body(full, flat, rows, "g"),
+                compare_body(full, full, rows, None),
+            ]
+            assert all(body["available"] for body in (bodies[0], bodies[1], bodies[3]))
+            found.extend(_strings(bodies, []))
+    words = {word for text in found for word in _banned(text)}
+    assert words == set(), words
+
+
+# --------------------------------------------------------------------------- #
+# The check lane, keys and snapshot
+# --------------------------------------------------------------------------- #
+
+
+def test_report_round_trips_each_new_kind(calm):
+    """After an edit, each new kind's ``/report`` names its arguments and carries the bodies the
+    module gives: the edit's drawn from the fit's posterior, the fit's beside it, and Edit
+    against fit's one body with no fitted half."""
+    session = _session(calm)
+    try:
+        widget = session.widget()
+        _halved(session)
+        edited, _ = widget._current_model_for_evidence(statistics=False)
+        fit = _lss(session.model)._require_fitted()
+        rows = session._evaluation_data["validation"]
+        expected = {
+            "check_mean": ((), mean_body(edited, fit, rows), mean_body(calm.lss, None, rows)),
+            "check_exceedance": (
+                ("5",),
+                exceedance_body(edited, fit, rows, 5.0),
+                exceedance_body(calm.lss, None, rows, 5.0),
+            ),
+            "check_compare": (("g",), compare_body(edited, fit, rows, "g"), None),
+        }
+        for report, (inputs, ours, theirs) in expected.items():
+            payload = _ask(widget, report, inputs=list(inputs))
+            json.dumps(payload, allow_nan=False)
+            assert payload["report"] == report and payload["compares_edit"] is True
+            assert payload.get("inputs") == (list(inputs) if report in GRAPH_ARGUMENTS else None)
+            assert payload["models"] == {"edited": ours, "original": theirs}, report
+            assert payload["available"] is True
+    finally:
+        _close_widgets(session)
+
+
+def test_threshold_text_is_canonical_and_refused_when_not_finite(calm):
+    """Texts of one number name one graph: one fitted body is kept for them. Text that reads as
+    no finite number is refused in words."""
+    session = _session(calm)
+    try:
+        widget = session.widget()
+        _average(session, 6)
+        for text in ("5", "5.0", "5e0", "+5.000"):
+            payload = _ask(widget, "check_exceedance", inputs=[text])
+            assert payload["inputs"] == [text]
+            assert payload["models"]["edited"]["threshold"] == 5.0
+        held = [key for key in widget._original_checks if key[0] == "check_exceedance"]
+        assert held == [("check_exceedance", ("5.0",), "validation")]
+        for text in ("inf", "-inf", "nan", "five", ""):
+            with pytest.raises(EditorValueError, match="The threshold must be a finite number"):
+                _ask(widget, "check_exceedance", inputs=[text])
+        with pytest.raises(EditorValueError, match="check_compare report reads 0 or 1 inputs"):
+            _ask(widget, "check_compare", inputs=["g", "x"])
+    finally:
+        _close_widgets(session)
+
+
+def test_inputs_join_the_job_key_for_new_kinds(calm):
+    """Two thresholds asked in turn each get their own bodies, the fitted one from the cache of
+    fitted bodies included. Mutation check: a key without the threshold serves the second the
+    first's fitted body."""
+    session = _session(calm)
+    try:
+        widget = session.widget()
+        _average(session, 6)
+        first = _ask(widget, "check_exceedance", inputs=["5"])["models"]
+        second = _ask(widget, "check_exceedance", inputs=["8"])["models"]
+        assert first["original"]["event_label"] == "at least 5"
+        assert second["original"]["event_label"] == "at least 8"
+        assert second["edited"]["threshold"] == second["original"]["threshold"] == 8.0
+    finally:
+        _close_widgets(session)
+
+
+def test_snapshot_lists_response_kind_and_split_columns(calm):
+    session = _session(calm)
+    try:
+        state = session.widget()._state()
+        assert state["response_kind"] == "amount"
+        assert state["split_columns"] == [
+            {"name": "x", "kind": "number"},
+            {"name": "g", "kind": "levels"},
+        ]
+    finally:
+        _close_widgets(session)
+    full, _, held, fitted_rows = _two_nb_models()
+    session = EditorSession.from_model(
+        full, train_data=fitted_rows, validation_data=(held.X, held.y)
+    )
+    try:
+        assert session.widget()._state()["response_kind"] == "count"
+    finally:
+        _close_widgets(session)
+
+
+@pytest.fixture(scope="module")
+def poisson_session():
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 800), "g": rng.choice(GROUPS, 800)})
+    y = rng.poisson(np.exp(0.3 + np.sin(2.0 * np.pi * X["x"]) + 0.4 * (X["g"] == "b")))
+    features = {"x": Spline(n_knots=6), "g": Categorical(base="first")}
+    glm = SuperGLM(family="poisson", selection_penalty=0.0, features=features).fit(X, y * 1.0)
+    session = EditorSession.from_model(
+        glm,
+        terms=["x", "g"],
+        train_data=(X.iloc[:500], y[:500] * 1.0),
+        validation_data=(X.iloc[500:].reset_index(drop=True), y[500:] * 1.0),
+    )
+    yield session
+    _close_widgets(session)
+
+
+@pytest.mark.pins_behaviour
+def test_glm_offers_no_mean_cards(poisson_session):
+    """Pins that a SuperGLM's check lane stays closed: no card is offered, the snapshot names no
+    outcome kind or split columns, and a card asked for says it reads SuperLSS models."""
+    widget = poisson_session.widget()
+    state = widget._state()
+    assert state["checks"] == [] and offered_checks(poisson_session.model) == []
+    assert "response_kind" not in state and "split_columns" not in state
+    for report, inputs in (("check_mean", []), ("check_exceedance", ["2"]), ("check_compare", [])):
+        assert _ask(widget, report, inputs=inputs)["reason"] == checks._NOT_LSS
+
+
+def test_fitted_mean_body_is_cached_per_fit_and_dropped_on_a_refit(calm, monkeypatch):
+    """The fitted model's Mean reliability is read once per fit: asked again it comes from the
+    cache, and once the fit is replaced in place (the same coefficients, another covariance) it
+    is read again from the new fit. Mutation check: a cached body kept without its fit's
+    identity serves the old covariance's band."""
+    lss = copy.deepcopy(calm.lss)
+    session = _session(calm._replace(lss=lss))
+    read = []
+    real = mean_checks.report_body
+
+    def counted(report, model, dataset, graph_inputs, **kwargs):
+        read.append(kwargs["scored"])
+        return real(report, model, dataset, graph_inputs, **kwargs)
+
+    monkeypatch.setattr(mean_checks, "report_body", counted)
+    try:
+        widget = session.widget()
+        _average(session, 6)
+        fit = lss._require_fitted()
+        first = _ask(widget, "check_mean")["models"]["original"]
+        _ask(widget, "check_mean")
+        assert sum(scored is fit for scored in read) == 1
+        lss._model = _with_covariance(lss, 9.0)
+        after = _ask(widget, "check_mean")["models"]["original"]
+        assert sum(scored is lss._model for scored in read) == 1
+        assert after["reliability"]["blocks"]["upper"] != first["reliability"]["blocks"]["upper"]
+        assert after == mean_body(lss, None, session._evaluation_data["validation"])
+    finally:
+        _close_widgets(session)
+
+
+@pytest.mark.pins_behaviour
+def test_pr_a_and_pr_c_payloads_unchanged(calm):
+    """Pins the payloads of PR C's three checks (residuals by input, the residual map and the
+    worm plot) on the calm fit's held-out split, as master gave them before the mean cards;
+    PR A's four are pinned by ``test_the_assess_checks_fixture_is_current``."""
+    from tests.test_editor_checks import _assert_close_json
+
+    stored = json.loads(PR_C_FIXTURE.read_text(encoding="utf-8"))
+    _assert_close_json(stored, _pr_c_payloads(calm))
+
+
+def _pr_c_payloads(calm) -> dict:
+    """PR C's three payloads, as fitted and as edited (the Mean's curve halved)."""
+    asks = {
+        "check_residuals": [],
+        "check_residual_map": ["x", "g"],
+        "check_worm": ["g"],
+    }
+    cases = {}
+    for name, edit in (("calm", None), ("edited", _halved)):
+        session = _session(calm)
+        try:
+            widget = session.widget()
+            if edit is not None:
+                edit(session)
+            answers = {
+                report: _ask(widget, report, inputs=inputs) for report, inputs in asks.items()
+            }
+        finally:
+            _close_widgets(session)
+        for answer in answers.values():
+            for key in ("model_revision", "request_sequence", "in_force"):
+                answer.pop(key)
+            del answer["split"]["rows_id"]
+        cases[name] = answers
+    return json.loads(json.dumps(cases, allow_nan=False))
