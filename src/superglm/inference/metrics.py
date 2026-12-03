@@ -1020,7 +1020,8 @@ class ModelMetrics:
         kind : str
             One of "deviance", "pearson", "response", "working", "quantile".
         seed : int or None
-            Random seed for quantile residuals (discrete families only). Default 42.
+            Random seed for quantile residuals (discrete families, and a continuous
+            family's rows with no spread). Default 42.
             Ignored for other types.
         """
         y, mu, w = self._y, self._mu, self._weights

@@ -590,7 +590,9 @@ def glm_residual_rows(
     count lattice), a frequency weight is not. A discrete family's response is placed at a
     uniform point of its jump ``[F(y - 1), F(y)]`` drawn at ``seed`` (Dunn and Smyth 1996), so
     ``F(y - 1) <= pit <= F(y)`` on every row, and a continuous family's ``pit`` is ``F(y)``.
-    Integer frequency weights are read as literal rows, up to 100,000 of them; beyond that a
+    A continuous row with no spread (dispersion 0: the fit is exact) has the point mass at its
+    mean as its law, so its ``pit`` is that jump's draw: uniform where the response equals its
+    mean, 0 below it and 1 above it. Integer frequency weights are read as literal rows, up to 100,000 of them; beyond that a
     reproducible subset of 100,000 drawn without replacement at ``seed``. These are the rows
     and the residuals :meth:`superglm.SuperGLM.plot_diagnostics` reads at the same
     ``seed``.
