@@ -670,6 +670,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "features/piecewise.py::Piecewise._weighted_gram": (
         "test_chunk_boundaries_design.py::test_piecewise_weighted_gram_sums_every_row_chunk"
     ),
+    "inference/checks.py::_covariance_draws": (
+        "test_glm_check_payloads.py::test_structured_draws_cross_their_lanczos_blocks"
+    ),
     "inference/_metrics_design.py::EvaluationDesign.iter_dense_chunks": (
         "test_chunk_boundaries_design.py::test_evaluation_design_moments_sum_every_frame_chunk"
     ),
