@@ -1985,6 +1985,86 @@ def test_a_population_curve_keeps_the_errors_of_its_contrast(direct_solve) -> No
     assert np.isnan(row.curve_se_min) and np.isnan(row.curve_se_max)
 
 
+@pytest.mark.parametrize("direct_solve", ["structured", "gram"])
+@pytest.mark.parametrize("lone_x", [0.50000002, 0.50000001])
+def test_a_population_curve_withholds_every_native_error_with_the_intercept(
+    direct_solve, lone_x
+) -> None:
+    """A fit that withholds the intercept withholds the whole native population curve (#842).
+
+    An unpenalized degree-1 main spline beside an ``sz`` smooth whose fourth level has one
+    row: the curve's level trades against the intercept by a constant.  Every native error
+    on every reader is blank, with no row decided apart, and the centred errors are those
+    of the centred contrast.  Mutation: at 610289a9c the row-wise rule's tolerance took
+    that constant alias at some grid rows, showing 11 of 200 native errors at 0.50000002
+    and all 200 at 0.50000001.
+    """
+    xs = np.linspace(0.0, 1.0, 33)
+    x = np.r_[np.tile(xs, 3), lone_x]
+    g = np.array([*np.repeat(["a", "b", "c"], 33), "d"])
+    row = np.arange(float(len(x)))
+    y = np.sin(3.0 * x) + 0.1 * np.cos(row)
+    X = pd.DataFrame({"x": x, "g": g})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the thin level
+        model = SuperGLM(
+            family="gaussian",
+            features={"x": PSpline(n_knots=5, degree=1, penalty="none")},
+            interactions=[
+                FactorSmooth(
+                    "x",
+                    group="g",
+                    basis="sz",
+                    k=5,
+                    lambda_policy={"wiggle": LambdaPolicy.fixed(1.0)},
+                )
+            ],
+            selection_penalty=0,
+            direct_solve=direct_solve,
+        ).fit_reml(X, y)
+    assert model.result.direct_backend == direct_solve
+    _assert_population_errors_are_the_contrasts(model)
+    assert model.term_inference("x", simultaneous=True, n_sim=200).ci_lower_simultaneous is None
+    assert model.simultaneous_bands("x", n_sim=200)["se"].isna().all()
+    assert np.isnan(model.metrics(X, y).feature_se("x")["se_log_relativity"]).all()
+    row_x = _numeric_test_rows(model.summary(), ("x",))["x"]
+    assert np.isnan(row_x.curve_se_min) and np.isnan(row_x.curve_se_max)
+
+
+def test_a_population_curve_decides_its_grid_one_row_at_a_time(monkeypatch) -> None:
+    """The row-wise population rule reads one row over the coefficients at a time (#842).
+
+    The rule decides each grid row alone, so the grid is never formed across every fitted
+    coefficient, which on a large ``sz`` term is ``200 x p``.  The native grid of a fit
+    that withholds its intercept reads no row.  Mutation: 610289a9c passed the whole
+    ``200 x p`` grid on both grids.
+    """
+    from superglm.inference import _term_covariance
+
+    model = _population_fit(["x", "z"], "structured")
+    original = _term_covariance._determined_rows
+    calls: list[int] = []
+
+    def one_row_at_a_time(determines, columns, rows):
+        assert not isinstance(rows, np.ndarray), np.shape(rows)
+        calls.append(0)
+
+        def each():
+            for row in rows:
+                assert row.shape == columns.shape
+                calls[-1] += 1
+                yield row
+
+        return original(determines, columns, each())
+
+    monkeypatch.setattr(_term_covariance, "_determined_rows", one_row_at_a_time)
+    model.term_inference("x", centering="mean")
+    assert calls and calls[0] == 200
+    calls.clear()
+    model.term_inference("x")
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     ("bound", "direct_solve"),
     [("group term", "structured"), ("group term", "gram"), ("second smooth", "gram")],

@@ -1880,7 +1880,8 @@ class SuperGLM:
             the identifiability contrast, ``se_log_relativity`` changes with it.
             A curve an ``sz`` term moves onto its population curve has no native
             errors where its level trades against the intercept; its
-            ``"mean"`` report keeps them.
+            ``"mean"`` report keeps them where the curve's shape is determined,
+            as centring removes only the constant.
         covariance : SandwichCovariance, optional
             Fit-bound robust covariance returned by
             :meth:`sandwich_covariance`. When supplied with ``with_se=True``,
@@ -1958,7 +1959,8 @@ class SuperGLM:
             has zero width.
             A curve an ``sz`` term moves onto its population curve has no native
             errors or band where its level trades against the intercept; its
-            ``"mean"`` report keeps them.
+            ``"mean"`` report keeps them where the curve's shape is determined,
+            as centring removes only the constant.
         covariance : SandwichCovariance, optional
             Fit-bound robust covariance returned by
             :meth:`sandwich_covariance`. When supplied, replaces the default

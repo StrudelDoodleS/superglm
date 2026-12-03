@@ -273,10 +273,13 @@ the fit predicts the same values whichever way that constant is split. When it
 can, `summary()` gives the intercept no standard error, and the global curve's
 native report (`term_inference()`, `relativities(with_se=True)` and
 `simultaneous_bands()`) keeps its values but gives no standard errors, intervals
-or band, and the summary prints no curve-error range for it. The shape of the
-curve is still determined: read it, with its errors, from
-`term_inference(name, centering="mean")` (add `simultaneous=True` for its band)
-or `relativities(with_se=True, centering="mean")`.
+or band, and the summary prints no curve-error range for it. Centring removes
+only that constant: where the data determine the curve's shape, read it, with
+its errors, from `term_inference(name, centering="mean")` (add
+`simultaneous=True` for its band) or
+`relativities(with_se=True, centering="mean")`. If another term can also trade
+the shape, for example a second spline of the same column, the centred errors
+are blank too.
 
 If every level is in this position, or has a line that separates the response
 (next section), no level identifies the population curve.

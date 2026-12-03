@@ -19,6 +19,7 @@ from superglm.inference._term_covariance import (
     contrast_determined,
     feature_se_from_cov,
     function_determined,
+    intercept_determined,
 )
 from superglm.inference._term_helpers import (
     _resolve_group_lambda,
@@ -485,6 +486,17 @@ class _CoefTable:
 
         return lambda contrasts: np.array([determined(c) for c in contrasts], dtype=bool)
 
+    def intercept_determined(self) -> bool:
+        """Whether the default covariance determines the reported intercept (``intercept_determined``)."""
+        return intercept_determined(
+            self.specs,
+            self.groups,
+            self.selected,
+            self.intercept_centre,
+            self.estimable,
+            self.contrast_estimable,
+        )
+
     def function_determined(self, term_groups: list[GroupSlice]) -> bool:
         """Whether the default covariance determines the fitted function of ``term_groups``' blocks.
 
@@ -544,7 +556,9 @@ class _CoefTable:
             )
 
         determines = (
-            None if self.is_sandwich else Determinacy(self.estimable, self.contrast_estimable)
+            None
+            if self.is_sandwich
+            else Determinacy(self.estimable, self.contrast_estimable, self.intercept_determined)
         )
         se = read(self.cov_from_aug(covariance_slope_view(self.XtWX_inv_aug)), determines)
         if self.undetermined is None or self.undetermined_metrics is None:
@@ -861,16 +875,7 @@ class _CoefTable:
             icpt_se = float("nan")
         z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha)
         blank = self.moves(-1)
-        selected_columns = np.zeros(len(beta), dtype=bool)
-        for group in groups:
-            selected_columns[group.sl] = group.name in self.selected
-        contrast = full_contrast
-        if self.intercept_centre is not None:
-            contrast = contrast - np.asarray(self.intercept_centre, dtype=np.float64)
-        undetermined = not self.is_sandwich and not self.determined(
-            np.where(selected_columns, contrast, 0.0),
-            intercept=0.0 if self.intercept_centre is None else 1.0,
-        )
+        undetermined = not self.is_sandwich and not self.intercept_determined()
         withheld = blank or undetermined
         return _CoefRow(
             name="Intercept",
