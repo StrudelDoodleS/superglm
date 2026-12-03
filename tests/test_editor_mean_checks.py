@@ -295,6 +295,28 @@ def test_staircase_over_the_cap_is_unavailable(calm, monkeypatch):
     }
 
 
+def test_a_count_pearson_dispersion_reads_its_own_law():
+    """The count card's Pearson dispersion is Pearson's statistic over the NB2 law's variance
+    ``m + m^2 / theta``, by hand from the fitted parameters, so counts drawn from the law read
+    near 1: Sol's 10,000 rows at Mean 2 and size 0.5, then rows of prior weights 1 to 3, each
+    the rate ``N / w`` of ``N ~ NB(2 w, 0.5 w)``. Mutation check: the Poisson score's variance
+    ``m`` reads 4.74."""
+    rng = np.random.default_rng(42)
+    n = 10_000
+    X = pd.DataFrame({"g": rng.choice(GROUPS, n)})
+    family = NegativeBinomialLS()
+    for weight in (np.ones(n), rng.choice([1.0, 2.0, 3.0], n)):
+        y = rng.negative_binomial(0.5 * weight, 0.5 / 2.5) / weight
+        lss = SuperLSS(family, family.mean(), family.theta()).fit(X, y, sample_weight=weight)
+        rows = EvaluationDataset(name="train", label="Train", X=X, y=y, sample_weight=weight)
+        reliability = mean_body(lss, None, rows)["reliability"]
+        assert reliability["weight_reading"] == "prior"
+        m, size = lss.predict_parameters(X).to_numpy().T
+        want = np.sum(weight * (y - m) ** 2 / (m + m * m / size)) / n
+        assert reliability["pearson_dispersion"] == pytest.approx(want, rel=1e-12, abs=0)
+        assert 0.85 < want < 1.15
+
+
 def test_a_score_undefined_on_the_rows_is_a_sentence_never_another_score():
     """An amount of exactly zero has no Gamma deviance: the card says so, in the split's words,
     and does not switch scores. A Lomax law admits zero, so its card reads Tweedie 1.5 there."""

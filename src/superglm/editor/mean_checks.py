@@ -469,7 +469,8 @@ def _suggested(forecast: Forecast, kind: str) -> list[float]:
 
 def _reliability_json(chart: Any, forecast: Forecast) -> dict[str, Any]:
     """The library's staircase JSON, its notes left out and its unit and weight reading in the
-    card's words."""
+    card's words; a count's Pearson dispersion is then read against its own law
+    (``_count_dispersion``)."""
     payload = chart.to_json()
     payload["notes"] = []
     payload["unit"] = _unit_label(forecast)
@@ -523,6 +524,19 @@ def _law_sampler(family: Any, rows: Any) -> Callable[[NDArray[np.float64]], Samp
     return build
 
 
+def _count_dispersion(forecast: Forecast, split: _Split) -> float | None:
+    """The Pearson dispersion of counts against their own NB2 law, ``sum w (y - m)^2 / V`` over
+    the rows' mass with ``V = m + m^2 / theta`` (Pearson's statistic over the law's variance):
+    near 1 when the counts vary as the model says. The library's is relative to the Poisson
+    score's ``V = m``, which a correct NB2 law exceeds by ``1 + m / theta``."""
+    mean, size = split.estimate[:, 0], split.estimate[:, 1]
+    variance = mean + mean * mean / size
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        squared = forecast.weight * (forecast.response - forecast.mean) ** 2 / variance
+        value = float(np.sum(squared) / np.sum(forecast.mass))
+    return value if np.isfinite(value) else None
+
+
 def _band_notes(chart: Any) -> list[str]:
     return [] if chart.lower is not None else [_NO_BAND]
 
@@ -562,9 +576,12 @@ def _mean(model: Any, fit: Any, dataset: EvaluationDataset, scored: Any) -> dict
     build = None if forecast.sampler is None else _law_sampler(scored.family, split.rows)
     chart, used = _staircase(forecast, source, build, split, None)
     kind = response_kind(scored.family)
+    reliability = _reliability_json(chart, forecast)
+    if kind == "count":
+        reliability["pearson_dispersion"] = _count_dispersion(forecast, split)
     body = {
         **used.fields(),
-        "reliability": _reliability_json(chart, forecast),
+        "reliability": reliability,
         "strip": _strip(forecast),
         "response": {"kind": kind, "suggested": _suggested(forecast, kind)},
         "score_label": score_label(score),

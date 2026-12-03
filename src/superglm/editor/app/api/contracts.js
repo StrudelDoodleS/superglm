@@ -580,7 +580,8 @@
  * in increasing prediction, its predictions' range, height (`recalibrated`), weight, rows, sum of
  * w·y and of w·x, whether it holds no event (`zero`), its band and whether it left it; then the
  * score's parts (`mean_score = mcb - dsc + unc`), the luck line of MCB and its p, R*, the Pearson
- * dispersion, the steps outside, the rows and the redraws. A value with no finite number is null.
+ * dispersion (a count's against its own law, from the editor), the steps outside, the rows and the
+ * redraws. A value with no finite number is null.
  * @typedef {{blocks:{x_lo:Array<number|null>, x_hi:Array<number|null>, recalibrated:Array<number|null>,
  *   weight:Array<number|null>, rows:Array<number|null>, actual:Array<number|null>, expected:Array<number|null>,
  *   zero:boolean[], lower:Array<number|null>|null, upper:Array<number|null>|null, flagged:boolean[]|null},
