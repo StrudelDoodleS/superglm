@@ -39,7 +39,7 @@ from superglm.distributional.results.solver import (
     RetainedCoordinates,
     SolverIteration,
     _newton_decrement_is_certified,
-    _resolution_limited_decrement_is_within_objective_ulp,
+    _newton_step_is_within_evaluation_error,
     _score_within_rounding_floor,
     _validate_resolution_limited_stationarity,
 )
@@ -933,15 +933,59 @@ def _objective_and_step_is_certified(
     )
 
 
+def _evaluation_error(context: _SolverContext, state: _AcceptedState) -> float:
+    """A first-order bound on the rounding of one evaluation of the objective at ``state``.
+
+    The rows' values, each a few roundings from exact, the penalty and their sum err by at
+    most ``gamma_{n+4} (sum |l_i| + |b|'|P||b| / 2)`` (Higham 2002, (3.5)). Row ``i``'s
+    predictor ``eta_ik``, ``p_k`` products summed with an intercept and an offset and passed
+    through the inverse link, errs by ``gamma_{p_k+4} (|eta_ik| + 1)``, its terms read at the
+    predictor's size and the 1 being a log link's ``u |h / h'|``; that moves the row by its
+    score ``d l_i / d eta_ik`` times as much. Dense states carry their rows; chunked ones
+    are read in one pass.
+    """
+    if context.chunk_size is None:
+        if state.derivatives is None or state.eta is None:
+            raise RuntimeError("dense accepted state is missing derivative geometry")
+        derivatives = state.derivatives
+        chunks = [(derivatives.optimizing_log_likelihood, derivatives.score_eta, state.eta)]
+    else:
+        chunks = (
+            (chunk.optimizing_log_likelihood, chunk.score_eta, chunk.eta)
+            for chunk in chunking.iter_likelihood_chunks(
+                context.family,
+                context.layout,
+                context.response,
+                context.likelihood_plan,
+                state.coefficients,
+                chunk_size=context.chunk_size,
+                curvature_source="observed",
+                _range_geometry=True,
+                likelihood_cache=context.likelihood_cache,
+            )
+        )
+    rows, size, spread = 0, 0.0, np.zeros(len(context.layout.predictors))
+    for values, score, eta in chunks:
+        rows += len(values)
+        size += float(np.sum(np.abs(values)))
+        spread += np.sum(np.abs(score) * (np.abs(eta) + 1.0), axis=0)
+    coefficients = np.abs(state.coefficients)
+    size += 0.5 * float(coefficients @ (np.abs(context.penalty) @ coefficients))
+    widths = np.array(
+        [p.coefficient_slice.stop - p.coefficient_slice.start for p in context.layout.predictors]
+    )
+    return float(gamma(rows + 4) * size + gamma(widths + 4) @ spread)
+
+
 def _objective_cannot_judge_the_correction(
     context: _SolverContext,
     config: DenseSolverConfig,
     direction: _Direction,
     step_scale: float,
     score: NDArray[np.float64],
-    objective: float,
+    state: _AcceptedState,
 ) -> bool:
-    """Whether a full Newton correction's predicted gain is below the objective's resolution.
+    """Whether a full Newton correction's Armijo margin is within the objective's rounding.
 
     Comparing objective values is then comparing round-off, so a score-only fit
     judges the correction on the score it leaves (``_refined_geometry``).
@@ -960,7 +1004,8 @@ def _objective_cannot_judge_the_correction(
         correction = np.asarray(decomposition.solve(score), dtype=np.float64)
     except (ValueError, np.linalg.LinAlgError):
         return False
-    return _resolution_limited_decrement_is_within_objective_ulp(score, correction, objective)
+    error = _evaluation_error(context, state)
+    return _newton_step_is_within_evaluation_error(score, correction, error, config.armijo_constant)
 
 
 def _refined_geometry(
@@ -1281,7 +1326,7 @@ def _run_iterations(
             direction,
             step_scale,
             optimization_score,
-            state.penalized_optimizing_log_likelihood,
+            state,
         )
         for attempt in range(config.max_backtracks + 1):
             candidate_coefficients = state.coefficients + alpha * capped_step
@@ -2386,6 +2431,7 @@ def _fit_dense_fixed_lambda_core(
                     penalized_objective=state.penalized_optimizing_log_likelihood,
                     face=context.coefficient_face,
                     retained_rank=terminal_reduced_rank,
+                    evaluation_error=_evaluation_error(context, state),
                     score_units=context.score_units,
                 )
             except ValueError:

@@ -428,6 +428,8 @@ def test_resolution_limited_stop_checks_a_row_certified_solve_against_its_own_ma
         penalized_objective=1.0e9,
         face=face,
         retained_rank=certified,
+        # One ulp of the objective, below any evaluation's error.
+        evaluation_error=float(np.spacing(1.0e9)),
     )
 
 
