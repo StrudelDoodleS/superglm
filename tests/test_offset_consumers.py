@@ -159,7 +159,10 @@ def _vuong(side: Side) -> np.ndarray:
 
 
 def _regressor(side: Side) -> np.ndarray:
-    estimator = SuperGLMRegressor(family="poisson", features=_features(side.name), offset="log_e")
+    # Declared as terms=, the smooth of the offset as offset_smooth() declares it.
+    smooth = sg.offset_smooth(k=6) if side.name == sg.OFFSET else sg.s("o", k=6, select=True)
+    terms = [sg.cat("area"), sg.term("age", _features(side.name)["age"]), smooth]
+    estimator = SuperGLMRegressor(family="poisson", terms=terms, offset="log_e")
     estimator.fit(side.wrapped(side.X, side.o), side.y)
     held = side.wrapped(side.V, side.ov)
     return np.append(estimator.predict(held), estimator.score(held, side.yv))
