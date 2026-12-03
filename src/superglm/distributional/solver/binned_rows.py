@@ -18,6 +18,7 @@ eq. 2.7), so its cost per row does not depend on the number of columns.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -370,7 +371,7 @@ class BinnedRows:
                 pairs.append((t, u, form, x, y))
         if largest > resolve_max_memory() // 4:
             return None
-        blocks: list[NDArray | None] = [None] * len(pairs)
+        blocks: list[NDArray[np.float64]] = [np.empty((0, 0, 0))] * len(pairs)
 
         def job(index: int):
             t, u, form, x, y = pairs[index]
@@ -400,14 +401,14 @@ def _left_times(term: _Term, values: NDArray) -> NDArray[np.float64]:
     """``T' values`` for the term's lookup table; a one-hot term's drops its base level."""
     if type(term.group) in ONE_HOT_CODE_TYPES:
         return values[: term.columns.stop - term.columns.start]
-    return term.table.T @ values
+    return cast(NDArray, term.table).T @ values
 
 
 def _right_times(term: _Term, values: NDArray) -> NDArray[np.float64]:
     """``values T`` for the term's lookup table (:func:`_left_times`'s transpose)."""
     if type(term.group) in ONE_HOT_CODE_TYPES:
         return values[:, : term.columns.stop - term.columns.start]
-    return values @ term.table
+    return values @ cast(NDArray, term.table)
 
 
 def _pair_gram(form, term_x, term_y, codes_x, codes_y, rows, x_left) -> NDArray[np.float64]:
@@ -453,7 +454,7 @@ def _diagonal_table(term_t: _Term, term_u: _Term, local: NDArray) -> NDArray[np.
     """
     if type(term_t.group) in ONE_HOT_CODE_TYPES:
         return np.append(np.diagonal(local), 0.0)
-    return np.einsum("ij,ij->i", term_t.table @ local, term_u.table)
+    return np.einsum("ij,ij->i", cast(NDArray, term_t.table) @ local, cast(NDArray, term_u.table))
 
 
 def _shifted(columns: slice, block: slice) -> slice:
