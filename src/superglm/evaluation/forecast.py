@@ -84,7 +84,8 @@ class Forecast:
         Each retained row's exposure, when one was given.
     sampler_note : str or None
         Why a model's law has no sampler here, such as a binomial law under weights that are
-        not whole numbers of trials; the mean checks still run, without a band.
+        not whole numbers of trials, or a family with no quantile function; the mean checks
+        still run, without a band.
     """
 
     kind: ForecastKind
@@ -515,22 +516,14 @@ def _glm_law_sampler(
     if isinstance(family, Poisson):
         return lambda rng: rng.poisson(mu * precision) / precision
     if isinstance(family, Gaussian):
+        # A row with no spread draws ``mu + 0 z``: the point mass at its mean.
         spread = np.sqrt(phi / precision)
         return lambda rng: mu + spread * rng.standard_normal(len(mu))
     if isinstance(family, Gamma):
-        shape = precision / phi
-        scale = mu / shape
-        return lambda rng: rng.gamma(shape, scale)
+        with np.errstate(divide="ignore", over="ignore"):
+            return _gamma_sampler(mu, precision / phi)
     if isinstance(family, Tweedie):
-        p = float(family.p)
-        rate = precision * np.power(mu, 2.0 - p) / (phi * (2.0 - p))
-        claim_shape = (2.0 - p) / (p - 1.0)
-        claim_scale = phi * (p - 1.0) * np.power(mu, p - 1.0) / precision
-
-        def tweedie(rng: np.random.Generator) -> NDArray[np.float64]:
-            return rng.gamma(rng.poisson(rate) * claim_shape, claim_scale)
-
-        return tweedie
+        return _tweedie_sampler(mu, precision, phi, float(family.p))
     if isinstance(family, Binomial):
         trials = np.rint(precision)
         if not np.array_equal(trials, precision):
@@ -546,6 +539,52 @@ def _glm_law_sampler(
     raise ValueError(
         f"no law to draw from for a {type(family).__name__} SuperGLM; pass replicates="
     )
+
+
+def _gamma_sampler(mean: NDArray[np.float64], shape: NDArray[np.float64]) -> Sampler:
+    """Draws ``Gamma(shape, mean / shape)`` per row. A row of infinite shape (dispersion 0, an
+    exact fit) has no spread and draws its mean, the law's limit, as the null replicates do."""
+    live = np.isfinite(shape)
+    live_shape = shape[live]
+    live_scale = mean[live] / live_shape
+
+    def draw(rng: np.random.Generator) -> NDArray[np.float64]:
+        drawn = mean.copy()
+        drawn[live] = rng.gamma(live_shape, live_scale)
+        return drawn
+
+    return draw
+
+
+def _tweedie_sampler(
+    mu: NDArray[np.float64], precision: NDArray[np.float64], phi: float, p: float
+) -> Sampler:
+    """Draws ``Tw_p(mu, phi / w)`` as a Poisson count of gamma claims.
+
+    A row whose Poisson rate passes the largest the generator draws (infinite at dispersion 0)
+    draws the law's small-dispersion limit ``N(mu, phi mu^p / w)`` (Jorgensen 1987b; Cordeiro,
+    Labouriau and Botter 2020, eq. 8). Its skewness there, ``p / sqrt((2 - p) rate)``, is below
+    ``4e-10 p / sqrt(2 - p)``, and at dispersion 0 the limit is the point mass at ``mu``.
+    """
+    from superglm._tweedie import _POISSON_LAM_MAX
+
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        rate = precision * np.power(mu, 2.0 - p) / (phi * (2.0 - p))
+    counted = rate <= _POISSON_LAM_MAX
+    limiting = ~counted
+    counted_rate = rate[counted]
+    claim_shape = (2.0 - p) / (p - 1.0)
+    claim_scale = phi * (p - 1.0) * np.power(mu[counted], p - 1.0) / precision[counted]
+    spread = np.sqrt(phi * np.power(mu[limiting], p) / precision[limiting])
+
+    def tweedie(rng: np.random.Generator) -> NDArray[np.float64]:
+        drawn = mu.copy()
+        drawn[counted] = rng.gamma(rng.poisson(counted_rate) * claim_shape, claim_scale)
+        if spread.size:
+            drawn[limiting] += spread * rng.standard_normal(spread.size)
+        return drawn
+
+    return tweedie
 
 
 def _glm_score(family: Any) -> BregmanScore:
@@ -666,16 +705,43 @@ def _direct_sampler(
 
     ``GammaLS`` with mean ``m``, CV ``c`` and weight ``w`` is ``Gamma(w / c^2, m c^2 / w)``:
     its prior-weighted law, and also the mean of ``w`` identical unit rows under frequency
-    weights. One generator call per redraw replaces a gamma quantile per row.
+    weights. One generator call per redraw replaces a gamma quantile per row; a row whose
+    shape ``w / c^2`` overflows draws its mean.
     """
     from superglm.distributional.families.gamma import GammaLS
 
     if isinstance(family, GammaLS):
         cv = theta[:, 1]
-        shape = precision / (cv * cv)
-        scale = theta[:, 0] / shape
-        return lambda rng: rng.gamma(shape, scale)
+        with np.errstate(divide="ignore", over="ignore"):
+            return _gamma_sampler(theta[:, 0], precision / (cv * cv))
     return None
+
+
+def _lss_sampler(
+    family: Any, theta: NDArray[np.float64], rows: Any
+) -> tuple[Sampler | None, str | None]:
+    """The family's draw at each row's parameters, or ``None`` and the reason there is none:
+    a family with no quantile function for these rows, or masses that are not whole rows."""
+    from superglm.distributional.checks.calibration import _row_law
+    from superglm.distributional.family import DistributionFunctionFamily
+
+    draw = _direct_sampler(family, theta, np.asarray(rows.weights, dtype=np.float64))
+    if draw is not None:
+        return draw, None
+    try:
+        _, quantile = _row_law(family, rows.prior_law)
+    except NotImplementedError:
+        has_one = isinstance(family, DistributionFunctionFamily)
+        weighted = " under prior weights other than 1" if has_one else ""
+        return None, (
+            f"{type(family).__name__} has no quantile function{weighted} to draw from; pass "
+            "replicates= with outcomes drawn under the law you claim"
+        )
+    mass = rows.weights if rows.semantics == "frequency" else np.ones(len(rows.positions))
+    try:
+        return _occurrence_sampler(quantile, theta, mass), None
+    except ValueError as error:
+        return None, str(error)
 
 
 def _occurrence_sampler(
@@ -712,7 +778,7 @@ def _lss_forecast(
     censored: Any,
 ) -> Forecast:
     from superglm._frame import as_eager_frame
-    from superglm.distributional.checks.calibration import _retained_rows, _row_law
+    from superglm.distributional.checks.calibration import _retained_rows
     from superglm.distributional.family import DefaultPredictionFamily
     from superglm.distributional.observation import unvalidated_bound_arrays
     from superglm.distributional.response import require_scalar_response
@@ -751,14 +817,7 @@ def _lss_forecast(
     exposure_values = _exposure(exposure, n)
     sampler = note = None
     if np.all(np.isfinite(kept_mean)):
-        draw = _direct_sampler(family, theta, np.asarray(rows.weights, dtype=np.float64))
-        if draw is None:
-            _, quantile = _row_law(family, rows.prior_law)
-            mass = rows.weights if rows.semantics == "frequency" else np.ones(len(rows.positions))
-            try:
-                draw = _occurrence_sampler(quantile, theta, mass)
-            except ValueError as error:
-                note = str(error)
+        draw, note = _lss_sampler(family, theta, rows)
         sampler = None if draw is None else _scaled(draw, _kept(exposure_values, rows.positions))
     return _assemble(
         "law",

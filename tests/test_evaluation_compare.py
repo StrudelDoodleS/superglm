@@ -618,3 +618,61 @@ def test_a_row_of_zero_weight_is_never_read() -> None:
     alone = refit_undo([1.0], [2.0], [np.sqrt(2.0)], power=1.0)
     assert result.share == alone.share == pytest.approx(0.5, rel=4 * U, abs=0)
     assert result.n_rows == 1 and result.weights.tolist() == [1.0, 0.0]
+
+
+def _mp_loss(x: float, outcome: float, power: float):
+    """The Tweedie unit deviance of power ``power`` in 60-digit arithmetic."""
+    import mpmath as mp
+
+    x, outcome, p = mp.mpf(x), mp.mpf(outcome), mp.mpf(power)
+    if power == 0.0:
+        return (outcome - x) ** 2
+    if power == 1.0:
+        return 2 * (outcome * mp.log(outcome / x) - (outcome - x)) if outcome else 2 * x
+    if power == 2.0:
+        return 2 * (mp.log(x / outcome) + outcome / x - 1)
+    term = outcome ** (2 - p) / ((1 - p) * (2 - p)) if outcome else 0
+    return 2 * (term - outcome * x ** (1 - p) / (1 - p) + x ** (2 - p) / (2 - p))
+
+
+@pytest.mark.parametrize("power", [0.0, 1.0, 1.2, 1.5, 1.8, 1.9, 2.0])
+def test_an_outcome_beside_one_prediction_keeps_its_difference(power: float) -> None:
+    """The reviewer's rows: one candidate predicts 1e-20 for an outcome of 1e-20, the other 1.
+    The mean difference is -30.03447 under the Gamma deviance and -6.59259 at power 1.9, and
+    reversing the candidates negates it exactly. Outcomes below, between and above two
+    predictions far apart match a 60-digit reference in both orders, to 64 u of the
+    difference outside the predictions and of the two losses between them."""
+    mp = pytest.importorskip("mpmath")
+    mp.mp.dps = 60
+    rows = [
+        (1e-20, 1.0, 1e-20),
+        (1e-20, 1.0, 1e-21),
+        (1e-20, 1.0, 0.0),
+        (1.0, 1e6, 0.7),
+        (1e-20, 1.0, 2e-20),
+        (1e-20, 1.0, 0.5),
+        (1.0, 1e6, 5e5),
+        (1e8, 1e8 + 2.0, 1e8 + 1.0),
+        (1e-20, 1.0, 2.0),
+        (1.0, 1e6, 3e6),
+        (1.0, 2.0, 1e12),
+    ]
+    a, b, y = np.array([row for row in rows if power < 2.0 or row[2] > 0.0]).T
+    score = BregmanScore(power)
+    forward, backward = score.difference(a, b, y), score.difference(b, a, y)
+    assert np.array_equal(backward, -forward)
+    for got, f, g, r in zip(forward, a, b, y, strict=True):
+        first, second = _mp_loss(f, r, power), _mp_loss(g, r, power)
+        between = min(f, g) < r < max(f, g)
+        scale = first + second if between else abs(first - second)
+        assert abs(mp.mpf(got) - (first - second)) <= 64 * U * scale, (f, g, r)
+
+    a, b, y = [1e-20, 0.2, 0.3], [1.0, 0.2, 0.3], [1e-20, 0.2, 0.3]
+    exact = sum(_mp_loss(f, r, power) - _mp_loss(g, r, power) for f, g, r in zip(a, b, y)) / 3
+    there = sg.compare(a, b, None, y, which=power).overall["mean_diff"]
+    back = sg.compare(b, a, None, y, which=power).overall["mean_diff"]
+    assert abs(mp.mpf(there) - exact) <= 64 * U * abs(exact)
+    assert back == -there
+    quoted = {2.0: -30.03447, 1.9: -6.59259}
+    if power in quoted:
+        assert there == pytest.approx(quoted[power], rel=1e-6, abs=0)

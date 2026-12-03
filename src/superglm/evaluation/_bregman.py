@@ -130,17 +130,31 @@ class BregmanScore:
         return 2.0 * np.power(a, 1.0 - p) * np.expm1((1.0 - p) * log_ratio) / (1.0 - p)
 
     def difference(self, a: NDArray, b: NDArray, y: NDArray) -> NDArray[np.float64]:
-        """Per-row ``L_p(a, y) - L_p(b, y)`` without subtracting two large losses.
+        """Per-row ``L_p(a, y) - L_p(b, y)``, formed so that no two large terms cancel.
 
-        The three-point identity of a Bregman score gives
-        ``L(a, y) - L(b, y) = L(a, b) + (phi'(b) - phi'(a)) (y - b)``: ``a``'s loss at the
-        outcome ``b``, plus the slope gap times ``y - b``. Every ingredient is a difference,
-        so a common location in ``a``, ``b`` and ``y`` never enters. Where ``y = b`` the
-        second term is 0, its value even where ``phi'(b)`` is infinite (``b = 0``).
+        The squared error factors exactly, ``(b - a) ((y - a) + (y - b))``. Otherwise, when the
+        outcome lies outside the two predictions, the three-point identity taken from the
+        nearer one, ``L(a, b) + (phi'(b) - phi'(a)) (y - b)`` from ``b``, adds two terms of one
+        sign, so it is as accurate as the loss and the slope gap whatever the common location.
+        When the outcome lies between them the losses are subtracted, and ``L(a, y) <=
+        L(a, b)``, ``L(b, y) <= L(b, a)``. Swapping ``a`` and ``b`` flips the sign exactly.
         """
-        a = np.asarray(a, dtype=np.float64)
-        b = np.asarray(b, dtype=np.float64)
-        residual = np.asarray(y, dtype=np.float64) - b
+        a, b, y = np.broadcast_arrays(*(np.asarray(v, dtype=np.float64) for v in (a, b, y)))
+        if self.power == _SQUARED:
+            return (b - a) * ((y - a) + (y - b))
+        from_b = ((y <= b) & (b <= a)) | ((a <= b) & (b <= y))
+        from_a = (((y <= a) & (a <= b)) | ((b <= a) & (a <= y))) & ~from_b
+        out = self._from_second(np.where(from_a, b, a), np.where(from_a, a, b), y)
+        np.negative(out, out=out, where=from_a)
+        between = ~(from_a | from_b)
+        if np.any(between):
+            out[between] = self.loss(a[between], y[between]) - self.loss(b[between], y[between])
+        return out
+
+    def _from_second(self, a: NDArray, b: NDArray, y: NDArray) -> NDArray[np.float64]:
+        """``L(a, b) + (phi'(b) - phi'(a)) (y - b)``; its second term is 0 where ``y = b``, even
+        where ``phi'(b)`` is infinite (``b = 0``)."""
+        residual = y - b
         with np.errstate(invalid="ignore"):
             moved = np.where(residual == 0.0, 0.0, self.slope_gap(a, b) * residual)
         return self.loss(a, b) + moved

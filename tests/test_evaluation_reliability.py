@@ -571,3 +571,141 @@ def test_a_two_piece_normal_is_scored_by_squared_error() -> None:
     gain = np.mean((y - mean) ** 2 - (y - flat) ** 2)
     assert result.score == "squared_error"
     assert result.overall["mean_diff"] == pytest.approx(gain, rel=1e-10, abs=0)
+
+
+def _exact_fit(case: str):
+    """Twenty outcomes of one level fitted by an intercept, and the keywords a check reads."""
+    family, level = case.split("@")
+    X = pd.DataFrame({"g": np.zeros(20)})
+    y = np.full(20, float(level))
+    if family == "GammaLS":
+        # its CV is about 1e-21; this offset takes it below 1e-155, where the shape 1 / CV^2
+        # overflows to infinity
+        lss = GammaLS()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # its null model stops short on equal outcomes
+            model = SuperLSS(lss, lss.mean(), lss.scale()).fit(X, y)
+        return model, X, y, {"offsets": {"scale": np.full(20, -320.0)}}
+    law = sg.families.tweedie(p=float(family[7:])) if family.startswith("tweedie") else family
+    return SuperGLM(family=law, features={}).fit(X, y), X, y, {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "gamma@1",
+        "tweedie1.2@1",
+        "tweedie1.5@1",
+        "tweedie1.8@1",
+        "gaussian@1",
+        "GammaLS@1",
+        "gamma@3.7",
+        "tweedie1.5@3.7",
+    ],
+)
+def test_a_law_with_no_spread_redraws_its_mean(case: str) -> None:
+    """Twenty equal outcomes fitted exactly: at dispersion 0 each redraw is the point mass at
+    the mean, so the band is the staircase, nothing is flagged and MCB is 0, and the
+    comparison returns. At 3.7 the fit leaves a dispersion near 1e-32, whose Tweedie
+    redraws, past the Poisson generator's range, stay finite and within a few u of the mean."""
+    model, X, y, keywords = _exact_fit(case)
+    forecast = Forecast.from_model(model, X, y, **keywords)
+    draw = forecast.sampler(np.random.default_rng(0))
+    assert np.all(np.abs(draw - forecast.mean) <= 4096 * U * forecast.mean)
+    chart = sg.mean_reliability(model, X, y, n_redraws=19, **keywords)
+    assert chart.band_source == "model_law"
+    assert np.all(np.isfinite(chart.lower)) and np.all(np.isfinite(chart.upper))
+    compared = sg.compare(model, model, X, y, **keywords)
+    assert compared.overall["mean_diff"] == 0.0 and compared.overall["n"] == 20
+    if case.endswith("@1"):
+        assert np.array_equal(draw, forecast.mean)
+        assert chart.lower.tolist() == chart.upper.tolist() == chart.recalibrated.tolist()
+        assert not chart.flagged.any() and chart.mcb == 0.0 and chart.outside == 0
+
+
+def _outcomes_for(family, rng: np.random.Generator, n: int) -> np.ndarray:
+    """Outcomes inside ``family``'s support: counts, real values, or amounts with zeros."""
+    from superglm.distributional.families import NegativeBinomialLS, TweedieLSS
+
+    if isinstance(family, NegativeBinomialLS):
+        return rng.poisson(2.0, n).astype(float)
+    if isinstance(family, TweedieLSS):
+        return rng.gamma(2.0, 1.0, n) * rng.binomial(1, 0.7, n)
+    if family.response_support.lower is None:
+        return rng.normal(1.0, 1.0, n)
+    return rng.gamma(2.0, 1.0, n)
+
+
+def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None:
+    """Every SuperLSS family, read with and without prior weights: the comparison and the
+    supplied-redraw chart equal the arrays route's. A family with no quantile law for those
+    rows (NegativeBinomialLS; under prior weights, every family without a prior-weighted one)
+    has no sampler and says why, as an unsampleable binomial does, and its chart has no band."""
+    import superglm.distributional.families as families
+    from superglm.distributional.family import (
+        DefaultPredictionFamily,
+        DistributionFunctionFamily,
+        PriorWeightedDistributionFunctionFamily,
+    )
+
+    rng = np.random.default_rng(12)
+    n = 120
+    X = pd.DataFrame({"g": rng.choice(list("ab"), n)})
+    walked, unsampled = [], []
+    for name in families.__all__:
+        kind = getattr(families, name)
+        if not isinstance(kind, type) or name in ("DirichletLSS", "LowerBoundedLogLink"):
+            continue
+        family = kind()
+        if not isinstance(family, DefaultPredictionFamily):
+            continue
+        y = _outcomes_for(family, rng, n)
+        helpers = getattr(family, "_predictor_helpers", {})
+        predictors = [getattr(family, helpers.get(p.name, p.name))() for p in family.parameters]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperLSS(family, *predictors).fit(X, y)
+        replicates = y[rng.integers(0, n, (19, n))]
+        for weights in (None, rng.uniform(0.5, 2.0, n)):
+            forecast = Forecast.from_model(model, X, y, sample_weight=weights)
+            law = (PriorWeightedDistributionFunctionFamily, DistributionFunctionFamily)
+            if not isinstance(family, law[weights is None]):
+                assert forecast.sampler is None and "no quantile function" in forecast.sampler_note
+                bare = sg.mean_reliability(model, X, y, sample_weight=weights)
+                assert bare.band_source == "none" and forecast.sampler_note in bare.notes[0]
+                unsampled.append((name, weights is not None))
+            mean = model.predict(X)
+            flat = np.full(n, float(np.mean(y)) + 0.5)
+            compared = sg.compare(model, flat, X, y, sample_weight=weights)
+            by_arrays = sg.compare(mean, flat, None, y, sample_weight=weights, which=compared.score)
+            assert compared.overall == by_arrays.overall, name
+            chart = sg.mean_reliability(model, X, y, sample_weight=weights, replicates=replicates)
+            same = sg.mean_reliability(
+                mean, None, y, sample_weight=weights, replicates=replicates, score=chart.score
+            )
+            assert chart.band_source == "supplied" and chart.outside == same.outside, name
+            assert chart.to_json()["blocks"] == same.to_json()["blocks"], name
+        walked.append(name)
+    assert {"NegativeBinomialLS", "GammaLS", "TweedieLSS", "TwoPieceNormalLSS"} <= set(walked)
+    assert ("NegativeBinomialLS", False) in unsampled and ("LogNormalLS", True) in unsampled
+
+
+def test_a_tweedie_rate_past_the_generator_draws_its_normal_limit() -> None:
+    """Prior weights of 1e24 put every row's Poisson rate past what the generator draws. The
+    redraws follow the small-dispersion limit ``N(mu, phi mu^p / w)``: standardised by the
+    Tweedie variance they have mean 0 and spread 1, to four standard errors over 400 rows."""
+    from superglm._weight_units import likelihood_scale
+
+    rng = np.random.default_rng(14)
+    X = pd.DataFrame({"g": rng.choice(list("ab"), 400)})
+    y = rng.gamma(2.0, 1.0, 400) * rng.binomial(1, 0.7, 400)
+    model = SuperGLM(family=sg.families.tweedie(p=1.5), features={"g": Categorical()}).fit(X, y)
+    w = np.full(400, 1e24)
+    forecast = Forecast.from_model(model, X, y, sample_weight=w)
+    phi = float(likelihood_scale(model.result).phi)
+    z = (forecast.sampler(np.random.default_rng(0)) - forecast.mean) / np.sqrt(
+        phi * forecast.mean**1.5 / w
+    )
+    assert abs(np.mean(z)) <= 4.0 / np.sqrt(400) and abs(np.std(z) - 1.0) <= 4.0 / np.sqrt(800)
+    chart = sg.mean_reliability(model, X, y, sample_weight=w, n_redraws=19)
+    assert chart.band_source == "model_law" and np.all(chart.upper > chart.lower)
