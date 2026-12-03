@@ -265,6 +265,22 @@
   stroke-width: 1;
 }
 
+/* The edit's open lines: a staircase, a score curve, the difference from the fit. */
+.check-line {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+/* Edit against fit's band for each cut-off on its own, over the band for every cut-off at once:
+   a deeper pastel of the edit's hue, its edge the darker same hue. */
+.check-band-inner {
+  fill: var(--check-band-inner);
+  stroke: var(--check-band-inner-edge);
+  stroke-width: 0.8;
+}
+
 .check-outside {
   fill: var(--orange-soft);
   stroke: var(--orange);
@@ -319,7 +335,7 @@
   padding: 2px 4px 4px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   column-gap: 12px;
 }
 
@@ -336,6 +352,13 @@
   grid-column: 1;
   grid-row: 3;
   padding-top: 4px;
+}
+
+/* The lines under the chart sit under it, in the plot's column: placed by the grid's own rule
+   they would take the guide's column and its width from the plot. */
+.check-panel > .check-notes {
+  grid-column: 1;
+  grid-row: 4;
 }
 
 .check-band-key .check-chip {
@@ -388,7 +411,7 @@
    (views/reading_guide.js); its body scrolls on its own. */
 .reading-guide {
   grid-column: 2;
-  grid-row: 2 / span 2;
+  grid-row: 2 / span 3;
   width: min(372px, 40vw);
   min-height: 0;
   display: grid;
@@ -469,6 +492,26 @@
 
 .guide-sources p {
   margin: 3px 0;
+}
+
+.guide-numbers-lead {
+  margin: 0 0 6px;
+}
+
+.guide-numbers {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+}
+
+.guide-numbers dt {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-numbers dd {
+  margin: 0;
 }
 
 .guide-sketch {
@@ -713,7 +756,7 @@
 }
 
 /* A thumbnail's strokes are thinner, the fit's still wider than the edit's. */
-.assess-card-plot :is(.check-edited, .check-band, .check-reference) {
+.assess-card-plot :is(.check-edited, .check-band, .check-band-inner, .check-reference) {
   stroke-width: 0.7;
 }
 
@@ -723,6 +766,10 @@
 
 .assess-card-plot .check-original {
   stroke-width: 2;
+}
+
+.assess-card-plot .check-line {
+  stroke-width: 1.2;
 }
 
 /* Each tool keeps its label on one line at its own width; tools that do not fit on the line wrap
@@ -1169,6 +1216,150 @@
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
+}
+
+/* The mean cards' header controls: the threshold box, Edit against fit's Mode, level and split. */
+.check-input input[type="text"] {
+  width: 9ch;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.check-input :is(input, select):disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.check-mode {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.check-mode-button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.check-mode-button + .check-mode-button {
+  border-left: 1px solid var(--border-strong);
+}
+
+.check-mode-button[aria-pressed="true"] {
+  background: var(--blue-soft);
+  font-weight: 600;
+}
+
+/* What the mean cards say under the chart: a staircase's score parts, Edit against fit's score
+   line, the reason a mode is left out, and the split's table. Never orange. */
+.check-notes {
+  margin-top: 8px;
+  color: var(--text);
+  font-size: var(--font-size-sm);
+}
+
+.check-notes[hidden] {
+  display: none;
+}
+
+.check-corner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.check-corner div {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.check-corner dt {
+  color: var(--muted);
+}
+
+.check-corner dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.check-score-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.check-score-head {
+  color: var(--muted);
+}
+
+.check-score[data-muted="true"] {
+  color: var(--muted);
+  text-decoration: underline dotted;
+}
+
+.check-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+.check-split-table {
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.check-split-table :is(th, td) {
+  padding: 3px 12px 3px 0;
+  border-bottom: 1px solid var(--hairline);
+  text-align: right;
+}
+
+.check-split-table th:first-child {
+  text-align: left;
+}
+
+.check-glyph {
+  display: block;
+}
+
+.check-glyph .check-line {
+  stroke-width: 1.5;
+}
+
+/* The picker's threshold slot: "at least" and its box, then the suggested thresholds. */
+.graph-threshold-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  color: var(--muted);
+}
+
+.graph-threshold-box input {
+  width: 12ch;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* The Validation table's ± beside a change, whose popover says where it comes from. */
+.report-se {
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 /* The residual map's diverging scale: pastel blue below zero, plum above, each step stroked in

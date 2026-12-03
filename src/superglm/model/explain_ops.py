@@ -428,11 +428,11 @@ def term_inference(
     return inference
 
 
-def term_importance(model, X, sample_weight=None):
+def term_importance(model, X, sample_weight=None, *, offset=None):
     """Weighted variance of each term's contribution to eta."""
     from superglm.diagnostics.term_diagnostics import term_importance as _term_importance
 
-    return _term_importance(model, X, sample_weight)
+    return _term_importance(model, X, sample_weight, offset=offset)
 
 
 def term_drop_diagnostics(
@@ -467,11 +467,11 @@ def term_drop_diagnostics(
     )
 
 
-def spline_redundancy(model, X, sample_weight=None):
+def spline_redundancy(model, X, sample_weight=None, *, offset=None):
     """Spline redundancy diagnostics."""
     from superglm.diagnostics.spline_checks import spline_redundancy as _spline_redundancy
 
-    return _spline_redundancy(model, X, sample_weight)
+    return _spline_redundancy(model, X, sample_weight, offset=offset)
 
 
 def discretization_impact(model, X, y, sample_weight=None, **kwargs):

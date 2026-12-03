@@ -48,6 +48,7 @@ from superglm.plotting.editor_style import (
     matplotlib_context,
     sequential_cmap,
 )
+from superglm.plotting.offset_panel import LockedPanel
 
 if TYPE_CHECKING:
     from superglm.distributional.thresholds import MeanExcessFigure, ThresholdStabilityResult
@@ -776,6 +777,30 @@ def _draw_term_effect(ax: Axes, effect: ParameterTermEffect, exposure: NDArray |
         _multiplier_axis(ax, values, effect.multiplier)
 
 
+def _draw_locked_effect(ax: Axes, panel: LockedPanel) -> None:
+    """A locked offset panel: ``effect = offset`` on the link scale, its label and weight strip."""
+    positions = np.asarray(panel.x, dtype=np.float64)
+    values = np.asarray(panel.log_relativity, dtype=np.float64)
+    ax.axhline(0.0, **_line(CHART["zero"]))
+    ax.plot(positions, values, **_line(CHART["edited"]))
+    ax.text(
+        0.02,
+        0.96,
+        panel.label if panel.note is None else f"{panel.label}\n{panel.note}",
+        transform=ax.transAxes,
+        va="top",
+        fontsize=LABEL_PT,
+        color=TOKENS["muted"],
+    )
+    ax.set_xlabel(panel.name)
+    ax.set_ylabel(f"effect on the {panel.link} scale")
+    ax.set_title(f"{panel.title} (locked)")
+    if panel.density is not None:
+        _exposure_strip(ax, positions, panel.density)
+    if panel.multiplies:
+        _multiplier_axis(ax, values, panel.relativity)
+
+
 def plot_term_effect(
     effect: ParameterTermEffect, *, ax: Axes | None = None, exposure: NDArray | None = None
 ) -> Figure:
@@ -787,9 +812,15 @@ def plot_term_effect(
 
 
 def plot_term_grid(
-    effects: Sequence[ParameterTermEffect], *, parameter: str | None = None, ncols: int = 3
+    effects: Sequence[ParameterTermEffect | LockedPanel],
+    *,
+    parameter: str | None = None,
+    ncols: int = 3,
 ) -> Figure:
-    """Draw a grid of term panels, optionally only those of one parameter."""
+    """Draw a grid of term panels, optionally only those of one parameter.
+
+    A ``LockedPanel`` (a parameter's offset) is drawn as the line it is, with no band.
+    """
     selected = [
         effect for effect in effects if parameter is None or str(effect.parameter) == str(parameter)
     ]
@@ -798,7 +829,10 @@ def plot_term_grid(
     with matplotlib_context():
         fig, axes = _panel_grid(None, len(selected), ncols)
         for ax, effect in zip(axes, selected, strict=True):
-            _draw_term_effect(ax, effect, None)
+            if isinstance(effect, LockedPanel):
+                _draw_locked_effect(ax, effect)
+            else:
+                _draw_term_effect(ax, effect, None)
         return _finish(fig, axes)
 
 

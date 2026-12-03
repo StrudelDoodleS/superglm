@@ -8,6 +8,7 @@ regression. Without clusters it is HC1 (MacKinnon and White 1985): ``N / (N - 1)
 clusters it is CV1 (MacKinnon, Nielsen and Webb 2022, arXiv 2205.03285, eq. 8 and section 4.2;
 Cameron and Miller 2015, *J. Hum. Resour.* 50(2)): ``G / (G - 1)`` times ``sum_g S_g^2 / (sum v)^2``
 with ``S_g = sum_{i in g} v_i (d_i - D)``, read against ``t`` on ``G - 1`` degrees of freedom.
+A row of weight zero is not counted in ``N``, and a cluster of such rows not in ``G``.
 For a vector of differences (one per Murphy cut-off) the same sandwich is a covariance matrix.
 
 Rows are read in blocks that never split a cluster, so a long book never forms one dense
@@ -55,7 +56,16 @@ class PairedUnits:
         self.weight = np.asarray(weight, dtype=np.float64)
         self.mass = np.asarray(mass, dtype=np.float64)
         self.total = float(np.sum(self.weight))
-        self.n_rows = int(round(float(np.sum(self.mass))))
+        # A row of weight zero is no row: it adds nothing to a mean, a count or a cluster.
+        live = self.weight > 0.0
+        self.n_rows = int(round(float(np.sum(self.mass[live]))))
+        # Each row's term of the HC1 sum is ``v^2 / m``; a row of weight zero has none.
+        self.scale = np.divide(
+            self.weight,
+            np.sqrt(np.where(live, self.mass, 1.0)),
+            where=live,
+            out=np.zeros(len(live)),
+        )
         n = len(self.weight)
         if clusters is None:
             self.order = np.arange(n, dtype=np.intp)
@@ -70,7 +80,7 @@ class PairedUnits:
             self.unit_starts = np.flatnonzero(
                 np.concatenate(([True], sorted_codes[1:] != sorted_codes[:-1]))
             ).astype(np.intp)
-            self.groups = len(self.unit_starts)
+            self.groups = len(np.unique(codes[live]))
             self.factor = self.groups / (self.groups - 1) if self.groups > 1 else np.nan
             self.df = self.groups - 1
 
@@ -103,7 +113,7 @@ class PairedUnits:
             values, _ = block(rows)
             centred = values - mean
             if self.groups is None:
-                scores = (self.weight[rows] / np.sqrt(self.mass[rows]))[:, None] * centred
+                scores = self.scale[rows][:, None] * centred
             else:
                 local = (
                     self.unit_starts[(self.unit_starts >= start) & (self.unit_starts < stop)]
@@ -111,6 +121,58 @@ class PairedUnits:
                 )
                 scores = np.add.reduceat(self.weight[rows][:, None] * centred, local, axis=0)
             covariance += scores.T @ scores
+        covariance *= self.factor / (self.total * self.total)
+        return Moments(
+            mean=mean,
+            covariance=covariance,
+            extra=None if extra_total is None else extra_total / self.total,
+            n_rows=self.n_rows,
+            groups=self.groups,
+            df=self.df,
+        )
+
+    def moments_once(self, block: BlockValues, columns: int) -> Moments:
+        """:meth:`moments` in one pass over the blocks, for blocks that cost more to form than
+        to sum: each block's sandwich is taken about its own centre, and the blocks are merged
+        about the overall mean (Chan, Golub and LeVeque 1983, *Amer. Statist.* 37(3); weighted,
+        Schubert and Gertz 2018, SSDBM). The means are summed as :meth:`moments` sums them."""
+        bounds = self._bounds(columns)
+        total = np.zeros(columns, dtype=np.float64)
+        extra_total = None
+        covariance = np.zeros((columns, columns), dtype=np.float64)
+        centres = []
+        for start, stop in zip(bounds[:-1], bounds[1:], strict=True):
+            rows = self.order[start:stop]
+            values, extra = block(rows)
+            total += self.weight[rows] @ values
+            if extra is not None:
+                part = self.weight[rows] @ extra
+                extra_total = part if extra_total is None else extra_total + part
+            # A row's (or cluster's) term of the sandwich is ``z - f D``: ``z = f d`` and
+            # ``f = v / sqrt(m)`` for a row, ``z = sum v d`` and ``f = sum v`` for a cluster.
+            if self.groups is None:
+                f = self.scale[rows]
+                z = f[:, None] * values
+            else:
+                local = (
+                    self.unit_starts[(self.unit_starts >= start) & (self.unit_starts < stop)]
+                    - start
+                )
+                f = np.add.reduceat(self.weight[rows], local)
+                z = np.add.reduceat(self.weight[rows][:, None] * values, local, axis=0)
+            mass = float(f @ f)
+            if mass == 0.0:
+                continue
+            # About ``c = sum f z / sum f^2`` the terms ``z - f c`` sum to zero against ``f``,
+            # so the sandwich about ``D`` is theirs plus ``sum f^2 (c - D)(c - D)^T``.
+            centre = (f @ z) / mass
+            centred = z - f[:, None] * centre
+            covariance += centred.T @ centred
+            centres.append((mass, centre))
+        mean = total / self.total
+        for mass, centre in centres:
+            gap = centre - mean
+            covariance += mass * np.outer(gap, gap)
         covariance *= self.factor / (self.total * self.total)
         return Moments(
             mean=mean,

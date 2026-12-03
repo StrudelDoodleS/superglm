@@ -406,6 +406,9 @@ class PIRLSResult:
     separation_groups: tuple[str, ...] = ()
     # Fixed level contrasts enter the conditional design through the offset.
     held_level_columns: tuple[int, ...] = ()
+    # The held separated sets' directions, ``(1 + p, k)`` with the intercept part first
+    # (``REMLLevelHold.directions``): no contrast along one is determined.
+    held_directions: NDArray | None = None
 
     def __setattr__(self, name: str, value: object) -> None:
         if self.__dict__.get("_publication_locked", False):

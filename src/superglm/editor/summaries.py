@@ -100,6 +100,10 @@ def summary_payload(
         "offset_terms": offset_terms,
         "offset_labels": offset_labels,
         "note": " ".join(notes),
+        # The share of the edit the refit undid, kept with the refit (``widget._refit_share``).
+        **(
+            {"refit_undo": getattr(widget, "_offset_refit_undo", None)} if source == "refit" else {}
+        ),
     }
 
 

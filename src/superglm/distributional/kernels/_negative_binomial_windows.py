@@ -92,14 +92,34 @@ def count_window_endpoints(lower, upper, prior_weights):
         raise ValueError("count windows need row vectors with lower <= upper and no NaN")
     if np.any(~np.isfinite(weights) | (weights <= 0)):
         raise ValueError("prior weights must be finite and positive")
-    L, U = np.empty_like(lo), np.empty_like(hi)
+    try:
+        L = _distinct_boundary_counts(lo, weights) + 1.0
+        U = _distinct_boundary_counts(hi, weights)
+    except CountWindowRepresentationError:
+        _refused_boundary_row(lo, hi, weights)
+        raise
+    return L, U, (L > U) | (lo == hi)
+
+
+def _distinct_boundary_counts(bounds, weights):
+    """``_boundary_count`` of every row, evaluated once per distinct ``(bound, weight)`` pair:
+    a threshold or a recorded count shared by many rows is one evaluation. A pair is keyed as
+    one complex number, ``bound + i weight``, exactly, whose sort is far cheaper than a row's."""
+    keys = np.empty(len(bounds), dtype=np.complex128)
+    keys.real, keys.imag = bounds, weights
+    distinct, inverse = np.unique(keys, return_inverse=True)
+    counts = np.array([_boundary_count(k.real, k.imag) for k in distinct.tolist()], dtype=float)
+    return counts[inverse.reshape(-1)]
+
+
+def _refused_boundary_row(lo, hi, weights):
+    """Raise the refusal of the first row, in row order, whose boundary has no count encoding."""
     for row, (a, b, w) in enumerate(zip(lo, hi, weights, strict=True)):
         try:
-            L[row] = _boundary_count(float(a), float(w)) + 1.0
-            U[row] = _boundary_count(float(b), float(w))
+            _boundary_count(float(a), float(w))
+            _boundary_count(float(b), float(w))
         except CountWindowRepresentationError as exc:
             raise CountWindowRepresentationError(f"{exc} (boundary row {row})") from exc
-    return L, U, (L > U) | (lo == hi)
 
 
 @njit(cache=True)

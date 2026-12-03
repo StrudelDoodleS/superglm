@@ -251,6 +251,34 @@ def term_offset_values(term: EditableTerm, values) -> NDArray:
     return scored
 
 
+def held_curve(term: EditableTerm) -> dict:
+    """The curve ``term_offset_values`` scores ``term`` from, as a fixed-offset refit stores it.
+
+    A categorical keeps its levels; a one-coefficient term its per-unit slope
+    (and its grid, when it has one); any other term its grid in increasing
+    order with the log values on it.
+    """
+    effects = native_log_effect_values(term)
+    if term.levels is not None:
+        return {
+            "name": term.name,
+            "kind": "levels",
+            "levels": [str(level) for level in term.levels],
+            "log_values": effects.copy(),
+        }
+    if effects.size == 1:
+        grid = None if term.x is None else np.sort(np.asarray(term.x, dtype=np.float64).ravel())
+        return {"name": term.name, "kind": "per_unit", "slope": float(effects[0]), "x": grid}
+    x_grid = np.asarray(term.x, dtype=np.float64).ravel()
+    order = np.argsort(x_grid)
+    return {
+        "name": term.name,
+        "kind": "grid",
+        "x": x_grid[order],
+        "log_values": effects[order],
+    }
+
+
 def native_log_effect_values(term: EditableTerm) -> NDArray:
     """Return edited log effects in the model's native centering."""
     values = np.asarray(term.edited_log_effect, dtype=np.float64).ravel()

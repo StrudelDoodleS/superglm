@@ -41,7 +41,10 @@ covariate and reports mean, standard deviation and skewness per bin with
 bootstrap bands, so it says where the fit is wrong and in which moment;
 {py:meth}`~superglm.SuperLSS.check_2d` reports the mean on a grid of two
 covariates. {py:meth}`~superglm.SuperLSS.actual_expected` reports realised
-against predicted totals per bin as a ratio of weighted sums, and
+against predicted totals per bin as a ratio of weighted sums,
+{py:meth}`~superglm.SuperLSS.offset_check` checks one parameter's offset by
+offset band and free slope (see
+[Read the offset check](../../how-to/read-the-offset-check.md)), and
 {py:meth}`~superglm.SuperLSS.calibration` answers the coverage, tail, quantile
 and reliability questions in one payload. {py:meth}`~superglm.SuperLSS.scores`
 gives proper scores per row, the log score and the CRPS, and
@@ -59,6 +62,7 @@ fit](../../how-to/check-a-distributional-fit.md) reads each of these in turn.
    ~superglm.SuperLSS.check
    ~superglm.SuperLSS.check_2d
    ~superglm.SuperLSS.actual_expected
+   ~superglm.SuperLSS.offset_check
    ~superglm.SuperLSS.calibration
    ~superglm.SuperLSS.scores
    ~superglm.SuperLSS.compare

@@ -76,6 +76,10 @@ TOKENS: dict[str, str] = {
     "map_p3": "#e39bbf",
     "map_p4": "#d277b0",
     "map_p_edge": "#8a2b60",
+    # Edit against fit's band at each cut-off, inside its band for every cut-off: a deeper
+    # pastel blue with the editor's blue edge.
+    "check_band_inner": "#c9d8f5",
+    "check_band_inner_edge": "#2457c5",
 }
 
 # ── The chart grammar: the SVG classes in editor/app/styles.css ────

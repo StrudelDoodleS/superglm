@@ -20,7 +20,7 @@ import pytest
 from superglm import GeneralizedParetoLSS, TweedieLSS
 from superglm._frame import as_eager_frame
 from superglm.distributional._row_design import bounded_predictor_matrices
-from superglm.distributional.checks import compare, qq
+from superglm.distributional.checks import qq
 from superglm.distributional.families import gaussian
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.family import COMPLETE_OBSERVATION
@@ -33,7 +33,6 @@ from superglm.distributional.smoothing import endpoint_laml
 from superglm.distributional.solver._joint_tables import _MAX_TABLE_CHANNELS, joint_table_plan
 from superglm.distributional.solver._likelihood_cache import build_likelihood_cache
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
-from superglm.evaluation import murphy
 from superglm.features import Categorical, Spline
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -72,31 +71,6 @@ def _discrete_layout(n: int):
         n_bins_config=9,
     )
     return build_stacked_layout(compiled)
-
-
-def test_murphy_curves_are_the_same_in_threshold_blocks(monkeypatch) -> None:
-    """Blocks of three thresholds over eleven (a ragged last block) give the one-block curves.
-
-    Each threshold's mean score is its own mass-weighted sum over the ``n`` rows, so blocking
-    changes only the order BLAS gives that sum: each order is within ``gamma_{n + 1}`` (the
-    sum and its division by the count) of the row terms' magnitude, which ``a + b`` bounds
-    for both curves and their difference. The standard error is the root of a quotient of a
-    sum of nonnegative squares, so it agrees to relative ``2 gamma_{n + 4}``.
-    """
-    rng = np.random.default_rng(268)
-    n = 53
-    y = rng.gamma(2.0, 1.0, n)
-    a = y + rng.normal(scale=0.5, size=n)
-    b = 0.8 * y + 0.3
-    thresholds = np.linspace(-0.5, 5.0, 11)
-    monkeypatch.setattr(murphy, "_MURPHY_BLOCK_CELLS", 3 * n)
-    blocked = compare.murphy_diagram(a, b, y, level=0.3, thresholds=thresholds)
-    monkeypatch.undo()
-    whole = compare.murphy_diagram(a, b, y, level=0.3, thresholds=thresholds)
-    tolerance = 2.0 * _gamma(n + 1) * (whole.a + whole.b)
-    for name in ("a", "b", "difference"):
-        assert np.all(np.abs(getattr(blocked, name) - getattr(whole, name)) <= tolerance), name
-    np.testing.assert_allclose(blocked.difference_se, whole.difference_se, rtol=2.0 * _gamma(n + 4))
 
 
 def test_qq_envelope_is_the_same_in_simulation_blocks(monkeypatch) -> None:

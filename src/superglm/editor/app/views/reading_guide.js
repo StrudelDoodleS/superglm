@@ -3,7 +3,8 @@
  * A check's reading guide: a side panel beside its plot, opened only by the Reading guide button
  * in the view's header or the link at the end of the check's Help, and closed by that button,
  * its own ×, Escape, or the view moving to another graph. It holds the band section, then each
- * shape as a small sketch with what it means and what to try, then notes and sources; the Q-Q
+ * shape as a small sketch with what it means and what to try, then the numbers and the readings
+ * where the check has them, then notes and sources; the Q-Q
  * and PIT guides also offer a lineup, this plot hidden among eight drawn from a model that fits.
  *
  * Its lifecycle is `READING_GUIDE`, moved by `moveGuide`, and `bindReadingGuide` is the one
@@ -177,6 +178,39 @@ const SKETCHES = Object.freeze({
     }
     return [...cells].map(([role, d]) => path(role, d.join(""))).join("");
   },
+  stair(shape) {
+    // The plot stops above the foot, where a zero step's strip sits below a broken axis.
+    const sx = linear(0, 1, SKETCH.left, SKETCH.right);
+    const sy = (/** @type {number} */ v) => linear(-0.05, 1.05, SKETCH.bottom - 6, SKETCH.top)(clamp(v, -0.05, 1.05));
+    const xs = Array.from({ length: 21 }, (_, i) => i / 20);
+    const half = (/** @type {number} */ x) => 0.07 + 0.12 * Math.abs(x - 0.4);
+    let d = "";
+    let height = -Infinity;
+    // Whether the next step joins the one before by a riser; the zero strip's step stands apart.
+    let joined = false;
+    for (const [k, { left, right }] of slots(8).entries()) {
+      if (shape.zero && k === 0) {
+        d += `M${n(left)} ${n(SKETCH.bottom - 2.5)}H${n(right)}`;
+        continue;
+      }
+      // Steps only rise, as the rows' recalibration does.
+      height = Math.max(height, shape.sketch((k + 0.5) / 8, 0));
+      d += `${joined ? "V" : `M${n(left)} `}${n(sy(height))}H${n(right)}`;
+      joined = true;
+    }
+    return path("band", band(xs.map((x) => [sx(x), sy(x + half(x))]), xs.map((x) => [sx(x), sy(x - half(x))])))
+      + path("reference", line([[sx(0), sy(0)], [sx(1), sy(1)]])) + path("line", d);
+  },
+  gain(shape) {
+    const sx = linear(0, 1, SKETCH.left, SKETCH.right);
+    const sy = (/** @type {number} */ v) => linear(1, -1, SKETCH.top, SKETCH.bottom)(clamp(v, -1, 1));
+    const xs = Array.from({ length: 41 }, (_, i) => i / 40);
+    const width = shape.width ?? (() => 0.15);
+    const at = (/** @type {number} */ x) => shape.sketch(x, 0);
+    return path("band", band(xs.map((x) => [sx(x), sy(at(x) + width(x))]), xs.map((x) => [sx(x), sy(at(x) - width(x))])))
+      + path("reference", line([[SKETCH.left, sy(0)], [SKETCH.right, sy(0)]]))
+      + path("line", line(xs.map((x) => [sx(x), sy(at(x))])));
+  },
 });
 
 /**
@@ -194,7 +228,7 @@ const list = (lines) => `<ul>${lines.map((text) => `<li>${escapeHTML(text)}</li>
 /**
  * The guide to `kind`'s plot naming `param`, its advice turned the way `direction` says, with a
  * slot for the lineup where it has one: its heading and ×, the band section, the shapes, the
- * notes and the sources.
+ * numbers and the readings where it has them, the notes and the sources.
  * @param {GraphKind} kind @param {string} param @param {GuideDirection} direction @returns {string}
  */
 export function guideMarkup(kind, param, direction) {
@@ -204,6 +238,9 @@ export function guideMarkup(kind, param, direction) {
   const shapes = guide.shapes.map((shape) => `<div class="guide-shape">${sketchMarkup(guide.plot, shape)}<div>`
     + `<p class="guide-shape-name">${fill(shape.name)}</p><p class="guide-shape-means">${fill(shape.means)}</p>`
     + `<p class="guide-shape-try">Try: ${fill(shape.tryText)}</p></div></div>`).join("");
+  const numbers = guide.numbers ? `<h4>The numbers</h4><p class="guide-numbers-lead">${fill(guide.numbers.lead)}</p>`
+    + `<dl class="guide-numbers">${guide.numbers.rows.map(([name, text]) => `<dt>${escapeHTML(name)}</dt><dd>${fill(text)}</dd>`).join("")}</dl>` : "";
+  const readings = guide.readings ? `<h4>Readings</h4>${list(guide.readings.map((t) => fillParameter(t, param, direction)))}` : "";
   return `<div class="reading-guide-head"><h3 id="readingGuideTitle" tabindex="-1">Reading guide</h3>`
     + `<span class="reading-guide-for">${escapeHTML(guide.title)}</span>`
     + `<button class="icon-button" type="button" data-guide-close aria-label="Close the reading guide">`
@@ -212,7 +249,7 @@ export function guideMarkup(kind, param, direction) {
     + `<div class="guide-shape">${sketchMarkup(guide.plot, calm)}${list(guide.band.slice(0, 2).map((t) => fillParameter(t, param, direction)))}</div>`
     + list(guide.band.slice(2).map((t) => fillParameter(t, param, direction)))
     + (guide.lineup ? `<div class="guide-lineup" data-lineup-slot></div>` : "")
-    + `<h4>Shapes</h4>${shapes}<h4>Notes</h4>${list(guide.also.map((t) => fillParameter(t, param, direction)))}`
+    + `<h4>Shapes</h4>${shapes}${numbers}${readings}<h4>Notes</h4>${list(guide.also.map((t) => fillParameter(t, param, direction)))}`
     + `<h4>Sources</h4><div class="guide-sources">${guide.sources.map((s) => `<p>${escapeHTML(s)}</p>`).join("")}</div></div>`;
 }
 

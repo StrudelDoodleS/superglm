@@ -39,7 +39,7 @@ from superglm.distributional.results.solver import (
     RetainedCoordinates,
     SolverIteration,
     _newton_decrement_is_certified,
-    _resolution_limited_decrement_is_within_objective_ulp,
+    _newton_step_is_within_evaluation_error,
     _score_within_rounding_floor,
     _validate_resolution_limited_stationarity,
 )
@@ -933,18 +933,66 @@ def _objective_and_step_is_certified(
     )
 
 
+def _evaluation_error(context: _SolverContext, state: _AcceptedState) -> float:
+    """A first-order bound on the rounding of one evaluation of the objective at ``state``.
+
+    The rows' values, each a few roundings from exact, the penalty and their sum err by at
+    most ``gamma_{n+4} (sum |l_i| + |b|'|P||b| / 2)`` (Higham 2002, (3.5)). Row ``i``'s
+    predictor ``eta_ik``, ``p_k`` products summed with an intercept and an offset and passed
+    through the inverse link, errs by ``gamma_{p_k+4} (|eta_ik| + 1)``, its terms read at the
+    predictor's size and the 1 being a log link's ``u |h / h'|``; that moves the row by its
+    score ``d l_i / d eta_ik`` times as much. Dense states carry their rows; chunked ones
+    are read in one pass.
+    """
+    if context.chunk_size is None:
+        if state.derivatives is None or state.eta is None:
+            raise RuntimeError("dense accepted state is missing derivative geometry")
+        derivatives = state.derivatives
+        chunks = [(derivatives.optimizing_log_likelihood, derivatives.score_eta, state.eta)]
+    else:
+        chunks = (
+            (chunk.optimizing_log_likelihood, chunk.score_eta, chunk.eta)
+            for chunk in chunking.iter_likelihood_chunks(
+                context.family,
+                context.layout,
+                context.response,
+                context.likelihood_plan,
+                state.coefficients,
+                chunk_size=context.chunk_size,
+                curvature_source="observed",
+                _range_geometry=True,
+                likelihood_cache=context.likelihood_cache,
+            )
+        )
+    widths = np.array(
+        [p.coefficient_slice.stop - p.coefficient_slice.start for p in context.layout.predictors]
+    )
+    # Scaled by gamma before the product, so a finite term cannot overflow on the way.
+    unit = gamma(widths + 4)
+    rows, size, spread = 0, 0.0, 0.0
+    for values, score, eta in chunks:
+        rows += len(values)
+        size += float(np.sum(np.abs(values)))
+        spread += float(np.sum((unit * np.abs(score)) * (np.abs(eta) + 1.0)))
+    coefficients = np.abs(state.coefficients)
+    size += 0.5 * float(coefficients @ (np.abs(context.penalty) @ coefficients))
+    return float(gamma(rows + 4) * size + spread)
+
+
 def _objective_cannot_judge_the_correction(
     context: _SolverContext,
     config: DenseSolverConfig,
     direction: _Direction,
     step_scale: float,
     score: NDArray[np.float64],
-    objective: float,
-) -> bool:
-    """Whether a full Newton correction's predicted gain is below the objective's resolution.
+    state: _AcceptedState,
+) -> tuple[bool, bool]:
+    """Whether objective values cannot judge a full Newton correction, and whether it is settled.
 
-    Comparing objective values is then comparing round-off, so a score-only fit
-    judges the correction on the score it leaves (``_refined_geometry``).
+    The first holds when its Armijo margin is within the objective's rounding: a score-only
+    fit then judges it on the score it leaves (``_refined_geometry``). The second, its whole
+    predicted gain ``g'p / 2`` within the rounding, is what a resolution-limited stop claims;
+    the margin alone vanishes at ``c1 = 1/2`` however far the fit is from stationary.
     """
     decomposition = direction.decomposition
     if (
@@ -955,12 +1003,16 @@ def _objective_cannot_judge_the_correction(
         or direction.residual > config.residual_tolerance
         or step_scale != 1.0
     ):
-        return False
+        return False, False
     try:
         correction = np.asarray(decomposition.solve(score), dtype=np.float64)
     except (ValueError, np.linalg.LinAlgError):
-        return False
-    return _resolution_limited_decrement_is_within_objective_ulp(score, correction, objective)
+        return False, False
+    error = _evaluation_error(context, state)
+    return (
+        _newton_step_is_within_evaluation_error(score, correction, error, config.armijo_constant),
+        _newton_step_is_within_evaluation_error(score, correction, error, 0.0),
+    )
 
 
 def _refined_geometry(
@@ -1275,13 +1327,17 @@ def _run_iterations(
         backtracks = 0
         distinct_finite_trial_evaluated = False
         reached_identical_candidate = False
-        refines = stop_policy == "score_only" and _objective_cannot_judge_the_correction(
-            context,
-            config,
-            direction,
-            step_scale,
-            optimization_score,
-            state.penalized_optimizing_log_likelihood,
+        refines, settled = (
+            _objective_cannot_judge_the_correction(
+                context,
+                config,
+                direction,
+                step_scale,
+                optimization_score,
+                state,
+            )
+            if stop_policy == "score_only"
+            else (False, False)
         )
         for attempt in range(config.max_backtracks + 1):
             candidate_coefficients = state.coefficients + alpha * capped_step
@@ -1313,13 +1369,15 @@ def _run_iterations(
                     derivative_order=0 if screen else 2,
                 )
             )
-            if refines:
+            # The score judges only the full step; a full step it refuses may have
+            # overshot, so the ordinary test backtracks from it.
+            if refines and attempt == 0:
                 refined = _refined_geometry(
                     context, config, candidate, direction, optimization_score, phase_recorder
                 )
                 if refined is not None:
                     accepted, accepted_geometry = candidate, refined
-                break
+                    break
             directional_derivative = float(geometry.score_penalized @ applied_step)
             required = (
                 state.penalized_optimizing_log_likelihood
@@ -1392,8 +1450,8 @@ def _run_iterations(
                 if certified:
                     return finish(True, "objective_and_step", score_relative, no_step=True)
             return finish(
-                refines,
-                "resolution_limited_stationarity" if refines else "line_search_failed",
+                settled,
+                "resolution_limited_stationarity" if settled else "line_search_failed",
                 score_relative,
             )
 
@@ -2386,6 +2444,7 @@ def _fit_dense_fixed_lambda_core(
                     penalized_objective=state.penalized_optimizing_log_likelihood,
                     face=context.coefficient_face,
                     retained_rank=terminal_reduced_rank,
+                    evaluation_error=_evaluation_error(context, state),
                     score_units=context.score_units,
                 )
             except ValueError:

@@ -59,6 +59,24 @@ function plainFormatter(digits) {
 }
 
 /**
+ * An estimate and its standard error, as text: the SE to two significant figures and the estimate
+ * to the same decimals, so the two read alike ("0.219 ± 0.097", "20.2 ± 9.0"). A whole part longer
+ * than two figures is kept whole. With `signed`, a positive estimate carries "+".
+ * @param {number} value @param {number} se @param {{signed?: boolean}} [options]
+ * @returns {{value: string, se: string}}
+ */
+export function fmtEstimate(value, se, { signed = false } = {}) {
+  if (!Number.isFinite(value)) return { value: "", se: Number.isFinite(se) ? fmtSignificant(se, 2) : "" };
+  const magnitude = Number.isFinite(se) && se > 0 ? Math.floor(Math.log10(se)) : null;
+  let places = magnitude === null ? null : Math.min(20, Math.max(0, 1 - magnitude));
+  // Rounding can carry the SE into the next power of ten, as 0.0996 does to 0.10.
+  if (places !== null && magnitude !== null && places > 0 && Number(se.toFixed(places)) >= 10 ** (magnitude + 1)) places -= 1;
+  const text = places === null ? fmt(value) : value.toFixed(places);
+  const sign = signed && value > 0 ? "+" : "";
+  return { value: `${sign}${text}`, se: places === null ? "" : se.toFixed(places) };
+}
+
+/**
  * `value` to `figures` significant figures, trailing zeros kept, so figures
  * listed together read alike: 11.0 beside 11.2, 9.00 beside 3.20. A whole part
  * longer than `figures` is kept whole.

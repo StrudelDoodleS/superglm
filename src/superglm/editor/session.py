@@ -86,6 +86,7 @@ from superglm.editor.refit import EXPLICIT_PENALTY_ATTRIBUTE, fit_refit_model
 from superglm.editor.shapes import shape_support
 from superglm.editor.staging import _COLLAPSE_SENTENCES, _range_refusal
 from superglm.editor.terms import (
+    held_curve,
     resolve_refit_method,
     term_from_inference,
     term_offset_values,
@@ -205,6 +206,48 @@ def _warn_refit_with(name: str, replacement: str) -> None:
         FutureWarning,
         stacklevel=3,
     )
+
+
+def _held_offset_tag(source, names: list[str], held: list[dict], base_offset) -> dict[str, Any]:
+    """The tag of a refit of ``source`` holding ``names`` (curves ``held``) on ``base_offset``.
+
+    It names the held terms, their curves, which the clone draws as locked panels, and the
+    caller's own offset, which its offset panel draws alone. On the offset ``source`` was
+    fitted with, a fixed-offset refit is extended: its held terms come first and its caller's
+    offset stays the caller's; one tagged before curves were stored keeps that form, naming
+    every held term. Any other offset is the caller's own.
+    """
+    from superglm.plotting.offset_panel import EDITOR_OFFSET_V1, EDITOR_OFFSET_V2
+
+    tag: dict[str, Any] = {
+        "format": EDITOR_OFFSET_V2,
+        "terms": list(names),
+        "link_scale": True,
+        "message": (
+            "Manual editor terms are fixed as an offset; inference is "
+            "conditional on those fixed offset factors."
+        ),
+        "held": held,
+        "user_offset": None if base_offset is None else np.asarray(base_offset, dtype=np.float64),
+    }
+    source_tag = getattr(source, "_editor_offset", None)
+    if (
+        not isinstance(source_tag, dict)
+        or tag["user_offset"] is None
+        or not np.array_equal(tag["user_offset"].ravel(), source._fit_offset)
+    ):
+        return tag
+    tag["terms"] = [*source_tag.get("terms", []), *names]
+    if source_tag.get("format") != EDITOR_OFFSET_V2:
+        return {
+            "format": EDITOR_OFFSET_V1,
+            "terms": tag["terms"],
+            "link_scale": True,
+            "message": tag["message"],
+        }
+    tag["held"] = [*source_tag["held"], *held]
+    tag["user_offset"] = source_tag["user_offset"]
+    return tag
 
 
 def _moved_curve(stale: EditableTerm, fresh: EditableTerm) -> tuple[EditableTerm, NDArray] | None:
@@ -1296,6 +1339,7 @@ class EditorSession:
         keep_reference: bool = True,
         X=None,
         sample_weight=None,
+        offset=None,
     ) -> PendingStep:
         """Stage one structural change to wait for a Refit.
 
@@ -1309,6 +1353,7 @@ class EditorSession:
             keep_reference=keep_reference,
             X=X,
             sample_weight=sample_weight,
+            offset=offset,
         )
 
     def refit_pending(self, *, method: str = "auto", **refit_kwargs: Any) -> StructuralStep:
@@ -1507,16 +1552,27 @@ class EditorSession:
         terms: str | list[str] | tuple[str, ...] | None = None,
         *,
         X=None,
+        offset=None,
     ) -> NDArray:
         """Return the link-scale offset implied by edited term curves.
 
         This is the additive offset to pass to ``fit``/``fit_reml`` when the
         edited terms should be treated as fixed rating factors. If ``terms`` is
-        omitted, all changed terms in the session are used.
+        omitted, all changed terms in the session are used. A held smooth of
+        the model's own offset (``OFFSET``) reads the rows' offset:
+        ``offset`` when given, else the training rows' own.
         """
+        from superglm.offset_input import OFFSET, offset_frame
+
         require_available(self.model, "refit_offset")
         names = self._resolve_offset_terms(terms)
         X_ref = self._resolve_offset_frame(X)
+        if OFFSET in names:
+            train = self._evaluation_data.get("train")
+            rows_offset = (
+                train.offset if offset is None and X is None and train is not None else offset
+            )
+            X_ref = offset_frame(self.model, X_ref, rows_offset)
         frame = as_eager_frame(X_ref)
         for name in names:
             if name not in frame.columns:
@@ -1532,9 +1588,10 @@ class EditorSession:
         terms: str | list[str] | tuple[str, ...] | None = None,
         *,
         X=None,
+        offset=None,
     ) -> NDArray:
         """Return the multiplicative factor represented by ``edited_offset``."""
-        return np.exp(self.edited_offset(terms, X=X))
+        return np.exp(self.edited_offset(terms, X=X, offset=offset))
 
     def refit_with_edited_offset(
         self,
@@ -1561,6 +1618,7 @@ class EditorSession:
             raise RuntimeError("Cannot refit without a source model.")
         names = self._resolve_offset_terms(terms)
         self._require_not_interaction_parent(names, operation="fixed-offset refit")
+        self._require_offset_smooth_held(names)
         X_ref, y_ref, sample_weight_ref, base_offset = self._resolve_refit_data(
             X,
             y,
@@ -1570,7 +1628,7 @@ class EditorSession:
         if y_ref is None:
             raise RuntimeError("Fit response data was not retained on the source model.")
 
-        editor_offset = self.edited_offset(names, X=X_ref)
+        editor_offset = self.edited_offset(names, X=X_ref, offset=base_offset)
         combined_offset = editor_offset
         if base_offset is not None:
             combined_offset = np.asarray(base_offset, dtype=np.float64).ravel() + editor_offset
@@ -1593,15 +1651,9 @@ class EditorSession:
             fit_kwargs=fit_kwargs,
         )
 
-        refit_model._editor_offset = {
-            "format": "superglm.editor.offset.v1",
-            "terms": list(names),
-            "link_scale": True,
-            "message": (
-                "Manual editor terms are fixed as an offset; inference is "
-                "conditional on those fixed offset factors."
-            ),
-        }
+        refit_model._editor_offset = _held_offset_tag(
+            self.model, names, [held_curve(self.terms[name]) for name in names], base_offset
+        )
         return refit_model
 
     def reprofile_distribution(
@@ -2174,6 +2226,23 @@ class EditorSession:
         for name in names:
             self._require_term(name)
         return names
+
+    def _require_offset_smooth_held(self, names: list[str]) -> None:
+        """Refuse a fixed-offset refit whose clone would still smooth its own offset.
+
+        The refit adds the held curves to the clone's offset, so a term on
+        ``OFFSET`` left free would read them as offset and rescale the edits.
+        """
+        from superglm.offset_input import OFFSET, model_reads_offset
+
+        if is_lss(self.model) or OFFSET in names or not model_reads_offset(self.model):
+            return
+        raise EditorValueError(
+            f"This model fits a smooth of its own offset ({OFFSET!r}), and Refit offsets "
+            "holds the edited terms by adding their curves to that offset, where the smooth "
+            f"would read and rescale them. Hold the smooth too: add {OFFSET!r} to the terms "
+            "you hold"
+        )
 
     def _require_not_interaction_parent(self, terms: list[str], *, operation: str) -> None:
         blocked: dict[str, list[str]] = {}

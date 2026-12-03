@@ -874,17 +874,27 @@ export function createEditorActions({
   }
 
   /**
-   * Ask each queued report in turn, skipping one the page already holds by its turn; a turn the
-   * lane displaced asks again for the request it still waits on. Before the first snapshot the
-   * queue waits, and `initialize` resumes it; every caller waiting on a turn the drain cannot
-   * serve is answered false, as a direct request that cannot ask is.
+   * The queued report to ask next: the first the page shows, else the first queued.
+   * @returns {[ReportKey, ReportTurn]}
+   */
+  function nextQueued() {
+    const shown = selectVisibleEvidencePanels(store.getState());
+    for (const entry of reportQueue) if (shown.includes(entry[0])) return entry;
+    return /** @type {[ReportKey, ReportTurn]} */ (reportQueue.entries().next().value);
+  }
+
+  /**
+   * Ask each queued report in turn, those the page shows first, skipping one the page already
+   * holds by its turn; a turn the lane displaced asks again for the request it still waits on.
+   * Before the first snapshot the queue waits, and `initialize` resumes it; every caller waiting
+   * on a turn the drain cannot serve is answered false, as a direct request that cannot ask is.
    */
   async function drainReports() {
     if (reportsDraining) return;
     reportsDraining = true;
     try {
       while (reportQueue.size > 0 && store.getState().remote.snapshot !== null) {
-        const [[panel, turn]] = reportQueue;
+        const [panel, turn] = nextQueued();
         reportQueue.delete(panel);
         const state = store.getState();
         const waiting = turn.displaced > 0 && evidenceAt(state, panel).status === "updating";

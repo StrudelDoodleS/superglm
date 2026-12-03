@@ -5,8 +5,11 @@ public factory for smooth terms; the concrete spline classes are what it
 returns. Categorical, ordered-categorical, numeric, polynomial and piecewise
 terms cover the rest of a rating structure; `FactorSmooth` and
 `RandomEffect` add credibility-style shrinkage; `Constraint` requests
-monotone or curvature constraints. The interaction types the constructor
-builds from a pair of columns are on the [Internals](internals.md) page.
+monotone or curvature constraints; `OFFSET` names the model's own offset as an
+input column and `offset_smooth` declares a penalised smooth of it (`SuperGLM`
+or a single-column-offset `SuperLSS` predictor). The interaction types the
+constructor builds from a pair of columns are on the
+[Internals](internals.md) page.
 
 ```{eval-rst}
 .. autosummary::
@@ -30,4 +33,6 @@ builds from a pair of columns are on the [Internals](internals.md) page.
    superglm.LevelGrouping
    superglm.collapse_levels
    superglm.Constraint
+   superglm.OFFSET
+   superglm.offset_smooth
 ```

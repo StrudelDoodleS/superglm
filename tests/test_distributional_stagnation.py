@@ -10,6 +10,7 @@ import pytest
 import superglm.distributional.results.solver as results_solver
 import superglm.distributional.solver.solver as solver_module
 from superglm._frame import as_eager_frame
+from superglm._roundoff import UNIT_ROUNDOFF as U
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
@@ -148,7 +149,7 @@ def test_unshifted_resolution_limited_identical_step_keeps_certificate(
     assert result.score_relative > result.config.tolerance
 
 
-def _one_ulp_noise_problem(monkeypatch: pytest.MonkeyPatch):
+def _one_ulp_noise_problem(monkeypatch: pytest.MonkeyPatch, armijo_constant: float | None = None):
     """A correctable score whose every trial objective reads one ulp worse."""
     family, _, layout, face, _, _, config, penalty = _no_op_problem()
     response = np.array([-1.0, 0.0, 1.0])
@@ -177,18 +178,24 @@ def _one_ulp_noise_problem(monkeypatch: pytest.MonkeyPatch):
             plan,
             penalty,
             initial=initial,
-            config=replace(config, tolerance=1e-12, max_iterations=8),
+            config=replace(
+                config,
+                tolerance=1e-12,
+                max_iterations=8,
+                armijo_constant=armijo_constant or config.armijo_constant,
+            ),
             coefficient_face=face,
         )
 
     return fit, initial
 
 
+@pytest.mark.parametrize("armijo_constant", [None, 0.5, 0.75])
 def test_a_correction_the_objective_cannot_see_is_judged_on_the_score(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, armijo_constant: float | None
 ) -> None:
     """Kills letting objective round-off refuse a Newton correction that fixes the score."""
-    fit, initial = _one_ulp_noise_problem(monkeypatch)
+    fit, initial = _one_ulp_noise_problem(monkeypatch, armijo_constant)
     result = fit()
 
     assert result.converged is True
@@ -220,6 +227,209 @@ def test_refinement_continues_only_while_the_score_halves(
     assert result.convergence_reason == "resolution_limited_stationarity"
     assert result.iterations == int(accepted)
     assert np.array_equal(result.coefficients, initial) is (not accepted)
+
+
+def _noisy_score_only_fit(monkeypatch, *, chunk_size, noisy, held):
+    """A 512-row unit Gaussian mean one Newton step from its optimum; ``(fit, gain, ulp, hidden)``.
+
+    The objective is known only to ``q = 64 u sum |l_i|``, inside what summing the rows can
+    carry (Higham 2002, (3.5)): a trial at most ``q`` above the best so far reads ``q`` lower.
+    The step's predicted gain is ``q / 4``, above one ulp of the objective. ``held`` keeps the
+    score where it started, as at the score's own evaluation error.
+    """
+    family, _, _, _, _, _, config, _ = _no_op_problem()
+    n = 512
+    response = np.cos(np.arange(n, dtype=np.float64))
+    weights = resolved_prior(np.ones(n))
+    frame = pd.DataFrame({"x": np.ones(n), "effect": np.array(["a", "b", "c"])[np.arange(n) % 3]})
+    effects = {"x": Numeric(), "effect": RandomEffect()}
+    predictor = Predictor("mean", effects, intercept=False)
+    layout = build_stacked_layout(
+        compile_predictors(as_eager_frame(frame), weights, family.parameters, (predictor,))
+    )
+    face = build_penalty_face(layout, (layout.penalty_names[0],))
+    plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
+    mean = float(np.mean(response))
+    quantum = 64 * U * float(np.sum(0.5 * (response - mean) ** 2))
+    gain = quantum / 4
+    initial = face.project(np.array([mean + np.sqrt(2 * gain / n), 0, 0, 0]))
+    ulp = float(np.spacing(0.5 * np.sum((response - initial[0]) ** 2)))
+    real_evaluate, hidden, best = solver_module._evaluate_state, [], [-np.inf]
+
+    def known(context, coefficients, **kwargs):
+        state = real_evaluate(context, coefficients, **kwargs)
+        value = state.penalized_optimizing_log_likelihood
+        if noisy and value <= best[0] + quantum:
+            hidden.append(value)
+            state = replace(state, penalized_optimizing_log_likelihood=value - quantum)
+        best[0] = max(best[0], state.penalized_optimizing_log_likelihood)
+        return state
+
+    monkeypatch.setattr(solver_module, "_evaluate_state", known)
+    if held:
+        real_geometry, start = solver_module._measured_geometry, []
+
+        def held_score(context, state, source, recorder):
+            geometry = real_geometry(context, state, source, recorder)
+            if not start:
+                start.append(geometry.score_penalized)
+            return replace(geometry, score_penalized=start[0])
+
+        monkeypatch.setattr(solver_module, "_measured_geometry", held_score)
+    result = solver_module._fit_dense_fixed_lambda_score_only(
+        family,
+        layout,
+        response,
+        plan,
+        layout.penalty_matrix({layout.penalty_names[0]: 0.0}),
+        initial=initial,
+        config=replace(config, tolerance=1e-12, max_iterations=8),
+        chunk_size=chunk_size,
+        coefficient_face=face,
+    )
+    return result, initial, gain, ulp, hidden
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+@pytest.mark.parametrize(
+    ("held", "reason"), [(False, "score"), (True, "resolution_limited_stationarity")]
+)
+def test_objective_noise_within_its_rounding_leaves_a_score_only_fit_as_read(
+    monkeypatch: pytest.MonkeyPatch, chunk_size, held: bool, reason: str
+) -> None:
+    """Kills judging a Newton step by objective values its rounding can reverse.
+
+    The step's predicted gain is above one ulp of the objective and below the rows' summed
+    rounding, so whether Armijo's test passes depends on that rounding. The fit must read the
+    same with and without it: the step judged on the score, or, with the score held, the stop
+    certified as resolution-limited. A full step the score refuses goes to Armijo's test, so
+    there only the run whose objective is exact may still move.
+    """
+    with monkeypatch.context() as scoped:
+        plain, initial, gain, ulp, _ = _noisy_score_only_fit(
+            scoped, chunk_size=chunk_size, noisy=False, held=held
+        )
+    noisy, _, _, _, hidden = _noisy_score_only_fit(
+        monkeypatch, chunk_size=chunk_size, noisy=True, held=held
+    )
+
+    assert ulp < gain and hidden
+    for result in (plain, noisy):
+        assert (result.converged, result.convergence_reason) == (True, reason)
+    if held:
+        np.testing.assert_array_equal(noisy.coefficients, initial)
+    else:
+        assert not np.array_equal(plain.coefficients, initial)
+        np.testing.assert_array_equal(noisy.coefficients, plain.coefficients)
+
+
+def _one_slope_refit(x, y, *, weights, offset, link, start, tolerance, chunk_size, **config):
+    """A score-only unit-Gaussian refit of one slope, random effects held at zero."""
+    family = _UnitGaussian()
+    prior = resolved_prior(weights)
+    labels = np.array(["a", "b", "c"])[np.arange(len(x)) % 3]
+    predictor = Predictor(
+        "mean",
+        {"x": Numeric(), "effect": RandomEffect()},
+        link=link,
+        intercept=False,
+        offset=offset,
+    )
+    frame = as_eager_frame(pd.DataFrame({"x": x, "effect": labels}))
+    layout = build_stacked_layout(compile_predictors(frame, prior, family.parameters, (predictor,)))
+    face = build_penalty_face(layout, (layout.penalty_names[0],))
+    return solver_module._fit_dense_fixed_lambda_score_only(
+        family,
+        layout,
+        y,
+        family.bind_likelihood(y, prior, COMPLETE_OBSERVATION),
+        layout.penalty_matrix({layout.penalty_names[0]: 0.0}),
+        initial=face.project(np.array([start, 0.0, 0.0, 0.0])),
+        config=DenseSolverConfig(tolerance=tolerance, **config),
+        chunk_size=chunk_size,
+        coefficient_face=face,
+    )
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+def test_a_full_step_the_score_refuses_is_backtracked_from(chunk_size) -> None:
+    """Kills stopping at the start when the full Newton step's score test fails.
+
+    One row of weight ``1e-11`` carries the slope, so the full step's Armijo margin is within
+    the 511 other rows' rounding; from a log mean of 0 the step overshoots the optimum
+    ``log 1.7`` and leaves a larger score. Only a shorter step can make progress. The score
+    tolerance, not rounding, sets how near 1.7 the stop lands.
+    """
+    n = 512
+    x, y, weights = np.zeros(n), np.full(n, 2.0), np.ones(n)
+    x[-1], y[-1], weights[-1] = 1.0, 1.7, 1e-11
+    result = _one_slope_refit(
+        x,
+        y,
+        weights=weights,
+        offset=None,
+        link="log",
+        start=0.0,
+        tolerance=1e-12,
+        chunk_size=chunk_size,
+    )
+
+    assert (result.converged, result.convergence_reason) == (True, "score")
+    assert result.score_relative <= result.config.tolerance
+    assert np.exp(result.coefficients[0]) == pytest.approx(1.7, abs=1e-4)
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+def test_a_vanishing_armijo_margin_does_not_certify_a_material_score(chunk_size) -> None:
+    """Kills certifying resolution-limited stationarity on the Armijo margin alone.
+
+    At ``c1 = 1/2`` a full Newton step's margin is zero however large its gain, so the margin
+    lets the score judge the step; from a log mean of 0 toward 1.7 the full and half steps
+    overshoot. With the search exhausted the score is still material: no stop may be claimed.
+    """
+    n = 512
+    result = _one_slope_refit(
+        np.ones(n),
+        np.full(n, 1.7),
+        weights=np.ones(n),
+        offset=None,
+        link="log",
+        start=0.0,
+        tolerance=1e-12,
+        chunk_size=chunk_size,
+        armijo_constant=0.5,
+        max_backtracks=1,
+    )
+
+    assert (result.converged, result.convergence_reason) == (False, "line_search_failed")
+    assert result.score_relative > 1.0
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+def test_evaluation_error_of_a_far_offset_does_not_overflow(chunk_size) -> None:
+    """Kills forming a row's predictor rounding before scaling it by ``gamma``.
+
+    Rows at an offset of ``1e165`` one ulp from their response have a score near ``1e149``,
+    whose product with ``|eta| + 1`` overflows though ``gamma`` times it is finite. The
+    active row's exact optimum is a slope of 1, one Newton step from 0.
+    """
+    n = 64
+    x, offset, y = np.zeros(n), np.full(n, 1e165), np.full(n, np.nextafter(1e165, np.inf))
+    x[-1], offset[-1], y[-1] = 1.0, 0.0, 1.0
+    with np.errstate(over="raise"):
+        result = _one_slope_refit(
+            x,
+            y,
+            weights=np.ones(n),
+            offset=offset,
+            link=None,
+            start=0.0,
+            tolerance=1e-305,
+            chunk_size=chunk_size,
+        )
+
+    assert (result.converged, result.convergence_reason) == (True, "score")
+    assert result.coefficients[0] == pytest.approx(1.0, abs=8 * U)
 
 
 @pytest.mark.parametrize("case", ["certified", "material_score", "shifted", "invalid_trials"])

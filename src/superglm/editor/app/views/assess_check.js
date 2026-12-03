@@ -7,7 +7,7 @@
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { parseGraphKey } from "../api/contracts.js";
-import { escapeHTML } from "../format.js";
+import { escapeHTML, fmtEstimate } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { defineMachine } from "../state/machine.js";
@@ -24,6 +24,9 @@ import { defineMachine } from "../state/machine.js";
 /** @typedef {import('../api/contracts.js').EvidenceState} EvidenceState */
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
 /** @typedef {import('../chart/check_plots.js').PITStats} PITStats */
+/** @typedef {import('../api/contracts.js').MeanStats} MeanStats */
+/** @typedef {import('../api/contracts.js').ExceedanceStats} ExceedanceStats */
+/** @typedef {import('../api/contracts.js').CompareStats} CompareStats */
 /** @typedef {import('../chart/check_plots.js').CalibrationStats} CalibrationStats */
 /** @typedef {import('../chart/check_plots.js').Scene} Scene */
 /** @typedef {import('../chart/check_plots.js').Mark} Mark */
@@ -80,6 +83,48 @@ const shareText = (value) => (typeof value === "number" && Number.isFinite(value
 function answered(payload) {
   return payload?.available && payload.models.edited.available ? payload.models.edited : null;
 }
+
+/**
+ * Where MCB sits against its luck line, as a note: a reading, never a flag. Null where the body
+ * has no luck line.
+ * @param {{mcb: number|null, mcb_luck: number|null}} rel
+ */
+const luckText = ({ mcb, mcb_luck: luck }) => (typeof mcb !== "number" || typeof luck !== "number" ? null
+  : `MCB ${mcb > luck ? "above" : "below"} its luck line`);
+
+const SUPERSCRIPT = Object.freeze(/** @type {Record<string, string>} */ ({ "-": "⁻", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" }));
+
+/**
+ * Two small numbers on one scale, a power of a thousand: the one that puts the larger at 1 or
+ * below, lowered while a nonzero figure would read 0.00 and the larger stays under 1000:
+ * "0.15 against luck 0.12 (× 10⁻³)".
+ * @param {number} a @param {number} b @returns {string}
+ */
+function scaledPair(a, b) {
+  const most = Math.max(Math.abs(a), Math.abs(b));
+  const least = Math.min(...[a, b].map(Math.abs).filter((v) => v > 0));
+  let power = most > 0 && Number.isFinite(most) ? Math.min(0, 3 * Math.ceil(Math.log10(most) / 3)) : 0;
+  while (Number.isFinite(least) && least / 10 ** power < 0.01 && most / 10 ** (power - 3) < 1000) power -= 3;
+  const unit = power === 0 ? "" : ` (× 10${String(power).split("").map((c) => SUPERSCRIPT[c]).join("")})`;
+  return `${(a / 10 ** power).toFixed(2)} against luck ${(b / 10 ** power).toFixed(2)}${unit}`;
+}
+
+/**
+ * Edit against fit's headline: which side these rows prefer, by how much, ± its SE, in the
+ * score's own units; the edit and the fit scoring alike where the difference is zero.
+ * @param {{mean_diff: number|null, se: number|null}} overall @returns {string}
+ */
+export function preferenceText(overall) {
+  const { mean_diff: d, se } = overall;
+  if (typeof d !== "number" || !Number.isFinite(d)) return MISSING;
+  if (d === 0) return "These data score the edit and the fit alike";
+  const text = fmtEstimate(Math.abs(d), typeof se === "number" ? se : NaN);
+  // The difference is the edit's score minus the fit's: above zero the fit scores better.
+  return `These data prefer the ${d > 0 ? "fit" : "edit"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
+}
+
+/** Edit against fit's face where the model in force is the fit. */
+export const NO_EDIT_FACE = Object.freeze({ value: "No edit to compare", note: "The model is as fitted." });
 
 /** The name of each moment of Residuals by input, as its card's note gives it. */
 const MOMENT_NAMES = Object.freeze({ mean: "Mean", sd: "SD", skew: "Skewness" });
@@ -138,6 +183,23 @@ function answeredFace(report, payload, body) {
       const largest = z.flat().reduce((/** @type {number} */ most, v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(most, Math.abs(v)) : most), 0);
       return { value: `${outside} of ${cells} cells outside the band`, note: `Largest |z| ${zText(largest, 1)} against ${zText(band, 2)}` };
     }
+    case "check_mean": {
+      const { reliability: rel, response } = /** @type {CheckBody & MeanStats} */ (body);
+      const parts = [typeof rel.r_star === "number" ? `R* ${(100 * rel.r_star).toFixed(2)}%` : null, luckText(rel)];
+      // The Pearson dispersion reads near 1 for a count law whose spread is right; an amount's has no such mark.
+      if (response?.kind === "count" && typeof rel.pearson_dispersion === "number") parts.push(`Pearson dispersion ${rel.pearson_dispersion.toFixed(2)}`);
+      return { value: `${outside} of ${cells} steps outside the band`, note: parts.filter(Boolean).join(" · ") };
+    }
+    case "check_exceedance": {
+      const { mcb, mcb_luck: luck } = /** @type {CheckBody & ExceedanceStats} */ (body).reliability;
+      const note = typeof mcb === "number" && typeof luck === "number" ? `MCB ${scaledPair(mcb, luck)}` : "";
+      return { value: `${outside} of ${cells} steps outside the band`, note };
+    }
+    case "check_compare": {
+      const { overall, score_label: score, unit_label: unit } = /** @type {CheckBody & CompareStats} */ (body);
+      const t = typeof overall.t === "number" && Number.isFinite(overall.t) ? ` · t ${overall.t.toFixed(1)}` : "";
+      return { value: preferenceText(overall), note: `${score} ${unit}${t}` };
+    }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
       // The table holds a row per panel, in order, then the overall row.
@@ -161,12 +223,15 @@ export function checkFace(report, payload, status) {
   if (payload === null) {
     return { value: MISSING, note: status === "error" ? "Check unavailable." : "Loading check...", flagged: false };
   }
+  // With no edit there is nothing to compare, whatever else the answer says.
+  if (report === "check_compare" && !payload.compares_edit) return { ...NO_EDIT_FACE, flagged: false };
   const body = answered(payload);
   if (body === null) {
     const reason = payload.available ? payload.models.edited.reason : payload.reason;
     return { value: MISSING, note: reason ?? "", flagged: false };
   }
-  return { ...answeredFace(report, payload, body), flagged: Boolean(body.flagged) };
+  // Edit against fit is a cost on these rows, never a flag.
+  return { ...answeredFace(report, payload, body), flagged: report !== "check_compare" && Boolean(body.flagged) };
 }
 
 /**
@@ -238,7 +303,9 @@ const stillAsked = ({ status, error }) => status === "idle" || status === "updat
  * Compare with the fit, derived from the snapshot and the offered checks' evidence
  * (`COMPARE_CONTROL`): ready while the model in force differs from the fit and an offered check
  * draws the fit beside it, and on when the analyst turned it on while ready. A payload kept from
- * an edit since undone draws no fit. The on/off preference is the store's alone.
+ * an edit since undone draws no fit. Edit against fit draws the fit on its own and never reads
+ * the switch, so it is no offered check here: its large view has the switch hidden. The on/off
+ * preference is the store's alone.
  * @template {string} Key
  * @param {Readonly<Partial<Record<Key, EvidenceState>>>} evidence @param {readonly Key[]} offered
  * @param {boolean} compareOriginal @param {EditorSnapshot|null} snapshot
@@ -247,12 +314,13 @@ const stillAsked = ({ status, error }) => status === "idle" || status === "updat
 export function compareSwitch(evidence, offered, compareOriginal, snapshot) {
   /** @param {Key} name @returns {EvidenceState} an added graph not yet asked has none */
   const of = (name) => evidence[name] ?? NOT_ASKED;
+  const reading = offered.filter((name) => parseGraphKey(name)?.kind !== "check_compare");
   /** @type {CompareState} */
   let state = "comparisonUnavailable";
-  if (offered.length === 0) state = "hidden";
+  if (reading.length === 0) state = "hidden";
   else if (!differsFromFit(snapshot)) state = "asFitted";
-  else if (offered.some((name) => comparable(checkPayload(of(name))))) state = "ready";
-  else if (offered.some((name) => stillAsked(of(name)))) state = "waitingForComparison";
+  else if (reading.some((name) => comparable(checkPayload(of(name))))) state = "ready";
+  else if (reading.some((name) => stillAsked(of(name)))) state = "waitingForComparison";
   return { state, ...COMPARE_CONTROL[state], checked: state === "ready" && compareOriginal };
 }
 
@@ -338,16 +406,21 @@ export function splitLine(payload, fitDrawn) {
   // Only drawn models count: nothing is drawn when the edit has no answer.
   const drawn = answered(payload);
   if (drawn === null) return { text, level: null, note: null };
+  // Edit against fit on the rows the model was fitted on says they favour the fit.
+  const rows = drawn.fitted_rows === true ? `${text} · ${FITTED_ROWS}` : text;
   const edited = levelNote(drawn);
   const fitted = fitDrawn && payload.models.original?.available ? levelNote(payload.models.original) : undefined;
   // `fitted` is undefined when the fit is not drawn, and null when it is drawn and simulated.
   const note = edited && fitted && edited !== fitted ? `As edited: ${edited} As fitted: ${fitted}` : edited ?? fitted ?? null;
-  if (note === null) return { text, level: null, note: null };
+  if (note === null) return { text: rows, level: null, note: null };
   // The model is named only when the fit is drawn and exactly one of the two fell back.
   const one = fitted !== undefined && (edited === null) !== (fitted === null);
   const named = !one ? "" : edited === null ? " (as fitted)" : " (as edited)";
-  return { text, level: `${LEVEL_TEXT}${named}`, note };
+  return { text: rows, level: `${LEVEL_TEXT}${named}`, note };
 }
+
+/** Edit against fit's note on the split line, on the rows the model was fitted on. */
+export const FITTED_ROWS = "These are the rows the model was fitted on, which favour the fit.";
 
 /**
  * What surrounds a check drawn large: its label and its Help icon, its split line, the legend when
@@ -376,7 +449,8 @@ export function renderCheckHeading(nodes, report, payload, compare) {
     SPLIT_WRITTEN.set(nodes.split, split);
   }
   if (nodes.band) renderBandKey(nodes.band, kind, plotted);
-  nodes.legend.hidden = !fitDrawn;
+  // Edit against fit draws the edit and the fit on its own, compared or not.
+  nodes.legend.hidden = !(fitDrawn || (kind === "check_compare" && plotted));
 }
 
 /**
@@ -387,10 +461,10 @@ export function renderCheckHeading(nodes, report, payload, compare) {
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
  */
-export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, width, height }) {
+export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, mode = null, width, height }) {
   renderCheckHeading(nodes, report, payload, compare);
   const scene = payload === null || answered(payload) === null ? null
-    : checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain });
+    : checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, mode });
   const { frame } = nodes;
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
@@ -419,8 +493,8 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
  */
-export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, width, height }) {
-  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label });
+export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, mode = null, width, height }) {
+  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label, mode });
   frame.dataset.zoomed = String(domain !== null);
   const svg = frame.querySelector("svg");
   if (!svg) {

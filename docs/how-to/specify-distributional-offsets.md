@@ -128,3 +128,7 @@ For a Dirichlet model, declare each concentration's offset with
 `family.alpha(component, offset=...)`; `family.component_parameters[component]`
 gives its prediction-mapping key. Offsets do not alter component ordering or
 the family's composition-validation policy.
+
+To test whether a declared offset scales predictions as assumed — and to add a
+penalised smooth of a single-column offset when it does not — see
+[Read the offset check](read-the-offset-check.md).

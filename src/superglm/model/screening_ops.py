@@ -65,6 +65,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
+from superglm.offset_input import offset_frame
 from superglm.screening import (
     numeric_cat_factor,
     numeric_numeric_factor,
@@ -618,14 +619,6 @@ def screen_interactions(
             return model._specs[name]
         return _margin_source(name)[0]
 
-    for name in sorted({name for pair in pairs for name in pair}, key=repr):
-        # Categorical margins are read through their level labels, others through their
-        # resolved source; reading all here keeps validation ahead of every statistic.
-        if margin_kinds[name] == "categorical":
-            _raw_object(name)
-        else:
-            _margin_source(name)
-
     distribution, link = model._distribution, model._link
     offset_inherited = False
     if offset is None:
@@ -658,6 +651,16 @@ def screen_interactions(
             )
         if not np.all(np.isfinite(offset)):
             raise ValueError("offset must contain only finite values")
+    # A margin on the model's own offset reads it as the model does (``offset_frame``).
+    frame = as_eager_frame(offset_frame(model, frame, offset))
+    for name in sorted({name for pair in pairs for name in pair}, key=repr):
+        # Categorical margins are read through their level labels, others through their
+        # resolved source; reading all here keeps validation ahead of every statistic.
+        if margin_kinds[name] == "categorical":
+            _raw_object(name)
+        else:
+            _margin_source(name)
+
     # Use the stabilized predictor directly, not link(predict(X)): for a
     # non-injective link (sqrt) the round trip flips the sign of negative-eta rows.
     # It is predict's predictor without its warning, and a weighted row it gives no

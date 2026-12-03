@@ -11,6 +11,7 @@ import hashlib
 import html
 import io
 import logging
+import math
 import os
 import secrets
 import threading
@@ -28,7 +29,7 @@ from superglm.editor import persistence, rating_preview, staging
 from superglm.editor.apply import materialize_edit_request, model_for_split_scoring
 from superglm.editor.checks import (
     CHECK_REPORTS,
-    INPUT_CHECKS,
+    GRAPH_ARGUMENTS,
     NullReplicates,
     SimulationCancelled,
     check_body,
@@ -78,6 +79,7 @@ from superglm.editor.lss.availability import (
 )
 from superglm.editor.lss.panel import NOT_SUPERLSS, distribution_panel_payload
 from superglm.editor.lss.risk import risk_payload, risk_row
+from superglm.editor.mean_checks import MEAN_REPORTS, response_kind, split_columns
 from superglm.editor.metrics import metric_comparison_payload, metrics_payload
 from superglm.editor.native_dialogs import open_directory_path
 from superglm.editor.notebook import NotebookTransport, notebook_view_class
@@ -219,6 +221,8 @@ class EditorWidget:
         self._offset_refit_model = None
         self._offset_refit_terms: list[str] = []
         self._offset_refit_labels: list[dict[str, Any]] = []
+        # The share of the edit the refit undid (``_refit_share``), with the refit's lifetime.
+        self._offset_refit_undo: dict[str, Any] | None = None
         self._offset_refit_revision: int | None = None
         self._profile_jobs: dict[str, dict[str, Any]] = {}
         self._profile_job_counter = 0
@@ -370,6 +374,8 @@ class EditorWidget:
             if is_lss(self.session.model):
                 state["unavailable"] = session_availability(self.session)
                 state["spread_parameters"] = spread_parameters(self.session.model)
+                state["response_kind"] = response_kind(self.session.model.lss.family)
+                state["split_columns"] = split_columns(default_metrics_dataset(self.session))
             state["checks"] = offered_checks(self.session.model)
             state["check_inputs"] = check_input_kinds(self.session.model, self.session.terms)
             self._state_generation += 1
@@ -712,12 +718,10 @@ class EditorWidget:
         )
 
         def compute_metrics(request: DatasetMetricRequest = request) -> dict[str, Any]:
-            return {
-                "metrics": metrics_module.compute_dataset_metrics(
-                    request.model,
-                    request.dataset,
-                )
-            }
+            metrics, scores = metrics_module.compute_dataset_metrics(
+                request.model, request.dataset, keep_scores=True
+            )
+            return {"metrics": metrics, "scores": scores}
 
         outcome = self._evidence.submit(evidence_key, compute_metrics).result()
         if outcome.status == "superseded" or outcome.payload is None:
@@ -727,7 +731,67 @@ class EditorWidget:
             if not source.describes(self.session):
                 return None
             if revision == self.session.model_revision:
-                self._evaluation_cache.put(request.key, values)
+                self._evaluation_cache.put(request.key, values, outcome.payload.get("scores"))
+            return dict(values)
+
+    def _paired_for_evidence(
+        self, edited, reference, dataset, source: InForce
+    ) -> dict[str, Any] | None:
+        """``edited``'s paired changes against ``reference`` on ``dataset``
+        (``metrics.paired_metrics``), or None once ``source`` is no longer in force.
+
+        Computed on the Editor's lane and kept in the evaluation cache's current map beside the
+        revision's scalars, keyed by both models' metric signatures, and cleared with them. The
+        per-row scores the two models' scalars were summed from, where the cache holds them,
+        are paired rather than scored again.
+        """
+        with self._lock:
+            if not source.describes(self.session):
+                return None
+            revision = self.session.model_revision
+            self._evaluation_cache.advance_current_revision(revision)
+            scores = tuple(
+                self._evaluation_cache.scores(
+                    EvaluationKey(
+                        role=role,
+                        model_revision=0 if role == "original" else revision,
+                        dataset_epoch=0,
+                        split=dataset.name,
+                        metric_signature=model_metric_signature(model),
+                    )
+                )
+                for role, model in (("current", edited), ("original", reference))
+            )
+            key = EvaluationKey(
+                role="current",
+                model_revision=revision,
+                dataset_epoch=0,
+                split=dataset.name,
+                metric_signature=(
+                    "paired",
+                    model_metric_signature(edited),
+                    model_metric_signature(reference),
+                ),
+            )
+            cached = self._evaluation_cache.get(key)
+            if cached is not None:
+                return cached
+        evidence_key = EvidenceKey(
+            source.token, "paired", f"{dataset.name}:{key.metric_signature!r}"
+        )
+
+        def compute_paired() -> dict[str, Any]:
+            return {"paired": metrics_module.paired_metrics(edited, reference, dataset, scores)}
+
+        outcome = self._evidence.submit(evidence_key, compute_paired).result()
+        if outcome.status == "superseded" or outcome.payload is None:
+            return None
+        values = outcome.payload["paired"]
+        with self._lock:
+            if not source.describes(self.session):
+                return None
+            if revision == self.session.model_revision:
+                self._evaluation_cache.put(key, values)
             return dict(values)
 
     def _summary(
@@ -809,15 +873,15 @@ class EditorWidget:
         request_sequence: int | None = None,
         in_force: str | None = None,
     ) -> dict[str, Any]:
-        """The ``/report`` payload of ``report``. ``inputs`` are the inputs a check of
-        ``INPUT_CHECKS`` reads, as many as it takes; any other report takes none."""
+        """The ``/report`` payload of ``report``. ``inputs`` are the arguments a check of
+        ``GRAPH_ARGUMENTS`` reads, as many as it takes; any other report takes none."""
         graph_inputs = _graph_inputs(report, inputs)
         with self._lock:
             revision = self.session.model_revision
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
-        if report in CHECK_REPORTS or report in INPUT_CHECKS:
+        if report in CHECK_REPORTS or report in GRAPH_ARGUMENTS:
             return self._check_report(
                 report,
                 graph_inputs=graph_inputs,
@@ -885,7 +949,22 @@ class EditorWidget:
             if edited is None:
                 return _superseded_payload(revision, request_sequence, source.token)
             metric_pairs[eval_dataset.name] = (original, edited)
-        splits = split_metrics_payload(datasets, metric_pairs, report_metrics(reference_model))
+        paired: dict[str, dict[str, Any]] = {}
+        if compares_edit and edited_model is not reference_model:
+            for eval_dataset in datasets:
+                scored = metric_pairs[eval_dataset.name]
+                if eval_dataset.name == "train" or any("error" in pair for pair in scored):
+                    continue
+                found = self._paired_for_evidence(
+                    edited_model, reference_model, eval_dataset, source
+                )
+                if found is None:
+                    return _superseded_payload(revision, request_sequence, source.token)
+                if found:  # a family whose Validation metrics compare cannot pair has no ±
+                    paired[eval_dataset.name] = found
+        splits = split_metrics_payload(
+            datasets, metric_pairs, report_metrics(reference_model), paired
+        )
         payload = report_payload(
             self,
             report,
@@ -912,10 +991,10 @@ class EditorWidget:
         request_sequence: int | None,
         in_force: str | None,
     ) -> dict[str, Any]:
-        """``report``, one of ``CHECK_REPORTS`` or ``INPUT_CHECKS`` with the ``graph_inputs`` it
-        reads, for the model in force and, after an edit, the fitted model, on the default
-        split."""
-        named = graph_inputs if report in INPUT_CHECKS else None
+        """``report``, one of ``CHECK_REPORTS`` or ``GRAPH_ARGUMENTS`` with the ``graph_inputs``
+        it reads, for the model in force and, after an edit, the fitted model, on the default
+        split. Edit against fit is one body, the edit against the fitted model."""
+        named = graph_inputs if report in GRAPH_ARGUMENTS else None
         with self._lock:
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
@@ -955,9 +1034,12 @@ class EditorWidget:
             return _superseded_payload(revision, request_sequence, source.token)
 
         def compute_bodies() -> dict[str, Any]:
-            replicates = self._check_replicates_for(
-                asked.model, asked.fit, reference_fit, dataset, inputs
-            )
+            # The mean cards draw their own replicates, from the fit the edit was made on.
+            replicates = None
+            if report not in MEAN_REPORTS:
+                replicates = self._check_replicates_for(
+                    asked.model, asked.fit, reference_fit, dataset, inputs
+                )
             bodies = {
                 "edited": check_body(
                     report,
@@ -966,10 +1048,12 @@ class EditorWidget:
                     inputs=inputs,
                     graph_inputs=graph_inputs,
                     replicates=replicates,
+                    posterior=asked.fit,
+                    against=reference_fit if compares_edit else None,
                 ),
                 "original": None,
             }
-            if compares_edit:
+            if compares_edit and report != "check_compare":
                 bodies["original"] = self._fitted_check(
                     report, graph_inputs, reference, reference_fit, dataset, inputs
                 )
@@ -981,9 +1065,10 @@ class EditorWidget:
         fitted = repr(_check_signature(reference_fit)).encode()
         fitted = hashlib.blake2b(fitted, digest_size=16).hexdigest()
         fitted = f"{_fit_serial(reference_fit)}-{fitted}"
-        # The inputs join the key: two graphs of one check read other inputs.
+        # The arguments join the key: two graphs of one check read other inputs or thresholds.
+        arguments = _argument_key(report, graph_inputs)
         key = EvidenceKey(
-            source.token, "check", f"{report}:{list(graph_inputs)!r}:{dataset.name}:{fitted}"
+            source.token, "check", f"{report}:{list(arguments)!r}:{dataset.name}:{fitted}"
         )
         # Admitted only while its model is in force: a request that fell behind an edit on its
         # way here would otherwise take the lane's one waiting place from the newer request.
@@ -1064,14 +1149,17 @@ class EditorWidget:
         alike, and kept while that fit, the split and the inputs stand. Run only inside a check
         job."""
         fitted = _check_signature(reference_fit)
-        held = self._original_checks.get((report, graph_inputs, dataset.name))
+        arguments = _argument_key(report, graph_inputs)
+        held = self._original_checks.get((report, arguments, dataset.name))
         if held is not None:
             key, held_fit, held_dataset, body = held
             if key == (fitted, inputs) and held_fit is reference_fit and held_dataset is dataset:
                 return body
-        replicates = self._check_replicates_for(
-            reference, reference_fit, reference_fit, dataset, inputs
-        )
+        replicates = None
+        if report not in MEAN_REPORTS:
+            replicates = self._check_replicates_for(
+                reference, reference_fit, reference_fit, dataset, inputs
+            )
         body = check_body(
             report,
             reference,
@@ -1091,7 +1179,7 @@ class EditorWidget:
                 for key, entry in self._original_checks.items()
                 if entry[1] is reference_fit
             }
-            self._original_checks[(report, graph_inputs, dataset.name)] = (
+            self._original_checks[(report, arguments, dataset.name)] = (
                 (fitted, inputs),
                 reference_fit,
                 dataset,
@@ -1406,6 +1494,7 @@ class EditorWidget:
             self._offset_refit_model = refit_model
             self._offset_refit_terms = list(terms)
             self._offset_refit_labels = offset_label_payload(self.session, terms)
+            self._offset_refit_undo = _refit_share(self.session, refit_model, terms)
             self._offset_refit_revision = self.session.model_revision
             return summary_payload(self, "refit", level_display=level_display)
 
@@ -1795,6 +1884,7 @@ class EditorWidget:
         self._offset_refit_model = None
         self._offset_refit_terms = []
         self._offset_refit_labels = []
+        self._offset_refit_undo = None
         self._offset_refit_revision = None
 
 
@@ -1813,14 +1903,69 @@ def _superseded_payload(
 
 
 def _graph_inputs(report: str, inputs: Sequence[str] | None) -> tuple[str, ...]:
-    """The inputs a ``/report`` request names for ``report``: as many as a check of
-    ``INPUT_CHECKS`` reads, and none for any other report."""
+    """The arguments a ``/report`` request names for ``report``: as many as a check of
+    ``GRAPH_ARGUMENTS`` reads, and none for any other report. A threshold is text a finite
+    number reads from."""
     given = () if inputs is None else tuple(inputs)
-    takes = INPUT_CHECKS.get(report, 0)
-    if len(given) != takes:
-        reads = f"reads {takes} inputs" if takes else "reads no inputs"
+    kind, least, most = GRAPH_ARGUMENTS.get(report, ("", 0, 0))
+    if not least <= len(given) <= most:
+        takes = f"{least}" if least == most else f"{least} or {most}"
+        reads = f"reads {takes} inputs" if most else "reads no inputs"
         raise EditorValueError(f"The {report} report {reads}; the request named {list(given)!r}.")
+    if kind == "threshold":
+        _threshold(given[0])
     return given
+
+
+def _threshold(text: str) -> float:
+    """The finite number a threshold's text reads as; any other text is refused in words."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if not math.isfinite(value):
+        raise EditorValueError(
+            f"The threshold must be a finite number; the request named {text!r}. Type a number."
+        )
+    return value
+
+
+def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]:
+    """``graph_inputs`` as a key reads them: a threshold by its number's shortest text, so two
+    texts of one number name one graph; any other argument as given."""
+    if GRAPH_ARGUMENTS.get(report, ("",))[0] != "threshold":
+        return graph_inputs
+    return (repr(_threshold(graph_inputs[0]) + 0.0),)
+
+
+def _refit_share(session, refit_model, terms) -> dict[str, Any] | None:
+    """The share of the edit that "Refit offsets" undid (:func:`superglm.refit_undo`), on the
+    rows the refit used, or None when there is none to read.
+
+    The refit predicts with the edited terms held as an offset beside the rows' own, so its
+    predictions are read with both; the fit in force and the edited model with the rows' own.
+    The share is read on the log scale, so an edit that moves no prediction, or a prediction
+    that is not above zero, has none.
+    """
+    from superglm.editor.evaluation import edited_statistics_dataset
+    from superglm.evaluation.refit import refit_undo
+
+    X_ref, _, w_ref, base_offset = session._resolve_refit_data(None, None, None, None)
+    held = np.asarray(session.edited_offset(list(terms), X=X_ref), dtype=np.float64)
+    if base_offset is not None:
+        held = np.asarray(base_offset, dtype=np.float64).ravel() + held
+    edited = model_for_split_scoring(
+        session.model, session.terms, edited_statistics_dataset(session)
+    )
+    moved = np.asarray(refit_model.predict(X_ref, held), dtype=np.float64)
+    try:
+        undone = refit_undo(
+            session.model, edited, moved, X_ref, sample_weight=w_ref, offset=base_offset
+        )
+    except ValueError:
+        return None
+    share = undone.to_json()
+    return {"share": share["share"], "se": share["se"], "n_rows": share["n_rows"]}
 
 
 def _check_signature(fit) -> tuple[Any, ...]:

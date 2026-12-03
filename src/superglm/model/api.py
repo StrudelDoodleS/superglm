@@ -18,6 +18,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.distributions import Distribution
 from superglm.links import Link
+from superglm.offset_input import offset_frame
 from superglm.penalties.base import Penalty
 from superglm.solvers.pirls import PIRLSResult
 from superglm.terms import TermInput, TermResults, resolve_label
@@ -389,7 +390,10 @@ class SuperGLM:
             release_undetermined_row_summaries,
             release_v0_35_nb_summaries,
         )
+        from superglm.offset_input import remember_retained_frame
 
+        # A retained frame carrying the model's own offset column is still the library's.
+        remember_retained_frame(self)
         mark_retired_linear_state(self)
         release_retired_tweedie_state(self)
         release_v0_35_nb_summaries(self)
@@ -460,7 +464,13 @@ class SuperGLM:
         cloned._config = type(self._config).capture(cloned)
         return cloned
 
-    def bind_levels(self, X: FrameLike, sample_weight: NDArray | None = None) -> SuperGLM:
+    def bind_levels(
+        self,
+        X: FrameLike,
+        sample_weight: NDArray | None = None,
+        *,
+        offset: NDArray | None = None,
+    ) -> SuperGLM:
         """Bind categorical level universes from the outermost frame.
 
         Runs the same pre-pass ``cross_validate`` applies to its own input:
@@ -474,11 +484,16 @@ class SuperGLM:
         Explicit ``levels=`` on a term always wins, and a frame value outside
         such a declared universe fails here rather than at fit.  Re-calling
         replaces the stored bindings.  Returns ``self`` so construction chains:
-        ``model = SuperGLM(...).bind_levels(df)``.
+        ``model = SuperGLM(...).bind_levels(df)``.  ``offset`` is the rows'
+        offset, which a term on the model's own offset (``OFFSET``) reads.
         """
-        from superglm.model.binding_ops import resolve_level_bindings, validate_binding_weight
+        from superglm.model.binding_ops import (
+            binding_frame,
+            resolve_level_bindings,
+            validate_binding_weight,
+        )
 
-        frame = as_eager_frame(X)
+        frame = binding_frame(self, as_eager_frame(X), offset)
         # The weight decides the pinned base and which levels count as empty
         # for every later fit, so it is validated here as `fit` validates its own.
         sample_weight = validate_binding_weight(sample_weight, len(frame))
@@ -2179,6 +2194,43 @@ class SuperGLM:
                     progress_callback=progress_callback,
                 )
 
+    # ── Offset check ──────────────────────────────────────────────
+
+    def offset_check(
+        self,
+        X: FrameLike,
+        y: NDArray,
+        *,
+        sample_weight: NDArray | None = None,
+        offset: NDArray | None = None,
+        offset_source: Any = None,
+        n_bins: int = 10,
+        edges: Any = None,
+        alpha: float = 0.05,
+    ):
+        """Check the offset: actual over expected by offset band, and its free slope.
+
+        The same as :func:`superglm.offset_check` on this model; read it on
+        held-out rows. Pass ``offset=`` for these rows, as ``predict`` takes it.
+
+        Returns
+        -------
+        OffsetCheck
+        """
+        from superglm.offset_diagnostics import offset_check
+
+        return offset_check(
+            self,
+            X,
+            y,
+            sample_weight=sample_weight,
+            offset=offset,
+            offset_source=offset_source,
+            n_bins=n_bins,
+            edges=edges,
+            alpha=alpha,
+        )
+
     # ── Plotting ──────────────────────────────────────────────────
 
     def plot(
@@ -2684,7 +2736,7 @@ class SuperGLM:
             without usable rank records are silent.
         """
         # One frame for both, so each column is read from the caller's frame once.
-        frame = as_eager_frame(X)
+        frame = as_eager_frame(offset_frame(self, X, offset))
         mu = self._predict_exact(frame, offset, random_effects=random_effects)
         from superglm.model.estimability_ops import disclose_non_estimable
 
@@ -2815,15 +2867,18 @@ class SuperGLM:
         self,
         X: FrameLike,
         sample_weight: NDArray | None = None,
+        *,
+        offset: NDArray | None = None,
     ) -> pd.DataFrame:
         """Weighted variance of each term's contribution to eta.
 
         Returns a DataFrame with columns: ``term``, ``feature``,
         ``subgroup_type``, ``variance_eta``, ``sd_eta``, ``edf``,
-        ``lambda``, ``group_norm``.
+        ``lambda``, ``group_norm``. ``offset`` is the rows' offset, which
+        a model with a smooth of its own offset (``offset_smooth``) reads.
         """
         with self._parallel_scope():
-            return explain_ops.term_importance(self, X, sample_weight)
+            return explain_ops.term_importance(self, X, sample_weight, offset=offset)
 
     def term_drop_diagnostics(
         self,
@@ -2897,10 +2952,16 @@ class SuperGLM:
         self,
         X: FrameLike,
         sample_weight: NDArray | None = None,
+        *,
+        offset: NDArray | None = None,
     ) -> dict:
-        """Spline redundancy diagnostics: knot spacing, basis correlation, effective rank."""
+        """Spline redundancy diagnostics: knot spacing, basis correlation, effective rank.
+
+        ``offset`` is the rows' offset, which a model with a smooth of its own
+        offset (``offset_smooth``) reads.
+        """
         with self._parallel_scope():
-            return explain_ops.spline_redundancy(self, X, sample_weight)
+            return explain_ops.spline_redundancy(self, X, sample_weight, offset=offset)
 
     # ── Discretization ────────────────────────────────────────────
 

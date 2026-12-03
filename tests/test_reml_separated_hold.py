@@ -398,6 +398,210 @@ def test_logit_with_no_healthy_reference_keeps_the_cold_odds_ratio(monkeypatch):
     assert np.all((probabilities > 0) & (probabilities < 1))
 
 
+def _margin_book():
+    """A logit cross with two single-row margin cells (a level by ``b``'s base), one all 0, one all 1.
+
+    Neither cell has an indicator of its own, so no label hold reaches it.
+    """
+    rng = np.random.default_rng(3)
+    n = 3000
+    a, b = rng.choice(list("ABCDE"), n), rng.choice(list("PQRST"), n)
+    b[a != "A"] = rng.choice(list("QRST"), int((a != "A").sum()))
+    x, z = rng.uniform(size=n), rng.uniform(size=n)
+    eta = -1 + np.sin(4 * x) + 0.5 * z + 0.3 * (a == "B") - 0.4 * (b == "R")
+    y = (rng.uniform(size=n) < 1 / (1 + np.exp(-eta))).astype(float)
+    a[:2], b[:2], y[:2] = ["B", "C"], "P", [0.0, 1.0]
+    return pd.DataFrame({"a": a, "b": b, "x": x, "z": z}), y
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_separated_margin_cell_is_held_and_the_search_converges(discrete):
+    """Left free, the margin cells' rows drift toward their boundaries, the trial solves
+    and the candidate's take different ranks on that direction, and the exact search
+    stopped as line_search_failed (credit default, #604). Their sets' pivots are held at
+    the first cold fit's values whatever the budget, as a labelled cell's own column is,
+    and their two rows, which only the held directions move, are not estimable.
+    """
+    from superglm.model.estimability_ops import NonEstimablePredictionWarning
+
+    X, y = _margin_book()
+    model = SuperGLM(
+        family="binomial",
+        discrete=discrete,
+        features={
+            "a": Categorical(base="A"),
+            "b": Categorical(base="P"),
+            "x": Spline(n_knots=8),
+            "z": Spline(n_knots=6),
+        },
+        interactions=[("a", "b")],
+    )
+    model.fit_reml(X, y, max_reml_iter=1)
+    held = list(model.result.held_level_columns)
+    first = model.result.beta[held]
+    model.fit_reml(X, y)
+    assert model._reml_result.converged
+    assert len(model._reml_profile["reml_held_separated_labels"]) == 2
+    assert held and list(model.result.held_level_columns) == held
+    np.testing.assert_array_equal(model.result.beta[held], first)
+    with pytest.warns(NonEstimablePredictionWarning) as caught:
+        model.predict(X)
+    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[0, 1]]
+
+
+def _bridge_book(cells, bridge, seed, rows):
+    """A logit book on ``cells`` with mixed responses, ``rows`` each, and one all-one row in ``bridge``."""
+    rng = np.random.default_rng(seed)
+    a, b = np.repeat(cells, rows, axis=0).T
+    a, b = np.append(a, bridge[0]), np.append(b, bridge[1])
+    x = rng.uniform(size=a.size)
+    y = (rng.uniform(size=a.size) < 1 / (1 + np.exp(1 - np.sin(4 * x)))).astype(float)
+    y[-1] = 1.0
+    return pd.DataFrame({"a": a, "b": b, "x": x}), y
+
+
+def _bridge_model(**options):
+    features = {"a": Categorical(base="A"), "b": Categorical(base="P"), "x": Spline(n_knots=6)}
+    return SuperGLM(family="binomial", features=features, **options)
+
+
+_TWO_BLOCKS = [(a, b) for a in "AB" for b in "PQ"] + [(a, b) for a in "CD" for b in "RS"]
+
+
+def test_a_set_no_term_scan_names_is_held_and_disclosed():
+    """Cell (B, R) is the only link between two blocks of levels, so the main effects move
+    it alone; its one row is 1, yet every level of ``a`` and of ``b`` holds both responses.
+    """
+    from superglm.reml.identified import WeakIdentificationWarning
+
+    X, y = _bridge_book(_TWO_BLOCKS, "BR", 5, 150)
+    model = _bridge_model()
+    with pytest.warns(WeakIdentificationWarning, match=r"rows of a\[B\] x b\[R\] is at the same"):
+        model.fit_reml(X, y)
+    assert model._reml_result.converged
+    assert model._reml_profile["reml_held_separated_labels"] == ("a[B] x b[R]",)
+
+
+def test_a_held_direction_is_not_estimable(monkeypatch):
+    """The held bridge (B, R) leaves b[R] and b[S] up with a[C] and a[D] down undetermined:
+    the data never see that direction (Geyer's direction of constancy). Those coefficients
+    show no standard error, and a row it moves warns, the unseen (A, S) and the set's own
+    (B, R), as when master's search drifted along it; a training cell does not.
+    """
+    from superglm._frame import as_eager_frame
+    from superglm.model import estimability_ops
+    from superglm.model.base import _prediction_plan
+
+    X, y = _bridge_book(_TWO_BLOCKS, "BR", 5, 150)
+    model = _bridge_model()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(X, y)
+    for term in "ab":
+        errors = np.asarray(model.term_inference(term).se_log_relativity)
+        assert np.isfinite(errors[1]) and np.isnan(errors[2:]).all()
+    new = pd.DataFrame({"a": list("ABCA"), "b": list("SRRQ"), "x": 0.5})
+    with pytest.warns(estimability_ops.NonEstimablePredictionWarning) as caught:
+        model.predict(new)
+    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[0, 1]]
+    frame, plan = as_eager_frame(new), _prediction_plan(model)
+    whole = estimability_ops.held_direction_rows(model, frame, plan, "conditional")
+    monkeypatch.setattr(estimability_ops, "_BLOCK_ENTRIES", 1)  # a row per block
+    rows = estimability_ops.held_direction_rows(model, frame, plan, "conditional")
+    np.testing.assert_array_equal(rows, whole)
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_an_aliased_pivot_is_pinned_again_until_no_set_moves_alone(discrete):
+    """Cell (C, S) joins two blocks of levels no reference reaches, so every column that moves
+    it is aliased: pinning a[D] leaves a[B] and a[C] up with b[Q] and b[R] down moving it
+    alone, and the bridge drifted. The hold pins again until its free design moves no set.
+    """
+    from superglm.model.reml_level_hold import inference_design
+    from superglm.reml.identified import separated_directions
+
+    cells = (
+        [("A", "P")] + [(a, b) for a in "BC" for b in "QR"] + [(a, b) for a in "DE" for b in "ST"]
+    )
+    X, y = _bridge_book(cells, "CS", 7, 120)
+    fits = []
+    for budget in (1, 25):
+        fits.append(_bridge_model(discrete=discrete))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits[-1].fit_reml(X, y, max_reml_iter=budget)
+    first, model = fits
+    assert model._reml_result.converged
+    assert model._reml_profile["reml_held_separated_labels"] == ("a[C] x b[S]",)
+    held = list(model.result.held_level_columns)
+    np.testing.assert_array_equal(model.result.beta[held], first.result.beta[held])
+    free = inference_design(model)
+    weights, unpenalized = np.ones(y.size), np.zeros(free.p, dtype=bool)
+    assert (
+        separated_directions(free, y, weights, unpenalized, np.zeros(0, dtype=np.intp))[0].size == 0
+    )
+
+
+def test_a_pivot_is_a_column_that_holds_a_row():
+    """Pinning a column no positive-weight row reaches holds nothing, and the hold would pin
+    it round after round: a reference set's direction stands for its first occupied level.
+    """
+    from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+    from superglm.reml.identified import separated_directions
+
+    dm = DesignMatrix([CategoricalGroupMatrix(np.repeat([1, 2, 3], 4), 3)], n=12, p=3)
+    y, weights = np.r_[np.tile([0.0, 1.0], 4), np.ones(4)], np.ones(12)
+    free, none = np.zeros(3, dtype=bool), np.zeros(0, dtype=np.intp)
+    assert separated_directions(dm, y, weights, free, none)[0].tolist() == [1]  # level 0 is empty
+    weights[:4] = 0.0
+    assert separated_directions(dm, y, weights, free, none)[0].tolist() == [2]
+
+
+@pytest.mark.parametrize("raised", [1, 2])
+def test_a_tied_pivot_is_the_first_column_whatever_the_rounding(monkeypatch, raised):
+    """Three binary factors on cells 000, 011, 101 and 110: the direction that moves 000 alone
+    adds one half to each slope, a tie the cells' SVD leaves to rounding, so BLAS kernels held
+    different columns. Whichever entry rounding raises by an ulp, the first column is the pivot.
+    """
+    from dataclasses import replace
+
+    from scipy import sparse
+
+    from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+    from superglm.reml.identified import separated_directions
+    from superglm.solvers import mode_score
+
+    codes = np.repeat([[0, 0, 0], [0, 1, 1], [1, 0, 1], [1, 1, 0]], 4, axis=0)
+    dm = DesignMatrix([CategoricalGroupMatrix(c, 1) for c in codes.T], n=16, p=3)
+    y = np.r_[np.ones(4), np.tile([0.0, 1.0], 6)]
+    found = mode_score.row_sets(dm)
+    exact = np.round(2.0 * found.cell_directions.toarray()) / 2.0  # each entry is +-1/2
+    exact[:, raised] = np.nextafter(exact[:, raised], 2.0 * exact[:, raised])
+    tilted = replace(found, cell_directions=sparse.csr_matrix(exact))
+    monkeypatch.setattr(mode_score, "row_sets", lambda _: tilted)
+    none = np.zeros(0, dtype=np.intp)
+    assert separated_directions(dm, y, np.ones(16), np.zeros(3, dtype=bool), none)[0].tolist() == [
+        0
+    ]
+
+
+def test_a_count_response_is_separated_at_zero_only():
+    """``boundaries`` names where a set may sit: a count level of all ones or more is no set."""
+    from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+    from superglm.reml.identified import separated_directions
+
+    dm = DesignMatrix([CategoricalGroupMatrix(np.repeat([0, 1, 2], 4), 2)], n=12, p=2)
+    y = np.array([0, 0, 0, 0, 1, 1, 2, 3, 0, 2, 0, 1], dtype=float)
+    w, free, none = np.ones(12), np.zeros(2, dtype=bool), np.zeros(0, dtype=np.intp)
+    for boundaries, pivots in ((("zero", "one"), [0, 1]), (("zero",), [0])):
+        found, _ = separated_directions(dm, y, w, free, none, boundaries=boundaries)
+        assert found.tolist() == pivots
+    y[0] = 1.0
+    for boundaries, pivots in ((("zero", "one"), [1]), (("zero",), [])):
+        found, _ = separated_directions(dm, y, w, free, none, boundaries=boundaries)
+        assert found.tolist() == pivots
+
+
 @pytest.mark.parametrize("route", ["smooth", "ordinary", "fixed_qp"])
 @pytest.mark.pins_behaviour
 def test_power_profile_publishes_the_separated_price_at_its_selected_power(route):
@@ -577,3 +781,69 @@ def test_auto_theta_uses_the_cold_reml_price_at_the_published_theta(monkeypatch)
     ).fit_reml(X, y)
     assert len(cold) > 1
     assert _effect(model, "r", "Z") == cold[-1]
+
+
+@pytest.mark.pins_behaviour
+def test_a_capped_level_at_zero_is_left_to_the_constrained_fit():
+    """A cap bounds level Z's relativity, so its all-zero rows have a finite constrained
+    optimum, the cap's lower end; the hold must not freeze the unconstrained REML stage's
+    drift there. Mutation: holding Z publishes about 2e-6. Pins master's capped answer,
+    which has no separated-set hold to override it.
+    """
+    from superglm import Constraint
+    from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
+
+    rng = np.random.default_rng(0)
+    x = rng.uniform(size=1200)
+    r = rng.choice(["A", "B", "Z"], size=x.size, p=[0.6, 0.3, 0.1])
+    y = rng.poisson(np.exp(0.3 * np.sin(6 * x) + 0.2 * (r == "B"))).astype(float)
+    y[r == "Z"] = 0.0
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0,
+        features={
+            "r": Categorical(base="A", constraint=Constraint.fit.cap(0.7, 1.5)),
+            "x": Spline(n_knots=6),
+        },
+    ).fit_reml(pd.DataFrame({"r": r, "x": x}), y)
+    term = model.term_inference("r", with_se=False)
+    printed = float(term.relativity[list(term.levels).index("Z")])
+    # The QP certifies a scaled slack within its tolerance plus a dot-product rounding
+    # allowance over the p coefficients; exp adds a few roundings.
+    assert printed == pytest.approx(0.7, rel=_QP_FEASIBILITY_TOL + (model._dm.p + 4) * 2.0**-53)
+    assert model.result.held_level_columns == ()
+
+
+@pytest.mark.pins_behaviour
+def test_a_held_direction_is_zero_on_columns_held_in_earlier_rounds():
+    """Round one pins columns the next round's free design leaves empty; a basis found there
+    may carry entries on them, which on the full design would move their rows. Only the
+    separated cells (B, Q, Z), (B, R, Z) and (C, P, Y) are along a held direction; the
+    balanced (A, S, W) is not. Mutation: lifting the basis unchanged moves (A, S, W) by -1
+    and leaves (B, R, Z) unmoved. Pins master's warnings, which come from its own rank
+    reader rather than held directions.
+    """
+    from superglm.model.estimability_ops import NonEstimablePredictionWarning
+
+    cells = [("A", "S", "W"), ("B", "P", "Z"), ("B", "Q", "X")]
+    cells += [("B", "Q", "Z"), ("B", "R", "Z"), ("C", "P", "Y")]
+    response = [None, None, None, 0.0, 1.0, 1.0]  # None: half 0, half 1
+    frame = pd.DataFrame(np.repeat(cells, 40, axis=0), columns=list("abc"))
+    frame["x"] = np.random.default_rng(1).uniform(size=len(frame))
+    y = np.concatenate([np.arange(40) % 2.0 if v is None else np.full(40, v) for v in response])
+    model = SuperGLM(
+        family="binomial",
+        selection_penalty=0,
+        features={
+            "a": Categorical(base="C"),
+            "b": Categorical(base="S"),
+            "c": Categorical(base="Z"),
+            "x": Spline(n_knots=5),
+        },
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(frame, y)
+    with pytest.warns(NonEstimablePredictionWarning) as caught:
+        model.predict(frame.iloc[::40])
+    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[3, 4, 5]]

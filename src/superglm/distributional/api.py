@@ -383,15 +383,16 @@ def warn_bounds_unread(
     fitted: DenseDistributionalModel,
     method: str,
     *,
-    stacklevel: int,
+    stacklevel: int | None,
     takes_bounds: bool,
     subject: str,
     remedy: str | None = None,
 ) -> None:
     """Warn when ``fitted`` had bounded rows and ``method`` reads every row as complete.
 
-    ``stacklevel`` counts from the caller's frame, as if the caller warned itself;
-    ``remedy`` replaces the advice ``takes_bounds`` picks.
+    ``stacklevel`` counts from the caller's frame, as if the caller warned itself, and
+    ``None`` warns at the first frame outside superglm; ``remedy`` replaces the advice
+    ``takes_bounds`` picks.
     """
     state = fitted.fit_state
     if state.truncated_row_count + state.censored_row_count == 0:
@@ -403,13 +404,15 @@ def warn_bounds_unread(
             else "it does not take truncation= or censored= yet, so read its training-row "
             "result with that in mind"
         )
-    warnings.warn(
+    message = (
         f"{subject} was fitted with {state.truncated_row_count} truncated and "
         f"{state.censored_row_count} censored rows, and {method} reads every row it is "
-        f"given as complete; {remedy} (rows from a complete source need nothing)",
-        UserWarning,
-        stacklevel=stacklevel + 1,
+        f"given as complete; {remedy} (rows from a complete source need nothing)"
     )
+    if stacklevel is None:
+        warn_caller(message)
+    else:
+        warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
 
 
 class SuperLSS:
@@ -1751,7 +1754,7 @@ class SuperLSS:
         truncation: BoundPair,
         censored: CensoredRows,
         *,
-        stacklevel: int = 3,
+        stacklevel: int | None = 3,
         takes_bounds: bool = True,
         fitted: DenseDistributionalModel | None = None,
         subject: str = "this model",
@@ -1759,6 +1762,7 @@ class SuperLSS:
         """Warn when a bounded fit's diagnostic is given no bounds to read its rows by.
 
         ``fitted`` is the model whose rows are read, this one by default.
+        ``stacklevel=None`` warns at the first frame outside superglm.
         """
         if truncation is not None or censored is not None:
             return
@@ -1931,6 +1935,45 @@ class SuperLSS:
             sample_weight=sample_weight,
             offsets=offsets,
             **kwargs,
+        )
+
+    def offset_check(
+        self,
+        X: FrameLike | EagerFrame,
+        y: NDArray,
+        *,
+        sample_weight: NDArray | None = None,
+        offsets: Mapping[str, NDArray] | None = None,
+        parameter: str | None = None,
+        offset_source: Any = None,
+        n_bins: int = 10,
+        edges: Any = None,
+        alpha: float = 0.05,
+    ):
+        """Check one parameter's offset: actual over expected by band, and its free slope.
+
+        The same as :func:`superglm.offset_check` on this model. The bands read
+        the predicted mean whichever parameter's offset cuts them; the slope is
+        that parameter's own. ``parameter`` (a name or a label such as ``"CV"``)
+        defaults to the only parameter with an offset.
+
+        Returns
+        -------
+        OffsetCheck
+        """
+        from superglm.offset_diagnostics import offset_check
+
+        return offset_check(
+            self,
+            X,
+            y,
+            sample_weight=sample_weight,
+            offsets=offsets,
+            parameter=parameter,
+            offset_source=offset_source,
+            n_bins=n_bins,
+            edges=edges,
+            alpha=alpha,
         )
 
     def calibration(
@@ -2620,10 +2663,22 @@ class SuperLSS:
         that shows what drives the location against what drives the scale.
         ``terms`` restricts the grid; interaction terms have no one-dimensional
         grid and are skipped unless named, in which case the builder refuses.
+        A parameter with an offset ends with a locked panel, ``sg.OFFSET``
+        (titled by the parameter and its sources, as ``"Mean · log_e"``): the
+        line ``effect = offset`` on its link scale, "fixed at 1, not
+        estimated", over the fit rows' weight density, with no interval.
+        ``terms=sg.OFFSET`` draws the locked panels alone.
         """
+        from superglm.offset_input import OFFSET
+        from superglm.plotting.offset_panel import lss_locked_panels
+
         render = _renderer(engine, "term_grid")
         fitted = self._require_fitted()
         frame = self._term_training_frame(X_train)
+        locked = {
+            panel.parameter: panel
+            for panel in lss_locked_panels(fitted, kwargs.get("n_points", 200))
+        }
         names = (
             tuple(state.name for state in fitted.layout.predictors)
             if parameter is None
@@ -2645,9 +2700,13 @@ class SuperLSS:
             else tuple(str(term) for term in terms)
         )
         selections: dict[str, tuple[str, ...]] = {}
+        drawn_locked: dict[str, list[Any]] = {}
         for name in names:
             selected = self._parameter_terms(name, asked)
-            if not selected:
+            drawn_locked[name] = (
+                [locked[name]] if name in locked and (asked is None or OFFSET in asked) else []
+            )
+            if not selected and not drawn_locked[name]:
                 if parameter is not None:
                     asked_for = "" if asked is None else f", among the terms asked for: {asked}"
                     raise ValueError(
@@ -2658,6 +2717,7 @@ class SuperLSS:
             selections[name] = selected
         if asked is not None:
             available = {term for selected in selections.values() for term in selected}
+            available |= {OFFSET for panels in drawn_locked.values() if panels}
             unknown = tuple(term for term in asked if term not in available)
             if unknown:
                 raise ValueError(f"unknown plot terms in the selected parameter scope: {unknown}")
@@ -2689,7 +2749,8 @@ class SuperLSS:
                         resolved,
                     )
                     for panel in panels
-                ],
+                ]
+                + drawn_locked[name],
                 parameter=name,
             )
         if parameter is not None:
@@ -2708,9 +2769,15 @@ class SuperLSS:
         taken here.  Every payload carries what was asked of it
         (levels, seeds, bin edges, draw counts), so a figure is reproducible
         from its payload alone and a front end can draw it without the model.
+        ``"term"`` with ``term=sg.OFFSET`` gives the parameter's locked offset
+        panel, as :meth:`plot` draws it, marked ``"locked": True``.
         """
+        from superglm.offset_input import OFFSET
+
         if kind not in _PLOT_DATA_KINDS:
             raise ValueError(f"kind must be one of {_PLOT_DATA_KINDS}, not {kind!r}")
+        if kind == "term" and kwargs.get("term") == OFFSET:
+            return self._locked_offset_payload(**kwargs)
         if kind not in ("scores", "comparison", "term"):
             require_scalar_response(self.family, kind)
         if kind == "scores":
@@ -2734,6 +2801,22 @@ class SuperLSS:
             "distribution": self._distribution_payload,
         }
         return builders[kind](**kwargs).to_json()
+
+    def _locked_offset_payload(
+        self, parameter: str, term: str, *, n_points: int = 200, **_: Any
+    ) -> dict[str, Any]:
+        """``parameter``'s locked offset panel; nothing in it is estimated, so other options do not apply."""
+        from superglm.plotting.offset_panel import lss_locked_json, lss_locked_panels
+
+        panels = {
+            panel.parameter: panel for panel in lss_locked_panels(self._require_fitted(), n_points)
+        }
+        if parameter not in panels:
+            raise ValueError(
+                f"Parameter {parameter!r} has no offset, so it has no locked {term!r} panel; "
+                f"the parameters with one are {list(panels)}"
+            )
+        return lss_locked_json(panels[parameter])
 
     def _distribution_payload(self, curve: str = "density", **kwargs: Any) -> DistributionCurve:
         return self.distribution_curve(kind=curve, **kwargs)
