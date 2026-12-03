@@ -25,6 +25,7 @@ from superglm.distributions import (
     Distribution,
     NegativeBinomial,
     Tweedie,
+    _zero_dispersion_floor,
     clip_mu,
     resolve_distribution,
     scale_is_known,
@@ -641,7 +642,7 @@ def _compute_fit_stats(
             y,
             mu,
             null_mu,
-            phi,
+            _zero_dispersion_floor(phi),
             distribution.p,
             weights=np.ones_like(weights) if replication else weights,
         )
