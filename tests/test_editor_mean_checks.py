@@ -192,23 +192,24 @@ def test_mean_band_flags_about_one_calibrated_book_in_twenty():
 def test_an_edit_that_scales_the_mean_scales_its_band(calm):
     """Every level of the Mean's categorical term raised by log 1.1 multiplies every predicted
     Mean by 1.1. A Gamma law at a fixed CV scales with its mean, and the edit's replicates are
-    the fit's draws shifted by the edit with the fit's random numbers, so the staircase keeps
-    its heights and its predictions and band scale by 1.1. Mutation check: the edit's
-    replicates drawn about the fit (no shift) keep the fit's band."""
+    the fit's draws shifted by the edit with the fit's random numbers, so read on the rows with
+    every outcome also scaled by 1.1 (the band reads the observed staircase too), the staircase,
+    its predictions and its band all scale by 1.1. Mutation check: the edit's replicates drawn
+    about the fit (no shift) keep the fit's band."""
     session = _session(calm)
     try:
         values = session.terms["mean:g"].edited_log_effect
         session.set_values("mean:g", np.arange(values.size), values + np.log(1.1))
         edited = model_for_split_scoring(session.model, session.terms)
         fit = _lss(session.model)._require_fitted()
-        ours = mean_body(edited, fit, calm.validation)
+        scaled = dataclasses.replace(calm.validation, y=1.1 * np.asarray(calm.validation.y))
+        ours = mean_body(edited, fit, scaled)
         theirs = mean_body(calm.lss, None, calm.validation)
     finally:
         _close_widgets(session)
     assert ours["level_source"] == theirs["level_source"] == "simulated"
     mine, fitted = ours["reliability"]["blocks"], theirs["reliability"]["blocks"]
-    assert mine["recalibrated"] == fitted["recalibrated"]
-    for key in ("x_lo", "x_hi", "lower", "upper"):
+    for key in ("recalibrated", "x_lo", "x_hi", "lower", "upper"):
         np.testing.assert_allclose(mine[key], 1.1 * np.asarray(fitted[key]), rtol=1e-12, atol=0)
 
 
