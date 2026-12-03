@@ -46,6 +46,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
+from superglm.distributional.splice_scores import _body_layer
 from superglm.distributional.weights import WeightContract, _weight_values
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
@@ -57,7 +58,6 @@ from superglm.terms import TermInput
 
 _VERSION = 1
 _FREQUENCY = WeightContract("frequency")
-_LOG_HALF_SMALLEST = np.log(np.finfo(np.float64).smallest_subnormal) - np.log(2.0)
 _METHODS = ("split", "layer")
 _PIECES = ("body", "tail", "exceedance")
 
@@ -101,35 +101,6 @@ def _row_values(X: FrameLike, values: ArrayLike, name: str) -> NDArray[np.float6
 
 def _log_window(family: _Body, a: ArrayLike, b: ArrayLike, theta: NDArray) -> NDArray:
     return family.log_window_probability(np.asarray(a), np.asarray(b), theta)
-
-
-def _body_layer(family: _Body, a: NDArray, w: NDArray, u: float, theta: NDArray) -> NDArray:
-    b = np.minimum(a + w, u)
-    log_norm = _log_window(family, 0.0, u, theta)
-    above = np.exp(np.log(w) + _log_window(family, b, u, theta) - log_norm)
-    ramp = np.zeros(len(a))
-    rows = b > a
-    if np.any(rows):
-        lo, hi, width, params = a[rows], b[rows], w[rows], theta[rows]
-        log_mass = _log_window(family, lo, hi, params)
-        log_moment = family.log_partial_moment(lo, hi, params)
-        norm = log_norm[rows]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            gap = np.log(lo) + log_mass - log_moment
-            log_value = log_moment - norm + np.log(-np.expm1(np.minimum(gap, 0.0)))
-        value = np.exp(log_value)
-        # The ramp is at most width times its conditional probability.
-        log_bound = log_mass - norm + np.log(width)
-        negligible = log_bound <= _LOG_HALF_SMALLEST
-        value[negligible] = 0.0
-        fallback = (lo > 0) & ~negligible & ((gap > -0.01) | ~np.isfinite(value))
-        if np.any(fallback):
-            log_ramp = family.log_window_mean_excess(
-                lo[fallback], width[fallback], params[fallback]
-            )
-            value[fallback] = np.exp(log_mass[fallback] - norm[fallback] + log_ramp)
-        ramp[rows] = value
-    return np.minimum(above + ramp, w)
 
 
 def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDArray, q: NDArray):

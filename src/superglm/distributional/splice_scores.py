@@ -50,6 +50,9 @@ def _probit_nodes(n_nodes: int) -> tuple[NDArray[np.float64], NDArray[np.float64
     return fractions, np.tile(weights, _PANELS) / (2.0 * _PANELS)
 
 
+_LOG_HALF_SMALLEST = np.log(np.finfo(np.float64).smallest_subnormal) - np.log(2.0)
+
+
 def _log_window(family: Any, a: Any, b: Any, theta: NDArray) -> NDArray[np.float64]:
     n = len(theta)
     return np.asarray(
@@ -58,10 +61,38 @@ def _log_window(family: Any, a: Any, b: Any, theta: NDArray) -> NDArray[np.float
     )
 
 
+def _body_layer(family: Any, a: NDArray, w: NDArray, u: float, theta: NDArray) -> NDArray:
+    """``E (min(Y, a + w) - a)+`` of the body truncated at ``u``: the layer ``[a, a + w]``."""
+    b = np.minimum(a + w, u)
+    log_norm = _log_window(family, 0.0, u, theta)
+    above = np.exp(np.log(w) + _log_window(family, b, u, theta) - log_norm)
+    ramp = np.zeros(len(a))
+    rows = b > a
+    if np.any(rows):
+        lo, hi, width, params = a[rows], b[rows], w[rows], theta[rows]
+        log_mass = _log_window(family, lo, hi, params)
+        log_moment = family.log_partial_moment(lo, hi, params)
+        norm = log_norm[rows]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gap = np.log(lo) + log_mass - log_moment
+            log_value = log_moment - norm + np.log(-np.expm1(np.minimum(gap, 0.0)))
+        value = np.exp(log_value)
+        # The ramp is at most width times its conditional probability.
+        log_bound = log_mass - norm + np.log(width)
+        negligible = log_bound <= _LOG_HALF_SMALLEST
+        value[negligible] = 0.0
+        fallback = (lo > 0) & ~negligible & ((gap > -0.01) | ~np.isfinite(value))
+        if np.any(fallback):
+            log_ramp = family.log_window_mean_excess(
+                lo[fallback], width[fallback], params[fallback]
+            )
+            value[fallback] = np.exp(log_mass[fallback] - norm[fallback] + log_ramp)
+        ramp[rows] = value
+    return np.minimum(above + ramp, w)
+
+
 def _excess(family: Any, x: NDArray, u: float, theta: NDArray) -> NDArray[np.float64]:
     """``E_B (Y - x)+`` of the body truncated at ``u``, for ``0 <= x <= u``; 0 at ``x = u``."""
-    from superglm.distributional.splice import _body_layer
-
     out = np.zeros(len(x))
     inside = x < u
     if np.any(inside):
