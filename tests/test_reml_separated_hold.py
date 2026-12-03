@@ -783,10 +783,12 @@ def test_auto_theta_uses_the_cold_reml_price_at_the_published_theta(monkeypatch)
     assert _effect(model, "r", "Z") == cold[-1]
 
 
+@pytest.mark.pins_behaviour
 def test_a_capped_level_at_zero_is_left_to_the_constrained_fit():
     """A cap bounds level Z's relativity, so its all-zero rows have a finite constrained
     optimum, the cap's lower end; the hold must not freeze the unconstrained REML stage's
-    drift there. Mutation: holding Z publishes about 2e-6.
+    drift there. Mutation: holding Z publishes about 2e-6. Pins master's capped answer,
+    which has no separated-set hold to override it.
     """
     from superglm import Constraint
     from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
@@ -812,12 +814,14 @@ def test_a_capped_level_at_zero_is_left_to_the_constrained_fit():
     assert model.result.held_level_columns == ()
 
 
+@pytest.mark.pins_behaviour
 def test_a_held_direction_is_zero_on_columns_held_in_earlier_rounds():
     """Round one pins columns the next round's free design leaves empty; a basis found there
     may carry entries on them, which on the full design would move their rows. Only the
     separated cells (B, Q, Z), (B, R, Z) and (C, P, Y) are along a held direction; the
     balanced (A, S, W) is not. Mutation: lifting the basis unchanged moves (A, S, W) by -1
-    and leaves (B, R, Z) unmoved.
+    and leaves (B, R, Z) unmoved. Pins master's warnings, which come from its own rank
+    reader rather than held directions.
     """
     from superglm.model.estimability_ops import NonEstimablePredictionWarning
 
