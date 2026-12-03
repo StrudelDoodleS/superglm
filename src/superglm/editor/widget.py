@@ -221,6 +221,8 @@ class EditorWidget:
         self._offset_refit_model = None
         self._offset_refit_terms: list[str] = []
         self._offset_refit_labels: list[dict[str, Any]] = []
+        # The share of the edit the refit undid (``_refit_share``), with the refit's lifetime.
+        self._offset_refit_undo: dict[str, Any] | None = None
         self._offset_refit_revision: int | None = None
         self._profile_jobs: dict[str, dict[str, Any]] = {}
         self._profile_job_counter = 0
@@ -734,6 +736,52 @@ class EditorWidget:
                 self._evaluation_cache.put(request.key, values)
             return dict(values)
 
+    def _paired_for_evidence(
+        self, edited, reference, dataset, source: InForce
+    ) -> dict[str, Any] | None:
+        """``edited``'s paired changes against ``reference`` on ``dataset``
+        (``metrics.paired_metrics``), or None once ``source`` is no longer in force.
+
+        Computed on the Editor's lane and kept in the evaluation cache's current map beside the
+        revision's scalars, keyed by both models' metric signatures, and cleared with them.
+        """
+        with self._lock:
+            if not source.describes(self.session):
+                return None
+            revision = self.session.model_revision
+            self._evaluation_cache.advance_current_revision(revision)
+            key = EvaluationKey(
+                role="current",
+                model_revision=revision,
+                dataset_epoch=0,
+                split=dataset.name,
+                metric_signature=(
+                    "paired",
+                    model_metric_signature(edited),
+                    model_metric_signature(reference),
+                ),
+            )
+            cached = self._evaluation_cache.get(key)
+            if cached is not None:
+                return cached
+        evidence_key = EvidenceKey(
+            source.token, "paired", f"{dataset.name}:{key.metric_signature!r}"
+        )
+
+        def compute_paired() -> dict[str, Any]:
+            return {"paired": metrics_module.paired_metrics(edited, reference, dataset)}
+
+        outcome = self._evidence.submit(evidence_key, compute_paired).result()
+        if outcome.status == "superseded" or outcome.payload is None:
+            return None
+        values = outcome.payload["paired"]
+        with self._lock:
+            if not source.describes(self.session):
+                return None
+            if revision == self.session.model_revision:
+                self._evaluation_cache.put(key, values)
+            return dict(values)
+
     def _summary(
         self,
         source: str,
@@ -889,7 +937,22 @@ class EditorWidget:
             if edited is None:
                 return _superseded_payload(revision, request_sequence, source.token)
             metric_pairs[eval_dataset.name] = (original, edited)
-        splits = split_metrics_payload(datasets, metric_pairs, report_metrics(reference_model))
+        paired: dict[str, dict[str, Any]] = {}
+        if compares_edit and edited_model is not reference_model:
+            for eval_dataset in datasets:
+                scored = metric_pairs[eval_dataset.name]
+                if eval_dataset.name == "train" or any("error" in pair for pair in scored):
+                    continue
+                found = self._paired_for_evidence(
+                    edited_model, reference_model, eval_dataset, source
+                )
+                if found is None:
+                    return _superseded_payload(revision, request_sequence, source.token)
+                if found:  # a family whose Validation metrics compare cannot pair has no ±
+                    paired[eval_dataset.name] = found
+        splits = split_metrics_payload(
+            datasets, metric_pairs, report_metrics(reference_model), paired
+        )
         payload = report_payload(
             self,
             report,
@@ -1419,6 +1482,7 @@ class EditorWidget:
             self._offset_refit_model = refit_model
             self._offset_refit_terms = list(terms)
             self._offset_refit_labels = offset_label_payload(self.session, terms)
+            self._offset_refit_undo = _refit_share(self.session, refit_model, terms)
             self._offset_refit_revision = self.session.model_revision
             return summary_payload(self, "refit", level_display=level_display)
 
@@ -1808,6 +1872,7 @@ class EditorWidget:
         self._offset_refit_model = None
         self._offset_refit_terms = []
         self._offset_refit_labels = []
+        self._offset_refit_undo = None
         self._offset_refit_revision = None
 
 
@@ -1859,6 +1924,36 @@ def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]
     if GRAPH_ARGUMENTS.get(report, ("",))[0] != "threshold":
         return graph_inputs
     return (repr(_threshold(graph_inputs[0]) + 0.0),)
+
+
+def _refit_share(session, refit_model, terms) -> dict[str, Any] | None:
+    """The share of the edit that "Refit offsets" undid (:func:`superglm.refit_undo`), on the
+    rows the refit used, or None when there is none to read.
+
+    The refit predicts with the edited terms held as an offset beside the rows' own, so its
+    predictions are read with both; the fit in force and the edited model with the rows' own.
+    The share is read on the log scale, so an edit that moves no prediction, or a prediction
+    that is not above zero, has none.
+    """
+    from superglm.editor.evaluation import edited_statistics_dataset
+    from superglm.evaluation.refit import refit_undo
+
+    X_ref, _, w_ref, base_offset = session._resolve_refit_data(None, None, None, None)
+    held = np.asarray(session.edited_offset(list(terms), X=X_ref), dtype=np.float64)
+    if base_offset is not None:
+        held = np.asarray(base_offset, dtype=np.float64).ravel() + held
+    edited = model_for_split_scoring(
+        session.model, session.terms, edited_statistics_dataset(session)
+    )
+    moved = np.asarray(refit_model.predict(X_ref, held), dtype=np.float64)
+    try:
+        undone = refit_undo(
+            session.model, edited, moved, X_ref, sample_weight=w_ref, offset=base_offset
+        )
+    except ValueError:
+        return None
+    share = undone.to_json()
+    return {"share": share["share"], "se": share["se"], "n_rows": share["n_rows"]}
 
 
 def _check_signature(fit) -> tuple[Any, ...]:

@@ -154,6 +154,99 @@ def metrics_payload(
     )
 
 
+#: The split that holds the rows the model was fitted on, where a paired SE understates the noise.
+_FIT_ROWS = "train"
+
+
+def paired_metrics(edited, reference, dataset: EvaluationDataset) -> dict[str, dict[str, Any]]:
+    """Each Validation metric's change from ``reference`` to ``edited`` on a held-out split,
+    with its paired standard error (:func:`superglm.compare`), in the table's own scale.
+
+    A SuperLSS's log score and CRPS are means over the split's rows, as the table's are. A
+    SuperGLM's Deviance is a total, ``sum w d``: its change is the per-weight mean difference
+    times ``sum w``, and so is its SE; ``per_weight`` keeps the per-weight figures. Only a
+    family whose deviance ``compare`` scores row by row has one (``_scores_its_deviance``: a
+    Poisson, Gamma, Tweedie or Gaussian law). The rows the model was fitted on have none:
+    there the SE understates the noise. A value with no finite number is ``None``.
+    """
+    from superglm.evaluation.forecast import Forecast
+    from superglm.evaluation.paired import compare
+
+    if dataset.name == _FIT_ROWS:
+        return {}
+    if is_lss(edited):
+        found = {}
+        asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
+        for metric, which in (("log_score", "log"), ("crps", "crps")):
+            try:
+                overall = compare(
+                    _lss_fitted(edited),
+                    _lss_fitted(reference),
+                    dataset.X,
+                    dataset.y,
+                    which=which,
+                    **asked,
+                ).overall
+            except (NotImplementedError, ValueError):
+                if metric == "log_score":
+                    raise
+                continue  # a family with no CRPS here has no CRPS in the table either
+            found[metric] = _paired(overall, None)
+        return found
+    if not _scores_its_deviance(edited._distribution):
+        return {}
+    weights = _validate_evaluation_weights(
+        dataset.sample_weight,
+        dataset.n_obs,
+        family=edited._distribution,
+        weight_semantics=model_weight_semantics(edited),
+    )
+    forecasts = [
+        Forecast.from_model(
+            model, dataset.X, dataset.y, sample_weight=weights, offset=dataset.offset
+        )
+        for model in (edited, reference)
+    ]
+    overall = compare(*forecasts).overall
+    return {"deviance": _paired(overall, float(np.sum(forecasts[0].weight)))}
+
+
+def _scores_its_deviance(family) -> bool:
+    """Whether ``compare`` scores ``family``'s own unit deviance row by row.
+
+    An exponential dispersion family's unit deviance is fixed by its variance function
+    (Jorgensen 1987, *JRSS B* 49(2)). ``compare`` scores a SuperGLM by the Tweedie deviance of
+    power ``p``, the deviance of ``V(mu) = mu^p``, so the two agree exactly when the family's
+    variance is that power; read at ``mu`` of 1 and 2, as ``V(1) = 1`` and ``V(2) = 2^p``.
+    """
+    from superglm.evaluation.forecast import _glm_score
+
+    power = _glm_score(family).power
+    variance = np.asarray(family.variance(np.array([1.0, 2.0])), dtype=np.float64)
+    return bool(np.allclose(variance, [1.0, 2.0**power], rtol=1e-12, atol=0.0))
+
+
+def _lss_fitted(model):
+    from superglm.editor.lss.view import LSSModelView
+
+    return model.lss if isinstance(model, LSSModelView) else model
+
+
+def _paired(overall, total: float | None) -> dict[str, Any]:
+    """One metric's change ± SE: per row, or as the total ``sum w`` times the per-weight mean."""
+    scale = 1.0 if total is None else total
+    finite = lambda value: float(value) if np.isfinite(value) else None  # noqa: E731
+    return {
+        "difference": finite(overall["mean_diff"] * scale),
+        "se": finite(overall["se"] * scale),
+        "t": finite(overall["t"]),
+        "n": int(overall["n"]),
+        "per_weight": None
+        if total is None
+        else {"mean_diff": finite(overall["mean_diff"]), "se": finite(overall["se"])},
+    }
+
+
 def compute_dataset_metrics(model, dataset: EvaluationDataset) -> dict[str, Any]:
     """Score ``dataset`` with the model's predictions, as ``model.metrics`` does.
 

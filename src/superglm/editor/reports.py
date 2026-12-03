@@ -210,6 +210,7 @@ def split_metrics_payload(
     datasets,
     metric_pairs: dict[str, tuple[dict[str, float | str], dict[str, float | str]]],
     metrics: Iterable[str] = _REPORT_METRICS,
+    paired: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Assemble split rows from cached original/current scalar pairs.
 
@@ -217,7 +218,9 @@ def split_metrics_payload(
     SuperGLM gives no quote (an ``"error"`` in its scalar dictionary), is a row
     with ``available`` False and the reason as ``error``. Where only the original
     model has no quote for some rows, the edited scores are shown and the
-    original's and the change read None.
+    original's and the change read None. ``paired`` holds, by split, each
+    metric's change with its paired SE (``metrics.paired_metrics``); a split it
+    names gains ``metrics.paired``.
     """
     metrics = tuple(metrics)
     rows: list[dict[str, Any]] = []
@@ -248,6 +251,11 @@ def split_metrics_payload(
                         else None
                         for metric in metrics
                     },
+                    **(
+                        {"paired": paired[dataset.name]}
+                        if paired is not None and dataset.name in paired and compared
+                        else {}
+                    ),
                 },
             }
         )

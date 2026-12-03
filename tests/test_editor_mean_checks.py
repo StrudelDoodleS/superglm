@@ -34,10 +34,11 @@ from superglm import (
 )
 from superglm.distributional.checks.calibration import reliability_curve
 from superglm.editor import EditorSession, checks, mean_checks
+from superglm.editor import widget as widget_module
 from superglm.editor.apply import model_for_split_scoring
 from superglm.editor.checks import GRAPH_ARGUMENTS, check_body, offered_checks
 from superglm.editor.errors import EditorValueError
-from superglm.editor.evaluation import EvaluationDataset
+from superglm.editor.evaluation import EvaluationDataset, edited_statistics_dataset
 from superglm.editor.lss.validation import lss_dataset_metrics
 from superglm.editor.mean_checks import (
     COMPARE_QUANTILES,
@@ -46,7 +47,8 @@ from superglm.editor.mean_checks import (
     exceedance_probability,
     mean_body,
 )
-from superglm.evaluation import Forecast
+from superglm.editor.widget import EditorWidget
+from superglm.evaluation import Forecast, refit_undo
 from tests.test_editor_checks import (
     GROUPS,
     Case,
@@ -807,3 +809,152 @@ def _pr_c_payloads(calm) -> dict:
             del answer["split"]["rows_id"]
         cases[name] = answers
     return json.loads(json.dumps(cases, allow_nan=False))
+
+
+# --------------------------------------------------------------------------- #
+# The Validation "± SE"
+# --------------------------------------------------------------------------- #
+
+
+def test_validation_se_equals_compare_on_the_split(calm, poisson_session):
+    """The ± is in the table's own scale. A SuperLSS's log score and CRPS are means per row:
+    their change and SE are ``compare``'s, and the change is the cell's. A SuperGLM's Deviance is
+    a total: its change and SE are ``compare``'s per unit of weight times the split's weight,
+    and the change is the cell's Δ; ``per_weight`` keeps the per-weight figures. Mutation check:
+    the per-weight figures in the total's cell are 500 times too small."""
+    session = _session(calm)
+    try:
+        widget = session.widget()
+        _halved(session)
+        edited, _ = widget._current_model_for_evidence(statistics=False)
+        row = next(r for r in _ask(widget, "validation")["splits"] if r["name"] == "validation")
+    finally:
+        _close_widgets(session)
+    X, y = calm.validation.X, calm.validation.y
+    for metric, which in (("log_score", "log"), ("crps", "crps")):  # means per row
+        overall = sg.compare(_lss(edited), calm.lss, X, y, which=which).overall
+        paired = row["metrics"]["paired"][metric]
+        assert paired == {
+            "difference": overall["mean_diff"],
+            "se": overall["se"],
+            "t": overall["t"],
+            "n": overall["n"],
+            "per_weight": None,
+        }
+        scale = abs(row["metrics"]["edited"][metric])
+        assert abs(paired["difference"] - row["metrics"]["delta"][metric]) <= 1e-12 * scale
+
+    widget = poisson_session.widget()
+    poisson_session.select_indices("x", [3, 4])
+    poisson_session.shift("x", 0.3)
+    try:
+        edited, _ = widget._current_model_for_evidence(statistics=False)
+        rows = {r["name"]: r for r in _ask(widget, "validation")["splits"]}
+    finally:
+        poisson_session.undo()
+    held = poisson_session._evaluation_data["validation"]
+    overall = sg.compare(edited, poisson_session.reference_model, held.X, held.y).overall
+    paired = rows["validation"]["metrics"]["paired"]["deviance"]  # a total over the split
+    total = float(held.n_obs)  # unit weights: the split's weight is its rows
+    assert paired["difference"] == pytest.approx(
+        rows["validation"]["metrics"]["delta"]["deviance"], rel=1e-9
+    )
+    assert paired["se"] == overall["se"] * total
+    assert paired["per_weight"] == {"mean_diff": overall["mean_diff"], "se": overall["se"]}
+    assert (paired["t"], paired["n"]) == (overall["t"], overall["n"])
+    assert "paired" not in rows["train"]["metrics"]
+
+
+def test_train_row_has_no_se(calm):
+    """On the rows the model was fitted on, a paired SE understates the noise: no ±."""
+    session = _session(calm)
+    try:
+        widget = session.widget()
+        _halved(session)
+        rows = {r["name"]: r for r in _ask(widget, "validation")["splits"]}
+    finally:
+        _close_widgets(session)
+    assert "paired" not in rows["train"]["metrics"]
+    assert set(rows["validation"]["metrics"]["paired"]) == {"log_score", "crps"}
+
+
+@pytest.mark.parametrize("family", ["nb2", "binomial"])
+def test_family_without_its_deviance_in_compare_has_no_se(family):
+    """``compare`` scores no NB2 or binomial deviance row by row as the table sums it, so those
+    families' Deviance has no ±."""
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 600)})
+    mean = np.exp(-0.5 + X["x"].to_numpy())
+    y = (
+        rng.negative_binomial(3.0, 3.0 / (3.0 + mean))
+        if family == "nb2"
+        else rng.binomial(1, mean / (1.0 + mean))
+    ) * 1.0
+    law = sg.families.nb2(theta=3.0) if family == "nb2" else family
+    glm = SuperGLM(family=law, selection_penalty=0.0, features={"x": Spline(n_knots=5)}).fit(
+        X.iloc[:400], y[:400]
+    )
+    session = EditorSession.from_model(
+        glm, terms=["x"], validation_data=(X.iloc[400:].reset_index(drop=True), y[400:])
+    )
+    try:
+        widget = session.widget()
+        session.select_indices("x", [2, 3])
+        session.shift("x", 0.2)
+        row = next(r for r in _ask(widget, "validation")["splits"] if r["name"] == "validation")
+    finally:
+        _close_widgets(session)
+    assert row["metrics"]["delta"]["deviance"] != 0.0
+    assert "paired" not in row["metrics"]
+
+
+# --------------------------------------------------------------------------- #
+# The refit's share
+# --------------------------------------------------------------------------- #
+
+
+def _refit_expected(session, widget) -> dict:
+    """``refit_undo`` on the refit's rows: the refit predicted with the edited terms as its
+    offset, the fit in force and the edited model with the rows' own."""
+    X_ref, _, w_ref, base = session._resolve_refit_data(None, None, None, None)
+    held = session.edited_offset(widget._offset_refit_terms, X=X_ref)
+    held = held if base is None else np.asarray(base) + held
+    edited = model_for_split_scoring(
+        session.model, session.terms, edited_statistics_dataset(session)
+    )
+    moved = widget._offset_refit_model.predict(X_ref, held)
+    share = refit_undo(session.model, edited, moved, X_ref, sample_weight=w_ref, offset=base)
+    return {key: share.to_json()[key] for key in ("share", "se", "n_rows")}
+
+
+def test_refit_payload_carries_the_share_refit_undo_gives(poisson_session):
+    """ "Refit offsets" answers with the share of the edit the refit undid, as ``refit_undo``
+    gives it on the refit's rows, and the refit's summary keeps it while the refit stands.
+    Mutation check: the edited model and the refit swapped give another share."""
+    widget = EditorWidget(poisson_session)
+    try:
+        poisson_session.select_indices("x", [3, 4])
+        poisson_session.shift("x", 0.3)
+        payload = widget._refit_offset("fit")
+        assert payload["refit_undo"] == _refit_expected(poisson_session, widget)
+        assert 0.0 < payload["refit_undo"]["share"] < 1.0
+        assert widget._summary("refit")["refit_undo"] == payload["refit_undo"]
+    finally:
+        poisson_session.undo()
+        widget.close()
+
+
+def test_refit_payload_without_a_moving_edit_has_no_share(poisson_session, monkeypatch):
+    """An edit that moves no prediction has no share to read: the payload carries None. Forced
+    by an edited model equal to the fit."""
+    widget = EditorWidget(poisson_session)
+    monkeypatch.setattr(
+        widget_module, "model_for_split_scoring", lambda model, terms, dataset=None: model
+    )
+    try:
+        poisson_session.select_indices("x", [3, 4])
+        poisson_session.shift("x", 0.3)
+        assert widget._refit_offset("fit")["refit_undo"] is None
+    finally:
+        poisson_session.undo()
+        widget.close()
