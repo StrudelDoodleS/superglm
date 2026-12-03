@@ -253,8 +253,10 @@ def _band_codes(
     if edges is not None:
         raw = _edge_codes(offset if source is None else source.values, edges)
     elif source is not None and source.relation == "discrete":
-        # One offset value per level: the levels in offset order.
-        raw = np.unique(offset, return_inverse=True)[1].astype(np.intp)
+        # One band per source level, the levels in the order of their offsets, ties by level.
+        level, _ = pd.factorize(source.values, sort=True)
+        level_offset = np.bincount(level, weights=offset) / np.bincount(level)
+        raw = np.argsort(np.argsort(level_offset, kind="stable"))[level]
     else:
         if not isinstance(n_bins, (int, np.integer)) or isinstance(n_bins, bool) or n_bins < 1:
             raise ValueError(f"n_bins must be a positive integer, got {n_bins!r}")
@@ -393,25 +395,33 @@ def _glm_recalibration(
     (``inference.sandwich._observed_score_and_curvature``), which equals the
     expected ``(dmu/deta)^2 / V(mu)`` only under a canonical link. The meat
     sums each row's squared score times ``meat_factor`` (``w^2`` for prior
-    weights, ``w`` for frequency weights). The dispersion cancels. A
-    recalibration that does not settle has no finite estimate and no slope.
+    weights, ``w`` for frequency weights). The dispersion cancels. A trial with
+    no mean on a weighted row (``links.outside_eta_domain``) is rejected and the
+    step halved; a recalibration that does not settle has no slope.
     """
     from superglm.distributions import clip_mu
     from superglm.inference.sandwich import _observed_score_and_curvature
-    from superglm.links import stabilize_eta
+    from superglm.links import outside_eta_domain, stabilize_eta
 
     centred = _centred(offset, weights)
     if centred is None:
         return _no_slope(CONSTANT_OFFSET_NOTE)
     deviation, centre = centred
     columns = np.column_stack([np.ones_like(deviation), deviation])
+    outside = outside_eta_domain(link)
+    weighted = weights > 0.0
 
     def state(params: NDArray):
-        eta = stabilize_eta(eta_hat + columns @ params, link)
+        """The trial's predictor, mean and deviance, or None where a weighted row has no mean."""
+        raw = eta_hat + columns @ params
+        if outside is not None and np.any(outside(raw[weighted])):
+            return None
+        eta = stabilize_eta(raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
         deviance = float(np.dot(weights, distribution.deviance_unit(y, mu)))
         return eta, mu, deviance
 
+    # predict's own predictor, which has a mean on every weighted row (``predict_priced``).
     params = np.zeros(2)
     eta, mu, deviance = state(params)
     settled = False
@@ -424,15 +434,19 @@ def _glm_recalibration(
             step = np.linalg.solve(information, gradient)
         except np.linalg.LinAlgError:
             break
-        for halving in range(_MAX_HALVINGS + 1):
-            trial_state = state(params + step)
-            if trial_state[2] <= deviance or not math.isfinite(deviance):
-                break
-            if halving < _MAX_HALVINGS:
-                step = step / 2.0
-        params = params + step
-        eta, mu, deviance = trial_state
-        if np.all(np.abs(step) <= 1e-12 * (1.0 + np.abs(params))):
+        accepted = None
+        for _ in range(_MAX_HALVINGS + 1):
+            trial = state(params + step)
+            if trial is not None:
+                accepted = params + step, trial
+                if trial[2] <= deviance or not math.isfinite(deviance):
+                    break
+            step = step / 2.0
+        if accepted is None:
+            break
+        taken = accepted[0] - params
+        params, (eta, mu, deviance) = accepted
+        if np.all(np.abs(taken) <= 1e-12 * (1.0 + np.abs(params))):
             settled = True
             break
     if not settled:
@@ -719,7 +733,9 @@ def _lss_check(
     source = (
         None
         if offset_source is None
-        else _source_relation(o, rows.frame, offset_source, rows.weights)
+        else _source_relation(
+            o, rows.frame, _retained_source(offset_source, X, rows.positions), rows.weights
+        )
     )
     codes = _band_codes(o, rows.weights, source, n_bins, edges)
     count = int(codes.max()) + 1
@@ -770,6 +786,16 @@ def _lss_check(
         rows.semantics,
         len(rows.response),
     )
+
+
+def _retained_source(offset_source, X, positions: NDArray[np.intp]):
+    """A Series source checked against the caller's rows, then cut to the retained ones as a column is."""
+    if not isinstance(offset_source, pd.Series):
+        return offset_source
+    from superglm.export.rating_tables import _resolve_offset_source
+
+    source, _ = _resolve_offset_source(offset_source, as_eager_frame(X), offset_name=None)
+    return source.iloc[positions].reset_index(drop=True)
 
 
 def _lss_rows_fitted(model, response: NDArray, offset: NDArray, name: str) -> bool:

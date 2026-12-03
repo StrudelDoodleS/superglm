@@ -211,6 +211,42 @@ def test_expectations_keep_the_refusal_predict_gives_rows_without_a_mean():
     assert check.bands["expected"].sum() == pytest.approx(expected, rel=100 * U, abs=0)
 
 
+def _inverse_gamma_book():
+    o = np.linspace(0.1, 0.2, 100)
+    y = (1 + 0.05 * np.sin(np.arange(100))) / (2 + o)
+    X = pd.DataFrame({"z": np.zeros(100)})
+    glm = sg.SuperGLM(family="gamma", link="inverse", selection_penalty=0, features={})
+    return glm.fit(X, y, offset=o), X, y, o
+
+
+def test_an_inverse_link_recalibration_halves_trials_with_no_mean():
+    """Scaling y by 100 divides the inverse link's predictor, and so the slope, by 100.
+
+    The gamma deviance is unchanged when y and mu scale together, so the optimum
+    for ``100 y`` is the predictor ``(b + o + a + gamma o) / 100``: slope and its
+    error over 100, and level ``(b + a) / 100 - b`` for the intercept ``b``. The
+    full first step leaves the domain (a negative predictor), which is halved.
+    """
+    glm, X, y, o = _inverse_gamma_book()
+    check = glm.offset_check(X, y, offset=o)
+    scaled = glm.offset_check(X, 100 * y, offset=o)
+    b = float(glm.result.intercept)
+    assert scaled.notes == ()
+    assert scaled.slope == pytest.approx(check.slope / 100, rel=1e6 * U, abs=0)
+    assert scaled.slope_se == pytest.approx(check.slope_se / 100, rel=1e6 * U, abs=0)
+    level = (b + check.level_shift) / 100 - b
+    assert scaled.level_shift == pytest.approx(level, rel=1e6 * U, abs=0)
+
+
+def test_a_recalibration_that_cannot_reach_a_mean_reads_no_slope(monkeypatch):
+    """With no halving the full first step has no mean, so there is no valid trial."""
+    glm, X, y, o = _inverse_gamma_book()
+    monkeypatch.setattr(offset_diagnostics, "_MAX_HALVINGS", 0)
+    check = glm.offset_check(X, 100 * y, offset=o)
+    assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
+    assert check.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
+
+
 @pytest.mark.parametrize(
     "value, spread",
     [(np.log(0.3), "equal"), (np.log(0.7), "equal"), (0.0, "equal"), (np.log(0.3), "one ulp")],
@@ -349,6 +385,27 @@ def test_a_discrete_source_gives_one_band_per_level():
     assert check.relation == "discrete"
     assert check.bands["source_lo"].tolist() == [3, 6, 12]
     assert check.bands["rows"].tolist() == [int(np.sum(term == t)) for t in (3, 6, 12)]
+
+
+def test_a_discrete_source_keeps_levels_that_share_an_offset_apart():
+    """A band per level, in offset order then level: shared offsets and rounding make no band."""
+    rng = np.random.default_rng(8)
+    n = 3_000
+    level = rng.choice(["x", "a", "b"], n)
+    o = np.where(level == "a", np.log(2.0), 0.0)
+    X = pd.DataFrame({"z": rng.normal(size=n), "level": level})
+    y = rng.poisson(0.3 * np.exp(o)).astype(float)
+    glm = sg.SuperGLM(family="poisson", selection_penalty=0, features={"z": sg.Numeric()})
+    glm.fit(X, y, offset=o)
+    rounded = o.copy()
+    rounded[::2] = np.nextafter(rounded[::2], np.inf)
+    check = glm.offset_check(X, y, offset=rounded, offset_source="level")
+    order = ["b", "x", "a"]
+    assert check.relation == "discrete"
+    assert check.bands["source_lo"].tolist() == check.bands["source_hi"].tolist() == order
+    by_level = pd.DataFrame({"level": level, "y": y}).groupby("level")["y"]
+    np.testing.assert_array_equal(check.bands["rows"], by_level.size()[order].to_numpy())
+    np.testing.assert_array_equal(check.bands["actual"], by_level.sum()[order].to_numpy())
 
 
 def test_a_source_that_does_not_carry_the_offset_is_refused_by_name(poisson_fit):
@@ -503,6 +560,26 @@ def test_a_superlss_recalibration_halves_trials_that_leave_the_familys_support()
     assert scaled.slope == pytest.approx(check.slope, rel=1e-8, abs=0)
     assert scaled.slope_se == pytest.approx(check.slope_se, rel=1e-8, abs=0)
     assert scaled.level_shift - check.level_shift == pytest.approx(np.log(0.001), rel=1e-8, abs=0)
+
+
+def test_a_series_source_reads_the_retained_superlss_rows_as_the_column_does():
+    """Zero-weight rows leave the check; a Series source is cut to the rows that stay."""
+    rng = np.random.default_rng(3)
+    n = 800
+    exposure = rng.uniform(0.2, 1.0, n)
+    X = pd.DataFrame({"g": rng.choice(["u", "v"], n), "exposure": exposure})
+    X["log_exposure"] = np.log(exposure)
+    y = rng.gamma(2.0, 50 * exposure)
+    weights = np.ones(n)
+    weights[:10] = 0.0
+    family = sg.GammaLS()
+    model = sg.SuperLSS(family, family.mean(sg.cat("g"), offset="log_exposure"), family.scale())
+    model.fit(X, y, sample_weight=weights)
+    by_name = model.offset_check(X, y, sample_weight=weights, offset_source="exposure")
+    by_series = model.offset_check(X, y, sample_weight=weights, offset_source=X["exposure"])
+    assert by_series.source == "exposure" and by_series.n_rows == n - 10
+    pd.testing.assert_frame_equal(by_series.bands, by_name.bands)
+    assert (by_series.slope, by_series.slope_se) == (by_name.slope, by_name.slope_se)
 
 
 def test_an_unsettled_superlss_recalibration_reads_no_slope(gamma_lss, monkeypatch):
