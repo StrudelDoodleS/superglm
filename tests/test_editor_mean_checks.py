@@ -515,9 +515,9 @@ def _compare_pin_bodies(calm, halved) -> dict:
 
 def _assert_pinned(new, old, path: str = "", rows: int | None = None) -> None:
     """``new`` equals ``old``: numbers within ``64 u`` times the largest magnitude of the list
-    they sit in (their own for a scalar, the mean score's for MCB, DSC and R*, the per-row
-    differences' for a paired summary), sup-t within ``SUP_T_PIN_RTOL``, the rest exactly.
-    ``rows`` is the body's row count, for summaries that do not carry their own."""
+    they sit in (their own for a scalar, the mean score's for MCB, its luck line, DSC and R*,
+    the per-row differences' for a paired summary), sup-t within ``SUP_T_PIN_RTOL``, the rest
+    exactly. ``rows`` is the body's row count, for summaries that do not carry their own."""
     if isinstance(old, dict):
         assert isinstance(new, dict) and new.keys() == old.keys(), path
         overall = old.get("overall")
@@ -545,8 +545,9 @@ def _assert_pinned(new, old, path: str = "", rows: int | None = None) -> None:
         assert new == old and type(new) is type(old), path
 
 
-#: A reliability body's parts that are differences of mean scores.
-_DECOMPOSITION = ("mcb", "dsc", "r_star")
+#: A reliability body's parts that are differences of mean scores (MCB's luck line is the MCB
+#: of redrawn outcomes).
+_DECOMPOSITION = ("mcb", "dsc", "r_star", "mcb_luck")
 
 #: A paired summary: the weighted mean of per-row score differences, its SE and t.
 _PAIRED_SUMMARY = {"mean_diff", "se", "t"}
