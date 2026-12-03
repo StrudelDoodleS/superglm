@@ -689,6 +689,19 @@ def _derivative_matrices(
     return reuse_session.dense_matrices(layout, phase_recorder=phase_recorder)
 
 
+@dataclass(frozen=True)
+class StopSlope:
+    """The exact slope at a plain Fellner--Schall stop and its certificate, by name.
+
+    ``withheld`` says why no slope was measured; empty when none was attempted
+    or the pass could not be evaluated.
+    """
+
+    gradient: Mapping[str, float] | None = None
+    certificate: Mapping[str, float] | None = None
+    withheld: str | None = None
+
+
 def fellner_schall_stop_slope(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -699,14 +712,19 @@ def fellner_schall_stop_slope(
     config: DistributionalEFSConfig,
     phase_recorder: FitPhaseRecorder | None,
     reuse_session: _DenseObservedReuseSession,
-) -> tuple[dict[str, float], dict[str, float]] | None:
+) -> StopSlope:
     """The exact LAML slope in log lambda at a Fellner--Schall stop, projected on the box.
 
-    With its certificate, by name. That fixed point is stationary for LAML only
-    where the log-likelihood Hessian does not depend on lambda (Wood and Fasiolo
-    2017, sec. 3), so one gradient pass measures the slope a plain search stops
-    on, for disclosure. ``None`` when the pass cannot be taken.
+    That fixed point is stationary for LAML only where the log-likelihood Hessian
+    does not depend on lambda (Wood and Fasiolo 2017, sec. 3), so one gradient pass
+    measures the slope a plain search stops on, for disclosure. Over a substituted
+    terminal curvature (Fisher, or the nearest semidefinite) the pass would take the
+    mode's response to lambda from the substitute's inverse, an error its certificate
+    does not bound, so no slope is measured and the result says why. The pass is
+    disclosure only: one that cannot be evaluated publishes nothing.
     """
+    if state.fit.terminal_curvature.actual_source != "observed":
+        return StopSlope(withheld="slope not certified: terminal curvature substituted")
     try:
         with measure_phase(phase_recorder, _ENDGAME_PHASE):
             derivatives = laml_derivatives(
@@ -721,10 +739,9 @@ def fellner_schall_stop_slope(
                 ),
                 step=config.derivative_step,
                 want_hessian=False,
-                curvature="terminal",
             )
-    except LamlDerivativeError:
-        return None
+    except (LamlDerivativeError, ValueError, FloatingPointError, OverflowError):
+        return StopSlope()
     names = derivatives.names
     projected = project_reml_gradient(
         derivatives.gradient,
@@ -734,7 +751,7 @@ def fellner_schall_stop_slope(
         log_upper=np.log([config.upper(name) for name in names]),
         bound_window=0.0,
     )
-    return (
+    return StopSlope(
         dict(zip(names, projected.tolist(), strict=True)),
         dict(zip(names, derivatives.gradient_certificate.tolist(), strict=True)),
     )

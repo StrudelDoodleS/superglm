@@ -779,6 +779,14 @@ def _analyze_authority(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindin
                 ),
                 _stationarity_evidence(smoothing),
                 *stationary_evidence,
+                *(
+                    ()
+                    if smoothing.efs_stop_gradient_withheld is None
+                    else _evidence_set(
+                        _SMOOTHING_HISTORY,
+                        ("efs_stop_gradient", smoothing.efs_stop_gradient_withheld),
+                    )
+                ),
             ),
             action_kind=wording["termination.action_kind"],
             action_question=wording["termination.action_question"],
@@ -798,6 +806,11 @@ def _analyze_stop_slope(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindi
         return ()
     certificate = smoothing.efs_stop_gradient_certificate or {}
     bar = smoothing.stationarity_bar
+    # The sign gives the direction; the size less its certificate is what clears the bar.
+    certified = {
+        name: abs(slope) - certificate.get(name, 0.0)
+        for name, slope in smoothing.efs_stop_gradient.items()
+    }
     return tuple(
         _finding(
             "fit.stop_not_stationary",
@@ -811,8 +824,9 @@ def _analyze_stop_slope(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindi
             ),
             observed=(
                 f"Its slope is {slope:.3g}, measured to within {certificate.get(name, 0.0):.3g}, "
-                f"and an optimum allows {bar:.3g}. The quick smoothing updates (outer='efs') "
-                "stopped because they no longer moved, not because the score was at its best."
+                f"so its size is at least {certified[name]:.3g}, and an optimum allows "
+                f"{bar:.3g}. The quick smoothing updates (outer='efs') stopped because they no "
+                "longer moved, not because the score was at its best."
             ),
             interpretation=(
                 "A better smoothing for this term exists nearby, so its curve, effective degrees "
@@ -821,8 +835,8 @@ def _analyze_stop_slope(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindi
             ),
             evidence=(
                 DiagnosticEvidence(
-                    metric="efs_stop_gradient",
-                    value=slope,
+                    metric="efs_stop_gradient_certified_size",
+                    value=certified[name],
                     unit="objective scale",
                     window="accepted terminal smoothing state",
                     provenance=_SMOOTHING_HISTORY,
@@ -831,6 +845,7 @@ def _analyze_stop_slope(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindi
                 ),
                 *_evidence_set(
                     _SMOOTHING_HISTORY,
+                    ("efs_stop_gradient", slope),
                     ("efs_stop_gradient_certificate", float(certificate.get(name, 0.0))),
                     ("terminal_reason", smoothing.convergence_reason),
                 ),
@@ -843,7 +858,7 @@ def _analyze_stop_slope(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindi
             action_metrics=(_STATIONARITY_METRIC, "effective degrees of freedom", "REML score"),
         )
         for name, slope in smoothing.efs_stop_gradient.items()
-        if abs(slope) - certificate.get(name, 0.0) > bar
+        if certified[name] > bar
     )
 
 

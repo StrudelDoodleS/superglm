@@ -542,6 +542,165 @@ def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkey
     assert smoothing.matched_certified
 
 
+def _gaussian_with_a_random_effect():
+    """Sol's case: 160 rows whose early finish stalls with the finish's whole budget spent."""
+    rng = np.random.default_rng(83)
+    x, z = rng.uniform(-1.0, 1.0, 160), rng.uniform(-1.0, 1.0, 160)
+    frame = pd.DataFrame({"x": x, "z": z, "g": rng.choice(list("abcdefgh"), 160)})
+    noise = np.exp(-0.2 + 0.25 * np.cos(2.0 * z)) * rng.normal(size=160)
+    family = GaussianLS()
+    model = SuperLSS(
+        family,
+        family.location(s("x", kind="cr", k=7), re("g")),
+        family.scale(s("z", kind="cr", k=5)),
+    )
+    return model, frame, 0.3 * np.sin(4.4 * x) + noise, False
+
+
+def _gamma_with_an_endpoint_trial():
+    """100 GammaLS rows (seed 51) whose early finish takes ``mean:x#wiggle`` to its bound."""
+    from superglm.distributional import GammaLS
+
+    rng = np.random.default_rng(51)
+    x, z = rng.uniform(-1.0, 1.0, 100), rng.uniform(-1.0, 1.0, 100)
+    shape = np.exp(0.2 + 0.25 * np.cos(2.0 * z))
+    family = GammaLS()
+    model = SuperLSS(
+        family, family.mean(s("x", kind="cr", k=7)), family.scale(s("z", kind="cr", k=5))
+    )
+    return model, pd.DataFrame({"x": x, "z": z}), rng.gamma(shape, 1.0 / shape), True
+
+
+@pytest.mark.parametrize("case", [_gaussian_with_a_random_effect, _gamma_with_an_endpoint_trial])
+def test_a_stalled_early_finish_leaves_no_trace(monkeypatch, case):
+    """A stalled early finish is rewound whole: the fit is the one its rounds reach without it.
+
+    Sol's random-effect case stalls with all 16 Newton iterations spent; kept spent, the
+    plateau had no finish (random-effect EDF 0.471 against 0.00078). The gamma case's early
+    finish takes ``mean:x#wiggle`` to its bound and is made to stall there; a trial kept
+    from it leaves the rounds that follow neither that trial nor that cap to make.
+    """
+    model, frame, response, force_stall = case()
+    reference = case()[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(loop._SmoothingSearch, "_aitken_hands_off", lambda search: False)
+        reference.fit_reml(frame, response, reml_plateau_tol=1e-4)
+    real_endgame, real_round, early, resumed = (
+        loop.run_newton_endgame,
+        loop._SmoothingSearch._fellner_schall_round,
+        [],
+        [],
+    )
+
+    def search_state(search):
+        return (
+            search.newton_budget,
+            set(search.endpoint_tried),
+            set(search.endpoint_caps),
+            len(search.history),
+            len(search.coefficient_fits),
+            search.state.objective,
+        )
+
+    def stall_the_early_finish(*args, **kwargs):
+        started = search_state(kwargs["endpoint_trial"].__self__)
+        outcome = real_endgame(*args, **kwargs)
+        if not early:
+            early.append((kwargs["efs_config"], outcome, started))
+            if force_stall:
+                outcome = dataclasses.replace(outcome, kind="gradient_unresolved")
+        return outcome
+
+    def note_the_round_after(search):
+        if early and not resumed:
+            resumed.append(search_state(search))
+        return real_round(search)
+
+    monkeypatch.setattr(loop, "run_newton_endgame", stall_the_early_finish)
+    monkeypatch.setattr(loop._SmoothingSearch, "_fellner_schall_round", note_the_round_after)
+    model.fit_reml(frame, response, reml_plateau_tol=1e-4)
+
+    ((config, outcome, started),) = early
+    assert resumed == [started]
+    assert config.tolerance == config.objective_tolerance
+    if force_stall:
+        assert (outcome.kind, outcome.endpoint_components) == ("stationary", ("mean:x#wiggle",))
+    else:
+        assert (outcome.kind, outcome.newton_iterations) == ("max_iterations", 16)
+    fitted, expected = model._require_fitted().smoothing, reference._require_fitted().smoothing
+
+    def rows(smoothing):
+        return [
+            (row.stage, dict(row.lambdas_after), row.objective_after, row.endpoint_components)
+            for row in smoothing.history
+        ]
+
+    assert (fitted.convergence_reason, fitted.objective) == (
+        expected.convergence_reason,
+        expected.objective,
+    )
+    assert dict(fitted.lambdas) == dict(expected.lambdas)
+    assert rows(fitted) == rows(expected)
+
+
+def test_aitken_s_window_starts_again_where_the_retained_rank_changes(monkeypatch):
+    """Falls measured over different retained subspaces are not one sequence.
+
+    Sol's case: the rank-4 and rank-3 curvatures of the rank-matched comparison's test, two
+    steps each falling 1 on the subspace both keep. Dropping the fourth direction turns the
+    second raw fall into 1 - log(1e9) / 2 = -9.36, which Aitken's estimate reads as nothing
+    left; the step that changes the rank starts the window again, so no finish is started.
+    """
+    from tests.test_distributional_efs import _rank_fit
+
+    rng = np.random.default_rng(3)
+    basis, _ = np.linalg.qr(rng.standard_normal((4, 4)))
+    shared = [3.0, 1.5, 0.7]
+    fits = [_rank_fit(basis @ np.diag([*shared, last]) @ basis.T) for last in (1.0e-9, 1.0e-9, 0.0)]
+    search, _ = _search_on_a_linear_tail(0.8, 0.5)
+    name = next(iter(search.state.lambdas))
+    search.estimated_names, search.windows.ordinary_run, search.penalty_memo = (name,), 0, None
+    monkeypatch.setattr(search, "_evidence", lambda _memo: search.state.evidence)
+    started = []
+    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(True))
+    objective = search.state.objective
+    for index, fit in enumerate(fits):
+        fit.theta, fit.terminal_curvature = np.zeros((1, 2)), None
+        rise = 0.0 if index < 2 else 0.5 * float(np.log(1.0e9))
+        if index:
+            objective += rise - 1.0
+            trial = loop._Trial(fit, index, {name: 1.0 + index}, {name: 0.1}, objective)
+            round_ = loop._Round(index, None, 0.1, fit_indices=[index])
+            round_.accept_as_proposed(trial, search.estimated_names)
+            search._adopt_round(round_, trial)
+            search._count_plateau(round_)
+            search._stop_or_hand_off(round_)
+        else:
+            search.state = dataclasses.replace(search.state, fit=fit, objective=objective)
+    assert search.fall == pytest.approx(1.0 - 0.5 * math.log(1.0e9), abs=1.0e-9)
+    assert search.windows.ordinary_run == 0
+    assert started == []
+
+
+def test_fits_that_discard_different_directions_retain_different_subspaces():
+    """Equal ranks are one subspace only where the discarded directions agree."""
+    from superglm.distributional.smoothing.objective import same_retained_subspace
+    from tests.test_distributional_efs import _rank_fit
+
+    rng = np.random.default_rng(5)
+    basis, _ = np.linalg.qr(rng.standard_normal((4, 4)))
+    one, other, full = ([3.0, 1.5, 0.7, 0.0], [3.0, 1.5, 0.0, 0.7], [3.0, 1.5, 0.7, 0.4])
+    fit = {
+        key: _rank_fit(basis @ np.diag(values) @ basis.T)
+        for key, values in (("one", one), ("other", other), ("full", full))
+    }
+    again = _rank_fit(basis @ np.diag([2.0, 1.0, 0.5, 0.0]) @ basis.T)
+    assert same_retained_subspace(fit["one"], again)
+    assert same_retained_subspace(fit["full"], fit["full"])
+    assert not same_retained_subspace(fit["one"], fit["other"])
+    assert not same_retained_subspace(fit["one"], fit["full"])
+
+
 def _flat_direction(real_derivatives, slope, curvature):
     """Derivatives with one direction of slope ``slope`` and curvature ``curvature``."""
 

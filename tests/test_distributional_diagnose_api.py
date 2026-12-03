@@ -12,7 +12,7 @@ import pytest
 
 import superglm
 import superglm.distributional.solver.solver as solver_module
-from superglm import SuperLSS
+from superglm import SuperLSS, s
 from superglm.diagnostics.fit_report import (
     FitDiagnosticReport,
     FitPhaseProfile,
@@ -644,8 +644,8 @@ def test_diagnose_requires_a_fit_and_exports_only_the_report_container() -> None
 
 @pytest.mark.parametrize(
     ("slope_over_bar", "certificate_over_bar", "warned"),
-    [(5.0, 0.0, True), (0.5, 0.0, False), (1.5, 1.0, False)],
-    ids=["above-the-bar", "within-the-bar", "within-its-certificate"],
+    [(5.0, 0.0, True), (-5.0, 0.0, True), (0.5, 0.0, False), (1.5, 1.0, False)],
+    ids=["above-the-bar", "downhill-beyond-the-bar", "within-the-bar", "within-its-certificate"],
 )
 def test_a_plain_efs_stop_on_a_slope_is_disclosed_by_name(
     monkeypatch, slope_over_bar, certificate_over_bar, warned
@@ -653,7 +653,8 @@ def test_a_plain_efs_stop_on_a_slope_is_disclosed_by_name(
     """The exact slope at a plain Fellner--Schall stop is measured and disclosed, never used.
 
     One term's slope is set in units of the stationarity bar, ``reml_tol * (1 + |V|)``; a
-    warning names it only where the slope clears the bar by more than its certificate.
+    warning names it only where the slope clears the bar by more than its certificate, and
+    its evidence compares that certified size with the bar, the sign kept apart.
     """
     from superglm.distributional.smoothing import loop
     from tests.test_distributional_newton_practical_handoff import _two_smooth_gaussian
@@ -662,18 +663,20 @@ def test_a_plain_efs_stop_on_a_slope_is_disclosed_by_name(
     measured = {}
 
     def set_one_slope(*args, **kwargs):
-        gradient, certificate = real_slope(*args, **kwargs)
+        stop_slope = real_slope(*args, **kwargs)
+        gradient, certificate = stop_slope.gradient, stop_slope.certificate
         measured.update(gradient)
         bar = kwargs["config"].score_bar(kwargs["state"].objective)
         name = next(iter(gradient))
-        return (
-            {**dict.fromkeys(gradient, 0.0), name: slope_over_bar * bar},
-            {**certificate, name: certificate_over_bar * bar},
+        return replace(
+            stop_slope,
+            gradient={**dict.fromkeys(gradient, 0.0), name: slope_over_bar * bar},
+            certificate={**certificate, name: certificate_over_bar * bar},
         )
 
     unmeasured, frame, response = _two_smooth_gaussian()
     with monkeypatch.context() as patch:
-        patch.setattr(loop, "fellner_schall_stop_slope", lambda *args, **kwargs: None)
+        patch.setattr(loop, "fellner_schall_stop_slope", lambda *args, **kwargs: loop.StopSlope())
         unmeasured.fit_reml(frame, response, outer="efs")
     monkeypatch.setattr(loop, "fellner_schall_stop_slope", set_one_slope)
     model, _, _ = _two_smooth_gaussian()
@@ -699,6 +702,13 @@ def test_a_plain_efs_stop_on_a_slope_is_disclosed_by_name(
         assert f"{slope:.3g}" in finding.observed
         assert f"{smoothing.stationarity_bar:.3g}" in finding.observed
         assert "outer='efs'" in finding.actions[0].question
+        (compared,) = (item for item in finding.evidence if item.comparator is not None)
+        size = abs(slope) - smoothing.efs_stop_gradient_certificate[name]
+        assert (compared.value, compared.comparator) == (size, "<=")
+        assert compared.threshold == smoothing.stationarity_bar < size
+        assert ("efs_stop_gradient", slope) in {
+            (item.metric, item.value) for item in finding.evidence
+        }
 
 
 def test_the_default_search_measures_no_plain_efs_slope() -> None:
@@ -707,3 +717,68 @@ def test_the_default_search_measures_no_plain_efs_slope() -> None:
     model, frame, response = _two_smooth_gaussian()
     model.fit_reml(frame, response)
     assert model._require_fitted().smoothing.efs_stop_gradient is None
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
+def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_nothing() -> None:
+    """Sol's case: at lambda 1e158 the pass's penalty Hessian overflows (it squares lambda).
+
+    The pass is disclosure only, so the plain search's stop is returned with no slope, no
+    reason and no warning.
+    """
+    x = np.linspace(0.0, 1.0, 100)
+    y = np.sin(x) + np.random.default_rng(42).normal(0.0, 0.15, 100)
+    family = GaussianLS()
+    model = SuperLSS(family, family.location(s("x", kind="cr", k=5)), family.scale())
+    model.fit_reml(
+        pd.DataFrame({"x": x}),
+        y,
+        outer="efs",
+        reml_tol=2,
+        initial_lambda=1e158,
+        max_lambda=1e158,
+    )
+
+    smoothing = model._require_fitted().smoothing
+    assert (smoothing.converged, smoothing.convergence_reason) == (True, "lambda_change")
+    assert smoothing.efs_stop_gradient is None
+    assert smoothing.efs_stop_gradient_withheld is None
+    assert "fit.stop_not_stationary" not in {f.code for f in model.diagnose().findings}
+
+
+@pytest.mark.parametrize("source", ["fisher", "nearest_semidefinite"])
+def test_a_stop_slope_over_a_substituted_curvature_is_withheld_with_its_reason(
+    monkeypatch, source
+) -> None:
+    """Over a substitute curvature the certificate does not bound the slope's error.
+
+    Sol, with Fisher published on this fit: a certified scale slope of -0.0169 where refits
+    give -0.0218, and 5e-7 on the location where refits give -0.0058. No slope is measured,
+    and the plain stop's termination finding says why.
+    """
+    from copy import copy
+
+    from superglm.distributional.smoothing import loop
+    from tests.test_distributional_newton_practical_handoff import _two_smooth_gaussian
+
+    real_slope = loop.fellner_schall_stop_slope
+
+    def substituted(*args, state, **kwargs):
+        fit = copy(state.fit)
+        telemetry = replace(state.fit.terminal_curvature, actual_source=source)
+        object.__setattr__(fit, "terminal_curvature", telemetry)
+        return real_slope(*args, state=replace(state, fit=fit), **kwargs)
+
+    monkeypatch.setattr(loop, "fellner_schall_stop_slope", substituted)
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response, outer="efs")
+
+    smoothing = model._require_fitted().smoothing
+    assert smoothing.converged
+    assert smoothing.efs_stop_gradient is smoothing.efs_stop_gradient_certificate is None
+    findings = model.diagnose().findings
+    assert "fit.stop_not_stationary" not in {f.code for f in findings}
+    (termination,) = (f for f in findings if f.code == "fit.termination_uncertified")
+    assert ("efs_stop_gradient", "slope not certified: terminal curvature substituted") in {
+        (item.metric, item.value) for item in termination.evidence
+    }

@@ -145,6 +145,7 @@ class DistributionalEFSResult:
     ``efs_stop_gradient_certificate``. The fixed point is stationary for LAML
     only where the log-likelihood Hessian does not depend on lambda (Wood and
     Fasiolo 2017, sec. 3), so it is disclosed; nothing in the fit reads it.
+    ``efs_stop_gradient_withheld`` says why no slope was measured there.
     """
 
     config: DistributionalEFSConfig
@@ -174,6 +175,7 @@ class DistributionalEFSResult:
     beyond_cap_components: tuple[str, ...] = ()
     efs_stop_gradient: Mapping[str, float] | None = None
     efs_stop_gradient_certificate: Mapping[str, float] | None = None
+    efs_stop_gradient_withheld: str | None = None
 
     @property
     def stationarity_bar(self) -> float:

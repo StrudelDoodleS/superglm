@@ -79,6 +79,7 @@ from superglm.distributional.smoothing.newton import (
     BracketRelease,
     EndgameState,
     NewtonEndgameOutcome,
+    StopSlope,
     bracket_refused_component,
     fellner_schall_stop_slope,
     newton_iteration_record,
@@ -92,6 +93,7 @@ from superglm.distributional.smoothing.objective import (
     no_higher_within_rounding,
     rank_matched_objectives,
     remaining_fall,
+    same_retained_subspace,
 )
 from superglm.distributional.smoothing.penalty_face import PenaltyFace, PenaltyFaceError
 from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
@@ -180,7 +182,7 @@ def _efs_result(
     terminal_endpoint_directions: Mapping[str, EndpointDirectionEvidence] | None = None,
     endgame: NewtonEndgameOutcome | None = None,
     beyond_cap_components: tuple[str, ...] = (),
-    stop_slope: tuple[Mapping[str, float], Mapping[str, float]] | None = None,
+    stop_slope: StopSlope = StopSlope(),
 ) -> DistributionalEFSResult:
     compact_coefficient_history(
         coefficient_fits, history, terminal_fit_index=terminal_fit_index, config=config
@@ -235,8 +237,9 @@ def _efs_result(
         newton_iterations=sum(item.stage == "newton" for item in history),
         bfgs_fallback_iterations=sum(item.step_source == "bfgs" for item in history),
         beyond_cap_components=tuple(beyond_cap_components),
-        efs_stop_gradient=None if stop_slope is None else stop_slope[0],
-        efs_stop_gradient_certificate=None if stop_slope is None else stop_slope[1],
+        efs_stop_gradient=stop_slope.gradient,
+        efs_stop_gradient_certificate=stop_slope.certificate,
+        efs_stop_gradient_withheld=stop_slope.withheld,
     )
 
 
@@ -324,6 +327,7 @@ class _Round:
     max_accepted_step: float = 0.0
     ordinary_step: float = 0.0  # the largest step of the components not taken to a bound
     parameter_change: float = math.inf
+    kept_subspace: bool = True  # the accepted fit retains the subspace of the one before
 
     def accept_as_proposed(self, trial: _Trial, names: tuple[str, ...]) -> None:
         """Accept a trial made away from the plain update: its point is the one proposed."""
@@ -376,9 +380,22 @@ class _PlateauWindows:
     practical_run: int = 0
     plateau_qualified: bool = False
     previous_accepted_step: float = math.inf
-    # Consecutive rounds that took the plain update at full length, the map whose
-    # linear rate Aitken's estimate reads.
+    # Consecutive rounds that took the plain update at full length on one retained
+    # coefficient subspace, the map whose linear rate Aitken's estimate reads.
     ordinary_run: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _SearchMark:
+    """Every piece of search state a Newton finish can change, to rewind it whole."""
+
+    state: EndgameState
+    coefficient_fits: tuple[DenseSolverResult, ...]
+    history_length: int
+    newton_budget: int
+    endpoint_tried: frozenset[str]
+    endpoint_caps: frozenset[str]
+    endgame_outcome: NewtonEndgameOutcome | None
 
 
 def fit_distributional_efs(
@@ -725,7 +742,7 @@ class _SmoothingSearch:
             if converged
             and not self.mode.has_endgame
             and getattr(getattr(self.family, "capabilities", None), "continuous_curvature", False)
-            else None
+            else StopSlope()
         )
         return _efs_result(
             layout=self.layout,
@@ -1359,10 +1376,37 @@ class _SmoothingSearch:
         self.endgame_due = self._release_held_caps() and pause
         if self.endgame_due:
             return None
+        # An early finish that stalls leaves no trace: the rounds go on from where it
+        # started, with the budget and endpoint trials the plateau's finish would have had.
+        mark = self._mark() if self.aitken_finish else None
         outcome, stalled = self._endgame_from_here(budget)
+        if stalled and mark is not None:
+            self._rewind(mark)
+            self.aitken_finish = False
+            return None
         if stalled:
             return self._after_stalled_finish()
         return self._after_endgame(outcome)
+
+    def _mark(self) -> _SearchMark:
+        return _SearchMark(
+            self.state,
+            tuple(self.coefficient_fits),
+            len(self.history),
+            self.newton_budget,
+            frozenset(self.endpoint_tried),
+            frozenset(self.endpoint_caps),
+            self.endgame_outcome,
+        )
+
+    def _rewind(self, mark: _SearchMark) -> None:
+        self.state = mark.state
+        self.coefficient_fits[:] = mark.coefficient_fits
+        del self.history[mark.history_length :]
+        self.newton_budget = mark.newton_budget
+        self.endpoint_tried = set(mark.endpoint_tried)
+        self.endpoint_caps = set(mark.endpoint_caps)
+        self.endgame_outcome = mark.endgame_outcome
 
     def _endgame_from_here(self, budget: int) -> tuple[NewtonEndgameOutcome, bool]:
         """Run the endgame and take the state it ends at; whether a plateau's finish stalled.
@@ -1440,15 +1484,11 @@ class _SmoothingSearch:
         """A plateau's finish stalled: the plateau stands, or the search goes on.
 
         One a rejected round came to (``unearned``), at once or after the caps it
-        held were judged, has no plateau and leaves that round's verdict. One
-        Aitken's estimate started has met no plateau, so the rounds go on.
+        held were judged, has no plateau and leaves that round's verdict.
         """
         self.endgame_outcome = None
         if self.unearned:
             return self._result(converged=False, reason="objective_rejected")
-        if self.aitken_finish:
-            self.aitken_finish = False
-            return None
         if self.state.face is None and not self.state.evidence.unresolved_upper_bound:
             return self._result(converged=True, reason="practical_plateau")
         # Only the strict stop revalidates a face, and a stall decides nothing about
@@ -1828,6 +1868,7 @@ class _SmoothingSearch:
             if self.outer_config.practical_convergence
             else math.inf
         )
+        round_.kept_subspace = same_retained_subspace(self.state.fit, trial.fit)
         self.history.append(round_.row(self.state))
         self.unearned = False  # a rejected round's verdict lasts until a round is accepted
         self.previous_fall, self.fall = self.fall, self.state.objective - trial.objective
@@ -1862,6 +1903,7 @@ class _SmoothingSearch:
         windows.plateau_run = windows.plateau_run + 1 if comparable_flat_step else 0
         ordinary = (
             round_.plateau_eligible
+            and round_.kept_subspace
             and round_.endpoint_evidence is None
             and round_.acceleration_outcome != "accepted"
             and round_.raw_backtracks == 0

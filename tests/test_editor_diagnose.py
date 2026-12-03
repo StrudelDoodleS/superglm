@@ -218,8 +218,15 @@ def test_a_finding_of_a_new_severity_does_not_stop_the_trace(monkeypatch):
     assert fit_trace(model, fit_id="model", label="All rows")["findings"][0]["severity"] == "notice"
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("make", [_lss, _glm], ids=["SuperLSS", "SuperGLM"])
 def test_a_trace_reads_the_fit_s_own_search(make):
+    """The trace carries the fit's own rounds, path, stop, phases, findings and terms.
+
+    A control: it pins that the trace's findings are the report's, whichever the fit
+    leaves; it asserted some finding, which the default search's earlier finish no
+    longer leaves on this fit.
+    """
     model, _, _ = make()
     trace = fit_trace(model, fit_id="model", label="All rows")
     if isinstance(model, SuperLSS):

@@ -282,11 +282,14 @@ def test_a_finish_that_stalls_after_a_rejected_round_leaves_the_round_s_verdict(
     assert smoothing.lambdas == rejected.lambdas_before
 
 
+@pytest.mark.pins_behaviour
 def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch) -> None:
     """A new accepted round supersedes a rejection that survived a face release.
 
     Feed the search an accepted trial and a stalled finish, so the verdict
-    test is independent of the numerical path of either Newton finish.
+    test is independent of the numerical path of either Newton finish. A
+    control: it pins master's verdict on a hand-built search, which now also
+    names whether its finish is an early one and the fit's retained rank.
     """
     from superglm.distributional.smoothing import loop
 
@@ -307,7 +310,8 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     search.endgame_stationary = False
     search.newton_budget = 1
 
-    fit = SimpleNamespace(terminal_curvature=None)
+    rank = SimpleNamespace(width=1, rank=1, parameter_null_basis=None)
+    fit = SimpleNamespace(terminal_curvature=None, terminal_rank=rank)
     evidence = loop._FreshRawEvidence((), (_X,), None, 1.0e-6, (), ())
     search.coefficient_fits = [fit, fit]
     search.state = loop.EndgameState(search.initial_lambdas, fit, 20.0, None, evidence, 0)
