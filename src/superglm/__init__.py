@@ -131,6 +131,22 @@ if _typing.TYPE_CHECKING:
     from superglm.inference._term_types import (
         SplineMetadata as SplineMetadata,
     )
+    from superglm.inference.checks import (
+        ActualExpectedTable,
+        GLMNullReplicates,
+        GLMResidualRows,
+        PITCheck,
+        QQCheck,
+        QQEnvelope,
+        ResidualBins,
+        actual_expected_table,
+        glm_null_replicates,
+        glm_residual_rows,
+        pit_check,
+        qq_check,
+        qq_envelope,
+        residual_bins,
+    )
     from superglm.inference.factor_smooths import FactorSmoothResult
     from superglm.inference.metrics import ModelMetrics
     from superglm.inference.random_effects import RandomEffectResult
@@ -186,6 +202,7 @@ if _typing.TYPE_CHECKING:
         order_statistic_level,
     )
     from superglm.stats.davies import psum_chisq, satterthwaite
+    from superglm.stats.intervals import garwood_interval
     from superglm.stats.model_tests import (
         DispersionTestResult,
         ScoreTestZIResult,
@@ -309,6 +326,22 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "SplineMetadata",
         "TermInference",
     ),
+    "superglm.inference.checks": (
+        "ActualExpectedTable",
+        "GLMNullReplicates",
+        "GLMResidualRows",
+        "PITCheck",
+        "QQCheck",
+        "QQEnvelope",
+        "ResidualBins",
+        "actual_expected_table",
+        "glm_null_replicates",
+        "glm_residual_rows",
+        "pit_check",
+        "qq_check",
+        "qq_envelope",
+        "residual_bins",
+    ),
     "superglm.inference.factor_smooths": ("FactorSmoothResult",),
     "superglm.inference.metrics": ("ModelMetrics",),
     "superglm.inference.random_effects": ("RandomEffectResult",),
@@ -364,6 +397,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "order_statistic_level",
     ),
     "superglm.stats.davies": ("psum_chisq", "satterthwaite"),
+    "superglm.stats.intervals": ("garwood_interval",),
     "superglm.stats.model_tests": (
         "DispersionTestResult",
         "ScoreTestZIResult",
@@ -677,6 +711,22 @@ __all__ = [
     "double_lift_chart",
     "lorenz_curve",
     "loss_ratio_chart",
+    # GLM model checks
+    "ActualExpectedTable",
+    "GLMNullReplicates",
+    "GLMResidualRows",
+    "PITCheck",
+    "QQCheck",
+    "QQEnvelope",
+    "ResidualBins",
+    "actual_expected_table",
+    "garwood_interval",
+    "glm_null_replicates",
+    "glm_residual_rows",
+    "pit_check",
+    "qq_check",
+    "qq_envelope",
+    "residual_bins",
     # Model adequacy tests
     "ZeroInflationResult",
     "ScoreTestZIResult",

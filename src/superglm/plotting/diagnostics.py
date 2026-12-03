@@ -18,8 +18,16 @@ import scipy.spatial
 from numba import njit
 from scipy import stats
 
-from superglm._utils import bin_rows, occurrence_rows, score_bins
-from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
+from superglm._utils import bin_rows, score_bins
+from superglm.inference.checks import (
+    _VERY_LARGE_N,
+    QQEnvelope,
+    _diagnostic_rows,  # noqa: F401 - read here by name since the rows moved to inference.checks
+    _residual_rows,
+    _rows_table,
+    _simulate_response,  # noqa: F401 - read here by name since it moved to inference.checks
+    qq_envelope,
+)
 from superglm.plotting.common import (
     _LINE_COLOR,
     _LINE_WIDTH,
@@ -29,7 +37,6 @@ from superglm.plotting.common import (
     _TEXT_COLOR,
     _style_matplotlib_axis,
 )
-from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -141,214 +148,11 @@ def _lowess(x: NDArray, y: NDArray, *, frac: float = 0.6, n_steps: int = 2) -> N
     return result
 
 
-# ── Simulation helpers ────────────────────────────────────────────
-
-
-def _validate_diagnostic_weights(
-    family,
-    sample_weight,
-    n_rows: int,
-    *,
-    weight_semantics: str,
-) -> NDArray:
-    """Normalize diagnostic weights under the declared weight contract.
-
-    Strict positivity is a Tweedie density requirement: only the prior
-    contract puts ``log w`` inside the compound-Poisson normalizer. A
-    replication weight of zero is a row that appears no times, as in fitting.
-    """
-    from superglm.distributions import prior_weights_in_normalizer
-
-    if n_rows == 0:
-        raise ValueError("y and sample_weight must be non-empty")
-    if sample_weight is None:
-        return np.ones(n_rows, dtype=np.float64)
-
-    message = f"sample_weight must be a numeric one-dimensional array of length {n_rows}"
-    try:
-        raw = np.asarray(sample_weight)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(message) from exc
-    if (
-        raw.ndim != 1
-        or len(raw) != n_rows
-        or np.iscomplexobj(raw)
-        or getattr(raw.dtype, "kind", None) in {"M", "m"}
-    ):
-        raise ValueError(message)
-    try:
-        weights = np.asarray(raw, dtype=np.float64)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(message) from exc
-    if not np.all(np.isfinite(weights)):
-        raise ValueError("sample_weight must contain only finite values")
-    if prior_weights_in_normalizer(family) and weight_semantics == PRIOR_WEIGHTS:
-        if np.any(weights <= 0.0):
-            raise ValueError("Tweedie sample_weight must be strictly positive")
-    else:
-        if np.any(weights < 0.0):
-            raise ValueError("sample_weight must be nonnegative")
-        if not np.any(weights > 0.0):
-            raise ValueError("sample_weight must contain at least one positive value")
-    return weights
-
-
-def _simulate_response(
-    family,
-    mu,
-    phi,
-    sample_weight,
-    rng,
-    *,
-    weight_semantics: str,
-    row_scale: NDArray | None = None,
-) -> NDArray | None:
-    """Simulate one response vector from the fitted model, or None for an unsupported family.
-
-    A replication weight does not alter a row's distribution, so the frequency contract
-    simulates at ``w = 1``; a prior weight stays in the draw. Draws come from exactly the
-    marginals ``_quantile_residuals`` inverts (Gaussian ``phi / w`` variance, Gamma ``w / phi``
-    shape, the ``w``-scaled Poisson and negative binomial lattice, binomial ``w`` trials), or a
-    correct fit falls outside its own envelope. ``row_scale`` is each row's ``phi / w`` (``phi``
-    under replication) where the caller formed it in the fit's weight unit, because ``phi``
-    itself underflows there.
-    """
-    from superglm.distributions import (
-        Binomial,
-        Gamma,
-        Gaussian,
-        NegativeBinomial,
-        Poisson,
-        Tweedie,
-    )
-
-    prior = weight_semantics == PRIOR_WEIGHTS
-    weights = np.asarray(sample_weight, dtype=np.float64)
-
-    if isinstance(family, Poisson):
-        # w Y ~ Poisson(w mu): draw on the scaled lattice and return the rate.
-        if prior:
-            return np.asarray(rng.poisson(lam=weights * mu), dtype=np.float64) / weights
-        return np.asarray(rng.poisson(lam=mu), dtype=np.float64)
-
-    if isinstance(family, Gaussian):
-        variance = row_scale if row_scale is not None else phi / weights if prior else phi
-        return rng.normal(loc=mu, scale=np.sqrt(variance))
-
-    if isinstance(family, Gamma):
-        if row_scale is not None:
-            return rng.gamma(shape=1.0 / row_scale, scale=mu * row_scale)
-        shape = (weights if prior else 1.0) / phi
-        scale = mu * phi / (weights if prior else 1.0)
-        return rng.gamma(shape=shape, scale=scale)
-
-    if isinstance(family, NegativeBinomial):
-        from scipy.stats import nbinom as nbinom_dist
-
-        theta = family.theta
-        # w Y ~ NB2(w mu, w theta) scales the size parameter and leaves the
-        # success probability theta/(mu + theta) untouched.
-        p_nb = theta / (mu + theta)
-        n_param = weights * theta if prior else theta
-        draws = nbinom_dist.rvs(n=n_param, p=p_nb, random_state=rng).astype(float)
-        return draws / weights if prior else draws
-
-    if isinstance(family, Tweedie):
-        from superglm._tweedie import generate_tweedie_cpg
-
-        if row_scale is not None:
-            row_phi = row_scale
-        else:
-            row_phi = phi / weights if prior else np.full_like(weights, phi)
-        return generate_tweedie_cpg(len(mu), mu, row_phi, family.p, rng=rng)
-
-    if isinstance(family, Binomial):
-        # As in `_quantile_residuals`: the prior likelihood's masses at y in {0, 1}
-        # do not sum to one for w != 1, so no uniform PIT exists; Bernoulli(mu)
-        # keeps the envelope a valid reference band.
-        return rng.binomial(n=1, p=mu).astype(float)
-
-    return None
-
-
 # ── Trend helpers ─────────────────────────────────────────────────
 
 _LOWESS_CAP = 5_000
 _LARGE_N = 20_000
-_VERY_LARGE_N = 100_000
-_QQ_GRID = 1000
-_ENVELOPE_CAP = 50_000
-_ENVELOPE_SIM_CAP = 50
 _BIN_COUNT = 50
-_FREQUENCY_EXPANSION_CAP = 100_000
-
-
-def _stream_seed(stream: np.random.SeedSequence) -> int:
-    """Return an integer seed for ``stream``, for APIs that take an integer ``seed``."""
-    return int(stream.generate_state(1, np.uint64)[0])
-
-
-def _diagnostic_rows(
-    model,
-    y,
-    mu,
-    eta,
-    weights,
-    qresid,
-    seed,
-    rng,
-    *,
-    weight_semantics: str,
-):
-    """Return row-level plot arrays honoring frequency-weight replication.
-
-    The frequency contract, not the family, decides whether rows expand. Under
-    the prior contract the weight lives in each row's marginal, which the
-    quantile residual already carries, so there is nothing to expand.
-    """
-    if np.all(weights == 1.0):
-        return y, mu, eta, weights, qresid
-
-    positive = weights > 0.0
-    if weight_semantics == PRIOR_WEIGHTS:
-        # A zero prior weight is an unobserved row; it leaves the plot as it
-        # leaves the likelihood.
-        if np.all(positive):
-            return y, mu, eta, weights, qresid
-        return (
-            y[positive],
-            mu[positive],
-            eta[positive],
-            weights[positive],
-            qresid[positive],
-        )
-
-    rounded = np.rint(weights)
-    if not np.array_equal(weights, rounded):
-        # Fractional replication weights have no literal row array. Keep their
-        # weighted calibration representation while dropping zero-mass rows.
-        return (
-            y[positive],
-            mu[positive],
-            eta[positive],
-            weights[positive],
-            qresid[positive],
-        )
-
-    row_idx = occurrence_rows(rounded, _FREQUENCY_EXPANSION_CAP, rng)
-    from superglm.inference.metrics import ModelMetrics
-
-    row_y = y[row_idx]
-    row_mu = mu[row_idx]
-    row_weights = np.ones(len(row_idx), dtype=np.float64)
-    row_metrics = ModelMetrics(
-        model,
-        y=row_y,
-        sample_weight=row_weights,
-        _mu=row_mu,
-    )
-    row_qresid = row_metrics.residuals("quantile", seed=seed)
-    return row_y, row_mu, eta[row_idx], row_weights, row_qresid
 
 
 def _trend_line(ax, x, y, n, rng):
@@ -409,33 +213,11 @@ def _scatter_or_hexbin(ax, x, y, n, max_points):
         )
 
 
-def _stratified_sample(mu, n_sample, rng):
-    """Sample indices stratified by mu quantiles to preserve tails."""
-    n = len(mu)
-    if n <= n_sample:
-        return np.arange(n)
-    n_strata = 20
-    strata_edges = np.percentile(mu, np.linspace(0, 100, n_strata + 1))
-    strata_edges[-1] += 1e-10  # include max
-    idx_list = []
-    per_stratum = n_sample // n_strata
-    for i in range(n_strata):
-        mask = (mu >= strata_edges[i]) & (mu < strata_edges[i + 1])
-        stratum_idx = np.where(mask)[0]
-        if len(stratum_idx) == 0:
-            continue
-        k = min(per_stratum, len(stratum_idx))
-        idx_list.append(rng.choice(stratum_idx, k, replace=False))
-    return np.concatenate(idx_list)
-
-
-def _panel_calibration(ax, y, mu, w, n_bins=20):
-    """Panel 2: Weight-balanced calibration by predicted-value bins."""
-    codes = score_bins(mu, w, n_bins)
-    mass = np.bincount(codes, weights=w, minlength=n_bins)
-    filled = mass > 0
-    pred_means = np.bincount(codes, weights=w * mu, minlength=n_bins)[filled] / mass[filled]
-    obs_means = np.bincount(codes, weights=w * y, minlength=n_bins)[filled] / mass[filled]
+def _panel_calibration(ax, table):
+    """Panel 2: each score bin's actual against its predicted mean, ``sum w y / sum w`` on
+    ``sum w mu / sum w``, from the actual over expected table of the rows the figure reads."""
+    pred_means = table.center
+    obs_means = table.actual / table.weight
 
     # Calibration scatter + y=x
     ax.scatter(
@@ -531,58 +313,17 @@ def plot_diagnostics(
     if figsize is None:
         figsize = (10, 8)
 
+    # The trend line's own stream; the residuals, the occurrence selection and the envelope's
+    # sets each draw from their own (``superglm.inference.checks``).
     rng = np.random.default_rng(seed)
-    # A response draw and its quantile-residual jitter must not share uniforms
-    # (for a Bernoulli draw they would coincide), nor the occurrence selection
-    # and the jitter of the occurrences it selects: each gets its own stream.
-    selection_stream, observed_stream, simulation_stream = np.random.SeedSequence(seed).spawn(3)
-    observed_seed = _stream_seed(observed_stream)
-
-    family = getattr(model, "_distribution")
-    y_input = np.asarray(y)
-    if y_input.ndim != 1:
-        raise ValueError("y must be one-dimensional")
-    # Resolved once, and handed to every helper that has to agree with the
-    # likelihood the residuals were built under.
-    weight_semantics = model_weight_semantics(model)
-    diagnostic_weights = _validate_diagnostic_weights(
-        family,
-        sample_weight,
-        len(y_input),
-        weight_semantics=weight_semantics,
-    )
-
-    # Build metrics object
-    metrics_weights = None if sample_weight is None else diagnostic_weights
-    m = model.metrics(X, y, metrics_weights, offset)
-    mu = m._mu
-    eta = m.eta
-    y_arr = m._y
-    original_weights = diagnostic_weights
-
-    # Quantile residuals for all panels
-    qresid = m.residuals("quantile", seed=observed_seed)
-    y_arr, mu, eta, w, qresid = _diagnostic_rows(
-        model,
-        y_arr,
-        mu,
-        eta,
-        original_weights,
-        qresid,
-        observed_seed,
-        np.random.default_rng(selection_stream),
-        weight_semantics=weight_semantics,
-    )
-    n = len(y_arr)
-
-    # Family/link label for suptitle
-    family_name = type(family).__name__
-    link_name = type(getattr(model, "_link")).__name__
+    found = _residual_rows(model, X, y, sample_weight, offset, seed)
+    rows, m, original_weights = found.rows, found.metrics, found.weights
+    eta, qresid, n = rows.eta, rows.quantile, rows.n_rows
 
     fig, axes = plt.subplots(2, 2, figsize=figsize)
     fig.set_facecolor("white")
     fig.suptitle(
-        f"Diagnostics: {family_name}({link_name})",
+        f"Diagnostics: {rows.family}({rows.link})",
         fontsize=14,
         fontweight="bold",
         color=_TEXT_COLOR,
@@ -590,24 +331,11 @@ def plot_diagnostics(
     )
 
     # ── Panel 1: Q-Q with simulation envelope ────────────────────
-    ax1 = axes[0, 0]
-    _panel_qq_envelope(
-        ax1,
-        model,
-        m,
-        mu,
-        w,
-        qresid,
-        n,
-        n_sim,
-        simulation_stream,
-        rng,
-        weight_semantics=weight_semantics,
-    )
+    _panel_qq_envelope(axes[0, 0], qq_envelope(model, rows, n_sim=n_sim, seed=seed), rows.family)
 
-    # ── Panel 2: Calibration plot (family-weight aware) ─────────
+    # ── Panel 2: Calibration, actual over expected by band of the prediction ──
     ax2 = axes[0, 1]
-    _panel_calibration(ax2, y_arr, mu, w)
+    _panel_calibration(ax2, _rows_table(model, rows, n_bins=20, alpha=0.05))
 
     # ── Panel 3: Residuals vs Linear Predictor ───────────────────
     ax3 = axes[1, 0]
@@ -653,92 +381,15 @@ def plot_diagnostics(
     return fig
 
 
-def _panel_qq_envelope(
-    ax, model, m, mu, w, qresid, n, n_sim, simulation_stream, rng, *, weight_semantics
-):
-    """Panel 1: Q-Q plot with simulation envelope."""
-    family = model._distribution
-    phi = m.phi_likelihood  # the envelope simulates the fitted density
-
-    # Determine sample/grid sizes for large n
-    effective_n = n
-    sim_n = n_sim
-    sim_idx = None
-    title_suffix = ""
-
-    if n > _VERY_LARGE_N:
-        sim_idx = _stratified_sample(mu, _ENVELOPE_CAP, rng)
-        effective_n = len(sim_idx)
-        sim_n = min(n_sim, _ENVELOPE_SIM_CAP)
-        title_suffix = f" ({effective_n // 1000}k sample)"
-
-    # Observed sorted quantile residuals (possibly on sample)
-    obs_qr = np.sort(qresid[sim_idx] if sim_idx is not None else qresid)
-
-    # Use a quantile grid for large n
-    if effective_n > _QQ_GRID:
-        grid_idx = np.linspace(0, effective_n - 1, _QQ_GRID).astype(int)
-        obs_grid = obs_qr[grid_idx]
-    else:
-        grid_idx = np.arange(effective_n)
-        obs_grid = obs_qr
-
-    n_grid = len(grid_idx)
-    # Blom's positions (k - 3/8) / (n + 1/4) count ranks k from 1; grid_idx counts from 0.
-    theoretical = stats.norm.ppf((grid_idx + 0.625) / (effective_n + 0.25))
-
-    # Simulate envelope
-    envelope_ok = False
-    sim_mu = mu[sim_idx] if sim_idx is not None else mu
-    sim_w = w[sim_idx] if sim_idx is not None else w
-    row_scale = None
-    density_scale = likelihood_scale(m._result)
-    if density_scale.solver_phi is not None:
-        # A lifted weight unit: phi / w is formed in that unit, where both are normal.
-        root = dispersion_standard_deviation(
-            sim_w if weight_semantics == PRIOR_WEIGHTS else np.ones_like(sim_w), density_scale
-        )
-        row_scale = root * root
-
-    try:
-        from superglm.inference.metrics import ModelMetrics
-
-        sim_sorted = np.empty((sim_n, n_grid))
-        for i, replicate in enumerate(simulation_stream.spawn(sim_n)):
-            response_stream, jitter_stream = replicate.spawn(2)
-            y_sim = _simulate_response(
-                family,
-                sim_mu,
-                phi,
-                sim_w,
-                np.random.default_rng(response_stream),
-                weight_semantics=weight_semantics,
-                row_scale=row_scale,
-            )
-            if y_sim is None:
-                break
-            # Compute quantile residuals for simulated data
-            m_sim = ModelMetrics(model, y=y_sim, sample_weight=sim_w, _mu=sim_mu)
-            qr_sim = m_sim.residuals("quantile", seed=_stream_seed(jitter_stream))
-            sorted_sim = np.sort(qr_sim)
-            if effective_n > _QQ_GRID:
-                sim_sorted[i] = sorted_sim[grid_idx]
-            else:
-                sim_sorted[i] = sorted_sim
-        else:
-            envelope_ok = True
-    except Exception:
-        envelope_ok = False
-
-    if envelope_ok:
-        median_sim = np.median(sim_sorted, axis=0)
-        lo_env = np.percentile(sim_sorted, 2.5, axis=0)
-        hi_env = np.percentile(sim_sorted, 97.5, axis=0)
-
+def _panel_qq_envelope(ax, envelope: QQEnvelope, family_name: str):
+    """Panel 1: Q-Q plot with its simulated pointwise envelope, from ``qq_envelope``."""
+    theoretical, obs_grid = envelope.theoretical, envelope.observed
+    title_suffix = f" ({envelope.n_points // 1000}k sample)" if envelope.subsampled else ""
+    if envelope.available:
         ax.fill_between(
             theoretical,
-            lo_env,
-            hi_env,
+            envelope.lower,
+            envelope.upper,
             alpha=0.5,
             color=_NEUTRAL_FILL,
             label="95% pointwise envelope",
@@ -753,7 +404,7 @@ def _panel_qq_envelope(
         )
         ax.plot(
             theoretical,
-            median_sim,
+            envelope.median,
             color=_REF_COLOR,
             linewidth=0.8,
             linestyle="--",
@@ -764,8 +415,7 @@ def _panel_qq_envelope(
     else:
         # Fallback: plain Q-Q without envelope
         warnings.warn(
-            f"Simulation envelope not available for "
-            f"{type(family).__name__}. Showing plain Q-Q plot.",
+            f"Simulation envelope not available for {family_name}. Showing plain Q-Q plot.",
             stacklevel=3,
         )
         ax.plot(
