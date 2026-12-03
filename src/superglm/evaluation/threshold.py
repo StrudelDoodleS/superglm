@@ -37,12 +37,12 @@ counts once; a frequency weight counts that many identical rows (``weight_readin
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from superglm.evaluation._law import RowLaw, row_law
 
@@ -166,7 +166,7 @@ class ThresholdScores:
 
 
 def cell_integrals(
-    a: NDArray, b: NDArray, fa: NDArray, fb: NDArray, y: NDArray
+    a: ArrayLike, b: ArrayLike, fa: ArrayLike, fb: ArrayLike, y: ArrayLike
 ) -> NDArray[np.float64]:
     """``int_a^b (F(z) - 1{y <= z})^2 dz`` for ``F`` linear from ``fa`` to ``fb``, exactly.
 
@@ -189,20 +189,13 @@ def cell_integrals(
     return out
 
 
-def _area_weights(z: NDArray[np.float64], lattice: bool) -> NDArray[np.float64] | None:
-    """The step rule's cell widths for counts (each threshold's unit cell), else ``None``."""
-    if not lattice:
-        return None
-    return np.append(np.diff(z), 1.0)
-
-
 def _row_areas(
     forecasts: NDArray[np.float64], y: NDArray[np.float64], z: NDArray[np.float64], lattice: bool
 ) -> NDArray[np.float64]:
     """Each row's area under its Brier curve, ``(rows, thresholds)`` forecasts in."""
     if lattice:
         events = y[:, None] <= z[None, :]
-        return ((forecasts - events) ** 2) @ _area_weights(z, True)
+        return ((forecasts - events) ** 2) @ np.append(np.diff(z), 1.0)
     cells = cell_integrals(z[:-1], z[1:], forecasts[:, :-1], forecasts[:, 1:], y[:, None])
     return np.sum(cells, axis=1)
 
@@ -242,7 +235,12 @@ def _default_grid(laws: list[RowLaw], points: int, tolerance: float) -> NDArray[
         """``mean F(level)^2``, the Brier term short of every outcome."""
         return max(_weighted_mean(law.cdf(level, every) ** 2, mass) for law in laws)
 
-    def stepped(level: float, size: float, share: Any, move: Any) -> float:
+    def stepped(
+        level: float,
+        size: Callable[[float], float],
+        share: Callable[[float], float],
+        move: Callable[[float], float],
+    ) -> float:
         for _ in range(_END_STEPS):
             if size(level) * share(level) <= tolerance:
                 break

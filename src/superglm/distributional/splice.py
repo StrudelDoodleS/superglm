@@ -1386,7 +1386,7 @@ class Splice:
                 f"rows {positions[bad][:5].tolist()} are not. Drop those rows or give them "
                 "a count of zero."
             )
-        kept = frame if len(positions) == n else as_eager_frame(frame.take_rows(positions))
+        kept = frame.native if len(positions) == n else frame.take_rows(positions)
         kept_offsets = (
             None
             if offsets is None
