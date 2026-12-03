@@ -73,7 +73,7 @@ click any note to highlight its ring.
       <svg class="sg-marked__overlay" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div></div>
     <ol class="sg-marked__notes">
-      <li class="sg-marked__item" data-kind="problem" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Constant spread punches above its luck line</strong><span class="sg-marked__tag">problem</span></div><p>For one spread across every age (blue), MCB(z) leaves its dashed blue luck line across 6 of 50 luck nodes (thresholds 17 to 109,331). Total MCB is 12.071 against a luck total of 4.984 (p = 0.025, CRPS 1756.2199, DSC 16.654, UNC 1760.803): forcing one CV across ages miscalibrates large-claim probabilities.</p></div></li>
+      <li class="sg-marked__item" data-kind="problem" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Constant spread punches above its luck line</strong><span class="sg-marked__tag">problem</span></div><p>For one spread across every age (blue), MCB(z) leaves its dashed blue luck line across 8 of 50 luck nodes (thresholds 17 to 111,776). Total MCB is 12.071 against a luck total of 4.984 (p = 0.025, CRPS 1756.2199, DSC 16.654, UNC 1760.803): forcing one CV across ages miscalibrates large-claim probabilities.</p></div></li>
       <li class="sg-marked__item" data-kind="fine" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Age-varying spread sits at its luck line with 0 nodes outside</strong><span class="sg-marked__tag">fine</span></div><p>Letting spread vary with driver age (orange) cuts total MCB to 8.572 (CRPS 1753.0004, DSC 16.374, UNC 1760.803) with 0 of 50 luck nodes leaving its dashed orange luck line. Its total MCB sits right at its luck total of 8.105 (p = 0.050, the second-smallest rank 39 redraws can produce): treat it as sitting at its luck line, not cleanly below it.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Each model has its own whole-curve luck line</strong><span class="sg-marked__tag">note</span></div><p>Each dashed line redraws outcomes from that model&#x27;s own fitted law (39 redraws across 50 evenly spaced luck nodes, joined by straight lines) and scales them to hold 95% simultaneously across all 50 nodes. Two models with different spreads have different luck lines, so always compare a solid curve against its own dashed line.</p></div></li>
       <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: MCB(z) tapers off in the sparse far tail</strong><span class="sg-marked__tag">ignore</span></div><p>Past 100k, only a few claims remain, so z times MCB(z) shrinks toward zero even when the tail family is a single log-normal. Calibration by threshold cannot clear an extreme tail on its own.</p></div></li>
@@ -84,10 +84,10 @@ click any note to highlight its ring.
   "width": 1440,
   "height": 900,
   "rings": [
-    {"id": 1, "kind": "problem", "cx": 1030, "cy": 702, "rx": 76, "ry": 51, "r": 0, "bx": 926, "by": 676},
-    {"id": 2, "kind": "fine", "cx": 730, "cy": 725, "rx": 123, "ry": 50, "r": 0, "bx": 579, "by": 705},
-    {"id": 3, "kind": "note", "cx": 1014, "cy": 247, "rx": 93, "ry": 171, "r": 0, "bx": 893, "by": 227},
-    {"id": 4, "kind": "ignore", "cx": 1319, "cy": 775, "rx": 82, "ry": 47, "r": 0, "bx": 1319, "by": 700}
+    {"id": 1, "kind": "problem", "cx": 1030, "cy": 632, "rx": 76, "ry": 76, "r": 0, "bx": 926, "by": 606},
+    {"id": 2, "kind": "fine", "cx": 730, "cy": 670, "rx": 123, "ry": 74, "r": 0, "bx": 579, "by": 650},
+    {"id": 3, "kind": "note", "cx": 1014, "cy": 212, "rx": 93, "ry": 142, "r": 0, "bx": 893, "by": 192},
+    {"id": 4, "kind": "ignore", "cx": 1319, "cy": 753, "rx": 82, "ry": 69, "r": 0, "bx": 1319, "by": 656}
   ]
 }
   </script>
@@ -151,9 +151,9 @@ show two practical lessons:
   paired log score leans the other way (`1.331e-04`, SE `8.240e-05`, $t = 1.62$).
 - **Miscalibration is a real finding about a sparse three-covariate model.**
   Both models sit above their MCB luck totals (`p = 0.025` for both: Poisson
-  MCB `1.04e-04` vs luck `6.95e-05`, DSC `1.03e-03`, UNC `0.038636`, `1` node
+  MCB `1.04e-04` vs luck `6.95e-05`, DSC `1.03e-03`, UNC `0.038636`, `0` nodes
   outside; negative binomial MCB `1.11e-04` vs luck `8.53e-05`, DSC `1.02e-03`,
-  UNC `0.038636`, `0` nodes outside). Read that as genuine miscalibration in a
+  UNC `0.038636`, `1` node outside). Read that as genuine miscalibration in a
   three-covariate frequency model on `freMTPL2`, not as noise — check
   [Read a reliability diagram](read-reliability-diagram.md) and add the missing
   rating factors.
@@ -272,7 +272,7 @@ ae_age = splice.actual_expected(X_held, y_held, "driver_age")
 <div class="sg-say">
   <p>&ldquo;Each point along the bottom is a claim-amount threshold z, and the area under each curve is that model&#x27;s exact mean CRPS — 1750.0019 for the splice against 1753.0004 for one log-normal.&rdquo;</p>
   <p>&ldquo;The splice wins cleanly around the 25,000 threshold: the 95% simultaneous sup-t band clears zero from 17,620 to 27,064 and 30,129 to 31,789, lowering overall CRPS by -2.9985 (t = -4.080) and tail CRPS above 25,000 by -0.8853 (t = -3.019).&rdquo;</p>
-  <p>&ldquo;On calibration by threshold, forcing one spread for every age puts MCB at 12.071 against a luck total of 4.984 (p = 0.025, 6 of 50 luck nodes outside); letting spread vary with age brings 0 of 50 nodes outside and places MCB at 8.572, right at its luck line of 8.105 (p = 0.050).&rdquo;</p>
+  <p>&ldquo;On calibration by threshold, forcing one spread for every age puts MCB at 12.071 against a luck total of 4.984 (p = 0.025, 8 of 50 luck nodes outside); letting spread vary with age brings 0 of 50 nodes outside and places MCB at 8.572, right at its luck line of 8.105 (p = 0.050).&rdquo;</p>
   <p>&ldquo;Past 100k the curves flatten toward zero because large claims are rare — CRPS by threshold cannot clear the far tail, so we check threshold stability, exceedance reliability and return levels beside it.&rdquo;</p>
 </div>
 ```

@@ -18,18 +18,18 @@ figure crps-by-threshold-splice.png: size=1440x990
 
 === 2. Calibration by threshold (simulated gallery book, 900 thresholds) ===
 spread varies with age: crps=1753.0004 mcb=8.572 dsc=16.374 unc=1760.803 mcb_luck=8.105 mcb_p=0.050 luck_thresholds_above=0 of 50; thresholds_above_line=none
-one spread for every age: crps=1756.2199 mcb=12.071 dsc=16.654 unc=1760.803 mcb_luck=4.984 mcb_p=0.025 luck_thresholds_above=6 of 50; thresholds_above_line=17 to 109,331
+one spread for every age: crps=1756.2199 mcb=12.071 dsc=16.654 unc=1760.803 mcb_luck=4.984 mcb_p=0.025 luck_thresholds_above=8 of 50; thresholds_above_line=17 to 111,776
 redraws=39
 figure crps-calibration-by-threshold.png: size=1440x900
-  ring 1 (problem): cx=1030 cy=702 rx=76 ry=51 r=0 bx=926 by=676
-  ring 2 (fine): cx=730 cy=725 rx=123 ry=50 r=0 bx=579 by=705
-  ring 3 (note): cx=1014 cy=247 rx=93 ry=171 r=0 bx=893 by=227
-  ring 4 (ignore): cx=1319 cy=775 rx=82 ry=47 r=0 bx=1319 by=700
+  ring 1 (problem): cx=1030 cy=632 rx=76 ry=76 r=0 bx=926 by=606
+  ring 2 (fine): cx=730 cy=670 rx=123 ry=74 r=0 bx=579 by=650
+  ring 3 (note): cx=1014 cy=212 rx=93 ry=142 r=0 bx=893 by=192
+  ring 4 (ignore): cx=1319 cy=753 rx=82 ry=69 r=0 bx=1319 by=656
 
 === 3. Counts: Poisson against negative binomial (freMTPL2, recounted claims) ===
 held_out_policies=135,135 thresholds=[0, 1, 2, 3, 4, 5, 6]
-Poisson: mean_crps=0.037710 bars_sum=0.037710 gap=1.7e-16 mcb=1.04e-04 dsc=1.03e-03 unc=0.038636 mcb_luck=6.95e-05 mcb_p=0.025 outside=1
-negative binomial: mean_crps=0.037722 bars_sum=0.037722 gap=4.3e-11 mcb=1.11e-04 dsc=1.02e-03 unc=0.038636 mcb_luck=8.53e-05 mcb_p=0.025 outside=0
+Poisson: mean_crps=0.037710 bars_sum=0.037710 gap=1.7e-16 mcb=1.04e-04 dsc=1.03e-03 unc=0.038636 mcb_luck=6.95e-05 mcb_p=0.025 outside=0
+negative binomial: mean_crps=0.037722 bars_sum=0.037722 gap=4.3e-11 mcb=1.11e-04 dsc=1.02e-03 unc=0.038636 mcb_luck=8.53e-05 mcb_p=0.025 outside=1
 brier_by_count: {0: (0.035671, 0.0356805), 1: (0.0019794, 0.0019809), 2: (5.94e-05, 6.06e-05), 3: (0.0, 1e-07), 4: (0.0, 0.0), 5: (0.0, 0.0), 6: (0.0, 0.0)}
 paired_crps_poisson_minus_nb=-1.249e-05 se=6.119e-06 t=-2.04
 paired_log_poisson_minus_nb=1.331e-04 se=8.240e-05 t=1.62

@@ -28,6 +28,7 @@ from superglm.distributional.families.generalized_pareto import GeneralizedParet
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.kernels.generalized_gamma import mean_exists
 from superglm.distributional.offsets import (
+    _shaped,
     normalize_offset,
     prediction_offsets,
     shape_fit_offsets,
@@ -70,6 +71,15 @@ def _aligned(frame: EagerFrame, values: object, name: str) -> None:
     if isinstance(values, pd.Series) and isinstance(frame.native, pd.DataFrame):
         if not values.index.equals(frame.native.index):
             raise ValueError(f"{name} index must match X in row order")
+
+
+def _kept_offset(frame: EagerFrame, key: str, value: object, positions: NDArray) -> object:
+    """A replacement offset checked against every row of ``frame`` as prediction checks it
+    (its index and length), then its retained rows. A column name is passed on for prediction
+    to refuse."""
+    if isinstance(value, str):
+        return value
+    return _shaped(value, frame, key)[positions]
 
 
 @contextmanager
@@ -1361,7 +1371,7 @@ class Splice:
         kept_offsets = (
             None
             if offsets is None
-            else {key: np.asarray(value)[positions] for key, value in offsets.items()}
+            else {key: _kept_offset(frame, key, value, positions) for key, value in offsets.items()}
         )
         law = self._law(kept, kept_offsets)
         if not np.all(law[-1]):

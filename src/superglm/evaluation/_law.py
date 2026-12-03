@@ -15,7 +15,8 @@ folded into the parameters as the exponential dispersion family scales them:
 
 * Gaussian: ``GaussianLS`` at standard deviation ``sqrt(phi / w)``;
 * Gamma: ``GammaLS`` at coefficient of variation ``sqrt(phi / w)``;
-* Tweedie: ``TweedieLSS`` at dispersion ``phi / w`` and the family's power;
+* Tweedie: ``TweedieLSS`` at dispersion ``phi / w`` and the family's power, and past the
+  compound Poisson rate the generator draws, the gamma of the same mean and variance;
 * Poisson, negative binomial (NB2) and binomial: the law of ``C / w`` with ``C`` Poisson of
   mean ``w mu``, NB2 of mean ``w mu`` and size ``w theta``, or binomial of ``w`` trials. Their
   CRPS scales with the variable, ``crps(C / w, y) = crps(C, w y) / w``; the Poisson's is Wei
@@ -35,6 +36,8 @@ from numpy.typing import NDArray
 from scipy import special
 
 LawKind = Literal["law", "spliced"]
+#: ``log 2^-969``: a splice body's mass below its threshold under this is divided in logs.
+_DEEP_NORM = -969.0 * float(np.log(2.0))
 #: ``cdf(z, rows)``: each listed retained row's ``P(Y <= z)``.
 RowCdf = Callable[[float, NDArray[np.intp]], NDArray[np.float64]]
 
@@ -305,7 +308,11 @@ def _splice_law(
     u = splice.threshold
     family, _, body, tail, q, mass, _ = rows.law
     # The body's mass below u once per row; every threshold then needs one plain body CDF.
-    body_norm = np.exp(_log_window(family, 0.0, u, body))
+    log_norm = _log_window(family, 0.0, u, body)
+    body_norm = np.exp(log_norm)
+    # Below a norm of 2^-969 a body CDF that is subnormal could be off by 2^-1075 / norm, more
+    # than 2^-106 of the ratio, so those rows read the ratio from the log windows.
+    deep = log_norm < _DEEP_NORM
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
         level = float(z)
@@ -313,7 +320,13 @@ def _splice_law(
             return np.zeros(len(at))
         if level <= u:
             inside = np.asarray(family.cdf(np.full(len(at), level), body[at]), dtype=np.float64)
-            return mass[at] * np.minimum(inside / body_norm[at], 1.0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = inside / body_norm[at]
+            far = deep[at]
+            if np.any(far):
+                kept = at[far]
+                ratio[far] = np.exp(_log_window(family, 0.0, level, body[kept]) - log_norm[kept])
+            return mass[at] * np.minimum(ratio, 1.0)
         excess = np.full(len(at), level - u)
         survival = np.exp(_gpd_log_survival(excess, tail[at, 0], tail[at, 1]))
         return mass[at] + q[at] * (1.0 - survival)
@@ -346,7 +359,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     from superglm._frame import as_eager_frame
     from superglm._utils import contract_weights
     from superglm._weight_units import likelihood_scale
-    from superglm.distributions import _zero_dispersion_floor
+    from superglm.distributions import _FLOAT64_MIN_NORMAL
     from superglm.evaluation.forecast import _retained_glm_rows
     from superglm.solvers.dispersion import model_weight_semantics
 
@@ -370,9 +383,13 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
         )
     precision = weights[positions] if semantics == "prior" else np.ones(len(positions))
     mass = weights[positions] if semantics == "frequency" else np.ones(len(positions))
-    # An exact fit's dispersion 0 is read at the least normal float, as its likelihood is.
-    phi = _zero_dispersion_floor(float(likelihood_scale(model.result).phi))
-    cdf, log_score, crps, lattice, lower = _glm_family_law(family, kept, outcome, precision, phi)
+    # Each row's dispersion phi / w. An exact fit's 0 is read at the least normal float, as its
+    # likelihood is, and the floor holds after the weight, so a gamma's shape stays finite.
+    phi = float(likelihood_scale(model.result).phi)
+    dispersion = np.maximum(phi / precision, _FLOAT64_MIN_NORMAL)
+    cdf, log_score, crps, lattice, lower = _glm_family_law(
+        family, kept, outcome, precision, dispersion
+    )
     return RowLaw(
         kind="law",
         source="SuperGLM",
@@ -391,15 +408,16 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
 
 
 def _glm_family_law(
-    family: Any, mu: NDArray, y: NDArray, w: NDArray, phi: float
+    family: Any, mu: NDArray, y: NDArray, w: NDArray, dispersion: NDArray
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray], bool, float]:
-    """``cdf``, ``log_score``, ``crps``, lattice and support floor of a GLM family's law."""
+    """``cdf``, ``log_score``, ``crps``, lattice and support floor of a GLM family's law, at
+    each row's prior weight ``w`` and dispersion ``phi / w``."""
     from superglm.distributions import Binomial, Gamma, Gaussian, NegativeBinomial, Poisson, Tweedie
 
     if isinstance(family, Tweedie):
-        return (*_tweedie_law(family, mu, y, w, phi), False, 0.0)
+        return (*_tweedie_law(family, mu, y, dispersion), False, 0.0)
     if isinstance(family, Gaussian | Gamma):
-        lss, theta = _glm_lss_parameters(family, mu, w, phi)
+        lss, theta = _glm_lss_parameters(family, mu, dispersion)
         return (
             *_lss_family_law(lss, theta, y),
             False,
@@ -424,51 +442,61 @@ def _glm_family_law(
     )
 
 
-def _glm_lss_parameters(family: Any, mu: NDArray, w: NDArray, phi: float) -> tuple[Any, NDArray]:
-    """The matching LSS family and each row's parameters, the prior weight folded in."""
+def _glm_lss_parameters(family: Any, mu: NDArray, dispersion: NDArray) -> tuple[Any, NDArray]:
+    """The matching LSS family and each row's parameters at its dispersion ``phi / w``."""
     from superglm.distributional.families.gamma import GammaLS
     from superglm.distributional.families.gaussian import GaussianLS
-    from superglm.distributional.families.tweedie import TweedieLSS
-    from superglm.distributions import Gamma, Gaussian
+    from superglm.distributions import Gaussian
 
-    spread = phi / w
     if isinstance(family, Gaussian):
         # no floor under the standard deviation: the GLM's own dispersion sets it
-        return GaussianLS(scale_floor=0.0), np.column_stack((mu, np.sqrt(spread)))
-    if isinstance(family, Gamma):
-        return GammaLS(), np.column_stack((mu, np.sqrt(spread)))
-    power = float(family.p)
-    # bounds strictly around the GLM's power, as the family's support asks
-    tweedie = TweedieLSS(
-        power_lower=min(1.05, 0.5 * (1.0 + power)), power_upper=max(1.95, 0.5 * (power + 2.0))
-    )
-    return tweedie, np.column_stack((mu, spread, np.full(len(mu), power)))
+        return GaussianLS(scale_floor=0.0), np.column_stack((mu, np.sqrt(dispersion)))
+    return GammaLS(), np.column_stack((mu, np.sqrt(dispersion)))
 
 
 def _tweedie_law(
-    family: Any, mu: NDArray, y: NDArray, w: NDArray, phi: float
+    family: Any, mu: NDArray, y: NDArray, dispersion: NDArray
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
-    """The Tweedie law at each row; past the generator's Poisson rate, its normal limit.
-
-    A row whose compound Poisson rate passes the largest the generator draws (infinite at
-    dispersion 0) reads the small-dispersion limit ``N(mu, phi mu^p / w)`` (Jorgensen 1987b),
-    as the mean tools' redraws do: its skewness there is below ``4e-10 p / sqrt(2 - p)``.
+    """The Tweedie law at each row; past the generator's Poisson rate, the gamma of its mean
+    and variance. A Tweedie's skewness is ``p / sqrt(k)``, ``k = mu^(2-p) / phi`` (Jorgensen
+    1997, *The Theory of Dispersion Models*, ch. 4); that gamma, of shape ``k`` (the gamma
+    approximation of a compound Poisson total, Seal 1977, *ASTIN Bull.* 9), has ``2 /
+    sqrt(k)``, so it misses by ``(2 - p) / sqrt(k)``: past the rate the generator draws,
+    ``k > (2 - p) 9.2e18``, below ``3.3e-10`` near the small-dispersion limit (a normal) and
+    the ``p -> 2`` limit (a gamma) alike, where a normal would miss by ``p / sqrt(k)``.
+    :class:`TweedieLSS` holds a power strictly inside walls in ``(1, 2)``, so the last float
+    below 2 reads the gamma on every row, missing by ``u / sqrt(k)``; the first float above 1
+    is refused.
     """
     from superglm._tweedie import _POISSON_LAM_MAX
-    from superglm.distributional.families.gaussian import GaussianLS
+    from superglm.distributional.families.gamma import GammaLS
+    from superglm.distributional.families.tweedie import TweedieLSS
+    from superglm.distributions import _FLOAT64_MIN_NORMAL
 
     p = float(family.p)
+    lower, upper = min(1.05, 0.5 * (1.0 + p)), max(1.95, 0.5 * (p + 2.0))
+    if lower <= 1.0:
+        raise ValueError(
+            f"a Tweedie power of {p!r} is the nearest float to 1, and its law cannot be read "
+            f"here; refit with a power of at least {float(np.nextafter(p, 2.0))!r}, or with "
+            "the Poisson family"
+        )
     with np.errstate(divide="ignore", over="ignore"):
-        rate = w * np.power(mu, 2.0 - p) / (phi * (2.0 - p))
-    limiting = rate > _POISSON_LAM_MAX
-    lss, theta = _glm_lss_parameters(family, mu, w, phi)
+        rate = np.power(mu, 2.0 - p) / (dispersion * (2.0 - p))
+        # The gamma's squared CV is the Tweedie's, floored as an exact fit's dispersion is.
+        squared_cv = np.maximum(dispersion * np.power(mu, p - 2.0), _FLOAT64_MIN_NORMAL)
+    limiting = (rate > _POISSON_LAM_MAX) | (upper >= 2.0)
+    gamma = (GammaLS(), np.column_stack((mu, np.sqrt(squared_cv))))
+    if np.all(limiting):
+        return _lss_family_law(*gamma, y)
+    tweedie = TweedieLSS(power_lower=lower, power_upper=upper)
+    theta = np.column_stack((mu, dispersion, np.full(len(mu), p)))
     if not np.any(limiting):
-        return _lss_family_law(lss, theta, y)
-    normal = np.column_stack((mu, np.sqrt(phi * np.power(mu, p) / w)))
+        return _lss_family_law(tweedie, theta, y)
     return _joined(
         limiting,
-        _lss_family_law(GaussianLS(scale_floor=0.0), normal[limiting], y[limiting]),
-        _lss_family_law(lss, theta[~limiting], y[~limiting]),
+        _lss_family_law(gamma[0], gamma[1][limiting], y[limiting]),
+        _lss_family_law(tweedie, theta[~limiting], y[~limiting]),
     )
 
 
@@ -525,21 +553,25 @@ def _lss_family_law(
 def _poisson_law(
     rate: NDArray, count: NDArray, w: NDArray
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
-    """``C / w`` with ``C`` Poisson of mean ``rate``, at counts ``count = w y``."""
+    """``C / w`` with ``C`` Poisson of mean ``rate``, at counts ``count = w y``.
+
+    Its log mass is the Poisson family's own, read in Loader's (2000) form above count 16, so a
+    large count's central mass keeps its digits rather than cancel ``y log l - l - log y!``.
+    """
+    from superglm.distributions import _poisson_log_density
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
         k = np.floor(float(z) * w[at])
         return np.where(k >= 0.0, special.pdtr(np.maximum(k, 0.0), rate[at]), 0.0)
 
     def log_score() -> NDArray[np.float64]:
-        with np.errstate(divide="ignore"):
-            return -(special.xlogy(count, rate) - rate - special.gammaln(count + 1.0))
+        return -_poisson_log_density(count, rate)
 
     def crps() -> NDArray[np.float64]:
         # Wei and Held (2014): (y - l)(2F(y) - 1) + 2 l f(floor y) - l e^{-2l}(I0(2l) + I1(2l)).
         floor = np.floor(count)
         below = special.pdtr(floor, rate)
-        mass = np.exp(special.xlogy(floor, rate) - rate - special.gammaln(floor + 1.0))
+        mass = np.exp(_poisson_log_density(floor, rate))
         bessel = special.i0e(2.0 * rate) + special.i1e(2.0 * rate)
         value = (count - rate) * (2.0 * below - 1.0) + 2.0 * rate * mass - rate * bessel
         return value / w
@@ -550,21 +582,16 @@ def _poisson_law(
 def _negative_binomial_law(
     mean: NDArray, size: NDArray, count: NDArray, w: NDArray
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
-    """``C / w`` with ``C`` NB2 of mean ``mean`` and size ``size``, at counts ``count = w y``."""
+    """``C / w`` with ``C`` NB2 of mean ``mean`` and size ``size``, at counts ``count = w y``.
+
+    Its log mass is the NB2 family's own, which keeps the law's Poisson limit at any size.
+    """
     from superglm.distributional.checks.scores import crps_closed_form
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
-
-    success = size / (size + mean)
+    from superglm.distributions import _negative_binomial_log_density
 
     def log_score() -> NDArray[np.float64]:
-        log_pmf = (
-            special.gammaln(count + size)
-            - special.gammaln(size)
-            - special.gammaln(count + 1.0)
-            + special.xlogy(size, success)
-            + special.xlog1py(count, -success)
-        )
-        return -log_pmf
+        return -_negative_binomial_log_density(count, mean, size)
 
     def crps() -> NDArray[np.float64]:
         theta = np.column_stack((mean, size))
@@ -576,14 +603,25 @@ def _negative_binomial_law(
 def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
     """``P(C / w <= z)`` with ``C`` NB2 of mean ``mean`` and size ``size``.
 
-    ``P(C <= k) = I_p(size, k + 1)``, the regularised incomplete beta at the success chance
-    ``p``, which holds for a size that is not whole (``nbdtr`` truncates it to one that is).
+    ``P(C <= k) = I_p(size, k + 1) = 1 - I_(1-p)(k + 1, size)``, the regularised incomplete
+    beta at the success chance ``p``, which holds for a size that is not whole (``nbdtr``
+    truncates it to one that is). ``p`` and ``1 - p`` are each formed directly, and the beta is
+    read at the smaller, since the library forms the other as one minus it (DiDonato and Morris
+    1992, *ACM TOMS* 18(3), take both for that reason): near the Poisson limit ``p`` rounds to
+    one, while ``1 - p = mean / (size + mean)`` keeps its digits.
     """
     success = size / (size + mean)
+    failure = mean / (size + mean)
+    by_success = success <= failure
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
         k = np.floor(float(z) * w[at])
-        below = special.betainc(size[at], np.maximum(k, 0.0) + 1.0, success[at])
+        upper = np.maximum(k, 0.0) + 1.0
+        near, sizes = by_success[at], size[at]
+        below = np.empty(len(at))
+        below[near] = special.betainc(sizes[near], upper[near], success[at][near])
+        far = ~near
+        below[far] = special.betaincc(upper[far], sizes[far], failure[at][far])
         return np.where(k >= 0.0, below, 0.0)
 
     return cdf

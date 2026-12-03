@@ -244,6 +244,71 @@ def test_actual_over_expected_is_the_ratio_of_sums_with_the_laws_variance(
     assert variance == pytest.approx(second - first * first, rel=1e-8)
 
 
+def test_a_body_far_above_the_threshold_reads_its_truncated_cdf_in_logs(flat_splice):
+    """Offsets move two rows' log-normal body to a mean of 1e8 with a scale near 0.1, so its
+    mass below the threshold 1e4 and its CDF at every amount below it underflow to 0; the
+    third row keeps its fitted body. Below the threshold each row's law is ``m B(z) / B(u)``,
+    which ``predict_cdf`` reads from log windows and SciPy's log CDF gives as
+    ``m exp(log B(z) - log B(u))``: the law's CDF and ``crps_by_threshold``'s Brier curve
+    are those, so its curve, area and gap are finite. Mutation check: dividing the two
+    exponentiated probabilities returns NaN on the two rows and a NaN area."""
+    from superglm.evaluation._law import row_law
+
+    splice, X, _ = flat_splice
+    rows = X.iloc[:3]
+    fitted = splice._law(rows, None)[2]
+    far = np.array([True, True, False])
+    offsets = {
+        "body.mean": pd.Series(np.where(far, np.log(1e8 / fitted[:, 0]), 0.0), index=rows.index),
+        "body.scale": pd.Series(np.where(far, np.log(0.1 / fitted[:, 1]), 0.0), index=rows.index),
+    }
+    _, _, body, _, _, mass, _ = splice._law(rows, offsets)
+    sigma = body[:, 1]
+    log_normal = stats.lognorm(sigma, scale=np.exp(np.log(body[:, 0]) - 0.5 * sigma * sigma))
+    assert np.all(np.exp(log_normal.logcdf(U))[far] == 0.0)
+    y = np.array([5.0, 8.0, 1.2e4])
+    z = np.array([0.0, 5.0, 3000.0, 9990.0])
+    reference = mass * np.exp(log_normal.logcdf(z[:, None]) - log_normal.logcdf(U))
+    law = row_law(splice, rows, y, offsets=offsets)
+    adapter = np.array([law.cdf(level, np.arange(3)) for level in z])
+    np.testing.assert_allclose(adapter, reference, rtol=1e-10, atol=0)
+    np.testing.assert_allclose(adapter[3], splice.predict_cdf(rows, 9990.0, offsets=offsets))
+    chart = sg.crps_by_threshold(splice, rows, y, offsets=offsets, thresholds=[*z, U, 2.0 * U])
+    brier = np.mean((reference - (y[None, :] <= z[:, None])) ** 2, axis=1)
+    np.testing.assert_allclose(chart.brier_a[: len(z)], brier, rtol=1e-10, atol=0)
+    assert np.all(np.isfinite(chart.brier_a))
+    assert np.isfinite(chart.totals["a"]["area"]) and np.isfinite(chart.totals["a"]["gap"])
+
+
+def test_every_splice_score_checks_an_offsets_index_against_x_as_predict_does(flat_splice):
+    """A replacement offset indexed ``[2, 1, 0]`` against rows ``[0, 1, 2]``: ``predict``
+    refuses it, and so does every route that scores the splice's rows (``scores``,
+    ``residuals``, ``actual_expected``, ``compare`` and ``crps_by_threshold``), in the same
+    words, rather than apply it by position to the wrong rows. An aligned Series reads as its
+    values, with a row of count zero left out after the check. Mutation check: converting the
+    offsets to arrays before the check lets all five through."""
+    splice, X, y = flat_splice
+    rows, outcomes = X.iloc[:3], y[:3]
+    values = np.array([0.5, 0.0, -0.5])
+    reversed_rows = {"body.mean": pd.Series(values[::-1], index=[2, 1, 0])}
+    routes = {
+        "predict": lambda o: splice.predict(rows, offsets=o),
+        "scores": lambda o: splice.scores(rows, outcomes, offsets=o),
+        "residuals": lambda o: splice.residuals(rows, outcomes, offsets=o),
+        "actual_expected": lambda o: splice.actual_expected(rows, outcomes, "g", offsets=o),
+        "compare": lambda o: sg.compare(splice, splice, rows, outcomes, which="crps", offsets=o),
+        "crps_by_threshold": lambda o: sg.crps_by_threshold(splice, rows, outcomes, offsets=o),
+    }
+    for route in routes.values():
+        with pytest.raises(ValueError, match="index must match X on the original rows"):
+            route(reversed_rows)
+    aligned = {"body.mean": pd.Series(values, index=rows.index)}
+    counts = np.array([1.0, 0.0, 2.0])
+    table = splice.scores(rows, outcomes, sample_weight=counts, offsets=aligned)
+    plain = splice.scores(rows, outcomes, sample_weight=counts, offsets={"body.mean": values})
+    pd.testing.assert_frame_equal(table, plain)
+
+
 # --------------------------------------------------------------------------- #
 # The lessons' own numbers (slow: the gallery book's fits)
 # --------------------------------------------------------------------------- #

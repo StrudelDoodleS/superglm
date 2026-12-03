@@ -77,7 +77,8 @@ class ThresholdScores:
     integral), ``gap = crps - area`` and, decomposed, ``mcb``, ``dsc``, ``unc`` (with
     ``mcb - dsc + unc = area``), ``mcb_luck`` and ``mcb_p``, which read the MCB on the
     thresholds' trapezoid as the redraws can (``mcb_on_thresholds``), and ``outside``, the
-    thresholds whose MCB is above the luck line. ``lattice`` says the outcomes are counts.
+    thresholds whose MCB is above the luck line. ``lattice`` says the outcomes are counts read
+    at whole-number thresholds, so each curve is a step from one threshold to the next.
     """
 
     z: NDArray[np.float64]
@@ -258,14 +259,19 @@ def _row_pass(
     laws: list[RowLaw],
     z: NDArray[np.float64],
     clusters: NDArray | None,
+    lattice: bool,
 ) -> tuple[list[NDArray], list[float], Any]:
-    """Each model's Brier curve and area, and the difference's moments when there are two."""
+    """Each model's Brier curve and area, and the difference's moments when there are two.
+
+    ``lattice`` integrates the areas as steps, the rule the split's totals use too.
+    """
     from superglm.evaluation._moments import PairedUnits, one_pass_moments
 
     first = laws[0]
     y, mass = first.response, first.mass
-    lattice = all(law.lattice for law in laws)
     k = len(z)
+    # One model has no difference, so no covariance across the thresholds is formed.
+    columns = k if len(laws) == 2 else 0
 
     def block(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray]:
         events = y[rows][:, None] <= z[None, :]
@@ -276,10 +282,10 @@ def _row_pass(
             areas.append(_row_areas(forecast, y[rows], z, lattice)[:, None])
         extra = np.concatenate([*squares, *areas], axis=1)
         if len(laws) == 1:
-            return np.zeros((len(rows), 1)), extra
+            return np.empty((len(rows), 0)), extra
         return squares[0] - squares[1], extra
 
-    moments = one_pass_moments(PairedUnits(mass, mass, clusters), block, k)
+    moments = one_pass_moments(PairedUnits(mass, mass, clusters), block, columns, width=k)
     assert moments.extra is not None
     means = moments.extra
     curves = [means[i * k : (i + 1) * k] for i in range(len(laws))]
@@ -293,20 +299,25 @@ def _row_pass(
 
 
 def _upper_envelope(
-    sims: NDArray[np.float64], alpha: float
+    sims: NDArray[np.float64], alpha: float, observed: NDArray[np.float64]
 ) -> tuple[NDArray, NDArray[np.bool_], float]:
-    """The one-sided whole-graph line of replicate curves ``sims`` (replicates by points).
-
-    Each point's replicates are scaled by their ``1 - alpha`` quantile above their median, or
-    where that is zero (most replicates tie, as for rare events) by their largest excess; a
-    replicate's statistic is its largest scaled excess; the scale is Barnard's rank of those
-    (Myllymaki et al. 2017, eq. 22, read on one side). A point whose replicates never rise
-    cannot be read at this many redraws: its line is its median and ``live`` is false there.
+    """The one-sided whole-graph line of replicate curves ``sims`` (replicates by points) for
+    the curve ``observed``, ranked among them. Each point is scaled by the ``1 - alpha``
+    quantile above the median of its ``s + 1`` curves, the observed one included (Myllymaki et
+    al. 2017, Remark 2). Where the order statistic below that quantile still ties the median
+    (most curves tie, as for rare events) the quantile is only a share of one curve's move,
+    set by the count of curves, so the point is scaled by the curves' largest excess instead.
+    A curve's statistic is its largest scaled excess; the scale is Barnard's rank of the
+    replicates' statistics (their eq. 22, read on one side). The ``s + 1`` statistics are then
+    exchangeable, so a curve of the null leaves the line with chance ``floor(alpha (s + 1)) /
+    (s + 1)``. A point no curve rises at has its median as its line, and ``live`` is false.
     """
     from superglm.stats.bands import monte_carlo_level
 
-    median, high, top = np.quantile(sims, (0.5, 1.0 - alpha, 1.0), axis=0)
-    above = np.where(high > median, high - median, top - median)
+    curves = np.vstack([sims, np.asarray(observed)[None, :]])
+    median, high, top = np.quantile(curves, (0.5, 1.0 - alpha, 1.0), axis=0)
+    lower = np.quantile(curves, 1.0 - alpha, axis=0, method="lower")
+    above = np.where(lower > median, high - median, top - median)
     live = above > 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         rise = np.where(live, (sims - median) / above, 0.0)
@@ -433,7 +444,7 @@ def _luck(
 
     sims = np.column_stack(split.null)
     observed = np.asarray(split.mcb)[nodes]
-    line, live, _ = _upper_envelope(sims, alpha)
+    line, live, _ = _upper_envelope(sims, alpha, observed)
     at = z[nodes]
     if lattice:
         widths = np.append(np.diff(at), 1.0)
@@ -514,7 +525,8 @@ def crps_by_threshold(
     thresholds : array-like, optional
         The amounts ``z``. By default 200 of them, reaching far enough that the omitted ends
         are below ``1e-7`` of the CRPS: 0 and a geometric grid for amounts, the whole numbers
-        for counts.
+        for counts. Whole-number thresholds of counts are integrated as steps, any others as
+        lines between them.
     decompose : bool, default False
         Adds MCB(z), DSC(z), UNC(z), their totals and each model's luck line.
     clusters : str or array-like, optional
@@ -602,9 +614,12 @@ def crps_by_threshold(
         z = np.unique(np.asarray(thresholds, dtype=np.float64))
         if z.ndim != 1 or len(z) < 2 or not np.all(np.isfinite(z)):
             raise ValueError("thresholds must be at least two finite amounts")
-        lattice = False
+        # A count law's Brier score holds from one whole number to the next, so whole-number
+        # thresholds are read as steps; any other grid by the cell rule. The areas and the
+        # split read the same rule.
+        lattice = lattice and bool(np.all(z == np.floor(z)))
     labels = None if clusters is None else _labels("clusters", clusters, X, first)
-    curves, areas, moments = _row_pass(laws, z, labels)
+    curves, areas, moments = _row_pass(laws, z, labels, lattice)
     names = ("a", "b")[: len(laws)]
     totals: dict[str, dict[str, Any]] = {
         name: {"crps": crps[i], "area": areas[i], "gap": crps[i] - areas[i]}

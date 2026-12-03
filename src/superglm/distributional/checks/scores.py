@@ -134,18 +134,44 @@ def _gamma_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
 
     With shape ``k = 1 / cv^2`` and scale ``s = mean * cv^2``,
     ``CRPS = y (2 F_k(y/s) - 1) - k s (2 F_{k+1}(y/s) - 1) - s / B(1/2, k)``,
-    where ``F_k`` is the regularised lower incomplete gamma in shape ``k``.
+    where ``F_k`` is the regularised lower incomplete gamma in shape ``k``. Its two first terms
+    are each about the mean and differ by about ``mean / sqrt(k)``, so at a large shape they
+    cancel; with ``F_{k+1}(x) = F_k(x) - x^k e^-x / k!`` they are read as
+    ``(y - mean)(2 F_k(x) - 1) + 2 mean x^k e^-x / k!``, whose last factor is the Poisson
+    mass of ``k`` at mean ``x``, in Loader's (2000) form, and ``F_k`` is the family's own CDF,
+    which reads a large shape's far tail. ``1 / B(1/2, k)`` is ``Gamma(k + 1/2) / Gamma(k)``
+    over ``sqrt(pi)``, read from the stable ``N(a) = a log a - a - log Gamma(a)``.
     """
+    from superglm.distributional.kernels.gamma import _gamma_log_normalizer
+    from superglm.distributions import _poisson_log_density
+
     response, parameters = _validated_scoring_inputs(y, theta)
+    mean = parameters[:, 0]
     squared_cv = parameters[:, 1] * parameters[:, 1]
-    shape = 1.0 / squared_cv
-    scale = parameters[:, 0] * squared_cv
-    ratio = np.maximum(response, 0.0) / scale
-    return (
-        response * (2.0 * special.gammainc(shape, ratio) - 1.0)
-        - shape * scale * (2.0 * special.gammainc(shape + 1.0, ratio) - 1.0)
-        - scale / special.beta(0.5, shape)
-    )
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        shape = 1.0 / squared_cv
+        scale = mean * squared_cv
+        amount = np.maximum(response, 0.0)
+        below = np.asarray(family.cdf(amount, parameters), dtype=np.float64)
+        mass = np.exp(_poisson_log_density(shape, amount / scale))
+        # log Gamma(k + 1/2) - log Gamma(k), with no large terms to cancel; NaN where the shape
+        # overflowed, as the law has no finite CRPS there
+        ratio = np.full(len(shape), np.nan)
+        finite = np.isfinite(shape)
+        if np.any(finite):
+            k = shape[finite]
+            ratio[finite] = np.exp(
+                k * np.log1p(0.5 / k)
+                - 0.5
+                + 0.5 * np.log(k + 0.5)
+                + _gamma_log_normalizer(k)
+                - _gamma_log_normalizer(k + 0.5)
+            )
+        return (
+            (response - mean) * (2.0 * below - 1.0)
+            + 2.0 * mean * mass
+            - scale * ratio / np.sqrt(np.pi)
+        )
 
 
 def _log_normal_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:

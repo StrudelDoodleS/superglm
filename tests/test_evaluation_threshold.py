@@ -715,3 +715,334 @@ def test_the_luck_line_has_the_same_bits_at_one_and_four_threads(spread_models, 
         charts.append(json.dumps(chart.to_json()))
     assert len(threads) > 1
     assert charts[0] == charts[1]
+
+
+# --------------------------------------------------------------------------- #
+# The band's covariance, the luck line's ranks and the curves' one integration rule
+# --------------------------------------------------------------------------- #
+
+
+def test_one_pass_moments_are_the_two_pass_sandwich_far_from_zero(monkeypatch):
+    """Differences near 1e6 with a spread of 1e-3, and one column no row moves along, read by
+    rows and by clusters, under prior weights and frequency masses, in one block and in many:
+    the one-pass covariance is the two-pass sandwich (``PairedUnits.moments``, centred about
+    the mean) to 1e-9, and the still column's covariance and standard error are exactly 0.
+    The sandwich does not move with a common shift, so the reference reads the differences
+    less the first row's, whose mean keeps the spread's digits (about 1e6 its mean rounds by
+    6e-8 of the spread). Sums about 0 cancel every digit here (the spread is 1e-18 of the
+    squares). Mutation checks: centring each block at 0, or not shifting by the first row,
+    fails."""
+    rng = np.random.default_rng(84)
+    n, k = 600, 5
+    values = 1e6 + 1e-3 * rng.standard_normal((n, k))
+    values[:, 2] = 0.37
+    moving = [0, 1, 3, 4]
+    weight, mass = rng.uniform(0.5, 2.0, n), rng.integers(1, 4, n).astype(float)
+
+    def block(rows):
+        return values[rows], None
+
+    def shifted(rows):
+        return values[rows] - values[0], None
+
+    for clusters in (None, rng.integers(0, 40, n)):
+        for cells in (_moments._BLOCK_CELLS, 7 * k):
+            monkeypatch.setattr(_moments, "_BLOCK_CELLS", cells)
+            units = _moments.PairedUnits(weight, mass, clusters)
+            once = _moments.one_pass_moments(units, block, k)
+            twice = units.moments(shifted, k)
+            np.testing.assert_allclose(once.mean, values[0] + twice.mean, rtol=64 * U, atol=0)
+            np.testing.assert_allclose(
+                once.covariance[np.ix_(moving, moving)],
+                twice.covariance[np.ix_(moving, moving)],
+                rtol=1e-9,
+                atol=0,
+            )
+            assert np.all(once.covariance[2] == 0.0) and np.all(once.covariance[:, 2] == 0.0)
+
+
+def test_the_difference_band_is_centred_where_some_thresholds_move_no_row():
+    """Two intercept-only Gaussian SuperGLMs fitted to 500 draws and to 1.5 times them plus
+    0.2, read on the next 200: at the thresholds below or above every outcome no row's paired
+    Brier score moves. The band's standard errors are the centred HC1 of the paired scores
+    computed here from SciPy's normal CDFs, exactly 0 where nothing moves, and the band's
+    covariance is that one; its sup-t, a quantile of 10,000 Gaussian draws, is that
+    covariance's to the draws' error (about 3.02, within 2%: four of its standard errors).
+    Mutation check: the uncentred sums gave 11.17 from the spurious variance of the still
+    thresholds."""
+    from superglm.evaluation.murphy import sup_t_critical
+    from superglm.evaluation.threshold import _row_pass
+
+    rng = np.random.default_rng(42)
+    train, held = rng.normal(size=500), rng.normal(size=200)
+    X_train, X = pd.DataFrame(index=range(500)), pd.DataFrame(index=range(200))
+    a = sg.SuperGLM(family="gaussian", features={}).fit(X_train, train)
+    b = sg.SuperGLM(family="gaussian", features={}).fit(X_train, 1.5 * train + 0.2)
+    chart = sg.crps_by_threshold(a, X, held, b=b)
+    events = held[:, None] <= chart.z[None, :]
+
+    def squares(model):
+        mean, sd = model.predict(X)[0], np.sqrt(likelihood_scale(model.result).phi)
+        return (stats.norm.cdf(chart.z, mean, sd)[None, :] - events) ** 2
+
+    d = squares(a) - squares(b)
+    shifted = d - d[0]
+    centred = shifted - shifted.mean(axis=0)
+    covariance = centred.T @ centred * (200.0 / 199.0) / 200.0**2
+    still = np.ptp(d, axis=0) == 0.0
+    assert np.count_nonzero(still) > 100
+    np.testing.assert_allclose(chart.difference, d.mean(axis=0), rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(chart.difference_se, np.sqrt(np.diag(covariance)), rtol=1e-9)
+    assert np.all(chart.difference_se[still] == 0.0)
+    moments = _row_pass([row_law(a, X, held), row_law(b, X, held)], chart.z, None, False)[2]
+    scale = np.sqrt(np.diag(covariance)).max()
+    np.testing.assert_allclose(moments.covariance, covariance, rtol=0, atol=1e-9 * scale**2)
+    assert chart.sup_t == pytest.approx(
+        sup_t_critical(covariance, alpha=0.05, seed=42), rel=0.02, abs=0
+    )
+
+
+def test_the_luck_lines_scale_ranks_the_observed_curve_among_its_redraws():
+    """100 exchangeable curves of 40 points, each read in turn as the observed MCB curve
+    against the other 99: exactly ``floor(0.05 * 100) = 5`` rise above their luck line. The
+    median and quantile that scale the line are read from all ``s + 1`` curves (Myllymaki et
+    al. 2017, Remark 2), so the 100 statistics are exchangeable and a curve leaves the line
+    exactly when it is among the 5 most extreme, the rank test's level. Mutation check: scaled
+    by the 99 redraws alone, more than 5 leave."""
+    from superglm.evaluation.threshold import _upper_envelope
+
+    rng = np.random.default_rng(2026)
+    curves = np.abs(np.cumsum(rng.standard_normal((100, 40)), axis=1)) * np.linspace(0.5, 2, 40)
+    outside = 0
+    for index, curve in enumerate(curves):
+        line, live, _ = _upper_envelope(np.delete(curves, index, axis=0), 0.05, curve)
+        outside += bool(np.any(live & (curve > line)))
+    assert outside == 5
+
+
+def test_a_threshold_where_most_curves_tie_does_not_set_the_luck_lines_scale():
+    """39 redraws and an observed MCB curve at 30 thresholds; at one, 38 of the 40 curves are
+    0 and two redraws move (to 1e-6 and 2e-6), as at the docs figure's smallest amounts. The
+    95% quantile there lies 5% of the way from the ties to a mover, so a mover's scaled
+    excess would be 20 and would set the scale of the whole line. That threshold is scaled by
+    its largest excess instead: the line everywhere else is the one read without it, and
+    there it is the scale times the larger move. Mutation check: the interpolated quantile
+    alone gave a scale of 20 and lifted the line at every threshold."""
+    from superglm.evaluation.threshold import _upper_envelope
+
+    rng = np.random.default_rng(7)
+    sims = np.abs(rng.standard_normal((39, 30))) * np.linspace(1.0, 2.0, 30)
+    observed = np.abs(rng.standard_normal(30))
+    sims[:, 10], observed[10] = 0.0, 0.0
+    sims[3, 10], sims[8, 10] = 1e-6, 2e-6
+    line, live, scale = _upper_envelope(sims, 0.05, observed)
+    rest = np.delete(np.arange(30), 10)
+    alone, _, scale_alone = _upper_envelope(sims[:, rest], 0.05, observed[rest])
+    assert 1.0 < scale == scale_alone < 5.0
+    np.testing.assert_array_equal(line[rest], alone)
+    assert live[10] and line[10] == scale * 2e-6
+
+
+def test_explicit_thresholds_integrate_the_area_and_the_split_by_one_rule():
+    """A Bernoulli SuperGLM at probability 1/2 on fifty 0s and fifty 1s. At whole-number
+    thresholds ``[0, 1]`` the counts are steps: the area is the CRPS, 1/4, and
+    ``mcb - dsc + unc`` is the same area. At ``[0, 0.5]`` both read the cell rule, and agree
+    again (an area of 1/8). A Poisson model at its own whole numbers is its default grid's.
+    Mutation check: the row pass choosing steps from the laws alone gives 0.25 against 1/3,
+    and 0.375 against 0.125."""
+    y = np.tile([0.0, 1.0], 50)
+    X = pd.DataFrame(index=range(100))
+    model = sg.SuperGLM(family="binomial", features={}).fit(X, y)
+    for grid, area, lattice in (([0, 1], 0.25, True), ([0, 0.5], 0.125, False)):
+        chart = sg.crps_by_threshold(model, X, y, thresholds=grid, decompose=True, n_redraws=0)
+        totals = chart.totals["a"]
+        assert chart.lattice is lattice
+        assert totals["area"] == pytest.approx(area, rel=4 * U, abs=0)
+        split = totals["mcb"] - totals["dsc"] + totals["unc"]
+        assert split == pytest.approx(totals["area"], rel=16 * U, abs=0)
+    rng = np.random.default_rng(50)
+    counts = rng.poisson(1.5, 300).astype(float)
+    frame = pd.DataFrame(index=range(300))
+    poisson = sg.SuperGLM(family="poisson", features={}).fit(frame, counts)
+    default = sg.crps_by_threshold(poisson, frame, counts, decompose=True, n_redraws=0)
+    given = sg.crps_by_threshold(
+        poisson, frame, counts, thresholds=default.z, decompose=True, n_redraws=0
+    )
+    assert given.lattice and given.totals["a"]["area"] == default.totals["a"]["area"]
+    assert given.totals["a"]["mcb"] == default.totals["a"]["mcb"]
+
+
+def test_one_models_curve_forms_no_covariance_across_its_thresholds():
+    """One Poisson model of 50 rows at 3,000 whole-number thresholds: no difference, so no
+    3,000 by 3,000 covariance (72 MB, with as much again in temporaries). The call's traced
+    peak stays under a quarter of one such matrix, and its curve is the pair's first one.
+    Mutation check: forming the covariance at the thresholds' width peaks above 200 MB."""
+    import tracemalloc
+
+    rng = np.random.default_rng(51)
+    y = rng.poisson(2.0, 50).astype(float)
+    X = pd.DataFrame(index=range(50))
+    model = sg.SuperGLM(family="poisson", features={}).fit(X, y)
+    grid = np.arange(3000.0)
+    sg.crps_by_threshold(model, X, y, thresholds=grid[:10])  # warm the imports
+    tracemalloc.start()
+    try:
+        chart = sg.crps_by_threshold(model, X, y, thresholds=grid)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 0.25 * 8 * len(grid) ** 2
+    pair = sg.crps_by_threshold(model, X, y, b=model, thresholds=grid[:40])
+    np.testing.assert_array_equal(chart.brier_a[:40], pair.brier_a)
+
+
+# --------------------------------------------------------------------------- #
+# A SuperGLM's law at its edges: large counts, the Poisson limit, no spread, p near 2
+# --------------------------------------------------------------------------- #
+
+
+def test_a_count_near_five_quadrillion_keeps_its_central_mass():
+    """Poisson rows of mean 5e15 (below 2^53) at outcomes 0, 1 and -3 standard deviations
+    from it: the law is normal to a skewness of 1.4e-8, so its log score is the normal's
+    ``log(2 pi l) / 2 + z^2 / 2`` and its CRPS the normal's closed form, both to 1e-6.
+    Subtracting ``y log l``, ``l`` and ``log y!``, each near 1.8e17, rounded the central mass
+    to 1: a CRPS of 1e16 and a log score of 0. Small counts still read SciPy's mass. Mutation
+    check: the subtracted log mass fails the log score and the CRPS."""
+    from superglm.evaluation._law import _poisson_law
+
+    rate = 5e15
+    sd = np.sqrt(rate)
+    y = rate + sd * np.array([0.0, 1.0, -3.0])
+    z = (y - rate) / sd
+    normal_log = 0.5 * np.log(2.0 * np.pi * rate) + 0.5 * z * z
+    normal_crps = sd * (
+        z * (2.0 * stats.norm.cdf(z) - 1.0) + 2.0 * stats.norm.pdf(z) - 1.0 / np.sqrt(np.pi)
+    )
+    _, log_score, crps = _poisson_law(np.full(3, rate), y, np.ones(3))
+    np.testing.assert_allclose(log_score(), normal_log, rtol=1e-6, atol=0)
+    np.testing.assert_allclose(crps(), normal_crps, rtol=1e-6, atol=0)
+    small = np.array([0.0, 2.0, 7.0, 30.0])
+    _, log_score, _ = _poisson_law(np.full(4, 3.0), small, np.ones(4))
+    np.testing.assert_allclose(log_score(), -stats.poisson.logpmf(small, 3.0), rtol=1e-13)
+
+
+@pytest.mark.parametrize("size", [1e12, 1e16, 1e18])
+def test_a_negative_binomial_near_its_poisson_limit_reads_as_the_poisson(size):
+    """NB2 SuperGLMs of size 1e12 to 1e18 on twenty counts repeating 0 to 3, beside the
+    Poisson SuperGLM: the success chance ``size / (size + mu)`` rounds to 1 there, so the law
+    reads ``1 - p = mu / (size + mu)``. Its CDF at 0 to 8 is the Poisson's within the laws'
+    own difference ``mu^2 / size`` (0.22313 at 0, not 0.10856 or 1), and the paired log score
+    of the two models is 0 to that bound, not 7.39 or a refusal of infinite scores. An NB2 of
+    size 2 (``p < 1 - p``) and one of size 5 (``p > 1 - p``) still read SciPy's. Mutation checks: the beta at ``p``, or the
+    subtracted log gammas, fail."""
+    from superglm.evaluation._law import _negative_binomial_cdf
+
+    y = np.tile([0.0, 1.0, 2.0, 3.0], 5)
+    X = pd.DataFrame(index=range(20))
+    nb = sg.SuperGLM(family=sg.NegativeBinomial(theta=size), features={}).fit(X, y)
+    poisson = sg.SuperGLM(family="poisson", features={}).fit(X, y)
+    mu = float(nb.predict(X)[0])
+    bound = 4.0 * mu * mu / size + 64 * U
+    law, counts = row_law(nb, X, y), np.arange(9.0)
+    cdf = np.array([law.cdf(k, np.arange(1))[0] for k in counts])
+    np.testing.assert_allclose(cdf, stats.poisson.cdf(counts, mu), rtol=0, atol=bound)
+    paired = sg.compare(nb, poisson, X, y, which="log").overall
+    assert abs(paired["mean_diff"]) <= bound
+    means, sizes = np.array([6.0, 1.0]), np.array([2.0, 5.0])
+    ordinary = _negative_binomial_cdf(means, sizes, np.ones(2))
+    read = np.array([ordinary(k, np.arange(2)) for k in counts])
+    reference = stats.nbinom.cdf(counts[:, None], sizes, sizes / (sizes + means))
+    np.testing.assert_allclose(read, reference, rtol=1e-13, atol=0)
+
+
+@pytest.mark.parametrize("weight", [4.0, 0.25])
+@pytest.mark.parametrize("family", ["gamma", "gaussian", "tweedie1.5"])
+def test_an_exact_fit_under_prior_weights_scores_as_its_point_mass(family, weight):
+    """Twenty equal outcomes fitted exactly (dispersion 0), compared with themselves under a
+    prior weight of 4 or 1/4: the log score and the CRPS give a difference of 0, and
+    ``crps_by_threshold`` a CRPS within a few u of 0. The least normal float holds the place
+    of 0 in each row's ``phi / w``, after the weight, so the gamma's shape ``w / phi`` stays
+    finite. Mutation check: flooring ``phi`` before dividing by 4 overflows that shape ('the
+    final natural channel is not representable')."""
+    law = sg.families.tweedie(p=1.5) if family.startswith("tweedie") else family
+    X, y = pd.DataFrame(index=range(20)), np.ones(20)
+    model = sg.SuperGLM(family=law, features={}).fit(X, y)
+    weights = np.full(20, weight)
+    for which in ("log", "crps"):
+        compared = sg.compare(model, model, X, y, which=which, sample_weight=weights)
+        assert compared.overall["mean_diff"] == 0.0 and compared.overall["n"] == 20
+    chart = sg.crps_by_threshold(model, X, y, sample_weight=weights)
+    assert abs(chart.totals["a"]["crps"]) <= 64 * U
+
+
+def test_a_tweedie_near_power_two_reads_the_gamma_of_its_mean_and_variance():
+    """A Tweedie SuperGLM at ``p = 2 - 1e-15`` on outcomes within 0.5% of 1: its compound
+    Poisson rate passes the generator's because ``2 - p`` is small, not its dispersion, so
+    its law is near the gamma of shape ``k = mu^(2 - p) / phi``, not a normal. The law reads
+    that gamma (Seal 1977): its CDF at the mean is SciPy's gamma's (0.500470, not 0.5), its
+    log score the model's own likelihood, and its CRPS the gamma CDF's quadrature. The mean
+    tools' redraws draw the same gamma. Its CRPS holds at any shape: at CV 1e-3 to 1e-9 the
+    Gamma's closed form is the quadrature too (its two leading terms cancelled, off by a
+    factor of 4 at 1e-9, and SciPy's ``beta(1/2, k)`` was 1e-9 off at shape 1e6). The last
+    power below 2 reads it on every row; the first above 1 is refused in words. Mutation
+    checks: the normal limit fails the CDF and log score; the cancelling terms, or SciPy's
+    beta, fail the CRPS; normal redraws fail the draws."""
+    from superglm.distributional.checks.scores import crps_closed_form
+    from superglm.distributional.families.gamma import GammaLS
+    from superglm.evaluation.forecast import Forecast
+
+    y = np.tile([0.995, 0.9975, 1.0, 1.0025, 1.005], 40)
+    X = pd.DataFrame(index=range(200))
+    power = 2.0 - 1e-15
+    model = sg.SuperGLM(family=sg.Tweedie(p=power), features={}).fit(X, y)
+    mu, phi = float(model.predict(X)[0]), float(likelihood_scale(model.result).phi)
+    shape = mu ** (2.0 - power) / phi
+    gamma = stats.gamma(shape, scale=mu / shape)
+    law = row_law(model, X, y)
+    assert law.cdf(mu, np.arange(1))[0] == pytest.approx(gamma.cdf(mu), rel=1e-12, abs=0)
+    own = np.array(
+        [-model._distribution.log_likelihood(y[i : i + 1], np.array([mu]), np.ones(1), phi)
+         for i in range(5)]
+    )  # fmt: skip
+    np.testing.assert_allclose(law.log_score()[:5], own, rtol=1e-9, atol=0)
+    np.testing.assert_allclose(law.log_score()[:5], -gamma.logpdf(y[:5]), rtol=1e-9, atol=0)
+    sd = gamma.std()
+
+    def quadrature(value, cdf, centre, spread):
+        edges = sorted({centre - 40 * spread, value, centre + 40 * spread})
+        return sum(
+            integrate.quad(
+                lambda t: (cdf(t) - (value <= t)) ** 2, lo, hi, epsabs=0, epsrel=1e-12, limit=400
+            )[0]
+            for lo, hi in zip(edges[:-1], edges[1:], strict=True)
+        )
+
+    reference = [quadrature(v, gamma.cdf, mu, sd) for v in y[:5]]
+    np.testing.assert_allclose(law.crps()[:5], reference, rtol=1e-7, atol=0)
+    draws = Forecast.from_model(model, X, y).sampler(np.random.default_rng(3))
+    np.testing.assert_allclose(
+        draws, np.random.default_rng(3).gamma(shape, mu / shape, 200), rtol=1e-12, atol=0
+    )
+    for cv in (1e-3, 1e-6, 1e-9):
+        k = 1.0 / cv**2
+        close = stats.gamma(k, scale=2.0 / k)
+        points = 2.0 + 2.0 * cv * np.array([-2.0, 0.0, 0.7, 3.0])
+        theta = np.column_stack((np.full(4, 2.0), np.full(4, cv)))
+        reference = [quadrature(v, close.cdf, 2.0, 2.0 * cv) for v in points]
+        # the quadrature's amounts resolve the spread only to u / cv
+        np.testing.assert_allclose(
+            crps_closed_form(GammaLS(), points, theta), reference, rtol=1e-9 + 64 * U / cv
+        )
+    # one float below 2 at a dispersion near 0.1, whose rate the generator still draws
+    wide = np.tile([0.6, 0.8, 1.0, 1.3, 1.7], 40)
+    top = float(np.nextafter(2.0, 1.0))
+    last = sg.SuperGLM(family=sg.Tweedie(p=top), features={}).fit(X, wide)
+    mu, phi = float(last.predict(X)[0]), float(likelihood_scale(last.result).phi)
+    shape = mu ** (2.0 - top) / phi
+    assert mu ** (2.0 - top) / (phi * (2.0 - top)) < 9.2e18
+    edge = row_law(last, X, wide).cdf(mu, np.arange(1))[0]
+    assert edge == pytest.approx(stats.gamma.cdf(mu, shape, scale=mu / shape), rel=1e-12, abs=0)
+    assert sg.compare(last, last, X, wide, which="log").overall["mean_diff"] == 0.0
+    first = sg.SuperGLM(family=sg.Tweedie(p=float(np.nextafter(1.0, 2.0))), features={}).fit(X, y)
+    with pytest.raises(ValueError, match="is the nearest float to 1"):
+        sg.compare(first, first, X, y, which="log")

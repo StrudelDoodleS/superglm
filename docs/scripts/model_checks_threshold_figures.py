@@ -316,7 +316,7 @@ def build_spread_decomposition(out_dir: Path) -> None:
     )
     # Ring 3 (note): whole-curve luck line drawn from each model's own law (39 redraws, 50 nodes).
     cx3, cy3, rx3, ry3 = base.box_to_ring(
-        ax, 13_000.0, 31_000.0, 12.8, 22.9, height, pad_x=16, pad_y=12
+        ax, 13_000.0, 31_000.0, 9.0, 14.0, height, pad_x=16, pad_y=12
     )
     # Ring 4 (ignore): far-tail drop where sparse large claims carry little CRPS area.
     cx4, cy4, rx4, ry4 = base.box_to_ring(
