@@ -703,11 +703,14 @@ _PAIRED_SUMMARY = {"mean_diff", "se", "t"}
 def _assert_paired_summary(new: dict, old: dict, path: str, rows: int | None) -> None:
     """The mean difference within ``64 u`` times the size of the per-row differences it averages
     (``se sqrt(rows)``, or the mean if larger), and ``t`` within that over SE: a mean of
-    differences carries its rows' rounding, not its own. SE within ``64 u`` of itself."""
+    differences carries its rows' rounding, not its own. SE within ``64 u sqrt(rows)`` of
+    itself: its variance sums the squares of the same differences, so it carries their
+    rounding too (a pin at ``64 u`` failed on Linux ARM64 at 1.01 times that bound)."""
     size = max(abs(old["mean_diff"]), old["se"] * math.sqrt(rows or 1))
     assert abs(new["mean_diff"] - old["mean_diff"]) <= 64 * U * size, f"{path}.mean_diff"
     assert abs(new["t"] - old["t"]) <= 64 * U * size / old["se"], f"{path}.t"
-    assert abs(new["se"] - old["se"]) <= 64 * U * old["se"], f"{path}.se"
+    spread = old["se"] * math.sqrt(rows or 1)
+    assert abs(new["se"] - old["se"]) <= 64 * U * spread, f"{path}.se"
 
 
 def _assert_decomposition(new: dict, old: dict, key: str, path: str) -> None:
