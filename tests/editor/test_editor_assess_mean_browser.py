@@ -147,9 +147,14 @@ def _wait_current(page, key: str) -> None:
 
 
 def _overview(page) -> None:
-    """The overview with Mean reliability answered."""
+    """The overview with Mean reliability answered and every other card settled, so no
+    request the overview queued can land after a test starts recording."""
     _open_overview(page)
     _wait_current(page, "check_mean")
+    page.wait_for_function(
+        """() => [...document.querySelectorAll('#assessCards [data-card]')].every(
+             (card) => !['idle', 'updating'].includes(card.dataset.freshness))"""
+    )
 
 
 def _open_picker(page) -> None:
