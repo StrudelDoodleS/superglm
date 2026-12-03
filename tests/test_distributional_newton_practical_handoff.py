@@ -543,6 +543,24 @@ def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkey
     assert smoothing.matched_certified
 
 
+@pytest.mark.parametrize("resolution", [0.0, 1.0e-9])
+def test_an_early_finish_stops_at_the_finer_of_its_positive_tolerances(resolution):
+    """The early finish stops at the objective's resolution where that is finer than the
+    endgame's tolerance; a resolution of zero (no rounding slack) keeps the endgame's own."""
+    config = DistributionalEFSConfig(
+        outer="efs+finish",
+        practical_convergence=True,
+        plateau_tolerance=1.0e-4,
+        objective_tolerance=resolution,
+    )
+    search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
+    search.outer_config, search.endgame_config = config, loop._endgame_config(config)
+    search.aitken = "running"
+    endgame = search.endgame_config.tolerance
+    assert resolution < endgame
+    assert search._finish_config().tolerance == (resolution or endgame)
+
+
 def test_the_early_finish_walks_its_table():
     """Every move the table lists is made and every other is refused. Only ``available`` hands
     off and no move returns to it, so the finish runs once; a stall rewinds to ``spent``."""

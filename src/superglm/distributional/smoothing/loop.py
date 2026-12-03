@@ -1495,14 +1495,14 @@ class _SmoothingSearch:
 
         An early finish (one Aitken's estimate started) begins before the plateau,
         farther along a flat direction, where a stop at the plateau finish's bar can
-        leave the objective short by more than that bar.
+        leave the objective short by more than that bar. A zero ``objective_tolerance``
+        (no rounding slack) leaves the endgame's own tolerance.
         """
         config = self.endgame_config
         if self.aitken != "running":
             return config
-        return replace(
-            config, tolerance=min(config.tolerance, self.outer_config.objective_tolerance)
-        )
+        resolution = self.outer_config.objective_tolerance
+        return replace(config, tolerance=min(config.tolerance, resolution or config.tolerance))
 
     def _after_stalled_finish(self) -> DistributionalEFSResult | None:
         """A plateau's finish stalled: the plateau stands, or the search goes on.
