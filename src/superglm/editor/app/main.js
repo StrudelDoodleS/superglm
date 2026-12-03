@@ -1,7 +1,8 @@
 import { canShowContributions, showsRelativity } from "./chart/display.js";
 import { EditorAPIError, editorClient } from "./api/client.js";
 import {
-  CHECK_REPORTS, REPORT_NAMES, graphKey, isAddedGraphKey, isCheckReport, isReportName, isReportView, parseGraphKey
+  CHECK_REPORTS, REPORT_NAMES, canonicalThreshold, graphKey, isAddedGraphKey, isCheckReport, isReportName, isReportView,
+  parseGraphKey
 } from "./api/contracts.js";
 import {
   bindPointLens,
@@ -31,6 +32,7 @@ import {
   evidenceAt,
   selectActiveTermName,
   selectCheckInputs,
+  selectSplitColumns,
   selectCurrentSelection,
   selectCurrentTerm,
   selectEvidenceNeedsRefresh,
@@ -118,7 +120,11 @@ import {
 } from "./views/feature_list.js";
 import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
-import { guideDirection, guideParameter } from "./views/guide_content.js";
+import { GUIDES, guideDirection, guideParameter } from "./views/guide_content.js";
+import {
+  bindMeanControls, checkNotesMarkup, meanControls, renderCheckNotes, renderMeanControls
+} from "./views/mean_view.js";
+import { syncCompareView, withCompareView } from "./state/compare_view.js";
 import { bindReadingGuide } from "./views/reading_guide.js";
 import {
   bindKnotBar,
@@ -232,6 +238,8 @@ const checkHighlight = document.getElementById("checkHighlight");
 const checkFrame = document.getElementById("checkFrame");
 const checkHome = document.getElementById("checkHome");
 const checkInputs = document.getElementById("checkInputs");
+const checkMeanControls = document.getElementById("checkMeanControls");
+const checkNotes = document.getElementById("checkNotes");
 const checkRemove = document.getElementById("checkRemove");
 const checkNodes = Object.freeze({
   title: document.getElementById("checkTitle"),
@@ -251,6 +259,8 @@ function guideModel() {
   const view = state.view.activeView;
   if (!isGraphView(view) || checkPanel.hidden) return null;
   const kind = kindOf(view);
+  // A graph whose guide is not written yet has no Reading guide button.
+  if (!Object.hasOwn(GUIDES, kind)) return null;
   const evidence = evidenceAt(state, view);
   const payload = checkPayload(evidence);
   const answered = payload?.report === kind && payload.available && payload.models.edited.available;
@@ -1365,10 +1375,11 @@ function evidenceByKey(state) {
   return { ...state.request.evidence, ...state.request.graphEvidence };
 }
 
-// The Assess list's groups with the graphs shown, and the model's inputs by name.
+// The Assess list's groups with the graphs shown, by the model's inputs and the split's columns.
 function listGroups(state) {
   const inputs = selectCheckInputs(state).map((input) => input.name);
-  return assessGroups(state.view.graphChoice, selectOfferedGraphs(state), inputs);
+  const columns = selectSplitColumns(state).map((column) => column.name);
+  return assessGroups(state.view.graphChoice, selectOfferedGraphs(state), inputs, columns);
 }
 
 // The graphs shown that left their band, read from their own evidence alone.
@@ -1413,8 +1424,17 @@ function renderOverview() {
   const plus = { shown: graphAddable(state), open: state.view.picker.state !== "closed" };
   const options = { offered, groups: listGroups(state), compare: compare.checked, highlight, removable: canChangeGraphs };
   drawOverview(assessCards, overviewGroups(evidence, options), plus);
-  renderGraphPicker(graphPicker, pickerModel(state.view.picker, { choice: state.view.graphChoice, offered: graphs, inputs }));
+  const suggestions = thresholdSuggestions(state);
+  renderGraphPicker(graphPicker, pickerModel(state.view.picker, { choice: state.view.graphChoice, offered: graphs, inputs, suggestions }));
   popovers.anchorUpdated();
+}
+
+// The thresholds Mean reliability's answer suggests for Exceedance reliability; none until it is in.
+function thresholdSuggestions(state) {
+  const payload = checkPayload(evidenceAt(state, "check_mean"));
+  const body = payload?.available && payload.models.edited.available ? payload.models.edited : null;
+  const suggested = body?.response?.suggested;
+  return Array.isArray(suggested) ? suggested.filter(Number.isFinite) : [];
 }
 
 function checkFrameSize() {
@@ -1447,18 +1467,26 @@ function renderCheckPanel() {
   const compare = compareSwitch({ [activeView]: evidence }, shown, state.view.compareOriginal, state.remote.snapshot);
   // An added graph's inputs are selects in the header. Any graph the choice holds can be removed
   // here, an added one whose input the model lacks too; a default the model does not offer cannot.
-  renderGraphInputs(checkInputs, isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null, selectCheckInputs(state), canChangeGraphs);
+  const graph = isAddedGraphKey(activeView) ? parseGraphKey(activeView) : null;
+  renderGraphInputs(checkInputs, graph, selectCheckInputs(state), canChangeGraphs);
   const removable = holdsGraph(state.view.graphChoice, activeView) && (isAddedGraphKey(activeView) || held);
   checkRemove.hidden = !removable || !canChangeGraphs;
-  renderCompareSwitch(checkCompare, compare);
+  // Edit against fit draws the edit and the fit on its own, and is never orange: it has neither switch.
+  const ownPair = kindOf(activeView) === "check_compare";
+  renderCompareSwitch(checkCompare, ownPair ? { ...compare, state: "hidden", checked: false } : compare);
   const highlight = state.view.highlightOutside;
-  renderHighlightSwitch(checkHighlight, highlight, shown.length > 0);
+  renderHighlightSwitch(checkHighlight, highlight, shown.length > 0 && !ownPair);
 
   checkPanel.dataset.report = activeView;
   checkFrame.setAttribute("aria-busy", evidence.status === "updating" ? "true" : "false");
   checkFrame.dataset.freshness = evidence.status;
   const payload = checkPayload(evidence);
   const drawn = payload?.report === kindOf(activeView) ? payload : null;
+  const mode = state.view.compareView;
+  renderMeanControls(checkMeanControls, meanControls(kindOf(activeView), graph?.inputs ?? [], {
+    payload: drawn, view: mode, suggestions: thresholdSuggestions(state), columns: selectSplitColumns(state), editable: canChangeGraphs
+  }));
+  renderCheckNotes(checkNotes, checkNotesMarkup(kindOf(activeView), drawn, mode));
   // Home shows a zoomed check whole; a graph that does not zoom has none.
   checkHome.hidden = shown.length === 0 || !ZOOMING_GRAPHS.includes(kindOf(activeView));
   renderEvidenceFreshness(evidence, {
@@ -1475,7 +1503,7 @@ function renderCheckPanel() {
   renderCheckHeading(checkNodes, activeView, drawn, compare.checked);
   const { width, height } = checkFrameSize();
   const domain = checkDomain(state, activeView);
-  checkDrawing.draw(activeView, drawn, { compare: compare.checked, highlight, width, height, domain });
+  checkDrawing.draw(activeView, drawn, { compare: compare.checked, highlight, width, height, domain, mode });
   popovers.anchorUpdated();
 }
 
@@ -2924,6 +2952,28 @@ bindGraphInputs(checkInputs, (selected) => {
   if (store.getState().view.graphChoice !== before) void showView(graphKey(graph.kind, inputs));
   else renderCheckPanel();
 });
+// A threshold typed, or a split chosen, points the graph on screen at it in its place, as the
+// input selects do; the Mode and the level only change what Edit against fit draws, in any window.
+bindMeanControls(checkMeanControls, (event) => {
+  if (event.type === "mode" || event.type === "level") {
+    store.update((state) => withCompareView(state, event.type === "level" ? event
+      : event.mode === "quantile" ? { type: "quantile" } : { type: "mean" }));
+    return;
+  }
+  const key = store.getState().view.activeView;
+  const graph = isAddedGraphKey(key) ? parseGraphKey(key) : null;
+  const threshold = event.type === "threshold" ? canonicalThreshold(event.text) : null;
+  const inputs = event.type === "threshold" ? (threshold === null ? null : [threshold]) : (event.column ? [event.column] : []);
+  // Text that is no number, or a control moved where the graphs cannot change, is set back.
+  if (!graph || inputs === null || !canChangeGraphs) {
+    renderCheckPanel();
+    return;
+  }
+  const before = store.getState().view.graphChoice;
+  store.update((state) => withGraphChoice(state, { type: "retarget", key, inputs }));
+  if (store.getState().view.graphChoice !== before) void showView(graphKey(graph.kind, inputs));
+  else renderCheckPanel();
+});
 checkRemove.addEventListener("click", () => {
   const key = store.getState().view.activeView;
   if (!isGraphView(key) || !canChangeGraphs) return;
@@ -3294,6 +3344,7 @@ store.subscribe(
     state.view.picker,
     selectOfferedGraphs(state),
     selectCheckInputs(state),
+    selectSplitColumns(state),
     ...overviewReports(selectShownGraphs(state)).map((name) => evidenceAt(state, name))
   ],
   renderOverview,
@@ -3313,10 +3364,24 @@ store.subscribe(
     selectOfferedChecks(state).join(),
     selectShownGraphs(state),
     selectCheckInputs(state),
+    selectSplitColumns(state),
+    state.view.compareView,
+    evidenceAt(state, "check_mean"),
     isGraphView(state.view.activeView) ? evidenceAt(state, state.view.activeView) : null
   ],
   renderCheckPanel,
   (next, previous) => next.length === previous.length && next.every((item, index) => item === previous[index])
+);
+// Edit against fit's quantile mode falls back to the mean where the body on screen has none
+// (state/compare_view.js), the one place that sends it.
+store.subscribe(
+  (state) => {
+    const view = state.view.activeView;
+    if (!isAddedGraphKey(view) || kindOf(view) !== "check_compare") return null;
+    const payload = checkPayload(evidenceAt(state, view));
+    return payload?.available && payload.models.edited.available ? payload.models.edited : null;
+  },
+  (body) => store.update((state) => syncCompareView(state, body))
 );
 // A zoom draws the open check's plot alone again, from what it was drawn from; with no plot of
 // it drawn, the check is drawn afresh.

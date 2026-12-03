@@ -283,6 +283,13 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
 }
 
 /**
+ * The names of a graph's input selects: those of a graph of the model's inputs; a threshold or a
+ * split has its own controls (views/mean_view.js).
+ * @param {{kind: GraphKind, inputs: readonly string[]}|null} graph @returns {readonly string[]}
+ */
+const inputAxes = (graph) => (graph && isAddedCheck(graph.kind) && GRAPH_ARGUMENTS[graph.kind].kind === "columns" ? graphKind(graph.kind).axes : []);
+
+/**
  * The markup of an added graph's input selects: a select per input, Across and Up for two or
  * Input for one, each listing the model's inputs; a default graph has none. A window that may
  * not change the graphs draws each select disabled.
@@ -291,7 +298,7 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
  * @returns {string}
  */
 export function graphInputsMarkup(graph, options, editable) {
-  const axes = graph ? graphKind(graph.kind).axes : [];
+  const axes = inputAxes(graph);
   const names = options.map((input) => input.name);
   // An input the model lacks stays listed, so the select can show the graph's own.
   const listed = graph ? [...names, ...graph.inputs.filter((name) => !names.includes(name))] : [];
@@ -308,7 +315,7 @@ export function graphInputsMarkup(graph, options, editable) {
  * @param {readonly CheckInput[]} options @param {boolean} editable
  */
 export function renderGraphInputs(node, graph, options, editable) {
-  const axes = graph ? graphKind(graph.kind).axes : [];
+  const axes = inputAxes(graph);
   if (node.hidden !== (axes.length === 0)) node.hidden = axes.length === 0;
   const markup = graphInputsMarkup(graph, options, editable);
   if (DRAWN.get(node) !== markup) {

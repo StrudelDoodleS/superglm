@@ -118,6 +118,10 @@ test("Validation reads the report's first score on the validation split", () => 
     { value: "Log score 10.4", note: "Validation, 331 rows" });
   assert.deepEqual(validationCard({ ...LSS_VALIDATION, compares_edit: true, splits: [withDelta(-0.25)] }).note,
     "Validation, 331 rows · Δ -0.25");
+  // A held-out change carries its paired SE, in the card as in the table.
+  const paired = withDelta(-0.25);
+  paired.metrics.paired = { [Object.keys(paired.metrics.delta)[0]]: { difference: -0.25, se: 0.0812, t: -3.1, n: 331, per_weight: null } };
+  assert.equal(validationCard({ ...LSS_VALIDATION, compares_edit: true, splits: [paired] }).note, "Validation, 331 rows · Δ -0.25 ± 0.081");
   assert.deepEqual(validationCard(GLM_TRAIN_ONLY),
     { value: "Deviance 512.3", note: TRAIN_ONLY_NOTE });
   assert.deepEqual(validationCard({ available: false, splits: [], metric_labels: {}, note: NO_DATA }),

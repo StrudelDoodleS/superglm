@@ -399,16 +399,21 @@ export function splitLine(payload, fitDrawn) {
   // Only drawn models count: nothing is drawn when the edit has no answer.
   const drawn = answered(payload);
   if (drawn === null) return { text, level: null, note: null };
+  // Edit against fit on the rows the model was fitted on says they favour the fit.
+  const rows = drawn.fitted_rows === true ? `${text} · ${FITTED_ROWS}` : text;
   const edited = levelNote(drawn);
   const fitted = fitDrawn && payload.models.original?.available ? levelNote(payload.models.original) : undefined;
   // `fitted` is undefined when the fit is not drawn, and null when it is drawn and simulated.
   const note = edited && fitted && edited !== fitted ? `As edited: ${edited} As fitted: ${fitted}` : edited ?? fitted ?? null;
-  if (note === null) return { text, level: null, note: null };
+  if (note === null) return { text: rows, level: null, note: null };
   // The model is named only when the fit is drawn and exactly one of the two fell back.
   const one = fitted !== undefined && (edited === null) !== (fitted === null);
   const named = !one ? "" : edited === null ? " (as fitted)" : " (as edited)";
-  return { text, level: `${LEVEL_TEXT}${named}`, note };
+  return { text: rows, level: `${LEVEL_TEXT}${named}`, note };
 }
+
+/** Edit against fit's note on the split line, on the rows the model was fitted on. */
+export const FITTED_ROWS = "These are the rows the model was fitted on, which favour the fit.";
 
 /**
  * What surrounds a check drawn large: its label and its Help icon, its split line, the legend when
@@ -437,7 +442,8 @@ export function renderCheckHeading(nodes, report, payload, compare) {
     SPLIT_WRITTEN.set(nodes.split, split);
   }
   if (nodes.band) renderBandKey(nodes.band, kind, plotted);
-  nodes.legend.hidden = !fitDrawn;
+  // Edit against fit draws the edit and the fit on its own, compared or not.
+  nodes.legend.hidden = !(fitDrawn || (kind === "check_compare" && plotted));
 }
 
 /**
@@ -448,10 +454,10 @@ export function renderCheckHeading(nodes, report, payload, compare) {
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
  */
-export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, width, height }) {
+export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, mode = null, width, height }) {
   renderCheckHeading(nodes, report, payload, compare);
   const scene = payload === null || answered(payload) === null ? null
-    : checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain });
+    : checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, mode });
   const { frame } = nodes;
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
@@ -480,8 +486,8 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
  */
-export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, width, height }) {
-  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label });
+export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, mode = null, width, height }) {
+  const scene = checkScene(kindOf(report), payload, { width, height }, { compare, highlight, domain, label, mode });
   frame.dataset.zoomed = String(domain !== null);
   const svg = frame.querySelector("svg");
   if (!svg) {

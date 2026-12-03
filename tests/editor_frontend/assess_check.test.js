@@ -16,11 +16,16 @@ import {
   compareSwitch,
   flaggedChecks,
   redrawCheckPlot,
+  FITTED_ROWS,
+  NO_EDIT_FACE,
+  preferenceText,
   renderCheckView,
   splitLine
 } from "../../src/superglm/editor/app/views/assess_check.js";
 import { CHECK_FIXTURE as FIXTURE, withCurrentChecks } from "./check_evidence.js";
 import { ASCENT_PX, CHAR_PX, LINE_PX, fakeFrame, textLines } from "./check_frame.js";
+import { graphPayload } from "./graph_payloads.js";
+import { compareBody, exceedanceBody, meanBody } from "./mean_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
 
 function snapshot() {
@@ -753,4 +758,61 @@ test("a readout is placed again on the same point after the frame scrolls", () =
   assert.equal(dom.readoutText(), mark.text);
   const box = readoutBox(dom);
   assert.ok(box.top >= 80 && box.bottom <= 280, `${box.top} to ${box.bottom}`);
+});
+
+/** A payload of one edited body on Validation rows. */
+const meanPayload = (report, edited, extra = {}) => ({
+  report, available: true, reason: null, compares_edit: false,
+  split: { name: "validation", label: "Validation", n_obs: 8846, rows_id: 1 }, models: { edited, original: null }, ...extra,
+});
+
+test("Mean reliability's face: steps outside, R* and MCB against its luck line as a note, the Pearson dispersion for counts only", () => {
+  const wrong = meanBody("wrong");
+  const face = checkFace("check_mean", meanPayload("check_mean", wrong), "current");
+  assert.equal(face.value, `${wrong.outside} of 25 steps outside the band`);
+  assert.equal(face.note, "R* 0.40% · MCB above its luck line");
+  assert.equal(face.flagged, wrong.outside > 0);
+  const calm = { ...meanBody("calm"), outside: 0, flagged: false };
+  const calmFace = checkFace("check_mean", meanPayload("check_mean", calm), "current");
+  assert.deepEqual([calmFace.value, calmFace.note, calmFace.flagged], ["0 of 25 steps outside the band", "R* 0.40% · MCB below its luck line", false]);
+  // MCB above its luck line is a note, never a flag.
+  assert.equal(checkFace("check_mean", meanPayload("check_mean", { ...wrong, outside: 0, flagged: false }), "current").flagged, false);
+  const counts = checkFace("check_mean", meanPayload("check_mean", meanBody("counts")), "current");
+  assert.match(counts.note, / · Pearson dispersion 1\.02$/);
+  assert.doesNotMatch(face.note, /Pearson/);
+});
+
+test("Exceedance reliability's face reads its MCB against its luck on one scale", () => {
+  const body = exceedanceBody("calm");
+  const face = checkFace("check_exceedance", meanPayload("check_exceedance", body), "current");
+  assert.equal(face.value, `${body.outside} of 14 steps outside the band`);
+  assert.equal(face.note, "MCB 0.15 against luck 0.12 (× 10⁻³)");
+  const big = { ...body, reliability: { ...body.reliability, mcb: 0.25, mcb_luck: 0.12 } };
+  assert.equal(checkFace("check_exceedance", meanPayload("check_exceedance", big), "current").note, "MCB 0.25 against luck 0.12");
+});
+
+test("Edit against fit's face says which side these rows prefer, never flags, and says when there is no edit", () => {
+  const face = checkFace("check_compare", graphPayload("check_compare", "edited"), "current");
+  assert.deepEqual(face, { value: "These data prefer the fit by 0.219 ± 0.097", note: "Gamma deviance per row · t 2.3", flagged: false });
+  assert.equal(preferenceText({ mean_diff: -0.219, se: 0.0996 }), "These data prefer the edit by 0.22 ± 0.10");
+  assert.equal(preferenceText({ mean_diff: 0, se: 0.1 }), "These data score the edit and the fit alike");
+  assert.equal(preferenceText({ mean_diff: null, se: null }), "—");
+  // A body that says it is flagged is still not flagged: a cost on these rows is no verdict.
+  const flaggedBody = { ...compareBody("edited"), flagged: true, outside: 3 };
+  assert.equal(checkFace("check_compare", meanPayload("check_compare", flaggedBody, { compares_edit: true }), "current").flagged, false);
+  const unedited = checkFace("check_compare", graphPayload("check_compare", "calm"), "current");
+  assert.deepEqual(unedited, { ...NO_EDIT_FACE, flagged: false });
+  assert.deepEqual([NO_EDIT_FACE.value, NO_EDIT_FACE.note], ["No edit to compare", "The model is as fitted."]);
+  assert.deepEqual(neutralCopy([face.value, face.note, unedited.value, unedited.note].join(" ")), []);
+});
+
+test("Edit against fit on the fitted rows says so on its split line, and draws its legend whenever it draws", () => {
+  const train = graphPayload("check_compare", "train");
+  assert.equal(splitLine(train, false).text, `Train, 6,000 rows · ${FITTED_ROWS}`);
+  assert.equal(splitLine(graphPayload("check_compare", "edited"), false).text, "Validation, 8,846 rows");
+  const dom = fakeFrame();
+  renderCheckView(dom.nodes, "check_compare:", graphPayload("check_compare", "edited"), { compare: false, highlight: true, width: 720, height: 420 });
+  assert.equal(dom.nodes.legend.hidden, false);
+  renderCheckView(dom.nodes, "check_compare:", graphPayload("check_compare", "calm"), { compare: false, highlight: true, width: 720, height: 420 });
+  assert.equal(dom.nodes.legend.hidden, true);
 });

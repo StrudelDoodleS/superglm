@@ -70,7 +70,7 @@ export function fmtEstimate(value, se, { signed = false } = {}) {
   const magnitude = Number.isFinite(se) && se > 0 ? Math.floor(Math.log10(se)) : null;
   let places = magnitude === null ? null : Math.min(20, Math.max(0, 1 - magnitude));
   // Rounding can carry the SE into the next power of ten, as 0.0996 does to 0.10.
-  if (places !== null && places > 0 && Number(se.toFixed(places)) >= 10 ** (magnitude + 1)) places -= 1;
+  if (places !== null && magnitude !== null && places > 0 && Number(se.toFixed(places)) >= 10 ** (magnitude + 1)) places -= 1;
   const text = places === null ? fmt(value) : value.toFixed(places);
   const sign = signed && value > 0 ? "+" : "";
   return { value: `${sign}${text}`, se: places === null ? "" : se.toFixed(places) };

@@ -444,3 +444,20 @@ test("the residual map's two scales: edges 3:1 on the grounds, steps deepening a
   }
   assert.deepEqual(failures, []);
 });
+
+test("Edit against fit's per-cut-off band: its edge 3:1 on the grounds, its pastel fill apart from them in lightness", () => {
+  /** @type {string[]} */
+  const failures = [];
+  for (const [name, theme] of THEMES) {
+    for (const ground of ["--surface", "--surface-subtle"]) {
+      const ratio = contrast(theme, "--check-band-inner-edge", ground);
+      if (!(ratio >= 3)) failures.push(`${name} --check-band-inner-edge on ${ground}: ${ratio.toFixed(2)}:1`);
+      const apart = Math.abs(oklab(linearRgb(theme, "--check-band-inner"))[0] - oklab(linearRgb(theme, ground))[0]);
+      if (!(apart >= 0.06)) failures.push(`${name} --check-band-inner on ${ground}: ${apart.toFixed(3)} apart in lightness`);
+    }
+    // The edit's line stays legible over the band it is drawn in.
+    const line = contrast(theme, "--blue", "--check-band-inner");
+    if (!(line >= 3)) failures.push(`${name} the edit's line over --check-band-inner: ${line.toFixed(2)}:1`);
+  }
+  assert.deepEqual(failures, []);
+});

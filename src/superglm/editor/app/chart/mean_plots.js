@@ -162,7 +162,7 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
   /**
    * One model's staircase: its joined steps in `role`, the flagged ones over them in `outside`,
    * the steps of no events in the zero strip, and each step's mark.
-   * @param {Step[]} stair @param {'edited'|'original'} role
+   * @param {Step[]} stair @param {'line'|'original'} role
    */
   const draw = (stair, role) => {
     /** @type {Array<[number, number]>} */
@@ -178,7 +178,7 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
         flush();
         continue;
       }
-      const shown = highlight && role === "edited" && s.flagged ? "outside" : role;
+      const shown = highlight && role === "line" && s.flagged ? "outside" : role;
       const mid = (Math.max(a, plot.left) + Math.min(b, plot.right)) / 2;
       if (log && s.height === 0) {
         flush();
@@ -205,7 +205,7 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
     }
     flush();
   };
-  /** @param {Step} s @param {'edited'|'original'} role @returns {string} */
+  /** @param {Step} s @param {'line'|'original'} role @returns {string} */
   const readout = (s, role) => {
     const range = `Predicted ${write(s.lo)} to ${write(s.hi)}`;
     if (s.height === 0 && spec.count) {
@@ -215,9 +215,9 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
     const band = s.lower === null && s.upper === null ? ""
       : ` · band ${s.lower === null ? "−∞" : write(s.lower)} to ${s.upper === null ? "∞" : write(s.upper)}${s.flagged ? " · outside" : ""}`;
     return named(original !== null, role === "original" ? "fitted" : "edited",
-      `${range} · actual ${write(s.height)} · ${fmtCount(s.rows)} rows${role === "edited" ? band : ""}`);
+      `${range} · actual ${write(s.height)} · ${fmtCount(s.rows)} rows${role === "line" ? band : ""}`);
   };
-  draw(steps, "edited");
+  draw(steps, "line");
   if (original) draw(fitted, "original");
   if (zeroH) {
     // The broken axis: two short slashes between the plot's foot and the zero strip.
@@ -377,7 +377,7 @@ export function compareScene(editedBody, _original, box, { label: placed, mode }
     return out.join(" ");
   };
   const differenceLine = line(diff, sd, bottom);
-  if (differenceLine) parts.edited.push(differenceLine);
+  if (differenceLine) parts.line.push(differenceLine);
   const word = log ? fmtCount : fmt;
   for (const i of index) {
     const d = diff(i);
@@ -394,7 +394,7 @@ export function compareScene(editedBody, _original, box, { label: placed, mode }
     const st = linear(yTop[0], yTop[1], top.bottom, top.top);
     /** @param {Array<number|null>} values */
     const of = (values) => (/** @type {number} */ i) => (finite(values[i]) ? /** @type {number} */ (values[i]) : null);
-    for (const [role, values, model] of /** @type {const} */ ([["edited", curve.a, "edited"], ["original", curve.b, "fitted"]])) {
+    for (const [role, values, model] of /** @type {const} */ ([["line", curve.a, "edited"], ["original", curve.b, "fitted"]])) {
       const d = line(of(values), st, top);
       if (d) parts[role].push(d);
       for (const i of index) {

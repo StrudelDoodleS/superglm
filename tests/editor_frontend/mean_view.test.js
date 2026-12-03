@@ -1,0 +1,127 @@
+// @ts-nocheck
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { INITIAL_COMPARE_VIEW, moveCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
+import {
+  MAIN_WINDOW_ONLY, bindMeanControls, checkNotesMarkup, cornerItems, meanControls, meanControlsMarkup,
+} from "../../src/superglm/editor/app/views/mean_view.js";
+import { graphPayload } from "./graph_payloads.js";
+import { exceedanceBody, meanBody } from "./mean_payloads.js";
+import { neutralCopy } from "./neutral_copy.js";
+
+const COLUMNS = [{ name: "year", kind: "levels" }, { name: "channel", kind: "levels" }];
+const QUANTILE = moveCompareView(INITIAL_COMPARE_VIEW, { type: "quantile", level: 0.9 });
+const context = (payload, editable = true, view = INITIAL_COMPARE_VIEW) => ({
+  payload, view, suggestions: [2600, 9100, 25000], columns: COLUMNS, editable,
+});
+const text = (markup) => markup.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+test("Exceedance reliability's header is its threshold box with 'at least' and the suggestions in its list", () => {
+  const model = meanControls("check_exceedance", ["25000"], context(null));
+  const markup = meanControlsMarkup(model);
+  assert.match(markup, /Threshold at least <input type="text" inputmode="decimal" data-threshold list="checkThresholdList" aria-label="Threshold" value="25000">/);
+  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)">([^<]+)</g)].map((m) => [m[1], m[2]]), [["2600", "2,600"], ["9100", "9,100"], ["25000", "25,000"]]);
+  assert.equal(meanControlsMarkup(meanControls("check_qq", [], context(null))), "");
+});
+
+test("Edit against fit's header: Mode, the level in Quantile mode only, and Split the gap by; Quantile is absent for counts", () => {
+  const edited = graphPayload("check_compare", "edited");
+  const mean = meanControlsMarkup(meanControls("check_compare", [], context(edited)));
+  assert.match(mean, /data-mode="mean" aria-pressed="true">Mean<\/button><button[^>]*data-mode="quantile" aria-pressed="false">Quantile</);
+  assert.doesNotMatch(mean, /data-level/);
+  assert.deepEqual([...mean.matchAll(/<option value="([^"]*)">/g)].map((m) => m[1]), ["", "year", "channel"]);
+  const quantile = meanControlsMarkup(meanControls("check_compare", ["year"], context(edited, true, QUANTILE)));
+  assert.deepEqual([...quantile.matchAll(/data-level[^]*?<\/select>/g)].length, 1);
+  assert.match(quantile, /<option value="0.5">50%<\/option><option value="0.75">75%<\/option><option value="0.9">90%<\/option><option value="0.95">95%<\/option>/);
+  const counts = meanControlsMarkup(meanControls("check_compare", [], context(graphPayload("check_compare", "counts"), true, QUANTILE)));
+  assert.doesNotMatch(counts, /data-mode="quantile"|data-level/);
+  // A split the rows no longer have stays listed, so the select shows the graph's own.
+  const gone = meanControlsMarkup(meanControls("check_compare", ["region"], context(edited)));
+  assert.deepEqual([...gone.matchAll(/<option value="([^"]*)">/g)].map((m) => m[1]), ["", "year", "channel", "region"]);
+  assert.deepEqual(neutralCopy(text(mean + quantile)), []);
+});
+
+test("a second window disables the threshold and the split, saying where to change them; the Mode still works", () => {
+  const threshold = meanControlsMarkup(meanControls("check_exceedance", ["25000"], context(null, false)));
+  assert.match(threshold, new RegExp(`data-popover-body="${MAIN_WINDOW_ONLY}">Threshold at least <input[^>]* value="25000" disabled>`));
+  const compare = meanControlsMarkup(meanControls("check_compare", [], context(graphPayload("check_compare", "edited"), false)));
+  assert.match(compare, new RegExp(`data-popover-body="${MAIN_WINDOW_ONLY}">Split the gap by <select data-split aria-label="Split the gap by" disabled>`));
+  assert.doesNotMatch(compare, /data-mode="[a-z]+"[^>]*disabled/);
+  assert.equal(MAIN_WINDOW_ONLY, "Change it in the main window.");
+  // The main window's controls are live.
+  assert.doesNotMatch(meanControlsMarkup(meanControls("check_compare", [], context(graphPayload("check_compare", "edited")))), /disabled/);
+});
+
+/** A node that keeps its listeners, for the controls' events. */
+function eventNode() {
+  const listeners = {};
+  return {
+    listeners,
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+    contains: () => true,
+  };
+}
+
+test("each control asks for what it names: a threshold on Enter or a change, a mode, a level, a split", () => {
+  const node = eventNode();
+  const asked = [];
+  bindMeanControls(node, (event) => asked.push(event));
+  globalThis.HTMLInputElement ??= class {};
+  globalThis.HTMLSelectElement ??= class {};
+  globalThis.HTMLElement ??= class {};
+  globalThis.Element ??= class {};
+  const input = Object.assign(new HTMLInputElement(), { dataset: { threshold: "" }, value: "10,000", defaultValue: "25000" });
+  node.listeners.change({ target: input });
+  node.listeners.keydown({ target: input, key: "Enter", preventDefault() {} });
+  node.listeners.keydown({ target: input, key: "Escape", preventDefault() {} });
+  assert.equal(input.value, "25000");
+  node.listeners.change({ target: Object.assign(new HTMLSelectElement(), { dataset: { level: "" }, value: "0.95" }) });
+  node.listeners.change({ target: Object.assign(new HTMLSelectElement(), { dataset: { split: "" }, value: "" }) });
+  const button = Object.assign(new HTMLElement(), { dataset: { mode: "quantile" } });
+  node.listeners.click({ target: Object.assign(new Element(), { closest: () => button }) });
+  assert.deepEqual(asked, [
+    { type: "threshold", text: "10,000" }, { type: "threshold", text: "10,000" },
+    { type: "level", level: 0.95 }, { type: "split", column: "" }, { type: "mode", mode: "quantile" },
+  ]);
+});
+
+test("under a staircase: the score's parts, the Pearson dispersion for counts only", () => {
+  const amounts = cornerItems(meanBody("calm"), false).map(([name]) => name);
+  assert.deepEqual(amounts, ["Gamma deviance per row", "MCB", "Luck line", "p", "DSC", "UNC", "R*"]);
+  assert.deepEqual(cornerItems(meanBody("counts"), true).at(-1), ["Pearson dispersion", "1.02"]);
+  const markup = checkNotesMarkup("check_exceedance", graphPayload("check_exceedance", "calm"), INITIAL_COMPARE_VIEW);
+  assert.match(markup, /<dt>Brier score per row<\/dt>/);
+  assert.doesNotMatch(markup, /Pearson/);
+  assert.equal(checkNotesMarkup("check_qq", graphPayload("check_mean", "calm"), INITIAL_COMPARE_VIEW), "");
+  assert.equal(checkNotesMarkup("check_mean", null, INITIAL_COMPARE_VIEW), "");
+  assert.ok(exceedanceBody());
+});
+
+test("under Edit against fit: the score line with heavy tails greyed, the reason Quantile is left out, and the split's table", () => {
+  const notes = checkNotesMarkup("check_compare", graphPayload("check_compare", "edited"), INITIAL_COMPARE_VIEW);
+  const scores = [...notes.matchAll(/<span class="check-score"([^>]*)>([^<]+)</g)];
+  assert.equal(scores.length, 12);
+  // Fit minus edit: the body's +0.2 edit minus fit reads -0.2, these rows preferring the fit.
+  assert.equal(scores[1][2], "Tweedie deviance, power 1 -0.21 ± 0.10 · t -2.1");
+  assert.match(scores[0][1], /data-muted="true"[^>]*data-popover-body="Heavy tail: /);
+  assert.doesNotMatch(scores[1][1], /data-muted/);
+  assert.doesNotMatch(notes, /check-split-table|left out/);
+  const quantile = checkNotesMarkup("check_compare", graphPayload("check_compare", "edited"), QUANTILE);
+  assert.match(quantile, /Quantile score at 90% -0\.0018 ± 0\.0010 · t -1\.8/);
+  const counts = checkNotesMarkup("check_compare", graphPayload("check_compare", "counts"), INITIAL_COMPARE_VIEW);
+  assert.match(counts, /<p class="check-note">Quantile mode is left out for counts: their quantiles take one or two values, so the chart would be one or two steps\.<\/p>/);
+  const split = checkNotesMarkup("check_compare", graphPayload("check_compare", "split"), INITIAL_COMPARE_VIEW);
+  const rows = [...split.matchAll(/<tr><th scope="row">([^<]+)<\/th><td>([^<]+)<\/td><td><svg[^]*?<\/svg><\/td><td>([^<]+)<\/td><td>([^<]+)<\/td><\/tr>/g)]
+    .map((m) => m.slice(1));
+  assert.deepEqual(rows, [
+    ["2019", "+0.100 ± 0.080", "1.3", "2000"], ["2020", "0.000 ± 0.080", "0.0", "2100"],
+    ["2021", "-0.100 ± 0.080", "-1.3", "2200"], ["2022", "-0.200 ± 0.080", "-2.5", "2300"],
+  ]);
+  assert.match(split, /aria-label="Split the gap by year"/);
+  for (const markup of [notes, quantile, counts, split]) {
+    assert.deepEqual(neutralCopy(text(markup)), []);
+    assert.doesNotMatch(markup, /outside|orange/);
+  }
+});

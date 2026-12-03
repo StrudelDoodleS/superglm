@@ -136,7 +136,7 @@ test("a light end step beyond the axes is drawn at the plot's edge and still rea
 test("under Compare the fit's staircase is drawn grey beside the edit's, each step naming its model", () => {
   const p = { ...payload("check_mean", meanBody("wrong"), meanBody("calm", 101)), compares_edit: true };
   const scene = checkScene("check_mean", p, BOX, { compare: true, highlight: false });
-  assert.ok(layer(scene, "original") && layer(scene, "edited"));
+  assert.ok(layer(scene, "original") && layer(scene, "line"));
   const named = scene.marks.map((m) => m.text.split(" · ")[0]);
   assert.equal(named.filter((t) => t === "As fitted").length, staircaseSteps(p.models.original.reliability).length);
   assert.equal(named.filter((t) => t === "As edited").length, staircaseSteps(p.models.edited.reliability).length);
@@ -166,10 +166,10 @@ test("nearestMark returns the step or cut-off under the pointer", () => {
 
 test("thumbnails draw the staircase with its band and diagonal, and the difference with its band, and no text", () => {
   const mean = checkScene("check_mean", payload("check_mean", meanBody("wrong")), THUMB, ON);
-  assert.deepEqual(mean.layers.map((l) => l.role).filter((r) => r !== "outside"), ["band", "reference", "edited"]);
+  assert.deepEqual(mean.layers.map((l) => l.role).filter((r) => r !== "outside"), ["band", "reference", "line"]);
   assert.deepEqual(mean.labels, []);
   const compare = checkScene("check_compare", graphPayload("check_compare", "edited"), THUMB, ON);
-  assert.deepEqual(compare.layers.map((l) => l.role), ["band", "band-inner", "reference", "edited"]);
+  assert.deepEqual(compare.layers.map((l) => l.role), ["band", "band-inner", "reference", "line"]);
   assert.deepEqual([compare.labels, compare.band], [[], undefined]);
   for (const scene of [mean, compare]) {
     for (const { d } of scene.layers) for (const v of numbers(d)) assert.ok(v >= -0.01 && v <= 160.01, d.slice(0, 80));

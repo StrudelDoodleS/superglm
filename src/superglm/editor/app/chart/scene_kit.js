@@ -13,8 +13,9 @@ import { niceTicks } from "./fan.js";
  * A residual map's cell takes the step of its z on the diverging scale (`MAP_STEPS`): `map-zero`
  * near zero, `map-n1` to `map-n4` below and `map-p1` to `map-p4` above, the fourth at the band
  * and beyond; with Highlight on, a cell outside its band is outlined in `outside-cell`. Edit against
- * fit's per-cut-off band is `band-inner`, drawn over the band that holds for every cut-off.
- * @typedef {'band'|'band-inner'|'reference'|'edited'|'original'|'original-interval'|'outside'|'interval'|'weight'|'grid'
+ * fit's per-cut-off band is `band-inner`, drawn over the band that holds for every cut-off; the edit's
+ * open lines (a staircase, a curve) are `line`, which `edited` would fill.
+ * @typedef {'band'|'band-inner'|'reference'|'edited'|'line'|'original'|'original-interval'|'outside'|'interval'|'weight'|'grid'
  *   |'map-zero'|'map-n1'|'map-n2'|'map-n3'|'map-n4'|'map-p1'|'map-p2'|'map-p3'|'map-p4'|'outside-cell'} Role
  */
 /** @typedef {{role: Role, d: string}} Layer one path per role; points are arcs inside the path */
@@ -70,7 +71,7 @@ import { niceTicks } from "./fan.js";
 /** The order the layers are painted in: the ground first, the points over everything. */
 export const ROLES = /** @type {const} */ ([
   "grid", "weight", "map-zero", "map-n1", "map-n2", "map-n3", "map-n4", "map-p1", "map-p2", "map-p3", "map-p4",
-  "band", "band-inner", "reference", "original-interval", "original", "interval", "edited", "outside", "outside-cell"
+  "band", "band-inner", "reference", "original-interval", "original", "interval", "line", "edited", "outside", "outside-cell"
 ]);
 
 export const THUMB_PAD = 2;
