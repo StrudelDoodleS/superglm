@@ -13,12 +13,12 @@ of the rows' outcomes on their forecast probabilities, rows tied in the forecast
 (Dimitriadis, Gneiting and Jordan 2021, *PNAS* 118(8)). ``pav_fit`` runs the
 pool-adjacent-violators algorithm in its stack form (Ayer et al. 1955, *Ann. Math. Stat.*
 26(4)), one pass over the rows in forecast order, as Henzi, Moesching and Duembgen's modified
-PAVA (2022, *Methodol. Comput. Appl. Probab.* 24(4), section 3.1): rows join the point being
-formed while they share its mean, since pooling equal means leaves the fit as it is, so the
-stack moves only where the outcomes change. It keeps what the split reads: ``sum m F e`` and,
-over the blocks, ``sum T^2 / W``. Within a block the recalibrated value is ``T / W``, so
-``sum m (R - e)^2 = sum m e^2 - sum T^2 / W``, and the Brier score's MCB is
-``(sum m F^2 - 2 sum m F e + sum T^2 / W) / sum m`` (Gneiting and Resin 2023, *EJS* 17(2),
+PAVA (2022, *Methodol. Comput. Appl. Probab.* 24(4), section 3.1): each tie group, once read
+whole, joins the point being formed when they share a mean, since pooling equal means leaves
+the fit as it is, so the stack moves only where the outcomes change. It keeps what the split
+reads: ``sum m F e`` and, over the blocks, ``sum T^2 / W``. Within a block the recalibrated
+value is ``T / W``, so ``sum m (R - e)^2 = sum m e^2 - sum T^2 / W``, and the Brier score's
+MCB is ``(sum m F^2 - 2 sum m F e + sum T^2 / W) / sum m`` (Gneiting and Resin 2023, *EJS* 17(2),
 Theorem 3.3). The MCB is a small difference of those sums, so the pass forms both by Sum2,
 TwoSum's errors carried beside the sum (Ogita, Rump and Oishi 2005, *SIAM J. Sci. Comput.*
 26(6), Algorithm 4.4): within ``u`` of the sum and ``gamma_{n-1}^2`` of the terms' absolute
@@ -140,6 +140,16 @@ def _push(totals, weights, ends, top, total, weight, end):
     return top
 
 
+@njit(cache=True, nogil=True, inline="always")
+def _join(totals, weights, ends, top, total, weight, group, group_weight, end):
+    """Add a whole tie group to the point being formed, or push the point (last sorted
+    position ``end``) and start the next with the group when their means differ."""
+    if group * weight != total * group_weight:
+        top = _push(totals, weights, ends, top, total, weight, end)
+        total = weight = 0.0
+    return top, total + group, weight + group_weight
+
+
 @njit(cache=True, nogil=True)
 def pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends):
     """The CORP fit of ``outcome`` on the forecast: ``(sum m F e, sum T^2 / W, blocks)``.
@@ -149,19 +159,23 @@ def pav_fit(order, sorted_forecast, sorted_mass, outcome, totals, weights, ends)
     positions are left in the first ``blocks`` entries of ``totals``, ``weights``, ``ends``.
     """
     count = len(order)
-    top = -1
-    cross = cross_carry = total = weight = 0.0
+    top, start = -1, 0
+    cross = cross_carry = total = weight = group = group_weight = 0.0
     for i in range(count):
+        # Rows tied in the forecast are one point: a group is joined only once read whole.
+        if i and sorted_forecast[i] != sorted_forecast[i - 1]:
+            top, total, weight = _join(
+                totals, weights, ends, top, total, weight, group, group_weight, start - 1
+            )
+            group = group_weight = 0.0
+            start = i
         value = 1.0 * outcome[order[i]]  # a count, or a redraw's event as 0 or 1
-        mass = sorted_mass[i]
-        # A row starts a new point unless tied with the last in the forecast (one point) or
-        # of the same mean as the point being formed.
-        if i and sorted_forecast[i] != sorted_forecast[i - 1] and value * weight != total * mass:
-            top = _push(totals, weights, ends, top, total, weight, i - 1)
-            total = weight = 0.0
         cross, cross_carry = _compensated(cross, cross_carry, sorted_forecast[i] * value)
-        total += value
-        weight += mass
+        group += value
+        group_weight += sorted_mass[i]
+    top, total, weight = _join(
+        totals, weights, ends, top, total, weight, group, group_weight, start - 1
+    )
     top = _push(totals, weights, ends, top, total, weight, count - 1)
     fitted = fitted_carry = 0.0
     for block in range(top + 1):

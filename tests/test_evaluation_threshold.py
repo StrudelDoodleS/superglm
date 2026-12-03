@@ -236,6 +236,29 @@ def test_each_threshold_splits_into_corp_parts_that_sum_to_its_brier_score(sprea
         )
 
 
+def test_forecasts_tied_within_a_level_split_as_scipys_isotonic_corp():
+    """Row 19: a model of one factor ties each level's forecasts, and the CORP fit pools a
+    tie group only as a whole. Every threshold's MCB and DSC are SciPy's isotonic split, so
+    each MCB is at least 0. The PAV pass that let a group join the point being formed on
+    its first row's outcome gave an MCB of -0.0098 at 3 claims where SciPy gives +8.6e-5.
+    Mutation check: joining on the first row, or merging the last group unconditionally,
+    fails it."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"g": rng.choice(["a", "b", "c", "d"], 1200)})
+    rate = X["g"].map({"a": 0.4, "b": 2.0, "c": 5.0, "d": 12.0}).to_numpy()
+    y = rng.poisson(rate).astype(float)
+    model = sg.SuperGLM(family="poisson", features={"g": sg.Categorical()}).fit(X, y)
+    chart = sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=0)
+    law = row_law(model, X, y)
+    assert chart.mcb_a is not None and chart.dsc_a is not None
+    for j, z in enumerate(chart.z):
+        mcb, dsc, _ = _corp_brier(law.cdf(z, np.arange(len(y))), (y <= z).astype(float))
+        np.testing.assert_allclose(
+            (chart.mcb_a[j], chart.dsc_a[j]), (mcb, dsc), rtol=0, atol=64 * U, err_msg=str(z)
+        )
+    assert np.all(chart.mcb_a >= -64 * U)
+
+
 def test_the_luck_line_flags_one_spread_and_not_the_spread_that_moves(spread_models):
     """Row 19: on amounts whose spread falls with ``x``, the model with one spread has its MCB
     above its luck line and above the MCB a right model reaches by chance; the model whose
