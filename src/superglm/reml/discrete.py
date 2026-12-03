@@ -140,6 +140,10 @@ from superglm.types import GroupSlice, PenaltyComponent
 # ends there, not converged (``"overflow_guard"``). A guard-stopped update that
 # moves the score seeds the next one, so it does not end the search.
 _GUARD_STALL_ITERATIONS = 2
+# A search the guard holds at this many outer iterations in a row, whatever its
+# line searches do, is not converging and ends there as ``"overflow_guard"``.
+# The ``max_reml_iter`` cap above it only stops runaway searches.
+_GUARD_HELD_ITERATIONS = 20
 
 
 def _profiled_formation_error(
@@ -857,6 +861,8 @@ def optimize_discrete_reml_cached_w(
     all_lambdas_fixed = not bool(np.any(estimated_mask))
     # consecutive iterations ending on a guard-stopped working update and a dead line search
     guard_stalls = 0
+    # consecutive iterations whose working update the guard stopped
+    guard_held = 0
 
     _n_newton_steps = 0
     _n_linesearch_evals = 0
@@ -2383,10 +2389,10 @@ def optimize_discrete_reml_cached_w(
                     profile["reml_dead_line_search"] = stop_evidence
                 break
 
+        guard_stopped = coefficient_walk_guard_stopped(pirls_result)
+        guard_held = guard_held + 1 if guard_stopped else 0
         guard_stalls = (
-            guard_stalls + 1
-            if not accepted and had_feasible_trial and coefficient_walk_guard_stopped(pirls_result)
-            else 0
+            guard_stalls + 1 if not accepted and had_feasible_trial and guard_stopped else 0
         )
         roundoff = (
             None
@@ -2406,6 +2412,16 @@ def optimize_discrete_reml_cached_w(
                 "objective": float(obj),
                 "gradient_norm": float(proj_grad_norm),
                 **objective_change_evidence(float(obj_change), float(roundoff)),
+            }
+            break
+        if guard_held >= _GUARD_HELD_ITERATIONS:
+            termination_reason = "overflow_guard"
+            stop_evidence = {
+                "test": "overflow_guard",
+                "iter": poi_iter + 1,
+                "guard_held_iterations": guard_held,
+                "objective": float(obj),
+                "gradient_norm": float(proj_grad_norm),
             }
             break
 

@@ -255,8 +255,8 @@ _REML_REASON_TEXT = {
     ),
     "overflow_guard": (
         "the link's overflow guard stopped the coefficient fit before it reached a mode in "
-        "consecutive iterations, where no smoothing step improved the REML score and the "
-        "coefficient fit no longer moved it"
+        "20 consecutive iterations, or in 2 where no smoothing step improved the REML score "
+        "and the coefficient fit no longer moved it"
     ),
 }
 

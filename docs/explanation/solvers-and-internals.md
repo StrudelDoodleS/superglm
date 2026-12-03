@@ -935,6 +935,8 @@ for poi_iter in 1, 2, ..., max_reml_iter:
        the line search accepted no trial after either, and this step left
        the score where the last one did (within rounding): stop,
        not converged (termination_reason "overflow_guard")
+    if the guard stopped the IRLS step at each of the last 20 iterations:
+       stop, not converged (termination_reason "overflow_guard")
 ```
 
 The mental model is:

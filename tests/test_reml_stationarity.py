@@ -703,6 +703,26 @@ def test_a_binned_search_whose_guard_stopped_updates_stop_moving_ends_at_once(mo
     assert evidence["consecutive_iterations"] >= 2 and evidence["within_objective_roundoff"]
 
 
+@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
+def test_a_binned_search_the_guard_holds_for_twenty_iterations_ends_there(monkeypatch):
+    """A search whose working update the link's overflow guard stops at 20
+    outer iterations in a row is not converging, even while its score moves:
+    it ends at step 20 as ``overflow_guard``, not converged, saying a larger
+    budget does not help. Here the guard is reported at every working update.
+    Mutation check: without the budget the search runs on past step 20."""
+    from superglm import ConvergenceWarning
+    from superglm.reml import discrete
+
+    monkeypatch.setattr(discrete, "coefficient_walk_guard_stopped", lambda result: True)
+    model, X, y = _guard_held_gaussian_log()
+    with pytest.warns(ConvergenceWarning, match="max_reml_iter does not help"):
+        model.fit_reml(X, y, max_reml_iter=50, reml_tol=1e-8)
+    result = model._reml_result
+    evidence = result.stop_evidence
+    assert (result.converged, result.termination_reason) == (False, "overflow_guard")
+    assert result.n_reml_iter == evidence["iter"] == evidence["guard_held_iterations"] == 20
+
+
 @pytest.mark.pins_behaviour
 def test_a_guard_stopped_update_that_moves_the_score_does_not_end_the_search():
     """Pins master's behaviour: this fit converges. The guard stops its working
