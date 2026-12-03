@@ -6,16 +6,16 @@ held-out claims 5,303, policy-years 71,826.5
 score poisson, unit per unit of sample weight, band model_law 0.95
 steps 49, outside the band 0
 zero steps 1
-zero step: predictions 0.0105 to 0.0215, observed 0.0000, band 0.0000 to 0.0397, policies 189, policy-years 113.2, claims 0.0, expected 2.18
+zero step: predictions 0.0105 to 0.0215, observed 0.0000, band 0.0000 to 0.0399, policies 189, policy-years 113.2, claims 0.0, expected 2.18
 mean score 0.458290; MCB 0.000945 (luck line 0.001228, p 0.835); DSC 0.024109; UNC 0.481454; R* 0.0481
 Pearson dispersion 1.7588
-top step: predictions 1.1165 to 1.1165, observed 2.0000, band 0.2139 to 5.6965, policy-years 1.0, claims 2.0
+top step: predictions 1.1165 to 1.1165, observed 2.0000, band 0.1934 to 5.6956, policy-years 1.0, claims 2.0
 wrote docs/images/model-checks/mean-reliability-fremtpl2.png
 figure mean-reliability-fremtpl2.png: size=1440x930
   ring 1 (fine): cx=759 cy=428 rx=244 ry=44 r=-19 bx=694 by=352
   ring 2 (note): cx=1065 cy=623 rx=332 ry=75 r=0 bx=705 by=623
   ring 3 (note): cx=296 cy=789 rx=104 ry=37 r=0 bx=296 by=726
-  ring 4 (ignore): cx=1309 cy=239 rx=54 ry=143 r=0 bx=1227 by=209
+  ring 4 (ignore): cx=1309 cy=243 rx=54 ry=147 r=0 bx=1227 by=213
   ring 5 (note): cx=440 cy=596 rx=78 ry=111 r=0 bx=544 by=628
 
 --- Mean reliability, model without BonusMalus ---
@@ -52,6 +52,6 @@ old rows 120,000; new training rows 120,000; held out 120,000
 drift: refitted minus deployed: -0.004416 per policy-year, se 0.000571, t -7.74, clusters 120,000
 features: new specification minus refitted: -0.000890 per policy-year, se 0.000269, t -3.31, clusters 120,000
 mixed: new specification minus deployed: -0.005305 per policy-year, se 0.000641, t -8.28, clusters 120,000
-mean reliability deployed: steps 41, outside 17, MCB 0.003290 (luck 0.000891), DSC 0.013251
+mean reliability deployed: steps 41, outside 16, MCB 0.003290 (luck 0.000891), DSC 0.013251
 mean reliability refitted: steps 36, outside 2, MCB 0.001471 (luck 0.001094), DSC 0.015848
 mean reliability new: steps 38, outside 0, MCB 0.001194 (luck 0.001129), DSC 0.016462

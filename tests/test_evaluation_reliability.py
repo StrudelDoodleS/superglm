@@ -405,6 +405,22 @@ def test_redraws_that_rarely_leave_their_median_stay_inside_the_band() -> None:
     assert chart.outside == 0
 
 
+def test_the_rank_tests_share_of_exchangeable_curves_leaves_the_band() -> None:
+    """100 exchangeable curves of 40 points, each read in turn as the observed curve against
+    the other 99: exactly ``floor(0.05 * 100) = 5`` leave their band. The band's median and
+    quantiles are read from all ``s + 1`` curves (Myllymaki et al. 2017, Remark 2), so the 100
+    statistics are exchangeable and a curve leaves the band exactly when it ranks among the 5
+    most extreme, the rank test's level. Mutation check: quantiles read from the 99 replicates
+    alone let 9 out."""
+    rng = np.random.default_rng(2026)
+    curves = np.cumsum(rng.standard_normal((100, 40)), axis=1) * np.linspace(0.5, 2.0, 40)
+    outside = 0
+    for index, curve in enumerate(curves):
+        lower, upper, _ = directional_envelope(np.delete(curves, index, axis=0), 0.05, curve)
+        outside += bool(np.any((curve < lower) | (curve > upper)))
+    assert outside == 5
+
+
 def test_the_luck_line_reads_the_same_under_a_common_location() -> None:
     """Predictions, outcomes and 199 redraws all moved by 1e8. Each redraw's MCB is that of
     the rows as given, which exact rational arithmetic computes from their isotonic fits; the

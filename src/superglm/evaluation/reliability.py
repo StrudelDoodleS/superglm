@@ -17,11 +17,14 @@ Resin 2023, Appendix B, Algorithms 2 and 3, under the hypothesis of auto-calibra
 refits the staircase. Their band is pointwise, so with many steps a calibrated forecast leaves
 it somewhere far more often than 5% of the time. Here it is held for the whole staircase at
 once by the directional quantile envelope of Myllymaki, Mrkvicka, Grabarnik, Seijo and Hahn
-(2017, *JRSS B* 79(2), eqs. 18 and 22, Theorem 5.1): each step's redraws are scaled by their
-own 2.5% and 97.5% quantiles about their median, each redraw's largest scaled deviation is its
-statistic, and the band's scale is Barnard's Monte Carlo rank of those statistics
-(:func:`superglm.stats.monte_carlo_level`), the rule the editor's other checks use. A step
-outside the band is evidence against calibration that allows for the number of steps read.
+(2017, *JRSS B* 79(2), eqs. 18 and 22, Theorem 5.1): each step is scaled by the 2.5% and
+97.5% quantiles about their median of its redraws and the observed staircase together (their
+Remark 2), each curve's largest scaled deviation is its statistic, and the band's scale is
+Barnard's Monte Carlo rank of the redraws' statistics
+(:func:`superglm.stats.monte_carlo_level`), the rule the editor's other checks use: the
+observed staircase leaves the band exactly when it ranks among the most extreme
+``floor(alpha (s + 1))`` of the ``s + 1`` curves. A step outside the band is evidence against
+calibration that allows for the number of steps read.
 
 Redraws from the law test the law, not only the mean (Gneiting and Resin's B.1): a Poisson
 model of overdispersed counts can flag a calibrated staircase. ``pearson_dispersion`` is
@@ -225,24 +228,32 @@ def corp_decomposition(
 
 
 def directional_envelope(
-    sims: NDArray[np.float64], alpha: float
+    sims: NDArray[np.float64], alpha: float, observed: NDArray[np.float64] | None = None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-    """The whole-graph band of replicate curves ``sims`` (replicates by points).
+    """The whole-graph band of replicate curves ``sims`` (replicates by points) for the curve
+    ``observed``, ranked among them.
 
-    Myllymaki et al. (2017), eqs. 18 and 22: each point is scaled by its replicates' 2.5% and
-    97.5% quantiles about their median; a replicate's statistic is its largest scaled
-    deviation; the scale ``u`` is Barnard's rank of the statistics. Discrete replicates can sit
-    on their median at a quantile while a few still move past it; there a direction's width is
-    the largest such move, so every statistic is finite and a replicate lies outside the band
-    exactly when its statistic exceeds ``u`` (their intrinsic graphical interpretation). A
-    point whose replicates never move in a direction has the median as that edge.
+    Myllymaki et al. (2017), eqs. 18 and 22: each point is scaled by the 2.5% and 97.5%
+    quantiles of its ``s + 1`` curves about their median; a curve's statistic is its largest
+    scaled deviation; the scale ``u`` is Barnard's rank of the replicates' statistics. The
+    observed curve is one of the ``s + 1`` (their Remark 2), so the statistics are exchangeable
+    and a curve of the null leaves the band with chance ``floor(alpha (s + 1)) / (s + 1)``: the
+    rank test's level. Scaled by the replicates alone, each replicate shapes its own quantiles
+    and the observed curve does not, and the band flags more often (9% at 99 replicates).
+    Discrete curves can sit on their median at a quantile while a few still move past it; there
+    a direction's width is the largest such move, so every statistic is finite and a curve lies
+    outside the band exactly when its statistic exceeds ``u`` (their intrinsic graphical
+    interpretation). A point no curve moves from in a direction has the median as that edge.
+    Without ``observed`` the band is the replicates' own.
     """
     from superglm.stats.bands import monte_carlo_level
 
-    lo_q, median, hi_q = np.quantile(sims, _ENVELOPE_QUANTILES, axis=0)
-    excess = sims - median
+    curves = sims if observed is None else np.vstack([sims, np.asarray(observed)[None, :]])
+    lo_q, median, hi_q = np.quantile(curves, _ENVELOPE_QUANTILES, axis=0)
+    excess = curves - median
     below = np.where(lo_q < median, median - lo_q, np.max(-excess, axis=0, initial=0.0))
     above = np.where(hi_q > median, hi_q - median, np.max(excess, axis=0, initial=0.0))
+    excess = excess[: len(sims)]
     with np.errstate(divide="ignore", invalid="ignore"):
         rise = np.where(above > 0.0, excess / above, 0.0)
         fall = np.where(below > 0.0, -excess / below, 0.0)
@@ -511,7 +522,7 @@ def _reliability(
     if sims is not None and null_mcb is not None:
         from superglm.stats.bands import monte_carlo_level
 
-        lower, upper, _ = directional_envelope(sims, alpha)
+        lower, upper, _ = directional_envelope(sims, alpha, heights)
         if np.all(outcome >= 0.0):
             lower = np.maximum(lower, 0.0)
         flagged = (heights < lower) | (heights > upper)

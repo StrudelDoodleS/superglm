@@ -121,13 +121,13 @@ level drift.
 
 | Model | Steps | Outside 95% band | MCB | MCB luck line | DSC |
 |---|---:|---:|---:|---:|---:|
-| `deployed` (A) | `41` | `17` | `0.003290` | `0.000891` | `0.013251` |
+| `deployed` (A) | `41` | `16` | `0.003290` | `0.000891` | `0.013251` |
 | `refitted` (B) | `36` | `2` | `0.001471` | `0.001094` | `0.015848` |
 | `new` / `extended` (C) | `38` | `0` | `0.001194` | `0.001129` | `0.016462` |
 
 Reading `sg.mean_reliability` alongside `sg.compare` tells the full story:
 
-- **Deployed (A)** shows severe level miscalibration (`17` of `41` steps
+- **Deployed (A)** shows severe level miscalibration (`16` of `41` steps
   outside the whole-graph band; MCB `0.003290` against luck line `0.000891`)
   because the 10% drift lifts the whole staircase above the diagonal.
 - **Refitted (B)** removes most of the level miss (MCB falls from `0.003290` to
@@ -159,7 +159,7 @@ measures what refreshing the old model under that policy recovers, and
 <div class="sg-say">
   <p>&ldquo;Comparing the new model straight against the deployed model mixes drift with feature lift (-0.005305 per policy-year, t = -8.28); splitting at a refit of the old spec separates -0.004416 of drift (t = -7.74) from -0.000890 of real feature gain (t = -3.31).&rdquo;</p>
   <p>&ldquo;Both steps score the fitted models as they stand on the held-out period, clustered by policy so repeated policy-years are not double-counted as independent evidence.&rdquo;</p>
-  <p>&ldquo;Mean reliability confirms why: the deployed model puts 17 of 41 steps outside the band from the 10% level drift, refitting drops that to 2 of 36, and adding the new feature brings all 38 steps inside while raising discrimination from 0.015848 to 0.016462.&rdquo;</p>
+  <p>&ldquo;Mean reliability confirms why: the deployed model puts 16 of 41 steps outside the band from the 10% level drift, refitting drops that to 2 of 36, and adding the new feature brings all 38 steps inside while raising discrimination from 0.015848 to 0.016462.&rdquo;</p>
 </div>
 ```
 
