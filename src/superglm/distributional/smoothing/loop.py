@@ -507,8 +507,8 @@ class _SmoothingSearch:
         # Theorem 3), so ``"efs+finish"`` hands over once Aitken's estimate of the
         # fall left is within the plateau's bar, before the practical plateau's
         # fitted-parameter test is met. That finish (``aitken_finish``) runs once in
-        # a search (``aitken_spent``) and stops on the Newton decrement at the
-        # objective's resolution; a stall leaves the rounds to go on to the plateau.
+        # a search (``aitken_spent``) with every arm of its stop at the objective's
+        # resolution; a stall leaves the rounds to go on to the plateau.
         self.aitken_spent = False
         self.aitken_finish = False
 
@@ -1410,7 +1410,7 @@ class _SmoothingSearch:
             self.likelihood_plan,
             state=entry,
             solver_config=self.inner_config,
-            efs_config=self.endgame_config,
+            efs_config=self._finish_config(),
             chunk_size=self.chunk_size,
             phase_recorder=self.phase_recorder,
             reuse_session=self.reuse_session,
@@ -1420,9 +1420,20 @@ class _SmoothingSearch:
             budget=budget,
             cap_tolerance=self.outer_config.tolerance,
             endpoint_trial=self._endpoint_names,
-            decrement_tolerance=(
-                self.outer_config.objective_tolerance if self.aitken_finish else None
-            ),
+        )
+
+    def _finish_config(self) -> DistributionalEFSConfig:
+        """The finish's config: an early finish stops, on every arm, at the objective's resolution.
+
+        An early finish (one Aitken's estimate started) begins before the plateau,
+        farther along a flat direction, where a stop at the plateau finish's bar can
+        leave the objective short by more than that bar.
+        """
+        config = self.endgame_config
+        if not self.aitken_finish:
+            return config
+        return replace(
+            config, tolerance=min(config.tolerance, self.outer_config.objective_tolerance)
         )
 
     def _after_stalled_finish(self) -> DistributionalEFSResult | None:

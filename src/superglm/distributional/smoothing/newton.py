@@ -759,7 +759,6 @@ def run_newton_endgame(
     cap_tolerance: float | None = None,
     endpoint_trial: Callable[[EndgameState, Mapping[str, float], tuple[str, ...]], tuple[str, ...]]
     | None = None,
-    decrement_tolerance: float | None = None,
 ) -> NewtonEndgameOutcome:
     """Damped Newton on the exact LAML gradient from an accepted smoothing state.
 
@@ -793,19 +792,10 @@ def run_newton_endgame(
     of the bound. The Fellner--Schall evidence at the trial fit does not: at a
     bound its penalised quadratic form is of the order of the coefficient fit's
     tolerance, which leaves the sign of its step undetermined.
-
-    ``decrement_tolerance`` is the bar of the Newton-decrement arm of the stop
-    (``None``: the stationarity tolerance). The decrement estimates the fall
-    left to the optimum and is affine invariant; a gradient bar is neither
-    (Boyd and Vandenberghe 2004, sec. 9.5), and along a flat direction a
-    gradient within its bar can leave the objective short by more than the
-    bar. A search that hands over before its plateau sets this arm at the
-    objective's resolution.
     """
     config = efs_config
     stationary = config.outer == "efs+stationary"
     tolerance = config.stationarity_tolerance
-    decrement_bar = tolerance if decrement_tolerance is None else float(decrement_tolerance)
     cap_bar = config.tolerance if cap_tolerance is None else float(cap_tolerance)
     released = {} if upper_bounds is None else dict(upper_bounds)
     if budget is not None:
@@ -1144,11 +1134,7 @@ def run_newton_endgame(
             except np.linalg.LinAlgError:
                 remaining_gain = math.inf
         viable_curvature = positive_definite and not bool(np.any(freeze.shoulder))
-        if (
-            candidate.converged
-            and viable_curvature
-            and remaining_gain <= decrement_bar * score_scale
-        ):
+        if candidate.converged and viable_curvature and remaining_gain <= tolerance * score_scale:
             if land_at_convergence(checked_curvature or derivatives):
                 continue
             return converged_outcome(checked_curvature or derivatives)
@@ -1173,7 +1159,7 @@ def run_newton_endgame(
 
         if (
             candidate.converged
-            and remaining_gain <= decrement_bar * score_scale
+            and remaining_gain <= tolerance * score_scale
             and last_exact_positive_definite is False
         ):
             # Accepted BFGS steps can leave the region where the last exact
