@@ -633,14 +633,12 @@ def test_a_quantile_total_survives_a_large_common_outcome(calm, halved):
 
 #: Edit against fit's bodies as stage A (797ad6bfb) gave them, from ``_compare_pin_bodies``.
 COMPARE_PIN_FIXTURE = Path(__file__).parent / "fixtures" / "editor_compare_body_stage_a.json"
-#: A sup-t critical value is a quantile of 10,000 Gaussian draws pushed through an
-#: eigenvector root of the correlation across cut-offs. Where eigenvalues repeat (models of
-#: a few groups give repeated blocks), any rotation within their eigenspace is a root, and a
-#: covariance summed in another order picks another one: the draws' law is the same, the
-#: draws are not. The Gaussian 0.9 diagram moved 2.2e-3, within its Monte Carlo error (about
-#: 3e-3); elsewhere moves are 1e-10 or less. The covariance itself is pinned to its
-#: definition in ``test_counted_quantile_murphy_is_its_definition``.
-SUP_T_PIN_RTOL = 1e-2
+#: A sup-t critical value is a quantile of 10,000 Gaussian draws pushed through the principal
+#: square root of the correlation across cut-offs, which the correlation alone fixes, so a
+#: covariance summed in another order moves it only by its rounding. The root is Hoelder-1/2 in
+#: an eigenvalue just above its cut (``_principal_root``), where that rounding reaches about
+#: ``sqrt(u)`` of the draws; ``1e-6`` holds it with room.
+SUP_T_PIN_RTOL = 1e-6
 
 
 def _compare_pin_bodies(calm, halved) -> dict:

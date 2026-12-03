@@ -192,6 +192,39 @@ def test_the_sup_t_band_covers_zero_for_equal_models() -> None:
     assert pointwise / 400 < 0.60
 
 
+def test_the_sup_t_value_is_one_whatever_basis_an_eigensolver_returns(monkeypatch) -> None:
+    """A correlation of six identical 2 x 2 blocks has two eigenvalues, each six times, and the
+    identity one, twelve times; any orthonormal basis of an eigenspace is a correct
+    eigendecomposition, and another LAPACK may return another. The sup-t value is the same
+    from each basis to rounding, since its draws go through the principal root, and the
+    identity's is within Monte Carlo error of Sidak's exact ``z_{(1 + 0.95^(1/12)) / 2}``.
+    Mutation check: drawing through ``vectors sqrt(values)`` moves it with the basis, from 2.861
+    to 2.825 on the blocks."""
+    from superglm.evaluation.murphy import sup_t_critical
+
+    m, rho = 6, 0.6
+    low = np.kron(np.eye(m), [[1.0], [-1.0]]) / np.sqrt(2.0)
+    high = np.kron(np.eye(m), [[1.0], [1.0]]) / np.sqrt(2.0)
+    rotation, _ = np.linalg.qr(np.random.default_rng(5).standard_normal((m, m)))
+    cases = (
+        (
+            np.kron(np.eye(m), [[1.0, rho], [rho, 1.0]]),
+            np.repeat([1.0 - rho, 1.0 + rho], m),
+            lambda q: np.hstack([low @ q, high @ q]),
+        ),
+        (np.eye(2 * m), np.ones(2 * m), lambda q: np.kron(np.eye(2), q)),
+    )
+    for correlation, values, basis in cases:
+        found = []
+        for q in (np.eye(m), rotation):
+            eigh = lambda *_, v=values, b=basis(q), **__: (v.copy(), b.copy())  # noqa: E731
+            monkeypatch.setattr(np.linalg, "eigh", eigh)
+            found.append(sup_t_critical(correlation, alpha=0.05, seed=42))
+        assert found[1] == pytest.approx(found[0], rel=64 * U, abs=0)
+    sidak = stats.norm.ppf((1.0 + 0.95 ** (1.0 / (2 * m))) / 2.0)
+    assert found[0] == pytest.approx(sidak, rel=0.02, abs=0)
+
+
 def test_the_mean_murphy_curves_and_power_sweep(two_glms) -> None:
     sm = pytest.importorskip("statsmodels.api")
     full, small, X, e, y = two_glms

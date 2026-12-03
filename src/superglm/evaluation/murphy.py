@@ -440,15 +440,22 @@ def default_mean_grid(
 
 def sup_t_critical(covariance: NDArray[np.float64], *, alpha: float, seed: int) -> float | None:
     """The sup-t critical value of a covariance across cut-offs (Montiel Olea and
-    Plagborg-Moller 2019, Algorithm 1); ``None`` when no cut-off varies."""
+    Plagborg-Moller 2019, Algorithm 1); ``None`` when no cut-off varies.
+
+    It is the equicoordinate quantile of ``V ~ N(0, R)``, ``R`` the correlation, which the law
+    of ``V`` alone fixes. The draws go through ``R``'s principal square root
+    (``_principal_root``), the one root a covariance has, so where eigenvalues repeat they do
+    not follow the basis LAPACK returns inside the eigenspace, and every platform reads one
+    value from one seed."""
+    from superglm.inference._term_covariance import _principal_root
+
     scale = np.sqrt(np.clip(np.diag(covariance), 0.0, None))
     live = scale > 0.0
     if not np.any(live):
         return None
     reduced = covariance[np.ix_(live, live)] / np.outer(scale[live], scale[live])
-    values, vectors = np.linalg.eigh(reduced)
-    root = vectors * np.sqrt(np.clip(values, 0.0, None))
-    draws = np.random.default_rng(seed).standard_normal((_SUP_T_DRAWS, len(values))) @ root.T
+    root = _principal_root(reduced)
+    draws = np.random.default_rng(seed).standard_normal((_SUP_T_DRAWS, len(root))) @ root
     return float(np.quantile(np.max(np.abs(draws), axis=1), 1.0 - alpha))
 
 
