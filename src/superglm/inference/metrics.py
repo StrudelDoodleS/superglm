@@ -14,6 +14,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 from scipy.special import gammaln
 
+from superglm._roundoff import UNIT_ROUNDOFF
 from superglm._weight_units import (
     dispersion_standard_deviation,
     likelihood_scale,
@@ -482,6 +483,20 @@ def _keeps_constrained_covariance(result) -> bool:
         return True
     rank_info = getattr(result, "rank_info", None)
     return rank_info is not None and getattr(rank_info, "face", None) is not None
+
+
+def _point_mass_pit(y: NDArray, mu: NDArray, rng: np.random.Generator) -> NDArray:
+    """The randomised PIT of ``y`` under the point mass at ``mu``: uniform on ``[F(y-), F(y)]``.
+
+    Dunn and Smyth (1996, *JCGS* 5(3), 236-244) draw a response's PIT uniformly from its
+    distribution function's jump. At a point mass the jump is ``[0, 1]`` where ``y`` is ``mu``,
+    and the PIT is 0 below the mean and 1 above it. A response within ``64 u`` of the two
+    values' size is the mean, so a fitted mean an ulp from its response reads as tied.
+    """
+    tied = np.abs(y - mu) <= 64.0 * UNIT_ROUNDOFF * np.abs(y) + 64.0 * UNIT_ROUNDOFF * np.abs(mu)
+    lower = np.where(tied | (y < mu), 0.0, 1.0)
+    upper = np.where(tied | (y > mu), 1.0, 0.0)
+    return rng.uniform(lower, upper)
 
 
 def _large_shape_gamma_rows(probability, shape, log_ratio, *, upper=False):
@@ -1005,7 +1020,8 @@ class ModelMetrics:
         kind : str
             One of "deviance", "pearson", "response", "working", "quantile".
         seed : int or None
-            Random seed for quantile residuals (discrete families only). Default 42.
+            Random seed for quantile residuals (discrete families, and a continuous
+            family's rows with no spread). Default 42.
             Ignored for other types.
         """
         y, mu, w = self._y, self._mu, self._weights
@@ -1063,7 +1079,9 @@ class ModelMetrics:
         """Randomized quantile residuals (Dunn & Smyth 1996).
 
         Discrete families (Poisson, NB2, Binomial) use a jittered uniform on the CDF interval
-        [F(y-1), F(y)]; continuous families use the CDF directly. A replication weight does not
+        [F(y-1), F(y)]; continuous families use the CDF directly, except at a row with no spread
+        (``phi / w`` zero, an exact fit), whose law is the point mass at its mean
+        (``_point_mass_pit``). A replication weight does not
         change the family CDF; a prior weight does (through ``phi / w`` or the family's
         parameters) and stays in the construction. ``seed=None`` is non-deterministic.
         """
@@ -1098,11 +1116,18 @@ class ModelMetrics:
         unit_phi = density_scale.solver_phi
 
         def normal_cdf(residual, root):
+            # A row with no spread (root 0) is read by ``_point_mass_pit`` below.
             with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
                 standardized = residual / root
-            # The zero-dispersion limit at the mean, without a 0/0 intermediate.
-            standardized = np.where((root == 0.0) & (residual == 0.0), 0.0, standardized)
             return norm.cdf(standardized)
+
+        def no_spread(w_eff):
+            # Each row's phi / w is zero: an exact fit's point mass.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.divide(phi, w_eff) == 0.0
+
+        # The rows of a continuous family whose law is the point mass at the mean.
+        point = None
 
         if isinstance(self._family, Binomial):
             # Binomial is contract-invariant here by necessity. The prior construction
@@ -1148,6 +1173,7 @@ class ModelMetrics:
                 log_ratio = np.log1p((y - mu) / mu)
             if unit_phi is not None:
                 root = dispersion_standard_deviation(w if prior else np.ones_like(w), density_scale)
+                point = root == 0.0
                 normal = root < 2.0**-256
                 u = np.empty_like(y)
                 # At shape > 2**512 the normal-limit CDF's O(sqrt(phi))
@@ -1162,23 +1188,28 @@ class ModelMetrics:
                         log_ratio[other],
                     )
             else:
-                shape = (w if prior else 1.0) / phi
-                scale = mu * phi / (w if prior else 1.0)
-                u = _large_shape_gamma_rows(
-                    gamma_dist.cdf(y, a=shape, scale=scale),
-                    np.broadcast_to(shape, y.shape),
-                    log_ratio,
-                )
+                point = no_spread(w if prior else np.ones_like(w))
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    shape = np.divide(w if prior else 1.0, phi)
+                    scale = mu * phi / (w if prior else 1.0)
+                    u = _large_shape_gamma_rows(
+                        gamma_dist.cdf(y, a=shape, scale=scale),
+                        np.broadcast_to(shape, y.shape),
+                        log_ratio,
+                    )
         elif isinstance(self._family, Gaussian):
             if unit_phi is not None:
                 sigma = dispersion_standard_deviation(
                     w if prior else np.ones_like(w), density_scale
                 )
+                point = sigma == 0.0
                 u = normal_cdf(y - mu, sigma)
             else:
-                variance = phi / w if prior else np.full_like(y, phi)
-                sigma = np.sqrt(variance)
-                u = norm.cdf(y, loc=mu, scale=sigma)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    variance = phi / w if prior else np.full_like(y, phi)
+                    sigma = np.sqrt(variance)
+                    u = norm.cdf(y, loc=mu, scale=sigma)
+                point = sigma == 0.0
         elif isinstance(self._family, Tweedie):
             # Tweedie p in (1,2): compound Poisson-Gamma.
             # With weights: lambda and scale both depend on w.
@@ -1196,6 +1227,7 @@ class ModelMetrics:
                 log_relative_variance = log_row_phi + (p_tw - 2.0) * np.log(mu)
                 normal_rows = log_relative_variance < -512 * np.log(2.0)
                 root = dispersion_standard_deviation(w_eff, density_scale)
+                point = root == 0.0
                 u[normal_rows] = normal_cdf(
                     y[normal_rows] - mu[normal_rows],
                     root[normal_rows] * np.power(mu[normal_rows], p_tw / 2.0),
@@ -1218,20 +1250,22 @@ class ModelMetrics:
             # frequency contract evaluates the compound distribution at w = 1.
             else:
                 w_eff = w if prior else np.ones_like(w)
-                lam = w_eff * np.power(mu, 2 - p_tw) / ((2 - p_tw) * phi)
+                point = no_spread(w_eff)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    lam = w_eff * np.power(mu, 2 - p_tw) / ((2 - p_tw) * phi)
                 scale_tw = phi * (p_tw - 1) * np.power(mu, p_tw - 1) / w_eff
             p_zero = np.exp(-lam)
             alpha_tw = (2 - p_tw) / (p_tw - 1)  # Gamma shape per claim
 
             # y = 0: jitter in [0, P(Y=0)]
-            zero_mask = y == 0
+            zero_mask = (y == 0) & ~point
             if normal_rows is not None:
                 zero_mask = zero_mask & ~normal_rows
             if np.any(zero_mask):
                 u[zero_mask] = rng.uniform(0.0, p_zero[zero_mask])
 
             # y > 0: F(y) = P(Y=0) + sum_k P(N=k) * Gamma_CDF(y; k*alpha, scale)
-            pos_mask = ~zero_mask
+            pos_mask = ~zero_mask & ~point
             if normal_rows is not None:
                 pos_mask = pos_mask & ~normal_rows
             if np.any(pos_mask):
@@ -1258,6 +1292,8 @@ class ModelMetrics:
                 f"Quantile residuals not implemented for {type(self._family).__name__}."
             )
 
+        if point is not None and np.any(point):
+            u[point] = _point_mass_pit(y[point], mu[point], rng)
         u = np.clip(u, 1e-10, 1.0 - 1e-10)
         return np.where(missing, np.nan, norm.ppf(u))
 

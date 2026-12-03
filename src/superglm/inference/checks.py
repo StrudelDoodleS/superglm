@@ -239,7 +239,8 @@ def _simulate_response(
     simulates at ``w = 1``; a prior weight stays in the draw. Draws come from exactly the
     marginals ``_quantile_residuals`` inverts (Gaussian ``phi / w`` variance, Gamma ``w / phi``
     shape, the ``w``-scaled Poisson and negative binomial lattice, binomial ``w`` trials), or a
-    correct fit falls outside its own envelope. ``row_scale`` is each row's ``phi / w`` (``phi``
+    correct fit falls outside its own envelope; a continuous row with no spread is the point
+    mass at its mean. ``row_scale`` is each row's ``phi / w`` (``phi``
     under replication) where the caller formed it in the fit's weight unit, because ``phi``
     itself underflows there.
     """
@@ -263,6 +264,7 @@ def _simulate_response(
 
     if isinstance(family, Gaussian):
         variance = row_scale if row_scale is not None else phi / weights if prior else phi
+        # A row with no spread draws ``mu + 0 z``: the point mass at its mean.
         return rng.normal(loc=mu, scale=np.sqrt(variance))
 
     if isinstance(family, Gamma):
@@ -296,10 +298,19 @@ def _simulate_response(
     if isinstance(family, Tweedie):
         from superglm._tweedie import generate_tweedie_cpg
 
+        mu = np.asarray(mu, dtype=np.float64)
         if row_scale is not None:
             row_phi = row_scale
         else:
             row_phi = phi / weights if prior else np.full_like(weights, phi)
+        live = row_phi > 0
+        if not live.all():
+            # A row with no spread is the point mass at its mean, as for the gamma.
+            drawn = mu.copy()
+            drawn[live] = generate_tweedie_cpg(
+                int(np.count_nonzero(live)), mu[live], row_phi[live], family.p, rng=rng
+            )
+            return drawn
         return generate_tweedie_cpg(len(mu), mu, row_phi, family.p, rng=rng)
 
     if isinstance(family, Binomial):
@@ -579,7 +590,9 @@ def glm_residual_rows(
     count lattice), a frequency weight is not. A discrete family's response is placed at a
     uniform point of its jump ``[F(y - 1), F(y)]`` drawn at ``seed`` (Dunn and Smyth 1996), so
     ``F(y - 1) <= pit <= F(y)`` on every row, and a continuous family's ``pit`` is ``F(y)``.
-    Integer frequency weights are read as literal rows, up to 100,000 of them; beyond that a
+    A continuous row with no spread (dispersion 0: the fit is exact) has the point mass at its
+    mean as its law, so its ``pit`` is that jump's draw: uniform where the response equals its
+    mean, 0 below it and 1 above it. Integer frequency weights are read as literal rows, up to 100,000 of them; beyond that a
     reproducible subset of 100,000 drawn without replacement at ``seed``. These are the rows
     and the residuals :meth:`superglm.SuperGLM.plot_diagnostics` reads at the same
     ``seed``.
