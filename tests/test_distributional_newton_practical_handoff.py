@@ -1,6 +1,7 @@
 """Practical outward completion may precede the optional Newton phase."""
 
 import dataclasses
+import itertools
 import math
 import warnings
 from types import SimpleNamespace
@@ -477,7 +478,7 @@ def _search_on_a_linear_tail(rate, estimate_over_ceiling):
     search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
     search.outer_config, search.mode = config, loop._OUTER_MODES["efs+finish"]
     search.history, search.newton_budget = [], loop._FINISH_ITERATIONS
-    search.aitken_spent = search.aitken_finish = False
+    search.aitken = "available"
     search.windows = loop._PlateauWindows()
     search.windows.ordinary_run = 2
     objective = 1.0e4
@@ -500,24 +501,24 @@ def test_aitken_s_estimate_of_the_fall_left_hands_a_linear_tail_to_the_finish(mo
     """
     started = []
     search, _ = _search_on_a_linear_tail(rate, 0.5)
-    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(search.aitken_finish))
+    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(search.aitken))
     search._stop_or_hand_off(loop._Round(3, None, 0.1))
-    assert started == [True]
+    assert started == ["running"]
     search._stop_or_hand_off(loop._Round(4, None, 0.1))
-    assert started == [True]
+    assert started == ["running"]
 
     search, ceiling = _search_on_a_linear_tail(rate, 2.0)
-    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(search.aitken_finish))
+    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(search.aitken))
     assert search.fall < ceiling
     assert search._stop_or_hand_off(loop._Round(3, None, 0.1)) is None
-    assert started == [True]
+    assert started == ["running"]
 
 
 def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkeypatch):
     """The early finish runs at the objective's resolution; stalled, the rounds go on and the
     plateau's finish runs at its own bar."""
     monkeypatch.setattr(
-        loop._SmoothingSearch, "_aitken_hands_off", lambda search: not search.aitken_spent
+        loop._SmoothingSearch, "_aitken_hands_off", lambda search: search.aitken == "available"
     )
     real_endgame, calls = loop.run_newton_endgame, []
 
@@ -540,6 +541,28 @@ def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkey
     assert early_rounds < plateau_rounds
     assert smoothing.convergence_reason == "stationary"
     assert smoothing.matched_certified
+
+
+def test_the_early_finish_walks_its_table():
+    """Every move the table lists is made and every other is refused. Only ``available`` hands
+    off and no move returns to it, so the finish runs once; a stall rewinds to ``spent``."""
+    moves = loop._AITKEN_MOVES
+    for state, event in itertools.product(
+        ("available", "running", "spent"), ("hand_off", "stall", "round")
+    ):
+        search = SimpleNamespace(aitken=state)
+        target = moves.get((state, event))
+        if target is None:
+            with pytest.raises(ValueError, match=event):
+                loop._SmoothingSearch._move_aitken(search, event)
+        else:
+            loop._SmoothingSearch._move_aitken(search, event)
+        assert search.aitken == (target or state)
+    assert {state for state, event in moves if event == "hand_off"} == {"available"}
+    assert "available" not in {
+        target for (state, _), target in moves.items() if state != "available"
+    }
+    assert moves[("running", "stall")] == "spent"
 
 
 def _gaussian_with_a_random_effect():
@@ -745,9 +768,9 @@ def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolu
         if not verdicts:
             entry, search = kwargs["state"], searches[-1]
             plateau = search.endgame_config
-            started, search.aitken_finish = search.aitken_finish, True
+            started, search.aitken = search.aitken, "running"
             early = real_finish_config(search)
-            search.aitken_finish = started
+            search.aitken = started
             scale = 1.0 + abs(entry.objective)
             slope = 0.5 * plateau.tolerance * scale
             assert slope**2 / 2.0 < early.objective_tolerance * scale

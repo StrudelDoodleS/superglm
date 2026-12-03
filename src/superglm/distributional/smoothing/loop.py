@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import NamedTuple
+from types import MappingProxyType
+from typing import Literal, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -385,6 +386,23 @@ class _PlateauWindows:
     ordinary_run: int = 0
 
 
+type _AitkenFinish = Literal["available", "running", "spent"]
+
+#: The early finish's lifecycle as (state, event) -> next state. It runs at most
+#: once in a search: ``hand_off`` starts it, and it is spent by its stall
+#: (``stall``, which rewinds the search to where the finish started) or by the
+#: next Fellner--Schall round (``round``). A finish that converges ends the search.
+_AITKEN_MOVES: Mapping[tuple[_AitkenFinish, str], _AitkenFinish] = MappingProxyType(
+    {
+        ("available", "hand_off"): "running",
+        ("available", "round"): "available",
+        ("running", "stall"): "spent",
+        ("running", "round"): "spent",
+        ("spent", "round"): "spent",
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class _SearchMark:
     """Every piece of search state a Newton finish can change, to rewind it whole."""
@@ -523,11 +541,10 @@ class _SmoothingSearch:
         # Fellner--Schall converges linearly near the optimum (Wood and Fasiolo 2017,
         # Theorem 3), so ``"efs+finish"`` hands over once Aitken's estimate of the
         # fall left is within the plateau's bar, before the practical plateau's
-        # fitted-parameter test is met. That finish (``aitken_finish``) runs once in
-        # a search (``aitken_spent``) with every arm of its stop at the objective's
+        # fitted-parameter test is met. That finish runs once in a search
+        # (``_AITKEN_MOVES``) with every arm of its stop at the objective's
         # resolution; a stall leaves the rounds to go on to the plateau.
-        self.aitken_spent = False
-        self.aitken_finish = False
+        self.aitken: _AitkenFinish = "available"
 
     def fit_start(self, lambdas: Mapping[str, float] | None, initial: NDArray | None) -> None:
         """Fit the start: its smoothing parameters, coefficients, objective and evidence."""
@@ -1378,15 +1395,22 @@ class _SmoothingSearch:
             return None
         # An early finish that stalls leaves no trace: the rounds go on from where it
         # started, with the budget and endpoint trials the plateau's finish would have had.
-        mark = self._mark() if self.aitken_finish else None
+        mark = self._mark() if self.aitken == "running" else None
         outcome, stalled = self._endgame_from_here(budget)
         if stalled and mark is not None:
             self._rewind(mark)
-            self.aitken_finish = False
+            self._move_aitken("stall")
             return None
         if stalled:
             return self._after_stalled_finish()
         return self._after_endgame(outcome)
+
+    def _move_aitken(self, event: str) -> None:
+        """Make the early finish's move ``event``; the only writer of ``aitken``."""
+        target = _AITKEN_MOVES.get((self.aitken, event))
+        if target is None:
+            raise ValueError(f"an early finish {self.aitken} has no {event!r} move")
+        self.aitken = target
 
     def _mark(self) -> _SearchMark:
         return _SearchMark(
@@ -1474,7 +1498,7 @@ class _SmoothingSearch:
         leave the objective short by more than that bar.
         """
         config = self.endgame_config
-        if not self.aitken_finish:
+        if self.aitken != "running":
             return config
         return replace(
             config, tolerance=min(config.tolerance, self.outer_config.objective_tolerance)
@@ -1570,7 +1594,7 @@ class _SmoothingSearch:
 
     def _fellner_schall_round(self) -> DistributionalEFSResult | None:
         """One round: propose, try the bound, the accelerated point and shorter steps."""
-        self.aitken_finish = False  # a round after a finish ends it
+        self._move_aitken("round")
         round_ = self._propose()
         if round_.endpoint_names:
             self._try_endpoint(round_)
@@ -2003,7 +2027,7 @@ class _SmoothingSearch:
                 return self._run_endgame()
             return self._plateau_result()
         if self._aitken_hands_off():
-            self.aitken_spent = self.aitken_finish = True
+            self._move_aitken("hand_off")
             return self._run_endgame()
         if self._endgame_budget() > 0 and should_hand_off(
             None,
@@ -2027,7 +2051,7 @@ class _SmoothingSearch:
             update is None
             or not config.practical_convergence
             or not self.mode.finishes_plateau
-            or self.aitken_spent
+            or self.aitken != "available"
             or self.windows.ordinary_run < 2
             or self._endgame_budget() <= 0
             or evidence.maximum <= config.tolerance
