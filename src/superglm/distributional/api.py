@@ -386,20 +386,23 @@ def warn_bounds_unread(
     stacklevel: int,
     takes_bounds: bool,
     subject: str,
+    remedy: str | None = None,
 ) -> None:
     """Warn when ``fitted`` had bounded rows and ``method`` reads every row as complete.
 
-    ``stacklevel`` counts from the caller's frame, as if the caller warned itself.
+    ``stacklevel`` counts from the caller's frame, as if the caller warned itself;
+    ``remedy`` replaces the advice ``takes_bounds`` picks.
     """
     state = fitted.fit_state
     if state.truncated_row_count + state.censored_row_count == 0:
         return
-    remedy = (
-        "pass the same truncation= and censored= for training rows"
-        if takes_bounds
-        else "it does not take truncation= or censored= yet, so read its training-row "
-        "result with that in mind"
-    )
+    if remedy is None:
+        remedy = (
+            "pass the same truncation= and censored= for training rows"
+            if takes_bounds
+            else "it does not take truncation= or censored= yet, so read its training-row "
+            "result with that in mind"
+        )
     warnings.warn(
         f"{subject} was fitted with {state.truncated_row_count} truncated and "
         f"{state.censored_row_count} censored rows, and {method} reads every row it is "

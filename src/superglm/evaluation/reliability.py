@@ -46,7 +46,7 @@ from numpy.typing import NDArray
 
 from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._isotonic import PooledFit, PooledIsotonic
-from superglm.evaluation.forecast import Forecast, as_forecast
+from superglm.evaluation.forecast import Forecast, _read_forecast, _warn_unread_bounds
 
 SCHEMA_VERSION = 1
 #: Redraws behind a band by default: Barnard's rank at 5% is then the 10th largest of 199.
@@ -371,7 +371,8 @@ def mean_reliability(
     offset, offsets : optional
         A SuperGLM's prediction offset, or a SuperLSS's or Splice's prediction offsets.
     censored : array-like, optional
-        A SuperLSS's censoring flags; any censored row is refused.
+        A SuperLSS's censoring flags; any censored row is refused. Without them, a SuperLSS
+        fitted with truncated or censored rows warns that every row is read as complete.
     sampler : callable, optional
         With an array of means: ``sampler(rng)`` draws one outcome per row from the law the
         predictions claim, for the band.
@@ -418,7 +419,8 @@ def mean_reliability(
     >>> abs(chart.mean_score - (chart.mcb - chart.dsc + chart.unc)) < 1e-12
     True
     """
-    forecast = as_forecast(
+    _warn_unread_bounds(model, "mean_reliability", censored, stacklevel=2)
+    forecast = _read_forecast(
         model,
         X,
         y,

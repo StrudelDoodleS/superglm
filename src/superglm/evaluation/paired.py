@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 
 from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
-from superglm.evaluation.forecast import Forecast, as_forecast
+from superglm.evaluation.forecast import Forecast, _read_forecast
 
 #: The powers a sweep reads: the squared error, then Tweedie from Poisson to Gamma.
 SWEEP_POWERS = (0.0, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0)
@@ -213,7 +213,23 @@ def compare(
     True
     """
     _warn_bounded(a, b)
+    if thresholds is not None and murphy is None and murphy_quantile is None:
+        raise ValueError(
+            "thresholds= sets the Murphy diagram's cut-offs, and no diagram was asked for; pass "
+            "murphy='mean' or murphy_quantile= with it, or leave it out"
+        )
     if which in ("log", "crps") or murphy_quantile is not None:
+        given = [
+            name
+            for name, value in (("offset", offset), ("a_offset", a_offset), ("b_offset", b_offset))
+            if value is not None
+        ]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} is a SuperGLM's prediction offset, and which={which!r} or "
+                "murphy_quantile= compares two SuperLSS laws; pass their offsets as offsets=, "
+                "a_offsets= or b_offsets="
+            )
         return _distributional(
             a,
             b,
@@ -226,6 +242,7 @@ def compare(
             murphy_quantile,
             thresholds,
             sample_weight,
+            exposure,
             offsets,
             a_offsets,
             b_offsets,
@@ -241,9 +258,9 @@ def compare(
     # _same_rows then checks the two read the same rows.
     either_reads = not (isinstance(a, Forecast) and isinstance(b, Forecast))
     forecasts = [
-        as_forecast(model, offset=own_offset, offsets=own_offsets)
+        _read_forecast(model, offset=own_offset, offsets=own_offsets)
         if isinstance(model, Forecast) and either_reads
-        else as_forecast(
+        else _read_forecast(
             model,
             None if _is_array(model) else X,
             y,
@@ -369,6 +386,7 @@ def _distributional(
     murphy_quantile: Any,
     thresholds: Any,
     sample_weight: Any,
+    exposure: Any,
     offsets: Any,
     a_offsets: Any,
     b_offsets: Any,
@@ -405,6 +423,7 @@ def _distributional(
         murphy_quantile=murphy_quantile,
         thresholds=thresholds,
         sample_weight=sample_weight,
+        exposure=exposure,
         offsets=offsets,
         a_offsets=a_offsets,
         b_offsets=b_offsets,

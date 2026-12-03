@@ -2270,6 +2270,41 @@ def test_top_level_compare_warns_for_each_bounded_candidate():
         assert all((w.filename, w.lineno) == line for w in bounded_warnings)
 
 
+def test_every_mean_check_warns_for_a_bounded_fit():
+    """Each public entry to the mean checks warns once, at the caller's line, when a bounded
+    fit's rows are read with no censoring flags; flags (here all zero) silence it, a complete
+    fit never warns, and ``compare`` still warns once per candidate."""
+    import superglm as sg
+    from superglm.evaluation import Forecast, as_forecast
+
+    body, u = _truncated_body(800, seed=566)
+    X = _intercepts(len(body))
+    bounded = _bounded_model(body, truncation=(None, u))
+    complete = _bounded_model(body)
+    flags = np.zeros(len(body))
+    cases = [
+        (lambda: sg.mean_reliability(bounded, X, body, n_redraws=19), "mean_reliability"),
+        (
+            lambda: sg.mean_reliability(bounded._require_fitted(), X, body, n_redraws=19),
+            "mean_reliability",
+        ),
+        (lambda: Forecast.from_model(bounded, X, body), "Forecast.from_model"),
+        (lambda: as_forecast(bounded, X, body), "as_forecast"),
+        (lambda: sg.mean_reliability(bounded, X, body, censored=flags, n_redraws=19), None),
+        (lambda: sg.mean_reliability(complete, X, body, n_redraws=19), None),
+        (lambda: sg.compare(bounded, complete, X, body), "compare"),
+    ]
+    for call, method in cases:
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            call()
+        bounded_warnings = [w for w in seen if " was fitted with " in str(w.message)]
+        assert len(bounded_warnings) == (0 if method is None else 1)
+        line = (__file__, call.__code__.co_firstlineno)
+        assert all((w.filename, w.lineno) == line for w in bounded_warnings)
+        assert all(f"and {method}" in str(w.message) for w in bounded_warnings)
+
+
 class _HiddenObservationPlan:
     """A bound Gaussian plan that does not expose its observation contract."""
 

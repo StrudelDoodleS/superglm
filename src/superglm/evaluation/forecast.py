@@ -39,6 +39,8 @@ WeightReading = Literal["prior", "frequency"]
 Sampler = Callable[[np.random.Generator], NDArray[np.float64]]
 #: Uniforms that drive a quantile draw stay this far inside (0, 1).
 _UNIFORM_MARGIN = 1.0e-12
+#: Occurrences one quantile call draws at a time, when frequency weights count repeated rows.
+_OCCURRENCE_BLOCK = 1 << 18
 
 
 @dataclass(frozen=True, eq=False)
@@ -161,8 +163,8 @@ class Forecast:
         n = len(predicted)
         response = _vector("y", y, n)
         weights = _weights(sample_weight, n, weight_semantics)
-        exposure_values = _exposure(exposure, n)
         positions = np.flatnonzero(weights > 0.0)
+        exposure_values = _exposure(exposure, n, positions)
         draw = None
         if sampler is not None:
             draw = _input_sampler(sampler, n, positions, exposure_values)
@@ -217,7 +219,9 @@ class Forecast:
             A SuperLSS's or Splice's prediction offsets, as their ``predict`` takes them.
         censored : array-like, optional
             A SuperLSS's censoring flags, as its ``fit`` takes them. A censored row's outcome
-            is not a draw of the model's mean, so any censored row is refused.
+            is not a draw of the model's mean, so any censored row is refused. Without them, a
+            SuperLSS fitted with truncated or censored rows warns that every row is read as
+            complete.
 
         Returns
         -------
@@ -243,35 +247,66 @@ class Forecast:
         >>> f.kind, f.default_score.name
         ('law', 'poisson')
         """
-        from superglm.distributional.api import SuperLSS
-        from superglm.distributional.model import DenseDistributionalModel
-        from superglm.distributional.splice import Splice
-        from superglm.model.api import SuperGLM
+        _warn_unread_bounds(model, "Forecast.from_model", censored, stacklevel=2)
+        return _model_forecast(model, X, y, sample_weight, exposure, offset, offsets, censored)
 
-        if isinstance(model, SuperGLM):
-            if offsets is not None or censored is not None:
-                raise ValueError(
-                    "a SuperGLM takes one prediction offset as offset=; offsets= and censored= "
-                    "are for SuperLSS and Splice models"
-                )
-            return _glm_forecast(model, X, y, sample_weight, exposure, offset)
-        if isinstance(model, SuperLSS | DenseDistributionalModel):
-            if offset is not None:
-                raise ValueError(
-                    "a SuperLSS takes its prediction offsets as offsets={parameter: ...}"
-                )
-            fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
-            return _lss_forecast(fitted, X, y, sample_weight, exposure, offsets, censored)
-        if isinstance(model, Splice):
-            if offset is not None or censored is not None:
-                raise ValueError(
-                    "a Splice takes its prediction offsets as offsets= and no censored="
-                )
-            return _splice_forecast(model, X, y, sample_weight, exposure, offsets)
-        raise TypeError(
-            f"cannot read a forecast from {type(model).__name__}; pass a fitted SuperGLM, "
-            "SuperLSS or Splice, a Forecast, or an array of predicted means"
-        )
+
+def _model_forecast(
+    model: Any,
+    X: Any,
+    y: Any,
+    sample_weight: Any,
+    exposure: Any,
+    offset: Any,
+    offsets: Mapping[str, Any] | None,
+    censored: Any,
+) -> Forecast:
+    """:meth:`Forecast.from_model` without its bounded-fit warning, for callers that warn."""
+    from superglm.distributional.api import SuperLSS
+    from superglm.distributional.model import DenseDistributionalModel
+    from superglm.distributional.splice import Splice
+    from superglm.model.api import SuperGLM
+
+    if isinstance(model, SuperGLM):
+        if offsets is not None or censored is not None:
+            raise ValueError(
+                "a SuperGLM takes one prediction offset as offset=; offsets= and censored= "
+                "are for SuperLSS and Splice models"
+            )
+        return _glm_forecast(model, X, y, sample_weight, exposure, offset)
+    if isinstance(model, SuperLSS | DenseDistributionalModel):
+        if offset is not None:
+            raise ValueError("a SuperLSS takes its prediction offsets as offsets={parameter: ...}")
+        fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
+        return _lss_forecast(fitted, X, y, sample_weight, exposure, offsets, censored)
+    if isinstance(model, Splice):
+        if offset is not None or censored is not None:
+            raise ValueError("a Splice takes its prediction offsets as offsets= and no censored=")
+        return _splice_forecast(model, X, y, sample_weight, exposure, offsets)
+    raise TypeError(
+        f"cannot read a forecast from {type(model).__name__}; pass a fitted SuperGLM, "
+        "SuperLSS or Splice, a Forecast, or an array of predicted means"
+    )
+
+
+def _warn_unread_bounds(model: Any, method: str, censored: Any, *, stacklevel: int) -> None:
+    """Warn when ``model`` is a SuperLSS fitted with truncated or censored rows and no
+    censoring flags are given: a mean check reads every row as a complete draw of the law.
+    ``stacklevel`` counts from the caller's frame, as if the caller warned itself."""
+    from superglm.distributional.api import SuperLSS, warn_bounds_unread
+    from superglm.distributional.model import DenseDistributionalModel
+
+    if censored is not None or not isinstance(model, SuperLSS | DenseDistributionalModel):
+        return
+    warn_bounds_unread(
+        model._require_fitted() if isinstance(model, SuperLSS) else model,
+        method,
+        stacklevel=stacklevel + 1,
+        takes_bounds=False,
+        subject="this model",
+        remedy="pass censored= with the rows' flags to have the censored ones named and give "
+        "them weight zero, and read a truncated sample's result with that in mind",
+    )
 
 
 def as_forecast(
@@ -317,6 +352,35 @@ def as_forecast(
     >>> as_forecast([0.5, 1.5], None, [1.0, 1.0]).source
     'arrays'
     """
+    _warn_unread_bounds(source, "as_forecast", censored, stacklevel=2)
+    return _read_forecast(
+        source,
+        X,
+        y,
+        sample_weight=sample_weight,
+        exposure=exposure,
+        offset=offset,
+        offsets=offsets,
+        censored=censored,
+        sampler=sampler,
+        weight_semantics=weight_semantics,
+    )
+
+
+def _read_forecast(
+    source: Any,
+    X: Any = None,
+    y: Any = None,
+    *,
+    sample_weight: Any = None,
+    exposure: Any = None,
+    offset: Any = None,
+    offsets: Mapping[str, Any] | None = None,
+    censored: Any = None,
+    sampler: Callable[[np.random.Generator], Any] | None = None,
+    weight_semantics: WeightReading = "prior",
+) -> Forecast:
+    """:func:`as_forecast` without its bounded-fit warning, for callers that warn."""
     if isinstance(source, Forecast):
         given = [
             name
@@ -354,16 +418,7 @@ def as_forecast(
         )
     if sampler is not None:
         raise ValueError("a model draws from its own law; sampler= is for stored predictions")
-    return Forecast.from_model(
-        source,
-        X,
-        y,
-        sample_weight=sample_weight,
-        exposure=exposure,
-        offset=offset,
-        offsets=offsets,
-        censored=censored,
-    )
+    return _model_forecast(source, X, y, sample_weight, exposure, offset, offsets, censored)
 
 
 # --------------------------------------------------------------------------- #
@@ -390,15 +445,17 @@ def _weights(sample_weight: Any, n: int, semantics: str) -> NDArray[np.float64]:
     return weights
 
 
-def _exposure(exposure: Any, n: int) -> NDArray[np.float64] | None:
+def _exposure(exposure: Any, n: int, positions: NDArray[np.intp]) -> NDArray[np.float64] | None:
+    """Each input row's exposure; only the retained rows' values are read or checked."""
     if exposure is None:
         return None
     values = _vector("exposure", exposure, n)
-    if not np.all(np.isfinite(values) & (values > 0.0)):
-        bad = int(np.count_nonzero(~(np.isfinite(values) & (values > 0.0))))
+    kept = values[positions]
+    if not np.all(np.isfinite(kept) & (kept > 0.0)):
+        bad = int(np.count_nonzero(~(np.isfinite(kept) & (kept > 0.0))))
         raise ValueError(
-            f"exposure must be positive and finite on every row; {bad} rows are not, and a row "
-            "with no exposure has no rate: leave those rows out"
+            f"exposure must be positive and finite on every row of positive weight; {bad} rows "
+            "are not, and a row with no exposure has no rate: give those rows weight zero"
         )
     return values
 
@@ -602,6 +659,7 @@ def _glm_score(family: Any) -> BregmanScore:
 def _glm_forecast(
     model: Any, X: Any, y: Any, sample_weight: Any, exposure: Any, offset: Any
 ) -> Forecast:
+    from superglm._frame import as_eager_frame
     from superglm._utils import contract_weights
     from superglm._weight_units import likelihood_scale
     from superglm.distributions import NegativeBinomial
@@ -611,15 +669,17 @@ def _glm_forecast(
         raise ValueError("the SuperGLM is not fitted; call fit() or fit_reml() first")
     family = model._distribution
     semantics = model_weight_semantics(model)
-    mean = np.asarray(model.predict(X, offset), dtype=np.float64)
-    n = len(mean)
+    n = len(as_eager_frame(X))
     response = _vector("y", y, n)
     weights = contract_weights(sample_weight, n, family=family, weight_semantics=semantics)
-    exposure_values = _exposure(exposure, n)
-    rate = _log_link_rate(model, X, offset, exposure_values)
     positions = np.flatnonzero(weights > 0.0)
+    exposure_values = _exposure(exposure, n, positions)
+    rows, kept_offset = _retained_glm_rows(X, offset, n, positions)
+    kept = np.asarray(model.predict(rows, kept_offset), dtype=np.float64)
+    mean = np.full(n, np.nan)
+    mean[positions] = kept
+    rate = _log_link_rate(model, rows, kept_offset, _kept(exposure_values, positions))
     precision = weights[positions]
-    kept = mean[positions]
     sampler = note = None
     if (
         isinstance(family, NegativeBinomial)
@@ -654,7 +714,20 @@ def _glm_forecast(
     )
     if rate is None:
         return forecast
-    return dataclasses.replace(forecast, mean=rate[positions])
+    return dataclasses.replace(forecast, mean=rate)
+
+
+def _retained_glm_rows(X: Any, offset: Any, n: int, positions: NDArray[np.intp]) -> tuple[Any, Any]:
+    """The rows of positive weight and their offset, so a row of weight zero is never
+    predicted: its unseen level or missing value cannot stop the check."""
+    if len(positions) == n:
+        return X, offset
+    from superglm._frame import as_eager_frame
+
+    kept_offset = offset
+    if offset is not None and np.ndim(offset) == 1 and len(offset) == n:
+        kept_offset = np.asarray(offset)[positions]
+    return as_eager_frame(X).take_rows(positions), kept_offset
 
 
 def _log_link_rate(
@@ -737,33 +810,83 @@ def _lss_sampler(
             f"{type(family).__name__} has no quantile function{weighted} to draw from; pass "
             "replicates= with outcomes drawn under the law you claim"
         )
-    mass = rows.weights if rows.semantics == "frequency" else np.ones(len(rows.positions))
+    frequency = rows.semantics == "frequency"
+    mass = rows.weights if frequency else np.ones(len(rows.positions))
+    mean_law = _mean_law_quantile(family) if frequency else None
     try:
-        return _occurrence_sampler(quantile, theta, mass), None
+        return _occurrence_sampler(quantile, theta, mass, mean_law), None
     except ValueError as error:
         return None, str(error)
 
 
+def _mean_law_quantile(family: Any) -> Callable[[NDArray, NDArray, NDArray], NDArray] | None:
+    """The quantile of the mean of ``m`` identical unit rows, where it has a closed form.
+
+    For a Gaussian row law the mean of ``m`` independent ``N(mu, sigma^2)`` outcomes is
+    ``N(mu, sigma^2 / m)``: the family's law at prior weight ``m``.
+    """
+    from superglm.distributional.families.gaussian import GaussianLS
+
+    return family.quantile_prior_weighted if isinstance(family, GaussianLS) else None
+
+
 def _occurrence_sampler(
-    quantile: Callable[[NDArray, NDArray], NDArray], theta: NDArray[np.float64], mass: NDArray
+    quantile: Callable[[NDArray, NDArray], NDArray],
+    theta: NDArray[np.float64],
+    mass: NDArray,
+    mean_law: Callable[[NDArray, NDArray, NDArray], NDArray] | None = None,
 ) -> Sampler:
-    """Draws each row's outcome through the quantile function at a uniform; a row of
-    frequency weight ``m`` gets the mean of ``m`` draws, the outcome of ``m`` identical rows."""
+    """Draws each row's outcome through the quantile function at a uniform. A row of
+    frequency weight ``m`` stands for ``m`` identical rows and gets the mean of their draws:
+    from ``mean_law``, the quantile of that mean, in one draw per row where the family gives
+    one, otherwise from ``m`` draws taken in blocks of occurrences. Nothing is expanded until
+    a draw is asked for, and no block holds more than ``_OCCURRENCE_BLOCK`` occurrences."""
     counts = np.rint(mass).astype(np.int64)
     if not np.array_equal(counts, mass):
         raise ValueError(
             "frequency weights that are not whole numbers have no rows to redraw; "
             "pass replicates= with redrawn outcomes"
         )
-    repeated = np.repeat(theta, counts, axis=0) if np.any(counts != 1) else theta
-    starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
+
+    def uniforms(rng: np.random.Generator, size: int) -> NDArray[np.float64]:
+        return rng.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, size)
+
+    if np.all(counts == 1):
+        return lambda rng: np.asarray(quantile(uniforms(rng, len(theta)), theta), np.float64)
+    if mean_law is not None:
+        repeats = counts.astype(np.float64)
+        return lambda rng: np.asarray(
+            mean_law(uniforms(rng, len(theta)), theta, repeats), np.float64
+        )
+    return _blocked_occurrences(quantile, theta, counts, uniforms)
+
+
+def _blocked_occurrences(
+    quantile: Callable[[NDArray, NDArray], NDArray],
+    theta: NDArray[np.float64],
+    counts: NDArray[np.int64],
+    uniforms: Callable[[np.random.Generator, int], NDArray[np.float64]],
+) -> Sampler:
+    """The mean of ``counts[i]`` draws per row, read in blocks of occurrences. Row ``i``'s
+    occurrences are ``starts[i]`` to ``ends[i] - 1``; a block adds each row's part of it to
+    that row's sum, so memory is one block whatever the weights add up to."""
+    ends = np.cumsum(counts)
+    starts = ends - counts
+    total = int(ends[-1])
+    block = _OCCURRENCE_BLOCK
 
     def draw(rng: np.random.Generator) -> NDArray[np.float64]:
-        uniform = rng.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, len(repeated))
-        values = np.asarray(quantile(uniform, repeated), dtype=np.float64)
-        if repeated is theta:
-            return values
-        return np.add.reduceat(values, starts) / counts
+        sums = np.zeros(len(counts))
+        for start in range(0, total, block):
+            stop = min(start + block, total)
+            first = int(np.searchsorted(ends, start, side="right"))
+            last = int(np.searchsorted(ends, stop - 1, side="right"))
+            local = np.maximum(starts[first : last + 1] - start, 0)
+            sizes = np.diff(np.append(local, stop - start))
+            rows = np.repeat(np.arange(first, last + 1), sizes)
+            values = np.asarray(quantile(uniforms(rng, stop - start), theta[rows]), np.float64)
+            sums[first : last + 1] += np.add.reduceat(values, local)
+        return sums / counts
 
     return draw
 
@@ -814,7 +937,7 @@ def _lss_forecast(
     mean[rows.positions] = kept_mean
     response = np.zeros(n, dtype=np.float64)
     response[rows.positions] = rows.response
-    exposure_values = _exposure(exposure, n)
+    exposure_values = _exposure(exposure, n, rows.positions)
     sampler = note = None
     if np.all(np.isfinite(kept_mean)):
         draw, note = _lss_sampler(family, theta, rows)
@@ -875,7 +998,7 @@ def _splice_forecast(
         )
     mean = np.full(n, np.nan)
     mean[positions] = splice.predict(kept_frame, offsets=kept_offsets)
-    exposure_values = _exposure(exposure, n)
+    exposure_values = _exposure(exposure, n, positions)
     threshold = float(splice.threshold)
 
     def quantile(uniform: NDArray, rows: NDArray) -> NDArray:

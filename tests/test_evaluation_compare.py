@@ -8,6 +8,7 @@ master before the change.
 from __future__ import annotations
 
 import json
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -676,3 +677,161 @@ def test_an_outcome_beside_one_prediction_keeps_its_difference(power: float) -> 
     quoted = {2.0: -30.03447, 1.9: -6.59259}
     if power in quoted:
         assert there == pytest.approx(quoted[power], rel=1e-6, abs=0)
+
+
+def _pad(value, extra):
+    """``value`` (an array, or a mapping of arrays) followed by three rows of ``extra``."""
+    if isinstance(value, dict):
+        return {key: np.append(column, extra) for key, column in value.items()}
+    return np.append(value, extra)
+
+
+def _unread_rows_change_nothing(a, b, X, y, **row_args) -> None:
+    """``compare`` and ``mean_reliability`` read the book with three rows of weight zero after
+    it (an unseen level and no outcome; a missing offset; a missing exposure) as they read the
+    book alone."""
+    n = len(y)
+    padded = {
+        name: _pad(value, [1.0, 1.0, np.nan] if name == "exposure" else [0.0, np.nan, 0.0])
+        for name, value in row_args.items()
+    }
+    full_a, full_b = (m if hasattr(m, "predict") else _pad(m, [np.nan] * 3) for m in (a, b))
+    bad = {"g": ["unseen", "a", "b"], "log_e": [0.0, np.nan, 0.0]}
+    full_X = None if X is None else pd.concat([X, pd.DataFrame(bad)[list(X.columns)]])
+    weight = np.append(np.ones(n), np.zeros(3))
+    full_y = _pad(y, [np.nan, 1.0, 1.0])
+    read = sg.compare(full_a, full_b, full_X, full_y, sample_weight=weight, **padded)
+    alone = sg.compare(a, b, X, y, sample_weight=np.ones(n), **row_args)
+    assert read.overall == alone.overall
+    chart = sg.mean_reliability(
+        full_a, full_X, full_y, sample_weight=weight, n_redraws=19, **padded
+    )
+    reference = sg.mean_reliability(a, X, y, sample_weight=np.ones(n), n_redraws=19, **row_args)
+    assert json.dumps(chart.to_json()) == json.dumps(reference.to_json())
+
+
+def test_every_adapter_leaves_a_zero_weight_row_unread() -> None:
+    """A SuperGLM (the reviewer's unseen level), a SuperLSS, a Splice and stored predictions,
+    each given rows of weight zero that carry an unseen level, a missing outcome, a missing
+    offset or a missing exposure, read the other rows only."""
+    from superglm import GeneralizedParetoLSS, Splice
+
+    rng = np.random.default_rng(44)
+    n = 600
+    e = rng.uniform(0.5, 1.5, n)
+    X = pd.DataFrame({"g": rng.choice(["a", "b"], n), "log_e": np.log(e)})
+    risk = np.where(X["g"] == "a", 0.4, 0.8)
+    counts = rng.poisson(risk * e).astype(float)
+    offset = np.log(e)
+    glm = SuperGLM(family="poisson", features={"g": Categorical()}).fit(X, counts, offset=offset)
+    flat = SuperGLM(family="poisson", features={}).fit(X, counts, offset=offset)
+    _unread_rows_change_nothing(glm, flat, X, counts, offset=offset, exposure=e)
+
+    amounts = rng.gamma(2.0, 50.0 * risk * e)
+    family = GammaLS()
+    lss, lss_flat = (
+        SuperLSS(family, family.mean(*terms, offset="log_e"), family.scale()).fit(X, amounts)
+        for terms in ((cat("g"),), ())
+    )
+    _unread_rows_change_nothing(lss, lss_flat, X, amounts, exposure=e)
+
+    body, tail = GammaLS(), GeneralizedParetoLSS()
+    claims = np.where(rng.random(n) < 0.2, 150.0 + rng.pareto(3.0, n) * 40.0, amounts / e)
+    splices = []
+    for exceedance in ({"g": Categorical()}, {}):
+        splice = Splice.from_models(
+            body=SuperLSS(body, body.mean(), body.scale(), weight_semantics="frequency"),
+            tail=SuperLSS(tail, tail.scale(), tail.shape(), weight_semantics="frequency"),
+            exceedance=SuperGLM(
+                family="binomial", features=exceedance, weight_semantics="frequency"
+            ),
+            threshold=150.0,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            splice.fit(X, claims)
+        splices.append(splice)
+    _unread_rows_change_nothing(*splices, X, claims, exposure=e)
+
+    _unread_rows_change_nothing(risk * e, np.full(n, counts.mean()), None, counts, exposure=e)
+
+
+@pytest.fixture(scope="module")
+def two_exposed_lss():
+    """Two negative binomial laws of claim counts fitted with log-exposure offsets."""
+    from superglm import NegativeBinomialLS
+
+    rng = np.random.default_rng(45)
+    n = 600
+    e = rng.uniform(0.2, 2.0, n)
+    X = pd.DataFrame({"x": rng.normal(size=n), "g": rng.choice(list("pq"), n), "log_e": np.log(e)})
+    mean = e * np.exp(0.3 * X["x"].to_numpy())
+    y = rng.negative_binomial(5.0, 5.0 / (5.0 + mean)).astype(float)
+    family = NegativeBinomialLS()
+    fits = [
+        SuperLSS(
+            family,
+            family.mean(*terms, offset="log_e"),
+            family.theta(),
+            weight_semantics="frequency",
+        ).fit(X, y)
+        for terms in (("x",), ())
+    ]
+    return *fits, X, y, e
+
+
+def test_exposure_reaches_the_mean_murphy_on_every_route(two_exposed_lss) -> None:
+    """The reviewer's case: with ``exposure=``, the log and CRPS routes' mean Murphy diagram
+    is the mean-score route's, per unit of exposure, and differs from the one without it."""
+    a, b, X, y, e = two_exposed_lss
+    grid = [0.8, 1.0, 1.2]
+    common = dict(murphy="mean", thresholds=grid)
+    reference = sg.compare(a, b, X, y, which="poisson", exposure=e, **common).murphy
+    assert reference.unit == "per unit of exposure"
+    for which in ("log", "crps"):
+        routed = sg.compare(a, b, X, y, which=which, exposure=e, **common).murphy
+        for field in ("difference", "difference_se", "a", "b"):
+            np.testing.assert_allclose(
+                getattr(routed, field), getattr(reference, field), rtol=1e-12, atol=0
+            )
+        assert routed.sup_t == pytest.approx(reference.sup_t, rel=1e-12, abs=0)
+        assert routed.unit == reference.unit
+        method = a.compare(b, X, y, which=which, exposure=e, **common).murphy
+        np.testing.assert_allclose(method.difference, reference.difference, rtol=1e-12, atol=0)
+        without = sg.compare(a, b, X, y, which=which, **common).murphy
+        assert not np.allclose(without.difference, reference.difference)
+
+
+def test_every_comparison_route_reads_or_refuses_each_argument(two_exposed_lss) -> None:
+    """On the mean-score, log and CRPS routes, each documented row argument either changes
+    the comparison or is refused with a sentence: none is dropped silently. A SuperGLM's
+    offset is refused on every route, and offsets that repeat a declared column are too."""
+    a, b, X, y, e = two_exposed_lss
+    n = len(y)
+    arguments = {
+        "exposure": e,
+        "clusters": np.arange(n) // 3,
+        "by": "g",
+        "alpha": 0.01,
+        "seed": 7,
+        "sample_weight": np.where(np.arange(n) % 2 == 0, 1.0, 2.0),
+        "offsets": {"mean": np.zeros(n)},
+        "a_offsets": {"mean": np.zeros(n)},
+        "offset": np.zeros(n),
+        "a_offset": np.zeros(n),
+        "b_offset": np.zeros(n),
+    }
+    for which in ("poisson", "log", "crps"):
+        common = dict(which=which, murphy="mean")
+        plain = json.dumps(sg.compare(a, b, X, y, **common).to_json())
+        for name, value in arguments.items():
+            try:
+                read = sg.compare(a, b, X, y, **common, **{name: value})
+            except ValueError:
+                continue
+            assert json.dumps(read.to_json()) != plain, (which, name)
+        for name in ("offset", "a_offset", "b_offset"):
+            with pytest.raises(ValueError, match="offsets="):
+                sg.compare(a, b, X, y, **common, **{name: arguments[name]})
+        with pytest.raises(ValueError, match="no diagram was asked for"):
+            sg.compare(a, b, X, y, which=which, thresholds=[1.0])

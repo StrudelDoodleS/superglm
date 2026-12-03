@@ -269,6 +269,7 @@ def compare_models(
     murphy: Literal["mean"] | None = None,
     alpha: float = 0.05,
     seed: int = 42,
+    exposure: NDArray | None = None,
 ) -> Comparison:
     """Compare two fits on the same rows by their per-row score differences.
 
@@ -285,9 +286,17 @@ def compare_models(
     key over repeated years) makes every standard error cluster-robust, read on
     ``G - 1`` degrees of freedom, the Murphy diagram's included. ``alpha`` and ``seed``
     set the mean diagram's sup-t band: one minus its level, and its Gaussian draws.
+    ``exposure`` reads the mean diagram per unit of each row's exposure, as
+    :func:`superglm.compare` reads a count model fitted with ``offset=log(e)``.
     """
     if which not in ("log", "crps"):
         raise ValueError(f"unknown score {which!r}; compare_models scores 'log' or 'crps'")
+    if exposure is not None and murphy != "mean":
+        raise ValueError(
+            "exposure= reads predicted means per unit of exposure, which only the mean Murphy "
+            "diagram does; the log score, CRPS and quantile diagram read each row's whole "
+            "outcome, so pass exposure= with murphy='mean' or leave it out"
+        )
     if murphy is not None and murphy != "mean":
         raise ValueError(f"unknown Murphy diagram {murphy!r}; murphy= takes 'mean'")
     if murphy is not None and murphy_quantile is not None:
@@ -400,6 +409,7 @@ def compare_models(
             aggregation_mass,
             cluster_labels,
             thresholds,
+            exposure,
             alpha=float(alpha),
             seed=int(seed),
         )
@@ -477,13 +487,16 @@ def _mean_murphy(
     aggregation_mass: NDArray[np.float64],
     cluster_labels: NDArray | None,
     thresholds: NDArray | None,
+    exposure: NDArray | None,
     *,
     alpha: float,
     seed: int,
 ) -> MurphyPayload:
     """The mean Murphy diagram of two distributional fits' predicted means, per unit of
-    sample weight: a prior weight is the exposure, a frequency weight a count of rows."""
+    sample weight: a prior weight is the exposure, a frequency weight a count of rows. With
+    ``exposure``, means and outcomes are read per unit of it and it joins the weight."""
     from superglm.distributional.family import DefaultPredictionFamily
+    from superglm.evaluation.forecast import _exposure, _unit
     from superglm.evaluation.murphy import (
         _COUNT_MURPHY_POINTS,
         _DEFAULT_MURPHY_POINTS,
@@ -511,16 +524,24 @@ def _mean_murphy(
         means.append(mean)
     weight = np.asarray(rows[0].resolved.values, dtype=np.float64)
     counts = rows[0].response
+    response = counts
+    positions = rows[0].positions
+    exposed = _exposure(exposure, rows[0].n_observations, positions)
+    if exposed is not None:
+        scale = exposed[positions]
+        means = [mean / scale for mean in means]
+        response = counts / scale
+        weight = weight * scale
     grid = thresholds
     if grid is None:
         count_data = np.all(counts == np.round(counts)) and np.all(counts >= 0.0)
         points = _COUNT_MURPHY_POINTS if count_data else _DEFAULT_MURPHY_POINTS
         grid = default_mean_grid(means[0], means[1], weight, points)
-    unit = "per row" if rows[0].resolved.provenance.all_unit else "per unit of sample weight"
+    unit = _unit(not rows[0].resolved.provenance.all_unit, exposed is not None)
     return mean_murphy_diagram(
         means[0],
         means[1],
-        rows[0].response,
+        response,
         PairedUnits(weight, aggregation_mass, cluster_labels),
         thresholds=np.asarray(grid, dtype=np.float64),
         unit=unit,

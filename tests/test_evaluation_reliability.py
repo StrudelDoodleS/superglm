@@ -18,7 +18,9 @@ import superglm as sg
 from superglm import (
     Categorical,
     GammaLS,
+    GaussianLS,
     GeneralizedParetoLSS,
+    LogNormalLS,
     Splice,
     SuperGLM,
     SuperLSS,
@@ -709,3 +711,80 @@ def test_a_tweedie_rate_past_the_generator_draws_its_normal_limit() -> None:
     assert abs(np.mean(z)) <= 4.0 / np.sqrt(400) and abs(np.std(z) - 1.0) <= 4.0 / np.sqrt(800)
     chart = sg.mean_reliability(model, X, y, sample_weight=w, n_redraws=19)
     assert chart.band_source == "model_law" and np.all(chart.upper > chart.lower)
+
+
+# --------------------------------------------------------------------------- #
+# Frequency weights stand for rows; they are never expanded into them
+# --------------------------------------------------------------------------- #
+
+
+def _intercept_lss(family, y: np.ndarray) -> SuperLSS:
+    model = SuperLSS(family, family.location(), family.scale(), weight_semantics="frequency")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return model.fit(pd.DataFrame({"x": np.zeros(len(y))}), y)
+
+
+def test_frequency_weights_of_a_hundred_million_million_build_and_compare_unexpanded() -> None:
+    """Ten rows that each stand for 1e14 identical rows. Building their forecast, comparing
+    them and charting them with supplied replicates draw nothing, so nothing is expanded;
+    every number equals the unit-weight one (the weights are equal), and ``n`` counts the
+    rows they stand for. The log-normal law has no closed form for the mean of its draws."""
+    rng = np.random.default_rng(41)
+    y = np.exp(rng.normal(1.0, 0.5, 10))
+    X = pd.DataFrame({"x": np.zeros(10)})
+    a = _intercept_lss(LogNormalLS(parametrisation="location"), y)
+    b = _intercept_lss(LogNormalLS(parametrisation="location"), 1.3 * y)
+    heavy = np.full(10, 1e14)
+    forecast = Forecast.from_model(a, X, y, sample_weight=heavy)
+    assert forecast.n_rows == 10**15 and forecast.sampler is not None
+    weighted = sg.compare(a, b, X, y, sample_weight=heavy)
+    unit = sg.compare(a, b, X, y)
+    assert weighted.overall["mean_diff"] == pytest.approx(unit.overall["mean_diff"], rel=1e-12)
+    assert weighted.overall["n"] == 10**15
+    replicates = np.exp(rng.normal(1.0, 0.5, (19, 10)))
+    chart = sg.mean_reliability(a, X, y, sample_weight=heavy, replicates=replicates)
+    reference = sg.mean_reliability(a, X, y, replicates=replicates)
+    assert chart.mcb == pytest.approx(reference.mcb, rel=1e-12, abs=1e-15)
+    np.testing.assert_allclose(chart.upper, reference.upper, rtol=16 * 2.0**-53, atol=0)
+
+
+def test_a_gaussian_row_of_many_occurrences_draws_the_law_of_their_mean() -> None:
+    """A GaussianLS row of frequency weight ``m`` redraws the mean of ``m`` normal outcomes,
+    ``N(mu, sigma^2 / m)``, in one draw: at ``m = 1e14`` the standardised redraws are standard
+    normal (400 redraws of 10 rows), and the chart draws its band."""
+    rng = np.random.default_rng(42)
+    y = rng.normal(5.0, 2.0, 10)
+    X = pd.DataFrame({"x": np.zeros(10)})
+    model = _intercept_lss(GaussianLS(), y)
+    m = 1e14
+    forecast = Forecast.from_model(model, X, y, sample_weight=np.full(10, m))
+    sigma = float(np.asarray(model.predict_parameters(X))[0, 1])
+    draws = np.stack([forecast.sampler(np.random.default_rng(k)) for k in range(400)])
+    z = (draws - forecast.mean) * np.sqrt(m) / sigma
+    assert abs(np.mean(z)) <= 4.0 / np.sqrt(4000) and abs(np.std(z) - 1.0) <= 4.0 / np.sqrt(8000)
+    chart = sg.mean_reliability(model, X, y, sample_weight=np.full(10, m), n_redraws=19)
+    assert chart.band_source == "model_law"
+
+
+def test_frequency_weighted_redraws_read_the_same_across_occurrence_blocks(monkeypatch) -> None:
+    """Rows of frequency weights 1 to 9 (61 occurrences), redrawn in blocks of 7 occurrences,
+    so rows straddle block edges: each row's redraw is the mean of its own occurrences'
+    quantiles at the same uniforms, formed here from one stream, to a few ``u``."""
+    import superglm.evaluation.forecast as forecast_module
+
+    rng = np.random.default_rng(43)
+    y = np.exp(rng.normal(1.0, 0.5, 12))
+    X = pd.DataFrame({"x": np.zeros(12)})
+    family = LogNormalLS(parametrisation="location")
+    model = _intercept_lss(family, y)
+    counts = np.array([1, 9, 2, 7, 1, 3, 8, 5, 4, 6, 9, 6])
+    theta = np.asarray(model.predict_parameters(X), dtype=np.float64)
+    stream = np.random.default_rng(7).uniform(1e-12, 1.0 - 1e-12, int(counts.sum()))
+    occurrences = family.quantile(stream, np.repeat(theta, counts, axis=0))
+    reference = np.add.reduceat(occurrences, np.cumsum(counts) - counts) / counts
+    for block in (forecast_module._OCCURRENCE_BLOCK, 7, 1):
+        monkeypatch.setattr(forecast_module, "_OCCURRENCE_BLOCK", block)
+        sampler = Forecast.from_model(model, X, y, sample_weight=counts).sampler
+        drawn = sampler(np.random.default_rng(7))
+        np.testing.assert_allclose(drawn, reference, rtol=16 * 2.0**-53, atol=0)
