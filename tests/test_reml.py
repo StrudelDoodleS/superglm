@@ -3168,11 +3168,14 @@ class TestExactPresolve:
     def test_the_path_below_a_cap_does_not_depend_on_the_cap(self, cap):
         """A cap stops the search; it never changes an iteration before it.
         Capped at 2 or 10, this binomial fit runs the same pre-solve and the
-        same exact iterates as at 100, so its histories are a prefix of the
-        uncapped fit's, the same arithmetic to the last bit.  Mutation check:
-        on master the pre-solve took the cap as its budget (10 updates at
-        cap 10 against 12 uncapped) and did not run below a cap of 10, and
-        both caps fail."""
+        same exact iterates as at 100, so the loop's own history entries, one
+        per iteration, are a prefix of the uncapped fit's, the same arithmetic
+        to the last bit. A fit stopped at the cap appends its last accepted
+        trial after them, which need not equal the next iteration's candidate
+        to the last bit (4e-11 on a German credit fit), so it is not compared.
+        Mutation check: on master the pre-solve took the cap as its budget (10
+        updates at cap 10 against 12 uncapped) and did not run below a cap of
+        10, and both caps fail."""
         rng = np.random.default_rng(1)
         n = 400
         X = pd.DataFrame({f"x{j}": rng.uniform(0, 1, n) for j in range(10)})
@@ -3192,9 +3195,9 @@ class TestExactPresolve:
         capped, uncapped = fit(cap), fit(100)
         assert uncapped["n_presolve_iter"] > 10  # the pre-solve outlasts the smaller cap
         assert capped["n_presolve_iter"] == uncapped["n_presolve_iter"]
-        steps = len(capped["objective_history"])
-        assert capped["objective_history"] == uncapped["objective_history"][:steps]
-        assert capped["lambda_history"] == uncapped["lambda_history"][: steps + 1]
+        steps = capped["n_reml_iter"]
+        assert capped["objective_history"][:steps] == uncapped["objective_history"][:steps]
+        assert capped["lambda_history"][: steps + 1] == uncapped["lambda_history"][: steps + 1]
 
     def test_the_presolve_does_not_inherit_a_loose_caller_tolerance(self, ten_penalty_poisson_fit):
         """Its freeze and stop bars scale with the tolerance: under the caller's
