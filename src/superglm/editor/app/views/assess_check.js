@@ -220,7 +220,8 @@ export function checkFace(report, payload, status) {
   if (payload === null) {
     return { value: MISSING, note: status === "error" ? "Check unavailable." : "Loading check...", flagged: false };
   }
-  if (report === "check_compare" && payload.available && !payload.compares_edit) return { ...NO_EDIT_FACE, flagged: false };
+  // With no edit there is nothing to compare, whatever else the answer says.
+  if (report === "check_compare" && !payload.compares_edit) return { ...NO_EDIT_FACE, flagged: false };
   const body = answered(payload);
   if (body === null) {
     const reason = payload.available ? payload.models.edited.reason : payload.reason;

@@ -128,6 +128,16 @@ export function renderMeanControls(node, model) {
 }
 
 /**
+ * Put the graph's own threshold back in the header's box: its markup's value, which the one
+ * writer rewrites whenever the graph's threshold changes.
+ * @param {HTMLElement} node
+ */
+export function restoreMeanControls(node) {
+  const box = node.querySelector("input[data-threshold]");
+  if (box instanceof HTMLInputElement) box.value = box.defaultValue;
+}
+
+/**
  * Wire the header controls once: a threshold typed is asked for on Enter or when the box is left,
  * a Mode button on its click, a level and a split on their change. Escape in the box puts back
  * the graph's own threshold.

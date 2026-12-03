@@ -122,7 +122,7 @@ import { hasParameters, parameterGroups } from "./views/feature_groups.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
 import { guideDirection, guideParameter } from "./views/guide_content.js";
 import {
-  bindMeanControls, checkNotesMarkup, meanControls, renderCheckNotes, renderMeanControls
+  bindMeanControls, checkNotesMarkup, meanControls, renderCheckNotes, renderMeanControls, restoreMeanControls
 } from "./views/mean_view.js";
 import { syncCompareView, withCompareView } from "./state/compare_view.js";
 import { bindReadingGuide } from "./views/reading_guide.js";
@@ -2964,6 +2964,7 @@ bindMeanControls(checkMeanControls, (event) => {
   const inputs = event.type === "threshold" ? (threshold === null ? null : [threshold]) : (event.column ? [event.column] : []);
   // Text that is no number, or a control moved where the graphs cannot change, is set back.
   if (!graph || inputs === null || !canChangeGraphs) {
+    restoreMeanControls(checkMeanControls);
     renderCheckPanel();
     return;
   }

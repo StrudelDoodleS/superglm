@@ -167,10 +167,15 @@ export function graphPickerMarkup(model) {
 // The markup each choice was last drawn with, so a redraw of the same choice writes nothing.
 /** @type {WeakMap<Element, string>} */
 const DRAWN = new WeakMap();
+// The choices being written: the browser blurs a focused box it removes, and the change that
+// blur fires is the redraw's, not the analyst's.
+/** @type {WeakSet<Element>} */
+const WRITING = new WeakSet();
 
 /**
  * The one writer of the choice's node: hidden while closed, and else its markup, written only
- * when it changes. The control that had focus inside it keeps it across a redraw.
+ * when it changes. The control that had focus inside it keeps it across a redraw, and the
+ * threshold box keeps the text typed in it, and its caret, while its slot is unchanged.
  * @param {HTMLElement} root @param {PickerModel} model
  */
 export function renderGraphPicker(root, model) {
@@ -179,9 +184,21 @@ export function renderGraphPicker(root, model) {
   if (DRAWN.get(root) === markup) return;
   const active = root.ownerDocument.activeElement;
   const focused = active instanceof HTMLElement && root.contains(active) ? focusKey(active) : null;
-  root.innerHTML = markup;
+  const box = root.querySelector("[data-threshold]");
+  const typing = box instanceof HTMLInputElement && box.value !== box.defaultValue
+    ? { slot: box.defaultValue, value: box.value, start: box.selectionStart, end: box.selectionEnd } : null;
+  WRITING.add(root);
+  try {
+    root.innerHTML = markup;
+  } finally {
+    WRITING.delete(root);
+  }
   DRAWN.set(root, markup);
   if (focused) findByKey(root, focused)?.focus();
+  const next = root.querySelector("[data-threshold]");
+  if (!typing || !(next instanceof HTMLInputElement) || next.defaultValue !== typing.slot) return;
+  next.value = typing.value;
+  if (focused === "threshold") next.setSelectionRange(typing.start, typing.end);
 }
 
 /** @param {HTMLElement} node a control's key across a redraw */
@@ -221,8 +238,10 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
   /** @param {MouseEvent} event */
   function onClick(event) {
     const target = event.target instanceof Element ? event.target.closest("button") : null;
-    if (!(target instanceof HTMLElement) || !root.contains(target) || target.getAttribute("aria-disabled") === "true") return;
+    if (!(target instanceof HTMLElement) || !root.contains(target)) return;
     const { pickKind, input, slot, picker } = target.dataset;
+    // Add is drawn disabled until the threshold typed is in its slot; its click reads the box first.
+    if (target.getAttribute("aria-disabled") === "true" && !(picker === "add" && pending() !== null)) return;
     if (picker === "add") typed();
     if (pickKind) {
       const kind = /** @type {GraphKind} */ (pickKind);
@@ -236,10 +255,29 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
     }
   }
 
+  // The threshold box's text where it differs from what its slot holds, else null.
+  function pending() {
+    const box = root.querySelector("[data-threshold]");
+    return box instanceof HTMLInputElement && box.value !== box.defaultValue ? box.value : null;
+  }
+
   // The threshold box's text, put in its slot where it differs from what the slot holds.
   function typed() {
-    const box = root.querySelector("[data-threshold]");
-    if (box instanceof HTMLInputElement && box.value !== box.defaultValue) onEvent({ type: "set", slot: 0, input: box.value });
+    const text = pending();
+    if (text !== null) onEvent({ type: "set", slot: 0, input: text });
+  }
+
+  // The box left by the analyst puts its text in the slot; one a redraw removes keeps it.
+  function onChange() {
+    if (!WRITING.has(root)) typed();
+  }
+
+  // A press on Add keeps focus in the threshold box: leaving the box would put its text in the
+  // slot and redraw the choice under the pointer, and the click would land on no button.
+  /** @param {MouseEvent} event */
+  function onMouseDown(event) {
+    const add = event.target instanceof Element ? event.target.closest('[data-picker="add"]') : null;
+    if (add && root.contains(add) && pending() !== null) event.preventDefault();
   }
 
   /** @param {KeyboardEvent} event */
@@ -271,13 +309,15 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
   }
 
   root.addEventListener("click", onClick);
+  root.addEventListener("mousedown", onMouseDown);
   root.addEventListener("keydown", onKeyDown);
-  root.addEventListener("change", typed);
+  root.addEventListener("change", onChange);
   return Object.freeze({
     destroy() {
       root.removeEventListener("click", onClick);
+      root.removeEventListener("mousedown", onMouseDown);
       root.removeEventListener("keydown", onKeyDown);
-      root.removeEventListener("change", typed);
+      root.removeEventListener("change", onChange);
     },
   });
 }
