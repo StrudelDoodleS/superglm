@@ -410,6 +410,34 @@ def test_exceedance_probability_at_extreme_parameters():
     assert np.all((spread >= 0.0) & (spread <= 1.0))
 
 
+def _least_count(threshold: float, weight: float) -> int:
+    """The least count whose recorded rate ``k / w``, rounded as an outcome's rate is, reaches
+    ``threshold``, by search."""
+    k = max(0, int(threshold * weight) - 3)
+    while k / weight < threshold:
+        k += 1
+    return k
+
+
+def test_a_count_threshold_reads_the_least_count_whose_recorded_rate_reaches_it():
+    """Under prior weight ``w`` the event "at least t" is ``N >= k``, ``k`` the least count whose
+    recorded rate ``k / w`` reaches ``t``. Walked over a threshold at the recorded rate of every
+    count from 1 to 60 at seven weights, where the rounded ``t w`` falls on either side of
+    ``k``, and the reviews' two cases, against SciPy's NB2 survival function at that ``k``.
+    Mutation check: dropping the upward step fails Sol's and Codex's cases; dropping the
+    downward step fails the grid."""
+    nb = NegativeBinomialLS()
+    cases = [(6.25, 2.72), (30.0, 1.1)]
+    for w in (1.1, 2.72, 0.3, 3.7, 1.0 / 3.0, 0.7, 12.9):
+        cases += [(k / w, w) for k in range(1, 61)]
+    for t, w in cases:
+        mean, size = 0.8 * t, 4.0
+        got = exceedance_probability(nb, np.array([[mean, size]]), t, np.array([w]))[0]
+        k = _least_count(t, w)
+        want = stats.nbinom.sf(k - 1, w * size, size / (size + mean))
+        assert got == pytest.approx(want, rel=1e-9, abs=0), (t, w, k)
+
+
 def test_an_event_no_row_reaches_or_every_row_reaches_is_a_sentence(calm):
     huge = exceedance_body(calm.lss, None, calm.validation, 1e9)["reason"]
     assert huge == (

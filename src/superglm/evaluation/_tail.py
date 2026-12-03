@@ -29,7 +29,9 @@ def exceedance_probability(
     The window ``log P(lower < Y <= inf)`` is read where the law's upper tail is formed
     directly, never as one minus a distribution function, which rounds to zero far in the tail.
     A count law reads ``N / w >= t`` as ``N > k - 1/2`` with ``k`` the least count whose
-    recorded rate ``k / w`` is at least ``t``; a Tweedie law has its one atom at zero, so every
+    recorded rate ``k / w`` is at least ``t``, read as a recorded outcome's rate is, in float64:
+    the rounded ``ceil(t w)`` is moved down while ``(k - 1) / w`` reaches ``t`` and up while
+    ``k / w`` falls short of it; a Tweedie law has its one atom at zero, so every
     value is at least a threshold at or below it; any other law is continuous, so ``P(Y >= t)``
     is ``P(Y > t)``. ``prior_law`` is each row's non-unit prior weight, or ``None``.
     """
@@ -42,6 +44,7 @@ def exceedance_probability(
         w = np.ones(n) if prior_law is None else np.asarray(prior_law, dtype=np.float64)
         least = np.ceil(t * w)
         least = np.where((least - 1.0) / w >= t, least - 1.0, least)
+        least = np.where(least / w < t, least + 1.0, least)
         lower = (np.maximum(least, 0.0) - 0.5) / w
     elif isinstance(family, TweedieLSS) and t <= 0.0:
         return np.ones(n)
