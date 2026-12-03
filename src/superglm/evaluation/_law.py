@@ -153,6 +153,50 @@ def same_rows(a: RowLaw, b: RowLaw) -> None:
         )
 
 
+def law_offsets(
+    models: list[Any],
+    offset: Any,
+    a_offset: Any,
+    b_offset: Any,
+    offsets: Mapping[str, Any] | None,
+    a_offsets: Mapping[str, Any] | None,
+    b_offsets: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Each model's offset keywords for :func:`row_law`; an offset no model reads is refused.
+
+    ``offset`` (shared or per model) offsets a SuperGLM, ``offsets`` a SuperLSS or Splice.
+    """
+    from superglm.model.api import SuperGLM
+
+    if offset is not None and (a_offset is not None or b_offset is not None):
+        raise ValueError("cannot mix a shared offset with a_offset or b_offset")
+    if offsets is not None and (a_offsets is not None or b_offsets is not None):
+        raise ValueError("cannot mix shared offsets with a_offsets or b_offsets")
+    glm = [isinstance(model, SuperGLM) for model in models] + [None]
+    read = (
+        ("offset", offset, True in glm),
+        ("a_offset", a_offset, glm[0] is True),
+        ("b_offset", b_offset, glm[1] is True),
+        ("offsets", offsets, False in glm),
+        ("a_offsets", a_offsets, glm[0] is False),
+        ("b_offsets", b_offsets, glm[1] is False),
+    )
+    unread = [name for name, value, reads in read if value is not None and not reads]
+    if unread:
+        raise ValueError(
+            f"{', '.join(unread)} would offset no model here: offset=, a_offset= and "
+            "b_offset= are a SuperGLM's prediction offset, and offsets=, a_offsets= and "
+            "b_offsets= a SuperLSS's or Splice's; pass each model's offsets under its kind"
+        )
+    pairs = ((a_offset, a_offsets), (b_offset, b_offsets))
+    return [
+        {"offset": own if offset is None else offset}
+        if is_glm
+        else {"offsets": own_many if offsets is None else offsets}
+        for is_glm, (own, own_many) in zip(glm[: len(models)], pairs[: len(models)], strict=True)
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # SuperLSS
 # --------------------------------------------------------------------------- #
@@ -170,7 +214,6 @@ def _lss_law(
     from superglm.distributional.checks.scores import (
         _retained_crps,
         _retained_log_score,
-        _row_law,
         _scoring_rows,
     )
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
@@ -184,18 +227,11 @@ def _lss_law(
     theta = np.asarray(
         fitted._predict_parameters_resolved(rows.frame, rows.offsets), dtype=np.float64
     )
-    _row_law(fitted, rows)
     prior = rows.prior_law
     flags = np.zeros(len(rows.positions), dtype=bool)
     if rows.bounds is not None:
         flags[np.asarray(rows.bounds.censored_rows(), dtype=np.intp)] = True
-
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        level = np.full(len(at), float(z))
-        if prior is None:
-            return np.asarray(family.cdf(level, theta[at]), dtype=np.float64)
-        return np.asarray(family.cdf_prior_weighted(level, theta[at], prior[at]), dtype=np.float64)
-
+    cdf = _lss_cdf(family, theta, prior)
     support = getattr(family, "response_support", None)
     lower = getattr(support, "lower", None)
     return RowLaw(
@@ -213,6 +249,41 @@ def _lss_law(
         _log_score=lambda: _retained_log_score(fitted, rows) / rows.aggregation_mass,
         _crps=lambda: _retained_crps(fitted, rows, method="auto", n_nodes=n_nodes, theta=theta),
     )
+
+
+def _lss_cdf(family: Any, theta: NDArray, prior: NDArray | None) -> RowCdf:
+    """Each row's ``P(Y <= z)``; a family that gives none is refused only when it is read.
+
+    The log score and the CRPS need no distribution function, so a family without one is
+    still compared on them; only the Brier curves of :func:`crps_by_threshold` read it.
+    """
+    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+    from superglm.distributional.family import (
+        DistributionFunctionFamily,
+        PriorWeightedDistributionFunctionFamily,
+    )
+
+    if isinstance(family, NegativeBinomialLS) and prior is None:
+        return _negative_binomial_cdf(theta[:, 0], theta[:, 1], np.ones(len(theta)))
+    if isinstance(family, DistributionFunctionFamily) and prior is None:
+        return lambda z, at: np.asarray(
+            family.cdf(np.full(len(at), float(z)), theta[at]), dtype=np.float64
+        )
+    if isinstance(family, PriorWeightedDistributionFunctionFamily) and prior is not None:
+        return lambda z, at: np.asarray(
+            family.cdf_prior_weighted(np.full(len(at), float(z)), theta[at], prior[at]),
+            dtype=np.float64,
+        )
+
+    def refused(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        weighted = "" if prior is None else " under prior weights other than 1"
+        raise ValueError(
+            f"{type(family).__name__}{weighted} gives no distribution function here, and the "
+            "Brier score of each threshold reads one; compare the models' CRPS with "
+            "superglm.compare(..., which='crps') instead"
+        )
+
+    return refused
 
 
 # --------------------------------------------------------------------------- #
@@ -272,22 +343,26 @@ def _splice_law(
 
 
 def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> RowLaw:
+    from superglm._frame import as_eager_frame
     from superglm._utils import contract_weights
     from superglm._weight_units import likelihood_scale
+    from superglm.distributions import _zero_dispersion_floor
+    from superglm.evaluation.forecast import _retained_glm_rows
     from superglm.solvers.dispersion import model_weight_semantics
 
     if getattr(model, "result", None) is None:
         raise ValueError("the SuperGLM is not fitted; call fit() or fit_reml() first")
     family = model._distribution
     semantics = model_weight_semantics(model)
-    mean = np.asarray(model.predict(X, offset), dtype=np.float64)
-    n = len(mean)
+    n = len(as_eager_frame(X))
     response = np.asarray(y, dtype=np.float64)
     if response.shape != (n,):
         raise ValueError(f"y must give one outcome per row ({n})")
     weights = contract_weights(sample_weight, n, family=family, weight_semantics=semantics)
     positions = np.flatnonzero(weights > 0.0)
-    kept, outcome = mean[positions], response[positions]
+    rows, kept_offset = _retained_glm_rows(X, offset, n, positions)
+    kept = np.asarray(model.predict(rows, kept_offset), dtype=np.float64)
+    outcome = response[positions]
     if not (np.all(np.isfinite(kept)) and np.all(np.isfinite(outcome))):
         raise ValueError(
             "every retained row needs a finite predicted mean and outcome; give the other rows "
@@ -295,7 +370,8 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
         )
     precision = weights[positions] if semantics == "prior" else np.ones(len(positions))
     mass = weights[positions] if semantics == "frequency" else np.ones(len(positions))
-    phi = float(likelihood_scale(model.result).phi)
+    # An exact fit's dispersion 0 is read at the least normal float, as its likelihood is.
+    phi = _zero_dispersion_floor(float(likelihood_scale(model.result).phi))
     cdf, log_score, crps, lattice, lower = _glm_family_law(family, kept, outcome, precision, phi)
     return RowLaw(
         kind="law",
@@ -320,7 +396,9 @@ def _glm_family_law(
     """``cdf``, ``log_score``, ``crps``, lattice and support floor of a GLM family's law."""
     from superglm.distributions import Binomial, Gamma, Gaussian, NegativeBinomial, Poisson, Tweedie
 
-    if isinstance(family, Gaussian | Gamma | Tweedie):
+    if isinstance(family, Tweedie):
+        return (*_tweedie_law(family, mu, y, w, phi), False, 0.0)
+    if isinstance(family, Gaussian | Gamma):
         lss, theta = _glm_lss_parameters(family, mu, w, phi)
         return (
             *_lss_family_law(lss, theta, y),
@@ -355,7 +433,8 @@ def _glm_lss_parameters(family: Any, mu: NDArray, w: NDArray, phi: float) -> tup
 
     spread = phi / w
     if isinstance(family, Gaussian):
-        return GaussianLS(), np.column_stack((mu, np.sqrt(spread)))
+        # no floor under the standard deviation: the GLM's own dispersion sets it
+        return GaussianLS(scale_floor=0.0), np.column_stack((mu, np.sqrt(spread)))
     if isinstance(family, Gamma):
         return GammaLS(), np.column_stack((mu, np.sqrt(spread)))
     power = float(family.p)
@@ -364,6 +443,61 @@ def _glm_lss_parameters(family: Any, mu: NDArray, w: NDArray, phi: float) -> tup
         power_lower=min(1.05, 0.5 * (1.0 + power)), power_upper=max(1.95, 0.5 * (power + 2.0))
     )
     return tweedie, np.column_stack((mu, spread, np.full(len(mu), power)))
+
+
+def _tweedie_law(
+    family: Any, mu: NDArray, y: NDArray, w: NDArray, phi: float
+) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
+    """The Tweedie law at each row; past the generator's Poisson rate, its normal limit.
+
+    A row whose compound Poisson rate passes the largest the generator draws (infinite at
+    dispersion 0) reads the small-dispersion limit ``N(mu, phi mu^p / w)`` (Jorgensen 1987b),
+    as the mean tools' redraws do: its skewness there is below ``4e-10 p / sqrt(2 - p)``.
+    """
+    from superglm._tweedie import _POISSON_LAM_MAX
+    from superglm.distributional.families.gaussian import GaussianLS
+
+    p = float(family.p)
+    with np.errstate(divide="ignore", over="ignore"):
+        rate = w * np.power(mu, 2.0 - p) / (phi * (2.0 - p))
+    limiting = rate > _POISSON_LAM_MAX
+    lss, theta = _glm_lss_parameters(family, mu, w, phi)
+    if not np.any(limiting):
+        return _lss_family_law(lss, theta, y)
+    normal = np.column_stack((mu, np.sqrt(phi * np.power(mu, p) / w)))
+    return _joined(
+        limiting,
+        _lss_family_law(GaussianLS(scale_floor=0.0), normal[limiting], y[limiting]),
+        _lss_family_law(lss, theta[~limiting], y[~limiting]),
+    )
+
+
+def _joined(
+    mask: NDArray[np.bool_], inside: tuple, outside: tuple
+) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
+    """One law of ``inside`` on the rows ``mask`` marks and ``outside`` on the rest."""
+    parts = ((mask, inside), (~mask, outside))
+    local = np.where(mask, np.cumsum(mask) - 1, np.cumsum(~mask) - 1)
+
+    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        out = np.empty(len(at))
+        for side, law in parts:
+            mine = side[at]
+            if np.any(mine):
+                out[mine] = law[0](z, local[at[mine]])
+        return out
+
+    def scores(index: int) -> Callable[[], NDArray]:
+        def read() -> NDArray[np.float64]:
+            out = np.empty(len(mask))
+            for side, law in parts:
+                if np.any(side):
+                    out[side] = law[index]()
+            return out
+
+        return read
+
+    return cdf, scores(1), scores(2)
 
 
 def _lss_family_law(
@@ -422,10 +556,6 @@ def _negative_binomial_law(
 
     success = size / (size + mean)
 
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = np.floor(float(z) * w[at])
-        return np.where(k >= 0.0, special.nbdtr(np.maximum(k, 0.0), size[at], success[at]), 0.0)
-
     def log_score() -> NDArray[np.float64]:
         log_pmf = (
             special.gammaln(count + size)
@@ -440,7 +570,23 @@ def _negative_binomial_law(
         theta = np.column_stack((mean, size))
         return crps_closed_form(NegativeBinomialLS(), count, theta) / w
 
-    return cdf, log_score, crps
+    return _negative_binomial_cdf(mean, size, w), log_score, crps
+
+
+def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
+    """``P(C / w <= z)`` with ``C`` NB2 of mean ``mean`` and size ``size``.
+
+    ``P(C <= k) = I_p(size, k + 1)``, the regularised incomplete beta at the success chance
+    ``p``, which holds for a size that is not whole (``nbdtr`` truncates it to one that is).
+    """
+    success = size / (size + mean)
+
+    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        k = np.floor(float(z) * w[at])
+        below = special.betainc(size[at], np.maximum(k, 0.0) + 1.0, success[at])
+        return np.where(k >= 0.0, below, 0.0)
+
+    return cdf
 
 
 def _binomial_law(
@@ -475,4 +621,4 @@ def _binomial_law(
     return cdf, log_score, crps
 
 
-__all__ = ["RowLaw", "row_law", "same_rows"]
+__all__ = ["RowLaw", "law_offsets", "row_law", "same_rows"]

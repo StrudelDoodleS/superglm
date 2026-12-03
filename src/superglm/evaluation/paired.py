@@ -218,7 +218,7 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
-    _warn_bounded(a, b)
+    _warn_bounded(a, b, "compare")
     if thresholds is not None and murphy is None and murphy_quantile is None:
         raise ValueError(
             "thresholds= sets the Murphy diagram's cut-offs, and no diagram was asked for; pass "
@@ -359,16 +359,16 @@ def _is_array(value: Any) -> bool:
     return not hasattr(value, "predict") and not isinstance(value, Forecast)
 
 
-def _warn_bounded(a: Any, b: Any) -> None:
+def _warn_bounded(a: Any, b: Any, method: str) -> None:
     """Warn once for each SuperLSS candidate fitted with truncated or censored rows, which
-    every route here reads as complete."""
+    ``method`` reads as complete on every route."""
     from superglm.distributional.api import SuperLSS, warn_bounds_unread
     from superglm.distributional.model import DenseDistributionalModel
 
     for name, model in zip(("model a", "model b"), (a, b), strict=True):
         fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
         if isinstance(fitted, DenseDistributionalModel):
-            warn_bounds_unread(fitted, "compare", stacklevel=3, takes_bounds=False, subject=name)
+            warn_bounds_unread(fitted, method, stacklevel=3, takes_bounds=False, subject=name)
 
 
 def _distributional(
@@ -401,12 +401,14 @@ def _distributional(
     from superglm.distributional.api import SuperLSS
     from superglm.distributional.checks.compare import compare_models
     from superglm.distributional.model import DenseDistributionalModel
+    from superglm.evaluation._law import law_offsets
 
     def lss(model: Any) -> Any:
         if isinstance(model, SuperLSS):
             return model._require_fitted()
         return model if isinstance(model, DenseDistributionalModel) else None
 
+    model_offsets = law_offsets([a, b], *glm_offsets, offsets, a_offsets, b_offsets)
     fitted = [lss(model) for model in (a, b)]
     if any(model is None for model in fitted):
         if murphy_quantile is not None or murphy is not None:
@@ -423,22 +425,9 @@ def _distributional(
             by,
             clusters,
             sample_weight,
-            offsets,
-            a_offsets,
-            b_offsets,
-            glm_offsets,
+            exposure,
+            model_offsets,
             n_nodes,
-        )
-    given = [
-        name
-        for name, value in zip(("offset", "a_offset", "b_offset"), glm_offsets, strict=True)
-        if value is not None
-    ]
-    if given:
-        raise ValueError(
-            f"{', '.join(given)} is a SuperGLM's prediction offset, and which={which!r} or "
-            "murphy_quantile= compares two SuperLSS laws; pass their offsets as offsets=, "
-            "a_offsets= or b_offsets="
         )
     return compare_models(
         fitted[0],
@@ -471,10 +460,8 @@ def _law_comparison(
     by: Any,
     clusters: Any,
     sample_weight: Any,
-    offsets: Any,
-    a_offsets: Any,
-    b_offsets: Any,
-    glm_offsets: tuple[Any, Any, Any],
+    exposure: Any,
+    model_offsets: list[dict[str, Any]],
     n_nodes: int,
 ) -> Any:
     """Paired log scores or CRPS of any two of SuperGLM, SuperLSS and Splice, per row."""
@@ -483,36 +470,21 @@ def _law_comparison(
 
     if which not in ("log", "crps"):
         raise ValueError(f"unknown score {which!r}; the law scores are 'log' and 'crps'")
-    if offsets is not None and (a_offsets is not None or b_offsets is not None):
-        raise ValueError("cannot mix shared offsets with a_offsets or b_offsets")
-    offset, a_offset, b_offset = glm_offsets
-    if offset is not None and (a_offset is not None or b_offset is not None):
-        raise ValueError("cannot mix a shared offset with a_offset or b_offset")
-    laws = []
-    for model, own_offset, own_offsets in ((a, a_offset, a_offsets), (b, b_offset, b_offsets)):
-        if _is_array(model) or isinstance(model, Forecast):
-            raise ValueError(
-                f"which={which!r} scores each row's whole law, and stored predictions carry only "
-                "a mean; pass the fitted models, or compare the means with a score for the mean"
-            )
-        from superglm.model.api import SuperGLM
-
-        laws.append(
-            row_law(
-                model,
-                X,
-                y,
-                sample_weight=sample_weight,
-                offset=(offset if offset is not None else own_offset)
-                if isinstance(model, SuperGLM)
-                else None,
-                offsets=None
-                if isinstance(model, SuperGLM)
-                else (offsets if offsets is not None else own_offsets),
-                n_nodes=n_nodes,
-            )
+    if exposure is not None:
+        raise ValueError(
+            "exposure= reads predicted means per unit of exposure, and the log score and CRPS "
+            "read each row's whole law of the outcome; leave it out, and pass a SuperGLM's "
+            "log-exposure offset as offset="
         )
-    la, lb = laws
+    if any(_is_array(model) or isinstance(model, Forecast) for model in (a, b)):
+        raise ValueError(
+            f"which={which!r} scores each row's whole law, and stored predictions carry only "
+            "a mean; pass the fitted models, or compare the means with a score for the mean"
+        )
+    la, lb = (
+        row_law(model, X, y, sample_weight=sample_weight, n_nodes=n_nodes, **own)
+        for model, own in zip((a, b), model_offsets, strict=True)
+    )
     same_rows(la, lb)
     d = la.scores(which) - lb.scores(which)
     unusable = int(np.count_nonzero(~np.isfinite(d)))

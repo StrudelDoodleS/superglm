@@ -348,14 +348,17 @@ class _Split:
         self.previous: tuple[NDArray, float] | None = None
         self.areas = np.zeros(2)  # recalibrated, climatology; the forecast's is the row pass's
         whole = np.rint(law.mass)
-        self.expand = None
         self.null: list[NDArray] = []
-        self.uniforms = None
-        if redraws and np.array_equal(whole, law.mass):
-            counts = whole.astype(np.int64)
-            self.expand = None if np.all(counts == 1) else counts
-            occurrences = int(np.sum(counts))
-            self.uniforms = np.random.default_rng(seed).random((redraws, occurrences))
+        #: Redraws stand for the rows only where each row is a whole count of them.
+        self.redrawn = bool(redraws) and np.array_equal(whole, law.mass)
+        self.rng = np.random.default_rng(seed)
+        self.uniforms = self.counts = self.hits = self.below = None
+        if self.redrawn and np.all(whole == 1.0):
+            self.uniforms = self.rng.random((redraws, len(whole)))
+        elif self.redrawn:
+            self.counts = whole.astype(np.int64)
+            self.hits = np.zeros((redraws, len(whole)), dtype=np.int64)
+            self.below = np.zeros(len(whole))
 
     def step(
         self, j: int, z: NDArray, forecast: NDArray, events: NDArray, lattice: bool, luck: bool
@@ -389,7 +392,7 @@ class _Split:
                 for before, after in zip(self.previous, current, strict=True)
             ]
         self.previous = current
-        if luck and self.uniforms is not None:
+        if luck and self.redrawn:
             self.null.append(self._null_mcb(pooled, forecast))
 
     def _group_mcb(self, pooled: Any, totals: NDArray, fit: Any) -> float:
@@ -405,17 +408,31 @@ class _Split:
         return (squares - 2.0 * float(np.dot(x, totals)) + blocks) / self.total
 
     def _null_mcb(self, pooled: Any, forecast: NDArray) -> NDArray[np.float64]:
-        """Each redraw's MCB at this threshold: one uniform per occurrence, ``U <= F(z)``."""
-        assert self.uniforms is not None
-        values = np.empty(len(self.uniforms))
-        repeated = forecast if self.expand is None else np.repeat(forecast, self.expand)
-        starts = None if self.expand is None else np.concatenate(([0], np.cumsum(self.expand)[:-1]))
-        for r, uniform in enumerate(self.uniforms):
-            hits = (uniform <= repeated).astype(np.float64)
-            share = hits if starts is None else np.add.reduceat(hits, starts) / self.expand
-            totals = pooled.group_totals(share)
+        """Each redraw's MCB at this threshold, from its share of events per row."""
+        shares = self._redrawn_shares(forecast)
+        values = np.empty(len(shares))
+        for r, share in enumerate(shares):
+            totals = pooled.group_totals(np.asarray(share, dtype=np.float64))
             values[r] = self._group_mcb(pooled, totals, pooled.fit_totals(totals))
         return values
+
+    def _redrawn_shares(self, forecast: NDArray) -> Any:
+        """Each redraw's share of each row's outcomes at or below this threshold.
+
+        A row of one outcome reads one uniform, ``1{U <= F(z)}``, at every threshold. A row of
+        ``m`` outcomes holds its count below the previous threshold and adds a binomial count
+        of the rest, each below ``z`` with chance ``(F(z) - F_prev) / (1 - F_prev)``: the
+        empirical distribution of ``m`` draws, never expanded into ``m`` rows.
+        """
+        if self.uniforms is not None:
+            return [uniform <= forecast for uniform in self.uniforms]
+        assert self.counts is not None and self.hits is not None and self.below is not None
+        level = np.maximum(forecast, self.below)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            chance = np.where(self.below < 1.0, (level - self.below) / (1.0 - self.below), 0.0)
+        self.hits += self.rng.binomial(self.counts - self.hits, np.clip(chance, 0.0, 1.0))
+        self.below = level
+        return self.hits / self.counts
 
 
 def _luck_nodes(points: int) -> NDArray[np.intp]:
@@ -566,23 +583,37 @@ def crps_by_threshold(
     >>> bool(abs(chart.totals["a"]["gap"]) < 1e-9)
     True
     """
-    from superglm.evaluation._law import same_rows
+    from superglm.evaluation._law import law_offsets, same_rows
     from superglm.evaluation.murphy import sup_t_critical
-    from superglm.evaluation.paired import _labels
+    from superglm.evaluation.paired import _labels, _warn_bounded
 
-    if offset is not None and (a_offset is not None or b_offset is not None):
-        raise ValueError("cannot mix a shared offset with a_offset or b_offset")
-    if offsets is not None and (a_offsets is not None or b_offsets is not None):
-        raise ValueError("cannot mix shared offsets with a_offsets or b_offsets")
-    models = [(a, a_offset, a_offsets)] + ([] if b is None else [(b, b_offset, b_offsets)])
+    _warn_bounded(a, b, "crps_by_threshold")
+    if clusters is not None and b is None:
+        raise ValueError(
+            "clusters= makes the difference's standard errors cluster-robust, and there is no "
+            "difference without a second model; pass b= or leave clusters out"
+        )
+    models = [a] if b is None else [a, b]
     laws = [
-        _model_law(model, X, y, sample_weight, offset, own, offsets, own_many)
-        for model, own, own_many in models
+        row_law(model, X, y, sample_weight=sample_weight, **own)
+        for model, own in zip(
+            models,
+            law_offsets(models, offset, a_offset, b_offset, offsets, a_offsets, b_offsets),
+            strict=True,
+        )
     ]
     if len(laws) == 2:
         same_rows(laws[0], laws[1])
     first = laws[0]
     exact = [law.crps() for law in laws]
+    for name, values in zip(("a", "b"), exact, strict=False):
+        unusable = np.flatnonzero(~np.isfinite(values))
+        if len(unusable):
+            raise ValueError(
+                f"model {name}'s CRPS is not finite on {len(unusable)} of {len(values)} rows "
+                f"(first: row {int(first.positions[unusable[0]])}), so its curve would not be "
+                "its CRPS; check those rows' predicted law, or leave them out"
+            )
     crps = [_weighted_mean(values, first.mass) for values in exact]
     lattice = all(law.lattice for law in laws)
     if thresholds is None:
@@ -628,6 +659,13 @@ def crps_by_threshold(
             extra[f"dsc_{name}"] = np.asarray(split.dsc)
             extra[f"luck_{name}"] = line
     notes = _notes(totals, lattice)
+    if decompose and n_redraws:
+        notes += tuple(
+            f"model {name}'s frequency weights are not whole counts, so no redraw stands for "
+            "its rows and its luck line is left out"
+            for name, split in zip(names, splits, strict=True)
+            if not split.redrawn
+        )
     return ThresholdScores(
         z=z,
         brier_a=curves[0],
@@ -640,31 +678,6 @@ def crps_by_threshold(
         seed=int(seed),
         notes=notes,
         **extra,
-    )
-
-
-def _model_law(
-    model: Any,
-    X: Any,
-    y: Any,
-    sample_weight: Any,
-    offset: Any,
-    own: Any,
-    offsets: Any,
-    own_many: Any,
-) -> RowLaw:
-    from superglm.model.api import SuperGLM
-
-    if isinstance(model, SuperGLM):
-        return row_law(
-            model, X, y, sample_weight=sample_weight, offset=offset if offset is not None else own
-        )
-    return row_law(
-        model,
-        X,
-        y,
-        sample_weight=sample_weight,
-        offsets=offsets if offsets is not None else own_many,
     )
 
 

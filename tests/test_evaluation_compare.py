@@ -20,6 +20,7 @@ import superglm.evaluation._moments as moments
 from superglm import Categorical, GammaLS, Numeric, SuperGLM, SuperLSS, cat, s
 from superglm.evaluation import Forecast, elementary_mean_scores, refit_undo
 from superglm.evaluation._bregman import BregmanScore
+from superglm.evaluation._law import row_law
 from superglm.evaluation._moments import PairedUnits, paired_summary
 
 U = 2.0**-53
@@ -882,3 +883,162 @@ def test_a_family_whose_support_includes_zero_is_scored_at_a_zero_outcome(name) 
     replicates = rng.permuted(np.tile(y, (19, 1)), axis=1)
     chart = sg.mean_reliability(model, X, y, replicates=replicates)
     assert chart.score == "tweedie(1.5)"
+
+
+# --------------------------------------------------------------------------- #
+# The law routes: log and CRPS for any pair that is not two SuperLSS
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def law_pairs(two_exposed_lss):
+    """Pairs ``compare`` scores through each row's law, with the row arguments each reads: two
+    Poisson SuperGLMs and a SuperGLM with a negative binomial SuperLSS on log-exposure
+    counts, and a Splice with a Gamma SuperGLM on amounts."""
+    from superglm import GeneralizedParetoLSS, Splice
+
+    nb, _, X, y, e = two_exposed_lss
+    n = len(y)
+    glm, flat = (
+        SuperGLM(family="poisson", features=features, weight_semantics="frequency").fit(
+            X, y, offset=np.log(e)
+        )
+        for features in ({"x": Numeric(), "g": Categorical()}, {})
+    )
+    rows = {
+        "clusters": np.arange(n) // 3,
+        "by": "g",
+        "sample_weight": np.where(np.arange(n) % 2 == 0, 1.0, 2.0),
+        "exposure": e,
+        "offset": np.full(n, 0.1),
+        "a_offset": np.full(n, 0.1),
+        "b_offset": np.full(n, 0.1),
+        "offsets": {"mean": np.full(n, 0.1)},
+        "a_offsets": {"mean": np.full(n, 0.1)},
+        "b_offsets": {"mean": np.full(n, 0.1)},
+    }
+    rng = np.random.default_rng(46)
+    Xs = pd.DataFrame({"g": rng.choice(["a", "b"], n)})
+    amounts = np.where(
+        rng.random(n) < 0.2, 150.0 + rng.pareto(3.0, n) * 40.0, rng.gamma(2.0, 30.0, n)
+    )
+    body, tail = GammaLS(), GeneralizedParetoLSS()
+    splice = Splice.from_models(
+        body=SuperLSS(body, body.mean(), body.scale(), weight_semantics="frequency"),
+        tail=SuperLSS(tail, tail.scale(), tail.shape(), weight_semantics="frequency"),
+        exceedance=SuperGLM(
+            family="binomial", features={"g": Categorical()}, weight_semantics="frequency"
+        ),
+        threshold=150.0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(Xs, amounts)
+    gamma = SuperGLM(family="gamma", features={"g": Categorical()}, weight_semantics="frequency")
+    gamma.fit(Xs, amounts)
+    spliced = {
+        **rows,
+        **{name: {"body.mean": np.full(n, 0.1)} for name in ("offsets", "a_offsets", "b_offsets")},
+    }
+    return {
+        "glm, glm": (glm, flat, X, y, rows),
+        "glm, lss": (glm, nb, X, y, rows),
+        "splice, glm": (splice, gamma, Xs, amounts, spliced),
+    }
+
+
+def test_every_law_route_reads_or_refuses_each_argument(law_pairs) -> None:
+    """On the log and CRPS routes of a SuperGLM pair, a SuperGLM with a SuperLSS and a Splice
+    with a SuperGLM, each documented row argument changes the comparison or is refused with a
+    sentence. ``exposure=`` is refused on every one (it reads means per unit of exposure), and
+    an offset of a kind no model of the pair takes is refused, as are offsets that repeat the
+    SuperLSS's declared column. ``alpha`` and ``seed`` set a band, which these routes do not
+    draw, so they are not walked."""
+    refused = {
+        "glm, glm": {"exposure", "offsets", "a_offsets", "b_offsets"},
+        "glm, lss": {"exposure", "a_offsets", "b_offset", "offsets", "b_offsets"},
+        "splice, glm": {"exposure", "a_offset", "b_offsets"},
+    }
+    for label, (a, b, X, y, arguments) in law_pairs.items():
+        for which in ("log", "crps"):
+            plain = json.dumps(sg.compare(a, b, X, y, which=which).to_json())
+            seen = set()
+            for name, value in arguments.items():
+                try:
+                    read = sg.compare(a, b, X, y, which=which, **{name: value})
+                except ValueError:
+                    seen.add(name)
+                    continue
+                assert json.dumps(read.to_json()) != plain, (label, which, name)
+            assert seen == refused[label], (label, which)
+
+
+def test_every_law_route_leaves_a_zero_weight_row_unread(law_pairs) -> None:
+    """Three rows of weight zero after the book (an unseen level, a missing input and outcome,
+    a missing offset) change neither ``compare``'s log and CRPS routes nor
+    ``crps_by_threshold``: a SuperGLM's rows of weight zero are left out before it predicts,
+    as a SuperLSS's and a Splice's are."""
+    for a, b, X, y, rows in law_pairs.values():
+        n = len(y)
+        offsets = {"offset": rows["offset"]} if isinstance(a, SuperGLM) else {}
+        bad = pd.DataFrame({"g": ["unseen", "a", "b"], "x": [0.0, np.nan, 0.0]})
+        bad["log_e"] = [0.0, np.nan, 0.0]
+        full_X = pd.concat([X, bad[list(X.columns)]], ignore_index=True)
+        full_y = _pad(y, [np.nan, np.nan, 1.0])
+        weight = np.append(np.ones(n), np.zeros(3))
+        padded = {name: _pad(value, [0.0, np.nan, np.nan]) for name, value in offsets.items()}
+        for which in ("log", "crps"):
+            read = sg.compare(a, b, full_X, full_y, which=which, sample_weight=weight, **padded)
+            alone = sg.compare(a, b, X, y, which=which, sample_weight=np.ones(n), **offsets)
+            assert read.overall == alone.overall
+        common = dict(b=b, decompose=True, n_redraws=19)
+        chart = sg.crps_by_threshold(a, full_X, full_y, sample_weight=weight, **common, **padded)
+        reference = sg.crps_by_threshold(a, X, y, sample_weight=np.ones(n), **common, **offsets)
+        assert json.dumps(chart.to_json()) == json.dumps(reference.to_json())
+
+
+def test_a_family_without_a_distribution_function_is_compared_on_its_law(law_pairs) -> None:
+    """NegativeBinomialLS has no distribution-function object, as #828 found for its quantile.
+    Against a SuperGLM its log score is SciPy's negative binomial pmf and the route returns,
+    and ``crps_by_threshold`` reads its counts' CDF, SciPy's at a size that is not whole: the
+    area under the curve is the CRPS, for it and for an NB2 SuperGLM of size 3.5."""
+    glm, nb, X, y, _ = law_pairs["glm, lss"]
+    theta = nb.predict_parameters(X)
+    size = theta["theta"].to_numpy()
+    own = -stats.nbinom.logpmf(y, size, size / (size + theta["mean"].to_numpy()))
+    other = -stats.poisson.logpmf(y, glm.predict(X))
+    result = sg.compare(nb, glm, X, y, which="log")
+    assert result.overall["mean_diff"] == pytest.approx(np.mean(own - other), rel=1e-10, abs=0)
+    assert np.isfinite(sg.compare(nb, glm, X, y, which="crps").overall["mean_diff"])
+    nb2 = SuperGLM(family=sg.families.nb2(theta=3.5), features={"x": Numeric()}).fit(X, y)
+    chart = sg.crps_by_threshold(nb, X, y, b=nb2)
+    assert chart.lattice
+    for model in ("a", "b"):
+        assert abs(chart.totals[model]["gap"]) <= 1e-9 * chart.totals[model]["crps"]
+    law = row_law(nb, X, y)
+    reference = stats.nbinom.cdf(2, size, size / (size + theta["mean"].to_numpy()))
+    np.testing.assert_allclose(law.cdf(2.0, np.arange(len(y))), reference, rtol=1e-12, atol=0)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("name", ["GeneralizedParetoLSS", "LomaxLSS"])
+def test_the_law_routes_read_a_zero_outcome_where_the_support_holds_it(name) -> None:
+    """Control: pins that the law routes score a book holding y = 0 for GPD and Lomax, whose
+    support includes it, as #828's mean routes now do. ``compare``'s log and CRPS routes
+    against a Tweedie 1.5 SuperGLM and ``crps_by_threshold`` return finite numbers; they
+    choose no score for the mean, so no default is involved."""
+    rng = np.random.default_rng(828)
+    n = 1500
+    X = pd.DataFrame({"x": np.zeros(n)})
+    y = stats.lomax.rvs(4.0, scale=100.0, size=n, random_state=rng)
+    y[0] = 0.0
+    family = getattr(sg, name)()
+    model = SuperLSS(family, family.scale(), family.shape())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y)
+    tweedie = SuperGLM(family=sg.families.tweedie(p=1.5), features={}).fit(X, y)
+    for which in ("log", "crps"):
+        assert np.isfinite(sg.compare(model, tweedie, X, y, which=which).overall["mean_diff"])
+    chart = sg.crps_by_threshold(model, X, y, b=tweedie, decompose=True)
+    assert np.isfinite(chart.totals["a"]["crps"]) and np.isfinite(chart.totals["b"]["mcb"])

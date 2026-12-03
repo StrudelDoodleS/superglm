@@ -8,6 +8,7 @@ numbers lesson 13b printed.
 
 from __future__ import annotations
 
+import json
 import warnings
 
 import numpy as np
@@ -401,3 +402,148 @@ def test_glms_go_through_compare_and_crps_by_threshold_like_superlss(glm_book):
     assert chart.lattice
     for name in ("a", "b"):
         assert abs(chart.totals[name]["gap"]) <= 1e-10 * chart.totals[name]["crps"]
+
+
+# --------------------------------------------------------------------------- #
+# The mean tools' review classes, walked on crps_by_threshold
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def amount_glms():
+    """Two Gamma SuperGLMs of amounts with a log offset, under frequency weights."""
+    rng = np.random.default_rng(47)
+    n = 400
+    X = pd.DataFrame({"g": rng.choice(["a", "b"], n)})
+    offset = np.log(rng.uniform(0.5, 1.5, n))
+    y = rng.gamma(2.0, 50.0 * np.exp(offset) * np.where(X["g"] == "a", 1.0, 1.6))
+    fits = [
+        sg.SuperGLM(family="gamma", features=features, weight_semantics="frequency").fit(
+            X, y, offset=offset
+        )
+        for features in ({"g": sg.Categorical()}, {})
+    ]
+    return *fits, X, y, offset
+
+
+def test_crps_by_threshold_reads_or_refuses_each_argument(amount_glms):
+    """With a second model and the split, each documented argument changes the payload or is
+    refused with a sentence; an offset of a kind neither SuperGLM takes is refused. With one
+    model and no split, ``clusters=`` and the second model's offsets have nothing to act on
+    and are refused; ``alpha``, ``seed`` and ``n_redraws`` set the band and the luck line,
+    which that call does not draw."""
+    a, b, X, y, offset = amount_glms
+    n = len(y)
+    arguments = {
+        "thresholds": np.geomspace(1.0, 2000.0, 60),
+        "clusters": np.arange(n) // 4,
+        "sample_weight": np.where(np.arange(n) % 2 == 0, 1.0, 2.0),
+        "offset": offset,
+        "a_offset": offset,
+        "b_offset": offset,
+        "offsets": {"mean": offset},
+        "a_offsets": {"mean": offset},
+        "b_offsets": {"mean": offset},
+        "n_points": 90,
+        "n_redraws": 29,
+        "alpha": 0.1,
+        "seed": 7,
+    }
+    calls = {
+        "pair": (dict(b=b, decompose=True), {"offsets", "a_offsets", "b_offsets"}),
+        "one": (
+            {},
+            {"clusters", "b_offset", "b_offsets", "offsets", "a_offsets"},
+        ),
+    }
+    for label, (common, refused) in calls.items():
+        plain = json.dumps(sg.crps_by_threshold(a, X, y, **common).to_json())
+        seen = set()
+        for name, value in arguments.items():
+            if label == "one" and name in ("alpha", "seed", "n_redraws"):
+                continue
+            try:
+                read = sg.crps_by_threshold(a, X, y, **common, **{name: value})
+            except ValueError:
+                seen.add(name)
+                continue
+            assert json.dumps(read.to_json()) != plain, (label, name)
+        assert seen == refused, label
+
+
+def test_frequency_weights_are_never_expanded_into_rows(amount_glms):
+    """Rows standing for 1e14 identical rows each: the curves, CRPS and split equal the
+    unit-weight ones (the weights are equal), ``n_rows`` counts the rows they stand for, and
+    the luck line is drawn, from a binomial count per row rather than 4e16 outcomes. Weights
+    that are not whole counts leave the luck line out, and a note says so."""
+    a, b, X, y, offset = amount_glms
+    common = dict(b=b, decompose=True, offset=offset, n_redraws=19)
+    heavy = sg.crps_by_threshold(a, X, y, sample_weight=np.full(len(y), 1e14), **common)
+    unit = sg.crps_by_threshold(a, X, y, **common)
+    assert heavy.n_rows == len(y) * 10**14
+    for name in ("brier_a", "brier_b", "mcb_a", "dsc_b", "unc"):
+        # each a weighted mean of Brier terms in [0, 1], summed in another order
+        np.testing.assert_allclose(
+            getattr(heavy, name), getattr(unit, name), rtol=0, atol=len(y) * U
+        )
+    assert heavy.totals["a"]["crps"] == pytest.approx(unit.totals["a"]["crps"], rel=1e-12, abs=0)
+    assert np.all(np.isfinite(heavy.luck_a)) and heavy.totals["b"]["mcb_luck"] is not None
+    halves = sg.crps_by_threshold(a, X, y, sample_weight=np.full(len(y), 1.5), **common)
+    assert halves.luck_a is None and halves.totals["a"]["mcb_luck"] is None
+    assert any("not whole counts" in note for note in halves.notes)
+
+
+def test_a_row_of_many_outcomes_redraws_the_law_of_their_share():
+    """A row of ``m`` outcomes redraws its share at or below each threshold as the empirical
+    distribution of ``m`` draws: a binomial count over ``m`` that never falls, holds where
+    ``F`` holds and is all of them where ``F`` is 1. Over 40000 redraws its mean is ``F``, its
+    variance ``F (1 - F) / m`` and the covariance of two thresholds ``F1 (1 - F2) / m``, each
+    within five standard errors."""
+    from types import SimpleNamespace
+
+    from superglm.evaluation.threshold import _Split
+
+    counts = np.array([1.0, 3.0, 7.0])
+    split = _Split(SimpleNamespace(mass=counts, response=np.zeros(3)), 40_000, 5)
+    levels = [np.full(3, f) for f in (0.2, 0.5, 0.5, 0.9, 1.0)]
+    shares = [np.array(split._redrawn_shares(level)) for level in levels]
+    for before, after in zip(shares, shares[1:], strict=False):
+        assert np.all(after >= before)
+    np.testing.assert_array_equal(shares[1], shares[2])
+    assert np.all(shares[-1] == 1.0)
+    assert np.all(np.rint(shares[1] * counts) == shares[1] * counts)
+    r = len(shares[0])
+    for f, share in zip((0.2, 0.5, 0.9), (shares[0], shares[1], shares[3]), strict=True):
+        variance = f * (1.0 - f) / counts
+        assert np.all(np.abs(share.mean(axis=0) - f) <= 5.0 * np.sqrt(variance / r))
+        kurtosis = 3.0 + (1.0 - 6.0 * f * (1.0 - f)) / (counts * f * (1.0 - f))
+        # five standard errors, and the mean's own error squared where those vanish
+        spread = 5.0 * np.sqrt((kurtosis - 1.0) / r) + 25.0 / r
+        assert np.all(np.abs(share.var(axis=0) / variance - 1.0) <= spread)
+    joint = np.mean((shares[0] - 0.2) * (shares[3] - 0.9), axis=0)
+    expected = 0.2 * 0.1 / counts
+    spread = np.sqrt(0.2 * 0.8 * 0.9 * 0.1) / counts
+    assert np.all(np.abs(joint - expected) <= 5.0 * spread / np.sqrt(r))
+
+
+def test_a_gaussian_glm_with_a_spread_below_one_hundredth_is_read_at_it():
+    """A Gaussian SuperGLM of outcomes near 1e-3 with a standard deviation near 1e-5: its law
+    is N(mu, phi / w) at that spread, with no floor under it. The CRPS is the normal's closed
+    form (Gneiting and Raftery 2007, eq. 5), and compare's log score is SciPy's density."""
+    rng = np.random.default_rng(48)
+    n = 300
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
+    y = 1e-3 * (1.0 + X["x"].to_numpy()) + 1e-5 * rng.standard_normal(n)
+    model = sg.SuperGLM(family="gaussian", features={"x": sg.Numeric()}).fit(X, y)
+    flat = sg.SuperGLM(family="gaussian", features={}).fit(X, y)
+    mu, sd = model.predict(X), np.sqrt(likelihood_scale(model.result).phi)
+    z = (y - mu) / sd
+    crps = sd * (
+        z * (2.0 * stats.norm.cdf(z) - 1.0) + 2.0 * stats.norm.pdf(z) - 1.0 / np.sqrt(np.pi)
+    )
+    chart = sg.crps_by_threshold(model, X, y)
+    assert chart.totals["a"]["crps"] == pytest.approx(np.mean(crps), rel=1e-10, abs=0)
+    flat_log = -stats.norm.logpdf(y, flat.predict(X), np.sqrt(likelihood_scale(flat.result).phi))
+    log = sg.compare(model, flat, X, y, which="log").overall["mean_diff"]
+    own = -stats.norm.logpdf(y, mu, sd)
+    assert log == pytest.approx(np.mean(own - flat_log), rel=1e-10, abs=0)
