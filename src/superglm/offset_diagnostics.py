@@ -475,18 +475,21 @@ def _lss_recalibration(
 ) -> _Slope:
     """Newton for ``eta_k = eta_hat_k + a + gamma * o`` on the family likelihood, others held.
 
-    Through parameter ``k``'s inverse link ``h``, each row's natural score ``s`` and
-    Hessian ``H`` give ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``.
-    Where that observed Hessian is not negative definite, the step is the solver's
-    Levenberg-Marquardt ascent direction (``solver._solve_direction``, a Hessian modification;
-    Nocedal and Wright 2006, section 3.4), halved until a trial keeps the family's support and
-    does not lower the likelihood; a step that cannot is not taken, only an undamped step
-    reads as settled, and an unsettled recalibration has no slope. The bread inverts the negated observed Hessian; the
-    meat sums each row's squared score times ``meat_factor`` (1 for prior weights,
-    ``1 / w`` for frequency weights, whose rows the family already weights).
+    Through ``k``'s inverse link ``h``, each row's natural score ``s`` and Hessian ``H`` give
+    ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. Where that is not negative
+    definite, the step is the solver's Levenberg-Marquardt ascent direction (a Hessian
+    modification; Nocedal and Wright 2006, section 3.4), halved until a trial keeps the support
+    and does not lower the likelihood. Only an undamped step settles: a negligible one, or one
+    whose predicted gain is within one ulp of the likelihood (the Newton decrement; Boyd and
+    Vandenberghe 2004, section 9.5); an unsettled recalibration has no slope. The bread inverts the
+    negated observed Hessian; the meat sums each row's squared score times ``meat_factor``
+    (1 for prior weights, ``1 / w`` for frequency weights, which the family already weights).
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
-    from superglm.distributional.results.solver import DenseSolverConfig
+    from superglm.distributional.results.solver import (
+        DenseSolverConfig,
+        _resolution_limited_decrement_is_within_objective_ulp,
+    )
     from superglm.distributional.solver.packing import packed_pairs
     from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
 
@@ -540,10 +543,13 @@ def _lss_recalibration(
         except DenseSolverError:
             break
         step = direction.step
-        # A negligible Newton step where the information is positive definite is the
-        # maximum; a damped step is short however far the maximum is.
-        if direction.levenberg_shift == 0.0 and np.all(
-            np.abs(step) <= 1e-12 * (1.0 + np.abs(params))
+        # Where the information is positive definite, a Newton step that is negligible, or
+        # whose predicted gain g's / 2 is within one ulp of the likelihood, is the maximum:
+        # comparing likelihoods past it compares rounding. A damped step is short however
+        # far the maximum is.
+        if direction.levenberg_shift == 0.0 and (
+            np.all(np.abs(step) <= 1e-12 * (1.0 + np.abs(params)))
+            or _resolution_limited_decrement_is_within_objective_ulp(gradient, step, current[2])
         ):
             settled = True
             break

@@ -591,12 +591,47 @@ def test_a_superlss_recalibration_climbs_where_its_likelihood_is_not_concave():
     assert scaled.level_shift - check.level_shift == pytest.approx(np.log(10), rel=1e-8, abs=0)
 
 
+def test_a_superlss_recalibration_settles_where_the_likelihood_cannot_resolve_its_step():
+    """The reviewer's book: the slope is the nonlinear least-squares slope, 0.99621831.
+
+    With the scale held, the Gaussian log-location recalibration is least squares of
+    ``y`` on ``exp(a + b o)``. Near the optimum the Newton step's predicted gain is
+    about 1e-18, below one ulp of the likelihood (about 1e-14), so likelihood
+    comparisons cannot accept it; that is stationarity, read as settled. The
+    reference is SciPy's Levenberg-Marquardt to its tightest tolerances; the two
+    optimisers agree to 1e-9 of the slope, far inside its SE (1.5% of the slope).
+    """
+    o = np.linspace(-0.5, 0.5, 200)
+    y = np.exp(2 + o) * (1 + 0.05 * np.random.default_rng(2).normal(size=200))
+    X = pd.DataFrame({"o": o})
+    family = sg.GaussianLS()
+    model = sg.SuperLSS(family, family.location(offset="o", link="log"), family.scale())
+    check = model.fit(X, y).offset_check(X, y)
+
+    def mean(b):
+        return np.exp(b[0] + b[1] * o)
+
+    reference = optimize.least_squares(
+        lambda b: mean(b) - y,
+        [2.0, 1.0],
+        jac=lambda b: np.column_stack([mean(b), o * mean(b)]),
+        method="lm",
+        xtol=1e-15,
+        ftol=1e-15,
+        gtol=1e-15,
+    )
+    assert offset_diagnostics.NO_ESTIMATE_NOTE not in check.notes
+    assert check.slope == pytest.approx(reference.x[1], rel=1e-9, abs=0)
+    assert round(check.slope, 8) == 0.99621831
+
+
 def _downhill_first(found, calls: int):
     return replace(found, step=-found.step) if calls == 1 else found
 
 
 def _damped(found, calls: int):
-    return replace(found, step=found.step * 2.0**-45, levenberg_shift=1.0)
+    # Short enough that its predicted gain is also below the likelihood's ulp.
+    return replace(found, step=found.step * 2.0**-50, levenberg_shift=1.0)
 
 
 @pytest.mark.parametrize("turn", [_downhill_first, _damped], ids=["downhill", "damped"])
