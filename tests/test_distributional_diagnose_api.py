@@ -724,7 +724,8 @@ def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_noth
     """Sol's case: at lambda 1e158 the pass's penalty Hessian overflows (it squares lambda).
 
     The pass is disclosure only, so the plain search's stop is returned with no slope, no
-    reason and no warning.
+    reason and no warning. Which stop the search takes there is rounding's choice; the pass
+    runs at any converged one.
     """
     x = np.linspace(0.0, 1.0, 100)
     y = np.sin(x) + np.random.default_rng(42).normal(0.0, 0.15, 100)
@@ -740,7 +741,7 @@ def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_noth
     )
 
     smoothing = model._require_fitted().smoothing
-    assert (smoothing.converged, smoothing.convergence_reason) == (True, "lambda_change")
+    assert smoothing.converged
     assert smoothing.efs_stop_gradient is None
     assert smoothing.efs_stop_gradient_withheld is None
     assert "fit.stop_not_stationary" not in {f.code for f in model.diagnose().findings}
