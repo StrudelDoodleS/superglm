@@ -25,9 +25,11 @@ from superglm.solvers.mode_score import linear_predictor
 # design.
 NEWTON_REML_TOL_DEFAULT = 1e-9
 
-# A Newton engine converges quadratically near the optimum (8 outer
-# iterations on the 678k-row freMTPL2 frequency fit).
-NEWTON_MAX_REML_ITER_DEFAULT = 20
+# A runaway guard, not a tuning constant: the cap only stops the search, and
+# the path below it is the same at any cap. A Newton engine converges
+# quadratically near the optimum (8 outer iterations on the 678k-row freMTPL2
+# frequency fit); wide or weakly identified models take 21 to 42.
+NEWTON_MAX_REML_ITER_DEFAULT = 50
 
 
 def resolve_reml_tol(reml_tol: float | None) -> float:
