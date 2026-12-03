@@ -188,17 +188,21 @@ function stairsOf(edited, original, spec) {
  */
 function extend(points, x, y) {
   const k = points.length;
-  if (k > 0 && points[k - 1][0] === x && points[k - 1][1] === y) return;
+  const last = points[k - 1];
+  if (k > 0 && last[0] === x && last[1] === y) return;
   if (k > 1) {
-    const [[xa, ya], [xb, yb]] = [points[k - 2], points[k - 1]];
-    const between = (/** @type {number} */ p, /** @type {number} */ q, /** @type {number} */ r) => (p - q) * (r - q) <= 0;
-    if ((ya === yb && yb === y && between(xa, xb, x)) || (xa === xb && xb === x && between(ya, yb, y))) {
+    const before = points[k - 2];
+    if ((before[1] === last[1] && last[1] === y && between(before[0], last[0], x))
+      || (before[0] === last[0] && last[0] === x && between(before[1], last[1], y))) {
       points[k - 1] = [x, y];
       return;
     }
   }
   points.push([x, y]);
 }
+
+/** @param {number} p @param {number} q @param {number} r whether q lies between p and r */
+const between = (p, q, r) => (p - q) * (r - q) <= 0;
 
 /**
  * The steps of `stair` from `x0` to `x1` on the drawn axis, as [first, past the last], by binary
@@ -265,10 +269,13 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
     const [from, to] = inView(stairs.line, x0, x1);
     const held = (/** @type {number} */ y) => Math.max(plot.top, Math.min(plot.bottom, y));
     for (let i = from; i < to; i++) {
-      const [a, b] = [sx(lo[i]), sx(end[i])];
+      const a = sx(lo[i]);
+      const b = sx(end[i]);
       if (b < plot.left || a > plot.right) continue;
-      const [l, r] = [Math.max(a, plot.left), Math.min(b, plot.right)];
-      const [yu, yl] = [held(edgeY(steps[i].upper, plot.top)), held(edgeY(steps[i].lower, plot.bottom))];
+      const l = Math.max(a, plot.left);
+      const r = Math.min(b, plot.right);
+      const yu = held(edgeY(steps[i].upper, plot.top));
+      const yl = held(edgeY(steps[i].lower, plot.bottom));
       extend(upper, l, yu);
       extend(upper, r, yu);
       extend(lower, l, yl);
@@ -294,15 +301,23 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
       if (d) parts[role].push(d);
       run = [];
     };
-    // The open piece of the zero strip, the flagged piece, and the edge mark last drawn: a step
-    // that continues one at its height extends it, and an edge mark in the same column is not
-    // drawn twice.
+    // The open piece of the zero strip, the flagged piece and the run of edge marks: a step that
+    // continues one at its height extends it, and edge marks on one edge no more than a column
+    // apart are drawn as the one shape they make together.
     /** @type {{role: 'line'|'original'|'outside', from: number, to: number}|null} */
     let zero = null;
     /** @type {{from: number, to: number, y: number}|null} */
     let flag = null;
-    /** @type {{role: string, edge: number, x: number}|null} */
-    let mark = null;
+    /** @type {{role: 'line'|'original'|'outside', edge: number, from: number, to: number}|null} */
+    let marked = null;
+    const endMarks = () => {
+      if (!marked) return;
+      const { role: shown, edge, from: l, to: r } = marked;
+      const base = edge === plot.top ? edge + side : edge - side;
+      parts[shown].push(l === r ? `M ${n(l - side)} ${n(base)} L ${n(r + side)} ${n(base)} L ${n(l)} ${n(edge)} Z`
+        : `M ${n(l - side)} ${n(base)} L ${n(r + side)} ${n(base)} L ${n(r)} ${n(edge)} L ${n(l)} ${n(edge)} Z`);
+      marked = null;
+    };
     const endZero = () => {
       if (zero) parts[zero.role].push(hline(zero.from, zero.to, zeroY));
       zero = null;
@@ -318,7 +333,8 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
     const [from, to] = inView(stair, x0, x1);
     for (let i = from; i < to; i++) {
       const s = stair.steps[i];
-      const [a, b] = [sx(stair.lo[i]), sx(stair.end[i])];
+      const a = sx(stair.lo[i]);
+      const b = sx(stair.end[i]);
       if (b < plot.left - 1e-6 || a > plot.right + 1e-6) {
         flush();
         continue;
@@ -350,16 +366,19 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
       // A light step beyond the axes is drawn at the plot's edge, a triangle pointing out of it,
       // and still read out.
       const edge = y < plot.top ? plot.top : y > plot.bottom ? plot.bottom : null;
-      if (edge !== null && !(mark && mark.role === shown && mark.edge === edge && mid - mark.x < COLUMN)) {
-        const base = edge === plot.top ? edge + side : edge - side;
-        parts[shown].push(`M ${n(mid - side)} ${n(base)} L ${n(mid + side)} ${n(base)} L ${n(mid)} ${n(edge)} Z`);
-        mark = { role: shown, edge, x: mid };
+      if (edge !== null) {
+        if (marked && marked.role === shown && marked.edge === edge && mid - marked.to <= COLUMN) marked.to = mid;
+        else {
+          endMarks();
+          marked = { role: shown, edge, from: mid, to: mid };
+        }
       }
       marks.push({ x: mid, y: edge ?? y, text: stair.texts[i] });
     }
     flush();
     endZero();
     endFlag();
+    endMarks();
   };
   draw(stairs.line, "line");
   if (stairs.original) draw(stairs.original, "original");

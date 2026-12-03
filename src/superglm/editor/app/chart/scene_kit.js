@@ -366,18 +366,22 @@ export function clipPolyline(points, rect) {
 export function levels(points, rect = null) {
   /** @type {string[]} */
   const out = [];
-  // Each point as written, once: a piece that is not cut starts and ends at points.
-  const xs = points.map((p) => n(p[0]));
-  const ys = points.map((p) => n(p[1]));
+  // Each point as written, once, when first drawn: a piece that is not cut starts and ends at
+  // points.
+  /** @type {string[][]} */
+  const known = [];
   /** @param {[number, number]} p @param {number} i the point `p` may be */
-  const written = (p, i) => (p[0] === points[i][0] && p[1] === points[i][1] ? [xs[i], ys[i]] : [n(p[0]), n(p[1])]);
+  const written = (p, i) => {
+    if (p[0] !== points[i][0] || p[1] !== points[i][1]) return [n(p[0]), n(p[1])];
+    return (known[i] ??= [n(p[0]), n(p[1])]);
+  };
   // The pen's place as written; a piece that starts elsewhere moves the pen first.
   let [px, py] = ["", ""];
   for (let i = 1; i < points.length; i++) {
-    const piece = rect ? clipSegment(points[i - 1], points[i], rect) : null;
-    if (rect && !piece) continue;
-    const [fx, fy] = piece ? written(piece[0], i - 1) : [xs[i - 1], ys[i - 1]];
-    const [tx, ty] = piece ? written(piece[1], i) : [xs[i], ys[i]];
+    const piece = rect ? clipSegment(points[i - 1], points[i], rect) : [points[i - 1], points[i]];
+    if (!piece) continue;
+    const [fx, fy] = written(piece[0], i - 1);
+    const [tx, ty] = written(piece[1], i);
     if (fx !== px || fy !== py) out.push(`M ${fx} ${fy}`);
     out.push(fy === ty ? `H ${tx}` : fx === tx ? `V ${ty}` : `L ${tx} ${ty}`);
     [px, py] = [tx, ty];
