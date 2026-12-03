@@ -372,23 +372,25 @@ def _compare(
         seed=CHECK_SEED,
         **asked,
     )
-    forecast = groups = None
+    # "Split the gap by"'s groups of the rows and the forecast whose weights they read.
+    grouped = None
     if by is not None:
         forecast = Forecast.from_model(scored, dataset.X, split.y, **asked)
-        groups = _groups(dataset, by, forecast)
+        grouped = (_groups(dataset, by, forecast), forecast)
     comparison = compare(
         scored,
         reference,
         dataset.X,
         split.y,
         which="crps",
-        by=None if groups is None else groups.codes,
+        by=None if grouped is None else grouped[0].codes,
         alpha=CHECK_ALPHA,
         seed=CHECK_SEED,
         **asked,
     )
     segments = None
-    if groups is not None:
+    if grouped is not None:
+        groups, forecast = grouped
         segments = {
             "column": by,
             "kind": groups.kind,
