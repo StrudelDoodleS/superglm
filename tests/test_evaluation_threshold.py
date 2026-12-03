@@ -422,9 +422,11 @@ def test_the_luck_line_flags_one_spread_and_not_the_spread_that_moves(spread_mod
 
 
 @pytest.mark.slow
+@pytest.mark.pins_behaviour
 def test_lesson_13bs_split_of_the_two_log_normal_severities():
-    """Row 19: lesson 13b's totals on the gallery book. The lesson integrated a trapezoid on
-    900 thresholds (A: MCB 8.566, DSC 16.367; B: MCB 12.080, DSC 16.660; UNC 1,760.973);
+    """A control: it pins lesson 13b's MCB/DSC split on the converged fit, re-pinned for the
+    Aitken finish. Row 19: lesson 13b's totals on the gallery book. The lesson integrated a
+    trapezoid on 900 thresholds (A: MCB 8.566, DSC 16.367; B: MCB 12.080, DSC 16.660; UNC 1,760.973);
     the cell rule on the same count of thresholds agrees within 0.02 (it reads 8.574 and
     12.079 at 1,800). The lesson's luck ticks (pointwise 95%, 100 redraws) were 7.835 for A and
     4.549 for B: the one spread's MCB is more than twice its luck, the moving spread's within
