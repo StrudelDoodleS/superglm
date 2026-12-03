@@ -118,6 +118,10 @@ test("Validation reads the report's first score on the validation split", () => 
     { value: "Log score 10.4", note: "Validation, 331 rows" });
   assert.deepEqual(validationCard({ ...LSS_VALIDATION, compares_edit: true, splits: [withDelta(-0.25)] }).note,
     "Validation, 331 rows · Δ -0.25");
+  // A held-out change carries its paired SE, in the card as in the table.
+  const paired = withDelta(-0.25);
+  paired.metrics.paired = { [Object.keys(paired.metrics.delta)[0]]: { difference: -0.25, se: 0.0812, t: -3.1, n: 331, per_weight: null } };
+  assert.equal(validationCard({ ...LSS_VALIDATION, compares_edit: true, splits: [paired] }).note, "Validation, 331 rows · Δ -0.25 ± 0.081");
   assert.deepEqual(validationCard(GLM_TRAIN_ONLY),
     { value: "Deviance 512.3", note: TRAIN_ONLY_NOTE });
   assert.deepEqual(validationCard({ available: false, splits: [], metric_labels: {}, note: NO_DATA }),
@@ -242,7 +246,7 @@ test("the overview shows a check group only for checks the model offers", () => 
   assert.ok(groups[1].cards.every((card) => card.thumbnail.startsWith("<svg")));
   // The cards are titled as the list names them, a check outside the offer has none.
   assert.deepEqual(groups.slice(1).flatMap((g) => g.cards.map((card) => card.title)),
-    ["Q-Q plot", "PIT histogram", "Actual over expected", "Quantile calibration", "Residuals by input"]);
+    ["Q-Q plot", "PIT histogram", "Actual over expected", "Mean reliability", "Quantile calibration", "Residuals by input"]);
   const one = overviewGroups(evidence, { offered: ["check_ae"], compare: false });
   assert.deepEqual(one.map((g) => [g.name, g.cards.map((card) => card.id)]),
     [["Reports", ["validation", "cv", "final", "diagnose"]], ["Calibration", ["check_ae"]]]);
@@ -286,7 +290,7 @@ test("Highlight outside the band moves a thumbnail's colours, never a card's fla
   }
   const wrong = overviewGroups(evidenceFrom(FIXTURE.wrong), { offered, compare: false, highlight: true })
     .flatMap((g) => g.cards).filter((card) => card.thumbnail.includes('class="check-outside"'));
-  assert.deepEqual(wrong.map((card) => card.id).sort(), ["check_calibration", "check_pit", "check_qq", "check_residuals"]);
+  assert.deepEqual(wrong.map((card) => card.id).sort(), ["check_calibration", "check_mean", "check_pit", "check_qq", "check_residuals"]);
   // Off unless given, as the view flag is.
   const plain = overviewGroups(evidenceFrom(FIXTURE.wrong), { offered, compare: false }).flatMap((g) => g.cards);
   assert.ok(plain.every((card) => !card.thumbnail.includes("check-outside")));

@@ -91,6 +91,21 @@ def auto_detected_templates(
     return [(name, probe._specs[name]) for name in probe._feature_order]
 
 
+def binding_frame(model, frame: EagerFrame, offset) -> EagerFrame:
+    """``frame`` with the model's own offset column when a term with levels reads it.
+
+    Only a term with a level universe reads its column here, so a term on
+    ``OFFSET`` with none (a smooth of the offset) needs no offset to bind.
+    """
+    from superglm._frame import as_eager_frame
+    from superglm.offset_input import OFFSET, offset_frame
+
+    templates = getattr(getattr(model, "_config", None), "feature_templates", ())
+    if not any(name == OFFSET and hasattr(spec, "resolve_binding") for name, spec in templates):
+        return frame
+    return as_eager_frame(offset_frame(model, frame, offset))
+
+
 def resolve_level_bindings(
     model,
     frame: EagerFrame,

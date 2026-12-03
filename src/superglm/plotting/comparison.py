@@ -248,14 +248,25 @@ def _build_term_comparison_data(
     sample_weight: NDArray | None = None,
     support_by_label: Mapping[str, dict[str, Any]] | None = None,
     n_points: int = 200,
+    offset: NDArray | None = None,
 ) -> dict[str, Any]:
-    """Build normalized per-term comparison data for labeled fitted models."""
+    """Build normalized per-term comparison data for labeled fitted models.
+
+    A smooth of a model's own offset reads it as the column ``OFFSET``, which
+    the frame carries when ``offset`` is given; without it that term is skipped.
+    """
     # Imported here: superglm.editor imports this module through its CV tab.
     from superglm.editor.display import transform_for_link
+    from superglm.offset_input import OFFSET, offset_frame
 
     normalized_models = _normalize_models(models)
     frame = as_eager_frame(X)
+    if offset is not None:
+        frame = as_eager_frame(offset_frame(next(iter(normalized_models.values())), frame, offset))
     resolved_terms, skipped = _resolve_comparable_terms(normalized_models, terms=terms)
+    if OFFSET in resolved_terms and OFFSET not in frame.columns:
+        resolved_terms.remove(OFFSET)
+        skipped[OFFSET] = "a smooth of the models' own offset, which X does not carry"
     if not resolved_terms:
         raise ValueError("No comparable main-effect terms were found for the supplied models.")
 

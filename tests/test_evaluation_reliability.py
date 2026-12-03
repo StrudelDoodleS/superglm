@@ -21,6 +21,7 @@ from superglm import (
     GaussianLS,
     GeneralizedParetoLSS,
     LogNormalLS,
+    NegativeBinomialLS,
     Splice,
     SuperGLM,
     SuperLSS,
@@ -360,6 +361,58 @@ def test_supplied_replicates_make_the_band_and_are_named() -> None:
     assert chart.lower is not None and np.all(chart.lower <= chart.upper)
 
 
+def test_with_sampler_names_its_band_source(gamma_lss) -> None:
+    """A sampler put in a forecast's place draws its band and names what it draws from, so a
+    holdout predictive band says so; the model's own law and a caller's sampler keep their
+    names. Mutation check: naming every model forecast's band "model_law" fails it."""
+    model, X, y = gamma_lss
+    law = Forecast.from_model(model, X, y)
+    assert law.sampler_source == "model_law"
+    drawn = law.with_sampler(law.sampler, source="holdout_predictive")
+    assert drawn.sampler_source == "holdout_predictive" and law.sampler_source == "model_law"
+    ours = sg.mean_reliability(drawn, n_redraws=19, seed=3)
+    theirs = sg.mean_reliability(law, n_redraws=19, seed=3)
+    assert (ours.band_source, theirs.band_source) == ("holdout_predictive", "model_law")
+    np.testing.assert_array_equal(ours.lower, theirs.lower)
+    arrays = Forecast.from_arrays(law.mean, law.response, sampler=lambda rng: law.sampler(rng))
+    assert arrays.sampler_source == "supplied"
+    assert sg.mean_reliability(arrays, n_redraws=19).band_source == "supplied"
+    with pytest.raises(ValueError, match="source must be"):
+        law.with_sampler(law.sampler, source="posterior")  # type: ignore[arg-type]
+
+
+def test_nb_direct_sampler_draws_its_law() -> None:
+    """A NegativeBinomialLS row of mean ``m``, size ``theta`` and weight ``w`` redraws
+    ``N / w`` with ``N ~ NB(w m, w theta)``, the law its window probabilities read: over 200
+    seeds the randomised PIT of ``N`` under SciPy's ``nbinom(w theta, theta / (theta + m))`` is
+    uniform, and the share of seeds whose KS test rejects at 1% is about 1%. Mutation check: a
+    size of ``theta`` in place of ``w theta`` fails it."""
+    from superglm.evaluation.forecast import _direct_sampler
+
+    rng = np.random.default_rng(31)
+    n = 400
+    theta = np.column_stack([rng.uniform(0.05, 3.0, n), rng.uniform(0.3, 6.0, n)])
+    w = np.where(np.arange(n) % 2 == 0, rng.integers(1, 5, n), rng.uniform(0.2, 3.0, n))
+    draw = _direct_sampler(NegativeBinomialLS(), theta, w)
+    size, success = w * theta[:, 1], theta[:, 1] / (theta[:, 1] + theta[:, 0])
+    rejected, pits = 0, []
+    for seed in range(200):
+        counts = np.rint(draw(np.random.default_rng(seed)) * w)
+        below = stats.nbinom.cdf(counts - 1.0, size, success)
+        at = stats.nbinom.cdf(counts, size, success)
+        pit = below + np.random.default_rng(1000 + seed).uniform(size=n) * (at - below)
+        rejected += stats.kstest(pit, "uniform").pvalue < 0.01
+        pits.append(pit)
+    assert rejected / 200 <= 0.04
+    assert stats.kstest(np.concatenate(pits), "uniform").pvalue > 1e-3
+    model_rows = pd.DataFrame({"g": rng.choice(list("ab"), 300)})
+    counts = rng.negative_binomial(2.0, 2.0 / 2.5, 300).astype(float)
+    family = NegativeBinomialLS()
+    lss = SuperLSS(family, family.mean(cat("g")), family.theta()).fit(model_rows, counts)
+    forecast = Forecast.from_model(lss, model_rows, counts)
+    assert forecast.sampler is not None and forecast.sampler_note is None
+
+
 # --------------------------------------------------------------------------- #
 # Row 11: the Brier parts of the exceedance CORP
 # --------------------------------------------------------------------------- #
@@ -641,8 +694,9 @@ def _outcomes_for(family, rng: np.random.Generator, n: int) -> np.ndarray:
 def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None:
     """Every SuperLSS family, read with and without prior weights: the comparison and the
     supplied-redraw chart equal the arrays route's. A family with no quantile law for those
-    rows (NegativeBinomialLS; under prior weights, every family without a prior-weighted one)
-    has no sampler and says why, as an unsampleable binomial does, and its chart has no band."""
+    rows (under prior weights, every family without a prior-weighted one) has no sampler and
+    says why, as an unsampleable binomial does, and its chart has no band. NegativeBinomialLS
+    draws from its own generator, with or without prior weights."""
     import superglm.distributional.families as families
     from superglm.distributional.family import (
         DefaultPredictionFamily,
@@ -671,7 +725,9 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
         for weights in (None, rng.uniform(0.5, 2.0, n)):
             forecast = Forecast.from_model(model, X, y, sample_weight=weights)
             law = (PriorWeightedDistributionFunctionFamily, DistributionFunctionFamily)
-            if not isinstance(family, law[weights is None]):
+            if isinstance(family, NegativeBinomialLS):
+                assert forecast.sampler is not None and forecast.sampler_note is None
+            elif not isinstance(family, law[weights is None]):
                 assert forecast.sampler is None and "no quantile function" in forecast.sampler_note
                 bare = sg.mean_reliability(model, X, y, sample_weight=weights)
                 assert bare.band_source == "none" and forecast.sampler_note in bare.notes[0]
@@ -689,7 +745,7 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
             assert chart.to_json()["blocks"] == same.to_json()["blocks"], name
         walked.append(name)
     assert {"NegativeBinomialLS", "GammaLS", "TweedieLSS", "TwoPieceNormalLSS"} <= set(walked)
-    assert ("NegativeBinomialLS", False) in unsampled and ("LogNormalLS", True) in unsampled
+    assert ("LogNormalLS", True) in unsampled
 
 
 def test_a_tweedie_rate_past_the_generator_draws_its_normal_limit() -> None:

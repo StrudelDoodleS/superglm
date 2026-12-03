@@ -663,6 +663,11 @@ input[type="number"] {
   border-radius: var(--radius-md);
   background: var(--surface);
 }
+.summary-tile-refit {
+  /* A value with its ± is longer than the other tiles' figures: it takes the whole row, so it is
+     shown whole. */
+  grid-column: 1 / -1;
+}
 .summary-tile span {
   color: var(--muted);
   font-size: var(--font-size-xs);

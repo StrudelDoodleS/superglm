@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { escapeHTML, fmt, fmtSigned } from "./format.js";
+import { escapeHTML, fmt, fmtEstimate, fmtSigned } from "./format.js";
 import { metricDirection } from "./metrics.js";
 import { cvSourceLine } from "./views/cv_tab.js";
 
@@ -79,7 +79,7 @@ function renderSplitSection(payload) {
           </tr>
         </thead>
         <tbody>
-          ${(payload.splits || []).map((split) => renderSplitRow(split, columns, showDelta)).join("")}
+          ${(payload.splits || []).map((split) => renderSplitRow(split, columns, showDelta, labels)).join("")}
         </tbody>
       </table>
     </section>
@@ -87,13 +87,14 @@ function renderSplitSection(payload) {
 }
 
 // A split the model cannot score carries its reason instead of metrics.
-function renderSplitRow(split, columns, showDelta) {
+function renderSplitRow(split, columns, showDelta, labels = {}) {
   const metrics = split.metrics || {};
   const edited = metrics.edited || {};
   const delta = metrics.delta || {};
+  const paired = metrics.paired || {};
   const cells = split.available === false
     ? `<td class="report-note" colspan="${columns.length}">${escapeHTML(split.error || "")}</td>`
-    : columns.map((metric) => renderMetricCell(metric, edited[metric], delta[metric], showDelta)).join("");
+    : columns.map((metric) => renderMetricCell(metric, edited[metric], delta[metric], showDelta, paired[metric], labels[metric])).join("");
   return `
     <tr>
       <td>
@@ -105,11 +106,37 @@ function renderSplitRow(split, columns, showDelta) {
   `;
 }
 
+// The standard error of a change, in the change's own scale, from each row's own change in the
+// score (Diebold and Mariano 1995): present on a held-out split only, so the Train row has none.
+export function pairedText(paired) {
+  if (!paired || !Number.isFinite(paired.se)) return null;
+  return fmtEstimate(Number(paired.difference), paired.se).se || null;
+}
+
+// The ± popover: where the SE comes from, t and the rows, and the change per unit of weight
+// where the table's figure is a total.
+export function pairedNote(paired, label) {
+  const t = Number.isFinite(paired.t) ? `t ${paired.t.toFixed(1)}` : "t —";
+  const rows = Number.isFinite(Number(paired.n)) ? Number(paired.n).toLocaleString("en-US") : "--";
+  // A score is named in lower case inside the sentence; an acronym (CRPS) keeps its capitals.
+  const name = /^[A-Z0-9*]+$/.test(String(label)) ? String(label) : String(label).toLowerCase();
+  const lines = [`From each row's own change in ${name}: ${t} on ${rows} rows.`];
+  const per = paired.per_weight;
+  if (per && Number.isFinite(per.mean_diff) && Number.isFinite(per.se)) {
+    const text = fmtEstimate(per.mean_diff, per.se, { signed: true });
+    lines.push(`Per unit of weight: ${text.value} ± ${text.se}.`);
+  }
+  return lines.join(" ");
+}
+
 // A change is shown only where the report compares an edited model with the one the editor opened.
-function renderMetricCell(metric, value, delta, showDelta) {
+function renderMetricCell(metric, value, delta, showDelta, paired = null, label = metric) {
   // A score the model cannot compute arrives as null.
+  const se = showDelta ? pairedText(paired) : null;
+  const plusMinus = se === null ? ""
+    : ` <span class="report-se" tabindex="0" data-popover-title="± SE" data-popover-body="${escapeHTML(pairedNote(paired, label || metric))}">± ${escapeHTML(se)}</span>`;
   const change = showDelta
-    ? ` <span class="report-delta" data-direction="${metricDirection(metric, Number(delta))}">Δ ${escapeHTML(deltaText(metric, delta))}</span>`
+    ? ` <span class="report-delta" data-direction="${metricDirection(metric, Number(delta))}">Δ ${escapeHTML(deltaText(metric, delta))}${plusMinus}</span>`
     : "";
   return `
     <td>

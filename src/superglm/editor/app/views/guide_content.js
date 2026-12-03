@@ -12,29 +12,42 @@
  * - PIT hump and U: too wide and too narrow (Gneiting, Balabdaoui and Raftery 2007, section 3.1).
  * - Q-Q and worm: offset, slope, curvature and S, as van Buuren (2007), Table 1, with deviation
  *   = observed - expected, read on each plot's own axes.
+ * - Mean and Exceedance reliability: a step at prediction x shows the rows' recalibrated value
+ *   there (Gneiting and Resin 2023, Definition 2.20), so a step above the diagonal means those
+ *   rows come in above their prediction; MCB, DSC and UNC and R* = (DSC - MCB) / UNC are their
+ *   Definition 2.22, eq. 26 and eq. 31, and long flat steps mean less discrimination
+ *   (Dimitriadis, Gneiting and Jordan 2021, section 5). A zero step's luck line is Poisson's:
+ *   no events has chance exp(-3) ≈ 1 in 20 at an expected 3.
+ * - Edit against fit: every score for the Mean is a mixture of the elementary scores at each
+ *   cut-off, so one side ahead at every cut-off is ahead under every such score (Ehm, Gneiting,
+ *   Jordan and Krüger 2016, Theorem 1b and section 3.3). The lower panel is fit minus edit.
  */
 
 import { normQuantile, normSf } from "../distribution/math.js";
 
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
 /** @typedef {import('../api/contracts.js').EditorSnapshot} EditorSnapshot */
-/** @typedef {'qq'|'pit'|'ae'|'calibration'|'residuals'|'map'|'worm'} SketchPlot */
+/** @typedef {'qq'|'pit'|'ae'|'calibration'|'residuals'|'map'|'worm'|'stair'|'gain'} SketchPlot */
 /** Which way the spread moves as the second parameter rises; null where no one way holds. @typedef {'widens'|'narrows'|null} GuideDirection */
 /**
  * A shape a plot can take: its name, what it means, what to try, and its sketch, the value the
  * plot shows at `x` (and for the map at `y`) on the plot's own axes: a normal quantile on the Q-Q
  * and worm plots, a predicted quantile's level on quantile calibration, and a place from 0 to 1
  * along the others. `reference` is the line Residuals by input's row is read against, and
- * `chord` draws a Q-Q bow's chord.
+ * `chord` draws a Q-Q bow's chord; `zero` drops a staircase's first step into its zero strip,
+ * and `width` is a difference's band half-width at `x`.
  * @typedef {{name:string, means:string, tryText:string, sketch:(x:number, y:number)=>number,
- *   reference?:number, chord?:boolean}} Shape
+ *   reference?:number, chord?:boolean, zero?:boolean, width?:(x:number)=>number}} Shape
  */
+/** A guide's numbers: a lead line, then each number's name and meaning. @typedef {{lead:string, rows:readonly (readonly [string, string])[]}} GuideNumbers */
 /**
  * A check's guide: its heading, the plot its sketches are drawn as, the band section's lines,
- * the shapes, what the check cannot show, its sources, and whether it offers plots drawn from a
- * model that fits.
+ * the shapes, the numbers beside the plot and the readings of its result where it has them,
+ * what the check cannot show, its sources, and whether it offers plots drawn from a model that
+ * fits.
  * @typedef {{title:string, plot:SketchPlot, band:readonly string[], shapes:readonly Shape[],
- *   also:readonly string[], sources:readonly string[], lineup:boolean}} Guide
+ *   numbers?:GuideNumbers, readings?:readonly string[], also:readonly string[],
+ *   sources:readonly string[], lineup:boolean}} Guide
  */
 
 /** Where a guide's line names the model's second parameter. */
@@ -121,6 +134,27 @@ const FAR = [0.6, 0.9, 1.05];
 
 /** @param {Shape[]} shapes @returns {readonly Shape[]} */
 const shapeList = (shapes) => Object.freeze(shapes);
+
+// The staircase guides' shared lines. A staircase's sketch is the value its rows come in at
+// for a prediction from 0 to 1 along the axis, drawn in steps that only rise.
+/** @param {number} x @returns {number} the top steps above the diagonal */
+const STAIR_TOP = (x) => x + Math.max(0, x - 0.62) * 1.3;
+// Edit against fit's line on the fitted rows.
+const COMPARE_SPLIT = "On the rows the model was fitted on, the comparison favours the fit by construction, so a "
+  + "validation split is the fairer test.";
+const LUCK = "The luck line is the MCB a model whose distribution is right reaches by chance, 19 times in 20. "
+  + "Above it is a note, never a flag: the steps carry the flag.";
+/** @type {readonly [string, string]} */
+const R_STAR = Object.freeze(["R*", "(DSC − MCB) ÷ UNC: the share of the uncertainty the model explains."]);
+
+/** @param {number} x @param {number} at @param {number} width @returns {number} a bump of height 1 at `at` */
+const bump = (x, at, width) => Math.exp(-(((x - at) / width) ** 2));
+
+/**
+ * A guide's numbers, frozen: `lead`, then each number's name and meaning.
+ * @param {string} lead @param {readonly (readonly [string, string])[]} rows @returns {GuideNumbers}
+ */
+const numberList = (lead, rows) => Object.freeze({ lead, rows: Object.freeze(rows) });
 
 /** @type {Readonly<Record<GraphKind, Guide>>} */
 export const GUIDES = Object.freeze({
@@ -389,6 +423,189 @@ export const GUIDES = Object.freeze({
       "van Buuren and Fredriks (2001): the worm plot.",
       "Royston and Wright (2000): the Q-statistics.",
       "Aldor-Noiman et al. (2013): the band.",
+    ],
+    lineup: false,
+  }),
+  check_mean: Object.freeze({
+    title: "Mean reliability",
+    plot: "stair",
+    band: [
+      "The staircase is the actual Mean against the predicted Mean: the rows sorted by prediction and grouped into "
+        + "steps that only rise. On the dashed diagonal, predictions come true. The band is where a model whose "
+        + "distribution is right keeps the whole staircase, about 19 times in 20.",
+      BAND_EVIDENCE, BAND_SPLIT, BAND_SIZE,
+    ],
+    shapes: shapeList([
+      { name: "On the diagonal, inside the band", sketch: (x) => x + 0.03 * Math.sin(17 * x),
+        means: "Rows come in at their predicted Mean at every level of prediction.",
+        tryText: "Read Actual over expected too: misses along different inputs can cancel here." },
+      { name: "The whole staircase above the diagonal", sketch: (x) => x + 0.2,
+        means: "Every step's rows come in above their predictions: the level is too low. Below the diagonal, the "
+          + "level is too high.",
+        tryText: "A rescale: move the Mean's base level." },
+      { name: "Top steps above the diagonal", sketch: STAIR_TOP,
+        means: "The highest predictions are too low: the rows predicted highest come in higher still.",
+        tryText: "Look for an input or an interaction those rows lack: Actual over expected by input, or the residual "
+          + "map." },
+      { name: "Flatter than the diagonal", sketch: (x) => 0.5 + 0.45 * (x - 0.5),
+        means: "The predictions are too far apart: the high ones too high, the low ones too low.",
+        tryText: "Shrink: smooth the Mean's curves more, or pull them toward 1." },
+      { name: "Steeper than the diagonal", sketch: (x) => 0.5 + 1.6 * (x - 0.5),
+        means: "The predictions are bunched: rows differ more than the model says.",
+        tryText: "Smooth less, or add the input that separates the rows." },
+      { name: "A zero step", sketch: (x) => x, zero: true,
+        means: "No events among the rows predicted lowest.",
+        tryText: "Hover it for its expected count: below about 3, no events is luck." },
+    ]),
+    numbers: numberList(
+      "Recalibrating removes miscalibration, and a rescale removes its level; only better inputs raise "
+        + "discrimination. The score is MCB − DSC + UNC.",
+      [
+        ["MCB", `Miscalibration: what the predictions lose against their own recalibration, the staircase. ${LUCK}`],
+        ["DSC", "Discrimination: what ordering the rows earns over one Mean for every row. Only better inputs raise it."],
+        ["UNC", "Uncertainty: the score of one Mean for every row. Nothing to fix."],
+        R_STAR,
+        ["Pearson dispersion", "Counts only: near 1 when the counts vary as the model says. The band is redrawn from "
+          + "the model's law, so it also tests how widely the counts vary: counts that vary more than the law allows "
+          + "can push a calibrated staircase outside."],
+      ],
+    ),
+    also: [
+      "Calibrated is not the same as good: a model can keep every step inside the band and still order its rows "
+        + "poorly. Read Edit against fit, and DSC.",
+    ],
+    sources: [
+      "Gneiting and Resin (2023), Electronic Journal of Statistics 17: the staircase for a Mean, MCB, DSC, UNC and R*.",
+      "Dimitriadis, Gneiting and Jordan (2021), PNAS 118(8): steps by pool-adjacent-violators, and the three parts.",
+      "Wüthrich (2026), A practical guide on graphical model validation: the staircase with each row weighted by its "
+        + "weight.",
+      "Myllymäki et al. (2017), JRSS B 79(2), extending Barnard's (1963) Monte Carlo test: one band for the whole "
+        + "staircase.",
+      "Moran, Blei and Ranganath, population predictive checks: the band on validation rows.",
+    ],
+    lineup: false,
+  }),
+  check_exceedance: Object.freeze({
+    title: "Exceedance reliability",
+    plot: "stair",
+    band: [
+      "The staircase is the share of rows at least the threshold against their predicted chance: the rows sorted by "
+        + "chance and grouped into steps that only rise. On the diagonal, the chances come true. The band is where a "
+        + "model whose distribution is right keeps the whole staircase, about 19 times in 20.",
+      BAND_EVIDENCE, BAND_SPLIT, BAND_SIZE,
+    ],
+    shapes: shapeList([
+      { name: "On the diagonal, inside the band", sketch: (x) => x + 0.03 * Math.sin(17 * x),
+        means: "Each predicted chance comes true about as often as it says.",
+        tryText: "Try another threshold: each threshold is its own question." },
+      { name: "The whole staircase above the diagonal", sketch: (x) => x + 0.2,
+        means: "Values at least the threshold come more often than predicted at every chance: the chances are too "
+          + "low. Below the diagonal, too high.",
+        tryText: "Read Mean reliability first. If its level is right, the miss is in how widely values vary or in the "
+          + "upper tail at this threshold: read the Q-Q plot." },
+      { name: "Top steps above the diagonal", sketch: STAIR_TOP,
+        means: "The highest chances are too low: the rows most likely to reach the threshold reach it more often "
+          + "still.",
+        tryText: "Look for an input those rows lack; the residual map checks pairs." },
+      { name: "Flatter than the diagonal", sketch: (x) => 0.5 + 0.45 * (x - 0.5),
+        means: "The chances are too far apart: the high ones too high, the low ones too low.",
+        tryText: "Shrink: smooth more." },
+      { name: "Steeper than the diagonal", sketch: (x) => 0.5 + 1.6 * (x - 0.5),
+        means: "The chances are bunched: rows differ more than the model says.",
+        tryText: "Smooth less, or add the input that separates the rows." },
+    ]),
+    numbers: numberList(
+      "Brier score = MCB − DSC + UNC.",
+      [
+        ["MCB", `What off-level chances cost in Brier score; recalibrating the chances removes it. ${LUCK}`],
+        ["DSC", "What ordering the rows by their chance earns. Only better inputs raise it."],
+        ["UNC", "How hard the event is to predict, from how often it happens. Nothing to fix."],
+        R_STAR,
+      ],
+    ),
+    also: [
+      "One threshold is one event: a model can be right at this threshold and wrong at another. Quantile calibration "
+        + "reads the whole distribution.",
+    ],
+    sources: [
+      "Dimitriadis, Gneiting and Jordan (2021), PNAS 118(8): the staircase for a chance and the Brier score's three "
+        + "parts.",
+      "Gneiting and Resin (2023), Electronic Journal of Statistics 17: threshold calibration and R*.",
+      "Myllymäki et al. (2017), JRSS B 79(2), extending Barnard's (1963) Monte Carlo test: one band for the whole "
+        + "staircase.",
+      "Moran, Blei and Ranganath, population predictive checks: the band on validation rows.",
+    ],
+    lineup: false,
+  }),
+  check_compare: Object.freeze({
+    title: "Edit against fit",
+    plot: "gain",
+    band: [
+      "Each cut-off is one decision: act on every row predicted above it. The top panel is each model's score at "
+        + "that cut-off on these rows; below is fit minus edit, so above zero these rows prefer the edit there. The "
+        + "pale band holds the difference at every cut-off at once, about 19 times in 20; the darker band, each "
+        + "cut-off alone.",
+      "Where the pale band clears zero, the gap there is more than luck.",
+      "A band that never clears zero is not \"no difference\" when the score line's t is large: a small gap across "
+        + "every cut-off can be real.",
+      BAND_SIZE, COMPARE_SPLIT,
+    ],
+    shapes: shapeList([
+      { name: "Above zero everywhere", sketch: (x) => 0.32 + 0.18 * Math.sin(Math.PI * x), width: () => 0.14,
+        means: "These rows prefer the edit at every cut-off, so under every score for the Mean.",
+        tryText: "Record the gain: on these rows the edit costs nothing." },
+      { name: "Above zero in one range", sketch: (x) => 0.55 * bump(x, 0.62, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.35, 0.2),
+        means: "These rows prefer the edit for the decisions in that range of predictions, and neither side "
+          + "elsewhere.",
+        tryText: "Check that the range is where the edit moved the predictions." },
+      { name: "Crosses zero", sketch: (x) => 0.45 * Math.cos(Math.PI * x), width: () => 0.13,
+        means: "These rows prefer the edit for some cut-offs and the fit for others: which side wins depends on the "
+          + "score.",
+        tryText: "Read the score line: each score weighs the cut-offs its own way." },
+      { name: "Hugs zero inside the band", sketch: (x) => 0.05 * Math.sin(9 * x), width: () => 0.22,
+        means: "No gap at any one cut-off that these rows can detect.",
+        tryText: "Read the score line's t: a large t is a small gap across every cut-off; a small one means the "
+          + "edit is free here." },
+      { name: "Below zero everywhere", sketch: (x) => -(0.32 + 0.18 * Math.sin(Math.PI * x)), width: () => 0.14,
+        means: "These rows prefer the fit at every cut-off, so under every score for the Mean.",
+        tryText: "Read it with the readings below, and split the gap to see where it sits." },
+      { name: "Below zero in one range", sketch: (x) => -0.55 * bump(x, 0.38, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.7, 0.2),
+        means: "These rows prefer the fit for the decisions in that range of predictions, and neither side "
+          + "elsewhere.",
+        tryText: "If the edit moved those predictions, it is the cost of your edit; if not, a side effect: look at "
+          + "what else the edit moved." },
+      { name: "Big swings, wide band", sketch: (x) => 0.42 * Math.sin(13 * x), width: () => 0.62,
+        means: "Too few rows to tell the edit and the fit apart.",
+        tryText: "Judge on more rows: a larger validation split." },
+    ]),
+    numbers: numberList(
+      "Every score for the Mean weighs these cut-offs its own way: above zero at every cut-off, these rows "
+        + "prefer the edit under every one of them.",
+      [
+        ["Score line", "Fit minus edit per row under each score for the Mean, ± its standard error. Both models score "
+          + "the same rows, so the noise they share cancels."],
+        ["t", "The difference over its standard error. Beyond about 2 either way, the gap is more than luck."],
+        ["Split the gap by", "The difference in each group of a column, with its standard error, t and weight."],
+      ],
+    ),
+    readings: [
+      "Within luck: the edit is free on these rows.",
+      "A real gap where you edited: your judgement against these rows, now with a number to record.",
+      "A real gap where you did not edit: a side effect of the edit.",
+      "Split the gap by a column, such as a year or a channel: a gap held in one group points at a bias there; a gap "
+        + "even across the groups is a stable pattern.",
+    ],
+    also: [
+      "A gap is a cost on these rows, not a verdict: rows from the same source carry the same bias, so they catch "
+        + "noise the fit learned, never a pattern that should not be predicted on.",
+      "In Quantile mode each cut-off scores the predicted quantile at the level chosen, and the same reading holds. "
+        + "Counts have no Quantile mode: their quantiles take one or two values.",
+    ],
+    sources: [
+      "Ehm, Gneiting, Jordan and Krüger (2016), JRSS B 78(3): the score at each cut-off, and the Murphy diagram.",
+      "Montiel Olea and Plagborg-Møller (2019), Journal of Applied Econometrics 34(1): the band for every cut-off "
+        + "at once.",
+      "Diebold and Mariano (1995), as Ehm et al. use it: the paired standard error.",
     ],
     lineup: false,
   }),

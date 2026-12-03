@@ -2,7 +2,7 @@
 
 import { isAddedGraphKey, isCheckReport, isReportName, isReportView } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
-import { countText, deltaText, metricColumns, metricText } from "../reports.js";
+import { countText, deltaText, metricColumns, metricText, pairedText } from "../reports.js";
 import { ASSESS_GROUPS } from "../state/assess.js";
 import { checkFace, checkPayload, checkThumbnail } from "./assess_check.js";
 import { cvSourceLine, meanSpreadText } from "./cv_tab.js";
@@ -47,7 +47,14 @@ import { verdictParts } from "./diagnose_tab.js";
 /**
  * The parts of a validation report a card reads.
  * @typedef {{name?: string, n_obs?: number, available?: boolean, error?: string,
- *   metrics?: {edited?: Record<string, number|null>, delta?: Record<string, number|null>}}} SplitScores
+ *   metrics?: {edited?: Record<string, number|null>, delta?: Record<string, number|null>,
+ *     paired?: Record<string, PairedChange>}}} SplitScores
+ */
+/**
+ * A change's paired standard error on a held-out split, in the table's own scale: the change, its
+ * SE, t, the rows, and per unit of weight where the table's figure is a total.
+ * @typedef {{difference: number, se: number, t: number|null, n: number,
+ *   per_weight: {mean_diff: number, se: number}|null}} PairedChange
  */
 /**
  * @typedef {{available: boolean, note?: string, metric_labels?: Record<string, string>,
@@ -90,7 +97,8 @@ export function validationCard(payload) {
   if (!payload.available || !split || metric === undefined) return { value: MISSING, note };
   const value = `${labels[metric] ?? metric} ${metricText(metric, split.metrics?.edited?.[metric])}`;
   if (split.name !== "validation") return { value, note };
-  const delta = payload.compares_edit ? ` · Δ ${deltaText(metric, split.metrics?.delta?.[metric])}` : "";
+  const se = payload.compares_edit ? pairedText(split.metrics?.paired?.[metric]) : null;
+  const delta = payload.compares_edit ? ` · Δ ${deltaText(metric, split.metrics?.delta?.[metric])}${se === null ? "" : ` ± ${se}`}` : "";
   return { value, note: `Validation, ${countText(split.n_obs)} rows${delta}` };
 }
 

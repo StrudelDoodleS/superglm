@@ -103,7 +103,10 @@ def test_materialization_does_not_hold_widget_lock(evidence_widget, monkeypatch)
     assert captured["offset"] is dataset.offset
 
 
+@pytest.mark.pins_behaviour
 def test_scoring_does_not_hold_widget_lock(evidence_widget, monkeypatch):
+    """Pins that a selection completes while a validation scoring is blocked, now that the
+    scoring is asked for its per-row scores (``keep_scores``)."""
     import superglm.editor.metrics as metrics_module
 
     widget = evidence_widget
@@ -116,11 +119,11 @@ def test_scoring_does_not_hold_widget_lock(evidence_widget, monkeypatch):
     errors: list[BaseException] = []
     original = metrics_module.compute_dataset_metrics
 
-    def blocked(model, captured_dataset):
+    def blocked(model, captured_dataset, **kwargs):
         captured_datasets.append(captured_dataset)
         started.set()
         release.wait(timeout=5)
-        return original(model, captured_dataset)
+        return original(model, captured_dataset, **kwargs)
 
     def request_metrics():
         try:

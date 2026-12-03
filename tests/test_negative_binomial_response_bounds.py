@@ -182,6 +182,29 @@ def test_prior_threshold_neighbors_use_recorded_rate_comparisons():
     assert np.isposinf(U).all()
 
 
+def test_window_endpoints_evaluate_each_distinct_boundary_once(monkeypatch):
+    """A boundary shared by many rows, as a threshold is, is one evaluation, and every row's
+    endpoints equal its own evaluation; the refusal still names the first row it reaches in
+    row order. Mutation check: evaluating row by row makes 2 n calls."""
+    windows = _windows()
+    rng = np.random.default_rng(3)
+    n = 3000
+    lower = np.where(rng.uniform(size=n) < 0.5, 1.5, rng.choice([0.0, 2.0, 7.0], n))
+    weights = rng.choice([1.0, 3.0], n)
+    count = windows._boundary_count
+    calls = []
+    monkeypatch.setattr(windows, "_boundary_count", lambda c, w: calls.append(c) or count(c, w))
+    L, U, empty = windows.count_window_endpoints(lower, np.inf, weights)
+    pairs = len(set(zip(lower, weights, strict=True)))
+    assert len(calls) == pairs + 2  # every lower pair, and the infinite upper end at each weight
+    expected = [count(c, w) + 1.0 for c, w in zip(lower, weights, strict=True)]
+    np.testing.assert_array_equal(L, expected)
+    assert np.isposinf(U).all() and not empty.any()
+    lower[[7, 9]] = 2.0**53
+    with pytest.raises(windows.CountWindowRepresentationError, match="boundary row 7"):
+        windows.count_window_endpoints(lower, np.inf, weights)
+
+
 @pytest.mark.parametrize("limit,weight", [(2**53, 1.0), (1e300, 1e300), ((2**53 - 3) / 3, 3.0)])
 def test_indistinguishable_finite_boundaries_are_refused(limit, weight):
     with pytest.raises(

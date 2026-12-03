@@ -258,14 +258,19 @@ def _requires_reml_term_names(model) -> list[str]:
 
 
 def _drop1_reduced_frame(model, X: FrameLike) -> FrameLike:
-    """Select a reduced model's physical columns without changing label identity."""
+    """Select a reduced model's physical columns without changing label identity.
+
+    The model's own offset column (``OFFSET``) is not the caller's: the reduced
+    fit builds it from ``offset=``, as every fit does.
+    """
     from superglm._frame import as_eager_frame
+    from superglm.offset_input import OFFSET
 
     frame = as_eager_frame(X)
     columns = list(model._feature_order)
     for name in model._interaction_order:
         columns.extend(model._interaction_specs[name].parent_names)
-    selected = tuple(dict.fromkeys(columns))
+    selected = tuple(name for name in dict.fromkeys(columns) if name != OFFSET)
     if not selected:
         # An intercept-only refit still needs the original row count.
         return X

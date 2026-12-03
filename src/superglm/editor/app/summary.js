@@ -1,5 +1,5 @@
 import { requestJSON } from "./api.js";
-import { escapeHTML, fmt, fmtEdf } from "./format.js";
+import { escapeHTML, fmt, fmtEdf, fmtEstimate } from "./format.js";
 import { SHAPE_NAMES } from "./shapes.js";
 import {
   DEFAULT_SUMMARY_VIEW,
@@ -379,8 +379,21 @@ function renderSummaryHeader(payload, nodes, query) {
   const { summaryHeader, summaryModelChips, summaryTiles } = nodes;
   const model = payload.available && payload.compact ? payload.compact.model || {} : null;
   if (summaryModelChips) updateSummaryMarkup(summaryModelChips, model ? renderModelChips(model) : "");
-  if (summaryTiles) updateSummaryMarkup(summaryTiles, model ? renderModelTiles(model) : "");
+  if (summaryTiles) updateSummaryMarkup(summaryTiles, model ? renderModelTiles(model) + refitUndoTile(payload.refit_undo) : "");
   if (summaryHeader) summaryHeader.hidden = query.trim() !== "";
+}
+
+export const REFIT_UNDO_NOTE = "How much of your edit the refit's other terms moved back: 0% leaves the edit alone, "
+  + "100% undoes it. Read on the rows the refit used.";
+
+// The share of the edit a fixed-offset refit undid, as a tile beside the model's figures; none
+// where the refit carries no share (an edit that moves no prediction, or no refit).
+export function refitUndoTile(undo) {
+  if (!undo || !Number.isFinite(undo.share)) return "";
+  const text = fmtEstimate(100 * undo.share, Number.isFinite(undo.se) ? 100 * undo.se : NaN);
+  const value = `${text.value}%${text.se ? ` ± ${text.se}%` : ""}`;
+  return `<div class="summary-tile summary-tile-refit" tabindex="0" data-popover-title="Undone by the refit"`
+    + ` data-popover-body="${escapeHTML(REFIT_UNDO_NOTE)}"><span>Undone by the refit</span><strong>${escapeHTML(value)}</strong></div>`;
 }
 
 function renderModelChips(model) {

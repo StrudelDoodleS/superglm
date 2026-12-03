@@ -404,7 +404,18 @@ def test_the_report_cards_keep_their_place_and_focus_while_the_checks_land(check
         cards = page.locator("#assessCards [data-card]").evaluate_all(
             "nodes => nodes.map((node) => node.dataset.card)"
         )
-        assert cards == ["validation", "cv", "final", "diagnose", *CHECKS, "check_residuals"]
+        assert cards == [
+            "validation",
+            "cv",
+            "final",
+            "diagnose",
+            "check_qq",
+            "check_pit",
+            "check_ae",
+            "check_mean",
+            "check_calibration",
+            "check_residuals",
+        ]
 
 
 def test_compare_is_off_and_says_why_until_there_is_an_edit(checks_page):

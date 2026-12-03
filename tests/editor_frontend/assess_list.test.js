@@ -34,7 +34,7 @@ test("the list hides checks the model does not offer and marks flagged ones", ()
   // A row neither hidden nor flagged keeps its own name.
   assert.match(markup, /data-assess-entry="validation"[^>]*data-flagged="false"[^>]*aria-label="Validation"/);
   const none = assessListMarkup("assess");
-  assert.equal((none.match(/ hidden/g) ?? []).length, 8);
+  assert.equal((none.match(/ hidden/g) ?? []).length, 10);
 });
 
 // The list on a minimal tree of its rows and groups, which records the row that took focus.

@@ -94,15 +94,20 @@ numpydoc_show_class_members = False
 numpydoc_class_members_toctree = False
 numpydoc_xref_param_type = False
 
-intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "numpy": ("https://numpy.org/doc/stable", None),
-    "scipy": ("https://docs.scipy.org/doc/scipy", None),
-    "pandas": ("https://pandas.pydata.org/docs", None),
-    "sklearn": ("https://scikit-learn.org/stable", None),
-    "matplotlib": ("https://matplotlib.org/stable", None),
+# Inventories are read from the copies in docs/_intersphinx, never fetched, so a site
+# that does not answer cannot fail a -W build; links still point at each site.
+# Refresh the copies with `docs/_intersphinx/refresh.sh`.
+_INTERSPHINX = {
+    "python": "https://docs.python.org/3",
+    "numpy": "https://numpy.org/doc/stable",
+    "scipy": "https://docs.scipy.org/doc/scipy",
+    "pandas": "https://pandas.pydata.org/docs",
+    "sklearn": "https://scikit-learn.org/stable",
+    "matplotlib": "https://matplotlib.org/stable",
 }
-intersphinx_timeout = 30
+intersphinx_mapping = {
+    name: (url, f"_intersphinx/{name}-objects.inv") for name, url in _INTERSPHINX.items()
+}
 
 nitpicky = True
 # Docstring type shorthands that are prose, not importable objects, followed
@@ -278,3 +283,28 @@ if html_theme == "pydata_sphinx_theme":
     }
 
 copybutton_exclude = ".linenos, .gp, .go"
+
+
+def _resolve_lazy_data_docstring(app, what, name, obj, options, lines) -> None:
+    """Use the defining module's ``#:`` comment for lazily re-exported data constants."""
+    if what != "data" or "." not in name:
+        return
+    mod_name, attr_name = name.rsplit(".", 1)
+    if mod_name != "superglm":
+        return
+    from sphinx.pycode import ModuleAnalyzer
+
+    import superglm
+
+    for origin_mod, exported in superglm._LAZY_EXPORTS.items():
+        if attr_name in exported:
+            analyzer = ModuleAnalyzer.for_module(origin_mod)
+            analyzer.analyze()
+            doc = analyzer.attr_docs.get(("", attr_name))
+            if doc:
+                lines[:] = doc
+            return
+
+
+def setup(app) -> None:
+    app.connect("autodoc-process-docstring", _resolve_lazy_data_docstring)

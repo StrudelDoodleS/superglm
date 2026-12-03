@@ -25,6 +25,7 @@ from superglm.inference._ordered_reference import ordered_reference_intercept
 from superglm.inference._term_helpers import _VALID_CENTERING
 from superglm.inference._term_types import TermInference
 from superglm.links import is_multiplicative
+from superglm.offset_input import offset_frame
 
 if TYPE_CHECKING:
     from superglm.model import SuperGLM
@@ -2154,6 +2155,8 @@ def build_rating_table_payload(
         export_offset = _resolve_export_offset(offset, model, native_X)
     elif offset is not None or offset_source is not None:
         raise ValueError("Offset rating-table export requires a model fitted with an offset.")
+    # Every block reads this frame, so a smooth of the offset reads it as fit and predict do.
+    frame = as_eager_frame(offset_frame(model, native_X, export_offset))
 
     # After the offset is resolved, because the offset is part of the predictor
     # it inspects.  The gates before it read the model alone; this one is the

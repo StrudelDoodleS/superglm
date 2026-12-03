@@ -24,7 +24,7 @@ from superglm.links import stabilize_eta
 from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.reml_state import update_reml_r_inv
-from superglm.model.separated_levels import separated_columns
+from superglm.model.separated_levels import separated_columns, separated_terms
 from superglm.reml.identified import (
     IdentifiedLaplace,
     SmoothingIdentificationWarning,
@@ -469,6 +469,7 @@ def _disclose_weak_identification(
     reml_penalties,
     at_mode: bool,
     held_columns=(),
+    held_sets=(),
     smoothing_note: str | None = None,
     dense_geometry: tuple | None = None,
 ) -> None:
@@ -555,6 +556,17 @@ def _disclose_weak_identification(
         if separated_labels
         else ""
     )
+    # The sets the search held (``REMLLevelHold.held_sets``) are named in the profile, and
+    # in the warning unless the build-time scan's notice covers the model's separation.
+    held_labels = separated_set_labels(model._groups, held_sets, specs)
+    profile["reml_held_separated_labels"] = held_labels
+    if held_labels and not separated_terms(model):
+        separated += (
+            f" Every response on the rows of {', '.join(held_labels)} is at the same "
+            "boundary of the response, so the model has no finite estimate for them. They "
+            "stay in the model, and smoothing-parameter selection holds their fitted means "
+            "where its first fit left them."
+        )
 
     def disclose(stacklevel: int) -> None:
         # The kept side is read on the fit the caller receives alone: a discarded fit (a
@@ -1174,6 +1186,7 @@ def finalize_reml_fit(
         reml_penalties=reml_penalties,
         at_mode=not qp_passthrough,
         held_columns=() if level_hold is None else level_hold.separated_columns,
+        held_sets=() if level_hold is None else level_hold.held_sets,
         smoothing_note=None if smoothing_record is None else smoothing_record["note"],
         dense_geometry=_dense_geometry(model, final_factor, final_cache, solver_result, disclosed),
     )

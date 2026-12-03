@@ -26,7 +26,10 @@ import { bindCheckZoom } from "./check_gestures.js";
 /** @typedef {import('../chart/check_plots.js').Domain} Domain */
 /** @typedef {import('./assess_check.js').CheckNodes} CheckNodes */
 /** @typedef {import('./chart_focus.js').ChartFocus} ChartFocus */
-/** @typedef {{compare: boolean, highlight: boolean, domain?: Domain|null, width: number, height: number}} DrawOptions */
+/**
+ * @typedef {{compare: boolean, highlight: boolean, domain?: Domain|null, width: number, height: number,
+ *   mode?: import('../state/compare_view.js').CompareView|null}} DrawOptions
+ */
 /**
  * What the frame holds: nothing; `report`'s message, drawn at `size`; or `report`'s plot of
  * `payload`, drawn at `size` with `options`, whose scene the hover and the gestures read: with its

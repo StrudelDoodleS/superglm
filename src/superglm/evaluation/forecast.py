@@ -35,6 +35,9 @@ from superglm.evaluation._bregman import BregmanScore, bregman_score
 
 ForecastKind = Literal["mean", "law", "spliced"]
 WeightReading = Literal["prior", "frequency"]
+#: Where a forecast's redraws come from: the model's own law, a holdout predictive check
+#: (the fit's posterior pushed to the rows, then the law), or a caller's sampler.
+SamplerSource = Literal["model_law", "holdout_predictive", "supplied"]
 #: Draws one outcome per retained row, per unit of exposure, from a generator.
 Sampler = Callable[[np.random.Generator], NDArray[np.float64]]
 #: Uniforms that drive a quantile draw stay this far inside (0, 1).
@@ -88,6 +91,10 @@ class Forecast:
         Why a model's law has no sampler here, such as a binomial law under weights that are
         not whole numbers of trials, or a family with no quantile function; the mean checks
         still run, without a band.
+    sampler_source : {"model_law", "holdout_predictive", "supplied"}
+        What ``sampler`` draws from, which a band built from it names: the model's own law
+        (:meth:`from_model`), a caller's sampler (:meth:`from_arrays`), or what
+        :meth:`with_sampler` says.
     """
 
     kind: ForecastKind
@@ -104,11 +111,34 @@ class Forecast:
     sampler: Sampler | None = None
     exposure: NDArray[np.float64] | None = None
     sampler_note: str | None = None
+    sampler_source: SamplerSource = "model_law"
 
     @property
     def n_rows(self) -> int:
         """The rows the forecast stands for: its frequency masses summed."""
         return int(round(float(np.sum(self.mass))))
+
+    def with_sampler(self, sampler: Sampler, *, source: SamplerSource) -> Forecast:
+        """This forecast with ``sampler`` in place of its own, named ``source``.
+
+        ``sampler(rng)`` draws one outcome per retained row, per unit of exposure, as the
+        forecast's own ``sampler`` field does. A band built from it names ``source``, such as
+        ``"holdout_predictive"`` for redraws at the fit's posterior draws rather than at its
+        estimates. A sampler that changes with each call is read by one chart only.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from superglm.evaluation import Forecast
+        >>> f = Forecast.from_arrays([1.0, 2.0], [1.0, 3.0])
+        >>> f.with_sampler(lambda rng: rng.poisson(f.mean), source="model_law").sampler_source
+        'model_law'
+        """
+        if source not in ("model_law", "holdout_predictive", "supplied"):
+            raise ValueError(
+                f"source must be 'model_law', 'holdout_predictive' or 'supplied'; got {source!r}"
+            )
+        return dataclasses.replace(self, sampler=sampler, sampler_note=None, sampler_source=source)
 
     @classmethod
     def from_arrays(
@@ -180,6 +210,7 @@ class Forecast:
             BregmanScore(0.0) if score is None else bregman_score(score),
             "arrays",
             draw,
+            sampler_source="supplied",
         )
 
     @classmethod
@@ -481,6 +512,8 @@ def _assemble(
     source: str,
     sampler: Sampler | None,
     sampler_note: str | None = None,
+    *,
+    sampler_source: SamplerSource = "model_law",
 ) -> Forecast:
     """The one place a forecast is built: retained rows, rates and weights."""
     n_input = len(mean)
@@ -519,6 +552,7 @@ def _assemble(
         sampler=sampler,
         exposure=scale,
         sampler_note=sampler_note,
+        sampler_source=sampler_source,
     )
 
 
@@ -590,9 +624,7 @@ def _glm_law_sampler(
             )
         return lambda rng: rng.binomial(trials.astype(np.int64), mu) / trials
     if isinstance(family, NegativeBinomial):
-        size = precision * float(family.theta)
-        success = size / (size + precision * mu)
-        return lambda rng: rng.negative_binomial(size, success) / precision
+        return _negative_binomial_sampler(mu, np.full(len(mu), float(family.theta)), precision)
     raise ValueError(
         f"no law to draw from for a {type(family).__name__} SuperGLM; pass replicates="
     )
@@ -781,18 +813,39 @@ def _direct_sampler(
 ) -> Sampler | None:
     """A family's own generator where it has one, ``None`` otherwise.
 
-    ``GammaLS`` with mean ``m``, CV ``c`` and weight ``w`` is ``Gamma(w / c^2, m c^2 / w)``:
-    its prior-weighted law, and also the mean of ``w`` identical unit rows under frequency
-    weights. One generator call per redraw replaces a gamma quantile per row; a row whose
-    shape ``w / c^2`` overflows draws its mean.
+    Each draws the row's law at weight ``w``: its prior-weighted law, which for these families
+    is also the mean of ``w`` identical unit rows under frequency weights. One generator call
+    per redraw replaces a quantile per row.
+
+    * ``GammaLS`` with mean ``m`` and CV ``c`` is ``Gamma(w / c^2, m c^2 / w)``; a row whose
+      shape ``w / c^2`` overflows draws its mean.
+    * ``NegativeBinomialLS`` with mean ``m`` and size ``theta`` is ``N / w`` with
+      ``N ~ NB(w m, w theta)``, the count law its window probabilities read
+      (:func:`_negative_binomial_sampler`).
     """
     from superglm.distributional.families.gamma import GammaLS
+    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 
     if isinstance(family, GammaLS):
         cv = theta[:, 1]
         with np.errstate(divide="ignore", over="ignore"):
             return _gamma_sampler(theta[:, 0], precision / (cv * cv))
+    if isinstance(family, NegativeBinomialLS):
+        return _negative_binomial_sampler(theta[:, 0], theta[:, 1], precision)
     return None
+
+
+def _negative_binomial_sampler(
+    mean: NDArray[np.float64], size: NDArray[np.float64], precision: NDArray[np.float64]
+) -> Sampler:
+    """Draws ``N / w`` with ``N ~ NB(w m, w theta)`` as the gamma mixture of Poissons that
+    defines the NB2 law: ``N ~ Poisson(G)``, ``G ~ Gamma(w theta, m / theta)``, the draw NumPy's
+    own ``negative_binomial`` makes through its intermediate Poisson rate. The success probability
+    ``theta / (theta + m)`` is never formed: it rounds to one once ``theta`` passes ``m / u``,
+    where the gamma's scale ``m / theta`` keeps the law's Poisson limit."""
+    shape = precision * size
+    scale = mean / size
+    return lambda rng: rng.poisson(rng.gamma(shape, scale)) / precision
 
 
 def _lss_sampler(
@@ -1035,4 +1088,4 @@ def _splice_forecast(
     )
 
 
-__all__ = ["Forecast", "ForecastKind", "Sampler", "as_forecast"]
+__all__ = ["Forecast", "ForecastKind", "Sampler", "SamplerSource", "as_forecast"]

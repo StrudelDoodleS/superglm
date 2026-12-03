@@ -18,6 +18,10 @@
   --blue: #2457c5;
   --blue-soft: #e3ebfa;
   --blue-band: rgba(36, 87, 197, 0.08);
+  /* Edit against fit's band for each cut-off: a pastel of the edit's blue, deeper than the band
+     for every cut-off, with the blue for its edge. */
+  --check-band-inner: #c9d8f5;
+  --check-band-inner-edge: #2457c5;
   --orange: #ea580c;
   /* The selection orange set as text, the anchor's tags: its own hue
      darkened to 4.9:1 on --surface, where --orange is 3.6:1. */

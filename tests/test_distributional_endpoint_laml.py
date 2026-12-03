@@ -42,7 +42,7 @@ from superglm.distributional.results.solver import (
     DenseSolverConfig,
     DenseSolverResult,
     _assessment_is_numerically_stationary,
-    _resolution_limited_decrement_is_within_objective_ulp,
+    _newton_step_is_within_evaluation_error,
 )
 from superglm.distributional.smoothing.authority import (
     _endpoint_candidate_refit_bound,
@@ -1058,10 +1058,10 @@ def test_private_resolution_limited_stationarity_refuses_each_missing_gate(
         assert len(original_decompositions) == 1
         retained_score = face.reduce_vector(result.terminal_score)
         retained_correction = original_decompositions[0].solve(retained_score)
-        assert _resolution_limited_decrement_is_within_objective_ulp(
-            retained_score,
-            retained_correction,
-            result.penalized_optimizing_log_likelihood,
+        # One ulp of the objective is below any evaluation's error: only the rank refused.
+        ulp = float(np.spacing(abs(result.penalized_optimizing_log_likelihood)))
+        assert _newton_step_is_within_evaluation_error(
+            retained_score, retained_correction, ulp, config.armijo_constant
         )
 
 
@@ -1118,41 +1118,40 @@ def test_resolution_limited_decrement_encloses_subnormal_dot_underflow() -> None
     correction = np.full(32, np.ldexp(1.0, -537), dtype=np.float64)
     score = np.full(32, np.ldexp(1.0, -539), dtype=np.float64)
     score[:2] *= 3.0
-    objective = np.ldexp(1.0, -1020)
     diagonal = np.full(32, 0.25, dtype=np.float64)
     diagonal[:2] = 0.75
 
-    # Exactly, the dot is 9*tiny and the predicted gain is 4.5*tiny,
-    # while the upward objective ULP is only 4*tiny.
+    # Exactly, the dot is 9*tiny and the Armijo margin about 4.5*tiny, above twice an
+    # evaluation error of 2*tiny; computed, the dot may underflow anywhere below that.
     np.testing.assert_array_equal(diagonal * correction, score)
     assert np.all(diagonal > 0.0)
-    assert np.nextafter(objective, np.inf) - objective == 4.0 * tiny
-    assert not _resolution_limited_decrement_is_within_objective_ulp(
-        score,
-        correction,
-        objective,
-    )
+    assert not _newton_step_is_within_evaluation_error(score, correction, 2.0 * tiny, 1.0e-4)
     assert (
-        solver_module._resolution_limited_decrement_is_within_objective_ulp
-        is _resolution_limited_decrement_is_within_objective_ulp
+        solver_module._newton_step_is_within_evaluation_error
+        is _newton_step_is_within_evaluation_error
     )
 
-    objective_ulp = np.spacing(1.0)
-    immediately_below = 2.0 * objective_ulp
-    for _ in range(6):
-        immediately_below = np.nextafter(immediately_below, 0.0)
-    nearest_refused = np.nextafter(immediately_below, np.inf)
-    assert 0.5 * immediately_below < objective_ulp
-    assert _resolution_limited_decrement_is_within_objective_ulp(
-        np.array([immediately_below]),
-        np.array([1.0]),
-        1.0,
+
+def test_noise_stop_compares_the_armijo_margin_with_two_evaluation_errors() -> None:
+    """Kills comparing the gain ``g'p / 2``, or one evaluation's error, instead.
+
+    With ``c1 = 1/8`` the full step's margin is ``3 g'p / 8``: two evaluations within 1 each
+    cannot judge it up to ``g'p = 16 / 3``. The gain mutant stops at 4, the one-error at 8/3.
+    With ``c1 = 5/8`` the full step fails Armijo by ``g'p / 8``, reversible up to ``g'p = 16``.
+    """
+    cases = (
+        (5.0, 0.125, True),
+        (6.0, 0.125, False),
+        (15.0, 0.625, True),
+        (17.0, 0.625, False),
+        (0.0, 0.125, False),
+        (-1.0, 0.625, False),
     )
-    assert not _resolution_limited_decrement_is_within_objective_ulp(
-        np.array([nearest_refused]),
-        np.array([1.0]),
-        1.0,
-    )
+    for directional, armijo_constant, within in cases:
+        verdict = _newton_step_is_within_evaluation_error(
+            np.array([directional]), np.array([1.0]), 1.0, armijo_constant
+        )
+        assert verdict is within
 
 
 @pytest.mark.parametrize("coefficient_scale", [2.0**-22, 2.0**22])

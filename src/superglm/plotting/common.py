@@ -149,15 +149,36 @@ def _level_positions_with_specials(
     return positions
 
 
+#: Kernel values ``_exposure_kde`` forms at once: a block of rows against the whole grid.
+_KDE_BLOCK_VALUES = 2**19
+
+
 def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
-    """Weighted KDE for sample_weight distribution, returned on *grid*."""
+    """Weighted Gaussian KDE of the rows' weight on *grid*, scaled to peak 1.
+
+    The bandwidth is ``bw_factor`` times the grid's range, and every row adds its
+    weight times the kernel at each grid value, however far it lies. The sum runs
+    over blocks of rows, each forming at most ``_KDE_BLOCK_VALUES`` kernel values in
+    place, so memory stays bounded at any row count while the estimate is the
+    exact one. A strip with no positive peak (no weight near the grid, or a value
+    that is not a number) is empty.
+    """
+    grid = np.asarray(grid, dtype=np.float64)
     bw = bw_factor * (grid[-1] - grid[0])
     if bw == 0:
         # A zero-width display range cannot carry a density strip.
         return np.zeros_like(grid, dtype=np.float64)
-    diff = grid[:, None] - x_vals[None, :]
-    kernel = np.exp(-0.5 * (diff / bw) ** 2)
-    density = kernel @ sample_weight
+    values = np.asarray(x_vals, dtype=np.float64)
+    weights = np.asarray(sample_weight, dtype=np.float64)
+    step = max(1, _KDE_BLOCK_VALUES // grid.size)
+    density = np.zeros(grid.shape, dtype=np.float64)
+    for start in range(0, values.size, step):
+        kernel = np.subtract.outer(grid, values[start : start + step])
+        kernel /= bw
+        np.square(kernel, out=kernel)
+        kernel *= -0.5
+        np.exp(kernel, out=kernel)
+        density += kernel @ weights[start : start + step]
     peak = density.max()
     return density / peak if peak > 0 else np.zeros_like(density)
 

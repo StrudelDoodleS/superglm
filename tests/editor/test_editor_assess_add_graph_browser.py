@@ -24,7 +24,14 @@ from superglm.editor import EditorSession
 pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.browser
 
-DEFAULTS = ("check_qq", "check_pit", "check_ae", "check_calibration", "check_residuals")
+DEFAULTS = (
+    "check_qq",
+    "check_pit",
+    "check_ae",
+    "check_mean",
+    "check_calibration",
+    "check_residuals",
+)
 MAP = "check_residual_map:x|g"
 WORM = "check_worm:g"
 PICKER = "#graphPicker"
@@ -104,8 +111,8 @@ def test_plus_card_adds_a_residual_map(graph_page):
         )
         assert rows[-1] == "add-graph"
         plus.click()
-        assert page.locator(f"{PICKER} .graph-status", has_text="Shown").count() == 5
-        assert page.locator(f"{PICKER} .graph-status-add").count() == 2
+        assert page.locator(f"{PICKER} .graph-status", has_text="Shown").count() == 6
+        assert page.locator(f"{PICKER} .graph-status-add").count() == 4
         _add(page, "check_residual_map", "x", "g")
         card = page.locator(f'#assessCards [data-card="{MAP}"]')
         assert card.locator(".assess-card-title").inner_text() == "Residual map · x × g"

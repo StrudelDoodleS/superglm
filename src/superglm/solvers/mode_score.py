@@ -1578,8 +1578,7 @@ def _form_row_sets(blocks: tuple[tuple[int, CategoricalGroupMatrix], ...], p: in
     )
     if count_blocks < 2:
         return none
-    stacked = np.column_stack([matrix.codes for _, matrix in blocks])
-    cells, inverse = np.unique(stacked, axis=0, return_inverse=True)
+    cells, inverse = _joint_cells(blocks)
     member_cells: list[NDArray] = []
     member_sets: list[NDArray] = []
     codes: list[NDArray] = []
@@ -1614,6 +1613,34 @@ def _form_row_sets(blocks: tuple[tuple[int, CategoricalGroupMatrix], ...], p: in
     return RowSets(
         blocks, np.asarray(inverse).reshape(-1), cell_sets, held, np.stack(codes), bounded
     )
+
+
+def _joint_cells(blocks: tuple[tuple[int, CategoricalGroupMatrix], ...]) -> tuple[NDArray, NDArray]:
+    """``np.unique`` of the blocks' stacked codes over rows, with ``return_inverse``.
+
+    Codes lie in ``[0, n_levels]``, so a row's mixed-radix number orders rows as its
+    codes do lexicographically, and one integer sort (a count where the radix product
+    is at most the rows) gives the same cells and inverse.  Past ``2**62`` the codes
+    are sorted as rows.
+    """
+    radices = [matrix.n_levels + 1 for _, matrix in blocks]
+    dtype = np.result_type(*(matrix.codes for _, matrix in blocks))
+    if math.prod(radices) >= 2**62:
+        stacked = np.column_stack([matrix.codes for _, matrix in blocks])
+        return np.unique(stacked, axis=0, return_inverse=True)
+    key = np.zeros(len(blocks[0][1].codes), dtype=np.int64)
+    for (_, matrix), radix in zip(blocks, radices, strict=True):
+        key = key * radix + matrix.codes
+    if math.prod(radices) <= key.size:
+        present = np.bincount(key, minlength=math.prod(radices)) > 0
+        numbers = np.flatnonzero(present)
+        inverse = (np.cumsum(present) - 1)[key]
+    else:
+        numbers, inverse = np.unique(key, return_inverse=True)
+    cells = np.empty((numbers.size, len(blocks)), dtype=dtype)
+    for column in range(len(blocks) - 1, -1, -1):
+        numbers, cells[:, column] = np.divmod(numbers, radices[column])
+    return cells, inverse
 
 
 def _level_graph_bridges(
