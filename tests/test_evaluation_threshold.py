@@ -428,7 +428,8 @@ def test_lesson_13bs_split_of_the_two_log_normal_severities():
     the cell rule on the same count of thresholds agrees within 0.02 (it reads 8.574 and
     12.079 at 1,800). The lesson's luck ticks (pointwise 95%, 100 redraws) were 7.835 for A and
     4.549 for B: the one spread's MCB is more than twice its luck, the moving spread's within
-    a tenth of its own."""
+    a tenth of its own. B's pins (MCB 12.057, DSC 16.639) come from the converged fit after the
+    Aitken finish; the lesson's 900-threshold figures came from master's earlier fit."""
     from . import _gallery_book as book
 
     _, train = book.book(book.SEED)
@@ -442,7 +443,7 @@ def test_lesson_13bs_split_of_the_two_log_normal_severities():
     a, b = chart.totals["a"], chart.totals["b"]
     assert a["crps"] == pytest.approx(1753.0004, abs=1e-3)
     assert b["crps"] == pytest.approx(1756.2199, abs=1e-3)
-    for entry, mcb, dsc in ((a, 8.566, 16.367), (b, 12.080, 16.660)):
+    for entry, mcb, dsc in ((a, 8.566, 16.367), (b, 12.057, 16.639)):
         assert entry["mcb"] == pytest.approx(mcb, abs=0.02)
         assert entry["dsc"] == pytest.approx(dsc, abs=0.02)
         assert entry["unc"] == pytest.approx(1760.973, abs=0.5)
