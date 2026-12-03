@@ -212,6 +212,7 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
+    _warn_bounded(a, b)
     if which in ("log", "crps") or murphy_quantile is not None:
         return _distributional(
             a,
@@ -342,6 +343,18 @@ def compare(
 def _is_array(value: Any) -> bool:
     """Stored predictions: anything that is neither a model nor a Forecast."""
     return not hasattr(value, "predict") and not isinstance(value, Forecast)
+
+
+def _warn_bounded(a: Any, b: Any) -> None:
+    """Warn once for each SuperLSS candidate fitted with truncated or censored rows, which
+    every route here reads as complete."""
+    from superglm.distributional.api import SuperLSS, warn_bounds_unread
+    from superglm.distributional.model import DenseDistributionalModel
+
+    for name, model in zip(("model a", "model b"), (a, b), strict=True):
+        fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
+        if isinstance(fitted, DenseDistributionalModel):
+            warn_bounds_unread(fitted, "compare", stacklevel=3, takes_bounds=False, subject=name)
 
 
 def _distributional(

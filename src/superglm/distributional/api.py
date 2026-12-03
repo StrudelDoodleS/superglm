@@ -379,6 +379,36 @@ class _RemovedMethod:
         raise AttributeError(self.message)
 
 
+def warn_bounds_unread(
+    fitted: DenseDistributionalModel,
+    method: str,
+    *,
+    stacklevel: int,
+    takes_bounds: bool,
+    subject: str,
+) -> None:
+    """Warn when ``fitted`` had bounded rows and ``method`` reads every row as complete.
+
+    ``stacklevel`` counts from the caller's frame, as if the caller warned itself.
+    """
+    state = fitted.fit_state
+    if state.truncated_row_count + state.censored_row_count == 0:
+        return
+    remedy = (
+        "pass the same truncation= and censored= for training rows"
+        if takes_bounds
+        else "it does not take truncation= or censored= yet, so read its training-row "
+        "result with that in mind"
+    )
+    warnings.warn(
+        f"{subject} was fitted with {state.truncated_row_count} truncated and "
+        f"{state.censored_row_count} censored rows, and {method} reads every row it is "
+        f"given as complete; {remedy} (rows from a complete source need nothing)",
+        UserWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
 class SuperLSS:
     """Fit several parameters of a response distribution jointly.
 
@@ -1727,21 +1757,12 @@ class SuperLSS:
         """
         if truncation is not None or censored is not None:
             return
-        state = (self._require_fitted() if fitted is None else fitted).fit_state
-        if state.truncated_row_count + state.censored_row_count == 0:
-            return
-        remedy = (
-            "pass the same truncation= and censored= for training rows"
-            if takes_bounds
-            else "it does not take truncation= or censored= yet, so read its training-row "
-            "result with that in mind"
-        )
-        warnings.warn(
-            f"{subject} was fitted with {state.truncated_row_count} truncated and "
-            f"{state.censored_row_count} censored rows, and {method} reads every row it is "
-            f"given as complete; {remedy} (rows from a complete source need nothing)",
-            UserWarning,
+        warn_bounds_unread(
+            self._require_fitted() if fitted is None else fitted,
+            method,
             stacklevel=stacklevel,
+            takes_bounds=takes_bounds,
+            subject=subject,
         )
 
     def residuals(

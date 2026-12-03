@@ -2239,6 +2239,37 @@ def test_compare_warns_when_either_model_is_bounded():
         assert len(seen) == 1
 
 
+def test_top_level_compare_warns_for_each_bounded_candidate():
+    """``sg.compare`` warns once for each bounded candidate, SuperLSS or fitted model, at the
+    caller's line, on the law and mean routes; the method route still warns once per
+    candidate."""
+    import superglm as sg
+
+    body, u = _truncated_body(800, seed=565)
+    X = _intercepts(len(body))
+    bounded = _bounded_model(body, truncation=(None, u))
+    complete = _bounded_model(body)
+    cases = [
+        (lambda: sg.compare(bounded, complete, X, body, which="log"), ["model a"]),
+        (
+            lambda: sg.compare(complete, bounded._require_fitted(), X, body, which="crps"),
+            ["model b"],
+        ),
+        (lambda: sg.compare(bounded, bounded, X, body, which="log"), ["model a", "model b"]),
+        (lambda: sg.compare(complete, bounded, X, body), ["model b"]),
+        (lambda: complete.compare(complete, X, body), []),
+        (lambda: bounded.compare(bounded, X, body), ["this model", "other"]),
+    ]
+    for call, subjects in cases:
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            call()
+        bounded_warnings = [w for w in seen if " was fitted with " in str(w.message)]
+        assert [str(w.message).split(" was")[0] for w in bounded_warnings] == subjects
+        line = (__file__, call.__code__.co_firstlineno)
+        assert all((w.filename, w.lineno) == line for w in bounded_warnings)
+
+
 class _HiddenObservationPlan:
     """A bound Gaussian plan that does not expose its observation contract."""
 

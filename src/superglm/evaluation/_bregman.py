@@ -110,16 +110,19 @@ class BregmanScore:
     def slope_gap(self, a: NDArray, b: NDArray) -> NDArray[np.float64]:
         """``phi_p'(b) - phi_p'(a)``, formed from ``b - a`` so no common term cancels.
 
-        With ``t = (b - a) / a`` it is ``2 a t`` (squared error), ``2 log1p(t)`` (Poisson),
-        ``2 t / b`` (Gamma) and ``2 a^(1 - p) expm1((1 - p) log1p(t)) / (1 - p)`` otherwise.
+        With ``t = (b - a) / a`` it is ``2 a t`` (squared error), ``2 l`` (Poisson), ``2 t / b``
+        (Gamma) and ``2 a^(1 - p) expm1((1 - p) l) / (1 - p)`` otherwise, ``l = log(b / a)``.
+        ``l`` is ``log1p(t)`` for ``b >= a / 2``, where its condition number is at most
+        ``1 / log 2`` and its error a few ``u``; below, that number grows as ``a / b`` and
+        ``log(b) - log(a)`` errs by at most ``u (|log a| + |log b|) / log 2``, however far apart.
         """
         a = np.asarray(a, dtype=np.float64)
         b = np.asarray(b, dtype=np.float64)
         p = self.power
         if p == _SQUARED:
             return 2.0 * (b - a)
-        with np.errstate(divide="ignore"):
-            log_ratio = np.log1p((b - a) / a)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_ratio = np.where(b >= 0.5 * a, np.log1p((b - a) / a), np.log(b) - np.log(a))
         if p == _POISSON:
             return 2.0 * log_ratio
         if p == _GAMMA:

@@ -433,6 +433,41 @@ def test_the_luck_line_reads_the_same_under_a_common_location() -> None:
     assert chart.mcb_p == (1 + np.count_nonzero(exact >= chart.mcb)) / 200
 
 
+def test_the_observed_miscalibration_survives_outcomes_far_larger_than_it() -> None:
+    """A hundred zero predictions against outcomes alternating 1e8 + 1 and -1e8 + 1: the tied
+    isotonic fit is their mean, 1, so the squared-error MCB is exactly 1 and DSC exactly 0
+    although each loss is about 1e16. Against 199 standard-normal redraws, whose exact MCBs
+    are about 0.01, ``mcb_p`` is 1 / 200. A second group predicting 1 whose outcomes average 3
+    gives DSC 1 and MCB 2.5, as exact rationals do."""
+    from fractions import Fraction
+
+    def mcb(outcomes: np.ndarray) -> Fraction:
+        rows = [Fraction(value) for value in outcomes]
+        fitted = sum(rows) / len(rows)
+        return sum(r**2 - (r - fitted) ** 2 for r in rows) / len(rows)
+
+    def squared(outcomes: np.ndarray, x: np.ndarray, fitted: np.ndarray) -> Fraction:
+        pairs = zip(map(Fraction, outcomes), map(Fraction, x), map(Fraction, fitted), strict=True)
+        return sum((r - f) ** 2 - (r - c) ** 2 for r, f, c in pairs) / len(outcomes)
+
+    y = np.where(np.arange(100) % 2 == 0, 1e8 + 1.0, -1e8 + 1.0)
+    replicates = np.random.default_rng(4).standard_normal((199, 100))
+    chart = sg.mean_reliability(np.zeros(100), None, y, replicates=replicates)
+    assert chart.mcb == float(mcb(y)) == 1.0
+    assert chart.dsc == 0.0
+    assert abs(chart.mean_score - (chart.mcb - chart.dsc + chart.unc)) <= 16 * U * chart.unc
+    null = np.array([float(mcb(redraw)) for redraw in replicates])
+    assert chart.mcb_p == (1 + np.count_nonzero(null >= chart.mcb)) / 200 == 0.005
+
+    x = np.repeat([0.0, 1.0], 100)
+    y = np.concatenate([y, y + 2.0])
+    two = sg.mean_reliability(x, None, y, score="squared_error")
+    fitted = np.repeat([1.0, 3.0], 100)
+    assert two.mcb == float(squared(y, x, fitted)) == 2.5
+    assert two.dsc == float(squared(y, np.full(200, 2.0), fitted)) == 1.0
+    assert abs(two.mean_score - (two.mcb - two.dsc + two.unc)) <= 16 * U * two.unc
+
+
 def test_a_saved_splice_forecast_keeps_the_law_it_was_built_from() -> None:
     """A Forecast of a fitted splice, then the splice refitted on twice the claims: the
     forecast's staircase and band are those of the law it was built from."""

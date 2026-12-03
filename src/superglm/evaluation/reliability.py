@@ -203,21 +203,19 @@ def corp_decomposition(
     score: BregmanScore,
 ) -> Decomposition:
     """MCB, DSC and UNC of forecast ``x`` with its isotonic recalibration (Gneiting and Resin
-    2023, eqs. 25 to 27), each mean score per unit of ``weight``."""
+    2023, eqs. 25 to 27), each mean score per unit of ``weight``. MCB and DSC are means of
+    per-row score differences, so outcomes far larger than the gaps never cancel them."""
     total = float(np.sum(weight))
-    climate = float(np.dot(weight, y) / total)
+    climate = np.full(len(y), float(np.dot(weight, y) / total))
 
     def mean(values: NDArray[np.float64]) -> float:
-        return float(np.dot(weight, score.loss(values, y)) / total)
+        return float(np.dot(weight, values) / total)
 
-    observed = mean(x)
-    recalibrated_score = mean(recalibrated)
-    marginal = mean(np.full(len(y), climate))
     return Decomposition(
-        mean_score=observed,
-        mcb=observed - recalibrated_score,
-        dsc=marginal - recalibrated_score,
-        unc=marginal,
+        mean_score=mean(score.loss(x, y)),
+        mcb=mean(score.difference(x, recalibrated, y)),
+        dsc=mean(score.difference(climate, recalibrated, y)),
+        unc=mean(score.loss(climate, y)),
     )
 
 

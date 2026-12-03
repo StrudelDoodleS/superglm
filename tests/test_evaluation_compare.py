@@ -523,6 +523,54 @@ def test_a_paired_gain_survives_a_large_common_loss() -> None:
     assert result.overall["mean_diff"] == pytest.approx(float(sum(poisson) / 4), rel=1e-10, abs=0)
 
 
+@pytest.mark.parametrize(
+    "power",
+    [
+        pytest.param(0.0, marks=pytest.mark.pins_behaviour),
+        1.0,
+        1.2,
+        1.5,
+        1.8,
+        pytest.param(2.0, marks=pytest.mark.pins_behaviour),
+    ],
+)
+def test_predictions_far_apart_keep_a_finite_difference(power: float) -> None:
+    """One candidate predicts far below the other (``b / a`` from 1e-20 to 0.49) or a hair
+    above it. Each row's score difference equals a 60-digit reference to 64 u, and the
+    reviewer's three rows give the finite mean the reference gives, on every score. The
+    squared error and Gamma gaps take no logarithm; those two cases pin that they still match."""
+    mp = pytest.importorskip("mpmath")
+    mp.mp.dps = 60
+
+    def loss(x: float, outcome: float):
+        x, outcome, p = mp.mpf(x), mp.mpf(outcome), mp.mpf(power)
+        if power == 0.0:
+            return (outcome - x) ** 2
+        if power == 1.0:
+            return 2 * (outcome * mp.log(outcome / x) - (outcome - x)) if outcome else 2 * x
+        if power == 2.0:
+            return 2 * (mp.log(x / outcome) + outcome / x - 1)
+        term = outcome ** (2 - p) / ((1 - p) * (2 - p)) if outcome else 0
+        return 2 * (term - outcome * x ** (1 - p) / (1 - p) + x ** (2 - p) / (2 - p))
+
+    def reference(a, b, y):
+        return [loss(f, r) - loss(g, r) for f, g, r in zip(a, b, y, strict=True)]
+
+    a = np.array([1.0, 2.0, 1e6, 1e6, 1e6])
+    b = np.array([1e-20, 2e-6, 3e5, 4.9e5, 1e6 * (1.0 + 2.0**-30)])
+    y = np.array([2.5, 5.0, 2.5e6, 2.5e6, 3e6])
+    got = BregmanScore(power).difference(a, b, y)
+    for value, exact in zip(got, reference(a, b, y), strict=True):
+        assert abs(mp.mpf(value) - exact) <= 64 * U * abs(exact)
+
+    a, b = np.array([1.0, 2.0, 3.0]), np.array([1e-20, 0.2, 0.3])
+    y = np.array([0.0, 1.0, 2.0]) if power < 2.0 else np.array([0.5, 1.0, 2.0])
+    exact = sum(reference(a, b, y)) / 3
+    result = sg.compare(a, b, None, y, which=power)
+    assert abs(mp.mpf(result.overall["mean_diff"]) - exact) <= 64 * U * abs(exact)
+    assert np.isfinite(result.overall["se"])
+
+
 def test_forecasts_that_read_weights_differently_are_refused() -> None:
     """Weights of 4 read as prior weights are four rows; read as frequency weights, sixteen.
     Such a pair is refused in either order; read alike, swapping them only flips the sign."""
