@@ -872,6 +872,28 @@ def test_refit_offsets_shows_the_share_of_the_edit_the_refit_undid(mean_page):
         assert _popover_text(page, tile).startswith("How much of your edit the refit's other")
 
 
+def test_refit_undo_tile_shows_its_whole_value(mean_page):
+    """E4. At the editor's default width the tile "Undone by the refit" shows its whole value,
+    the ± included: 13.34% ± 0.10%, as the acceptance run read it, is not cut short."""
+    with mean_page(_poisson_glm_session) as page:
+
+        def answer(route) -> None:
+            response = route.fetch()
+            payload = response.json()
+            payload["refit_undo"] = {**payload["refit_undo"], "share": 0.1334, "se": 0.001}
+            route.fulfill(response=response, json=payload)
+
+        page.route("**/refit_offset", answer)
+        page.locator("#summaryTab").click()
+        page.locator('#summaryFrame[aria-busy="false"]').wait_for(state="attached")
+        page.locator("#refitOffset").click()
+        value = page.locator(".summary-tile-refit strong")
+        value.wait_for()
+        assert value.inner_text() == "13.34% ± 0.10%"
+        widths = value.evaluate("el => [el.scrollWidth, el.clientWidth]")
+        assert widths[0] <= widths[1], widths
+
+
 # --------------------------------------------------------------------------- #
 # Reading guides, an unscorable split (row 16, E5, L1)
 # --------------------------------------------------------------------------- #
