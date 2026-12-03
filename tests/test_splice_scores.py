@@ -367,6 +367,45 @@ def test_a_tail_a_row_never_reaches_adds_nothing_to_its_law(flat_splice):
     assert np.isfinite(chart.totals["a"]["crps"]) and np.isfinite(chart.totals["a"]["area"])
 
 
+def test_a_censored_log_score_deep_in_a_body_with_no_tail_is_its_log_survival(flat_splice):
+    """Offsets give four rows a log-normal body of mean 1 and scale near 0.1; an exceedance
+    offset of -800 gives the first two ``q = 0``. A row censored at 1000, far in that body's
+    upper tail and below the threshold, has ``P(Y > 1000)`` near ``exp(-2015)``, below the
+    smallest float, but a finite log: ``scores`` and the law's log score are SciPy's
+    ``-log(m P_B(c < Y <= u) / B(u) + q)``, formed in logs, there, at an ordinary censoring
+    point, beside a tail of positive ``q``, and above the threshold. Mutation check: adding
+    the body's and the tail's parts as probabilities gives the first row an infinite score."""
+    from superglm.evaluation._law import row_law
+
+    splice, X, _ = flat_splice
+    rows = X.iloc[:4].reset_index(drop=True)
+    fitted = splice._law(rows, None)[2]
+    offsets = {
+        "exceedance": np.array([-800.0, -800.0, 0.0, 0.0]),
+        "body.mean": np.log(1.0 / fitted[:, 0]),
+        "body.scale": np.log(0.1 / fitted[:, 1]),
+    }
+    _, _, body, tail, q, mass, _ = splice._law(rows, offsets)
+    assert q[0] == q[1] == 0.0 and np.all(q[2:] > 0.0)
+    c = np.array([1000.0, 1.2, 1000.0, 2.0e4])
+    sigma, inside = body[:3, 1], c[:3]
+    body_law = stats.lognorm(sigma, scale=np.exp(np.log(body[:3, 0]) - 0.5 * sigma * sigma))
+    log_window = body_law.logsf(inside) + np.log1p(
+        -np.exp(body_law.logsf(U) - body_law.logsf(inside))
+    )
+    with np.errstate(divide="ignore"):
+        log_body = np.log(mass[:3]) + log_window - body_law.logcdf(U)
+        reference = -np.logaddexp(log_body, np.log(q[:3]))
+    above = stats.genpareto.logsf(c[3] - U, tail[3, 1], scale=tail[3, 0])
+    reference = np.append(reference, -(np.log(q[3]) + above))
+    assert 2000.0 < reference[0] < 2100.0
+    censored = np.ones(4, dtype=bool)
+    table = splice.scores(rows, c, which=("log",), censored=censored, offsets=offsets)
+    law = row_law(splice, rows, c, offsets=offsets, censored=censored)
+    for scores in (table["log"].to_numpy(), law.log_score()):
+        np.testing.assert_allclose(scores, reference, rtol=64 * 2.0**-53, atol=0)
+
+
 # --------------------------------------------------------------------------- #
 # The lessons' own numbers (slow: the gallery book's fits)
 # --------------------------------------------------------------------------- #

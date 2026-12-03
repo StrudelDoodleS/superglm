@@ -58,8 +58,6 @@ _DEFAULT_REDRAWS = 39
 _LUCK_POINTS = 50
 #: The default grid stops where what it leaves out is below this share of the mean CRPS.
 _END_SHARE = 1.0e-7
-#: Doublings or halvings the default grid's ends may take while searching.
-_END_STEPS = 64
 
 
 @dataclass(frozen=True)
@@ -221,8 +219,9 @@ def _default_grid(laws: list[RowLaw], points: int, tolerance: float) -> NDArray[
     Counts: the whole numbers up to where ``mean (1 - F)^2`` is negligible. Amounts on zero
     and above: 0, then a geometric grid from where ``z mean (F(z) - F(0))`` is negligible
     (the cell from 0 is integrated, so only its line's error is left out) to where
-    ``z mean (1 - F(z))^2`` is. Amounts on the whole line: a linear grid, stepped out by the
-    outcomes' range until both ends' Brier terms are negligible.
+    ``z mean (1 - F(z))^2`` is. Amounts on the whole line: a linear grid, stepped out from
+    the outcomes by distances doubling from their range until both ends' Brier terms are
+    negligible.
     """
     first = laws[0]
     y, mass, every = first.response, first.mass, np.arange(len(first.response))
@@ -247,10 +246,22 @@ def _default_grid(laws: list[RowLaw], points: int, tolerance: float) -> NDArray[
         share: Callable[[float], float],
         move: Callable[[float], float],
     ) -> float:
-        for _ in range(_END_STEPS):
-            if size(level) * share(level) <= tolerance:
-                break
-            level = move(level)
+        """Move ``level`` out until ``size * share`` is within the tolerance. Each move doubles
+        or halves the level, or doubles its distance from the outcomes, so a law whose Brier
+        terms fall away reaches it inside the float range; one that leaves the range without it
+        is refused in words."""
+        start = level
+        while not size(level) * share(level) <= tolerance:
+            moved = move(level)
+            if not np.isfinite(moved) or moved == level:
+                raise ValueError(
+                    "the default thresholds found no end beyond which the models' Brier "
+                    f"scores leave less than {_END_SHARE:g} of the CRPS: stepping out from "
+                    f"{start:g}, they reached {level:g} without one, so a curve on them would "
+                    "leave part of the CRPS out. Check the models' predicted laws, or pass "
+                    "thresholds= reaching across them"
+                )
+            level = moved
         return level
 
     top = float(np.max(y))
@@ -264,9 +275,11 @@ def _default_grid(laws: list[RowLaw], points: int, tolerance: float) -> NDArray[
         )
         reach = stepped(max(top, 10.0 * start), lambda v: v, above, lambda v: 2.0 * v)
         return np.concatenate(([0.0], np.geomspace(start, reach, points - 1)))
-    span = max(top - float(np.min(y)), 1.0)
-    low = stepped(float(np.min(y)), lambda v: span, below, lambda v: v - span)
-    high = stepped(top, lambda v: span, above, lambda v: v + span)
+    # Each step out from the outcomes doubles the distance, from their range.
+    bottom = float(np.min(y))
+    span = max(top - bottom, 1.0)
+    low = stepped(bottom, lambda v: span, below, lambda v: bottom - 2.0 * (bottom - v) - span)
+    high = stepped(top, lambda v: span, above, lambda v: top + 2.0 * (v - top) + span)
     return np.linspace(low, high, points)
 
 

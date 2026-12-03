@@ -217,7 +217,11 @@ def splice_log_score(
 
 
 def _log_survival(law: tuple, u: float, c: NDArray, rows: NDArray[np.intp]) -> NDArray[np.float64]:
-    """``log P(Y > c)``: the tail's own log survival above ``u``, the mixture below it."""
+    """``log P(Y > c)``: the tail's own log survival above ``u``, the mixture below it.
+
+    Below ``u`` the body's part ``m P_B(c < Y <= u) / B(u)`` and the tail's ``q`` are added
+    in logs, so a body part below the smallest float still gives its log where ``q`` is 0.
+    """
     family, tail_family, body, tail, q, mass, _ = law
     out = np.empty(len(c))
     above = c > u
@@ -230,7 +234,9 @@ def _log_survival(law: tuple, u: float, c: NDArray, rows: NDArray[np.intp]) -> N
         log_rest = _log_window(family, np.maximum(c[~above], 0.0), u, params) - _log_window(
             family, 0.0, u, params
         )
-        out[~above] = np.log(mass[at] * np.exp(np.minimum(log_rest, 0.0)) + q[at])
+        with np.errstate(divide="ignore"):
+            log_body, log_tail = np.log(mass[at]) + np.minimum(log_rest, 0.0), np.log(q[at])
+        out[~above] = np.logaddexp(log_body, log_tail)
     return out
 
 

@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import integrate, stats
+from scipy import integrate, special, stats
 from scipy.optimize import isotonic_regression
 
 import superglm as sg
@@ -875,6 +875,73 @@ def test_explicit_thresholds_integrate_the_area_and_the_split_by_one_rule():
     assert given.totals["a"]["mcb"] == pytest.approx(mcb, rel=0, abs=64 * U * area)
 
 
+def test_a_whole_line_grid_steps_out_to_a_law_far_from_the_outcomes():
+    """An intercept-only Gaussian SuperGLM fitted to alternating 99s and 101s (mean 100,
+    standard deviation 1), scored on zeros and then on 300s. Its CRPS is the normal's closed
+    form (Gneiting et al. 2005, as Jordan, Krueger and Lerch 2019 give it), about 99.436 at
+    0. The default grid steps out from the outcomes by distances doubling from their range
+    until the law's Brier term beyond is negligible, so it reaches past the law to where
+    ``(1 - F)^2`` (or ``F^2`` below 300) is under ``1e-7`` of the CRPS, and the curve's area
+    is the CRPS to the cell rule's error on 200 thresholds, with no note. Mutation check:
+    stepping by the range 64 times ends the grid at 64, with an area of 64, as the review
+    found."""
+    X = pd.DataFrame(index=range(200))
+    model = sg.SuperGLM(family="gaussian", features={}).fit(X, np.tile([99.0, 101.0], 100))
+    sd = float(np.sqrt(likelihood_scale(model.result).phi))
+    law = stats.norm(float(model.predict(X)[0]), sd)
+    for outcome, end in ((0.0, -1), (300.0, 0)):
+        chart = sg.crps_by_threshold(model, X, np.full(200, outcome))
+        z = (outcome - law.mean()) / sd
+        normal = (
+            z * (2.0 * stats.norm.cdf(z) - 1.0) + 2.0 * stats.norm.pdf(z) - 1.0 / np.sqrt(np.pi)
+        )
+        totals = chart.totals["a"]
+        assert totals["crps"] == pytest.approx(sd * normal, rel=64 * U, abs=0)
+        beyond = law.sf(chart.z[end]) if end else law.cdf(chart.z[end])
+        assert beyond**2 <= 1e-7 * totals["crps"]
+        assert totals["area"] == pytest.approx(totals["crps"], rel=1e-3, abs=0)
+        assert chart.notes == ()
+
+
+@pytest.mark.parametrize(("lattice", "lower"), [(True, 0.0), (False, 0.0), (False, -np.inf)])
+def test_a_default_grid_with_no_end_inside_the_float_range_says_so(lattice, lower):
+    """A law with half its mass beyond every amount, for counts, amounts on zero and above,
+    and the whole line: its Brier terms never fall away, so no end of the default grid
+    leaves less than ``1e-7`` of the CRPS beyond it. Each search steps out of the float range
+    and says so in words, rather than return a grid that leaves part of the CRPS out.
+    Mutation check: a cap of 64 steps returns a grid ending at 64 times the range on the
+    whole line, and one ending at 2^64 for amounts, without a word."""
+    from superglm.evaluation._law import RowLaw
+    from superglm.evaluation.threshold import _default_grid
+
+    def unscored() -> np.ndarray:
+        raise AssertionError("the grid reads no score")
+
+    law = RowLaw(
+        kind="law",
+        source="SuperGLM",
+        response=np.array([1.0, 2.0, 3.0]),
+        mass=np.ones(3),
+        positions=np.arange(3),
+        n_input=3,
+        weight_reading="prior",
+        censored=np.zeros(3, dtype=bool),
+        lattice=lattice,
+        support_lower=lower,
+        quasi_log=np.zeros(3, dtype=bool),
+        cdf=lambda z, at: np.full(len(at), 0.5),
+        _log_score=unscored,
+        _crps=unscored,
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"^the default thresholds found no end beyond which the models' Brier scores "
+        r"leave less than 1e-07 of the CRPS: stepping out from \d+, they reached "
+        r"-?\d\.\d+e\+30\d without one, .* pass thresholds= reaching across them$",
+    ):
+        _default_grid([law], 200, 1e-7)
+
+
 def test_one_models_curve_forms_no_covariance_across_its_thresholds():
     """One Poisson model of 50 rows at 3,000 whole-number thresholds: no difference, so no
     3,000 by 3,000 covariance (72 MB, with as much again in temporaries). The call's traced
@@ -1153,6 +1220,87 @@ def test_rates_under_exposure_read_their_own_lattice_or_a_counts_placed_steps():
         split = totals["mcb"] - totals["dsc"] + totals["unc"]
         assert split == pytest.approx(totals["area"], rel=1e-12, abs=0)
         assert any('weight_semantics="prior"' in note for note in chart.notes)
+
+
+class _CountedCdf:
+    """SciPy's ``special``, counting each binomial distribution function value it gives and
+    stopping the caller once it asks for more than ``budget``."""
+
+    def __init__(self, budget: float) -> None:
+        self.values = 0
+        self.budget = budget
+
+    def __getattr__(self, name: str):
+        return getattr(special, name)
+
+    def _counted(self, function, *args):
+        self.values += np.broadcast(*args).size
+        if self.values > self.budget:
+            raise AssertionError(f"more than {self.budget:.0f} distribution function values")
+        return function(*args)
+
+    def bdtr(self, *args):
+        return self._counted(special.bdtr, *args)
+
+    def bdtrc(self, *args):
+        return self._counted(special.bdtrc, *args)
+
+
+def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeypatch):
+    """Three hundred binomial shares of 90,000 to 110,000 trials each (prior weights), at
+    chances near 1e-4, 0.3 and 0.97, with outcomes from the law, at 0 and 1 (runs of about
+    30,000 cells whose Brier term is 1), and between whole counts inside and outside the law.
+    The CRPS is ``sum_k (F(k) - 1{s <= k})^2`` over every cell of the support, written out
+    here with ``math.fsum`` from SciPy's ``F(k)`` below ``s`` and ``1 - F(k)`` from it, and
+    the cell holding a count that is not whole split at it; the law's CRPS is that to within
+    ``m u`` of the score, ``m`` the 4,000 cells a window sums at most (Higham 2002, sec.
+    4.2). Its distribution function is read about 20 times per standard deviation of each
+    row's law, where a scan of every trial reads it 3e7 times. Mutation checks: summing a
+    window without counting the 1s outside it misses the outcomes at 0 and 1; a window of one
+    standard deviation held without its bound misses every row; the scan of every trial reads
+    the function 3e7 times."""
+    import math
+
+    from superglm.evaluation import _law
+
+    chances = np.array([1e-4, 0.3, 0.97])
+    fitted_on = pd.DataFrame({"g": np.repeat(["a", "b", "c"], 2)})
+    successes = np.column_stack((1.0 - chances, chances)).ravel() * 1e6
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperGLM(family="binomial", features={"g": sg.Categorical()}).fit(
+            fitted_on, np.tile([0.0, 1.0], 3), sample_weight=successes
+        )
+    rng = np.random.default_rng(71)
+    n = 300
+    X = pd.DataFrame({"g": rng.choice(["a", "b", "c"], n)})
+    p = np.asarray(model.predict(X), dtype=np.float64)
+    trials = rng.integers(90_000, 110_001, n).astype(float)
+    y = rng.binomial(trials.astype(np.int64), p) / trials
+    b, a = int(np.flatnonzero(X["g"] == "b")[0]), int(np.flatnonzero(X["g"] == "a")[0])
+    y[[b, b + 1]] = 0.0, 1.0
+    y[b + 2] = (np.floor(trials[b + 2] * p[b + 2]) + 0.5) / trials[b + 2]
+    y[a] = 30.25 / trials[a]
+    spread = np.sqrt(trials * p * (1.0 - p))
+    counted = _CountedCdf(budget=40.0 * np.sum(spread + 1.0))
+    assert counted.budget < 3e6
+    monkeypatch.setattr(_law, "special", counted)
+    scores = row_law(model, X, y, sample_weight=trials).crps()
+    monkeypatch.undo()
+
+    def every_cell(i: int) -> float:
+        whole, count = int(trials[i]), trials[i] * y[i]
+        k = np.arange(whole, dtype=np.float64)
+        below = special.bdtr(k, whole, p[i])
+        cells = np.where(count <= k, special.bdtrc(k, whole, p[i]), below) ** 2
+        cell = min(math.floor(count), whole - 1)
+        split = (cell + 1.0 - count) * (1.0 - 2.0 * below[cell]) if count > cell else 0.0
+        return math.fsum([*cells, split]) / trials[i]
+
+    picked = [b, b + 1, b + 2, a, *range(0, n, 37)]
+    reference = np.array([every_cell(i) for i in picked])
+    assert reference[0] > 2e4 / trials[b] and reference[1] > 6e4 / trials[b + 1]
+    np.testing.assert_allclose(scores[picked], reference, rtol=4000 * U, atol=0)
 
 
 # --------------------------------------------------------------------------- #

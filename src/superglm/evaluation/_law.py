@@ -35,6 +35,8 @@ import scipy.linalg  # entered before scipy.special, as tests/test_import_compat
 from numpy.typing import NDArray
 from scipy import special
 
+from superglm._roundoff import UNIT_ROUNDOFF
+
 LawKind = Literal["law", "spliced"]
 #: ``log 2^-969``: a splice body's mass below its threshold under this is divided in logs.
 _DEEP_NORM = -969.0 * float(np.log(2.0))
@@ -691,19 +693,82 @@ def _binomial_law(
         return -log_pmf
 
     def crps() -> NDArray[np.float64]:
-        # A sum over the support's unit cells, crps(C, s) = sum_k (F(k) - 1{s <= k})^2, with
-        # the step of a count s inside cell k placed there: (k + 1 - s)(1 - 2F(k)) more.
-        total = np.zeros(len(p))
-        for k in range(int(np.max(trials))):
-            live = k < trials
-            below = special.bdtr(float(k), trials, p)
-            total += np.where(live, (below - (successes <= k)) ** 2, 0.0)
-        cell = np.clip(np.floor(successes), 0.0, trials - 1.0)
-        rest = np.where(successes > cell, np.maximum(cell + 1.0 - successes, 0.0), 0.0)
-        total += rest * (1.0 - 2.0 * special.bdtr(cell, trials, p))
-        return total / trials
+        return _binomial_crps(p, successes, trials) / trials
 
     return cdf, log_score, crps
+
+
+#: A binomial row's first window reaches this many standard deviations, and
+#: ``_BINOMIAL_CELLS`` cells more, each side of its mean.
+_BINOMIAL_REACH = 10.0
+_BINOMIAL_CELLS = 16.0
+#: The windows' cells are read in blocks of rows holding about this many.
+_BINOMIAL_BLOCK = 1 << 20
+
+
+def _binomial_crps(p: NDArray, s: NDArray, n: NDArray) -> NDArray[np.float64]:
+    """``crps(C, s) = sum_k (F(k) - 1{s <= k})^2`` over cells ``k = 0, ..., n - 1``, ``C``
+    binomial of ``n`` trials, plus ``(k + 1 - s)(1 - 2 F(k))`` for a count ``s`` inside cell ``k``.
+
+    The sum runs over the whole support (Jordan, Krueger and Lerch 2019, *J. Stat. Softw.*
+    90(12), Appendix A.5). Below a cell ``lo`` each term is within ``2 F(lo)`` of 0 or 1, and
+    above ``hi`` within ``2 S(hi)``, so a row sums ``F(k)^2`` below ``s`` and ``S(k)^2`` from it
+    (the side that keeps its digits) on ``[lo, hi]`` and counts the 1s outside. The window
+    holds once ``2 (lo F(lo) + (n - 1 - hi) S(hi))`` is at most ``u`` times the score, and
+    otherwise doubles; the first reaches ten standard deviations each side, so a row reads
+    about ``20 sqrt(n p (1 - p))`` cells, whatever its trials.
+    """
+    total = np.empty(len(p))
+    half = np.ceil(_BINOMIAL_REACH * np.sqrt(n * p * (1.0 - p))) + _BINOMIAL_CELLS
+    centre = np.floor(n * p)
+    todo = np.arange(len(p))
+    while len(todo):
+        last = n[todo] - 1.0
+        lo = np.clip(centre[todo] - half[todo], 0.0, last)
+        hi = np.clip(centre[todo] + half[todo], 0.0, last)
+        value, outside = _binomial_window(p[todo], s[todo], n[todo], lo, hi)
+        # A window over the whole support leaves no cell outside.
+        held = (outside <= UNIT_ROUNDOFF * value) | ((lo == 0.0) & (hi == last))
+        total[todo[held]] = value[held]
+        todo = todo[~held]
+        half[todo] *= 2.0
+    return total
+
+
+def _binomial_window(
+    p: NDArray, s: NDArray, n: NDArray, lo: NDArray, hi: NDArray
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Each row's score from its cells ``[lo, hi]`` and the count of 1s outside them, and the
+    most the cells outside can differ from that count."""
+    # SciPy reads a count of trials given as an integer; as a float it warns.
+    trials = n.astype(np.int64)
+    width = (hi - lo + 1.0).astype(np.int64)
+    starts = np.cumsum(width) - width
+    inside = np.empty(len(p))
+    blocks = np.flatnonzero(np.diff(starts // _BINOMIAL_BLOCK, prepend=-1))
+    for first, stop in zip(blocks, [*blocks[1:], len(p)], strict=True):
+        cells = width[first:stop]
+        local = np.cumsum(cells) - cells
+        owner = np.repeat(np.arange(first, stop), cells)
+        k = lo[owner] + (np.arange(int(np.sum(cells))) - np.repeat(local, cells))
+        below = k < s[owner]
+        term = np.empty(len(k))
+        term[below] = special.bdtr(k[below], trials[owner][below], p[owner][below])
+        term[~below] = special.bdtrc(k[~below], trials[owner][~below], p[owner][~below])
+        inside[first:stop] = np.add.reduceat(term * term, local)
+    up = np.ceil(s)
+    ones = np.maximum(lo - up, 0.0) + np.maximum(up - 1.0 - hi, 0.0)
+    cell = np.clip(np.floor(s), 0.0, n - 1.0)
+    rest = np.where(s > cell, np.maximum(cell + 1.0 - s, 0.0), 0.0)
+    split = np.flatnonzero(rest)
+    step = np.zeros(len(p))
+    step[split] = rest[split] * (1.0 - 2.0 * special.bdtr(cell[split], trials[split], p[split]))
+    outside = np.zeros(len(p))
+    left, right = np.flatnonzero(lo > 0.0), np.flatnonzero(hi < n - 1.0)
+    outside[left] = lo[left] * special.bdtr(lo[left], trials[left], p[left])
+    beyond = special.bdtrc(hi[right], trials[right], p[right])
+    outside[right] += (n[right] - 1.0 - hi[right]) * beyond
+    return inside + ones + step, 2.0 * outside
 
 
 __all__ = ["RowLaw", "law_offsets", "row_law", "same_rows"]
