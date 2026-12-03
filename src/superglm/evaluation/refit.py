@@ -26,6 +26,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.evaluation.forecast import _retained_glm_rows
+
 
 @dataclass(frozen=True, eq=False)
 class RefitUndo:
@@ -55,10 +57,24 @@ class RefitUndo:
         }
 
 
-def _predicted(model: Any, X: Any, offset: Any) -> NDArray[np.float64]:
-    """A model's predictions on ``X``; anything without ``predict`` is predictions already."""
+def _row_count(candidates: tuple[Any, ...], X: Any) -> int:
+    """The input rows: those of ``X``, or of the first candidate given as predictions."""
+    if X is not None:
+        return len(X)
+    for candidate in candidates:
+        if not hasattr(candidate, "predict"):
+            return len(np.asarray(candidate))
+    raise ValueError("X is required to predict from a model")
+
+
+def _predicted(model: Any, X: Any, offset: Any, positions: NDArray[np.intp], n: int) -> NDArray:
+    """A model's predictions on the rows ``positions`` (``X`` and ``offset`` already cut to
+    them); anything without ``predict`` is predictions already, one per input row."""
     if not hasattr(model, "predict"):
-        return np.asarray(model, dtype=np.float64)
+        values = np.asarray(model, dtype=np.float64)
+        if values.shape != (n,):
+            raise ValueError("the three models must predict the same rows")
+        return values[positions]
     if X is None:
         raise ValueError("X is required to predict from a model")
     return np.asarray(model.predict(X, offset), dtype=np.float64)
@@ -112,35 +128,38 @@ def refit_undo(
     >>> round(refit_undo(original, edited, refit, power=1.0).share, 12)
     0.5
     """
-    base = _predicted(original, X, offset)
-    changed = _predicted(edited, X, offset)
-    moved = _predicted(refit, X, offset)
-    n = len(base)
-    if changed.shape != (n,) or moved.shape != (n,):
-        raise ValueError("the three models must predict the same rows")
+    n = _row_count((original, edited, refit), X)
     weight = np.ones(n) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
     if weight.shape != (n,) or not np.all(np.isfinite(weight) & (weight >= 0.0)):
         raise ValueError("sample_weight must give one finite nonnegative weight per row")
-    # A row of weight zero carries no mass, so its predictions are never read.
+    # A row of weight zero carries no mass, so it is never predicted: its unseen level or
+    # missing value cannot stop the share.
     weighted = np.flatnonzero(weight > 0.0)
+    if X is not None:
+        X, offset = _retained_glm_rows(X, offset, n, weighted)
+    base = _predicted(original, X, offset, weighted, n)
+    changed = _predicted(edited, X, offset, weighted, n)
+    moved = _predicted(refit, X, offset, weighted, n)
+    if base.shape != changed.shape or base.shape != moved.shape:
+        raise ValueError("the three models must predict the same rows")
     for name, values in (("original", base), ("edited", changed), ("refit", moved)):
-        if not np.all(np.isfinite(values[weighted]) & (values[weighted] > 0.0)):
+        if not np.all(np.isfinite(values) & (values > 0.0)):
             raise ValueError(
                 f"the {name} model's predictions must be positive and finite on every row of "
                 "positive weight: a share is read on the log scale"
             )
     if power is not None:
-        variance = np.power(base[weighted], float(power))
+        variance = np.power(base, float(power))
     elif not hasattr(original, "predict"):
         raise ValueError("pass power=, the variance power of V(mu) = mu^p, with predicted means")
     else:
-        variance = np.asarray(original._distribution.variance(base[weighted]), dtype=np.float64)
+        variance = np.asarray(original._distribution.variance(base), dtype=np.float64)
     information = np.zeros(n)
-    information[weighted] = weight[weighted] * base[weighted] ** 2 / variance
-    kept = information > 0.0
+    information[weighted] = weight[weighted] * base**2 / variance
+    kept = information[weighted] > 0.0
     delta = np.log(changed[kept]) - np.log(base[kept])
     response = np.log(moved[kept]) - np.log(changed[kept])
-    w = information[kept]
+    w = information[weighted][kept]
     spread = float(np.dot(w, delta * delta))
     if not spread > 0.0:
         raise ValueError("the edit changes no prediction on these rows, so nothing was undone")

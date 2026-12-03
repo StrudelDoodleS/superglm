@@ -396,6 +396,32 @@ def test_the_share_reads_a_glm_family_and_refuses_an_empty_edit(two_glms) -> Non
     np.testing.assert_allclose(result.weights, e * mu, rtol=8 * U)
 
 
+def test_the_share_never_predicts_a_row_of_weight_zero() -> None:
+    """A row of weight zero carries no mass, so its unseen level cannot stop the share: the
+    share on three rows (the third, weight 0, has a level the fit never saw) equals the share
+    on the first two (Codex's case on #828).
+
+    Mutation check: predicting every input row before reading the weights raises the model's
+    unseen-level refusal.
+    """
+    import pandas as pd
+
+    from superglm import Categorical, SuperGLM
+
+    X = pd.DataFrame({"g": np.tile(["a", "b"], 20)})
+    y = np.tile([1.0, 3.0], 20)
+    model = SuperGLM(family="poisson", features={"g": Categorical()}, selection_penalty=0.0)
+    model.fit(X, y)
+    rows = pd.DataFrame({"g": ["a", "b", "not_in_training"]})
+    mu = np.append(model.predict(rows.iloc[:2]), np.nan)
+    edited, refit = mu * [1.2, 0.9, 1.0], mu * [1.1, 0.95, 1.0]
+    weight = np.array([1.0, 1.0, 0.0])
+    result = refit_undo(model, edited, refit, rows, sample_weight=weight)
+    reference = refit_undo(model, edited[:2], refit[:2], rows.iloc[:2], sample_weight=weight[:2])
+    assert result.share == pytest.approx(reference.share, rel=8 * U, abs=0)
+    assert result.n_rows == 2 and result.weights[2] == 0.0
+
+
 def test_pandas_series_of_predictions_are_read_as_predictions(two_glms) -> None:
     full, small, X, e, y = two_glms
     mu = pd.Series(full.predict(X), index=X.index)
