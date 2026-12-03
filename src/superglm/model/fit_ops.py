@@ -2503,7 +2503,12 @@ def _fit_reml_in_workspace(
         if estimated_names and not model._discrete:
             _warn_slow_exact_reml(model, lambdas)
         hold = REMLLevelHold.for_model(
-            model, sample_weight, offset, {} if level_anchors is None else level_anchors
+            model,
+            sample_weight,
+            offset,
+            {} if level_anchors is None else level_anchors,
+            y=y,
+            penalties=reml_penalties,
         )
         if hold is not None:
             model._dm = hold.design(model._dm)

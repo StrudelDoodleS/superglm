@@ -5,8 +5,17 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from superglm._family_link import pair_of
+from superglm.diagnostics.separation import response_boundaries
+from superglm.features.constraint import rules_of
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 from superglm.model.separated_levels import separated_labels
+from superglm.reml.identified import (
+    penalized_columns,
+    random_effect_columns,
+    separated_bases,
+)
+from superglm.solvers.mode_score import one_hot_blocks
 
 
 @dataclass(frozen=True)
@@ -37,16 +46,151 @@ def inference_design(model):
     return DesignMatrix(matrices, dm.n, dm.p)
 
 
+def held_direction_support(held) -> np.ndarray | None:
+    """``(p,)``: the coefficients ``held`` (``PIRLSResult.held_directions``) moves, or ``None``.
+
+    The limiting conditional model leaves these directions of constancy free (Geyer 2009,
+    sec. 3.4), as an unheld fit's rank record leaves them null: their coefficients have no
+    standard error, and a contrast or row along one is not determined
+    (``held_direction_moves``).
+    """
+    return None if held is None else np.any(held[1:] != 0.0, axis=1)
+
+
+def held_direction_moves(held, contrast, intercept=0.0, centre=None) -> bool:
+    """Whether ``intercept * a + contrast @ beta`` moves along a direction of ``held``.
+
+    ``a`` is the intercept on columns centred at ``centre``: a direction ``(d_0, d)``
+    moves it by ``d_0 + centre @ d``. A move within ``PREDICTION_TOLERANCE`` of the sum of
+    its terms' magnitudes is rounding.
+    """
+    if held is None:
+        return False
+    contrast = np.asarray(contrast, dtype=np.float64)
+    centre = np.zeros(contrast.size) if centre is None else np.asarray(centre, dtype=np.float64)
+    slopes = held[1:]
+    moved = contrast @ slopes + intercept * (held[0] + centre @ slopes)
+    size = np.abs(contrast) @ np.abs(slopes) + abs(intercept) * (
+        np.abs(held[0]) + np.abs(centre) @ np.abs(slopes)
+    )
+    return bool(np.any(np.abs(moved) > PREDICTION_TOLERANCE * size))
+
+
+def _pin(model, blocks, column):
+    """Add one-hot ``column`` to its block's held indicators in ``blocks``."""
+    i = next(k for k, group in enumerate(model._groups) if group.start <= column < group.end)
+    group, matrix = model._groups[i], model._dm.group_matrices[i]
+    known = blocks[i].levels if i in blocks else ()
+    local = np.union1d(known, [column - group.start]).astype(np.intp)
+    blocks[i] = _HeldIndicators(matrix, _free_indicators(matrix, local), local, group.start + local)
+
+
+def _set_rows(dm, described):
+    """The rows of a set ``separated_bases`` names: each named block at the named code."""
+    codes = {start: matrix for start, matrix in one_hot_blocks(dm)}
+    rows = np.ones(dm.n, dtype=bool)
+    for start, level in described:
+        matrix = codes[start]
+        rows &= matrix.codes == (matrix.n_levels if level is None else level)
+    return rows
+
+
+def _bounded_columns(model) -> np.ndarray:
+    """``(p,)`` bool: the columns of a term with a fit-time rule.
+
+    A cap or shape bounds every direction through such a column, so the constrained
+    fit has a finite optimum along it: no direction of recession, nothing to hold.
+    """
+    mask = np.zeros(model._dm.p, dtype=bool)
+    for group in model._groups:
+        spec = model._specs.get(
+            group.feature_name, model._interaction_specs.get(group.feature_name)
+        )
+        if any(rule.mode == "fit" for rule in rules_of(spec)):
+            mask[group.start : group.end] = True
+    return mask
+
+
+def _hold_separated_sets(model, blocks, y, weights, penalties):
+    """Pin, in ``blocks``, every separated set they leave free; ``(sets, directions)``.
+
+    A set of rows the one-hot columns move alone, every response at a boundary the link
+    reaches only at infinite eta, has no finite maximum; the build-time scan misses a set
+    formed across terms, a margin or pruned cell, and a label-held cell other columns move.
+    Each round pins the pivots of ``separated_bases`` on the free design and looks again,
+    so an aliased pivot's set is pinned once more, until no set moves alone. ``directions``
+    (``1 + p`` rows, intercept first) move one set's rows by one, zero within ``predict.lm``'s
+    estimability tolerance (Lenth 2015). Only ``separation="warn"`` holds; a binomial/log
+    fit leaves its sets out of the Laplace approximation (``IdentifiedLaplace``) instead.
+    A set through a column a fit-time rule bounds is left to the constrained fit.
+    """
+    boundaries = response_boundaries(model._distribution, model._link)
+    if (
+        not boundaries
+        or getattr(model, "_separation", "warn") != "warn"
+        or pair_of(model._distribution, model._link).mean_space_violation is not None
+    ):
+        return (), None
+    bounded = _bounded_columns(model)
+    sets, rows, directions = [], [], []
+    while True:
+        matrices = list(model._dm.group_matrices)
+        for i, block in blocks.items():
+            matrices[i] = block.free
+        free = DesignMatrix(matrices, model._dm.n, model._dm.p)
+        pivots, found, bases = separated_bases(
+            free,
+            y,
+            weights,
+            penalized_columns(free.p, penalties) | bounded,
+            random_effect_columns(free),
+            boundaries=boundaries,
+        )
+        if not pivots.size:
+            break
+        # Columns held in earlier rounds are empty in ``free``: a basis entry on one moves
+        # no free row, but would move that column's rows on the original design.
+        sunk = np.concatenate([block.columns for block in blocks.values()]) if blocks else []
+        for pivot, described, basis in zip(pivots.tolist(), found, bases.T, strict=True):
+            basis = basis.copy()
+            basis[sunk] = 0.0
+            _pin(model, blocks, pivot)
+            members = _set_rows(free, described)
+            # the intercept part that, with ``basis``, moves no row outside the set
+            row = int(np.argmin(members))
+            moved = sum(
+                basis[start + matrix.codes[row]]
+                for start, matrix in one_hot_blocks(free)
+                if matrix.codes[row] < matrix.n_levels
+            )
+            direction = np.concatenate(([float(members[row]) - moved], basis))
+            direction[np.abs(direction) <= PREDICTION_TOLERANCE * np.max(np.abs(basis))] = 0.0
+            directions.append(direction)
+            if not any(np.array_equal(members, seen) for seen in rows):
+                rows.append(members)
+                sets.append(described)
+    return tuple(sets), (np.column_stack(directions) if directions else None)
+
+
 class REMLLevelHold:
     """Keep native column indices for the penalty, factor and inference consumers.
 
     Map held indicator columns to the base (zero) bin. Their exactly zero
     columns have no free coordinate in the solver's rank decomposition.
     Only their original, finite contribution enters the offset.
+
+    With ``y``, every separated set the labelled holds leave free is held too,
+    by pivots (``_hold_separated_sets``) until the free design moves no set
+    alone, so no direction of recession is left for the search to drift along,
+    and every contrast the other rows determine stays free (Geyer 2009,
+    *Electron. J. Statist.* 3, sec. 3.4). ``held_sets`` names them for the
+    disclosure. Their ``directions`` are those of constancy of Geyer's limiting
+    conditional model: no reader treats a contrast along one as determined
+    (``held_direction_support``).
     """
 
     @classmethod
-    def for_model(cls, model, weights, offset, anchors):
+    def for_model(cls, model, weights, offset, anchors, *, y=None, penalties=None):
         blocks = {}
         separated_columns = []
         for i, (group, matrix) in enumerate(
@@ -87,6 +231,9 @@ class REMLLevelHold:
                 free = _free_indicators(matrix, local)
                 blocks[i] = _HeldIndicators(matrix, free, local, group.start + local)
                 separated_columns.extend(blocks[i].columns[:n_separated])
+        held_sets, directions = (
+            ((), None) if y is None else _hold_separated_sets(model, blocks, y, weights, penalties)
+        )
         if not blocks:
             return None
         return cls(
@@ -94,14 +241,18 @@ class REMLLevelHold:
             np.zeros_like(weights) if offset is None else offset.copy(),
             anchors,
             separated_columns,
+            held_sets,
+            directions,
         )
 
-    def __init__(self, blocks, offset, anchors, separated_columns):
+    def __init__(self, blocks, offset, anchors, separated_columns, held_sets=(), directions=None):
         self.blocks = blocks
         self.offset = offset
         self.anchors = anchors
         self.columns = np.concatenate([block.columns for block in blocks.values()])
         self.separated_columns = separated_columns
+        self.held_sets = held_sets
+        self.directions = directions
         if anchors:
             self._add_offset()
 
@@ -142,4 +293,9 @@ class REMLLevelHold:
         beta[self.columns] = [self.anchors[j] for j in self.columns]
         # The free design's centre is zero on the held columns, so its
         # centred intercept is also valid with their contributions restored.
-        return replace(result, beta=beta, held_level_columns=tuple(map(int, self.columns)))
+        return replace(
+            result,
+            beta=beta,
+            held_level_columns=tuple(map(int, self.columns)),
+            held_directions=self.directions,
+        )

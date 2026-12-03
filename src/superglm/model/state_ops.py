@@ -18,7 +18,11 @@ from superglm.inference.covariance import (
     StructuredSlopeCovarianceAccessor,
 )
 from superglm.model.fit_state import fitted_lambda2, fitted_penalty
-from superglm.model.reml_level_hold import inference_design
+from superglm.model.reml_level_hold import (
+    held_direction_moves,
+    held_direction_support,
+    inference_design,
+)
 from superglm.model.retired_state import retained_linear_state
 from superglm.solvers._structured.balance_tree import (
     ProfiledSumToZeroTreeFactor,
@@ -575,7 +579,7 @@ def _names_an_unpriced_level(model) -> bool:
       varying coefficient's separated levels and a crossed term's separated cells;
     - a categorical level the build-time scan found separated;
     - the runtime separation finding (``PIRLSResult.separation_message``);
-    - a slope REML reports as weakly identified, or a set it found separated.
+    - a slope REML reports as weakly identified, or a set it found separated or held.
     """
     records = ("_left_out", "_separated_ranges", "_separated_cells_at_fit")
     for spec in model._interaction_specs.values():
@@ -586,7 +590,11 @@ def _names_an_unpriced_level(model) -> bool:
     if getattr(model._solver_pirls_result(), "separation_message", None) is not None:
         return True
     profile = getattr(model, "_reml_profile", None) or {}
-    return bool(profile.get("reml_weakly_identified") or profile.get("reml_laplace_separated"))
+    return bool(
+        profile.get("reml_weakly_identified")
+        or profile.get("reml_laplace_separated")
+        or profile.get("reml_held_separated_labels")
+    )
 
 
 def penalized_fit_certified(model, penalized) -> bool:
@@ -632,7 +640,8 @@ def standard_error_mask(model, penalized, data_mask) -> NDArray:
     ``data_mask()``; a record saved before fits recorded this rule keeps that mask whatever its
     rank (``RankInfo.standard_error_mask``).  None where float64 holds none of the
     likelihood's information on the fit's rows (``PIRLSResult.information_underflowed``):
-    the data identify no coefficient there, the intercept included.
+    the data identify no coefficient there, the intercept included.  A coefficient a held
+    separated set's direction moves has none (``held_direction_support``).
     """
     solver = model._solver_pirls_result()
     if getattr(solver, "information_underflowed", False):
@@ -642,7 +651,8 @@ def standard_error_mask(model, penalized, data_mask) -> NDArray:
         model, penalized
     ):
         return np.ones(len(model._solver_pirls_result().beta), dtype=bool)
-    return data_mask()
+    held = held_direction_support(getattr(solver, "held_directions", None))
+    return data_mask() if held is None else data_mask() & ~held
 
 
 def rank_standard_error_mask(model, rank_info) -> NDArray:
@@ -694,12 +704,33 @@ def fit_contrast_estimable(model, inference: dict):
     A dense fit's is its rank record's (``RankDecomposition.is_estimable``); a structured
     fit's is its compact data geometry's (``_structured_contrast_estimable``); one with
     neither, the data rank ``fit_inference_info`` rebuilt its mask from, kept where that
-    mask leaves a coefficient open.
+    mask leaves a coefficient open.  A contrast along a held separated set's direction is not
+    determined (``held_direction_moves``).
     """
     if inference.get("structured_covariance"):
-        return partial(_structured_contrast_estimable, inference, retained_linear_state(model))
-    rank_info = model._solver_pirls_result().rank_info
-    return inference.get("contrast_estimable") if rank_info is None else rank_info.is_estimable
+        decide = partial(_structured_contrast_estimable, inference, retained_linear_state(model))
+    else:
+        rank_info = model._solver_pirls_result().rank_info
+        decide = (
+            inference.get("contrast_estimable") if rank_info is None else rank_info.is_estimable
+        )
+    held = getattr(model._solver_pirls_result(), "held_directions", None)
+    if decide is None or held is None:
+        return decide
+    return partial(_held_contrast_estimable, decide, held, fit_intercept_centre(model, inference))
+
+
+def _held_contrast_estimable(
+    decide, held, centre, contrast, intercept=0.0, design_rows=False, **options
+) -> bool:
+    """``decide``, with a contrast along a direction of ``held`` not determined: with
+    ``design_rows``, a term whose marked coefficients such a direction moves."""
+    if design_rows:
+        if np.any(np.asarray(contrast, dtype=bool) & held_direction_support(held)):
+            return False
+    elif held_direction_moves(held, contrast, intercept, centre):
+        return False
+    return decide(contrast, intercept, design_rows, **options)
 
 
 def rank_intercept_centre(model, rank_info) -> NDArray:
