@@ -44,18 +44,8 @@ class PooledIsotonic:
     gather, one grouped sum and one SciPy call.
     """
 
-    def __init__(
-        self,
-        forecast: NDArray[np.float64],
-        weight: NDArray[np.float64],
-        hint: NDArray[np.intp] | None = None,
-    ) -> None:
-        # A hint, such as a nearby forecast's order, leaves the stable sort a few runs to merge.
-        self.order = (
-            np.argsort(forecast, kind="stable")
-            if hint is None
-            else hint[np.argsort(forecast[hint], kind="stable")]
-        )
+    def __init__(self, forecast: NDArray[np.float64], weight: NDArray[np.float64]) -> None:
+        self.order = np.argsort(forecast, kind="stable")
         sorted_forecast = forecast[self.order]
         boundary = np.empty(len(sorted_forecast), dtype=bool)
         boundary[0] = True

@@ -506,7 +506,7 @@ def test_a_row_of_many_outcomes_redraws_the_law_of_their_share():
     counts = np.array([1.0, 3.0, 7.0])
     split = _Split(SimpleNamespace(mass=counts, response=np.zeros(3)), 40_000, 5)
     levels = [np.full(3, f) for f in (0.2, 0.5, 0.5, 0.9, 1.0)]
-    shares = [np.array(split._redrawn_shares(level)) for level in levels]
+    shares = [split._redrawn_counts(level) / counts for level in levels]
     for before, after in zip(shares, shares[1:], strict=False):
         assert np.all(after >= before)
     np.testing.assert_array_equal(shares[1], shares[2])
@@ -547,3 +547,100 @@ def test_a_gaussian_glm_with_a_spread_below_one_hundredth_is_read_at_it():
     log = sg.compare(model, flat, X, y, which="log").overall["mean_diff"]
     own = -stats.norm.logpdf(y, mu, sd)
     assert log == pytest.approx(np.mean(own - flat_log), rel=1e-10, abs=0)
+
+
+# --------------------------------------------------------------------------- #
+# Laws the grid cannot follow, the split's totals and the redraws' threads
+# --------------------------------------------------------------------------- #
+
+
+def test_a_law_the_thresholds_cannot_resolve_is_named_in_words():
+    """A Gaussian SuperGLM with a standard deviation near 1e-9 on outcomes three apart, and
+    one at dispersion 0 (twenty equal outcomes fitted exactly): each row's law rises from 0 to
+    1 inside one cell, so the curve's area is no reading of a CRPS near 0. The note says so in
+    words and never as a share of that CRPS (it read 1.4e+09% and 2.4e+153%). A coarse grid on
+    a law it resolves keeps its share. Mutation check: the share note alone fails."""
+    rng = np.random.default_rng(49)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 300)})
+    line = 2.0 + 3.0 * X["x"].to_numpy()
+    narrow = line + 1e-9 * rng.standard_normal(300)
+    flat_X, flat_y = pd.DataFrame({"g": np.zeros(20)}), np.ones(20)
+    cases = (
+        (sg.SuperGLM(family="gaussian", features={"x": sg.Numeric()}).fit(X, narrow), X, narrow),
+        (sg.SuperGLM(family="gaussian", features={}).fit(flat_X, flat_y), flat_X, flat_y),
+    )
+    for model, rows, outcomes in cases:
+        chart = sg.crps_by_threshold(model, rows, outcomes, decompose=True, n_redraws=19)
+        totals = chart.totals["a"]
+        assert totals["area"] > 2.0 * max(totals["crps"], 0.0)  # the law outruns the grid
+        assert not any("%" in note for note in chart.notes)
+        assert any(
+            "cannot resolve model a's law" in note and "split's totals" in note
+            for note in chart.notes
+        )
+    wide = line + 0.7 * rng.standard_normal(300)
+    model = sg.SuperGLM(family="gaussian", features={"x": sg.Numeric()}).fit(X, wide)
+    grid = np.linspace(wide.min() - 1.0, wide.max() + 1.0, 9)
+    coarse = sg.crps_by_threshold(model, X, wide, thresholds=grid)
+    share = abs(coarse.totals["a"]["gap"]) / coarse.totals["a"]["crps"]
+    assert 1e-3 < share < 1.0
+    assert coarse.notes == (
+        f"model a's curve misses {100.0 * share:.2g}% of its CRPS on these thresholds; pass a "
+        "finer or wider grid as thresholds=",
+    )
+
+
+def test_the_split_totals_integrate_per_threshold_and_per_row_differences():
+    """MCB and DSC are small beside the areas they separate, so their totals are integrated
+    from per-threshold (counts) or per-row (amounts) differences, not as differences of
+    integrated areas. Counts: each total is the sum of its bars to 64u (the areas' difference
+    missed the MCB by 3e-12 of it). Amounts: point masses that every threshold recalibrates
+    to themselves have an MCB of 0 at each threshold and a total of exactly 0, not the
+    +-1e-18 two equal areas leave when summed in different orders. Mutation check: the MCB
+    total as the forecast's area less the recalibration's fails both."""
+    rng = np.random.default_rng(18)
+    X = pd.DataFrame({"g": rng.choice(["a", "b", "c"], 2000), "x": rng.uniform(0.0, 1.0, 2000)})
+    rate = np.where(X["g"] == "a", 0.3, np.where(X["g"] == "b", 1.2, 2.5))
+    y = rng.poisson(rate * np.exp(0.5 * X["x"])).astype(float)
+    full = sg.SuperGLM(family="poisson", features={"g": sg.Categorical(), "x": sg.Numeric()})
+    level = sg.SuperGLM(family="poisson", features={"g": sg.Categorical()})
+    chart = sg.crps_by_threshold(full.fit(X, y), X, y, b=level.fit(X, y), decompose=True)
+    widths = np.append(np.diff(chart.z), 1.0)
+    for name in ("a", "b"):
+        totals = chart.totals[name]
+        for part, bars in (("mcb", f"mcb_{name}"), ("dsc", f"dsc_{name}"), ("unc", "unc")):
+            bar_sum = float(widths @ getattr(chart, bars))
+            assert totals[part] == pytest.approx(bar_sum, rel=64 * U, abs=0), (name, part)
+    amounts = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 300)})
+    line = 2.0 + 3.0 * amounts["x"].to_numpy() + 1e-9 * rng.standard_normal(300)
+    point = sg.SuperGLM(family="gaussian", features={"x": sg.Numeric()}).fit(amounts, line)
+    grid = np.linspace(1.5, 5.5, 101)  # no outcome on a threshold
+    chart = sg.crps_by_threshold(point, amounts, line, thresholds=grid, decompose=True)
+    assert np.all(chart.mcb_a == 0.0)
+    assert chart.totals["a"]["mcb"] == 0.0
+
+
+def test_the_luck_line_has_the_same_bits_at_one_and_four_threads(spread_models, monkeypatch):
+    """The redraws' fits run one redraw per pooled task: at four workers they run on more than
+    one thread and every number of the payload is the one worker's to the bit."""
+    import threading
+
+    import superglm.evaluation._threshold_kernels as kernels
+    from superglm._parallel import parallel_config
+
+    right, flat, X, y = spread_models
+    threads = set()
+    kernel = kernels.redrawn_mcbs
+
+    def spy(*args):
+        threads.add(threading.get_ident())
+        return kernel(*args)
+
+    monkeypatch.setattr(kernels, "redrawn_mcbs", spy)
+    charts = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            chart = sg.crps_by_threshold(right, X, y, b=flat, decompose=True, n_redraws=19)
+        charts.append(json.dumps(chart.to_json()))
+    assert len(threads) > 1
+    assert charts[0] == charts[1]

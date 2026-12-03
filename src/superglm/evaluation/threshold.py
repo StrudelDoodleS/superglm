@@ -10,7 +10,9 @@ its area is the mean CRPS. On a log amount axis ``z BS(z)`` keeps areas true.
 each row's own step ``1{y <= z}`` is placed exactly, so a cell's integral is exact for the line
 (the rule of the gallery's lesson 13c). For counts the thresholds are the whole numbers and the
 cells are steps, so the area is exact up to the omitted tail. The payload gives each model's
-exact mean CRPS beside the area; their difference, ``gap``, is the quadrature's.
+exact mean CRPS beside the area; their difference, ``gap``, is the quadrature's. A law that
+rises faster than the thresholds are spaced (a point mass) is not resolved by them, and the
+note says so rather than give its gap as a share of a CRPS near 0.
 
 **The difference** ``BS_a(z) - BS_b(z)`` (below zero, ``a`` wins at ``z``) carries a pointwise
 standard error and a sup-t critical value from its HC1 or cluster covariance across the
@@ -22,10 +24,11 @@ Murphy diagram's does.
 (Dimitriadis, Gneiting and Jordan 2021, *PNAS* 118(8)) recalibrates ``F_i(z)`` by the isotonic
 regression of the events on it, giving ``BS(z) = MCB(z) - DSC(z) + UNC(z)`` with
 ``MCB(z), DSC(z) >= 0``; ``UNC(z)`` is the events' own Brier score, shared by every model.
-Integrated by the same cell rule (each recalibrated forecast linear between thresholds), the
-totals satisfy ``mcb - dsc + unc = area`` exactly. Their isotonic (IDR) decomposition is not
-used: it needs stochastically ordered forecasts, and laws whose spreads vary cross (their
-section 3.2). **The luck line** is the MCB a model that is right reaches by chance: each redraw
+Integrated by the same cell rule (each recalibrated forecast linear between thresholds), each
+total is formed in each cell from its rows' differences (at each threshold for counts), so an
+MCB small beside the areas it separates keeps its digits, and ``mcb - dsc + unc = area`` to
+rounding. Their isotonic (IDR) decomposition is not used: it needs stochastically ordered
+forecasts, and laws whose spreads vary cross (their section 3.2). **The luck line** is the MCB a model that is right reaches by chance: each redraw
 draws every row's outcome from the model's own law (Gneiting and Resin 2023, Appendix B) through
 one uniform per row, ``1{y* <= z} = 1{U <= F(z)}``, so one draw serves every threshold, and the
 line holds for the whole curve at once by Barnard's Monte Carlo rank of each redraw's largest
@@ -42,7 +45,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import NDArray
 
 from superglm.evaluation._law import RowLaw, row_law
 
@@ -165,39 +168,16 @@ class ThresholdScores:
 # --------------------------------------------------------------------------- #
 
 
-def cell_integrals(
-    a: ArrayLike, b: ArrayLike, fa: ArrayLike, fb: ArrayLike, y: ArrayLike
-) -> NDArray[np.float64]:
-    """``int_a^b (F(z) - 1{y <= z})^2 dz`` for ``F`` linear from ``fa`` to ``fb``, exactly.
-
-    The square of a line integrates to the width times ``(f0^2 + f0 f1 + f1^2) / 3``: of
-    ``F`` below the outcome and of ``1 - F`` above it, so a cell holding ``y`` is split there.
-    """
-    a, b, fa, fb, y = np.broadcast_arrays(a, b, fa, fb, y)
-    width = b - a
-    square = fa * fa + fa * fb + fb * fb
-    out = (width / 3.0) * np.where(y >= b, square, square + 3.0 - 3.0 * (fa + fb))
-    split = (y > a) & (y < b)
-    if np.any(split):
-        a, b, fa, fb, y, width = (v[split] for v in (a, b, fa, fb, y, width))
-        at = (y - a) / width
-        fy = fa + (fb - fa) * at
-        gy, gb = 1.0 - fy, 1.0 - fb
-        out[split] = (width / 3.0) * (
-            at * (fa * fa + fa * fy + fy * fy) + (1.0 - at) * (gy * gy + gy * gb + gb * gb)
-        )
-    return out
-
-
 def _row_areas(
     forecasts: NDArray[np.float64], y: NDArray[np.float64], z: NDArray[np.float64], lattice: bool
 ) -> NDArray[np.float64]:
     """Each row's area under its Brier curve, ``(rows, thresholds)`` forecasts in."""
+    from superglm.evaluation._threshold_kernels import native, row_cell_areas
+
     if lattice:
         events = y[:, None] <= z[None, :]
         return ((forecasts - events) ** 2) @ np.append(np.diff(z), 1.0)
-    cells = cell_integrals(z[:-1], z[1:], forecasts[:, :-1], forecasts[:, 1:], y[:, None])
-    return np.sum(cells, axis=1)
+    return row_cell_areas(native(forecasts), native(y), native(z))
 
 
 # --------------------------------------------------------------------------- #
@@ -338,15 +318,16 @@ class _Split:
     """One model's CORP split at each threshold, its cell-rule totals and its redraws."""
 
     def __init__(self, law: RowLaw, redraws: int, seed: int) -> None:
-        self.law = law
-        self.mass = law.mass
+        from superglm.evaluation._threshold_kernels import native
+
+        self.response, self.mass = native(law.response), native(law.mass)
         self.total = float(np.sum(law.mass))
         self.mcb: list[float] = []
         self.dsc: list[float] = []
         self.unc: list[float] = []
-        self.order: NDArray[np.intp] | None = None
-        self.previous: tuple[NDArray, float] | None = None
-        self.areas = np.zeros(2)  # recalibrated, climatology; the forecast's is the row pass's
+        #: The last threshold's forecast, recalibration and climatology, for the next cell.
+        self.previous: tuple[NDArray, NDArray, float] | None = None
+        self.totals = np.zeros(3)  # MCB, DSC and UNC integrated over the thresholds
         whole = np.rint(law.mass)
         self.null: list[NDArray] = []
         #: Redraws stand for the rows only where each row is a whole count of them.
@@ -363,76 +344,75 @@ class _Split:
     def step(
         self, j: int, z: NDArray, forecast: NDArray, events: NDArray, lattice: bool, luck: bool
     ) -> None:
-        from superglm.evaluation._isotonic import PooledIsotonic
+        from superglm.evaluation._threshold_kernels import cell_split, native, observed_fit
 
-        y, mass, total = self.law.response, self.mass, self.total
-        pooled = PooledIsotonic(forecast, mass, self.order)
-        self.order = pooled.order
-        totals = pooled.group_totals(events)
-        fit = pooled.fit_totals(totals)
-        recalibrated = pooled.rows(fit)
-        climate = float(np.dot(mass, events) / total)
-
-        def brier(values: NDArray | float) -> float:
-            return float(np.dot(mass, (values - events) ** 2) / total)
-
-        calibrated, marginal = brier(recalibrated), brier(climate)
+        mass, total = self.mass, self.total
+        forecast = native(forecast)
+        order = native(np.argsort(forecast), np.intp)
+        sorted_forecast, sorted_mass = native(forecast[order]), native(mass[order])
+        squares = float(np.dot(mass, forecast * forecast))
+        outcome = native(mass * events)
+        cross, fitted, recalibrated = observed_fit(order, sorted_forecast, sorted_mass, outcome)
+        at_or_below = float(np.sum(outcome))
+        climate = at_or_below / total
         # The redraws' own formula, so an MCB no draw can move ties its redraws exactly.
-        self.mcb.append(self._group_mcb(pooled, totals, fit))
-        self.dsc.append(marginal - calibrated)
-        self.unc.append(marginal)
-        current = (recalibrated, climate)
+        self.mcb.append((squares - 2.0 * cross + fitted) / total)
+        # Events are 0 or 1: sum m (R - e)^2 = sum m e - fitted, sum m (c - e)^2 = sum m e (1 - c).
+        self.dsc.append((fitted - climate * at_or_below) / total)
+        self.unc.append(climate * (1.0 - climate))
+        current = (forecast, native(recalibrated), climate)
         if lattice:
             width = (z[j + 1] - z[j]) if j + 1 < len(z) else 1.0
-            self.areas += width * np.array([calibrated, marginal])
+            self.totals += width * np.array([self.mcb[-1], self.dsc[-1], self.unc[-1]])
         elif self.previous is not None:
-            a, b = z[j - 1], z[j]
-            self.areas += [
-                float(np.dot(mass, cell_integrals(a, b, before, after, y)) / total)
-                for before, after in zip(self.previous, current, strict=True)
-            ]
+            cell = cell_split(z[j - 1], z[j], self.response, mass, *self.previous, *current)
+            self.totals += np.asarray(cell) / total
         self.previous = current
         if luck and self.redrawn:
-            self.null.append(self._null_mcb(pooled, forecast))
+            outcomes = self._redrawn_counts(forecast)
+            self.null.append(
+                _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, squares, total)
+            )
 
-    def _group_mcb(self, pooled: Any, totals: NDArray, fit: Any) -> float:
-        """The MCB of events whose group totals are ``totals``, from group totals alone.
-
-        Within a block of the staircase the recalibrated value is the block's mean event, so
-        ``sum w (rc - e)^2 = sum w e^2 - sum_blocks W rc^2`` and the MCB is
-        ``[sum_groups (W x^2 - 2 x T) + sum_blocks W rc^2] / sum W``.
-        """
-        x = pooled.levels
-        squares = float(np.dot(pooled.group_weight, x * x))
-        blocks = float(np.dot(fit.block_weight, fit.block_values**2))
-        return (squares - 2.0 * float(np.dot(x, totals)) + blocks) / self.total
-
-    def _null_mcb(self, pooled: Any, forecast: NDArray) -> NDArray[np.float64]:
-        """Each redraw's MCB at this threshold, from its share of events per row."""
-        shares = self._redrawn_shares(forecast)
-        values = np.empty(len(shares))
-        for r, share in enumerate(shares):
-            totals = pooled.group_totals(np.asarray(share, dtype=np.float64))
-            values[r] = self._group_mcb(pooled, totals, pooled.fit_totals(totals))
-        return values
-
-    def _redrawn_shares(self, forecast: NDArray) -> Any:
-        """Each redraw's share of each row's outcomes at or below this threshold.
+    def _redrawn_counts(self, forecast: NDArray) -> NDArray:
+        """Each redraw's count of each row's outcomes at or below this threshold, by rows.
 
         A row of one outcome reads one uniform, ``1{U <= F(z)}``, at every threshold. A row of
         ``m`` outcomes holds its count below the previous threshold and adds a binomial count
         of the rest, each below ``z`` with chance ``(F(z) - F_prev) / (1 - F_prev)``: the
         empirical distribution of ``m`` draws, never expanded into ``m`` rows.
         """
+        from superglm.evaluation._threshold_kernels import native
+
         if self.uniforms is not None:
-            return [uniform <= forecast for uniform in self.uniforms]
+            return native(self.uniforms <= forecast, np.bool_)
         assert self.counts is not None and self.hits is not None and self.below is not None
         level = np.maximum(forecast, self.below)
         with np.errstate(divide="ignore", invalid="ignore"):
             chance = np.where(self.below < 1.0, (level - self.below) / (1.0 - self.below), 0.0)
         self.hits += self.rng.binomial(self.counts - self.hits, np.clip(chance, 0.0, 1.0))
         self.below = level
-        return self.hits / self.counts
+        return native(self.hits, np.int64)
+
+
+def _redrawn_mcbs(
+    order: NDArray, sorted_forecast: NDArray, sorted_mass: NDArray, outcomes: NDArray,
+    squares: float, total: float,
+) -> NDArray[np.float64]:  # fmt: skip
+    """Each redraw's MCB at one threshold, one redraw per pooled task.
+
+    A redraw's MCB reads only its own outcomes, so the values are the same at any thread count.
+    """
+    from superglm._parallel import pooled_for
+    from superglm.evaluation._threshold_kernels import redrawn_mcbs
+
+    def fit(r: int) -> NDArray[np.float64]:
+        return redrawn_mcbs(
+            order, sorted_forecast, sorted_mass, outcomes[r : r + 1], squares, total
+        )
+
+    # Each task holds the PAV stack's three scratch vectors.
+    return np.concatenate(pooled_for(fit, list(range(len(outcomes))), 24 * len(order)))
 
 
 def _luck_nodes(points: int) -> NDArray[np.intp]:
@@ -650,11 +630,8 @@ def crps_by_threshold(
         extra["unc"] = unc
         for name, split in zip(names, splits, strict=True):
             line, reading = _luck(split, z, nodes, lattice, float(alpha))
-            calibrated, marginal = split.areas
-            forecast_area = totals[name]["area"]
-            totals[name].update(
-                mcb=forecast_area - calibrated, dsc=marginal - calibrated, unc=marginal, **reading
-            )
+            mcb, dsc, unc = (float(value) for value in split.totals)
+            totals[name].update(mcb=mcb, dsc=dsc, unc=unc, **reading)
             extra[f"mcb_{name}"] = np.asarray(split.mcb)
             extra[f"dsc_{name}"] = np.asarray(split.dsc)
             extra[f"luck_{name}"] = line
@@ -682,6 +659,14 @@ def crps_by_threshold(
 
 
 def _notes(totals: Mapping[str, Mapping[str, Any]], lattice: bool) -> tuple[str, ...]:
+    """The payload's notes on the counts and on each curve's area against its CRPS.
+
+    The cell rule places each outcome's step exactly, so its area misses the CRPS only by the
+    omitted ends, which lower it, and where a law is not linear between thresholds. A grid
+    that resolves the law misses a share of the CRPS. A gap larger than the CRPS itself is an
+    area more than twice it: a law rising faster than the thresholds are spaced, which a
+    share of a CRPS near 0 cannot describe.
+    """
     notes = []
     if lattice:
         notes.append(
@@ -689,13 +674,22 @@ def _notes(totals: Mapping[str, Mapping[str, Any]], lattice: bool) -> tuple[str,
             "next: draw the curves as bars over the counts"
         )
     for name, entry in totals.items():
-        share = abs(entry["gap"]) / entry["crps"] if entry["crps"] > 0.0 else 0.0
-        if share > 1e-3:
+        crps, gap = entry["crps"], abs(entry["gap"])
+        if gap > max(crps, 0.0):
+            split = ", and the split's totals carry the same error" if "mcb" in entry else ""
             notes.append(
-                f"model {name}'s curve misses {100.0 * share:.2g}% of its CRPS on these "
+                f"the thresholds cannot resolve model {name}'s law: on some rows it rises more "
+                "steeply than they are spaced (a point mass, or a spread far below their "
+                f"spacing), so the curve's area is not the model's CRPS{split}. Each "
+                "threshold's Brier score is exact; to draw the curve between them, pass "
+                "thresholds= spaced finer than the law's spread"
+            )
+        elif gap > 1e-3 * crps:
+            notes.append(
+                f"model {name}'s curve misses {100.0 * gap / crps:.2g}% of its CRPS on these "
                 "thresholds; pass a finer or wider grid as thresholds="
             )
     return tuple(notes)
 
 
-__all__ = ["ThresholdScores", "cell_integrals", "crps_by_threshold"]
+__all__ = ["ThresholdScores", "crps_by_threshold"]
