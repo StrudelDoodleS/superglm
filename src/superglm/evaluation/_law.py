@@ -641,14 +641,16 @@ def _negative_binomial_law(
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
     """``C / w`` with ``C`` NB2 of mean ``mean`` and size ``size``, at counts ``count = w y``.
 
-    Its log mass is the NB2 family's own, which keeps the law's Poisson limit at any size.
+    Its log mass is Loader's (2000) saddle-point form, which keeps its digits at counts and
+    sizes where the log-gamma differences of the family's own density cancel, and the law's
+    Poisson limit at any size.
     """
     from superglm.distributional.checks.scores import crps_closed_form
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
-    from superglm.distributions import _negative_binomial_log_density
+    from superglm.distributions import _negative_binomial_log_mass
 
     def log_score() -> NDArray[np.float64]:
-        return -_negative_binomial_log_density(count, mean, size)
+        return -_negative_binomial_log_mass(count, mean, size)
 
     def crps() -> NDArray[np.float64]:
         theta = np.column_stack((mean, size))
@@ -687,7 +689,13 @@ def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
 def _binomial_law(
     p: NDArray, successes: NDArray, trials: NDArray
 ) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
-    """The share ``C / n`` with ``C`` binomial of ``n`` trials, at ``successes = n y``."""
+    """The share ``C / n`` with ``C`` binomial of ``n`` trials, at ``successes = n y``.
+
+    Its log mass is Loader's (2000) saddle-point form: ``log n! - log k! - log (n - k)!`` and
+    the likelihood terms are each about ``n log n`` and cancel to a few units, so at ``1e14``
+    trials their sum would be off by about 0.2.
+    """
+    from superglm.distributions import _binomial_log_mass
 
     def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
         n = trials[at]
@@ -696,14 +704,7 @@ def _binomial_law(
         return np.where(k < 0.0, 0.0, np.where(k >= n, 1.0, inside))
 
     def log_score() -> NDArray[np.float64]:
-        log_pmf = (
-            special.gammaln(trials + 1.0)
-            - special.gammaln(successes + 1.0)
-            - special.gammaln(trials - successes + 1.0)
-            + special.xlogy(successes, p)
-            + special.xlog1py(trials - successes, -p)
-        )
-        return -log_pmf
+        return -_binomial_log_mass(successes, trials, p, 1.0 - p)
 
     def crps() -> NDArray[np.float64]:
         return _binomial_crps(p, successes, trials) / trials

@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import integrate, special, stats
-from scipy.optimize import isotonic_regression
+from scipy.optimize import brentq, isotonic_regression
 
 import superglm as sg
 from superglm._weight_units import likelihood_scale
@@ -790,7 +790,7 @@ def test_the_difference_band_is_centred_where_some_thresholds_move_no_row():
     centred = shifted - shifted.mean(axis=0)
     covariance = centred.T @ centred * (200.0 / 199.0) / 200.0**2
     still = np.ptp(d, axis=0) == 0.0
-    assert np.count_nonzero(still) > 100
+    assert np.count_nonzero(still) > 50
     np.testing.assert_allclose(chart.difference, d.mean(axis=0), rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(chart.difference_se, np.sqrt(np.diag(covariance)), rtol=1e-9)
     assert np.all(chart.difference_se[still] == 0.0)
@@ -942,6 +942,110 @@ def test_a_default_grid_with_no_end_inside_the_float_range_says_so(lattice, lowe
         _default_grid([law], 200, 1e-7)
 
 
+#: An intercept-only SuperGLM's family, the values it is fitted to, the outcomes it is scored
+#: on, and whether 200 thresholds resolve its law there: not a law narrower than their
+#: spacing, one a few floats wide, or a gamma of shape 0.54 over the 11 decades from 1 to it.
+_GRID_CASES = {
+    "line, wider, outcomes equal": ("gaussian", np.tile([-1e8, 1e8], 20), np.zeros(40), True),
+    "line, wider": ("gaussian", np.tile([-1e8, 1e8], 20), np.linspace(-10.0, 10.0, 40), True),
+    "line, far": ("gaussian", np.tile([99.0, 101.0], 20), np.zeros(40), True),
+    "line, narrower": (
+        "gaussian",
+        np.tile([5.0 - 1e-3, 5.0 + 1e-3], 20),
+        np.linspace(-100.0, 100.0, 40),
+        False,
+    ),
+    "line, a few floats wide": (
+        "gaussian",
+        np.tile([1e20 - 1e5, 1e20 + 1e5], 20),
+        np.full(40, 1e20),
+        False,
+    ),
+    "amounts, wider, outcomes equal": ("gamma", np.tile([5e8, 1.95e10], 20), np.ones(40), False),
+    "amounts, outcomes at zero": ("gamma", np.tile([0.1, 1.9], 20), np.zeros(40), True),
+    "amounts, far": ("gamma", np.tile([1e5, 1.9e6], 20), np.linspace(1.0, 10.0, 40), True),
+    "amounts, narrower": (
+        "gamma",
+        np.tile([1e3 - 0.1, 1e3 + 0.1], 20),
+        np.geomspace(900.0, 1100.0, 40),
+        False,
+    ),
+    "counts, wider, outcomes equal": ("poisson", np.full(40, 500.0), np.zeros(40), True),
+    "counts, narrower": ("poisson", np.r_[np.zeros(39), 1.0], np.arange(0.0, 400.0, 10.0), True),
+    "counts, past the whole numbers": ("poisson", np.full(40, 1e4), np.zeros(40), True),
+    "counts, far past them": ("poisson", np.full(40, 2e7), np.zeros(40), False),
+}
+
+
+def _omitted_ends(family: str, law, z: np.ndarray, lattice: bool) -> float:
+    """SciPy's integral of ``F^2`` below the grid and ``(1 - F)^2`` above it."""
+    if family == "poisson":
+        top = z[-1]
+        first = top + 1.0 if lattice else np.ceil(top)
+        counts = np.arange(first, max(first, law.isf(1e-170) + 1.0))  # S^2 < 1e-340 past it
+        rest = 0.0 if lattice else (first - top) * law.sf(np.floor(top)) ** 2
+        return rest + float(np.sum(law.sf(counts) ** 2))
+
+    def squared(f, lo, hi):
+        return integrate.quad(lambda x: f(x) ** 2, lo, hi, limit=400, epsabs=0, epsrel=1e-10)[0]
+
+    if family == "gaussian":  # 40 standard deviations further, F^2 is below 1e-300
+        reach = 40.0 * law.std()
+        return squared(law.cdf, z[0] - reach, z[0]) + squared(law.sf, z[-1], z[-1] + reach)
+    return squared(law.sf, z[-1], max(z[-1], law.isf(1e-150)))
+
+
+def test_every_default_grid_end_bounds_the_brier_terms_it_leaves_out():
+    """Gaussian, gamma and Poisson SuperGLMs whose laws are far wider than the outcomes
+    (outcomes all equal among them, as in the review's Gaussian fitted to alternating -1e8 and
+    1e8 and scored on zeros), far narrower, or far from them. On every default grid what lies
+    beyond the ends, ``int F^2`` below and ``int (1 - F)^2`` above by SciPy, is under ``1e-7``
+    of the CRPS, the thresholds are distinct, and where 200 of them resolve the law the curve's
+    area is the CRPS to ``1e-3`` with no note on it; where they cannot (a law narrower than
+    their spacing, or one a few floats wide at 1e20), the note says so. Counts past 2,048 whole
+    numbers get 200 levels read as lines. Mutation checks: an end sized by the outcomes' range,
+    as before, gives the all-zero grid and area 0 the review found; a count or amount search
+    starting at the outcomes rather than the CRPS stops at 1 or 10 below a law at 2e7 or 1e10;
+    a grid of every count reaches 2e4 thresholds; and a first step below the floats' spacing
+    at 1e20 repeats thresholds. On the review's law each end lies within 1% of the least
+    distance the bound holds at; without halving back from the doubled distance it lies up
+    to twice as far, and the area misses four times as much (4.7e-4 against 1.2e-4)."""
+    for case, (family, fitted, outcomes, resolved) in _GRID_CASES.items():
+        X = pd.DataFrame(index=range(len(fitted)))
+        model = sg.SuperGLM(family=family, features={}).fit(X, fitted)
+        mean, phi = float(model.predict(X)[0]), float(likelihood_scale(model.result).phi)
+        law = {
+            "gaussian": stats.norm(mean, np.sqrt(phi)),
+            "gamma": stats.gamma(1.0 / phi, scale=mean * phi),
+            "poisson": stats.poisson(mean),
+        }[family]
+        chart = sg.crps_by_threshold(model, X, outcomes)
+        z, totals = chart.z, chart.totals["a"]
+        assert np.all(np.diff(z) > 0.0), case
+        if family == "poisson":
+            assert chart.lattice == np.array_equal(z, np.arange(len(z))), case
+            assert len(z) <= 2048, case
+        omitted = _omitted_ends(family, law, z, chart.lattice)
+        assert omitted <= 1e-7 * totals["crps"], (case, omitted / totals["crps"])
+        named = [note for note in chart.notes if "model a" in note]
+        if resolved:
+            assert totals["area"] == pytest.approx(totals["crps"], rel=1e-3, abs=0), case
+            assert named == [], case
+        else:
+            assert len(named) == 1, case
+    # The review's law, centred on its outcomes: each end is within 1% of the least distance
+    # d at which a stretch max(d, CRPS) wide holds SciPy's F^2 within the tolerance.
+    X = pd.DataFrame(index=range(40))
+    model = sg.SuperGLM(family="gaussian", features={}).fit(X, np.tile([-1e8, 1e8], 20))
+    chart = sg.crps_by_threshold(model, X, np.zeros(40))
+    crps, sd = chart.totals["a"]["crps"], float(np.sqrt(likelihood_scale(model.result).phi))
+    least = brentq(
+        lambda d: max(d, crps) * stats.norm.sf(d / sd) ** 2 - 1e-7 * crps, crps, 100.0 * sd
+    )
+    for end in (-chart.z[0], chart.z[-1]):
+        assert least <= end <= 1.01 * least
+
+
 def test_one_models_curve_forms_no_covariance_across_its_thresholds():
     """One Poisson model of 50 rows at 3,000 whole-number thresholds: no difference, so no
     3,000 by 3,000 covariance (72 MB, with as much again in temporaries). The call's traced
@@ -1025,6 +1129,193 @@ def test_a_negative_binomial_near_its_poisson_limit_reads_as_the_poisson(size):
     read = np.array([ordinary(k, np.arange(2)) for k in counts])
     reference = stats.nbinom.cdf(counts[:, None], sizes, sizes / (sizes + means))
     np.testing.assert_allclose(read, reference, rtol=1e-13, atol=0)
+
+
+def test_count_log_scores_keep_their_digits_to_a_hundred_trillion_trials():
+    """Poisson, NB2 (size 2) and binomial SuperGLMs under prior weights from 1e3 to 1e14,
+    scored at whole counts ``w y`` at their mean and 0.5 to 3 standard deviations off it:
+    each log score is mpmath's at the same floats to ``64 u`` of the score plus the rounding
+    of a chance or mean's last bit, ``u |w y - w mu|``. ``log n! - log k! - log (n - k)!``
+    and the likelihood terms each near ``n log n`` cancelled there, by about 0.2 at 1e14.
+    The review's binomial comparison at 1e14 trials, chances 0.5 against 0.500000001 at
+    outcome 0.5, gives the analytic ``-2e-4`` per row in favour of the first model, not
+    ``+0.0039``. Mutation checks: the log-gamma form of the binomial, or the NB2 family's own
+    log density, fails."""
+    mp = pytest.importorskip("mpmath")
+    mp.mp.dps = 50
+    X = pd.DataFrame(index=range(6))
+    ones = np.ones(6)
+
+    def fit(family, y):
+        return sg.SuperGLM(family=family, features={}, weight_semantics="prior").fit(
+            X, y, sample_weight=ones
+        )
+
+    models = {
+        "poisson": fit("poisson", np.array([0.0, 1.0, 2.0, 3.0, 1.0, 2.0])),
+        "nb2": fit(sg.NegativeBinomial(theta=2.0), np.array([0.0, 1.0, 2.0, 3.0, 1.0, 2.0])),
+        "binomial": fit("binomial", np.array([0.0, 1.0, 0.0, 0.0, 1.0, 0.0])),
+    }
+
+    def reference(name, count, mu, w):
+        c, n = mp.mpf(float(count)), mp.mpf(float(w))
+        if name == "binomial":
+            p = mp.mpf(float(mu))
+            log_mass = (
+                mp.loggamma(n + 1) - mp.loggamma(c + 1) - mp.loggamma(n - c + 1)
+                + c * mp.log(p) + (n - c) * mp.log1p(-p)
+            )  # fmt: skip
+        elif name == "nb2":
+            m, r = mp.mpf(float(w * mu)), mp.mpf(float(w * 2.0))
+            log_mass = (
+                mp.loggamma(c + r) - mp.loggamma(r) - mp.loggamma(c + 1)
+                + r * mp.log(r / (r + m)) + c * mp.log(m / (r + m))
+            )  # fmt: skip
+        else:
+            m = mp.mpf(float(w * mu))
+            log_mass = c * mp.log(m) - m - mp.loggamma(c + 1)
+        return -float(log_mass)
+
+    offsets = np.array([0.0, 0.5, 1.0, -1.0, 2.0, -3.0])
+    for name, model in models.items():
+        mu = float(model.predict(X)[0])
+        for w in (1e3, 1e6, 1e9, 1e12, 1e14):
+            variance = w * mu * ((1.0 - mu) if name == "binomial" else 1.0 + mu / 2.0)
+            counts = np.rint(w * mu + offsets * np.sqrt(variance))
+            weight = np.full(6, w)
+            y = counts / w
+            got = row_law(model, X, y, sample_weight=weight).log_score()
+            expected = np.array([reference(name, c, mu, w) for c in weight * y])
+            bound = 64 * U * (1.0 + np.abs(expected) + np.abs(weight * y - w * mu))
+            assert np.all(np.abs(got - expected) <= bound), (name, w, got - expected)
+
+    binomial = models["binomial"]
+    tilt = np.full(6, float(np.log(0.500000001 / 0.499999999) - special.logit(0.5)))
+    base = np.full(6, float(-special.logit(binomial.predict(X)[0])))
+    share, trials = np.full(6, 0.5), np.full(6, 1e14)
+    paired = sg.compare(
+        binomial, binomial, X, share, which="log", sample_weight=trials,
+        a_offset=base, b_offset=base + tilt,
+    ).overall  # fmt: skip
+    p_a, p_b = binomial.predict(X, base)[0], binomial.predict(X, base + tilt)[0]
+    expected = reference("binomial", 5e13, p_a, 1e14) - reference("binomial", 5e13, p_b, 1e14)
+    assert expected == pytest.approx(-2.0e-4, rel=1e-6)
+    assert paired["mean_diff"] == pytest.approx(expected, rel=1e-6, abs=0)
+
+
+def _squared_survival(law) -> float:
+    """``int_0^inf S(x)^2 dx``, the CRPS of an amount's law at outcome 0, by quadrature
+    between the law's quantiles."""
+    levels = law.isf(np.array([1e-150, 1e-30, 1e-12, 1e-6, 1e-3, 0.1, 0.5, 0.9, 0.999]))
+    edges = np.unique(np.concatenate(([0.0], levels[np.isfinite(levels)])))
+    return sum(
+        integrate.quad(lambda x: law.sf(x) ** 2, lo, hi, limit=400, epsabs=0, epsrel=1e-12)[0]
+        for lo, hi in zip(edges[:-1], edges[1:], strict=True)
+    )
+
+
+def test_every_score_at_the_edge_of_its_laws_support_is_its_integral():
+    """The scores this module reads at the floor of each law's support. A gamma law (shapes
+    1e-3 to 1e4) at outcome 0 and at 1e-310, where ``x^k e^-x / k!`` must vanish or keep its
+    log, as read directly and through a gamma SuperGLM whose small prior weight gives it a
+    shape of 1e-3: the CRPS is SciPy's ``int S^2`` to ``1e-10`` of the mean, 0.00138369 at
+    mean 1 and shape 0.001, not 1.00433609. Poisson rates from 1e-300 and NB2 sizes from
+    1e-3 at count 0, and binomial shares 0 and 1 at chances 1e-9 to 1 - 1e-9: CRPS is SciPy's
+    sum of squared tails (the Poisson's to ``u`` times its rate, the size of Wei and Held's
+    terms) and the log score its closed form. A splice whose body is far above
+    its threshold, narrow, wide, or empty, or whose tail is heavy or absent, at the smallest
+    positive amount and at the threshold: the CRPS is the quadrature of SciPy's mixture.
+    Mutation checks: the Poisson mass with its mean floored at 1e-300, as the review found,
+    fails the gamma rows."""
+    from superglm.distributional.checks.scores import crps_closed_form
+    from superglm.distributional.splice_scores import splice_crps
+    from superglm.evaluation._law import _binomial_law, _negative_binomial_law, _poisson_law
+
+    for shape in (1e-3, 0.1, 1.0, 10.0, 1e4):
+        theta = np.tile([1.0, 1.0 / np.sqrt(shape)], (2, 1))
+        expected = _squared_survival(stats.gamma(shape, scale=1.0 / shape))
+        got = crps_closed_form(sg.GammaLS(), np.array([0.0, 1e-310]), theta)
+        np.testing.assert_allclose(got, expected, rtol=0, atol=1e-10)
+    rng = np.random.default_rng(61)
+    X = pd.DataFrame(index=range(200))
+    gamma = sg.SuperGLM(family="gamma", features={}, weight_semantics="prior").fit(
+        X, rng.gamma(2.0, 0.5, 200), sample_weight=np.ones(200)
+    )
+    phi = float(likelihood_scale(gamma.result).phi)
+    weight = np.full(3, 1e-3 * phi)
+    law = row_law(gamma, X.iloc[:3], np.zeros(3), sample_weight=weight)
+    mean = float(gamma.predict(X)[0])
+    expected = _squared_survival(stats.gamma(1e-3, scale=mean * 1e3))
+    np.testing.assert_allclose(law.crps(), expected, rtol=0, atol=1e-10 * mean)
+
+    zero = np.zeros(1)
+    for rate in (1e-300, 1e-8, 1.0, 1e3):
+        _, log_score, crps = _poisson_law(np.array([rate]), zero, np.ones(1))
+        tail = stats.poisson.sf(np.arange(int(rate + 60 * np.sqrt(rate) + 60)), rate)
+        # Wei and Held's terms are each about the rate, so they cancel to u times it
+        assert crps()[0] == pytest.approx(np.sum(tail**2), rel=1e-12, abs=64 * U * rate)
+        assert log_score()[0] == pytest.approx(rate, rel=4 * U, abs=0)
+    for mean, size in ((1.0, 1e-3), (1.0, 1.0), (1e3, 1e6)):
+        _, log_score, crps = _negative_binomial_law(np.array([mean]), np.array([size]), zero, np.ones(1))  # fmt: skip
+        chance = size / (size + mean)
+        tail = stats.nbinom.sf(np.arange(int(stats.nbinom.isf(1e-20, size, chance)) + 2), size, chance)  # fmt: skip
+        assert crps()[0] == pytest.approx(np.sum(tail**2), rel=1e-10, abs=0)
+        assert log_score()[0] == pytest.approx(size * np.log1p(mean / size), rel=16 * U, abs=0)
+    for trials in (1.0, 7.0, 1e5):
+        cells = np.arange(trials)
+        for chance in (1e-9, 0.3, 1.0 - 1e-9):
+            p, n = np.array([chance]), np.array([trials])
+            for share, outcome in ((0.0, stats.binom.sf), (1.0, stats.binom.cdf)):
+                _, log_score, crps = _binomial_law(p, share * n, n)
+                tail = outcome(cells, int(trials), chance)
+                assert crps()[0] == pytest.approx(np.sum(tail**2) / trials, rel=1e-10, abs=1e-300)
+                closed = -trials * (np.log1p(-chance) if share == 0.0 else np.log(chance))
+                assert log_score()[0] == pytest.approx(closed, rel=64 * U, abs=0)
+
+    u = 1.0e4
+    amounts = np.where(
+        rng.random(600) < 0.06,
+        u + stats.genpareto.rvs(0.3, scale=4000.0, size=600, random_state=rng),
+        np.minimum(rng.lognormal(7.0, 1.0, 600), u),
+    )
+    frame = pd.DataFrame({"g": np.zeros(600)})
+    splice = sg.Splice(sg.LogNormalLS(), threshold=u).fit(frame, amounts)
+    row = frame.iloc[:1]
+    fitted = splice._law(row, None)[2][0]
+    for body_mean, body_sd, exceedance, tail_shape in (
+        (5e4, 0.01, -800.0, 0.0),  # a body far above u, every row in it
+        (9e3, 0.01, 0.0, 0.0),  # narrow, just below u
+        (1e3, 3.0, 0.0, 3.0),  # wide, under a tail of shape near 1
+        (1e3, 1.0, 800.0, -5.0),  # an empty body below a tail of shape near 0
+    ):
+        offsets = {
+            "body.mean": np.log([body_mean / fitted[0]]),
+            "body.scale": np.log([body_sd / fitted[1]]),
+            "exceedance": np.array([exceedance]),
+            "tail.shape": np.array([tail_shape]),
+        }
+        law = splice._law(row, offsets)
+        _, _, body, tail, q, m, _ = law
+        sigma = body[0, 1]
+        log_normal = stats.lognorm(sigma, scale=np.exp(np.log(body[0, 0]) - 0.5 * sigma**2))
+        pareto = stats.genpareto(tail[0, 1], scale=tail[0, 0])
+
+        def cdf(z, log_normal=log_normal, pareto=pareto, q=q[0], m=m[0]):
+            if z <= u:
+                return m * min(np.exp(log_normal.logcdf(z) - log_normal.logcdf(u)), 1.0)
+            return m + q * pareto.cdf(z - u)
+
+        for outcome in (1e-300, u):
+            edges = sorted({0.0, outcome, *np.geomspace(1e-3, u, 15), *(u - np.geomspace(1e-3, 300.0, 8))})  # fmt: skip
+            expected = sum(
+                integrate.quad(
+                    lambda z, y=outcome, cdf=cdf: (cdf(z) - (y <= z)) ** 2,
+                    lo, hi, limit=400, epsabs=0, epsrel=1e-10,
+                )[0]
+                for lo, hi in zip(edges[:-1], edges[1:], strict=True)
+            ) + integrate.quad(lambda z, cdf=cdf: (1.0 - cdf(z)) ** 2, u, np.inf, limit=400)[0]  # fmt: skip
+            got = splice_crps(law, u, np.array([outcome]))[0]
+            assert got == pytest.approx(expected, rel=1e-7, abs=0), (body_mean, body_sd, outcome)
 
 
 @pytest.mark.parametrize("weight", [4.0, 0.25])

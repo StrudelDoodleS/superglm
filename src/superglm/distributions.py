@@ -13,7 +13,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
-from scipy.special import betaln, gammaln
+from scipy.special import betaln, gammaln, xlogy
 
 from superglm._utils import declared
 
@@ -72,6 +72,77 @@ def _poisson_log_density(y: NDArray, mu: NDArray) -> NDArray:
             - _poisson_half_deviance(count, mu[centered])
         )
     return density
+
+
+def _poisson_log_mass(y: NDArray, mu: NDArray) -> NDArray:
+    """``log(mu^y e^-mu / Gamma(y + 1))`` with no floor under the mean: at a mean of 0 it is 0
+    at ``y = 0`` and ``-inf`` above, as the limit is, and a mean below 1e-300, where
+    ``_poisson_log_density`` floors it, keeps its own log. From ``y = 16`` it is Loader's
+    (2000) saddle-point form ``-log sqrt(2 pi y) - delta(y) - (y log(y / mu) - y + mu)``.
+    """
+    from superglm.distributional.kernels.gamma import _gamma_log_normalizer
+
+    count, mean = np.broadcast_arrays(
+        np.asarray(y, dtype=np.float64), np.asarray(mu, dtype=np.float64)
+    )
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        density = xlogy(count, mean) - mean - gammaln(count + 1.0)
+    centered = (count >= 16.0) & (mean > 0.0) & np.isfinite(count) & np.isfinite(mean)
+    if np.any(centered):
+        k = count[centered]
+        density[centered] = (
+            _gamma_log_normalizer(k) - np.log(k) - _poisson_half_deviance(k, mean[centered])
+        )
+    return density
+
+
+def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArray:
+    """``log C(n, x) p^x q^(n - x)``, with ``q = 1 - p`` formed by the caller, in Loader's (2000)
+    saddle-point form ``s(x) + s(n - x) - s(n) - D(x, n p) - D(n - x, n q)``.
+
+    ``s(y) = log(y^y e^-y / y!) = -log sqrt(2 pi y) - delta(y)``, 0 at ``y = 0``, carries the
+    factorials and ``D(y, m) = y log(y / m) - y + m`` the likelihood, small near the mode, so
+    no two terms of size ``n`` cancel, as ``log n! - log x! - log (n - x)!`` and ``x log p`` do
+    at large ``n``. The remainders are summed apart from the deviances, so at ``x = 0`` or
+    ``x = n`` they cancel exactly and the mass keeps its digits however near 1 it is.
+    """
+    from superglm.distributional.kernels.gamma import _gamma_log_normalizer
+
+    count, trials, chance, other = np.broadcast_arrays(
+        *(np.asarray(value, dtype=np.float64) for value in (x, n, p, q))
+    )
+    rest = trials - count
+
+    def remainder(y: NDArray) -> NDArray:
+        out = np.zeros(y.shape)
+        positive = (y > 0.0) & np.isfinite(y)
+        if np.any(positive):
+            out[positive] = _gamma_log_normalizer(y[positive]) - np.log(y[positive])
+        return out
+
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        return (
+            remainder(count)
+            + remainder(rest)
+            - remainder(trials)
+            - _poisson_half_deviance(count, trials * chance)
+            - _poisson_half_deviance(rest, trials * other)
+        )
+
+
+def _negative_binomial_log_mass(k: NDArray, mean: NDArray, size: NDArray) -> NDArray:
+    """NB2 log mass at count ``k``, mean ``mean`` and size ``size``, in Loader's (2000) form.
+
+    ``Gamma(k + r) / (Gamma(r) k!) = r / (k + r) C(k + r, k)``, so the mass is ``r / (k + r)``
+    times the binomial mass of ``k`` in ``k + r`` trials at chance ``mean / (r + mean)``, read
+    by :func:`_binomial_log_mass`; the two chances are each formed directly, so the one near 0
+    keeps its digits. It holds for a count or size that is not whole, as the log-gamma does.
+    """
+    total = k + size
+    with np.errstate(divide="ignore", invalid="ignore"):
+        failure = mean / (size + mean)
+        success = size / (size + mean)
+        return np.log(size / total) + _binomial_log_mass(k, total, failure, success)
 
 
 def _gamma_log_density(y: NDArray, mu: NDArray, shape: NDArray | float) -> NDArray:

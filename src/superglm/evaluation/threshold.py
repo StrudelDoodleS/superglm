@@ -58,6 +58,11 @@ _DEFAULT_REDRAWS = 39
 _LUCK_POINTS = 50
 #: The default grid stops where what it leaves out is below this share of the mean CRPS.
 _END_SHARE = 1.0e-7
+#: A whole-line end found by doubling is halved back this many times toward the least one.
+_END_HALVINGS = 8
+#: Counts are read at every whole number while there are at most this many: past it a bar per
+#: count is more than a chart reads, and the difference's covariance holds their count squared.
+_LATTICE_POINTS = 2048
 
 
 @dataclass(frozen=True)
@@ -213,18 +218,21 @@ def _weighted_mean(values: NDArray, mass: NDArray) -> float:
     return float(np.dot(mass, values) / np.sum(mass))
 
 
-def _default_grid(laws: list[RowLaw], points: int, tolerance: float) -> NDArray[np.float64]:
-    """Thresholds reaching far enough that what lies beyond is below ``tolerance``.
-
-    Counts: the whole numbers up to where ``mean (1 - F)^2`` is negligible. Amounts on zero
-    and above: 0, then a geometric grid from where ``z mean (F(z) - F(0))`` is negligible
-    (the cell from 0 is integrated, so only its line's error is left out) to where
-    ``z mean (1 - F(z))^2`` is. Amounts on the whole line: a linear grid, stepped out from
-    the outcomes by distances doubling from their range until both ends' Brier terms are
-    negligible.
+def _default_grid(laws: list[RowLaw], points: int, scale: float) -> NDArray[np.float64]:
+    """Thresholds reaching far enough that what lies beyond is below ``_END_SHARE`` of ``scale``,
+    the larger mean CRPS: the problem's own length, the outcomes' distance from the laws or the
+    laws' spread. ``F`` is monotone, so past a level ``v`` a stretch of width ``w`` holds at most
+    ``w (1 - F(v))^2`` (``w F(v)^2`` below); each end bounds a stretch at least ``scale`` wide,
+    so it holds only where ``F`` has fallen away, and a tail with a finite mean adds about as
+    much again past it. Counts: the whole numbers to where ``max(v, scale) (1 - F(v))^2`` is
+    negligible, or ``points`` levels read as lines past ``_LATTICE_POINTS`` of them. Amounts on
+    zero and above: 0, then a geometric grid from where ``v (F(v) - F(0))`` (the first cell's
+    line error) is negligible to that reach. The whole line: ends at the outcomes or at
+    distances doubling from ``scale``, halved back ``_END_HALVINGS`` times toward the least.
     """
     first = laws[0]
     y, mass, every = first.response, first.mass, np.arange(len(first.response))
+    tolerance = _END_SHARE * scale
 
     def above(level: float) -> float:
         """``mean (1 - F(level))^2``, the Brier term past every outcome."""
@@ -266,21 +274,45 @@ def _default_grid(laws: list[RowLaw], points: int, tolerance: float) -> NDArray[
 
     top = float(np.max(y))
     if all(law.lattice for law in laws):
-        reach = stepped(max(top, 1.0), lambda v: v, above, lambda v: 2.0 * v)
-        return np.arange(0.0, np.ceil(reach) + 1.0)
+        reach = stepped(max(top, 1.0, scale), lambda v: v, above, lambda v: 2.0 * v)
+        if np.ceil(reach) < _LATTICE_POINTS:
+            return np.arange(0.0, np.ceil(reach) + 1.0)
+        return np.linspace(0.0, reach, points)
     if min(law.support_lower for law in laws) >= 0.0:
         positive = y[y > 0.0]
         start = stepped(
-            float(np.min(positive)) if len(positive) else 1.0, lambda v: v, rise, lambda v: 0.5 * v
+            float(np.min(positive)) if len(positive) else scale,
+            lambda v: v,
+            rise,
+            lambda v: 0.5 * v,
         )
-        reach = stepped(max(top, 10.0 * start), lambda v: v, above, lambda v: 2.0 * v)
+        reach = stepped(max(top, 10.0 * start, scale), lambda v: v, above, lambda v: 2.0 * v)
         return np.concatenate(([0.0], np.geomspace(start, reach, points - 1)))
-    # Each step out from the outcomes doubles the distance, from their range.
     bottom = float(np.min(y))
-    span = max(top - bottom, 1.0)
-    low = stepped(bottom, lambda v: span, below, lambda v: bottom - 2.0 * (bottom - v) - span)
-    high = stepped(top, lambda v: span, above, lambda v: top + 2.0 * (v - top) + span)
-    return np.linspace(low, high, points)
+    # The first step out keeps the ends, and so the thresholds, apart in floats.
+    seed = max(scale, 2.0 * points * float(np.spacing(max(abs(bottom), abs(top)))))
+
+    def end(origin: float, sign: float, share: Callable[[float], float]) -> float:
+        """``origin + sign d`` at a distance ``d`` where ``max(d, scale) share`` holds."""
+
+        def holds(distance: float) -> bool:
+            return max(distance, scale) * share(origin + sign * distance) <= tolerance
+
+        level = stepped(
+            origin,
+            lambda v: max(abs(v - origin), scale),
+            share,
+            lambda v: origin + sign * max(2.0 * abs(v - origin), seed),
+        )
+        held = abs(level - origin)
+        if held > seed:
+            failed = 0.5 * held
+            for _ in range(_END_HALVINGS):
+                middle = 0.5 * (failed + held)
+                failed, held = (failed, middle) if holds(middle) else (middle, held)
+        return origin + sign * held
+
+    return np.linspace(end(bottom, -1.0, below), end(top, 1.0, above), points)
 
 
 # --------------------------------------------------------------------------- #
@@ -605,8 +637,8 @@ def crps_by_threshold(
     thresholds : array-like, optional
         The amounts ``z``. By default 200 of them, reaching far enough that the omitted ends
         are below ``1e-7`` of the CRPS: 0 and a geometric grid for amounts, the whole numbers
-        for counts. Whole-number thresholds of counts are integrated as steps, any others as
-        lines between them.
+        for counts (up to 2,048 of them; a law reaching further gets 200 levels). Whole-number
+        thresholds of counts are integrated as steps, any others as lines between them.
     decompose : bool, default False
         Adds MCB(z), DSC(z), UNC(z), their totals and each model's luck line.
     clusters : str or array-like, optional
@@ -689,7 +721,9 @@ def crps_by_threshold(
     crps = [_weighted_mean(values, first.mass) for values in exact]
     lattice = all(law.lattice for law in laws)
     if thresholds is None:
-        z = _default_grid(laws, int(n_points), _END_SHARE * max(max(crps), 1e-300))
+        z = _default_grid(laws, int(n_points), max(max(crps), 1e-300))
+        # Past _LATTICE_POINTS counts the grid is levels read as lines.
+        lattice = lattice and bool(np.array_equal(z, np.arange(len(z), dtype=np.float64)))
     else:
         z = np.unique(np.asarray(thresholds, dtype=np.float64))
         if z.ndim != 1 or len(z) < 2 or not np.all(np.isfinite(z)):
