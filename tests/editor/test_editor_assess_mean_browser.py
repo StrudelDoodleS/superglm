@@ -146,15 +146,19 @@ def _wait_current(page, key: str) -> None:
     page.locator(f'#assessCards [data-card="{key}"][data-freshness="current"]').wait_for()
 
 
+# Every card the overview asks has settled. A card asked only when its view is opened
+# (``data-asked="on-open"``) stays idle on the overview by design, so it is not waited for.
+OVERVIEW_SETTLED = """() => [...document.querySelectorAll(
+    '#assessCards [data-card]:not([data-asked="on-open"])')].every(
+      (card) => !['idle', 'updating'].includes(card.dataset.freshness))"""
+
+
 def _overview(page) -> None:
-    """The overview with Mean reliability answered and every other card settled, so no
-    request the overview queued can land after a test starts recording."""
+    """The overview with Mean reliability answered and every other card it asks settled, so
+    no request the overview queued can land after a test starts recording."""
     _open_overview(page)
     _wait_current(page, "check_mean")
-    page.wait_for_function(
-        """() => [...document.querySelectorAll('#assessCards [data-card]')].every(
-             (card) => !['idle', 'updating'].includes(card.dataset.freshness))"""
-    )
+    page.wait_for_function(OVERVIEW_SETTLED)
 
 
 def _open_picker(page) -> None:
@@ -454,13 +458,17 @@ def test_quantile_mode_and_its_level_ask_nothing(mean_page):
 
 
 def test_counts_offer_no_quantile_mode(mean_page):
-    """Row 11. For counts the Mode offers Mean alone, and one line under the chart says why."""
+    """Row 11. For counts the Mode offers Mean and By threshold, no Quantile, and one line under
+    the chart says why."""
     with mean_page(_nb_session) as page:
         _open_picker(page)
         _add_compare(page)
         _open_graph(page, COMPARE)
         modes = page.locator("#checkMeanControls button[data-mode]")
-        assert modes.evaluate_all("nodes => nodes.map((n) => n.dataset.mode)") == ["mean"]
+        assert modes.evaluate_all("nodes => nodes.map((n) => n.dataset.mode)") == [
+            "mean",
+            "threshold",
+        ]
         assert page.locator("#checkNotes p.check-note").first.inner_text() == (
             "Quantile mode is left out for counts: their quantiles take one or two values, so the "
             "chart would be one or two steps."

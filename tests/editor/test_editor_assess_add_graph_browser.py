@@ -112,7 +112,7 @@ def test_plus_card_adds_a_residual_map(graph_page):
         assert rows[-1] == "add-graph"
         plus.click()
         assert page.locator(f"{PICKER} .graph-status", has_text="Shown").count() == 6
-        assert page.locator(f"{PICKER} .graph-status-add").count() == 4
+        assert page.locator(f"{PICKER} .graph-status-add").count() == 5
         _add(page, "check_residual_map", "x", "g")
         card = page.locator(f'#assessCards [data-card="{MAP}"]')
         assert card.locator(".assess-card-title").inner_text() == "Residual map · x × g"
