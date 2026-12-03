@@ -419,7 +419,8 @@ class Gamma:
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
         """Gamma log-likelihood. Shape k = 1/φ."""
-        k = 1.0 / phi
+        # Only zero (an exact fit) is floored, as in the prior-weight form.
+        k = 1.0 / max(phi, _FLOAT64_MIN_NORMAL)
         carried = weights != 0.0
         return float(np.sum(weights[carried] * _gamma_log_density(y[carried], mu[carried], k)))
 
@@ -668,7 +669,8 @@ class Tweedie:
         """Tweedie log-likelihood via the Dunn–Smyth series."""
         from superglm._tweedie import tweedie_logpdf
 
-        logpdf = tweedie_logpdf(y, mu, phi, self.p, weights=weights)
+        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
+        logpdf = tweedie_logpdf(y, mu, max(phi, _FLOAT64_MIN_NORMAL), self.p, weights=weights)
         return float(np.sum(logpdf))
 
 
@@ -881,7 +883,9 @@ def prior_weight_log_density(
         # the weight into its own normalizer.
         from superglm._tweedie import tweedie_logpdf
 
-        return np.asarray(tweedie_logpdf(y, mu, phi, family.p, weights=w), dtype=np.float64)
+        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
+        phi_safe = max(phi, _FLOAT64_MIN_NORMAL)
+        return np.asarray(tweedie_logpdf(y, mu, phi_safe, family.p, weights=w), dtype=np.float64)
     return None
 
 
@@ -906,8 +910,13 @@ def _frequency_weight_log_likelihood(
             return 0.0
         y_carried = np.asarray(y, dtype=np.float64)[carried]
         mu_carried = np.asarray(mu, dtype=np.float64)[carried]
+        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
         logpdf = tweedie_logpdf(
-            y_carried, mu_carried, phi, family.p, weights=np.ones(y_carried.size)
+            y_carried,
+            mu_carried,
+            max(phi, _FLOAT64_MIN_NORMAL),
+            family.p,
+            weights=np.ones(y_carried.size),
         )
         return float(np.sum(w[carried] * logpdf))
     return float(family.log_likelihood(y, mu, weights, phi))

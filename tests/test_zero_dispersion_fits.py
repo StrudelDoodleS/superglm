@@ -1,0 +1,208 @@
+"""A continuous family's fit with dispersion 0 (#829): its law is the point mass at each mean.
+
+References: the hand log-likelihood at the floored dispersion every shipped density reads, the
+randomised PIT of Dunn and Smyth (1996, *JCGS* 5(3)) at a point mass (uniform where the response
+equals its mean, 0 below, 1 above), and SciPy's laws for a fit with spread.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+
+from superglm import Numeric, SuperGLM, families
+from superglm.inference import checks
+
+U = 2.0**-53
+TINY = np.finfo(np.float64).tiny
+CLIP = (1e-10, 1.0 - 1e-10)
+N = 20
+SEED = 7
+
+FAMILIES = {
+    "gaussian": lambda: "gaussian",
+    "gamma": lambda: "gamma",
+    "tweedie": lambda: families.tweedie(p=1.5),
+}
+# (weight contract, prior weights): unit, prior-weighted, frequency, and a weight unit the
+# solver lifts (its dispersion is then read in the solver's unit).
+CONTRACTS = {
+    "unit": ("prior", None),
+    "prior": ("prior", np.linspace(1.0, 3.0, N)),
+    "frequency": ("frequency", None),
+    "lifted": ("prior", np.full(N, 2.0**-700)),
+}
+
+
+def _exact_fit(family: str, contract: str):
+    """``y = 1`` on ``x = 0``: the fit is exact and its dispersion is 0."""
+    semantics, weights = CONTRACTS[contract]
+    X = pd.DataFrame({"x": np.zeros(N)})
+    y = np.ones(N)
+    model = SuperGLM(
+        family=FAMILIES[family](),
+        features={"x": Numeric()},
+        selection_penalty=0.0,
+        weight_semantics=semantics,
+    ).fit(X, y, sample_weight=weights)
+    return model, X, y, weights
+
+
+# The Gaussian, and the gamma under prior weights, already read the floor; they pin it as the
+# value the Tweedie and the gamma's frequency form now agree with.
+_FLOORED_ON_MASTER = {("gaussian", c) for c in CONTRACTS} | {
+    ("gamma", c) for c in ("unit", "prior", "lifted")
+}
+
+
+@pytest.mark.parametrize(
+    ("family", "contract"),
+    [
+        pytest.param(f, c, marks=pytest.mark.pins_behaviour)
+        if (f, c) in _FLOORED_ON_MASTER
+        else (f, c)
+        for f in FAMILIES
+        for c in CONTRACTS
+    ],
+)
+def test_exact_fit_finishes_and_reads_the_floored_likelihood(family, contract):
+    """The fit finishes with dispersion 0, and every family reads the log-likelihood at the
+    least normal dispersion: ``sum 0.5 (log w - log 2 pi - log tiny)`` at ``y = mu = 1``.
+    The Gaussian and prior-weighted gamma cases pin that existing floor as the reference."""
+    model, _, _, weights = _exact_fit(family, contract)
+    assert model.result.phi == 0.0
+    w = np.ones(N) if weights is None else weights
+    expected = math.fsum(0.5 * (np.log(w) - math.log(2.0 * math.pi) - math.log(TINY)))
+    assert model._fit_stats.log_likelihood == pytest.approx(expected, rel=1024 * U, abs=0)
+
+
+@pytest.mark.parametrize("contract", list(CONTRACTS))
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_point_mass_residual_is_uniform_at_the_mean(family, contract):
+    """At a response equal to its mean the PIT is the seed's uniform draw (Dunn and Smyth's
+    jump ``[0, 1]``); doubled it is 1, halved 0, each read through the residual's clip."""
+    model, X, y, weights = _exact_fit(family, contract)
+    metrics = model.metrics(X, y, weights)
+    draw = np.random.default_rng(SEED).uniform(size=N)
+    np.testing.assert_array_equal(
+        metrics.residuals("quantile", seed=SEED), stats.norm.ppf(np.clip(draw, *CLIP))
+    )
+    above = model.metrics(X, 2.0 * y, weights).residuals("quantile", seed=SEED)
+    below = model.metrics(X, 0.5 * y, weights).residuals("quantile", seed=SEED)
+    np.testing.assert_array_equal(above, np.full(N, stats.norm.ppf(CLIP[1])))
+    np.testing.assert_array_equal(below, np.full(N, stats.norm.ppf(CLIP[0])))
+
+
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_point_mass_tie_tolerance_is_in_units_of_roundoff(family):
+    """A response an ulp from its mean is tied (``64 u`` of the two values' size); one
+    ``2**-40`` above it is not."""
+    model, X, y, _ = _exact_fit(family, "unit")
+    draw = np.random.default_rng(SEED).uniform(size=N)
+    near = model.metrics(X, y + 4.0 * U, None).residuals("quantile", seed=SEED)
+    np.testing.assert_array_equal(near, stats.norm.ppf(np.clip(draw, *CLIP)))
+    off = model.metrics(X, y + 2.0**-40, None).residuals("quantile", seed=SEED)
+    np.testing.assert_array_equal(off, np.full(N, stats.norm.ppf(CLIP[1])))
+
+
+def _flags(model, X, y, weights, *, replicated: bool) -> dict[str, bool]:
+    rows = checks.glm_residual_rows(model, X, y, sample_weight=weights)
+    replicates = checks.glm_null_replicates(model, X, rows, n_draws=19) if replicated else None
+    return {
+        "qq": checks.qq_check(rows, replicates=replicates).flagged,
+        "pit": checks.pit_check(rows, replicates=replicates).flagged,
+        "bins": checks.residual_bins(
+            rows, np.zeros(rows.n_rows), name="x", replicates=replicates
+        ).flagged,
+        "ae": checks.actual_expected_table(
+            model, X, y, sample_weight=weights, replicates=replicates
+        ).flagged,
+    }
+
+
+@pytest.mark.parametrize("replicated", [False, True], ids=["known", "replicates"])
+@pytest.mark.parametrize("contract", ["unit", "prior", "frequency"])
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_glm_checks_are_calm_on_an_exact_fit_and_flag_a_response_off_its_mean(
+    family, contract, replicated
+):
+    """Every GLM check reads the point-mass rows like any other: calm where the fit is exact,
+    flagged where the response is doubled, with and without null replicates."""
+    model, X, y, weights = _exact_fit(family, contract)
+    assert _flags(model, X, y, weights, replicated=replicated) == dict.fromkeys(
+        ("qq", "pit", "bins", "ae"), False
+    )
+    assert _flags(model, X, 2.0 * y, weights, replicated=replicated) == dict.fromkeys(
+        ("qq", "pit", "bins", "ae"), True
+    )
+
+
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_null_replicates_draw_the_point_mass(family):
+    """A replicate of an exact fit draws each row at its mean, so every replicate residual is a
+    tied row's uniform draw: finite and strictly inside the clip."""
+    model, X, y, _ = _exact_fit(family, "prior")
+    rows = checks.glm_residual_rows(model, X, y)
+    replicates = checks.glm_null_replicates(model, X, rows, n_draws=5)
+    assert np.all(np.abs(replicates.quantile) < stats.norm.ppf(CLIP[1]))
+
+
+def _spread_book(family: str):
+    rng = np.random.default_rng(3)
+    n = 200
+    x = rng.uniform(-1.0, 1.0, n)
+    mu = np.exp(0.3 + 0.5 * x)
+    if family == "gaussian":
+        y = mu + rng.normal(0.0, 0.3, n)
+    elif family == "gamma":
+        y = rng.gamma(4.0, mu / 4.0)
+    else:
+        y = np.where(rng.uniform(size=n) < 0.3, 0.0, rng.gamma(2.0, mu / 2.0))
+    weights = rng.uniform(0.5, 3.0, n)
+    model = SuperGLM(
+        family=FAMILIES[family](), features={"x": Numeric()}, selection_penalty=0.0
+    ).fit(pd.DataFrame({"x": x}), y, sample_weight=weights)
+    return model, pd.DataFrame({"x": x}), y, weights
+
+
+def _tweedie_pit(y, mu, phi, w, p, rng):
+    """The compound Poisson-gamma CDF of Dunn and Smyth's series, a zero response at its
+    seeded uniform point of ``[0, P(Y = 0)]``, summed in the residual's own order."""
+    lam = w * np.power(mu, 2 - p) / ((2 - p) * phi)
+    scale = phi * (p - 1) * np.power(mu, p - 1) / w
+    p_zero = np.exp(-lam)
+    pit = np.empty_like(y)
+    zero = y == 0
+    pit[zero] = rng.uniform(0.0, p_zero[zero])
+    lam_p, scale_p, cdf = lam[~zero], scale[~zero], p_zero[~zero].copy()
+    k_max = max(int(float(np.max(lam_p)) + 6 * np.sqrt(max(float(np.max(lam_p)), 1))) + 1, 5)
+    for k in range(1, k_max + 1):
+        cdf += stats.poisson.pmf(k, lam_p) * stats.gamma.cdf(
+            y[~zero], a=k * (2 - p) / (p - 1), scale=scale_p
+        )
+    pit[~zero] = np.clip(cdf, p_zero[~zero] + 1e-10, 1.0 - 1e-10)
+    return pit
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_a_fit_with_spread_keeps_its_residuals_bit_for_bit(family):
+    """Pins master's residuals of a prior-weighted fit with spread in every row: SciPy's CDF at
+    ``phi / w`` (the Tweedie series), drawn on the method's own stream, bit for bit."""
+    model, X, y, w = _spread_book(family)
+    metrics = model.metrics(X, y, w)
+    mu, phi = metrics._mu, metrics.phi_likelihood
+    assert phi > 0.0
+    if family == "gaussian":
+        pit = stats.norm.cdf(y, loc=mu, scale=np.sqrt(phi / w))
+    elif family == "gamma":
+        pit = stats.gamma.cdf(y, a=w / phi, scale=mu * phi / w)
+    else:
+        pit = _tweedie_pit(y, mu, phi, w, 1.5, np.random.default_rng(SEED))
+    np.testing.assert_array_equal(
+        metrics.residuals("quantile", seed=SEED), stats.norm.ppf(np.clip(pit, *CLIP))
+    )

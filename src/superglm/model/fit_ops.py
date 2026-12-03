@@ -22,6 +22,7 @@ from superglm._utils import _explained_deviance, weighted_row_sum
 from superglm.diagnostics.convergence import initial_precision_advisory
 from superglm.diagnostics.separation import refuse_published_separation, refuses_on_publication
 from superglm.distributions import (
+    _FLOAT64_MIN_NORMAL,
     Distribution,
     NegativeBinomial,
     Tweedie,
@@ -637,11 +638,12 @@ def _compute_fit_stats(
         # count the unit-weight density w times. The Pearson numerator scales
         # with w under either, so only this pair moves.
         replication = weight_semantics == "frequency"
+        # Only zero (an exact fit) is floored, as for the Gaussian and gamma.
         fitted_logpdf, null_logpdf = tweedie_logpdf_pair(
             y,
             mu,
             null_mu,
-            phi,
+            max(phi, _FLOAT64_MIN_NORMAL),
             distribution.p,
             weights=np.ones_like(weights) if replication else weights,
         )
