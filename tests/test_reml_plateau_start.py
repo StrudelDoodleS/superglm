@@ -527,7 +527,8 @@ def test_a_binned_fit_on_the_plateau_ends_where_the_exact_fit_does(seed, select)
     one, and its search (one working-model update a step) is the exact search:
     from the published start, which the exact route also takes here, it reaches
     the exact fit's REML minimum and converges, to the stop rule's resolution
-    (sqrt(reml_tol) relative), by as many outer iterations. Unfixed (the start on
+    (sqrt(reml_tol) relative). The step count is a rounding-dependent trajectory
+    and is not compared. Unfixed (the start on
     the exact route only), seed 1002 without selection stopped certified through
     the rows (93.52, 49.0 degrees of freedom of 50, against 76.95) and seeds 1008
     and 1015 with selection stopped at max_reml_iter. Seed 1015's exact search
@@ -546,7 +547,6 @@ def test_a_binned_fit_on_the_plateau_ends_where_the_exact_fit_does(seed, select)
     minimum = exact["objective"]
     bar = np.sqrt(NEWTON_REML_TOL_DEFAULT) * (1 + abs(minimum))
     assert fit["objective"] == pytest.approx(minimum, abs=bar)
-    assert fit["n_reml_iter"] == exact["n_reml_iter"]
     assert model.training_telemetry()["edf"]["total"] < len(y) / 2
 
 
