@@ -1,0 +1,436 @@
+"""Paired comparison of any two models' predicted means on the same rows.
+
+Each row's score difference ``d = L(a, y) - L(b, y)`` under one consistent score for the mean
+is averaged per unit of weight, ``D = sum w d / sum w`` (Wuthrich 2026, eq. 5.7: model ``a``
+is preferred under the score when ``D < 0``). ``D`` is the intercept of the weighted
+regression of ``d`` on a constant, so its standard error is that regression's HC1 sandwich,
+or with ``clusters`` the cluster-robust CV1 read on ``G - 1`` degrees of freedom: a policy
+seen in several years is one cluster, whose rows are not independent (Diebold and Mariano
+1995, *JBES* 13(3), for the paired test; MacKinnon, Nielsen and Webb 2022, arXiv 2205.03285,
+for CV1 and ``t(G - 1)``). A frequency weight counts as that many identical rows.
+
+``murphy="mean"`` adds the mean Murphy diagram (:mod:`superglm.evaluation.murphy`) and the
+power sweep: the deviance difference at each Tweedie power from 1 to 2 and the squared error
+(Fissler, Lorentzen and Mayer 2023, arXiv 2202.12780, fig. 9b), so a gain that holds under one
+deviance can be checked under the others.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, cast
+
+import numpy as np
+import pandas as pd
+from numpy.typing import NDArray
+
+from superglm.evaluation._bregman import BregmanScore, bregman_score
+from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
+from superglm.evaluation.forecast import Forecast, _read_forecast
+
+#: The powers a sweep reads: the squared error, then Tweedie from Poisson to Gamma.
+SWEEP_POWERS = (0.0, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0)
+#: A tail shape at or above this leaves the score differences without a finite variance.
+_HEAVY_TAIL = 0.5
+
+
+def _labels(name: str, value: Any, X: Any, forecast: Forecast) -> NDArray:
+    """A column of ``X`` or one label per input row, at the retained rows."""
+    if isinstance(value, str):
+        if X is None:
+            raise ValueError(f"{name}={value!r} names a column, but no X was given; pass labels")
+        from superglm._frame import as_eager_frame
+
+        frame = as_eager_frame(X)
+        if value not in frame.columns:
+            raise ValueError(f"unknown {name} column {value!r}")
+        labels = np.asarray(frame.column_array(value))
+    else:
+        labels = np.asarray(value)
+    if labels.ndim != 1 or len(labels) != forecast.n_input:
+        raise ValueError(f"{name} needs one label per row ({forecast.n_input})")
+    kept = labels[forecast.positions]
+    if np.any(pd.isna(kept)):
+        raise ValueError(f"{name} labels must not be missing")
+    return kept
+
+
+def _same_rows(a: Forecast, b: Forecast) -> None:
+    if not (
+        np.array_equal(a.positions, b.positions)
+        and np.array_equal(a.weight, b.weight)
+        and np.array_equal(a.response, b.response)
+    ):
+        raise ValueError(
+            "the two forecasts must read the same rows, outcomes and weights; give both the same "
+            "y, sample_weight and exposure"
+        )
+    if not np.array_equal(a.mass, b.mass):
+        raise ValueError(
+            f"model a reads the sample weights as {a.weight_reading} weights and model b as "
+            f"{b.weight_reading} weights, so the same rows stand for different numbers of "
+            "observations; compare models declared with the same weight_semantics, or build "
+            "both Forecasts with the same weight_semantics"
+        )
+
+
+def _heavy_note(shape: float | None, what: str) -> str | None:
+    if shape is None or shape < _HEAVY_TAIL:
+        return None
+    return (
+        f"the {what} differences have a heavy tail (shape about {shape:.2f}, at or above 0.5), "
+        "so their variance may not be finite: the standard error, t and bands may understate "
+        "the uncertainty"
+    )
+
+
+def _sweep(
+    a: Forecast, b: Forecast, units: PairedUnits, powers: Sequence[float]
+) -> tuple[dict[str, Any], ...]:
+    entries = []
+    for power in powers:
+        score = BregmanScore(float(power))
+        entry: dict[str, Any] = {"power": float(power), "score": score.name}
+        undefined = score.undefined(a.mean, a.response) or score.undefined(b.mean, b.response)
+        if undefined is not None:
+            entry.update(
+                mean_diff=None, se=None, t=None, defined=False, heavy_tail=False, note=undefined
+            )
+        else:
+            d = score.difference(a.mean, b.mean, a.response)
+            summary = paired_summary(d, units)
+            note = _heavy_note(tail_shape(a.weight * (d - summary["mean_diff"])), score.name)
+            entry.update(
+                mean_diff=summary["mean_diff"],
+                se=summary["se"],
+                t=summary["t"],
+                defined=True,
+                heavy_tail=note is not None,
+                note=note,
+            )
+        entries.append(entry)
+    return tuple(entries)
+
+
+def compare(
+    a: Any,
+    b: Any,
+    X: Any = None,
+    y: Any = None,
+    *,
+    which: str | float | None = None,
+    by: str | Sequence[Any] | NDArray | None = None,
+    clusters: str | Sequence[Any] | NDArray | None = None,
+    murphy: Literal["mean"] | None = None,
+    murphy_quantile: float | None = None,
+    thresholds: Any = None,
+    sample_weight: Any = None,
+    exposure: Any = None,
+    offset: Any = None,
+    a_offset: Any = None,
+    b_offset: Any = None,
+    offsets: Mapping[str, Any] | None = None,
+    a_offsets: Mapping[str, Any] | None = None,
+    b_offsets: Mapping[str, Any] | None = None,
+    alpha: float = 0.05,
+    seed: int = 42,
+    n_nodes: int = 64,
+) -> Any:
+    """Compare two models' predictions on the same rows, paired row by row.
+
+    The mean difference is ``score(a) - score(b)`` per unit of weight: below zero, the data
+    prefer ``a``. Its standard error is the paired one (HC1), or cluster-robust with
+    ``clusters``. A gap is a cost on these rows, not a verdict: held-out rows from the same
+    book carry its biases, so a model that ignores a bias on purpose can score worse.
+
+    Parameters
+    ----------
+    a, b : SuperGLM, SuperLSS, Splice, Forecast or array-like
+        Fitted models, forecasts, or arrays of predicted means (pass ``X=None``).
+    X : DataFrame, optional
+        The rows to predict.
+    y : array-like, optional
+        The observed outcomes, on the models' response scale.
+    which : str or float, optional
+        A score for the mean: ``"squared_error"``, ``"poisson"``, ``"gamma"`` or a Tweedie
+        power from 1 to 2; by default the one ``a``'s family suggests (Poisson deviance for
+        counts, Gamma for positive amounts, Tweedie 1.5 for amounts that can be zero, the
+        Tweedie deviance at the model's power, otherwise squared error). ``"log"`` or ``"crps"`` compare two SuperLSS laws row by
+        row, as :meth:`superglm.SuperLSS.compare` does.
+    by : str or array-like, optional
+        A column of ``X`` or one label per row: the comparison per segment as well.
+    clusters : str or array-like, optional
+        A column of ``X`` or labels grouping rows that are not independent, such as a policy
+        seen in several years. Standard errors become cluster-robust and ``t`` reads on
+        ``G - 1`` degrees of freedom.
+    murphy : {"mean"}, optional
+        Adds the mean Murphy diagram (the difference at each cut-off with its pointwise and
+        sup-t band) and the deviance difference at each Tweedie power from 1 to 2 and the
+        squared error.
+    murphy_quantile : float, optional
+        For two SuperLSS models: the quantile Murphy diagram at this level.
+    thresholds : array-like, optional
+        The Murphy diagram's cut-offs; by default about 100 over the predictions' central
+        99% (61 for counts).
+    sample_weight : array-like, optional
+        Read under the models' weight semantics; the default exposure.
+    exposure : array-like, optional
+        Each row's exposure for count models fitted with ``offset=log(e)``: outcomes and
+        predictions are read per unit of it, and it joins the weight.
+    offset, a_offset, b_offset : array-like, optional
+        A SuperGLM's prediction offset, shared or per model.
+    offsets, a_offsets, b_offsets : mapping, optional
+        A SuperLSS's or Splice's prediction offsets, shared or per model.
+    alpha : float, default 0.05
+        One minus the sup-t band's level, on every route that draws one.
+    seed : int, default 42
+        Seeds the sup-t band's Gaussian draws, on every route that draws one.
+    n_nodes : int, default 64
+        Quadrature nodes for a numerical CRPS (``which="crps"``).
+
+    Returns
+    -------
+    Comparison
+        ``overall`` (``mean_diff``, ``se``, ``t``, ``n``), ``by_segment``, ``murphy``,
+        ``clusters``, ``power_sweep``, ``averaged``, ``unit`` and ``notes``.
+
+    Raises
+    ------
+    ValueError
+        When the models read different rows, a score is undefined on the rows, or a model has
+        no finite mean. The message says what to do.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import superglm as sg
+    >>> rng = np.random.default_rng(2)
+    >>> truth = rng.gamma(2.0, 0.05, 5000)
+    >>> claims = rng.poisson(truth).astype(float)
+    >>> flat = np.full(5000, claims.mean())
+    >>> result = sg.compare(truth, flat, None, claims, which="poisson")
+    >>> result.overall["mean_diff"] < 0
+    True
+    """
+    _warn_bounded(a, b)
+    if thresholds is not None and murphy is None and murphy_quantile is None:
+        raise ValueError(
+            "thresholds= sets the Murphy diagram's cut-offs, and no diagram was asked for; pass "
+            "murphy='mean' or murphy_quantile= with it, or leave it out"
+        )
+    if which in ("log", "crps") or murphy_quantile is not None:
+        given = [
+            name
+            for name, value in (("offset", offset), ("a_offset", a_offset), ("b_offset", b_offset))
+            if value is not None
+        ]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} is a SuperGLM's prediction offset, and which={which!r} or "
+                "murphy_quantile= compares two SuperLSS laws; pass their offsets as offsets=, "
+                "a_offsets= or b_offsets="
+            )
+        return _distributional(
+            a,
+            b,
+            X,
+            y,
+            str(which or "log"),
+            by,
+            clusters,
+            murphy,
+            murphy_quantile,
+            thresholds,
+            sample_weight,
+            exposure,
+            offsets,
+            a_offsets,
+            b_offsets,
+            n_nodes,
+            alpha,
+            seed,
+        )
+    if offset is not None and (a_offset is not None or b_offset is not None):
+        raise ValueError("cannot mix a shared offset with a_offset or b_offset")
+    if offsets is not None and (a_offsets is not None or b_offsets is not None):
+        raise ValueError("cannot mix shared offsets with a_offsets or b_offsets")
+    # A Forecast holds its own rows: the shared row arguments go to the other candidate, and
+    # _same_rows then checks the two read the same rows.
+    either_reads = not (isinstance(a, Forecast) and isinstance(b, Forecast))
+    forecasts = [
+        _read_forecast(model, offset=own_offset, offsets=own_offsets)
+        if isinstance(model, Forecast) and either_reads
+        else _read_forecast(
+            model,
+            None if _is_array(model) else X,
+            y,
+            sample_weight=sample_weight,
+            exposure=exposure,
+            offset=offset if offset is not None else own_offset,
+            offsets=offsets if offsets is not None else own_offsets,
+        )
+        for model, own_offset, own_offsets in ((a, a_offset, a_offsets), (b, b_offset, b_offsets))
+    ]
+    fa, fb = forecasts
+    _same_rows(fa, fb)
+    score = fa.default_score if which is None else bregman_score(which)
+    notes: list[str] = []
+    if which is None and fb.default_score != fa.default_score:
+        notes.append(
+            f"the models' families suggest different scores; both are scored by {score.name}, "
+            "model a's; pass which= to choose"
+        )
+    for forecast in forecasts:
+        undefined = score.undefined(forecast.mean, forecast.response)
+        if undefined is not None:
+            raise ValueError(undefined)
+    cluster_labels = None if clusters is None else _labels("clusters", clusters, X, fa)
+    units = PairedUnits(fa.weight, fa.mass, cluster_labels)
+    d = score.difference(fa.mean, fb.mean, fa.response)
+    summary = paired_summary(d, units)
+    heavy = _heavy_note(tail_shape(fa.weight * (d - summary["mean_diff"])), score.name)
+    if heavy is not None:
+        notes.append(heavy)
+
+    segments = None
+    if by is not None:
+        labels = _labels("by", by, X, fa)
+        codes, names = pd.factorize(pd.Series(labels), sort=True)
+        table = []
+        for code, name in enumerate(names):
+            inside = codes == code
+            part = PairedUnits(
+                fa.weight[inside],
+                fa.mass[inside],
+                None if cluster_labels is None else cluster_labels[inside],
+            )
+            table.append({"segment": name, **paired_summary(d[inside], part)})
+        segments = pd.DataFrame(table).set_index("segment")[["n", "mean_diff", "se", "t"]]
+
+    diagram = sweep = None
+    if murphy is not None:
+        if murphy != "mean":
+            raise ValueError(f"unknown Murphy diagram {murphy!r}; murphy= takes 'mean'")
+        from superglm.evaluation.murphy import (
+            _COUNT_MURPHY_POINTS,
+            _DEFAULT_MURPHY_POINTS,
+            default_mean_grid,
+            mean_murphy_diagram,
+        )
+
+        grid = thresholds
+        if grid is None:
+            points = _COUNT_MURPHY_POINTS if score.power == 1.0 else _DEFAULT_MURPHY_POINTS
+            grid = default_mean_grid(fa.mean, fb.mean, fa.weight, points)
+        diagram = mean_murphy_diagram(
+            fa.mean,
+            fb.mean,
+            fa.response,
+            units,
+            thresholds=np.asarray(grid, dtype=np.float64),
+            unit=fa.unit,
+            alpha=alpha,
+            seed=seed,
+        )
+        sweep = _sweep(fa, fb, units, SWEEP_POWERS)
+
+    from superglm.distributional.checks.compare import Comparison
+
+    clusters_record = None
+    if cluster_labels is not None:
+        clusters_record = {
+            "by": clusters if isinstance(clusters, str) else None,
+            "groups": int(units.groups or 0),
+            "df": int(summary["df"]),
+            "p": summary["p"],
+        }
+    return Comparison(
+        score=score.name,
+        overall={key: summary[key] for key in ("mean_diff", "se", "t", "n")},
+        by_segment=segments,
+        murphy=diagram,
+        averaged="per_unit_weight",
+        clusters=clusters_record,
+        power_sweep=sweep,
+        notes=tuple(notes),
+        unit=fa.unit,
+    )
+
+
+def _is_array(value: Any) -> bool:
+    """Stored predictions: anything that is neither a model nor a Forecast."""
+    return not hasattr(value, "predict") and not isinstance(value, Forecast)
+
+
+def _warn_bounded(a: Any, b: Any) -> None:
+    """Warn once for each SuperLSS candidate fitted with truncated or censored rows, which
+    every route here reads as complete."""
+    from superglm.distributional.api import SuperLSS, warn_bounds_unread
+    from superglm.distributional.model import DenseDistributionalModel
+
+    for name, model in zip(("model a", "model b"), (a, b), strict=True):
+        fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
+        if isinstance(fitted, DenseDistributionalModel):
+            warn_bounds_unread(fitted, "compare", stacklevel=3, takes_bounds=False, subject=name)
+
+
+def _distributional(
+    a: Any,
+    b: Any,
+    X: Any,
+    y: Any,
+    which: str,
+    by: Any,
+    clusters: Any,
+    murphy: Any,
+    murphy_quantile: Any,
+    thresholds: Any,
+    sample_weight: Any,
+    exposure: Any,
+    offsets: Any,
+    a_offsets: Any,
+    b_offsets: Any,
+    n_nodes: int,
+    alpha: float,
+    seed: int,
+) -> Any:
+    """The log score, CRPS or quantile Murphy diagram of two SuperLSS laws."""
+    from superglm.distributional.api import SuperLSS
+    from superglm.distributional.checks.compare import compare_models
+    from superglm.distributional.model import DenseDistributionalModel
+
+    fitted = []
+    for model in (a, b):
+        if isinstance(model, SuperLSS):
+            fitted.append(model._require_fitted())
+        elif isinstance(model, DenseDistributionalModel):
+            fitted.append(model)
+        else:
+            raise ValueError(
+                f"which={which!r} and murphy_quantile= compare two SuperLSS laws row by row; "
+                f"a {type(model).__name__} is compared on a mean score instead "
+                "(which='poisson', 'gamma', 'squared_error' or a Tweedie power)"
+            )
+    return compare_models(
+        fitted[0],
+        fitted[1],
+        X,
+        y,
+        which=cast(Any, which),
+        by=by,
+        clusters=clusters,
+        murphy=murphy,
+        murphy_quantile=murphy_quantile,
+        thresholds=thresholds,
+        sample_weight=sample_weight,
+        exposure=exposure,
+        offsets=offsets,
+        a_offsets=a_offsets,
+        b_offsets=b_offsets,
+        n_nodes=n_nodes,
+        alpha=alpha,
+        seed=seed,
+    )
+
+
+__all__ = ["SWEEP_POWERS", "compare"]

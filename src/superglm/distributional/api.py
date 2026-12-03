@@ -379,6 +379,39 @@ class _RemovedMethod:
         raise AttributeError(self.message)
 
 
+def warn_bounds_unread(
+    fitted: DenseDistributionalModel,
+    method: str,
+    *,
+    stacklevel: int,
+    takes_bounds: bool,
+    subject: str,
+    remedy: str | None = None,
+) -> None:
+    """Warn when ``fitted`` had bounded rows and ``method`` reads every row as complete.
+
+    ``stacklevel`` counts from the caller's frame, as if the caller warned itself;
+    ``remedy`` replaces the advice ``takes_bounds`` picks.
+    """
+    state = fitted.fit_state
+    if state.truncated_row_count + state.censored_row_count == 0:
+        return
+    if remedy is None:
+        remedy = (
+            "pass the same truncation= and censored= for training rows"
+            if takes_bounds
+            else "it does not take truncation= or censored= yet, so read its training-row "
+            "result with that in mind"
+        )
+    warnings.warn(
+        f"{subject} was fitted with {state.truncated_row_count} truncated and "
+        f"{state.censored_row_count} censored rows, and {method} reads every row it is "
+        f"given as complete; {remedy} (rows from a complete source need nothing)",
+        UserWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
 class SuperLSS:
     """Fit several parameters of a response distribution jointly.
 
@@ -1729,21 +1762,12 @@ class SuperLSS:
         """
         if truncation is not None or censored is not None:
             return
-        state = (self._require_fitted() if fitted is None else fitted).fit_state
-        if state.truncated_row_count + state.censored_row_count == 0:
-            return
-        remedy = (
-            "pass the same truncation= and censored= for training rows"
-            if takes_bounds
-            else "it does not take truncation= or censored= yet, so read its training-row "
-            "result with that in mind"
-        )
-        warnings.warn(
-            f"{subject} was fitted with {state.truncated_row_count} truncated and "
-            f"{state.censored_row_count} censored rows, and {method} reads every row it is "
-            f"given as complete; {remedy} (rows from a complete source need nothing)",
-            UserWarning,
+        warn_bounds_unread(
+            self._require_fitted() if fitted is None else fitted,
+            method,
             stacklevel=stacklevel,
+            takes_bounds=takes_bounds,
+            subject=subject,
         )
 
     def residuals(
@@ -2005,7 +2029,13 @@ class SuperLSS:
         the mean difference and not of two independent means; ``by`` splits it
         into segments, and ``murphy_quantile`` adds the Murphy diagram of Ehm,
         Gneiting, Jordan and Krüger (2016), which shows at which thresholds one
-        candidate's advantage actually comes from.  ``sample_weight`` follows
+        candidate's advantage actually comes from; ``murphy="mean"`` adds the mean
+        Murphy diagram of the two predicted means with its sup-t band instead
+        (``alpha`` and ``seed`` set the band's level and draws).
+        ``clusters`` (a column or labels, such as a policy key over repeated years)
+        makes every standard error cluster-robust on ``G - 1`` degrees of freedom,
+        the Murphy diagram's included.
+        ``sample_weight`` follows
         the candidates' declared likelihood-weight semantics; incompatible
         non-unit semantics are refused.  A negative mean difference favours
         this model.

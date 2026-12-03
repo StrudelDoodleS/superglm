@@ -33,6 +33,7 @@ from superglm.distributional.smoothing import endpoint_laml
 from superglm.distributional.solver._joint_tables import _MAX_TABLE_CHANNELS, joint_table_plan
 from superglm.distributional.solver._likelihood_cache import build_likelihood_cache
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+from superglm.evaluation import murphy
 from superglm.features import Categorical, Spline
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -88,7 +89,7 @@ def test_murphy_curves_are_the_same_in_threshold_blocks(monkeypatch) -> None:
     a = y + rng.normal(scale=0.5, size=n)
     b = 0.8 * y + 0.3
     thresholds = np.linspace(-0.5, 5.0, 11)
-    monkeypatch.setattr(compare, "_MURPHY_BLOCK_CELLS", 3 * n)
+    monkeypatch.setattr(murphy, "_MURPHY_BLOCK_CELLS", 3 * n)
     blocked = compare.murphy_diagram(a, b, y, level=0.3, thresholds=thresholds)
     monkeypatch.undo()
     whole = compare.murphy_diagram(a, b, y, level=0.3, thresholds=thresholds)
