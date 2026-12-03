@@ -32,6 +32,7 @@ special cases ({py:func}`~superglm.gg_map`, {py:class}`~superglm.GGMap`).
 For worked examples and reading guides, see
 [Read a reliability diagram](../how-to/read-reliability-diagram.md),
 [Read a Murphy diagram](../how-to/read-murphy-diagram.md),
+[Read claim-body choice](../how-to/read-claim-body-choice.md),
 [Read CRPS by threshold](../how-to/read-crps-by-threshold.md) and
 [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md).
 

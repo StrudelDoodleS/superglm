@@ -6,7 +6,7 @@ names the far tail as a blind spot of overall scores, documents drift without
 refitting or calling ``SuperGLM``-only ``clone_unfitted()`` on ``SuperLSS``,
 and links to the guides.
 
-Row 31: Each of the eight ``docs/how-to/read-*.md`` guides carries real chart(s)
+Row 31: Each of the ``docs/how-to/read-*.md`` guides carries real chart(s)
 from ``docs/images/model-checks/`` with numbered notes rendered unconditionally
 as ordinary HTML in ``<ol class="sg-marked__notes">``, ring geometry in a
 ``{raw} html`` JSON block, light- and dark-theme ring styles in
@@ -14,6 +14,7 @@ as ordinary HTML in ``<ol class="sg-marked__notes">``, ring geometry in a
 ``docs/_static/marked-chart.js``, six shapes, say-it lines, a Deeper section,
 and every ring coordinate and quoted empirical number grounded in
 ``docs/scripts/model_checks_figures.py``, ``docs/scripts/model_checks_mean_figures.py``,
+``docs/scripts/model_checks_body_figures.py``,
 or ``docs/scripts/model_checks_threshold_figures.py``'s recorded output.
 ``docs/how-to/compare-an-old-model-with-new-data.md`` carries the two-step drift
 and feature recipe grounded in the Stage 2 script output.
@@ -43,10 +44,12 @@ IMAGES = DOCS / "images" / "model-checks"
 STAGE1_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage1_output.txt"
 OFFSET_CHECK_OUTPUT = ROOT / "tests" / "fixtures" / "offset_check_output.txt"
 STAGE2_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage2_output.txt"
+STAGE3_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage3_output.txt"
 STAGE5_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage5_output.txt"
 EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
 FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
 STAGE2_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_mean_figures.py"
+STAGE3_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_body_figures.py"
 STAGE5_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_threshold_figures.py"
 
 STAGE1_HOW_TO_PAGES = (
@@ -61,8 +64,9 @@ STAGE2_HOW_TO_PAGES = (
     "read-reliability-diagram.md",
     "read-murphy-diagram.md",
 )
+STAGE3_HOW_TO_PAGES = ("read-claim-body-choice.md",)
 STAGE5_HOW_TO_PAGES = ("read-crps-by-threshold.md",)
-HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES + STAGE5_HOW_TO_PAGES
+HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES + STAGE3_HOW_TO_PAGES + STAGE5_HOW_TO_PAGES
 TWO_STEP_PAGE = "compare-an-old-model-with-new-data.md"
 ALL_GUIDE_PAGES = (*HOW_TO_PAGES, TWO_STEP_PAGE)
 PAGE_FIGURE_SOURCES: dict[str, tuple[str, Path, Path]] = {
@@ -78,13 +82,12 @@ PAGE_FIGURE_SOURCES: dict[str, tuple[str, Path, Path]] = {
         DOCS / "images" / "offset-check",
         OFFSET_CHECK_OUTPUT,
     ),
+    "read-claim-body-choice.md": ("../_static/model-checks/", IMAGES, STAGE3_OUTPUT),
     "read-crps-by-threshold.md": ("../_static/model-checks/", IMAGES, STAGE5_OUTPUT),
 }
 VALID_RING_KINDS = frozenset({"problem", "fine", "note", "ignore"})
 FORBIDDEN_WORDS = re.compile(r"\b(price|priced|prices|pricing|charged)\b", re.IGNORECASE)
 UNBUILT_NAMES = (
-    "score_ladder",
-    "gg_map",
     "SplitSplice",
     "unfitted_clone",
 )
@@ -398,6 +401,8 @@ def test_explanation_page_maps_six_questions_and_excludes_unbuilt_charts() -> No
         "superglm.mean_reliability",
         "superglm.compare",
         "SuperGLM.compare",
+        "superglm.score_ladder",
+        "superglm.gg_map",
         "superglm.crps_by_threshold",
         "Splice.scores",
     ):
@@ -866,6 +871,66 @@ _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
         "-14.70",
         "-15.21",
         "130590",
+    ),
+    "read-claim-body-choice.md": (
+        "8,000",
+        "25,000",
+        "8.69396",
+        "10.79",
+        "8.69399",
+        "+0.00003",
+        "-0.00017",
+        "+0.00022",
+        "0.28",
+        "0.00%",
+        "11.78",
+        "8.69400",
+        "+0.00004",
+        "-0.00024",
+        "+0.00032",
+        "0.29",
+        "11.73",
+        "8.69390",
+        "-0.00006",
+        "0.00041",
+        "-0.00086",
+        "+0.00074",
+        "8.70143",
+        "9.97",
+        "+0.00747",
+        "0.00114",
+        "+0.00522",
+        "+0.00971",
+        "6.52",
+        "0.74%",
+        "8.74782",
+        "11.06",
+        "+0.05386",
+        "0.00378",
+        "+0.04645",
+        "+0.06127",
+        "14.24",
+        "0.94757",
+        "5.24%",
+        "8.77853",
+        "5.89",
+        "+0.08457",
+        "0.00323",
+        "+0.07824",
+        "+0.09089",
+        "26.20",
+        "0.91891",
+        "8.11%",
+        "67",
+        "0.862",
+        "1.188",
+        "-0.0249",
+        "-0.084",
+        "0.035",
+        "0.82",
+        "33.71",
+        "12.65",
+        "28.40",
     ),
     "read-crps-by-threshold.md": (
         "8,846",
@@ -1594,3 +1659,122 @@ def test_offset_check_guide_public_apis_execute_on_synthetic_data() -> None:
     # SuperLSS refuses offset_smooth when the offset is a row array rather than one column of X
     with pytest.raises(ValueError, match="column"):
         fam.mean(sg.s("age", k=5), sg.offset_smooth(k=6), offset=log_e)
+
+
+def test_claim_body_choice_guide_covers_ladder_bounded_compare_gg_map_and_limits() -> None:
+    """Claim-body choice guide covers ladder, less-likely formula, bounded compare, gg_map and limits."""
+    page = DOCS / "how-to" / "read-claim-body-choice.md"
+    text = page.read_text(encoding="utf-8")
+    low = text.lower()
+    parsed = _parse_page(page)
+
+    # Two marked charts: score ladder + GG map
+    assert len(parsed.marked_charts) == 2
+    ladder_chart, gg_chart = parsed.marked_charts
+    assert ladder_chart["img_attrs"][0]["src"].endswith("body_ladder.png")
+    assert gg_chart["img_attrs"][0]["src"].endswith("gg_map.png")
+
+    # Red marks only real body misfits on the ladder (Gamma and Lomax), and none on the calm GG map
+    ladder_problems = [n for n in ladder_chart["note_items"] if n["kind"] == "problem"]
+    assert len(ladder_problems) == 2
+    assert any("gamma" in n["title"].lower() for n in ladder_problems)
+    assert any("lomax" in n["title"].lower() for n in ladder_problems)
+    assert all(n["kind"] != "problem" for n in gg_chart["note_items"])
+
+    # Exact less-likely formula (1 - exp(-gap), warning against exp(gap) - 1),
+    # bounded compare (both top-level and method), Prentice parametrisation, pointwise gamma note,
+    # and what the ladder cannot tell (body far from every rung + far tail with links).
+    for required in (
+        "superglm.score_ladder",
+        "superglm.compare",
+        "SuperLSS.compare",
+        "superglm.gg_map",
+        "1 - \\exp(-d)",
+        "\\exp(d) - 1",
+        "truncation=",
+        "censored=",
+        "truncation=(None, None)",
+        "Prentice",
+        "pointwise",
+        "far from every rung",
+        "far tail",
+        "read-threshold-stability.md",
+        "read-exceedance-reliability.md",
+        "read-return-levels.md",
+        "read-crps-by-threshold.md",
+    ):
+        assert required in text, f"read-claim-body-choice.md missing {required!r}"
+
+    # Simulated book explicitly labelled; no Stage 7 "coming soon" or unbuilt nested/profile claims
+    assert "simulated" in low
+    assert "coming soon" not in low
+    assert "fixed=" not in text
+    assert "profile=True" not in text
+
+    # Every relative Markdown link resolves to an existing document
+    for target in re.findall(r"\]\((?!https?://|#)([^)#]+)", text):
+        resolved = (page.parent / target).resolve()
+        assert resolved.exists(), f"broken relative link {target!r} on {page.name}"
+
+
+def test_stage3_documented_body_tools_execute_on_synthetic_data() -> None:
+    """Every Stage 3 public call documented in read-claim-body-choice.md executes on synthetic data."""
+    import superglm as sg
+
+    rng = np.random.default_rng(37)
+    n = 400
+    window = (None, 25_000.0)
+
+    def draw_body(size: int) -> tuple[pd.DataFrame, np.ndarray]:
+        age = 18.0 + np.floor(67.0 * rng.beta(1.6, 2.4, size))
+        raw = rng.lognormal(7.3 + 0.005 * (45.0 - age), 0.8)
+        while np.any(raw > window[1]):
+            over = raw > window[1]
+            raw[over] = rng.lognormal(7.3 + 0.005 * (45.0 - age[over]), 0.8)
+        return pd.DataFrame({"driver_age": age}), raw
+
+    X_train, y_train = draw_body(n)
+    X_held, y_held = draw_body(n)
+
+    def fit_one(family, with_shape: bool = False) -> sg.SuperLSS:
+        terms = [
+            family.mean(sg.s("driver_age", kind="cr", k=5)),
+            family.scale(sg.s("driver_age", kind="cr", k=5)),
+        ]
+        if with_shape:
+            terms.append(family.shape())
+        return sg.SuperLSS(family, *terms).fit_reml(X_train, y_train, truncation=window)
+
+    ln_fit = fit_one(sg.LogNormalLS())
+    gam_fit = fit_one(sg.GammaLS())
+    gg_fit = fit_one(sg.GeneralizedGammaLSS(), with_shape=True)
+
+    ladder = sg.score_ladder(
+        {"gg": gg_fit, "lognormal": ln_fit, "gamma": gam_fit},
+        X_held,
+        y_held,
+        truncation=window,
+    )
+    frame = ladder.to_frame()
+    assert list(frame.index)[0] == ladder.best
+    for rung in ladder.rungs:
+        assert rung.less_likely == pytest.approx(1.0 - np.exp(-rung.gap), rel=1e-12, abs=0)
+
+    comp_top = sg.compare(gam_fit, ln_fit, X_held, y_held, truncation=window)
+    comp_method = gam_fit.compare(ln_fit, X_held, y_held, truncation=window)
+    assert comp_top.to_json() == comp_method.to_json()
+    assert comp_top.score == "log"
+
+    # Right-censored comparison via both entry points
+    limit = 10_000.0
+    y_cens = np.minimum(y_held, limit)
+    is_cens = y_held > limit
+    comp_cens_top = sg.compare(gam_fit, ln_fit, X_held, y_cens, truncation=window, censored=is_cens)
+    comp_cens_method = gam_fit.compare(ln_fit, X_held, y_cens, truncation=window, censored=is_cens)
+    assert comp_cens_top.to_json() == comp_cens_method.to_json()
+
+    body_map = sg.gg_map(gg_fit)
+    assert body_map.n_rows == n
+    assert [line.name for line in body_map.lines] == ["log-normal", "Weibull", "gamma"]
+    assert len(body_map.to_frame()) == len(body_map.rows)
+    assert body_map.to_json()["kind"] == "gg_map"

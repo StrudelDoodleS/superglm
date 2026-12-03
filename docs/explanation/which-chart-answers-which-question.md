@@ -14,7 +14,7 @@ frequency, expected claim size, or pure premium (expected loss cost).
 | Do policies with a predicted loss cost of £300 a year cost £300? | Mean reliability, actual over expected, exceedance reliability | `superglm.mean_reliability`, `SuperGLM.plot_diagnostics`, `SuperLSS.actual_expected`, `SuperLSS.calibration` + `plot_calibration` | [Read a reliability diagram](../how-to/read-reliability-diagram.md), [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#2-where-is-it-wrong-and-in-which-moment) |
 | Is the new model better for my decisions? | Mean and quantile Murphy diagrams, paired holdout scores, double lift | `superglm.compare(..., murphy="mean")`, `SuperGLM.compare`, `SuperLSS.compare(..., murphy_quantile=...)`, `cross_validate`, `double_lift_chart` | [Read a Murphy diagram](../how-to/read-murphy-diagram.md), [Compare models on holdout](../how-to/compare-models-on-holdout.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare) |
 | Calibration or ranking? | Mean reliability (MCB vs DSC) beside Lorenz curve | `superglm.mean_reliability`, `superglm.compare`, `lorenz_curve`, `SuperLSS.actual_expected`, `SuperLSS.calibration` | [Read a reliability diagram](../how-to/read-reliability-diagram.md), [Read a Murphy diagram](../how-to/read-murphy-diagram.md), [Compare models on holdout](../how-to/compare-models-on-holdout.md#lorenz-curve-and-gini) |
-| Which claim-size law, and at which amounts? | CRPS by threshold, residual diagnostics, centile fan, posterior curves, proper scores | `superglm.crps_by_threshold`, `Splice.scores`, `Splice.residuals`, `Splice.actual_expected`, `SuperLSS.plot_diagnostics`, `SuperLSS.check`, `SuperLSS.risk_curves` + `plot_risk_curves`, `SuperLSS.posterior_bounds`, `SuperLSS.scores` | [Read CRPS by threshold](../how-to/read-crps-by-threshold.md), [Read a centile fan](../how-to/read-centile-fan.md), [Read posterior curves](../how-to/read-posterior-curves.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#1-is-the-family-right) |
+| Which claim-size law, and at which amounts? | Body log-score ladder, generalized gamma map, CRPS by threshold, residual diagnostics, centile fan, posterior curves, proper scores | `superglm.score_ladder`, `superglm.gg_map`, `superglm.compare(..., truncation=..., censored=...)`, `superglm.crps_by_threshold`, `Splice.scores`, `Splice.residuals`, `Splice.actual_expected`, `SuperLSS.plot_diagnostics`, `SuperLSS.check`, `SuperLSS.risk_curves` + `plot_risk_curves`, `SuperLSS.posterior_bounds`, `SuperLSS.scores` | [Read claim-body choice](../how-to/read-claim-body-choice.md), [Read CRPS by threshold](../how-to/read-crps-by-threshold.md), [Read a centile fan](../how-to/read-centile-fan.md), [Read posterior curves](../how-to/read-posterior-curves.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#1-is-the-family-right) |
 | Where does the tail start? | Threshold stability, mean excess, return levels | `threshold_stability` + `plot_threshold_stability`, `mean_excess` + `plot_mean_excess`, `Splice.predict_quantile` + `splice.tail_.posterior_bounds` | [Read a threshold stability plot](../how-to/read-threshold-stability.md), [Read a return-level plot](../how-to/read-return-levels.md) |
 | Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperLSS(...)`, `superglm.compare(..., clusters=...)`, `superglm.mean_reliability` | [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md) |
 | Is my offset right? | Offset check (actual over expected by offset band and free slope) and locked offset panel | `offset_check`, `SuperGLM.offset_check`, `SuperLSS.offset_check`, `offset_smooth`, `plot` | [Read the offset check](../how-to/read-the-offset-check.md) |
@@ -107,6 +107,14 @@ probabilities and excess layers.
 - **Is that curve real, or could the effect be flat?** Draw plausible curves from
   the fit's posterior with `model.posterior_bounds(..., covariance="corrected", return_draws=True)`.
   See [Read posterior curves](../how-to/read-posterior-curves.md).
+- **Which claim-size body below a splice threshold?** Rank truncated `SuperLSS`
+  candidate bodies on held-out claims with `superglm.score_ladder(fits, X, y, truncation=...)`
+  (or pair any two truncated or censored `SuperLSS` bodies with
+  `superglm.compare(..., truncation=..., censored=...)` /
+  `SuperLSS.compare(..., truncation=..., censored=...)`), and place a
+  `GeneralizedGammaLSS` fit beside its log-normal, Weibull and gamma special
+  cases with `superglm.gg_map(gg_fit)`. See
+  [Read claim-body choice](../how-to/read-claim-body-choice.md).
 - **Which candidate family scores better, and at which claim amounts?** Compare
   held-out `log` score and `crps` across any pair of `SuperGLM`, `SuperLSS`, or
   `Splice` models with `superglm.compare(..., which="log")` or `which="crps"`
@@ -226,6 +234,7 @@ away:
 
 - [Read a reliability diagram](../how-to/read-reliability-diagram.md)
 - [Read a Murphy diagram](../how-to/read-murphy-diagram.md)
+- [Read claim-body choice](../how-to/read-claim-body-choice.md)
 - [Read CRPS by threshold](../how-to/read-crps-by-threshold.md)
 - [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md)
 - [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md)
