@@ -1235,19 +1235,22 @@ def test_train_row_has_no_se(calm):
     assert set(rows["validation"]["metrics"]["paired"]) == {"log_score", "crps"}
 
 
-@pytest.mark.parametrize("family", ["nb2", "binomial"])
+@pytest.mark.parametrize("family", ["nb2", "nb2_near_poisson", "binomial"])
 def test_family_without_its_deviance_in_compare_has_no_se(family):
     """``compare`` scores no NB2 or binomial deviance row by row as the table sums it, so those
-    families' Deviance has no ±."""
+    families' Deviance has no ±; an NB2 whose ``theta`` of 1e13 makes its variance agree with
+    the Poisson's near means of 1 and 2 is still an NB2. Mutation check: reading the family
+    by its variance at 1 and 2 gives that NB2 the Poisson deviance's SE (Sol's case)."""
     rng = np.random.default_rng(4)
     X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 600)})
     mean = np.exp(-0.5 + X["x"].to_numpy())
     y = (
-        rng.negative_binomial(3.0, 3.0 / (3.0 + mean))
-        if family == "nb2"
-        else rng.binomial(1, mean / (1.0 + mean))
+        rng.binomial(1, mean / (1.0 + mean))
+        if family == "binomial"
+        else rng.negative_binomial(3.0, 3.0 / (3.0 + mean))
     ) * 1.0
-    law = sg.families.nb2(theta=3.0) if family == "nb2" else family
+    thetas = {"nb2": 3.0, "nb2_near_poisson": 1e13}
+    law = sg.families.nb2(theta=thetas[family]) if family in thetas else family
     glm = SuperGLM(family=law, selection_penalty=0.0, features={"x": Spline(n_knots=5)}).fit(
         X.iloc[:400], y[:400]
     )

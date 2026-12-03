@@ -258,14 +258,14 @@ def _scores_its_deviance(family) -> bool:
 
     An exponential dispersion family's unit deviance is fixed by its variance function
     (Jorgensen 1987, *JRSS B* 49(2)). ``compare`` scores a SuperGLM by the Tweedie deviance of
-    power ``p``, the deviance of ``V(mu) = mu^p``, so the two agree exactly when the family's
-    variance is that power; read at ``mu`` of 1 and 2, as ``V(1) = 1`` and ``V(2) = 2^p``.
+    power ``p``, the deviance of ``V(mu) = mu^p``, so the two agree exactly for the families
+    whose variance is that power at every mean: the Poisson, Gamma, Tweedie and Gaussian laws.
+    A law whose variance only nears a power, as an NB2 of large ``theta`` nears the Poisson's,
+    has a deviance of its own.
     """
-    from superglm.evaluation.forecast import _glm_score
+    from superglm.distributions import Gamma, Gaussian, Poisson, Tweedie
 
-    power = _glm_score(family).power
-    variance = np.asarray(family.variance(np.array([1.0, 2.0])), dtype=np.float64)
-    return bool(np.allclose(variance, [1.0, 2.0**power], rtol=1e-12, atol=0.0))
+    return type(family) in (Poisson, Gamma, Tweedie, Gaussian)
 
 
 def _lss_fitted(model):
