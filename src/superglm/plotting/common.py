@@ -149,43 +149,36 @@ def _level_positions_with_specials(
     return positions
 
 
-#: Linear-binning bins per kernel bandwidth in ``_exposure_kde``.
-_KDE_BINS_PER_BANDWIDTH = 40
-#: Bandwidths beyond the grid that ``_exposure_kde`` still bins rows over.
-_KDE_REACH = 8.0
+#: Kernel values ``_exposure_kde`` forms at once: a block of rows against the whole grid.
+_KDE_BLOCK_VALUES = 2**19
 
 
 def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03):
-    """Weighted Gaussian KDE of the rows' weight on *grid*, scaled to peak 1, binned first.
+    """Weighted Gaussian KDE of the rows' weight on *grid*, scaled to peak 1.
 
-    The bandwidth is ``h = bw_factor`` times the grid's range. Rows are linearly binned
-    (Wand 1994, *J. Comput. Graph. Stat.* 3(4)) on bins of width ``delta = h / 40`` over the
-    grid widened by ``8 h``, and the kernel is summed over the bin centres: one pass over the
-    rows and a grid-by-bin product, never a grid-by-row matrix. Linear binning moves each
-    term by at most ``w (delta / h)**2 / 8 = w / 12800``, so before the scaling every grid
-    value is within ``sum(w) / 12800`` of the exact estimate. Rows beyond the widened range
-    (under ``exp(-32)`` of their weight on any grid value) and rows that are not a number are
-    left out.
+    The bandwidth is ``bw_factor`` times the grid's range, and every row adds its
+    weight times the kernel at each grid value, however far it lies. The sum runs
+    over blocks of rows, each forming at most ``_KDE_BLOCK_VALUES`` kernel values in
+    place, so memory stays bounded at any row count while the estimate is the
+    exact one. A strip with no positive peak (no weight near the grid, or a value
+    that is not a number) is empty.
     """
     grid = np.asarray(grid, dtype=np.float64)
-    bw = abs(bw_factor * (grid[-1] - grid[0]))
+    bw = bw_factor * (grid[-1] - grid[0])
     if bw == 0:
         # A zero-width display range cannot carry a density strip.
         return np.zeros_like(grid, dtype=np.float64)
-    delta = bw / _KDE_BINS_PER_BANDWIDTH
-    lo = float(grid.min()) - _KDE_REACH * bw
-    n_bins = int(np.ceil((float(grid.max()) + _KDE_REACH * bw - lo) / delta)) + 1
-    position = (np.asarray(x_vals, dtype=np.float64) - lo) / delta
-    weights = np.broadcast_to(np.asarray(sample_weight, dtype=np.float64), position.shape)
-    kept = (position >= 0.0) & (position <= n_bins - 1)
-    position, weights = position[kept], weights[kept]
-    left = np.minimum(position.astype(np.intp), n_bins - 2)
-    right_share = weights * (position - left)
-    mass = np.bincount(left, weights - right_share, minlength=n_bins) + np.bincount(
-        left + 1, right_share, minlength=n_bins
-    )
-    centres = lo + delta * np.arange(n_bins)
-    density = np.exp(-0.5 * ((grid[:, None] - centres[None, :]) / bw) ** 2) @ mass
+    values = np.asarray(x_vals, dtype=np.float64)
+    weights = np.asarray(sample_weight, dtype=np.float64)
+    step = max(1, _KDE_BLOCK_VALUES // grid.size)
+    density = np.zeros(grid.shape, dtype=np.float64)
+    for start in range(0, values.size, step):
+        kernel = np.subtract.outer(grid, values[start : start + step])
+        kernel /= bw
+        np.square(kernel, out=kernel)
+        kernel *= -0.5
+        np.exp(kernel, out=kernel)
+        density += kernel @ weights[start : start + step]
     peak = density.max()
     return density / peak if peak > 0 else np.zeros_like(density)
 

@@ -837,25 +837,28 @@ def _add_locked_traces(
 
     On the link scale the offset's trace is the line ``eta = offset``; on the
     response scale it is the factor ``exp(offset)`` on a log axis, the same
-    straight line, as the matplotlib panel draws it. The density is drawn when
-    the lower panel exists (X was passed) and shown when ``show_exposure`` is set.
+    straight line, as the matplotlib panel draws it, or under a link that adds
+    the link-scale line on a linear axis. The density is drawn when the lower
+    panel exists (X was passed) and shown when ``show_exposure`` is set.
     """
     import plotly.graph_objects as go
 
     categorical = panel.levels is not None
     x = list(panel.levels) if categorical else np.asarray(panel.x, dtype=np.float64)
     point = "%{x}" if categorical else "%{x:.3f}"
+    response = panel.relativity if panel.multiplies else panel.log_relativity
     fig.add_trace(
         go.Scatter(
             x=x,
-            y=panel.relativity,
+            y=response,
             mode="markers" if categorical else "lines",
             name=f"{panel.name}: {panel.label}",
             line=dict(color=style_cfg["line_color"], width=style_cfg["line_width"]),
             marker=dict(color=style_cfg["line_color"], size=9),
             legendgroup=f"{panel.name}:locked",
             hovertemplate=(
-                f"{panel.name}: {point}<br>Relativity: %{{y:.4f}}, {panel.label}<extra></extra>"
+                f"{panel.name}: {point}<br>{'Relativity' if panel.multiplies else 'Added'}: "
+                f"%{{y:.4f}}, {panel.label}<extra></extra>"
             ),
         ),
         row=1,
@@ -893,7 +896,7 @@ def _add_locked_traces(
         bottom_x_title=panel.name,
         bottom_y_title="Weight density",
         bottom_x_type=axis,
-        resp_y_type="log",
+        resp_y_type="log" if panel.multiplies else "linear",
     )
 
 

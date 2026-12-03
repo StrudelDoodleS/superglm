@@ -3,6 +3,8 @@
 An offset is a term whose coefficient is fixed at 1, so its panel is the line
 ``log relativity = offset``: a factor ``exp(offset)`` drawn on a log axis
 against the offset itself, with no interval because nothing is estimated.
+Under a link that adds rather than multiplies, the panel draws the line on the
+link scale instead, the amount the offset adds.
 A clone returned by ``EditorSession.refit_with_edited_offset`` also holds the
 edited terms at their edited curves; each is drawn as a locked panel from the
 curves stored on the clone, and its ``"(offset)"`` panel shows the caller's
@@ -22,6 +24,9 @@ from superglm.offset_input import OFFSET
 from superglm.plotting.common import _exposure_kde
 
 OFFSET_LABEL = "fixed at 1, not estimated"
+#: The largest offset whose factor ``exp(offset)`` is drawn relative to offset 0; past
+#: it the factor nears float64's range, so it is drawn relative to the middle offset.
+_FACTOR_EXPONENT_LIMIT = 700.0
 HELD_LABEL = "held at the edit, not estimated"
 #: The editor's tag for a refit that holds edited terms as an offset.
 EDITOR_OFFSET_V1 = "superglm.editor.offset.v1"
@@ -34,7 +39,9 @@ class LockedPanel:
 
     ``x`` is a numeric grid, or ``levels`` the categories, with
     ``log_relativity`` beside them on the link scale. ``density`` is the fit
-    rows' weight density over ``density_x``, or None.
+    rows' weight density over ``density_x``, or None. ``relativity`` is the
+    factor relative to the link-scale value ``reference`` (0 unless the factor
+    would leave float64's range).
     """
 
     name: str
@@ -54,10 +61,11 @@ class LockedPanel:
     link: str | None = None
     multiplies: bool = True
     title: str | None = None
+    reference: float = 0.0
 
     @property
     def relativity(self) -> NDArray:
-        return np.exp(self.log_relativity)
+        return np.exp(self.log_relativity - self.reference)
 
 
 def _editor_tag(model) -> dict[str, Any] | None:
@@ -82,10 +90,22 @@ def _user_offset(model) -> tuple[NDArray | None, str | None]:
 
 
 def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fields) -> LockedPanel:
-    """The offset's locked panel: ``effect = x`` on a grid over the fit rows' offsets."""
+    """The offset's locked panel: ``effect = x`` on a grid over the fit rows' offsets.
+
+    Its factor is read relative to offset 0, or to the grid's middle when an
+    end of the grid is past ``_FACTOR_EXPONENT_LIMIT``, which the note of a
+    panel that shows the factor says.
+    """
     values = np.asarray(offset, dtype=np.float64)
     lo, hi = float(values.min()), float(values.max())
     grid = np.linspace(lo, hi, n_points) if hi > lo else np.linspace(lo - 1.0, lo + 1.0, n_points)
+    reference = 0.0
+    if max(abs(float(grid[0])), abs(float(grid[-1]))) > _FACTOR_EXPONENT_LIMIT:
+        reference = 0.5 * (float(grid[0]) + float(grid[-1]))
+    if reference != 0.0 and fields.get("multiplies", True):
+        relative = f"factor relative to offset {reference:.6g}"
+        note = fields.get("note")
+        fields["note"] = relative if note is None else f"{note}; {relative}"
     density = (
         None
         if weights is None or len(weights) != len(values)
@@ -99,15 +119,24 @@ def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fiel
         x=grid,
         density_x=None if density is None else grid,
         density=density,
+        reference=reference,
         **fields,
     )
 
 
 def _offset_panel(model, n_points: int) -> LockedPanel | None:
+    from superglm.links import is_multiplicative
+
     offset, note = _user_offset(model)
     if offset is None:
         return None
-    return _offset_line(offset, getattr(model, "_fit_weights", None), n_points, note=note)
+    return _offset_line(
+        offset,
+        getattr(model, "_fit_weights", None),
+        n_points,
+        note=note,
+        multiplies=is_multiplicative(model._link),
+    )
 
 
 def lss_locked_panels(fitted, n_points: int = 200) -> list[LockedPanel]:
@@ -219,17 +248,19 @@ def locked_panels(model, n_points: int = 200) -> list[LockedPanel]:
 
 def locked_payload(panel: LockedPanel, *, show_density: bool) -> dict[str, Any]:
     """A locked panel in ``plot_data``'s main-effect payload shape."""
+    # Read, as every term's, so that ``relativity == exp(log_relativity)``.
+    log_relativity = panel.log_relativity - panel.reference
     if panel.levels is not None:
         effect = pd.DataFrame(
             {
                 "level": panel.levels,
-                "log_relativity": panel.log_relativity,
+                "log_relativity": log_relativity,
                 "relativity": panel.relativity,
             }
         )
     else:
         effect = pd.DataFrame(
-            {"x": panel.x, "log_relativity": panel.log_relativity, "relativity": panel.relativity}
+            {"x": panel.x, "log_relativity": log_relativity, "relativity": panel.relativity}
         )
     density = (
         pd.DataFrame({"x": panel.density_x, "density": panel.density})
@@ -249,6 +280,7 @@ def locked_payload(panel: LockedPanel, *, show_density: bool) -> dict[str, Any]:
             "locked": True,
             "label": panel.label,
             "note": panel.note,
+            "reference": panel.reference,
             "alpha": None,
             "centering_mode": "none",
             "edf": 0.0,
@@ -258,7 +290,8 @@ def locked_payload(panel: LockedPanel, *, show_density: bool) -> dict[str, Any]:
 
 
 def draw_locked_panel(ax, ax_density, panel: LockedPanel) -> None:
-    """Draw a locked panel: its factor on a log axis, the label, and the density strip."""
+    """Draw a locked panel: its factor on a log axis (its link-scale line under a link that
+    adds), the label, and the density strip."""
     from superglm.plotting.common import (
         _EXP_EDGE,
         _EXP_EDGE_LW,
@@ -270,14 +303,22 @@ def draw_locked_panel(ax, ax_density, panel: LockedPanel) -> None:
         _style_matplotlib_axis,
     )
 
-    ax.axhline(1.0, linestyle="--", linewidth=_REF_LW, color=_REF_COLOR, zorder=0)
+    values = panel.relativity if panel.multiplies else panel.log_relativity
+    ax.axhline(
+        1.0 if panel.multiplies else 0.0,
+        linestyle="--",
+        linewidth=_REF_LW,
+        color=_REF_COLOR,
+        zorder=0,
+    )
     if panel.levels is not None:
         positions = np.arange(len(panel.levels))
-        ax.plot(positions, panel.relativity, "o", color=_LINE_COLOR, zorder=5)
+        ax.plot(positions, values, "o", color=_LINE_COLOR, zorder=5)
         ax.set_xticks(positions, panel.levels, rotation=45, ha="right")
     else:
-        ax.plot(panel.x, panel.relativity, color=_LINE_COLOR, linewidth=_LINE_WIDTH, zorder=5)
-    ax.set_yscale("log")
+        ax.plot(panel.x, values, color=_LINE_COLOR, linewidth=_LINE_WIDTH, zorder=5)
+    if panel.multiplies:
+        ax.set_yscale("log")
     ax.text(
         0.02,
         0.96,

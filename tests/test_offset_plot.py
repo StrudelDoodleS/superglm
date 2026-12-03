@@ -77,6 +77,26 @@ def test_plot_draws_the_locked_panel_last_on_a_log_axis(offset_model):
     assert titled[-1].get_yscale() == "log"
 
 
+def test_a_large_additive_offset_draws_its_locked_panel():
+    """An identity link accepts an offset near 1,000; its panel reads the factor relative to
+    the middle offset and draws the line it adds on a linear axis."""
+    x = np.linspace(-1, 1, 100)
+    o = 1000 + np.linspace(0, 1, 100)
+    X = pd.DataFrame({"x": x})
+    model = sg.SuperGLM(family="gaussian", selection_penalty=0, features={"x": sg.Numeric()})
+    model.fit(X, o + 2 + 0.5 * x + 0.01 * np.sin(np.arange(100)), offset=o)
+    panel = model.plot_data(n_points=50)["terms"][-1]
+    grid = np.linspace(o.min(), o.max(), 50)
+    reference = 0.5 * (grid[0] + grid[-1])
+    np.testing.assert_array_equal(panel["effect"]["log_relativity"], grid - reference)
+    np.testing.assert_array_equal(panel["effect"]["relativity"], np.exp(grid - reference))
+    assert panel["metadata"]["reference"] == reference
+    locked = [ax for ax in model.plot().axes if ax.get_title()][-1]
+    assert locked.get_yscale() == "linear"
+    line = next(line for line in locked.lines if len(line.get_xdata()) == 200)
+    np.testing.assert_array_equal(line.get_ydata(), np.linspace(o.min(), o.max(), 200))
+
+
 @pytest.mark.pins_behaviour
 def test_a_model_without_an_offset_keeps_its_plot_data_terms():
     """Pins that a model fitted without an offset gets no extra panel: the payload's

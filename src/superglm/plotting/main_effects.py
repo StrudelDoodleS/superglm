@@ -700,7 +700,8 @@ def plot_relativities(
         ax_den = density_axes[idx]
         if isinstance(ti, LockedPanel):
             draw_locked_panel(ax, ax_den, ti)
-            ax.set_ylabel("Relativity" if idx % ncols == 0 else "")
+            label = "Relativity" if ti.multiplies else "Added amount"
+            ax.set_ylabel(label if idx % ncols == 0 else "")
             if ax_den is not None:
                 ax_den.set_ylabel(density_label if idx % ncols == 0 else "", fontsize=8)
             continue
