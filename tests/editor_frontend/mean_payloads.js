@@ -118,16 +118,17 @@ export function compareBody(name = "edited", seed = 23) {
   const counts = name === "counts";
   const grid = Array.from({ length: counts ? 61 : 101 }, (_, i) => (counts ? 0.01 + i * 0.05 : 500 * (40 ** (i / 100))));
   const levels = [0.5, 0.75, 0.9, 0.95];
+  const split = name === "split";
+  // Each group of the split: its label, rows and weight, and its difference under a score.
+  const segments = (/** @type {(i: number) => number} */ gap) => [2019, 2020, 2021, 2022].map((year, i) => ({
+    label: String(year), n: 2000 + i * 100, weight: 2000 + i * 100, mean_diff: gap(i), se: 0.08, t: gap(i) / 0.08,
+  }));
   const curves = Object.fromEntries(levels.map((level) => [String(level), {
     ...murphy(u, grid, { level, functional: "quantile", gap: 0.003 * level }),
     total: { mean_diff: 0.002 * level, se: 0.001, t: 2 * level, n: 8846 },
+    ...(split ? { segments: segments((i) => 0.01 * level * (i + 1)) } : {}),
   }]));
-  const by = name === "split" ? {
-    column: "year", kind: "levels",
-    segments: [2019, 2020, 2021, 2022].map((year, i) => ({
-      label: String(year), n: 2000 + i * 100, weight: 2000 + i * 100, mean_diff: 0.1 * (i - 1), se: 0.08, t: (0.1 * (i - 1)) / 0.08,
-    })),
-  } : null;
+  const by = split ? { column: "year", kind: "levels", segments: segments((i) => 0.1 * (i - 1)) } : null;
   return {
     available: true, reason: null, flagged: false, outside: 0, cells: grid.length,
     fitted_rows: name === "train", score: counts ? "poisson_deviance" : "gamma_deviance",

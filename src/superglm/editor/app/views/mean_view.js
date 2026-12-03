@@ -272,7 +272,8 @@ function intervalGlyph(segment, scale) {
 /**
  * Edit against fit's lines under the chart: the difference under each score of the sweep for the
  * Mean (each heavy-tailed or undefined score greyed, saying why), or the quantile score's at the
- * level drawn; the reason a mode is left out; and the split's table.
+ * level drawn; the reason a mode is left out; and the split's table under the score the chart
+ * draws: the family's for the Mean, the level's quantile score in Quantile mode.
  * @param {CompareStats} body @param {CompareView} view @returns {string}
  */
 export function compareNotesMarkup(body, view) {
@@ -291,7 +292,7 @@ export function compareNotesMarkup(body, view) {
   const head = quantile ? "Fit minus edit" : "Fit minus edit, under each score for the Mean";
   const lines = [`<div class="check-score-line"><span class="check-score-head">${head}</span>${scores}</div>`];
   if (!body.quantile && body.quantile_reason) lines.push(`<p class="check-note">${escapeHTML(body.quantile_reason)}</p>`);
-  if (body.by) lines.push(splitTableMarkup(body.by));
+  if (body.by) lines.push(splitTableMarkup(quantile ? { ...body.by, segments: quantile.segments ?? [] } : body.by));
   return lines.join("");
 }
 

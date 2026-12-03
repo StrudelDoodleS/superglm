@@ -789,13 +789,35 @@ def _pinball_gap(a: NDArray, b: NDArray, y: NDArray, level: float) -> NDArray[np
     return near - level * (a - b)
 
 
+def _quantile_segments(
+    segments: list[dict[str, Any]], codes: NDArray, gap: NDArray, mass: NDArray
+) -> list[dict[str, Any]]:
+    """The split's table under one quantile score: each group's paired difference over its
+    rows, as the level's total reads every row; its label and weight are the mean table's."""
+    from superglm.distributional.checks.compare import _paired_summary
+
+    table = []
+    for code, segment in enumerate(segments):
+        inside = codes == code
+        numbers: dict[str, Any] = {"n": 0, "mean_diff": None, "se": None, "t": None}
+        if np.any(inside):
+            numbers = _paired_summary(gap[inside], mass[inside])
+        table.append({**segment, **numbers})
+    return table
+
+
 def _quantile_mode(
-    scored: Any, reference: Any, dataset: EvaluationDataset, y: NDArray
+    scored: Any,
+    reference: Any,
+    dataset: EvaluationDataset,
+    y: NDArray,
+    split: tuple[NDArray, list[dict[str, Any]]] | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """The quantile Murphy diagram at each of ``COMPARE_QUANTILES`` with its total, the quantile
     score's paired difference, or ``None`` and the reason the mode is left out. Each model's
     rows and parameters are read once and its quantiles once per level, and each diagram is the
-    one ``compare(..., murphy_quantile=level)`` draws from them."""
+    one ``compare(..., murphy_quantile=level)`` draws from them. ``split``, each input row's
+    group and the mean table, gives each level its own table (``segments``)."""
     from superglm.distributional.checks.compare import _paired_summary, _quantiles_at
     from superglm.distributional.checks.scores import _scoring_rows
     from superglm.evaluation.murphy import _default_thresholds, _murphy_diagram
@@ -825,6 +847,10 @@ def _quantile_mode(
         )
         gap = _pinball_gap(a, b, response, level)
         curves[str(level)] = {**diagram.to_json(), "total": _paired_summary(gap, mass)}
+        if split is not None:
+            codes, segments = split
+            table = _quantile_segments(segments, codes[rows[0].positions], gap, mass)
+            curves[str(level)]["segments"] = table
     return {"levels": list(COMPARE_QUANTILES), "curves": curves}, None
 
 
@@ -881,7 +907,11 @@ def _compare(
         seed=CHECK_SEED,
     )
     payload = comparison.to_json()
-    quantile, quantile_reason = _quantile_mode(scored, reference, dataset, y)
+    segments, split = None, None
+    if groups is not None:
+        segments = _segments(groups, comparison.by_segment, forecasts[0])
+        split = (groups.codes, segments)
+    quantile, quantile_reason = _quantile_mode(scored, reference, dataset, y, split)
     sweep = [
         {**entry, "score": score_label(BregmanScore(entry["power"])), "note": None}
         for entry in payload["power_sweep"]
@@ -897,13 +927,7 @@ def _compare(
         "mean": {**payload["murphy"], "unit": _unit_label(forecasts[0])},
         "quantile": quantile,
         "quantile_reason": quantile_reason,
-        "by": None
-        if groups is None
-        else {
-            "column": by,
-            "kind": groups.kind,
-            "segments": _segments(groups, comparison.by_segment, forecasts[0]),
-        },
+        "by": None if groups is None else {"column": by, "kind": groups.kind, "segments": segments},
         "notes": [_HEAVY_TAIL.format(score=score_label(score))] if heavy else [],
     }
     return _answered(body, outside=0, cells=len(payload["murphy"]["thresholds"]))

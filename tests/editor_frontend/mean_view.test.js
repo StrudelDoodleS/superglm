@@ -179,7 +179,11 @@ test("under Edit against fit: the score line with heavy tails greyed, the reason
     ["2021", "-0.100 ± 0.080", "-1.3", "2200"], ["2022", "-0.200 ± 0.080", "-2.5", "2300"],
   ]);
   assert.match(split, /aria-label="Split the gap by year"/);
-  for (const markup of [notes, quantile, counts, split]) {
+  // In Quantile mode the table reads the level's quantile score, as the chart and the score line do.
+  const quantileSplit = checkNotesMarkup("check_compare", graphPayload("check_compare", "split"), QUANTILE);
+  const quantileRows = [...quantileSplit.matchAll(/<tr><th scope="row">([^<]+)<\/th><td>([^<]+)<\/td>/g)].map((m) => m.slice(1));
+  assert.deepEqual(quantileRows, [["2019", "-0.009 ± 0.080"], ["2020", "-0.018 ± 0.080"], ["2021", "-0.027 ± 0.080"], ["2022", "-0.036 ± 0.080"]]);
+  for (const markup of [notes, quantile, counts, split, quantileSplit]) {
     assert.deepEqual(neutralCopy(text(markup)), []);
     assert.doesNotMatch(markup, /outside|orange/);
   }

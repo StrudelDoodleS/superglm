@@ -727,9 +727,14 @@ def test_compare_body_is_stage_a_body(calm, halved):
     by a column, the fitted rows, weighted rows with zero weights, and log-normal and Gaussian
     edits. Numbers agree to ``64 u`` times the size of the list they sit in, sup-t values to
     ``SUP_T_PIN_RTOL`` (see there), everything else exactly; the speed-up changed only the
-    order sums are taken in."""
+    order sums are taken in. Quantile mode's split tables are newer than stage A and are left
+    out (``test_quantile_mode_has_its_own_split_table`` reads them)."""
     pinned = json.loads(COMPARE_PIN_FIXTURE.read_text(encoding="utf-8"))
-    _assert_pinned(json.loads(json.dumps(_compare_pin_bodies(calm, halved))), pinned)
+    bodies = json.loads(json.dumps(_compare_pin_bodies(calm, halved)))
+    curves = [c for b in bodies.values() if b["quantile"] for c in b["quantile"]["curves"].values()]
+    for curve in curves:
+        curve.pop("segments", None)
+    _assert_pinned(bodies, pinned)
 
 
 def test_compare_body_reads_each_quantile_once(calm, halved, monkeypatch):
@@ -841,6 +846,46 @@ def test_split_by_equals_compare_by(calm, halved):
         assert segment["n"] == row["n"] == segment["weight"]
         for key in ("mean_diff", "se", "t"):
             assert segment[key] == row[key]
+
+
+def test_quantile_mode_has_its_own_split_table(calm):
+    """In Quantile mode the split's table reads the level's quantile score, as the chart and its
+    total do: each group's difference ± SE is the quantile score's paired difference over its
+    rows, from SciPy's Gamma quantiles, with the mean table's label and weight. Sol's case: an
+    edit of the CV alone by 1.5 leaves the mean table at zero and moves every quantile score.
+    Mutation check: Quantile mode keeps the mean table, which reads 0 at every level."""
+    session = _session(calm)
+    try:
+        curve = session.terms["scale:g"].edited_log_effect
+        session.set_values("scale:g", np.arange(curve.size), curve + np.log(1.5))
+        edited = model_for_split_scoring(session.model, session.terms)
+        rows = _with_columns(calm.validation)
+        rows = dataclasses.replace(rows, X=rows.X.assign(one=np.ones(rows.n_obs)))
+        X, y = rows.X, rows.y
+        parameters = [_lss(m).predict_parameters(X).to_numpy() for m in (edited, calm.lss)]
+        for column in ("one", "year"):
+            body = compare_body(edited, calm.lss, rows, column)
+            mean_table = body["by"]["segments"]
+            assert column != "one" or mean_table[0]["mean_diff"] == 0.0
+            labels = X[column].to_numpy()
+            for level in COMPARE_QUANTILES:
+                a, b = (
+                    stats.gamma.ppf(level, 1 / t[:, 1] ** 2, scale=t[:, 0] * t[:, 1] ** 2)
+                    for t in parameters
+                )
+                d = _pinball(a, y, level) - _pinball(b, y, level)
+                table = body["quantile"]["curves"][str(level)]["segments"]
+                assert [(g["label"], g["weight"]) for g in table] == [
+                    (g["label"], g["weight"]) for g in mean_table
+                ]
+                for group, value in zip(table, sorted(set(labels)), strict=True):
+                    inside = d[labels == value]
+                    assert group["n"] == inside.size
+                    assert group["mean_diff"] == pytest.approx(inside.mean(), rel=1e-9, abs=0)
+                    se = inside.std(ddof=1) / np.sqrt(inside.size)
+                    assert group["se"] == pytest.approx(se, rel=1e-9, abs=0)
+    finally:
+        _close_widgets(session)
 
 
 def test_split_by_bands_a_numeric_column(calm, halved):
