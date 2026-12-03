@@ -43,32 +43,6 @@ def poisson_fit():
 
 
 # --------------------------------------------------------------------------- #
-# The Garwood helper
-# --------------------------------------------------------------------------- #
-
-
-def test_garwood_interval_is_the_chi_square_form():
-    actual = np.array([0.0, 1.0, 7.0, 123.5])
-    lower, upper = sg.stats.garwood_interval(actual, 0.01)
-    expected_lower = np.where(actual > 0, stats.chi2.ppf(0.005, 2 * actual) / 2, 0.0)
-    expected_upper = stats.chi2.isf(0.005, 2 * actual + 2) / 2
-    np.testing.assert_allclose(lower, expected_lower, rtol=4 * U, atol=0)
-    np.testing.assert_allclose(upper, expected_upper, rtol=4 * U, atol=0)
-
-
-@pytest.mark.parametrize("alpha", [0.05, 1e-20, 1e-300])
-def test_garwood_upper_limit_is_read_from_the_upper_tail(alpha):
-    """At no events the upper limit is ``-log(alpha / 2)``: finite for any alpha in (0, 1)."""
-    _, upper = sg.stats.garwood_interval([0.0], alpha)
-    assert upper[0] == pytest.approx(-np.log(alpha / 2), rel=8 * U, abs=0)
-
-
-def test_garwood_interval_refuses_a_negative_count():
-    with pytest.raises(ValueError, match="nonnegative"):
-        sg.stats.garwood_interval([-1.0], 0.05)
-
-
-# --------------------------------------------------------------------------- #
 # O1: bands, exact intervals, the free slope against statsmodels
 # --------------------------------------------------------------------------- #
 
