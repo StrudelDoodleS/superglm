@@ -1716,7 +1716,7 @@ class SuperLSS:
         truncation: BoundPair,
         censored: CensoredRows,
         *,
-        stacklevel: int = 3,
+        stacklevel: int | None = 3,
         takes_bounds: bool = True,
         fitted: DenseDistributionalModel | None = None,
         subject: str = "this model",
@@ -1724,6 +1724,7 @@ class SuperLSS:
         """Warn when a bounded fit's diagnostic is given no bounds to read its rows by.
 
         ``fitted`` is the model whose rows are read, this one by default.
+        ``stacklevel=None`` warns at the first frame outside superglm.
         """
         if truncation is not None or censored is not None:
             return
@@ -1736,13 +1737,15 @@ class SuperLSS:
             else "it does not take truncation= or censored= yet, so read its training-row "
             "result with that in mind"
         )
-        warnings.warn(
+        message = (
             f"{subject} was fitted with {state.truncated_row_count} truncated and "
             f"{state.censored_row_count} censored rows, and {method} reads every row it is "
-            f"given as complete; {remedy} (rows from a complete source need nothing)",
-            UserWarning,
-            stacklevel=stacklevel,
+            f"given as complete; {remedy} (rows from a complete source need nothing)"
         )
+        if stacklevel is None:
+            warn_caller(message)
+        else:
+            warnings.warn(message, UserWarning, stacklevel=stacklevel)
 
     def residuals(
         self,

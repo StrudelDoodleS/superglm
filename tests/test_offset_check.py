@@ -12,11 +12,13 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import optimize, stats
+from scipy import optimize, special, stats
 
 import superglm as sg
+from superglm import offset_diagnostics
 from superglm._utils import score_bins
 from superglm.export.rating_tables import OffsetRelationError
+from superglm.model.base import NoPredictedMeanError
 
 U = np.finfo(np.float64).eps / 2
 
@@ -49,9 +51,16 @@ def test_garwood_interval_is_the_chi_square_form():
     actual = np.array([0.0, 1.0, 7.0, 123.5])
     lower, upper = sg.stats.garwood_interval(actual, 0.01)
     expected_lower = np.where(actual > 0, stats.chi2.ppf(0.005, 2 * actual) / 2, 0.0)
-    expected_upper = stats.chi2.ppf(0.995, 2 * actual + 2) / 2
+    expected_upper = stats.chi2.isf(0.005, 2 * actual + 2) / 2
     np.testing.assert_allclose(lower, expected_lower, rtol=4 * U, atol=0)
     np.testing.assert_allclose(upper, expected_upper, rtol=4 * U, atol=0)
+
+
+@pytest.mark.parametrize("alpha", [0.05, 1e-20, 1e-300])
+def test_garwood_upper_limit_is_read_from_the_upper_tail(alpha):
+    """At no events the upper limit is ``-log(alpha / 2)``: finite for any alpha in (0, 1)."""
+    _, upper = sg.stats.garwood_interval([0.0], alpha)
+    assert upper[0] == pytest.approx(-np.log(alpha / 2), rel=8 * U, abs=0)
 
 
 def test_garwood_interval_refuses_a_negative_count():
@@ -108,6 +117,175 @@ def test_free_slope_and_hc0_error_equal_statsmodels_recalibration(poisson_fit):
     assert check.z == pytest.approx(reference.params[1] / reference.bse[1], rel=1e-8, abs=0)
     # The simulated slope is 0.7: the check reads it, and its interval excludes 1.
     assert check.slope + 1.96 * check.slope_se < 1
+
+
+def _curved_book(family: str, n: int):
+    """A book whose log mean bends in the offset, so a straight recalibration is misspecified."""
+    rng = np.random.default_rng(42)
+    x, o = rng.normal(size=n), rng.uniform(-2, 1, n)
+    g, w = rng.gamma(2, 0.5, n), rng.uniform(0.5, 2, n)
+    if family == "gamma":
+        y = np.exp(2 + 0.7 * o + 0.3 * o**2) * g
+    else:
+        y = (rng.random(n) < 1 / (1 + np.exp(0.5 - 0.4 * o - 0.3 * o**2 - 0.3 * x))).astype(float)
+    return pd.DataFrame({"x": x}), y, o, w
+
+
+@pytest.mark.parametrize(
+    "family, link, semantics, n",
+    [
+        ("gamma", "log", "prior", 400),
+        ("gamma", "log", "frequency", 400),
+        ("binomial", "probit", "frequency", 3_000),
+        ("binomial", "cloglog", "frequency", 3_000),
+    ],
+)
+def test_a_non_canonical_link_reads_hc0_from_the_observed_information(family, link, semantics, n):
+    """The bread is the Jacobian of the score solved: statsmodels' HC0 at the same slope."""
+    sm = pytest.importorskip("statsmodels.api")
+    X, y, o, w = _curved_book(family, n)
+    weights = w if semantics == "prior" else np.ceil(2 * w)
+    glm = sg.SuperGLM(
+        family=family,
+        link=link,
+        selection_penalty=0,
+        features={"x": sg.Numeric()},
+        weight_semantics=semantics,
+    ).fit(X, y, sample_weight=weights, offset=o)
+    check = glm.offset_check(X, y, sample_weight=weights, offset=o)
+    links = {"log": sm.families.links.Log(), "probit": sm.families.links.Probit()}
+    links["cloglog"] = sm.families.links.CLogLog()
+    families = {"gamma": sm.families.Gamma, "binomial": sm.families.Binomial}
+    reference = sm.GLM(
+        y,
+        np.column_stack([np.ones_like(o), o]),
+        family=families[family](links[link]),
+        offset=links[link](glm.predict(X, offset=o)),
+        **{"var_weights" if semantics == "prior" else "freq_weights": weights},
+    ).fit(cov_type="HC0", tol=1e-14)
+    assert check.slope == pytest.approx(1 + reference.params[1], rel=1e-8, abs=0)
+    assert check.slope_se == pytest.approx(reference.bse[1], rel=1e-8, abs=0)
+
+
+def test_the_hc0_bread_is_the_central_difference_jacobian_of_the_score():
+    """Gamma, log link, prior weights: the row score is ``w (y / mu - 1) [1, o]``."""
+    X, y, o, w = _curved_book("gamma", 400)
+    glm = sg.SuperGLM(
+        family="gamma", link="log", selection_penalty=0, features={"x": sg.Numeric()}
+    ).fit(X, y, sample_weight=w, offset=o)
+    check = glm.offset_check(X, y, sample_weight=w, offset=o)
+    eta = np.log(glm.predict(X, offset=o))
+    columns = np.column_stack([np.ones_like(o), o])
+
+    def score_rows(params):
+        return (w * (y / np.exp(eta + columns @ params) - 1))[:, None] * columns
+
+    at = np.array([check.level_shift, check.slope - 1])
+    step = 1e-6
+    jacobian = np.column_stack(
+        [
+            (score_rows(at + step * e).sum(axis=0) - score_rows(at - step * e).sum(axis=0))
+            / (2 * step)
+            for e in np.eye(2)
+        ]
+    )
+    bread = np.linalg.inv(-jacobian)
+    rows = score_rows(at)
+    covariance = bread @ (rows.T @ rows) @ bread.T
+    assert check.slope_se == pytest.approx(np.sqrt(covariance[1, 1]), rel=1e-6, abs=0)
+
+
+def test_a_link_without_observed_curvature_reads_the_expected_information_and_says_so(
+    monkeypatch,
+):
+    """Gamma, log link: the expected information is ``sum w z z'``, the bread it falls back to."""
+    from superglm.inference import sandwich
+
+    X, y, o, w = _curved_book("gamma", 400)
+    glm = sg.SuperGLM(
+        family="gamma", link="log", selection_penalty=0, features={"x": sg.Numeric()}
+    ).fit(X, y, sample_weight=w, offset=o)
+    monkeypatch.setattr(sandwich, "_observed_score_and_curvature", lambda *args: None)
+    check = glm.offset_check(X, y, sample_weight=w, offset=o)
+    assert offset_diagnostics.FISHER_BREAD_NOTE in check.notes
+    columns = np.column_stack([np.ones_like(o), o])
+    mu = np.exp(np.log(glm.predict(X, offset=o)) + columns @ [check.level_shift, check.slope - 1])
+    rows = (w * (y / mu - 1))[:, None] * columns
+    bread = np.linalg.inv((columns * w[:, None]).T @ columns)
+    covariance = bread @ (rows.T @ rows) @ bread
+    assert check.slope_se == pytest.approx(np.sqrt(covariance[1, 1]), rel=1e-8, abs=0)
+
+
+def test_expectations_keep_the_refusal_predict_gives_rows_without_a_mean():
+    """An inverse link has no mean at a predictor at or below zero, as predict and metrics say."""
+    o = np.linspace(0.1, 0.2, 100)
+    y = (1 + 0.05 * np.sin(np.arange(100))) / (2 + o)
+    X = pd.DataFrame({"z": np.zeros(100)})
+    glm = sg.SuperGLM(family="gamma", link="inverse", selection_penalty=0, features={})
+    glm.fit(X, y, offset=o)
+    with pytest.raises(NoPredictedMeanError) as refusal:
+        glm.offset_check(X, y, offset=o - 5)
+    assert str(refusal.value).startswith(
+        "100 of 100 rows have no predicted mean under the InverseLink"
+    )
+    assert "so offset_check cannot be computed on them" in str(refusal.value)
+    # A row of weight zero adds nothing and may have no mean; the rest read predict's means.
+    shifted, weights = o.copy(), np.ones(100)
+    shifted[:10], weights[:10] = o[:10] - 5, 0.0
+    check = glm.offset_check(X, y, sample_weight=weights, offset=shifted)
+    expected = glm.predict(X.iloc[10:], offset=shifted[10:]).sum()
+    assert check.bands["expected"].sum() == pytest.approx(expected, rel=100 * U, abs=0)
+
+
+@pytest.mark.parametrize(
+    "value, spread",
+    [(np.log(0.3), "equal"), (np.log(0.7), "equal"), (0.0, "equal"), (np.log(0.3), "one ulp")],
+)
+def test_a_constant_offset_reads_no_slope_and_keeps_its_bands(value, spread):
+    """Constancy is read before centring: values an ulp apart are one value."""
+    X = pd.DataFrame({"x": (np.arange(100) % 2).astype(float)})
+    y = (np.arange(100) % 3).astype(float)
+    o = np.full(100, value)
+    glm = sg.SuperGLM(family="poisson", selection_penalty=0, features={"x": sg.Numeric()})
+    glm.fit(X, y, offset=o)
+    if spread == "one ulp":
+        o[::2] = np.nextafter(o[::2], np.inf)
+    check = glm.offset_check(X, y, offset=o)
+    assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
+    assert offset_diagnostics.CONSTANT_OFFSET_NOTE in check.notes
+    assert check.bands["actual"].sum() == y.sum()
+
+
+def _zero_claim_check():
+    X = pd.DataFrame({"x": (np.arange(100) % 2).astype(float)})
+    o = np.linspace(-2, 0, 100)
+    glm = sg.SuperGLM(family="poisson", selection_penalty=0, features={"x": sg.Numeric()})
+    glm.fit(X, (np.arange(100) % 3).astype(float), offset=o)
+    return glm.offset_check(X, np.zeros(100), offset=o)
+
+
+def test_rows_with_no_events_report_their_bands_and_say_the_slope_is_not_read():
+    import json
+
+    check = _zero_claim_check()
+    assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
+    assert check.notes == (offset_diagnostics.NO_EVENTS_NOTE,)
+    assert check.headline.endswith("free slope not read")
+    assert check.bands["actual"].sum() == 0 and np.all(check.bands["lower"] == 0)
+    payload = check.to_json()
+    json.dumps(payload, allow_nan=False)
+    assert payload["slope"] is payload["slope_se"] is payload["level_shift"] is None
+
+
+def test_a_separating_offset_has_no_finite_slope_and_says_so():
+    rng = np.random.default_rng(5)
+    o = np.linspace(-2, 2, 400)
+    X = pd.DataFrame({"x": rng.normal(size=400)})
+    glm = sg.SuperGLM(family="binomial", selection_penalty=0, features={"x": sg.Numeric()})
+    glm.fit(X, rng.binomial(1, 0.5, 400).astype(float), offset=o)
+    check = glm.offset_check(X, (o > 0).astype(float), offset=o)
+    assert np.isnan(check.slope) and np.isnan(check.slope_se)
+    assert check.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
 
 
 def test_the_fit_rows_carry_the_attenuation_note_and_held_out_rows_do_not(poisson_fit):
@@ -248,6 +426,17 @@ def _gamma_rows(eta, theta, y, parameter_offset, params):
     return stats.gamma.logpdf(y, shape, scale=theta[:, 0] / shape)
 
 
+def _gamma_gradient_rows(eta, theta, y, parameter_offset, params):
+    """Each row's gradient of ``_gamma_rows`` in ``(a, gamma)``, through the shape ``k``.
+
+    ``d logpdf / dk = log(y k / m) + 1 - y / m - digamma(k)`` and ``dk / d eta = -2 k``.
+    """
+    cv = np.exp(eta[:, 1] + params[0] + params[1] * parameter_offset)
+    shape, mean = 1 / cv**2, theta[:, 0]
+    d_eta = -2 * shape * (np.log(y * shape / mean) + 1 - y / mean - special.digamma(shape))
+    return np.column_stack([d_eta, d_eta * parameter_offset])
+
+
 def test_the_cv_slope_equals_scipy_minimize_with_the_mean_held(gamma_lss):
     model, X, y = gamma_lss
     check = sg.offset_check(model, X, y, parameter="CV")
@@ -259,11 +448,15 @@ def test_the_cv_slope_equals_scipy_minimize_with_the_mean_held(gamma_lss):
     result = optimize.minimize(
         lambda p: -np.sum(_gamma_rows(eta, theta, y, o, p)),
         np.zeros(2),
+        jac=lambda p: -_gamma_gradient_rows(eta, theta, y, o, p).sum(axis=0),
         method="BFGS",
         options={"gtol": 1e-9},
     )
     assert check.slope == pytest.approx(1 + result.x[1], rel=1e-6, abs=0)
     assert check.level_shift == pytest.approx(result.x[0], rel=1e-6, abs=0)
+    # The library's answer is a stationary point of the same log-likelihood.
+    rows = _gamma_gradient_rows(eta, theta, y, o, [check.level_shift, check.slope - 1])
+    assert np.all(np.abs(rows.sum(axis=0)) <= 1e-8 * np.abs(rows).sum(axis=0))
 
     # HC0 from per-row scores and the summed Hessian, by central differences.
     step = 1e-5
@@ -321,6 +514,47 @@ def test_a_model_with_two_offsets_asks_which_parameter(gamma_lss):
     model, X, y = gamma_lss
     with pytest.raises(ValueError, match="Several parameters have an offset"):
         sg.offset_check(model, X, y)
+
+
+def test_a_superlss_recalibration_halves_trials_that_leave_the_familys_support():
+    """Scaling every response moves the recalibrated log mean by the log of the scale only."""
+    rng = np.random.default_rng(42)
+    o = np.linspace(-1, 1, 300)
+    y = rng.gamma(2, 50 * np.exp(o))
+    X = pd.DataFrame({"o": o})
+    family = sg.GammaLS()
+    model = sg.SuperLSS(family, family.mean(offset="o"), family.scale()).fit(X, y)
+    check = model.offset_check(X, y)
+    scaled = model.offset_check(X, 0.001 * y)
+    assert scaled.slope == pytest.approx(check.slope, rel=1e-8, abs=0)
+    assert scaled.slope_se == pytest.approx(check.slope_se, rel=1e-8, abs=0)
+    assert scaled.level_shift - check.level_shift == pytest.approx(np.log(0.001), rel=1e-8, abs=0)
+
+
+def test_an_unsettled_superlss_recalibration_reads_no_slope(gamma_lss, monkeypatch):
+    model, X, y = gamma_lss
+    monkeypatch.setattr(offset_diagnostics, "_MAX_NEWTON_STEPS", 1)
+    check = model.offset_check(X, y, parameter="CV")
+    assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
+    assert offset_diagnostics.NO_ESTIMATE_NOTE in check.notes
+
+
+def test_a_bounded_superlss_fit_warns_that_the_check_reads_rows_as_complete():
+    rng = np.random.default_rng(42)
+    o = rng.uniform(-1, 1, 1_000)
+    latent = 2 + o + rng.normal(0, 0.5, 1_000)
+    X = pd.DataFrame({"o": o})
+    family = sg.GaussianLS()
+    model = sg.SuperLSS(family, family.location(offset="o"), family.scale())
+    model.fit(X, np.minimum(latent, 2.2), censored=latent > 2.2)
+    with pytest.warns(UserWarning) as caught:
+        model.offset_check(X, np.minimum(latent, 2.2))
+    messages = [str(warning.message) for warning in caught]
+    assert any(
+        "censored rows, and offset_check reads every row it is given as complete" in message
+        for message in messages
+    )
+    assert caught[0].filename == __file__
 
 
 # --------------------------------------------------------------------------- #

@@ -13,10 +13,12 @@ def garwood_interval(actual: ArrayLike, alpha: float) -> tuple[NDArray, NDArray]
 
     Garwood's interval (Garwood 1936, *Biometrika* 28(3/4), 437-442), the
     Clopper-Pearson construction carried to the Poisson: for an observed count
-    ``x`` the limits are ``chi2.ppf(alpha / 2, 2 x) / 2`` and
-    ``chi2.ppf(1 - alpha / 2, 2 x + 2) / 2``, with the lower limit 0 at
-    ``x = 0``. Each tail holds at most ``alpha / 2`` whatever the mean, so the
-    interval covers at least ``1 - alpha``. A count that is not a whole number
+    ``x`` the limits are ``chi2.ppf(alpha / 2, 2 x) / 2`` and the upper
+    ``alpha / 2`` quantile ``chi2.isf(alpha / 2, 2 x + 2) / 2``, read from the
+    upper tail so that a small ``alpha`` is not lost in ``1 - alpha / 2``, with
+    the lower limit 0 at ``x = 0``. Each tail holds at most ``alpha / 2``
+    whatever the mean, so the interval covers at least ``1 - alpha``. A count
+    that is not a whole number
     (a frequency-weighted or prior-weighted total) takes the same formula, the
     chi-square on fractional degrees of freedom being the gamma law.
 
@@ -51,5 +53,5 @@ def garwood_interval(actual: ArrayLike, alpha: float) -> tuple[NDArray, NDArray]
     positive = x > 0.0
     lower = np.zeros_like(x)
     lower[positive] = stats.chi2.ppf(level / 2.0, 2.0 * x[positive]) / 2.0
-    upper = stats.chi2.ppf(1.0 - level / 2.0, 2.0 * x + 2.0) / 2.0
+    upper = stats.chi2.isf(level / 2.0, 2.0 * x + 2.0) / 2.0
     return lower, upper

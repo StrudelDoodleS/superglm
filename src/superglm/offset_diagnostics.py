@@ -54,10 +54,28 @@ _SOURCE_LEVELS = 20
 _MAX_NEWTON_STEPS = 100
 #: Step halvings before a recalibration step is accepted as it stands.
 _MAX_HALVINGS = 30
+#: An offset whose rows spread over no more than this many unit roundoffs of its
+#: size is one value rounded more than one way: it has no slope to read.
+_CONSTANT_ROUNDOFFS = 8
+_U = np.finfo(np.float64).eps / 2
 
 FITTED_ROWS_NOTE = (
     "On the rows the model was fitted on, other terms have absorbed part of this; "
     "read it on held-out rows"
+)
+CONSTANT_OFFSET_NOTE = "Every row carries the same offset, so its slope cannot be read"
+NO_EVENTS_NOTE = (
+    "These rows have no events (every response is 0), so the recalibration's level has no "
+    "finite estimate and the free slope is not read"
+)
+NO_ESTIMATE_NOTE = (
+    "The recalibration has no finite estimate on these rows (it did not settle in "
+    f"{_MAX_NEWTON_STEPS} steps), as when the offset separates zero from nonzero "
+    "responses, so the free slope is not read"
+)
+FISHER_BREAD_NOTE = (
+    "This family and link declare no observed curvature, so the slope's standard error "
+    "reads the expected information"
 )
 
 Relation = Literal["per_unit", "discrete"]
@@ -83,7 +101,9 @@ class OffsetCheck:
     ``slope`` is ``1 + gamma`` from the recalibration
     ``eta = eta_hat + a + gamma * offset``, ``slope_se`` its HC0 sandwich
     standard error, ``z = gamma / slope_se`` and ``level_shift`` is ``a``.
-    They are NaN when every row carries the same offset. ``rows_fitted`` says
+    They are NaN, with a note saying why, when every row carries the same
+    offset or the recalibration has no finite estimate (rows with no events,
+    or responses the offset separates). ``rows_fitted`` says
     the rows are the ones the model was fitted on, which turns on the note
     that the slope is attenuated there.
     """
@@ -298,30 +318,53 @@ class _Slope:
     slope_se: float
     z: float
     level_shift: float
+    #: Why the slope is not read, or how its error was read, when that needs saying.
+    note: str | None = None
 
 
-_NO_SLOPE = _Slope(math.nan, math.nan, math.nan, math.nan)
+def _no_slope(note: str) -> _Slope:
+    return _Slope(math.nan, math.nan, math.nan, math.nan, note)
 
 
 def _centred(offset: NDArray, weights: NDArray) -> tuple[NDArray, float] | None:
-    """The offset less its weighted mean, or None when it does not vary."""
-    total = float(np.sum(weights))
-    centre = float(np.dot(weights, offset) / total) if total > 0.0 else float(np.mean(offset))
-    deviation = offset - centre
-    if not np.any(deviation[weights > 0.0] != 0.0):
+    """The offset less its weighted mean, or None when it does not vary.
+
+    Constancy is read on the offset as given, before centring: rows of positive
+    weight spread over at most ``8 u`` of its size hold one value rounded more
+    than one way, which centring would turn into a column of rounding residue.
+    """
+    kept = offset[weights > 0.0]
+    if kept.size == 0 or np.ptp(kept) <= _CONSTANT_ROUNDOFFS * _U * np.max(np.abs(kept)):
         return None
-    return deviation, centre
+    centre = float(np.dot(weights, offset) / np.sum(weights))
+    return offset - centre, centre
 
 
-def _sandwich(bread: NDArray, scores: NDArray, columns: NDArray, meat_factor: NDArray) -> NDArray:
-    """``B (sum m_i s_i^2 z_i z_i') B`` for the two columns ``z = [1, o]``."""
+def _covariance(
+    information: NDArray, scores: NDArray, columns: NDArray, meat_factor: NDArray
+) -> NDArray | None:
+    """``B (sum m_i s_i^2 z_i z_i') B`` with ``B`` the inverse information; None if singular."""
+    try:
+        bread = np.linalg.inv(information)
+    except np.linalg.LinAlgError:
+        return None
     weighted = meat_factor * scores**2
     meat = (columns * weighted[:, None]).T @ columns
     return bread @ meat @ bread
 
 
-def _finish(params: NDArray, covariance: NDArray, centre: float) -> _Slope:
+def _unsettled(response: NDArray, weights: NDArray) -> _Slope:
+    """No slope from a recalibration that did not settle, saying why when the rows show it."""
+    no_events = not np.any(response[weights > 0.0] != 0.0)
+    return _no_slope(NO_EVENTS_NOTE if no_events else NO_ESTIMATE_NOTE)
+
+
+def _finish(
+    params: NDArray, covariance: NDArray | None, centre: float, note: str | None = None
+) -> _Slope:
     """The slope on the caller's offset: the level moves back by ``gamma * centre``."""
+    if covariance is None:
+        return _no_slope("The recalibration's information is singular on these rows")
     gamma = float(params[1])
     se = float(math.sqrt(max(covariance[1, 1], 0.0)))
     return _Slope(
@@ -329,6 +372,7 @@ def _finish(params: NDArray, covariance: NDArray, centre: float) -> _Slope:
         slope_se=se,
         z=gamma / se if se > 0.0 else math.nan,
         level_shift=float(params[0]) - gamma * centre,
+        note=note,
     )
 
 
@@ -343,17 +387,22 @@ def _glm_recalibration(
 ) -> _Slope:
     """Fisher scoring for ``eta = eta_hat + a + gamma * o`` under the GLM's family and link.
 
-    The bread is the expected information ``sum w (dmu/deta)^2 / V(mu) z z'``,
-    which is what IRLS solves with, and the meat sums each row's squared score
-    ``(y - mu) (dmu/deta) / V(mu)`` times ``meat_factor`` (``w^2`` for prior
-    weights, ``w`` for frequency weights). The dispersion cancels.
+    The bread is the Jacobian of the score solved (the M-estimation sandwich;
+    Stefanski and Boos 2002, *Am. Stat.* 56, 29-38): the observed information
+    ``sum w h z z'`` with each row's observed curvature ``h``
+    (``inference.sandwich._observed_score_and_curvature``), which equals the
+    expected ``(dmu/deta)^2 / V(mu)`` only under a canonical link. The meat
+    sums each row's squared score times ``meat_factor`` (``w^2`` for prior
+    weights, ``w`` for frequency weights). The dispersion cancels. A
+    recalibration that does not settle has no finite estimate and no slope.
     """
     from superglm.distributions import clip_mu
+    from superglm.inference.sandwich import _observed_score_and_curvature
     from superglm.links import stabilize_eta
 
     centred = _centred(offset, weights)
     if centred is None:
-        return _NO_SLOPE
+        return _no_slope(CONSTANT_OFFSET_NOTE)
     deviation, centre = centred
     columns = np.column_stack([np.ones_like(deviation), deviation])
 
@@ -365,33 +414,38 @@ def _glm_recalibration(
 
     params = np.zeros(2)
     eta, mu, deviance = state(params)
+    settled = False
     for _ in range(_MAX_NEWTON_STEPS):
         slope_mu = link.deriv_inverse(eta)
         variance = distribution.variance(mu)
-        residual_score = (y - mu) * slope_mu / variance
         information = (columns * (weights * slope_mu**2 / variance)[:, None]).T @ columns
-        gradient = columns.T @ (weights * residual_score)
-        step = np.linalg.solve(information, gradient)
-        trial = params + step
-        for _ in range(_MAX_HALVINGS):
-            trial_state = state(trial)
+        gradient = columns.T @ (weights * (y - mu) * slope_mu / variance)
+        try:
+            step = np.linalg.solve(information, gradient)
+        except np.linalg.LinAlgError:
+            break
+        for halving in range(_MAX_HALVINGS + 1):
+            trial_state = state(params + step)
             if trial_state[2] <= deviance or not math.isfinite(deviance):
                 break
-            step = step / 2.0
-            trial = params + step
-        params = trial
-        eta, mu, new_deviance = trial_state
-        converged = np.all(np.abs(step) <= 1e-12 * (1.0 + np.abs(params)))
-        deviance = new_deviance
-        if converged:
+            if halving < _MAX_HALVINGS:
+                step = step / 2.0
+        params = params + step
+        eta, mu, deviance = trial_state
+        if np.all(np.abs(step) <= 1e-12 * (1.0 + np.abs(params))):
+            settled = True
             break
-    slope_mu = link.deriv_inverse(eta)
-    variance = distribution.variance(mu)
-    information = (columns * (weights * slope_mu**2 / variance)[:, None]).T @ columns
-    bread = np.linalg.inv(information)
-    residual_score = (y - mu) * slope_mu / variance
-    covariance = _sandwich(bread, residual_score, columns, meat_factor)
-    return _finish(params, covariance, centre)
+    if not settled:
+        return _unsettled(y, weights)
+    observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
+    if observed is None:
+        slope_mu, variance = link.deriv_inverse(eta), distribution.variance(mu)
+        score, curvature = (y - mu) * slope_mu / variance, slope_mu**2 / variance
+    else:
+        score, curvature = observed[0], observed[1]
+    information = (columns * (weights * curvature)[:, None]).T @ columns
+    covariance = _covariance(information, score, columns, meat_factor)
+    return _finish(params, covariance, centre, FISHER_BREAD_NOTE if observed is None else None)
 
 
 def _lss_recalibration(
@@ -407,20 +461,21 @@ def _lss_recalibration(
 ) -> _Slope:
     """Newton for ``eta_k = eta_hat_k + a + gamma * o`` on the family likelihood, others held.
 
-    The family gives each row's weighted log-likelihood score and Hessian in
-    the natural parameter; the chain rule through parameter ``k``'s inverse
-    link ``h`` gives ``d l / d eta = s h'`` and
-    ``d2 l / d eta2 = H h'^2 + s h''``. The bread is the inverse of the
-    negated observed Hessian and the meat each row's squared score times
-    ``meat_factor`` (1 for prior weights, ``1 / w`` for frequency weights,
-    whose rows the family already weights).
+    The family gives each row's weighted log-likelihood score ``s`` and Hessian
+    ``H`` in the natural parameter; through parameter ``k``'s inverse link
+    ``h``, ``d l / d eta = s h'`` and ``d2 l / d eta2 = H h'^2 + s h''``. The
+    bread inverts the negated observed Hessian; the meat sums each row's
+    squared score times ``meat_factor`` (1 for prior weights, ``1 / w`` for
+    frequency weights, whose rows the family already weights). A trial outside
+    the family's support is rejected and the step halved, as the solver's own
+    trials are (``solver._evaluate_state``); an unsettled recalibration has no slope.
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
     from superglm.distributional.solver.packing import packed_pairs
 
     centred = _centred(offset, weights)
     if centred is None:
-        return _NO_SLOPE
+        return _no_slope(CONSTANT_OFFSET_NOTE)
     deviation, centre = centred
     columns = np.column_stack([np.ones_like(deviation), deviation])
     family = fitted.family
@@ -429,11 +484,18 @@ def _lss_recalibration(
     channel = packed_pairs(theta.shape[1]).index((index, index))
     base = np.array(theta, dtype=np.float64, copy=True)
 
-    def evaluate(params: NDArray, order: int):
+    def evaluate(params: NDArray):
+        """The trial's predictor, evaluation and log-likelihood, or None outside the support."""
         moved = eta[:, index] + columns @ params
         trial = base.copy()
-        trial[:, index] = link.inverse(moved)
-        return moved, family.evaluate_natural(response, trial, plan, derivative_order=order)
+        try:
+            with np.errstate(over="ignore", under="ignore"):
+                trial[:, index] = link.inverse(moved)
+            evaluation = family.evaluate_natural(response, trial, plan, derivative_order=2)
+        except (ValueError, FloatingPointError, OverflowError):
+            return None
+        value = float(np.sum(evaluation.optimizing_log_likelihood))
+        return (moved, evaluation, value) if math.isfinite(value) else None
 
     def derivatives(moved: NDArray, evaluation) -> tuple[NDArray, NDArray]:
         score = np.asarray(evaluation.score)[:, index]
@@ -443,28 +505,38 @@ def _lss_recalibration(
         return score * first, hessian * first**2 + score * second
 
     params = np.zeros(2)
-    moved, evaluation = evaluate(params, 2)
-    value = float(np.sum(evaluation.optimizing_log_likelihood))
+    current = evaluate(params)
+    if current is None:
+        return _no_slope(NO_ESTIMATE_NOTE)
+    settled = False
     for _ in range(_MAX_NEWTON_STEPS):
-        gradient_rows, curvature_rows = derivatives(moved, evaluation)
+        gradient_rows, curvature_rows = derivatives(current[0], current[1])
         gradient = columns.T @ gradient_rows
         hessian = (columns * curvature_rows[:, None]).T @ columns
-        step = -np.linalg.solve(hessian, gradient)
-        trial = params + step
-        for _ in range(_MAX_HALVINGS):
-            trial_moved, trial_evaluation = evaluate(trial, 2)
-            trial_value = float(np.sum(trial_evaluation.optimizing_log_likelihood))
-            if trial_value >= value:
-                break
-            step = step / 2.0
-            trial = params + step
-        params, moved, evaluation, value = trial, trial_moved, trial_evaluation, trial_value
-        if np.all(np.abs(step) <= 1e-12 * (1.0 + np.abs(params))):
+        try:
+            step = -np.linalg.solve(hessian, gradient)
+        except np.linalg.LinAlgError:
             break
-    gradient_rows, curvature_rows = derivatives(moved, evaluation)
+        accepted = None
+        for _ in range(_MAX_HALVINGS + 1):
+            trial = evaluate(params + step)
+            if trial is not None:
+                accepted = params + step, trial
+                if trial[2] >= current[2]:
+                    break
+            step = step / 2.0
+        if accepted is None:
+            break
+        taken = accepted[0] - params
+        params, current = accepted
+        if np.all(np.abs(taken) <= 1e-12 * (1.0 + np.abs(params))):
+            settled = True
+            break
+    if not settled:
+        return _unsettled(response, weights)
+    gradient_rows, curvature_rows = derivatives(current[0], current[1])
     hessian = (columns * curvature_rows[:, None]).T @ columns
-    bread = np.linalg.inv(-hessian)
-    covariance = _sandwich(bread, gradient_rows, columns, meat_factor)
+    covariance = _covariance(-hessian, gradient_rows, columns, meat_factor)
     return _finish(params, covariance, centre)
 
 
@@ -504,8 +576,8 @@ def _glm_check(
     alpha: float,
 ) -> OffsetCheck:
     from superglm._utils import contract_weights
-    from superglm.distributions import Poisson, clip_mu, scale_is_known
-    from superglm.model.base import predict_eta_exact
+    from superglm.distributions import Poisson, scale_is_known
+    from superglm.model.base import predict_eta_exact, predict_priced
     from superglm.model.input_validation import validate_prediction_offset
     from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 
@@ -530,8 +602,11 @@ def _glm_check(
     distribution, link = model._distribution, model._link
     semantics = model_weight_semantics(model)
     weights = contract_weights(sample_weight, n, family=distribution, weight_semantics=semantics)
-    eta = np.asarray(predict_eta_exact(model, frame, o), dtype=np.float64)
-    mu = clip_mu(link.inverse(eta), distribution)
+    # predict's means, with its checks: a weighted row with no mean is refused by name, and a
+    # capped one is named; a row of weight zero adds nothing and may have none.
+    mu = predict_priced(model, frame, o, weights, "offset_check")
+    mu = np.where(weights > 0.0, mu, 0.0)
+    eta = np.asarray(predict_eta_exact(model, frame, o, warn=False), dtype=np.float64)
 
     source = None if offset_source is None else _source_relation(o, frame, offset_source, weights)
     codes = _band_codes(o, weights, source, n_bins, edges)
@@ -630,6 +705,7 @@ def _lss_check(
 
     fitted = model._require_fitted()
     require_scalar_response(fitted.family, "offset_check")
+    model._warn_bounds_unread("offset_check", None, None, stacklevel=None, takes_bounds=False)
     index = _offset_parameter(fitted, offsets, parameter)
     name = fitted.fit_state.predictor_templates[index].name
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
@@ -716,8 +792,8 @@ def _payload(
     notes: list[str] = []
     if fitted_rows:
         notes.append(FITTED_ROWS_NOTE)
-    if not math.isfinite(slope.slope):
-        notes.append("Every row carries the same offset, so its slope cannot be read")
+    if slope.note is not None:
+        notes.append(slope.note)
     return OffsetCheck(
         parameter=parameter,
         source=None if source is None else source.name,
