@@ -792,6 +792,9 @@ test("Exceedance reliability's face reads its MCB against its luck on one scale"
   // A rare event's MCB, near 10⁻⁶, is never written 0.00.
   const rare = { ...body, reliability: { ...body.reliability, mcb: 1.2e-6, mcb_luck: 4.1e-6 } };
   assert.equal(checkFace("check_exceedance", meanPayload("check_exceedance", rare), "current").note, "MCB 1.20 against luck 4.10 (× 10⁻⁶)");
+  // Nor is a luck line ten times below its MCB.
+  const apart = { ...body, reliability: { ...body.reliability, mcb: 0.021, mcb_luck: 0.0042 } };
+  assert.equal(checkFace("check_exceedance", meanPayload("check_exceedance", apart), "current").note, "MCB 21.00 against luck 4.20 (× 10⁻³)");
 });
 
 test("Edit against fit's face says which side these rows prefer, never flags, and says when there is no edit", () => {

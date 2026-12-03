@@ -95,14 +95,16 @@ const luckText = ({ mcb, mcb_luck: luck }) => (typeof mcb !== "number" || typeof
 const SUPERSCRIPT = Object.freeze(/** @type {Record<string, string>} */ ({ "-": "⁻", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" }));
 
 /**
- * Two small numbers on one scale, the power of a thousand that puts the larger at 0.01 or above
- * and below 10, so its two decimals never read 0.00: "0.15 against luck 0.12 (× 10⁻³)".
+ * Two small numbers on one scale, a power of a thousand: the one that puts the larger at 1 or
+ * below, lowered while a nonzero figure would read 0.00 and the larger stays under 1000:
+ * "0.15 against luck 0.12 (× 10⁻³)".
  * @param {number} a @param {number} b @returns {string}
  */
 function scaledPair(a, b) {
   const most = Math.max(Math.abs(a), Math.abs(b));
+  const least = Math.min(...[a, b].map(Math.abs).filter((v) => v > 0));
   let power = most > 0 && Number.isFinite(most) ? Math.min(0, 3 * Math.ceil(Math.log10(most) / 3)) : 0;
-  if (most > 0 && most / 10 ** power < 0.01) power -= 3;
+  while (Number.isFinite(least) && least / 10 ** power < 0.01 && most / 10 ** (power - 3) < 1000) power -= 3;
   const unit = power === 0 ? "" : ` (× 10${String(power).split("").map((c) => SUPERSCRIPT[c]).join("")})`;
   return `${(a / 10 ** power).toFixed(2)} against luck ${(b / 10 ** power).toFixed(2)}${unit}`;
 }
