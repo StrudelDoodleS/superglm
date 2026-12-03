@@ -1,4 +1,5 @@
-"""Compiled passes of :func:`superglm.crps_by_threshold`: the cell rule and the CORP split.
+"""Compiled passes of :func:`superglm.crps_by_threshold`: the cell rule, the CORP split and
+the count lattice (:func:`lattice_cdf`, a count law's distribution function at every whole number).
 
 **The cell rule.** Each row's ``F`` is read at the thresholds and taken as linear between
 neighbouring ones, and the row's own step ``1{y <= z}`` is placed exactly, so a cell's
@@ -385,6 +386,121 @@ def count_redrawn_mcbs(
     return out
 
 
+#: The count laws :func:`lattice_cdf` walks, by their mass ratio (:func:`_mass_ratio`).
+POISSON, NEGATIVE_BINOMIAL, BINOMIAL = 0, 1, 2
+#: Half the unit roundoff: a tail sum stops where what it leaves out is below this share of it.
+_HALF_U = 2.0**-54
+#: A tail sum reads at most this many masses past the range, beyond the range's own count.
+_TAIL_TERMS = 64
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _mass_ratio(law, k, first, second, third):
+    """``P(C = k + 1) / P(C = k)``: Poisson of mean ``first``; NB2 of failure chance ``first``
+    and size ``second``; binomial of ``third`` trials at chance ``first``, complement
+    ``second``. Each takes at most three roundings (``k + 1`` and ``n - k`` are exact)."""
+    if law == POISSON:
+        return first / (k + 1.0)
+    if law == NEGATIVE_BINOMIAL:
+        return first * ((k + second) / (k + 1.0))
+    return ((third - k) * first) / ((k + 1.0) * second)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_masses(mass, lo, hi, anchor, start, law, first, second, third):
+    """``P(C = lo + o)`` into ``mass[o]`` for ``o`` up to ``hi - lo``: ``start`` at the anchor,
+    then each ratio outward from it, so the masses fall away from the largest."""
+    at = int(anchor - lo)
+    mass[at] = start
+    for o in range(at, int(hi - lo)):
+        mass[o + 1] = mass[o] * _mass_ratio(law, lo + o, first, second, third)
+    for o in range(at - 1, -1, -1):
+        mass[o] = mass[o + 1] / _mass_ratio(law, lo + o, first, second, third)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_cdf(mass, cdf, last, below, above):
+    """``P(C <= lo + o)`` into ``cdf[o]`` for ``o`` up to ``last``, from whichever tail is the
+    smaller there: the lower sum ``below + mass[0] + ... + mass[o]``, or one less the upper
+    ``above + mass[o + 1] + ... + mass[last]``, each a sum of nonnegative terms."""
+    cdf[last] = above
+    for o in range(last, 0, -1):
+        cdf[o - 1] = cdf[o] + mass[o]
+    lower = below
+    for o in range(last + 1):
+        lower += mass[o]
+        cdf[o] = lower if lower <= cdf[o] else 1.0 - cdf[o]
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_tail(last, hi, terms, law, first, second, third):
+    """``P(C > hi)`` from ``last = P(C = hi)`` as Loader's tail sum ``last (r(hi) + r(hi)
+    r(hi + 1) + ...)``, to where the rest is within ``u / 2`` of the sum, else NaN.
+
+    Past a count ``K`` every ratio is at most ``rho = max(r(K), q)``: a Poisson's and a
+    binomial's ratios fall, and an NB2's ``q (k + size) / (k + 1)`` moves monotonically to its
+    failure chance ``q`` (``q`` is 0 for the other two). With ``rho < 1`` the masses past the
+    last one summed, ``m``, add at most ``m rho / (1 - rho)``. Below the mode ``rho >= 1``,
+    and a tail that falls too slowly takes more than ``terms`` masses: both give NaN, and the
+    caller reads the special function.
+    """
+    limit = first if law == NEGATIVE_BINOMIAL else 0.0
+    term, total, k = last, 0.0, hi
+    for _ in range(terms):
+        term *= _mass_ratio(law, k, first, second, third)
+        total += term
+        k += 1.0
+        rho = max(_mass_ratio(law, k, first, second, third), limit)
+        if rho < 1.0 and term * rho <= _HALF_U * (1.0 - rho) * total:
+            return total
+    return np.nan
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_gather(out, counts, lo, hi, cdf):
+    """Each grid count's ``P(C <= k)``: 0 below 0, 1 past ``hi`` (a binomial's last trial)."""
+    for j in range(len(counts)):
+        k = counts[j]
+        out[j] = 0.0 if k < 0.0 else (1.0 if k > hi else cdf[int(k - lo)])
+
+
+@njit(cache=True, nogil=True)
+def lattice_cdf(counts, lo, hi, anchor, anchor_mass, below, above, law, first, second, third):
+    """``P(C <= k)`` at every row's grid counts ``counts[i]`` (nondecreasing), from one pass
+    over its whole numbers ``lo[i]`` to ``hi[i]``, and whether each row's upper end was found.
+
+    A count law's masses follow ``P(k + 1) = P(k) r(k)``. Started at ``anchor[i]`` (the mode
+    held inside the range) from its mass ``anchor_mass[i]``, read in Loader's form, they fall
+    away on both sides, so none overflows and the largest keeps its digits (Fox and Glynn
+    1988, *Commun. ACM* 31(4)). The distribution function is then a sum of nonnegative
+    terms from either end: ``below[i] = P(C <= lo - 1)`` plus the masses up to ``k`` for the
+    lower tail, and ``P(C > hi)`` plus the masses above ``k`` for the upper one, each read
+    where it is the smaller, as an incomplete gamma ratio is read from the smaller of ``P``
+    and ``Q`` and stepped by ``Q(a + 1, x) = Q(a, x) + x^a e^-x / Gamma(a + 1)`` (Gil, Segura
+    and Temme 2012, *SIAM J. Sci. Comput.* 34(6), eqs. 1.6 and 2.8). ``P(C > hi)`` is
+    ``above[i]``, or where that is NaN Loader's (2000) tail sum of the masses past ``hi``
+    (:func:`_row_tail`); a row whose sum does not settle is left unfound for the caller.
+    """
+    rows, points = counts.shape
+    out = np.empty((rows, points))
+    found = np.ones(rows, dtype=np.bool_)
+    width = int(np.max(hi - lo)) + 1 if rows else 1
+    mass, cdf = np.empty(width), np.empty(width)
+    for i in range(rows):
+        last = int(hi[i] - lo[i])
+        _row_masses(
+            mass, lo[i], hi[i], anchor[i], anchor_mass[i], law, first[i], second[i], third[i]
+        )
+        end = above[i]
+        if np.isnan(end):
+            terms = _TAIL_TERMS + last
+            end = _row_tail(mass[last], hi[i], terms, law, first[i], second[i], third[i])
+        found[i] = not np.isnan(end)
+        _row_cdf(mass, cdf, last, below[i], end)
+        _row_gather(out[i], counts[i], lo[i], hi[i], cdf)
+    return out, found
+
+
 def _warmup_threshold_kernels() -> None:
     """Compile the kernels for the operands ``crps_by_threshold`` passes."""
     forecast = native([0.25, 0.5, 0.5])
@@ -404,6 +520,14 @@ def _warmup_threshold_kernels() -> None:
             order, forecast, mass, cumulative, start, end, hits, ones_minor, whole, carry, 1.0,
             3.0,
         )  # fmt: skip
+    one = native(np.ones(1))
+    for law in (POISSON, NEGATIVE_BINOMIAL, BINOMIAL):
+        for above in (0.5, np.nan):
+            lattice_cdf(
+                native([[0.0, 1.0]]), native([0.0]), native([1.0]), native([0.0]), one,
+                native([0.0]), native([above]), law, native([0.5]), native([0.5]),
+                native([2.0]),
+            )  # fmt: skip
 
 
 #: The kernels that release the GIL: the luck line's redraws run them on the worker pool.
@@ -423,12 +547,22 @@ _POOLED_ROW_KERNELS = (
     _minority_fit,
     unit_redrawn_mcbs,
     count_redrawn_mcbs,
+    _mass_ratio,
+    _row_masses,
+    _row_cdf,
+    _row_gather,
+    _row_tail,
+    lattice_cdf,
 )
 
 __all__ = [
+    "BINOMIAL",
+    "NEGATIVE_BINOMIAL",
+    "POISSON",
     "cell_split",
     "native",
     "count_redrawn_mcbs",
+    "lattice_cdf",
     "observed_fit",
     "row_cell_areas",
     "tie_runs",

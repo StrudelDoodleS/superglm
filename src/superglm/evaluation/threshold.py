@@ -44,7 +44,7 @@ counts once; a frequency weight counts that many identical rows (``weight_readin
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -322,11 +322,6 @@ def _default_grid(laws: list[RowLaw], points: int, scale: float) -> NDArray[np.f
 # --------------------------------------------------------------------------- #
 
 
-def _forecast_block(law: RowLaw, z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray:
-    """``F_i(z_j)`` for ``rows`` by thresholds."""
-    return np.column_stack([law.cdf(level, rows) for level in z])
-
-
 def _row_pass(
     laws: list[RowLaw],
     z: NDArray[np.float64],
@@ -347,15 +342,16 @@ def _row_pass(
 
     def block(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray]:
         events = y[rows][:, None] <= z[None, :]
-        squares, areas = [], []
-        for law in laws:
-            forecast = _forecast_block(law, z, rows)
-            squares.append((forecast - events) ** 2)
-            areas.append(_row_areas(forecast, y[rows], z, lattice)[:, None])
-        extra = np.concatenate([*squares, *areas], axis=1)
+        # Each model's squares, then each one's area: formed in place, one block per pass.
+        extra = np.empty((len(rows), len(laws) * (k + 1)))
+        for i, law in enumerate(laws):
+            forecast = law.cdf_grid(z, rows)
+            square = extra[:, i * k : (i + 1) * k]
+            np.square(np.subtract(forecast, events, out=square), out=square)
+            extra[:, len(laws) * k + i] = _row_areas(forecast, y[rows], z, lattice)
         if len(laws) == 1:
             return np.empty((len(rows), 0)), extra
-        return squares[0] - squares[1], extra
+        return extra[:, :k] - extra[:, k : 2 * k], extra
 
     moments = one_pass_moments(PairedUnits(mass, mass, clusters), block, columns, width=k)
     assert moments.extra is not None
@@ -619,6 +615,16 @@ def _luck(
     }
 
 
+def _columns(law: RowLaw, z: NDArray, rows: NDArray[np.intp]) -> Iterator[NDArray]:
+    """Each threshold's ``F`` over ``rows`` in turn, the grid read a block of thresholds at a
+    time, of at most the row pass's cells."""
+    from superglm.evaluation._moments import _BLOCK_CELLS
+
+    step = max(1, _BLOCK_CELLS // max(len(rows), 1))
+    for start in range(0, len(z), step):
+        yield from law.cdf_grid(z[start : start + step], rows).T
+
+
 def _decompose(
     laws: list[RowLaw], z: NDArray, lattice: bool, redraws: int, seed: int
 ) -> tuple[list[_Split], NDArray]:
@@ -627,10 +633,11 @@ def _decompose(
     every = np.arange(len(first.response))
     inside = _inside_steps(first.response, z) if lattice else None
     splits = [_Split(law, redraws, seed + 7919 * i, inside) for i, law in enumerate(laws)]
+    columns = [_columns(law, z, every) for law in laws]
     for j, level in enumerate(z):
         events = (first.response <= level).astype(np.float64)
-        for law, split in zip(laws, splits, strict=True):
-            split.step(j, z, law.cdf(level, every), events, lattice)
+        for column, split in zip(columns, splits, strict=True):
+            split.step(j, z, next(column), events, lattice)
     return splits, np.asarray(splits[0].unc)
 
 
