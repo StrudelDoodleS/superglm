@@ -62,6 +62,7 @@ from superglm.reml.convergence import (
     newton_step_same_terms,
     newton_step_settled,
     newton_step_stop_bar,
+    objective_change_evidence,
     project_reml_gradient,
     revalidate_stop,
     trial_counts_as_precision_evidence,
@@ -133,8 +134,11 @@ from superglm.types import GroupSlice, PenaltyComponent
 
 # A working update the link's overflow guard stopped reached no coefficient mode
 # at its smoothing parameters, and the REML score is defined only at one. After
-# two such updates in a row whose line searches rejected every trial, the search
-# has nothing left to act on and ends there, not converged (``"overflow_guard"``).
+# two such updates in a row whose line searches rejected every trial, the second
+# of which left the score where the first did, within the rounding of the two
+# values, neither the smoothing parameters nor the coefficients move: the search
+# ends there, not converged (``"overflow_guard"``). A guard-stopped update that
+# moves the score seeds the next one, so it does not end the search.
 _GUARD_STALL_ITERATIONS = 2
 
 
@@ -2384,7 +2388,16 @@ def optimize_discrete_reml_cached_w(
             if not accepted and had_feasible_trial and coefficient_walk_guard_stopped(pirls_result)
             else 0
         )
-        if guard_stalls >= _GUARD_STALL_ITERATIONS:
+        roundoff = (
+            None
+            if current_roundoff is None or previous_roundoff is None
+            else current_roundoff + previous_roundoff
+        )
+        if (
+            guard_stalls >= _GUARD_STALL_ITERATIONS
+            and roundoff is not None
+            and obj_change <= roundoff
+        ):
             termination_reason = "overflow_guard"
             stop_evidence = {
                 "test": "overflow_guard",
@@ -2392,6 +2405,7 @@ def optimize_discrete_reml_cached_w(
                 "consecutive_iterations": guard_stalls,
                 "objective": float(obj),
                 "gradient_norm": float(proj_grad_norm),
+                **objective_change_evidence(float(obj_change), float(roundoff)),
             }
             break
 

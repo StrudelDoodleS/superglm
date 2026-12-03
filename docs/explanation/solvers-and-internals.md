@@ -932,7 +932,8 @@ for poi_iter in 1, 2, ..., max_reml_iter:
 
     # No coefficient mode: the REML score is defined only at one
     if the link's overflow guard stopped this IRLS step and the last,
-       and the line search accepted no trial after either: stop,
+       the line search accepted no trial after either, and this step left
+       the score where the last one did (within rounding): stop,
        not converged (termination_reason "overflow_guard")
 ```
 
