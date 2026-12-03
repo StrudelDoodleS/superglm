@@ -1127,6 +1127,7 @@ def run_newton_endgame(
             else:
                 hessian_trusted = False
                 hessian: NDArray[np.float64] | None = None
+                certified = np.zeros(count, dtype=bool)
                 try:
                     hessian_pass = checked_curvature or derivative_pass(True, workspace)
                 except LamlDerivativeError:
@@ -1139,11 +1140,12 @@ def run_newton_endgame(
                         active_certificate = float(
                             np.max(hessian_pass.hessian_certificate[active_pairs])
                         )
-                        hessian_trusted = (
-                            config.hessian_certificate_fraction
-                            * float(np.min(np.diag(active_block)))
+                        # The active terms whose curvature the certificate signs on its own.
+                        certified = active & (
+                            config.hessian_certificate_fraction * np.diag(hessian)
                             > active_certificate
                         )
+                        hessian_trusted = bool(np.all(certified[active_index]))
                         last_exact_positive_definite = bool(
                             np.min(np.linalg.eigvalsh(active_block)) > 0.0
                         )
@@ -1177,12 +1179,32 @@ def run_newton_endgame(
                             if last_good_hessian is None
                             else _positive_definite_inverse(last_good_hessian)
                         )
-                    step = bfgs_direction(
-                        gradient, inverse_memory, active, max_log_step=config.max_log_step
-                    )
                     memory_reusable = False
                     step_source = "bfgs"
-                    bfgs_count += 1
+                    if hessian is not None and np.any(certified):
+                        # WPS16 4(b) and (e): the exact Hessian steps the terms it certifies
+                        # and the rest take the quasi-Newton step on their own block. Both
+                        # blocks are positive definite, so the step descends.
+                        try:
+                            step, ridge_value = newton_direction(
+                                gradient, hessian, certified, max_log_step=config.max_log_step
+                            )
+                        except np.linalg.LinAlgError:
+                            pass
+                        else:
+                            step += bfgs_direction(
+                                gradient,
+                                inverse_memory,
+                                active & ~certified,
+                                max_log_step=config.max_log_step,
+                            )
+                            ridge = float(ridge_value)
+                            step_source = "newton"
+                    if step_source == "bfgs":
+                        step = bfgs_direction(
+                            gradient, inverse_memory, active, max_log_step=config.max_log_step
+                        )
+                        bfgs_count += 1
             recorded = derivatives if hessian_pass is None else hessian_pass
             update = current.evidence.update
             if update is not None:

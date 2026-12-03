@@ -168,3 +168,52 @@ def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failu
             value <= smoothing.stationarity_bar
             for value in smoothing.terminal_gradient_certificate.values()
         )
+
+
+@pytest.mark.usefixtures("no_endpoint_trial")
+def test_a_hessian_with_an_uncertified_diagonal_steps_the_rest_by_newton(monkeypatch):
+    """WPS16 §3.1 4(b), (e): an exact Hessian whose certificate signs every active diagonal but
+    some steps the signed terms by Newton on their block and the others by the quasi-Newton step
+    on theirs, so the step descends. This fixture's first exact Hessian is concave on one scale
+    term, as ``lss_gamma``'s was on ``VehPower`` (#758); the unfixed search discarded it and
+    stepped every term by BFGS from the identity."""
+    real_derivatives = newton.laml_derivatives
+    real_newton, real_bfgs = newton.newton_direction, newton.bfgs_direction
+    events = []
+
+    def record_derivatives(*args, **kwargs):
+        result = real_derivatives(*args, **kwargs)
+        if kwargs["want_hessian"]:
+            events.append(("hessian", result))
+        return result
+
+    def newton_step(gradient, hessian, active, **kwargs):
+        events.append(("newton", np.array(active, dtype=bool)))
+        return real_newton(gradient, hessian, active, **kwargs)
+
+    def bfgs_step(gradient, inverse, active, **kwargs):
+        events.append(("bfgs", np.array(active, dtype=bool)))
+        return real_bfgs(gradient, inverse, active, **kwargs)
+
+    monkeypatch.setattr(newton, "laml_derivatives", record_derivatives)
+    monkeypatch.setattr(newton, "newton_direction", newton_step)
+    monkeypatch.setattr(newton, "bfgs_direction", bfgs_step)
+    model, frame, y = _case("gaussian")
+    model.fit_reml(frame, y, outer="efs+newton", practical_reml=False)
+    smoothing = model._require_fitted().smoothing
+
+    kinds = [kind for kind, _ in events]
+    first = kinds.index("hessian")
+    hessian = events[first][1]
+    fraction = smoothing.config.hessian_certificate_fraction
+    signed = fraction * np.diag(hessian.hessian) > np.max(hessian.hessian_certificate)
+    assert not signed.all()
+    (_, newton_mask), (_, bfgs_mask) = events[first + 1], events[first + 2]
+    assert kinds[first + 1 : first + 3] == ["newton", "bfgs"]
+    assert newton_mask.any() and bfgs_mask.any() and not np.any(newton_mask & bfgs_mask)
+    assert np.all(signed[newton_mask]) and not np.any(signed[bfgs_mask])
+    step = next(item for item in smoothing.history if item.stage == "newton")
+    assert step.step_source == "newton"
+    descent = sum(step.gradient[name] * value for name, value in step.proposed_log_steps.items())
+    assert descent < 0.0
+    assert smoothing.converged and smoothing.convergence_reason == "stationary"
