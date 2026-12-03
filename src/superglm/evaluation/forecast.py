@@ -754,9 +754,9 @@ def _kept(values: NDArray[np.float64] | None, positions: NDArray[np.intp]) -> An
 
 
 def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
-    """The family's score: Poisson for counts, the Tweedie power, Gamma for amounts whose
-    support starts at zero, and squared error where outcomes can be negative or the family
-    declares no support."""
+    """The family's score: Poisson for counts, the Tweedie power, Gamma for amounts above
+    zero, Tweedie 1.5 for amounts whose support includes zero (the Gamma score is undefined
+    there), and squared error where outcomes can be negative or the family declares no support."""
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.families.tweedie import TweedieLSS
 
@@ -768,7 +768,9 @@ def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
         return BregmanScore(round(min(max(power, 1.01), 1.99), 2))
     support = getattr(family, "response_support", None)
     lower = None if support is None else support.lower
-    return BregmanScore(2.0 if lower is not None and lower >= 0.0 else 0.0)
+    if lower is None or lower < 0.0:
+        return BregmanScore(0.0)
+    return BregmanScore(1.5 if lower == 0.0 and support.lower_inclusive else 2.0)
 
 
 def _direct_sampler(

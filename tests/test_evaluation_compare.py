@@ -861,3 +861,24 @@ def test_every_comparison_route_reads_or_refuses_each_argument(two_exposed_lss) 
                 sg.compare(a, b, X, y, **common, **{name: arguments[name]})
         with pytest.raises(ValueError, match="no diagram was asked for"):
             sg.compare(a, b, X, y, which=which, thresholds=[1.0])
+
+
+@pytest.mark.parametrize("name", ["GeneralizedParetoLSS", "LomaxLSS"])
+def test_a_family_whose_support_includes_zero_is_scored_at_a_zero_outcome(name) -> None:
+    """GPD and Lomax admit y = 0. The Gamma score is undefined there, so their default is
+    Tweedie 1.5, and compare and mean reliability both read a book that holds a zero."""
+    rng = np.random.default_rng(828)
+    n = 1500
+    X = pd.DataFrame({"x": np.zeros(n)})
+    y = stats.lomax.rvs(4.0, scale=100.0, size=n, random_state=rng)
+    y[0] = 0.0
+    family = getattr(sg, name)()
+    model = SuperLSS(family, family.scale(), family.shape())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y)
+
+    assert sg.compare(model, model, X, y).score == "tweedie(1.5)"
+    replicates = rng.permuted(np.tile(y, (19, 1)), axis=1)
+    chart = sg.mean_reliability(model, X, y, replicates=replicates)
+    assert chart.score == "tweedie(1.5)"

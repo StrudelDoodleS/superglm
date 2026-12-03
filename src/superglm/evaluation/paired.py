@@ -154,8 +154,8 @@ def compare(
     which : str or float, optional
         A score for the mean: ``"squared_error"``, ``"poisson"``, ``"gamma"`` or a Tweedie
         power from 1 to 2; by default the one ``a``'s family suggests (Poisson deviance for
-        counts, Gamma for positive amounts, the Tweedie deviance at the model's power,
-        otherwise squared error). ``"log"`` or ``"crps"`` compare two SuperLSS laws row by
+        counts, Gamma for positive amounts, Tweedie 1.5 for amounts that can be zero, the
+        Tweedie deviance at the model's power, otherwise squared error). ``"log"`` or ``"crps"`` compare two SuperLSS laws row by
         row, as :meth:`superglm.SuperLSS.compare` does.
     by : str or array-like, optional
         A column of ``X`` or one label per row: the comparison per segment as well.

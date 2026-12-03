@@ -379,7 +379,8 @@ def mean_reliability(
     score : str or float, optional
         ``"squared_error"``, ``"poisson"``, ``"gamma"`` or a Tweedie power from 1 to 2. The
         default follows the family: Poisson deviance for counts, Gamma deviance for positive
-        amounts, the Tweedie deviance at the model's power, otherwise squared error. The
+        amounts, Tweedie 1.5 for amounts that can be zero, the Tweedie deviance at the
+        model's power, otherwise squared error. The
         staircase is the same under every score; the three numbers are not.
     replicates : array-like of shape (n_redraws, n_rows), optional
         Redrawn outcomes on ``y``'s scale to build the band from instead of the model's law,
