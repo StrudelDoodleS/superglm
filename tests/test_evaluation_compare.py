@@ -432,6 +432,65 @@ def test_pandas_series_of_predictions_are_read_as_predictions(two_glms) -> None:
     assert from_series.overall == from_model.overall
 
 
+def test_zero_weight_rows_leave_the_paired_summary_unchanged() -> None:
+    """Rows of weight zero are not rows: the mean, the HC1 SE, ``n`` and the degrees of freedom
+    equal those of the rows of weight alone, and the weighted HC1 on them (written out, and
+    statsmodels' where it is installed), under prior or frequency masses and with clusters of
+    such rows."""
+    rng = np.random.default_rng(41)
+    d, w = rng.normal(size=60), rng.uniform(0.5, 2.0, 60)
+    junk, zeros = np.array([1e6, -1e6, 3.0]), np.zeros(3)
+    kept = paired_summary(d, PairedUnits(w, np.ones(60)))
+    padded = paired_summary(np.r_[d, junk], PairedUnits(np.r_[w, zeros], np.ones(63)))
+    assert (padded["n"], padded["df"]) == (kept["n"], kept["df"]) == (60, 59)
+    for key in ("mean_diff", "se", "t", "p"):
+        assert padded[key] == pytest.approx(kept[key], rel=1e-12, abs=0)
+    hc1 = np.sqrt(60 / 59 * np.sum(w**2 * (d - np.average(d, weights=w)) ** 2)) / w.sum()
+    assert kept["se"] == pytest.approx(hc1, rel=1e-12)
+    try:
+        import statsmodels.api as sm
+    except ImportError:  # the written-out HC1 above stands in
+        sm = None
+    if sm is not None:
+        reference = sm.WLS(d, np.ones(60), weights=w).fit(cov_type="HC1")
+        assert kept["se"] == pytest.approx(reference.bse[0], rel=1e-9)
+    frequency = paired_summary(np.r_[d, junk], PairedUnits(np.r_[w, zeros], np.r_[w, zeros]))
+    assert frequency["n"] == round(w.sum()) and np.isfinite(frequency["se"])
+    labels = np.r_[np.arange(60) // 3, [100, 101, 102]]
+    clustered = paired_summary(np.r_[d, junk], PairedUnits(np.r_[w, zeros], np.ones(63), labels))
+    alone = paired_summary(d, PairedUnits(w, np.ones(60), labels[:60]))
+    assert clustered["df"] == alone["df"] == 19
+    assert clustered["se"] == pytest.approx(alone["se"], rel=1e-12)
+
+
+def _exchangeable_quantiles(rng, n: int):
+    """Two forecasts of the median, each the true median times its own noise: neither is
+    better at any cut-off in expectation."""
+    median = rng.gamma(2.0, 1.0, n)
+    y = median * rng.exponential(1.0, n) / np.log(2.0)
+    return median * np.exp(rng.normal(0, 0.3, n)), median * np.exp(rng.normal(0, 0.3, n)), y
+
+
+@pytest.mark.slow
+def test_quantile_sup_t_band_covers_zero_for_equal_models() -> None:
+    """The quantile Murphy diagram carries the mean diagram's sup-t band: over 400 books of
+    exchangeable median forecasts it covers zero at every cut-off in at least 93%; the
+    pointwise band at 1.96 SEs in under 60%."""
+    from superglm.evaluation.murphy import murphy_diagram
+
+    rng = np.random.default_rng(20261205)
+    grid = np.geomspace(0.3, 6.0, 40)
+    simultaneous = pointwise = 0
+    for _ in range(400):
+        a, b, y = _exchangeable_quantiles(rng, 2000)
+        murphy = murphy_diagram(a, b, y, level=0.5, thresholds=grid)
+        reach = np.abs(murphy.difference)
+        simultaneous += np.all(reach <= murphy.sup_t * murphy.difference_se)
+        pointwise += np.all(reach <= 1.96 * murphy.difference_se)
+    assert simultaneous / 400 >= 0.93
+    assert pointwise / 400 < 0.60
+
+
 def test_paired_summary_of_one_row_has_no_standard_error() -> None:
     summary = paired_summary(np.array([0.5]), PairedUnits(np.ones(1), np.ones(1)))
     assert summary["n"] == 1 and np.isnan(summary["se"])

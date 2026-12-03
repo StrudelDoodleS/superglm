@@ -285,7 +285,7 @@ def compare_models(
     its sup-t band. ``clusters`` (a column of ``X`` or labels, such as a policy
     key over repeated years) makes every standard error cluster-robust, read on
     ``G - 1`` degrees of freedom, the Murphy diagram's included. ``alpha`` and ``seed``
-    set the mean diagram's sup-t band: one minus its level, and its Gaussian draws.
+    set either diagram's sup-t band: one minus its level, and its Gaussian draws.
     ``exposure`` reads the mean diagram per unit of each row's exposure, as
     :func:`superglm.compare` reads a count model fitted with ``offset=log(e)``.
     """
@@ -436,6 +436,8 @@ def compare_models(
             thresholds=grid,
             aggregation_mass=aggregation_mass,
             clusters=cluster_labels,
+            alpha=float(alpha),
+            seed=int(seed),
         )
 
     cluster_record = None

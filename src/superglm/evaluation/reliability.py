@@ -511,7 +511,7 @@ def _reliability(
         sims, null_mcb = _redraw_statistics(
             pooled, steps, pooled.levels, float(np.sum(weight)), score, lambda: draw(rng), count
         )
-        source = "model_law" if forecast.kind != "mean" else "supplied"
+        source = forecast.sampler_source
     elif forecast.sampler_note is not None:
         notes.append(f"the staircase has no band and MCB no luck line: {forecast.sampler_note}")
     else:

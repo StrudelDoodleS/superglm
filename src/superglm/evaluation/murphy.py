@@ -16,7 +16,7 @@ prediction is above ``theta``".
   deviance of power ``p``. The mean curves are averaged per unit of weight (Wuthrich's eq.
   5.12, exposure-weighted).
 
-The mean diagram's difference carries a pointwise standard error and the sup-t critical value
+Each diagram's difference carries a pointwise standard error and the sup-t critical value
 of Montiel Olea and Plagborg-Moller (2019, *J. Appl. Econometrics* 34(1), Algorithm 1): the
 ``1 - alpha`` quantile of ``max_j |Z_j| / sd_j`` for ``Z ~ N(0, V)``, ``V`` the HC1 or
 cluster covariance of the differences across cut-offs, so the band holds at every cut-off at
@@ -58,9 +58,9 @@ class MurphyPayload:
     each model's mean elementary score at each cut-off in ``thresholds``, ``difference`` is
     ``a - b`` (below zero, ``a`` wins at that cut-off) and ``difference_se`` its pointwise
     standard error. ``sup_t`` is the critical value of the simultaneous band
-    ``difference +/- sup_t * difference_se`` (``None`` for the quantile diagram), ``unit``
-    what the means are per, and ``n_observations`` the rows counted with their frequency
-    weights.
+    ``difference +/- sup_t * difference_se`` (``None`` when no cut-off's difference varies),
+    ``unit`` what the means are per, and ``n_observations`` the rows counted with their
+    frequency weights.
     """
 
     level: float
@@ -151,11 +151,14 @@ def _murphy_diagram(
     thresholds: NDArray,
     aggregation_mass: NDArray[np.float64] | None,
     clusters: NDArray | None = None,
+    alpha: float = 0.05,
+    seed: int = 42,
 ) -> MurphyPayload:
     """Build Murphy curves, treating aggregation mass as literal replication; with
-    ``clusters`` (one label per row) the standard errors are cluster-robust CV1."""
-    alpha = float(level)
-    if not 0.0 < alpha < 1.0:
+    ``clusters`` (one label per row) the standard errors are cluster-robust CV1. ``alpha``
+    and ``seed`` set the sup-t band, as the mean diagram's."""
+    level = float(level)
+    if not 0.0 < level < 1.0:
         raise ValueError("level must be a quantile level strictly inside (0, 1)")
     response = np.asarray(y, dtype=np.float64)
     if response.ndim != 1:
@@ -187,7 +190,12 @@ def _murphy_diagram(
         raise ValueError("thresholds must not contain NaN")
     if clusters is not None:
         return _clustered_quantile_murphy(
-            forecasts, response, grid, alpha, PairedUnits(mass, mass, clusters)
+            forecasts,
+            response,
+            grid,
+            level,
+            PairedUnits(mass, mass, clusters),
+            band=(float(alpha), int(seed)),
         )
 
     curves = [np.empty(len(grid), dtype=np.float64) for _ in range(2)]
@@ -198,7 +206,7 @@ def _murphy_diagram(
         panel = grid[start : start + block]
         below_response = response[None, :] <= panel[:, None]
         scores = [
-            _elementary_quantile_scores(forecast, below_response, panel, alpha)
+            _elementary_quantile_scores(forecast, below_response, panel, level)
             for forecast in forecasts
         ]
         for curve, block_scores in zip(curves, scores, strict=True):
@@ -211,15 +219,43 @@ def _murphy_diagram(
             ((centred * centred) @ mass) / (count * (count - 1))
         )
 
+    covariance = _quantile_difference_covariance(forecasts, response, grid, level, mass, difference)
     return MurphyPayload(
-        level=alpha,
+        level=level,
         thresholds=grid,
         a=curves[0],
         b=curves[1],
         difference=difference,
         difference_se=difference_se,
         n_observations=count,
+        sup_t=sup_t_critical(
+            covariance / (count * (count - 1)), alpha=float(alpha), seed=int(seed)
+        ),
     )
+
+
+def _quantile_difference_covariance(
+    forecasts: list[NDArray[np.float64]],
+    response: NDArray[np.float64],
+    grid: NDArray[np.float64],
+    level: float,
+    mass: NDArray[np.float64],
+    difference: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """``sum m (g - D)(g - D)^T`` of the rows' elementary score differences ``g`` about their
+    mean ``D``, over all cut-offs at once, read in row blocks; its diagonal is the sum each
+    pointwise standard error squares."""
+    covariance = np.zeros((len(grid), len(grid)), dtype=np.float64)
+    block = max(1, _MURPHY_BLOCK_CELLS // len(grid))
+    for start in range(0, len(response), block):
+        rows = slice(start, start + block)
+        below_response = response[rows][None, :] <= grid[:, None]
+        gap = _elementary_quantile_scores(
+            forecasts[0][rows], below_response, grid, level
+        ) - _elementary_quantile_scores(forecasts[1][rows], below_response, grid, level)
+        centred = (gap - difference[:, None]) * np.sqrt(mass[rows])
+        covariance += centred @ centred.T
+    return covariance
 
 
 def _clustered_quantile_murphy(
@@ -228,9 +264,12 @@ def _clustered_quantile_murphy(
     grid: NDArray[np.float64],
     level: float,
     units: PairedUnits,
+    *,
+    band: tuple[float, int],
 ) -> MurphyPayload:
     """The quantile Murphy curves with CV1 standard errors over ``units``' clusters, read in
-    row blocks that never split a cluster, as the mean diagram's are."""
+    row blocks that never split a cluster, as the mean diagram's are; ``band`` is the sup-t
+    band's ``(alpha, seed)``."""
 
     def block(rows: NDArray[np.intp]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         below_response = response[rows][None, :] <= grid[:, None]
@@ -250,6 +289,7 @@ def _clustered_quantile_murphy(
         difference=moments.mean,
         difference_se=np.sqrt(np.clip(np.diag(moments.covariance), 0.0, None)),
         n_observations=moments.n_rows,
+        sup_t=sup_t_critical(moments.covariance, alpha=band[0], seed=band[1]),
     )
 
 
