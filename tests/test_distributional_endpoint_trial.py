@@ -1306,6 +1306,7 @@ def _interior_plateau_search(max_reml_iter):
 
 
 @pytest.mark.filterwarnings("ignore::superglm.ConvergenceWarning")
+@pytest.mark.usefixtures("no_aitken_finish")
 @pytest.mark.parametrize(
     ("search", "limit"),
     [(_gamma_ls_search, 9), (_handed_cap_search, 6), (_interior_plateau_search, 14)],
@@ -1339,3 +1340,10 @@ def test_a_smoothing_limit_only_stops_the_search(search, limit) -> None:
     assert (capped.converged, capped.convergence_reason) == (False, "max_iterations")
     assert len(capped.history) == limit
     assert steps(capped, limit) == steps(full, limit)
+
+
+@pytest.mark.filterwarnings("ignore::superglm.ConvergenceWarning")
+def test_a_smoothing_limit_cuts_an_aitken_finish_short() -> None:
+    """The finish Aitken's estimate starts after step 10 is stationary at 13; a limit of 12 stops
+    it there, not as a stall rolled back to step 10, and changes no step before it."""
+    test_a_smoothing_limit_only_stops_the_search(_interior_plateau_search, 12)
