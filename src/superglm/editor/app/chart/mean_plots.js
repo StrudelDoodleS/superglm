@@ -21,7 +21,7 @@ import { fmt, fmtCount, fmtPercent } from "../format.js";
 import { fitDomain } from "./check_zoom.js";
 import { niceTicks } from "./fan.js";
 import {
-  bandLabel, bar, clipBar, clipPolygon, clipPolyline, emptyParts, finish, frame, hline, linear, logTicks, n, named,
+  bandLabel, bar, clipBar, clipPolygon, clipPolyline, emptyParts, finish, frame, hline, levels, linear, logTicks, m4, n, named,
   plotRect, polyline, span, tickTexts, vline, zoomFrame,
 } from "./scene_kit.js";
 
@@ -104,28 +104,136 @@ const logAxes = (stairs) => stairs.every((steps) => steps.every((s) => s.lo > 0 
  * zoom frame, `count` names a count's steps in events, and `titles` heads the axes.
  * @typedef {{percent:boolean, log:boolean, zoom:boolean, count:boolean, titles:{x:string, y:string}}} StairSpec
  */
+/**
+ * One model's staircase as every view draws it: its steps, each step's start and end on the drawn
+ * axis (`lo`, `end`), the furthest end so far (`reach`, for the search), and each step's readout.
+ * @typedef {{steps:Step[], lo:Float64Array, end:Float64Array, reach:Float64Array, texts:string[]}} Stair
+ */
+/**
+ * What a staircase scene draws that no view changes: the edit's and the fit's staircases, whether
+ * the axes are log, the whole domain, whether a step has no events on log axes, and whether the
+ * edit has a band.
+ * @typedef {{line:Stair, original:Stair|null, log:boolean, base:Domain, zero:boolean, banded:boolean}} Stairs
+ */
+
+// The px of a pixel column the staircase is drawn in: half a CSS px, a device pixel on a screen of
+// two device pixels to the px, so a drawing kept to each column's four extremes (`m4`) lights the
+// pixels the whole staircase does there and on a screen of one.
+export const COLUMN = 0.5;
+// The px a flagged step is drawn across at least, so one narrower than a pixel still shows.
+const FLAG_WIDTH = 1;
 
 /**
- * @param {{reliability: ReliabilityJSON, strip?: WeightStrip|null}} edited
- * @param {{reliability: ReliabilityJSON}|null} original @param {Box} box @param {MeanDraw} draw
- * @param {StairSpec} spec @returns {Scene}
+ * Each answer's staircases, by the edited body and then the fitted one (null when not compared).
+ * Owned here, they live as long as the body: an answer is never changed once received, and new
+ * evidence is a new body, so an entry never goes stale. A view's move reads them and draws only
+ * the steps in view.
+ * @type {WeakMap<object, Map<object|null, Stairs>>}
  */
-function staircaseScene(edited, original, box, { highlight, domain: asked, label: placed }, spec) {
+const STAIRS = new WeakMap();
+
+/**
+ * The staircases of `edited`, and of `original` beside it, built once per pair of answers.
+ * @param {{reliability: ReliabilityJSON, response?: {kind:string}|null}} edited
+ * @param {{reliability: ReliabilityJSON}|null} original @param {StairSpec} spec @returns {Stairs}
+ */
+function stairsOf(edited, original, spec) {
+  const byFit = STAIRS.get(edited) ?? new Map();
+  STAIRS.set(edited, byFit);
+  const known = byFit.get(original);
+  if (known) return known;
   const steps = staircaseSteps(edited.reliability);
   const fitted = original ? staircaseSteps(original.reliability) : [];
   const log = spec.log && logAxes(original ? [steps, fitted] : [steps]);
   const tf = log ? Math.log10 : (/** @type {number} */ v) => v;
   const write = spec.percent ? fmtPercent : fmtCount;
+  /** @param {Step} s @param {'line'|'original'} role @returns {string} */
+  const readout = (s, role) => {
+    const range = `Predicted ${write(s.lo)} to ${write(s.hi)}`;
+    if (s.height === 0 && spec.count) {
+      return named(original !== null, role === "original" ? "fitted" : "edited",
+        `${range} · 0 events · weight ${fmtCount(s.weight)} · expected ${fmt(s.expected)}`);
+    }
+    const band = s.lower === null && s.upper === null ? ""
+      : ` · band ${s.lower === null ? "−∞" : write(s.lower)} to ${s.upper === null ? "∞" : write(s.upper)}${s.flagged ? " · outside" : ""}`;
+    return named(original !== null, role === "original" ? "fitted" : "edited",
+      `${range} · actual ${write(s.height)} · ${fmtCount(s.rows)} rows${role === "line" ? band : ""}`);
+  };
+  /** @param {Step[]} stair @param {'line'|'original'} role @returns {Stair} */
+  const stairOf = (stair, role) => {
+    const lo = Float64Array.from(stair, (s) => tf(s.lo));
+    const end = Float64Array.from(stair, (s) => tf(s.end));
+    const reach = end.slice();
+    for (let i = 1; i < reach.length; i++) reach[i] = Math.max(reach[i - 1], reach[i]);
+    return { steps: stair, lo, end, reach, texts: stair.map((s) => readout(s, role)) };
+  };
   // The axes: every prediction, and each heavy step's height (on a log axis, those above zero).
+  const both = [...steps, ...fitted];
   const total = steps.reduce((sum, s) => sum + Math.max(0, s.weight), 0);
-  const xs = [...steps, ...fitted].flatMap((s) => [tf(s.lo), tf(s.end)]);
-  const heavy = [...steps, ...fitted].filter((s) => s.weight >= HEAVY_SHARE * total && !(log && s.height <= 0));
-  /** @type {Domain} */
-  const base = { x: span(xs), y: span([...xs, ...heavy.map((s) => tf(s.height))]) };
+  const xs = both.flatMap((s) => [tf(s.lo), tf(s.end)]);
+  const heavy = both.filter((s) => s.weight >= HEAVY_SHARE * total && !(log && s.height <= 0));
+  const stairs = {
+    line: stairOf(steps, "line"), original: original ? stairOf(fitted, "original") : null, log,
+    base: { x: span(xs), y: span([...xs, ...heavy.map((s) => tf(s.height))]) },
+    zero: log && both.some((s) => s.height === 0), banded: steps.some((s) => s.lower !== null || s.upper !== null),
+  };
+  byFit.set(original, stairs);
+  return stairs;
+}
+
+/**
+ * Add (x, y) to a polyline of level and upright pieces, leaving out a point that adds nothing: a
+ * repeat of the last, or the last when it lies between its neighbours on one level or one upright.
+ * @param {Array<[number, number]>} points @param {number} x @param {number} y
+ */
+function extend(points, x, y) {
+  const k = points.length;
+  if (k > 0 && points[k - 1][0] === x && points[k - 1][1] === y) return;
+  if (k > 1) {
+    const [[xa, ya], [xb, yb]] = [points[k - 2], points[k - 1]];
+    const between = (/** @type {number} */ p, /** @type {number} */ q, /** @type {number} */ r) => (p - q) * (r - q) <= 0;
+    if ((ya === yb && yb === y && between(xa, xb, x)) || (xa === xb && xb === x && between(ya, yb, y))) {
+      points[k - 1] = [x, y];
+      return;
+    }
+  }
+  points.push([x, y]);
+}
+
+/**
+ * The steps of `stair` from `x0` to `x1` on the drawn axis, as [first, past the last], by binary
+ * searches; the ends are widened by a millionth of the view, and each step is read again in px.
+ * @param {Stair} stair @param {number} x0 @param {number} x1 @returns {[number, number]}
+ */
+function inView(stair, x0, x1) {
+  const room = 1e-6 * (x1 / 2 - x0 / 2);
+  /** @param {Float64Array} values @param {(v: number) => boolean} past */
+  const first = (values, past) => {
+    let [lo, hi] = [0, values.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (past(values[mid])) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
+  return [first(stair.reach, (v) => v >= x0 - room), first(stair.lo, (v) => v > x1 + room)];
+}
+
+/**
+ * @param {{reliability: ReliabilityJSON, strip?: WeightStrip|null, response?: {kind:string}|null}} edited
+ * @param {{reliability: ReliabilityJSON}|null} original @param {Box} box @param {MeanDraw} draw
+ * @param {StairSpec} spec @returns {Scene}
+ */
+function staircaseScene(edited, original, box, { highlight, domain: asked, label: placed }, spec) {
+  const stairs = stairsOf(edited, original, spec);
+  const { log, base } = stairs;
+  const tf = log ? Math.log10 : (/** @type {number} */ v) => v;
+  const write = spec.percent ? fmtPercent : fmtCount;
   const domain = fitDomain(asked, base);
   const thumb = Boolean(box.thumb);
   const rect = plotRect(box);
-  const zeroH = log && [...steps, ...fitted].some((s) => s.height === 0) ? ZERO_STRIP[thumb ? "thumb" : "view"] : 0;
+  const zeroH = stairs.zero ? ZERO_STRIP[thumb ? "thumb" : "view"] : 0;
   const stripH = !thumb && edited.strip && edited.strip.weight.length > 0 ? STRIP : 0;
   const gap = STRIP_GAP[thumb ? "thumb" : "view"];
   const plot = { ...rect, bottom: rect.bottom - (stripH ? stripH + gap : 0) - (zeroH ? zeroH + gap : 0) };
@@ -141,39 +249,76 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
   const parts = emptyParts();
   /** @type {Mark[]} */
   const marks = [];
-  // The band: a step-shaped polygon over the edit's steps, cut to the plot.
+  // The plot's pixel columns: a run of more points than these is kept to their extremes (`m4`).
+  const columns = (plot.right - plot.left) / COLUMN;
+  /** @param {Array<[number, number]>} points */
+  const thin = (points) => (points.length > columns ? m4(points, COLUMN) : points);
+  // The band: a step-shaped polygon over the edit's steps in view, each edge kept to its columns'
+  // extremes. Its edges are level between upright joins, one above the other, so holding each
+  // vertex to the plot cuts it as clipping the polygon to the plot would.
   /** @type {Array<[number, number]>} */
-  const upper = [];
+  let upper = [];
   /** @type {Array<[number, number]>} */
-  const lower = [];
-  const banded = steps.some((s) => s.lower !== null || s.upper !== null);
-  if (banded) {
-    for (const s of steps) {
-      const [a, b] = [sx(tf(s.lo)), sx(tf(s.end))];
-      upper.push([a, edgeY(s.upper, plot.top)], [b, edgeY(s.upper, plot.top)]);
-      lower.push([a, edgeY(s.lower, plot.bottom)], [b, edgeY(s.lower, plot.bottom)]);
+  let lower = [];
+  if (stairs.banded) {
+    const { steps, lo, end } = stairs.line;
+    const [from, to] = inView(stairs.line, x0, x1);
+    const held = (/** @type {number} */ y) => Math.max(plot.top, Math.min(plot.bottom, y));
+    for (let i = from; i < to; i++) {
+      const [a, b] = [sx(lo[i]), sx(end[i])];
+      if (b < plot.left || a > plot.right) continue;
+      const [l, r] = [Math.max(a, plot.left), Math.min(b, plot.right)];
+      const [yu, yl] = [held(edgeY(steps[i].upper, plot.top)), held(edgeY(steps[i].lower, plot.bottom))];
+      extend(upper, l, yu);
+      extend(upper, r, yu);
+      extend(lower, l, yl);
+      extend(lower, r, yl);
     }
-    const band = clipPolygon([...upper, ...[...lower].reverse()], plot);
-    if (band.length > 0) parts.band.push(`${polyline(band)} Z`);
+    [upper, lower] = [thin(upper), thin(lower)];
+    if (upper.length > 1) parts.band.push(`${levels([...upper, ...[...lower].reverse()])} Z`);
   }
   const diagonal = clipPolyline([[sx(x0), sy(x0)], [sx(x1), sy(x1)]], plot);
   if (diagonal) parts.reference.push(diagonal);
   const side = EDGE_MARK[thumb ? "thumb" : "view"];
   /**
-   * One model's staircase: its joined steps in `role`, the flagged ones over them in `outside`,
-   * the steps of no events in the zero strip, and each step's mark.
-   * @param {Step[]} stair @param {'line'|'original'} role
+   * One model's staircase in view: its joined steps in `role`, kept to each column's extremes; the
+   * flagged ones over them in `outside`, each at least `FLAG_WIDTH` across; the steps of no events
+   * in the zero strip; and each step's mark.
+   * @param {Stair} stair @param {'line'|'original'} role
    */
   const draw = (stair, role) => {
     /** @type {Array<[number, number]>} */
     let run = [];
     const flush = () => {
-      const d = run.length > 1 ? clipPolyline(run, plot) : "";
+      const d = run.length > 1 ? levels(thin(run), plot) : "";
       if (d) parts[role].push(d);
       run = [];
     };
-    for (const s of stair) {
-      const [a, b] = [sx(tf(s.lo)), sx(tf(s.end))];
+    // The open piece of the zero strip, the flagged piece, and the edge mark last drawn: a step
+    // that continues one at its height extends it, and an edge mark in the same column is not
+    // drawn twice.
+    /** @type {{role: 'line'|'original'|'outside', from: number, to: number}|null} */
+    let zero = null;
+    /** @type {{from: number, to: number, y: number}|null} */
+    let flag = null;
+    /** @type {{role: string, edge: number, x: number}|null} */
+    let mark = null;
+    const endZero = () => {
+      if (zero) parts[zero.role].push(hline(zero.from, zero.to, zeroY));
+      zero = null;
+    };
+    const endFlag = () => {
+      if (!flag) return;
+      const half = Math.max(flag.to - flag.from, FLAG_WIDTH) / 2;
+      const mid = (flag.from + flag.to) / 2;
+      const piece = clipPolyline([[mid - half, flag.y], [mid + half, flag.y]], plot);
+      if (piece) parts.outside.push(piece);
+      flag = null;
+    };
+    const [from, to] = inView(stair, x0, x1);
+    for (let i = from; i < to; i++) {
+      const s = stair.steps[i];
+      const [a, b] = [sx(stair.lo[i]), sx(stair.end[i])];
       if (b < plot.left - 1e-6 || a > plot.right + 1e-6) {
         flush();
         continue;
@@ -183,42 +328,41 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
       if (log && s.height === 0) {
         flush();
         const [l, rr] = [Math.max(a, plot.left), Math.min(b, plot.right)];
-        parts[shown].push(hline(l, rr, zeroY));
-        marks.push({ x: mid, y: zeroY, text: readout(s, role) });
+        if (zero && zero.role === shown && l <= zero.to) zero.to = Math.max(zero.to, rr);
+        else {
+          endZero();
+          zero = { role: shown, from: l, to: rr };
+        }
+        marks.push({ x: mid, y: zeroY, text: stair.texts[i] });
         continue;
       }
       const y = sy(tf(s.height));
-      if (run.length > 0) run.push([a, run[run.length - 1][1]]);
-      run.push([a, y], [b, y]);
+      if (run.length > 0) extend(run, a, run[run.length - 1][1]);
+      extend(run, a, y);
+      extend(run, b, y);
       if (shown === "outside") {
-        const piece = clipPolyline([[a, y], [b, y]], plot);
-        if (piece) parts.outside.push(piece);
+        if (flag && flag.y === y && a <= flag.to) flag.to = Math.max(flag.to, b);
+        else {
+          endFlag();
+          flag = { from: a, to: b, y };
+        }
       }
       // A light step beyond the axes is drawn at the plot's edge, a triangle pointing out of it,
       // and still read out.
       const edge = y < plot.top ? plot.top : y > plot.bottom ? plot.bottom : null;
-      if (edge !== null) {
+      if (edge !== null && !(mark && mark.role === shown && mark.edge === edge && mid - mark.x < COLUMN)) {
         const base = edge === plot.top ? edge + side : edge - side;
         parts[shown].push(`M ${n(mid - side)} ${n(base)} L ${n(mid + side)} ${n(base)} L ${n(mid)} ${n(edge)} Z`);
+        mark = { role: shown, edge, x: mid };
       }
-      marks.push({ x: mid, y: edge ?? y, text: readout(s, role) });
+      marks.push({ x: mid, y: edge ?? y, text: stair.texts[i] });
     }
     flush();
+    endZero();
+    endFlag();
   };
-  /** @param {Step} s @param {'line'|'original'} role @returns {string} */
-  const readout = (s, role) => {
-    const range = `Predicted ${write(s.lo)} to ${write(s.hi)}`;
-    if (s.height === 0 && spec.count) {
-      return named(original !== null, role === "original" ? "fitted" : "edited",
-        `${range} · 0 events · weight ${fmtCount(s.weight)} · expected ${fmt(s.expected)}`);
-    }
-    const band = s.lower === null && s.upper === null ? ""
-      : ` · band ${s.lower === null ? "−∞" : write(s.lower)} to ${s.upper === null ? "∞" : write(s.upper)}${s.flagged ? " · outside" : ""}`;
-    return named(original !== null, role === "original" ? "fitted" : "edited",
-      `${range} · actual ${write(s.height)} · ${fmtCount(s.rows)} rows${role === "line" ? band : ""}`);
-  };
-  draw(steps, "line");
-  if (original) draw(fitted, "original");
+  draw(stairs.line, "line");
+  if (stairs.original) draw(stairs.original, "original");
   if (zeroH) {
     // The broken axis: two short slashes between the plot's foot and the zero strip.
     const yb = plot.bottom + gap / 2;
@@ -250,7 +394,7 @@ function staircaseScene(edited, original, box, { highlight, domain: asked, label
     // The x ticks and title go under the weight strip, which the grid does not cross.
     for (const tick of labels.slice(before)) if (tick.anchor === "middle") tick.y += rect.bottom - framed.bottom;
   }
-  const label = thumb || !placed || !banded ? null : bandLabel(plot, upper, lower, marks);
+  const label = thumb || !placed || !stairs.banded ? null : bandLabel(plot, upper, lower, marks);
   return finish(box, parts, labels, marks, spec.zoom ? zoomFrame(framed, base, domain, [plot.bottom, plot.top]) : null, label);
 }
 

@@ -106,6 +106,33 @@ export const vline = (x, from, to) => `M ${n(x)} ${n(from)} V ${n(to)}`;
 export const polyline = (points) => points.map(([x, y], i) => `${i ? "L" : "M"} ${n(x)} ${n(y)}`).join(" ");
 
 /**
+ * A polyline cut down to the points a drawing of it at `column` px per pixel column needs: of each
+ * run of points in one column, its first, last, highest and lowest, in their order (M4; Jugel,
+ * Jerzak, Hackenbroich and Markl, "M4: a visualization-oriented time series data aggregation",
+ * Proc. VLDB Endow. 7(10), 2014, Theorem 1). Columns are read from x as `n` writes it, so a point
+ * falls in the column it is drawn in.
+ * @param {Array<[number, number]>} points @param {number} column @returns {Array<[number, number]>}
+ */
+export function m4(points, column) {
+  if (points.length <= 4) return points;
+  /** @type {Array<[number, number]>} */
+  const out = [];
+  const key = (/** @type {number} */ x) => Math.floor(Math.round(x * 100) / 100 / column);
+  for (let start = 0, end = 0; start < points.length; start = end) {
+    const k = key(points[start][0]);
+    let [lo, hi] = [start, start];
+    for (end = start + 1; end < points.length && key(points[end][0]) === k; end++) {
+      if (points[end][1] < points[lo][1]) lo = end;
+      if (points[end][1] > points[hi][1]) hi = end;
+    }
+    const last = end - 1;
+    const [mid1, mid2] = lo < hi ? [lo, hi] : [hi, lo];
+    for (const i of [start, mid1, mid2, last]) if (out[out.length - 1] !== points[i]) out.push(points[i]);
+  }
+  return out;
+}
+
+/**
  * The linear map sending `d0` to `r0` and `d1` to `r1`. Differences are taken at half scale, so a
  * finite domain wider than the largest float still maps each finite value to a finite px.
  * @param {number} d0 @param {number} d1 @param {number} r0 @param {number} r1
@@ -327,6 +354,33 @@ export function clipPolyline(points, rect) {
     if (!end || end[0] !== from[0] || end[1] !== from[1]) out.push(`M ${n(from[0])} ${n(from[1])}`);
     out.push(`L ${n(to[0])} ${n(to[1])}`);
     end = to;
+  }
+  return out.join(" ");
+}
+
+/**
+ * A polyline as a path, with each level piece written as `H` and each upright one as `V`; with
+ * `rect`, only its parts inside it, and empty when none is.
+ * @param {Array<[number, number]>} points @param {Rect|null} [rect] @returns {string}
+ */
+export function levels(points, rect = null) {
+  /** @type {string[]} */
+  const out = [];
+  // Each point as written, once: a piece that is not cut starts and ends at points.
+  const xs = points.map((p) => n(p[0]));
+  const ys = points.map((p) => n(p[1]));
+  /** @param {[number, number]} p @param {number} i the point `p` may be */
+  const written = (p, i) => (p[0] === points[i][0] && p[1] === points[i][1] ? [xs[i], ys[i]] : [n(p[0]), n(p[1])]);
+  // The pen's place as written; a piece that starts elsewhere moves the pen first.
+  let [px, py] = ["", ""];
+  for (let i = 1; i < points.length; i++) {
+    const piece = rect ? clipSegment(points[i - 1], points[i], rect) : null;
+    if (rect && !piece) continue;
+    const [fx, fy] = piece ? written(piece[0], i - 1) : [xs[i - 1], ys[i - 1]];
+    const [tx, ty] = piece ? written(piece[1], i) : [xs[i], ys[i]];
+    if (fx !== px || fy !== py) out.push(`M ${fx} ${fy}`);
+    out.push(fy === ty ? `H ${tx}` : fx === tx ? `V ${ty}` : `L ${tx} ${ty}`);
+    [px, py] = [tx, ty];
   }
   return out.join(" ");
 }

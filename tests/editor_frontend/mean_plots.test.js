@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { checkScene, nearestMark } from "../../src/superglm/editor/app/chart/check_plots.js";
-import { PREFERS, staircaseSteps } from "../../src/superglm/editor/app/chart/mean_plots.js";
+import { COLUMN, PREFERS, staircaseSteps } from "../../src/superglm/editor/app/chart/mean_plots.js";
+import { clipPolygon, clipPolyline, linear, polyline } from "../../src/superglm/editor/app/chart/scene_kit.js";
 import { graphPayload } from "./graph_payloads.js";
 import { compareBody, exceedanceBody, meanBody } from "./mean_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
@@ -43,13 +44,24 @@ function stairBody(steps, { count = false, expected = null } = {}) {
 /** Every number written in a path. */
 const numbers = (d) => (d.match(/-?\d+(?:\.\d+)?(?:e[-+]?\d+)?|NaN|Infinity/g) ?? []).map(Number);
 
-/** The closed polygons of a band path, as px points (absolute M and L only). */
-function polygons(d) {
-  return d.split("M").filter((part) => part.trim()).map((part) => {
-    const values = numbers(part.replace(/[LZ]/g, " "));
-    return Array.from({ length: values.length / 2 }, (_, i) => [values[2 * i], values[2 * i + 1]]);
-  });
+/** A path's subpaths, as px points (absolute M, L, H, V and Z). */
+function subpaths(d) {
+  const tokens = d.trim().split(/\s+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < tokens.length;) {
+    const command = tokens[i++];
+    const pen = out.at(-1)?.at(-1);
+    if (command === "M") out.push([[Number(tokens[i++]), Number(tokens[i++])]]);
+    else if (command === "L") out.at(-1).push([Number(tokens[i++]), Number(tokens[i++])]);
+    else if (command === "H") out.at(-1).push([Number(tokens[i++]), pen[1]]);
+    else if (command === "V") out.at(-1).push([pen[0], Number(tokens[i++])]);
+    else if (command === "Z") out.at(-1).push(out.at(-1)[0]);
+  }
+  return out;
 }
+
+/** The closed polygons of a band path, as px points. */
+const polygons = (d) => subpaths(d);
 
 /** Whether (x, y) lies inside any of `shapes` (even-odd ray cast). */
 function inside(shapes, x, y) {
@@ -223,4 +235,109 @@ test("every label and readout of the mean scenes is in neutral words", () => {
     assert.deepEqual(neutralCopy(text), []);
   }
   assert.deepEqual(neutralCopy(JSON.stringify([meanBody("counts"), exceedanceBody(), compareBody("split")])), []);
+});
+
+/**
+ * A staircase at the view's cap, 2,000 steps of jittered heights from 1,000 to 9,000, each with
+ * a band of a fifth either side; every 97th step leaves its band, alone.
+ */
+function capBody() {
+  let state = 4242;
+  const u = () => (state = (state * 16807) % 2147483647) / 2147483647;
+  const steps = Array.from({ length: 2000 }, (_, i) => {
+    const [lo, hi] = [1000 * 9 ** (i / 2000), 1000 * 9 ** ((i + 1) / 2000)];
+    const mid = Math.sqrt(lo * hi);
+    const height = Math.min(8800, Math.max(1050, mid * (i % 97 === 50 ? 1.5 : 1 + 0.3 * (u() - 0.5))));
+    return [lo, hi, height, 100, mid * 0.8, mid * 1.2];
+  });
+  return stairBody(steps);
+}
+
+/**
+ * The pixel cells, `COLUMN` px square, that a path's lines pass through: each segment of its M, L,
+ * H, V and Z commands sampled at a fortieth of a cell.
+ */
+function lit(d) {
+  const cells = new Set();
+  const segment = (a, b) => {
+    const count = Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) / (COLUMN / 40)) + 1;
+    for (let k = 0; k <= count; k++) {
+      const t = k / count;
+      cells.add(`${Math.floor((a[0] + t * (b[0] - a[0])) / COLUMN)},${Math.floor((a[1] + t * (b[1] - a[1])) / COLUMN)}`);
+    }
+  };
+  for (const points of subpaths(d)) points.forEach((p, i) => segment(points[Math.max(0, i - 1)], p));
+  return cells;
+}
+
+/**
+ * The whole staircase and band the scene's frame places, every step drawn, as the scene drew them
+ * before it kept each column's extremes: the oracle the drawing is read against.
+ */
+function wholeDrawing(scene, steps) {
+  const { domain, plots: [{ rect, y }] } = scene.zoom;
+  const plot = { left: rect.left, right: rect.right, top: y[1], bottom: y[0] };
+  const sx = linear(domain.x[0], domain.x[1], plot.left, plot.right);
+  const sy = linear(domain.y[0], domain.y[1], plot.bottom, plot.top);
+  const edge = (v) => Math.max(plot.top - 2, Math.min(plot.bottom + 2, sy(Math.log10(v))));
+  const [line, upper, lower] = [[], [], []];
+  for (const s of steps) {
+    const [a, b, h] = [sx(Math.log10(s.lo)), sx(Math.log10(s.end)), sy(Math.log10(s.height))];
+    if (line.length > 0) line.push([a, line[line.length - 1][1]]);
+    line.push([a, h], [b, h]);
+    upper.push([a, edge(s.upper)], [b, edge(s.upper)]);
+    lower.push([a, edge(s.lower)], [b, edge(s.lower)]);
+  }
+  return { plot, sx, sy, line: clipPolyline(line, plot), band: `${polyline(clipPolygon([...upper, ...lower.reverse()], plot))} Z` };
+}
+
+test("a staircase of 2,000 steps kept to each column's extremes lights the pixels the whole one does", () => {
+  const body = capBody();
+  const steps = staircaseSteps(body.reliability);
+  const whole = checkScene("check_mean", payload("check_mean", body), BOX, ON);
+  const [x0, x1] = whole.zoom.base.x;
+  // Whole, at a fifth of the axis, and at a twentieth (where each step is wider than a pixel).
+  for (const [from, to] of [[x0, x1], [x0 + 0.3 * (x1 - x0), x0 + 0.5 * (x1 - x0)], [x0 + 0.6 * (x1 - x0), x0 + 0.65 * (x1 - x0)]]) {
+    const domain = { x: [from, to], y: whole.zoom.base.y };
+    const scene = checkScene("check_mean", payload("check_mean", body), BOX, { ...OFF, domain });
+    const oracle = wholeDrawing(scene, steps);
+    for (const [role, d] of [["line", oracle.line], ["band", oracle.band]]) {
+      const [drawn, expected] = [lit(layer(scene, role)), lit(d)];
+      const missing = [...expected].filter((cell) => !drawn.has(cell));
+      const extra = [...drawn].filter((cell) => !expected.has(cell));
+      assert.deepEqual([missing.length, extra.length], [0, 0], `${role} at ${from}..${to}: missing ${missing.slice(0, 4)}, extra ${extra.slice(0, 4)}`);
+    }
+  }
+});
+
+test("a staircase with more steps than columns is drawn in at most four points a column", () => {
+  const body = capBody();
+  for (const box of [{ width: 360, height: 300 }, THUMB]) {
+    const scene = checkScene("check_mean", payload("check_mean", body), box, OFF);
+    const plot = scene.zoom ? scene.zoom.plots[0].rect : { left: 2, right: box.width - 2 };
+    const columns = Math.ceil((plot.right - plot.left) / COLUMN) + 1;
+    for (const role of ["line", "band"]) {
+      const points = subpaths(layer(scene, role)).flat().length;
+      // The band is two edges, each kept to four points a column.
+      assert.ok(points <= (role === "band" ? 8 : 4) * columns, `${role}: ${points} points in ${columns} columns`);
+    }
+    assert.equal(scene.marks.length, 2000);
+  }
+});
+
+test("a flagged step narrower than a pixel still shows, at least a px across, at its height", () => {
+  const body = capBody();
+  const steps = staircaseSteps(body.reliability);
+  const scene = checkScene("check_mean", payload("check_mean", { ...body }), { width: 360, height: 300 }, ON);
+  const { sx, sy } = wholeDrawing(scene, steps);
+  const pieces = subpaths(layer(scene, "outside")).map((points) => points.flat());
+  const flagged = steps.filter((s) => s.flagged);
+  assert.ok(flagged.length >= 15, `${flagged.length} flagged`);
+  for (const s of flagged) {
+    const [a, b, y] = [sx(Math.log10(s.lo)), sx(Math.log10(s.end)), sy(Math.log10(s.height))];
+    assert.ok(b - a < 1, `step ${s.lo} is ${b - a} px`);
+    const piece = pieces.find(([px0, py0, px1]) => Math.abs(py0 - y) < 0.01 && px0 <= (a + b) / 2 && px1 >= (a + b) / 2);
+    assert.ok(piece, `flagged step at ${s.lo} has no outside piece`);
+    assert.ok(piece[2] - piece[0] >= 1 - 0.02, `flagged step at ${s.lo} drawn ${piece[2] - piece[0]} px across`);
+  }
 });
