@@ -312,8 +312,12 @@ def compute_dataset_metrics(model, dataset: EvaluationDataset, *, keep_scores: b
         if not keep_scores:
             return metrics
         return metrics, None if dataset.name == _FIT_ROWS else scores
-    if keep_scores:
-        return compute_dataset_metrics(model, dataset), None
+    metrics = _glm_dataset_metrics(model, dataset)
+    return (metrics, None) if keep_scores else metrics
+
+
+def _glm_dataset_metrics(model, dataset: EvaluationDataset) -> dict[str, Any]:
+    """``compute_dataset_metrics`` for a SuperGLM, which keeps no per-row scores."""
     validated_weights = _validate_evaluation_weights(
         dataset.sample_weight,
         dataset.n_obs,
