@@ -208,9 +208,11 @@ def test_a_fit_with_spread_keeps_its_residuals_bit_for_bit(family):
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
 def test_a_positive_subnormal_dispersion_is_the_laws_own(semantics):
-    """Only a dispersion of exactly 0 is floored. At ``phi = 1e-310`` a Tweedie row of weight
+    """Pins master's likelihood at a positive subnormal dispersion, which the zero-dispersion
+    floor must not touch: only exactly 0 is floored. At ``phi = 1e-310`` a Tweedie row of weight
     ``1e-310`` has dispersion ``phi / w = 1``; its log-likelihood is the evaluator's own at that
     ``phi`` under either weight contract (the prior one is -1.02861522 at ``y = mu = 1``,
     ``p = 1.5``: the reviewers' case on #830).
