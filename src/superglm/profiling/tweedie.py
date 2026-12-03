@@ -57,6 +57,9 @@ from superglm.solvers.mode_score import linear_predictor
 # Candidate REML fits only rank powers; the published refit at p_hat runs at the
 # tight publication default.
 _SEARCH_REML_TOL = 1e-6
+# Their outer-iteration budget, and the search's own refits': a ranking fit's
+# cost, kept apart from the publication default ``fit_reml`` resolves.
+_SEARCH_MAX_REML_ITER = 20
 # A recorded value's error per unit of its fit's certificate (_Candidate.error).
 # A REML fit certifies its objective V, not the likelihood: the NLL errs first
 # order by |J' H_V^-1| times the certificate, J = d(n nll)/d log lambda, a ratio
@@ -275,6 +278,7 @@ class _PowerProfile:
             offset=self.offset,
             reml_tol=reml_tol,
             pirls_tol=pirls_tol,
+            max_reml_iter=_SEARCH_MAX_REML_ITER,
         )
         if "constraint_kkt_incomplete" in (
             clone.result.termination_reason,

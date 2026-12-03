@@ -253,6 +253,11 @@ _REML_REASON_TEXT = {
         "family's mean space at the smoothing parameters the search tried (up to the upper "
         "bound), and the REML score is not defined there"
     ),
+    "overflow_guard": (
+        "the link's overflow guard stopped the coefficient fit before it reached a mode in "
+        "20 consecutive iterations, or in 2 where no smoothing step improved the REML score "
+        "and the coefficient fit no longer moved it"
+    ),
 }
 
 # Termination reasons of a smoothing search that met its convergence test. A
@@ -461,6 +466,11 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             + (", or with a larger max_pirls_iter" if refit_reason == "max_iter" else "")
             + ", or with a smaller basis (k) for the shape-constrained terms and the terms "
             "they interact with."
+        )
+    elif reason == "overflow_guard":
+        message += (
+            " A larger max_reml_iter does not help while the guard holds the fit; the "
+            "separation warning names the rows it holds and what to change."
         )
     elif refit_reason == "max_iter":
         message += " Refit with a larger max_pirls_iter to let the final fit finish."

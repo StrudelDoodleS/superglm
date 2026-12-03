@@ -836,9 +836,11 @@ class SuperLSS:
             Smoothing-parameter estimation family. Only ``"efs"`` is supported.
         max_reml_iter : int, default=100
             Maximum outer smoothing iterations (Fellner--Schall and Newton
-            combined). If a default Newton finish stalls on an active exact
-            face or unresolved upper bound, its rolled-back steps are not
-            counted, so up to 16 additional iterations may run.
+            combined). The limit only stops the search: no step before it
+            depends on it, and a search it stops before a stopping test
+            passes ends there unconverged. If a default Newton finish stalls
+            on an active exact face or unresolved upper bound, its rolled-back
+            steps are not counted, so up to 16 additional iterations may run.
         reml_tol : float, default=1e-6
             Stopping tolerance for the smoothing optimiser. Tightening it also
             tightens the flat-term stationarity bar (``1e-4`` nats per

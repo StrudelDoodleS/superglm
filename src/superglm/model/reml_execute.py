@@ -25,9 +25,11 @@ from superglm.solvers.mode_score import linear_predictor
 # design.
 NEWTON_REML_TOL_DEFAULT = 1e-9
 
-# A Newton engine converges quadratically near the optimum (8 outer
-# iterations on the 678k-row freMTPL2 frequency fit).
-NEWTON_MAX_REML_ITER_DEFAULT = 20
+# A runaway guard, not a tuning constant: the cap only stops the search, and
+# the path below it is the same at any cap. A Newton engine converges
+# quadratically near the optimum (8 outer iterations on the 678k-row freMTPL2
+# frequency fit); wide or weakly identified models take 21 to 42.
+NEWTON_MAX_REML_ITER_DEFAULT = 50
 
 
 def resolve_reml_tol(reml_tol: float | None) -> float:
@@ -232,8 +234,13 @@ def optimize_reml_best(
     debug_recorder=None,
     warm_lambdas: dict[str, float] | None = None,
     level_hold=None,
+    cold_start: bool = False,
 ):
-    """Run the REML optimizer and return its best result object."""
+    """Run the REML optimizer and return its best result object.
+
+    ``cold_start`` skips the pre-solve: a screening candidate's short search
+    is ranked, never published, and pays for its own iterations only.
+    """
     reml_tol = resolve_reml_tol(reml_tol)
     if profile is not None:
         profile["reml_tol_resolved"] = float(reml_tol)
@@ -264,6 +271,7 @@ def optimize_reml_best(
         trace_run=trace_run,
         warm_lambdas=None if fixed else warm_lambdas or None,
         **({"level_hold": level_hold} if level_hold is not None else {}),
+        cold_start=cold_start,
     )
     _record_reml_trace(best, debug_recorder)
     return best

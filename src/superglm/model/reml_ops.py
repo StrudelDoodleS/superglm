@@ -29,6 +29,7 @@ def model_optimize_direct_reml(
     trace_run=None,
     warm_lambdas=None,
     level_hold=None,
+    cold_start=False,
 ):
     """Optimize the direct REML objective via damped Newton (Wood 2011)."""
     from superglm.model.reml_execute import resolve_reml_tol
@@ -65,10 +66,13 @@ def model_optimize_direct_reml(
         trace_run=trace_run,
         warm_lambdas=warm_lambdas,
         level_hold=level_hold,
-        # A Tweedie power search's candidate fits, and the fits of an
-        # estimated-theta NB2 alternation, keep the plain cold start.
+        # A Tweedie power search's candidate fits, the fits of an
+        # estimated-theta NB2 alternation and screening candidates
+        # (``cold_start``) keep the plain cold start.
         presolve=False
-        if getattr(model, "_in_power_search", False) or getattr(model, "_nb_theta_search", False)
+        if cold_start
+        or getattr(model, "_in_power_search", False)
+        or getattr(model, "_nb_theta_search", False)
         else None,
         # The fit that publishes the result discloses it (``capture_fit_state``).
         separation="record",

@@ -3155,21 +3155,50 @@ class TestExactPresolve:
         assert "bootstrap" not in phases
         assert "candidate" in phases
 
-    @pytest.mark.parametrize("cap", ["fast_candidate", "max_reml_iter_5"])
-    def test_a_short_iteration_cap_skips_the_presolve(self, cap):
-        """The pre-solve takes up to the fit's own max_reml_iter cached-W
-        updates, so under a cap of 5 (interaction_mode="fast_candidate", or an
-        explicit one) a fit could run 10.  Below 10 it does not run (mutation
-        check: the PR #487 head pre-solved both)."""
+    @pytest.mark.pins_behaviour
+    def test_a_screening_fit_skips_the_presolve(self):
+        """Pins master's behaviour. A ``fast_candidate`` screening fit is ranked, never published, and
+        its 5-iteration search pays for itself only: it starts cold (mutation
+        check: dropping ``cold_start`` at the fit's call pre-solves it)."""
         model, X, y = _ten_penalty_poisson()
-        kwargs = (
-            {"interaction_mode": "fast_candidate"}
-            if cap == "fast_candidate"
-            else {"max_reml_iter": 5}
-        )
-        info = model.fit_reml(X, y, **kwargs).reml_diagnostics()
+        info = model.fit_reml(X, y, interaction_mode="fast_candidate").reml_diagnostics()
         assert "reml_presolve_n_iter" not in info["profile"]
         assert info["n_presolve_iter"] == 0
+
+    @pytest.mark.parametrize("cap", [2, 10])
+    def test_the_path_below_a_cap_does_not_depend_on_the_cap(self, cap):
+        """A cap stops the search; it never changes an iteration before it.
+        Capped at 2 or 10, this binomial fit runs the same pre-solve and the
+        same exact iterates as at 100, so the loop's own history entries, one
+        per iteration, are a prefix of the uncapped fit's, the same arithmetic
+        to the last bit. A fit stopped at the cap appends its last accepted
+        trial after them, which need not equal the next iteration's candidate
+        to the last bit (4e-11 on a German credit fit), so it is not compared.
+        Mutation check: on master the pre-solve took the cap as its budget (10
+        updates at cap 10 against 12 uncapped) and did not run below a cap of
+        10, and both caps fail."""
+        rng = np.random.default_rng(1)
+        n = 400
+        X = pd.DataFrame({f"x{j}": rng.uniform(0, 1, n) for j in range(10)})
+        eta = 1.5 * np.sin(2 * np.pi * X["x0"]) + (X["x1"] - 0.5) + 0.8 * X["x2"] ** 2 - 0.3
+        y = rng.binomial(1, 1 / (1 + np.exp(-eta))).astype(float)
+
+        def fit(max_reml_iter):
+            model = SuperGLM(
+                family="binomial",
+                discrete=False,
+                features={c: Spline(n_knots=6) for c in X.columns},
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return model.fit_reml(X, y, max_reml_iter=max_reml_iter).reml_diagnostics()
+
+        capped, uncapped = fit(cap), fit(100)
+        assert uncapped["n_presolve_iter"] > 10  # the pre-solve outlasts the smaller cap
+        assert capped["n_presolve_iter"] == uncapped["n_presolve_iter"]
+        steps = capped["n_reml_iter"]
+        assert capped["objective_history"][:steps] == uncapped["objective_history"][:steps]
+        assert capped["lambda_history"][: steps + 1] == uncapped["lambda_history"][: steps + 1]
 
     def test_the_presolve_does_not_inherit_a_loose_caller_tolerance(self, ten_penalty_poisson_fit):
         """Its freeze and stop bars scale with the tolerance: under the caller's

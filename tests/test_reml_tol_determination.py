@@ -1291,7 +1291,7 @@ class TestDeadSearchNewtonDecrement:
         inflate=False,
         certified=False,
         full_step_evidence=True,
-        max_reml_iter=20,
+        horizon=None,
     ):
         """A fit whose line search ends on a discarded quarter step, unless a case stops it.
 
@@ -1309,7 +1309,8 @@ class TestDeadSearchNewtonDecrement:
         dead-search certificate hold wherever it is asked (its own decrement
         arm reads ``P`` too), ``full_step_evidence=False`` has the full-step
         trial count as no precision evidence, as an exhausted inner solve's
-        does, and ``max_reml_iter`` sets the budget.
+        does, and ``horizon`` moves the linear-rate horizon
+        (``direct._LINEAR_RATE_HORIZON``, 20) the rule reads.
         Returns the model and each iteration's trial steps.
         """
         import dataclasses
@@ -1366,6 +1367,8 @@ class TestDeadSearchNewtonDecrement:
         monkeypatch.setattr(direct, "reml_laml_objective", objective)
         monkeypatch.setattr(direct, "newton_predicted_decrease", decrease)
         monkeypatch.setattr(direct, "trial_counts_as_precision_evidence", evidence)
+        if horizon is not None:
+            monkeypatch.setattr(direct, "_LINEAR_RATE_HORIZON", horizon)
         if certified:
             monkeypatch.setattr(
                 direct, "classify_dead_feasible_exit", lambda *a, **k: "converged_at_precision"
@@ -1377,28 +1380,29 @@ class TestDeadSearchNewtonDecrement:
             pd.DataFrame({"x": x}),
             y,
             reml_tol=tol,
-            max_reml_iter=max_reml_iter,
+            max_reml_iter=20,
         )
         by_iteration: dict[int, list[float]] = {}
         for iteration, alpha in trials:
             by_iteration.setdefault(iteration, []).append(alpha)
         return model, by_iteration
 
+    @pytest.mark.pins_behaviour
     def test_a_decrease_no_quadratic_criterion_allows_ends_the_search(self, monkeypatch):
-        """After a stationary trial rejects the full step, a shorter step whose
+        """Pins master's behaviour. After a stationary trial rejects the full step, a shorter step whose
         decrease exceeds what any quadratic criterion rejecting the full step
         allows, ``2 P alpha (1 - (1 - c) alpha)``, and is within the stop
         resolution is discarded where ``P`` is below that resolution, the
         dead-search certificate holds and steps at that fraction cannot reach
-        the score bar in the iterations left: the search ends there,
+        the score bar by the linear-rate horizon: the search ends there,
         ``converged_at_precision`` (event forced by ``_forced_endgame``).  With
-        ``max_reml_iter=20`` it ends at iteration 5, its gradient 433 times the
+        the horizon at 20 it ends at iteration 5, its gradient 433 times the
         score bar: steps at a quarter need 21.1 iterations against 15 left, a
         margin each crawling iteration keeps, as it takes one from both.
         Mutation: without the rule the search accepts the quarter step, and
         crawls at a rate of 3/4 to ``max_reml_iter``.
         """
-        model, by_iteration = self._forced_endgame(monkeypatch, max_reml_iter=20)
+        model, by_iteration = self._forced_endgame(monkeypatch)
 
         result = model._reml_result
         assert result.converged, result.termination_reason
@@ -1435,8 +1439,9 @@ class TestDeadSearchNewtonDecrement:
             # a predicted decrease at the stop resolution: progress is left, and
             # with the certificate held the guard on P alone keeps the rule off
             dict(quarter=lambda P, tau: 0.8 * tau, inflate=True, certified=True),
-            # iterations to spare: steps at a quarter reach the score bar in time
-            dict(max_reml_iter=200),
+            # iterations to spare: steps at a quarter reach the score bar within
+            # the horizon, which the cap of 20 does not shorten
+            dict(horizon=200),
             # a full-step trial that is no precision evidence rejected nothing
             dict(full_step_evidence=False),
         ],
