@@ -1112,6 +1112,7 @@ def run_newton_endgame(
         # exact Hessian pass on the gradient pass's stencils.  A refused
         # quasi-Newton step comes back here for the exact Hessian at this point.
         force_exact = False
+        mixed_refused = False
         while True:
             hessian_pass: LamlDerivatives | None = None
             active_certificate: float | None = None
@@ -1181,7 +1182,7 @@ def run_newton_endgame(
                         )
                     memory_reusable = False
                     step_source = "bfgs"
-                    if hessian is not None and np.any(certified):
+                    if hessian is not None and np.any(certified) and not mixed_refused:
                         # WPS16 4(b) and (e): the exact Hessian steps the terms it certifies
                         # and the rest take the quasi-Newton step on their own block. Both
                         # blocks are positive definite, so the step descends.
@@ -1331,6 +1332,12 @@ def run_newton_endgame(
                 # and step again before giving up on the line search.
                 inverse_memory = None
                 force_exact = True
+                continue
+            if step_source == "newton" and not hessian_trusted and remaining > 0:
+                # WPS16 4(e): a refused mixed step falls back to the full quasi-Newton
+                # step from the same point, on the Hessian pass already formed.
+                mixed_refused = True
+                checked_curvature = hessian_pass
                 continue
             # A dead line search with the gradient under the bar is convergence
             # at precision (the scalar path's classify_dead_feasible_exit).

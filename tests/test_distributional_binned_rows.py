@@ -552,6 +552,61 @@ def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
     np.testing.assert_array_equal(serial, pooled)
 
 
+def test_crosses_read_the_range_of_the_factors_their_tables_round():
+    """Basis rows ``[1, 1, 1]`` on the coefficient column ``[2**150, 1, -2**150]``: the table
+    rounds the column to zero, while the group route, which reads the factors' range, sums it
+    exactly to the unit-weight Gram entry ``n``. The batched route declines such factors rather
+    than drop that entry. Mutation check: reading the range on the tables admits the zero
+    table and returns 0."""
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    layout, _matrices, slices, _rng = _layout(2, dense=False)
+    group = next(
+        group
+        for group in layout.predictors[0].design.group_matrices
+        if type(group) is DiscretizedSSPGroupMatrix
+    )
+    group.B_unique = np.zeros_like(group.B_unique)
+    group.B_unique[:, :3] = 1.0
+    group.R_inv = np.zeros_like(group.R_inv)
+    group.R_inv[:3, 0] = [2.0**150, 1.0, -(2.0**150)]
+    weights = np.zeros((len(br.packed_pairs(2)), N, 1))
+    weights[0] = 1.0
+    reader = br.binned_rows(layout)
+    column = next(
+        slices[0].start + term.columns.start
+        for _, term in reader._flat_terms()
+        if term.group is group
+    )
+    assert grouped_curvature(layout, weights[:, :, 0])[column, column] == N
+    assert reader.crosses(weights, slices, layout.n_coefficients) is None
+
+
+@pytest.mark.parametrize("reader_pass", ["leverages", "crosses"])
+def test_an_index_past_the_budget_is_declined_before_it_is_formed(reader_pass):
+    """The ``(terms, n)`` index of the 12-term, 640-row fixture takes 30,720 bytes; under a
+    16 KiB budget (a 4,096-byte quarter) both passes decline before forming it, so memory
+    pressure reaches the row-wise fallback without that allocation. Mutation check: comparing
+    two equal-sized supports' codes before the budget check forms and keeps the index."""
+    layout, _matrices, slices, rng = _layout(2, dense=False)
+    reader = br.binned_rows(layout)
+    index_bytes = 4 * len(reader._flat_terms()) * reader.n
+    assert index_bytes == 30_720
+    inputs = {
+        "leverages": (_inverse(layout, rng), slices),
+        "crosses": (_set_weights(layout, rng), slices, layout.n_coefficients),
+    }[reader_pass]
+    with parallel_config(max_memory=16 << 10):
+        tracemalloc.start()
+        try:
+            got = getattr(reader, reader_pass)(*inputs)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert got is None and reader._codes is None
+    assert peak < index_bytes
+
+
 # Mutation checks: the comparison fails against a deliberately broken reader.
 
 

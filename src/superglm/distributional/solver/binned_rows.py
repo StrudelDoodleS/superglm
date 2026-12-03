@@ -240,6 +240,10 @@ class BinnedRows:
             self._codes = codes
         return self._codes
 
+    def _index_fits(self) -> bool:
+        """Whether :meth:`_index` fits a quarter of ``max_memory`` (as ``lookup_plan`` bounds its own)."""
+        return 4 * len(self._flat_terms()) * self.n <= resolve_max_memory() // 4
+
     def _same_codes(self, terms, sizes, t: int, u: int) -> bool:
         """Whether terms ``t`` and ``u`` read the same table rows on every row, a term with itself."""
         if t == u:
@@ -265,7 +269,7 @@ class BinnedRows:
         own) return None, and the caller forms the rows.
         """
         terms = self._flat_terms()
-        if any(type(term.group) is DenseGroupMatrix for _, term in terms):
+        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
             return None
         sizes = [_table_rows(term) for _, term in terms]
         widths = [term.columns.stop - term.columns.start for _, term in terms]
@@ -341,14 +345,20 @@ class BinnedRows:
         than rows or both sides are one-hot, else the narrower support's rows accumulated
         by the other side's (their Algorithms 1-3). None for a dense term, weights or tables
         outside the range the group route reads without its exact arithmetic
-        (``_ssp_gram_needs_exact``), or scratch past a quarter of ``max_memory``.
+        (``_ssp_gram_needs_exact`` on the weights, tables and the factors ``B``, ``R``
+        the tables round), or index or scratch past a quarter of ``max_memory``.
         """
         terms = self._flat_terms()
-        if any(type(term.group) is DenseGroupMatrix for _, term in terms):
+        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
             return None
         n_sets = weights.shape[2]
-        tables = [term.table for _, term in terms if term.table is not None]
-        if _ssp_gram_needs_exact(weights.reshape(-1, n_sets), *tables):
+        # The tables are rounded products: the range is read on the factors they come from,
+        # as the group route reads it.
+        operands = [weights.reshape(-1, n_sets)]
+        for _, term in terms:
+            if term.group is not None and term.table is not None:
+                operands += [term.table, term.group.B_unique, term.group.R_inv]
+        if _ssp_gram_needs_exact(*operands):
             return None
         sizes = [_table_rows(term) for _, term in terms]
         widths = [term.columns.stop - term.columns.start for _, term in terms]
