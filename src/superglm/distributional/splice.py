@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -19,6 +19,7 @@ from scipy import special
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings
+from superglm.distributional._common import readonly
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.binding import BoundPredictor, bind_predictor
 from superglm.distributional.families.gamma import GammaLS
@@ -27,6 +28,7 @@ from superglm.distributional.families.generalized_pareto import GeneralizedParet
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.kernels.generalized_gamma import mean_exists
 from superglm.distributional.offsets import (
+    _shaped,
     normalize_offset,
     prediction_offsets,
     shape_fit_offsets,
@@ -45,6 +47,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
+from superglm.distributional.splice_scores import _body_layer
 from superglm.distributional.weights import WeightContract, _weight_values
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
@@ -56,7 +59,6 @@ from superglm.terms import TermInput
 
 _VERSION = 1
 _FREQUENCY = WeightContract("frequency")
-_LOG_HALF_SMALLEST = np.log(np.finfo(np.float64).smallest_subnormal) - np.log(2.0)
 _METHODS = ("split", "layer")
 _PIECES = ("body", "tail", "exceedance")
 
@@ -69,6 +71,15 @@ def _aligned(frame: EagerFrame, values: object, name: str) -> None:
     if isinstance(values, pd.Series) and isinstance(frame.native, pd.DataFrame):
         if not values.index.equals(frame.native.index):
             raise ValueError(f"{name} index must match X in row order")
+
+
+def _kept_offset(frame: EagerFrame, key: str, value: object, positions: NDArray) -> object:
+    """A replacement offset checked against every row of ``frame`` as prediction checks it
+    (its index and length), then its retained rows. A column name is passed on for prediction
+    to refuse."""
+    if isinstance(value, str):
+        return value
+    return _shaped(value, frame, key)[positions]
 
 
 @contextmanager
@@ -100,35 +111,6 @@ def _row_values(X: FrameLike, values: ArrayLike, name: str) -> NDArray[np.float6
 
 def _log_window(family: _Body, a: ArrayLike, b: ArrayLike, theta: NDArray) -> NDArray:
     return family.log_window_probability(np.asarray(a), np.asarray(b), theta)
-
-
-def _body_layer(family: _Body, a: NDArray, w: NDArray, u: float, theta: NDArray) -> NDArray:
-    b = np.minimum(a + w, u)
-    log_norm = _log_window(family, 0.0, u, theta)
-    above = np.exp(np.log(w) + _log_window(family, b, u, theta) - log_norm)
-    ramp = np.zeros(len(a))
-    rows = b > a
-    if np.any(rows):
-        lo, hi, width, params = a[rows], b[rows], w[rows], theta[rows]
-        log_mass = _log_window(family, lo, hi, params)
-        log_moment = family.log_partial_moment(lo, hi, params)
-        norm = log_norm[rows]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            gap = np.log(lo) + log_mass - log_moment
-            log_value = log_moment - norm + np.log(-np.expm1(np.minimum(gap, 0.0)))
-        value = np.exp(log_value)
-        # The ramp is at most width times its conditional probability.
-        log_bound = log_mass - norm + np.log(width)
-        negligible = log_bound <= _LOG_HALF_SMALLEST
-        value[negligible] = 0.0
-        fallback = (lo > 0) & ~negligible & ((gap > -0.01) | ~np.isfinite(value))
-        if np.any(fallback):
-            log_ramp = family.log_window_mean_excess(
-                lo[fallback], width[fallback], params[fallback]
-            )
-            value[fallback] = np.exp(log_mass[fallback] - norm[fallback] + log_ramp)
-        ramp[rows] = value
-    return np.minimum(above + ramp, w)
 
 
 def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDArray, q: NDArray):
@@ -558,6 +540,17 @@ def _terms_text(model: SuperLSS | SuperGLM) -> str:
         for name, terms in named.items()
     ]
     return "; ".join(parts)
+
+
+class _ScoredRows(NamedTuple):
+    """The rows a score reads: those of positive count, with their predicted laws."""
+
+    n_rows: int
+    positions: NDArray[np.intp]
+    counts: NDArray[np.float64]
+    response: NDArray[np.float64]
+    censored: NDArray[np.bool_]
+    law: tuple
 
 
 @dataclass(frozen=True, eq=False)
@@ -1204,7 +1197,11 @@ class Splice:
 
     def predict(self, X: FrameLike, *, offsets: Mapping[str, ArrayLike] | None = None) -> NDArray:
         """Return each row's mean severity on the original scale."""
-        family, _, body, tail, q, mass, valid = self._law(X, offsets)
+        return self._mean(self._law(X, offsets))
+
+    def _mean(self, law: tuple) -> NDArray:
+        """Each row's mean from its predicted pieces ``law``."""
+        family, _, body, tail, q, mass, valid = law
         u = self.threshold
         out = np.full(len(q), np.nan)
         out[valid] = q[valid] * u
@@ -1341,6 +1338,319 @@ class Splice:
         warn_experimental("predict_mean_excess")
         v = finite_amounts(_row_values(X, v, "v"), "predict_mean_excess")
         return self._mean_excess(v, self._law(X, offsets))
+
+    def _scored_rows(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        sample_weight: ArrayLike | None,
+        censored: ArrayLike | None,
+        offsets: Mapping[str, ArrayLike] | None,
+        caller: str,
+    ) -> _ScoredRows:
+        """The rows of positive count, their outcomes, counts, censoring and predicted laws."""
+        frame = as_eager_frame(X)
+        n = len(frame)
+        for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
+            _aligned(frame, values, name)
+        counts = _weight_values(
+            None if sample_weight is None else np.asarray(sample_weight), n, _FREQUENCY
+        )
+        positions = np.flatnonzero(counts > 0)
+        response = np.asarray(unvalidated_response(y, family=self._config.body.family, n_rows=n))
+        response = np.asarray(response[positions], dtype=np.float64)
+        right = _boolean(_censoring(censored, n))[positions]
+        bad = ~(np.isfinite(response) & (response > 0.0))
+        if np.any(bad):
+            raise ValueError(
+                f"{caller} needs a positive, finite loss amount on every row of positive count; "
+                f"rows {positions[bad][:5].tolist()} are not. Drop those rows or give them "
+                "a count of zero."
+            )
+        kept = frame.native if len(positions) == n else frame.take_rows(positions)
+        kept_offsets = (
+            None
+            if offsets is None
+            else {key: _kept_offset(frame, key, value, positions) for key, value in offsets.items()}
+        )
+        law = self._law(kept, kept_offsets)
+        if not np.all(law[-1]):
+            invalid = positions[~law[-1]]
+            raise ValueError(
+                f"{caller}: rows {invalid[:5].tolist()} have no valid predicted law (a piece's "
+                "parameters are not finite there); check those rows' inputs and offsets."
+            )
+        return _ScoredRows(n, positions, counts[positions], response, right, law)
+
+    def scores(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        *,
+        which: Sequence[str] = ("log", "crps"),
+        thresholds: Sequence[float] = (),
+        sample_weight: ArrayLike | None = None,
+        censored: ArrayLike | None = None,
+        offsets: Mapping[str, ArrayLike] | None = None,
+        n_nodes: int = 12,
+    ) -> pd.DataFrame:
+        """Return the log score, the CRPS and threshold-weighted CRPS of each row.
+
+        All three are proper, so a lower mean is evidence for the model behind it (Gneiting
+        and Raftery 2007, *JASA* 102(477)). The log score is ``-log f(y)``, from
+        :meth:`predict_pdf`'s density. The CRPS, ``int (F(z) - 1{y <= z})^2 dz``, is in
+        amount units: the body's part through its partial moments and one quantile integral,
+        the tail's in closed form (Friederichs and Thorarinsdottir 2012, *Environmetrics*
+        23(7); Jordan, Krueger and Lerch 2019, *J. Stat. Softw.* 90(12), for the point mass at
+        the threshold). Each entry of ``thresholds`` adds a column ``twcrps_<t>``, the CRPS
+        weighted by ``1{z > t}`` (Gneiting and Ranjan 2011, *JBES* 29(3)), which scores the
+        amounts above ``t`` alone; at the splice's own threshold it scores the tail.
+
+        Parameters
+        ----------
+        X : DataFrame
+            The rows to score, with every column the pieces read.
+        y : array-like of shape (n_rows,)
+            Positive loss amounts, or the limit of a censored row.
+        which : sequence of {"log", "crps"}, default ("log", "crps")
+            The scores to return, in this order, before any threshold columns.
+        thresholds : sequence of float, default ()
+            Amounts above which a threshold-weighted CRPS column is added.
+        sample_weight : array-like of shape (n_rows,), optional
+            Integer counts of identical claims, as :meth:`fit` reads them. A row holds its
+            count times its score, as :meth:`~superglm.SuperLSS.scores` does; a row of count
+            zero is ``NaN`` in every column.
+        censored : bool or array-like of shape (n_rows,), optional
+            ``True`` where the loss is known only to exceed ``y``. Such a row's log score is
+            ``-log P(Y > y)``; the CRPS needs the complete amount, so with any censored row
+            only ``which=("log",)`` is taken.
+        offsets : mapping, optional
+            New-row values for array offsets, as :meth:`predict` takes them.
+        n_nodes : int, default 12
+            Gauss-Legendre nodes in each of the body quantile integral's eight probit panels.
+
+        Returns
+        -------
+        DataFrame
+            One column per score, one row per row of ``X``, indexed like ``X``.
+
+        Raises
+        ------
+        ValueError
+            When an amount is not positive and finite, a score name is unknown, or a CRPS
+            is asked of censored rows. The message says what to do.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> big = rng.random(3000) < 0.05
+        >>> y = np.where(big, 1e4 + rng.pareto(3.0, 3000) * 5e3, rng.lognormal(7.0, 1.0, 3000))
+        >>> y = np.where(~big, np.minimum(y, 1e4), y)
+        >>> X = pd.DataFrame({"g": np.zeros(3000)})
+        >>> splice = sg.Splice(sg.LogNormalLS(), threshold=1e4).fit(X, y)
+        >>> table = splice.scores(X, y, thresholds=(1e4,))
+        >>> list(table.columns)
+        ['log', 'crps', 'twcrps_10000']
+        """
+        from superglm.distributional._common import row_index
+        from superglm.distributional.splice_scores import splice_crps, splice_log_score
+
+        names = tuple(which)
+        unknown = [name for name in names if name not in ("log", "crps")]
+        if not names or unknown:
+            raise ValueError(
+                "which names the scores to return, from 'log' and 'crps'"
+                + (f"; {', '.join(map(str, unknown))} is not one" if unknown else "")
+            )
+        levels = tuple(float(value) for value in thresholds)
+        labels = [f"twcrps_{value:g}" for value in levels]
+        if len(set(labels)) != len(labels):
+            raise ValueError("thresholds give the same column name twice; pass each once")
+        rows = self._scored_rows(X, y, sample_weight, censored, offsets, "scores")
+        if ("crps" in names or levels) and np.any(rows.censored):
+            first = int(rows.positions[np.flatnonzero(rows.censored)[0]])
+            raise ValueError(
+                f"{int(np.count_nonzero(rows.censored))} rows are censored (first: row {first}); "
+                "the CRPS needs each row's complete amount, and a censored row has only a "
+                "lower bound. Score them with which=('log',), or leave the censored rows out "
+                "to compare the CRPS on complete claims."
+            )
+        u = self.threshold
+        columns: dict[str, NDArray[np.float64]] = {}
+        if "log" in names:
+            columns["log"] = splice_log_score(
+                rows.law, u, self.method, rows.response, rows.censored
+            )
+        if "crps" in names:
+            columns["crps"] = splice_crps(rows.law, u, rows.response, n_nodes=n_nodes)
+        for label, level in zip(labels, levels, strict=True):
+            columns[label] = splice_crps(
+                rows.law, u, rows.response, threshold=level, n_nodes=n_nodes
+            )
+        table = {}
+        for name, values in columns.items():
+            full = np.full(rows.n_rows, np.nan)
+            full[rows.positions] = rows.counts * values
+            table[name] = full
+        return pd.DataFrame(table, index=row_index(X, rows.n_rows))
+
+    def residuals(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        *,
+        kind: Literal["quantile", "pit"] = "quantile",
+        sample_weight: ArrayLike | None = None,
+        censored: ArrayLike | None = None,
+        offsets: Mapping[str, ArrayLike] | None = None,
+        seed: int = 42,
+    ) -> NDArray[np.float64]:
+        """Return one residual per row of positive count: ``"quantile"`` or ``"pit"``.
+
+        The PIT is ``F(y)`` from :meth:`predict_cdf` and the quantile residual
+        ``Phi^-1(F(y))`` (Dunn and Smyth 1996, *J. Comput. Graph. Statist.* 5(3)): standard
+        normal when the splice is right, so a mean away from zero in a group of rows says the
+        splice is off there. The residual is read on the side that keeps its digits:
+        ``Phi^-1(F)`` where ``F <= 1/2`` and ``-Phi^-1(S)`` above, with ``S`` the survival from
+        :meth:`predict_survival`, so a loss far in the tail, whose ``F`` rounds to 1, keeps
+        its residual. The side probability is clipped at
+        :meth:`~superglm.SuperLSS.residuals`'s ``1e-12``, so a residual is at most about 7.03
+        from 0, as a SuperLSS residual is. A censored row's PIT is drawn
+        uniformly on ``(F(c), 1)``, the values its loss can take, as
+        :meth:`~superglm.SuperLSS.residuals` draws it, and its survival with it. Rows of count
+        zero are left out, as :meth:`~superglm.SuperLSS.residuals` leaves them.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> big = rng.random(3000) < 0.05
+        >>> y = np.where(big, 1e4 + rng.pareto(3.0, 3000) * 5e3, rng.lognormal(7.0, 1.0, 3000))
+        >>> y = np.where(~big, np.minimum(y, 1e4), y)
+        >>> X = pd.DataFrame({"g": np.zeros(3000)})
+        >>> splice = sg.Splice(sg.LogNormalLS(), threshold=1e4).fit(X, y)
+        >>> bool(abs(splice.residuals(X, y).mean()) < 0.1)
+        True
+        """
+        from superglm.distributional.residuals import (
+            _PROBABILITY_CEILING,
+            _PROBABILITY_FLOOR,
+            _residual_rng,
+        )
+
+        if kind not in ("quantile", "pit"):
+            raise ValueError("kind must be 'quantile' or 'pit'")
+        rows = self._scored_rows(X, y, sample_weight, censored, offsets, "residuals")
+        pit = _window_probability(self.threshold, rows.response, False, rows.law)
+        survival = _window_probability(self.threshold, rows.response, True, rows.law)
+        # A censored row's draw on (F(c), 1) is F(c) + S(c) v, so its survival is S(c) (1 - v).
+        draw = _residual_rng(seed, 0).random(len(pit))
+        pit = np.where(rows.censored, pit + survival * draw, pit)
+        survival = np.where(rows.censored, survival * (1.0 - draw), survival)
+        if kind == "pit":
+            return pit
+        lower = pit <= 0.5
+        side = np.where(lower, pit, survival)
+        # SuperLSS's clip into [1e-12, 1 - 1e-12], applied on the side read.
+        clip = np.where(lower, _PROBABILITY_FLOOR, 1.0 - _PROBABILITY_CEILING)
+        side = np.maximum(side, clip)
+        return np.where(lower, 1.0, -1.0) * special.ndtri(side)
+
+    def actual_expected(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        covariate: str | ArrayLike,
+        *,
+        name: str | None = None,
+        sample_weight: ArrayLike | None = None,
+        offsets: Mapping[str, ArrayLike] | None = None,
+        n_bins: int = 20,
+    ) -> Any:
+        """Return actual over expected loss amount per bin or level of a covariate.
+
+        As :meth:`~superglm.SuperLSS.actual_expected` reads it: each group's ratio is
+        ``sum w y`` over ``sum w mu`` with ``mu`` the splice's mean (:meth:`predict`) and ``w``
+        the claim counts, so it is the total amount over the total expected amount.
+        ``ratio_se`` is the standard deviation of the realised total under the splice's law,
+        ``sqrt(sum w Var(Y))``, over the expected total; ``Var(Y)`` is the law of total
+        variance over body and tail, infinite where the tail's shape reaches 1/2.
+        ``covariate`` is a column of ``X`` or one value per row; numeric values fall into
+        ``n_bins`` equal-count bins, other values give one group per level. Every row is read
+        as complete.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> big = rng.random(3000) < 0.05
+        >>> y = np.where(big, 1e4 + rng.pareto(3.0, 3000) * 5e3, rng.lognormal(7.0, 1.0, 3000))
+        >>> y = np.where(~big, np.minimum(y, 1e4), y)
+        >>> X = pd.DataFrame({"g": rng.choice(["a", "b"], 3000)})
+        >>> splice = sg.Splice(sg.LogNormalLS(), threshold=1e4).fit(X, y)
+        >>> table = splice.actual_expected(X, y, "g")
+        >>> table.levels, table.ratio.shape
+        (('a', 'b'), (2,))
+        """
+        from superglm.distributional.checks._aggregate import grouped_ratio
+        from superglm.distributional.checks.binned import _covariate_bins
+        from superglm.distributional.checks.calibration import ActualExpected
+        from superglm.distributional.splice_scores import splice_variance
+
+        frame = as_eager_frame(X)
+        if isinstance(covariate, str):
+            if covariate not in frame.columns:
+                raise ValueError(f"covariate {covariate!r} is not a column of X")
+            values, label = frame.column_array(covariate), covariate if name is None else name
+        else:
+            values = np.asarray(covariate)
+            if values.shape != (len(frame),):
+                raise ValueError("covariate must name a column of X or give one value per row")
+            label = "covariate" if name is None else str(name)
+        rows = self._scored_rows(X, y, sample_weight, None, offsets, "actual_expected")
+        binning = _covariate_bins(np.asarray(values)[rows.positions], n_bins)
+        width = binning.n_groups
+        counts = rows.counts
+        mean = self._mean(rows.law)
+        actual, weight, _ = grouped_ratio(
+            counts * rows.response, counts, binning.codes, n_groups=width
+        )
+        _, expected, ratio = grouped_ratio(
+            counts * rows.response, counts * mean, binning.codes, n_groups=width
+        )
+        variance = splice_variance(rows.law, self.threshold)
+        with np.errstate(invalid="ignore", over="ignore"):
+            total = np.bincount(binning.codes, weights=counts * variance, minlength=width)
+            error = np.sqrt(total) / np.abs(expected)
+        return ActualExpected(
+            covariate=str(label),
+            edges=None if binning.edges is None else readonly(binning.edges),
+            levels=binning.levels,
+            centers=readonly(binning.centers),
+            n=readonly(np.bincount(binning.codes, minlength=width).astype(np.int64)),
+            weight=readonly(weight),
+            actual=readonly(actual),
+            expected=readonly(expected),
+            ratio=readonly(ratio),
+            ratio_se=readonly(error),
+            variance_law="family",
+            weight_semantics="frequency",
+        )
+
+    def compare(self, other: Any, X: FrameLike, y: ArrayLike, **kwargs: Any) -> Any:
+        """Compare this splice's predictions with another model's on the same rows, paired.
+
+        This is :func:`superglm.compare` with this splice as ``a``: below zero, the data
+        prefer this splice. ``which="crps"`` or ``"log"`` compares the two laws row by row;
+        the default compares the predicted means under a score for the mean.
+        """
+        from superglm.evaluation.paired import compare
+
+        return compare(self, other, X, y, **kwargs)
 
     def summary(self, *, X_train: FrameLike | None = None) -> SpliceSummary:
         """Report the fit: a header for the whole splice, then each piece's own summary.

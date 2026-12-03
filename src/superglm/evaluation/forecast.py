@@ -651,26 +651,29 @@ def _tweedie_sampler(
     """Draws ``Tw_p(mu, phi / w)`` as a Poisson count of gamma claims.
 
     A row whose Poisson rate passes the largest the generator draws (infinite at dispersion 0)
-    draws the law's small-dispersion limit ``N(mu, phi mu^p / w)`` (Jorgensen 1987b; Cordeiro,
-    Labouriau and Botter 2020, eq. 8). Its skewness there, ``p / sqrt((2 - p) rate)``, is below
-    ``4e-10 p / sqrt(2 - p)``, and at dispersion 0 the limit is the point mass at ``mu``.
+    draws the gamma of the same mean and variance, of shape ``k = w mu^(2 - p) / phi``. Its
+    skewness ``2 / sqrt(k)`` misses the Tweedie's ``p / sqrt(k)`` by ``(2 - p) / sqrt(k)``,
+    below ``3.3e-10`` past that rate, near the small-dispersion limit (a normal; Jorgensen
+    1987b) and the ``p -> 2`` limit (a gamma) alike, where a normal would miss by ``p /
+    sqrt(k)``. At dispersion 0 the limit is the point mass at ``mu``.
     """
     from superglm._tweedie import _POISSON_LAM_MAX
 
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         rate = precision * np.power(mu, 2.0 - p) / (phi * (2.0 - p))
+        limit_shape = (2.0 - p) * rate
     counted = rate <= _POISSON_LAM_MAX
     limiting = ~counted
     counted_rate = rate[counted]
     claim_shape = (2.0 - p) / (p - 1.0)
     claim_scale = phi * (p - 1.0) * np.power(mu[counted], p - 1.0) / precision[counted]
-    spread = np.sqrt(phi * np.power(mu[limiting], p) / precision[limiting])
+    limit = _gamma_sampler(mu[limiting], limit_shape[limiting])
 
     def tweedie(rng: np.random.Generator) -> NDArray[np.float64]:
         drawn = mu.copy()
         drawn[counted] = rng.gamma(rng.poisson(counted_rate) * claim_shape, claim_scale)
-        if spread.size:
-            drawn[limiting] += spread * rng.standard_normal(spread.size)
+        if np.any(limiting):
+            drawn[limiting] = limit(rng)
         return drawn
 
     return tweedie

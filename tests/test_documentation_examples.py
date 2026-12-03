@@ -118,6 +118,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "documents superglm.compare(..., murphy='mean') on fitted models; exercised with real "
         "APIs in tests/docs/test_model_check_guides.py"
     ),
+    "docs/how-to/read-crps-by-threshold.md": (
+        "documents superglm.crps_by_threshold and Splice scoring/evaluation methods on fitted "
+        "models; exercised with real APIs in tests/docs/test_model_check_guides.py"
+    ),
     "docs/how-to/compare-an-old-model-with-new-data.md": (
         "documents two-step drift and feature comparisons across SuperGLM and SuperLSS; "
         "exercised with real APIs in tests/docs/test_model_check_guides.py"

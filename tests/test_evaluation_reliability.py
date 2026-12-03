@@ -844,3 +844,41 @@ def test_frequency_weighted_redraws_read_the_same_across_occurrence_blocks(monke
         sampler = Forecast.from_model(model, X, y, sample_weight=counts).sampler
         drawn = sampler(np.random.default_rng(7))
         np.testing.assert_allclose(drawn, reference, rtol=16 * 2.0**-53, atol=0)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "gamma@1",
+        "tweedie1.2@1",
+        "tweedie1.5@1",
+        "tweedie1.8@1",
+        "gaussian@1",
+        "gamma@3.7",
+        "tweedie1.5@3.7",
+    ],
+)
+def test_a_glm_law_with_no_spread_scores_as_its_point_mass(case: str) -> None:
+    """The exact fits above, read by the law routes: compare's log score and CRPS of the
+    model with itself return a zero difference on all twenty rows, and ``crps_by_threshold``
+    gives the point mass's CRPS, ``|y - mu|`` (a few u of the outcome here), MCB within a few
+    u of 0 and no threshold above its luck line. A Tweedie row past the generator's rate
+    (infinite at dispersion 0, about 1e32 at 3.7) reads the law's normal limit."""
+    model, X, y, keywords = _exact_fit(case)
+    for which in ("log", "crps"):
+        compared = sg.compare(model, model, X, y, which=which, **keywords)
+        assert compared.overall["mean_diff"] == 0.0 and compared.overall["n"] == 20
+    chart = sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=19, **keywords)
+    totals = chart.totals["a"]
+    assert abs(totals["crps"]) <= 64 * U * y[0]
+    assert abs(totals["mcb"]) <= 64 * U * y[0] and totals["outside"] == 0
+    assert np.all(np.isfinite(chart.brier_a)) and np.all(np.isfinite(chart.luck_a))
+
+
+def test_crps_by_threshold_refuses_a_law_whose_crps_is_not_finite() -> None:
+    """The GammaLS exact fit above, at a CV whose shape 1 / CV^2 overflows, has no finite CRPS
+    on its rows: ``crps_by_threshold`` says so in words rather than return a NaN CRPS beside
+    a negative MCB."""
+    model, X, y, keywords = _exact_fit("GammaLS@1")
+    with pytest.raises(ValueError, match="CRPS is not finite on 20 of 20 rows"):
+        sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=19, **keywords)

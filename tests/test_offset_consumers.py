@@ -174,6 +174,12 @@ def _mean_tools(side: Side) -> np.ndarray:
     )
 
 
+def _threshold_scores(side: Side) -> np.ndarray:
+    """CRPS by threshold on the held-out rows: each threshold's Brier score and the totals."""
+    chart = sg.crps_by_threshold(side.model, side.V, side.yv, offset=side.ov)
+    return np.append(chart.brier_a, [chart.totals["a"]["crps"], chart.totals["a"]["area"]])
+
+
 def _regressor(side: Side) -> np.ndarray:
     # Declared as terms=, the smooth of the offset as offset_smooth() declares it.
     smooth = sg.offset_smooth(k=6) if side.name == sg.OFFSET else sg.s("o", k=6, select=True)
@@ -390,6 +396,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
         ("sg.compare", "SuperGLM.compare", "sg.mean_reliability", "sg.refit_undo"),
         _mean_tools,
     ),
+    "crps_by_threshold": (("sg.crps_by_threshold",), _threshold_scores),
     "regressor": (
         ("SuperGLMRegressor.fit", "SuperGLMRegressor.predict", "SuperGLMRegressor.score"),
         _regressor,

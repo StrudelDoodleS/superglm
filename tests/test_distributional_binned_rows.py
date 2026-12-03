@@ -374,35 +374,161 @@ def test_a_dense_term_or_too_many_table_bytes_keep_the_row_products(monkeypatch)
     assert reader.leverages(inverse, slices) is None
 
 
-def test_a_wide_random_effect_is_declined_before_any_table_is_formed():
-    """30,000 levels hold 4.5e8 cells past the budget, so the leverage declines holding next to
-    nothing. Mutation check: forming the categorical's identity first holds 7.2 GB here."""
-    n = 30_000
+def _wide_random_effect(levels: int):
+    """One row per level of a random effect beside a spline: its own table would be square."""
     frame = as_eager_frame(
-        pd.DataFrame({"r": [f"l{i}" for i in range(n)], "x": np.linspace(-1, 1, n)})
+        pd.DataFrame({"r": [f"l{i}" for i in range(levels)], "x": np.linspace(-1, 1, levels)})
     )
     family = GaussianLS()
     names = [parameter.name for parameter in family.parameters]
     compiled = compile_predictors(
         frame,
-        resolved_prior(np.ones(n)),
+        resolved_prior(np.ones(levels)),
         family.parameters,
         [
             Predictor(names[0], {"x": Spline(kind="cr", n_knots=5), "r": RandomEffect()}),
-            Predictor(names[1], {}),
+            Predictor(names[1], {"x": Spline(kind="cr", n_knots=4)}),
         ],
         model_discrete=True,
         n_bins_config=24,
     )
     layout = build_stacked_layout(compiled)
-    reader = br.binned_rows(layout)
     slices = tuple(state.coefficient_slice for state in layout.predictors)
-    tracemalloc.start()
-    try:
-        assert reader.leverages(None, slices) is None
-        assert tracemalloc.get_traced_memory()[1] < 1 << 20
-    finally:
-        tracemalloc.stop()
+    return layout, dense_predictor_matrices(layout), slices
+
+
+def test_a_wide_random_effect_reads_its_own_diagonal_not_a_square_table(monkeypatch):
+    """600 levels: the random effect's own pair reads 601 cells of its table's diagonal, inside a
+    1 MiB budget its whole table (361,201 cells, 2.9 MB) would exceed. Mutation check: reading a
+    term's own pair through its whole table declines under the same budget."""
+    layout, matrices, slices = _wide_random_effect(600)
+    rng = np.random.default_rng(600)
+    size = layout.n_coefficients
+    noise = rng.normal(size=(size, size))
+    inverse = np.eye(size) + (noise + noise.T) / (2.0 * size)
+    reader = br.binned_rows(layout)
+    with parallel_config(max_memory=1 << 22):
+        tracemalloc.start()
+        try:
+            got = reader.leverages(inverse, slices)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert got is not None and peak < 1 << 20
+        assert _within(got, _dense_leverages(matrices, slices, inverse), size)
+        same = br.BinnedRows._same_codes
+        monkeypatch.setattr(
+            br.BinnedRows,
+            "_same_codes",
+            lambda self, terms, sizes, t, u: t != u and same(self, terms, sizes, t, u),
+        )
+        assert br.binned_rows(layout).leverages(inverse, slices) is None
+
+
+def test_leverages_read_shared_rows_on_the_diagonal_and_dot_wide_support_pairs(monkeypatch):
+    """A term with itself, and the two predictors' splines of one covariate, read a diagonal of
+    one cell per bin; a spline against the tensor's occupied cells (more cells than rows) dots
+    rows instead of forming its table. The leverages still equal the dense rows'."""
+    layout, matrices, slices, rng = _layout(2, dense=False)
+    inverse = _inverse(layout, rng)
+    seen = {}
+    tables, dots = br.gather_channels, br.gather_dots
+
+    def spy_tables(codes, pairs, flat, channels):
+        seen["pairs"] = pairs.copy()
+        return tables(codes, pairs, flat, channels)
+
+    def spy_dots(codes, dot_pairs, left, right, out):
+        seen["dots"] = dot_pairs.copy()
+        return dots(codes, dot_pairs, left, right, out)
+
+    monkeypatch.setattr(br, "gather_channels", spy_tables)
+    monkeypatch.setattr(br, "gather_dots", spy_dots)
+    reader = br.binned_rows(layout)
+    got = reader.leverages(inverse, slices)
+    assert _within(got, _dense_leverages(matrices, slices, inverse), layout.n_coefficients)
+    terms = reader._flat_terms()
+    sizes = [br._table_rows(term) for _, term in terms]
+    diagonal = {(int(t), int(u)) for _, t, u, _, second in seen["pairs"] if second == 0}
+    assert {(t, t) for t in range(len(terms))} <= diagonal
+    splines = [
+        t
+        for t, (_, term) in enumerate(terms)
+        if type(term.group).__name__ == "DiscretizedSSPGroupMatrix"
+    ]
+    assert any(t != u and {t, u} <= set(splines) for t, u in diagonal)
+    for _, x, y, *_ in seen["dots"]:
+        assert sizes[x] * sizes[y] > reader.n
+    assert len(seen["dots"]) >= 1
+
+
+def _set_weights(layout, rng, sets: int = 3):
+    """Row weights of either sign for every packed channel and ``sets`` sets, C-order."""
+    channels = len(br.packed_pairs(len(layout.predictors)))
+    return rng.normal(size=(channels, layout.predictors[0].design.n, sets))
+
+
+def _absolute_grams(matrices, slices, weights):
+    """``|X|' |W_j| |X|`` for every set: the scale of each Gram entry's rounding."""
+    width = sum(matrix.shape[1] for matrix in matrices)
+    out = np.zeros((weights.shape[2], width, width))
+    for channel, (left, right) in enumerate(br.packed_pairs(len(matrices))):
+        rows, columns = np.abs(matrices[left]), np.abs(matrices[right])
+        for j in range(weights.shape[2]):
+            block = rows.T @ (np.abs(weights[channel, :, j])[:, None] * columns)
+            out[j, slices[left], slices[right]] += block
+            if left != right:
+                out[j, slices[right], slices[left]] += block.T
+    return out
+
+
+@pytest.mark.parametrize("case", ["K2", "K3", "compressed"])
+def test_crosses_equal_the_group_route_for_every_set(case, monkeypatch):
+    """One sweep of each term pair for every set equals one group-route Gram per set: both sum
+    the same rows in other orders, from tables within ``8 p u`` of the rows, so each entry is
+    within ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. The fixtures reach every pair form."""
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    if case == "compressed":
+        layout, matrices, slices, rng = _compressed_layout(dense=False)
+    else:
+        layout, matrices, slices, rng = _layout(int(case[1]), dense=False)
+    weights = _set_weights(layout, rng)
+    forms = []
+    pair_gram = br._pair_gram
+
+    def counted(form, *args):
+        forms.append(form)
+        return pair_gram(form, *args)
+
+    monkeypatch.setattr(br, "_pair_gram", counted)
+    width = layout.n_coefficients
+    got = br.binned_rows(layout).crosses(weights, slices, width)
+    if case != "compressed":
+        assert set(forms) == {"diagonal", "table", "accumulate"}
+    n = weights.shape[1]
+    bound = 2 * (n + 16 * width) * U * _absolute_grams(matrices, slices, weights)
+    for j in range(weights.shape[2]):
+        reference = grouped_curvature(layout, weights[:, :, j])
+        assert np.all(np.abs(got[j] - reference) <= bound[j])
+    np.testing.assert_array_equal(got, np.transpose(got, (0, 2, 1)))
+
+
+def test_crosses_decline_a_dense_term_exact_arithmetic_and_a_small_budget():
+    """The group route keeps a dense term, weights it must sum exactly
+    (``_ssp_gram_needs_exact``) and scratch past a quarter of ``max_memory``."""
+    layout, _matrices, slices, rng = _layout(2)
+    weights = _set_weights(layout, rng)
+    assert br.binned_rows(layout).crosses(weights, slices, layout.n_coefficients) is None
+    layout, _matrices, slices, rng = _layout(2, dense=False)
+    reader = br.binned_rows(layout)
+    weights = _set_weights(layout, rng)
+    assert reader.crosses(weights, slices, layout.n_coefficients) is not None
+    with parallel_config(max_memory=1 << 16):
+        assert reader.crosses(weights, slices, layout.n_coefficients) is None
+    weights[0, 5, 1] = 1e-200
+    assert _ssp_gram_needs_exact(weights.reshape(-1, weights.shape[2]))
+    assert reader.crosses(weights, slices, layout.n_coefficients) is None
 
 
 def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
@@ -424,6 +550,61 @@ def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
         pooled = reader.leverages(inverse, slices)
     assert started
     np.testing.assert_array_equal(serial, pooled)
+
+
+def test_crosses_read_the_range_of_the_factors_their_tables_round():
+    """Basis rows ``[1, 1, 1]`` on the coefficient column ``[2**150, 1, -2**150]``: the table
+    rounds the column to zero, while the group route, which reads the factors' range, sums it
+    exactly to the unit-weight Gram entry ``n``. The batched route declines such factors rather
+    than drop that entry. Mutation check: reading the range on the tables admits the zero
+    table and returns 0."""
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    layout, _matrices, slices, _rng = _layout(2, dense=False)
+    group = next(
+        group
+        for group in layout.predictors[0].design.group_matrices
+        if type(group) is DiscretizedSSPGroupMatrix
+    )
+    group.B_unique = np.zeros_like(group.B_unique)
+    group.B_unique[:, :3] = 1.0
+    group.R_inv = np.zeros_like(group.R_inv)
+    group.R_inv[:3, 0] = [2.0**150, 1.0, -(2.0**150)]
+    weights = np.zeros((len(br.packed_pairs(2)), N, 1))
+    weights[0] = 1.0
+    reader = br.binned_rows(layout)
+    column = next(
+        slices[0].start + term.columns.start
+        for _, term in reader._flat_terms()
+        if term.group is group
+    )
+    assert grouped_curvature(layout, weights[:, :, 0])[column, column] == N
+    assert reader.crosses(weights, slices, layout.n_coefficients) is None
+
+
+@pytest.mark.parametrize("reader_pass", ["leverages", "crosses"])
+def test_an_index_past_the_budget_is_declined_before_it_is_formed(reader_pass):
+    """The ``(terms, n)`` index of the 12-term, 640-row fixture takes 30,720 bytes; under a
+    16 KiB budget (a 4,096-byte quarter) both passes decline before forming it, so memory
+    pressure reaches the row-wise fallback without that allocation. Mutation check: comparing
+    two equal-sized supports' codes before the budget check forms and keeps the index."""
+    layout, _matrices, slices, rng = _layout(2, dense=False)
+    reader = br.binned_rows(layout)
+    index_bytes = 4 * len(reader._flat_terms()) * reader.n
+    assert index_bytes == 30_720
+    inputs = {
+        "leverages": (_inverse(layout, rng), slices),
+        "crosses": (_set_weights(layout, rng), slices, layout.n_coefficients),
+    }[reader_pass]
+    with parallel_config(max_memory=16 << 10):
+        tracemalloc.start()
+        try:
+            got = getattr(reader, reader_pass)(*inputs)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert got is None and reader._codes is None
+    assert peak < index_bytes
 
 
 # Mutation checks: the comparison fails against a deliberately broken reader.

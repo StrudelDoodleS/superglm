@@ -18,6 +18,7 @@ eq. 2.7), so its cost per row does not depend on the number of columns.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -30,8 +31,15 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSplineCategoricalGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
+from superglm._group_matrix._group_matrix_kernels import _ssp_gram_needs_exact
 from superglm._group_matrix._group_matrix_range import _category_rows
-from superglm._group_matrix._lookup_tables import gather_channels
+from superglm._group_matrix._lookup_tables import (
+    _acc_columns,
+    _hist_columns,
+    _pool_run,
+    gather_channels,
+    gather_dots,
+)
 from superglm._parallel import resolve_max_memory
 from superglm.distributional.layout import PredictorState, StackedLayout
 from superglm.distributional.solver.packing import packed_pairs
@@ -176,7 +184,7 @@ class BinnedRows:
     non-finite table or dense group raises as the dense rows' design check does.
     """
 
-    __slots__ = ("_terms", "_widths", "n")
+    __slots__ = ("_codes", "_terms", "_widths", "n")
 
     def __init__(self, layout: StackedLayout) -> None:
         if not binned_layout(layout):
@@ -195,6 +203,7 @@ class BinnedRows:
             for state in layout.predictors
         )
         self.n = layout.predictors[0].design.n
+        self._codes: NDArray[np.int32] | None = None
 
     def rows(self, q: int, start: int, stop: int) -> NDArray[np.float64]:
         """Predictor ``q``'s design rows ``[start, stop)``."""
@@ -217,44 +226,245 @@ class BinnedRows:
         """``X_q[rows] @ coefficients`` for ``coefficients`` of shape ``(P_q, m)``."""
         return RowProducts(self._terms[q], coefficients, self.n)
 
+    def _flat_terms(self) -> list[tuple[int, _Term]]:
+        """Every predictor's terms in layout order, each with its predictor's index."""
+        return [(q, term) for q, predictor in enumerate(self._terms) for term in predictor]
+
+    def _index(self) -> NDArray[np.int32]:
+        """Each term's table rows for every row, ``(T, n)`` int32: formed once per reader."""
+        if self._codes is None:
+            terms = self._flat_terms()
+            codes = np.empty((len(terms), self.n), dtype=np.int32)
+            for t, (_, term) in enumerate(terms):
+                codes[t] = _table_codes(term, 0, self.n)
+            self._codes = codes
+        return self._codes
+
+    def _index_fits(self) -> bool:
+        """Whether :meth:`_index` fits a quarter of ``max_memory`` (as ``lookup_plan`` bounds its own)."""
+        return 4 * len(self._flat_terms()) * self.n <= resolve_max_memory() // 4
+
+    def _same_codes(self, terms, sizes, t: int, u: int) -> bool:
+        """Whether terms ``t`` and ``u`` read the same table rows on every row, a term with itself."""
+        if t == u:
+            return True
+        one_hot = tuple(type(terms[s][1].group) in ONE_HOT_CODE_TYPES for s in (t, u))
+        if sizes[t] != sizes[u] or one_hot[0] != one_hot[1]:
+            return False
+        if sizes[t] == 1:
+            return True
+        codes = self._index()
+        return bool(np.array_equal(codes[t], codes[u]))
+
     def leverages(self, inverse: NDArray, slices: tuple[slice, ...]) -> NDArray | None:
         """``G_i = X_i V X_i'`` for every row, packed ``(n, K(K+1)/2)``; None without a lookup.
 
-        ``G_i[q, r] = sum_t sum_u M_tu[c_t(i), c_u(i)]`` with ``M_tu = T_t V_tu
-        T_u'``, ``t`` over predictor ``q``'s terms and ``u`` over ``r``'s; a
-        diagonal channel reads each unordered pair once at twice its table. A
-        dense term, more than ``_LEVERAGE_MAX_CELLS`` table cells, or an index and
-        tables past a quarter of ``max_memory`` (as ``lookup_plan`` bounds its own)
-        return None, and the caller forms the rows.
+        ``G_i[q, r] = sum_t sum_u x_t(i)' V_tu x_u(i)``, ``t`` over predictor ``q``'s terms
+        and ``u`` over ``r``'s; a diagonal channel reads each unordered pair once at twice
+        its value. A pair whose terms read the same rows (a term with itself) gathers the
+        diagonal of ``T_t V_tu T_u'``; another its whole table while it has no more cells
+        than rows; two supports past that dot ``T_x V_xy`` with ``T_y``'s row, Li and Wood
+        (2020)'s accumulation. A dense term, more than ``_LEVERAGE_MAX_CELLS`` cells, or
+        cells and index past a quarter of ``max_memory`` (as ``lookup_plan`` bounds its
+        own) return None, and the caller forms the rows.
         """
-        terms = [(q, term) for q, predictor in enumerate(self._terms) for term in predictor]
-        if any(type(term.group) is DenseGroupMatrix for _, term in terms):
+        terms = self._flat_terms()
+        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
             return None
         sizes = [_table_rows(term) for _, term in terms]
-        cells = (sum(sizes) ** 2 + sum(size**2 for size in sizes)) // 2
+        widths = [term.columns.stop - term.columns.start for _, term in terms]
+        one_hot = [type(term.group) in ONE_HOT_CODE_TYPES for _, term in terms]
+        forms, cells = [], 0
+        for t in range(len(terms)):
+            for u in range(t, len(terms)):
+                if self._same_codes(terms, sizes, t, u):
+                    form = "diagonal"
+                elif sizes[t] * sizes[u] <= self.n or one_hot[t] or one_hot[u]:
+                    form = "table"
+                else:
+                    form = "dot"
+                x, y = (t, u) if form != "dot" or widths[u] <= widths[t] else (u, t)
+                forms.append((t, u, form, x, y))
+                cells += {
+                    "diagonal": sizes[t],
+                    "table": sizes[t] * sizes[u],
+                    "dot": (sizes[x] + sizes[y]) * widths[y],
+                }[form]
         index_bytes = 4 * len(terms) * self.n
         if cells > _LEVERAGE_MAX_CELLS or 8 * cells + index_bytes > resolve_max_memory() // 4:
             return None
         channels = {pair: index for index, pair in enumerate(packed_pairs(len(self._terms)))}
-        flat = np.empty(cells, dtype=np.float64)
-        pairs, offset = [], 0
-        for t, (q, term_t) in enumerate(terms):
-            columns_t = _shifted(term_t.columns, slices[q])
-            for u in range(t, len(terms)):
-                r, term_u = terms[u]
-                block = _table_times(
-                    term_t, inverse[columns_t, _shifted(term_u.columns, slices[r])]
-                )
+        table_parts, pairs, offset = [], [], 0
+        q_parts, a_parts, dots, q_offset, a_offset = [], [], [], 0, 0
+        for t, u, form, x, y in forms:
+            q, term_t = terms[t]
+            r, term_u = terms[u]
+            local = inverse[
+                _shifted(term_t.columns, slices[q]), _shifted(term_u.columns, slices[r])
+            ]
+            scale = 2.0 if q == r and t != u else 1.0
+            if form == "dot":
+                term_x, term_y = terms[x][1], terms[y][1]
+                block = local if x == t else local.T
+                left = _table_times(term_x, scale * block)
+                q_parts.append(left.ravel())
+                a_parts.append(term_y.table.ravel())
+                dots.append((channels[(q, r)], x, y, q_offset, a_offset, widths[y]))
+                q_offset += left.size
+                a_offset += term_y.table.size
+                continue
+            if form == "diagonal":
+                block = _diagonal_table(term_t, term_u, local)
+                second = 0
+            else:
+                block = _table_times(term_t, local)
                 block = _table_times(term_u, block.T).T
-                flat[offset : offset + block.size] = (
-                    2.0 * block if q == r and t != u else block
-                ).ravel()
-                pairs.append((channels[(q, r)], t, u, offset, sizes[u]))
-                offset += block.size
-        codes = np.empty((len(terms), self.n), dtype=np.int32)
-        for t, (_, term) in enumerate(terms):
-            codes[t] = _table_codes(term, 0, self.n)
-        return gather_channels(codes, np.array(pairs, dtype=np.int64), flat, len(channels))
+                second = sizes[u]
+            table_parts.append((scale * block).ravel())
+            pairs.append((channels[(q, r)], t, u, offset, second))
+            offset += block.size
+        codes = self._index()
+        out = gather_channels(
+            codes,
+            np.array(pairs, dtype=np.int64).reshape(-1, 5),
+            _joined(table_parts),
+            len(channels),
+        )
+        if dots:
+            gather_dots(
+                codes, np.array(dots, dtype=np.int64), _joined(q_parts), _joined(a_parts), out
+            )
+        return out
+
+    def crosses(self, weights: NDArray, slices: tuple[slice, ...], width: int) -> NDArray | None:
+        """``X' diag(W_j) X`` for every set ``j`` of packed row weights, as ``(J, P, P)``.
+
+        ``weights`` is ``(K(K+1)/2, n, J)`` C-order. Each term pair sweeps its index columns
+        once for all ``J`` sets, Li and Wood (2020)'s tables with ``J`` entries a cell: the
+        1-D table of a pair reading the same rows, a 2-D table while it has no more cells
+        than rows or both sides are one-hot, else the narrower support's rows accumulated
+        by the other side's (their Algorithms 1-3). None for a dense term, weights or tables
+        outside the range the group route reads without its exact arithmetic
+        (``_ssp_gram_needs_exact`` on the weights, tables and the factors ``B``, ``R``
+        the tables round), or index or scratch past a quarter of ``max_memory``.
+        """
+        terms = self._flat_terms()
+        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
+            return None
+        n_sets = weights.shape[2]
+        # The tables are rounded products: the range is read on the factors they come from,
+        # as the group route reads it.
+        operands = [weights.reshape(-1, n_sets)]
+        for _, term in terms:
+            if term.group is not None and term.table is not None:
+                operands += [term.table, term.group.B_unique, term.group.R_inv]
+        if _ssp_gram_needs_exact(*operands):
+            return None
+        sizes = [_table_rows(term) for _, term in terms]
+        widths = [term.columns.stop - term.columns.start for _, term in terms]
+        one_hot = [type(term.group) in ONE_HOT_CODE_TYPES for _, term in terms]
+        channels = {pair: index for index, pair in enumerate(packed_pairs(len(self._terms)))}
+        codes = self._index()
+        pairs, largest = [], 0
+        for t in range(len(terms)):
+            for u in range(t, len(terms)):
+                if self._same_codes(terms, sizes, t, u):
+                    form, x, y, cells = "diagonal", t, u, sizes[t]
+                elif sizes[t] * sizes[u] <= self.n or (one_hot[t] and one_hot[u]):
+                    form, x, y, cells = "table", t, u, sizes[t] * sizes[u]
+                else:
+                    supports = [s for s in (u, t) if not one_hot[s]]
+                    y = min(supports, key=lambda s: widths[s])
+                    x = t + u - y
+                    form, cells = "accumulate", sizes[x] * widths[y]
+                largest = max(largest, 8 * cells * n_sets)
+                pairs.append((t, u, form, x, y))
+        if largest > resolve_max_memory() // 4:
+            return None
+        blocks: list[NDArray[np.float64]] = [np.empty((0, 0, 0))] * len(pairs)
+
+        def job(index: int):
+            t, u, form, x, y = pairs[index]
+            q, r = terms[t][0], terms[u][0]
+            rows = weights[channels[(q, r)]]
+
+            def run() -> None:
+                blocks[index] = _pair_gram(
+                    form, terms[x][1], terms[y][1], codes[x], codes[y], rows, x == t
+                )
+
+            return run
+
+        _pool_run([job(index) for index in range(len(pairs))], largest)
+        out = np.zeros((n_sets, width, width), dtype=np.float64)
+        for (t, u, _form, _x, _y), block in zip(pairs, blocks, strict=True):
+            (q, term_t), (r, term_u) = terms[t], terms[u]
+            left = _shifted(term_t.columns, slices[q])
+            right = _shifted(term_u.columns, slices[r])
+            out[:, left, right] += block
+            if t != u:
+                out[:, right, left] += np.transpose(block, (0, 2, 1))
+        return 0.5 * (out + np.transpose(out, (0, 2, 1)))
+
+
+def _left_times(term: _Term, values: NDArray) -> NDArray[np.float64]:
+    """``T' values`` for the term's lookup table; a one-hot term's drops its base level."""
+    if type(term.group) in ONE_HOT_CODE_TYPES:
+        return values[: term.columns.stop - term.columns.start]
+    return cast(NDArray, term.table).T @ values
+
+
+def _right_times(term: _Term, values: NDArray) -> NDArray[np.float64]:
+    """``values T`` for the term's lookup table (:func:`_left_times`'s transpose)."""
+    if type(term.group) in ONE_HOT_CODE_TYPES:
+        return values[:, : term.columns.stop - term.columns.start]
+    return values @ cast(NDArray, term.table)
+
+
+def _pair_gram(form, term_x, term_y, codes_x, codes_y, rows, x_left) -> NDArray[np.float64]:
+    """One term pair's ``T_x' diag(W_j) T_y`` for every column ``j`` of ``rows``, ``(J, w, w)``.
+
+    ``x_left`` says ``x`` is the pair's left term; the block is returned left by right.
+    An accumulation sums ``y``'s rows by ``x``'s codes; the other forms take ``x`` left.
+    """
+    n_sets = rows.shape[1]
+    m_x, m_y = _table_rows(term_x), _table_rows(term_y)
+    w_x = term_x.columns.stop - term_x.columns.start
+    w_y = term_y.columns.stop - term_y.columns.start
+    if form == "accumulate":
+        summed = np.zeros((m_x, n_sets, w_y), dtype=np.float64)
+        _acc_columns(codes_x, codes_y, rows, term_y.table, summed)
+        block = _left_times(term_x, summed.reshape(m_x, n_sets * w_y)).reshape(w_x, n_sets, w_y)
+        return np.transpose(block, (1, 0, 2) if x_left else (1, 2, 0))
+    if form == "diagonal":
+        counts = np.zeros((m_x, n_sets), dtype=np.float64)
+        _hist_columns(codes_y, codes_y, 0, rows, counts)
+        if type(term_x.group) in ONE_HOT_CODE_TYPES:
+            block = np.zeros((n_sets, w_x, w_y), dtype=np.float64)
+            block[:, np.arange(w_x), np.arange(w_x)] = counts[:w_x].T
+            return block
+        weighted = term_x.table[:, :, None] * counts[:, None, :]
+        block = weighted.reshape(m_x, w_x * n_sets).T @ term_y.table
+        return np.transpose(block.reshape(w_x, n_sets, w_y), (1, 0, 2))
+    counts = np.zeros((m_x * m_y, n_sets), dtype=np.float64)
+    _hist_columns(codes_x, codes_y, m_y, rows, counts)
+    left = _left_times(term_x, counts.reshape(m_x, m_y * n_sets)).reshape(w_x, m_y, n_sets)
+    block = _right_times(term_y, np.transpose(left, (0, 2, 1)).reshape(w_x * n_sets, m_y))
+    return np.transpose(block.reshape(w_x, n_sets, w_y), (1, 0, 2))
+
+
+def _joined(parts: list) -> NDArray[np.float64]:
+    return np.ascontiguousarray(np.concatenate(parts)) if parts else np.zeros(1)
+
+
+def _diagonal_table(term_t: _Term, term_u: _Term, local: NDArray) -> NDArray[np.float64]:
+    """``(T_t V T_u')[a, a]`` for every table row ``a``: what a pair reading the same rows reads.
+
+    Two one-hot terms read ``V``'s diagonal (zero at the base level, which reads a zero row).
+    """
+    if type(term_t.group) in ONE_HOT_CODE_TYPES:
+        return np.append(np.diagonal(local), 0.0)
+    return np.einsum("ij,ij->i", cast(NDArray, term_t.table) @ local, cast(NDArray, term_u.table))
 
 
 def _shifted(columns: slice, block: slice) -> slice:

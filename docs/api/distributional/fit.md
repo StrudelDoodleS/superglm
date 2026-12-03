@@ -95,6 +95,10 @@ for guidance on choosing between the two methods and worked examples.
    ~superglm.Splice.predict_mean_excess
    ~superglm.Splice.distribution_curve
    ~superglm.Splice.plot_distribution
+   ~superglm.Splice.scores
+   ~superglm.Splice.residuals
+   ~superglm.Splice.actual_expected
+   ~superglm.Splice.compare
 ```
 
 ### Configuration and `from_models`
@@ -244,6 +248,28 @@ layouts may change in a minor release without a deprecation period, while their
 numbers are held to the same tests as the rest of `superglm`. The first call in
 a session emits one {py:class}`~superglm.ExperimentalWarning`, silenced with
 the standard warnings filter.
+
+### Evaluation, residuals, and comparison
+
+A fitted `Splice` also supports proper scoring, distributional residuals,
+actual-over-expected checks by covariate, and paired model comparisons:
+
+- {py:meth}`~superglm.Splice.scores`: per-row log score, CRPS, and optional
+  threshold-weighted CRPS (`thresholds=(u,)`) above one or more amounts;
+  censored rows are scored under `which=("log",)` only.
+- {py:meth}`~superglm.Splice.residuals`: quantile residuals (`Phi^-1(F(y))`) or
+  PIT values (`F(y)`), randomising censored rows uniformly above their limit.
+- {py:meth}`~superglm.Splice.actual_expected`: actual over expected claim size
+  per bin or level of a covariate, as a ratio of sums with standard errors from
+  the spliced law's total variance.
+- {py:meth}`~superglm.Splice.compare`: paired comparison against another fitted
+  `Splice`, `SuperLSS`, or `SuperGLM` through {py:func}`~superglm.compare`
+  (including `which="crps"` and `which="log"`).
+
+Pass any fitted `Splice` to {py:func}`~superglm.crps_by_threshold` to inspect
+where on the amount axis its CRPS comes from, or to
+{py:func}`~superglm.mean_reliability` for mean calibration. See
+[Read CRPS by threshold](../../how-to/read-crps-by-threshold.md).
 
 ## Choosing a tail threshold
 

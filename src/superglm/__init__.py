@@ -75,6 +75,7 @@ if _typing.TYPE_CHECKING:
     from superglm.evaluation.paired import compare
     from superglm.evaluation.refit import RefitUndo, refit_undo
     from superglm.evaluation.reliability import MeanReliability, mean_reliability
+    from superglm.evaluation.threshold import ThresholdScores, crps_by_threshold
     from superglm.export import RatingTableBaseNotRepresentableError, export_rating_tables
     from superglm.features._spline_config import SCOPRetiredWarning, SplineOptionWarning
     from superglm.features._spline_ranges import PolynomialRange
@@ -291,6 +292,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.evaluation.paired": ("compare",),
     "superglm.evaluation.refit": ("RefitUndo", "refit_undo"),
     "superglm.evaluation.reliability": ("MeanReliability", "mean_reliability"),
+    "superglm.evaluation.threshold": ("ThresholdScores", "crps_by_threshold"),
     "superglm.export": ("RatingTableBaseNotRepresentableError", "export_rating_tables"),
     "superglm.features._spline_config": ("SCOPRetiredWarning", "SplineOptionWarning"),
     "superglm.features._spline_ranges": ("PolynomialRange",),
@@ -577,6 +579,8 @@ __all__ = [
     "Forecast",
     "refit_undo",
     "RefitUndo",
+    "crps_by_threshold",
+    "ThresholdScores",
     "BoundPredictor",
     "bind_predictor",
     "BoundInteraction",

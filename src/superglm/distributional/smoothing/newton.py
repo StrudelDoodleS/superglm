@@ -786,10 +786,11 @@ def run_newton_endgame(
     (the Fellner–Schall diagonal before one exists).  Only when it must step
     does it need a Hessian: the memory's quasi-Newton step when the memory
     holds (it was seeded from a positive definite exact Hessian), else one
-    exact Hessian pass reusing the gradient pass's stencils (damped BFGS when
-    that Hessian's certificate fails), with Armijo
+    exact Hessian pass reusing the gradient pass's stencils (damped BFGS on
+    the terms whose diagonal that Hessian's certificate does not sign), with Armijo
     backtracking through warm-started fits; a refused quasi-Newton step is
-    retried from the same point with a fresh exact Hessian.  ``upper_bounds``
+    retried from the same point with a fresh exact Hessian, and a refused mixed
+    step with the full quasi-Newton step on that Hessian's pass.  ``upper_bounds``
     raises the box for components released beyond the cap.  ``cap_tolerance``
     is the bar for outward pressure at a bound, so a search tighter than
     ``reml_tol`` can keep that bar at ``reml_tol``; ``None`` reads the config's.
@@ -1188,6 +1189,7 @@ def run_newton_endgame(
         # exact Hessian pass on the gradient pass's stencils.  A refused
         # quasi-Newton step comes back here for the exact Hessian at this point.
         force_exact = False
+        mixed_refused = False
         while True:
             hessian_pass: LamlDerivatives | None = None
             active_certificate: float | None = None
@@ -1203,6 +1205,7 @@ def run_newton_endgame(
             else:
                 hessian_trusted = False
                 hessian: NDArray[np.float64] | None = None
+                certified = np.zeros(count, dtype=bool)
                 try:
                     hessian_pass = checked_curvature or derivative_pass(True, workspace)
                 except LamlDerivativeError:
@@ -1215,11 +1218,12 @@ def run_newton_endgame(
                         active_certificate = float(
                             np.max(hessian_pass.hessian_certificate[active_pairs])
                         )
-                        hessian_trusted = (
-                            config.hessian_certificate_fraction
-                            * float(np.min(np.diag(active_block)))
+                        # The active terms whose curvature the certificate signs on its own.
+                        certified = active & (
+                            config.hessian_certificate_fraction * np.diag(hessian)
                             > active_certificate
                         )
+                        hessian_trusted = bool(np.all(certified[active_index]))
                         last_exact_positive_definite = bool(
                             np.min(np.linalg.eigvalsh(active_block)) > 0.0
                         )
@@ -1253,12 +1257,32 @@ def run_newton_endgame(
                             if last_good_hessian is None
                             else _positive_definite_inverse(last_good_hessian)
                         )
-                    step = bfgs_direction(
-                        gradient, inverse_memory, active, max_log_step=config.max_log_step
-                    )
                     memory_reusable = False
                     step_source = "bfgs"
-                    bfgs_count += 1
+                    if hessian is not None and np.any(certified) and not mixed_refused:
+                        # WPS16 4(b) and (e): the exact Hessian steps the terms it certifies
+                        # and the rest take the quasi-Newton step on their own block. Both
+                        # blocks are positive definite, so the step descends.
+                        try:
+                            step, ridge_value = newton_direction(
+                                gradient, hessian, certified, max_log_step=config.max_log_step
+                            )
+                        except np.linalg.LinAlgError:
+                            pass
+                        else:
+                            step += bfgs_direction(
+                                gradient,
+                                inverse_memory,
+                                active & ~certified,
+                                max_log_step=config.max_log_step,
+                            )
+                            ridge = float(ridge_value)
+                            step_source = "newton"
+                    if step_source == "bfgs":
+                        step = bfgs_direction(
+                            gradient, inverse_memory, active, max_log_step=config.max_log_step
+                        )
+                        bfgs_count += 1
             recorded = derivatives if hessian_pass is None else hessian_pass
             update = current.evidence.update
             if update is not None:
@@ -1385,6 +1409,12 @@ def run_newton_endgame(
                 # and step again before giving up on the line search.
                 inverse_memory = None
                 force_exact = True
+                continue
+            if step_source == "newton" and not hessian_trusted and remaining > 0:
+                # WPS16 4(e): a refused mixed step falls back to the full quasi-Newton
+                # step from the same point, on the Hessian pass already formed.
+                mixed_refused = True
+                checked_curvature = hessian_pass
                 continue
             # A dead line search with the gradient under the bar is convergence
             # at precision (the scalar path's classify_dead_feasible_exit).
