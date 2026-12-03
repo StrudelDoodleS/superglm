@@ -8,8 +8,10 @@ numbers lesson 13b printed.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -2022,3 +2024,242 @@ def test_an_outcome_below_a_laws_support_is_refused_in_words_on_every_law_route(
     splice = sg.Splice(sg.LogNormalLS(), threshold=1e4).fit(frame, amounts)
     with pytest.raises(ValueError, match=r"positive, finite loss amount.*rows \[1\]"):
         sg.crps_by_threshold(splice, frame.iloc[:4], np.array([100.0, -5.0, 2e4, 30.0]))
+
+
+# --------------------------------------------------------------------------- #
+# Supplied redraws behind the luck line, and the distribution-function rule
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def gamma_book():
+    """A GammaLS whose Mean moves with ``x`` (CV 0.5), fitted on 600 rows and read on 400."""
+    rng = np.random.default_rng(61)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 1000)})
+    y = rng.gamma(4.0, np.exp(1.0 + X["x"].to_numpy()) / 4.0)
+    family = sg.GammaLS()
+    model = sg.SuperLSS(family, family.mean(sg.s("x", k=5)), family.scale()).fit(
+        X.iloc[:600], y[:600], lambdas={"mean:x#wiggle": 1.0}
+    )
+    return model, X.iloc[600:].reset_index(drop=True), y[600:]
+
+
+def test_a_sampler_that_returns_the_outcomes_puts_every_redraw_on_the_observed_curve(
+    gamma_book,
+):
+    """A sampler that gives back the observed outcomes makes every redraw's events the
+    observed ones, so every redraw's MCB is the observed MCB at every threshold: no threshold
+    is live, the line is the curve itself and ``mcb_p`` is 1, exactly. Mutation check: reading
+    each supplied outcome as a uniform (``outcome <= F(z)``) moves every redraw."""
+    model, X, y = gamma_book
+    chart = sg.crps_by_threshold(model, X, y, decompose=True, samplers={"a": lambda rng: y.copy()})
+    totals = chart.totals["a"]
+    assert totals["luck_source"] == "supplied"
+    assert (totals["mcb_p"], totals["outside"]) == (1.0, 0)
+    np.testing.assert_array_equal(chart.luck_a, chart.mcb_a)
+    assert totals["mcb_luck"] == totals["mcb_on_thresholds"]
+
+
+@pytest.mark.slow
+def test_a_sampler_of_the_models_own_law_keeps_the_luck_lines_level(gamma_book):
+    """200 samples of 400 rows drawn from the fitted GammaLS's own law, each read with redraws
+    supplied by a sampler of that law: the line holds for the whole curve at once, so a
+    sample leaves it anywhere with chance ``floor(0.05 * 40) / 40``; the share that does is
+    in [2%, 12%]. Measured: 4.5% (9 of 200), and 3.0% with the law's own redraws. Mutation
+    check: each threshold read against its own 95% point, with no whole-curve scale, flags 66%."""
+    model, X, y = gamma_book
+    law = sg.Forecast.from_model(model, X, y).sampler
+    flagged = 0
+    for seed in range(200):
+        drawn = law(np.random.default_rng(5000 + seed))
+        chart = sg.crps_by_threshold(
+            model, X, drawn, decompose=True, seed=seed, samplers={"a": law}
+        )
+        flagged += chart.totals["a"]["outside"] > 0
+    assert 0.02 <= flagged / 200 <= 0.12
+
+
+def test_samplers_refusals_say_what_to_do(gamma_book, amount_glms):
+    """``samplers=`` is refused in words: without ``decompose=True``, at no redraws, under a
+    key that names no model, for rows that each stand for several, and for a sampler that
+    returns the wrong number of outcomes or one that is not finite."""
+    model, X, y = gamma_book
+    n = len(y)
+
+    def ask(samplers, **kwargs):
+        sg.crps_by_threshold(model, X, y, samplers=samplers, **{"decompose": True, **kwargs})
+
+    good = {"a": lambda rng: y.copy()}
+    with pytest.raises(ValueError, match=r"only decompose=True draws.*pass both, or leave"):
+        ask(good, decompose=False)
+    with pytest.raises(ValueError, match=r"n_redraws of at least 1"):
+        ask(good, n_redraws=0)
+    for key in ("b", "c"):
+        with pytest.raises(ValueError, match=rf"names '{key}', which is not a model here"):
+            ask({key: good["a"]})
+    with pytest.raises(ValueError, match=r"shape \(399,\).*each of the 400 rows the model reads"):
+        ask({"a": lambda rng: y[1:].copy()})
+    holes = np.where(np.arange(n) % 7 == 0, np.nan, y)
+    with pytest.raises(ValueError, match=r"returned 58 outcomes that are not finite in redraw 0"):
+        ask({"a": lambda rng: holes})
+    a, _, X_glm, y_glm, offset = amount_glms
+    with pytest.raises(ValueError, match=r"rows each stand for several.*leave samplers out"):
+        sg.crps_by_threshold(
+            a, X_glm, y_glm, offset=offset, sample_weight=np.full(len(y_glm), 2.0),
+            decompose=True, samplers={"a": lambda rng: y_glm.copy()},
+        )  # fmt: skip
+
+
+def test_the_supplied_route_leaves_every_other_field_unchanged(gamma_book):
+    """Supplied redraws move only the luck line and its readings: the thresholds, the Brier
+    curve, MCB, DSC, UNC and the totals are the default call's to the bit. The redraws are the
+    model's own law's, drawn by another generator, so the line moves too."""
+    model, X, y = gamma_book
+    law = sg.Forecast.from_model(model, X, y).sampler
+    plain = sg.crps_by_threshold(model, X, y, decompose=True)
+    supplied = sg.crps_by_threshold(model, X, y, decompose=True, samplers={"a": law})
+    for name in ("z", "brier_a", "mcb_a", "dsc_a", "unc"):
+        np.testing.assert_array_equal(getattr(supplied, name), getattr(plain, name))
+    moved = ("mcb_luck", "mcb_p", "outside", "luck_source")
+    kept = {k: v for k, v in plain.totals["a"].items() if k not in moved}
+    assert {k: supplied.totals["a"][k] for k in kept} == kept
+    assert plain.totals["a"]["luck_source"] == "model_law"
+    assert supplied.totals["a"]["luck_source"] == "supplied"
+    assert not np.array_equal(supplied.luck_a, plain.luck_a)
+    assert supplied.notes == plain.notes and supplied.n_redraws == plain.n_redraws == 39
+
+
+def test_a_curve_without_a_luck_line_names_no_source(amount_glms):
+    """A luck line left out (weights that are not whole counts, or no redraws) has no source."""
+    a, _, X, y, offset = amount_glms
+    for kwargs in ({"sample_weight": np.full(len(y), 1.5)}, {"n_redraws": 0}):
+        chart = sg.crps_by_threshold(a, X, y, offset=offset, decompose=True, **kwargs)
+        assert chart.totals["a"]["luck_source"] is None and chart.luck_a is None
+
+
+def test_distribution_function_reason_is_lss_cdfs_rule():
+    """One rule says which SuperLSS families give ``P(Y <= z)``: the negative binomial and any
+    distribution function family at unit weights, a prior-weighted one under prior weights.
+    Where it gives one, ``_lss_cdf`` reads the family's law (SciPy's here); where it gives a
+    reason, ``_lss_cdf``'s distribution function refuses with that reason. Mutation check:
+    dropping the negative binomial's branch refuses it at unit weights."""
+    from superglm.evaluation._law import _lss_cdf, distribution_function_reason
+
+    at = np.arange(3)
+    prior = np.array([1.0, 2.0, 4.0])
+    nb = np.column_stack(([0.5, 2.0, 7.0], [1.5, 3.0, 0.7]))
+    gamma = np.column_stack(([1.0, 3.0, 10.0], [0.5, 0.2, 1.1]))
+    read = {
+        ("NegativeBinomialLS", None): (
+            sg.NegativeBinomialLS(), nb, 2.0,
+            stats.nbinom.cdf(2, nb[:, 1], nb[:, 1] / (nb[:, 1] + nb[:, 0])),
+        ),
+        ("GammaLS", None): (
+            sg.GammaLS(), gamma, 2.0,
+            stats.gamma.cdf(2.0, 1 / gamma[:, 1] ** 2, scale=gamma[:, 0] * gamma[:, 1] ** 2),
+        ),
+        ("GammaLS", "prior"): (
+            sg.GammaLS(), gamma, 2.0,
+            stats.gamma.cdf(
+                2.0, prior / gamma[:, 1] ** 2, scale=gamma[:, 0] * gamma[:, 1] ** 2 / prior
+            ),
+        ),
+    }  # fmt: skip
+    for (name, weights), (family, theta, level, expected) in read.items():
+        weighted = None if weights is None else prior
+        assert distribution_function_reason(family, weighted) is None, name
+        got = _lss_cdf(family, theta, weighted)(level, at)
+        np.testing.assert_allclose(got, expected, rtol=1e-12, atol=0)
+    assert distribution_function_reason(sg.LogNormalLS(), None) is None
+    for family in (sg.LogNormalLS(), sg.NegativeBinomialLS()):
+        reason = distribution_function_reason(family, prior)
+        assert reason == (
+            f"{type(family).__name__} under prior weights other than 1 gives no distribution "
+            "function here, and the Brier score of each threshold reads one; compare the "
+            "models' CRPS with superglm.compare(..., which='crps') instead"
+        )
+        with pytest.raises(ValueError) as refused:
+            _lss_cdf(family, np.ones((3, 2)), prior)(1.0, at)
+        assert str(refused.value) == reason
+
+
+def test_a_crps_that_is_not_finite_is_its_own_refusal(gamma_book, monkeypatch):
+    """A row whose CRPS is not finite is refused as ``NonFiniteCrpsError``, a ``ValueError``,
+    so a caller tells it from every other refusal by its type."""
+    from superglm.evaluation import _law
+    from superglm.evaluation.threshold import NonFiniteCrpsError
+
+    model, X, y = gamma_book
+    real = _law._lss_law
+
+    def broken(*args, **kwargs):
+        law = real(*args, **kwargs)
+        values = law.crps()
+        values[3] = np.inf
+        return dataclasses.replace(law, _crps=lambda: values)
+
+    monkeypatch.setattr(_law, "_lss_law", broken)
+    with pytest.raises(NonFiniteCrpsError, match=r"CRPS is not finite on 1 of 400 rows"):
+        sg.crps_by_threshold(model, X, y)
+    assert issubclass(NonFiniteCrpsError, ValueError)
+
+
+#: ``_default_payloads`` as master gave it before ``samplers=`` (0d5915eb4).
+DEFAULT_PAYLOADS = Path(__file__).parent / "fixtures" / "threshold_scores_default_payloads.json"
+
+
+def _default_payloads() -> dict:
+    """Default calls on a Poisson GLM's counts, decomposed, and on two GammaLS fits of amounts,
+    compared and decomposed."""
+    rng = np.random.default_rng(31)
+    X = pd.DataFrame({"g": rng.choice(["a", "b", "c"], 400)})
+    level = np.where(X["g"] == "a", 1.0, np.where(X["g"] == "b", 2.0, 3.0))
+    counts = rng.poisson(level).astype(float)
+    amounts = rng.gamma(4.0, level / 4.0)
+    family = sg.GammaLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        glm = sg.SuperGLM(family="poisson", features={"g": sg.Categorical()}).fit(X, counts)
+        full = sg.SuperLSS(family, family.mean(sg.cat("g")), family.scale()).fit(X, amounts)
+        flat = sg.SuperLSS(family, family.mean(), family.scale()).fit(X, amounts)
+        return {
+            "counts": sg.crps_by_threshold(glm, X, counts, decompose=True).to_json(),
+            "amounts": sg.crps_by_threshold(full, X, amounts, b=flat, decompose=True).to_json(),
+        }
+
+
+def _assert_payload_pinned(new, old, path: str = "", size: float | None = None) -> None:
+    """``new`` equals ``old``: a curve within ``64 u`` of its largest magnitude, a total within
+    ``64 u`` of its model's largest total, ``sup_t`` within ``1e-6`` of itself (its Gaussian
+    draws' covariance factor varies with the BLAS), anything else exactly."""
+    if isinstance(old, dict):
+        assert isinstance(new, dict) and new.keys() == old.keys(), path
+        numbers = [abs(v) for v in old.values() if isinstance(v, float)]
+        inner = max(numbers) if path.startswith(".totals.") and numbers else None
+        for key in old:
+            _assert_payload_pinned(new[key], old[key], f"{path}.{key}", inner)
+    elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
+        bound = 64 * U * max(abs(v) for v in old)
+        assert len(new) == len(old) and all(
+            abs(a - b) <= bound for a, b in zip(new, old, strict=True)
+        ), path
+    elif isinstance(old, float) and path.endswith(".sup_t"):
+        assert new == pytest.approx(old, rel=1e-6, abs=0), path
+    elif isinstance(old, float):
+        assert isinstance(new, float) and abs(new - old) <= 64 * U * (size or abs(old)), path
+    else:
+        assert new == old and type(new) is type(old), path
+
+
+@pytest.mark.pins_behaviour
+def test_crps_by_threshold_default_payload_keeps_its_fields():
+    """Pins a default call's JSON to master's before ``samplers=`` (0d5915eb4): the same fields
+    and numbers, with ``luck_source`` the one field each decomposed total gains."""
+    pinned = json.loads(DEFAULT_PAYLOADS.read_text(encoding="utf-8"))
+    payloads = _default_payloads()
+    sources = [
+        t.pop("luck_source", "model_law") for p in payloads.values() for t in p["totals"].values()
+    ]
+    assert sources == ["model_law"] * 3
+    for name, payload in payloads.items():
+        _assert_payload_pinned(json.loads(json.dumps(payload)), pinned[name], "")

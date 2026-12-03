@@ -272,11 +272,14 @@ def _lss_law(
     )
 
 
-def _lss_cdf(family: Any, theta: NDArray, prior: NDArray | None) -> RowCdf:
-    """Each row's ``P(Y <= z)``; a family that gives none is refused only when it is read.
+def distribution_function_reason(family: Any, prior: NDArray | None) -> str | None:
+    """Why a SuperLSS family gives no ``P(Y <= z)`` for rows of prior weights ``prior``
+    (``None`` for unit weights), in words; ``None`` when it gives one.
 
-    The log score and the CRPS need no distribution function, so a family without one is
-    still compared on them; only the Brier curves of :func:`crps_by_threshold` read it.
+    The negative binomial reads its own at unit weights, a distribution function family any
+    at unit weights, and a prior-weighted one under prior weights (``cdf_prior_weighted``).
+    :func:`crps_by_threshold` reads its Brier curves by this rule, and the editor offers its
+    threshold views by it.
     """
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.family import (
@@ -284,27 +287,44 @@ def _lss_cdf(family: Any, theta: NDArray, prior: NDArray | None) -> RowCdf:
         PriorWeightedDistributionFunctionFamily,
     )
 
-    if isinstance(family, NegativeBinomialLS) and prior is None:
+    if prior is None and isinstance(family, NegativeBinomialLS | DistributionFunctionFamily):
+        return None
+    if prior is not None and isinstance(family, PriorWeightedDistributionFunctionFamily):
+        return None
+    weighted = "" if prior is None else " under prior weights other than 1"
+    return (
+        f"{type(family).__name__}{weighted} gives no distribution function here, and the "
+        "Brier score of each threshold reads one; compare the models' CRPS with "
+        "superglm.compare(..., which='crps') instead"
+    )
+
+
+def _lss_cdf(family: Any, theta: NDArray, prior: NDArray | None) -> RowCdf:
+    """Each row's ``P(Y <= z)``; a family that gives none (:func:`distribution_function_reason`)
+    is refused only when it is read.
+
+    The log score and the CRPS need no distribution function, so a family without one is
+    still compared on them; only the Brier curves of :func:`crps_by_threshold` read it.
+    """
+    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+
+    reason = distribution_function_reason(family, prior)
+    if reason is not None:
+
+        def refused(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+            raise ValueError(reason)
+
+        return refused
+    if isinstance(family, NegativeBinomialLS):
         return _negative_binomial_cdf(theta[:, 0], theta[:, 1], np.ones(len(theta)))
-    if isinstance(family, DistributionFunctionFamily) and prior is None:
+    if prior is None:
         return lambda z, at: np.asarray(
             family.cdf(np.full(len(at), float(z)), theta[at]), dtype=np.float64
         )
-    if isinstance(family, PriorWeightedDistributionFunctionFamily) and prior is not None:
-        return lambda z, at: np.asarray(
-            family.cdf_prior_weighted(np.full(len(at), float(z)), theta[at], prior[at]),
-            dtype=np.float64,
-        )
-
-    def refused(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        weighted = "" if prior is None else " under prior weights other than 1"
-        raise ValueError(
-            f"{type(family).__name__}{weighted} gives no distribution function here, and the "
-            "Brier score of each threshold reads one; compare the models' CRPS with "
-            "superglm.compare(..., which='crps') instead"
-        )
-
-    return refused
+    return lambda z, at: np.asarray(
+        family.cdf_prior_weighted(np.full(len(at), float(z)), theta[at], prior[at]),
+        dtype=np.float64,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -834,4 +854,4 @@ def _binomial_window(
     return inside + ones + step, 2.0 * outside
 
 
-__all__ = ["RowLaw", "law_offsets", "row_law", "same_rows"]
+__all__ = ["RowLaw", "distribution_function_reason", "law_offsets", "row_law", "same_rows"]
