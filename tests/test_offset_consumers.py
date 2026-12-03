@@ -437,6 +437,41 @@ def test_every_entry_point_reads_the_smooth_of_the_offset_as_a_user_copy(case, p
     np.testing.assert_allclose(found, expected, rtol=0, atol=1e3 * U * scale)
 
 
+def _replaced_offset(side: Side) -> np.ndarray:
+    """Refit offsets and the held curves with ``offset=`` replaced on the training rows.
+
+    The smooth of ``OFFSET`` reads the rows the model retained; the user copy has no
+    column to replace, so it is given the same rows carrying the new offset.
+    """
+    new_o, new_ov = side.o[::-1].copy(), side.ov[::-1].copy()
+    own = side.name == sg.OFFSET
+    X = None if own else side.X.assign(o=new_o)
+    V = side.V if own else side.V.assign(o=new_ov)
+    held = ["area", side.name]
+    session = edit(side.model, terms=["area", "age", side.name])
+    session.select_levels("area", ["b"]).shift("area", 0.1)
+    clone = session.refit_with_edited_offset(
+        terms=held, X=X, y=None if own else side.y, offset=new_o, method="fit"
+    )
+    curves = _edited(side).edited_offset(held, X=X, offset=new_o)
+    return np.concatenate(
+        [clone.predict(V, offset=new_ov + session.edited_offset(held, X=V, offset=new_ov)), curves]
+    )
+
+
+def test_a_replaced_offset_on_the_training_rows_is_the_offset_the_smooth_reads(pair):
+    """An offset passed with the training rows replaces the one they were fitted with.
+
+    Refit offsets on the rows the model retained, and the held curves on a training split,
+    both read the smooth at the new offset: the user copy fitted on rows carrying it gives
+    the same numbers.
+    """
+    model, reference = pair
+    found, expected = _replaced_offset(model), _replaced_offset(reference)
+    scale = np.max(np.abs(expected), initial=1.0)
+    np.testing.assert_allclose(found, expected, rtol=0, atol=1e3 * U * scale)
+
+
 def _takes_rows(function) -> bool:
     try:
         return bool({"X", "X_val"} & set(inspect.signature(function).parameters))

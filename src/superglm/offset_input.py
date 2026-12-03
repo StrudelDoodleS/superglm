@@ -217,32 +217,35 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
 
     A model without such a term gets ``X`` back unchanged. A caller's frame
     that already has a column named :data:`OFFSET` is refused, as is a
-    missing offset. A library frame that already carries the column passes
-    through when it is an internal re-entry or this model's retained frame;
-    any other frame the library made (another model's retained frame, as a
-    refit clone receives it) has the column rebuilt from ``offset``.
-    ``fitting`` adds the fit-time rule that a smooth needs at least four
-    distinct offset values.
+    missing offset. A library frame that already carries the column (this
+    model's retained frame, an internal re-entry, or another model's retained
+    frame, as a refit clone receives it) has the column rebuilt from
+    ``offset``, so a supplied offset always wins. This model's retained frame
+    and an internal re-entry pass through unchanged when ``offset`` is absent
+    or equals the column they carry. ``fitting`` adds the fit-time rule that
+    a smooth needs at least four distinct offset values.
     """
     if not model_reads_offset(model):
         return X
-    if X is getattr(model, "_fit_X_ref", None) or (
-        isinstance(X, EagerFrame) and OFFSET in X.columns
-    ):
-        return X
     frame = as_eager_frame(X)
-    if OFFSET in frame.columns:
-        if not _made_here(frame.native):
-            raise ValueError(
-                f"X already has a column named {OFFSET!r}, which is the name this model gives "
-                "its own offset; rename that column and pass the offset as offset="
-            )
+    carried = OFFSET in frame.columns
+    own = carried and (X is getattr(model, "_fit_X_ref", None) or isinstance(X, EagerFrame))
+    if own and offset is None:
+        return X
+    if carried and not (own or _made_here(frame.native)):
+        raise ValueError(
+            f"X already has a column named {OFFSET!r}, which is the name this model gives "
+            "its own offset; rename that column and pass the offset as offset="
+        )
+    values = _offset_vector(offset, len(frame))
+    if own and np.array_equal(values, frame.column_array(OFFSET, dtype=np.float64)):
+        return X
+    if carried:
         native = frame.native
         if isinstance(native, pd.DataFrame):
             frame = as_eager_frame(native.drop(columns=[OFFSET]))
         else:
             frame = as_eager_frame(native.drop(OFFSET))
-    values = _offset_vector(offset, len(frame))
     if fitting and _smooths_offset(model):
         distinct = int(np.unique(values).size)
         if distinct < _MIN_SMOOTH_VALUES:

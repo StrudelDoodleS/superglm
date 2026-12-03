@@ -1559,8 +1559,8 @@ class EditorSession:
         This is the additive offset to pass to ``fit``/``fit_reml`` when the
         edited terms should be treated as fixed rating factors. If ``terms`` is
         omitted, all changed terms in the session are used. A held smooth of
-        the model's own offset (``OFFSET``) reads the rows' offset: ``offset``
-        with ``X``, else the training rows' own.
+        the model's own offset (``OFFSET``) reads the rows' offset:
+        ``offset`` when given, else the training rows' own.
         """
         from superglm.offset_input import OFFSET, offset_frame
 
@@ -1569,7 +1569,9 @@ class EditorSession:
         X_ref = self._resolve_offset_frame(X)
         if OFFSET in names:
             train = self._evaluation_data.get("train")
-            rows_offset = offset if X is not None or train is None else train.offset
+            rows_offset = (
+                train.offset if offset is None and X is None and train is not None else offset
+            )
             X_ref = offset_frame(self.model, X_ref, rows_offset)
         frame = as_eager_frame(X_ref)
         for name in names:
