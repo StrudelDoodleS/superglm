@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import math
 import re
 import warnings
 from pathlib import Path
@@ -512,17 +513,22 @@ def _compare_pin_bodies(calm, halved) -> dict:
     return bodies
 
 
-def _assert_pinned(new, old, path: str = "") -> None:
+def _assert_pinned(new, old, path: str = "", rows: int | None = None) -> None:
     """``new`` equals ``old``: numbers within ``64 u`` times the largest magnitude of the list
-    they sit in (their own for a scalar, the mean score's for MCB, DSC and R*), sup-t within
-    ``SUP_T_PIN_RTOL``, the rest exactly."""
+    they sit in (their own for a scalar, the mean score's for MCB, DSC and R*, the per-row
+    differences' for a paired summary), sup-t within ``SUP_T_PIN_RTOL``, the rest exactly.
+    ``rows`` is the body's row count, for summaries that do not carry their own."""
     if isinstance(old, dict):
         assert isinstance(new, dict) and new.keys() == old.keys(), path
-        for key in old:
+        overall = old.get("overall")
+        rows = overall["n"] if isinstance(overall, dict) and "n" in overall else rows
+        if _PAIRED_SUMMARY <= old.keys():
+            _assert_paired_summary(new, old, path, old.get("n", rows))
+        for key in old.keys() - (_PAIRED_SUMMARY if _PAIRED_SUMMARY <= old.keys() else set()):
             if key in _DECOMPOSITION and isinstance(old[key], float):
                 _assert_decomposition(new, old, key, f"{path}.{key}")
             else:
-                _assert_pinned(new[key], old[key], f"{path}.{key}")
+                _assert_pinned(new[key], old[key], f"{path}.{key}", rows)
     elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
         assert isinstance(new, list) and len(new) == len(old), path
         size = max(abs(v) for v in old)
@@ -530,7 +536,7 @@ def _assert_pinned(new, old, path: str = "") -> None:
     elif isinstance(old, list):
         assert isinstance(new, list) and len(new) == len(old), path
         for i, (a, b) in enumerate(zip(new, old, strict=True)):
-            _assert_pinned(a, b, f"{path}[{i}]")
+            _assert_pinned(a, b, f"{path}[{i}]", rows)
     elif isinstance(old, float) and path.endswith(".sup_t"):
         assert new == pytest.approx(old, rel=SUP_T_PIN_RTOL, abs=0), path
     elif isinstance(old, float):
@@ -541,6 +547,19 @@ def _assert_pinned(new, old, path: str = "") -> None:
 
 #: A reliability body's parts that are differences of mean scores.
 _DECOMPOSITION = ("mcb", "dsc", "r_star")
+
+#: A paired summary: the weighted mean of per-row score differences, its SE and t.
+_PAIRED_SUMMARY = {"mean_diff", "se", "t"}
+
+
+def _assert_paired_summary(new: dict, old: dict, path: str, rows: int | None) -> None:
+    """The mean difference within ``64 u`` times the size of the per-row differences it averages
+    (``se sqrt(rows)``, or the mean if larger), and ``t`` within that over SE: a mean of
+    differences carries its rows' rounding, not its own. SE within ``64 u`` of itself."""
+    size = max(abs(old["mean_diff"]), old["se"] * math.sqrt(rows or 1))
+    assert abs(new["mean_diff"] - old["mean_diff"]) <= 64 * U * size, f"{path}.mean_diff"
+    assert abs(new["t"] - old["t"]) <= 64 * U * size / old["se"], f"{path}.t"
+    assert abs(new["se"] - old["se"]) <= 64 * U * old["se"], f"{path}.se"
 
 
 def _assert_decomposition(new: dict, old: dict, key: str, path: str) -> None:
