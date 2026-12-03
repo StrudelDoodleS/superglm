@@ -13,7 +13,7 @@ the bracketed root search in ``tau = 1/lambda`` beyond the cap (Brent's method,
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 from scipy.linalg import cho_solve
 from scipy.optimize import brentq
 
-from superglm.distributional._row_design import bounded_predictor_matrices
+from superglm.distributional._row_design import PredictorMatrix, bounded_predictor_matrices
 from superglm.distributional.family import DistributionalFamily, FamilyLikelihoodPlan
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.iteration import (
@@ -677,6 +677,69 @@ def _lambda_from_log(
     return float(math.exp(value))
 
 
+def _derivative_matrices(
+    layout: StackedLayout,
+    fit: DenseSolverResult,
+    reuse_session: _DenseObservedReuseSession,
+    phase_recorder: FitPhaseRecorder | None,
+) -> Sequence[PredictorMatrix]:
+    """The predictor matrices a derivative pass reads: bounded row adapters for a chunked fit."""
+    if fit.resolved_chunk_size is not None:
+        return bounded_predictor_matrices(layout, chunk_size=min(fit.resolved_chunk_size, 4096))
+    return reuse_session.dense_matrices(layout, phase_recorder=phase_recorder)
+
+
+def fellner_schall_stop_slope(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    *,
+    state: EndgameState,
+    config: DistributionalEFSConfig,
+    phase_recorder: FitPhaseRecorder | None,
+    reuse_session: _DenseObservedReuseSession,
+) -> tuple[dict[str, float], dict[str, float]] | None:
+    """The exact LAML slope in log lambda at a Fellner--Schall stop, projected on the box.
+
+    With its certificate, by name. That fixed point is stationary for LAML only
+    where the log-likelihood Hessian does not depend on lambda (Wood and Fasiolo
+    2017, sec. 3), so one gradient pass measures the slope a plain search stops
+    on, for disclosure. ``None`` when the pass cannot be taken.
+    """
+    try:
+        with measure_phase(phase_recorder, _ENDGAME_PHASE):
+            derivatives = laml_derivatives(
+                family,
+                layout,
+                y,
+                likelihood_plan,
+                lambdas=state.lambdas,
+                fit=state.fit,
+                dense_matrices=_derivative_matrices(
+                    layout, state.fit, reuse_session, phase_recorder
+                ),
+                step=config.derivative_step,
+                want_hessian=False,
+                curvature="terminal",
+            )
+    except LamlDerivativeError:
+        return None
+    names = derivatives.names
+    projected = project_reml_gradient(
+        derivatives.gradient,
+        np.log([state.lambdas[name] for name in names]),
+        np.ones(len(names), dtype=bool),
+        log_lower=np.log([config.lower(name) for name in names]),
+        log_upper=np.log([config.upper(name) for name in names]),
+        bound_window=0.0,
+    )
+    return (
+        dict(zip(names, projected.tolist(), strict=True)),
+        dict(zip(names, derivatives.gradient_certificate.tolist(), strict=True)),
+    )
+
+
 def run_newton_endgame(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -696,6 +759,7 @@ def run_newton_endgame(
     cap_tolerance: float | None = None,
     endpoint_trial: Callable[[EndgameState, Mapping[str, float], tuple[str, ...]], tuple[str, ...]]
     | None = None,
+    decrement_tolerance: float | None = None,
 ) -> NewtonEndgameOutcome:
     """Damped Newton on the exact LAML gradient from an accepted smoothing state.
 
@@ -729,10 +793,19 @@ def run_newton_endgame(
     of the bound. The Fellner--Schall evidence at the trial fit does not: at a
     bound its penalised quadratic form is of the order of the coefficient fit's
     tolerance, which leaves the sign of its step undetermined.
+
+    ``decrement_tolerance`` is the bar of the Newton-decrement arm of the stop
+    (``None``: the stationarity tolerance). The decrement estimates the fall
+    left to the optimum and is affine invariant; a gradient bar is neither
+    (Boyd and Vandenberghe 2004, sec. 9.5), and along a flat direction a
+    gradient within its bar can leave the objective short by more than the
+    bar. A search that hands over before its plateau sets this arm at the
+    objective's resolution.
     """
     config = efs_config
     stationary = config.outer == "efs+stationary"
     tolerance = config.stationarity_tolerance
+    decrement_bar = tolerance if decrement_tolerance is None else float(decrement_tolerance)
     cap_bar = config.tolerance if cap_tolerance is None else float(cap_tolerance)
     released = {} if upper_bounds is None else dict(upper_bounds)
     if budget is not None:
@@ -751,11 +824,7 @@ def run_newton_endgame(
         phase_recorder=phase_recorder,
         reuse_session=reuse_session,
     )
-    dense = (
-        bounded_predictor_matrices(layout, chunk_size=min(state.fit.resolved_chunk_size, 4096))
-        if state.fit.resolved_chunk_size is not None
-        else reuse_session.dense_matrices(layout, phase_recorder=phase_recorder)
-    )
+    dense = _derivative_matrices(layout, state.fit, reuse_session, phase_recorder)
     current = state
     previous: LamlDerivatives | None = None
     previous_rho: NDArray[np.float64] | None = None
@@ -1075,7 +1144,11 @@ def run_newton_endgame(
             except np.linalg.LinAlgError:
                 remaining_gain = math.inf
         viable_curvature = positive_definite and not bool(np.any(freeze.shoulder))
-        if candidate.converged and viable_curvature and remaining_gain <= tolerance * score_scale:
+        if (
+            candidate.converged
+            and viable_curvature
+            and remaining_gain <= decrement_bar * score_scale
+        ):
             if land_at_convergence(checked_curvature or derivatives):
                 continue
             return converged_outcome(checked_curvature or derivatives)
@@ -1100,7 +1173,7 @@ def run_newton_endgame(
 
         if (
             candidate.converged
-            and remaining_gain <= tolerance * score_scale
+            and remaining_gain <= decrement_bar * score_scale
             and last_exact_positive_definite is False
         ):
             # Accepted BFGS steps can leave the region where the last exact

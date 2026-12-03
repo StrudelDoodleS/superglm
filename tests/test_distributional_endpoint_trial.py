@@ -303,6 +303,7 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     search.endpoint_caps = set()
     search.beyond_cap = {}
     search.unearned = True  # rejection from before the face release
+    search.aitken_finish = False
     search.endgame_stationary = False
     search.newton_budget = 1
 

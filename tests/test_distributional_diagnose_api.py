@@ -640,3 +640,70 @@ def test_diagnose_requires_a_fit_and_exports_only_the_report_container() -> None
         "DiagnosticFinding",
         "DiagnosticSubject",
     }.isdisjoint(superglm.__all__)
+
+
+@pytest.mark.parametrize(
+    ("slope_over_bar", "certificate_over_bar", "warned"),
+    [(5.0, 0.0, True), (0.5, 0.0, False), (1.5, 1.0, False)],
+    ids=["above-the-bar", "within-the-bar", "within-its-certificate"],
+)
+def test_a_plain_efs_stop_on_a_slope_is_disclosed_by_name(
+    monkeypatch, slope_over_bar, certificate_over_bar, warned
+) -> None:
+    """The exact slope at a plain Fellner--Schall stop is measured and disclosed, never used.
+
+    One term's slope is set in units of the stationarity bar, ``reml_tol * (1 + |V|)``; a
+    warning names it only where the slope clears the bar by more than its certificate.
+    """
+    from superglm.distributional.smoothing import loop
+    from tests.test_distributional_newton_practical_handoff import _two_smooth_gaussian
+
+    real_slope = loop.fellner_schall_stop_slope
+    measured = {}
+
+    def set_one_slope(*args, **kwargs):
+        gradient, certificate = real_slope(*args, **kwargs)
+        measured.update(gradient)
+        bar = kwargs["config"].score_bar(kwargs["state"].objective)
+        name = next(iter(gradient))
+        return (
+            {**dict.fromkeys(gradient, 0.0), name: slope_over_bar * bar},
+            {**certificate, name: certificate_over_bar * bar},
+        )
+
+    unmeasured, frame, response = _two_smooth_gaussian()
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "fellner_schall_stop_slope", lambda *args, **kwargs: None)
+        unmeasured.fit_reml(frame, response, outer="efs")
+    monkeypatch.setattr(loop, "fellner_schall_stop_slope", set_one_slope)
+    model, _, _ = _two_smooth_gaussian()
+    model.fit_reml(frame, response, outer="efs")
+
+    smoothing = model._require_fitted().smoothing
+    reference = unmeasured._require_fitted().smoothing
+    assert tuple(measured) == tuple(name for name in smoothing.lambdas)
+    assert (smoothing.converged, smoothing.convergence_reason, smoothing.objective) == (
+        reference.converged,
+        reference.convergence_reason,
+        reference.objective,
+    )
+    assert dict(smoothing.lambdas) == dict(reference.lambdas)
+    assert smoothing.terminal_gradient is None
+    name, slope = next(iter(smoothing.efs_stop_gradient.items()))
+    findings = [f for f in model.diagnose().findings if f.code == "fit.stop_not_stationary"]
+    assert bool(findings) is warned
+    if warned:
+        (finding,) = findings
+        assert finding.severity == "warning"
+        assert finding.subject.component == name
+        assert f"{slope:.3g}" in finding.observed
+        assert f"{smoothing.stationarity_bar:.3g}" in finding.observed
+        assert "outer='efs'" in finding.actions[0].question
+
+
+def test_the_default_search_measures_no_plain_efs_slope() -> None:
+    from tests.test_distributional_newton_practical_handoff import _two_smooth_gaussian
+
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response)
+    assert model._require_fitted().smoothing.efs_stop_gradient is None

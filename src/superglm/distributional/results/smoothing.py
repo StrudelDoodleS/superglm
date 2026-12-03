@@ -138,6 +138,13 @@ class DistributionalEFSResult:
     over ``terminal_gradient``'s names. ``beyond_cap_components`` names
     components released above ``maximum_lambda`` (never above
     ``maximum_lambda_conditioning``).
+
+    ``efs_stop_gradient`` is the exact LAML gradient in log lambda, projected
+    onto the box, at a converged plain Fellner--Schall stop on a family with
+    continuous curvature, with its certificate in
+    ``efs_stop_gradient_certificate``. The fixed point is stationary for LAML
+    only where the log-likelihood Hessian does not depend on lambda (Wood and
+    Fasiolo 2017, sec. 3), so it is disclosed; nothing in the fit reads it.
     """
 
     config: DistributionalEFSConfig
@@ -165,6 +172,8 @@ class DistributionalEFSResult:
     newton_iterations: int = 0
     bfgs_fallback_iterations: int = 0
     beyond_cap_components: tuple[str, ...] = ()
+    efs_stop_gradient: Mapping[str, float] | None = None
+    efs_stop_gradient_certificate: Mapping[str, float] | None = None
 
     @property
     def stationarity_bar(self) -> float:
@@ -225,16 +234,13 @@ class DistributionalEFSResult:
                 self.terminal_raw_log_steps, name="terminal_raw_log_steps"
             )
             object.__setattr__(self, "terminal_raw_log_steps", raw_steps)
-        if self.terminal_gradient is not None:
-            gradient = frozen_float_mapping(self.terminal_gradient, name="terminal_gradient")
-            object.__setattr__(self, "terminal_gradient", gradient)
-        if self.terminal_gradient_certificate is not None:
-            certificate = frozen_float_mapping(
-                self.terminal_gradient_certificate,
-                name="terminal_gradient_certificate",
-                nonnegative=True,
-            )
-            object.__setattr__(self, "terminal_gradient_certificate", certificate)
+        for name in ("terminal_gradient", "efs_stop_gradient"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, frozen_float_mapping(getattr(self, name), name=name))
+        for name in ("terminal_gradient_certificate", "efs_stop_gradient_certificate"):
+            if getattr(self, name) is not None:
+                certificate = frozen_float_mapping(getattr(self, name), name=name, nonnegative=True)
+                object.__setattr__(self, name, certificate)
         if self.terminal_projected_gradient_norm is not None:
             norm = _finite_nonnegative(
                 self.terminal_projected_gradient_norm, name="terminal_projected_gradient_norm"

@@ -3,6 +3,7 @@
 import dataclasses
 import math
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -26,7 +27,7 @@ from tests.test_distributional_endpoint_direction import (
 from tests.test_distributional_practical_stop import _preempt_fixture
 
 
-@pytest.mark.usefixtures("no_endpoint_trial")
+@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish")
 @pytest.mark.parametrize("outer", ["efs", "efs+newton", "efs+finish"])
 @pytest.mark.parametrize("budget", [3, 4, 20])
 def test_outward_practical_plateau_can_finish_before_newton(monkeypatch, outer, budget):
@@ -367,6 +368,7 @@ def test_a_stall_on_a_refused_cap_stays_unresolved(monkeypatch):
     assert not smoothing.converged
 
 
+@pytest.mark.usefixtures("no_aitken_finish")
 def test_a_finish_on_a_face_that_cannot_reach_stationary_leaves_the_stop_to_the_strict_test(
     monkeypatch,
 ):
@@ -462,3 +464,147 @@ def test_a_default_fit_replays_with_the_finish():
     model, frame, response = _two_smooth_gaussian()
     model.fit_reml(frame, response)
     assert model._clone_with_replaced_terms({})._fit_settings["outer"] == "efs+finish"
+
+
+def _search_on_a_linear_tail(rate, estimate_over_ceiling):
+    """A default search after two ordinary rounds whose objective falls contract at ``rate``.
+
+    Falls d / rate then d leave d rate / (1 - rate) to the limit (Aitken), set at
+    ``estimate_over_ceiling`` times the plateau's ceiling ``plateau_tolerance * (1 + |V|)``.
+    """
+    name = "location:x#wiggle"
+    config = DistributionalEFSConfig(outer="efs+finish", practical_convergence=True)
+    search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
+    search.outer_config, search.mode = config, loop._OUTER_MODES["efs+finish"]
+    search.history, search.newton_budget = [], loop._FINISH_ITERATIONS
+    search.aitken_spent = search.aitken_finish = False
+    search.windows = loop._PlateauWindows()
+    search.windows.ordinary_run = 2
+    objective = 1.0e4
+    ceiling = config.plateau_tolerance * (1.0 + objective)
+    search.fall = estimate_over_ceiling * ceiling * (1.0 - rate) / rate
+    search.previous_fall = search.fall / rate
+    evidence = loop._FreshRawEvidence(
+        (), (name,), SimpleNamespace(raw_log_steps={name: 0.1}), 10.0 * config.tolerance, (), ()
+    )
+    search.state = loop.EndgameState({name: 1.0}, None, objective, None, evidence, 0)
+    return search, ceiling
+
+
+@pytest.mark.parametrize("rate", [0.8, 0.95])
+def test_aitken_s_estimate_of_the_fall_left_hands_a_linear_tail_to_the_finish(monkeypatch, rate):
+    """Within the plateau's bar the estimated fall left starts the finish, once in a search.
+
+    Beyond the bar every round's own fall is still within it: the estimate decides, not the
+    one-round change the practical plateau reads.
+    """
+    started = []
+    search, _ = _search_on_a_linear_tail(rate, 0.5)
+    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(search.aitken_finish))
+    search._stop_or_hand_off(loop._Round(3, None, 0.1))
+    assert started == [True]
+    search._stop_or_hand_off(loop._Round(4, None, 0.1))
+    assert started == [True]
+
+    search, ceiling = _search_on_a_linear_tail(rate, 2.0)
+    monkeypatch.setattr(search, "_run_endgame", lambda: started.append(search.aitken_finish))
+    assert search.fall < ceiling
+    assert search._stop_or_hand_off(loop._Round(3, None, 0.1)) is None
+    assert started == [True]
+
+
+def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkeypatch):
+    """The early finish holds its decrement to the objective's resolution; stalled, the rounds
+    go on and the plateau's finish runs at its own bar."""
+    monkeypatch.setattr(
+        loop._SmoothingSearch, "_aitken_hands_off", lambda search: not search.aitken_spent
+    )
+    real_endgame, calls = loop.run_newton_endgame, []
+
+    def stall_the_first(*args, **kwargs):
+        calls.append((kwargs["decrement_tolerance"], len(kwargs["history"])))
+        if len(calls) == 1:
+            return loop.NewtonEndgameOutcome(
+                "gradient_unresolved", kwargs["state"], None, None, (), 0, 0
+            )
+        return real_endgame(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "run_newton_endgame", stall_the_first)
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response)
+
+    smoothing = model._require_fitted().smoothing
+    (early_bar, early_rounds), (plateau_bar, plateau_rounds) = calls
+    assert (early_bar, plateau_bar) == (smoothing.config.objective_tolerance, None)
+    assert early_rounds < plateau_rounds
+    assert smoothing.convergence_reason == "stationary"
+    assert smoothing.matched_certified
+
+
+def _flat_direction(real_derivatives, slope, curvature):
+    """Derivatives with one direction of slope ``slope`` and curvature ``curvature``."""
+
+    def forced(*args, **kwargs):
+        derivatives = real_derivatives(*args, **kwargs)
+        count = len(derivatives.names)
+        gradient = np.zeros(count)
+        gradient[0] = slope
+        hessian = curvature * np.eye(count)
+        exact = derivatives.hessian is not None
+        return dataclasses.replace(
+            derivatives,
+            gradient=gradient,
+            gradient_certificate=np.zeros(count),
+            penalty_hessian=hessian,
+            hessian=hessian if exact else None,
+            hessian_certificate=np.zeros((count, count)) if exact else None,
+        )
+
+    return forced
+
+
+def test_the_decrement_arm_holds_a_finish_the_gradient_bar_alone_would_stop(monkeypatch):
+    """One direction gets slope g, half the stationarity bar, and curvature H whose decrement
+    g^2 / (2 H) is the geometric mean of that bar and the objective's resolution (both on the
+    objective's scale): the plateau's finish stops at once, a finish held to the resolution
+    takes the Newton step first."""
+    tolerance = 1.0e-5
+    real_endgame, real_derivatives = loop.run_newton_endgame, newton_module.laml_derivatives
+    verdicts = {}
+
+    def judge_once(*args, **kwargs):
+        if not verdicts:
+            entry = kwargs["state"]
+            config = dataclasses.replace(kwargs["efs_config"], tolerance=tolerance)
+            scale = 1.0 + abs(entry.objective)
+            slope = 0.5 * tolerance * scale
+            decrement = math.sqrt(tolerance * config.objective_tolerance) * scale
+            flat = _flat_direction(real_derivatives, slope, slope**2 / (2.0 * decrement))
+            with monkeypatch.context() as forced:
+                forced.setattr(newton_module, "laml_derivatives", flat)
+                for bar in (None, config.objective_tolerance):
+                    outcome = real_endgame(
+                        *args,
+                        **{
+                            **kwargs,
+                            "efs_config": config,
+                            "decrement_tolerance": bar,
+                            "endpoint_trial": None,
+                            "history": list(kwargs["history"]),
+                            "coefficient_fits": list(kwargs["coefficient_fits"]),
+                        },
+                    )
+                    verdicts[bar] = (
+                        outcome.kind,
+                        outcome.newton_iterations,
+                        outcome.state is entry,
+                    )
+        return real_endgame(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "run_newton_endgame", judge_once)
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response)
+
+    tight = model._require_fitted().smoothing.config.objective_tolerance
+    assert verdicts[None] == ("stationary", 0, True)
+    assert verdicts[tight][1] >= 1
