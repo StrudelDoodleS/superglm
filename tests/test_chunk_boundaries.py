@@ -696,6 +696,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
         "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_the_cap_covers_every_dense_buffer_and_sizes_the_chunks",
         "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_unclustered_centered_replay_matches_single_chunk_across_chunk_boundary",
     ),
+    "model/estimability_ops.py::held_direction_rows": (
+        "test_reml_separated_hold.py::test_a_held_direction_is_not_estimable"
+    ),
     "model/estimability_ops.py::prediction_shares": (
         "test_prediction_estimability.py::test_the_shares_are_the_same_across_row_blocks"
     ),
