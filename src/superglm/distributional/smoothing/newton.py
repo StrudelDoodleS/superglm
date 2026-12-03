@@ -706,8 +706,8 @@ def run_newton_endgame(
     (the Fellner–Schall diagonal before one exists).  Only when it must step
     does it need a Hessian: the memory's quasi-Newton step when the memory
     holds (it was seeded from a positive definite exact Hessian), else one
-    exact Hessian pass reusing the gradient pass's stencils (damped BFGS when
-    that Hessian's certificate fails), with Armijo
+    exact Hessian pass reusing the gradient pass's stencils (damped BFGS on
+    the terms whose diagonal that Hessian's certificate does not sign), with Armijo
     backtracking through warm-started fits; a refused quasi-Newton step is
     retried from the same point with a fresh exact Hessian.  ``upper_bounds``
     raises the box for components released beyond the cap.  ``cap_tolerance``
