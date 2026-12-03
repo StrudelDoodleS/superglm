@@ -1175,6 +1175,48 @@ def test_gamma_derivative_passes_share_one_polygamma_pass(
     assert len(calls) == 2
 
 
+def test_shape_polygammas_store_only_the_rows_that_read_them() -> None:
+    """Kills an n-by-3 polygamma buffer on batches whose shapes all take the expansions."""
+    import tracemalloc
+
+    n_rows = 200_000
+    shape = np.full(n_rows, 64.0)
+    gamma_kernel._shape_polygammas(shape[:1])  # compile outside the measured window
+    tracemalloc.start()
+    try:
+        polygammas = gamma_kernel._shape_polygammas(shape)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # The row masks cost a byte per row; one float64 column would cost eight.
+    assert peak < 8 * n_rows
+    assert polygammas.values.shape == (0, 3)
+    mixed = np.geomspace(0.1, 64.0, 97)
+    stored = gamma_kernel._shape_polygammas(mixed)
+    low, high = gamma_kernel._POLYGAMMA_SHAPES
+    np.testing.assert_array_equal(stored.rows, np.flatnonzero((mixed >= low) & (mixed < high)))
+    assert stored.values.shape == (len(stored.rows), 3)
+
+
+def test_expected_scale_information_at_the_float64_edge_stays_finite() -> None:
+    """Kills a refusal when the compiled trigamma's rounding tips a finite channel over."""
+    import mpmath as mp
+
+    family = GammaLS()
+    y, weights = np.array([1.0]), np.array([2.0632931640519516e-307])
+    theta = np.array([[1.0, 1.0643714559229856e-154]])
+    information = family.expected_information_natural(theta, _plan(family, y, weights, "prior"))
+    # SciPy's trigamma route, as the kernel evaluated it before the compiled polygammas.
+    reference = 1.797693134862293e308
+    # Each trigamma is within _POLYGAMMA_C u; J = a (a psi'(a) - 1) amplifies that by
+    # kappa = a^2 psi'(a) / J, the products add a few u, and both routes err.
+    a = mp.mpf(weights[0]) / mp.mpf(theta[0, 1]) ** 2
+    kappa = float(a**2 * mp.psi(1, a) / (a * (a * mp.psi(1, a) - 1)))
+    tolerance = 2.0 * (kappa * _POLYGAMMA_C + 8.0) * 2.0**-53
+    assert math.isfinite(information[0, 2])
+    assert abs(information[0, 2] / reference - 1.0) <= tolerance
+
+
 def test_vector_shape_preserves_the_certified_composed_rounding() -> None:
     """Kills direct w/(σ²) rounding that destabilized an exact-discrete fit."""
 

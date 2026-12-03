@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 import numpy.random
@@ -252,24 +253,34 @@ def _polygamma_123(values: NDArray) -> NDArray[np.float64]:
     return result
 
 
-def _shape_polygammas(shape: NDArray[np.float64]) -> NDArray[np.float64]:
-    """``_polygamma_123`` on the rows the trigamma channels read; NaN elsewhere."""
-    result = np.full((len(shape), 3), np.nan)
-    rows = (shape >= _POLYGAMMA_SHAPES[0]) & (shape < _POLYGAMMA_SHAPES[1])
-    result[rows] = _polygamma_123(shape[rows])
-    return result
+class _ShapePolygammas(NamedTuple):
+    """Polygammas of ``shape[rows]`` only: ``rows`` ascending, ``values`` one row each."""
+
+    rows: NDArray[np.intp]
+    values: NDArray[np.float64]
+
+
+def _scipy_polygamma_123(values: NDArray) -> NDArray[np.float64]:
+    return special.polygamma(np.arange(1, 4), values[:, None])
+
+
+def _shape_polygammas(shape: NDArray[np.float64], kernel=None) -> _ShapePolygammas:
+    """``kernel`` (default ``_polygamma_123``) on the rows the trigamma channels read only."""
+    rows = np.flatnonzero((shape >= _POLYGAMMA_SHAPES[0]) & (shape < _POLYGAMMA_SHAPES[1]))
+    return _ShapePolygammas(rows, (kernel or _polygamma_123)(shape[rows]))
 
 
 def _direct_polygammas(
-    values: NDArray[np.float64], rows: NDArray[np.bool_], polygammas: NDArray | None
+    values: NDArray[np.float64], rows: NDArray[np.bool_], polygammas: _ShapePolygammas | None
 ) -> NDArray[np.float64]:
     if polygammas is None:
         return _polygamma_123(values[rows])
-    return polygammas[rows]
+    # Every channel's direct rows lie inside the stored rows.
+    return polygammas.values[rows[polygammas.rows]]
 
 
 def _scaled_trigamma_residual(
-    shape: NDArray, polygammas: NDArray | None = None
+    shape: NDArray, polygammas: _ShapePolygammas | None = None
 ) -> NDArray[np.float64]:
     """Return ``a * (a * trigamma(a) - 1)`` as a bounded combination.
 
@@ -296,7 +307,7 @@ def _scaled_trigamma_residual(
 
 
 def _scaled_trigamma_log_derivative(
-    shape: NDArray, polygammas: NDArray | None = None
+    shape: NDArray, polygammas: _ShapePolygammas | None = None
 ) -> NDArray[np.float64]:
     """Return the log-shape derivative of the bounded trigamma residual."""
 
@@ -939,12 +950,19 @@ def gamma_expected_information(
         (mean_values, mean_values),
         positive=True,
     )
-    information[:, 2] = _vector_channel(
-        "scale information",
-        (4.0, multiplier, j_residual),
-        (scale_values, scale_values),
-        positive=True,
-    )
+
+    def scale_information(j: NDArray[np.float64]) -> NDArray[np.float64]:
+        return _vector_channel(
+            "scale information", (4.0, multiplier, j), (scale_values, scale_values), positive=True
+        )
+
+    try:
+        information[:, 2] = scale_information(j_residual)
+    except _NumericalEvaluationError:
+        # A channel at the float64 edge is refused only when SciPy's trigamma, which
+        # rounds differently, does not bring it inside the range either.
+        scipy_polygammas = _shape_polygammas(shape, _scipy_polygamma_123)
+        information[:, 2] = scale_information(_scaled_trigamma_residual(shape, scipy_polygammas))
     return readonly(information)
 
 
@@ -1283,7 +1301,7 @@ _TRIGAMMA_BERNOULLI = (
 
 def _scaled_trigamma_log_second_derivative(
     shape: NDArray,
-    polygammas: NDArray | None = None,
+    polygammas: _ShapePolygammas | None = None,
     log_derivative: NDArray | None = None,
 ) -> NDArray[np.float64]:
     """Return ``Jdd = a d/da[a dJ/da]`` for ``J = a (a psi'(a) - 1)``.
