@@ -986,11 +986,13 @@ def _objective_cannot_judge_the_correction(
     step_scale: float,
     score: NDArray[np.float64],
     state: _AcceptedState,
-) -> bool:
-    """Whether a full Newton correction's Armijo margin is within the objective's rounding.
+) -> tuple[bool, bool]:
+    """Whether objective values cannot judge a full Newton correction, and whether it is settled.
 
-    Comparing objective values is then comparing round-off, so a score-only fit
-    judges the correction on the score it leaves (``_refined_geometry``).
+    The first holds when its Armijo margin is within the objective's rounding: a score-only
+    fit then judges it on the score it leaves (``_refined_geometry``). The second, its whole
+    predicted gain ``g'p / 2`` within the rounding, is what a resolution-limited stop claims;
+    the margin alone vanishes at ``c1 = 1/2`` however far the fit is from stationary.
     """
     decomposition = direction.decomposition
     if (
@@ -1001,13 +1003,16 @@ def _objective_cannot_judge_the_correction(
         or direction.residual > config.residual_tolerance
         or step_scale != 1.0
     ):
-        return False
+        return False, False
     try:
         correction = np.asarray(decomposition.solve(score), dtype=np.float64)
     except (ValueError, np.linalg.LinAlgError):
-        return False
+        return False, False
     error = _evaluation_error(context, state)
-    return _newton_step_is_within_evaluation_error(score, correction, error, config.armijo_constant)
+    return (
+        _newton_step_is_within_evaluation_error(score, correction, error, config.armijo_constant),
+        _newton_step_is_within_evaluation_error(score, correction, error, 0.0),
+    )
 
 
 def _refined_geometry(
@@ -1322,13 +1327,17 @@ def _run_iterations(
         backtracks = 0
         distinct_finite_trial_evaluated = False
         reached_identical_candidate = False
-        refines = stop_policy == "score_only" and _objective_cannot_judge_the_correction(
-            context,
-            config,
-            direction,
-            step_scale,
-            optimization_score,
-            state,
+        refines, settled = (
+            _objective_cannot_judge_the_correction(
+                context,
+                config,
+                direction,
+                step_scale,
+                optimization_score,
+                state,
+            )
+            if stop_policy == "score_only"
+            else (False, False)
         )
         for attempt in range(config.max_backtracks + 1):
             candidate_coefficients = state.coefficients + alpha * capped_step
@@ -1441,8 +1450,8 @@ def _run_iterations(
                 if certified:
                     return finish(True, "objective_and_step", score_relative, no_step=True)
             return finish(
-                refines,
-                "resolution_limited_stationarity" if refines else "line_search_failed",
+                settled,
+                "resolution_limited_stationarity" if settled else "line_search_failed",
                 score_relative,
             )
 

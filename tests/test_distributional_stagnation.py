@@ -323,7 +323,7 @@ def test_objective_noise_within_its_rounding_leaves_a_score_only_fit_as_read(
         np.testing.assert_array_equal(noisy.coefficients, plain.coefficients)
 
 
-def _one_slope_refit(x, y, *, weights, offset, link, start, tolerance, chunk_size):
+def _one_slope_refit(x, y, *, weights, offset, link, start, tolerance, chunk_size, **config):
     """A score-only unit-Gaussian refit of one slope, random effects held at zero."""
     family = _UnitGaussian()
     prior = resolved_prior(weights)
@@ -345,7 +345,7 @@ def _one_slope_refit(x, y, *, weights, offset, link, start, tolerance, chunk_siz
         family.bind_likelihood(y, prior, COMPLETE_OBSERVATION),
         layout.penalty_matrix({layout.penalty_names[0]: 0.0}),
         initial=face.project(np.array([start, 0.0, 0.0, 0.0])),
-        config=DenseSolverConfig(tolerance=tolerance),
+        config=DenseSolverConfig(tolerance=tolerance, **config),
         chunk_size=chunk_size,
         coefficient_face=face,
     )
@@ -377,6 +377,32 @@ def test_a_full_step_the_score_refuses_is_backtracked_from(chunk_size) -> None:
     assert (result.converged, result.convergence_reason) == (True, "score")
     assert result.score_relative <= result.config.tolerance
     assert np.exp(result.coefficients[0]) == pytest.approx(1.7, abs=1e-4)
+
+
+@pytest.mark.parametrize("chunk_size", [None, 128])
+def test_a_vanishing_armijo_margin_does_not_certify_a_material_score(chunk_size) -> None:
+    """Kills certifying resolution-limited stationarity on the Armijo margin alone.
+
+    At ``c1 = 1/2`` a full Newton step's margin is zero however large its gain, so the margin
+    lets the score judge the step; from a log mean of 0 toward 1.7 the full and half steps
+    overshoot. With the search exhausted the score is still material: no stop may be claimed.
+    """
+    n = 512
+    result = _one_slope_refit(
+        np.ones(n),
+        np.full(n, 1.7),
+        weights=np.ones(n),
+        offset=None,
+        link="log",
+        start=0.0,
+        tolerance=1e-12,
+        chunk_size=chunk_size,
+        armijo_constant=0.5,
+        max_backtracks=1,
+    )
+
+    assert (result.converged, result.convergence_reason) == (False, "line_search_failed")
+    assert result.score_relative > 1.0
 
 
 @pytest.mark.parametrize("chunk_size", [None, 128])

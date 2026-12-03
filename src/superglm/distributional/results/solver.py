@@ -631,8 +631,9 @@ def _validate_resolution_limited_stationarity(
             )
         if not math.isfinite(residual) or residual > config.residual_tolerance:
             raise ValueError("resolution-limited stationarity violates the retained solve residual")
+    # The stop claims the whole predicted gain ``g'p / 2`` is within the rounding: ``c1 = 0``.
     if not _newton_step_is_within_evaluation_error(
-        retained_score, correction, evaluation_error, config.armijo_constant
+        retained_score, correction, evaluation_error, 0.0
     ):
         raise ValueError("resolution-limited stationarity exceeds the objective's evaluation error")
 
