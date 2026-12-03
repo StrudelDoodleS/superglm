@@ -158,6 +158,22 @@ def _vuong(side: Side) -> np.ndarray:
     return np.array([result.statistic])
 
 
+def _mean_tools(side: Side) -> np.ndarray:
+    """compare (both routes), mean reliability and the refit's share on the held-out rows."""
+    smaller = sg.SuperGLM(family="poisson", features={"area": sg.Categorical()})
+    smaller.fit(side.X[["area"]], side.y, offset=side.o)
+    paired = sg.compare(side.model, smaller, side.V, side.yv, offset=side.ov).overall
+    method = side.model.compare(smaller, side.V, side.yv, offset=side.ov).overall
+    chart = sg.mean_reliability(side.model, side.V, side.yv, offset=side.ov, n_redraws=19)
+    edited = side.model.predict(side.V, offset=side.ov)
+    refit = smaller.predict(side.V, offset=side.ov) ** 0.25 * edited**0.75
+    share = sg.refit_undo(smaller, side.model, refit, side.V, offset=side.ov)
+    return np.array(
+        [paired["mean_diff"], paired["se"], method["mean_diff"], method["se"]]
+        + [chart.mean_score, chart.mcb, chart.dsc, chart.unc, share.share, share.se]
+    )
+
+
 def _regressor(side: Side) -> np.ndarray:
     # Declared as terms=, the smooth of the offset as offset_smooth() declares it.
     smooth = sg.offset_smooth(k=6) if side.name == sg.OFFSET else sg.s("o", k=6, select=True)
@@ -362,6 +378,10 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
     ),
     "vuong_test": (("sg.vuong_test",), _vuong),
     "cross_validate": (("sg.cross_validate",), _cross_validate),
+    "mean_tools": (
+        ("sg.compare", "SuperGLM.compare", "sg.mean_reliability", "sg.refit_undo"),
+        _mean_tools,
+    ),
     "regressor": (
         ("SuperGLMRegressor.fit", "SuperGLMRegressor.predict", "SuperGLMRegressor.score"),
         _regressor,
