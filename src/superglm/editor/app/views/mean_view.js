@@ -60,8 +60,10 @@ export function meanControls(kind, args, { payload, view, suggestions, columns, 
   if (kind === "check_exceedance") return { kind: "threshold", value: args[0] ?? "", suggestions, editable };
   if (kind !== "check_compare") return { kind: "none" };
   const body = /** @type {CompareStats|null} */ (/** @type {unknown} */ (answered(payload)));
-  // Until the body is in, the mode it may lack is not offered.
-  return { kind: "compare", view, quantile: hasQuantileMode(body), split: args[0] ?? "", columns, editable };
+  // Until the body is in, the mode it may lack is not offered, unless the view is in it: a body
+  // that lands without it sends the view back to the mean (state/compare_view.js).
+  const quantile = body === null ? view.state === "quantile" : hasQuantileMode(body);
+  return { kind: "compare", view, quantile, split: args[0] ?? "", columns, editable };
 }
 
 /** @param {boolean} editable the attributes of a control a window may not change */
@@ -74,17 +76,23 @@ const lockNote = (editable, title) => (editable ? ""
 const levelText = (level) => `${Math.round(level * 100)}%`;
 
 /**
- * The header controls' markup.
+ * The suggested thresholds, as the options of the threshold box's list.
+ * @param {readonly number[]} suggestions @returns {string}
+ */
+export const thresholdOptionsMarkup = (suggestions) => suggestions.filter(Number.isFinite)
+  .map((value) => `<option value="${escapeHTML(String(value))}">${escapeHTML(thresholdText(value))}</option>`).join("");
+
+/**
+ * The header controls' markup. The threshold box's list is written apart from the box
+ * (`renderMeanControls`), so suggestions that land never rewrite a box being typed in.
  * @param {MeanControls} model @returns {string}
  */
 export function meanControlsMarkup(model) {
   if (model.kind === "threshold") {
-    const options = model.suggestions.filter(Number.isFinite)
-      .map((value) => `<option value="${escapeHTML(String(value))}">${escapeHTML(thresholdText(value))}</option>`).join("");
     return `<label class="check-input check-threshold"${lockNote(model.editable, "Threshold")}>Threshold at least `
       + `<input type="text" inputmode="decimal" data-threshold list="checkThresholdList" aria-label="Threshold"`
       + ` value="${escapeHTML(model.value)}"${lock(model.editable)}></label>`
-      + `<datalist id="checkThresholdList">${options}</datalist>`;
+      + '<datalist id="checkThresholdList"></datalist>';
   }
   if (model.kind !== "compare") return "";
   const modes = [["mean", "Mean"], ...(model.quantile ? [["quantile", "Quantile"]] : [])]
@@ -107,18 +115,39 @@ export function meanControlsMarkup(model) {
 // being typed in, its focus and its caret.
 /** @type {WeakMap<Element, string>} */
 const WRITTEN = new WeakMap();
+// The header nodes being written: the browser fires the change of a focused box it removes, and
+// that change is the writer's, not the analyst's.
+/** @type {WeakSet<Element>} */
+const WRITING = new WeakSet();
+
+/**
+ * Write `markup` into `node` where it differs from what the node was last written with.
+ * @param {Element} node @param {string} markup
+ */
+function writeOnce(node, markup) {
+  if (WRITTEN.get(node) === markup) return;
+  WRITING.add(node);
+  try {
+    node.innerHTML = markup;
+  } finally {
+    WRITING.delete(node);
+  }
+  WRITTEN.set(node, markup);
+}
 
 /**
  * The one writer of the header controls' node: hidden with none, else its markup, written only
- * when it changes, and its selects then set to the graph's own.
+ * when it changes, then the threshold box's list on its own, and the selects set to the graph's
+ * own.
  * @param {HTMLElement} node @param {MeanControls} model
  */
 export function renderMeanControls(node, model) {
   if (node.hidden !== (model.kind === "none")) node.hidden = model.kind === "none";
-  const markup = meanControlsMarkup(model);
-  if (WRITTEN.get(node) !== markup) {
-    node.innerHTML = markup;
-    WRITTEN.set(node, markup);
+  writeOnce(node, meanControlsMarkup(model));
+  if (model.kind === "threshold") {
+    const list = node.querySelector("datalist");
+    if (list) writeOnce(list, thresholdOptionsMarkup(model.suggestions));
+    return;
   }
   if (model.kind !== "compare") return;
   const level = node.querySelector("select[data-level]");
@@ -140,29 +169,41 @@ export function restoreMeanControls(node) {
 /**
  * Wire the header controls once: a threshold typed is asked for on Enter or when the box is left,
  * a Mode button on its click, a level and a split on their change. Escape in the box puts back
- * the graph's own threshold.
+ * the graph's own threshold. A control the answer redraws keeps focus, in its replacement; a box
+ * left for elsewhere is not given it back.
  * @param {HTMLElement} node @param {(event: MeanControlEvent) => unknown} onEvent
  */
 export function bindMeanControls(node, onEvent) {
+  /** @param {MeanControlEvent} event @param {string} control the selector of the control that sent it */
+  const send = (event, control) => {
+    onEvent(event);
+    const active = node.ownerDocument.activeElement;
+    if (active && node.contains(active)) return;
+    const replacement = node.querySelector(control);
+    if (replacement instanceof HTMLElement) replacement.focus();
+  };
   node.addEventListener("change", (event) => {
     const target = event.target;
+    if (WRITING.has(node)) return;
     if (target instanceof HTMLInputElement && target.dataset.threshold !== undefined) onEvent({ type: "threshold", text: target.value });
-    else if (target instanceof HTMLSelectElement && target.dataset.level !== undefined) onEvent({ type: "level", level: Number(target.value) });
-    else if (target instanceof HTMLSelectElement && target.dataset.split !== undefined) onEvent({ type: "split", column: target.value });
+    else if (target instanceof HTMLSelectElement && target.dataset.level !== undefined) send({ type: "level", level: Number(target.value) }, "select[data-level]");
+    else if (target instanceof HTMLSelectElement && target.dataset.split !== undefined) send({ type: "split", column: target.value }, "select[data-split]");
   });
   node.addEventListener("keydown", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLInputElement) || target.dataset.threshold === undefined) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      onEvent({ type: "threshold", text: target.value });
+      send({ type: "threshold", text: target.value }, "input[data-threshold]");
     } else if (event.key === "Escape") {
       target.value = target.defaultValue;
     }
   });
   node.addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest("button[data-mode]") : null;
-    if (button instanceof HTMLElement && node.contains(button)) onEvent({ type: "mode", mode: button.dataset.mode === "quantile" ? "quantile" : "mean" });
+    if (!(button instanceof HTMLElement) || !node.contains(button)) return;
+    const mode = button.dataset.mode === "quantile" ? "quantile" : "mean";
+    send({ type: "mode", mode }, `button[data-mode="${mode}"]`);
   });
 }
 

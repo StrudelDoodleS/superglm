@@ -1373,11 +1373,10 @@ function evidenceByKey(state) {
   return { ...state.request.evidence, ...state.request.graphEvidence };
 }
 
-// The Assess list's groups with the graphs shown, by the model's inputs and the split's columns.
+// The Assess list's groups with the graphs shown, by the model's inputs.
 function listGroups(state) {
   const inputs = selectCheckInputs(state).map((input) => input.name);
-  const columns = selectSplitColumns(state).map((column) => column.name);
-  return assessGroups(state.view.graphChoice, selectOfferedGraphs(state), inputs, columns);
+  return assessGroups(state.view.graphChoice, selectOfferedGraphs(state), inputs);
 }
 
 // The graphs shown that left their band, read from their own evidence alone.
@@ -1469,9 +1468,10 @@ function renderCheckPanel() {
   renderGraphInputs(checkInputs, graph, selectCheckInputs(state), canChangeGraphs);
   const removable = holdsGraph(state.view.graphChoice, activeView) && (isAddedGraphKey(activeView) || held);
   checkRemove.hidden = !removable || !canChangeGraphs;
-  // Edit against fit draws the edit and the fit on its own, and is never orange: it has neither switch.
+  // Edit against fit draws the edit and the fit on its own (compareSwitch hides the switch), and
+  // is never orange: it has no Highlight either.
   const ownPair = kindOf(activeView) === "check_compare";
-  renderCompareSwitch(checkCompare, ownPair ? { ...compare, state: "hidden", checked: false } : compare);
+  renderCompareSwitch(checkCompare, compare);
   const highlight = state.view.highlightOutside;
   renderHighlightSwitch(checkHighlight, highlight, shown.length > 0 && !ownPair);
 
@@ -2970,8 +2970,13 @@ bindMeanControls(checkMeanControls, (event) => {
   }
   const before = store.getState().view.graphChoice;
   store.update((state) => withGraphChoice(state, { type: "retarget", key, inputs }));
-  if (store.getState().view.graphChoice !== before) void showView(graphKey(graph.kind, inputs));
-  else renderCheckPanel();
+  if (store.getState().view.graphChoice !== before) {
+    void showView(graphKey(graph.kind, inputs));
+    return;
+  }
+  // A threshold or split the choice refuses (another graph holds it) is set back too.
+  restoreMeanControls(checkMeanControls);
+  renderCheckPanel();
 });
 checkRemove.addEventListener("click", () => {
   const key = store.getState().view.activeView;
@@ -3343,7 +3348,6 @@ store.subscribe(
     state.view.picker,
     selectOfferedGraphs(state),
     selectCheckInputs(state),
-    selectSplitColumns(state),
     ...overviewReports(selectShownGraphs(state)).map((name) => evidenceAt(state, name))
   ],
   renderOverview,
@@ -3365,7 +3369,9 @@ store.subscribe(
     selectCheckInputs(state),
     selectSplitColumns(state),
     state.view.compareView,
-    evidenceAt(state, "check_mean"),
+    // Only Exceedance reliability's view reads Mean reliability's answer, for its suggestions.
+    isAddedGraphKey(state.view.activeView) && kindOf(state.view.activeView) === "check_exceedance"
+      ? evidenceAt(state, "check_mean") : null,
     isGraphView(state.view.activeView) ? evidenceAt(state, state.view.activeView) : null
   ],
   renderCheckPanel,

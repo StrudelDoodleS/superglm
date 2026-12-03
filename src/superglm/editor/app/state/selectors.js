@@ -119,12 +119,12 @@ export function selectSplitColumns(state) {
   return columns.every(isCheckInput) ? columns : columns.filter(isCheckInput);
 }
 
-/** @type {{choice: unknown, offered: unknown, inputs: unknown, columns: unknown, keys: readonly GraphKey[]}} */
-let shownMemo = { choice: null, offered: null, inputs: null, columns: null, keys: Object.freeze([]) };
+/** @type {{choice: unknown, offered: unknown, inputs: unknown, keys: readonly GraphKey[]}} */
+let shownMemo = { choice: null, offered: null, inputs: null, keys: Object.freeze([]) };
 
 /**
  * The graphs Assess shows, by key in list order (state/graph_choice.js), the same array for as
- * long as the choice, the offer, the inputs and the split's columns are the same.
+ * long as the choice, the offer and the inputs are the same.
  * @param {EditorState} state
  * @returns {readonly GraphKey[]}
  */
@@ -132,12 +132,9 @@ export function selectShownGraphs(state) {
   const choice = state.view.graphChoice;
   const offered = selectOfferedGraphs(state);
   const inputs = selectCheckInputs(state);
-  const columns = selectSplitColumns(state);
-  const same = shownMemo.choice === choice && shownMemo.offered === offered && shownMemo.inputs === inputs;
-  if (!same || shownMemo.columns !== columns) {
-    const names = columns.map((column) => column.name);
-    const keys = Object.freeze(shownGraphs(choice, offered, inputs.map((input) => input.name), names));
-    shownMemo = { choice, offered, inputs, columns, keys };
+  if (shownMemo.choice !== choice || shownMemo.offered !== offered || shownMemo.inputs !== inputs) {
+    const keys = Object.freeze(shownGraphs(choice, offered, inputs.map((input) => input.name)));
+    shownMemo = { choice, offered, inputs, keys };
   }
   return shownMemo.keys;
 }

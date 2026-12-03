@@ -135,6 +135,17 @@ test("Compare with the fit is ready only when an offered check draws the fit bes
   }
 });
 
+test("Edit against fit draws the fit on its own: Compare with the fit is hidden on its view and it decides nothing", () => {
+  const key = "check_compare:";
+  const own = { status: "current", revision: 0, inForce: null, sequence: 1, payload: graphPayload("check_compare", "edited"), error: null, retry: null };
+  assert.deepEqual(compareSwitch({ [key]: own }, [key], true, editedSnapshot()),
+    { state: "hidden", ...COMPARE_CONTROL.hidden, checked: false });
+  // Beside the defaults it neither readies the switch nor keeps it waiting.
+  const calm = evidenceFrom(FIXTURE.calm);
+  assert.equal(compareSwitch({ ...calm, [key]: { ...own, status: "updating" } }, [...CHECK_REPORTS, key], true, editedSnapshot()).state,
+    compareSwitch(calm, CHECK_REPORTS, true, editedSnapshot()).state);
+});
+
 test("after Undo, Compare is off while the checks still hold the edited model's payloads", () => {
   // The model in force is the fit again; the evidence kept from the edit still draws the fit.
   const kept = evidenceFrom(FIXTURE.edited);

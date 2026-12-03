@@ -303,7 +303,9 @@ const stillAsked = ({ status, error }) => status === "idle" || status === "updat
  * Compare with the fit, derived from the snapshot and the offered checks' evidence
  * (`COMPARE_CONTROL`): ready while the model in force differs from the fit and an offered check
  * draws the fit beside it, and on when the analyst turned it on while ready. A payload kept from
- * an edit since undone draws no fit. The on/off preference is the store's alone.
+ * an edit since undone draws no fit. Edit against fit draws the fit on its own and never reads
+ * the switch, so it is no offered check here: its large view has the switch hidden. The on/off
+ * preference is the store's alone.
  * @template {string} Key
  * @param {Readonly<Partial<Record<Key, EvidenceState>>>} evidence @param {readonly Key[]} offered
  * @param {boolean} compareOriginal @param {EditorSnapshot|null} snapshot
@@ -312,12 +314,13 @@ const stillAsked = ({ status, error }) => status === "idle" || status === "updat
 export function compareSwitch(evidence, offered, compareOriginal, snapshot) {
   /** @param {Key} name @returns {EvidenceState} an added graph not yet asked has none */
   const of = (name) => evidence[name] ?? NOT_ASKED;
+  const reading = offered.filter((name) => parseGraphKey(name)?.kind !== "check_compare");
   /** @type {CompareState} */
   let state = "comparisonUnavailable";
-  if (offered.length === 0) state = "hidden";
+  if (reading.length === 0) state = "hidden";
   else if (!differsFromFit(snapshot)) state = "asFitted";
-  else if (offered.some((name) => comparable(checkPayload(of(name))))) state = "ready";
-  else if (offered.some((name) => stillAsked(of(name)))) state = "waitingForComparison";
+  else if (reading.some((name) => comparable(checkPayload(of(name))))) state = "ready";
+  else if (reading.some((name) => stillAsked(of(name)))) state = "waitingForComparison";
   return { state, ...COMPARE_CONTROL[state], checked: state === "ready" && compareOriginal };
 }
 

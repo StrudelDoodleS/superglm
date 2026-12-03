@@ -668,18 +668,18 @@ test("a retarget of the threshold on screen moves the view with it in the one up
   assert.equal(holdsGraph(next.view.graphChoice, next.view.activeView), true);
 });
 
-test("an Edit against fit whose split the rows lack is hidden and kept; a threshold always shows", () => {
+test("an Edit against fit whose split the rows lack still shows, to say so and take another; a threshold always shows", () => {
   const offered = [...OFFERED, EXCEED, COMPARE];
   const choice = added(added(DEFAULT_GRAPH_CHOICE, COMPARE, ["year"]), EXCEED, ["25000"]);
   const compare = graphKey(COMPARE, ["year"]);
-  assert.equal(shownGraphs(choice, offered, INPUTS, ["year", "channel"]).includes(compare), true);
-  assert.equal(shownGraphs(choice, offered, INPUTS, ["channel"]).includes(compare), false);
+  // The choice is kept per browser, so another book's rows may lack the split: the graph still
+  // shows, with Python's reason, and its header's split select takes another column.
+  assert.equal(shownGraphs(choice, offered, INPUTS).includes(compare), true);
   assert.equal(shownGraphs(choice, offered, INPUTS).includes(graphKey(EXCEED, ["25000"])), true);
   assert.equal(holdsGraph(choice, compare), true);
-  // A no-split Edit against fit reads no column.
-  assert.equal(shownGraphs(added(DEFAULT_GRAPH_CHOICE, COMPARE, []), offered, [], []).includes("check_compare:"), true);
+  assert.equal(shownGraphs(added(DEFAULT_GRAPH_CHOICE, COMPARE, []), offered, []).includes("check_compare:"), true);
   // The new kinds sit in their groups: Exceedance reliability under Calibration, Edit against fit under Compare.
-  assert.deepEqual(assessGroups(choice, offered, INPUTS, ["year"]).slice(2).map((g) => [g.key, g.entries.map((e) => e.label)]), [
+  assert.deepEqual(assessGroups(choice, offered, INPUTS).slice(2).map((g) => [g.key, g.entries.map((e) => e.label)]), [
     ["calibration", ["Actual over expected", "Mean reliability", "Quantile calibration", "Exceedance reliability · at least 25,000"]],
     ["residuals", ["Residuals by input"]],
     ["compare", ["Edit against fit · by year"]],
@@ -713,4 +713,99 @@ test("an old stored choice loads unchanged (pins_behaviour: version 1 choices of
   assert.deepEqual({ version: loaded.version, hidden: loaded.hidden, added: loaded.added }, old);
   // A choice that hides Mean reliability, added after it was stored, keeps it hidden; one that does not, shows it.
   assert.equal(shownGraphs(loaded, OFFERED, INPUTS).includes("check_mean"), true);
+});
+
+test("another window's retarget of the graph on screen, arriving as a load, takes the view with it", () => {
+  const offered = [...OFFERED, EXCEED, COMPARE];
+  const at = (t) => graphKey(EXCEED, [t]);
+  const stored = (choice) => JSON.parse(JSON.stringify({ version: 1, hidden: choice.hidden, added: choice.added }));
+  const first = added(added(added(DEFAULT_GRAPH_CHOICE, EXCEED, ["25000"]), EXCEED, ["9000"]), COMPARE, ["year"]);
+  let second = patchView(withGraphChoice(createInitialEditorState({ ...snapshot(), checks: offered }), { type: "load", value: stored(first) }),
+    { activeView: at("25000") });
+  // The main window points the graph at 50000, in its place.
+  const moved = chooseGraph({ ...first, origin: "local" }, { type: "retarget", key: at("25000"), inputs: ["50000"] });
+  second = withGraphChoice(second, { type: "load", value: stored(moved) });
+  assert.equal(second.view.activeView, at("50000"));
+  assert.equal(graphViewGone(second), false);
+  // A split changed there follows the same way.
+  const viewing = patchView(second, { activeView: graphKey(COMPARE, ["year"]) });
+  const split = chooseGraph({ ...moved, origin: "local" }, { type: "retarget", key: graphKey(COMPARE, ["year"]), inputs: [] });
+  assert.equal(withGraphChoice(viewing, { type: "load", value: stored(split) }).view.activeView, "check_compare:");
+  // A graph removed there is gone here, though a graph this window already held moves into its place.
+  const removed = chooseGraph({ ...moved, origin: "local" }, { type: "remove", key: at("50000") });
+  const gone = withGraphChoice(patchView(second, { activeView: at("50000") }), { type: "load", value: stored(removed) });
+  assert.equal(gone.view.activeView, at("50000"));
+  assert.equal(graphViewGone(gone), true);
+});
+
+test("Enter on a threshold already added keeps the panel on the threshold typed", () => {
+  let state = withGraphChoice(createInitialEditorState({ ...snapshot(), checks: [...OFFERED, EXCEED] }),
+    { type: "add", kind: EXCEED, inputs: ["25000"] });
+  state = withPicker(withPicker(state, { type: "open" }), { type: "pick", kind: EXCEED });
+  state = withPicker(state, { type: "set", slot: 0, input: "25,000" });
+  const after = withPicker(state, { type: "add" });
+  assert.equal(after, state);
+  assert.deepEqual([after.view.picker.state, after.view.picker.picked], ["inputs", ["25,000"]]);
+});
+
+test("pointed away and back while its request is out, a graph takes that request's answer and is asked once", async () => {
+  const sent = [];
+  const replies = [];
+  const client = {
+    postJSON: (_path, body) => {
+      sent.push(`${body.report}:${(body.inputs ?? []).join("|")}`);
+      return new Promise((resolve) => replies.push(() => resolve({ report: body.report, model_revision: 0, request_sequence: body.request_sequence, available: true })));
+    },
+    getState: async () => snapshot(),
+  };
+  const at = (t) => graphKey(EXCEED, [t]);
+  const settled = async () => { for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const store = createEditorStore(patchView(withGraphChoice(createInitialEditorState({ ...snapshot(), checks: [...OFFERED, EXCEED] }),
+    { type: "add", kind: EXCEED, inputs: ["25000"] }), { activeView: at("25000") }));
+  const actions = createEditorActions({ store, client });
+  actions.askVisibleReports();
+  await settled();
+  for (const [from, to] of [["25000", "50000"], ["50000", "25000"]]) {
+    store.update((state) => withGraphChoice(state, { type: "retarget", key: at(from), inputs: [to] }));
+    actions.askVisibleReports();
+  }
+  replies.shift()();
+  await settled();
+  assert.deepEqual(sent, [at("25000")]);
+  assert.equal(evidenceAt(store.getState(), at("25000")).status, "current");
+  // Pointed away for good, its answer never lands and its evidence goes.
+  store.update((state) => withGraphChoice(state, { type: "retarget", key: at("25000"), inputs: ["9000"] }));
+  actions.askVisibleReports();
+  await settled();
+  store.update((state) => withGraphChoice(state, { type: "retarget", key: at("9000"), inputs: ["7000"] }));
+  replies.shift()();
+  await settled();
+  assert.equal(at("9000") in store.getState().request.graphEvidence, false);
+});
+
+test("a graph on screen is asked before the overview's checks still queued", async () => {
+  const sent = [];
+  const replies = [];
+  const client = {
+    postJSON: (_path, body) => {
+      sent.push(body.inputs?.length ? `${body.report}:${body.inputs.join("|")}` : body.report);
+      return new Promise((resolve) => replies.push(() => resolve({ report: body.report, model_revision: 0, request_sequence: body.request_sequence, available: true })));
+    },
+    getState: async () => snapshot(),
+  };
+  const at = (t) => graphKey(EXCEED, [t]);
+  const settled = async () => { for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const store = createEditorStore(withGraphChoice(createInitialEditorState({ ...snapshot(), checks: [...OFFERED, EXCEED] }),
+    { type: "add", kind: EXCEED, inputs: ["25000"] }));
+  const actions = createEditorActions({ store, client });
+  actions.patchView({ activeView: "assess" });
+  actions.askVisibleReports();
+  await settled();
+  actions.patchView({ activeView: at("25000") });
+  store.update((state) => withGraphChoice(state, { type: "retarget", key: at("25000"), inputs: ["50000"] }));
+  actions.askVisibleReports();
+  replies.shift()();
+  await settled();
+  // The overview's first report was in flight; the graph on screen goes next.
+  assert.deepEqual(sent, ["validation", at("50000")]);
 });

@@ -411,25 +411,23 @@ export function movePicker(picker, event) {
 }
 
 /**
- * Whether an added graph's arguments are there to read: its inputs among the model's, its split
- * among the rows' `columns`; a threshold always is.
- * @param {Readonly<AddedGraph>} graph @param {readonly string[]} inputs @param {readonly string[]} columns
+ * Whether an added graph's arguments are there to read: its inputs among the model's. A threshold
+ * always is, and so is a split: a split column the rows lack is shown with Python's reason, so
+ * the graph can be pointed at another column or removed.
+ * @param {Readonly<AddedGraph>} graph @param {readonly string[]} inputs
  */
-function readable(graph, inputs, columns) {
-  const reads = GRAPH_ARGUMENTS[graph.kind].kind;
-  const names = reads === "columns" ? inputs : reads === "split" ? columns : null;
-  return names === null || graph.inputs.every((name) => names.includes(name));
+function readable(graph, inputs) {
+  return GRAPH_ARGUMENTS[graph.kind].kind !== "columns" || graph.inputs.every((name) => inputs.includes(name));
 }
 
 /**
  * The graphs shown, by key, in list order: each group's offered defaults not hidden, then its
- * added graphs in the order added, those of a kind not offered, of an input the model lacks or of
- * a split column the rows lack left out but kept.
+ * added graphs in the order added, those of a kind not offered or of an input the model lacks
+ * left out but kept.
  * @param {GraphChoice} choice @param {readonly GraphKind[]} offered @param {readonly string[]} inputs
- * @param {readonly string[]} [columns] the columns of the rows, which a split reads
  * @returns {GraphKey[]}
  */
-export function shownGraphs(choice, offered, inputs, columns = []) {
+export function shownGraphs(choice, offered, inputs) {
   /** @type {GraphKey[]} */
   const keys = [];
   for (const group of GRAPH_GROUPS) {
@@ -439,7 +437,7 @@ export function shownGraphs(choice, offered, inputs, columns = []) {
     }
     for (const graph of choice.added) {
       if (graphKind(graph.kind).group !== group.key || !offered.includes(graph.kind)) continue;
-      if (readable(graph, inputs, columns)) keys.push(keyOf(graph));
+      if (readable(graph, inputs)) keys.push(keyOf(graph));
     }
   }
   return keys;
@@ -548,13 +546,14 @@ export function saveGraphChoice(choice, storage) {
 
 /**
  * The evidence of the added graphs `choice` holds: a graph removed, or pointed at other inputs,
- * leaves its evidence behind.
+ * leaves its evidence behind once no request for it is out. While one is, its evidence stays
+ * until the request ends (state/store.js), so pointing the graph back takes that answer.
  * @param {EditorState['request']['graphEvidence']} evidence @param {GraphChoice} choice
  */
 function keptEvidence(evidence, choice) {
   /** @type {Set<string>} */
   const keys = new Set(choice.added.map(keyOf));
-  const kept = Object.entries(evidence).filter(([key]) => keys.has(key));
+  const kept = Object.entries(evidence).filter(([key, held]) => keys.has(key) || held?.status === "updating");
   return kept.length === Object.keys(evidence).length ? evidence : Object.fromEntries(kept);
 }
 
@@ -574,25 +573,48 @@ function withChoice(state, choice, picker) {
 }
 
 /**
- * Make one move of the editor's graph choice (`chooseGraph`). A retarget of the graph on screen
- * takes the view with it in the same update, so the view never names a graph the choice lacks.
+ * The graph the view on screen, `view`, names once the choice moves from `before` to `after` by
+ * `move`: the graph a retarget points it at; after a load, where the graph is gone and the
+ * loaded choice holds, in its place, a graph of the same kind that `before` lacked, that graph,
+ * since a retarget keeps the graph's place (another window's retarget arrives as a load);
+ * else `view` itself.
+ * @param {EditorState['view']['activeView']} view @param {GraphChoice} before @param {GraphChoice} after
+ * @param {GraphMove} move @returns {EditorState['view']['activeView']}
+ */
+function followedView(view, before, after, move) {
+  if (move.type === "retarget") {
+    const graph = view === move.key ? parseGraphKey(move.key) : null;
+    return graph === null ? view : graphKey(graph.kind, move.inputs);
+  }
+  if (move.type !== "load" || !isAddedGraphKey(view) || holdsGraph(after, view)) return view;
+  const at = before.added.findIndex((graph) => keyOf(graph) === view);
+  const moved = at < 0 ? undefined : after.added[at];
+  if (moved === undefined || moved.kind !== before.added[at].kind || holdsGraph(before, keyOf(moved))) return view;
+  return keyOf(moved);
+}
+
+/**
+ * Make one move of the editor's graph choice (`chooseGraph`). The view on screen follows its
+ * graph's retarget, made here or in another window, in the same update (`followedView`), so the
+ * view never names a graph the choice lacks.
  * @param {EditorState} state @param {GraphMove} move @returns {EditorState} `state` where nothing moves
  */
 export function withGraphChoice(state, move) {
   const next = withChoice(state, chooseGraph(state.view.graphChoice, move), state.view.picker);
-  if (next === state || move.type !== "retarget" || state.view.activeView !== move.key) return next;
-  const graph = parseGraphKey(move.key);
-  if (graph === null) return next;
-  return { ...next, view: { ...next.view, activeView: graphKey(graph.kind, move.inputs) } };
+  if (next === state) return next;
+  const view = followedView(state.view.activeView, state.view.graphChoice, next.view.graphChoice, move);
+  return view === state.view.activeView ? next : { ...next, view: { ...next.view, activeView: view } };
 }
 
 /**
- * Make one move of the editor's choice panel (`movePicker`); an Add it takes adds its graph.
+ * Make one move of the editor's choice panel (`movePicker`); an Add it takes adds its graph. An
+ * Add the choice refuses (a graph already added) is not taken, so the panel stays where it is.
  * @param {EditorState} state @param {PickerEvent} event @returns {EditorState} `state` where nothing moves
  */
 export function withPicker(state, event) {
   const adds = pickerAddition(state.view.picker, event);
   const choice = adds === null ? state.view.graphChoice : chooseGraph(state.view.graphChoice, { type: "add", ...adds });
+  if (adds !== null && choice === state.view.graphChoice) return state;
   return withChoice(state, choice, movePicker(state.view.picker, event));
 }
 

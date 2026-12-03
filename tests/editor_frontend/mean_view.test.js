@@ -5,7 +5,8 @@ import test from "node:test";
 
 import { INITIAL_COMPARE_VIEW, moveCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
 import {
-  MAIN_WINDOW_ONLY, bindMeanControls, checkNotesMarkup, cornerItems, meanControls, meanControlsMarkup,
+  MAIN_WINDOW_ONLY, bindMeanControls, checkNotesMarkup, cornerItems, meanControls, meanControlsMarkup, renderMeanControls,
+  thresholdOptionsMarkup,
 } from "../../src/superglm/editor/app/views/mean_view.js";
 import { graphPayload } from "./graph_payloads.js";
 import { exceedanceBody, meanBody } from "./mean_payloads.js";
@@ -18,12 +19,42 @@ const context = (payload, editable = true, view = INITIAL_COMPARE_VIEW) => ({
 });
 const text = (markup) => markup.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
-test("Exceedance reliability's header is its threshold box with 'at least' and the suggestions in its list", () => {
+test("Exceedance reliability's header is its threshold box with 'at least'; the suggestions fill its list apart from the box", () => {
   const model = meanControls("check_exceedance", ["25000"], context(null));
   const markup = meanControlsMarkup(model);
   assert.match(markup, /Threshold at least <input type="text" inputmode="decimal" data-threshold list="checkThresholdList" aria-label="Threshold" value="25000">/);
-  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)">([^<]+)</g)].map((m) => [m[1], m[2]]), [["2600", "2,600"], ["9100", "9,100"], ["25000", "25,000"]]);
+  const options = thresholdOptionsMarkup(model.suggestions);
+  assert.deepEqual([...options.matchAll(/<option value="([^"]+)">([^<]+)</g)].map((m) => [m[1], m[2]]), [["2600", "2,600"], ["9100", "9,100"], ["25000", "25,000"]]);
+  // Suggestions that land leave the box's markup alone, so a box being typed in is never rewritten.
+  assert.equal(meanControlsMarkup(meanControls("check_exceedance", ["25000"], { ...context(null), suggestions: [] })), markup);
   assert.equal(meanControlsMarkup(meanControls("check_qq", [], context(null))), "");
+});
+
+test("a header the writer redraws asks for nothing, and its list takes the suggestions on its own", () => {
+  globalThis.HTMLInputElement ??= class {};
+  const box = Object.assign(new HTMLInputElement(), { dataset: { threshold: "" }, value: "12", defaultValue: "25000" });
+  const list = { innerHTML: "" };
+  const node = {
+    ...eventNode(),
+    hidden: true,
+    ownerDocument: { activeElement: null },
+    // The browser fires the change of a focused box it removes, during the write.
+    set innerHTML(markup) { this.listeners.change({ target: box }); },
+    querySelector: (selector) => (selector === "datalist" ? list : null),
+  };
+  const asked = [];
+  bindMeanControls(node, (event) => asked.push(event));
+  renderMeanControls(node, meanControls("check_exceedance", ["25000"], context(null)));
+  assert.deepEqual(asked, []);
+  assert.equal(list.innerHTML, thresholdOptionsMarkup([2600, 9100, 25000]));
+});
+
+test("in Quantile mode, Quantile and its level stay offered while a new split's body is out", () => {
+  const waiting = meanControlsMarkup(meanControls("check_compare", ["year"], context(null, true, QUANTILE)));
+  assert.match(waiting, /data-mode="quantile" aria-pressed="true">Quantile</);
+  assert.match(waiting, /data-level/);
+  // In the mean, Quantile waits for a body that has it.
+  assert.doesNotMatch(meanControlsMarkup(meanControls("check_compare", [], context(null))), /data-mode="quantile"/);
 });
 
 test("Edit against fit's header: Mode, the level in Quantile mode only, and Split the gap by; Quantile is absent for counts", () => {
@@ -54,13 +85,14 @@ test("a second window disables the threshold and the split, saying where to chan
   assert.doesNotMatch(meanControlsMarkup(meanControls("check_compare", [], context(graphPayload("check_compare", "edited")))), /disabled/);
 });
 
-/** A node that keeps its listeners, for the controls' events. */
+/** A node that keeps its listeners, for the controls' events; focus stays in it. */
 function eventNode() {
   const listeners = {};
   return {
     listeners,
     addEventListener: (type, fn) => { listeners[type] = fn; },
     contains: () => true,
+    ownerDocument: { activeElement: {} },
   };
 }
 
@@ -85,6 +117,29 @@ test("each control asks for what it names: a threshold on Enter or a change, a m
     { type: "threshold", text: "10,000" }, { type: "threshold", text: "10,000" },
     { type: "level", level: 0.95 }, { type: "split", column: "" }, { type: "mode", mode: "quantile" },
   ]);
+});
+
+test("a control its answer redraws keeps focus in its replacement; a box left for elsewhere is not given it back", () => {
+  globalThis.HTMLInputElement ??= class {};
+  globalThis.HTMLSelectElement ??= class {};
+  globalThis.HTMLElement ??= class {};
+  globalThis.Element ??= class {};
+  const focused = [];
+  // Each answer redraws the controls, so focus has fallen to the page.
+  const node = {
+    ...eventNode(),
+    ownerDocument: { activeElement: null },
+    contains: (target) => target !== null,
+    querySelector: (selector) => Object.assign(new HTMLElement(), { focus: () => focused.push(selector) }),
+  };
+  bindMeanControls(node, () => {});
+  const box = Object.assign(new HTMLInputElement(), { dataset: { threshold: "" }, value: "50000", defaultValue: "25000" });
+  node.listeners.keydown({ target: box, key: "Enter", preventDefault() {} });
+  const button = Object.assign(new HTMLElement(), { dataset: { mode: "quantile" } });
+  node.listeners.click({ target: Object.assign(new Element(), { closest: () => button }) });
+  node.listeners.change({ target: Object.assign(new HTMLSelectElement(), { dataset: { split: "" }, value: "year" }) });
+  node.listeners.change({ target: box });
+  assert.deepEqual(focused, ["input[data-threshold]", 'button[data-mode="quantile"]', "select[data-split]"]);
 });
 
 test("under a staircase: the score's parts, the Pearson dispersion for counts only", () => {

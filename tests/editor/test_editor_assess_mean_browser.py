@@ -659,6 +659,144 @@ def test_second_window_locks_the_threshold_and_split_but_not_the_mode(mean_page)
         assert popup.errors == []
 
 
+def _hold_mean(page) -> list:
+    """Hold Mean reliability's /report until the returned routes are continued; every other
+    request goes through. ``window.__heldMean`` turns true once it is held."""
+    wait_for_interception(page)
+    held = []
+
+    def hold(route) -> None:
+        if (route.request.post_data_json or {}).get("report") == "check_mean":
+            held.append(route)
+            page.evaluate("() => { window.__heldMean = true; }")
+        else:
+            route.continue_()
+
+    page.route("**/report", hold)
+    return held
+
+
+def _release_mean(page, held: list) -> None:
+    page.wait_for_function("() => window.__heldMean === true")
+    page.unroute("**/report")
+    for route in held:
+        route.continue_()
+
+
+def _focused_threshold(page) -> bool:
+    return page.evaluate(
+        "() => document.activeElement?.matches('#checkMeanControls input[data-threshold]') ?? false"
+    )
+
+
+def test_the_header_box_keeps_its_typing_when_the_suggestions_land(mean_page):
+    """Audit P2-4. Mean reliability's answer lands while a threshold is being typed in the
+    Exceedance view's header: its list fills, and the box keeps focus and its text, so typing
+    goes on in it. Forced by holding that answer. Mutation: the suggestions written in the box's
+    markup -> the box is rewritten with the graph's threshold and loses focus."""
+    with mean_page() as page:
+        held = _hold_mean(page)
+        _open_overview(page)
+        page.locator("#assessCards [data-plus]").click()
+        page.locator(f'{PICKER} [data-pick-kind="check_exceedance"]').click()
+        page.locator(f"{PICKER} input[data-threshold]").fill("12")
+        _press_add(page)
+        page.keyboard.press("Escape")
+        key = "check_exceedance:12"
+        page.locator(f'#assessRows [data-assess-entry="{key}"]').click()
+        page.locator(f'#checkPanel[data-report="{key}"]').wait_for(state="visible")
+        box = page.locator("#checkMeanControls input[data-threshold]")
+        assert page.locator("#checkThresholdList option").count() == 0
+        box.click()
+        page.keyboard.press("End")
+        page.keyboard.type("3")
+        _release_mean(page, held)
+        page.locator("#checkThresholdList option").first.wait_for(state="attached")
+        assert _focused_threshold(page)
+        page.keyboard.type("4")
+        assert box.input_value() == "1234"
+
+
+def test_a_threshold_another_graph_holds_is_set_back_and_a_new_one_keeps_focus(mean_page):
+    """Audit P2-5 and P3-4. On the view of the graph at 12, a threshold another Exceedance graph
+    holds (8) is refused: the box reads 12 again and nothing is asked. A new threshold (20)
+    retargets the graph, and focus stays in the header's box. Mutations: no set-back after a
+    refused retarget -> the box keeps 8; no focus kept -> focus falls to the page."""
+    with mean_page() as page:
+        _open_picker(page)
+        key = _add_threshold(page, "12")
+        _add_threshold(page, "8")
+        page.keyboard.press("Escape")
+        _open_graph(page, key)
+        box = page.locator("#checkMeanControls input[data-threshold]")
+        asked = _report_requests(page)
+        box.fill("8")
+        box.press("Enter")
+        assert box.input_value() == "12"
+        assert page.locator("#checkPanel").get_attribute("data-report") == key
+        assert asked == []
+        box.fill("20")
+        box.press("Enter")
+        page.locator('#checkPanel[data-report="check_exceedance:20"]').wait_for(state="visible")
+        assert _focused_threshold(page)
+        assert box.input_value() == "20"
+
+
+def test_a_retarget_in_the_main_window_takes_the_second_windows_view_with_it(mean_page):
+    """Audit P2-1. The Assess window shows Exceedance reliability at 12, whose box tells the
+    analyst to change it in the main window. Changed there to 20, the Assess window's view
+    follows the graph to 20 and draws it, rather than going back to the overview. Mutation: a
+    load never moves the view -> the Assess window shows the overview."""
+    with mean_page() as page:
+        _open_picker(page)
+        key = _add_threshold(page, "12")
+        page.keyboard.press("Escape")
+        with page.expect_popup() as opened:
+            page.locator("#assessOverview [data-assess-window]").click()
+        popup = opened.value
+        popup.errors = []
+        popup.on("pageerror", lambda error: popup.errors.append(str(error)))
+        popup.locator(f'#assessCards [data-card="{key}"][data-freshness="current"]').wait_for()
+        _open_graph(popup, key)
+        _open_graph(page, key)
+        box = page.locator("#checkMeanControls input[data-threshold]")
+        box.fill("20")
+        box.press("Enter")
+        moved = "check_exceedance:20"
+        popup.locator(f'#checkPanel[data-report="{moved}"]').wait_for(state="visible")
+        popup.locator('#checkFrame[data-freshness="current"] svg.check-plot').wait_for(
+            state="attached"
+        )
+        assert popup.locator("#checkTitle").inner_text() == "Exceedance reliability · at least 20"
+        assert popup.errors == []
+
+
+def test_mean_reliabilitys_answer_leaves_another_graphs_view_alone(mean_page):
+    """Audit P2-6. Mean reliability's answer, which only Exceedance reliability's view reads,
+    lands while Actual over expected is drawn large: that plot is not drawn again, so a gesture
+    on it goes on. Forced by holding that answer. Mutation: Mean reliability's evidence in the
+    large view's selector for every graph -> the plot is drawn afresh."""
+    with mean_page() as page:
+        held = _hold_mean(page)
+        _open_overview(page)
+        _wait_current(page, "check_ae")
+        _open_graph(page, "check_ae")
+        page.evaluate(
+            "() => { document.querySelector('#checkFrame svg.check-plot').dataset.kept = 'yes'; }"
+        )
+        _release_mean(page, held)
+        page.locator('#assessRows [data-assess-entry="check_mean"] .assess-flag').wait_for()
+        page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
+        assert (
+            page.evaluate(
+                "() => document.querySelector('#checkFrame svg.check-plot')?.dataset.kept"
+            )
+            == "yes"
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Validation ± and the refit's share (rows 14, 15, E4, E7)
 # --------------------------------------------------------------------------- #
