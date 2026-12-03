@@ -14,6 +14,7 @@ features
 families-and-links
 penalties
 inference
+evaluation
 validation-and-diagnostics
 plotting
 export

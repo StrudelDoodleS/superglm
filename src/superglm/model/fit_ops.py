@@ -2538,6 +2538,7 @@ def _fit_reml_in_workspace(
             debug_recorder=debug_recorder,
             warm_lambdas=warm_lambdas,
             level_hold=hold,
+            cold_start=_profile["interaction_candidate_active"],
         )
         lambdas, n_reml_iter, converged = finalize_reml_fit(
             model,

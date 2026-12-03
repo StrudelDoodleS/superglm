@@ -548,7 +548,10 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/_score.py::_group_limits.blocks": (
         "test_distributional_score_units.py::test_same_direction_has_the_same_score_in_different_units"
     ),
-    "distributional/checks/compare.py::_murphy_diagram": (
+    "evaluation/forecast.py::_blocked_occurrences.draw": (
+        "test_evaluation_reliability.py::test_frequency_weighted_redraws_read_the_same_across_occurrence_blocks"
+    ),
+    "evaluation/murphy.py::_murphy_diagram": (
         "test_chunk_boundaries_distributional.py::test_murphy_curves_are_the_same_in_threshold_blocks"
     ),
     "distributional/checks/qq.py::_simulated_envelope": (

@@ -110,6 +110,18 @@ _EXEMPT_PAGES: dict[str, str] = {
         "documents SuperGLM/SuperLSS offset_check, offset_smooth and locked plot panels; "
         "exercised with real APIs in tests/docs/test_model_check_guides.py"
     ),
+    "docs/how-to/read-reliability-diagram.md": (
+        "documents superglm.mean_reliability on fitted SuperGLM rate and count models; "
+        "exercised with real APIs in tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/read-murphy-diagram.md": (
+        "documents superglm.compare(..., murphy='mean') on fitted models; exercised with real "
+        "APIs in tests/docs/test_model_check_guides.py"
+    ),
+    "docs/how-to/compare-an-old-model-with-new-data.md": (
+        "documents two-step drift and feature comparisons across SuperGLM and SuperLSS; "
+        "exercised with real APIs in tests/docs/test_model_check_guides.py"
+    ),
 }
 
 

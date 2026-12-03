@@ -691,6 +691,29 @@ def test_an_escalation_switches_the_fit_to_the_exact_hessian(monkeypatch) -> Non
     assert model._reml_result.objective == pytest.approx(reference.objective, rel=1e-9)
 
 
+def test_the_escalation_gate_reads_a_fixed_horizon_not_the_cap(monkeypatch) -> None:
+    """The gate asks whether a linear rate finishes by outer iteration 20, so
+    a fit capped at 20 asks it exactly what the same fit capped at 200 asks.
+    Mutation check: passing ``max_reml_iter - n_iter``, as master did, gives
+    the two fits iterations left 180 apart."""
+    from superglm.reml import direct
+
+    real_gate = direct._escalates_to_exact_hessian
+    asked: list[tuple] = []
+
+    def recorded(*args):
+        asked.append(args)
+        return real_gate(*args)
+
+    monkeypatch.setattr(direct, "_escalates_to_exact_hessian", recorded)
+    _noise_spline_fit(52, max_reml_iter=200)
+    uncapped = list(asked)
+    asked.clear()
+    _noise_spline_fit(52, max_reml_iter=20)
+    assert asked
+    assert asked == uncapped[: len(asked)]
+
+
 class TestExactHessianEscalationGates:
     """Each arm of the escalation, on inputs where only that arm is false.
 
@@ -747,8 +770,18 @@ class TestExactHessianEscalationGates:
             ({"slow_reversal": False}, False),
             ({"iterations_left": 100}, False),  # the linear rate finishes within the budget
             ({"iterations_left": 0}, True),
+            # past the horizon the iterations left are negative, and a gradient
+            # under the bar (log ratio > 0, so steps < 0) must still not escalate
+            ({"proj_grad_norm": 9e-10, "iterations_left": -2}, False),
         ],
-        ids=["all gates", "one reversal", "not slow", "enough budget", "out of budget"],
+        ids=[
+            "all gates",
+            "one reversal",
+            "not slow",
+            "enough budget",
+            "out of budget",
+            "gradient under the bar past the horizon",
+        ],
     )
     def test_escalation_needs_two_reversals_and_a_budget_the_rate_cannot_meet(
         self, kwargs, escalates

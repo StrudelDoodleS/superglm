@@ -20,6 +20,10 @@ predictions per scored row and summed per group.
 offset scales predictions as assumed, reporting actual over expected by offset
 band and the free slope; see
 [Read the offset check](../../how-to/read-the-offset-check.md).
+{py:meth}`~superglm.SuperGLM.compare` scores this fitted model row by row
+against another fitted model or array of predictions via
+{py:func}`~superglm.compare`, with paired or clustered standard errors,
+optional mean Murphy diagrams and a Tweedie power sweep.
 
 ```{eval-rst}
 .. autosummary::
@@ -36,4 +40,5 @@ band and the free slope; see
    ~superglm.SuperGLM.ncv_heldout
    ~superglm.SuperGLM.ncv_heldout_groups
    ~superglm.SuperGLM.training_telemetry
+   ~superglm.SuperGLM.compare
 ```

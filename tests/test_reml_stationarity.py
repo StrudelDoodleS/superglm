@@ -635,3 +635,117 @@ def test_a_binned_fit_cannot_stop_on_terms_held_at_the_looser_bar(monkeypatch, s
     result = model._reml_result
     assert result.converged is converged
     assert converged or result.termination_reason == "max_reml_iter"
+
+
+def _guard_held_gaussian_log(separation="warn"):
+    """A binned Gaussian/log fit whose few huge responses hold its first working
+    updates at the link's overflow guard, with dead line searches at steps 1 and 2."""
+    import pandas as pd
+
+    from superglm import Categorical, Spline, SuperGLM
+
+    rng = np.random.default_rng(24)
+    n = 300
+    X = pd.DataFrame(
+        {
+            "a": rng.uniform(0, 1, n),
+            "b": rng.uniform(0, 1, n),
+            "g": rng.choice(list("ABCDEFGH"), n),
+        }
+    )
+    y = np.exp(0.5 * np.sin(2 * np.pi * X["a"]) + 0.3 * X["b"] + rng.normal(0, 1.7, n))
+    model = SuperGLM(
+        family="gaussian",
+        link="log",
+        discrete=True,
+        features={"a": Spline(n_knots=8), "b": Spline(n_knots=8), "g": Categorical()},
+        interactions=[("a", "g")],
+        separation=separation,
+    )
+    return model, X, y
+
+
+@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
+def test_a_binned_search_whose_guard_stopped_updates_stop_moving_ends_at_once(monkeypatch):
+    """A working update the link's overflow guard stopped reached no coefficient
+    mode. When the next one, at the same smoothing parameters, leaves the score
+    where it was and its line search also rejects every trial, nothing moves,
+    and the search ends as ``overflow_guard``, not converged, saying a larger
+    budget does not help. Here every working update at a set of smoothing
+    parameters returns the first one's state, as a solve that rejects every
+    step does. Mutation check: without the rule it runs to the cap of 50 and
+    ends on ``max_reml_iter``."""
+    from superglm import ConvergenceWarning
+    from superglm.reml import discrete
+
+    real_fit = discrete.fit_irls_direct
+    updates = {}
+
+    def no_progress(*args, **kwargs):
+        if kwargs.get("trace_purpose") != "reml_candidate":
+            return real_fit(*args, **kwargs)
+        key = tuple(sorted(kwargs["lambda2"].items()))
+        if key not in updates:
+            cache = {}
+            updates[key] = (real_fit(*args, **{**kwargs, "cache_out": cache}), cache)
+        out, cache = updates[key]
+        kwargs["cache_out"].update(cache)
+        return out
+
+    monkeypatch.setattr(discrete, "fit_irls_direct", no_progress)
+    model, X, y = _guard_held_gaussian_log()
+    with pytest.warns(ConvergenceWarning, match="max_reml_iter does not help"):
+        model.fit_reml(X, y, max_reml_iter=50, reml_tol=1e-8)
+    result = model._reml_result
+    evidence = result.stop_evidence
+    assert (result.converged, result.termination_reason) == (False, "overflow_guard")
+    assert result.n_reml_iter == evidence["iter"] < 50
+    assert evidence["consecutive_iterations"] >= 2 and evidence["within_objective_roundoff"]
+
+
+@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
+def test_a_binned_search_the_guard_holds_for_twenty_iterations_ends_there(monkeypatch):
+    """A search whose working update the link's overflow guard stops at 20
+    outer iterations in a row is not converging, even while its score moves:
+    it ends at step 20 as ``overflow_guard``, not converged, saying a larger
+    budget does not help. Here the guard is reported at every working update.
+    Mutation check: without the budget the search runs on past step 20."""
+    from superglm import ConvergenceWarning
+    from superglm.reml import discrete
+
+    monkeypatch.setattr(discrete, "coefficient_walk_guard_stopped", lambda result: True)
+    model, X, y = _guard_held_gaussian_log()
+    with pytest.warns(ConvergenceWarning, match="max_reml_iter does not help"):
+        model.fit_reml(X, y, max_reml_iter=50, reml_tol=1e-8)
+    result = model._reml_result
+    evidence = result.stop_evidence
+    assert (result.converged, result.termination_reason) == (False, "overflow_guard")
+    assert result.n_reml_iter == evidence["iter"] == evidence["guard_held_iterations"] == 20
+
+
+@pytest.mark.pins_behaviour
+def test_a_guard_stopped_update_that_moves_the_score_does_not_end_the_search():
+    """Pins master's behaviour: this fit converges. The guard stops its working
+    updates at steps 1 and 2 and both line searches reject every trial, but the
+    second update moves the coefficients and the score and seeds the next, so the
+    search goes on, clears the guard and converges (at step 40). Ending it at
+    step 2 published a higher REML score and, with ``separation="error"``,
+    raised ``SeparationError``."""
+    model, X, y = _guard_held_gaussian_log(separation="error")
+    model.fit_reml(X, y, max_reml_iter=50, reml_tol=1e-8)
+    result = model._reml_result
+    assert result.termination_reason != "overflow_guard"
+    assert result.converged and result.n_reml_iter > 20
+
+
+@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
+def test_an_omitted_outer_limit_is_fifty_iterations():
+    """``fit_reml`` without ``max_reml_iter`` gives the search 50 outer
+    iterations, and this fit, which converges at step 40, converges under it.
+    Mutation check: with ``NEWTON_MAX_REML_ITER_DEFAULT`` back at 20 the limit
+    resolves to 20 and the fit ends unconverged at step 20."""
+    model, X, y = _guard_held_gaussian_log()
+    model.fit_reml(X, y, reml_tol=1e-8)
+    assert model._reml_profile["effective_max_reml_iter"] == 50
+    result = model._reml_result
+    assert result.converged and 20 < result.n_reml_iter <= 50

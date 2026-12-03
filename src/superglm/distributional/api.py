@@ -379,6 +379,42 @@ class _RemovedMethod:
         raise AttributeError(self.message)
 
 
+def warn_bounds_unread(
+    fitted: DenseDistributionalModel,
+    method: str,
+    *,
+    stacklevel: int | None,
+    takes_bounds: bool,
+    subject: str,
+    remedy: str | None = None,
+) -> None:
+    """Warn when ``fitted`` had bounded rows and ``method`` reads every row as complete.
+
+    ``stacklevel`` counts from the caller's frame, as if the caller warned itself, and
+    ``None`` warns at the first frame outside superglm; ``remedy`` replaces the advice
+    ``takes_bounds`` picks.
+    """
+    state = fitted.fit_state
+    if state.truncated_row_count + state.censored_row_count == 0:
+        return
+    if remedy is None:
+        remedy = (
+            "pass the same truncation= and censored= for training rows"
+            if takes_bounds
+            else "it does not take truncation= or censored= yet, so read its training-row "
+            "result with that in mind"
+        )
+    message = (
+        f"{subject} was fitted with {state.truncated_row_count} truncated and "
+        f"{state.censored_row_count} censored rows, and {method} reads every row it is "
+        f"given as complete; {remedy} (rows from a complete source need nothing)"
+    )
+    if stacklevel is None:
+        warn_caller(message)
+    else:
+        warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
+
+
 class SuperLSS:
     """Fit several parameters of a response distribution jointly.
 
@@ -836,9 +872,11 @@ class SuperLSS:
             Smoothing-parameter estimation family. Only ``"efs"`` is supported.
         max_reml_iter : int, default=100
             Maximum outer smoothing iterations (Fellner--Schall and Newton
-            combined). If a default Newton finish stalls on an active exact
-            face or unresolved upper bound, its rolled-back steps are not
-            counted, so up to 16 additional iterations may run.
+            combined). The limit only stops the search: no step before it
+            depends on it, and a search it stops before a stopping test
+            passes ends there unconverged. If a default Newton finish stalls
+            on an active exact face or unresolved upper bound, its rolled-back
+            steps are not counted, so up to 16 additional iterations may run.
         reml_tol : float, default=1e-6
             Stopping tolerance for the smoothing optimiser. Tightening it also
             tightens the flat-term stationarity bar (``1e-4`` nats per
@@ -1728,24 +1766,13 @@ class SuperLSS:
         """
         if truncation is not None or censored is not None:
             return
-        state = (self._require_fitted() if fitted is None else fitted).fit_state
-        if state.truncated_row_count + state.censored_row_count == 0:
-            return
-        remedy = (
-            "pass the same truncation= and censored= for training rows"
-            if takes_bounds
-            else "it does not take truncation= or censored= yet, so read its training-row "
-            "result with that in mind"
+        warn_bounds_unread(
+            self._require_fitted() if fitted is None else fitted,
+            method,
+            stacklevel=stacklevel,
+            takes_bounds=takes_bounds,
+            subject=subject,
         )
-        message = (
-            f"{subject} was fitted with {state.truncated_row_count} truncated and "
-            f"{state.censored_row_count} censored rows, and {method} reads every row it is "
-            f"given as complete; {remedy} (rows from a complete source need nothing)"
-        )
-        if stacklevel is None:
-            warn_caller(message)
-        else:
-            warnings.warn(message, UserWarning, stacklevel=stacklevel)
 
     def residuals(
         self,
@@ -2045,7 +2072,13 @@ class SuperLSS:
         the mean difference and not of two independent means; ``by`` splits it
         into segments, and ``murphy_quantile`` adds the Murphy diagram of Ehm,
         Gneiting, Jordan and Krüger (2016), which shows at which thresholds one
-        candidate's advantage actually comes from.  ``sample_weight`` follows
+        candidate's advantage actually comes from; ``murphy="mean"`` adds the mean
+        Murphy diagram of the two predicted means with its sup-t band instead
+        (``alpha`` and ``seed`` set the band's level and draws).
+        ``clusters`` (a column or labels, such as a policy key over repeated years)
+        makes every standard error cluster-robust on ``G - 1`` degrees of freedom,
+        the Murphy diagram's included.
+        ``sample_weight`` follows
         the candidates' declared likelihood-weight semantics; incompatible
         non-unit semantics are refused.  A negative mean difference favours
         this model.

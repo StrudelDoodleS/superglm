@@ -191,7 +191,8 @@ nitpick_ignore_regex = [
     # ``InteractionSpec`` and the ``TermInput`` alias under ``superglm.terms``;
     # the spline base classes and ``StructuralContrastRow`` under
     # ``superglm.features``; ``Flavor`` under ``superglm.penalties.base``; the
-    # profile ``Interval`` record under ``superglm.profiling._scalar``; and the
+    # profile ``Interval`` record under ``superglm.profiling._scalar``;
+    # ``BregmanScore`` under ``superglm.evaluation._bregman``; and the
     # editor's records under ``superglm.editor``: ``EditMaterializationRequest``
     # (``evaluation_cache``), ``EvaluationDataset`` (``evaluation``),
     # ``OrderedSplineGeometry`` (``controls``), and the timeline's
@@ -207,6 +208,7 @@ nitpick_ignore_regex = [
         r"|features\.(piecewise\.StructuralContrastRow|spline\._(B?SplineBase|IntegratedPenaltySpline))"
         r"|penalties\.base\.Flavor"
         r"|profiling\._scalar\.Interval"
+        r"|evaluation\._bregman\.BregmanScore"
         r"|editor\.(evaluation_cache\.EditMaterializationRequest"
         r"|evaluation\.EvaluationDataset|controls\.OrderedSplineGeometry"
         r"|_types\.(PendingStep|StructuralStep)))",

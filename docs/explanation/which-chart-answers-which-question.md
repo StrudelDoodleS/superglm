@@ -11,12 +11,12 @@ frequency, expected claim size, or pure premium (expected loss cost).
 
 | Question | Chart to open | Public call | Guide |
 |---|---|---|---|
-| Do policies with a predicted loss cost of £300 a year cost £300? | Calibration and actual over expected | `SuperGLM.plot_diagnostics`, `SuperLSS.actual_expected`, `SuperLSS.calibration` + `plot_calibration` | [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#2-where-is-it-wrong-and-in-which-moment) |
-| Is the new model better for my decisions? | Holdout scores, double lift, quantile Murphy diagram | `cross_validate`, `double_lift_chart`, `SuperLSS.compare(..., murphy_quantile=...)` | [Compare models on holdout](../how-to/compare-models-on-holdout.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare) |
-| Calibration or ranking? | Lorenz curve beside calibration checks | `lorenz_curve` paired with `SuperLSS.actual_expected`, `SuperLSS.calibration`, `SuperGLM.plot_diagnostics` | [Compare models on holdout](../how-to/compare-models-on-holdout.md#lorenz-curve-and-gini), [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md) |
+| Do policies with a predicted loss cost of £300 a year cost £300? | Mean reliability, actual over expected, exceedance reliability | `superglm.mean_reliability`, `SuperGLM.plot_diagnostics`, `SuperLSS.actual_expected`, `SuperLSS.calibration` + `plot_calibration` | [Read a reliability diagram](../how-to/read-reliability-diagram.md), [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#2-where-is-it-wrong-and-in-which-moment) |
+| Is the new model better for my decisions? | Mean and quantile Murphy diagrams, paired holdout scores, double lift | `superglm.compare(..., murphy="mean")`, `SuperGLM.compare`, `SuperLSS.compare(..., murphy_quantile=...)`, `cross_validate`, `double_lift_chart` | [Read a Murphy diagram](../how-to/read-murphy-diagram.md), [Compare models on holdout](../how-to/compare-models-on-holdout.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare) |
+| Calibration or ranking? | Mean reliability (MCB vs DSC) beside Lorenz curve | `superglm.mean_reliability`, `superglm.compare`, `lorenz_curve`, `SuperLSS.actual_expected`, `SuperLSS.calibration` | [Read a reliability diagram](../how-to/read-reliability-diagram.md), [Read a Murphy diagram](../how-to/read-murphy-diagram.md), [Compare models on holdout](../how-to/compare-models-on-holdout.md#lorenz-curve-and-gini) |
 | Which claim-size law, and at which amounts? | Residual diagnostics, centile fan, posterior curves, proper scores | `SuperLSS.plot_diagnostics`, `SuperLSS.check`, `SuperLSS.risk_curves` + `plot_risk_curves`, `SuperLSS.posterior_bounds`, `SuperLSS.scores` | [Read a centile fan](../how-to/read-centile-fan.md), [Read posterior curves](../how-to/read-posterior-curves.md), [Checking a distributional fit](../how-to/check-a-distributional-fit.md#1-is-the-family-right) |
 | Where does the tail start? | Threshold stability, mean excess, return levels | `threshold_stability` + `plot_threshold_stability`, `mean_excess` + `plot_mean_excess`, `Splice.predict_quantile` + `splice.tail_.posterior_bounds` | [Read a threshold stability plot](../how-to/read-threshold-stability.md), [Read a return-level plot](../how-to/read-return-levels.md) |
-| Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperGLM.predict` + `distribution_.deviance_unit`, `double_lift_chart`, `SuperLSS(...)` + `SuperLSS.compare` | [Compare models on holdout](../how-to/compare-models-on-holdout.md) |
+| Old model, new data, new features? | Two-step holdout comparison on the newest period | `SuperGLM.clone_unfitted()`, `SuperLSS(...)`, `superglm.compare(..., clusters=...)`, `superglm.mean_reliability` | [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md) |
 | Is my offset right? | Offset check (actual over expected by offset band and free slope) and locked offset panel | `offset_check`, `SuperGLM.offset_check`, `SuperLSS.offset_check`, `offset_smooth`, `plot` | [Read the offset check](../how-to/read-the-offset-check.md) |
 
 ## 1. Do policies with a predicted loss cost of £300 a year cost £300?
@@ -25,9 +25,14 @@ This is a **calibration** question: when the model predicts an expected claim
 frequency, expected claim size, or pure premium, does the realised average match
 it?
 
-- For a `SuperGLM`, open `model.plot_diagnostics(X, y, sample_weight=exposure)`.
-  Its second panel checks weighted actual against expected across bins of the
-  predicted mean.
+- For any fitted `SuperGLM`, `SuperLSS`, `Splice`, `Forecast`, or array of
+  stored predictions, call `superglm.mean_reliability(model, X, y, sample_weight=exposure)`
+  (pass `exposure=` explicitly for count models fitted with `offset=log(exposure)`).
+  It draws the exposure-weighted CORP isotonic staircase with a whole-graph 95%
+  consistency band, a zero strip, and the MCB / DSC / UNC decomposition. See
+  [Read a reliability diagram](../how-to/read-reliability-diagram.md).
+- For a `SuperGLM`, `model.plot_diagnostics(X, y, sample_weight=exposure)` also
+  shows binned actual against expected beside the quantile residual checks.
 - For a `SuperLSS`, call `model.actual_expected(X, y, covariate)` to check
   actual over expected by segment or covariate band, as a ratio of weighted sums
   with a standard error from the fitted law.
@@ -42,13 +47,20 @@ it?
 One overall score says whether a candidate is better on average; a decision
 check says *where* the gain sits.
 
-- Compare candidates on the same held-out folds with `cross_validate` (deviance,
+- Compare any two fitted models (or stored predictions) on the same held-out
+  rows with `superglm.compare(a, b, X, y, sample_weight=exposure, murphy="mean")`
+  (or `a.compare(b, ...)` on `SuperGLM` or `SuperLSS`). It returns the paired
+  score difference per unit of weight with HC1 or cluster-robust (`clusters=`)
+  standard errors, a per-segment breakdown (`by=`), a Tweedie power sweep, and
+  the mean Murphy diagram with a simultaneous sup-t band. See
+  [Read a Murphy diagram](../how-to/read-murphy-diagram.md).
+- Compare candidates across training folds with `cross_validate` (deviance,
   negative log-likelihood, CRPS) so training-set overfitting cannot disguise
   itself as lift.
 - Draw `double_lift_chart` on holdout to see whether the challenger tracks
   actuals more closely where the two models disagree most.
 - For two `SuperLSS` fits, call `model.compare(other, X, y, which="log", by=...)`
-  for paired row-by-row differences overall and by segment. Add
+  (or `which="crps"`) for paired row-by-row distributional differences, and add
   `murphy_quantile=0.9` to inspect elementary scores across cut-offs for that
   predicted quantile. See [Compare models on holdout](../how-to/compare-models-on-holdout.md)
   and [Checking a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare).
@@ -59,16 +71,25 @@ A model can put risks in the right order and still state the wrong level or
 spread; another can be right on average across the book while failing to tell
 good risks from bad. Keep the two separate:
 
+- **Exact score split:** `superglm.mean_reliability` decomposes the mean
+  Bregman score into miscalibration (`mcb`), discrimination (`dsc`) and
+  uncertainty (`unc`), with $R^* = (\mathrm{DSC} - \mathrm{MCB}) / \mathrm{UNC}$.
+  A model can be calibrated (`mcb` below its luck line) and still have weak
+  discrimination — calibrated is not the same as good. Pair it with
+  `superglm.compare`. See
+  [Read a reliability diagram](../how-to/read-reliability-diagram.md) and
+  [Read a Murphy diagram](../how-to/read-murphy-diagram.md).
 - **Ranking:** `lorenz_curve(y_obs, y_pred, exposure=exposure)` measures how
   well predictions order the book (Gini ratio). It ignores an overall scale
   shift and misses separated cells that blow up out-of-sample deviance.
-- **Calibration:** `SuperLSS.actual_expected`, `SuperLSS.calibration` (interval
-  coverage, quantile calibration, exceedance reliability) and
-  `SuperGLM.plot_diagnostics` check whether the predicted numbers come true.
+- **Calibration by input or tail:** `SuperLSS.actual_expected`,
+  `SuperLSS.calibration` (interval coverage, quantile calibration, exceedance
+  reliability) and `SuperGLM.plot_diagnostics` check whether the predicted
+  numbers come true.
 
 Always pair ranking with calibration and an out-of-sample proper score
-(`cross_validate` or `SuperLSS.scores`). A level error can be fixed with a
-rescale; weak ranking needs better inputs.
+(`superglm.compare`, `cross_validate` or `SuperLSS.scores`). A level error can
+be fixed with a rescale; weak ranking needs better inputs.
 
 ## 4. Which claim-size law, and at which amounts?
 
@@ -114,7 +135,8 @@ three charts:
 
 Comparing a brand-new specification on fresh data directly against an older
 deployed model mixes two effects: **portfolio drift** and **new features**. Hold
-out the newest period and split the comparison into two steps:
+out the newest period and split the comparison into two `superglm.compare`
+steps:
 
 1. **Measure drift:** keep the deployed model frozen as fitted, refit the same
    specification on the new training rows, and score both fitted models as they
@@ -127,21 +149,15 @@ out the newest period and split the comparison into two steps:
 2. **Measure the new features:** score the new-feature model against that refit
    on the same held-out rows.
 
-In both steps, score each fitted model's own predictions on the held-out rows as
-they stand and compare the paired per-row score differences — do not refit both
-models on the new data (for example with cross-validation), because refitting
-erases the drift between the deployed coefficients and the refit:
+In both steps, call `superglm.compare(refit, deployed, ...)` and
+`superglm.compare(extended, refit, ...)` (passing `clusters=` for repeated
+policies, and `which="log"` or `"crps"` for distributional `SuperLSS` checks),
+and pair them with `superglm.mean_reliability` on each model. Both calls score
+the fitted models as they stand — do not refit both models on the new data (for
+example with cross-validation), because refitting erases the drift between the
+deployed coefficients and the refit.
 
-- For `SuperGLM`, compute each fitted model's held-out predictions with
-  `predict` (passing any `offset`), evaluate the per-row unit deviance with
-  `distribution_.deviance_unit(y_holdout, mu)` (weighted by `sample_weight` when
-  used), and compare the mean paired per-row difference `d = dev_refit - dev_deployed`
-  with its standard error alongside `double_lift_chart`.
-- For `SuperLSS`, call `refit.compare(deployed, X_holdout, y_holdout, which="log", by=...)`
-  (or `which="crps"`), which scores both fitted models as they stand and reports
-  the paired per-row score differences overall and by segment.
-
-See [Compare models on holdout](../how-to/compare-models-on-holdout.md).
+See [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md).
 
 ## 7. Is my offset right?
 
@@ -196,9 +212,13 @@ the tail directly with threshold-weighted CRPS:
 
 ## Chart reading guides
 
-Each guide shows a real chart from `superglm` with numbered rings, six shapes
-to recognise, plain-language sentences for meetings, and the maths folded away:
+Each reading guide shows a real chart from `superglm` with numbered rings, six
+shapes to recognise, plain-language sentences for meetings, and the maths folded
+away:
 
+- [Read a reliability diagram](../how-to/read-reliability-diagram.md)
+- [Read a Murphy diagram](../how-to/read-murphy-diagram.md)
+- [Compare an old model with new data](../how-to/compare-an-old-model-with-new-data.md)
 - [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md)
 - [Read a threshold stability plot](../how-to/read-threshold-stability.md)
 - [Read a return-level plot](../how-to/read-return-levels.md)
