@@ -1331,12 +1331,26 @@ class _SmoothingSearch:
         return self._after_endgame(outcome)
 
     def _endgame_from_here(self, budget: int) -> tuple[NewtonEndgameOutcome, bool]:
-        """Run the endgame and take the state it ends at; whether a plateau's finish stalled."""
+        """Run the endgame and take the state it ends at; whether a plateau's finish stalled.
+
+        A finish ``max_iterations`` cut short, below its own budget, did not stall:
+        the limit only stops the search, at the state the finish reached. A plateau
+        that stands on its own (earned, off every face and cap) keeps its verdict,
+        as a stall leaves it.
+        """
         entry = self.state
         entry_fits = list(self.coefficient_fits) if self.mode.finishes_plateau else []
         entry_iterations = len(self.history)
         outcome = self._endgame_at(entry, budget)
-        stalled = self.mode.finishes_plateau and outcome.kind not in ("stationary", "cap_pressure")
+        cut = outcome.kind == "max_iterations" and budget < self.newton_budget
+        plateau_stands = (
+            not self.unearned and entry.face is None and not entry.evidence.unresolved_upper_bound
+        )
+        stalled = (
+            self.mode.finishes_plateau
+            and outcome.kind not in ("stationary", "cap_pressure")
+            and (plateau_stands or not cut)
+        )
         if stalled:
             # The plateau held where the finish started, not where it stalled, so a
             # finish that cannot reach stationarity leaves the search where it was.
@@ -1435,9 +1449,11 @@ class _SmoothingSearch:
     def _handed_caps(self) -> tuple[str, ...]:
         """The caps a stationary endgame hands to the face assessor.
 
-        They are the pressed caps an endpoint trial reached, where a round is left
-        to promote them in and to take the gradient on their face, and no other
-        component stands at its cap, beside which none could be promoted.
+        They are the pressed caps an endpoint trial reached, where the endgame's
+        budget is left to take the gradient on their face, and no other component
+        stands at its cap, beside which none could be promoted. ``max_iterations``
+        only stops the search: a search it stops before the caps are judged ends
+        unconverged at the limit.
         """
         pressed = self.state.evidence.unresolved_upper_bound
         capped = [
@@ -1448,8 +1464,7 @@ class _SmoothingSearch:
         if (
             not pressed
             or any(name not in self.endpoint_caps or name not in pressed for name in capped)
-            or min(self.newton_budget, self.outer_config.max_iterations - len(self.history) - 1)
-            <= 0
+            or self.newton_budget <= 0
         ):
             return ()
         return pressed

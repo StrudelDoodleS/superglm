@@ -1258,3 +1258,57 @@ def test_the_trial_waits_for_the_other_components_and_lands_on_each_ones_own_bou
     assert lambdas["a"] == config.upper("a")
     assert lambdas["b"] == pytest.approx(2.0 * math.exp(0.25))
     assert log_steps["a"] == math.log(config.upper("a")) - math.log(7.0)
+
+
+def _gamma_ls_search(max_reml_iter):
+    """A GammaLS search that ends in a plateau's Newton finish: steps 8 to 10, stationary at 11."""
+    from superglm import SuperLSS, s
+    from superglm.distributional import GammaLS
+
+    rng = np.random.default_rng(5)
+    frame = pd.DataFrame({f"x{j}": rng.uniform(0.0, 1.0, 500) for j in range(4)})
+    mean = np.exp(0.5 + 0.6 * np.sin(2.0 * np.pi * frame["x0"]) + 0.15 * (frame["x1"] - 0.5) ** 2)
+    dispersion = np.exp(-0.5 + 0.4 * np.cos(2.0 * np.pi * frame["x2"]) + 0.05 * frame["x3"])
+    y = rng.gamma(shape=1.0 / dispersion, scale=mean * dispersion)
+    family = GammaLS()
+    model = SuperLSS(
+        family,
+        family.scale(*(s(name, kind="cr", k=8) for name in frame.columns)),
+        family.mean(*(s(name, kind="cr", k=8) for name in frame.columns)),
+    )
+    model.fit_reml(frame, y, max_reml_iter=max_reml_iter)
+    return model._require_fitted().smoothing
+
+
+def _handed_cap_search(max_reml_iter):
+    """The endgame is stationary at step 5 with ``z`` pressed on its cap, then promotes its face."""
+    return _fit("efs+newton", max_reml_iter=max_reml_iter)[1]
+
+
+@pytest.mark.filterwarnings("ignore::superglm.ConvergenceWarning")
+@pytest.mark.parametrize(
+    ("search", "limit"),
+    [(_gamma_ls_search, 9), (_handed_cap_search, 6)],
+    ids=["a finish the limit cuts short", "a cap handed over one step before the limit"],
+)
+def test_a_smoothing_limit_only_stops_the_search(search, limit) -> None:
+    """``max_reml_iter`` stops the search and changes no step before it.
+
+    Under a limit of 9 the GammaLS finish had two iterations left; taken for a
+    stall, it was rolled back and the fit ended at step 7 as ``objective_rejected``.
+    Under a limit of 6 the GaussianLS endgame kept its pressed cap from the face
+    assessor, as no round was left for it, and ended converged at step 5 without
+    the face the longer search promotes. Each now runs the longer search's steps
+    up to the limit and ends there, not converged. Mutation checks: dropping the
+    cut from ``_endgame_from_here``'s stall test, or putting the limit's term back
+    in ``_handed_caps``, fails the respective case.
+    """
+    full, capped = search(100), search(limit)
+
+    def steps(smoothing, count):
+        return [(dict(row.lambdas_after), row.objective_after) for row in smoothing.history[:count]]
+
+    assert full.converged and len(full.history) > limit
+    assert (capped.converged, capped.convergence_reason) == (False, "max_iterations")
+    assert len(capped.history) == limit
+    assert steps(capped, limit) == steps(full, limit)
