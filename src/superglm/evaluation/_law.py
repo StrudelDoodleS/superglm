@@ -51,7 +51,9 @@ class RowLaw:
     identical rows each stands for. ``lattice`` is true when every law lives on the whole
     numbers, so its distribution function holds from one to the next; an outcome need not.
     ``cdf`` reads ``P(Y <= z)``; ``log_score`` and ``crps`` return one score per retained row,
-    for one of the rows it stands for.
+    for one of the rows it stands for. ``quasi_log`` marks the rows whose log score reads a
+    count law's density at a count that is not whole: the quasi-likelihood a fit reads there,
+    not ``-log P(Y = y)``.
     """
 
     kind: LawKind
@@ -64,6 +66,7 @@ class RowLaw:
     censored: NDArray[np.bool_]
     lattice: bool
     support_lower: float
+    quasi_log: NDArray[np.bool_]
     cdf: RowCdf
     _log_score: Callable[[], NDArray[np.float64]]
     _crps: Callable[[], NDArray[np.float64]]
@@ -221,6 +224,7 @@ def _lss_law(
         _scoring_rows,
     )
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+    from superglm.distributional.families.tweedie import TweedieLSS
     from superglm.distributional.response import require_scalar_response
 
     family = fitted.family
@@ -238,6 +242,16 @@ def _lss_law(
     cdf = _lss_cdf(family, theta, prior)
     support = getattr(family, "response_support", None)
     lower = getattr(support, "lower", None)
+    lower = -np.inf if lower is None else float(lower)
+    # The count and Tweedie families declare no support object; their outcomes start at 0.
+    floor = 0.0 if isinstance(family, NegativeBinomialLS | TweedieLSS) else lower
+    _refuse_outside_support(
+        type(family).__name__,
+        rows.response,
+        np.asarray(rows.positions, dtype=np.intp),
+        floor,
+        np.inf,
+    )
     return RowLaw(
         kind="law",
         source="SuperLSS",
@@ -248,7 +262,8 @@ def _lss_law(
         weight_reading=rows.resolved.provenance.contract.semantics,
         censored=flags,
         lattice=isinstance(family, NegativeBinomialLS) and prior is None,
-        support_lower=-np.inf if lower is None else float(lower),
+        support_lower=lower,
+        quasi_log=np.zeros(len(rows.positions), dtype=bool),
         cdf=cdf,
         _log_score=lambda: _retained_log_score(fitted, rows) / rows.aggregation_mass,
         _crps=lambda: _retained_crps(fitted, rows, method="auto", n_nodes=n_nodes, theta=theta),
@@ -343,6 +358,7 @@ def _splice_law(
         censored=rows.censored,
         lattice=False,
         support_lower=0.0,
+        quasi_log=np.zeros(len(rows.positions), dtype=bool),
         cdf=cdf,
         _log_score=lambda: splice_log_score(
             rows.law, u, splice.method, rows.response, rows.censored
@@ -360,7 +376,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     from superglm._frame import as_eager_frame
     from superglm._utils import contract_weights
     from superglm._weight_units import likelihood_scale
-    from superglm.distributions import _FLOAT64_MIN_NORMAL
+    from superglm.distributions import _FLOAT64_MIN_NORMAL, Binomial
     from superglm.evaluation.forecast import _retained_glm_rows
     from superglm.solvers.dispersion import model_weight_semantics
 
@@ -391,6 +407,11 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     cdf, log_score, crps, lattice, lower = _glm_family_law(
         family, kept, outcome, precision, dispersion
     )
+    upper = 1.0 if isinstance(family, Binomial) else np.inf
+    _refuse_outside_support(type(family).__name__, outcome, positions, lower, upper)
+    # A count law reads the outcome y as the count w y, on its lattice when rounding that to a
+    # whole count and dividing back gives y again, as a rate k / w does.
+    quasi = (np.rint(precision * outcome) / precision != outcome) & lattice
     return RowLaw(
         kind="law",
         source="SuperGLM",
@@ -402,9 +423,30 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
         censored=np.zeros(len(positions), dtype=bool),
         lattice=lattice and bool(np.all(precision == 1.0)),
         support_lower=lower,
+        quasi_log=quasi,
         cdf=cdf,
         _log_score=log_score,
         _crps=crps,
+    )
+
+
+def _refuse_outside_support(
+    name: str, response: NDArray, positions: NDArray[np.intp], lower: float, upper: float
+) -> None:
+    """Refuse, before any score is read, rows whose outcome lies outside the law's support.
+
+    The law gives such an outcome no probability, so its log score is infinite and its CRPS
+    formulas, written for outcomes the law can give, return a number that is not the CRPS.
+    """
+    outside = (response < lower) | (response > upper)
+    if not np.any(outside):
+        return
+    rows = positions[outside]
+    where = f"below {lower:g}" if upper == np.inf else f"outside [{lower:g}, {upper:g}]"
+    raise ValueError(
+        f"{len(rows)} of {len(response)} rows have an outcome {where}, where a {name} law "
+        f"gives no probability (rows {rows[:5].tolist()}), so neither its log score nor its "
+        "CRPS is defined there. Check those outcomes, or give those rows weight zero."
     )
 
 

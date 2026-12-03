@@ -1153,3 +1153,162 @@ def test_rates_under_exposure_read_their_own_lattice_or_a_counts_placed_steps():
         split = totals["mcb"] - totals["dsc"] + totals["unc"]
         assert split == pytest.approx(totals["area"], rel=1e-12, abs=0)
         assert any('weight_semantics="prior"' in note for note in chart.notes)
+
+
+# --------------------------------------------------------------------------- #
+# Outcomes a law cannot give: off a count's lattice, or below the support
+# --------------------------------------------------------------------------- #
+
+
+def _count_glm(family: str, n: int = 200):
+    rng = np.random.default_rng(63)
+    counts = rng.poisson(1.3, n).astype(float)
+    if family == "binomial":
+        counts = (counts > 1.0).astype(float)
+    spec = sg.NegativeBinomial(theta=2.0) if family == "nb2" else family
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return sg.SuperGLM(family=spec, features={}).fit(pd.DataFrame(index=range(n)), counts)
+
+
+def _lattice_warnings(record) -> list[str]:
+    return [str(w.message) for w in record if issubclass(w.category, sg.PriorWeightLatticeWarning)]
+
+
+@pytest.mark.parametrize("family", ["poisson", "nb2", "binomial"])
+def test_a_count_laws_log_score_off_its_lattice_is_the_fits_quasi_likelihood_and_said_once(
+    family,
+):
+    """A count SuperGLM's log score at an outcome between whole counts is the fit's own
+    reading, its per-row log-likelihood (the density at a fractional count), and ``compare``
+    says so once per call with the fit's ``PriorWeightLatticeWarning``, naming the rows and
+    the models; whole outcomes, and rates ``k / w`` under prior weights ``w``, warn nothing.
+    Mutation checks: without the warning the fractional case is silent; testing ``y`` rather
+    than ``w y`` warns on the rates."""
+    model = _count_glm(family)
+    other = {"poisson": "nb2", "nb2": "poisson", "binomial": "binomial"}[family]
+    other = _count_glm(other)
+    X = pd.DataFrame(index=range(4))
+    if family == "binomial":
+        fractional, whole = np.array([0.3, 0.0, 1.0, 0.9]), np.array([0.0, 1.0, 1.0, 0.0])
+    else:
+        fractional, whole = np.array([0.5, 1.0, 2.25, 0.0]), np.array([0.0, 1.0, 2.0, 3.0])
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        result = sg.compare(model, other, X, fractional, which="log")
+    said = _lattice_warnings(record)
+    assert len(said) == 1
+    assert said[0].startswith(
+        "2 of 4 rows have an outcome that the count laws of models a and b cannot give"
+    )
+    assert "quasi-likelihood" in said[0] and "-log P(Y = y)" in said[0]
+    reference = _per_obs_log_likelihood(other, X, fractional) - _per_obs_log_likelihood(
+        model, X, fractional
+    )
+    assert result.overall["mean_diff"] == pytest.approx(reference.mean(), rel=1e-12, abs=1e-15)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        sg.compare(model, other, X, whole, which="log")
+    assert _lattice_warnings(record) == []
+    if family == "binomial":
+        return
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        sg.compare(model, _count_glm("gaussian"), X, fractional, which="log")
+    said = _lattice_warnings(record)
+    assert len(said) == 1 and said[0].startswith("2 of 4 rows have an outcome that model a's")
+    rng = np.random.default_rng(64)
+    exposure = rng.uniform(0.05, 1.0, 300)
+    rate = rng.poisson(1.3 * exposure) / exposure
+    rows = pd.DataFrame(index=range(300))
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        sg.compare(model, other, rows, rate, sample_weight=exposure, which="log")
+    assert _lattice_warnings(record) == []
+
+
+def _support_walk():
+    """Each law route's model with outcomes holding one below its support at row 1."""
+    rng = np.random.default_rng(65)
+    n = 200
+    X = pd.DataFrame(index=range(n))
+    counts = rng.poisson(1.3, n).astype(float)
+    amounts = rng.gamma(2.0, 50.0, n)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        glm = {
+            name: sg.SuperGLM(family=spec, features={}).fit(X, y)
+            for name, spec, y in (
+                ("Poisson", "poisson", counts),
+                ("NegativeBinomial", sg.NegativeBinomial(theta=2.0), counts),
+                ("Binomial", "binomial", (counts > 1.0).astype(float)),
+                ("Gamma", "gamma", amounts),
+                ("Tweedie", sg.Tweedie(1.5), np.where(counts > 1.0, amounts, 0.0)),
+                ("Gaussian", "gaussian", amounts - 100.0),
+            )
+        }
+        gamma, nb, tweedie = sg.GammaLS(), sg.NegativeBinomialLS(), sg.TweedieLSS()
+        lss = {
+            "GammaLS": sg.SuperLSS(gamma, gamma.mean(), gamma.scale()).fit(X, amounts),
+            "NegativeBinomialLS": sg.SuperLSS(nb, nb.mean(), nb.theta()).fit(X, counts),
+            "TweedieLSS": sg.SuperLSS(tweedie, tweedie.mu(), tweedie.phi(), tweedie.p()).fit(
+                X, np.where(counts > 1.0, amounts, 0.0)
+            ),
+        }
+    count_y = np.array([1.0, -1.0, 2.0, 0.0])
+    amount_y = np.array([10.0, -5.0, 20.0, 30.0])
+    return (
+        glm,
+        lss,
+        {
+            "Poisson": count_y,
+            "NegativeBinomial": count_y,
+            "Binomial": np.array([1.0, 1.5, 0.0, 0.0]),
+            "Gamma": amount_y,
+            "Tweedie": amount_y,
+            "GammaLS": amount_y,
+            "NegativeBinomialLS": count_y,
+            "TweedieLSS": amount_y,
+        },
+    )
+
+
+def test_an_outcome_below_a_laws_support_is_refused_in_words_on_every_law_route():
+    """A negative count or amount, or a binomial share above 1, has no probability under the
+    law: its log score is infinite and the CRPS formulas, written for outcomes the law gives,
+    return NaN (Poisson) or a finite number that is not the CRPS (the others, as they did
+    before). Every law route (``crps_by_threshold``, and ``compare`` on the log score and the
+    CRPS) refuses the row before scoring, naming it and the support; a Gaussian's negative
+    outcome is scored, and a splice's non-positive amount keeps its own refusal. Mutation
+    checks: without the GLM's or the SuperLSS's refusal, and without the 0 floor of the
+    families that declare no support, cases here are scored or refused for another cause."""
+    glm, lss, outcomes = _support_walk()
+    X = pd.DataFrame(index=range(4))
+    anchor = glm["Poisson"]
+    for name, model in {**glm, **lss}.items():
+        if name == "Gaussian":
+            continue
+        where = r"outside \[0, 1\]" if name == "Binomial" else "below 0"
+        refusal = (
+            rf"^1 of 4 rows have an outcome {where}, where a {name} law gives no probability "
+            r"\(rows \[1\]\)"
+        )
+        y = outcomes[name]
+        with pytest.raises(ValueError, match=refusal):
+            sg.crps_by_threshold(model, X, y)
+        for which in ("crps", "log"):
+            with pytest.raises(ValueError, match=refusal):
+                sg.compare(model, anchor if name in lss else model, X, y, which=which)
+    gaussian = glm["Gaussian"]
+    negative = np.array([-5.0, -120.0, 3.0, 0.0])
+    assert np.all(np.isfinite(row_law(gaussian, X, negative).crps()))
+    sg.crps_by_threshold(gaussian, X, negative)
+    rng = np.random.default_rng(66)
+    big = rng.random(400) < 0.1
+    amounts = np.where(
+        big, 1e4 + rng.pareto(3.0, 400) * 5e3, np.minimum(rng.lognormal(7.0, 1.0, 400), 1e4)
+    )
+    frame = pd.DataFrame({"g": np.zeros(400)})
+    splice = sg.Splice(sg.LogNormalLS(), threshold=1e4).fit(frame, amounts)
+    with pytest.raises(ValueError, match=r"positive, finite loss amount.*rows \[1\]"):
+        sg.crps_by_threshold(splice, frame.iloc[:4], np.array([100.0, -5.0, 2e4, 30.0]))

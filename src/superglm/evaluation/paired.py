@@ -17,6 +17,7 @@ deviance can be checked under the others.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -451,6 +452,33 @@ def _distributional(
     )
 
 
+def _warn_quasi_log(la: Any, lb: Any) -> None:
+    """Disclose, once, rows whose log score reads a count law's density at a fractional count.
+
+    That is the quasi-likelihood a fit reads on such outcomes and reports under
+    :class:`~superglm.PriorWeightLatticeWarning`, not ``-log P(Y = y)``, which is infinite.
+    """
+    from superglm.model.input_validation import PriorWeightLatticeWarning
+
+    quasi = la.quasi_log | lb.quasi_log
+    count = int(np.count_nonzero(quasi))
+    if count == 0:
+        return
+    named = [name for name, law in (("a", la), ("b", lb)) if np.any(law.quasi_log)]
+    models = (
+        "the count laws of models a and b" if len(named) == 2 else f"model {named[0]}'s count law"
+    )
+    warnings.warn(
+        f"{count} of {len(quasi)} rows have an outcome that {models} cannot give: the outcome, "
+        "times its prior weight if any, is not a whole count. Their log score reads the count "
+        "density at that fractional count, the quasi-likelihood a fit reads there, not "
+        "-log P(Y = y). The CRPS is defined at any outcome: compare which='crps' for a proper "
+        "score on these rows.",
+        PriorWeightLatticeWarning,
+        stacklevel=5,
+    )
+
+
 def _law_comparison(
     a: Any,
     b: Any,
@@ -486,6 +514,8 @@ def _law_comparison(
         for model, own in zip((a, b), model_offsets, strict=True)
     )
     same_rows(la, lb)
+    if which == "log":
+        _warn_quasi_log(la, lb)
     d = la.scores(which) - lb.scores(which)
     unusable = int(np.count_nonzero(~np.isfinite(d)))
     if unusable:
