@@ -246,9 +246,10 @@ def _escalates_to_exact_hessian(
     """Whether two slow reversals in a row, at a rate that cannot finish in time, switch Hessians.
 
     A linear rate that reaches the score bar within the iterations left keeps
-    the order-1 Hessian.
+    the order-1 Hessian, as does a gradient already under the bar, which
+    needs no iterations at all.
     """
-    if step_reversals < 2 or not slow_reversal:
+    if step_reversals < 2 or not slow_reversal or proj_grad_norm <= tol * score_scale:
         return False
     steps = math.log(tol * score_scale / max(proj_grad_norm, 1e-300)) / math.log(contraction)
     return steps > iterations_left
