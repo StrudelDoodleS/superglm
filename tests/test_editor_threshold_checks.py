@@ -192,9 +192,10 @@ def test_an_edit_reads_its_luck_line_from_the_fits_posterior_shifted_by_the_edit
 def test_calibration_flags_about_one_calibrated_book_in_twenty():
     """200 correct GammaLS fits on 400 rows, each read on its own rows (the model law's luck
     line) and on 4,000 held-out rows (the holdout predictive one): each flags between 2% and
-    12% of them, near its rank test's ``floor(0.05 * 40) / 40``. Measured: 4.0% on the fitted
-    rows and 5.5% held out. Mutation checks: the model law's line on the held-out rows ignores
-    the fit's noise and flags 12.5%; a pointwise line flags 100% held out."""
+    12% of them, near its rank test's ``floor(0.05 * 40) / 40``. Measured: 3.5% on the fitted
+    rows and 6.0% held out. Mutation checks: the model law's line on the held-out rows ignores
+    the fit's noise and flags 15%; a pointwise line flags 54.5% on the fitted rows and 70%
+    held out."""
     flags = {"train": 0, "validation": 0}
     for seed in range(200):
         lss, splits = _known_truth_splits(20261203 + seed)
