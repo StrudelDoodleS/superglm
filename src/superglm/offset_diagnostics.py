@@ -396,23 +396,42 @@ def _closed_form_level(response: NDArray, mean: NDArray, weights: NDArray, link)
     return float(level) if np.isfinite(level) else 0.0
 
 
-def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivatives):
+def _gamma_k(k: int) -> float:
+    """Higham's ``gamma_k = k u / (1 - k u)``, which bounds ``k`` roundings (2002, 3.1)."""
+    return k * _U / (1.0 - k * _U)
+
+
+def _evaluation_error(
+    size: float, gradient_rows: NDArray, base: NDArray, columns: NDArray, params: NDArray
+) -> float:
+    """A first-order bound on the rounding error of one evaluation of ``sum_i w_i l_i``.
+
+    The rows' values, each a few roundings from exact, and their sum err by at most
+    ``gamma_{n+4} sum |w_i l_i|`` (``size``; Higham 2002, (3.5)). Each row's predictor
+    ``eta_hat_i + a + gamma c_i``, formed in three roundings and passed through the inverse
+    link in a fourth, is the exact one moved by at most ``gamma_4 (|eta_hat_i| + |a| +
+    |gamma c_i| + 1)``, the 1 being the log link's ``u |h / h'|``; that moves the row by its
+    score ``d (w_i l_i) / d eta_i`` times as much. The rows are the weighted ones.
+    """
+    parts = np.abs(base) + np.abs(columns) @ np.abs(params) + 1.0
+    spread = float(np.abs(gradient_rows) @ parts)
+    return _gamma_k(len(base) + 4) * size + _gamma_k(4) * spread
+
+
+def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivatives, base):
     """Safeguarded Newton ascent of the recalibration's likelihood: ``(params, state)``, else None.
 
-    Every recalibration steps by this rule, from ``(start, 0)`` or, where that has no likelihood,
-    predict's predictor: Newton on the observed curvature, Levenberg-shifted where it is not
-    negative definite (Nocedal and Wright 2006, 3.4), its largest move of a weighted row's
-    predictor capped at a radius that starts at the distributional solver's ``max_predictor_step``
-    and doubles after a capped step is taken whole (their Algorithm 4.1), halved until it gives
-    sufficient increase (Armijo, their 3.1). An undamped step settles at a zero score or where its
-    predicted gain is within one ulp of the likelihood (the Newton decrement; Boyd and Vandenberghe
-    2004, 9.5); no comparison can judge it, and near the maximum the full Newton step passes Armijo
-    (Nocedal and Wright, Theorem 3.6), so it is taken whole.
+    From ``(start, 0)`` or, where that has no likelihood, predict's predictor: Newton on the
+    observed curvature, Levenberg-shifted where it is not negative definite (Nocedal and Wright
+    2006, 3.4), its largest move of a weighted row's predictor ``base + a + gamma c`` capped at a
+    radius that starts at the distributional solver's ``max_predictor_step`` and doubles after a
+    capped step is taken whole (their Algorithm 4.1), halved until it gives sufficient increase
+    (Armijo, their 3.1). An undamped ascent settles at a zero score or where two evaluations, each
+    within ``_evaluation_error``, cannot confirm a full step's increase ``(1 - 2 c1) g'p / 2``
+    (Moré and Wild 2011, 9; Shi et al., arXiv:2010.04352, 4.2); the score and curvature hold, and
+    near the maximum the full step passes Armijo (Nocedal and Wright, Theorem 3.6): it is taken.
     """
-    from superglm.distributional.results.solver import (
-        DenseSolverConfig,
-        _resolution_limited_decrement_is_within_objective_ulp,
-    )
+    from superglm.distributional.results.solver import DenseSolverConfig
     from superglm.distributional.solver.solver import DenseSolverError, _solve_direction
 
     config = DenseSolverConfig()
@@ -422,7 +441,7 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         params, current = np.zeros(2), evaluate(np.zeros(2))
     if current is None:
         return None
-    moves = columns[weighted]
+    moves, held = columns[weighted], base[weighted]
     radius = config.max_predictor_step
     for _ in range(_MAX_NEWTON_STEPS):
         gradient_rows, hessian_rows = derivatives(current[0])
@@ -436,9 +455,9 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         except DenseSolverError:
             return None
         step = np.asarray(direction.step)
-        if (
-            direction.levenberg_shift == 0.0
-            and _resolution_limited_decrement_is_within_objective_ulp(gradient, step, current[1])
+        margin = (0.5 - config.armijo_constant) * float(gradient @ step)
+        if direction.levenberg_shift == 0.0 and 0.0 < margin <= 2.0 * _evaluation_error(
+            current[2], gradient_rows[weighted], held, moves, params
         ):
             final = evaluate(params + step)
             return (params, current[0]) if final is None else (params + step, final[0])
@@ -496,7 +515,7 @@ def _glm_recalibration(
     unclipped = pair_of(distribution, link).tail_rows
 
     def evaluate(params: NDArray):
-        """The trial's state and ``-deviance / 2``; None where it has no likelihood."""
+        """The trial's state, ``-deviance / 2`` and ``sum |w l|``; None where it has no likelihood."""
         raw = eta_hat + columns @ params
         if outside is not None and np.any(outside(raw[weighted])):
             return None
@@ -504,11 +523,13 @@ def _glm_recalibration(
             # a row of weight zero is read at eta = 0, where every row is finite, and adds 0
             log_likelihood, score, _, curvature = tail_rows(link, y, np.where(weighted, raw, 0.0))
             value = float(np.dot(weights, log_likelihood))
-            return ((score, curvature), value) if math.isfinite(value) else None
+            size = float(np.dot(weights, np.abs(log_likelihood)))
+            return ((score, curvature), value, size) if math.isfinite(value) else None
         eta = stabilize_eta(raw, link)
         mu = clip_mu(link.inverse(eta), distribution)
-        value = -0.5 * float(np.dot(weights, distribution.deviance_unit(y, mu)))
-        return ((eta, mu), value) if math.isfinite(value) else None
+        half = 0.5 * distribution.deviance_unit(y, mu)
+        value, size = -float(np.dot(weights, half)), float(np.dot(weights, np.abs(half)))
+        return ((eta, mu), value, size) if math.isfinite(value) else None
 
     def rows(state) -> tuple[NDArray, NDArray, bool]:
         """Each row's unit score and information, and whether that information is observed."""
@@ -526,7 +547,7 @@ def _glm_recalibration(
         return weights * score, -weights * curvature
 
     start = _closed_form_level(y, mu_hat, weights, link)
-    found = _ascend(columns, weighted, start, evaluate, derivatives)
+    found = _ascend(columns, weighted, start, evaluate, derivatives, eta_hat)
     if found is None:
         return _unsettled(y, weights)
     params, state = found
@@ -572,7 +593,7 @@ def _lss_recalibration(
     base = np.array(theta, dtype=np.float64, copy=True)
 
     def evaluate(params: NDArray):
-        """The trial's predictor and evaluation, and its log-likelihood; None outside the support."""
+        """The trial's predictor and evaluation, log-likelihood and ``sum |l|``; None outside."""
         moved = eta[:, index] + columns @ params
         trial = base.copy()
         try:
@@ -581,8 +602,9 @@ def _lss_recalibration(
             evaluation = family.evaluate_natural(response, trial, plan, derivative_order=2)
         except (ValueError, FloatingPointError, OverflowError):
             return None
-        value = float(np.sum(evaluation.optimizing_log_likelihood))
-        return ((moved, evaluation), value) if math.isfinite(value) else None
+        rows = np.asarray(evaluation.optimizing_log_likelihood)
+        value, size = float(np.sum(rows)), float(np.sum(np.abs(rows)))
+        return ((moved, evaluation), value, size) if math.isfinite(value) else None
 
     def derivatives(state) -> tuple[NDArray, NDArray]:
         moved, evaluation = state
@@ -595,7 +617,7 @@ def _lss_recalibration(
     mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
     is_mean = np.array_equal(mean, theta[:, index])
     start = _closed_form_level(response, mean, weights, link) if is_mean else 0.0
-    found = _ascend(columns, weights > 0.0, start, evaluate, derivatives)
+    found = _ascend(columns, weights > 0.0, start, evaluate, derivatives, eta[:, index])
     if found is None:
         return _unsettled(response, weights)
     params, state = found

@@ -297,7 +297,7 @@ def _walk_glm(family, link, draw):
     return lambda response, shift: glm.offset_check(X, response, offset=o + shift), y
 
 
-def _walk_lss(name):
+def _walk_lss_fit(name):
     rng = np.random.default_rng(11)
     o, x = rng.uniform(-1, 1, 400), rng.normal(size=400)
     X = pd.DataFrame({"o": o, "s": 0.5 * x})
@@ -315,7 +315,11 @@ def _walk_lss(name):
             1 + 0.05 * rng.normal(size=400)
         )
         model = sg.SuperLSS(gaussian, gaussian.location(offset="o", link=link), gaussian.scale())
-    model.fit(X, y)
+    return model.fit(X, y), X, y
+
+
+def _walk_lss(name):
+    model, X, y = _walk_lss_fit(name)
     keyword = {"gamma_mean": {"parameter": "Mean"}, "gamma_cv": {"parameter": "CV"}}.get(name, {})
     column = "s" if name == "gamma_cv" else "o"
 
@@ -795,7 +799,7 @@ def test_a_superlss_recalibration_settles_where_the_likelihood_cannot_resolve_it
 
     With the scale held, the Gaussian log-location recalibration is least squares of
     ``y`` on ``exp(a + b o)``. Near the optimum the Newton step's predicted gain is
-    about 1e-18, below one ulp of the likelihood (about 1e-14), so likelihood
+    about 1e-18, below the likelihood's rounding (about 1e-14), so likelihood
     comparisons cannot accept it; that is stationarity, read as settled. The
     reference is SciPy's Levenberg-Marquardt to its tightest tolerances; the two
     optimisers agree to 1e-9 of the slope, far inside its SE (1.5% of the slope).
@@ -824,12 +828,101 @@ def test_a_superlss_recalibration_settles_where_the_likelihood_cannot_resolve_it
     assert round(check.slope, 8) == 0.99621831
 
 
+def _noisy_inverse():
+    glm, X, y, o = _inverse_gamma_book()
+
+    def rows(check):
+        """Each row's score of ``-deviance / 2`` in its predictor, ``mu - y``; the base; the answer."""
+        base = 1 / glm.predict(X, offset=o)
+        eta = base + check.level_shift + (check.slope - 1) * o
+        return 1 / eta - 100 * y, base, eta
+
+    return lambda: glm.offset_check(X, 100 * y, offset=o), rows
+
+
+def _noisy_log():
+    o = np.linspace(-0.5, 0.5, 200)
+    y = np.exp(2 + o) * (1 + 0.1 * np.random.default_rng(5).normal(size=200))
+    X = pd.DataFrame({"x": np.zeros(200)})
+    glm = sg.SuperGLM(family="gamma", features={}).fit(X, y, offset=o)
+
+    def rows(check):
+        """The score ``y / mu - 1``, the base and the answer."""
+        base = np.log(glm.predict(X, offset=o))
+        eta = base + check.level_shift + (check.slope - 1) * o
+        return 2.0**60 * y / np.exp(eta) - 1, base, eta
+
+    return lambda: glm.offset_check(X, 2.0**60 * y, offset=o), rows
+
+
+def _noisy_cv():
+    model, X, y = _walk_lss_fit("gamma_cv")
+    moved = X.assign(s=X["s"] + 8.0)
+    fitted = model._require_fitted()
+    eta = np.asarray(fitted.predict_eta(moved))
+    theta = np.asarray(fitted.parameters_from_eta(eta))
+    s = moved["s"].to_numpy()
+
+    def rows(check):
+        """The score in the CV's log, the base and the answer."""
+        params = [check.level_shift, check.slope - 1]
+        score = _gamma_gradient_rows(eta, theta, y, s, params)[:, 0]
+        return score, eta[:, 1], eta[:, 1] + params[0] + params[1] * s
+
+    return lambda: model.offset_check(moved, y, parameter="CV"), rows
+
+
+_NOISY = {"glm_inverse": _noisy_inverse, "glm_log": _noisy_log, "superlss_cv": _noisy_cv}
+
+
+@pytest.mark.parametrize("book", list(_NOISY))
+def test_likelihood_noise_within_its_rounding_leaves_the_recalibration_as_read(book, monkeypatch):
+    """Forced: the likelihood known only to ``q``, the rounding its rows' predictors carry.
+
+    Forming a row's predictor ``eta_hat + a + gamma o`` and its mean takes four roundings;
+    aligned, they move the likelihood by ``q = 4 u sum |d l_i / d eta_i| (|eta_hat_i| +
+    |eta_i - eta_hat_i|)`` at the answer. A trial at most ``q`` above the best value so far
+    reads ``q`` lower, so no comparison sees a smaller gain. Each book (an inverse link, a log
+    link at ``2^60 y``, a SuperLSS CV with its offset moved by 8) takes a Newton step whose
+    predicted gain lies between one ulp of the likelihood and ``q``, where Armijo's test
+    cannot judge it. The check reads what it reads without the noise, with no note.
+    """
+    check, rows = _NOISY[book]()
+    plain = check()
+    score, base, eta = rows(plain)
+    quantum = 4 * U * float(np.abs(score) @ (np.abs(base) + np.abs(eta - base)))
+    ascend, hidden = offset_diagnostics._ascend, []
+
+    def noisy(columns, weighted, start, evaluate, *rest):
+        best = -np.inf
+
+        def known(params):
+            nonlocal best
+            found = evaluate(params)
+            if found is None:
+                return None
+            if found[1] <= best + quantum:
+                hidden.append(found[1])
+                found = (found[0], found[1] - quantum, *found[2:])
+            best = max(best, found[1])
+            return found
+
+        return ascend(columns, weighted, start, known, *rest)
+
+    monkeypatch.setattr(offset_diagnostics, "_ascend", noisy)
+    forced = check()
+    assert hidden and plain.notes == () and forced.notes == ()
+    assert forced.slope == pytest.approx(plain.slope, rel=1e4 * U, abs=0)
+    assert forced.slope_se == pytest.approx(plain.slope_se, rel=1e4 * U, abs=0)
+    assert forced.level_shift == pytest.approx(plain.level_shift, rel=1e4 * U, abs=0)
+
+
 def _downhill_first(found, calls: int):
     return replace(found, step=-found.step) if calls == 1 else found
 
 
 def _damped(found, calls: int):
-    # Short enough that its predicted gain is also below the likelihood's ulp.
+    # Short enough that its predicted gain is also below the likelihood's rounding.
     return replace(found, step=found.step * 2.0**-50, levenberg_shift=1.0)
 
 
