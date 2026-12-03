@@ -94,13 +94,19 @@ numpydoc_show_class_members = False
 numpydoc_class_members_toctree = False
 numpydoc_xref_param_type = False
 
+# Each inventory is fetched live, with a copy in docs/_intersphinx as the fallback
+# when the site does not answer, so a network timeout cannot fail a -W build.
+# Refresh the copies with `docs/_intersphinx/refresh.sh`.
+_INTERSPHINX = {
+    "python": "https://docs.python.org/3",
+    "numpy": "https://numpy.org/doc/stable",
+    "scipy": "https://docs.scipy.org/doc/scipy",
+    "pandas": "https://pandas.pydata.org/docs",
+    "sklearn": "https://scikit-learn.org/stable",
+    "matplotlib": "https://matplotlib.org/stable",
+}
 intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "numpy": ("https://numpy.org/doc/stable", None),
-    "scipy": ("https://docs.scipy.org/doc/scipy", None),
-    "pandas": ("https://pandas.pydata.org/docs", None),
-    "sklearn": ("https://scikit-learn.org/stable", None),
-    "matplotlib": ("https://matplotlib.org/stable", None),
+    name: (url, (None, f"_intersphinx/{name}-objects.inv")) for name, url in _INTERSPHINX.items()
 }
 intersphinx_timeout = 30
 
