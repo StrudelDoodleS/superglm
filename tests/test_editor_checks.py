@@ -744,7 +744,8 @@ def test_a_total_too_large_to_represent_has_no_ratio():
 def test_a_family_without_a_predicted_variance_offers_no_ae():
     """An intercept-only NegativeBinomialLS names a Mean but has neither a variance nor a
     quantile function, so actual over expected has no interval: it is not offered, and asked
-    for, it is unavailable with the page's sentence, on the widget's lane as by the body.
+    for, it is unavailable with the page's sentence, on the widget's lane as by the body. Its
+    own count law gives a distribution function, so Calibration by threshold is offered.
     Mutation check: without the capability test in ``_unsupported`` the variance fallback
     raises ``NotImplementedError`` and the report fails."""
     family = NegativeBinomialLS()
@@ -760,7 +761,7 @@ def test_a_family_without_a_predicted_variance_offers_no_ae():
         "outside": 0,
         "cells": 0,
     }
-    mean_cards = ["check_mean", "check_exceedance", "check_compare"]
+    mean_cards = ["check_mean", "check_exceedance", "check_compare", "check_threshold_calibration"]
     assert offered_checks(lss) == mean_cards
     assert check_body("check_ae", lss, _validation(held, y[80:]), inputs=[]) == unavailable
     session = EditorSession.from_model(

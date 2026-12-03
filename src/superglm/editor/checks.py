@@ -20,7 +20,10 @@ the overview shows by default:
 
 ``check_mean``, Mean reliability, is also shown by default, and Exceedance reliability
 (``check_exceedance``) and Edit against fit (``check_compare``) are added by a user; their
-bodies are :mod:`superglm.editor.mean_checks`'s.
+bodies are :mod:`superglm.editor.mean_checks`'s. Calibration by threshold
+(``check_threshold_calibration``) is added by a user too, and Edit against fit's By threshold
+mode (``check_compare_threshold``) is a facet of its graph (``GRAPH_FACETS``); their bodies are
+:mod:`superglm.editor.threshold_checks`'s, read only when their view is opened.
 
 Two more read inputs a user picks (``INPUT_CHECKS``):
 
@@ -118,6 +121,7 @@ from superglm.editor.errors import no_quote_message
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.validation import lss_rows_reason
 from superglm.editor.lss.view import LSSModelView, column_of, is_lss, lss_key
+from superglm.evaluation._law import distribution_function_reason
 from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
@@ -163,10 +167,17 @@ GRAPH_ARGUMENTS: Mapping[str, tuple[str, int, int]] = MappingProxyType(
         "check_worm": ("columns", 1, 1),
         "check_exceedance": ("threshold", 1, 1),
         "check_compare": ("split", 0, 1),
+        "check_threshold_calibration": ("none", 0, 0),
     }
 )
+#: Views a graph holds beside its own body, each the graph it belongs to: it reads that graph's
+#: arguments, is never offered or added on its own, and is asked only while it is shown.
+GRAPH_FACETS: Mapping[str, str] = MappingProxyType({"check_compare_threshold": "check_compare"})
 #: The checks :mod:`superglm.editor.mean_checks` answers, which draw their own replicates.
 _MEAN_REPORTS = frozenset({"check_mean", "check_exceedance", "check_compare"})
+#: The views :mod:`superglm.editor.threshold_checks` answers (its ``THRESHOLD_REPORTS``), which
+#: draw their own redraws.
+_THRESHOLD_REPORTS = frozenset({"check_threshold_calibration", "check_compare_threshold"})
 #: The default checks whose held-out level the split's one simulation gives
 #: (:func:`null_replicates`).
 SIMULATED_REPORTS = tuple(report for report in CHECK_REPORTS if report not in _MEAN_REPORTS)
@@ -252,8 +263,13 @@ _LABELS = {
     "check_mean": "mean reliability",
     "check_exceedance": "exceedance reliability",
     "check_compare": "comparison of the edit with the fit",
+    "check_threshold_calibration": "calibration by threshold",
+    "check_compare_threshold": "By threshold mode",
 }
 _NOT_LSS = "This check is available for SuperLSS models."
+_NO_DISTRIBUTION_FUNCTION = (
+    "This model's family has no distribution function, so it has no {label}."
+)
 _DROPPED_INPUT = (
     "This graph reads {name}, which the model no longer uses. Add the input back to read it."
 )
@@ -330,6 +346,10 @@ def _unsupported(report: str, family: Any) -> str | None:
     if report == "check_compare":
         # Offered for every SuperLSS; its body says why a family without a Mean has no gap.
         return None
+    if report in _THRESHOLD_REPORTS:
+        if response_spec(family).shape or distribution_function_reason(family, None) is not None:
+            return _NO_DISTRIBUTION_FUNCTION.format(label=_LABELS[report])
+        return None
     if report in ("check_mean", "check_exceedance"):
         if response_spec(family).shape or not isinstance(family, DefaultPredictionFamily):
             return f"This model's family names no predicted Mean, so it has no {_LABELS[report]}."
@@ -345,6 +365,12 @@ def _unsupported(report: str, family: Any) -> str | None:
     if response_spec(family).shape or not isinstance(family, DistributionFunctionFamily):
         return f"This model's family has no distribution function, so it has no {_LABELS[report]}."
     return None
+
+
+def graph_arguments(report: str) -> tuple[str, int, int]:
+    """What ``report``'s arguments are and how many it takes: its own ``GRAPH_ARGUMENTS`` entry,
+    a facet's graph's, and none for any other report."""
+    return GRAPH_ARGUMENTS.get(GRAPH_FACETS.get(report, report), ("", 0, 0))
 
 
 def offered_checks(model: Any) -> list[str]:
@@ -1316,11 +1342,12 @@ def _body(
     if lss is None:
         raise CheckUnavailable(_NOT_LSS)
     fitted = lss._require_fitted() if fitted is None else fitted
-    if report in _MEAN_REPORTS:
-        from superglm.editor.mean_checks import report_body  # it imports this module
+    if report in _MEAN_REPORTS or report in _THRESHOLD_REPORTS:
+        from superglm.editor import mean_checks, threshold_checks  # they import this module
 
+        module = mean_checks if report in _MEAN_REPORTS else threshold_checks
         posterior, against = drawn
-        return report_body(
+        return module.report_body(
             report, model, dataset, graph_inputs, scored=fitted, fit=posterior, against=against
         )
     reason = (
@@ -1376,8 +1403,9 @@ def check_body(
     read one column (:func:`check_inputs`), which actual over expected and residuals by input
     group by. ``graph_inputs`` are the arguments a check of ``GRAPH_ARGUMENTS`` reads, as many
     as it takes: the residual map's two axes, the worm plot's one, Exceedance reliability's
-    threshold as text, or the column Edit against fit splits its gap by (or none). An input
-    given twice, or one ``inputs`` lacks, gives the unavailable body with its sentence.
+    threshold as text, or the column Edit against fit splits its gap by (or none), which its
+    By threshold facet reads too (``graph_arguments``). An input given twice, or one
+    ``inputs`` lacks, gives the unavailable body with its sentence.
 
     The mean cards (:mod:`superglm.editor.mean_checks`) draw their own replicates, so they read
     no ``replicates``. ``posterior`` is the fitted model whose posterior their held-out band
@@ -1396,10 +1424,10 @@ def check_body(
     when omitted), is the fit scored, as :func:`null_replicates` simulates it: a refit in place
     replaces ``model``'s, so a body read against a captured fit's levels reads that fit too.
     """
-    reports = (*CHECK_REPORTS, *GRAPH_ARGUMENTS)
+    reports = (*CHECK_REPORTS, *GRAPH_ARGUMENTS, *GRAPH_FACETS)
     if report not in reports:
         raise ValueError(f"report must be one of {reports}; got {report!r}")
-    _, least, most = GRAPH_ARGUMENTS.get(report, ("", 0, 0))
+    _, least, most = graph_arguments(report)
     if not least <= len(graph_inputs) <= most:
         takes = least if least == most else f"{least} or {most}"
         raise ValueError(f"{report} reads {takes} inputs; got {list(graph_inputs)!r}")
@@ -2059,6 +2087,7 @@ __all__ = [
     "CHECK_REPORTS",
     "CHECK_SEED",
     "GRAPH_ARGUMENTS",
+    "GRAPH_FACETS",
     "INPUT_CHECKS",
     "MAP_BINS",
     "MAP_MAX_CELLS",
@@ -2077,6 +2106,7 @@ __all__ = [
     "check_input_kinds",
     "check_inputs",
     "check_report_payload",
+    "graph_arguments",
     "null_replicates",
     "offered_checks",
     "qq_from_residuals",

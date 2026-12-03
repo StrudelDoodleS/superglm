@@ -729,7 +729,9 @@ def test_compare_body_is_stage_a_body(calm, halved):
     edits. Numbers agree to ``64 u`` times the size of the list they sit in, sup-t values to
     ``SUP_T_PIN_RTOL`` (see there), everything else exactly; the speed-up changed only the
     order sums are taken in. Quantile mode's split tables are newer than stage A and are left
-    out (``test_quantile_mode_has_its_own_split_table`` reads them)."""
+    out (``test_quantile_mode_has_its_own_split_table`` reads them). ``threshold_mode``, the
+    By threshold mode's availability, is the one field added since, re-pinned with it alone
+    (``test_check_compare_gains_only_threshold_mode`` reads it)."""
     pinned = json.loads(COMPARE_PIN_FIXTURE.read_text(encoding="utf-8"))
     bodies = json.loads(json.dumps(_compare_pin_bodies(calm, halved)))
     curves = [c for b in bodies.values() if b["quantile"] for c in b["quantile"]["curves"].values()]

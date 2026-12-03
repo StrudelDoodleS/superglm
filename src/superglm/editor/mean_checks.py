@@ -153,6 +153,8 @@ _CARDS = {
     "check_mean": "mean reliability",
     "check_exceedance": "exceedance reliability",
     "check_compare": "comparison of the edit with the fit",
+    "check_threshold_calibration": "calibration by threshold",
+    "check_compare_threshold": "By threshold mode",
 }
 
 
@@ -351,19 +353,21 @@ def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
     return _Split(rows, estimate, y)
 
 
-def _known(split: _Split, note: str | None) -> ReplicateSource:
+def _known(split: _Split, note: str | None, count: int = MEAN_DRAWS) -> ReplicateSource:
     """The model law at the scored model's parameters, with the sentence a held-out split keeps."""
-    return ReplicateSource("model_law", MEAN_DRAWS, MEAN_SEED, note, lambda b: split.estimate)
+    return ReplicateSource("model_law", count, MEAN_SEED, note, lambda b: split.estimate)
 
 
-def _source(scored: Any, fit: Any, dataset: EvaluationDataset, split: _Split) -> ReplicateSource:
-    """``replicate_source`` on a split already read."""
+def _source(
+    scored: Any, fit: Any, dataset: EvaluationDataset, split: _Split, count: int = MEAN_DRAWS
+) -> ReplicateSource:
+    """``replicate_source`` on a split already read, of ``count`` replicates."""
     if dataset.name == _FIT_ROWS:
-        return _known(split, None)
+        return _known(split, None, count)
     try:
-        draws = _draws(fit, MEAN_DRAWS, MEAN_SEED)
+        draws = _draws(fit, count, MEAN_SEED)
     except _NotSampled as unsampled:
-        return _known(split, unsampled.note)
+        return _known(split, unsampled.note, count)
     shift = None
     if scored is not fit:
         frame, offsets = split.rows.frame, split.rows.offsets
@@ -371,7 +375,7 @@ def _source(scored: Any, fit: Any, dataset: EvaluationDataset, split: _Split) ->
             fit.predict_eta(frame, offsets=offsets)
         )
         if not np.all(np.isfinite(shift)):
-            return _known(split, _UNSIMULATED_ROWS)
+            return _known(split, _UNSIMULATED_ROWS, count)
     blocks = _DrawBlocks(fit, split.rows, draws, shift)
     return ReplicateSource("holdout_predictive", draws.n_draws, MEAN_OUTCOME_SEED, None, blocks)
 
@@ -866,8 +870,9 @@ def compare_body(
 
     The difference is edited minus fitted per unit of weight under the family's score: below
     zero these rows prefer the edit. The body holds the mean Murphy diagram, the power sweep,
-    the quantile diagram at each of ``COMPARE_QUANTILES`` (none for counts), and with ``by``
-    the difference per group of that column of the rows. ``scored`` is ``edited``'s fitted
+    the quantile diagram at each of ``COMPARE_QUANTILES`` (none for counts), with ``by`` the
+    difference per group of that column of the rows, and ``threshold_mode``, whether the By
+    threshold mode reads these rows (:func:`~superglm.editor.threshold_checks.threshold_mode`). ``scored`` is ``edited``'s fitted
     model as a caller captured it (``edited``'s own when omitted); one that is ``fitted_model``
     itself has no edit, and the body says so.
     """
@@ -882,6 +887,8 @@ def compare_body(
 def _compare(
     edited: Any, fitted_model: Any, dataset: EvaluationDataset, by: str | None, scored: Any
 ) -> dict[str, Any]:
+    from superglm.editor.threshold_checks import threshold_mode  # it imports this module
+
     scored = _scored(edited) if scored is None else scored
     reference = _scored(fitted_model)
     if scored is reference:
@@ -928,6 +935,7 @@ def _compare(
         "quantile": quantile,
         "quantile_reason": quantile_reason,
         "by": None if groups is None else {"column": by, "kind": groups.kind, "segments": segments},
+        "threshold_mode": threshold_mode(edited, dataset, scored=scored),
         "notes": [_HEAVY_TAIL.format(score=score_label(score))] if heavy else [],
     }
     return _answered(body, outside=0, cells=len(payload["murphy"]["thresholds"]))

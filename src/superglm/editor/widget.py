@@ -17,6 +17,7 @@ import secrets
 import threading
 import time
 import warnings
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,12 +31,14 @@ from superglm.editor.apply import materialize_edit_request, model_for_split_scor
 from superglm.editor.checks import (
     CHECK_REPORTS,
     GRAPH_ARGUMENTS,
+    GRAPH_FACETS,
     NullReplicates,
     SimulationCancelled,
     check_body,
     check_input_kinds,
     check_inputs,
     check_report_payload,
+    graph_arguments,
     null_replicates,
     offered_checks,
 )
@@ -93,6 +96,7 @@ from superglm.editor.rating_preview import PREVIEW_IMPACT_BINS, RatingPreview
 from superglm.editor.reports import report_metrics, report_payload, split_metrics_payload
 from superglm.editor.server import EditorAppServer, create_editor_app
 from superglm.editor.summaries import offset_label_payload, summary_payload
+from superglm.editor.threshold_checks import THRESHOLD_REPORTS
 from superglm.inference.summary_levels import validate_level_display
 from superglm.profiling._reporting import (
     cached_tweedie_profile_ci,
@@ -101,6 +105,10 @@ from superglm.profiling._reporting import (
 )
 
 _LIVE_WIDGETS: set[EditorWidget] = set()
+#: Threshold views' bodies a widget keeps (``_threshold_bodies``): about 60 KB each.
+_THRESHOLD_BODIES = 8
+#: Reports answered by one body, the model in force's, with no fitted body beside it.
+_ONE_BODY = frozenset({"check_compare", *THRESHOLD_REPORTS})
 _LOGGER = logging.getLogger(__name__)
 
 _EXPORT_MEDIA_TYPES = {
@@ -263,11 +271,14 @@ class EditorWidget:
         self._lock = _FollowingLock(lambda: self.session)
         self._closed = False
         self._evaluation_cache = EvaluationCache()
-        # Two evidence lanes, each running one job with one waiting: the Editor's (edit
-        # materialisation and scores) and the checks'. A check's first simulation on a held-out
-        # split runs for seconds, and on its own lane the Editor never waits behind it.
+        # Three evidence lanes, each running one job with one waiting: the Editor's (edit
+        # materialisation and scores), the checks' and the threshold views'. A check's first
+        # simulation on a held-out split runs for seconds, and on its own lane the Editor never
+        # waits behind it; a threshold view reads every row at 200 thresholds, for seconds on a
+        # large split, and on its own lane no check waits behind it.
         self._evidence = EvidenceCoordinator(f"editor-{id(self):x}")
         self._check_evidence = EvidenceCoordinator(f"checks-{id(self):x}")
+        self._threshold_evidence = EvidenceCoordinator(f"thresholds-{id(self):x}")
         # Set by ``close``: a running simulation reads it at each block of rows and stops, so
         # closing never waits for one and its worker ends within a block.
         self._closing = threading.Event()
@@ -285,6 +296,16 @@ class EditorWidget:
         self._check_replicates: dict[
             tuple[str, str], tuple[tuple[Any, ...], Any, Any, NullReplicates]
         ] = {}
+        # The threshold views' bodies by their job's key (the model in force, the report, its
+        # arguments, the split's name, and the opened model's fit serial and signature), so a
+        # second window's ask, or an undo back to a model already read, reads none again. Read
+        # and written only by jobs on the threshold lane, one at a time. Each entry keeps the
+        # opened model's fit and the split it was read from, both compared by identity: a refit
+        # or new rows read again. It holds the last ``_THRESHOLD_BODIES`` bodies of one fit, the
+        # opened model's: a new fit's first body drops the others.
+        self._threshold_bodies: OrderedDict[EvidenceKey, tuple[Any, Any, dict[str, Any]]] = (
+            OrderedDict()
+        )
         self._server: EditorAppServer | None = None
         self._notebook: NotebookTransport | None = None
         self.host: str | None = None
@@ -333,6 +354,7 @@ class EditorWidget:
         self._jobs.close()
         self._evidence.close()
         self._check_evidence.close()
+        self._threshold_evidence.close()
         if self._server is not None:
             self._server.close()
         if self._notebook is not None:
@@ -881,7 +903,7 @@ class EditorWidget:
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
             asked = InForce.of(self.session)
-        if report in CHECK_REPORTS or report in GRAPH_ARGUMENTS:
+        if report in CHECK_REPORTS or report in GRAPH_ARGUMENTS or report in GRAPH_FACETS:
             return self._check_report(
                 report,
                 graph_inputs=graph_inputs,
@@ -991,10 +1013,12 @@ class EditorWidget:
         request_sequence: int | None,
         in_force: str | None,
     ) -> dict[str, Any]:
-        """``report``, one of ``CHECK_REPORTS`` or ``GRAPH_ARGUMENTS`` with the ``graph_inputs``
-        it reads, for the model in force and, after an edit, the fitted model, on the default
-        split. Edit against fit is one body, the edit against the fitted model."""
-        named = graph_inputs if report in GRAPH_ARGUMENTS else None
+        """``report``, one of ``CHECK_REPORTS``, ``GRAPH_ARGUMENTS`` or ``GRAPH_FACETS`` with the
+        ``graph_inputs`` it reads, for the model in force and, after an edit, the fitted model,
+        on the default split. Edit against fit and its By threshold facet are one body, the edit
+        against the fitted model; Calibration by threshold reads the model in force alone. The
+        threshold views run on their own lane, and keep their bodies (``_threshold_bodies``)."""
+        named = graph_inputs if report in GRAPH_ARGUMENTS or report in GRAPH_FACETS else None
         with self._lock:
             if not self._asked_is_in_force(model_revision, in_force):
                 return _superseded_payload(model_revision, request_sequence, in_force)
@@ -1034,9 +1058,10 @@ class EditorWidget:
             return _superseded_payload(revision, request_sequence, source.token)
 
         def compute_bodies() -> dict[str, Any]:
-            # The mean cards draw their own replicates, from the fit the edit was made on.
+            # The mean cards and threshold views draw their own replicates, from the fit the edit
+            # was made on.
             replicates = None
-            if report not in MEAN_REPORTS:
+            if report not in MEAN_REPORTS and report not in THRESHOLD_REPORTS:
                 replicates = self._check_replicates_for(
                     asked.model, asked.fit, reference_fit, dataset, inputs
                 )
@@ -1053,7 +1078,7 @@ class EditorWidget:
                 ),
                 "original": None,
             }
-            if compares_edit and report != "check_compare":
+            if compares_edit and report not in _ONE_BODY:
                 bodies["original"] = self._fitted_check(
                     report, graph_inputs, reference, reference_fit, dataset, inputs
                 )
@@ -1070,12 +1095,21 @@ class EditorWidget:
         key = EvidenceKey(
             source.token, "check", f"{report}:{list(arguments)!r}:{dataset.name}:{fitted}"
         )
+        lane, compute = self._check_evidence, compute_bodies
+        if report in THRESHOLD_REPORTS:
+            lane = self._threshold_evidence
+
+            def compute() -> dict[str, Any]:
+                return self._threshold_bodies_for(
+                    key, reference, reference_fit, dataset, compute_bodies
+                )
+
         # Admitted only while its model is in force: a request that fell behind an edit on its
         # way here would otherwise take the lane's one waiting place from the newer request.
         with self._lock:
             if not source.describes(self.session):
                 return _superseded_payload(revision, request_sequence, source.token)
-            work = self._check_evidence.submit(key, compute_bodies)
+            work = lane.submit(key, compute)
         try:
             outcome = work.result()
         except SimulationCancelled:  # the widget closed during the simulation
@@ -1134,6 +1168,30 @@ class EditorWidget:
         role = "original" if fit is reference_fit else "in_force"
         self._check_replicates[(role, dataset.name)] = (key, fit, dataset, replicates)
         return replicates
+
+    def _threshold_bodies_for(
+        self,
+        key: EvidenceKey,
+        reference,
+        reference_fit,
+        dataset,
+        compute: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """A threshold view's bodies for ``key``: kept ones while their fit, ``reference_fit``
+        (the opened model's, captured under the lock), and their split stand, else ``compute``'s,
+        kept while that fit is still the opened model's. Run only inside a threshold job."""
+        held = self._threshold_bodies.get(key)
+        if held is not None and held[0] is reference_fit and held[1] is dataset:
+            self._threshold_bodies.move_to_end(key)
+            return held[2]
+        bodies = compute()
+        if _fit_in_force(reference) is reference_fit:
+            kept = self._threshold_bodies.items()
+            self._threshold_bodies = OrderedDict((k, e) for k, e in kept if e[0] is reference_fit)
+            self._threshold_bodies[key] = (reference_fit, dataset, bodies)
+            while len(self._threshold_bodies) > _THRESHOLD_BODIES:
+                self._threshold_bodies.popitem(last=False)
+        return bodies
 
     def _fitted_check(
         self,
@@ -1904,10 +1962,10 @@ def _superseded_payload(
 
 def _graph_inputs(report: str, inputs: Sequence[str] | None) -> tuple[str, ...]:
     """The arguments a ``/report`` request names for ``report``: as many as a check of
-    ``GRAPH_ARGUMENTS`` reads, and none for any other report. A threshold is text a finite
-    number reads from."""
+    ``GRAPH_ARGUMENTS`` reads, or a facet's graph, and none for any other report. A threshold is
+    text a finite number reads from."""
     given = () if inputs is None else tuple(inputs)
-    kind, least, most = GRAPH_ARGUMENTS.get(report, ("", 0, 0))
+    kind, least, most = graph_arguments(report)
     if not least <= len(given) <= most:
         takes = f"{least}" if least == most else f"{least} or {most}"
         reads = f"reads {takes} inputs" if most else "reads no inputs"
@@ -1933,7 +1991,7 @@ def _threshold(text: str) -> float:
 def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]:
     """``graph_inputs`` as a key reads them: a threshold by its number's shortest text, so two
     texts of one number name one graph; any other argument as given."""
-    if GRAPH_ARGUMENTS.get(report, ("",))[0] != "threshold":
+    if graph_arguments(report)[0] != "threshold":
         return graph_inputs
     return (repr(_threshold(graph_inputs[0]) + 0.0),)
 
