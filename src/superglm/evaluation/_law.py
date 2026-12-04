@@ -26,9 +26,9 @@ folded into the parameters as the exponential dispersion family scales them:
 **A grid of thresholds** is read by :meth:`RowLaw.cdf_grid` in one pass per block of rows.
 A family read elementwise takes the block as one call, so its checks and the rows' parameters
 are gathered once rather than once per threshold, with each cell the same expression. A count
-law on consecutive whole numbers walks its masses (:func:`_count_cdf`), so each row reads two
-special functions and a log mass instead of one incomplete beta or gamma per threshold. Any
-other grid is read one threshold at a time.
+law on consecutive whole numbers walks its masses (:func:`_count_cdf`), so each row reads a
+log mass, and a special function only where its walk cannot sum a tail, instead of one
+incomplete beta or gamma per threshold. Any other grid is read one threshold at a time.
 """
 
 from __future__ import annotations
@@ -709,18 +709,21 @@ def _count_cdf(
     ``top``, a binomial's last trial but one) in one walk, :func:`lattice_cdf`: the masses
     from the mode held in the range, by the ratios ``law`` names at ``parameters``, then
     ``P(C <= k)`` from whichever tail is the smaller, summed from ``P(C <= lo - 1)`` or
-    ``P(C > hi)``. ``reads`` gives those three per row: the distribution function, the
-    survival function, each by its special function, and the log mass in Loader's (2000)
-    form, which the families' log scores read. A row thus calls two special functions and a
-    log mass where one threshold at a time calls one per threshold.
+    ``P(C > hi)``. ``reads`` gives per row the distribution function and the survival
+    function, each by its special function, and the log mass in Loader's (2000) form, which
+    the families' log scores read. The walk sums ``P(C > hi)`` as Loader's tail sum where it
+    settles past the mode, and reads the survival function elsewhere; ``P(C <= lo - 1)`` is
+    read only where ``lo > 0``. A row thus reads a log mass and at most two special
+    functions where one threshold at a time reads one per threshold.
 
     **Rounding.** Each ratio takes at most three roundings and its product one, so a mass
     ``d`` counts from the anchor is within ``gamma_{4d}`` of the anchor's mass times the
     ratios' product, and a tail summed over ``m`` terms adds ``gamma_m``. With ``e_m`` the log
     mass's absolute error, which ``exp`` carries as a relative one, and ``e_d`` the special
     functions' relative error, the walk's ``F`` is within ``(e_m + e_d + gamma_{5D+1}) min(F,
-    1 - F)`` of the law's, ``D = hi - lo``, plus ``u`` where it is read as ``1 - S``; one
-    threshold's reading is within ``e_d F``. Grids whose counts span more than
+    1 - F)`` of the law's, ``D = hi - lo``, plus ``u`` where it is read as ``1 - S``, ``e_d``
+    only where an end is read by a special function; one threshold's reading is within ``e_d
+    F``. Grids whose counts span more than
     ``_COUNT_SPAN`` times the thresholds, or that are not consecutive whole numbers, are read
     one threshold at a time.
     """

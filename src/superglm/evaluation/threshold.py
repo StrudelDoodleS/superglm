@@ -342,16 +342,15 @@ def _row_pass(
 
     def block(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray]:
         events = y[rows][:, None] <= z[None, :]
-        # Each model's squares, then each one's area: formed in place, one block per pass.
-        extra = np.empty((len(rows), len(laws) * (k + 1)))
-        for i, law in enumerate(laws):
+        squares, areas = [], []
+        for law in laws:
             forecast = law.cdf_grid(z, rows)
-            square = extra[:, i * k : (i + 1) * k]
-            np.square(np.subtract(forecast, events, out=square), out=square)
-            extra[:, len(laws) * k + i] = _row_areas(forecast, y[rows], z, lattice)
+            squares.append((forecast - events) ** 2)
+            areas.append(_row_areas(forecast, y[rows], z, lattice)[:, None])
+        extra = np.concatenate([*squares, *areas], axis=1)
         if len(laws) == 1:
             return np.empty((len(rows), 0)), extra
-        return extra[:, :k] - extra[:, k : 2 * k], extra
+        return squares[0] - squares[1], extra
 
     moments = one_pass_moments(PairedUnits(mass, mass, clusters), block, columns, width=k)
     assert moments.extra is not None
