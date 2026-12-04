@@ -1207,7 +1207,7 @@ def test_a_qq_point_beyond_an_upper_edge_that_rounds_to_one_leaves_the_band():
     json.dumps(body, allow_nan=False)
     order = np.sort(z)
     with mp.workdps(60):
-        far = 2 * (1 - (1 - mp.ncdf(-40)) ** n)
+        far = -2 * mp.expm1(n * mp.log1p(-mp.ncdf(-40)))
     rank = np.arange(2.0, n)
     u = special.ndtr(order[1:-1])
     near = 2.0 * np.minimum(
@@ -2789,3 +2789,19 @@ if __name__ == "__main__":
         allow_nan=False,
     )
     FIXTURE.write_text(text + "\n", encoding="utf-8")
+
+
+def test_a_qq_level_below_the_normal_range_given_as_a_number_draws_its_edges():
+    """A local level of 1e-322, given as a number rather than its log: its band edges are
+    found in logs, as the same level given by its log is, so the edges are finite and the
+    points at -40 and +40 leave the band. Demonstration: at 0c73636d1 the number path read the
+    band's probabilities, which round to 0, and sent both outer edges as null with 0 outside."""
+    n = 100
+    z = special.ndtri((np.arange(1, n + 1) - 0.5) / n)
+    z[0], z[-1] = -40.0, 40.0
+    by_number = qq_from_residuals(z, local_level=1e-322)
+    by_log = qq_from_residuals(z, local_level=math.log(1e-322), log=True)
+    json.dumps(by_number, allow_nan=False)
+    assert by_number["outside"] == by_log["outside"] == 2
+    np.testing.assert_array_equal(by_number["band_upper"], by_log["band_upper"])
+    np.testing.assert_array_equal(by_number["band_lower"], by_log["band_lower"])

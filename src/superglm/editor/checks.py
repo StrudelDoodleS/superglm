@@ -503,7 +503,9 @@ def _normal_band(
     """The equal local levels band of ``n`` order statistics on the normal scale, its Beta
     medians and its level's body fields, at ``local_level`` (with ``log``, its natural log) or
     by default at the known-parameter level; below twice the least normal float each edge is
-    found in logs and mapped from its log (``ndtri_exp``)."""
+    found in logs and mapped from its log (``ndtri_exp``), however the level is given."""
+    if not log and local_level is not None and 0.0 < local_level < _LOG_BELOW:
+        local_level, log = math.log(local_level), True
     if log and local_level is not None and local_level < math.log(_LOG_BELOW):
         lower = special.ndtri_exp(_log_band_lower(n, local_level))
         median = _frozen(_stored_median(n))
