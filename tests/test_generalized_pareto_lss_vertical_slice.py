@@ -707,7 +707,7 @@ import json  # noqa: E402
 import subprocess  # noqa: E402
 from functools import cache  # noqa: E402
 
-from tests._r_harness import ROOT, r_environment, require_r_harness  # noqa: E402
+from tests._r_harness import R_PROBE_TIMEOUT, ROOT, r_environment, require_r_harness  # noqa: E402
 
 _GP_PROBE = (
     "suppressMessages(library(gamlss)); suppressMessages(library(jsonlite)); "
@@ -717,14 +717,18 @@ _GP_PROBE = (
 
 @cache
 def _gamlss_gp_available() -> bool:
-    completed = subprocess.run(
-        ["Rscript", "-e", _GP_PROBE],
-        cwd=ROOT,
-        env=r_environment(),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        completed = subprocess.run(
+            ["Rscript", "-e", _GP_PROBE],
+            cwd=ROOT,
+            env=r_environment(),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=R_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return completed.returncode == 0 and completed.stdout.strip().endswith("ok")
 
 

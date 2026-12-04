@@ -35,6 +35,8 @@ _AVAILABILITY_PROBE = (
 )
 
 SKIP_REASON = "requires R with mgcv and jsonlite"
+#: Seconds an R availability probe waits; an R that does not answer by then is not usable here.
+R_PROBE_TIMEOUT = 30
 
 
 def r_environment() -> dict[str, str]:
@@ -48,18 +50,23 @@ def r_harness_available() -> bool:
 
     Cached, so the probe costs one R start-up per session rather than one per
     guarded test.  The ``shutil.which`` check comes first so that a box without
-    R returns ``False`` instead of raising out of ``subprocess.run``.
+    R returns ``False`` instead of raising out of ``subprocess.run``, and an R
+    that does not answer within ``R_PROBE_TIMEOUT`` seconds is not usable here.
     """
     if shutil.which("Rscript") is None:
         return False
-    completed = subprocess.run(
-        ["Rscript", "-e", _AVAILABILITY_PROBE],
-        cwd=ROOT,
-        env=r_environment(),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        completed = subprocess.run(
+            ["Rscript", "-e", _AVAILABILITY_PROBE],
+            cwd=ROOT,
+            env=r_environment(),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=R_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return completed.returncode == 0
 
 
