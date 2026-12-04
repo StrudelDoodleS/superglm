@@ -1,4 +1,5 @@
-"""Compiled passes of :func:`superglm.crps_by_threshold`: the cell rule and the CORP split.
+"""Compiled passes of :func:`superglm.crps_by_threshold`: the cell rule, the CORP split and
+the count lattice (:func:`lattice_cdf`, a count law's distribution function at every whole number).
 
 **The cell rule.** Each row's ``F`` is read at the thresholds and taken as linear between
 neighbouring ones, and the row's own step ``1{y <= z}`` is placed exactly, so a cell's
@@ -385,6 +386,134 @@ def count_redrawn_mcbs(
     return out
 
 
+#: The count laws :func:`lattice_cdf` walks, by their mass ratio (:func:`_mass_ratio`).
+POISSON, NEGATIVE_BINOMIAL, BINOMIAL = 0, 1, 2
+#: A law is walked while its window, the counts 0 to its right truncation point, holds fewer
+#: than this many counts: a row's walk then costs a few microseconds at most, about what a few
+#: dozen incomplete gamma or beta values cost.
+_WALK_COUNTS = 1 << 9
+#: The mass a walk leaves past its right truncation point: ``u / 4``, so ``F`` is 1 there, as
+#: rounding gives it.
+_TAIL_MASS = 2.0**-55
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _mass_ratio(law, k, first, second, third):
+    """``P(C = k + 1) / P(C = k)``: Poisson of mean ``first``; NB2 of failure chance ``first``
+    and size ``second``; binomial of ``third`` trials at chance ``first``, complement
+    ``second``. Each takes at most three roundings (``k + 1`` is exact in a window, and so is
+    ``n - k`` below ``2^53`` trials; above, it takes one more)."""
+    if law == POISSON:
+        return first / (k + 1.0)
+    if law == NEGATIVE_BINOMIAL:
+        return first * ((k + second) / (k + 1.0))
+    return ((third - k) * first) / ((k + 1.0) * second)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_masses(mass, mode, start, law, first, second, third):
+    """``P(C = k)`` into ``mass[k]`` for ``k`` from 0 to the law's right truncation point
+    ``R``, which it returns, or -1 where ``R`` would fall past ``mass``.
+
+    ``start`` is the mass at the mode, and each ratio steps outward from it, so the masses fall
+    away from the largest (Fox and Glynn 1988, *Commun. ACM* 31(4), section 2). ``R`` is the
+    first count from the mode past which at most ``u / 4`` is left: past ``k`` every ratio is
+    at most ``rho = max(r(k), q)``, since a Poisson's and a binomial's ratios fall and an NB2's
+    moves monotonically to its failure chance ``q`` (0 for the other two), so with ``rho < 1``
+    the masses beyond add at most ``P(C = k) rho / (1 - rho)``.
+    """
+    top = int(mode)
+    mass[top] = start
+    limit = first if law == NEGATIVE_BINOMIAL else 0.0
+    last = -1
+    for k in range(top, len(mass) - 1):
+        ratio = _mass_ratio(law, float(k), first, second, third)
+        rho = max(ratio, limit)
+        if rho < 1.0 and mass[k] * rho <= _TAIL_MASS * (1.0 - rho):
+            last = k
+            break
+        mass[k + 1] = mass[k] * ratio
+    if last >= 0:
+        for k in range(top - 1, -1, -1):
+            mass[k] = mass[k + 1] / _mass_ratio(law, float(k), first, second, third)
+    return last
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_cdf(mass, cdf, last):
+    """``P(C <= k)`` into ``cdf[k]`` for ``k`` up to ``last``, from whichever tail is the
+    smaller there: the lower sum ``mass[0] + ... + mass[k]``, or one less the upper
+    ``mass[k + 1] + ... + mass[last]``, each a sum of nonnegative terms added from its small
+    end, as Fox and Glynn add small weights first. The upper sum leaves out the mass past
+    ``last``, at most ``u / 4``."""
+    cdf[last] = 0.0
+    for k in range(last, 0, -1):
+        cdf[k - 1] = cdf[k] + mass[k]
+    lower = 0.0
+    for k in range(last + 1):
+        lower += mass[k]
+        cdf[k] = lower if lower <= cdf[k] else 1.0 - cdf[k]
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _row_gather(out, counts, last, cdf):
+    """Each grid count's ``P(C <= k)``: 0 below 0, 1 past ``last`` (the window's end, past
+    which ``F`` rounds to 1), NaN at a count that is not a number."""
+    for j in range(len(counts)):
+        k = counts[j]
+        if k < 0.0:
+            out[j] = 0.0
+        elif k <= last:
+            out[j] = cdf[int(k)]
+        else:
+            out[j] = 1.0 if k > last else np.nan
+
+
+@njit(cache=True, nogil=True)
+def lattice_cdf(counts, mode, mode_mass, law, first, second, third):
+    """``P(C <= k)`` at every row's grid counts ``counts[i]``, from one walk over the row's
+    window of whole numbers, and each row's window end ``R`` (-1 where it is not walked).
+
+    The window is Fox and Glynn's (1988, *Commun. ACM* 31(4)): the counts from a left to a
+    right truncation point, each a function of the law and the tolerance alone, with the
+    masses stepped outward from the mode's, ``mode_mass[i]``, read in Loader's form. So ``F``
+    at a count is a function of the count and the law, the same float whichever grid, rows or
+    block of thresholds read it, and rows with one law stay one forecast. The left point is 0,
+    so a lower tail far below 1 keeps its relative digits, where Fox and Glynn cut it at the
+    tolerance; the right one, ``R``, leaves at most ``u / 4`` (:func:`_row_masses`), so ``F``
+    is 1 past it, as rounding gives it. A row is not walked when its mode or ``R`` reaches
+    ``_WALK_COUNTS`` counts, or its mode's mass is not a positive number.
+
+    The distribution function is then a sum of nonnegative terms from either end: the masses
+    up to ``k`` for the lower tail, and those above ``k`` for the upper one, each read where it
+    is the smaller, as an incomplete gamma ratio is read from the smaller of ``P`` and ``Q``
+    and stepped by ``Q(a + 1, x) = Q(a, x) + x^a e^-x / Gamma(a + 1)`` (Gil, Segura and Temme
+    2012, *SIAM J. Sci. Comput.* 34(6), eqs. 1.6 and 2.8).
+
+    **Rounding.** Each ratio takes at most three roundings and its product one, so a mass
+    ``d`` counts from the mode is within ``gamma_{4d}`` of the mode's mass times the ratios'
+    product, and a tail summed over ``m`` terms adds ``gamma_m``. With ``e_m`` the log mass's
+    absolute error, which ``exp`` carries as a relative one, the walk's ``F`` is within ``(e_m
+    + gamma_{5R+1}) min(F, 1 - F)`` of the law's, plus ``u`` where it is read as ``1 - S``
+    (its rounding and the ``u / 4`` left past ``R``), and ``(R + 1) 2^-1074`` where masses fall
+    below the normal range. One threshold's reading is within the special function's own error.
+    """
+    rows, points = counts.shape
+    out = np.full((rows, points), np.nan)
+    ends = np.full(rows, -1, dtype=np.int64)
+    mass, cdf = np.empty(_WALK_COUNTS), np.empty(_WALK_COUNTS)
+    for i in range(rows):
+        if not (mode[i] < _WALK_COUNTS - 1 and mode_mass[i] > 0.0):
+            continue
+        last = _row_masses(mass, mode[i], mode_mass[i], law, first[i], second[i], third[i])
+        if last < 0:
+            continue
+        ends[i] = last
+        _row_cdf(mass, cdf, last)
+        _row_gather(out[i], counts[i], last, cdf)
+    return out, ends
+
+
 def _warmup_threshold_kernels() -> None:
     """Compile the kernels for the operands ``crps_by_threshold`` passes."""
     forecast = native([0.25, 0.5, 0.5])
@@ -403,6 +532,11 @@ def _warmup_threshold_kernels() -> None:
         count_redrawn_mcbs(
             order, forecast, mass, cumulative, start, end, hits, ones_minor, whole, carry, 1.0,
             3.0,
+        )  # fmt: skip
+    for law in (POISSON, NEGATIVE_BINOMIAL, BINOMIAL):
+        lattice_cdf(
+            native([[0.0, 1.0]]), native([0.0]), native([0.5]), law, native([0.5]),
+            native([0.5]), native([2.0]),
         )  # fmt: skip
 
 
@@ -423,12 +557,21 @@ _POOLED_ROW_KERNELS = (
     _minority_fit,
     unit_redrawn_mcbs,
     count_redrawn_mcbs,
+    _mass_ratio,
+    _row_masses,
+    _row_cdf,
+    _row_gather,
+    lattice_cdf,
 )
 
 __all__ = [
+    "BINOMIAL",
+    "NEGATIVE_BINOMIAL",
+    "POISSON",
     "cell_split",
     "native",
     "count_redrawn_mcbs",
+    "lattice_cdf",
     "observed_fit",
     "row_cell_areas",
     "tie_runs",

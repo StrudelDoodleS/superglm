@@ -184,8 +184,9 @@ nitpick_ignore_regex = [
     ("py:class", r"^(Figure|Axes|Path)$"),
     # Bare spellings of the internal types dispositioned just below, as they
     # appear in hand-written type lines: ``Link`` (link base), ``TermInput``
-    # (term alias), ``GroupSlice`` (design-matrix record), ``_SplineBase``.
-    ("py:class", r"^(Link|TermInput|GroupSlice|_SplineBase)$"),
+    # (term alias), ``GroupSlice`` (design-matrix record), ``_SplineBase``,
+    # and the bounded-observation aliases ``BoundPair`` and ``CensoredRows``.
+    ("py:class", r"^(Link|TermInput|GroupSlice|_SplineBase|BoundPair|CensoredRows)$"),
     # Internal implementation types that ``superglm.__all__`` does not export,
     # so autosummary makes no page and a reference can never bind: the
     # distributional engine's family plans, parameter predictors, fit results
@@ -197,7 +198,9 @@ nitpick_ignore_regex = [
     # the spline base classes and ``StructuralContrastRow`` under
     # ``superglm.features``; ``Flavor`` under ``superglm.penalties.base``; the
     # profile ``Interval`` record under ``superglm.profiling._scalar``;
-    # ``BregmanScore`` under ``superglm.evaluation._bregman``; and the
+    # ``BregmanScore`` under ``superglm.evaluation._bregman`` and the
+    # ``LadderRung`` / ``NamedLawLine`` element records under
+    # ``superglm.evaluation.ladder``; and the
     # editor's records under ``superglm.editor``: ``EditMaterializationRequest``
     # (``evaluation_cache``), ``EvaluationDataset`` (``evaluation``),
     # ``OrderedSplineGeometry`` (``controls``), and the timeline's
@@ -213,7 +216,7 @@ nitpick_ignore_regex = [
         r"|features\.(piecewise\.StructuralContrastRow|spline\._(B?SplineBase|IntegratedPenaltySpline))"
         r"|penalties\.base\.Flavor"
         r"|profiling\._scalar\.Interval"
-        r"|evaluation\._bregman\.BregmanScore"
+        r"|evaluation\.(_bregman\.BregmanScore|ladder\.(LadderRung|NamedLawLine))"
         r"|editor\.(evaluation_cache\.EditMaterializationRequest"
         r"|evaluation\.EvaluationDataset|controls\.OrderedSplineGeometry"
         r"|_types\.(PendingStep|StructuralStep)))",

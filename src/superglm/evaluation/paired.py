@@ -9,6 +9,9 @@ seen in several years is one cluster, whose rows are not independent (Diebold an
 1995, *JBES* 13(3), for the paired test; MacKinnon, Nielsen and Webb 2022, arXiv 2205.03285,
 for CV1 and ``t(G - 1)``). A frequency weight counts as that many identical rows.
 
+Rows recorded under truncation or censoring are compared by the log score of each row's bounded
+law (:mod:`superglm.evaluation.bounded`), the one score here that reads the bounds.
+
 ``murphy="mean"`` adds the mean Murphy diagram (:mod:`superglm.evaluation.murphy`) and the
 power sweep: the deviance difference at each Tweedie power from 1 to 2 and the squared error
 (Fissler, Lorentzen and Mayer 2023, arXiv 2202.12780, fig. 9b), so a gain that holds under one
@@ -30,15 +33,22 @@ from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
 from superglm.evaluation.forecast import Forecast, _read_forecast
 
 if TYPE_CHECKING:
+    from superglm.distributional.observation import BoundPair, CensoredRows
     from superglm.evaluation._law import RowLaw
+    from superglm.evaluation.bounded import BoundedScores
 
 #: The powers a sweep reads: the squared error, then Tweedie from Poisson to Gamma.
 SWEEP_POWERS = (0.0, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0)
 #: A tail shape at or above this leaves the score differences without a finite variance.
 _HEAVY_TAIL = 0.5
+#: What compare asks of rows from a bounded fit, given none of their bounds.
+_PASS_BOUNDS = (
+    "pass the rows' truncation= and censored= to compare two SuperLSS by the log score of "
+    "each row's bounded law"
+)
 
 
-def _labels(name: str, value: Any, X: Any, forecast: Forecast | RowLaw) -> NDArray:
+def _labels(name: str, value: Any, X: Any, forecast: Forecast | RowLaw | BoundedScores) -> NDArray:
     """A column of ``X`` or one label per input row, at the retained rows."""
     if isinstance(value, str):
         if X is None:
@@ -136,6 +146,8 @@ def compare(
     offsets: Mapping[str, Any] | None = None,
     a_offsets: Mapping[str, Any] | None = None,
     b_offsets: Mapping[str, Any] | None = None,
+    truncation: BoundPair = None,
+    censored: CensoredRows = None,
     alpha: float = 0.05,
     seed: int = 42,
     n_nodes: int = 64,
@@ -163,7 +175,8 @@ def compare(
         ``"crps"`` compare the two models' whole laws row by row: two SuperLSS as
         :meth:`superglm.SuperLSS.compare` does, and any other pair of SuperGLM, SuperLSS and
         Splice per row of the law (a frequency weight counts that many rows, a prior weight is
-        inside the row's law).
+        inside the row's law). Rows given truncation or censoring are scored by the log score
+        of each row's bounded law, the default there and the only score that reads them.
     by : str or array-like, optional
         A column of ``X`` or one label per row: the comparison per segment as well.
     clusters : str or array-like, optional
@@ -188,6 +201,15 @@ def compare(
         A SuperGLM's prediction offset, shared or per model.
     offsets, a_offsets, b_offsets : mapping, optional
         A SuperLSS's or Splice's prediction offsets, shared or per model.
+    truncation : (lower, upper), optional
+        The window each row was recorded in, ``None`` for an open side, read for two SuperLSS
+        as :meth:`superglm.SuperLSS.fit` reads it: a truncated row scores its density over
+        the probability of its window. Given no bounds, a SuperLSS fitted on truncated or
+        censored rows is read as complete, with a warning; ``(None, None)`` says the rows
+        come from a complete source, and every score reads them as complete.
+    censored : array-like, optional
+        Per-row censoring flags, as in :meth:`superglm.SuperLSS.fit`: a censored row scores
+        the probability of its interval.
     alpha : float, default 0.05
         One minus the sup-t band's level, on every route that draws one.
     seed : int, default 42
@@ -206,6 +228,8 @@ def compare(
     ValueError
         When the models read different rows, a score is undefined on the rows, or a model has
         no finite mean. The message says what to do.
+    NotImplementedError
+        For the CRPS of truncated or censored rows.
 
     Examples
     --------
@@ -219,13 +243,17 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
-    _warn_bounded(a, b, "compare")
+    bounded = _reads_bounds(truncation, censored, X, y, sample_weight)
+    if truncation is None and censored is None:
+        _warn_bounded(a, b, "compare", remedy=_PASS_BOUNDS)
+    elif bounded and which is None:
+        which = "log"
     if thresholds is not None and murphy is None and murphy_quantile is None:
         raise ValueError(
             "thresholds= sets the Murphy diagram's cut-offs, and no diagram was asked for; pass "
             "murphy='mean' or murphy_quantile= with it, or leave it out"
         )
-    if which in ("log", "crps") or murphy_quantile is not None:
+    if bounded or which in ("log", "crps") or murphy_quantile is not None:
         # The one place compare chooses a score of the whole law rather than of the mean.
         return _distributional(
             a,
@@ -247,6 +275,7 @@ def compare(
             alpha,
             seed,
             (offset, a_offset, b_offset),
+            (truncation, censored) if bounded else (None, None),
         )
     if offset is not None and (a_offset is not None or b_offset is not None):
         raise ValueError("cannot mix a shared offset with a_offset or b_offset")
@@ -360,16 +389,44 @@ def _is_array(value: Any) -> bool:
     return not hasattr(value, "predict") and not isinstance(value, Forecast)
 
 
-def _warn_bounded(a: Any, b: Any, method: str) -> None:
+def _warn_bounded(a: Any, b: Any, method: str, remedy: str | None = None) -> None:
     """Warn once for each SuperLSS candidate fitted with truncated or censored rows, which
-    ``method`` reads as complete on every route."""
+    ``method`` reads as complete on every route; ``remedy`` replaces "does not take them"."""
     from superglm.distributional.api import SuperLSS, warn_bounds_unread
     from superglm.distributional.model import DenseDistributionalModel
 
     for name, model in zip(("model a", "model b"), (a, b), strict=True):
         fitted = model._require_fitted() if isinstance(model, SuperLSS) else model
         if isinstance(fitted, DenseDistributionalModel):
-            warn_bounds_unread(fitted, method, stacklevel=3, takes_bounds=False, subject=name)
+            warn_bounds_unread(
+                fitted, method, stacklevel=3, takes_bounds=False, subject=name, remedy=remedy
+            )
+
+
+def _reads_bounds(
+    truncation: Any, censored: Any, X: Any, y: Any, sample_weight: Any = None
+) -> bool:
+    """Whether the bounds given for the rows of ``X`` (else of ``y``) may leave a scored row
+    truncated or censored, read by the parser ``SuperLSS.scores`` uses
+    (:func:`~superglm.evaluation.bounded.rows_bounded`). ``truncation=(None, None)``,
+    ``(-inf, inf)`` and ``censored=False`` say the rows come from a complete source. A row
+    of weight zero is not scored, so its bounds do not choose the route; weights the scorer
+    would refuse are left for it to refuse."""
+    if truncation is None and censored is None:
+        return False
+    from superglm._frame import as_eager_frame
+    from superglm.evaluation.bounded import rows_bounded
+
+    n_rows = len(as_eager_frame(X)) if X is not None else 0 if y is None else len(y)
+    scored = None
+    if sample_weight is not None:
+        try:
+            weights = np.broadcast_to(np.asarray(sample_weight, dtype=np.float64), (n_rows,))
+        except (TypeError, ValueError):
+            weights = None
+        if weights is not None and np.all(np.isfinite(weights)) and np.all(weights >= 0.0):
+            scored = weights > 0.0
+    return rows_bounded(truncation, censored, n_rows, scored)
 
 
 def _distributional(
@@ -392,11 +449,14 @@ def _distributional(
     alpha: float,
     seed: int,
     glm_offsets: tuple[Any, Any, Any],
+    bounds: tuple[Any, Any],
 ) -> Any:
     """The log score, CRPS or quantile Murphy diagram of two laws, paired row by row.
 
-    Two SuperLSS go to :func:`~superglm.distributional.checks.compare.compare_models`, as
-    before; any other pair of SuperGLM, SuperLSS and Splice is read through
+    Rows with ``bounds`` (truncation and censoring) go to :func:`_bounded_comparison`; two
+    SuperLSS on complete rows to
+    :func:`~superglm.distributional.checks.compare.compare_models`, as before; any other pair
+    of SuperGLM, SuperLSS and Splice is read through
     :func:`~superglm.evaluation._law.row_law` and compared on its per-row scores.
     """
     from superglm.distributional.api import SuperLSS
@@ -410,6 +470,22 @@ def _distributional(
         return model if isinstance(model, DenseDistributionalModel) else None
 
     model_offsets = law_offsets([a, b], *glm_offsets, offsets, a_offsets, b_offsets)
+    if any(bound is not None for bound in bounds):
+        return _bounded_comparison(
+            a,
+            b,
+            X,
+            y,
+            which,
+            by,
+            clusters,
+            murphy,
+            murphy_quantile,
+            sample_weight,
+            exposure,
+            model_offsets,
+            bounds,
+        )
     fitted = [lss(model) for model in (a, b)]
     if any(model is None for model in fitted):
         if murphy_quantile is not None or murphy is not None:
@@ -493,7 +569,6 @@ def _law_comparison(
     n_nodes: int,
 ) -> Any:
     """Paired log scores or CRPS of any two of SuperGLM, SuperLSS and Splice, per row."""
-    from superglm.distributional.checks.compare import Comparison
     from superglm.evaluation._law import row_law, same_rows
 
     if which not in ("log", "crps"):
@@ -523,25 +598,103 @@ def _law_comparison(
             f"{unusable} of {len(d)} rows score non-finite under the {which!r} score; a paired "
             "mean over those rows would not be a comparison"
         )
-    cluster_labels = None if clusters is None else _labels("clusters", clusters, X, la)
-    units = PairedUnits(la.mass, la.mass, cluster_labels)
+    return _row_comparison(d, la.mass, which, by, clusters, X, la)
+
+
+def _bounded_comparison(
+    a: Any,
+    b: Any,
+    X: Any,
+    y: Any,
+    which: str,
+    by: Any,
+    clusters: Any,
+    murphy: Any,
+    murphy_quantile: Any,
+    sample_weight: Any,
+    exposure: Any,
+    model_offsets: list[dict[str, Any]],
+    bounds: tuple[Any, Any],
+) -> Any:
+    """Two SuperLSS compared on truncated or censored rows by each row's bounded log score.
+
+    The rows are read as :meth:`superglm.SuperLSS.fit` reads ``truncation=`` and
+    ``censored=``, through :func:`~superglm.evaluation.bounded.paired_bounded_scores`, the
+    scoring :func:`~superglm.score_ladder` shares. The CRPS, a score for the mean and the
+    Murphy diagrams read complete rows only.
+    """
+    from superglm.evaluation.bounded import fitted_model, paired_bounded_scores
+
+    if which == "crps":
+        raise NotImplementedError(
+            "the CRPS is defined here for complete rows only; compare truncated or censored "
+            "rows with which='log'"
+        )
+    if which != "log":
+        raise ValueError(
+            f"which={which!r} scores the predicted mean, which reads no truncation or "
+            "censoring; compare truncated or censored rows with which='log', the log score "
+            "of each row's bounded law"
+        )
+    if murphy is not None or murphy_quantile is not None:
+        raise ValueError(
+            "a Murphy diagram reads complete rows; leave out murphy= and murphy_quantile= "
+            "when passing truncation= or censored="
+        )
+    if exposure is not None:
+        raise ValueError(
+            "exposure= reads predicted means per unit of exposure, and truncated or censored "
+            "rows are compared by the log score of each row's whole law; leave it out"
+        )
+    names = ("model a", "model b")
+    fits = [fitted_model(model, name) for name, model in zip(names, (a, b), strict=True)]
+    scored, mass = paired_bounded_scores(
+        [
+            (name, fit, own.get("offsets"))
+            for name, fit, own in zip(names, fits, model_offsets, strict=True)
+        ],
+        X,
+        y,
+        truncation=bounds[0],
+        censored=bounds[1],
+        sample_weight=sample_weight,
+    )
+    d = scored[0].values - scored[1].values
+    return _row_comparison(d, mass, "log", by, clusters, X, scored[0])
+
+
+def _row_comparison(
+    d: NDArray[np.float64],
+    mass: NDArray[np.float64],
+    which: str,
+    by: Any,
+    clusters: Any,
+    X: Any,
+    rows: RowLaw | BoundedScores,
+) -> Any:
+    """Per-row score differences of two laws, summarised per row: overall, by segment and by
+    cluster, with a note when their tail leaves the variance in doubt."""
+    from superglm.distributional.checks.compare import Comparison
+
+    cluster_labels = None if clusters is None else _labels("clusters", clusters, X, rows)
+    units = PairedUnits(mass, mass, cluster_labels)
     summary = paired_summary(d, units)
     segments = None
     if by is not None:
-        labels = _labels("by", by, X, la)
+        labels = _labels("by", by, X, rows)
         codes, names = pd.factorize(pd.Series(labels), sort=True)
         table = []
         for code, name in enumerate(names):
             inside = codes == code
             part = PairedUnits(
-                la.mass[inside],
-                la.mass[inside],
+                mass[inside],
+                mass[inside],
                 None if cluster_labels is None else cluster_labels[inside],
             )
             table.append({"segment": name, **paired_summary(d[inside], part)})
         segments = pd.DataFrame(table).set_index("segment")[["n", "mean_diff", "se", "t"]]
     notes = []
-    heavy = _heavy_note(tail_shape(la.mass * (d - summary["mean_diff"])), which)
+    heavy = _heavy_note(tail_shape(mass * (d - summary["mean_diff"])), which)
     if heavy is not None:
         notes.append(heavy)
     clusters_record = None

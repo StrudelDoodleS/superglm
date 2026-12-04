@@ -81,6 +81,10 @@ from numpy.typing import NDArray
 
 # Fixed row blocks of the leverage gather: the partition never depends on the worker count.
 _BLOCK_ROWS = 8192
+# Row blocks of the SuperLSS passes' gathers (``gather_jobs``, ``gather_sums``,
+# ``cross_weights``), one item each on the fit's crew: a row is written by one block alone,
+# in a fixed order, so the bits depend on neither the partition nor the workers.
+_GATHER_ROWS = 2048
 # A pair histogram larger than this many cells is accumulated instead.
 _CELL_CAP = 1 << 22
 # Declines (to the chunked route) where float64 cannot keep what the tables
@@ -1179,22 +1183,6 @@ def _gather_channels(start, stop, codes, pairs, tables, out):  # pragma: no cove
     _store_channel_rows(held, out, start)
 
 
-def gather_channels(codes: NDArray, pairs: NDArray, tables: NDArray, n_channels: int) -> NDArray:
-    """The per-row channel sums of :func:`_gather_channels`, in fixed blocks of ``_BLOCK_ROWS``.
-
-    Rows run on ``pool_workers`` threads; the result is bitwise the serial one.
-    """
-    n = codes.shape[1]
-    out = np.zeros((n, n_channels), dtype=np.float64)
-
-    def job(start: int):
-        stop = min(start + _BLOCK_ROWS, n)
-        return lambda: _gather_channels(start, stop, codes, pairs, tables, out)
-
-    _pool_run([job(start) for start in range(0, n, _BLOCK_ROWS)], 1 << 12)
-    return out
-
-
 @njit(cache=True, nogil=True)
 def _gather_dots(start, stop, codes, dots, Q, A, out):  # pragma: no cover - compiled
     """``out[r, channel] += Q[k_x(r)] . A[k_y(r)]`` on ``[start, stop)``, one pair at a time.
@@ -1222,18 +1210,68 @@ def _gather_dots(start, stop, codes, dots, Q, A, out):  # pragma: no cover - com
     _store_channel_rows(held, out, start)
 
 
-def gather_dots(codes: NDArray, dots: NDArray, Q: NDArray, A: NDArray, out: NDArray) -> None:
-    """Add :func:`_gather_dots`'s per-row sums to ``out``, in fixed blocks of ``_BLOCK_ROWS``.
+def gather_jobs(
+    codes: NDArray,
+    pairs: NDArray,
+    tables: NDArray,
+    dots: NDArray,
+    Q: NDArray,
+    A: NDArray,
+    out: NDArray,
+) -> list[Callable[[], None]]:
+    """Jobs adding :func:`_gather_channels`'s and then :func:`_gather_dots`'s sums into ``out``.
 
-    Rows run on ``pool_workers`` threads; the result is bitwise the serial one.
+    One job per block of rows, writing only those rows, each row's pairs in the order they
+    are given; the caller runs them on the fit's crew. Every block reads every pair's table,
+    so there is one block per thread of a section (``section_threads``), of at least
+    ``_GATHER_ROWS`` rows. ``dots`` with no rows dots nothing.
     """
+    from superglm._parallel import section_threads
+
     n = codes.shape[1]
+    rows = max(_GATHER_ROWS, -(-n // section_threads()))
 
-    def job(start: int):
-        stop = min(start + _BLOCK_ROWS, n)
-        return lambda: _gather_dots(start, stop, codes, dots, Q, A, out)
+    def job(start: int) -> Callable[[], None]:
+        stop = min(start + rows, n)
 
-    _pool_run([job(start) for start in range(0, n, _BLOCK_ROWS)], 1 << 12)
+        def run() -> None:
+            _gather_channels(start, stop, codes, pairs, tables, out)
+            if len(dots):
+                _gather_dots(start, stop, codes, dots, Q, A, out)
+
+        return run
+
+    return [job(start) for start in range(0, n, rows)]
+
+
+@njit(cache=True, nogil=True)
+def _gather_sums(start, stop, codes, terms, offsets, values, out):  # pragma: no cover - compiled
+    """``out[r] = sum_t values[offsets[t] + k_t(r)]`` on ``[start, stop)``, ``t`` in ``terms``'s order.
+
+    Each entry starts at zero and adds the terms in that order, as a sum of gathers
+    ``out += values_t[k_t]`` does, whatever the block.
+    """
+    width = out.shape[1]
+    for r in range(start, stop):
+        for c in range(width):
+            out[r, c] = 0.0
+        for t in range(terms.shape[0]):
+            row = offsets[t] + codes[terms[t], r]
+            for c in range(width):
+                out[r, c] += values[row, c]
+
+
+def gather_sums(
+    codes: NDArray, terms: NDArray, offsets: NDArray, values: NDArray, out: NDArray
+) -> None:
+    """:func:`_gather_sums` into every row of ``out``, in fixed blocks of ``_GATHER_ROWS`` on the fit's crew."""
+    from superglm._parallel import pooled_row_blocks
+
+    pooled_row_blocks(
+        lambda start, stop: _gather_sums(start, stop, codes, terms, offsets, values, out),
+        codes.shape[1],
+        _GATHER_ROWS,
+    )
 
 
 @njit(cache=True, nogil=True)
@@ -1263,9 +1301,117 @@ def _acc_columns(cx, cy, W, Y, out):  # pragma: no cover - compiled
                 out[k, j, c] += w * Y[y, c]
 
 
+@njit(cache=True, nogil=True)
+def _cross_weights(start, stop, first, eta, out):  # pragma: no cover - compiled
+    """``out[c, r, j] = sum_q first[q, r, c] eta[q, r, j]`` on ``[start, stop)``; whether all are finite.
+
+    Each entry starts at zero and adds the predictors in order, as a sum of
+    broadcast products does.
+    """
+    finite = True
+    for c in range(out.shape[0]):
+        for r in range(start, stop):
+            for j in range(out.shape[2]):
+                total = 0.0
+                for q in range(first.shape[0]):
+                    total += first[q, r, c] * eta[q, r, j]
+                out[c, r, j] = total
+                finite = finite and math.isfinite(total)
+    return finite
+
+
+def cross_weights(first: NDArray, eta: NDArray, out: NDArray) -> bool:
+    """:func:`_cross_weights` into every row of ``out``, in row blocks on the fit's crew."""
+    from superglm._parallel import pooled_row_blocks
+
+    return all(
+        pooled_row_blocks(
+            lambda start, stop: _cross_weights(start, stop, first, eta, out),
+            out.shape[1],
+            _GATHER_ROWS,
+        )
+    )
+
+
+# A term pair's forms in the Hessian's cross-products (:func:`_pair_cross`).
+CROSS_DIAGONAL, CROSS_TABLE, CROSS_ACCUMULATE = 0, 1, 2
+
+
+@njit(cache=True, nogil=True)
+def _pair_cross(
+    form, cx, cy, W, Tx, Ty, mx, my, wx, wy, hot_x, hot_y, x_left, out, left, right, mirror
+):  # pragma: no cover - compiled
+    """Add one term pair's ``T_x' diag(W_j) T_y`` for every column ``j`` of ``W`` into ``out[j]``.
+
+    ``CROSS_DIAGONAL`` reads the 1-D table of two terms on the same rows, ``CROSS_TABLE`` the
+    2-D one, ``CROSS_ACCUMULATE`` sums ``T_y``'s rows by ``x``'s codes; each sums its rows in
+    row order. A one-hot side (``hot_*``) reads its identity, never its table. Each product is
+    one GEMM on operands laid out as numpy's reshapes leave them, so a pair's bits are the
+    numpy route's. The block goes to rows ``left``, columns ``right`` (``x_left`` false: ``x``
+    is the right term), and its transpose too where ``mirror``; no other pair writes there.
+    """
+    n_sets = W.shape[1]
+    if form == 2:
+        summed = np.zeros((mx, n_sets, wy))
+        _acc_columns(cx, cy, W, Ty, summed)
+        flat = summed.reshape((mx, n_sets * wy))
+        block = flat[:wx].copy() if hot_x else np.dot(Tx.T, flat)
+        for a in range(wx):
+            for j in range(n_sets):
+                for c in range(wy):
+                    value = block[a, j * wy + c]
+                    row, column = (left + a, right + c) if x_left else (left + c, right + a)
+                    out[j, row, column] += value
+                    if mirror:
+                        out[j, column, row] += value
+        return
+    if form == 0:
+        counts = np.zeros((mx, n_sets))
+        _hist_columns(cy, cy, 0, W, counts)
+        if hot_x:
+            for a in range(wx):
+                for j in range(n_sets):
+                    out[j, left + a, right + a] += counts[a, j]
+                    if mirror:
+                        out[j, right + a, left + a] += counts[a, j]
+            return
+        weighted = np.empty((mx, wx * n_sets))
+        for a in range(mx):
+            for b in range(wx):
+                for j in range(n_sets):
+                    weighted[a, b * n_sets + j] = Tx[a, b] * counts[a, j]
+        result = np.dot(weighted.T, Ty)
+    else:
+        counts = np.zeros((mx * my, n_sets))
+        _hist_columns(cx, cy, my, W, counts)
+        grid = counts.reshape((mx, my * n_sets))
+        rows = grid[:wx].copy() if hot_x else np.dot(Tx.T, grid)
+        if wx == 1:
+            # numpy turns a one-row product by a view, which its GEMM reads transposed.
+            turned_view = rows.reshape((my, n_sets)).T
+            result = turned_view[:, :wy].copy() if hot_y else np.dot(turned_view, Ty)
+        else:
+            turned = np.empty((wx * n_sets, my))
+            for a in range(wx):
+                for b in range(my):
+                    for j in range(n_sets):
+                        turned[a * n_sets + j, b] = rows[a, b * n_sets + j]
+            result = turned[:, :wy].copy() if hot_y else np.dot(turned, Ty)
+    for a in range(wx):
+        for j in range(n_sets):
+            for c in range(wy):
+                value = result[a * n_sets + j, c]
+                out[j, left + a, right + c] += value
+                if mirror:
+                    out[j, right + c, left + a] += value
+
+
 _POOLED_ROW_KERNELS = (
     _gather_channels,
     _gather_dots,
+    _gather_sums,
+    _cross_weights,
+    _pair_cross,
     _hist_columns,
     _acc_columns,
     _gather_leverages,
@@ -1483,6 +1629,12 @@ def _warmup_lookup_tables() -> None:
     _gather_dots(0, 0, codes, i64_2d, f64, f64, f64_2d)
     _hist_columns(i32, i32, 0, f64_2d, f64_2d)
     _acc_columns(i32, i32, f64_2d, f64_2d, np.zeros((0, 0, 0), dtype=np.float64))
+    f64_3d = np.zeros((0, 0, 0), dtype=np.float64)
+    _gather_sums(0, 0, codes, i64, i64, f64_2d, f64_2d)
+    _cross_weights(0, 0, f64_3d, f64_3d, f64_3d)
+    _pair_cross(
+        0, i32, i32, f64_2d, f64_2d, f64_2d, 0, 0, 0, 0, False, False, True, f64_3d, 0, 0, False
+    )
     _margins_sweep(i32, f64, f64, f64, f64)
     _hist_sweep(i32, i32, f64, 0, f64)
     _acc_sweep(i32, i32, f64, f64, i32, i32, 0, f64)

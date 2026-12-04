@@ -34,7 +34,11 @@ from superglm.distributional.checks.scores import (
     _ScoringRows,
 )
 from superglm.distributional.family import DistributionFunctionFamily
-from superglm.distributional.response import require_scalar_response, response_spec
+from superglm.distributional.response import (
+    ResponseSpec,
+    require_scalar_response,
+    response_spec,
+)
 from superglm.distributional.weights import (
     LikelihoodWeightError,
     UnsupportedLikelihoodContractError,
@@ -185,6 +189,23 @@ def _paired_summary(
     return {"mean_diff": mean, "se": error, "t": float(ratio), "n": count}
 
 
+def response_mismatch(a: ResponseSpec, b: ResponseSpec, y: Any) -> str | None:
+    """Why two laws would read different outcomes from one ``y``, or ``None`` when they read
+    the same one.
+
+    A joint response pairs only laws of the same components, and a ``y`` without column
+    names gives its columns to each law in that law's own component order, so only laws of
+    one order read it as the same outcome.
+    """
+    if not (a.shape or b.shape):
+        return None
+    if a.shape != b.shape or set(a.component_names) != set(b.component_names):
+        return "joint log comparison requires the same component set"
+    if getattr(y, "columns", None) is None and a.component_names != b.component_names:
+        return "positional comparison requires matching component order"
+    return None
+
+
 def _segment_labels(
     by: str | Sequence[Any] | NDArray, frame: EagerFrame, n_observations: int
 ) -> NDArray:
@@ -321,17 +342,9 @@ def compare_models(
     candidate_offsets = (offsets, offsets) if offsets is not None else (a_offsets, b_offsets)
     frame = as_eager_frame(X)
     n_observations = len(frame)
-    specs = tuple(response_spec(fitted.family) for fitted in (a_fitted, b_fitted))
-    if any(spec.shape for spec in specs):
-        if specs[0].shape != specs[1].shape or set(specs[0].component_names) != set(
-            specs[1].component_names
-        ):
-            raise ValueError("joint log comparison requires the same component set")
-        if (
-            getattr(y, "columns", None) is None
-            and specs[0].component_names != specs[1].component_names
-        ):
-            raise ValueError("positional comparison requires matching component order")
+    mismatch = response_mismatch(response_spec(a_fitted.family), response_spec(b_fitted.family), y)
+    if mismatch is not None:
+        raise ValueError(mismatch)
     if which == "crps":
         for fitted in (a_fitted, b_fitted):
             require_scalar_response(fitted.family, "CRPS comparison")

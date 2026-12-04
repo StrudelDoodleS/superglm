@@ -524,10 +524,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::_Sweeps.__init__": (
         "test_lookup_table_gram.py::test_sweep_ranges_are_capped_whatever_the_row_count"
     ),
-    "_group_matrix/_lookup_tables.py::gather_channels": (
-        "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
-    ),
-    "_group_matrix/_lookup_tables.py::gather_dots": (
+    "_group_matrix/_lookup_tables.py::gather_jobs": (
         "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
     ),
     "_group_matrix/_lookup_tables.py::table_leverages": (
@@ -553,6 +550,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "evaluation/forecast.py::_blocked_occurrences.draw": (
         "test_evaluation_reliability.py::test_frequency_weighted_redraws_read_the_same_across_occurrence_blocks"
+    ),
+    "evaluation/_law.py::_elementwise_cdf.grid": (
+        "test_evaluation_threshold.py::test_a_decomposed_chart_reads_the_same_across_grid_blocks"
+    ),
+    "evaluation/threshold.py::_columns": (
+        "test_evaluation_threshold.py::test_a_decomposed_chart_reads_the_same_across_grid_blocks"
     ),
     "distributional/checks/qq.py::_simulated_envelope": (
         "test_chunk_boundaries_distributional.py::test_qq_envelope_is_the_same_in_simulation_blocks"

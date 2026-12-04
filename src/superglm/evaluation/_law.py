@@ -22,6 +22,13 @@ folded into the parameters as the exponential dispersion family scales them:
   CRPS scales with the variable, ``crps(C / w, y) = crps(C, w y) / w``; the Poisson's is Wei
   and Held's (2014, *TEST* 23) closed form as Jordan, Krueger and Lerch (2019, *J. Stat.
   Softw.* 90(12), Appendix A.5) give it.
+
+**A grid of thresholds** is read by :meth:`RowLaw.cdf_grid` in one pass per block of rows.
+A family read elementwise takes the block as one call, so its checks and the rows' parameters
+are gathered once rather than once per threshold, with each cell the same expression. A count
+law walks its masses over a window of counts that depends on the law alone
+(:func:`_count_cdf`), so each row reads one log mass instead of one incomplete beta or gamma
+per threshold, and rows that share a law read the same ``F`` at each count on any grid.
 """
 
 from __future__ import annotations
@@ -42,6 +49,33 @@ LawKind = Literal["law", "spliced"]
 _DEEP_NORM = -969.0 * float(np.log(2.0))
 #: ``cdf(z, rows)``: each listed retained row's ``P(Y <= z)``.
 RowCdf = Callable[[float, NDArray[np.intp]], NDArray[np.float64]]
+#: ``read(levels, at)``: ``P(Y <= levels[k])`` at row ``at[k]``'s parameters, elementwise.
+ElementCdf = Callable[[NDArray[np.float64], NDArray[np.intp]], NDArray]
+#: ``grid(z, rows)``: ``P(Y <= z_j)`` for ``rows`` by the sorted ``z``.
+GridReader = Callable[[NDArray[np.float64], NDArray[np.intp]], NDArray[np.float64]]
+#: A grid is read by an elementwise family in calls of at most this many cells, so the
+#: thresholds and gathered parameters each call holds stay a few megabytes.
+_GRID_CELLS = 1 << 18
+
+
+@dataclass(frozen=True, eq=False)
+class GridCdf:
+    """A law's ``P(Y <= z)`` read at one threshold (a call, as :data:`RowCdf`) or over a whole
+    grid of thresholds at once (``grid``)."""
+
+    point: RowCdf
+    grid: GridReader
+
+    def __call__(self, z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        return self.point(z, at)
+
+
+def _read_grid(cdf: RowCdf, z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray:
+    """``F_i(z_j)`` for ``rows`` by thresholds ``z``: the law's grid reader where it has one,
+    else one threshold at a time."""
+    if isinstance(cdf, GridCdf):
+        return cdf.grid(z, rows)
+    return np.column_stack([cdf(level, rows) for level in z])
 
 
 @dataclass(frozen=True, eq=False)
@@ -92,6 +126,11 @@ class RowLaw:
                 "or leave the censored rows out."
             )
         return self._crps()
+
+    def cdf_grid(self, z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
+        """``P(Y <= z_j)`` for ``rows`` by the sorted thresholds ``z``, a ``(rows, thresholds)``
+        block, read in one pass where the law takes the grid at once."""
+        return _read_grid(self.cdf, z, rows)
 
     def scores(self, which: str) -> NDArray[np.float64]:
         """``log_score()`` or ``crps()`` by name."""
@@ -287,13 +326,10 @@ def _lss_cdf(family: Any, theta: NDArray, prior: NDArray | None) -> RowCdf:
     if isinstance(family, NegativeBinomialLS) and prior is None:
         return _negative_binomial_cdf(theta[:, 0], theta[:, 1], np.ones(len(theta)))
     if isinstance(family, DistributionFunctionFamily) and prior is None:
-        return lambda z, at: np.asarray(
-            family.cdf(np.full(len(at), float(z)), theta[at]), dtype=np.float64
-        )
+        return _elementwise_cdf(lambda levels, at: family.cdf(levels, theta[at]))
     if isinstance(family, PriorWeightedDistributionFunctionFamily) and prior is not None:
-        return lambda z, at: np.asarray(
-            family.cdf_prior_weighted(np.full(len(at), float(z)), theta[at], prior[at]),
-            dtype=np.float64,
+        return _elementwise_cdf(
+            lambda levels, at: family.cdf_prior_weighted(levels, theta[at], prior[at])
         )
 
     def refused(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
@@ -573,6 +609,14 @@ def _joined(
                 out[mine] = law[0](z, local[at[mine]])
         return out
 
+    def grid(z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
+        out = np.empty((len(rows), len(z)))
+        for side, law in parts:
+            mine = side[rows]
+            if np.any(mine):
+                out[mine] = _read_grid(law[0], z, local[rows[mine]])
+        return out
+
     def scores(index: int) -> Callable[[], NDArray]:
         def read() -> NDArray[np.float64]:
             out = np.empty(len(mask))
@@ -583,7 +627,7 @@ def _joined(
 
         return read
 
-    return cdf, scores(1), scores(2)
+    return GridCdf(cdf, grid), scores(1), scores(2)
 
 
 def _lss_family_law(
@@ -593,8 +637,7 @@ def _lss_family_law(
     from superglm.distributional.family import bounded_observation
     from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        return np.asarray(family.cdf(np.full(len(at), float(z)), theta[at]), dtype=np.float64)
+    cdf = _elementwise_cdf(lambda levels, at: family.cdf(levels, theta[at]))
 
     def log_score() -> NDArray[np.float64]:
         # The family's own likelihood at unit weight, the prior weight already in theta.
@@ -608,16 +651,87 @@ def _lss_family_law(
     return cdf, log_score, lambda: crps_closed_form(family, y, theta)
 
 
-def _lattice_count(z: float, w: NDArray) -> NDArray[np.float64]:
-    """``floor(z w)``, the greatest count ``k`` with ``k / w <= z``.
+def _elementwise_cdf(read: ElementCdf) -> GridCdf:
+    """A family's ``P(Y <= y)`` read elementwise by ``read``: at one threshold over the listed
+    rows, or over a grid as one call per block of rows by thresholds (at most ``_GRID_CELLS``
+    cells), each cell the same expression at the same operands either way."""
+
+    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        return np.asarray(read(np.full(len(at), float(z)), at), dtype=np.float64)
+
+    def grid(z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
+        out = np.empty((len(rows), len(z)))
+        per = max(1, _GRID_CELLS // len(z))
+        for start in range(0, len(rows), per):
+            block = rows[start : start + per]
+            values = read(np.tile(z, len(block)), np.repeat(block, len(z)))
+            out[start : start + len(block)] = np.reshape(values, (len(block), len(z)))
+        return out
+
+    return GridCdf(point, grid)
+
+
+def _lattice_count(z: Any, w: NDArray) -> NDArray[np.float64]:
+    """``floor(z w)``, the greatest count ``k`` with ``k / w <= z``, for thresholds ``z`` that
+    broadcast against the weights ``w``.
 
     A threshold ``k / w`` is stored rounded, so ``z w`` can land one rounding below ``k``. The
     outcome reads ``y`` as the count ``k`` when ``rint(w y) / w == y``, and the same test reads
     such a threshold as ``k``, so a threshold at an outcome holds that outcome's mass.
     """
-    scaled = float(z) * w
+    scaled = np.multiply(z, w)
     whole = np.rint(scaled)
-    return np.where(whole / w == float(z), whole, np.floor(scaled))
+    return np.where(whole / w == z, whole, np.floor(scaled))
+
+
+#: A count law's ``log P(C = k)`` at counts ``k`` of ``rows``.
+CountRead = Callable[[NDArray[np.float64], NDArray[np.intp]], NDArray[np.float64]]
+
+
+def _count_cdf(
+    point: RowCdf,
+    w: NDArray,
+    law: int,
+    parameters: tuple[NDArray, NDArray, NDArray],
+    mode: NDArray,
+    walkable: NDArray[np.bool_],
+    log_mass: CountRead,
+) -> GridCdf:
+    """``P(C / w <= z)`` of a count law ``C``: ``point`` at one threshold, and over a grid each
+    row's counts ``floor(z_j w)`` at once, read from one walk over the law's own window.
+
+    :func:`lattice_cdf` walks a row from its mode's mass, read by ``log_mass`` in Loader's
+    (2000) form, by the ratios ``law`` names at ``parameters``, over the counts 0 to the law's
+    right truncation point, and states the rounding. The window depends on the law alone, so
+    rows that share a law read the same ``F`` at each count, bit for bit, whatever their
+    weights, the grid, or the block of rows or thresholds read; a row reads no special
+    function. A row that is not ``walkable`` (a law with all its mass on one count, where a
+    binomial's ratios would divide by zero) or whose window passes the walk's length is read
+    one threshold at a time; that too is decided by the law alone, never by the grid.
+    """
+    from superglm.evaluation._threshold_kernels import _WALK_COUNTS, lattice_cdf, native
+
+    walked = walkable & (mode < _WALK_COUNTS - 1)
+
+    def grid(z: NDArray[np.float64], rows: NDArray[np.intp]) -> NDArray[np.float64]:
+        counts = _lattice_count(z[None, :], w[rows][:, None])
+        out = np.empty((len(rows), len(z)))
+        inside = np.flatnonzero(walked[rows])
+        at = rows[inside]
+        with np.errstate(under="ignore"):
+            start = np.exp(log_mass(mode[at], at))
+        first, second, third = (native(values[at]) for values in parameters)
+        values, ends = lattice_cdf(
+            native(counts[inside]), native(mode[at]), native(start), law, first, second, third
+        )
+        out[inside] = values
+        alone = np.ones(len(rows), dtype=bool)
+        alone[inside[ends >= 0]] = False
+        if np.any(alone):
+            out[alone] = np.column_stack([point(level, rows[alone]) for level in z])
+        return out
+
+    return GridCdf(point, grid)
 
 
 def _poisson_law(
@@ -628,11 +742,17 @@ def _poisson_law(
     Its log mass is the Poisson family's own, read in Loader's (2000) form above count 16, so a
     large count's central mass keeps its digits rather than cancel ``y log l - l - log y!``.
     """
-    from superglm.distributions import _poisson_log_density
+    from superglm.distributions import _poisson_log_density, _poisson_log_mass
+    from superglm.evaluation._threshold_kernels import POISSON
 
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
         k = _lattice_count(z, w[at])
         return np.where(k >= 0.0, special.pdtr(np.maximum(k, 0.0), rate[at]), 0.0)
+
+    cdf = _count_cdf(
+        point, w, POISSON, (rate, rate, rate), np.floor(rate), rate > 0.0,
+        lambda k, rows: _poisson_log_mass(k, rate[rows]),
+    )  # fmt: skip
 
     def log_score() -> NDArray[np.float64]:
         return -_poisson_log_density(count, rate)
@@ -682,21 +802,33 @@ def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
     1992, *ACM TOMS* 18(3), take both for that reason): near the Poisson limit ``p`` rounds to
     one, while ``1 - p = mean / (size + mean)`` keeps its digits.
     """
+    from superglm.distributions import _negative_binomial_log_mass
+    from superglm.evaluation._threshold_kernels import NEGATIVE_BINOMIAL
+
     success = size / (size + mean)
     failure = mean / (size + mean)
     by_success = success <= failure
 
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
-        k = _lattice_count(z, w[at])
-        upper = np.maximum(k, 0.0) + 1.0
+    def below(k: NDArray, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        upper = k + 1.0
         near, sizes = by_success[at], size[at]
-        below = np.empty(len(at))
-        below[near] = special.betainc(sizes[near], upper[near], success[at][near])
+        out = np.empty(len(at))
+        out[near] = special.betainc(sizes[near], upper[near], success[at][near])
         far = ~near
-        below[far] = special.betaincc(upper[far], sizes[far], failure[at][far])
-        return np.where(k >= 0.0, below, 0.0)
+        out[far] = special.betaincc(upper[far], sizes[far], failure[at][far])
+        return out
 
-    return cdf
+    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+        k = _lattice_count(z, w[at])
+        return np.where(k >= 0.0, below(np.maximum(k, 0.0), at), 0.0)
+
+    with np.errstate(over="ignore"):
+        mode = np.where(size > 1.0, np.floor((size - 1.0) * (mean / size)), 0.0)
+    return _count_cdf(
+        point, w, NEGATIVE_BINOMIAL, (failure, size, size), mode,
+        (success > 0.0) & (failure > 0.0),
+        lambda k, at: _negative_binomial_log_mass(k, mean[at], size[at]),
+    )  # fmt: skip
 
 
 def _binomial_law(
@@ -711,12 +843,19 @@ def _binomial_law(
     about 0.2.
     """
     from superglm.distributions import _binomial_log_mass
+    from superglm.evaluation._threshold_kernels import BINOMIAL
 
-    def cdf(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
+    def point(z: float, at: NDArray[np.intp]) -> NDArray[np.float64]:
         n = trials[at]
         k = _lattice_count(z, n)
         inside = _binomial_below(np.clip(k, 0.0, n - 1.0), n, p[at], q[at])
         return np.where(k < 0.0, 0.0, np.where(k >= n, 1.0, inside))
+
+    cdf = _count_cdf(
+        point, trials, BINOMIAL, (p, q, trials),
+        np.minimum(np.floor((trials + 1.0) * p), trials), (p > 0.0) & (q > 0.0),
+        lambda k, at: _binomial_log_mass(k, trials[at], p[at], q[at]),
+    )  # fmt: skip
 
     def log_score() -> NDArray[np.float64]:
         return -_binomial_log_mass(successes, trials, p, q)
