@@ -115,10 +115,56 @@ def _splice(method: str, body=None, **kwargs):
     return sg.Splice(family, declared, threshold=U, terms=terms, method=method, **kwargs)
 
 
+def _with_excluded_rows(X, y, counts, n: int = 1_500):
+    """The book with ``n`` more rows of zero count, all at age 85 in group F and region R8, so
+    that read over every row the median age and the most frequent group and region move. No
+    row of zero count has an amount (it reads "not recorded"), and the column ``shift``, an
+    exceedance offset, is missing on every one of them."""
+    extra = pd.DataFrame(
+        {
+            "age": np.full(n, 85.0),
+            "group": pd.Categorical(["F"] * n, categories=GROUPS),
+            "region": pd.Categorical(["R8"] * n, categories=REGIONS),
+        }
+    )
+    X = pd.concat([X, extra], ignore_index=True)
+    counts = np.concatenate([counts, np.zeros(n)])
+    y = np.concatenate([y, np.zeros(n)]).astype(object)
+    y[counts == 0] = "not recorded"
+    X["shift"] = np.where(counts > 0, np.linspace(-0.2, 0.2, len(X)), np.nan)
+    return X, y, counts
+
+
 def build_case(kind: str) -> SpliceCase:
-    """A new fitted splice of ``kind``: split, layer, gg_body, censored, offset, tail_shape or
-    interaction."""
+    """A new fitted splice of ``kind``: split, layer, gg_body, censored, offset, tail_shape,
+    interaction, excluded_split, excluded_layer, offset_term or auto_columns."""
     X, y, counts = book()
+    if kind in ("excluded_split", "excluded_layer"):
+        X, y, counts = _with_excluded_rows(X, y, counts)
+        method = kind.removeprefix("excluded_")
+        extra = {"exceedance_offset": "shift"} if method == "split" else {}
+        return SpliceCase(_fit(_splice(method, **extra), X, y, counts), X, y, counts)
+    if kind in ("offset_term", "auto_columns"):
+        # A chance above built by hand: a term on its own offset, or the spline shorthand,
+        # under which SuperGLM reads every other column of X as well.
+        body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+        shift = np.linspace(-0.2, 0.2, len(y))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)  # the spline shorthand's notice
+            exceedance = (
+                sg.SuperGLM(family="binomial", terms=[sg.OFFSET, cat("region")])
+                if kind == "offset_term"
+                else sg.SuperGLM(family="binomial", splines=["age"])
+            )
+        splice = sg.Splice.from_models(
+            body=sg.SuperLSS(body, body.mean(cat("group")), body.scale()),
+            tail=sg.SuperLSS(tail, tail.scale(cat("group")), tail.shape()),
+            exceedance=exceedance,
+            exceedance_offset=shift if kind == "offset_term" else None,
+            threshold=U,
+        )
+        offsets = {"exceedance": shift} if kind == "offset_term" else None
+        return SpliceCase(_fit(splice, X, y, counts), X, y, counts, offsets=offsets)
     if kind in ("split", "layer"):
         return SpliceCase(_fit(_splice(kind), X, y, counts), X, y, counts)
     if kind == "gg_body":

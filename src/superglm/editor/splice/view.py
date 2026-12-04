@@ -25,7 +25,8 @@ import numpy as np
 import pandas as pd
 
 from superglm._frame import as_eager_frame
-from superglm.distributional.offsets import offset_columns
+from superglm.distributional.offsets import offset_columns, prediction_offsets
+from superglm.distributional.response import unvalidated_response, validated_response_array
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.view import LSSModelView
@@ -96,12 +97,57 @@ def piece_responses(method: str, threshold: float, y: np.ndarray) -> dict[str, n
     }
 
 
+def counted_rows(splice: Splice, state: Any) -> np.ndarray:
+    """The rows of positive count the splice's fit kept: every piece's rows are among them."""
+    return state.record.piece_rows("exceedance" if splice.method == "split" else "body")
+
+
+def counted_amounts(splice: Splice, train: EvaluationDataset, rows: np.ndarray) -> np.ndarray:
+    """The amounts of ``train`` on ``rows``, the rows of positive count, read as the fit reads
+    them: the amounts of the rows it drops are never read, so they may hold anything."""
+    family = splice._config.body.family
+    raw = unvalidated_response(train.y, family=family, n_rows=train.n_obs)
+    return validated_response_array(raw[rows], family=family, n_rows=len(rows))
+
+
+def exceedance_columns(model: Any) -> tuple[str, ...]:
+    """The columns the fitted chance-above model reads: every term it fitted, the columns
+    SuperGLM detected for itself included, and its interactions' parents. Its own offset
+    column (``OFFSET``) is not among them: SuperGLM builds it from the offset."""
+    from superglm.offset_input import OFFSET
+
+    names = [*model._specs]
+    for spec in model._interaction_specs.values():
+        names.extend(spec.parent_names)
+    return tuple(name for name in dict.fromkeys(names) if name != OFFSET)
+
+
+def _exceedance_offset(
+    splice: Splice, frame: Any, supplied: Mapping[str, Any], rows: np.ndarray
+) -> np.ndarray | None:
+    """The split method's exceedance offset on ``rows``, resolved over every row of ``frame``
+    as the fit resolves it (shape and labels) and read on ``rows`` alone; ``None`` without one.
+    A supplied ``"exceedance"`` replaces the declared offset, as in prediction."""
+    declaration = splice._config.exceedance_offset
+    if declaration.offset is None and "exceedance" not in supplied:
+        return None
+    replacement = {"exceedance": supplied["exceedance"]} if "exceedance" in supplied else None
+    return prediction_offsets((declaration,), frame, replacement, positions=rows)["exceedance"]
+
+
 def piece_splits(splice: Splice, state: Any, train: EvaluationDataset) -> dict[str, Any]:
     """Each piece's training split: the rows the fit recorded for it, the response it was fitted
-    on, their counts and its own offsets (a dict by parameter for the body and the tail)."""
+    on, their counts and its own offsets (a dict by parameter for the body and the tail). Like
+    the fit, it selects the rows of positive count before it reads an amount or an offset. The
+    chance above's rows carry its own offset column when a term reads it, built by SuperGLM's
+    ``offset_frame`` from its offset."""
+    from superglm.offset_input import model_reads_offset, offset_frame
+
     record = state.record
     frame = as_eager_frame(train.X)
-    y = np.asarray(train.y, dtype=np.float64).reshape(-1)
+    counted = counted_rows(splice, state)
+    y = np.full(train.n_obs, np.nan)
+    y[counted] = counted_amounts(splice, train, counted)
     weights = None if train.sample_weight is None else np.asarray(train.sample_weight)
     supplied: Mapping[str, Any] = train.offset or {}
     pieces = [piece for piece in PIECES if piece != "exceedance" or state.exceedance is not None]
@@ -109,9 +155,11 @@ def piece_splits(splice: Splice, state: Any, train: EvaluationDataset) -> dict[s
     for piece in pieces:
         rows = record.piece_rows(piece)
         response = piece_responses(splice.method, splice.threshold, y[rows])[piece]
+        X = frame.take_rows(rows)
         if piece == "exceedance":
-            full = splice._exceedance_offset(frame, supplied)
-            offset: Any = None if full is None else np.asarray(full)[rows]
+            offset: Any = _exceedance_offset(splice, frame, supplied, rows)
+            if model_reads_offset(state.exceedance):
+                X = as_eager_frame(offset_frame(state.exceedance, X, offset)).native
         else:
             prefix = f"{piece}."
             owned = {
@@ -123,7 +171,7 @@ def piece_splits(splice: Splice, state: Any, train: EvaluationDataset) -> dict[s
         splits[piece] = EvaluationDataset(
             name="train",
             label="Train",
-            X=frame.take_rows(rows),
+            X=X,
             y=response,
             sample_weight=None if weights is None else weights[rows],
             offset=offset,
@@ -287,15 +335,14 @@ class SpliceModelView:
         return local.partition(":")[2] if piece in LSS_PIECES else local
 
     def data_columns(self) -> tuple[str, ...]:
-        """Every column a piece reads: its feature, interaction-parent and offset columns."""
-        from superglm.model.fit_ops import _required_fit_columns
-
+        """Every column a fitted piece reads: its feature, interaction-parent and offset
+        columns."""
         names: list[str] = []
         for piece, model in self._reading.models.items():
             if piece in LSS_PIECES:
                 names.extend(model.data_columns())
             else:
-                names.extend(_required_fit_columns(model))
+                names.extend(exceedance_columns(model))
                 names.extend(offset_columns((self.splice._config.exceedance_offset,)))
         return tuple(dict.fromkeys(names))
 

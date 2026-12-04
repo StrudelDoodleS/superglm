@@ -22,6 +22,9 @@ from superglm.editor.splice.view import (
     LSS_PIECES,
     SpliceModelView,
     _current,
+    counted_amounts,
+    counted_rows,
+    exceedance_columns,
     global_key,
     piece_splits,
 )
@@ -50,6 +53,11 @@ NEEDS_ROWS = (
     "Opening a splice needs its training rows: pass train_data=(X, y, counts, offsets), with "
     "offsets a dict keyed as the splice's offsets= takes them, such as 'body.mean', or None."
 )
+OFFSETS_BY_NAME = (
+    "A splice takes its offsets as a dict that maps each of its offset names to one value per "
+    "row, as in {{'body.mean': values}}; this splice's names are {names}. {split}_data gives "
+    "{given}."
+)
 NATIVE_ONLY = "Splice terms open on their native scale; pass centering='native'."
 NO_CV = "Cross-validation is not offered for a splice yet; open it without cv= and cv_data=."
 OTHER_ROW_COUNT = (
@@ -59,6 +67,10 @@ OTHER_ROW_COUNT = (
 OTHER_COUNTS = (
     "The editor needs the counts the splice was fitted with: train_data gives a positive count "
     "to other rows than the splice's fit kept. Pass the counts the splice was fitted with."
+)
+OTHER_AMOUNTS = (
+    "The editor needs the amounts the splice was fitted with: train_data's amounts on the rows "
+    "of positive count are not all real numbers. Pass the amounts the splice was fitted on."
 )
 OTHER_ABOVE = (
     "The editor needs the rows the splice was fitted on: train_data puts other rows above the "
@@ -107,7 +119,9 @@ def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv
         if unnamed:
             raise EditorValueError(UNNAMED.format(column=unnamed[0]))
     if state.exceedance is not None:
-        unnamed = [name for name in state.exceedance._feature_order if not isinstance(name, str)]
+        unnamed = [
+            name for name in exceedance_columns(state.exceedance) if not isinstance(name, str)
+        ]
         if unnamed:
             raise EditorValueError(UNNAMED.format(column=unnamed[0]))
     if train_data is None:
@@ -119,10 +133,27 @@ def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv
     return state
 
 
+def _refuse_offset_form(splits: Mapping[str, Any], accepted: Sequence[str]) -> None:
+    """Refuse offsets that are not a dict keyed by the splice's own offset names."""
+    names = f"{', '.join(accepted[:-1])} and {accepted[-1]}" if len(accepted) > 1 else accepted[0]
+    for split, data in splits.items():
+        offsets = data[3] if isinstance(data, tuple | list) and len(data) == 4 else None
+        if offsets is None:
+            continue
+        if not isinstance(offsets, Mapping):
+            given = "an array" if np.ndim(offsets) else f"a {type(offsets).__name__}"
+            raise EditorValueError(OFFSETS_BY_NAME.format(names=names, split=split, given=given))
+        unknown = next((key for key in offsets if key not in accepted), None)
+        if unknown is not None:
+            given = f"the name {unknown!r}, which is not one of them"
+            raise EditorValueError(OFFSETS_BY_NAME.format(names=names, split=split, given=given))
+
+
 def _refuse_other_rows(splice: Any, state: Any, train: EvaluationDataset) -> None:
     """Refuse training rows that are not the ones the splice was fitted on: their number, the
     rows of positive count, the rows above the threshold, then each piece's rows as that piece
-    kept them (amounts, counts, offsets and the columns it reads)."""
+    kept them (amounts, counts, offsets and the columns it reads). As the fit does, it selects
+    the rows of positive count first and reads amounts and offsets on those rows alone."""
     record = state.record
     if train.n_obs != record.n_rows:
         raise EditorValueError(OTHER_ROW_COUNT.format(given=train.n_obs, fitted=record.n_rows))
@@ -131,14 +162,19 @@ def _refuse_other_rows(splice: Any, state: Any, train: EvaluationDataset) -> Non
         if train.sample_weight is None
         else np.asarray(train.sample_weight, dtype=np.float64)
     )
-    kept = record.piece_rows("exceedance" if splice.method == "split" else "body")
+    kept = counted_rows(splice, state)
     if not np.array_equal(np.flatnonzero(counts > 0), kept):
         raise EditorValueError(OTHER_COUNTS)
-    y = np.asarray(train.y, dtype=np.float64).reshape(-1)
-    above = np.flatnonzero((counts > 0) & (y > splice.threshold))
-    if not np.array_equal(above, record.piece_rows("tail")):
+    try:
+        y = counted_amounts(splice, train, kept)
+    except ValueError as error:
+        raise EditorValueError(OTHER_AMOUNTS) from error
+    if not np.array_equal(kept[y > splice.threshold], record.piece_rows("tail")):
         raise EditorValueError(OTHER_ABOVE.format(threshold=splice.threshold))
-    splits = piece_splits(splice, state, train)
+    try:
+        splits = piece_splits(splice, state, train)
+    except ValueError as error:
+        raise EditorValueError(f"train_data offsets: {error}") from error
     for piece in LSS_PIECES:
         if not rows_describe_fit(getattr(state, piece), splits[piece]):
             raise EditorValueError(OTHER_PIECE_ROWS.format(piece=piece))
@@ -150,9 +186,8 @@ def _refuse_other_rows(splice: Any, state: Any, train: EvaluationDataset) -> Non
 
 def _exceedance_rows_match(model: Any, split: EvaluationDataset) -> bool:
     """Whether ``split`` holds the rows the exceedance model kept from its fit, where it kept
-    them: the response, counts, offset and the columns it reads."""
-    from superglm.model.fit_ops import _required_fit_columns
-
+    them: the response, counts, offset and the columns the fitted model reads. An absent offset
+    is zero, on either side."""
     y_ref, X_ref = getattr(model, "_fit_y_ref", None), getattr(model, "_fit_X_ref", None)
     if y_ref is None or X_ref is None:
         return True
@@ -161,8 +196,11 @@ def _exceedance_rows_match(model: Any, split: EvaluationDataset) -> bool:
         pairs.append(
             (np.ones(split.n_obs) if split.sample_weight is None else split.sample_weight, weights)
         )
-    if (offset := getattr(model, "_fit_offset", None)) is not None:
-        pairs.append((np.zeros(split.n_obs) if split.offset is None else split.offset, offset))
+    offset = getattr(model, "_fit_offset", None)
+    zeros = np.zeros(split.n_obs)
+    pairs.append(
+        (zeros if split.offset is None else split.offset, zeros if offset is None else offset)
+    )
     same = all(
         np.shape(given) == np.shape(fitted)
         and np.array_equal(np.asarray(given, dtype=np.float64), np.asarray(fitted, np.float64))
@@ -176,7 +214,7 @@ def _exceedance_rows_match(model: Any, split: EvaluationDataset) -> bool:
             np.asarray(given.column_array(name), dtype=object),
             np.asarray(fitted.column_array(name), dtype=object),
         )
-        for name in _required_fit_columns(model)
+        for name in exceedance_columns(model)
     )
 
 
@@ -243,6 +281,9 @@ def open_splice_pieces(
 
     state = _refuse_unopenable(splice, train_data, centering, cv, cv_data)
     accepted, _ = splice._offset_keys(state)
+    _refuse_offset_form(
+        {"train": train_data, "validation": validation_data, "test": test_data}, accepted
+    )
     splits = coerce_evaluation_data(
         train_data=train_data,
         validation_data=validation_data,

@@ -11,6 +11,7 @@ import re
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import special, stats
 
@@ -458,11 +459,145 @@ def test_the_fit_in_force_is_the_splices_core_until_it_is_refitted():
 
 
 def test_the_reference_row_holds_every_column_at_its_centre():
-    case = split_case()
+    """Read over the rows of positive count alone: the case's rows of zero count would move
+    the median age, the most frequent group and region, and the offset column's median."""
+    case = build_case("excluded_split")
     view, _, _ = _open(case)
     row = view.reference_row()
     kept = case.counts > 0
-    assert list(row.columns) == ["age", "group", "region"]
-    assert row.loc[0, "age"] == np.median(case.X["age"].to_numpy()[kept])
+    X = case.X
+    assert list(row.columns) == ["age", "group", "region", "shift"]
+    for column in ("age", "shift"):
+        assert row.loc[0, column] == np.median(X[column].to_numpy()[kept])
+        assert not np.median(X[column].to_numpy()) == row.loc[0, column]
     for column in ("group", "region"):
-        assert row.loc[0, column] == case.X[column][kept].value_counts().idxmax()
+        assert row.loc[0, column] == X[column][kept].value_counts().idxmax()
+        assert X[column].value_counts().idxmax() != row.loc[0, column]
+
+
+# --------------------------------------------------------------------------- rows as the fit read them
+
+
+def test_an_offset_the_fit_did_not_have_is_refused():
+    """An absent offset is zero on both sides: an offset of zeros where the fit had none
+    opens, and any other is not the fit's, for the chance above as for the body."""
+    case = split_case()
+    X, y, counts = case.X, case.y, case.counts
+    zeros, ones = np.zeros(len(y)), np.ones(len(y))
+    view, _, _ = _open(case, train_data=(X, y, counts, {"exceedance": zeros}))
+    np.testing.assert_array_equal(view.piece_train("exceedance").offset, zeros[counts > 0])
+    _refused(
+        case,
+        splice_open.OTHER_PIECE_ROWS.format(piece="chance above the threshold"),
+        train_data=(X, y, counts, {"exceedance": ones}),
+    )
+    _refused(
+        case,
+        splice_open.OTHER_PIECE_ROWS.format(piece="body"),
+        train_data=(X, y, counts, {"body.mean": ones}),
+    )
+
+
+@pytest.mark.parametrize("kind", ["excluded_split", "excluded_layer"])
+def test_rows_of_zero_count_are_never_read(kind):
+    """The fit drops the rows of zero count before it reads an amount or an offset, so opening
+    does too: their amounts read "not recorded" and the chance above's offset column is
+    missing there. Each piece's rows, response and offset are still the fit's."""
+    case = build_case(kind)
+    view, _, _ = _open(case)
+    kept = case.counts > 0
+    y = np.where(kept, case.y, 0.0).astype(np.float64)
+    responses = {
+        "body": y if case.splice.method == "split" else np.minimum(y, U),
+        "tail": y - U,
+        "exceedance": (y > U).astype(float),
+    }
+    above = kept & (y > U)
+    masks = {
+        "body": kept & ~above if case.splice.method == "split" else kept,
+        "tail": above,
+        "exceedance": kept,
+    }
+    for piece in view.pieces:
+        rows = np.flatnonzero(masks[piece])
+        split = view.piece_train(piece)
+        np.testing.assert_array_equal(split.y, responses[piece][rows])
+        np.testing.assert_array_equal(split.sample_weight, case.counts[rows])
+    if case.splice.method == "split":
+        shift = case.X["shift"].to_numpy()[kept]
+        np.testing.assert_array_equal(view.piece_train("exceedance").offset, shift)
+        # The chance above's offset is its column; a second one is refused in the library's words.
+        _refused(
+            case,
+            "train_data offsets: offset for 'exceedance' duplicates its declared column sources",
+            train_data=(case.X, case.y, case.counts, {"exceedance": np.zeros(len(y))}),
+        )
+    unread = case.y.copy()
+    unread[np.flatnonzero(kept)[0]] = "not recorded"
+    _refused(case, splice_open.OTHER_AMOUNTS, train_data=(case.X, unread, case.counts))
+
+
+def test_a_term_on_the_chance_aboves_own_offset_opens_and_edits():
+    """SuperGLM builds the column of a term on its own offset (``OFFSET``) from the offset, so
+    the chance above's rows carry it: its term weighs the rows by their offset, an edit is
+    written through both routes, and another offset is not the fit's."""
+    import superglm as sg
+    from superglm.editor.terms import term_weights_from_data
+
+    case = build_case("offset_term")
+    shift, counts = case.offsets["exceedance"], case.counts
+    view, _, pieces = _open(case)
+    session = pieces["exceedance"]
+    assert list(session.terms) == [sg.OFFSET, "region"]
+    kept = counts > 0
+    term = session.terms[sg.OFFSET]
+    frame = pd.DataFrame({sg.OFFSET: shift[kept]})
+    expected = term_weights_from_data(frame, counts[kept], sg.OFFSET, term)
+    np.testing.assert_array_equal(term.weights, expected)
+    assert not np.array_equal(term.weights, np.ones(term.size))
+    session.select_levels("region", ["R2"]).shift("region", 0.2)
+    edit = {"exceedance:region": session.terms["region"]}
+    region = case.X["region"].astype(str).to_numpy() == "R2"
+    opened = case.splice.predict_survival(case.X, U, offsets=case.offsets)
+    for statistics in (True, False):
+        edited = splice_with_edits(view, edit, statistics=statistics)
+        q = edited.predict_survival(case.X, U, offsets=case.offsets)
+        moved = special.logit(q) - special.logit(opened)
+        np.testing.assert_allclose(moved[region], 0.2, rtol=1e-9)
+        np.testing.assert_allclose(moved[~region], 0.0, atol=1e-9)
+    _refused(
+        case,
+        splice_open.OTHER_PIECE_ROWS.format(piece="chance above the threshold"),
+        train_data=(case.X, case.y, counts, {"exceedance": 2 * shift}),
+    )
+
+
+def test_the_columns_the_fitted_chance_above_reads_are_checked_and_held():
+    """Under the spline shorthand SuperGLM reads every column of X: a changed column it found
+    for itself is not the fit's, and the reference row holds it so the splice can predict."""
+    case = build_case("auto_columns")
+    assert "region" in case.splice.exceedance_._feature_order
+    view, _, _ = _open(case)
+    row = view.reference_row()
+    assert set(row.columns) == {"age", "group", "region"}
+    assert np.all(np.isfinite(case.splice.predict(row)))
+    changed = case.X.copy()
+    changed.loc[case.counts > 0, "region"] = "R1"
+    _refused(
+        case,
+        splice_open.OTHER_PIECE_ROWS.format(piece="chance above the threshold"),
+        train_data=(changed, case.y, case.counts),
+    )
+
+
+def test_offsets_not_keyed_as_the_splice_takes_them_are_refused_in_its_words():
+    case = split_case()
+    names = "body.mean, body.scale, tail.scale, tail.shape and exceedance"
+    X, y, counts = case.X, case.y, case.counts
+    for offsets, given in (
+        (np.zeros(len(y)), "an array"),
+        ({"mean": np.zeros(len(y))}, "the name 'mean', which is not one of them"),
+    ):
+        sentence = splice_open.OFFSETS_BY_NAME.format(names=names, split="train", given=given)
+        assert "SuperLSS" not in sentence
+        _refused(case, sentence, train_data=(X, y, counts, offsets))
