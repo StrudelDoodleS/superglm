@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import pickle
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -208,8 +209,9 @@ def _feed_state(digest: Any, value: Any, enclosing: frozenset[int] = frozenset()
 
     Scalars by type and ``repr``; arrays by dtype, shape and bytes; sequences and
     mappings in order; sets by their members' sorted digests (string hashing, which
-    orders a set, varies between processes); any other object by its class and
-    attributes, with a marker for a reference back to an object that encloses it.
+    orders a set, varies between processes); a value object (``_value_bytes``) by its
+    class and its value; any other object by its class and attributes, with a marker
+    for a reference back to an object that encloses it.
     """
     if value is None or isinstance(value, bool | int | float | complex | str | bytes | np.generic):
         digest.update(f"{type(value).__qualname__}:{value!r};".encode())
@@ -234,12 +236,37 @@ def _feed_state(digest: Any, value: Any, enclosing: frozenset[int] = frozenset()
         digest.update(f"<{cls.__module__}.{cls.__qualname__}".encode())
         if id(value) in enclosing:
             digest.update(b"^")
+        elif (state := _value_bytes(value)) is not None:
+            digest.update(state)
         elif not isinstance(value, type):
             inner_enclosing = enclosing | {id(value)}
             for key, attribute in sorted(getattr(value, "__dict__", {}).items()):
                 digest.update(f"{key}=".encode())
                 _feed_state(digest, attribute, inner_enclosing)
         digest.update(b">")
+
+
+def _value_bytes(value: Any) -> bytes | None:
+    """The pickled value of a value object, or ``None`` for any other object.
+
+    A value object holds no instance attributes and compares by value: a
+    ``datetime.date``, ``pandas.Timestamp``, ``pandas.Period``, ``decimal.Decimal``
+    or calendar offset level. Its attributes say nothing, so its class alone would
+    let two reference levels read as one. Its pickle unpickles to an equal value, so
+    two unequal levels never share these bytes, and protocol 4 keeps them the same in
+    every process and supported Python. A value that cannot be pickled is read by
+    identity, which binds it only to itself.
+    """
+    if (
+        isinstance(value, type)
+        or getattr(value, "__dict__", None)
+        or type(value).__eq__ is object.__eq__
+    ):
+        return None
+    try:
+        return pickle.dumps(value, protocol=4)
+    except (pickle.PicklingError, TypeError, AttributeError):
+        return f"@{id(value)}".encode()
 
 
 def _terms_digest(model: Any) -> bytes:
