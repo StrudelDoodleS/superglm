@@ -2441,6 +2441,10 @@ function renderSummaryEvidence(evidence, previous = null) {
   } else if (retainedPayloadIsFromOtherLevelDisplay) {
     summaryFrame.innerHTML = "";
     summaryStatus.textContent = "Updating summary...";
+  } else if (spliceSummaryPayload !== null) {
+    // The splice summary held on screen while its answer is out of date: its
+    // share arrow is redrawn for the model now in force, never left saying "now".
+    renderSpliceSummary(spliceSummaryPayload);
   } else if (
     summaryFrame.innerHTML.trim().length === 0 &&
     (effectiveEvidence.status === "error" || effectiveEvidence.status === "stale")
@@ -2459,6 +2463,7 @@ function renderSummaryEvidence(evidence, previous = null) {
 }
 
 let spliceSummaryShown = "";
+let spliceSummaryPayload = null;
 
 // A splice's Summary tab: its own view, with no coefficient table, header
 // chips or tiles. Its search, filter and level display, which act on the
@@ -2469,6 +2474,7 @@ function renderSpliceSummary(payload) {
   summarySearchCount.textContent = "";
   summaryModelChips.innerHTML = "";
   summaryTiles.innerHTML = "";
+  spliceSummaryPayload = payload;
   const markup = spliceSummaryMarkup(payload, selectThresholdShare(store.getState()));
   if (markup === spliceSummaryShown && summaryFrame.firstElementChild !== null) return;
   summaryFrame.innerHTML = markup;
