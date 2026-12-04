@@ -155,8 +155,8 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
     results = {m: sg.splice_mean_excess(model, X, y) for m, model in models.items()}
     fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.6), dpi=150, sharey=True)
     for ax, (method, result) in zip(axes, results.items(), strict=True):
-        data, band = result.figure.table, result.table
-        t = data["threshold"].to_numpy()
+        band = result.table
+        t, me = band["threshold"].to_numpy(), band["mean_excess"].to_numpy()
         if result.figure.shaded_from is not None:
             ax.axvspan(result.figure.shaded_from, t.max() * 1.03, color=GREY_FILL, lw=0)
         ax.fill_between(t, band["band_lower"], band["band_upper"], color=BLUE_FILL, lw=0)
@@ -164,8 +164,8 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
         line = result.figure.line
         ax.plot(line.x, line.y, color=MUTED, lw=1.2, ls=(0, (5, 3)), label="straight tail above u")
         out = band["outside"].to_numpy()
-        ax.scatter(t[~out], data["mean_excess"][~out], s=12, color=INK, zorder=3, label="the data")
-        ax.scatter(t[out], data["mean_excess"][out], s=16, color=ORANGE, zorder=4)
+        ax.scatter(t[~out], me[~out], s=12, color=INK, zorder=3, label="the data")
+        ax.scatter(t[out], me[out], s=16, color=ORANGE, zorder=4)
         ax.axvline(U, color=MUTED, lw=0.9, ls=(0, (2, 3)))
         ax.set_title(
             f"{method.capitalize()}: {result.outside} of {len(t)} thresholds outside",
@@ -182,10 +182,10 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
     path = out_dir / "tail-checks-mean-excess.png"
     width, height = base.save_exact(fig, path)
 
+    # Each fit reads its own thresholds, drawn from its own law.
     split, layer = results["split"], results["layer"]
-    data = split.figure.table
-    t = data["threshold"].to_numpy()
-    me = data["mean_excess"].to_numpy()
+    t, me = split.table["threshold"].to_numpy(), split.table["mean_excess"].to_numpy()
+    t_layer, me_layer = layer.table["threshold"].to_numpy(), layer.table["mean_excess"].to_numpy()
     out = layer.table["outside"].to_numpy()
     line = split.figure.line
     slope = line.shape / (1.0 - line.shape)
@@ -209,7 +209,7 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
             2,
             "problem",
             axes[1],
-            (t[out].min(), t[out].max(), me[out].min(), me[out].max()),
+            (t_layer[out].min(), t_layer[out].max(), me_layer[out].min(), me_layer[out].max()),
             height,
             "right",
             pad_x=10,
@@ -228,7 +228,7 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
         _ring(
             4,
             "ignore",
-            axes[1],
+            axes[0],
             (t[sparse].min(), t.max(), me[sparse].min(), me[sparse].max()),
             height,
             "below",
@@ -237,7 +237,7 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
         ),
     ]
     print("\n=== 1. Mean excess (training rows) ===")
-    print(f"training_rows={len(y):,} above_u={int((y > U).sum())} thresholds={len(t)}")
+    print(f"training_rows={len(y):,} above_u={int((y > U).sum())}")
     for method, result in results.items():
         band = result.table
         out = band["outside"].to_numpy()
@@ -245,6 +245,11 @@ def build_mean_excess(models: dict[str, sg.Splice], X, y, out_dir: Path) -> None
             f"{band['threshold'][out].min():,.0f} to {band['threshold'][out].max():,.0f}"
             if out.any()
             else "none"
+        )
+        print(
+            f"{method}: thresholds={len(band)} from {band['threshold'].min():,.0f} to "
+            f"{band['threshold'].max():,.0f} shaded_from="
+            f"{'none' if result.figure.shaded_from is None else f'{result.figure.shaded_from:,.0f}'}"
         )
         print(
             f"{method}: outside={result.outside} of {len(band)} band_points={result.band_points} "

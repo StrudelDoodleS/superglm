@@ -2,17 +2,19 @@
 rows=30,000 training=24,000 held_out=6,000 threshold=10,000 true_shape=0.30 training_share_above=4.04%
 
 === 1. Mean excess (training rows) ===
-training_rows=24,000 above_u=970 thresholds=60
-split: outside=0 of 60 band_points=60 redraws=99 band_scale=1.522 outside_span=none
-split: splice_mean_excess_at_u=12,498
-layer: outside=28 of 60 band_points=60 redraws=99 band_scale=1.745 outside_span=0 to 8,304
-layer: splice_mean_excess_at_u=13,016
-data_mean_excess_first_above_u=12,786 at 10,630; tail_line shape=0.289 slope=0.41 shaded_from=55,532
+training_rows=24,000 above_u=970
+split: thresholds=60 from 1 to 58,304 shaded_from=56,085
+split: outside=0 of 60 band_points=60 redraws=99 band_scale=1.431 outside_span=none
+split: splice_mean_excess_at_u=12,634
+layer: thresholds=60 from 0 to 47,956 shaded_from=none
+layer: outside=32 of 60 band_points=60 redraws=99 band_scale=1.454 outside_span=0 to 8,344
+layer: splice_mean_excess_at_u=14,294
+data_mean_excess_first_above_u=12,673 at 10,490; tail_line shape=0.289 slope=0.41 shaded_from=56,085
 figure tail-checks-mean-excess.png: size=1440x690
-  ring 1 (fine): cx=316 cy=479 rx=103 ry=34 r=0 bx=316 by=535
-  ring 2 (problem): cx=836 cy=544 rx=49 ry=48 r=0 bx=909 by=544
-  ring 3 (note): cx=539 cy=408 rx=76 ry=36 r=0 bx=539 by=350
-  ring 4 (ignore): cx=1364 cy=422 rx=52 ry=28 r=0 bx=1364 by=472
+  ring 1 (fine): cx=338 cy=438 rx=114 ry=45 r=0 bx=338 by=505
+  ring 2 (problem): cx=850 cy=528 rx=63 ry=63 r=0 bx=937 by=528
+  ring 3 (note): cx=600 cy=332 rx=102 ry=54 r=0 bx=600 by=256
+  ring 4 (ignore): cx=729 cy=364 rx=28 ry=28 r=0 bx=729 by=414
 
 === 2. Tail Q-Q (held-out rows, split fit) ===
 held_out_rows=6,000 above_u=238 outside=0 level_source=simulated n_draws=99 local_level=0.00121

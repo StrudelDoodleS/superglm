@@ -664,10 +664,10 @@ def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
 _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
     "read-tail-checks.md": (
         "24,000",
-        "8,304",
+        "8,344",
         "0.289",
         "0.41",
-        "55,532",
+        "56,085",
         "238",
         "6,000",
         "0.00121",
