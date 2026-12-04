@@ -567,6 +567,35 @@ BOUND_FORMS = {
 }
 
 
+def test_a_zero_weight_bounded_row_leaves_the_rows_complete(body):
+    """A censored or truncated row of weight zero is not scored, so it does not make the rows
+    bounded: both compare routes take the CRPS, equal to the mean difference of ``scores``
+    over the scored rows, as ``scores`` reads them. Mutation check: choosing the
+    route from every row refuses the CRPS as "complete rows only"."""
+    fits, X, y = body
+    a, b = fits["lognormal"], fits["gamma"]
+    weight = np.ones(len(y))
+    weight[[3, 7]] = 0.0
+    censored = np.zeros(len(y), dtype=bool)
+    censored[3] = True
+    lower = np.full(len(y), -np.inf)
+    lower[7] = 0.5 * float(np.median(y))
+    for bounds in ({"censored": censored}, {"truncation": (lower, None)}):
+        d = (
+            a.scores(X, y, which=("crps",), sample_weight=weight, **bounds).crps.to_numpy()
+            - b.scores(X, y, which=("crps",), sample_weight=weight, **bounds).crps.to_numpy()
+        )[weight > 0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = sg.compare(a, b, X, y, which="crps", sample_weight=weight, **bounds)
+            method = a.compare(b, X, y, which="crps", sample_weight=weight, **bounds)
+        assert result.score == "crps" and method.to_json() == result.to_json()
+        magnitude = float(np.mean(np.abs(d)))
+        assert result.overall["mean_diff"] == pytest.approx(
+            float(np.mean(d)), rel=0, abs=64 * ROUNDOFF * magnitude
+        )
+
+
 @pytest.mark.parametrize("form", list(BOUND_FORMS))
 def test_bound_dispatch_reads_bounds_as_scores_reads_them(body, form):
     """Each form of bounds is complete, bounded or refused on every route as

@@ -79,16 +79,25 @@ def fitted_model(model: Any, label: str) -> DenseDistributionalModel:
     )
 
 
-def rows_bounded(truncation: BoundPair, censored: CensoredRows, n_rows: int) -> bool:
-    """Whether the bounds given for ``n_rows`` rows may leave a row truncated or censored.
+def rows_bounded(
+    truncation: BoundPair,
+    censored: CensoredRows,
+    n_rows: int,
+    scored: NDArray[np.bool_] | None = None,
+) -> bool:
+    """Whether the bounds given for ``n_rows`` rows may leave a scored row truncated or censored.
 
     They are read by the parser ``SuperLSS.fit`` and ``SuperLSS.scores`` use, which refuses
     a malformed pair in its own words. Rows whose every truncation side is open and every
     flag uncensored are complete: ``truncation=(None, None)``, ``(-inf, inf)`` and
-    ``censored=False`` each say so. Any other bounds are read row by row where the rows are
-    scored.
+    ``censored=False`` each say so. ``scored`` marks the rows a score reads (those of
+    positive weight); a row it leaves out, as the scorer leaves it out, does not make the
+    rows bounded. Any other bounds are read row by row where the rows are scored.
     """
-    return not bounds_left_open(unvalidated_bound_arrays(truncation, censored, n_rows))
+    arrays = unvalidated_bound_arrays(truncation, censored, n_rows)
+    if arrays is not None and scored is not None:
+        arrays = (arrays[0][scored], arrays[1][scored], arrays[2][scored])
+    return not bounds_left_open(arrays)
 
 
 def require_bounds(
