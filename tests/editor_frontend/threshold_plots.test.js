@@ -166,6 +166,34 @@ test("a scene stays a handful of paths at 2,048 bars, and the hover reads the ba
   }
 });
 
+test("a count read at 200 thresholds draws every one of them, 0 among them, as lines on a log axis of 1 + count", () => {
+  // The library's wide count grid: 200 thresholds from 0 to 2,500, not whole numbers, so lines, not bars.
+  const wide = (body) => {
+    body.scores.z = Array.from({ length: 200 }, (_, i) => (2500 * i) / 199);
+    body.scores.lattice = false;
+    body.kind = "count";
+    return body;
+  };
+  const body = wide(calibrationBody("counts", { top: 199, largest: 199 }));
+  body.scores.mcb_a[0] = 2 * body.scores.luck_a[0];
+  const above = body.scores.mcb_a.filter((m, i) => m > body.scores.luck_a[i]).length;
+  const scene = thresholdCalibrationScene(body, null, BOX, { ...DRAW, highlight: true });
+  assert.equal(scene.marks.length, 200);
+  assert.match(scene.marks[0].text, /^At most 0 events · MCB \S+ · luck \S+ · above the luck line$/);
+  assert.equal(dotCentres(layer(scene, "outside")).length, above);
+  assert.equal(barCount(layer(scene, "edited")), 0);
+  const texts = scene.labels.map((label) => label.text);
+  assert.ok(texts.includes("Count (log scale of 1 + count)") && texts.includes("Miscalibration × (1 + count)"), texts.join(" | "));
+  // The axis starts at 0: its first tick is 0, at the plot's left edge, where the threshold at 0 is drawn.
+  const zero = scene.labels.find((label) => label.text === "0" && label.anchor === "middle");
+  assert.ok(zero && Math.abs(zero.x - scene.marks[0].x) < 1e-9 && Math.abs(zero.x - plotRect(BOX).left) < 1e-9);
+  const pair = wide(thresholdCompareBody("counts", { top: 199, largest: 199 }));
+  const gain = thresholdGainScene(pair, null, BOX, DRAW);
+  assert.match(gain.marks[0].text, /^At most 0 events · fit minus edit /);
+  assert.equal(gain.marks.length, 3 * 200);
+  assert.equal(barCount(layer(gain, "edited")), 0);
+});
+
 test("the readouts say the threshold, the MCB, the luck and the side; every label is in neutral words", () => {
   const body = calibrationBody("wrong");
   const scene = thresholdCalibrationScene(body, null, BOX, DRAW);

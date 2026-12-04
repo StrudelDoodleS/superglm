@@ -172,6 +172,9 @@ test("the threshold guides: the luck line or band first, six shapes each, the nu
   assert.deepEqual(calibration.numbers.rows.map(([name]) => name), ["MCB", "Luck", "p", "DSC", "UNC", "CRPS on the thresholds", "CRPS from the row scores"]);
   assert.ok(calibration.also.some((line) => line.startsWith("Calibrated is not the same as good") && /By threshold mode/.test(line)));
   assert.ok(calibration.also.some((line) => /far tail/.test(line) && /Exceedance reliability/.test(line)));
+  // Counts are bars only where they are read at each count; the guides say so, as the views draw them.
+  assert.ok(calibration.band.some((line) => /counts read at 200 thresholds a line on a log scale of 1 \+ count, from 0/.test(line)));
+  assert.ok(GUIDES.check_compare_threshold.also.some((line) => /^For counts read at each count, .* both panels are bars; counts read at 200 thresholds are lines/.test(line)));
   // MCB is never negative, so it says where a chance is off and not which way: every shape's advice but the calm one's
   // ends by sending the reader to Exceedance reliability.
   for (const s of calibration.shapes.slice(1)) assert.match(s.tryText, /Exceedance reliability at that value shows which way\.$/, s.name);
