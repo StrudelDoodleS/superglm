@@ -24,6 +24,7 @@ from superglm.editor.io import (
 )
 from superglm.editor.lss.availability import require_available
 from superglm.editor.lss.view import LSSModelView
+from superglm.editor.splice.view import is_splice
 from superglm.model import SuperGLM
 
 if TYPE_CHECKING:
@@ -75,6 +76,16 @@ def _validate_artifact_contract(model, loaded_model) -> None:
         from superglm.editor.lss.persistence import validate_lss_artifact
 
         validate_lss_artifact(model, loaded_model)
+        return
+    if is_splice(model):
+        # A splice answers only while its pieces come from its one fit, which its own reading
+        # checks; its answers are compared row by row below.
+        if type(loaded_model) is not type(model):
+            raise ValueError("artifact validation failed: loaded object has the wrong model type")
+        try:
+            loaded_model._current()
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError("artifact validation failed: loaded splice does not answer") from exc
         return
     try:
         if not isinstance(loaded_model, SuperGLM) or type(loaded_model) is not type(model):
@@ -132,15 +143,14 @@ def serialize_validated_model(
 
     _validate_artifact_contract(model, loaded_model)
 
-    n_rows = 0 if dataset is None else dataset.n_obs
-    if n_rows == 0:
+    if dataset is None or dataset.n_obs == 0:
         return data, ModelArtifactValidation(
             artifact_round_trip=True,
             prediction_rows=0,
             scope="artifact",
         )
 
-    indices = _spread_row_indices(n_rows, max_rows)
+    indices = _spread_row_indices(dataset.n_obs, max_rows)
     try:
         # The rows with no quote are read from the raw predictor, apart from the NaNs checked
         # here: they must be NaN after the round trip as before it, and every other row a
@@ -151,6 +161,17 @@ def serialize_validated_model(
             original_predictions = lss_prediction_rows(model, dataset, max_rows)
             loaded_predictions = lss_prediction_rows(loaded_model, dataset, max_rows)
             no_quote = lss_no_value_rows(model, dataset, max_rows)
+        elif is_splice(model):
+            X_rows = _slice_rows(dataset.X, indices)
+            offsets = (
+                None
+                if dataset.offset is None
+                else {key: np.asarray(values)[indices] for key, values in dataset.offset.items()}
+            )
+            original_predictions = np.asarray(model.predict(X_rows, offsets=offsets))
+            loaded_predictions = np.asarray(loaded_model.predict(X_rows, offsets=offsets))
+            # The rows a splice cannot answer read NaN, before the round trip as after it.
+            no_quote = np.isnan(original_predictions)
         else:
             from superglm.model.base import _no_mean_rows, predict_eta_raw_exact, predict_priced
 

@@ -238,9 +238,6 @@ def open_splice_pieces(
     the piece's own keys, over the rows that piece was fitted on; a piece with none of them
     holds no term. ``terms`` names splice keys or bare columns; ``None`` opens every term of
     the opened parameters (``_OPENED_PARAMETERS``)."""
-    # Imported here: the session module dispatches a splice to this one.
-    from superglm.editor.session import EditorSession
-
     state = _refuse_unopenable(splice, train_data, centering, cv, cv_data)
     accepted, _ = splice._offset_keys(state)
     splits = coerce_evaluation_data(
@@ -259,13 +256,25 @@ def open_splice_pieces(
             raise EditorValueError(f"{split.name}_data offsets: {error}") from error
     _refuse_other_rows(splice, state, train)
     view = SpliceModelView(splice, amount_unit=amount_unit, splits=splits)
-    keys = _term_keys(view, terms)
+    pieces = piece_sessions(view, _term_keys(view, terms), n_points=n_points, with_se=with_se)
+    return view, splits, pieces
+
+
+def piece_sessions(
+    view: SpliceModelView, keys: Mapping[str, Sequence[str]], *, n_points: int, with_se: bool
+) -> dict[str, Any]:
+    """One ``EditorSession`` per piece of the fit ``view`` reads now, in the editor's piece
+    order, holding the terms of ``keys`` (each piece's own keys) over the rows that piece was
+    fitted on."""
+    # Imported here: the session module dispatches a splice to this one.
+    from superglm.editor.session import EditorSession
+
     pieces: dict[str, Any] = {}
     for piece in view.pieces:
         model, piece_train = view.piece_model(piece), view.piece_train(piece)
         editable = EditorSession._editable_terms_from_model(
             model,
-            keys[piece],
+            list(keys.get(piece, ())),
             n_points=n_points,
             centering="native",
             with_se=with_se,
@@ -280,7 +289,7 @@ def open_splice_pieces(
             evaluation_data={"train": piece_train},
             with_se=with_se,
         )
-    return view, splits, pieces
+    return pieces
 
 
-__all__ = ["open_splice_pieces", "opened_keys"]
+__all__ = ["open_splice_pieces", "opened_keys", "piece_sessions"]

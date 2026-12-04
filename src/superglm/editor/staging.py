@@ -460,7 +460,8 @@ def set_step_note(session: EditorSession, step_id: str, note: str | None) -> Non
     Notes survive undo and redo, and travel with an exported model
     (:func:`editor_history_records`).
     """
-    done, undone = timeline_items(session)
+    # The session's own timeline: a splice session lists every piece's under one history.
+    done, undone = session.timeline_items()
     if step_id not in {item.step_id for item, _ in (*done, *undone)}:
         raise EditorKeyError(_UNKNOWN_ENTRY)
     text = "" if note is None else str(note).strip()
