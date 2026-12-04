@@ -12,6 +12,7 @@ import dataclasses
 import json
 import threading
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -246,6 +247,53 @@ def test_count_calibration_names_a_largest_count_its_unc_cannot_place():
     assert set(body["scores"]["unc"]) == {0.0}
     assert body["largest_count"] == 30
     assert body["scores"]["z"][-1] >= 30
+
+
+#: The node tests' TweedieLSS bodies, which ``_tweedie_bodies`` writes.
+TWEEDIE_FIXTURE = Path(__file__).parent / "editor_frontend" / "fixtures" / "threshold_tweedie.json"
+
+
+def _tweedie_bodies() -> dict[str, dict]:
+    """A TweedieLSS with its Mean by group, fitted on 300 rows with about 30% zeros, against the
+    flat fit, read on 200 held-out rows where half the positive outcomes are 0: both
+    threshold bodies. The fixture holds ``json.dumps`` of this."""
+    rng = np.random.default_rng(23)
+    X = pd.DataFrame({"g": rng.choice(GROUPS, 500)})
+    y = rng.gamma(2.0, np.where(X["g"] == "b", 1.5, 1.0) / 2.0) * (rng.uniform(size=500) < 0.7)
+    held_y = np.where(rng.uniform(size=200) < 0.5, 0.0, y[300:])
+    family = TweedieLSS()
+    full, flat = (
+        SuperLSS(family, family.mu(*terms), family.phi(), family.p()).fit(X.iloc[:300], y[:300])
+        for terms in ((sg.cat("g"),), ())
+    )
+    held = _validation(X.iloc[300:].reset_index(drop=True), held_y)
+    return {
+        "calibration": calibration_body(full, None, held),
+        "compare": compare_threshold_body(full, flat, held, None),
+    }
+
+
+def test_a_tweedie_law_reads_its_zero_threshold():
+    """TweedieLSS outcomes start at 0, where its law has an atom: its default thresholds start
+    at 0, never below, and the threshold at 0 carries the zeros' Brier score and UNC. Here the
+    held-out rows hold more zeros than the fit expects, so MCB at 0 is above its luck line and
+    the card counts it. The node fixture is these bodies. Mutation check: the law's support
+    read from the family's (absent) support object, the old ``-inf``, starts the grid below 0."""
+    bodies = _tweedie_bodies()
+    calibration, compare = bodies["calibration"], bodies["compare"]
+    for body in bodies.values():
+        assert body["available"] and body["kind"] == "amount"
+        assert body["scores"]["z"][0] == 0.0 and min(body["scores"]["z"]) == 0.0
+    scores = calibration["scores"]
+    assert scores["brier_a"][0] > 0.0 and scores["unc"][0] > 0.0
+    assert scores["mcb_a"][0] > scores["luck_a"][0] and calibration["outside"] > 0
+    assert compare["scores"]["brier_a"][0] > 0.0 and compare["scores"]["brier_b"][0] > 0.0
+    stored = json.loads(TWEEDIE_FIXTURE.read_text(encoding="utf-8"))
+    for name, body in bodies.items():
+        assert stored[name]["outside"] == body["outside"]
+        np.testing.assert_allclose(
+            stored[name]["scores"]["z"], body["scores"]["z"], rtol=1e-9, atol=0
+        )
 
 
 def test_threshold_split_equals_compare_by(calm, halved):

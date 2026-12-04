@@ -284,7 +284,8 @@ def _lss_law(
     support = getattr(family, "response_support", None)
     lower = getattr(support, "lower", None)
     lower = -np.inf if lower is None else float(lower)
-    # The count and Tweedie families declare no support object; their outcomes start at 0.
+    # The count and Tweedie families declare no support object; their outcomes, and so their
+    # laws and default thresholds, start at 0.
     floor = 0.0 if isinstance(family, NegativeBinomialLS | TweedieLSS) else lower
     _refuse_outside_support(
         type(family).__name__,
@@ -303,7 +304,7 @@ def _lss_law(
         weight_reading=rows.resolved.provenance.contract.semantics,
         censored=flags,
         lattice=isinstance(family, NegativeBinomialLS) and prior is None,
-        support_lower=lower,
+        support_lower=floor,
         quasi_log=np.zeros(len(rows.positions), dtype=bool),
         cdf=cdf,
         _log_score=lambda: _retained_log_score(fitted, rows) / rows.aggregation_mass,
