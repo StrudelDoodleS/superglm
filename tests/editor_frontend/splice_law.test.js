@@ -147,7 +147,7 @@ test("a layer a cent or 1e-4 wide ending at u, where the body's ramp is the whol
   checkExact("narrow");
 });
 
-test("gamma bodies of CV 0.009 to 1e-5 read the exact incomplete gamma: chance above, tails, layers, mean and quantiles match the 40-digit law", () => {
+test("gamma bodies of CV 0.009 to 1e-7 read the exact incomplete gamma: chance above, tails, layers, mean and quantiles match the 40-digit law", () => {
   checkExact("tight");
 });
 
