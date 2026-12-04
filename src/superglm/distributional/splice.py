@@ -214,34 +214,36 @@ def _below_excess(
     return survival, layer
 
 
-def _survival_and_excess(
+def _log_survival_and_mean_excess(
     u: float, v: NDArray, law: tuple, log_norm: NDArray | None = None
 ) -> tuple[NDArray, NDArray]:
-    """``P(Y > v)`` and ``E (Y - v)+ = int_v^inf P(Y > t) dt`` per row, ``v >= 0``.
+    """``log P(Y > v)`` and the mean excess ``E (Y - v | Y > v)`` per row, ``v >= 0``.
 
-    At or above ``u`` both are the tail's closed forms: ``q (1 + xi x / sigma)^(-1/xi)`` and
-    that times its mean excess ``(sigma + xi x) / (1 - xi)``, ``x = v - u``; infinite at a
-    shape of 1. Below ``u`` they are :meth:`Splice.predict_mean_excess`'s numerator and
-    denominator. A row with no valid law is NaN. ``log_norm``, each row's log body window from
-    0 to ``u``, is read where a caller already holds it.
+    At or above ``u`` both are the tail's closed forms: ``log q - log(1 + xi x / sigma) / xi``
+    and ``(sigma + xi x) / (1 - xi)``, ``x = v - u``, infinite at a shape of 1. The log keeps a
+    survival float64 cannot hold, so a weighted mean over rows formed from it stays finite.
+    Below ``u`` they are :meth:`Splice.predict_mean_excess`'s denominator and the ratio of its
+    numerator to it. A row with no valid law is NaN. ``log_norm``, each row's log body window
+    from 0 to ``u``, is read where a caller already holds it.
     """
     family, tail_family, body, tail, q, mass, valid = law
-    survival = np.full(len(q), np.nan)
+    log_survival = np.full(len(q), np.nan)
     excess = np.full(len(q), np.nan)
     above = valid & (v >= u)
     if np.any(above):
         x = v[above] - u
         scale, shape = tail[above].T
         log_sf = tail_family.log_window_probability(x, np.inf, tail[above])
-        survival[above] = q[above] * np.exp(log_sf)
         with np.errstate(divide="ignore", invalid="ignore"):
-            mean_excess = (scale + shape * x) / (1.0 - shape)
-        excess[above] = np.where(survival[above] > 0.0, survival[above] * mean_excess, 0.0)
+            log_survival[above] = np.log(q[above]) + log_sf
+            excess[above] = (scale + shape * x) / (1.0 - shape)
     below = valid & (v < u)
     if np.any(below):
         norm = None if log_norm is None else log_norm[below]
-        survival[below], excess[below] = _below_excess(u, v[below], law, below, norm)
-    return survival, excess
+        survival, layer = _below_excess(u, v[below], law, below, norm)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_survival[below], excess[below] = np.log(survival), layer / survival
+    return log_survival, excess
 
 
 @dataclass(frozen=True)

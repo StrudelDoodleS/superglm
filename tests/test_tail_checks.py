@@ -17,12 +17,13 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import integrate, optimize, stats
+from scipy import integrate, optimize, special, stats
 
 import superglm as sg
 from superglm import GammaLS, Splice, cat
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
 from superglm.evaluation.reliability import directional_envelope
+from superglm.inference.checks import _coefficient_shifts
 
 U = 2.0**-53
 THRESHOLD = 8000.0
@@ -172,6 +173,44 @@ def test_the_surface_is_the_deviance_of_scipys_density_and_frames_the_largest_co
     assert result.profile["deviance"].min() >= 0.0
 
 
+def _scipy_contour_scales(excess, l_max, cut, shapes):
+    """The least and largest scale inside the deviance contour at ``cut``, over ``shapes``, by
+    SciPy's log density: at each shape whose best scale is inside, each end by ``brentq`` in
+    the log scale on its side of the best."""
+
+    def deviance(xi, log_scale):
+        density = stats.genpareto.logpdf(excess, xi, scale=math.exp(log_scale))
+        return 2.0 * (l_max - float(np.sum(density)))
+
+    low, high = math.inf, -math.inf
+    for xi in shapes:
+        best = optimize.minimize_scalar(lambda t, xi=xi: deviance(xi, t), bracket=(5.0, 9.0))
+        if best.fun > cut:
+            continue
+        low = min(low, optimize.brentq(lambda t, xi=xi: deviance(xi, t) - cut, best.x - 30, best.x))
+        high = max(
+            high, optimize.brentq(lambda t, xi=xi: deviance(xi, t) - cut, best.x, best.x + 30)
+        )
+    return math.exp(low), math.exp(high)
+
+
+def test_two_shapes_still_frame_the_largest_contour():
+    """The documented least number of shapes: the frame's scales are read at shapes of their
+    own across the contour and at the maximum, so they are the default frame's and hold the
+    99% contour SciPy's density draws."""
+    y = _excesses()
+    sparse = sg.shape_likelihood(y, 5000.0, points=2)
+    dense = sg.shape_likelihood(y, 5000.0)
+    outer = sparse.contours[-1][1]
+    shapes = np.linspace(sparse.surface_shape[0], sparse.surface_shape[-1], 61)
+    low, high = _scipy_contour_scales(y[y > 5000.0] - 5000.0, sparse.log_likelihood, outer, shapes)
+    assert sparse.surface_shape.tolist() == [dense.surface_shape[0], dense.surface_shape[-1]]
+    assert sparse.surface_scale.tolist() == dense.surface_scale.tolist()
+    assert sparse.surface_scale[0] < low and high < sparse.surface_scale[-1]
+    assert np.all(sparse.surface[[0, -1]] > outer)
+    _clean(sparse)
+
+
 def test_counts_read_as_repeated_values():
     y = _excesses(n=200)
     counts = np.where(np.arange(len(y)) % 3 == 0, 2, 1)
@@ -260,7 +299,8 @@ def test_the_band_is_the_envelope_of_redraws_through_the_splices_quantile(book, 
     for _ in range(39):
         drawn = splice.predict_quantile(X, rng.uniform(MARGIN, 1.0 - MARGIN, len(X)))
         curves.append([np.mean(drawn[drawn > v] - v) for v in grid])
-    observed = result.figure.table["mean_excess"].to_numpy()
+    observed = np.array([np.mean(y[y > v] - v) for v in grid])
+    assert result.table["mean_excess"].to_numpy() == pytest.approx(observed, rel=1e-10, abs=0)
     lower, upper, scale = directional_envelope(np.asarray(curves), 0.05, observed=observed)
     assert result.band_points == len(grid)
     assert result.table["band_lower"].to_numpy() == pytest.approx(lower, rel=1e-9, abs=0)
@@ -269,6 +309,101 @@ def test_the_band_is_the_envelope_of_redraws_through_the_splices_quantile(book, 
     assert result.outside == int(np.sum((observed < lower) | (observed > upper)))
     assert result.figure.line is not None and result.figure.line.threshold == THRESHOLD
     _clean(result)
+
+
+def test_the_default_thresholds_are_drawn_from_the_splice_never_from_y(book, splice):
+    """The default grid is mean_excess's default candidates of one draw of the rows from the
+    splice, on the seed's second stream: other amounts on the same rows read the same grid, so
+    the data's curve is exchangeable with its redraws. The data's columns are plain counts and
+    means of y."""
+    X, y = book
+    result = sg.splice_mean_excess(splice, X, y, redraws=19, seed=3)
+    rng = np.random.default_rng(np.random.SeedSequence(3, spawn_key=(1,)))
+    drawn = splice.predict_quantile(X, rng.uniform(MARGIN, 1.0 - MARGIN, len(X)))
+    grid = sg.mean_excess(drawn, max_points=60, min_above=30).table["threshold"].to_numpy()
+    other = splice.predict_quantile(X, np.random.default_rng(8).uniform(MARGIN, 0.999, len(X)))
+    again = sg.splice_mean_excess(splice, X, other, redraws=19, seed=3)
+    table = result.table
+    assert table["threshold"].to_numpy() == pytest.approx(grid, rel=4 * U, abs=0)
+    assert again.table["threshold"].tolist() == table["threshold"].tolist()
+    assert table["n_above"].tolist() == [int(np.sum(y > v)) for v in table["threshold"]]
+    plain = [np.mean(y[y > v] - v) for v in table["threshold"]]
+    assert table["mean_excess"].to_numpy() == pytest.approx(plain, rel=1e-10, abs=0)
+
+
+def test_a_threshold_the_data_never_pass_stays_in_the_table_without_a_band(book, splice):
+    """A threshold enters the band only where every curve, the data's and each redraw's, has a
+    value above it: one rule for all of them. The band over the others is the envelope of the
+    same redraws there."""
+    X, y = book
+    below = np.minimum(y, THRESHOLD)
+    grid = np.array([2000.0, 5000.0, 9000.0])
+    result = sg.splice_mean_excess(splice, X, below, thresholds=grid, redraws=19, seed=5)
+    table = result.table
+    assert table["threshold"].tolist() == grid.tolist()
+    assert table["n_above"].tolist() == [int(np.sum(below > v)) for v in grid]
+    assert table[["mean_excess", "band_lower", "band_upper"]].iloc[2].isna().all()
+    assert result.band_points == 2 and not table["outside"].iloc[2]
+    rng = np.random.default_rng(5)
+    curves = []
+    for _ in range(19):
+        drawn = splice.predict_quantile(X, rng.uniform(MARGIN, 1.0 - MARGIN, len(X)))
+        curves.append([np.mean(drawn[drawn > v] - v) for v in grid[:2]])
+    observed = np.array([np.mean(below[below > v] - v) for v in grid[:2]])
+    lower, upper, _ = directional_envelope(np.asarray(curves), 0.05, observed=observed)
+    assert table["band_lower"].iloc[:2].to_numpy() == pytest.approx(lower, rel=1e-9, abs=0)
+    assert table["band_upper"].iloc[:2].to_numpy() == pytest.approx(upper, rel=1e-9, abs=0)
+
+
+def test_a_finite_mean_excess_stays_finite_where_every_survival_underflows(book):
+    """Far past the threshold of a nearly exponential tail every row's survival is below
+    float64's range, so the expected count is 0, while the mean excess, weighted by those
+    survivals, is the softmax of their logs against the tails' closed forms."""
+    X, y = book
+    tail = sg.GeneralizedParetoLSS(shape_upper=1e-5)
+    model = _quiet(Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g")], tail=tail).fit, X, y)
+    rows = X.iloc[:60].reset_index(drop=True)
+    sigma, xi = model.tail_.predict_parameters(rows).to_numpy().T
+    v = THRESHOLD + 800.0 * sigma.max()
+    log_survival = np.log(model.predict_survival(rows, THRESHOLD)) + stats.genpareto.logsf(
+        v - THRESHOLD, xi, scale=sigma
+    )
+    assert np.all(log_survival < np.log(np.finfo(np.float64).tiny)) and np.ptp(sigma) > 0.0
+    reference = special.softmax(log_survival) @ ((sigma + xi * (v - THRESHOLD)) / (1.0 - xi))
+    values = v + 100.0 + np.arange(60.0)
+    result = _quiet(sg.splice_mean_excess, model, rows, values, thresholds=[v])
+    assert result.table["splice"].to_numpy() == pytest.approx([reference], rel=1e-10, abs=0)
+    assert result.table["expected_above"].tolist() == [0.0]
+    assert _clean(result)["table"]
+
+
+@pytest.mark.pins_behaviour
+def test_above_the_threshold_the_mean_excess_does_not_see_the_chance(book):
+    """Pins the guide's reading that the mean excess above the threshold says nothing about
+    the chance of getting there: with one chance on every row it cancels from
+    ``sum w q S e / sum w q S``, so a chance moved by an exceedance offset moves the expected
+    count and leaves the curve, the tails' closed forms by SciPy with no chance in them."""
+    X, y = book
+    model = _quiet(
+        Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g")], exceedance_terms=[]).fit, X, y
+    )
+    grid = np.array([9000.0, 12000.0, 20000.0])
+    plain = sg.splice_mean_excess(model, X, y, thresholds=grid, redraws=19)
+    moved = {"exceedance": np.full(len(X), 2.0)}
+    shifted = sg.splice_mean_excess(model, X, y, thresholds=grid, redraws=19, offsets=moved)
+    rows = pd.DataFrame({"g": pd.Categorical(LEVELS, categories=LEVELS)})
+    n = X["g"].value_counts().reindex(LEVELS).to_numpy()
+    sigma, xi = model.tail_.predict_parameters(rows).to_numpy().T
+    x = grid[:, None] - THRESHOLD
+    sf = stats.genpareto.sf(x, xi, scale=sigma)
+    reference = (sf * (sigma + xi * x) / (1.0 - xi)) @ n / (sf @ n)
+    assert plain.table["splice"].to_numpy() == pytest.approx(reference, rel=1e-10, abs=0)
+    assert shifted.table["splice"].to_numpy() == pytest.approx(reference, rel=1e-10, abs=0)
+    q = model.predict_survival(X.iloc[:1], THRESHOLD)[0]
+    q_moved = model.predict_survival(X.iloc[:1], THRESHOLD, offsets={"exceedance": [2.0]})[0]
+    ratio = (shifted.table["expected_above"] / plain.table["expected_above"]).to_numpy()
+    assert ratio == pytest.approx(np.full(3, q_moved / q), rel=1e-10, abs=0)
+    assert q_moved > 4.0 * q
 
 
 def test_values_above_far_beyond_the_splice_leave_the_band(book, splice):
@@ -384,6 +519,86 @@ def test_on_held_out_rows_the_level_is_barnards_over_posterior_replicates(book, 
     _clean(result)
 
 
+@pytest.fixture(scope="module")
+def wide_tail():
+    """A splice whose tail scale moves with an input ``x`` and whose shape is held near 0: far
+    out in ``x`` the scale's posterior draws spread over orders of magnitude."""
+    X, y = _book(n=2500)
+    X = X.assign(x=np.random.default_rng(42).standard_normal(len(y)))
+    tail = sg.GeneralizedParetoLSS(shape_upper=0.001)
+    return _quiet(Splice(GammaLS(), tail.scale("x"), threshold=THRESHOLD, tail=tail).fit, X, y)
+
+
+@pytest.mark.parametrize("x", [50.0, 75.0])
+@pytest.mark.parametrize("gap, outside", [(1.0, 1), (-1.0, 0)])
+def test_scores_past_the_resolution_of_one_keep_a_finite_level_and_edge(wide_tail, x, gap, outside):
+    """A replicate's score past about 37 has a tail probability that rounds to 1, and its level
+    is read from the survival side, so the band's edge is finite and a value one past it is
+    outside, one short of it inside. One row: each statistic is Beta(1, 1)'s two-sided tail,
+    ``2 min(p, 1 - p)``, in logs, with the replicates rebuilt by SciPy; Barnard's 5th of 99.
+    At ``x = 75`` the level is below float64's range and is read in logs."""
+    fitted = wide_tail.tail_._require_fitted()
+    row = pd.DataFrame({"x": [x]})
+    draws = posterior_draws(fitted, 99, covariance="fixed", seed=42)
+    blocks = posterior_parameters(fitted, row, draws, name_levels=False)
+    theta = np.concatenate([block for _, block in blocks], axis=1)[:, 0, :]
+    sigma, xi = wide_tail.tail_.predict_parameters(row).to_numpy()[0]
+    uniforms = np.random.default_rng(np.random.SeedSequence(42, spawn_key=(1,)))
+    levels = uniforms.uniform(MARGIN, 1.0 - MARGIN, (99, 1))[:, 0]
+    redrawn = stats.genpareto.ppf(levels, theta[:, 1], scale=theta[:, 0])
+    e = -stats.genpareto.logsf(redrawn, xi, scale=sigma)
+    assert np.count_nonzero(-np.expm1(-e) == 1.0) > 5
+    expected = np.sort(math.log(2.0) + np.minimum(np.log(-np.expm1(-e)), -e))[4]
+    edge = math.log(2.0) - expected
+    value = THRESHOLD + sigma * np.expm1(xi * (edge + gap)) / xi
+    result = sg.tail_qq(wide_tail, row, [value], parameter_uncertainty=True)
+    assert result.level_source == "simulated"
+    assert result.log_local_level == pytest.approx(expected, rel=1e-9, abs=0)
+    assert result.band_upper == pytest.approx([edge], rel=1e-9, abs=0)
+    assert result.outside == outside
+    _clean(result)
+
+
+def _log_order_statistic_levels(e):
+    """Each row's least two-sided tail over its order statistics, in logs, for exponential
+    scores ``e`` sorted along the row: ``P(U_(i) <= p) = P(Binomial(n, p) >= i)``, each tail a
+    sum of binomial terms ``C(n, k) p^k (1 - p)^(n - k)`` taken in logs from ``log p`` and
+    ``log(1 - p) = -e``, so neither side rounds away."""
+    n = e.shape[1]
+    k = np.arange(n + 1.0)
+    log_p, log_q = np.log(-np.expm1(-e))[..., None], -e[..., None]
+    choose = special.gammaln(n + 1.0) - special.gammaln(k + 1.0) - special.gammaln(n + 1.0 - k)
+    terms = choose + k * log_p + (n - k) * log_q
+    rank = np.arange(1, n + 1)[:, None]
+    lower = special.logsumexp(np.where(k >= rank, terms, -np.inf), axis=-1)
+    upper = special.logsumexp(np.where(k < rank, terms, -np.inf), axis=-1)
+    return np.min(math.log(2.0) + np.minimum(lower, upper), axis=-1)
+
+
+@pytest.mark.parametrize("span", [(20.0, 30.0), (36.0, 46.0)])
+def test_twenty_scores_past_the_resolution_of_one_read_barnards_level_exactly(wide_tail, span):
+    """Twenty rows far out in ``x``: many replicate scores have tail probabilities that round
+    to 1, so the screen and the reads of every order statistic go through the survival side;
+    the level is Barnard's 5th of 99 of the closed-form statistics. From 20 to 30 the level is
+    a normal float (about ``e^-160``); from 36 to 46 it is below float64's range and read in
+    logs."""
+    fitted = wide_tail.tail_._require_fitted()
+    rows = pd.DataFrame({"x": np.linspace(*span, 20)})
+    draws = posterior_draws(fitted, 99, covariance="fixed", seed=42)
+    blocks = posterior_parameters(fitted, rows, draws, name_levels=False)
+    theta = np.concatenate([block for _, block in blocks], axis=1)
+    sigma, xi = wide_tail.tail_.predict_parameters(rows).to_numpy().T
+    uniforms = np.random.default_rng(np.random.SeedSequence(42, spawn_key=(1,)))
+    levels = uniforms.uniform(MARGIN, 1.0 - MARGIN, (99, 20))
+    redrawn = stats.genpareto.ppf(levels, theta[..., 1], scale=theta[..., 0])
+    e = np.sort(-stats.genpareto.logsf(redrawn, xi, scale=sigma), axis=1)
+    assert np.count_nonzero(-np.expm1(-e[:, -1]) == 1.0) > 5
+    expected = np.sort(_log_order_statistic_levels(e))[4]
+    result = sg.tail_qq(wide_tail, rows, THRESHOLD + sigma, parameter_uncertainty=True)
+    assert result.log_local_level == pytest.approx(expected, rel=1e-9, abs=0)
+    assert np.all(np.isfinite(result.band_upper))
+
+
 def test_tail_qq_refuses_rows_with_nothing_above_and_a_model_that_is_not_a_splice(book, splice):
     X, y = book
     below = y <= THRESHOLD
@@ -458,9 +673,78 @@ def test_held_out_redraws_draw_the_chances_from_the_posterior(book, splice):
     assert posterior.steps["observed"].tolist() == plug_in.steps["observed"].tolist()
 
 
+#: Each link's map from the chance to the linear predictor and back, by SciPy.
+_LINKS = {
+    "probit": (special.ndtri, special.ndtr),
+    "cloglog": (lambda q: np.log(-np.log1p(-q)), lambda eta: -np.expm1(-np.exp(eta))),
+    "logit": (special.logit, special.expit),
+}
+
+
+@pytest.mark.parametrize("link", ["probit", "cloglog", "logit"])
+def test_held_out_chances_are_redrawn_on_the_exceedance_models_own_link(book, link):
+    """The posterior's coefficient shifts move the exceedance model's linear predictor, read
+    back from its public chance by SciPy's link, and its own inverse link maps them to chances:
+    the band is the envelope of binomial redraws at those."""
+    X, y = book
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    model = _quiet(
+        Splice.from_models(
+            body=sg.SuperLSS(body, body.mean(), body.scale()),
+            tail=sg.SuperLSS(tail, tail.scale(), tail.shape()),
+            exceedance=sg.SuperGLM(family="binomial", link=link, terms=[cat("g")]),
+            threshold=THRESHOLD,
+        ).fit,
+        X,
+        y,
+    )
+    held_X, held_y = _book(n=1500, seed=99)
+    result = sg.chance_above(model, held_X, held_y, redraws=39, seed=5, parameter_uncertainty=True)
+    predictor, inverse = _LINKS[link]
+    q = model.predict_survival(held_X, THRESHOLD)
+    shifts = _coefficient_shifts(model.exceedance_, held_X, 39, np.random.default_rng(5))
+    chances = inverse(predictor(q) + shifts)
+    _, codes = np.unique(q, return_inverse=True)
+    size = np.bincount(codes)
+    rng = np.random.default_rng(np.random.SeedSequence(5, spawn_key=(1,)))
+    sims = np.array([np.bincount(codes, rng.binomial(1, chances[b])) / size for b in range(39)])
+    observed = result.steps["observed"].to_numpy()
+    lower, upper, scale = directional_envelope(sims, 0.05, observed=observed)
+    assert result.band_source == "holdout_predictive" and len(result.steps) == 3
+    assert result.steps["band_lower"].to_numpy() == pytest.approx(lower, rel=1e-12, abs=0)
+    assert result.steps["band_upper"].to_numpy() == pytest.approx(upper, rel=1e-12, abs=0)
+    assert result.band_scale == pytest.approx(scale, rel=1e-12, abs=0)
+
+
 def test_chance_above_refuses_no_steps_and_no_redraws(book, splice):
     X, y = book
     with pytest.raises(ValueError, match="steps must be 1 or more"):
         sg.chance_above(splice, X, y, steps=0)
     with pytest.raises(ValueError, match="redraws must be a whole number"):
         sg.chance_above(splice, X, y, redraws=0)
+
+
+@pytest.mark.parametrize("name", ["splice_mean_excess", "tail_qq", "chance_above"])
+@pytest.mark.parametrize(
+    "bad, words",
+    [
+        ({"alpha": -1.0}, r": alpha must lie in \[1e-12, 0.5\]"),
+        ({"redraws": 1}, r" at alpha=0.05 needs 19 or more redraws"),
+    ],
+)
+def test_every_band_refuses_a_level_or_redraws_it_cannot_rank_on_any_path(
+    book, splice, name, bad, words
+):
+    """The level and the redraws are checked before anything is read, so a call that draws no
+    band refuses them too: a mean excess at a threshold no redraw passes, and a tail Q-Q at the
+    known-parameter level."""
+    X, y = book
+    calls = {
+        "splice_mean_excess": lambda: sg.splice_mean_excess(
+            splice, X, np.full(len(y), 1e9), thresholds=[1e8], **bad
+        ),
+        "tail_qq": lambda: sg.tail_qq(splice, X, y, **bad),
+        "chance_above": lambda: sg.chance_above(splice, X, y, **bad),
+    }
+    with pytest.raises(ValueError, match=name + words):
+        calls[name]()

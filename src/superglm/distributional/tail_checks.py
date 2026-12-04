@@ -57,14 +57,14 @@ import pandas as pd
 import scipy.linalg
 import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
-from scipy import optimize, special, stats
+from scipy import optimize, stats
 
 from superglm._experimental import warn_experimental
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._utils import score_bins
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
-from superglm.distributional.splice import Splice, _law_quantile, _survival_and_excess
+from superglm.distributional.splice import Splice, _law_quantile, _log_survival_and_mean_excess
 from superglm.distributional.splice_scores import _log_window
 from superglm.distributional.surfaces import (
     SCHEMA_VERSION,
@@ -76,6 +76,7 @@ from superglm.distributional.thresholds import (
     MeanExcessFigure,
     _classical_tail,
     _estimates,
+    _explicit_thresholds,
     _fit_quietly,
     _mean_excess_table,
     _normal_quantile,
@@ -86,14 +87,23 @@ from superglm.distributional.thresholds import (
 )
 from superglm.evaluation.forecast import _UNIFORM_MARGIN
 from superglm.evaluation.reliability import directional_envelope
-from superglm.inference.checks import _QQ_ENDS, QQ_DISPLAY_POINTS, _coefficient_shifts, _evenly
+from superglm.inference.checks import (
+    _QQ_ENDS,
+    QQ_DISPLAY_POINTS,
+    _coefficient_shifts,
+    _evenly,
+    _replicate_mean,
+)
 from superglm.offset_input import offset_frame
 from superglm.stats.bands import (
+    _LEAST_ALPHA,
     _LOG_BELOW,
     _beta_tail_levels,
+    _least_replicates,
     _log_band_lower,
     _log_beta_tail_levels,
     _monte_carlo_order_statistic_level,
+    _monte_carlo_rank,
     band_at_level,
     equal_local_levels_band,
 )
@@ -134,10 +144,21 @@ def _fitted_splice(splice: Any, caller: str) -> Splice:
     return splice
 
 
-def _check_redraws(redraws: int) -> int:
+def _check_band(redraws: int, alpha: float, caller: str) -> int:
+    """The redraws behind a band, once ``alpha`` lies in ``[1e-12, 0.5]`` and Barnard's rank at
+    ``alpha`` names one of them, whether or not any band is drawn."""
     count = int(redraws)
     if count < 1 or count != redraws:
         raise ValueError(f"redraws must be a whole number of 1 or more; got {redraws!r}")
+    level = float(alpha)
+    if not _LEAST_ALPHA <= level <= 0.5:
+        raise ValueError(f"{caller}: alpha must lie in [1e-12, 0.5]; got {alpha!r}")
+    if _monte_carlo_rank(count, level) < 1:
+        raise ValueError(
+            f"{caller} at alpha={level!r} needs {_least_replicates(level)} or more redraws for "
+            f"Barnard's rank to name one; got redraws={count}. Pass more redraws or a larger "
+            "alpha."
+        )
     return count
 
 
@@ -443,7 +464,8 @@ def shape_likelihood(
 
     cut = float(stats.chi2.ppf(level, 1))
     ends = [end(side, cut) for side in sides]
-    # The frame: the shapes inside the largest contour, then the scales inside it at each.
+    # The frame: the shapes inside the largest contour, then the scales inside it, read at
+    # shapes of their own across that span and at the maximum, however few the frame's shapes.
     contours = tuple((p, float(stats.chi2.ppf(p, 2))) for p in _SURFACE_LEVELS)
     outer = contours[-1][1]
     reach = [end(side, outer)[0] for side in sides]
@@ -452,8 +474,10 @@ def shape_likelihood(
         max(reach[0] - margin, walls[0]), min(reach[1] + margin, walls[1]), int(points)
     )
     l_profile, s_profile = likelihood.profile(frame_shape)
-    held = 2.0 * (l_max - l_profile) <= outer
-    low, high = _sections(likelihood, frame_shape[held], s_profile[held], l_max - 0.5 * outer)
+    inner = np.union1d(np.linspace(reach[0], reach[1], _SEARCH_POINTS), [shape])
+    l_inner, s_inner = likelihood.profile(inner)
+    held = 2.0 * (l_max - l_inner) <= outer
+    low, high = _sections(likelihood, inner[held], s_inner[held], l_max - 0.5 * outer)
     span = math.log(float(high.max())) - math.log(float(low.min()))
     frame_scale = np.exp(
         np.linspace(
@@ -510,24 +534,30 @@ def shape_likelihood(
 def _book_excess(
     u: float, thresholds: NDArray[np.float64], law: tuple, counts: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """``sum_i w_i S_i(v)`` and ``sum_i w_i int_v^inf S_i`` at each threshold ``v``, from one
-    prediction of the rows' laws: the expected count above ``v`` and the expected total excess
-    over it."""
+    """The expected count above each threshold ``v``, ``sum_i w_i S_i(v)``, and the rows'
+    mean excess there, ``sum_i w_i S_i e_i / sum_i w_i S_i``, from one prediction of their laws.
+
+    The mean is weighted by ``w_i exp(log S_i - max_k log S_k)``, so a survival float64 cannot
+    hold leaves the mean finite where the count is 0.
+    """
     rows = len(counts)
     family, body, valid = law[0], law[2], law[-1]
     log_norm = np.full(rows, np.nan)
     log_norm[valid] = _log_window(family, 0.0, u, body[valid])
     above = np.empty(len(thresholds))
-    excess = np.empty(len(thresholds))
+    mean = np.empty(len(thresholds))
     for j, v in enumerate(thresholds):
-        survival, integral = _survival_and_excess(u, np.full(rows, v), law, log_norm)
-        above[j], excess[j] = counts @ survival, counts @ integral
-    return above, excess
+        log_survival, excess = _log_survival_and_mean_excess(u, np.full(rows, v), law, log_norm)
+        with np.errstate(invalid="ignore", over="ignore"):
+            weight = counts * np.exp(log_survival - np.max(log_survival))
+            mean[j] = np.where(weight > 0.0, weight * excess, 0.0).sum() / weight.sum()
+        above[j] = counts @ np.exp(log_survival)
+    return above, mean
 
 
-def _redrawn_curve(values: NDArray[np.float64], thresholds: NDArray[np.float64]) -> NDArray:
-    """A redraw's empirical mean excess at ``thresholds``, by :func:`~superglm.mean_excess`'s own
-    sweep; NaN where no value lies above."""
+def _sample_curve(values: NDArray[np.float64], thresholds: NDArray[np.float64]) -> NDArray:
+    """A sample's empirical mean excess at ``thresholds``, by :func:`~superglm.mean_excess`'s own
+    sweep; NaN where no value lies above. The data's curve and every redraw's are read by it."""
     distinct, counts = np.unique(values, return_counts=True)
     curve = np.full(len(thresholds), np.nan)
     reached = thresholds < distinct[-1]
@@ -547,16 +577,19 @@ class SpliceMeanExcess:
     Attributes
     ----------
     figure : MeanExcessFigure
-        The data's mean excess (``figure.table``, with its pointwise band), the straight line
-        of one scale and one shape fitted above the splice's threshold (``figure.line``,
-        ``None`` with fewer than ``min_above`` values above it), and where few values remain
-        (``figure.shaded_from``).
+        The data's mean excess with its pointwise band (``figure.table``) at the thresholds
+        with 2 or more values above, the straight line of one scale and one shape fitted
+        above the splice's threshold (``figure.line``, ``None`` with fewer than ``min_above``
+        values above it), and where few values remain (``figure.shaded_from``).
     table : DataFrame
-        One row per row of ``figure.table``: ``threshold``; ``splice``, the splice's own mean
-        excess over the rows; ``expected_above``, the count the splice expects above the
+        One row per threshold: ``threshold``; ``n_above`` and ``mean_excess``, the data's
+        count above it and mean excess (NaN with none above); ``splice``, the splice's own
+        mean excess over the rows; ``expected_above``, the count the splice expects above the
         threshold; ``band_lower`` and ``band_upper``, the band for the whole curve; and
         ``outside``, whether the data's mean excess leaves it. The band is NaN, and
-        ``outside`` false, at a threshold some redraw has no value above.
+        ``outside`` false, at a threshold the data or some redraw has no value above. The
+        edges bound where a curve's statistic passes the rank, so a lower edge can lie below
+        0 though no mean excess does; clipping it at 0 for display changes no decision.
     threshold, method : float, str
         The splice's threshold and method.
     redraws, alpha, seed : int, float, int
@@ -622,25 +655,30 @@ def splice_mean_excess(
 ) -> SpliceMeanExcess:
     """Return the data's mean excess against a fitted splice's own, with a band for the curve.
 
-    The data's curve is :func:`~superglm.mean_excess` of ``y`` (with the straight line of a
+    The data's curve is the empirical mean excess of ``y`` (with the straight line of a
     one-scale tail fitted above the splice's threshold). The splice's curve over the rows is
     ``sum_i w_i int_v^inf S_i(t) dt / sum_i w_i S_i(v)``, the mean excess of the rows' mixture
     (Ghosh and Resnick 2010, section 1), with each row's integral ``E (Y_i - v)+`` read in
     closed form from one prediction of its law: the tail's ``q S_tail (sigma + xi x) / (1 -
     xi)`` above the threshold, and below it :meth:`~superglm.Splice.predict_mean_excess`'s
     body layer and tail. That equals the count-weighted mean of the rows' own mean excesses,
-    ``sum w S e / sum w S``, read without predicting the rows again at every threshold.
+    ``sum w S e / sum w S``, read without predicting the rows again at every threshold, and it
+    is formed with weights ``w S`` scaled by the largest, so it stays finite where every ``S``
+    is below float64's range.
 
     The band: ``redraws`` times, every row is drawn again from the splice's law (one draw per
     literal row, through its quantile function at a uniform) and its empirical mean excess read
-    at the same thresholds by the same sweep. The band is their directional quantile envelope
-    with the data's curve ranked among them (Myllymaki, Mrkvicka, Grabarnik, Seijo and Hahn
-    2017, *JRSS B* 79(2); the band of :func:`~superglm.mean_reliability`): a splice that is
-    right leaves it with chance at most ``alpha`` whatever the number of thresholds, and since
-    it compares the data with the splice rather than with a line, it holds when the tail's
-    scale has inputs. It assumes
-    independent rows and a tail shape below 1, where the mean excess is finite; it reads the
-    rows the splice was fitted on, as threshold choice does, so it is conservative.
+    at the same thresholds by the same sweep as the data's. The band is their directional
+    quantile envelope with the data's curve ranked among them (Myllymaki, Mrkvicka, Grabarnik,
+    Seijo and Hahn 2017, *JRSS B* 79(2); the band of :func:`~superglm.mean_reliability`): a
+    splice that is right leaves it with chance at most ``alpha`` whatever the number of
+    thresholds, and since it compares the data with the splice rather than with a line, it
+    holds when the tail's scale has inputs. That rank argument needs the data's curve and the
+    redraws' exchangeable, so nothing that sets them apart may come from ``y``: the default
+    thresholds are drawn from the splice, and a threshold is in the band only where every
+    curve, the data's and each redraw's, has a value above it. It assumes independent rows and
+    a tail shape below 1, where the mean excess is finite; it reads the rows the splice was
+    fitted on, as threshold choice does, so it is conservative.
     Experimental: its name, arguments and return layout may change in a minor release without a
     deprecation period; its numbers are tested like the rest of superglm.
 
@@ -656,9 +694,15 @@ def splice_mean_excess(
         Whole-number counts of identical rows; rows of count zero are left out.
     offsets : mapping, optional
         New-row values of array offsets, keyed as :class:`~superglm.Splice` answers take them.
-    thresholds, max_points, min_above : optional
-        The candidate thresholds, as :func:`~superglm.mean_excess` takes them; by default up to
-        60 with at least 30 values above each.
+    thresholds : array-like, optional
+        The thresholds to read, all of them, as given. Choose them without looking at ``y``:
+        thresholds read from the data set its curve apart from the redraws, and the band then
+        flags a right splice more often than ``alpha``.
+    max_points, min_above : int, default=60 and 30
+        The default thresholds: :func:`~superglm.mean_excess`'s default candidates, up to
+        ``max_points`` with at least ``min_above`` values above each, of one more draw of the
+        rows from the splice, on a stream of its own. ``min_above`` is also the fewest values
+        of ``y`` above the splice's threshold the straight line is fitted to.
     few_claims : int, default=50
         Where the figure starts shading: the first threshold with fewer values above.
     redraws : int, default=99
@@ -666,7 +710,7 @@ def splice_mean_excess(
     alpha : float, default=0.05
         The chance a right splice leaves the band.
     seed : int, default=42
-        The seed of the redraws.
+        The seed of the redraws and of the draw the default thresholds come from.
 
     Returns
     -------
@@ -680,44 +724,40 @@ def splice_mean_excess(
         If the splice is not fitted.
     ValueError
         If a piece was refitted outside the splice, the rows or amounts are
-        refused as the splice's answers refuse them, no candidate keeps ``min_above`` values
-        above it, or there are too few redraws for Barnard's rank at ``alpha``.
+        refused as the splice's answers refuse them, the default draw leaves no candidate
+        with ``min_above`` values above it, no threshold has 2 values of ``y`` above it,
+        ``alpha`` lies outside ``[1e-12, 0.5]``, or there are too few redraws for Barnard's rank
+        at ``alpha``.
     """
     warn_experimental("splice_mean_excess")
     _fitted_splice(splice, "splice_mean_excess")
-    count = _check_redraws(redraws)
+    count = _check_band(redraws, alpha, "splice_mean_excess")
     rows = splice._scored_rows(X, y, sample_weight, None, offsets, "splice_mean_excess")
     u = splice.threshold
-    data = mean_excess(
-        rows.response,
-        rows.counts,
-        thresholds=thresholds,
-        max_points=max_points,
-        min_above=min_above,
-    )
-    enough = float(rows.counts[rows.response > u].sum()) >= data.min_above
-    figure = data.figure(u if enough else None, few_claims=few_claims)
-    grid = data.table["threshold"].to_numpy()
-    expected, integral = _book_excess(u, grid, rows.law, rows.counts)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        curve = integral / expected
-
     literal = _occurrences(rows.counts)
     drawn_law = _taken(rows.law, literal)
+
+    def redraw(rng: np.random.Generator) -> NDArray[np.float64]:
+        uniforms = rng.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, len(literal))
+        return _law_quantile(u, uniforms, drawn_law)
+
+    if thresholds is None:
+        stream = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
+        drawn = mean_excess(redraw(stream), max_points=max_points, min_above=min_above)
+        grid = drawn.table["threshold"].to_numpy()
+    else:
+        grid = _explicit_thresholds(thresholds)
+    data = mean_excess(rows.response, rows.counts, thresholds=grid, min_above=2)
+    enough = float(rows.counts[rows.response > u].sum()) >= min_above
+    figure = data.figure(u if enough else None, few_claims=few_claims)
+    expected, curve = _book_excess(u, grid, rows.law, rows.counts)
+
+    values = rows.response[literal]
+    observed = _sample_curve(values, grid)
+    n_above = len(values) - np.searchsorted(np.sort(values), grid, side="right")
     rng = np.random.default_rng(seed)
-    curves = np.stack(
-        [
-            _redrawn_curve(
-                _law_quantile(
-                    u, rng.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, len(literal)), drawn_law
-                ),
-                grid,
-            )
-            for _ in range(count)
-        ]
-    )
-    observed = data.table["mean_excess"].to_numpy()
-    covered = np.all(np.isfinite(curves), axis=0)
+    curves = np.stack([_sample_curve(redraw(rng), grid) for _ in range(count)])
+    covered = np.isfinite(observed) & np.all(np.isfinite(curves), axis=0)
     lower = np.full(len(grid), np.nan)
     upper = np.full(len(grid), np.nan)
     scale = None
@@ -729,6 +769,8 @@ def splice_mean_excess(
     table = pd.DataFrame(
         {
             "threshold": grid,
+            "n_above": n_above,
+            "mean_excess": observed,
             "splice": curve,
             "expected_above": expected,
             "band_lower": lower,
@@ -779,7 +821,8 @@ def _tail_replicates(
     count: int,
     seed: int,
 ) -> NDArray[np.float64]:
-    """Each replicate's sorted tail probabilities of the values above the threshold.
+    """Each replicate's sorted exponential scores ``E = -log S(x)`` of the values above the
+    threshold: the tail probability ``1 - e^-E`` and its survival ``e^-E`` both read from it.
 
     ``positions`` are the rows of ``X`` above the threshold, ``literal`` each literal value's
     row among them and ``theta`` its fitted tail. A replicate draws the tail's coefficients
@@ -806,8 +849,8 @@ def _tail_replicates(
     uniforms = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
     levels = uniforms.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, (count, len(literal)))
     excess = family.quantile(levels.ravel(), drawn.reshape(-1, drawn.shape[-1]))
-    log_sf = family.log_window_probability(excess, np.inf, np.tile(theta, (count, 1)))
-    return np.sort(-np.expm1(log_sf).reshape(count, len(literal)), axis=1)
+    scores = -family.log_window_probability(excess, np.inf, np.tile(theta, (count, 1)))
+    return np.sort(scores.reshape(count, len(literal)), axis=1)
 
 
 @dataclass(frozen=True, eq=False)
@@ -941,7 +984,7 @@ def tail_qq(
     """
     warn_experimental("tail_qq")
     _fitted_splice(splice, "tail_qq")
-    count = _check_redraws(redraws)
+    count = _check_band(redraws, alpha, "tail_qq")
     rows = splice._scored_rows(X, y, sample_weight, None, offsets, "tail_qq")
     u = splice.threshold
     above = np.flatnonzero(rows.response > u)
@@ -975,9 +1018,12 @@ def tail_qq(
         except _Unsampled as unsampled:
             note = unsampled.note
         else:
-            level = _monte_carlo_order_statistic_level(block, alpha=alpha)
+            # Each order statistic's two tails are read on their own sides, the survival from
+            # the score itself, so a score past float64's resolution of 1 keeps a finite level.
+            probability = -np.expm1(-block)
+            level = _monte_carlo_order_statistic_level(probability, alpha=alpha, log_q=-block)
             log_level = (
-                _monte_carlo_order_statistic_level(block, alpha=alpha, log=True)
+                _monte_carlo_order_statistic_level(probability, alpha=alpha, log=True, log_q=-block)
                 if level < _LOG_BELOW
                 else math.log(level)
             )
@@ -995,10 +1041,11 @@ def tail_qq(
     # The edges only screen: an order statistic is outside when its own Beta tail is below the
     # level, the rule a replicate's statistic is read by, so a tie with the level is inside.
     screened = np.flatnonzero((e < lower) | (e > upper))
+    rank, survival = screened + 1.0, -e[screened]
     tails = (
-        _log_beta_tail_levels(p[screened], screened + 1.0, n) < log_level
+        _log_beta_tail_levels(p[screened], rank, n, survival) < log_level
         if deep
-        else _beta_tail_levels(p[screened], screened + 1.0, n) < level
+        else _beta_tail_levels(p[screened], rank, n, np.exp(survival)) < level
     )
     outside = np.zeros(n, dtype=bool)
     outside[screened[tails]] = True
@@ -1041,10 +1088,13 @@ def _posterior_chances(
     seed: int,
 ) -> NDArray[np.float64]:
     """Each replicate's chance above the threshold on every row, ``(count, rows)``, its piece's
-    coefficients drawn from the fit's posterior at fixed smoothing: the exceedance model's in
-    the split method, pushed through its logit, or the body's, whose mass above the threshold
-    is the chance in the layer method."""
-    family, _, _, _, q, mass, _ = law
+    coefficients drawn from the fit's posterior at fixed smoothing: the exceedance model's, its
+    linear predictor shifted and pushed through its own inverse link as its replicates are
+    (:func:`superglm.inference.checks.glm_null_replicates`), in the split method; or the
+    body's, whose mass above the threshold is the chance in the layer method."""
+    from superglm.model.base import predict_eta_raw_exact
+
+    family = law[0]
     frame = as_eager_frame(as_eager_frame(X).take_rows(positions))
     exceedance = splice.exceedance_
     try:
@@ -1059,9 +1109,8 @@ def _posterior_chances(
                 count,
                 np.random.default_rng(seed),
             )
-            with np.errstate(divide="ignore"):
-                eta = np.log(q) - np.log(mass)
-            return special.expit(eta + shifts)
+            eta = predict_eta_raw_exact(exceedance, frame, offset)
+            return _replicate_mean(exceedance._distribution, exceedance._link, eta + shifts)
         fitted = splice.body_._require_fitted()
         draws = posterior_draws(fitted, count, covariance="fixed", seed=seed)
         chances = np.empty((count, len(positions)))
@@ -1096,7 +1145,9 @@ class ChanceAbove:
         One row per step of rows with near chances, in increasing order: ``rows`` (counts
         summed), ``chance_low`` and ``chance_high`` (the least and largest chance in it),
         ``predicted`` (its mean chance), ``observed`` (its share above), ``band_lower`` and
-        ``band_upper`` (the band for every step at once) and ``outside``.
+        ``band_upper`` (the band for every step at once) and ``outside``. The edges bound where
+        a curve's statistic passes the rank, so an edge can lie outside ``[0, 1]`` though no
+        share does; clipping it to ``[0, 1]`` for display changes no decision.
     threshold, method, source : float, str, str
         The splice's threshold and method, and where the chance comes from: ``"exceedance
         model"`` (split) or ``"body"`` (layer).
@@ -1231,12 +1282,12 @@ def chance_above(
         If the splice is not fitted.
     ValueError
         If a piece was refitted outside the splice, the rows are refused as
-        the splice's answers refuse them, ``steps`` is below 1, or there are too few redraws
-        for Barnard's rank at ``alpha``.
+        the splice's answers refuse them, ``steps`` is below 1, ``alpha`` lies outside
+        ``[1e-12, 0.5]``, or there are too few redraws for Barnard's rank at ``alpha``.
     """
     warn_experimental("chance_above")
     _fitted_splice(splice, "chance_above")
-    count = _check_redraws(redraws)
+    count = _check_band(redraws, alpha, "chance_above")
     if int(steps) < 1:
         raise ValueError(f"steps must be 1 or more; got {steps!r}")
     rows = splice._scored_rows(X, y, sample_weight, None, offsets, "chance_above")
