@@ -275,12 +275,17 @@ def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
         assert page.locator("#checkFrame path.check-reference").evaluate(
             "path => getComputedStyle(path).strokeDasharray"
         ) not in ("", "none")
-        assert list(_corner(page)) == ["MCB", "Luck line", "p", "DSC", "UNC", "CRPS per row"]
+        assert list(_corner(page)) == ["MCB", "DSC", "UNC", "CRPS on the thresholds"]
         # The view draws a luck line, and its Highlight switch says so.
         assert (
             page.locator("#checkHighlight").inner_text().strip() == "Highlight above the luck line"
         )
-        assert page.locator("#checkNotes").inner_text().count("CRPS = MCB − DSC + UNC") == 1
+        assert (
+            page.locator("#checkNotes")
+            .inner_text()
+            .count("CRPS on the thresholds = MCB − DSC + UNC")
+            == 1
+        )
         page.locator('#assessList [data-assess-entry="assess"]').click()
         page.locator(f'#assessCards [data-card="{CARD}"][data-freshness="current"]').wait_for()
         card = _card(page, CARD)
