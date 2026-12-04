@@ -52,7 +52,7 @@ from superglm.distributional.splice import (
     Splice,
     _Body,
     _law_quantile,
-    _log_survival_and_mean_excess,
+    _log_window,
     _revision,
     _window_probability,
 )
@@ -152,9 +152,9 @@ class SplicedLaw:
 
     ``theta`` is ``[body parameters | tail scale | tail shape | q | body mass]``, the columns of
     :meth:`Splice._law`. Each method rebuilds the law from them and reads it with the splice's
-    own function: :func:`~superglm.distributional.splice._window_probability` for ``cdf`` and
-    the upper tail, ``_law_quantile``, :meth:`Splice._mean` and ``splice_variance``. The law is
-    continuous, so it declares no atom.
+    own function: :func:`~superglm.distributional.splice._window_probability` for ``cdf``,
+    ``_law_quantile``, :meth:`Splice._mean` and ``splice_variance``. Windows and the upper tail
+    add each piece's own window in log space. The law is continuous, so it declares no atom.
     """
 
     default_prediction_name = "mean"
@@ -212,35 +212,48 @@ class SplicedLaw:
         theta: NDArray,
         weights: NDArray | None = None,
     ) -> NDArray[np.float64]:
-        """``log P(lower < Y <= upper)`` per row, from the splice's log survival.
+        """``log P(lower < Y <= upper)`` per row, each piece's part from that piece's own window.
 
-        The survival ``log P(Y > v)`` is the splice's own
-        (:func:`~superglm.distributional.splice._log_survival_and_mean_excess`), so an upper
-        tail far beyond float64's range keeps its log. A bounded window is
-        ``log S(lower) + log(1 - S(upper) / S(lower))``. A splice's rows carry counts, never
-        prior weights, so ``weights`` must be ``None``.
+        The window splits at the threshold ``u``. Below it the body's part is the body's own
+        window ``P_body(lower < Y <= min(upper, u))``, scaled in the split method by
+        ``mass / P_body(0 < Y <= u)`` and taken whole in the layer method, whose body below
+        ``u`` is the whole body's. Above it the tail's part is ``q`` times the excess law's own
+        window, the layer method's ``log q`` being the body's log survival at ``u`` from the
+        body's parameters. The parts add in log space, so a window narrower than its ends'
+        survivals can tell apart keeps its mass, and a survival beyond float64's range keeps
+        its log. The whole support is zero exactly. A splice's rows carry counts, never prior
+        weights, so ``weights`` must be ``None``.
         """
         if weights is not None:
             raise ValueError("a splice's rows carry counts, not prior weights")
         law = self.law(theta)
+        family, tail_family, body, tail, q, mass, valid = law
+        u = self.threshold
         low, high = _per_row(lower, law), _per_row(upper, law)
-        log_low = self._log_survival(low, law)
-        bounded = np.isfinite(high)
-        if not np.any(bounded):
-            return log_low
-        gap = self._log_survival(high, law) - log_low
-        with np.errstate(divide="ignore", invalid="ignore"):
-            window = log_low + np.log(-np.expm1(np.minimum(gap, 0.0)))
-        window[np.isneginf(log_low)] = -np.inf
-        return np.where(bounded, window, log_low)
-
-    def _log_survival(self, v: NDArray, law: tuple) -> NDArray[np.float64]:
-        """``log P(Y > v)`` per row: 0 at or below 0, the law's lower end, and ``-inf`` at
-        ``+inf``."""
-        log_survival, _ = _log_survival_and_mean_excess(self.threshold, np.maximum(v, 0.0), law)
-        valid = law[-1]
-        log_survival[valid & (v <= 0.0)] = 0.0
-        return log_survival
+        body_low, body_high = np.maximum(low, 0.0), np.minimum(high, u)
+        log_body = np.full(len(q), -np.inf)
+        rows = valid & (body_low < body_high)
+        if np.any(rows):
+            log_body[rows] = _log_window(family, body_low[rows], body_high[rows], body[rows])
+            if self.method == "split":
+                share = log_body[rows] - _log_window(family, 0.0, u, body[rows])
+                with np.errstate(divide="ignore"):
+                    log_body[rows] = np.log(mass[rows]) + np.minimum(share, 0.0)
+        log_tail = np.full(len(q), -np.inf)
+        rows = valid & (np.maximum(low, u) < high)
+        if np.any(rows):
+            if self.method == "split":
+                with np.errstate(divide="ignore"):
+                    log_q = np.log(q[rows])
+            else:
+                log_q = _log_window(family, u, np.inf, body[rows])
+            excess = tail_family.log_window_probability(
+                np.maximum(low[rows], u) - u, high[rows] - u, tail[rows]
+            )
+            log_tail[rows] = log_q + excess
+        out = np.where(valid, np.logaddexp(log_body, log_tail), np.nan)
+        out[valid & (low <= 0.0) & (high == np.inf)] = 0.0
+        return out
 
     def to_config(self) -> dict[str, object]:
         """The splice's threshold, method and piece families."""

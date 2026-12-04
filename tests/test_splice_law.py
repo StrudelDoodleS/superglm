@@ -223,6 +223,78 @@ def test_the_law_against_scipy(case, held):
     assert theta[:, 4] == pytest.approx(parts["q"], rel=1e-10, abs=0)
 
 
+def _mp_log_window(row, a: float, b: float, layer: bool) -> float:
+    """``log P(a < Y <= b)`` of one row's stacked law, by mpmath at 60 digits: the gamma body's
+    regularized incomplete gamma window, scaled by ``mass`` over its window from 0 to ``u`` in
+    the split method and whole in the layer method, plus ``q`` times the generalized Pareto
+    excess's window. The layer method's ``q`` is the body's own survival at ``u``."""
+    mp = pytest.importorskip("mpmath")
+    with mp.workdps(60):
+        mean, cv, sigma, xi, q, mass = (mp.mpf(float(value)) for value in row)
+        k, u, lo, hi = 1 / cv**2, mp.mpf(THRESHOLD), mp.mpf(a), mp.mpf(b)
+
+        def body(left, right):
+            return mp.gammainc(k, left * k / mean, right * k / mean, regularized=True)
+
+        def excess(x):
+            return (1 + xi * x / sigma) ** (-1 / xi)
+
+        below = body(max(lo, 0), min(hi, u)) if max(lo, 0) < min(hi, u) else mp.mpf(0)
+        if layer:
+            q = body(u, mp.inf)
+        else:
+            below = mass * below / body(0, u)
+        above = q * (excess(max(lo, u) - u) - excess(hi - u)) if hi > u else mp.mpf(0)
+        return float(mp.log(below + above))
+
+
+def _log_close(actual, expected) -> None:
+    """A log probability's error is its probability's relative error plus the log's own
+    rounding, ``u |log P|``; a few tens of ``u`` cover each piece's window kernel and their
+    sum."""
+    tolerance = 2.0**6 * 2.0**-53 * (1.0 + np.abs(expected))
+    np.testing.assert_array_less(np.abs(np.asarray(actual) - expected), tolerance)
+
+
+def test_windows_at_the_join_and_near_zero_keep_their_mass(case, held):
+    """A window narrower than its ends' survivals can tell apart: one float either side of the
+    threshold, 2e-6 to one side, and (0, 1e-6] at the body's lower end. Each piece's own window
+    added in log space keeps its mass, against mpmath; a difference of survivals loses it."""
+    _, splice = case
+    X, _ = held
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(X.iloc[:12])
+    u = THRESHOLD
+    windows = [
+        (u - 0.1, u + 0.1),
+        (u - 2e-6, u),
+        (u, u + 2e-6),
+        (np.nextafter(u, -np.inf), np.nextafter(u, np.inf)),
+        (0.0, 1e-6),
+    ]
+    for a, b in windows:
+        actual = reading.family.log_window_probability(a, b, theta)
+        layer = splice.method == "layer"
+        _log_close(actual, np.array([_mp_log_window(row, a, b, layer) for row in theta]))
+
+
+@pytest.mark.parametrize("case", ["layer"], indirect=True)
+def test_layer_survival_keeps_its_log_below_float64(case, held):
+    """The body's mean 8 lower on the link scale puts the layer method's chance above the
+    threshold near ``exp(-9779)``, which rounds to zero in the stacked ``q``. The log survival
+    below, at and above the threshold is the body's own, from its parameters, against mpmath."""
+    _, splice = case
+    X = held[0].iloc[:1]
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(X, offsets={"body.mean": np.array([-8.0])})
+    assert theta[0, 4] == 0.0
+    for v in (0.5 * THRESHOLD, THRESHOLD, 1.5 * THRESHOLD):
+        actual = reading.family.log_window_probability(v, np.inf, theta)
+        expected = _mp_log_window(theta[0], v, np.inf, layer=True)
+        assert expected < -1000.0
+        _log_close(actual, np.array([expected]))
+
+
 def test_residuals_of_the_reading_are_the_splices(case, book):
     """The library's residuals read through the reading give the splice's own PIT, clipped as
     both clip it, on the rows of positive count."""
