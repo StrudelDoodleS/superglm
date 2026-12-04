@@ -593,9 +593,12 @@ def _layout(model: object) -> tuple | None:
     Its kind, family and links, its coefficients in order, and a digest of each term's
     fitted encoding: levels and their order, reference level, knots, basis and
     constraints. Names alone do not fix the meaning: a categorical term with another
-    reference level, or a spline on other knots, keeps its width and its names.
+    reference level, or a spline on other knots, keeps its width and its names. The
+    digest records a level value such as a date by its class alone, so the values
+    themselves (``_level_values``) and the GLM's coefficient labels are compared too.
     """
     from superglm.inference.sandwich import _feed_state, _settings, _terms_digest
+    from superglm.reml.identified import coefficient_labels
 
     if isinstance(model, SuperLSS) and model._model is not None:
         fitted: Any = model._model
@@ -606,18 +609,79 @@ def _layout(model: object) -> tuple | None:
             _feed_state(encoding, (predictor.name, _settings(predictor.link), *terms))
         _feed_state(encoding, (model._discrete, model._n_bins))
         names = tuple(fitted.fitted_result.coefficient_names)
-        return ("lss", fitted.family.to_config(), names, encoding.digest())
+        terms = [
+            (p.compiled.specs, p.compiled.interaction_specs) for p in fitted.compiled_predictors
+        ]
+        values = tuple(_level_values(terms))
+        return ("lss", fitted.family.to_config(), names, encoding.digest(), values)
     glm: Any = model
     if isinstance(model, SuperGLM) and getattr(model, "_result", None) is not None:
         family = (_settings(glm._distribution), _settings(glm._link))
         groups = tuple((group.name, group.start, group.end) for group in glm._groups)
-        return ("glm", family, groups, _terms_digest(glm))
+        specs = {**glm._specs, **glm._interaction_specs}
+        columns = [i for group in glm._groups for i in range(group.start, group.end)]
+        labels = coefficient_labels(glm._groups, columns, specs)
+        values = tuple(_level_values((glm._specs, glm._interaction_specs)))
+        return ("glm", family, groups, labels, _terms_digest(glm), values)
     return None
+
+
+def _level_values(value: Any, enclosing: frozenset[int] = frozenset()) -> Iterator[str]:
+    """The class and ``repr`` of every value object held in ``value``'s fitted state.
+
+    A value object is one without instance attributes that compares by value, such
+    as a ``datetime.date``, ``pandas.Timestamp``, ``pandas.Period`` or
+    ``decimal.Decimal`` level: the encoding digest sees only its class. Read in the
+    digest's order: sequences and mappings in order, a set's members sorted, an
+    object's attributes by name.
+    """
+    if value is None or isinstance(value, bool | int | float | complex | str | bytes | np.generic):
+        return
+    if isinstance(value, np.ndarray) and not value.dtype.hasobject:
+        return
+    if isinstance(value, set | frozenset):
+        members = sorted(tuple(_level_values(member, enclosing)) for member in value)
+        yield from (text for member in members for text in member)
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from _level_values(key, enclosing)
+            yield from _level_values(item, enclosing)
+    elif isinstance(value, list | tuple | np.ndarray):
+        for item in value:
+            yield from _level_values(item, enclosing)
+    elif isinstance(value, type) or id(value) in enclosing:
+        return
+    elif getattr(value, "__dict__", None):
+        for _, attribute in sorted(vars(value).items()):
+            yield from _level_values(attribute, enclosing | {id(value)})
+    elif type(value).__eq__ is not object.__eq__:
+        yield f"{type(value).__qualname__}:{value!r}"
+
+
+def _body_defined(family: object, body: NDArray) -> NDArray[np.bool_]:
+    """The rows whose predicted body parameters give a law: finite, and for a
+    mean-form generalized gamma a mean that exists. Any other row is an invalid
+    prediction, which the body's kernels are never asked to evaluate."""
+    defined = np.all(np.isfinite(body), axis=1)
+    if isinstance(family, GeneralizedGammaLSS):
+        defined[defined] = mean_exists(body[defined, 1], body[defined, 2])
+    return defined
 
 
 def _scored(model: Any) -> bool:
     """Whether the model's fit statistics describe its coefficients, or say why they cannot."""
     return model._fit_stats is not None or edited_statistics_unavailable(model) is not None
+
+
+def _exceedance_table(model: Any) -> Any:
+    """The exceedance model's own summary, or, for an edit without fit statistics, the
+    reason it has none: the splice's other figures need only its predictions."""
+    if model._fit_stats is not None:
+        return model.summary()
+    return edited_statistics_unavailable(model) or (
+        "This model has no fit statistics. Its coefficients were edited for prediction "
+        "only, so they were not computed for the edit."
+    )
 
 
 def _converged(model: SuperLSS | SuperGLM) -> bool:
@@ -669,7 +733,8 @@ class SpliceSummary:
     claim censored at a limit below the threshold as at risk up to its limit; with no
     such limit, as always in the split method, it is the plain share. ``fitted_share``
     is the count-weighted mean of the fitted ``q`` over the same rows. ``tables`` holds
-    each piece's own ``summary()``. Printing it shows all of these.
+    each piece's own ``summary()``, or for an exceedance model edited without fit
+    statistics the reason it has none. Printing it shows all of these.
     """
 
     family: str
@@ -1226,10 +1291,12 @@ class Splice:
         (the exceedance model in the split method, the body in the layer method) on
         that piece's own rows.
 
-        :meth:`summary` shows the exceedance model's own summary, so by default an
-        edited exceedance must carry fit statistics for its edit (or the reason it has
-        none). ``statistics=False`` builds a splice only to predict and score, which
-        accepts an exceedance edited without them.
+        :meth:`summary` shows the exceedance model's own summary, so by default the
+        exceedance the new splice keeps, given or inherited, must carry fit statistics
+        for its edit (or the reason it has none). ``statistics=False`` builds a splice
+        only to predict and score, which accepts an exceedance edited without them; its
+        summary states why they are missing. A share that rows without a predicted law
+        leave undefined is NaN.
         """
         state = self._current()
         if self.method == "layer" and exceedance is not None:
@@ -1244,15 +1311,15 @@ class Splice:
                     f"The edited {role} has another family or other coefficients than the "
                     f"splice's {role}. Give the {role} with only its coefficient values edited."
                 )
-        if statistics and exceedance is not None and not _scored(exceedance):
-            raise ValueError(
-                "The edited exceedance model has no fit statistics for its edit, and the "
-                "splice's summary shows them. Score the edit on the exceedance model's "
-                "training rows, or build the splice with statistics=False to predict only."
-            )
         body = state.body if body is None else body
         tail = state.tail if tail is None else tail
         exceedance = state.exceedance if exceedance is None else exceedance
+        if statistics and exceedance is not None and not _scored(exceedance):
+            raise ValueError(
+                "The exceedance model has no fit statistics for its edit, and the splice's "
+                "summary shows them. Score the edit on the exceedance model's training "
+                "rows, or build the splice with statistics=False to predict only."
+            )
         revisions = (_revision(body), _revision(tail), _revision(exceedance))
         lambdas = dict(state.lambdas)
         edited = _Fitted(state.fit_method, body, tail, exceedance, revisions, lambdas, state.record)
@@ -1346,8 +1413,12 @@ class Splice:
             return state.exceedance._predict_with_complement(X, offset=offset)[0]
         body = state.body.predict_parameters(X, offsets=by_piece["body"] or None).to_numpy()
         family: Any = state.body._require_fitted().family
-        u = np.full(len(body), self.threshold)
-        return np.exp(family.log_window_probability(u, np.inf, body))
+        defined = _body_defined(family, body)
+        q = np.full(len(body), np.nan)
+        if defined.any():
+            u = np.full(int(defined.sum()), self.threshold)
+            q[defined] = np.exp(family.log_window_probability(u, np.inf, body[defined]))
+        return q
 
     def _law(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> tuple:
         """Each row's predicted pieces: families, parameters, ``q``, the body mass, validity."""
@@ -1359,10 +1430,7 @@ class Splice:
         assert isinstance(family, GammaLS | LogNormalLS | GeneralizedGammaLSS) and isinstance(
             tail_family, GeneralizedParetoLSS
         )
-        finite = np.all(np.isfinite(body), axis=1) & np.all(np.isfinite(tail), axis=1)
-        if isinstance(family, GeneralizedGammaLSS):
-            # A mean-form row whose mean does not exist has no law: an invalid prediction.
-            finite[finite] = mean_exists(body[finite, 1], body[finite, 2])
+        finite = _body_defined(family, body) & np.all(np.isfinite(tail), axis=1)
         if state.exceedance is not None:
             offset = self._exceedance_offset(X, supplied)
             # the body's mass 1 - q at the row's own predictor: q can round to 1 above it
@@ -1907,7 +1975,7 @@ class Splice:
             for role in ("body", "tail")
         }
         if state.exceedance is not None:
-            tables["exceedance"] = state.exceedance.summary()
+            tables["exceedance"] = _exceedance_table(state.exceedance)
         pieces = pd.DataFrame(
             [
                 {

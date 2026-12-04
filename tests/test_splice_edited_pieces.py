@@ -8,8 +8,10 @@ pieces with the edit applied by hand.
 from __future__ import annotations
 
 import copy
+import decimal
 import pickle
 import warnings
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -20,6 +22,7 @@ import superglm as sg
 from superglm.distributional.splice import MOVES, _Record, _restore_splice
 from superglm.editor.apply import apply_edits_to_model_copy_with_data, model_for_split_scoring
 from superglm.editor.terms import term_from_inference
+from superglm.links import PowerLink
 
 U = 100.0
 REL = 1e-10
@@ -438,7 +441,7 @@ def test_an_exceedance_edited_without_statistics_cannot_reach_the_summary(split,
     model = split.exceedance_
     term = term_from_inference(model.term_inference("g"))
     term.edited_log_effect = term.edited_log_effect + EXCEEDANCE_B * (np.array(term.levels) == "B")
-    with pytest.raises(ValueError, match="The edited exceedance model has no fit statistics"):
+    with pytest.raises(ValueError, match="The exceedance model has no fit statistics"):
         split._with_edited_pieces(X, counts, exceedance=model_for_split_scoring(model, {"g": term}))
     predictor = split._with_edited_pieces(
         X, counts, exceedance=model_for_split_scoring(model, {"g": term}), statistics=False
@@ -463,3 +466,129 @@ def test_an_exceedance_edited_without_statistics_cannot_reach_the_summary(split,
     np.testing.assert_allclose(
         predictor.predict(X.iloc[:50]), edited.predict(X.iloc[:50]), rtol=REL
     )
+
+
+@pytest.mark.parametrize("edit", ["one level", "every row"])
+def test_a_body_edit_leaving_rows_without_a_mean_gives_an_unavailable_share(edit, data):
+    """A layer body whose edit takes rows outside the mean's link domain predicts no law
+    there: the share over the fit's rows is unavailable (NaN), never a raise."""
+    X, y, counts = data
+    family = sg.GammaLS()
+    opened = sg.Splice(
+        family, family.mean(sg.cat("g"), link=PowerLink(-1)), threshold=U, method="layer"
+    ).fit(X, y, counts)
+    beta = np.fromiter(opened.body_.coef_.values(), dtype=np.float64)
+    names = list(opened.body_.coef_)
+    intercept, first = names.index("mean:(intercept)"), names.index("mean:g[0]")
+    if edit == "one level":
+        # that level's inverse mean at -0.01: no positive mean on its rows
+        beta[first] = -beta[intercept] - 0.01
+    else:
+        beta[intercept : first + 2] = [-0.01, 0.0, 0.0]
+    body = opened.body_._with_revised_coefficients(beta, edited_terms=["mean:g"])
+    without_mean = body.predict_parameters(X)["mean"].isna().to_numpy()
+    assert without_mean[counts > 0].any()
+    assert without_mean.all() == (edit == "every row")
+
+    edited = opened._with_edited_pieces(X, counts, body=body)
+
+    assert np.isnan(edited.summary(X_train=X).fitted_share)
+    if edit == "one level":
+        np.testing.assert_array_equal(np.isnan(edited.predict(X)), without_mean)
+
+
+_LEVELS = {
+    "date": [date(2024, month, 1) for month in (1, 2, 3)],
+    "datetime": [datetime(2024, month, 1, 12) for month in (1, 2, 3)],
+    "Timestamp": [pd.Timestamp(2024, month, 1, tz="UTC") for month in (1, 2, 3)],
+    "Period": [pd.Period(f"2024-0{month}", "M") for month in (1, 2, 3)],
+    "Decimal": [decimal.Decimal(f"{month}.5") for month in (1, 2, 3)],
+}
+
+
+@pytest.mark.parametrize("kind", list(_LEVELS))
+def test_a_reference_level_of_any_level_type_is_part_of_the_layout(kind, data):
+    """Value-object levels (dates, timestamps, periods, decimals): another reference level
+    is another layout for the body and the exceedance; the same fit, copied or pickled,
+    is the same layout."""
+    X, y, counts = data
+    levels = dict(zip("ABC", _LEVELS[kind], strict=True))
+    X = X.assign(q=pd.Series([levels[g] for g in X["g"]], dtype=object))
+    opened, coded = (
+        sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("q", base=levels[base])]).fit(
+            X, y, counts
+        )
+        for base in "AB"
+    )
+    assert opened.exceedance_._specs["q"]._base_level == levels["A"]
+    assert coded.exceedance_._specs["q"]._base_level == levels["B"]
+    for role in ("body", "exceedance"):
+        with pytest.raises(ValueError, match=f"The edited {role} has another family"):
+            opened._with_edited_pieces(X, counts, **{role: getattr(coded, f"{role}_")})
+        for same in (copy.deepcopy, lambda piece: pickle.loads(pickle.dumps(piece))):
+            opened._with_edited_pieces(X, counts, **{role: same(getattr(opened, f"{role}_"))})
+
+
+def _shift_b(model, shift):
+    term = term_from_inference(model.term_inference("g"))
+    term.edited_log_effect = term.edited_log_effect + shift * (np.array(term.levels) == "B")
+    return {"g": term}
+
+
+def test_an_exceedance_whose_statistics_are_unavailable_still_gives_the_summary(data):
+    """An edit scored on its rows whose statistics are unavailable for a stated reason:
+    the summary discloses the reason in the exceedance's place and gives the share."""
+    X, y, counts = data
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    opened = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("g")), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(sg.cat("g")), tail.shape()),
+        exceedance=sg.SuperGLM(family="binomial", link="cloglog", terms=[sg.cat("g")]),
+        threshold=U,
+    ).fit(X, y, counts)
+    model = opened.exceedance_
+    rows = opened._current().record.piece_rows("exceedance")
+    scored = apply_edits_to_model_copy_with_data(
+        model,
+        _shift_b(model, 800.0),
+        X=X.iloc[rows],
+        y=(y[rows] > U).astype(float),
+        sample_weight=counts[rows],
+    )
+    with pytest.raises(RuntimeError) as unavailable:
+        scored.summary()
+
+    summary = opened._with_edited_pieces(X, counts, exceedance=scored).summary(X_train=X)
+
+    assert summary.tables["exceedance"] == str(unavailable.value)
+    p = model.predict(X.iloc[rows])
+    is_b = (X["g"].iloc[rows] == "B").to_numpy()
+    q = np.where(is_b, 1.0, p)  # cloglog: 1 - exp(-exp(eta + 800)) is 1 in float64
+    assert summary.fitted_share == pytest.approx(counts[rows] @ q / counts[rows].sum(), rel=REL)
+    assert str(unavailable.value) in str(summary)
+
+
+def test_the_statistics_check_reads_the_exceedance_the_new_splice_keeps(split, data):
+    """A body edit of a predict-only splice keeps its unscored exceedance: refused by
+    default; built with statistics=False, its summary discloses why and gives the share."""
+    X, y, counts = data
+    model = split.exceedance_
+    predictor = split._with_edited_pieces(
+        X, counts, exceedance=model_for_split_scoring(model, _shift_b(model, 0.3)), statistics=False
+    )
+    with pytest.raises(ValueError, match="The exceedance model has no fit statistics"):
+        predictor._with_edited_pieces(X, counts, body=_edited_body(predictor))
+
+    edited = predictor._with_edited_pieces(
+        X, counts, body=_edited_body(predictor), statistics=False
+    )
+
+    for splice in (predictor, edited):
+        summary = splice.summary(X_train=X)
+        assert "edited for prediction only" in summary.tables["exceedance"]
+        rows = split._current().record.piece_rows("exceedance")
+        q = special.expit(
+            special.logit(model.predict(X.iloc[rows]))
+            + EXCEEDANCE_B * (X["g"].iloc[rows] == "B").to_numpy()
+        )
+        assert summary.fitted_share == pytest.approx(counts[rows] @ q / counts[rows].sum(), rel=REL)
