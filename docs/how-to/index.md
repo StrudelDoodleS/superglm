@@ -24,6 +24,7 @@ fit-a-lomax-distributional-model
 check-a-distributional-fit
 read-reliability-diagram
 read-murphy-diagram
+read-claim-body-choice
 read-crps-by-threshold
 compare-an-old-model-with-new-data
 read-exceedance-reliability

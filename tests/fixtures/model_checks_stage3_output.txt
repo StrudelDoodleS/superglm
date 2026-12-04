@@ -1,0 +1,31 @@
+=== Book (simulated) ===
+training claims 8,000, held-out claims 8,000, cut at 25,000
+
+=== Ladder (gap = held-out log score per claim minus the best's) ===
+Log-normal             score 8.69396  gap +0.00000  se 0.00000  95% [+0.00000, +0.00000]  t    nan  rel 1.00000  less likely  0.00%  edf  10.79  converged True  (mean, spread)
+Generalized gamma      score 8.69399  gap +0.00003  se 0.00010  95% [-0.00017, +0.00022]  t   0.28  rel 0.99997  less likely  0.00%  edf  11.78  converged True  (mean, spread, shape)
+Two-piece log-normal   score 8.69400  gap +0.00004  se 0.00014  95% [-0.00024, +0.00032]  t   0.29  rel 0.99996  less likely  0.00%  edf  11.73  converged True  (mean, spread, skew)
+Log-logistic           score 8.70143  gap +0.00747  se 0.00114  95% [+0.00522, +0.00971]  t   6.52  rel 0.99256  less likely  0.74%  edf   9.97  converged True  (median, concentration)
+Gamma                  score 8.74782  gap +0.05386  se 0.00378  95% [+0.04645, +0.06127]  t  14.24  rel 0.94757  less likely  5.24%  edf  11.06  converged True  (mean, spread)
+Lomax (Pareto II)      score 8.77853  gap +0.08457  se 0.00323  95% [+0.07824, +0.09089]  t  26.20  rel 0.91891  less likely  8.11%  edf   5.89  converged True  (scale, tail)
+true law               score 8.69390  gap -0.00006  se 0.00041  95% [-0.00086, +0.00074]
+figure body_ladder.png: size=1440x810
+  ring 1 (fine): cx=377 cy=279 rx=33 ry=113 r=0 bx=442 by=279
+  ring 2 (note): cx=432 cy=124 rx=72 ry=23 r=0 bx=534 by=124
+  ring 3 (note): cx=452 cy=459 rx=39 ry=26 r=0 bx=521 by=459
+  ring 4 (problem): cx=919 cy=549 rx=89 ry=28 r=0 bx=919 by=493
+  ring 5 (problem): cx=1228 cy=638 rx=78 ry=28 r=0 bx=1228 by=582
+
+=== Bounded compare (gamma minus log-normal, truncation=(None, 25,000)) ===
+score=log  mean_diff=+0.05386  se=0.00378  t=14.24  n=8,000
+
+=== GG map ===
+67 points; 8,000 training claims; sigma 0.862 to 1.188; Q -0.0249, 95% -0.084 to 0.035
+log-normal (Q = 0): |z| 0.82 to 0.82; inside the interval at 8,000 of 8,000 rows
+Weibull    (Q = 1): |z| 33.71 to 33.71; inside the interval at 0 of 8,000 rows
+gamma      (Q = sigma): |z| 12.65 to 28.40; inside the interval at 0 of 8,000 rows
+figure gg_map.png: size=1440x960
+  ring 1 (fine): cx=895 cy=506 rx=190 ry=31 r=0 bx=895 by=567
+  ring 2 (note): cx=288 cy=199 rx=130 ry=31 r=0 bx=448 by=199
+  ring 3 (note): cx=1091 cy=141 rx=196 ry=60 r=0 bx=865 by=141
+  ring 4 (ignore): cx=1228 cy=792 rx=141 ry=54 r=0 bx=1057 by=792
