@@ -79,9 +79,11 @@ from superglm.distributional.smoothing.newton import (
     BracketAttempt,
     BracketRelease,
     EndgameState,
+    EntryGradient,
     NewtonEndgameOutcome,
     StopSlope,
     bracket_refused_component,
+    entry_gradient,
     fellner_schall_stop_slope,
     newton_iteration_record,
     run_newton_endgame,
@@ -388,16 +390,21 @@ class _PlateauWindows:
 
 type _AitkenFinish = Literal["available", "running", "spent"]
 
-#: The early finish's lifecycle as (state, event) -> next state. It runs at most
-#: once in a search: ``hand_off`` starts it, and it is spent by its stall
+#: The early finish's lifecycle as (state, event) -> next state. Aitken's estimate
+#: starts it once in a search (``hand_off``), and it is spent by its stall
 #: (``stall``, which rewinds the search to where the finish started) or by the
-#: next Fellner--Schall round (``round``). A finish that converges ends the search.
+#: next Fellner--Schall round (``round``). A round rejected at every length goes to
+#: the plateau's finish (``reject``) whenever no early finish is running, and spends
+#: Aitken's hand-off: a stall there leaves the round's verdict. A finish that
+#: converges ends the search.
 _AITKEN_MOVES: Mapping[tuple[_AitkenFinish, str], _AitkenFinish] = MappingProxyType(
     {
         ("available", "hand_off"): "running",
+        ("available", "reject"): "spent",
         ("available", "round"): "available",
         ("running", "stall"): "spent",
         ("running", "round"): "spent",
+        ("spent", "reject"): "spent",
         ("spent", "round"): "spent",
     }
 )
@@ -506,12 +513,8 @@ class _SmoothingSearch:
         # which is what decides an optimum on it (Mishchenko, Holmgren and Ronnegard, arXiv
         # 0711.2619, section 4.3), so a stationary endgame hands the caps a trial reached to
         # the assessor (``handed_over``), whose refusal leaves its verdict standing.
-        # The trial takes at once the fall that component's walk spreads over the rounds
-        # to come. On that fall the walk's rounds are accepted, whatever the other
-        # components' steps do to the objective, up to the plateau the default search
-        # finishes. With the fall taken the same steps can be rejected at every length,
-        # so beside a cap a trial holds a rejected round goes to the finish as that
-        # plateau does. It has earned no plateau (``unearned``), so a finish that stalls
+        # A round rejected at every length, beside such a cap or not, goes to the
+        # finish. It has earned no plateau (``unearned``), so a finish that stalls
         # before another round is accepted leaves the round's verdict.
         self.endpoint_tried: set[str] = set()
         self.endpoint_caps: set[str] = set()
@@ -545,6 +548,9 @@ class _SmoothingSearch:
         # (``_AITKEN_MOVES``) with every arm of its stop at the objective's
         # resolution; a stall leaves the rounds to go on to the plateau.
         self.aitken: _AitkenFinish = "available"
+        # The exact gradient a round's descent test took at the accepted fit; the
+        # endgame that starts there reuses it as its first pass.
+        self.entry: EntryGradient | None = None
 
     def fit_start(self, lambdas: Mapping[str, float] | None, initial: NDArray | None) -> None:
         """Fit the start: its smoothing parameters, coefficients, objective and evidence."""
@@ -1376,9 +1382,14 @@ class _SmoothingSearch:
 
     # The Newton endgame: for a component released beyond the cap, and every hand-off.
 
-    def _endgame_budget(self) -> int:
-        """The endgame iterations left: ``max_iterations`` bounds warm-up and endgame together."""
-        return min(self.newton_budget, self.outer_config.max_iterations - len(self.history))
+    def _endgame_budget(self, pending: int = 0) -> int:
+        """The endgame iterations left once ``pending`` more rounds are recorded.
+
+        ``max_iterations`` bounds warm-up and endgame together.
+        """
+        return min(
+            self.newton_budget, self.outer_config.max_iterations - len(self.history) - pending
+        )
 
     def _run_endgame(self) -> DistributionalEFSResult | None:
         """Run the endgame from the accepted state; a result ends the fit, ``None`` continues."""
@@ -1392,6 +1403,7 @@ class _SmoothingSearch:
         pause = self.mode.finishes_plateau and not self._foreign_cap()
         self.endgame_due = self._release_held_caps() and pause
         if self.endgame_due:
+            self.entry = None  # the caps are judged first, at another fit
             return None
         # An early finish that stalls leaves no trace: the rounds go on from where it
         # started, with the budget and endpoint trials the plateau's finish would have had.
@@ -1488,14 +1500,22 @@ class _SmoothingSearch:
             budget=budget,
             cap_tolerance=self.outer_config.tolerance,
             endpoint_trial=self._endpoint_names,
+            entry=self._take_entry(),
         )
+
+    def _take_entry(self) -> EntryGradient | None:
+        """The descent test's gradient pass, once: its workspace holds the row blocks."""
+        entry, self.entry = self.entry, None
+        return entry
 
     def _finish_config(self) -> DistributionalEFSConfig:
         """The finish's config: an early finish stops, on every arm, at the objective's resolution.
 
         An early finish (one Aitken's estimate started) begins before the plateau,
         farther along a flat direction, where a stop at the plateau finish's bar can
-        leave the objective short by more than that bar. A zero ``objective_tolerance``
+        leave the objective short by more than that bar. A finish a rejected round
+        started stops at the plateau finish's bar, as one beside a cap does: below that
+        bar its steps move the objective within rounding. A zero ``objective_tolerance``
         (no rounding slack) leaves the endgame's own tolerance.
         """
         config = self.endgame_config
@@ -1748,7 +1768,14 @@ class _SmoothingSearch:
             self.accelerator.reject()
 
     def _backtrack(self, round_: _Round) -> None:
-        """Try the plain proposal at shorter and shorter steps until one is no worse."""
+        """Try the plain proposal at shorter and shorter steps until one is no worse.
+
+        Once a step is judged worse, the shorter ones are not tried along a
+        direction the exact gradient certifies uphill (``_uphill``). The test waits
+        for a proposal no bound cut short (``_clipped``): only then are the shorter
+        proposals along its direction.
+        """
+        tested = False
         for raw_backtrack in range(self.outer_config.max_backtracks + 1):
             step_scale = self.outer_config.backtrack_factor**raw_backtrack
             with measure_phase(self.phase_recorder, "efs_update_backtracking"):
@@ -1766,6 +1793,55 @@ class _SmoothingSearch:
             elif self._no_worse(trial):
                 round_.accepted = trial
                 return
+            elif not tested and not self._clipped(lambdas):
+                tested = True
+                if self._uphill(log_steps):
+                    return
+
+    def _clipped(self, lambdas: Mapping[str, float]) -> bool:
+        """Whether a bound cut a moving coordinate of the proposal ``lambdas`` short.
+
+        ``_scaled_proposal`` clips each coordinate on its own, so a clipped proposal
+        points another way than the shorter ones, and its slope does not settle
+        theirs. A coordinate already at its bound stays there at every length.
+        """
+        current, config = self.state.lambdas, self.outer_config
+        return any(
+            value != current[name] and value in (config.lower(name), config.upper(name))
+            for name, value in lambdas.items()
+        )
+
+    def _uphill(self, log_steps: Mapping[str, float]) -> bool:
+        """Whether the exact gradient certifies ``log_steps`` no descent direction.
+
+        Backtracking makes progress only along a descent direction (Nocedal and
+        Wright 2006, sec. 3.1). With the certificates ``c`` bounding the gradient's
+        error, the slope is certified non-negative where ``g'd - sum_k c_k |d_k| >= 0``;
+        within its error the search goes on with shorter steps, as Shi, Xie, Byrd
+        and Nocedal (arXiv 2010.04352, sec. 4.2) do. Where a rejected round hands
+        off, an uphill step goes to the exact-gradient endgame at once, which
+        starts from this gradient pass. The round is recorded before it hands off,
+        so it counts against the budget the endgame needs.
+        """
+        if not self._rejection_hands_off("objective_rejected", pending=1):
+            return False
+        entry = entry_gradient(
+            self.family,
+            self.layout,
+            self.y,
+            self.likelihood_plan,
+            state=self.state,
+            config=self.endgame_config,
+            phase_recorder=self.phase_recorder,
+            reuse_session=self.reuse_session,
+        )
+        if entry is None:
+            return False
+        self.entry = entry
+        derivatives = entry.derivatives
+        steps = np.array([log_steps.get(name, 0.0) for name in derivatives.names])
+        slope = float(derivatives.gradient @ steps)
+        return slope - float(derivatives.gradient_certificate @ np.abs(steps)) >= 0.0
 
     def _trial(
         self, round_: _Round, lambdas: Mapping[str, float], log_steps: Mapping[str, float]
@@ -1849,26 +1925,32 @@ class _SmoothingSearch:
         reason: EFSConvergenceReason = (
             "objective_rejected" if round_.any_converged_trial else "coefficient_not_converged"
         )
-        # A step rejected at every length is the default search's stop, but beside
-        # a cap an endpoint trial holds, where the finish decides.
-        self.unearned = (
-            reason == "objective_rejected"
-            and self.mode.finishes_plateau
-            and not self.endpoint_caps.isdisjoint(self.cap_held)
-        )
-        if self._endgame_budget() > 0 and (
-            self.unearned
-            or should_hand_off(
-                reason,
-                max_accepted_step=0.0,
-                iterations=len(self.history),
-                config=self.outer_config,
-            )
-        ):
+        # A step rejected at every length leaves Fellner--Schall no way on from this
+        # state; under ``"efs+finish"`` the early finish takes it on the exact
+        # gradient, and a stall leaves the round's verdict (``unearned``).
+        self.unearned = reason == "objective_rejected" and self.mode.finishes_plateau
+        if self._rejection_hands_off(reason):
+            if self.unearned:
+                self._move_aitken("reject")
             return self._run_endgame()
         if self._release_held_caps():
             return None
         return self._result(converged=False, reason=reason)
+
+    def _rejection_hands_off(self, reason: EFSConvergenceReason, pending: int = 0) -> bool:
+        """Whether a round rejected for ``reason`` goes to the endgame.
+
+        ``pending`` counts the rounds still to be recorded before it would.
+        """
+        return self._endgame_budget(pending) > 0 and (
+            (reason == "objective_rejected" and self.mode.finishes_plateau)
+            or should_hand_off(
+                reason,
+                max_accepted_step=0.0,
+                iterations=len(self.history) + pending,
+                config=self.outer_config,
+            )
+        )
 
     def _adopt_round(self, round_: _Round, trial: _Trial) -> None:
         """Record the round from the state it started at, then take its trial as the state."""
@@ -1895,6 +1977,7 @@ class _SmoothingSearch:
         round_.kept_subspace = same_retained_subspace(self.state.fit, trial.fit)
         self.history.append(round_.row(self.state))
         self.unearned = False  # a rejected round's verdict lasts until a round is accepted
+        self.entry = None
         self.previous_fall, self.fall = self.fall, self.state.objective - trial.objective
         self.state = replace(
             self.state,

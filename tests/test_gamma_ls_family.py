@@ -507,6 +507,37 @@ def test_gamma_predictor_curvature_directional_derivative_matches_independent_se
     assert errors[-1] <= 2.0e-7 * scale
 
 
+def test_curvature_directions_read_a_shared_state_at_its_eta_alone() -> None:
+    """Owner of the state: the derivative pass that formed it at one ``eta`` array. Both
+    directions give their own bits from it there; at another ``eta`` array they form their
+    own. Mutation: the state's values read at the other ``eta`` are not that ``eta``'s."""
+
+    family = GammaLS()
+    plan = _plan(family, Y, PRIOR_WEIGHTS, "prior")
+    links = (LogLink(), LogLink())
+    eta = np.log(np.column_stack((MEAN, SCALE)))
+    shifted = eta + np.array([0.3, -0.2])
+    units = np.zeros((2, len(Y), 2))
+    units[0, :, 0] = units[1, :, 1] = 1.0
+    first, second = units[[0, 0, 1]], units[[0, 1, 1]]
+    state = family.curvature_direction_state(Y, eta, links, plan)
+    third = family.predictor_curvature_directional_derivative
+
+    def fourth(at, **state_keyword):
+        return family.predictor_curvature_second_directional_derivative(
+            Y, at, first, second, links, plan, **state_keyword
+        )
+
+    np.testing.assert_array_equal(
+        third(Y, eta, units, links, plan, state=state), third(Y, eta, units, links, plan)
+    )
+    np.testing.assert_array_equal(fourth(eta, state=state), fourth(eta))
+    own = third(Y, shifted, units, links, plan)
+    np.testing.assert_array_equal(third(Y, shifted, units, links, plan, state=state), own)
+    np.testing.assert_array_equal(fourth(shifted, state=state), fourth(shifted))
+    assert not np.array_equal(third(Y, eta, units, links, plan, state=state), own)
+
+
 def test_gamma_scale_curvature_direction_uses_shape_curvature_derivative() -> None:
     """Kills treating the trigamma residual as constant along the scale direction."""
 

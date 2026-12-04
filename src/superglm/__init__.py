@@ -757,4 +757,4 @@ __all__ = [
     "gg_map",
     "GGMap",
 ]
-__version__ = "0.43.0"
+__version__ = "0.44.0"

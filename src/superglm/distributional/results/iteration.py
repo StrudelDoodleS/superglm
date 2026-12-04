@@ -79,7 +79,7 @@ class DistributionalEFSConfig:
     # An optional cap on the endgame's own iterations (``None``: what remains of
     # ``max_iterations``, which bounds warm-up and endgame together), the
     # finite-difference step of the row-curvature derivatives (link scale), the
-    # fraction of an active Hessian diagonal that its certificate may reach
+    # fraction of an active Hessian diagonal's magnitude that its certificate may reach
     # before that term steps by damped BFGS instead of Newton, and the
     # conditioning limit a component released beyond ``maximum_lambda`` by the
     # bracketed search may reach.
@@ -279,7 +279,8 @@ class DistributionalEFSIteration:
     # exact LAML gradient (with its finite-difference certificate) that
     # produced their step, the largest Hessian certificate on the active set
     # (``None`` on a pass that formed no exact Hessian: a quasi-Newton step
-    # from the reused memory or a bracket step), the
+    # from the reused memory, an interpolation step back into a step that
+    # overshot, or a bracket step), the
     # projected-gradient norm judged for convergence, and the largest
     # eigenvalue raise that made the active Hessian positive definite
     # (``0.0`` when it already was, ``None`` for a BFGS or bracket step).  A convergence check that makes no trial fit is not an
@@ -288,7 +289,7 @@ class DistributionalEFSIteration:
     # ``endpoint_components`` to their upper bounds; a row that lists them under
     # another source, or is not accepted, tried that and refused it.
     stage: Literal["efs", "newton"] = "efs"
-    step_source: Literal["efs", "newton", "bfgs", "bracket", "endpoint"] = "efs"
+    step_source: Literal["efs", "newton", "bfgs", "interpolation", "bracket", "endpoint"] = "efs"
     endpoint_components: tuple[str, ...] = ()
     gradient: Mapping[str, float] | None = None
     gradient_certificate: Mapping[str, float] | None = None

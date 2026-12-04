@@ -43,7 +43,9 @@ from superglm.distributional.smoothing.derivatives import (
     LamlDerivativeError,
     LamlDerivatives,
     LamlDerivativeWorkspace,
+    LamlPassInputs,
     laml_derivatives,
+    laml_pass_inputs,
 )
 from superglm.distributional.smoothing.evidence import _fresh_raw_evidence, _FreshRawEvidence
 from superglm.distributional.smoothing.history import compact_coefficient_history
@@ -439,6 +441,9 @@ EndgameKind = Literal[
     "objective_rejected",
 ]
 ARMIJO_CONSTANT = 1.0e-4
+#: The strong Wolfe curvature constant for Newton and quasi-Newton directions
+#: (Nocedal and Wright 2006, sec. 3.1, eq. 3.7b).
+WOLFE_CURVATURE = 0.9
 #: Outer-loop derivative and bookkeeping work is booked under the EFS phase;
 #: ``PHASE_NAMES`` is the closed telemetry vocabulary for these timings.
 _ENDGAME_PHASE = "newton_endgame"
@@ -559,6 +564,42 @@ class _TrialFitter:
         return result, float(objective)
 
 
+def overshoot_minimiser(
+    step: NDArray[np.float64],
+    fall: float,
+    start: tuple[NDArray[np.float64], NDArray[np.float64]],
+    end: tuple[NDArray[np.float64], NDArray[np.float64]],
+    resolution: float,
+) -> float | None:
+    """The fraction of an accepted step ``s`` at which the minimum along it lies, if it overshot.
+
+    ``start`` and ``end`` are the gradient and its certificate at either end of
+    ``s``, and ``fall`` the objective's change over it. The step overshot when the
+    slope along it at its end, ``phi'(1) = g1's``, is positive beyond the strong
+    Wolfe bar ``c2 |phi'(0)|`` with both slopes certified: a minimum along ``s`` is
+    then bracketed in (0, 1), and the zoom (Nocedal and Wright 2006, Algorithm 3.6)
+    takes the minimiser of the cubic matching ``phi`` and ``phi'`` at both ends
+    (their eq. 3.59). ``None`` when the step did not overshoot, or when the cubic's
+    gain back from the end is within the objective's ``resolution``, where no
+    line search can tell the minimum from rounding.
+    """
+    magnitude = np.abs(step)
+    (start_gradient, start_certificate), (end_gradient, end_certificate) = start, end
+    slope0, slope1 = float(start_gradient @ step), float(end_gradient @ step)
+    descent_bound = slope0 + float(start_certificate @ magnitude)
+    if descent_bound >= 0.0 or slope1 - float(end_certificate @ magnitude) <= (
+        -WOLFE_CURVATURE * descent_bound
+    ):
+        return None
+    d1 = slope0 + slope1 - 3.0 * fall
+    d2 = math.sqrt(d1 * d1 - slope0 * slope1)
+    fraction = 1.0 - (slope1 + d2 - d1) / (slope1 - slope0 + 2.0 * d2)
+    # The cubic phi(0) + slope0 t + c t^2 + d t^3 through both ends, read back from t = 1.
+    cubic, quadratic = slope0 + slope1 - 2.0 * fall, 3.0 * fall - 2.0 * slope0 - slope1
+    gain = slope0 * (1.0 - fraction) + quadratic * (1.0 - fraction**2) + cubic * (1.0 - fraction**3)
+    return fraction if gain > resolution else None
+
+
 def _log_steps(before: Mapping[str, float], after: Mapping[str, float]) -> dict[str, float]:
     return {
         name: (
@@ -579,7 +620,7 @@ def newton_iteration_record(
     fit_indices: tuple[int, ...],
     tolerances: tuple[float, ...],
     accepted_fit: DenseSolverResult | None,
-    step_source: Literal["newton", "bfgs", "bracket", "endpoint"],
+    step_source: Literal["newton", "bfgs", "interpolation", "bracket", "endpoint"],
     derivatives: LamlDerivatives,
     projected_gradient_norm: float,
     hessian_certificate: float | None,
@@ -689,6 +730,93 @@ def _derivative_matrices(
     return reuse_session.dense_matrices(layout, phase_recorder=phase_recorder)
 
 
+def _exact_pass(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    *,
+    state: EndgameState,
+    dense: Sequence[PredictorMatrix],
+    config: DistributionalEFSConfig,
+    want_hessian: bool,
+    workspace: LamlDerivativeWorkspace,
+    phase_recorder: FitPhaseRecorder | None,
+    reuse_session: _DenseObservedReuseSession,
+    inputs: LamlPassInputs | None = None,
+) -> LamlDerivatives:
+    """The endgame's exact LAML derivatives at ``state``, booked under its phase.
+
+    Every pass of one fit reads the bins through the session's one reader; ``inputs``
+    is the penalty geometry and inverse at ``state``'s fit where its evidence formed them.
+    """
+    with measure_phase(phase_recorder, _ENDGAME_PHASE):
+        return laml_derivatives(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            lambdas=state.lambdas,
+            fit=state.fit,
+            dense_matrices=dense,
+            step=config.derivative_step,
+            want_hessian=want_hessian,
+            reuse=workspace,
+            # A fit whose final curvature fell back is differentiated with
+            # the curvature it accepted, the one its Laplace objective uses.
+            curvature="terminal",
+            tables=reuse_session.binned_reader(layout),
+            inputs=inputs,
+        )
+
+
+@dataclass(frozen=True)
+class EntryGradient:
+    """The endgame's first gradient pass, taken before it starts, at ``fit``.
+
+    The endgame reuses it, with the matrices and workspace its Hessian pass
+    reads, when it starts at that fit.
+    """
+
+    fit: DenseSolverResult
+    derivatives: LamlDerivatives
+    dense: Sequence[PredictorMatrix]
+    workspace: LamlDerivativeWorkspace
+
+
+def entry_gradient(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    *,
+    state: EndgameState,
+    config: DistributionalEFSConfig,
+    phase_recorder: FitPhaseRecorder | None,
+    reuse_session: _DenseObservedReuseSession,
+) -> EntryGradient | None:
+    """The exact gradient an endgame from ``state`` starts with; ``None`` where it cannot."""
+    dense = _derivative_matrices(layout, state.fit, reuse_session, phase_recorder)
+    workspace = LamlDerivativeWorkspace()
+    try:
+        derivatives = _exact_pass(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            state=state,
+            dense=dense,
+            config=config,
+            want_hessian=False,
+            workspace=workspace,
+            phase_recorder=phase_recorder,
+            reuse_session=reuse_session,
+        )
+    except LamlDerivativeError:
+        return None
+    return EntryGradient(state.fit, derivatives, dense, workspace)
+
+
 @dataclass(frozen=True)
 class StopSlope:
     """The exact slope at a plain Fellner--Schall stop and its certificate, by name.
@@ -776,6 +904,7 @@ def run_newton_endgame(
     cap_tolerance: float | None = None,
     endpoint_trial: Callable[[EndgameState, Mapping[str, float], tuple[str, ...]], tuple[str, ...]]
     | None = None,
+    entry: EntryGradient | None = None,
 ) -> NewtonEndgameOutcome:
     """Damped Newton on the exact LAML gradient from an accepted smoothing state.
 
@@ -810,6 +939,9 @@ def run_newton_endgame(
     of the bound. The Fellner--Schall evidence at the trial fit does not: at a
     bound its penalised quadratic form is of the order of the coefficient fit's
     tolerance, which leaves the sign of its step undetermined.
+
+    ``entry`` is a gradient pass already taken at ``state``'s fit; the first
+    iteration uses it in place of its own.
     """
     config = efs_config
     stationary = config.outer == "efs+stationary"
@@ -832,11 +964,24 @@ def run_newton_endgame(
         phase_recorder=phase_recorder,
         reuse_session=reuse_session,
     )
-    dense = _derivative_matrices(layout, state.fit, reuse_session, phase_recorder)
+    if entry is not None and entry.fit is not state.fit:
+        entry = None
+    dense = (
+        _derivative_matrices(layout, state.fit, reuse_session, phase_recorder)
+        if entry is None
+        else entry.dense
+    )
     current = state
+    # The last accepted fit's penalty geometry and inverse, which its next gradient pass reads.
+    accepted_inputs: LamlPassInputs | None = None
     previous: LamlDerivatives | None = None
     previous_rho: NDArray[np.float64] | None = None
     previous_gradient: NDArray[np.float64] | None = None
+    # The last accepted step's gradient certificate at its start and its rank-matched
+    # objective change, which with ``previous_rho`` and ``previous_gradient`` place a
+    # minimum it overshot (``overshoot_minimiser``).
+    previous_certificate: NDArray[np.float64] | None = None
+    previous_fall = 0.0
     # Wood's compound criterion judges the objective change of the last accepted
     # step, whoever made it: at the hand-off that is the warm-up's, so a hand-off
     # point already inside the bar ends stationary on its first gradient pass.
@@ -888,22 +1033,20 @@ def run_newton_endgame(
         return float(released.get(name, config.upper(name)))
 
     def derivative_pass(want_hessian: bool, workspace: LamlDerivativeWorkspace) -> LamlDerivatives:
-        with measure_phase(phase_recorder, _ENDGAME_PHASE):
-            return laml_derivatives(
-                family,
-                layout,
-                y,
-                likelihood_plan,
-                lambdas=current.lambdas,
-                fit=current.fit,
-                dense_matrices=dense,
-                step=config.derivative_step,
-                want_hessian=want_hessian,
-                reuse=workspace,
-                # A fit whose final curvature fell back is differentiated with
-                # the curvature it accepted, the one its Laplace objective uses.
-                curvature="terminal",
-            )
+        return _exact_pass(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            state=current,
+            dense=dense,
+            config=config,
+            want_hessian=want_hessian,
+            workspace=workspace,
+            phase_recorder=phase_recorder,
+            reuse_session=reuse_session,
+            inputs=accepted_inputs,
+        )
 
     def endpoint_names(log_steps: NDArray[np.float64]) -> tuple[str, ...]:
         """The flat tails to land on their bounds beside ``log_steps``; naming one spends its trial."""
@@ -994,14 +1137,17 @@ def run_newton_endgame(
         compact_coefficient_history(
             coefficient_fits, history, terminal_fit_index=current.terminal_fit_index, config=config
         )
-        workspace = LamlDerivativeWorkspace()
-        try:
-            derivatives = derivative_pass(False, workspace)
-        except LamlDerivativeError:
-            # The accepted fit remains valid when its derivative evaluation
-            # fails. Let the outer loop resume EFS from it; a gradient from the
-            # preceding point cannot certify or step from this state.
-            return finish("derivative_unavailable", None, None)
+        if entry is not None:
+            derivatives, workspace, entry = entry.derivatives, entry.workspace, None
+        else:
+            workspace = LamlDerivativeWorkspace()
+            try:
+                derivatives = derivative_pass(False, workspace)
+            except LamlDerivativeError:
+                # The accepted fit remains valid when its derivative evaluation
+                # fails. Let the outer loop resume EFS from it; a gradient from the
+                # preceding point cannot certify or step from this state.
+                return finish("derivative_unavailable", None, None)
 
         names = derivatives.names
         count = len(names)
@@ -1185,22 +1331,43 @@ def run_newton_endgame(
             # inverse memory stays for the unavailable-Hessian fallback.
             memory_reusable = False
 
-        # The step.  A quasi-Newton step from the memory when one holds; else one
-        # exact Hessian pass on the gradient pass's stencils.  A refused
-        # quasi-Newton step comes back here for the exact Hessian at this point.
+        # The step.  Back into the last step where it overshot; else a quasi-Newton
+        # step from the memory when one holds; else one exact Hessian pass on the
+        # gradient pass's stencils.  A refused interpolation or quasi-Newton step
+        # comes back here for the next of these at this point.
+        overshoot = (
+            None
+            if previous_rho is None or previous_gradient is None or previous_certificate is None
+            else overshoot_minimiser(
+                rho - previous_rho,
+                previous_fall,
+                (previous_gradient, previous_certificate),
+                (gradient, certificate),
+                config.objective_tolerance * score_scale,
+            )
+        )
         force_exact = False
-        mixed_refused = False
+        newton_refused = False
         while True:
             hessian_pass: LamlDerivatives | None = None
             active_certificate: float | None = None
             ridge: float | None = None
+            # A trusted exact Hessian becomes the memory once its step is accepted: the
+            # quasi-Newton retry of a refused modified step would repeat it from |Lambda|.
+            seed: NDArray[np.float64] | None = None
             reused = inverse_memory is not None and memory_reusable and not force_exact
-            if reused:
+            step_source: Literal["newton", "bfgs", "interpolation"]
+            if overshoot is not None:
+                assert previous_rho is not None
+                step = (overshoot - 1.0) * (rho - previous_rho)
+                step_source = "interpolation"
+                reused = False
+            elif reused:
                 assert inverse_memory is not None
                 step = bfgs_direction(
                     gradient, inverse_memory, active, max_log_step=config.max_log_step
                 )
-                step_source: Literal["newton", "bfgs"] = "bfgs"
+                step_source = "bfgs"
                 bfgs_count += 1
             else:
                 hessian_trusted = False
@@ -1218,9 +1385,11 @@ def run_newton_endgame(
                         active_certificate = float(
                             np.max(hessian_pass.hessian_certificate[active_pairs])
                         )
-                        # The active terms whose curvature the certificate signs on its own.
+                        # The active terms whose curvature the certificate signs on its own,
+                        # either sign: a certified negative curvature is the modified Newton
+                        # step's to take (``newton_direction``'s |Lambda|, WPS16 4(d)).
                         certified = active & (
-                            config.hessian_certificate_fraction * np.diag(hessian)
+                            config.hessian_certificate_fraction * np.abs(np.diag(hessian))
                             > active_certificate
                         )
                         hessian_trusted = bool(np.all(certified[active_index]))
@@ -1231,7 +1400,7 @@ def run_newton_endgame(
                         active_certificate = 0.0
                         hessian_trusted = True
                         last_exact_positive_definite = True
-                if hessian_trusted:
+                if hessian_trusted and not newton_refused:
                     assert hessian is not None
                     try:
                         step, ridge_value = newton_direction(
@@ -1240,8 +1409,7 @@ def run_newton_endgame(
                     except np.linalg.LinAlgError:
                         return finish("objective_rejected", hessian_pass, norm)
                     ridge = float(ridge_value)
-                    last_good_hessian = hessian
-                    inverse_memory = _positive_definite_inverse(hessian)
+                    seed = hessian
                     # |Lambda| reverses the curvature of every direction it
                     # flipped, so a memory seeded from it misjudges the next
                     # step there: that step forms the exact Hessian again, as
@@ -1259,7 +1427,7 @@ def run_newton_endgame(
                         )
                     memory_reusable = False
                     step_source = "bfgs"
-                    if hessian is not None and np.any(certified) and not mixed_refused:
+                    if hessian is not None and np.any(certified) and not newton_refused:
                         # WPS16 4(b) and (e): the exact Hessian steps the terms it certifies
                         # and the rest take the quasi-Newton step on their own block. Both
                         # blocks are positive definite, so the step descends.
@@ -1291,6 +1459,11 @@ def run_newton_endgame(
             step[frozen] = 0.0
             trial_names = endpoint_names(step)
             if not np.any(step != 0.0) and not trial_names:
+                if step_source == "interpolation":
+                    # Freezing erased the step back along the last one: the next
+                    # direction is tried, as after a refused one.
+                    overshoot = None
+                    continue
                 # Nothing to move (every direction frozen or at a bound): a
                 # gradient under the bar is the stationary point.
                 if not stationary and norm < score_bar:
@@ -1361,6 +1534,7 @@ def run_newton_endgame(
                     accepted_fit = trial_fit
                     accepted_lambdas = trial_lambdas
                     accepted_objective = trial_objective
+                    previous_fall = candidate - reference
                     break
             if not fit_indices:
                 # Every trial collapsed onto the current point: nothing to move.
@@ -1373,8 +1547,20 @@ def run_newton_endgame(
             if landing is not None:
                 evidence = landing
             elif accepted and accepted_lambdas is not None and accepted_fit is not None:
+                # The accepted fit's evidence and its next gradient pass read one penalty
+                # geometry and inverse, formed here; the pass's lambdas and fit must match.
+                accepted_inputs = (
+                    laml_pass_inputs(layout, accepted_lambdas, accepted_fit)
+                    if current.face is None
+                    else None
+                )
                 evidence = _fresh_raw_evidence(
-                    layout, accepted_lambdas, accepted_fit, config, face=current.face
+                    layout,
+                    accepted_lambdas,
+                    accepted_fit,
+                    config,
+                    face=current.face,
+                    inputs=accepted_inputs,
                 )
             else:
                 evidence = current.evidence
@@ -1404,16 +1590,20 @@ def run_newton_endgame(
             )
             if accepted:
                 break
+            if step_source == "interpolation" and remaining > 0:
+                overshoot = None
+                continue
             if reused and remaining > 0:
                 # The memory misjudged this point: form the exact Hessian here
                 # and step again before giving up on the line search.
                 inverse_memory = None
                 force_exact = True
                 continue
-            if step_source == "newton" and not hessian_trusted and remaining > 0:
-                # WPS16 4(e): a refused mixed step falls back to the full quasi-Newton
-                # step from the same point, on the Hessian pass already formed.
-                mixed_refused = True
+            if step_source == "newton" and (not hessian_trusted or ridge != 0.0) and remaining > 0:
+                # WPS16 4(e): a refused mixed or modified Newton step falls back to the
+                # full quasi-Newton step from the same point, on the Hessian pass
+                # already formed. Only a refused unmodified Newton step ends the search.
+                newton_refused = True
                 checked_curvature = hessian_pass
                 continue
             # A dead line search with the gradient under the bar is convergence
@@ -1424,9 +1614,13 @@ def run_newton_endgame(
         workspace.clear()
         assert accepted_fit is not None and accepted_lambdas is not None
         assert accepted_objective is not None
+        if seed is not None:
+            last_good_hessian = seed
+            inverse_memory = _positive_definite_inverse(seed)
         previous = recorded
         previous_rho = rho
         previous_gradient = gradient
+        previous_certificate = certificate
         previous_objective = objective
         accepted_count += 1
         if landing is not None:

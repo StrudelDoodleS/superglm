@@ -222,6 +222,17 @@ def no_aitken_finish(monkeypatch):
     monkeypatch.setattr(loop._SmoothingSearch, "_aitken_hands_off", lambda self: False)
 
 
+@pytest.fixture
+def no_uphill_handoff(monkeypatch):
+    """Let the rounds backtrack along an uphill step: no exact gradient cuts a round short.
+
+    For a test whose subject is the plateau the rounds reach, or the finish there.
+    """
+    from superglm.distributional.smoothing import loop
+
+    monkeypatch.setattr(loop._SmoothingSearch, "_uphill", lambda self, log_steps: False)
+
+
 @pytest.fixture(autouse=True)
 def _close_matplotlib_figures():
     """Close all matplotlib figures after each test to prevent resource leaks."""

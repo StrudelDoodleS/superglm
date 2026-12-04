@@ -49,6 +49,7 @@ from superglm.distributional.smoothing.derivatives import (
     _first_derivatives,
     _second_derivatives,
     laml_derivatives,
+    laml_pass_inputs,
 )
 from superglm.distributional.smoothing.endpoint_direction import (
     DEFAULT_STEP,
@@ -607,6 +608,84 @@ def test_hessian_certificate_costs_no_absolute_assembly(monkeypatch) -> None:
     assert calls == [False]
 
 
+# --- Shared state across one fit's passes -------------------------------------
+
+
+def _same_derivatives(left, right) -> bool:
+    return all(
+        (a is None and b is None) or np.array_equal(a, b)
+        for a, b in (
+            (getattr(left, name), getattr(right, name))
+            for name in (
+                "gradient",
+                "gradient_certificate",
+                "hessian",
+                "hessian_certificate",
+                "penalty_hessian",
+            )
+        )
+    )
+
+
+def test_pass_inputs_serve_their_own_fit_and_lambdas_alone(monkeypatch) -> None:
+    """Owner: the endgame that formed them at an accepted fit. A pass at that fit and those
+    lambdas reads them and its evidence too, with the bits each gives without them; at other
+    lambdas the pass forms its own. Mutation: inputs read at other lambdas change the pass."""
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.smoothing.evidence import _fresh_raw_evidence
+
+    family, layout, y, plan, lambdas, fit, _config, session = _interior_case("gamma", "observed")
+    common = dict(fit=fit, dense_matrices=session.dense_matrices(layout))
+    inputs = laml_pass_inputs(layout, lambdas, fit)
+    assert inputs is not None and not inputs.inverse.flags.writeable
+    alone = laml_derivatives(family, layout, y, plan, lambdas=lambdas, **common)
+    shared = laml_derivatives(family, layout, y, plan, lambdas=lambdas, inputs=inputs, **common)
+    assert _same_derivatives(shared, alone)
+    efs = DistributionalEFSConfig()
+    with_inputs = _fresh_raw_evidence(layout, lambdas, fit, efs, inputs=inputs)
+    without = _fresh_raw_evidence(layout, lambdas, fit, efs)
+    assert with_inputs.maximum == without.maximum
+    assert dict(with_inputs.update.raw_log_steps) == dict(without.update.raw_log_steps)
+    other = {name: 4.0 * value for name, value in lambdas.items()}
+    fresh = laml_derivatives(family, layout, y, plan, lambdas=other, **common)
+    ignored = laml_derivatives(family, layout, y, plan, lambdas=other, inputs=inputs, **common)
+    assert _same_derivatives(ignored, fresh)
+    monkeypatch.setattr(derivatives_module.LamlPassInputs, "serves", lambda *args: True)
+    misread = laml_derivatives(family, layout, y, plan, lambdas=other, inputs=inputs, **common)
+    assert not _same_derivatives(misread, fresh)
+
+
+def test_a_hessian_pass_reads_the_shape_terms_its_gradient_pass_formed(monkeypatch) -> None:
+    """Work count: a Gamma fit's gradient and Hessian passes evaluate the rows' shape terms
+    once between them, the Hessian pass reading the gradient pass's state; a Hessian pass
+    without it (the mutation) evaluates them again, to the same bits."""
+    from superglm.distributional.kernels import gamma as gamma_kernels
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    family, layout, y, plan, lambdas, fit, _config, session = _interior_case("gamma", "observed")
+    terms = gamma_kernels._gamma_curvature_terms
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return terms(*args, **kwargs)
+
+    monkeypatch.setattr(gamma_kernels, "_gamma_curvature_terms", counted)
+    common = dict(lambdas=lambdas, fit=fit, dense_matrices=session.dense_matrices(layout))
+    shared = laml_derivatives(family, layout, y, plan, **common)
+    assert len(calls) == 1
+    second = derivatives_module._analytic_second_derivatives
+    monkeypatch.setattr(
+        derivatives_module,
+        "_analytic_second_derivatives",
+        lambda *args, state=None, **kwargs: second(*args, **kwargs),
+    )
+    calls.clear()
+    alone = laml_derivatives(family, layout, y, plan, **common)
+    assert len(calls) == 2
+    assert _same_derivatives(shared, alone)
+
+
 # --- Derivative-pass cost: the family's state once per pass, not once per axis --
 
 _U = 2.0**-53
@@ -1062,17 +1141,18 @@ def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, mon
 
     family, layout, y, plan, options = _binned_case(case)
     sweeps, grams = [], []
-    pair_gram, curvature = rows_module._pair_gram, derivatives_module.grouped_curvature
+    group_sweep, curvature = rows_module._cross_group, derivatives_module.grouped_curvature
 
-    def sweep(*args):
-        sweeps.append(args[0])
-        return pair_gram(*args)
+    def sweep(head, members, *args):
+        # Each member row is one term pair's sweep, on its group's one table of row sums.
+        sweeps.extend(members[:, 0])
+        return group_sweep(head, members, *args)
 
     def gram(*args, **kwargs):
         grams.append(args)
         return curvature(*args, **kwargs)
 
-    monkeypatch.setattr(rows_module, "_pair_gram", sweep)
+    monkeypatch.setattr(rows_module, "_cross_group", sweep)
     monkeypatch.setattr(derivatives_module, "grouped_curvature", gram)
     matrices = bounded_predictor_matrices(layout)
     result = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
@@ -1080,6 +1160,157 @@ def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, mon
     assert len(result.names) > 1
     assert len(sweeps) == terms * (terms + 1) // 2
     assert grams == []
+
+
+@pytest.mark.parametrize("authority", ["analytic", "finite-difference"])
+def test_a_hessian_pass_keeps_its_bits_at_every_worker_count(authority, monkeypatch) -> None:
+    """The pass's row chunks, directions, term pairs and gather blocks are tasks on the fit's
+    crew; each writes its own output or joins its sum in a fixed order, so one worker and four
+    give the same bits. The chunks and blocks are small enough that every section has tasks."""
+    from superglm._group_matrix import _lookup_tables as lookup_tables
+    from superglm._parallel import parallel_config
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    family = _binned_family(family, authority)
+    matrices = bounded_predictor_matrices(layout)
+    results = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            results.append(
+                laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+            )
+    for name in _LAML_RESULTS:
+        np.testing.assert_array_equal(getattr(results[1], name), getattr(results[0], name), name)
+
+
+def test_a_hessian_pass_gathers_its_predictor_directions_once(monkeypatch) -> None:
+    """Work count: the cross-products' row weights and the fourth-derivative row loop read one
+    gather of ``X_q beta_k`` for every predictor, row and direction; no row chunk forms them
+    again. The route it replaces formed them for the weights and again in every chunk."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.smoothing.derivatives import LamlDerivativeWorkspace
+    from superglm.distributional.solver import binned_rows as rows_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    matrices = bounded_predictor_matrices(layout)
+    workspace = LamlDerivativeWorkspace()
+    common = dict(dense_matrices=matrices, reuse=workspace, **options)
+    laml_derivatives(family, layout, y, plan, want_hessian=False, **common)
+    gathers, chunks = [], []
+    direction_rows, products = (
+        rows_module.BinnedRows.direction_rows,
+        rows_module.RowProducts.__call__,
+    )
+
+    def gather(self, coefficients, slices):
+        gathers.append(coefficients.shape)
+        return direction_rows(self, coefficients, slices)
+
+    def chunk(self, rows):
+        chunks.append(rows)
+        return products(self, rows)
+
+    monkeypatch.setattr(rows_module.BinnedRows, "direction_rows", gather)
+    monkeypatch.setattr(rows_module.RowProducts, "__call__", chunk)
+    result = laml_derivatives(family, layout, y, plan, **common)
+    assert not np.any(workspace._pass.certificate_leverage)  # analytic: no |X beta| contraction
+    assert gathers == [(layout.n_coefficients, len(result.names))]
+    assert chunks == []
+
+
+def test_a_custom_familys_derivatives_run_on_the_calling_thread(monkeypatch) -> None:
+    """A family from outside the package never promised thread-safe callbacks, so its third
+    and fourth derivatives run on the calling thread while the crew gathers the leverages and
+    cross-products. Every section here runs on another thread, so a callback the crew took
+    shows. Mutation check: running the family as one more job of the section fails."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    def elsewhere(fn, items, item_bytes, **kwargs):
+        with ThreadPoolExecutor(1) as pool:
+            return list(pool.map(fn, items))
+
+    threads: list[int] = []
+
+    class Recording(GaussianLS):
+        def predictor_curvature_directional_derivative(self, *args, **kwargs):
+            threads.append(threading.get_ident())
+            return super().predictor_curvature_directional_derivative(*args, **kwargs)
+
+        def predictor_curvature_second_directional_derivative(self, *args, **kwargs):
+            threads.append(threading.get_ident())
+            return super().predictor_curvature_second_directional_derivative(*args, **kwargs)
+
+    _, layout, y, plan, options = _binned_case("K2-lookup")
+    matrices = bounded_predictor_matrices(layout)
+    monkeypatch.setattr(derivatives_module, "pooled_for", elsewhere)
+    laml_derivatives(Recording(), layout, y, plan, dense_matrices=matrices, **options)
+    assert len(threads) >= 2
+    assert set(threads) == {threading.get_ident()}
+
+
+def test_the_hessian_pass_holds_a_window_of_chunk_addends(monkeypatch) -> None:
+    """The crew's row chunks wait for the in-order reduction a window at a time, so the
+    addends held stay bounded however many chunks there are, and the windows change no bit.
+    Mutation check: one section over every chunk holds all ten."""
+    from superglm._parallel import parallel_config
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    family = _binned_family(family, "finite-difference")
+    matrices = bounded_predictor_matrices(layout)
+    pooled_for, sections = derivatives_module.pooled_for, []
+
+    def counted(fn, items, *args, **kwargs):
+        if fn.__name__ == "chunk_task":
+            sections.append(len(items))
+        return pooled_for(fn, items, *args, **kwargs)
+
+    monkeypatch.setattr(derivatives_module, "pooled_for", counted)
+    with parallel_config(n_jobs=2):
+        whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+        assert sections == [len(range(0, len(y), 97))] == [10]
+        sections.clear()
+        monkeypatch.setattr(derivatives_module, "_HELD_ADDEND_BYTES", 0)
+        windowed = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert sections == [4, 4, 2]
+    for name in _LAML_RESULTS:
+        np.testing.assert_array_equal(getattr(windowed, name), getattr(whole, name), name)
+
+
+def test_only_the_dense_route_reads_the_callers_matrix_values() -> None:
+    """A binned layout's passes read its own tables, so a non-finite value in a supplied matrix
+    the pass never reads leaves their bits as they are; the dense route reads that matrix and
+    refuses it. Same input for both routes."""
+    from unittest import mock
+
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.solver.assembly import dense_predictor_matrices
+
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    clean = dense_predictor_matrices(layout)
+    poisoned = [np.array(clean[0], copy=True), *clean[1:]]
+    poisoned[0][0, 0] = np.nan
+    reference = laml_derivatives(family, layout, y, plan, dense_matrices=clean, **options)
+    binned = laml_derivatives(family, layout, y, plan, dense_matrices=poisoned, **options)
+    for name in _LAML_RESULTS:
+        np.testing.assert_array_equal(getattr(binned, name), getattr(reference, name), name)
+    with (
+        mock.patch.object(derivatives_module, "binned_rows", lambda layout: None),
+        pytest.raises(ValueError, match="dense matrix for predictor"),
+    ):
+        laml_derivatives(family, layout, y, plan, dense_matrices=poisoned, **options)
 
 
 def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
@@ -1094,15 +1325,15 @@ def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
     matrices = bounded_predictor_matrices(layout)
     whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
     sets = []
-    crosses = rows_module.BinnedRows.crosses
+    cross_jobs = rows_module.BinnedRows.cross_jobs
 
     def counted(self, weights, *args):
         sets.append(weights.shape[2])
-        return crosses(self, weights, *args)
+        return cross_jobs(self, weights, *args)
 
     n_observations = layout.predictors[0].design.n
     per_direction = 8 * n_observations * (len(packed_pairs(2)) + 2)
-    monkeypatch.setattr(rows_module.BinnedRows, "crosses", counted)
+    monkeypatch.setattr(rows_module.BinnedRows, "cross_jobs", counted)
     monkeypatch.setattr(derivatives_module, "resolve_max_memory", lambda: 4 * per_direction)
     split = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
     assert sets == [1] * len(whole.names)
@@ -1132,14 +1363,14 @@ def test_a_row_weight_past_float64_stops_the_derivative_not_the_fit(monkeypatch)
     with pytest.raises(LamlDerivativeError, match="crossproduct"):
         laml_derivatives(family, layout, y, plan, reuse=workspace, **common)
 
-    leverages = BinnedRows.leverages
+    leverage_jobs = BinnedRows.leverage_jobs
 
     def overflowing(self, inverse, slices):
-        blocks = leverages(self, inverse, slices).copy()
-        blocks[0] = np.inf
-        return blocks
+        jobs, blocks = leverage_jobs(self, inverse, slices)
+        # Row 0 past float64 whichever job runs first: inf plus a finite gather stays inf.
+        return [*jobs, lambda: blocks.__setitem__(0, np.inf)], blocks
 
-    monkeypatch.setattr(BinnedRows, "leverages", overflowing)
+    monkeypatch.setattr(BinnedRows, "leverage_jobs", overflowing)
     with (
         np.errstate(invalid="ignore"),
         pytest.raises(LamlDerivativeError, match="third derivative"),
