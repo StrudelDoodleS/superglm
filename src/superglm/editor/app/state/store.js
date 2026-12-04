@@ -1,6 +1,6 @@
 // @ts-check
 import {
-  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isAddedGraphKey
+  EVIDENCE_PANELS, REPORT_NAMES, REPORT_VIEWS, createEmptyEvidenceState, isGraphEvidenceKey
 } from "../api/contracts.js";
 import { initialCompareView } from "./compare_view.js";
 import { holdsGraph, initialGraphView } from "./graph_choice.js";
@@ -35,6 +35,7 @@ export function createInitialEditorState(snapshot = null) {
       showUnsmoothed: false,
       compareOriginal: false,
       highlightOutside: false,
+      thresholdReading: "luck",
       checkViewport: {},
       risks: createRiskProfiles(),
       unsmoothed: {},
@@ -244,8 +245,9 @@ function invalidatePriorEvidence(state, revision) {
     evidence[panel] = moveEvidence(current, { type: "lapse", revision }, state.remote.snapshot);
     changed ||= evidence[panel] !== current;
   }
-  for (const key of /** @type {AddedGraphKey[]} */ (Object.keys(graphEvidence))) {
-    // A graph the choice no longer holds was kept only for its request, which this lapses.
+  for (const key of /** @type {Array<AddedGraphKey|import('../api/contracts.js').FacetKey>} */ (Object.keys(graphEvidence))) {
+    // A graph the choice no longer holds, or a facet of one, was kept only for its request,
+    // which this lapses.
     if (!holdsGraph(state.view.graphChoice, key)) {
       delete graphEvidence[key];
       changed = true;
@@ -422,7 +424,9 @@ function describesSnapshot(snapshot, revision, inForce) {
 }
 
 /**
- * What happens to an evidence panel. `ask` sends a request, which the panel then waits for;
+ * What happens to an evidence panel. `queue` holds a body asked on open for the model in force,
+ * `revision` and `inForce`, until the report queue sends its request; `ask` sends a request,
+ * which the panel then waits for;
  * `answer` and `fail` end the request they name by its `sequence` and by what it asked about;
  * `defer` ends one the check lane gave away to another window's check while the page no longer
  * shows the panel, which is asked again once it is shown;
@@ -430,7 +434,8 @@ function describesSnapshot(snapshot, revision, inForce) {
  * that revision keeps its state) or, with none, by what moved at the same revision (a waiting
  * list, a finished job), which supersedes any request in flight; `install` puts in a
  * payload that came with the snapshot, as a structural change's summary does.
- * @typedef {{type:'ask', revision:number, inForce:string|null, sequence:number,
+ * @typedef {{type:'queue', revision:number, inForce:string|null}
+ *   |{type:'ask', revision:number, inForce:string|null, sequence:number,
  *     retry:{path:string, payload:Record<string, unknown>}}
  *   |{type:'answer', revision:number, inForce:string|null, sequence:number, payload:unknown}
  *   |{type:'fail', revision:number, sequence:number, error:unknown}
@@ -447,22 +452,28 @@ function describesSnapshot(snapshot, revision, inForce) {
  * structural change's summary takes no answer from the request that change overtook. A request
  * the check lane gave away is no failure: it is asked again while the page shows the panel, and
  * `defer` leaves it `stale`, with nothing to Retry, once it does not.
+ *
+ * A body asked on open (api/contracts.js `ON_OPEN_REPORTS`) waits `queued` for the model it was
+ * asked about until its request is sent, and is sent only from there: an edit first lapses it
+ * `stale`, so no later model is read without Update. It is never queued while `current`, since
+ * the page holds it for this model, nor while `updating`, whose request it joins.
  */
 export const EVIDENCE = defineMachine({
   name: "evidence",
   initial: /** @type {EvidenceStatus} */ ("idle"),
   moves: {
-    idle: { ask: "updating", install: "current" },
+    idle: { queue: "queued", ask: "updating", install: "current" },
+    queued: { ask: "updating", lapse: "stale" },
     updating: {
       ask: "updating", answer: "current", fail: "error", fail_kept: "stale", lapse: "stale",
       defer: "stale", install: "current"
     },
     current: { ask: "updating", lapse: "stale", install: "current" },
     stale: {
-      ask: "updating", answer: "current", fail: "error", fail_kept: "stale", lapse: "stale",
-      install: "current"
+      queue: "queued", ask: "updating", answer: "current", fail: "error", fail_kept: "stale",
+      lapse: "stale", install: "current"
     },
-    error: { ask: "updating", lapse: "stale", install: "current" }
+    error: { queue: "queued", ask: "updating", lapse: "stale", install: "current" }
   }
 });
 
@@ -492,6 +503,9 @@ export function moveEvidence(evidence, event, snapshot) {
   const target = EVIDENCE.next(evidence.status, evidenceMove(evidence, event));
   if (target === null) return evidence;
   switch (event.type) {
+    case "queue":
+      // A request still out keeps its sequence: queued, the panel takes no answer from it.
+      return { ...evidence, status: target, revision: event.revision, inForce: event.inForce, error: null };
     case "ask":
       return {
         ...evidence,
@@ -563,7 +577,7 @@ function movePanel(state, panel, event) {
   const current = evidenceAt(state, panel);
   const next = moveEvidence(current, event, state.remote.snapshot);
   if (next === current) return state;
-  if (!isAddedGraphKey(panel)) {
+  if (!isGraphEvidenceKey(panel)) {
     return { ...state, request: { ...state.request, evidence: { ...state.request.evidence, [panel]: next } } };
   }
   if (holdsGraph(state.view.graphChoice, panel)) {
@@ -572,6 +586,20 @@ function movePanel(state, panel, event) {
   if (!(panel in state.request.graphEvidence) || next.status === "updating") return state;
   const { [panel]: _ended, ...graphEvidence } = state.request.graphEvidence;
   return { ...state, request: { ...state.request, graphEvidence } };
+}
+
+/**
+ * Queue `panel`, a body asked on open, for the model in force: the report queue sends it only
+ * while it is still `queued`.
+ * @param {EditorState} state @param {EvidenceKey} panel
+ * @returns {EditorState} `state` itself where the panel does not move, or there is no model yet
+ */
+export function queueEvidence(state, panel) {
+  const snapshot = state.remote.snapshot;
+  if (snapshot === null) return state;
+  return movePanel(state, panel, {
+    type: "queue", revision: snapshot.model_revision, inForce: snapshot.in_force ?? null
+  });
 }
 
 /**

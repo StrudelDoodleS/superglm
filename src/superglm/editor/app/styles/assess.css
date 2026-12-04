@@ -180,6 +180,7 @@
 
 /* A number from an earlier model, or one being asked again, reads as not current. A flag is
    the dot beside the title alone, so the number keeps the text's colour. */
+.assess-card[data-freshness="queued"] .assess-card-value,
 .assess-card[data-freshness="updating"] .assess-card-value,
 .assess-card[data-freshness="stale"] .assess-card-value {
   color: var(--muted);
@@ -369,6 +370,47 @@
   border-radius: var(--radius-sm);
   background: var(--blue-band);
   border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent);
+}
+
+/* Calibration by threshold's luck line: the reference's dashed stroke. */
+.check-swatch.check-swatch-luck {
+  width: 14px;
+  height: 0;
+  border-radius: 0;
+  border-top: 1.5px dashed var(--zero);
+}
+
+/* A body asked on open computes for seconds with no fraction to show: a bar that moves while it
+   does, still where motion is reduced. CSS alone moves it. */
+.check-progress {
+  position: relative;
+  height: 3px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--blue-band);
+}
+
+.check-progress > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  border-radius: var(--radius-xs);
+  background: var(--blue);
+  animation: check-progress 1.4s ease-in-out infinite;
+}
+
+@keyframes check-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .check-progress > span {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
 }
 
 /* The band's direct label on a plot: a box on the surface with the band's own stroke. Hovered
@@ -1257,6 +1299,12 @@
 .check-mode-button[aria-pressed="true"] {
   background: var(--blue-soft);
   font-weight: 600;
+}
+
+/* Where the model cannot have a mode, one line says why in its place. */
+.check-mode-note {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
 }
 
 /* What the mean cards say under the chart: a staircase's score parts, Edit against fit's score

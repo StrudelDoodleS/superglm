@@ -62,9 +62,12 @@ import { niceTicks } from "./fan.js";
  * What a scene draws beside the edit: the fitted model when `compare`, and what lies outside its
  * band in its own role when `highlight`; and at `domain`, when given, the part of each axis drawn.
  * With `label` false, a plot that zooms leaves out its band's label, as a gesture's step does.
- * Edit against fit draws the diagram `mode` names (state/compare_view.js), the mean one without it.
+ * Edit against fit draws the diagram `mode` names (state/compare_view.js), the mean one without it;
+ * Calibration by threshold reads MCB as `reading` says (chart/threshold_plots.js), against its
+ * luck line without it.
  * @typedef {{compare:boolean, highlight:boolean, domain?:Domain|null, label?:boolean,
- *   mode?:import('../state/compare_view.js').CompareView|null}} SceneOptions
+ *   mode?:import('../state/compare_view.js').CompareView|null,
+ *   reading?:import('./threshold_plots.js').ThresholdReading|null}} SceneOptions
  */
 /** @typedef {Record<Role, string[]>} Parts */
 

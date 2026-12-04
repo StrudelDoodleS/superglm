@@ -17,7 +17,7 @@ import { escapeHTML } from "../format.js";
 import { defineMachine } from "../state/machine.js";
 import { GUIDES, fillParameter } from "./guide_content.js";
 
-/** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
+/** @typedef {import('../api/contracts.js').GraphKind|import('../api/contracts.js').FacetKind} GraphKind a graph's kind, or a facet's a mode draws */
 /** @typedef {import('../api/contracts.js').CheckBody} CheckBody */
 /** @typedef {import('./guide_content.js').Guide} Guide */
 /** @typedef {import('./guide_content.js').Shape} Shape */
@@ -207,9 +207,27 @@ const SKETCHES = Object.freeze({
     const xs = Array.from({ length: 41 }, (_, i) => i / 40);
     const width = shape.width ?? (() => 0.15);
     const at = (/** @type {number} */ x) => shape.sketch(x, 0);
+    const inner = shape.inner;
     return path("band", band(xs.map((x) => [sx(x), sy(at(x) + width(x))]), xs.map((x) => [sx(x), sy(at(x) - width(x))])))
+      + (inner ? path("band-inner", band(xs.map((x) => [sx(x), sy(at(x) + inner(x))]), xs.map((x) => [sx(x), sy(at(x) - inner(x))]))) : "")
       + path("reference", line([[SKETCH.left, sy(0)], [SKETCH.right, sy(0)]]))
       + path("line", line(xs.map((x) => [sx(x), sy(at(x))])));
+  },
+  luck(shape) {
+    const sx = linear(0, 1, SKETCH.left, SKETCH.right);
+    const sy = (/** @type {number} */ v) => linear(0, 1, SKETCH.bottom, SKETCH.top)(clamp(v, 0, 1));
+    const luck = shape.luck ?? (() => 0);
+    const along = (/** @type {number} */ x) => (x - SKETCH.left) / (SKETCH.right - SKETCH.left);
+    if (shape.counts) {
+      // A count model's bars, with the luck line a tick across each.
+      const counts = slots(shape.counts);
+      return path("edited", counts.map(({ middle, left, right }) => box(left + 2, sy(shape.sketch(along(middle), 0)), right - 2, SKETCH.bottom)).join(""))
+        + path("reference", counts.map(({ middle, left, right }) => `M${n(left + 0.5)} ${n(sy(luck(along(middle))))}H${n(right - 0.5)}`).join(""));
+    }
+    // Fine enough to draw a spike at one value.
+    const xs = Array.from({ length: 121 }, (_, i) => i / 120);
+    return path("reference", line(xs.map((x) => [sx(x), sy(luck(x))])))
+      + path("line", line(xs.map((x) => [sx(x), sy(shape.sketch(x, 0))])));
   },
 });
 
@@ -222,6 +240,10 @@ export function sketchMarkup(plot, shape) {
     + ` height="${SKETCH.height}" aria-hidden="true">${SKETCHES[plot](shape)}${plot === "map" ? "" : AXES}</svg>`;
 }
 
+// The first section's heading: what the calm plot is read against, a band unless named here.
+/** @type {Readonly<Partial<Record<import('./guide_content.js').Guide['plot'], string>>>} */
+const BAND_HEADINGS = Object.freeze({ luck: "The luck line" });
+
 /** @param {string[]} lines @returns {string} */
 const list = (lines) => `<ul>${lines.map((text) => `<li>${escapeHTML(text)}</li>`).join("")}</ul>`;
 
@@ -232,7 +254,8 @@ const list = (lines) => `<ul>${lines.map((text) => `<li>${escapeHTML(text)}</li>
  * @param {GraphKind} kind @param {string} param @param {GuideDirection} direction @returns {string}
  */
 export function guideMarkup(kind, param, direction) {
-  const guide = GUIDES[kind];
+  // The page opens a guide only on a kind that has one (`hasGuide`).
+  const guide = /** @type {import('./guide_content.js').Guide} */ (GUIDES[kind]);
   const fill = (/** @type {string} */ text) => escapeHTML(fillParameter(text, param, direction));
   const calm = guide.shapes[0];
   const shapes = guide.shapes.map((shape) => `<div class="guide-shape">${sketchMarkup(guide.plot, shape)}<div>`
@@ -245,7 +268,7 @@ export function guideMarkup(kind, param, direction) {
     + `<span class="reading-guide-for">${escapeHTML(guide.title)}</span>`
     + `<button class="icon-button" type="button" data-guide-close aria-label="Close the reading guide">`
     + `<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>`
-    + `<div class="reading-guide-body"><h4>The band</h4>`
+    + `<div class="reading-guide-body"><h4>${BAND_HEADINGS[guide.plot] ?? "The band"}</h4>`
     + `<div class="guide-shape">${sketchMarkup(guide.plot, calm)}${list(guide.band.slice(0, 2).map((t) => fillParameter(t, param, direction)))}</div>`
     + list(guide.band.slice(2).map((t) => fillParameter(t, param, direction)))
     + (guide.lineup ? `<div class="guide-lineup" data-lineup-slot></div>` : "")

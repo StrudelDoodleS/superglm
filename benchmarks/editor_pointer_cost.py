@@ -40,7 +40,16 @@ renderer main thread's busy time, over its gestures:
   (a page with no Mean reliability reads "—");
 - hovering across Edit against fit, added from "+", 120 moves; and switching its Mode
   between Mean and Quantile 20 times, as ms per switch, one redraw each (a page without
-  it reads "—").
+  it reads "—");
+- on ``mean_cards_session()`` again, the two threshold views added from "+" and read on
+  open: Calibration by threshold, and Edit against fit in its By threshold mode, 120 hover
+  moves each, at the session's own 200 thresholds and at 2,048 count bars, the views'
+  cap. The bars are forced: a route answers the page's ``/report`` for both views with
+  the session's own body read at 2,048 whole numbers, each curve's values taken at the
+  nearest of its thresholds, so every tree draws the same bars (a page without the views
+  reads "—").
+
+``--only threshold`` runs the last scenario alone.
 
 For each CPU rate, the runs go old, new, old again, ``--pairs`` times. The table
 gives the median old and new figures and the old-against-old drift, the median
@@ -99,8 +108,14 @@ SCENARIOS = (
     ("mean_2000_pan", "Pan Mean reliability, 2,000 steps, per drag move", "ms/move"),
     ("compare", "Hover across Edit against fit", "ms/move"),
     ("mode", "Switch Edit against fit's Mode (Mean ↔ Quantile)", "ms/redraw"),
+    ("threshold_200", "Hover across Calibration by threshold, 200 thresholds", "ms/move"),
+    ("threshold_2048", "Hover across Calibration by threshold, 2,048 bars", "ms/move"),
+    ("gain_200", "Hover across Edit against fit, By threshold, 200 thresholds", "ms/move"),
+    ("gain_2048", "Hover across Edit against fit, By threshold, 2,048 bars", "ms/move"),
 )
 MEAN_STEPS = (42, 2000)
+THRESHOLD_BARS = (None, 2048)
+THRESHOLD_REPORTS = ("check_threshold_calibration", "check_compare_threshold")
 
 CHECK_PLOTS = ("check_qq", "check_ae")
 # Build the session named on the command line, print the URL and the superglm it imported,
@@ -460,6 +475,96 @@ def measure_compare(page, cdp) -> tuple[float | None, float | None]:
     return hover, (task_seconds(cdp) - before) * 1000.0 / SWITCHES
 
 
+def _as_counts(scores: dict, bars: int) -> dict:
+    """``scores`` (a threshold body's ``ThresholdScores`` JSON) read at the whole numbers
+    0 … ``bars`` − 1: each per-threshold curve takes its value at the nearest of the
+    thresholds where every curve the body fills has one, so every bar is drawn, and UNC
+    makes the last count the largest outcome."""
+    n = len(scores["z"])
+    curves = [
+        values
+        for key, values in scores.items()
+        if key != "z" and isinstance(values, list) and len(values) == n
+    ]
+    filled = [values for values in curves if any(v is not None for v in values)]
+    live = [j for j in range(n) if all(values[j] is not None for values in filled)]
+    pick = [live[(i * len(live)) // bars] for i in range(bars)]
+    out = dict(scores, z=list(range(bars)), lattice=True)
+    for key, values in scores.items():
+        if key != "z" and isinstance(values, list) and len(values) == n:
+            out[key] = [values[j] for j in pick]
+    if isinstance(scores.get("unc"), list):
+        # UNC is zero from the largest outcome on, which the chart reads as the last count.
+        out["unc"] = [0.25] * (bars - 1) + [0.0]
+    return out
+
+
+def force_threshold_bars(page, bars: int) -> None:
+    """Answer the page's ``/report`` for both threshold views with their own body read at
+    ``bars`` count thresholds (``_as_counts``)."""
+
+    def answer(route) -> None:
+        if (route.request.post_data_json or {}).get("report") not in THRESHOLD_REPORTS:
+            route.continue_()
+            return
+        response = route.fetch()
+        payload = response.json()
+        for body in (payload.get("models") or {}).values():
+            if body and body.get("scores"):
+                body["scores"] = _as_counts(body["scores"], bars)
+                body["cells"], body["kind"] = bars, "count"
+                if "largest_count" in body:
+                    body["largest_count"] = bars - 1
+        route.fulfill(response=response, json=payload)
+
+    page.route("**/report", answer)
+
+
+def measure_threshold(page, cdp) -> tuple[float | None, float | None]:
+    """ms per move over Calibration by threshold and over Edit against fit's By threshold
+    mode, both added from "+" and read on open."""
+    if page.locator("#assessTab").count() == 0:
+        return None, None
+    _open_overview(page)
+    plus = page.locator("#assessCards [data-plus]")
+    if plus.count() == 0:
+        return None, None
+    plus.click()
+    card = page.locator('#graphPicker [data-pick-kind="check_threshold_calibration"]')
+    if card.count() == 0:
+        page.keyboard.press("Escape")
+        return None, None
+    card.click()
+    page.locator('#graphPicker [data-pick-kind="check_compare"]').click()
+    page.keyboard.press("Escape")
+    open_check(page, "check_threshold_calibration:")
+    calibration = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    open_check(page, "check_compare:")
+    page.locator('#checkMeanControls button[data-mode="threshold"]').click()
+    page.locator('#checkFrame[aria-busy="false"][data-freshness="current"] svg').first.wait_for(
+        state="visible"
+    )
+    page.locator("#checkFrame svg path.check-band-inner").first.wait_for(state="attached")
+    settle(page)
+    gain = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    return calibration, gain
+
+
+def run_threshold(browser, urls: dict[str, str], rate: float) -> dict[str, float | None]:
+    """The threshold views at their own thresholds and at ``THRESHOLD_BARS``' count bars."""
+    out = {}
+    for bars in THRESHOLD_BARS:
+        page = open_check_page(browser, urls["mean"])
+        if bars is not None:
+            force_threshold_bars(page, bars)
+        with throttled(page, rate) as cdp:
+            tag = bars or 200
+            out[f"threshold_{tag}"], out[f"gain_{tag}"] = measure_threshold(page, cdp)
+    return out
+
+
 def measure_switch(page, cdp) -> tuple[float, int]:
     """ms per switch, and the ``/report`` requests the switches sent."""
     for name in ("validation", "cv"):
@@ -548,8 +653,15 @@ def open_check_page(browser, url: str):
     return page
 
 
-def run_once(browser, urls: dict[str, str], rate: float) -> dict[str, float | int | None]:
-    """Fresh pages on one tree's ``urls`` at CPU slowdown ``rate``: every scenario's cost."""
+def run_once(
+    browser, urls: dict[str, str], rate: float, only: str | None = None
+) -> dict[str, float | int | None]:
+    """Fresh pages on one tree's ``urls`` at CPU slowdown ``rate``: every scenario's cost,
+    or with ``only="threshold"`` the threshold views' alone."""
+    threshold = run_threshold(browser, urls, rate)
+    if only == "threshold":
+        rest = {key: None for key, _label, _unit in SCENARIOS if key not in threshold}
+        return {**rest, **threshold, "reports": 0, "drags": 0}
     page = open_page(browser, urls["glm"])
     with throttled(page, rate) as cdp:
         legend = measure_legend(page, cdp)
@@ -574,6 +686,7 @@ def run_once(browser, urls: dict[str, str], rate: float) -> dict[str, float | in
                 mean["compare"], mean["mode"] = measure_compare(page, cdp)
     return {
         **mean,
+        **threshold,
         "drag": drag,
         "legend": legend,
         "cards": cards,
@@ -683,6 +796,9 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PATH",
         help="a saved SuperLSS {model, train, validation, cv} bundle for the check plots",
     )
+    parser.add_argument(
+        "--only", choices=["threshold"], help="run the threshold views' scenarios alone"
+    )
     parser.add_argument("--out", metavar="PATH", help="also write the table here as Markdown")
     args = parser.parse_args(argv)
     trees = dict(args.tree)
@@ -717,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
             runs: dict[str, list[dict]] = {"old": [], "new": [], "old again": []}
             for pair in range(args.pairs):
                 for side, tree in (("old", "old"), ("new", "new"), ("old again", "old")):
-                    runs[side].append(run_once(browser, urls[tree], rate))
+                    runs[side].append(run_once(browser, urls[tree], rate, args.only))
                 print(f"{rate:g}x: pair {pair + 1} of {args.pairs} done", file=sys.stderr)
             results[rate] = runs
     text = table(results, shas, args.pairs, " ".join(sessions["check"]))

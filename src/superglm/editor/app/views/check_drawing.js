@@ -20,7 +20,7 @@ import { defineMachine } from "../state/machine.js";
 import { bindCheckHover, redrawCheckPlot, renderCheckView } from "./assess_check.js";
 import { bindCheckZoom } from "./check_gestures.js";
 
-/** @typedef {import('../api/contracts.js').GraphKey} CheckReport a graph's key */
+/** @typedef {import('../api/contracts.js').GraphKey|import('../api/contracts.js').FacetKey} CheckReport a graph's key, or a facet's a mode draws */
 /** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
 /** @typedef {import('../chart/check_plots.js').Scene} Scene */
 /** @typedef {import('../chart/check_plots.js').Domain} Domain */
@@ -28,7 +28,8 @@ import { bindCheckZoom } from "./check_gestures.js";
 /** @typedef {import('./chart_focus.js').ChartFocus} ChartFocus */
 /**
  * @typedef {{compare: boolean, highlight: boolean, domain?: Domain|null, width: number, height: number,
- *   mode?: import('../state/compare_view.js').CompareView|null}} DrawOptions
+ *   mode?: import('../state/compare_view.js').CompareView|null,
+ *   reading?: import('../chart/threshold_plots.js').ThresholdReading|null}} DrawOptions
  */
 /**
  * What the frame holds: nothing; `report`'s message, drawn at `size`; or `report`'s plot of

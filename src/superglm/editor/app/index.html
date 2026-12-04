@@ -22,7 +22,7 @@
   // (views/window_sync.js) takes, and an added graph by its kind's prefix.
   {
     const ASSESS_WINDOW_VIEWS = ["assess", "validation", "cv", "final", "diagnose", "check_ae", "check_mean", "check_pit", "check_residuals", "check_calibration", "check_qq"];
-    const ASSESS_WINDOW_GRAPHS = ["check_residual_map:", "check_worm:", "check_exceedance:", "check_compare:"];
+    const ASSESS_WINDOW_GRAPHS = ["check_residual_map:", "check_worm:", "check_exceedance:", "check_compare:", "check_threshold_calibration:"];
     const view = new URLSearchParams(location.search).get("assess") ?? "";
     if (ASSESS_WINDOW_VIEWS.includes(view) || ASSESS_WINDOW_GRAPHS.some((prefix) => view.startsWith(prefix))) {
       document.documentElement.dataset.window = "assess";
@@ -782,7 +782,9 @@
             <div class="evidence-status-row">
               <div id="checkFreshness" class="evidence-freshness" aria-live="polite">Loading check...</div>
               <button id="checkRetry" class="evidence-retry" type="button" hidden>Retry</button>
+              <button id="checkUpdate" class="evidence-retry" type="button" hidden>Update</button>
             </div>
+            <div id="checkProgress" class="check-progress" role="progressbar" aria-label="Computing" hidden><span></span></div>
           </div>
           <div class="assess-tools">
             <span id="checkInputs" class="check-inputs" hidden></span>
@@ -809,7 +811,7 @@
             </button>
             <button id="checkHighlight" class="assess-compare" type="button" role="switch"
               aria-checked="false" data-help-control="highlight_outside" hidden>
-              <span class="assess-compare-track" aria-hidden="true"></span>Highlight outside the band
+              <span class="assess-compare-track" aria-hidden="true"></span><span data-switch-label>Highlight outside the band</span>
             </button>
             <button id="checkHome" class="icon-button" type="button" aria-label="Home"
               data-popover-title="Home" data-popover-body="Show the whole check again after zooming." hidden>

@@ -11,13 +11,17 @@ import {
   lapseReports as lapseReportEvidence,
   normalizeSelectionIndices,
   patchView as patchViewState,
+  queueEvidence,
   sessionKey,
   waitingListChanged
 } from "./store.js";
-import { holdsGraph } from "./graph_choice.js";
+import { holdsGraph, withGraphChoice } from "./graph_choice.js";
 import { isHeld, moveMutation } from "./mutation.js";
-import { isAddedGraphKey, isCheckReport, isReportName, parseGraphKey } from "../api/contracts.js";
 import {
+  isAddedGraphKey, isCheckReport, isGraphEvidenceKey, isOnOpenKey, isReportName, parseFacetKey, parseGraphKey
+} from "../api/contracts.js";
+import {
+  drawnKey,
   evidenceAt,
   selectModelRevision,
   selectReportNeedsAsk,
@@ -38,8 +42,9 @@ import {
 /** @typedef {import('../api/contracts.js').ReportName} ReportName */
 /** @typedef {import('../api/contracts.js').EvidenceKey} EvidenceKey */
 /**
- * What the report queue asks: a report or default check by its name, or an added graph by its key.
- * @typedef {ReportName|import('../api/contracts.js').AddedGraphKey} ReportKey
+ * What the report queue asks: a report or default check by its name, or an added graph or a
+ * facet by its key.
+ * @typedef {ReportName|import('../api/contracts.js').AddedGraphKey|import('../api/contracts.js').FacetKey} ReportKey
  */
 /**
  * A report's turn in the queue: who waits for it to end, and how many times the check lane
@@ -220,28 +225,28 @@ function reconciledSummaryPayload() {
 }
 
 /** @param {unknown} panel @returns {panel is import('../api/contracts.js').GraphKey} a check, asked in the report queue */
-const isCheckKey = (panel) => isCheckReport(panel) || isAddedGraphKey(panel);
+const isCheckKey = (panel) => isCheckReport(panel) || isGraphEvidenceKey(panel);
 
 /** @param {unknown} panel @returns {panel is ReportKey} a panel asked through /report */
-const isReportKey = (panel) => isReportName(panel) || isAddedGraphKey(panel);
+const isReportKey = (panel) => isReportName(panel) || isGraphEvidenceKey(panel);
 
 /**
- * What /report is asked for `panel`: a report or default check by its name, an added graph by
- * its kind and its inputs.
+ * What /report is asked for `panel`: a report or default check by its name, an added graph or a
+ * facet by its kind and its inputs (a facet's are its parent's).
  * @param {ReportKey} panel @returns {Record<string, unknown>}
  */
 function reportRequest(panel) {
-  const graph = isAddedGraphKey(panel) ? parseGraphKey(panel) : null;
+  const graph = isGraphEvidenceKey(panel) ? parseGraphKey(panel) ?? parseFacetKey(panel) : null;
   return graph ? { report: graph.kind, inputs: graph.inputs } : { report: panel };
 }
 
 /**
  * Whether `panel` is one the page still has: every report and default check, and an added
- * graph while the choice holds it.
+ * graph, or a facet of one, while the choice holds it.
  * @param {EditorState} state @param {ReportKey} panel
  */
 function choiceHolds(state, panel) {
-  return !isAddedGraphKey(panel) || holdsGraph(state.view.graphChoice, panel);
+  return !isGraphEvidenceKey(panel) || holdsGraph(state.view.graphChoice, panel);
 }
 
 /** @param {EditorActionOptions} options */
@@ -264,6 +269,10 @@ export function createEditorActions({
   let reportsDraining = false;
   /** The session key each report was last asked at. @type {Map<ReportKey, string>} */
   const reportAskedAt = new Map();
+  // The callers of askOnOpen waiting on a body: one answer per body, given when a turn of it ends
+  // with the body neither queued nor computing (`answerOnOpen`).
+  /** @type {Map<ReportKey, {ended: Promise<boolean>, end: (current:boolean)=>void}>} */
+  const onOpenAsks = new Map();
 
   /** @returns {boolean} whether a change is running and the next must wait for it */
   const held = () => isHeld(store.getState().request);
@@ -884,10 +893,36 @@ export function createEditorActions({
   }
 
   /**
-   * Ask each queued report in turn, those the page shows first, skipping one the page already
-   * holds by its turn; a turn the lane displaced asks again for the request it still waits on.
-   * Before the first snapshot the queue waits, and `initialize` resumes it; every caller waiting
-   * on a turn the drain cannot serve is answered false, as a direct request that cannot ask is.
+   * Ask `panel` for its `turn`, whose request takes `sequence`, and end the turn: settled, or
+   * deferred where the lane gave the request away.
+   * @param {ReportKey} panel @param {ReportTurn} turn @param {number} sequence
+   */
+  async function serveTurn(panel, turn, sequence) {
+    const outcome = await askEvidence(panel, "/report", reportRequest(panel));
+    if (outcome === "displaced") deferTurn(panel, turn, sequence);
+    else settleTurn(panel, turn);
+  }
+
+  /**
+   * Whether `panel`'s `turn` sends a request now: a turn the lane displaced, while its request
+   * still waits; a body asked on open only while it is `queued`, which an edit lapses
+   * (state/store.js `EVIDENCE`), so the request asks about the model it was queued for; and any
+   * other report while the page holds nothing current for it.
+   * @param {EditorState} state @param {ReportKey} panel @param {ReportTurn} turn
+   */
+  function turnDue(state, panel, turn) {
+    const { status } = evidenceAt(state, panel);
+    if (turn.displaced > 0 && status === "updating") return true;
+    return isOnOpenKey(panel) ? status === "queued" : selectReportNeedsAsk(state, panel);
+  }
+
+  /**
+   * Ask each queued report in turn, those the page shows first, skipping one whose turn is not
+   * due (`turnDue`); a turn the lane displaced asks again for the request it still waits on.
+   * A report asked on open runs on Python's own lane for it, so the drain sends it and moves on
+   * without waiting for its answer. Before the first snapshot the queue waits, and `initialize`
+   * resumes it; every caller waiting on a turn the drain cannot serve is answered false, as a
+   * direct request that cannot ask is.
    */
   async function drainReports() {
     if (reportsDraining) return;
@@ -897,18 +932,15 @@ export function createEditorActions({
         const [panel, turn] = nextQueued();
         reportQueue.delete(panel);
         const state = store.getState();
-        const waiting = turn.displaced > 0 && evidenceAt(state, panel).status === "updating";
         // An added graph the choice no longer holds has nothing left to ask for.
-        if ((!waiting && !selectReportNeedsAsk(state, panel)) || !choiceHolds(state, panel)) {
+        if (!choiceHolds(state, panel) || !turnDue(state, panel, turn)) {
           settleTurn(panel, turn);
           continue;
         }
         reportAskedAt.set(panel, sessionKey(state.remote.snapshot));
-        // askEvidence gives its request the next sequence as it begins.
-        const sequence = state.request.nextSequence;
-        const outcome = await askEvidence(panel, "/report", reportRequest(panel));
-        if (outcome === "displaced") deferTurn(panel, turn, sequence);
-        else settleTurn(panel, turn);
+        // askEvidence gives its request the next sequence as it begins, before its first await.
+        const served = serveTurn(panel, turn, state.request.nextSequence);
+        if (!isOnOpenKey(panel)) await served;
       }
       if (store.getState().remote.snapshot === null) {
         for (const turn of reportQueue.values()) turn.waiters.splice(0).forEach((resolve) => resolve(false));
@@ -925,6 +957,7 @@ export function createEditorActions({
   function settleTurn(panel, turn) {
     const current = evidenceAt(store.getState(), panel).status === "current";
     for (const resolve of turn.waiters.splice(0)) resolve(current);
+    answerOnOpen(panel);
   }
 
   /**
@@ -1011,7 +1044,8 @@ export function createEditorActions({
 
   /**
    * Ask every report and graph the page shows, an added graph's as a default check's, at once or
-   * after the shared debounce: one the page holds for this model is skipped by its turn. With
+   * after the shared debounce: one the page holds for this model, and one asked on open
+   * (`ON_OPEN_REPORTS`) that `askOnOpen` has not queued, is skipped by its turn (`turnDue`). With
    * `onlyStale`, only those `selectReportNeedsAsk` names are queued, a failed one among them.
    * @param {{immediate?:boolean, onlyStale?:boolean}} [options]
    * @returns {void}
@@ -1049,6 +1083,82 @@ export function createEditorActions({
     });
   }
 
+  /**
+   * Ask a body asked on open (`ON_OPEN_REPORTS`), as the analyst opening its view, Update or
+   * Retry does. One queued or computing is joined; any other is queued for the model in force
+   * (state/store.js `EVIDENCE`, where one the page holds for this model takes no `queue`), and the
+   * queue sends it only while it is still queued (`turnDue`), so a current one is not asked again
+   * and an edit before then leaves it for Update. Answers, when a turn of it ends with it neither
+   * queued nor computing, whether it is current (`answerOnOpen`); a key not asked on open, one the
+   * choice does not hold, or any before the first snapshot is answered false and sends nothing.
+   * @param {ReportKey} key @returns {Promise<boolean>}
+   */
+  function askOnOpen(key) {
+    const state = store.getState();
+    if (!isOnOpenKey(key) || !choiceHolds(state, key) || state.remote.snapshot === null) {
+      return Promise.resolve(false);
+    }
+    const { status } = evidenceAt(state, key);
+    const ended = onOpenEnd(key);
+    if (status !== "queued" && status !== "updating") {
+      store.update((next) => queueEvidence(next, key));
+      scheduleReports([key], { immediate: true });
+    }
+    return ended;
+  }
+
+  /**
+   * The answer the callers of askOnOpen for `key` wait on, made by the first of them.
+   * @param {ReportKey} key @returns {Promise<boolean>}
+   */
+  function onOpenEnd(key) {
+    const held = onOpenAsks.get(key);
+    if (held) return held.ended;
+    /** @type {(current:boolean)=>void} */
+    let end = () => {};
+    const ended = new Promise((resolve) => { end = resolve; });
+    onOpenAsks.set(key, { ended, end });
+    return ended;
+  }
+
+  /**
+   * Answer the callers of askOnOpen for `key`, as a turn of it ends: whether it is current, once
+   * it is neither queued nor computing. A turn lapsed in the queue ends there; one sent ends with
+   * its reply, which an undo may let land; a newer ask still out answers them when it ends.
+   * @param {ReportKey} key
+   */
+  function answerOnOpen(key) {
+    const asked = onOpenAsks.get(key);
+    const { status } = evidenceAt(store.getState(), key);
+    if (asked === undefined || status === "queued" || status === "updating") return;
+    onOpenAsks.delete(key);
+    asked.end(status === "current");
+  }
+
+  /**
+   * Ask the body the view on screen draws, where it is asked on open (`askOnOpen`): the analyst
+   * opening the view, choosing a mode that draws one, Update, or a retarget of the graph shown,
+   * made here or in another window (`takeGraphChoice`).
+   * @returns {Promise<boolean>}
+   */
+  function askShownOnOpen() {
+    const state = store.getState();
+    const view = state.view.activeView;
+    return isAddedGraphKey(view) ? askOnOpen(drawnKey(state, view)) : Promise.resolve(false);
+  }
+
+  /**
+   * Take the graph choice another window stored. A load that moves the view on screen is that
+   * window's retarget of the graph shown here (state/graph_choice.js), and asks the body the view
+   * then draws on open, as a retarget made here does; any other load asks nothing.
+   * @param {unknown} value the choice as stored
+   */
+  function takeGraphChoice(value) {
+    const before = store.getState().view.activeView;
+    store.update((state) => withGraphChoice(state, { type: "load", value }));
+    if (store.getState().view.activeView !== before) void askShownOnOpen();
+  }
+
   /** @param {readonly ReportName[]} [names] every report by default @returns {void} */
   function lapseReports(names) {
     store.update((state) => lapseReportEvidence(state, names));
@@ -1058,7 +1168,8 @@ export function createEditorActions({
    * The reports the page shows that hold nothing current and wait for nothing: `idle`, or
    * `stale` with no request in flight (a request a lapse superseded is not), not queued, and not
    * yet asked at the session's key. A report whose request failed (an error, or a payload kept
-   * over one) is left to Retry, so a failing report is never asked in a loop.
+   * over one) is left to Retry, so a failing report is never asked in a loop. One asked on open
+   * is queued with the rest, and its turn sends nothing until the analyst asks it (`turnDue`).
    * @param {EditorState} state
    * @returns {ReportKey[]}
    */
@@ -1127,11 +1238,12 @@ export function createEditorActions({
 
   /**
    * Ask a failed or lapsed panel again. A report takes its turn in the queue, so Python
-   * still answers one report at a time.
+   * still answers one report at a time; a body asked on open is asked as Update asks it.
    *
    * @param {EvidenceKey} panel @returns {Promise<boolean>}
    */
   function retryEvidence(panel) {
+    if (isOnOpenKey(panel)) return askOnOpen(/** @type {ReportKey} */ (panel));
     const retry = evidenceAt(store.getState(), panel).retry;
     if (!retry) return Promise.resolve(false);
     return isReportKey(panel) ? queueReport(panel) : askEvidence(panel, retry.path, retry.payload).then(accepted);
@@ -1169,6 +1281,9 @@ export function createEditorActions({
     schedulePanelEvidence,
     scheduleReports,
     askVisibleReports,
+    askOnOpen,
+    askShownOnOpen,
+    takeGraphChoice,
     lapseReports,
     retryMutation,
     retryEvidence,

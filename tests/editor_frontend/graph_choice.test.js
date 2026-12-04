@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import test from "node:test";
 
 import {
-  CHECK_REPORTS, canonicalThreshold, graphKey, isAddedGraphKey, parseGraphKey, readsArguments
+  CHECK_REPORTS, canonicalThreshold, facetKey, graphKey, isAddedGraphKey, parseGraphKey, readsArguments
 } from "../../src/superglm/editor/app/api/contracts.js";
 import { createEditorActions } from "../../src/superglm/editor/app/state/actions.js";
 import { assessEntry, assessGroups, openableView, tabOf } from "../../src/superglm/editor/app/state/assess.js";
@@ -84,6 +84,7 @@ test("the catalogue lists every graph once, with its group, inputs and neutral w
     ["check_qq", "distribution", 0, true], ["check_pit", "distribution", 0, true],
     ["check_ae", "calibration", 0, true], ["check_mean", "calibration", 0, true],
     ["check_exceedance", "calibration", 1, false], ["check_calibration", "calibration", 0, true],
+    ["check_threshold_calibration", "calibration", 0, false],
     ["check_residuals", "residuals", 0, true], [MAP, "residuals", 2, false], [WORM, "residuals", 1, false],
     ["check_compare", "compare", 0, false],
   ]);
@@ -713,6 +714,32 @@ test("an old stored choice loads unchanged (pins_behaviour: version 1 choices of
   assert.deepEqual({ version: loaded.version, hidden: loaded.hidden, added: loaded.added }, old);
   // A choice that hides Mean reliability, added after it was stored, keeps it hidden; one that does not, shows it.
   assert.equal(shownGraphs(loaded, OFFERED, INPUTS).includes("check_mean"), true);
+  // Calibration by threshold is added by hand: an old choice shows none, though the model offers it.
+  assert.equal(shownGraphs(loaded, [...OFFERED, "check_threshold_calibration"], INPUTS).some((key) => key.startsWith("check_threshold")), false);
+});
+
+test("a facet's evidence is held exactly while its parent is: removing Edit against fit drops it, a retarget leaves it", () => {
+  const parent = graphKey("check_compare", ["year"]);
+  const facet = facetKey("check_compare_threshold", parent);
+  let state = createInitialEditorState({ ...snapshot(), checks: [...OFFERED, "check_compare"] });
+  // No parent, no facet: its ask takes no evidence.
+  assert.equal(holdsGraph(state.view.graphChoice, facet), false);
+  assert.equal(beginEvidence(state, facet, 0, 1, RETRY), state);
+  state = withGraphChoice(state, { type: "add", kind: "check_compare", inputs: ["year"] });
+  assert.equal(holdsGraph(state.view.graphChoice, facet), true);
+  state = completeEvidence(beginEvidence(state, facet, 0, 1, RETRY), facet, 0, 1, { report: "check_compare_threshold" });
+  assert.equal(evidenceAt(state, facet).status, "current");
+  // An edit lapses it with its parent's.
+  assert.equal(evidenceAt(commitRemote(state, snapshot(1)), facet).status, "stale");
+  // Pointed at another split, the old split's facet goes with the old key.
+  const moved = withGraphChoice(state, { type: "retarget", key: parent, inputs: ["region"] });
+  assert.deepEqual(Object.keys(moved.request.graphEvidence), []);
+  // Removed, the parent takes its facet's evidence with it.
+  const removed = withGraphChoice(state, { type: "remove", key: parent });
+  assert.deepEqual(removed.request.graphEvidence, {});
+  // A facet is never a view: its key is not one, and the choice never adds it.
+  assert.equal(openableView(facet, { assessWindow: false }), "editor");
+  assert.equal(chooseGraph(state.view.graphChoice, { type: "remove", key: facet }), state.view.graphChoice);
 });
 
 test("another window's retarget of the graph on screen, arriving as a load, takes the view with it", () => {

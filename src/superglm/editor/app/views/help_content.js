@@ -279,9 +279,30 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
     body: "The model as edited against the model as fitted, cut-off by cut-off: each model's score at every "
       + "cut-off, and below, fit minus edit with a band that holds for every cut-off at once. Above zero these rows "
       + "prefer the edit. The card says which side these rows prefer and by how much, ± its standard error: a cost "
-      + "on these rows, never a verdict, and never orange. Mode switches to a quantile, and Split the gap by gives "
-      + "the difference in each group of a column. It reads the validation rows, else the training rows, which "
-      + "favour the fit.",
+      + "on these rows, never a verdict, and never orange. Mode switches to a quantile, or to By threshold: each "
+      + "model's Brier score at every threshold, computed when you choose it; the CRPS gap and its ± come from the row "
+      + "scores, which the curves' areas only approximate. Split the gap by "
+      + "gives the difference in each group of a column. It reads the validation rows, else the training rows, the "
+      + "ones the model was fitted on; validation rows are the fairer test.",
+  }),
+  check_threshold_calibration: Object.freeze({
+    title: "Calibration by threshold",
+    body: "Each threshold asks every row whether its value is at most that threshold. The line is the model's "
+      + "miscalibration (MCB) at each threshold, against the dashed luck line, the most a model whose distribution is "
+      + "right reaches by chance, for the whole curve at once. Against the luck line, the first reading, draws MCB as "
+      + "a multiple of the luck line on a log scale, the line flat at 1, so every threshold is read on its own chance "
+      + "and a miss among small amounts shows as clearly as one among large. Where the score is lost draws "
+      + "threshold × MCB beside the luck line, so the curve is high where the total comes from. The card says the "
+      + "lowest and highest threshold where MCB is above the luck line, and what share of the rows' values lie "
+      + "between them, gaps included. "
+      + "Amounts are drawn on a log axis, and where some outcomes are 0 "
+      + "on a log scale of s + threshold from 0, s the first positive threshold; counts as bars at 0, 1, 2, … "
+      + "events, or as a line on a log scale of 1 + threshold, from 0, where they are read at 200 thresholds. The corner "
+      + "splits the CRPS on the thresholds into MCB, DSC and UNC, CRPS = MCB − DSC + UNC, and gives the CRPS from the "
+      + "row scores beside it; below it, the MCB the luck line reads, against its luck with p. It reads every row at each "
+      + "count, or at 200 thresholds for an amount and for a count under weights other than 1 or past 2,048 counts, "
+      + "so it is computed only when you open it, and it reads the model as edited. Thresholds: Gneiting "
+      + "and Resin (2023); the luck line: Myllymäki et al. (2017).",
   }),
 }).map(([check, entry]) => [check, Object.freeze({ ...entry, body: `${entry.body} ${GUIDE_END}`, guide: check })])));
 
@@ -308,6 +329,10 @@ export const CONTROL_HELP = Object.freeze({
     title: "Highlight outside the band",
     body: "Colours the points, bars and groups that lie outside their band. The count on each card is the same "
       + "either way.",
+  }),
+  highlight_above_luck: Object.freeze({
+    title: "Highlight above the luck line",
+    body: "Colours the thresholds whose miscalibration is above the luck line. The card reads the same either way.",
   }),
   band: Object.freeze({
     title: "Band",
@@ -514,7 +539,8 @@ export const HELP_SECTIONS = Object.freeze([
     title: "Checks",
     keys: Object.freeze([
       "check_qq", "check_pit", "check_ae", "check_mean", "check_exceedance", "check_calibration", "check_residuals",
-      "check_residual_map", "check_worm", "check_compare", "compare_original", "highlight_outside", "band", "reading_guide",
+      "check_residual_map", "check_worm", "check_compare", "check_threshold_calibration", "compare_original",
+      "highlight_outside", "band", "reading_guide",
     ]),
     items: Object.freeze([
       "Hover over a check's plot to read out the nearest point. With the plot focused, the arrow keys step from point to point, + and - zoom about its middle, and 0 shows it whole.",

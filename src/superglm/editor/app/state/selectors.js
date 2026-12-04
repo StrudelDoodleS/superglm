@@ -1,6 +1,7 @@
 // @ts-check
 import {
-  createEmptyEvidenceState, isAddedGraphKey, isCheckReport, isGraphKind, isReportName
+  createEmptyEvidenceState, facetKey, isAddedGraphKey, isCheckReport, isGraphEvidenceKey, isGraphKind, isReportName,
+  parseGraphKey
 } from "../api/contracts.js";
 import { overviewReports } from "./assess.js";
 import { shownGraphs } from "./graph_choice.js";
@@ -143,11 +144,35 @@ export function selectShownGraphs(state) {
 const NEVER_ASKED = Object.freeze(createEmptyEvidenceState());
 
 /**
- * The evidence of a panel or an added graph; an added graph never asked has none yet.
+ * The evidence of a panel, an added graph or a facet; an added graph or a facet never asked has
+ * none yet.
  * @param {EditorState} state @param {EvidenceKey} key @returns {EvidenceState}
  */
 export function evidenceAt(state, key) {
-  return isAddedGraphKey(key) ? state.request.graphEvidence[key] ?? NEVER_ASKED : state.request.evidence[key];
+  return isGraphEvidenceKey(key) ? state.request.graphEvidence[key] ?? NEVER_ASKED : state.request.evidence[key];
+}
+
+/**
+ * The key whose evidence a graph's large view draws: Edit against fit in By threshold mode draws
+ * its facet (api/contracts.js `GRAPH_FACETS`), every other view its own key.
+ * @param {EditorState} state @param {GraphKey} view
+ * @returns {GraphKey|import('../api/contracts.js').FacetKey}
+ */
+export function drawnKey(state, view) {
+  if (state.view.compareView.state !== "threshold" || !isAddedGraphKey(view)) return view;
+  return parseGraphKey(view)?.kind === "check_compare" ? facetKey("check_compare_threshold", view) : view;
+}
+
+/**
+ * Edit against fit's answer on screen, which its view's mode follows (state/compare_view.js
+ * `syncCompareView`): the payload of the Edit against fit graph the view shows, a refusal
+ * included, or null where none is shown or it has not answered.
+ * @param {EditorState} state @returns {import('../api/contracts.js').CheckPayload|null}
+ */
+export function selectShownCompare(state) {
+  const view = state.view.activeView;
+  if (!isAddedGraphKey(view) || parseGraphKey(view)?.kind !== "check_compare") return null;
+  return /** @type {import('../api/contracts.js').CheckPayload|null} */ (evidenceAt(state, view).payload);
 }
 
 /**
@@ -199,7 +224,7 @@ export function selectEvidenceNeedsRefresh(state, panel) {
  * for this model, or the one it holds lapsed or failed. A failure is asked again here,
  * where `selectEvidenceNeedsRefresh` leaves it for Retry.
  *
- * @param {EditorState} state @param {ReportName|GraphKey} panel
+ * @param {EditorState} state @param {ReportName|GraphKey|EvidenceKey} panel
  */
 export function selectReportNeedsAsk(state, panel) {
   const revision = state.remote.snapshot?.model_revision;
@@ -220,7 +245,12 @@ export function selectVisibleEvidencePanels(state, { summaryCommitted = false } 
   // A report or check shows its own evidence, the overview the reports its cards read and
   // each graph it shows; the Explain tab asks for its own risks and shows none.
   if (view === "assess") return overviewReports(selectShownGraphs(state));
-  if (view !== "editor") return isReportName(view) || isAddedGraphKey(view) ? [view] : [];
+  // A graph drawn from a facet shows the facet's evidence beside its own.
+  if (isAddedGraphKey(view)) {
+    const drawn = drawnKey(state, view);
+    return drawn === view ? [view] : [view, drawn];
+  }
+  if (view !== "editor") return isReportName(view) ? [view] : [];
   // A panel whose tool the session does not offer is never requested.
   const off = state.remote.snapshot?.unavailable ?? {};
   const panels = /** @type {EvidenceKey[]} */ (off.metrics ? [] : ["metrics"]);

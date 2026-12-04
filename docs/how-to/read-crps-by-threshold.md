@@ -197,8 +197,8 @@ near zero), and `chart.notes` warns:
 > *the thresholds cannot resolve model a's law: on some rows it rises more
 > steeply than they are spaced (a point mass, or a spread far below their
 > spacing), so the curve's area is not the model's CRPS, and the split's totals
-> carry the same error. Each threshold's Brier score is exact; to draw the curve
-> between them, pass thresholds= spaced finer than the law's spread*
+> can carry the grid's error too. Each threshold's Brier score is exact; to draw
+> the curve between them, pass thresholds= spaced finer than the law's spread*
 
 What that note tells you:
 
@@ -213,7 +213,9 @@ What that note tells you:
   point mass with zero spread, use `sg.compare(..., which="crps")` or a mean
   score instead of a threshold curve. (When a resolvable law simply has a
   slightly coarse grid, `chart.notes` instead reports the exact percentage
-  missed: *"misses X% of its CRPS on these thresholds"*.)
+  missed: *"misses X% of its CRPS on these thresholds"*, and under
+  `decompose=True` adds that the split's totals can carry the grid's error too, since the
+  `mcb` total can then fall below 0.)
 
 ## Six shapes you will see
 
@@ -265,6 +267,56 @@ paired = sg.compare(splice, lognormal, X_held, y_held, which="crps")
 resid = splice.residuals(X_held, y_held)
 ae_age = splice.actual_expected(X_held, y_held, "driver_age")
 ```
+
+## In the editor
+
+The browser editor draws the same curves for a SuperLSS model in its **Assess** tab (see
+[Edit a model in the browser](../tutorials/edit-a-model-in-the-browser.md#calibration-by-threshold)).
+There are two views, and each is computed only when you open it, because it reads every row at 200
+thresholds (or at each count). After an edit, each keeps its earlier result until you press
+**Update**.
+
+- **Calibration by threshold** (under **Calibration**, added from **+**) is
+  `crps_by_threshold(model, ..., decompose=True)` for the model as edited, on the validation rows
+  when you supplied them, else the training rows. It answers: *at which values are the model's
+  chances off by more than luck?* It reads `MCB(z)` two ways, chosen in the view's header:
+  - **Against the luck line**, where the view opens, draws `MCB(z)` divided by `luck_a` on a log
+    axis, so the luck line is flat at 1. Each threshold is judged on its own chance, as a scaled
+    global envelope judges each point of a curve (Myllymäki et al. 2017).
+  - **Where the score is lost** draws $z \times \mathrm{MCB}(z)$ beside the luck line, as this
+    page's charts do. Its area is the score's `mcb` total, so it shows where the total comes from.
+
+  The two readings answer different questions. Small values carry little of the CRPS, so a miss
+  among them barely shows when you read the score, even when it is far beyond luck. On public
+  freMTPL2 severity data (26,444 claims), the threshold at 300 is about 8 times its luck line, yet
+  draws at 1.4 on a scale of 100 under **Where the score is lost**. The largest miss, about 85 times
+  its luck line, sits at the point masses from 1,128 to 1,204, where many claims share one amount:
+  the "narrow spike" shape.
+- **Edit against fit**'s **By threshold** mode (under **Compare**) is
+  `crps_by_threshold(edit, ..., b=fit)` beside `sg.compare(edit, fit, ..., which="crps")`. It
+  answers: *at which values do these rows prefer the edit's chances, or the fit's?* The top panel is
+  each model's Brier curve; the bottom is fit minus edit with the sup-t band and each threshold's
+  own band, so above zero these rows prefer the edit. The CRPS gap, its `±` and $t$ come from
+  `compare`'s row scores, not from the curves' areas.
+
+How the **Calibration by threshold** card relates to the library's `totals["a"]`:
+
+| In the editor | From the library |
+|---|---|
+| The orange flag | `outside` above 0: some threshold's `MCB(z)` is above `luck_a` |
+| "Above the luck line in 2 stretches from 3.8 to 23,516, a range holding 99% of rows" | The editor's own reading of the same thresholds: the lowest and highest with `mcb_a > luck_a`, how many runs of neighbouring thresholds they make, and the share of rows whose values lie between the two, gaps included. The library does not report this. |
+| The card's note, "MCB on the thresholds … against luck … · p …" | `mcb_on_thresholds` against `mcb_luck`, with `mcb_p` |
+| Under the chart: MCB, DSC, UNC and CRPS on the thresholds | `mcb`, `dsc`, `unc` and `area`, with `mcb - dsc + unc = area` |
+| Under the chart: CRPS from the row scores | `crps` |
+
+The card names a range rather than a count of thresholds because the grid runs far past the data:
+"12 of 200 thresholds" would be diluted by thresholds no row comes near. The editor calls the
+library with its defaults, 200 thresholds and 39 redraws at a 5% level, so on the training rows its
+numbers match a call you make yourself with the default seed. On validation rows its luck line also
+allows for the uncertainty in the fitted parameters: each redraw comes from a different draw of the
+fit's posterior, passed to the library through `samplers=`, and `luck_source` reads `"supplied"`.
+Where those rows each stand for several (frequency weights other than 1), or the posterior cannot
+be drawn, the editor keeps the model's own law, and the split line above the chart says so.
 
 ## Say it like this
 

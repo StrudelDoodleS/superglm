@@ -4,7 +4,7 @@
 /** @typedef {'select'|'move'|'zoom'|'handles'|'knots'} EditorMode */
 /** @typedef {'chart'|'table'} TermView */
 /** @typedef {'idle'|'running'|'error'} MutationStatus */
-/** @typedef {'idle'|'updating'|'current'|'stale'|'error'} EvidenceStatus */
+/** @typedef {'idle'|'queued'|'updating'|'current'|'stale'|'error'} EvidenceStatus */
 /** @typedef {'validation'|'cv'|'final'|'diagnose'} ReportView a report drawn by renderReport */
 /**
  * A check shown by default, with an evidence panel of its own, drawn by its own view.
@@ -12,8 +12,17 @@
  */
 /**
  * A graph the analyst adds from "+", with its arguments (`GRAPH_ARGUMENTS`): inputs of the model,
- * a threshold, or the column that splits the gap.
- * @typedef {'check_residual_map'|'check_worm'|'check_exceedance'|'check_compare'} AddedCheck
+ * a threshold, the column that splits the gap, or none.
+ * @typedef {'check_residual_map'|'check_worm'|'check_exceedance'|'check_compare'|'check_threshold_calibration'} AddedCheck
+ */
+/**
+ * A facet: a body of an added graph asked apart from it, drawn in its large view in one of its
+ * modes (`GRAPH_FACETS`). It is never a view, never offered and never in the choice.
+ * @typedef {'check_compare_threshold'} FacetKind
+ */
+/**
+ * A facet's key: its parent's key with the facet's kind in place of the parent's (`facetKey`).
+ * @typedef {`${FacetKind}:${string}`} FacetKey
  */
 /** @typedef {'check_residual_map'|'check_worm'} InputCheck an added check whose arguments are the model's inputs */
 /** @typedef {CheckReport|AddedCheck} GraphKind every check a graph in Assess draws */
@@ -23,14 +32,14 @@
  */
 /**
  * What an added check reads: `columns`, distinct inputs of the model; `threshold`, one number in
- * its canonical text (`canonicalThreshold`); or `split`, a column of the rows, or none. `min` and
- * `max` bound how many; a `single` kind is added once per choice.
- * @typedef {{kind:'columns'|'threshold'|'split', min:number, max:number, single?:boolean}} GraphArguments
+ * its canonical text (`canonicalThreshold`); `split`, a column of the rows, or none; or `none`,
+ * nothing. `min` and `max` bound how many; a `single` kind is added once per choice.
+ * @typedef {{kind:'columns'|'threshold'|'split'|'none', min:number, max:number, single?:boolean}} GraphArguments
  */
 /** @typedef {CheckReport|AddedGraphKey} GraphKey a graph in Assess: a default check by its name, an added one by its key */
 /** @typedef {ReportView|CheckReport} ReportName every panel asked through /report by its name alone */
 /** @typedef {'metrics'|'summary'|ReportName} EvidencePanel */
-/** @typedef {EvidencePanel|AddedGraphKey} EvidenceKey a panel's evidence or an added graph's */
+/** @typedef {EvidencePanel|AddedGraphKey|FacetKey} EvidenceKey a panel's evidence, an added graph's or a facet's */
 /** @typedef {{name:string, kind:"number"|"levels"}} CheckInput an input a check can read, as the snapshot lists it */
 /** @typedef {'count'|'amount'} ResponseKind whether the family's outcome is a count of events or an amount */
 /** @typedef {'expanded'|'grouped'} SummaryLevelDisplay */
@@ -519,7 +528,7 @@
  * answered `{status:"displaced", model_revision, request_sequence, in_force}`, which the page asks
  * again (state/actions.js).
  * @typedef {Object} CheckPayload
- * @property {CheckReport} report
+ * @property {GraphKind|FacetKind} report
  * @property {boolean} available
  * @property {string|null} reason
  * @property {boolean} compares_edit
@@ -638,7 +647,49 @@
  *   power_sweep:SweepEntry[]|null, mean:MurphyJSON,
  *   quantile:{levels:number[], curves:Record<string, MurphyJSON & {total?:{mean_diff:number|null,
  *     se:number|null, t:number|null, n:number}, segments?:GapSegment[]}>}|null, quantile_reason:string|null,
- *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[]}} CompareStats
+ *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[],
+ *   threshold_mode?:{available:boolean, reason:string|null}}} CompareStats
+ */
+/**
+ * CRPS by threshold as the library sends it (`ThresholdScores.to_json()`, its notes emptied): the
+ * thresholds `z` (whole numbers when `lattice`), each model's mean Brier score of "at most z"
+ * (`a` the model in force or the edit, `b` the fit), their difference `a - b` with its pointwise
+ * SE and the sup-t value of the band for every threshold at once; decomposed, the shared UNC and
+ * each model's MCB, DSC and luck line, the most MCB a right model reaches by chance for the whole
+ * curve at once. `totals` holds per model `crps`, `area`, `gap` and, decomposed, `mcb`, `dsc`,
+ * `unc`, `mcb_luck`, `mcb_p`, `mcb_on_thresholds` and `outside`. A value with no finite number is
+ * null.
+ * @typedef {{kind:string, z:Array<number|null>, brier_a:Array<number|null>, brier_b:Array<number|null>|null,
+ *   difference:Array<number|null>|null, difference_se:Array<number|null>|null, sup_t:number|null,
+ *   unc:Array<number|null>|null, mcb_a:Array<number|null>|null, dsc_a:Array<number|null>|null,
+ *   luck_a:Array<number|null>|null, mcb_b?:Array<number|null>|null, dsc_b?:Array<number|null>|null,
+ *   luck_b?:Array<number|null>|null, totals:Record<string, Record<string, number|string|null>>,
+ *   n_rows:number, weight_reading:string, lattice:boolean, n_redraws:number|null, alpha:number,
+ *   seed:number, notes:string[]}} ThresholdScoresJSON
+ */
+/**
+ * Calibration by threshold's body: the model in force's scores, decomposed, with its luck line;
+ * where the luck line's redraws came from (`level_source` "known" or "simulated") and how many,
+ * the sentence when it fell back, the unit, the outcome's kind, for counts the largest count
+ * observed where the body gives it, and the editor's own sentences.
+ * @typedef {{scores:ThresholdScoresJSON, level_source?:string, n_draws?:number, level_note?:string|null,
+ *   unit_label:string, kind:ResponseKind, largest_count?:number|null, notes:string[],
+ *   above_luck?:ThresholdsAboveLuck|null}} ThresholdCalibrationStats
+ */
+/**
+ * Where Calibration by threshold's MCB is above its luck line: the lowest and highest threshold
+ * above it, the stretches of neighbouring thresholds they make, and the share of the split's rows,
+ * each counted by its frequency weight, whose outcome lies from the lowest to the highest.
+ * @typedef {{low:number, high:number, stretches:number, share:number}} ThresholdsAboveLuck
+ */
+/**
+ * Edit against fit's By threshold body: the edit's (`a`) and the fit's (`b`) scores, their CRPS
+ * difference overall (edit minus fit, below zero these rows prefer the edit) and by the split's
+ * groups, whether the rows are the fitted ones, for counts the largest count observed where the
+ * body gives it, and the editor's sentences.
+ * @typedef {{fitted_rows:boolean, scores:ThresholdScoresJSON, largest_count?:number|null,
+ *   overall:{mean_diff:number|null, se:number|null, t:number|null, n:number},
+ *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[]}} ThresholdCompareStats
  */
 /**
  * What Undo and Redo would take next, edits and structural steps alike; null
@@ -743,6 +794,8 @@
  *   beside the edited one; off until turned on
  * @property {boolean} highlightOutside Highlight outside the band: the checks colour what left
  *   its band; off until turned on, and it moves no count or flag
+ * @property {import('../chart/threshold_plots.js').ThresholdReading} thresholdReading how
+ *   Calibration by threshold reads MCB: against its luck line until another reading is chosen
  * @property {Partial<Record<CheckReport, import('../chart/check_zoom.js').Viewport>>} checkViewport
  *   each zoomed check's viewport, kept for the session and drawn only on the rows it was made
  *   on (chart/check_zoom.js); a check not in it is drawn whole
@@ -785,8 +838,8 @@
  * @typedef {Object} EditorRequestState
  * @property {MutationRequestState} mutation
  * @property {Record<EvidencePanel, EvidenceState>} evidence
- * @property {Partial<Record<AddedGraphKey, EvidenceState>>} graphEvidence each added graph's
- *   evidence, made on its first ask and dropped when the graph is removed
+ * @property {Partial<Record<AddedGraphKey|FacetKey, EvidenceState>>} graphEvidence each added
+ *   graph's evidence and each facet's, made on its first ask and dropped when the graph is removed
  * @property {RecoveryRequestState|null} recovery
  * @property {number} nextSequence
  */
@@ -909,7 +962,22 @@ export const GRAPH_ARGUMENTS = Object.freeze(/** @type {Readonly<Record<AddedChe
   check_worm: Object.freeze({ kind: "columns", min: 1, max: 1 }),
   check_exceedance: Object.freeze({ kind: "threshold", min: 1, max: 1 }),
   check_compare: Object.freeze({ kind: "split", min: 0, max: 1, single: true }),
+  check_threshold_calibration: Object.freeze({ kind: "none", min: 0, max: 0, single: true }),
 }));
+
+/**
+ * Each facet: the added graph it is a body of, and the mode of that graph's large view that
+ * draws it. A facet reads its parent's arguments, and is held exactly while its parent is.
+ */
+export const GRAPH_FACETS = Object.freeze(/** @type {Readonly<Record<FacetKind, Readonly<{of: AddedCheck, mode: string}>>>} */ ({
+  check_compare_threshold: Object.freeze({ of: "check_compare", mode: "threshold" }),
+}));
+
+/**
+ * The bodies asked only when the analyst opens their view (or presses Update or Retry): never on
+ * a load, an edit or the overview. Twin of Python's `THRESHOLD_REPORTS`.
+ */
+export const ON_OPEN_REPORTS = Object.freeze(/** @type {const} */ (["check_threshold_calibration", "check_compare_threshold"]));
 
 /** Every panel asked through /report, each with its own evidence. */
 export const REPORT_NAMES = Object.freeze(
@@ -938,6 +1006,11 @@ export function isCheckReport(value) {
 /** @param {unknown} value @returns {value is AddedCheck} */
 export function isAddedCheck(value) {
   return typeof value === "string" && Object.hasOwn(GRAPH_ARGUMENTS, value);
+}
+
+/** @param {unknown} value @returns {value is FacetKind} */
+export function isFacetKind(value) {
+  return typeof value === "string" && Object.hasOwn(GRAPH_FACETS, value);
 }
 
 /** @param {unknown} value @returns {value is GraphKind} */
@@ -1014,6 +1087,62 @@ export function parseGraphKey(key) {
 /** @param {unknown} value @returns {value is AddedGraphKey} */
 export function isAddedGraphKey(value) {
   return typeof value === "string" && !isCheckReport(value) && parseGraphKey(value) !== null;
+}
+
+/**
+ * The key of facet `kind` of the added graph `parent`: the parent's key with the facet's kind in
+ * place of the parent's, so it carries the parent's arguments as written.
+ * @param {FacetKind} kind @param {AddedGraphKey} parent @returns {FacetKey}
+ */
+export function facetKey(kind, parent) {
+  return /** @type {FacetKey} */ (`${kind}${parent.slice(parent.indexOf(KEY_KIND))}`);
+}
+
+/**
+ * The facet a key names, with its parent's key and arguments, or null for a key that is no
+ * facet's: an unknown kind, or a tail its parent's kind does not read (`parseGraphKey`).
+ * @param {unknown} key
+ * @returns {{kind:FacetKind, parent:AddedGraphKey, inputs:string[]}|null}
+ */
+export function parseFacetKey(key) {
+  if (typeof key !== "string") return null;
+  const at = key.indexOf(KEY_KIND);
+  const kind = key.slice(0, at);
+  if (at < 0 || !isFacetKind(kind)) return null;
+  const parent = `${GRAPH_FACETS[kind].of}${key.slice(at)}`;
+  const graph = parseGraphKey(parent);
+  return graph === null ? null : { kind, parent: /** @type {AddedGraphKey} */ (parent), inputs: graph.inputs };
+}
+
+/** @param {unknown} value @returns {value is FacetKey} */
+export function isFacetKey(value) {
+  return parseFacetKey(value) !== null;
+}
+
+/**
+ * Whether a key's evidence is kept with the added graphs': an added graph's, or a facet's.
+ * @param {unknown} value @returns {value is AddedGraphKey|FacetKey}
+ */
+export function isGraphEvidenceKey(value) {
+  return isAddedGraphKey(value) || isFacetKey(value);
+}
+
+/**
+ * The kind a key draws and asks /report for: a default check's name, an added graph's kind or a
+ * facet's; null for a key that is none of them.
+ * @param {unknown} key @returns {GraphKind|FacetKind|null}
+ */
+export function reportKindOf(key) {
+  return parseGraphKey(key)?.kind ?? parseFacetKey(key)?.kind ?? null;
+}
+
+/**
+ * Whether `key` is asked only when its view is opened (`ON_OPEN_REPORTS`).
+ * @param {unknown} key
+ */
+export function isOnOpenKey(key) {
+  const kind = reportKindOf(key);
+  return kind !== null && /** @type {readonly string[]} */ (ON_OPEN_REPORTS).includes(kind);
 }
 
 /** @returns {EvidenceState} */

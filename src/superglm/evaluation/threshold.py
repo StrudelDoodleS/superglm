@@ -36,7 +36,10 @@ per row, ``1{y* <= z} = 1{U <= F(z)}``, so one draw serves every threshold. Ever
 is read at every threshold the payload reports, since a law can rise wholly between two
 thresholds a coarser line would join, and the line holds for the whole curve at once by
 Barnard's Monte Carlo rank of each redraw's largest scaled excess (Myllymaki et al. 2017,
-*JRSS B* 79(2)), as the mean reliability band does.
+*JRSS B* 79(2)), as the mean reliability band does. ``samplers=`` supplies a model's redraws in
+place of its law's, such as a holdout predictive check's, drawn at the fit's posterior draws
+(Moran, Blei and Ranganath 2024, *JRSS B*, doi:10.1093/jrsssb/qkad105, Algorithm 1): each
+threshold reads a supplied outcome as ``1{y* <= z}``, the event a uniform gives.
 
 **Weights** follow the log score and CRPS: a prior weight is inside each row's law and the row
 counts once; a frequency weight counts that many identical rows (``weight_reading``).
@@ -65,6 +68,14 @@ _END_HALVINGS = 8
 #: Counts are read at every whole number while there are at most this many: past it a bar per
 #: count is more than a chart reads, and the difference's covariance holds their count squared.
 _LATTICE_POINTS = 2048
+#: Model ``i``'s redraws are seeded ``seed + _MODEL_STREAM * i``.
+_MODEL_STREAM = 7919
+#: A redraw drawn by a model's law, or supplied by ``samplers=``.
+Sampler = Callable[[np.random.Generator], NDArray[np.float64]]
+
+
+class NonFiniteCrpsError(ValueError):
+    """A model's CRPS is not finite on some rows, so its Brier curve would not be its CRPS."""
 
 
 @dataclass(frozen=True)
@@ -81,9 +92,11 @@ class ThresholdScores:
     ``totals`` holds per model (``"a"``, ``"b"``) ``crps`` (exact), ``area`` (the curve's
     integral), ``gap = crps - area`` and, decomposed, ``mcb``, ``dsc``, ``unc`` (with
     ``mcb - dsc + unc = area``), ``mcb_luck`` and ``mcb_p``, which read the MCB on the
-    thresholds' trapezoid as the redraws can (``mcb_on_thresholds``), and ``outside``, the
-    thresholds whose MCB is above the luck line. ``lattice`` says the outcomes are counts read
-    at whole-number thresholds, so each curve is a step from one threshold to the next.
+    thresholds' trapezoid as the redraws can (``mcb_on_thresholds``), ``outside``, the
+    thresholds whose MCB is above the luck line, and ``luck_source``, whose redraws the line
+    reads (``"model_law"`` or ``"supplied"``; ``None`` without a line). ``lattice`` says the
+    outcomes are counts read at whole-number thresholds, so each curve is a step from one
+    threshold to the next.
     """
 
     z: NDArray[np.float64]
@@ -401,10 +414,13 @@ class _Split:
         redraws: int,
         seed: int,
         inside: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None,
+        outcomes: NDArray[np.float64] | None = None,
     ) -> None:
         from superglm.evaluation._threshold_kernels import native
 
         self.response, self.mass = native(law.response), native(law.mass)
+        #: Supplied redraws, ``(redraws, rows)``, read in place of the law's own.
+        self.outcomes = outcomes
         #: Outcomes inside a count's step cell (``_inside_steps``), grouped by their cell.
         self.inside = None
         if inside is not None:
@@ -421,9 +437,11 @@ class _Split:
         whole = np.rint(law.mass)
         self.null: list[NDArray] = []
         #: Redraws stand for the rows only where each row is a whole count of them.
-        self.redrawn = bool(redraws) and np.array_equal(whole, law.mass)
+        self.redrawn = outcomes is not None or (bool(redraws) and np.array_equal(whole, law.mass))
         self.rng = np.random.default_rng(seed)
         self.uniforms = self.counts = self.hits = self.next = None
+        if outcomes is not None:
+            return
         if self.redrawn and np.all(whole == 1.0):
             self.uniforms = self.rng.random((redraws, len(whole)))
         elif self.redrawn:
@@ -472,7 +490,12 @@ class _Split:
             self.totals += np.asarray(cell) / total
         self.previous = current
         if self.redrawn:
-            outcomes = self._redrawn_counts(forecast)
+            # A supplied redraw's event is its outcome at or below the threshold.
+            outcomes = (
+                self._redrawn_counts(forecast)
+                if self.outcomes is None
+                else native(self.outcomes <= z[j], np.bool_)
+            )
             self.null.append(
                 _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, side, squares, total)
             )
@@ -594,7 +617,8 @@ def _luck(
     """The luck line at every threshold, and the totals' Monte Carlo reading on the thresholds'
     trapezoid (steps for counts)."""
     if not split.null:
-        return None, {"mcb_luck": None, "mcb_p": None, "mcb_on_thresholds": None, "outside": None}
+        empty = ("mcb_luck", "mcb_p", "mcb_on_thresholds", "outside", "luck_source")
+        return None, dict.fromkeys(empty)
     from superglm.stats.bands import monte_carlo_level
 
     sims = np.column_stack(split.null)
@@ -611,6 +635,7 @@ def _luck(
         "mcb_p": float((1 + np.count_nonzero(null_totals >= seen)) / (len(null_totals) + 1)),
         "mcb_on_thresholds": seen,
         "outside": int(np.count_nonzero(live & (observed > line))),
+        "luck_source": "model_law" if split.outcomes is None else "supplied",
     }
 
 
@@ -625,19 +650,88 @@ def _columns(law: RowLaw, z: NDArray, rows: NDArray[np.intp]) -> Iterator[NDArra
 
 
 def _decompose(
-    laws: list[RowLaw], z: NDArray, lattice: bool, redraws: int, seed: int
+    laws: list[RowLaw],
+    z: NDArray,
+    lattice: bool,
+    redraws: int,
+    seed: int,
+    supplied: list[NDArray | None],
 ) -> tuple[list[_Split], NDArray]:
-    """Sweep the thresholds once: every model's CORP split, its totals and its redraws."""
+    """Sweep the thresholds once: every model's CORP split, its totals and its redraws, the
+    ``supplied`` ones (``_supplied``) in place of its law's."""
     first = laws[0]
     every = np.arange(len(first.response))
     inside = _inside_steps(first.response, z) if lattice else None
-    splits = [_Split(law, redraws, seed + 7919 * i, inside) for i, law in enumerate(laws)]
+    splits = [
+        _Split(law, redraws, seed + _MODEL_STREAM * i, inside, outcomes)
+        for i, (law, outcomes) in enumerate(zip(laws, supplied, strict=True))
+    ]
     columns = [_columns(law, z, every) for law in laws]
     for j, level in enumerate(z):
         events = (first.response <= level).astype(np.float64)
         for column, split in zip(columns, splits, strict=True):
             split.step(j, z, next(column), events, lattice)
     return splits, np.asarray(splits[0].unc)
+
+
+def _supplied(
+    samplers: Mapping[str, Sampler] | None,
+    laws: list[RowLaw],
+    decompose: bool,
+    redraws: int,
+    seed: int,
+) -> list[NDArray | None]:
+    """Each model's ``samplers=`` redraws, ``(redraws, rows)``, or ``None`` where its own law
+    redraws; refused in words before any threshold is read."""
+    names = ("a", "b")[: len(laws)]
+    if samplers is None:
+        return [None] * len(laws)
+    unknown = [key for key in samplers if key not in names]
+    if unknown:
+        raise ValueError(
+            f"samplers= names {unknown[0]!r}, which is not a model here: its keys are 'a' and, "
+            "with b=, 'b'"
+        )
+    if not decompose or redraws < 1:
+        raise ValueError(
+            "samplers= supplies the redraws behind a luck line, which only decompose=True "
+            "draws, from n_redraws of at least 1; pass both, or leave samplers out"
+        )
+    return [
+        None
+        if samplers.get(name) is None
+        else _drawn(name, samplers[name], law, redraws, seed + _MODEL_STREAM * i)
+        for i, (name, law) in enumerate(zip(names, laws, strict=True))
+    ]
+
+
+def _drawn(name: str, sampler: Sampler, law: RowLaw, redraws: int, seed: int) -> NDArray:
+    """``redraws`` calls of ``sampler`` with one generator seeded ``seed``, each one outcome for
+    every row the law reads, in its order."""
+    if not np.all(law.mass == 1.0):
+        raise ValueError(
+            f"samplers={{'{name}': ...}} draws one outcome per row, and some of model {name}'s "
+            "rows each stand for several (frequency weights other than 1), which one outcome "
+            "cannot redraw; leave samplers out to redraw them from the model's law"
+        )
+    rng = np.random.default_rng(seed)
+    drawn = np.empty((redraws, len(law.mass)))
+    for b in range(redraws):
+        outcome = np.asarray(sampler(rng), dtype=np.float64)
+        if outcome.shape != (len(law.mass),):
+            raise ValueError(
+                f"samplers['{name}'] returned outcomes of shape {outcome.shape}; it must return "
+                f"one for each of the {len(law.mass)} rows the model reads (rows of weight zero "
+                "are left out), in their order"
+            )
+        unusable = int(np.count_nonzero(~np.isfinite(outcome)))
+        if unusable:
+            raise ValueError(
+                f"samplers['{name}'] returned {unusable} outcomes that are not finite in redraw "
+                f"{b}; every redraw needs a finite outcome on every row"
+            )
+        drawn[b] = outcome
+    return drawn
 
 
 # --------------------------------------------------------------------------- #
@@ -665,6 +759,7 @@ def crps_by_threshold(
     n_redraws: int = _DEFAULT_REDRAWS,
     alpha: float = 0.05,
     seed: int = 42,
+    samplers: Mapping[str, Sampler] | None = None,
 ) -> ThresholdScores:
     """Return each model's Brier score of "outcome at most z" at every threshold z.
 
@@ -710,6 +805,12 @@ def crps_by_threshold(
         One minus the level of the difference's band and of the luck line.
     seed : int, default 42
         Seeds the band's Gaussian draws and the redraws.
+    samplers : mapping of {"a", "b"} to callable, optional
+        A model's redraws in place of its law's, such as a holdout predictive check's at the
+        fit's posterior draws (Moran, Blei and Ranganath 2024). ``sampler(rng)`` is called
+        ``n_redraws`` times with one generator seeded from ``seed`` and returns one outcome for
+        each row the model reads (rows of weight zero left out), in their order; each threshold
+        reads it as ``outcome <= z``. Needs ``decompose=True`` and rows that each stand for one.
 
     Returns
     -------
@@ -721,7 +822,8 @@ def crps_by_threshold(
     ------
     ValueError
         When a row is censored, the models read different rows, or a model has no law. The
-        message says what to do.
+        message says what to do. ``NonFiniteCrpsError``, a ``ValueError``, when a model's
+        CRPS is not finite on some rows.
 
     Examples
     --------
@@ -764,12 +866,13 @@ def crps_by_threshold(
     for name, values in zip(("a", "b"), exact, strict=False):
         unusable = np.flatnonzero(~np.isfinite(values))
         if len(unusable):
-            raise ValueError(
+            raise NonFiniteCrpsError(
                 f"model {name}'s CRPS is not finite on {len(unusable)} of {len(values)} rows "
                 f"(first: row {int(first.positions[unusable[0]])}), so its curve would not be "
                 "its CRPS; check those rows' predicted law, or leave them out"
             )
     crps = [_weighted_mean(values, first.mass) for values in exact]
+    supplied = _supplied(samplers, laws, decompose, int(n_redraws), int(seed))
     lattice = all(law.lattice for law in laws)
     if thresholds is None:
         z = _default_grid(laws, int(n_points), max(max(crps), 1e-300))
@@ -806,7 +909,7 @@ def crps_by_threshold(
                 "df": int(moments.df),
             }
     if decompose:
-        splits, unc = _decompose(laws, z, lattice, int(n_redraws), int(seed))
+        splits, unc = _decompose(laws, z, lattice, int(n_redraws), int(seed), supplied)
         extra["unc"] = unc
         for name, split in zip(names, splits, strict=True):
             line, reading = _luck(split, z, lattice, float(alpha))
@@ -848,7 +951,9 @@ def _notes(
     omitted ends, which lower it, and where a law is not linear between thresholds. A grid
     that resolves the law misses a share of the CRPS. A gap larger than the CRPS itself is an
     area more than twice it: a law rising faster than the thresholds are spaced, which a
-    share of a CRPS near 0 cannot describe.
+    share of a CRPS near 0 cannot describe. Either note says that a split's totals, integrated
+    by the same rule, can carry the grid's error too: on such a grid the MCB total can fall
+    below 0. The gap is their combined error, so it sizes none of them alone.
     """
     notes = []
     if lattice and not fractional:
@@ -866,8 +971,8 @@ def _notes(
         )
     for name, entry in totals.items():
         crps, gap = entry["crps"], abs(entry["gap"])
+        split = ", and the split's totals can carry the grid's error too" if "mcb" in entry else ""
         if gap > max(crps, 0.0):
-            split = ", and the split's totals carry the same error" if "mcb" in entry else ""
             notes.append(
                 f"the thresholds cannot resolve model {name}'s law: on some rows it rises more "
                 "steeply than they are spaced (a point mass, or a spread far below their "
@@ -878,9 +983,9 @@ def _notes(
         elif gap > 1e-3 * crps:
             notes.append(
                 f"model {name}'s curve misses {100.0 * gap / crps:.2g}% of its CRPS on these "
-                "thresholds; pass a finer or wider grid as thresholds="
+                f"thresholds{split}; pass a finer or wider grid as thresholds="
             )
     return tuple(notes)
 
 
-__all__ = ["ThresholdScores", "crps_by_threshold"]
+__all__ = ["NonFiniteCrpsError", "ThresholdScores", "crps_by_threshold"]

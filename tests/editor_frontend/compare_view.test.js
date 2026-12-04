@@ -5,19 +5,35 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import test from "node:test";
 
 import {
-  COMPARE_LEVELS, COMPARE_VIEW, INITIAL_COMPARE_VIEW, moveCompareView, syncCompareView, withCompareView,
+  COMPARE_LEVELS, COMPARE_VIEW, INITIAL_COMPARE_VIEW, hasThresholdMode, moveCompareView, syncCompareView, withCompareView,
 } from "../../src/superglm/editor/app/state/compare_view.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
 import { compareBody } from "./mean_payloads.js";
+import { thresholdPayload } from "./threshold_payloads.js";
+
+/** Edit against fit's answer with `body` as the edited model's. */
+const answer = (body) => thresholdPayload("check_compare", body);
 
 /** A view in each state, the quantile one at 75%. */
-const INTO = { mean: INITIAL_COMPARE_VIEW, quantile: moveCompareView(INITIAL_COMPARE_VIEW, { type: "quantile", level: 0.75 }) };
+const INTO = {
+  mean: INITIAL_COMPARE_VIEW,
+  quantile: moveCompareView(INITIAL_COMPARE_VIEW, { type: "quantile", level: 0.75 }),
+  threshold: moveCompareView(INITIAL_COMPARE_VIEW, { type: "threshold" }),
+};
 /** Each event the table names, as a move sends it. */
-const SEND = { mean: { type: "mean" }, quantile: { type: "quantile" }, level: { type: "level", level: 0.9 }, fallback: { type: "fallback" } };
+const SEND = {
+  mean: { type: "mean" }, quantile: { type: "quantile" }, level: { type: "level", level: 0.9 }, threshold: { type: "threshold" },
+  fallback: { type: "fallback" },
+};
 
 test("Edit against fit's view walks its table: every listed move lands where it says, every other leaves it", () => {
-  assert.deepEqual([...COMPARE_VIEW.states], ["mean", "quantile"]);
-  assert.deepEqual([...COMPARE_VIEW.events].sort(), ["fallback", "level", "mean", "quantile"]);
+  assert.deepEqual([...COMPARE_VIEW.states], ["mean", "quantile", "threshold"]);
+  assert.deepEqual([...COMPARE_VIEW.events].sort(), ["fallback", "level", "mean", "quantile", "threshold"]);
+  assert.deepEqual(COMPARE_VIEW.next("mean", "threshold"), "threshold");
+  assert.deepEqual(COMPARE_VIEW.next("quantile", "threshold"), "threshold");
+  assert.deepEqual(COMPARE_VIEW.next("threshold", "fallback"), "mean");
+  // A level moves only within Quantile: By threshold keeps the level it holds for Quantile.
+  assert.equal(COMPARE_VIEW.next("threshold", "level"), null);
   assert.equal(INITIAL_COMPARE_VIEW.state, "mean");
   for (const state of COMPARE_VIEW.states) {
     for (const event of COMPARE_VIEW.events) {
@@ -46,11 +62,29 @@ test("the view falls back to the mean only where the body drawn has no quantile 
   assert.equal(state.view.compareView.state, "quantile");
   // An answer not yet in, or one with the quantile mode, keeps it.
   assert.equal(syncCompareView(state, null), state);
-  assert.equal(syncCompareView(state, compareBody("edited")), state);
-  state = syncCompareView(state, compareBody("counts"));
+  assert.equal(syncCompareView(state, answer(compareBody("edited"))), state);
+  state = syncCompareView(state, answer(compareBody("counts")));
   assert.deepEqual(state.view.compareView, { state: "mean", level: 0.95 });
   // Already on the mean, nothing moves.
-  assert.equal(syncCompareView(state, compareBody("counts")), state);
+  assert.equal(syncCompareView(state, answer(compareBody("counts"))), state);
+});
+
+test("By threshold falls back to the mean only where the body says the model cannot have it", () => {
+  const body = (mode) => ({ ...compareBody("edited"), threshold_mode: mode });
+  let state = withCompareView(createInitialEditorState(null), { type: "quantile", level: 0.9 });
+  state = withCompareView(state, { type: "threshold" });
+  assert.deepEqual(state.view.compareView, { state: "threshold", level: 0.9 });
+  assert.equal(syncCompareView(state, null), state);
+  assert.equal(syncCompareView(state, answer(body({ available: true, reason: null }))), state);
+  assert.equal(hasThresholdMode(body({ available: true, reason: null })), true);
+  // A body with no By threshold mode, or one that says why not, sends the view to the mean.
+  for (const lacking of [body({ available: false, reason: "No distribution function." }), compareBody("edited")]) {
+    assert.equal(hasThresholdMode(lacking), false);
+    assert.deepEqual(syncCompareView(state, answer(lacking)).view.compareView, { state: "mean", level: 0.9 });
+  }
+  // A count body with By threshold but no quantile mode keeps By threshold.
+  const counts = { ...compareBody("counts"), threshold_mode: { available: true, reason: null } };
+  assert.equal(syncCompareView(state, answer(counts)), state);
 });
 
 /** Every editor module's source, by its path under app/. */

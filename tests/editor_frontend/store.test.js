@@ -378,6 +378,7 @@ test("a level reorder moves the selection anchor with its level", () => {
 const ASKED = { path: "/metrics", payload: {} };
 /** The table's events, each as the request (sequence 1, revision 3, fit-a) it ends. */
 const EVIDENCE_EVENTS = /** @type {Record<string, EvidenceEvent>} */ ({
+  queue: { type: "queue", revision: 3, inForce: "fit-a" },
   ask: { type: "ask", revision: 3, inForce: "fit-a", sequence: 2, retry: ASKED },
   answer: { type: "answer", revision: 3, inForce: "fit-a", sequence: 1, payload: { value: "new" } },
   fail: { type: "fail", revision: 3, sequence: 1, error: "offline" },
@@ -406,8 +407,12 @@ function panelIn(status, event) {
 
 test("the evidence table names every state and event, and every move lands where it says", () => {
   const held = { ...snapshot(3), in_force: "fit-a" };
-  assert.deepEqual([...EVIDENCE.states].sort(), ["current", "error", "idle", "stale", "updating"]);
+  assert.deepEqual([...EVIDENCE.states].sort(), ["current", "error", "idle", "queued", "stale", "updating"]);
   assert.deepEqual([...EVIDENCE.events].sort(), Object.keys(EVIDENCE_EVENTS).sort());
+  // A body asked on open is queued from no answer, a lapsed one or a failed one, and leaves the
+  // queue only by its request or a lapse: queued, it takes no answer an older request brings.
+  assert.deepEqual(EVIDENCE.states.filter((status) => EVIDENCE.next(status, "queue") !== null), ["idle", "stale", "error"]);
+  assert.deepEqual(EVIDENCE.moves.queued, { ask: "updating", lapse: "stale" });
   assert.equal(EVIDENCE.initial, "idle");
   for (const status of EVIDENCE.states) {
     for (const type of EVIDENCE.events) {
@@ -867,12 +872,14 @@ test("state modules expose only their requested public symbols", () => {
     "moveEvidence",
     "normalizeSelectionIndices",
     "patchView",
+    "queueEvidence",
     "selectionIndicesEqual",
     "sessionKey",
     "setPreviewTerm",
     "waitingListChanged"
   ]);
   assert.deepEqual(Object.keys(selectors).sort(), [
+    "drawnKey",
     "evidenceAt",
     "selectActiveTermName",
     "selectCheckInputs",
@@ -888,6 +895,7 @@ test("state modules expose only their requested public symbols", () => {
     "selectPendingSteps",
     "selectRenderableTerm",
     "selectReportNeedsAsk",
+    "selectShownCompare",
     "selectShownGraphs",
     "selectSnapshot",
     "selectSplitColumns",
