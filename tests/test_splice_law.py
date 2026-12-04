@@ -11,6 +11,9 @@ rebuilt piece by piece, each on its own stream of ``SeedSequence(seed).spawn(3)`
 from __future__ import annotations
 
 import dataclasses
+import importlib
+import sys
+import threading
 import warnings
 
 import numpy as np
@@ -523,3 +526,54 @@ def test_one_reading_per_fit_and_none_across_a_refit(book):
         again.predict_eta(X)
     with pytest.raises(TypeError, match="reads a fitted Splice"):
         SplicedFit.of(body)
+
+
+# --------------------------------------------------------------------------- #
+# Dispatch while the module loads
+# --------------------------------------------------------------------------- #
+
+
+def test_a_posterior_call_during_the_first_import_of_the_splice_law(held):
+    """Python lists a module in ``sys.modules`` before running its body. A thread is held at the
+    start of ``splice_law``'s body, its first import, while a SuperLSS's posterior is drawn on
+    another: the draw is the SuperLSS's own, as before and after the import."""
+    name = "superglm.distributional.splice_law"
+    X = held[0].iloc[:200]
+    y = np.random.default_rng(92).gamma(2.0, 1000.0, len(X))
+    family = GammaLS()
+    fitted = _quiet(sg.SuperLSS(family, family.mean("age"), family.scale()).fit, X, y)
+    core = fitted._require_fitted()
+    expected = posterior_draws(core, 3, seed=4).coefficients
+    loaded = sys.modules.pop(name)
+    parent = sys.modules["superglm.distributional"]
+    attribute = parent.__dict__.get("splice_law")
+    entered, proceed = threading.Event(), threading.Event()
+
+    def hold(frame, event, _arg):
+        if event == "call" and frame.f_code.co_name == "<module>":
+            if frame.f_code.co_filename == loaded.__file__:
+                entered.set()
+                proceed.wait(60)
+
+    def load():
+        sys.setprofile(hold)
+        try:
+            importlib.import_module(name)
+        finally:
+            sys.setprofile(None)
+
+    worker = threading.Thread(target=load)
+    try:
+        worker.start()
+        assert entered.wait(60)
+        assert not hasattr(sys.modules[name], "SplicedFit")
+        during = posterior_draws(core, 3, seed=4).coefficients
+    finally:
+        proceed.set()
+        worker.join()
+        sys.modules[name] = loaded
+        if attribute is None:
+            parent.__dict__.pop("splice_law", None)
+        else:
+            parent.splice_law = attribute
+    np.testing.assert_array_equal(during, expected)

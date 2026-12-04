@@ -809,9 +809,13 @@ _SPLICE_LAW = "superglm.distributional.splice_law"
 
 
 def _spliced(fitted: Any) -> bool:
-    """Whether ``fitted`` is a splice's reading, whose posterior is its pieces'."""
-    module = sys.modules.get(_SPLICE_LAW)
-    return module is not None and isinstance(fitted, module.SplicedFit)
+    """Whether ``fitted`` is a splice's reading, whose posterior is its pieces'.
+
+    Python lists a module in ``sys.modules`` before running its body, so another thread may
+    still be importing it: until its body defines ``SplicedFit``, no reading exists.
+    """
+    reading = getattr(sys.modules.get(_SPLICE_LAW), "SplicedFit", None)
+    return reading is not None and isinstance(fitted, reading)
 
 
 def _draw_provenance(fitted: Any) -> tuple[str, int]:
