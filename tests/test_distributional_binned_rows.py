@@ -354,7 +354,8 @@ def test_leverages_equal_the_dense_row_products(case, monkeypatch):
     else:
         layout, matrices, slices, rng = _layout(int(case[1]), dense=False)
     inverse = _inverse(layout, rng)
-    got = br.binned_rows(layout).leverages(inverse, slices)
+    with parallel_config(n_jobs=4):  # several gather blocks
+        got = br.binned_rows(layout).leverages(inverse, slices)
     reference = _dense_leverages(matrices, slices, inverse)
     assert got.shape == reference.shape
     assert _within(got, reference, layout.n_coefficients)
@@ -529,7 +530,8 @@ def test_crosses_decline_a_dense_term_exact_arithmetic_and_a_small_budget():
 
 
 def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
-    """The gathers run in fixed row blocks on the fit's crew, each row written by one block."""
+    """The gathers run in row blocks on the fit's crew, one block per worker, each row written
+    by one block in a fixed order: one block and four give the same bits."""
     monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
     layout, _matrices, slices, rng = _layout(3, dense=False)
     inverse = _inverse(layout, rng)

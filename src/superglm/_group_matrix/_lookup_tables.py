@@ -81,9 +81,9 @@ from numpy.typing import NDArray
 
 # Fixed row blocks of the leverage gather: the partition never depends on the worker count.
 _BLOCK_ROWS = 8192
-# Fixed row blocks of the SuperLSS passes' gathers (``gather_jobs``, ``gather_sums``,
+# Row blocks of the SuperLSS passes' gathers (``gather_jobs``, ``gather_sums``,
 # ``cross_weights``), one item each on the fit's crew: a row is written by one block alone,
-# so the bits depend on neither the partition nor the workers.
+# in a fixed order, so the bits depend on neither the partition nor the workers.
 _GATHER_ROWS = 2048
 # A pair histogram larger than this many cells is accumulated instead.
 _CELL_CAP = 1 << 22
@@ -1196,14 +1196,18 @@ def gather_jobs(
 ) -> list[Callable[[], None]]:
     """Jobs adding :func:`_gather_channels`'s and then :func:`_gather_dots`'s sums into ``out``.
 
-    One job per fixed block of ``_GATHER_ROWS`` rows, writing only those rows, each row's
-    pairs in the order they are given; the caller runs them on the fit's crew. ``dots``
-    with no rows dots nothing.
+    One job per block of rows, writing only those rows, each row's pairs in the order they
+    are given; the caller runs them on the fit's crew. Every block reads every pair's table,
+    so there is one block per thread of a section (``section_threads``), of at least
+    ``_GATHER_ROWS`` rows. ``dots`` with no rows dots nothing.
     """
+    from superglm._parallel import section_threads
+
     n = codes.shape[1]
+    rows = max(_GATHER_ROWS, -(-n // section_threads()))
 
     def job(start: int) -> Callable[[], None]:
-        stop = min(start + _GATHER_ROWS, n)
+        stop = min(start + rows, n)
 
         def run() -> None:
             _gather_channels(start, stop, codes, pairs, tables, out)
@@ -1212,7 +1216,7 @@ def gather_jobs(
 
         return run
 
-    return [job(start) for start in range(0, n, _GATHER_ROWS)]
+    return [job(start) for start in range(0, n, rows)]
 
 
 @njit(cache=True, nogil=True)
