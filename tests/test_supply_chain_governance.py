@@ -72,6 +72,56 @@ def test_security_workflow_runs_on_master_prs_and_schedule():
     assert "contents: read" in workflow
 
 
+def test_python_wheel_readiness_requires_a_shared_lock_and_a_wheel_only_ci_matrix():
+    workflow = yaml.load(
+        _read(".github/workflows/python-wheel-readiness.yml"), Loader=yaml.BaseLoader
+    )
+    ci = yaml.safe_load(_read(".github/workflows/ci.yml"))
+    ci_runtimes = ci["jobs"]["test-compatibility"]["strategy"]["matrix"]["runtime"]
+    assert set(workflow["on"]) == {"schedule", "workflow_dispatch"}
+
+    jobs = workflow["jobs"]
+    resolve = jobs["resolve"]["steps"]
+    upload = next(step for step in resolve if "actions/upload-artifact@" in step.get("uses", ""))
+    assert upload["with"]["path"] == "uv.lock"
+    assert any("uv lock --upgrade --no-build" in step.get("run", "") for step in resolve)
+
+    install = jobs["install-wheels"]
+    assert install["needs"] == "resolve"
+    assert set(install["strategy"]["matrix"]["os"]) == {runtime["os"] for runtime in ci_runtimes}
+    download = next(
+        step for step in install["steps"] if "actions/download-artifact@" in step.get("uses", "")
+    )
+    assert download["with"]["name"] == upload["with"]["name"]
+    sync = next(step["run"] for step in install["steps"] if "uv sync " in step.get("run", ""))
+    for option in ("--locked", "--no-build", "--no-cache", "--no-install-project"):
+        assert option in sync.split()
+    assert re.findall(r"--extra (\w+)", sync) == ["dev", "bench", "plotting"]
+
+
+def test_python_wheel_readiness_only_notifies_after_the_scheduled_matrix_succeeds():
+    workflow = yaml.load(
+        _read(".github/workflows/python-wheel-readiness.yml"), Loader=yaml.BaseLoader
+    )
+    assert workflow["permissions"] == {"contents": "read"}
+    notify = workflow["jobs"]["notify"]
+    assert set(notify["needs"]) == {"check-needed", "resolve", "install-wheels"}
+    assert notify["if"] == "github.event_name == 'schedule'"
+    assert notify["permissions"] == {"issues": "write"}
+
+
+def test_python_wheel_readiness_gates_resolution_on_the_issue_lookup():
+    workflow = yaml.load(
+        _read(".github/workflows/python-wheel-readiness.yml"), Loader=yaml.BaseLoader
+    )
+    jobs = workflow["jobs"]
+    gate = jobs["check-needed"]
+    assert gate["permissions"] == {"issues": "read"}
+    assert gate["outputs"]["needed"] == "${{ steps.issue.outputs.needed }}"
+    assert jobs["resolve"]["needs"] == "check-needed"
+    assert jobs["resolve"]["if"] == "needs.check-needed.outputs.needed == 'true'"
+
+
 def test_security_workflow_collects_core_governance_evidence():
     workflow = _read(".github/workflows/security.yml")
 
