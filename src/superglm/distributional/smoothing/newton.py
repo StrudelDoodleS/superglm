@@ -1444,6 +1444,11 @@ def run_newton_endgame(
             step[frozen] = 0.0
             trial_names = endpoint_names(step)
             if not np.any(step != 0.0) and not trial_names:
+                if step_source == "interpolation":
+                    # Freezing erased the step back along the last one: the next
+                    # direction is tried, as after a refused one.
+                    overshoot = None
+                    continue
                 # Nothing to move (every direction frozen or at a bound): a
                 # gradient under the bar is the stationary point.
                 if not stationary and norm < score_bar:

@@ -447,3 +447,46 @@ def test_the_interpolation_step_needs_a_resolvable_overshoot(scale, slope_after,
     if overshot:
         assert 0.0 < fraction < 1.0
 
+
+@pytest.mark.pins_behaviour
+def test_an_interpolation_step_that_freezing_erases_falls_back_to_the_next_direction(monkeypatch):
+    """Pins master's next direction where freezing erases the step back into an overshoot.
+
+    The step back runs along the last step; erased by freezing, it gives way to the next
+    direction, as a refused interpolation step does, and the search goes on as master's does.
+
+    On ``f(x) + y / 64 + y^2 / 2``, ``f`` the overshooting tail above, with ``y`` held in the
+    first iteration, Newton accepts ``x = -1.25`` past ``f``'s minimum. ``x`` is held from the
+    second iteration on, which zeroes the step back along ``x``; ``y``, whose gradient is
+    ``1/64``, then takes the unit-curvature step ``-1/64`` and the search ends stationary.
+    Mutation check: with an erased interpolation step ending the search, it stops
+    ``objective_rejected`` at ``(-1.25, 0)``.
+    """
+    real_freeze, held = newton.freeze_flat_directions, []
+
+    def hold(*args, **kwargs):
+        decision = real_freeze(*args, **kwargs)
+        held.append(np.array([False, True]) if not held else np.array([True, False]))
+        return replace(decision, frozen=np.asarray(decision.frozen) | held[-1])
+
+    monkeypatch.setattr(newton, "freeze_flat_directions", hold)
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: _tail(r[0])[0] + r[1] / 64 + 0.5 * r[1] ** 2,
+        lambda r: np.array([_tail(r[0])[1], 1 / 64 + r[1]]),
+        lambda r: np.diag([_tail(r[0])[2], 1.0]),
+        certificate=0.0,
+        budget=8,
+    )
+    overshoot, after = steps
+    eps = np.finfo(float).eps
+    assert overshoot.accepted
+    np.testing.assert_allclose(
+        np.log(list(overshoot.lambdas_after.values())), [-1.25, 0.0], rtol=0, atol=4 * eps
+    )
+    assert after.step_source != "interpolation" and after.accepted
+    # The log lambdas round-trip through exp: a few roundings of u on values of size 1.25.
+    np.testing.assert_allclose(
+        np.log(list(after.lambdas_after.values())), [-1.25, -1 / 64], rtol=0, atol=4 * eps
+    )
+    assert outcome.kind == "stationary"
