@@ -139,14 +139,14 @@ export const asksOnOpen = (kind) => /** @type {readonly string[]} */ (ON_OPEN_RE
 
 /**
  * Calibration by threshold's reading of its total, a note and never the flag: the MCB on the
- * thresholds, which the luck total reads, against that total, with its p.
+ * thresholds, which the luck total reads, against that total, with its p, under the name the
+ * view's corner gives that number.
  * @param {Record<string, number|string|null>} totals the model's `totals` entry
  */
 function luckTotalText(totals) {
-  const mcb = totals.mcb_on_thresholds ?? totals.mcb;
-  const { mcb_luck: luck, mcb_p: p } = totals;
+  const { mcb_on_thresholds: mcb, mcb_luck: luck, mcb_p: p } = totals;
   if (typeof mcb !== "number" || typeof luck !== "number") return "";
-  return `MCB ${scaledPair(mcb, luck)}${typeof p === "number" ? ` · p ${fmt(p)}` : ""}`;
+  return `MCB on the thresholds ${scaledPair(mcb, luck)}${typeof p === "number" ? ` · p ${fmt(p)}` : ""}`;
 }
 
 /** Edit against fit's face where the model in force is the fit. */

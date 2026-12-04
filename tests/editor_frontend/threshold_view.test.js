@@ -40,7 +40,11 @@ test("Calibration by threshold's face: not read until opened, then the threshold
   const wrong = calibrationBody("wrong");
   const face = checkFace(KIND, thresholdPayload(KIND, wrong), "current");
   assert.equal(face.value, `${wrong.outside} of 200 thresholds above the luck line`);
-  assert.equal(face.note, "MCB 12.00 against luck 4.95 · p 0.025");
+  // The face names its MCB as the corner does: the MCB on the thresholds, not the split's MCB.
+  assert.equal(face.note, "MCB on the thresholds 12.00 against luck 4.95 · p 0.025");
+  const corner = checkNotesMarkup(KIND, thresholdPayload(KIND, wrong), INITIAL_COMPARE_VIEW);
+  assert.match(corner, /MCB on the thresholds 12\.0, luck 4\.95/);
+  assert.doesNotMatch(face.note, /^MCB \d/);
   assert.equal(face.flagged, true);
   // A count law's thresholds are its counts, the word its axis uses, and the card counts the bars
   // the view draws: 7 of the 41 counts, the rest left out as the view's note says.

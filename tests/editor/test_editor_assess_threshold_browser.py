@@ -295,7 +295,9 @@ def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
         assert card.locator(".assess-card-note").inner_text() == face["note"]
         match = re.fullmatch(r"(\d+) of 200 thresholds above the luck line", value)
         assert match and int(match.group(1)) > 0, value
-        assert re.fullmatch(r"MCB \S+ against luck \S+.* · p \S+", face["note"]), face["note"]
+        assert re.fullmatch(
+            r"MCB on the thresholds \S+ against luck \S+.* · p \S+", face["note"]
+        ), face["note"]
         assert card.get_attribute("data-flagged") == "true"
         assert card.locator(".assess-flag").is_visible()
 
