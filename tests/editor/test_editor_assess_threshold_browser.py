@@ -26,6 +26,7 @@ from tests.editor.test_editor_assess_mean_browser import (
     _overview,
     _report_requests,
     _shifted_session,
+    _wait_current,
 )
 from tests.test_editor_checks import GROUPS, _calm_case, _session
 from tests.test_editor_mean_checks import _two_nb_models
@@ -571,3 +572,137 @@ def test_each_threshold_views_reading_guide_opens_on_a_click_only(threshold_page
         page.locator("#checkGuidePanel").wait_for(state="visible")
         assert page.evaluate(_GUIDE) == [sections, 6]
         assert title in page.locator("#checkGuidePanel").inner_text()
+
+
+# --------------------------------------------------------------------------- #
+# The on-open lifecycle as the page shows it: queued, interrupted, undo, another
+# window's split, Help's guide link
+# --------------------------------------------------------------------------- #
+
+
+def test_an_open_waiting_behind_a_check_says_it_is_reading(threshold_page):
+    """An open made while another check's request is in flight waits its turn, and says so: the
+    reading line and the moving bar, the frame busy and queued, not "Not read yet". Forced by
+    holding Actual over expected's answer. Mutation: a queued body read as unread
+    (`onOpenStatus`) -> "Not read yet." with Update."""
+    with threshold_page() as page:
+        _open_picker(page)
+        _add_card(page)
+        held = _hold(page, "check_ae")
+        page.reload(wait_until="domcontentloaded")
+        page.locator("#chart path.edited").first.wait_for(state="attached")
+        _open_overview(page)
+        _wait_held(page)
+        _open_view(page, CARD)
+        page.locator('#checkFrame[data-freshness="queued"][aria-busy="true"]').wait_for(
+            state="attached"
+        )
+        assert page.locator("#checkProgress").is_visible()
+        assert page.locator("#checkFreshness").inner_text() == READING
+        assert page.locator("#checkUpdate").is_hidden()
+        _release(page, held)
+        _drawn(page)
+
+
+def test_an_edit_during_a_first_read_leaves_it_interrupted(threshold_page, choose_feature):
+    """Calibration by threshold's first read, open in the Assess window, is overtaken by an edit
+    in the main window: the view says "Interrupted before it finished." with Update, draws no
+    earlier body and gives no time; the late answer changes none of that, and Update asks once.
+    Forced by holding the read. Mutation: an interrupted first read said as an earlier result
+    -> "From before your last edit."."""
+    with threshold_page() as page:
+        _open_picker(page)
+        _add_card(page)
+        with page.expect_popup() as opened:
+            page.locator("#assessOverview [data-assess-window]").click()
+        popup = opened.value
+        _card(popup, CARD).wait_for()
+        popup.wait_for_function(OVERVIEW_SETTLED)
+        held = _hold(popup, "check_threshold_calibration")
+        _open_view(popup, CARD)
+        _wait_held(popup)
+        _average_mean_x(page, choose_feature)
+        status = popup.locator("#checkFreshness")
+        popup.locator("#checkFreshness", has_text="Interrupted before it finished.").wait_for()
+        update = popup.locator("#checkUpdate")
+        assert update.is_visible() and popup.locator("#checkProgress").is_hidden()
+        assert popup.locator("#checkFrame svg.check-plot").count() == 0
+        asked = _report_requests(popup)
+        _release(popup, held)
+        popup.wait_for_function(OVERVIEW_SETTLED)
+        _two_frames(popup)
+        assert status.inner_text() == "Interrupted before it finished."
+        update.click()
+        _drawn(popup)
+        assert _threshold_asks(asked) == [("check_threshold_calibration", [])]
+        assert "Last time" not in status.inner_text()
+
+
+def test_undo_to_the_fit_takes_by_threshold_back_to_mean(threshold_page, choose_feature):
+    """With By threshold on screen, an Undo back to the fitted model leaves nothing to compare:
+    the Mode goes back to Mean once Edit against fit answers, and the view gives the reason.
+    Mutation: a refusal read as an answer not yet in (`syncCompareView`) -> By threshold
+    stays pressed."""
+    with threshold_page() as page:
+        _average_mean_x(page, choose_feature)
+        _open_picker(page)
+        _add_compare(page)
+        _open_graph(page, COMPARE)
+        _mode(page, "threshold")
+        page.locator("#checkFrame svg.check-plot path.check-original").wait_for(state="attached")
+        page.keyboard.press("Control+z")
+        page.locator("#checkFrame", has_text="There is no edit to compare").wait_for()
+        pressed = page.locator(
+            '#checkMeanControls button[data-mode="threshold"][aria-pressed="true"]'
+        )
+        page.wait_for_function(
+            """() => !document.querySelector(
+                 '#checkMeanControls button[data-mode="threshold"][aria-pressed="true"]')"""
+        )
+        assert pressed.count() == 0
+
+
+def test_a_split_changed_in_the_main_window_is_read_in_the_second(threshold_page):
+    """The Assess window shows By threshold; Split the gap by: year, chosen in the main window,
+    moves it to the split and asks Edit against fit and then its By threshold body for year,
+    with no Update. Mutation: another window's retarget asking nothing on open
+    (`takeGraphChoice`) -> the facet for year is never asked."""
+    with threshold_page(_edited_session) as page:
+        _open_picker(page)
+        _add_compare(page)
+        with page.expect_popup() as opened:
+            page.locator("#assessOverview [data-assess-window]").click()
+        popup = opened.value
+        _wait_current(popup, COMPARE)
+        _open_graph(popup, COMPARE)
+        _mode(popup, "threshold")
+        popup.locator("#checkFrame svg.check-plot path.check-original").wait_for(state="attached")
+        asked = _report_requests(popup)
+        _open_graph(page, COMPARE)
+        page.locator("#checkMeanControls select[data-split]").select_option("year")
+        popup.locator('#checkPanel[data-report="check_compare:year"]').wait_for(state="visible")
+        popup.locator("#checkFrame svg.check-plot path.check-original").wait_for(state="attached")
+        popup.locator("#checkNotes table").wait_for()
+        year = [ask for ask in asked if ask[1] == ["year"]]
+        assert year == [("check_compare", ["year"]), ("check_compare_threshold", ["year"])]
+
+
+def test_helps_guide_link_opens_the_calibration_guide_without_asking(threshold_page):
+    """Help's Reading guide link for Calibration by threshold, added and not yet read, opens its
+    view and guide and asks nothing: the view says "Not read yet." with Update. Mutation: the
+    guide link opening the view as a click on it does (`showView`) -> the body is asked."""
+    with threshold_page() as page:
+        _open_picker(page)
+        _add_card(page)
+        asked = _report_requests(page)
+        page.locator("#editorTab").click()
+        page.locator("#helpTab").click()
+        page.locator("#helpPane").wait_for(state="visible")
+        page.locator('#helpPane [data-guide-open="check_threshold_calibration"]').click()
+        page.locator(f'#checkPanel[data-report="{CARD}"]').wait_for(state="visible")
+        page.locator("#checkGuidePanel").wait_for(state="visible")
+        assert page.locator("#checkFreshness").inner_text() == "Not read yet."
+        assert page.locator("#checkUpdate").is_visible()
+        page.locator('#assessList [data-assess-entry="assess"]').click()
+        _add_compare_from_plus(page)
+        assert _threshold_asks(asked) == []
