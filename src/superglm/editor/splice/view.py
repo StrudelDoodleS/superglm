@@ -135,6 +135,33 @@ def _exceedance_offset(
     return prediction_offsets((declaration,), frame, replacement, positions=rows)["exceedance"]
 
 
+def exceedance_offset_scale(
+    splice: Splice, frame: Any, supplied: Mapping[str, Any], rows: np.ndarray
+) -> np.ndarray | None:
+    """Per row of ``rows``, the rounding allowed between the exceedance offset the fit summed
+    and the one opening sums; ``None`` without an exceedance offset.
+
+    The fit sums its declared sources in declared order; opening sums the declared columns and
+    then a supplied replacement for the array sources. Each is a sum of at most ``k`` terms, so
+    each is within ``(k - 1) u / (1 - (k - 1) u)`` of the exact sum times the sum of its terms'
+    magnitudes (Higham, 2002, section 4.2), and the two differ by at most ``k u S``, where ``k``
+    counts every source on either side and ``S`` sums their magnitudes on the row: the declared
+    columns, the declared arrays and the replacement.
+    """
+    from superglm.distributional.offsets import shape_fit_offsets
+
+    declaration = splice._config.exceedance_offset
+    if declaration.offset is None and "exceedance" not in supplied:
+        return None
+    eager = as_eager_frame(frame)
+    terms = [*shape_fit_offsets((declaration,), eager)["exceedance"]]
+    if "exceedance" in supplied:
+        terms.append(np.asarray(supplied["exceedance"]))
+    with np.errstate(invalid="ignore", over="ignore"):
+        magnitude = sum(np.abs(np.asarray(term[rows], dtype=np.float64)) for term in terms)
+    return len(terms) * (np.finfo(np.float64).eps / 2) * magnitude
+
+
 def piece_splits(splice: Splice, state: Any, train: EvaluationDataset) -> dict[str, Any]:
     """Each piece's training split: the rows the fit recorded for it, the response it was fitted
     on, their counts and its own offsets (a dict by parameter for the body and the tail). Like
@@ -348,9 +375,10 @@ class SpliceModelView:
 
     def reference_row(self) -> pd.DataFrame:
         """One row with every column the splice reads at its training centre, read over the
-        rows of positive count as an ``LSSModelView`` reads its own (``_reference_value``): a
-        column a body or tail term reads by that piece's fit, any other by its values alone.
-        Computed once per fit; each call returns a copy."""
+        rows of positive count as an ``LSSModelView`` reads its own (``_reference_value``), by
+        the terms of every fitted piece, the chance above's included: a column some term reads
+        with levels is held at the most common level every such term fitted, any other at the
+        median of its values. Computed once per fit; each call returns a copy."""
         from superglm.distributional.terms import _reference_value
 
         reading = self._reading
@@ -362,19 +390,27 @@ class SpliceModelView:
                 else np.asarray(train.sample_weight, dtype=np.float64)
             )
             frame = as_eager_frame(as_eager_frame(train.X).take_rows(np.flatnonzero(counts > 0)))
-            readers = [reading.models[piece] for piece in LSS_PIECES if piece in reading.models]
-
-            def fitted_reading(name: str) -> Any:
-                for view in readers:
-                    if name in view.data_columns():
-                        return view._fitted
-                return readers[0]._fitted
-
+            terms = _every_piece_terms(reading.models)
             reading.reference_row = pd.DataFrame(
-                {
-                    name: [_reference_value(fitted_reading(name), frame, name)]
-                    for name in self.data_columns()
-                },
+                {name: [_reference_value(terms, frame, name)] for name in self.data_columns()},
                 index=[0],
             )
         return reading.reference_row.copy()
+
+
+def _every_piece_terms(models: Mapping[str, Any]) -> Any:
+    """Every fitted piece's term definitions in the form ``_reference_value`` reads them, a fit
+    with ``compiled_predictors``: the body's and the tail's predictors, then the chance
+    above's terms as one more predictor."""
+    from types import SimpleNamespace
+
+    predictors: list[Any] = []
+    for piece, model in models.items():
+        if piece in LSS_PIECES:
+            predictors.extend(model._fitted.compiled_predictors)
+        else:
+            compiled = SimpleNamespace(
+                specs=dict(model._specs), interaction_specs=dict(model._interaction_specs)
+            )
+            predictors.append(SimpleNamespace(compiled=compiled))
+    return SimpleNamespace(compiled_predictors=predictors)
