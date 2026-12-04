@@ -480,6 +480,15 @@ def lattice_cdf(counts, lo, hi, anchor, anchor_mass, below, above, law, first, s
     and Temme 2012, *SIAM J. Sci. Comput.* 34(6), eqs. 1.6 and 2.8). ``P(C > hi)`` is
     ``above[i]``, or where that is NaN Loader's (2000) tail sum of the masses past ``hi``
     (:func:`_row_tail`); a row whose sum does not settle is left unfound for the caller.
+
+    **Rounding.** Each ratio takes at most three roundings and its product one, so a mass
+    ``d`` counts from the anchor is within ``gamma_{4d}`` of the anchor's mass times the
+    ratios' product, and a tail summed over ``m`` terms adds ``gamma_m``. With ``e_m`` the log
+    mass's absolute error, which ``exp`` carries as a relative one, and ``e_d`` the special
+    functions' relative error, the walk's ``F`` is within ``(e_m + e_d + gamma_{5D+1}) min(F,
+    1 - F)`` of the law's, ``D = hi - lo``, plus ``u`` where it is read as ``1 - S``, ``e_d``
+    only where an end is read by a special function; one threshold's reading is within ``e_d
+    F``.
     """
     rows, points = counts.shape
     out = np.empty((rows, points))

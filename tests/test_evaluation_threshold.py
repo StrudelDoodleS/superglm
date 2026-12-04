@@ -1871,6 +1871,35 @@ def test_a_threshold_at_a_weighted_count_holds_that_counts_mass(family):
     np.testing.assert_allclose(chart.brier_a[1], expected, rtol=64 * U, atol=0)
 
 
+def test_a_decomposed_chart_reads_the_same_across_grid_blocks(monkeypatch):
+    """A gamma SuperLSS law on 300 rows at 40 thresholds, its distribution function read over
+    the grid in blocks of 37 cells and its thresholds swept in blocks of 7, so blocks end mid
+    row and mid grid: every threshold's Brier score, the calibration split and the totals
+    equal one block's to a few ``u``."""
+    from superglm.evaluation import _law
+    from superglm.evaluation import _moments as moments_module
+
+    rng = np.random.default_rng(29)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 300)})
+    y = rng.gamma(2.0, np.exp(0.5 + X["x"].to_numpy()) / 2.0)
+    family = sg.GammaLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(family, family.mean(sg.s("x", k=5)), family.scale()).fit_reml(X, y)
+
+    def chart():
+        found = sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=19, n_points=40)
+        parts = (found.brier_a, found.mcb_a, found.dsc_a, found.luck_a)
+        totals = [found.totals["a"][key] for key in ("crps", "area", "mcb", "dsc", "unc")]
+        return np.concatenate([*parts, totals])
+
+    whole = chart()
+    monkeypatch.setattr(_law, "_GRID_CELLS", 37)
+    monkeypatch.setattr(moments_module, "_BLOCK_CELLS", 7 * 300)
+    blocked = chart()
+    np.testing.assert_allclose(blocked, whole, rtol=16 * U, atol=16 * U * np.max(np.abs(whole)))
+
+
 # --------------------------------------------------------------------------- #
 # Outcomes a law cannot give: off a count's lattice, or below the support
 # --------------------------------------------------------------------------- #
