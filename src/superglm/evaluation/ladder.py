@@ -565,8 +565,8 @@ def gg_map(
         X = getattr(model, "_training_frame", None)
         if X is None:
             raise ValueError(
-                "this model keeps no training rows (it was loaded from a file or fitted with "
-                "retain_rows=False); pass the rows to read sigma and Q over as X"
+                "this model carries no training rows (a model restored by pickle or joblib "
+                "never does); pass the rows to read sigma and Q over as X"
             )
         if offsets is not None:
             raise ValueError(
