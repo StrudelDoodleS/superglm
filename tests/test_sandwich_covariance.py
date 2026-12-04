@@ -49,16 +49,20 @@ from superglm.inference._sandwich_core import (
 
 @functools.cache
 def _r_mgcv_available() -> bool:
-    """Whether ``Rscript`` with ``mgcv`` is usable (cached, no import-time subprocess)."""
+    """Whether ``Rscript`` with ``mgcv`` is usable (cached, no import-time subprocess): an R that
+    does not answer within the probe's 30 seconds is not usable here, and its tests skip."""
     if shutil.which("Rscript") is None:
         return False
-    completed = subprocess.run(
-        ["Rscript", "-e", 'quit(status=if (requireNamespace("mgcv", quietly=TRUE)) 0 else 1)'],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        completed = subprocess.run(
+            ["Rscript", "-e", 'quit(status=if (requireNamespace("mgcv", quietly=TRUE)) 0 else 1)'],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return completed.returncode == 0
 
 
@@ -661,13 +665,16 @@ class TestMgcvBlackBoxParity:
         cat("S_PEN:", sprintf("%.15g", as.numeric(m$smooth[[1]]$S[[1]])), "\n")
         cat("X_FLAT:", sprintf("%.15g", as.numeric(X[, -1])), "\n")
         """
-        proc = subprocess.run(
-            ["Rscript", "-e", r_code],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        try:
+            proc = subprocess.run(
+                ["Rscript", "-e", r_code],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.skip("R with mgcv did not finish the reference fit within 30 seconds")
 
         parsed: dict[str, np.ndarray] = {}
         for line in proc.stdout.splitlines():
