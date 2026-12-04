@@ -22,7 +22,10 @@
  *    inversion of the incomplete gamma function ratios", SIAM J. Sci. Comput. 34(6): A2965-A2981:
  *    the power series (2.11) for P, Legendre's continued fraction (2.25) for Q, the lower bound
  *    (3.8) that makes Newton's iteration for a < 1 start safely, and the asymptotic tail start of
- *    section 3.2.
+ *    section 3.2. `logGammaTails` follows section 2.5 for a >= 12 and |eta| <= 1: the uniform
+ *    asymptotic expansion (2.30) of Temme (1979), "The asymptotic expansion of the incomplete gamma
+ *    functions", SIAM J. Math. Anal. 10(4): 757-766, with S_a(eta) from the backward recursion
+ *    (2.35) and (2.40) over the coefficients d_n of (2.36), and D(a, x) in the form (2.4).
  *  - Wilson & Hilferty (1931), "The distribution of chi-square", PNAS 17(12): 684-688: the
  *    cube-root normal approximation that starts the gamma quantile for a >= 1.
  *  - Lentz (1976), Appl. Opt. 15(3): 668-671, and Thompson & Barnett (1986), J. Comput. Phys.
@@ -30,7 +33,10 @@
  *
  * Accuracy. Every function returns a value within a small multiple of the float64 unit roundoff
  * times the condition number of the quantity it computes. Invalid arguments throw a RangeError,
- * as does an iteration that fails to converge; no function returns NaN.
+ * as does an iteration that fails to converge; no function returns NaN. `logErfc`, `logNormCdf`
+ * and `logGammaTails` return logarithms, so a tail far below the smallest float64 keeps its
+ * digits; `logGammaTails` serves every shape a > 0, its series and continued fraction converging
+ * in a few dozen terms wherever the uniform expansion does not apply.
  */
 
 const EPS = Number.EPSILON;
@@ -172,6 +178,30 @@ const PPND_F = [
 ];
 
 /**
+ * Gil, Segura & Temme (2012) (2.36): the coefficients d_n of eta / (lambda - 1) = sum d_n eta^n,
+ * which converges for |eta| < 2 sqrt(pi). The first six are (2.37); the rest continue the same
+ * series, each the float64 nearest the exact rational that reverting eta^2 / 2 = lambda - 1 -
+ * ln(lambda) gives. tests/test_editor_distribution_fixtures.py derives them in exact arithmetic,
+ * and the node tests hold this table to that derivation.
+ */
+export const TEMME_D = [
+  1.0, -0.3333333333333333, 0.08333333333333333, -0.014814814814814815, 0.0011574074074074073,
+  0.0003527336860670194, -0.0001787551440329218, 3.919263178522438e-5, -2.185448510679992e-6,
+  -1.85406221071516e-6, 8.296711340953087e-7, -1.7665952736826078e-7, 6.707853543401498e-9,
+  1.0261809784240309e-8, -4.382036018453353e-9, 9.14769958223679e-10, -2.5514193994946248e-11,
+  -5.830772132550426e-11, 2.4361948020667415e-11, -5.0276692801141755e-12, 1.1004392031956135e-13,
+  3.371763262400985e-13, -1.392388722418162e-13, 2.8534893807047445e-14, -5.139111834242572e-16,
+  -1.9752288294349442e-15, 8.099521156704561e-16, -1.6522531216398162e-16, 2.5305430097478883e-18,
+  1.1686939738559576e-17, -4.770037049820485e-18, 9.699126059056237e-19, -1.2932565538038175e-20,
+  -6.969230253185693e-20,
+];
+// The uniform expansion serves a >= UNIFORM_SHAPE where eta^2 / 2 = lambda - 1 - ln(lambda) is at
+// most UNIFORM_EXCESS, that is |eta| <= 1, 0.30 < lambda < 2.35 (section 2.5). There the terms
+// d_n eta^n of the truncated sum fall below 1e-18 of its first.
+const UNIFORM_SHAPE = 12;
+const UNIFORM_EXCESS = 0.5;
+
+/**
  * @param {string} where @param {string} name @param {number} value @param {string} rule
  * @returns {never}
  */
@@ -235,6 +265,35 @@ export function erfc(x) {
 }
 
 /**
+ * exp(y^2) erfc(y) for y >= 0: the function Cody's approximations give before their exponential
+ * factor is applied.
+ * @param {number} y
+ */
+function erfcScaled(y) {
+  if (y < 0.5) {
+    const z = y * y;
+    return Math.exp(z) * (1 - (y * polynomial(ERF_P, z)) / polynomial(ERF_Q, z));
+  }
+  if (y < 4) return polynomial(ERFC_P, y) / polynomial(ERFC_Q, y);
+  const z = 1 / (y * y);
+  return (INV_SQRT_PI + (z * polynomial(ERFC_TAIL_P, z)) / polynomial(ERFC_TAIL_Q, z)) / y;
+}
+
+/**
+ * ln erfc(x), finite wherever erfc(x) > 0 in exact arithmetic: for x >= 0.5 it is
+ * -x^2 + ln(exp(x^2) erfc(x)), with x^2 split as in `expNegSquare`.
+ * @param {number} x
+ * @returns {number}
+ */
+export function logErfc(x) {
+  if (Number.isNaN(x)) refuse("logErfc", "x", x, "a number");
+  if (x < 0.5) return Math.log(erfc(x));
+  if (x === Infinity) return -Infinity;
+  const t = Math.round(x * 16) / 16;
+  return -(t * t) - (x - t) * (x + t) + Math.log(erfcScaled(x));
+}
+
+/**
  * Standard normal distribution function; the lower tail keeps its relative accuracy.
  * @param {number} z
  * @returns {number}
@@ -252,6 +311,16 @@ export function normCdf(z) {
 export function normSf(z) {
   if (Number.isNaN(z)) refuse("normSf", "z", z, "a number");
   return 0.5 * erfc(z * Math.SQRT1_2);
+}
+
+/**
+ * ln of the standard normal distribution function, finite at every finite z.
+ * @param {number} z
+ * @returns {number}
+ */
+export function logNormCdf(z) {
+  if (Number.isNaN(z)) refuse("logNormCdf", "z", z, "a number");
+  return logErfc(-z * Math.SQRT1_2) - Math.LN2;
 }
 
 /**
@@ -327,17 +396,17 @@ function gammaPrefactor(a, x) {
 }
 
 /**
- * P(a, x) by the power series sum x^n / (a)_{n+1} (Gil, Segura & Temme 2.11); its terms fall
- * from the first when x < a + 1.
+ * The power series sum x^n / (a)_{n+1} (Gil, Segura & Temme 2.11), which P(a, x) is the factor
+ * x^a exp(-x) / Gamma(a) times; its terms fall from the first when x < a + 1.
  * @param {number} a @param {number} x
  */
-function lowerSeries(a, x) {
+function lowerSum(a, x) {
   let term = 1 / a;
   let sum = term;
   for (let n = 1; n <= ITERATION_CAP; n++) {
     term *= x / (a + n);
     sum += term;
-    if (term <= sum * EPS) return sum * gammaPrefactor(a, x);
+    if (term <= sum * EPS) return sum;
   }
   throw new RangeError(
     `gammaP: the series for a = ${a}, x = ${x} did not converge in ${ITERATION_CAP} terms`
@@ -345,12 +414,29 @@ function lowerSeries(a, x) {
 }
 
 /**
- * Q(a, x) by Legendre's continued fraction
- * 1 / (x + 1 - a - 1 (1 - a) / (x + 3 - a - 2 (2 - a) / (x + 5 - a - ...))),
- * evaluated by the modified Lentz method; it converges for x >= a + 1.
+ * P(a, x) by the power series of `lowerSum`.
+ * @param {number} a @param {number} x
+ */
+function lowerSeries(a, x) {
+  return lowerSum(a, x) * gammaPrefactor(a, x);
+}
+
+/**
+ * Q(a, x) by Legendre's continued fraction, of `legendreFraction`.
  * @param {number} a @param {number} x
  */
 function upperFraction(a, x) {
+  return legendreFraction(a, x) * gammaPrefactor(a, x);
+}
+
+/**
+ * Legendre's continued fraction
+ * 1 / (x + 1 - a - 1 (1 - a) / (x + 3 - a - 2 (2 - a) / (x + 5 - a - ...))),
+ * which Q(a, x) is the factor x^a exp(-x) / Gamma(a) times, evaluated by the modified Lentz
+ * method; it converges for x >= a + 1.
+ * @param {number} a @param {number} x
+ */
+function legendreFraction(a, x) {
   let b = x + 1 - a;
   let c = 1 / TINY;
   let d = 1 / b;
@@ -365,7 +451,7 @@ function upperFraction(a, x) {
     d = 1 / d;
     const ratio = d * c;
     h *= ratio;
-    if (Math.abs(ratio - 1) <= EPS) return h * gammaPrefactor(a, x);
+    if (Math.abs(ratio - 1) <= EPS) return h;
   }
   throw new RangeError(
     `gammaQ: the continued fraction for a = ${a}, x = ${x} did not converge ` +
@@ -414,6 +500,86 @@ export function gammaP(a, x) {
 export function gammaQ(a, x) {
   requireGammaArguments(a, x, "gammaQ");
   return gammaPair(a, x)[1];
+}
+
+/**
+ * lambda - 1 - ln(lambda) >= 0 for lambda = x / a, which is eta^2 / 2 (Gil, Segura & Temme 2.6).
+ * Near lambda = 1 its difference carries an absolute error of a few u |lambda - 1|, which moves
+ * a tail by no more than a rounding of x does; ln(lambda) is read from ln x - ln a where lambda
+ * leaves the normal range.
+ * @param {number} a @param {number} x
+ */
+function gammaExcess(a, x) {
+  const lambda = x / a;
+  if (lambda === Infinity) return Infinity;
+  const logLambda = lambda >= Number.MIN_VALUE * 2 ** 52 ? Math.log(lambda) : Math.log(x) - Math.log(a);
+  return Math.max(lambda - 1 - logLambda, 0);
+}
+
+/**
+ * ln D(a, x) = ln(x^a exp(-x) / Gamma(a + 1)); from STIRLING_MIN on in the form (2.4),
+ * -a eta^2 / 2 - ln sqrt(2 pi a) - ln Gamma*(a), free of the cancellation between a ln x and
+ * ln Gamma(a + 1).
+ * @param {number} a @param {number} x @param {number} excess eta^2 / 2
+ */
+function logGammaFactor(a, x, excess) {
+  if (a < STIRLING_MIN) return a * Math.log(x) - x - lnGamma(a + 1);
+  return -a * excess - 0.5 * Math.log(2 * Math.PI * a) - stirlingSeries(a);
+}
+
+/**
+ * [ln P(a, x), ln Q(a, x)] by the uniform expansion (2.30): with s = eta sqrt(a / 2),
+ * Q = exp(-a eta^2 / 2) (erfcx(s) / 2 + S_a(eta) / sqrt(2 pi a)), P likewise with -s and -S_a,
+ * where erfcx(s) = exp(s^2) erfc(s). S_a(eta) = sum beta_n eta^n / Gamma*(a), the beta_n from
+ * the backward recursion (2.35) and Gamma*(a) = 1 + beta_1 / a (2.39).
+ * @param {number} a @param {number} excess eta^2 / 2 @param {number} sign that of x - a
+ * @returns {[number, number]}
+ */
+function uniformTails(a, excess, sign) {
+  const eta = sign * Math.sqrt(2 * excess);
+  let after = 0; // beta_{n+1}
+  let afterNext = 0; // beta_{n+2}
+  let sum = 0;
+  for (let n = TEMME_D.length - 2; n >= 0; n--) {
+    const beta = ((n + 2) / a) * afterNext + TEMME_D[n + 1];
+    sum = sum * eta + beta;
+    afterNext = after;
+    after = beta;
+  }
+  // After the loop `afterNext` holds beta_1.
+  const correction = ((a / (a + afterNext)) * sum) / Math.sqrt(2 * Math.PI * a);
+  const s = eta * Math.sqrt(a / 2);
+  if (eta >= 0) {
+    const logQ = -a * excess + Math.log(0.5 * erfcScaled(s) + correction);
+    return [Math.log1p(-Math.exp(logQ)), logQ];
+  }
+  const logP = -a * excess + Math.log(0.5 * erfcScaled(-s) - correction);
+  return [logP, Math.log1p(-Math.exp(logP))];
+}
+
+/**
+ * [ln P(a, x), ln Q(a, x)], each finite wherever the tail is positive in exact arithmetic. The
+ * smaller one is computed and the other is ln(1 - exp of it), as in `gammaPair`: the uniform
+ * expansion for a >= 12 and |eta| <= 1 (Gil, Segura & Temme 2.5), else the power series for
+ * x < a + 1 and the continued fraction beyond. Past the expansion's domain at a >= 12, lambda is
+ * below 0.30 or above 2.35, where both converge in a few dozen terms (section 2.1).
+ * @param {number} a shape, positive @param {number} x zero or more
+ * @returns {[number, number]}
+ */
+export function logGammaTails(a, x) {
+  requireGammaArguments(a, x, "logGammaTails");
+  if (x === 0) return [-Infinity, 0];
+  if (x === Infinity) return [0, -Infinity];
+  const excess = gammaExcess(a, x);
+  if (a >= UNIFORM_SHAPE && excess <= UNIFORM_EXCESS) return uniformTails(a, excess, x < a ? -1 : 1);
+  const logFactor = logGammaFactor(a, x, excess);
+  if (x < a + 1) {
+    // lowerSum is 1 / a times sum x^n / (a + 1)_n, so P = a D(a, x) lowerSum.
+    const logP = logFactor + Math.log(a * lowerSum(a, x));
+    return [logP, Math.log1p(-Math.exp(logP))];
+  }
+  const logQ = logFactor + Math.log(a * legendreFraction(a, x));
+  return [Math.log1p(-Math.exp(logQ)), logQ];
 }
 
 /**
