@@ -1,0 +1,49 @@
+=== Simulated rows ===
+rows=30,000 training=24,000 held_out=6,000 threshold=10,000 true_shape=0.30 training_share_above=4.04%
+
+=== 1. Mean excess (training rows) ===
+training_rows=24,000 above_u=970
+split: thresholds=60 from 1 to 58,304 shaded_from=56,085
+split: outside=0 of 60 band_points=60 redraws=99 band_scale=1.431 outside_span=none
+split: splice_mean_excess_at_u=12,634
+layer: thresholds=60 from 0 to 47,956 shaded_from=none
+layer: outside=32 of 60 band_points=60 redraws=99 band_scale=1.454 outside_span=0 to 8,344
+layer: splice_mean_excess_at_u=14,294
+data_mean_excess_first_above_u=12,673 at 10,490; tail_line shape=0.289 slope=0.41 shaded_from=56,085
+figure tail-checks-mean-excess.png: size=1440x690
+  ring 1 (fine): cx=338 cy=438 rx=114 ry=45 r=0 bx=338 by=505
+  ring 2 (problem): cx=850 cy=528 rx=63 ry=63 r=0 bx=937 by=528
+  ring 3 (note): cx=600 cy=332 rx=102 ry=54 r=0 bx=600 by=256
+  ring 4 (ignore): cx=729 cy=364 rx=28 ry=28 r=0 bx=729 by=414
+
+=== 2. Tail Q-Q (held-out rows, split fit) ===
+held_out_rows=6,000 above_u=238 outside=0 level_source=simulated n_draws=99 local_level=0.00121
+known_parameter_local_level=0.00161
+largest_value=6.37 at exponential quantile 5.84; band_at_largest=3.48 to 12.89
+figure tail-checks-tail-qq.png: size=1080x780
+  ring 1 (fine): cx=379 cy=521 rx=117 ry=90 r=0 bx=379 by=633
+  ring 2 (note): cx=127 cy=685 rx=28 ry=28 r=0 bx=127 by=635
+  ring 3 (note): cx=584 cy=359 rx=91 ry=163 r=0 bx=469 by=359
+  ring 4 (ignore): cx=853 cy=172 rx=171 ry=99 r=0 bx=853 by=293
+
+=== 3. Chance above 10,000 (held-out rows) ===
+split: source=exceedance model outside=0 of 10 band_source=holdout_predictive observed_share=3.97% predicted_share=4.02% n_above=238
+split: lowest_step predicted=1.58% observed=1.67%; highest_step predicted=9.13% observed=8.50%
+layer: source=body outside=8 of 10 band_source=holdout_predictive observed_share=3.97% predicted_share=1.69% n_above=238
+layer: lowest_step predicted=0.04% observed=1.87%; highest_step predicted=7.55% observed=8.72%
+figure tail-checks-chance-above.png: size=1440x720
+  ring 1 (fine): cx=581 cy=207 rx=87 ry=71 r=0 bx=581 by=114
+  ring 2 (problem): cx=1030 cy=226 rx=185 ry=43 r=0 bx=1030 by=161
+  ring 3 (note): cx=1276 cy=200 rx=41 ry=74 r=0 bx=1276 by=296
+  ring 4 (note): cx=983 cy=601 rx=136 ry=39 r=0 bx=1143 by=601
+
+=== 4. Shape likelihood (training rows, one scale and one shape) ===
+above_u=970 shape=0.289 scale=8,933 profile_95=0.210 to 0.379 at_wall=None interval_at_wall=(False, False)
+wald_95=0.212 to 0.380 library_shape=0.289
+splice_tail_as_fitted shape=0.223 95=0.153 to 0.314
+contour_levels=68%, 95%, 99% contour_cuts=2.28, 5.99, 9.21 interval_cut=3.84
+figure tail-checks-shape-likelihood.png: size=1440x690
+  ring 1 (note): cx=409 cy=342 rx=195 ry=185 r=0 bx=409 by=549
+  ring 2 (fine): cx=1124 cy=465 rx=165 ry=81 r=0 bx=1124 by=362
+  ring 3 (note): cx=1128 cy=562 rx=161 ry=16 r=0 bx=943 by=562
+  ring 4 (note): cx=1013 cy=588 rx=155 ry=16 r=0 bx=834 by=588

@@ -564,6 +564,7 @@ each modelling question to the chart that answers it — see:
 - [Compare an old model with new data](compare-an-old-model-with-new-data.md)
 - [Read an exceedance reliability diagram](read-exceedance-reliability.md)
 - [Read a threshold stability plot](read-threshold-stability.md)
+- [Read the tail checks](read-tail-checks.md)
 - [Read a return-level plot](read-return-levels.md)
 - [Read a centile fan](read-centile-fan.md)
 - [Read posterior curves](read-posterior-curves.md)

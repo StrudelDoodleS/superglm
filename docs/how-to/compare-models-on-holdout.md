@@ -164,6 +164,7 @@ marked-up visual guides for reading each chart — see:
 - [Read a Murphy diagram](read-murphy-diagram.md)
 - [Read claim-body choice](read-claim-body-choice.md)
 - [Read CRPS by threshold](read-crps-by-threshold.md)
+- [Read the tail checks](read-tail-checks.md)
 - [Compare an old model with new data](compare-an-old-model-with-new-data.md)
 - [Read an exceedance reliability diagram](read-exceedance-reliability.md)
 - [Read a threshold stability plot](read-threshold-stability.md)

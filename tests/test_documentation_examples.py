@@ -94,6 +94,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "documents threshold_stability and plot_threshold_stability; exercised with real APIs in "
         "tests/docs/test_model_check_guides.py"
     ),
+    "docs/how-to/read-tail-checks.md": (
+        "fits a real Splice on rows above its threshold, which the doubles do not hold; "
+        "executed with simulated rows in tests/test_tail_checks.py::test_the_tail_checks_guide_runs"
+    ),
     "docs/how-to/read-return-levels.md": (
         "documents Splice.predict_quantile and splice.tail_.posterior_bounds; exercised with "
         "real APIs in tests/docs/test_model_check_guides.py"

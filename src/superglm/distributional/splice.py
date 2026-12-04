@@ -193,6 +193,59 @@ def _window_probability(u: float, y: NDArray, survival: bool, law: tuple) -> NDA
     return out
 
 
+def _below_excess(
+    u: float, a: NDArray, law: tuple, rows: NDArray, log_norm: NDArray | None = None
+) -> tuple[NDArray, NDArray]:
+    """``P(Y > a)`` and ``E (Y - a)+`` on ``rows`` of predicted components ``law``, ``a`` in
+    ``[0, u)``: the body's layer from ``a`` to ``u`` and the tail's whole mean excess, each
+    weighted by its piece's mass. ``log_norm``, the body's log window from 0 to ``u`` on
+    ``rows``, is read where a caller already holds it."""
+    family, _, body, tail, q, mass, _ = law
+    params, p, body_mass = body[rows], q[rows], mass[rows]
+    scale, shape = tail[rows].T
+    log_norm = _log_window(family, 0.0, u, params) if log_norm is None else log_norm
+    log_mass = _log_window(family, a, u, params)
+    survival = body_mass * np.exp(np.minimum(log_mass - log_norm, 0.0)) + p
+    layer = (
+        body_mass * _body_layer(family, a, u - a, u, params, log_norm, log_mass)
+        + p * (u - a)
+        + p * scale / (1.0 - shape)
+    )
+    return survival, layer
+
+
+def _log_survival_and_mean_excess(
+    u: float, v: NDArray, law: tuple, log_norm: NDArray | None = None
+) -> tuple[NDArray, NDArray]:
+    """``log P(Y > v)`` and the mean excess ``E (Y - v | Y > v)`` per row, ``v >= 0``.
+
+    At or above ``u`` both are the tail's closed forms: ``log q - log(1 + xi x / sigma) / xi``
+    and ``(sigma + xi x) / (1 - xi)``, ``x = v - u``, infinite at a shape of 1. The log keeps a
+    survival float64 cannot hold, so a weighted mean over rows formed from it stays finite.
+    Below ``u`` they are :meth:`Splice.predict_mean_excess`'s denominator and the ratio of its
+    numerator to it. A row with no valid law is NaN. ``log_norm``, each row's log body window
+    from 0 to ``u``, is read where a caller already holds it.
+    """
+    family, tail_family, body, tail, q, mass, valid = law
+    log_survival = np.full(len(q), np.nan)
+    excess = np.full(len(q), np.nan)
+    above = valid & (v >= u)
+    if np.any(above):
+        x = v[above] - u
+        scale, shape = tail[above].T
+        log_sf = tail_family.log_window_probability(x, np.inf, tail[above])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_survival[above] = np.log(q[above]) + log_sf
+            excess[above] = (scale + shape * x) / (1.0 - shape)
+    below = valid & (v < u)
+    if np.any(below):
+        norm = None if log_norm is None else log_norm[below]
+        survival, layer = _below_excess(u, v[below], law, below, norm)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_survival[below], excess[below] = np.log(survival), layer / survival
+    return log_survival, excess
+
+
 @dataclass(frozen=True)
 class _ExceedanceOffset:
     """The exceedance model's offset declaration, resolved like a predictor's."""
@@ -1110,6 +1163,16 @@ class Splice:
                 required.append(key)
         return tuple(accepted), tuple(required)
 
+    def _exceedance_offset(
+        self, X: FrameLike | EagerFrame, supplied: Mapping[str, ArrayLike]
+    ) -> Any:
+        """The split method's exceedance offset on the rows of ``X``, or ``None`` without one."""
+        declaration = self._config.exceedance_offset
+        if declaration.offset is None and "exceedance" not in supplied:
+            return None
+        replacement = {"exceedance": supplied["exceedance"]} if "exceedance" in supplied else None
+        return prediction_offsets((declaration,), as_eager_frame(X), replacement)["exceedance"]
+
     def _law(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> tuple:
         """Each row's predicted pieces: families, parameters, ``q``, the body mass, validity."""
         supplied: Mapping[str, ArrayLike] = {} if offsets is None else offsets
@@ -1144,15 +1207,7 @@ class Splice:
             # A mean-form row whose mean does not exist has no law: an invalid prediction.
             finite[finite] = mean_exists(body[finite, 1], body[finite, 2])
         if state.exceedance is not None:
-            declaration = self._config.exceedance_offset
-            offset = None
-            if declaration.offset is not None or "exceedance" in supplied:
-                replacement = (
-                    {"exceedance": supplied["exceedance"]} if "exceedance" in supplied else None
-                )
-                offset = prediction_offsets((declaration,), as_eager_frame(X), replacement)[
-                    "exceedance"
-                ]
+            offset = self._exceedance_offset(X, supplied)
             # the body's mass 1 - q at the row's own predictor: q can round to 1 above it
             q, mass = state.exceedance._predict_with_complement(X, offset=offset)
         else:
@@ -1870,15 +1925,7 @@ class Splice:
         below = valid & (v < u)
         if np.any(below):
             # S(v) = 1 for v below 0, so e(v) = e(0) - v there.
-            a = np.maximum(v[below], 0.0)
-            params, p, body_mass = body[below], q[below], mass[below]
-            log_ratio = _log_window(family, a, u, params) - _log_window(family, 0.0, u, params)
-            survival = body_mass * np.exp(np.minimum(log_ratio, 0.0)) + p
-            layer = (
-                body_mass * _body_layer(family, a, u - a, u, params)
-                + p * (u - a)
-                + p * scale[below] / (1.0 - shape[below])
-            )
+            survival, layer = _below_excess(u, np.maximum(v[below], 0.0), law, below)
             out[below] = layer / survival + np.maximum(-v[below], 0.0)
         return out
 

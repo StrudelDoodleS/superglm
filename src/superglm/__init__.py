@@ -62,6 +62,16 @@ if _typing.TYPE_CHECKING:
     )
     from superglm.distributional.predictor import Predictor
     from superglm.distributional.splice import Splice
+    from superglm.distributional.tail_checks import (
+        ChanceAbove,
+        ShapeLikelihood,
+        SpliceMeanExcess,
+        TailQQ,
+        chance_above,
+        shape_likelihood,
+        splice_mean_excess,
+        tail_qq,
+    )
     from superglm.distributional.thresholds import (
         MeanExcessResult,
         ThresholdStabilityResult,
@@ -273,6 +283,16 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.two_piece": ("TwoPieceLogNormalLSS", "TwoPieceNormalLSS"),
     "superglm.distributional.predictor": ("Predictor",),
     "superglm.distributional.splice": ("Splice",),
+    "superglm.distributional.tail_checks": (
+        "ChanceAbove",
+        "ShapeLikelihood",
+        "SpliceMeanExcess",
+        "TailQQ",
+        "chance_above",
+        "shape_likelihood",
+        "splice_mean_excess",
+        "tail_qq",
+    ),
     "superglm.distributional.thresholds": (
         "MeanExcessResult",
         "ThresholdStabilityResult",
@@ -574,6 +594,15 @@ __all__ = [
     "threshold_stability",
     "ThresholdStabilityResult",
     "plot_threshold_stability",
+    # Checking a splice's tail (experimental)
+    "shape_likelihood",
+    "ShapeLikelihood",
+    "splice_mean_excess",
+    "SpliceMeanExcess",
+    "tail_qq",
+    "TailQQ",
+    "chance_above",
+    "ChanceAbove",
     # Mean checks for any model
     "mean_reliability",
     "MeanReliability",

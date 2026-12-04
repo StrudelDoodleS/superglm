@@ -61,16 +61,32 @@ def _log_window(family: Any, a: Any, b: Any, theta: NDArray) -> NDArray[np.float
     )
 
 
-def _body_layer(family: Any, a: NDArray, w: NDArray, u: float, theta: NDArray) -> NDArray:
-    """``E (min(Y, a + w) - a)+`` of the body truncated at ``u``: the layer ``[a, a + w]``."""
+def _body_layer(
+    family: Any,
+    a: NDArray,
+    w: NDArray,
+    u: float,
+    theta: NDArray,
+    log_norm: NDArray | None = None,
+    log_mass: NDArray | None = None,
+) -> NDArray:
+    """``E (min(Y, a + w) - a)+`` of the body truncated at ``u``: the layer ``[a, a + w]``.
+
+    ``log_norm``, the log window from 0 to ``u``, and ``log_mass``, from ``a`` to ``min(a + w,
+    u)``, are read where a caller already holds them; a layer reaching ``u`` has nothing above.
+    """
     b = np.minimum(a + w, u)
-    log_norm = _log_window(family, 0.0, u, theta)
-    above = np.exp(np.log(w) + _log_window(family, b, u, theta) - log_norm)
+    log_norm = _log_window(family, 0.0, u, theta) if log_norm is None else log_norm
+    above = np.zeros(len(a))
+    short = b < u
+    if np.any(short):
+        log_above = _log_window(family, b[short], u, theta[short])
+        above[short] = np.exp(np.log(w[short]) + log_above - log_norm[short])
     ramp = np.zeros(len(a))
     rows = b > a
     if np.any(rows):
         lo, hi, width, params = a[rows], b[rows], w[rows], theta[rows]
-        log_mass = _log_window(family, lo, hi, params)
+        log_mass = _log_window(family, lo, hi, params) if log_mass is None else log_mass[rows]
         log_moment = family.log_partial_moment(lo, hi, params)
         norm = log_norm[rows]
         with np.errstate(divide="ignore", invalid="ignore"):

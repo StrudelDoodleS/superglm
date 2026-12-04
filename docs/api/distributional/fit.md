@@ -305,3 +305,31 @@ filter.
    superglm.ThresholdStabilityResult
    superglm.plot_threshold_stability
 ```
+
+## Checking a splice's tail
+
+Four checks read a fitted {py:class}`~superglm.Splice`'s tail and return payloads an editor or a
+figure draws, each with `to_json()`. {py:func}`~superglm.splice_mean_excess` sets the data's mean
+excess against the splice's own over the same rows, with a band for the whole curve, and
+{py:func}`~superglm.shape_likelihood` gives the profile likelihood of a one-scale tail's shape
+above a threshold: both help choose the threshold. {py:func}`~superglm.tail_qq` puts each value
+above the threshold on its own row's tail scale against exponential quantiles, and
+{py:func}`~superglm.chance_above` sets the observed share above the threshold against the predicted
+chance by steps: both check the fit, on held-out rows with `parameter_uncertainty=True`. See
+[Read the tail checks](../../how-to/read-tail-checks.md). They are experimental, as the threshold
+functions above are.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: ../generated
+   :nosignatures:
+
+   superglm.splice_mean_excess
+   superglm.SpliceMeanExcess
+   superglm.shape_likelihood
+   superglm.ShapeLikelihood
+   superglm.tail_qq
+   superglm.TailQQ
+   superglm.chance_above
+   superglm.ChanceAbove
+```
