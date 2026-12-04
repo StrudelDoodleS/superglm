@@ -46,6 +46,7 @@ OFFSET_CHECK_OUTPUT = ROOT / "tests" / "fixtures" / "offset_check_output.txt"
 STAGE2_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage2_output.txt"
 STAGE3_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage3_output.txt"
 STAGE5_OUTPUT = ROOT / "tests" / "fixtures" / "model_checks_stage5_output.txt"
+TAIL_CHECKS_OUTPUT = ROOT / "tests" / "fixtures" / "tail_checks_output.txt"
 EXPLANATION_PAGE = DOCS / "explanation" / "which-chart-answers-which-question.md"
 FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_figures.py"
 STAGE2_FIGURE_SCRIPT = DOCS / "scripts" / "model_checks_mean_figures.py"
@@ -66,7 +67,14 @@ STAGE2_HOW_TO_PAGES = (
 )
 STAGE3_HOW_TO_PAGES = ("read-claim-body-choice.md",)
 STAGE5_HOW_TO_PAGES = ("read-crps-by-threshold.md",)
-HOW_TO_PAGES = STAGE1_HOW_TO_PAGES + STAGE2_HOW_TO_PAGES + STAGE3_HOW_TO_PAGES + STAGE5_HOW_TO_PAGES
+TAIL_CHECKS_HOW_TO_PAGES = ("read-tail-checks.md",)
+HOW_TO_PAGES = (
+    STAGE1_HOW_TO_PAGES
+    + STAGE2_HOW_TO_PAGES
+    + STAGE3_HOW_TO_PAGES
+    + STAGE5_HOW_TO_PAGES
+    + TAIL_CHECKS_HOW_TO_PAGES
+)
 TWO_STEP_PAGE = "compare-an-old-model-with-new-data.md"
 ALL_GUIDE_PAGES = (*HOW_TO_PAGES, TWO_STEP_PAGE)
 PAGE_FIGURE_SOURCES: dict[str, tuple[str, Path, Path]] = {
@@ -84,6 +92,7 @@ PAGE_FIGURE_SOURCES: dict[str, tuple[str, Path, Path]] = {
     ),
     "read-claim-body-choice.md": ("../_static/model-checks/", IMAGES, STAGE3_OUTPUT),
     "read-crps-by-threshold.md": ("../_static/model-checks/", IMAGES, STAGE5_OUTPUT),
+    "read-tail-checks.md": ("../_static/model-checks/", IMAGES, TAIL_CHECKS_OUTPUT),
 }
 VALID_RING_KINDS = frozenset({"problem", "fine", "note", "ignore"})
 FORBIDDEN_WORDS = re.compile(r"\b(price|priced|prices|pricing|charged)\b", re.IGNORECASE)
@@ -653,6 +662,39 @@ def test_howto_rings_notes_shapes_and_geometry(filename: str) -> None:
 # Empirical numbers quoted in each page's prose / ring notes / say-it lines; every
 # token must appear verbatim in model_checks_figures.py's recorded output.
 _QUOTED_NUMBERS: dict[str, tuple[str, ...]] = {
+    "read-tail-checks.md": (
+        "24,000",
+        "8,304",
+        "0.289",
+        "0.41",
+        "55,532",
+        "238",
+        "6,000",
+        "0.00121",
+        "0.00161",
+        "6.37",
+        "5.84",
+        "3.48",
+        "12.89",
+        "1.58%",
+        "9.13%",
+        "3.97%",
+        "4.02%",
+        "0.04%",
+        "1.87%",
+        "1.69%",
+        "7.55%",
+        "8.72%",
+        "970",
+        "3.84",
+        "0.210",
+        "0.379",
+        "0.212",
+        "0.380",
+        "0.223",
+        "0.153",
+        "0.314",
+    ),
     "read-exceedance-reliability.md": (
         "8,813",
         "8,846",

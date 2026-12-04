@@ -54,6 +54,8 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+import scipy.linalg
+import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
 from scipy import optimize, special, stats
 
@@ -120,8 +122,6 @@ _FRAME_MARGIN = 0.1
 #: below float64's spacing of the logs.
 _SECTION_STEPS = 64
 _SECTION_SPAN = 30.0
-
-type BandSource = Literal["model_law", "holdout_predictive"]
 
 
 def _json_level(value: float) -> float | None:
@@ -215,12 +215,15 @@ class _ParetoLikelihood:
 
 
 def _crossing(
-    profile: Callable[[float], float], start: float, outward: NDArray[np.float64], cut: float
+    profile: Callable[[float], float],
+    start: float,
+    outward: NDArray[np.float64],
+    deviance: NDArray[np.float64],
+    cut: float,
 ) -> tuple[float, bool]:
     """Where the profile deviance first rises through ``cut`` going from ``start`` (the
-    maximum) along ``outward``, the search points in order, the last a wall; the wall and
-    ``True`` when it never does."""
-    deviance = np.array([profile(float(xi)) for xi in outward])
+    maximum) along ``outward``, the search points in order with their ``deviance``, the last a
+    wall; the wall and ``True`` when it never does."""
     beyond = np.flatnonzero(deviance > cut)
     if beyond.size == 0:
         return float(outward[-1]), True
@@ -430,18 +433,20 @@ def shape_likelihood(
     def deviance(xi: float) -> float:
         return 2.0 * (l_max - profile_at(xi))
 
-    left, right = search[search < shape][::-1], search[search > shape]
+    search_deviance = 2.0 * (l_max - searched)
+    sides = (np.flatnonzero(search < shape)[::-1], np.flatnonzero(search > shape))
+
+    def end(side: NDArray[np.intp], level_cut: float) -> tuple[float, bool]:
+        if side.size == 0:
+            return shape, True
+        return _crossing(deviance, shape, search[side], search_deviance[side], level_cut)
+
     cut = float(stats.chi2.ppf(level, 1))
-    ends = [
-        _crossing(deviance, shape, side, cut) if side.size else (shape, True)
-        for side in (left, right)
-    ]
+    ends = [end(side, cut) for side in sides]
     # The frame: the shapes inside the largest contour, then the scales inside it at each.
     contours = tuple((p, float(stats.chi2.ppf(p, 2))) for p in _SURFACE_LEVELS)
     outer = contours[-1][1]
-    reach = [
-        _crossing(deviance, shape, side, outer)[0] if side.size else shape for side in (left, right)
-    ]
+    reach = [end(side, outer)[0] for side in sides]
     margin = _FRAME_MARGIN * (reach[1] - reach[0])
     frame_shape = np.linspace(
         max(reach[0] - margin, walls[0]), min(reach[1] + margin, walls[1]), int(points)
@@ -629,10 +634,11 @@ def splice_mean_excess(
     The band: ``redraws`` times, every row is drawn again from the splice's law (one draw per
     literal row, through its quantile function at a uniform) and its empirical mean excess read
     at the same thresholds by the same sweep. The band is their directional quantile envelope
-    with the data's curve ranked among them (Myllymaki et al. 2017; see
-    :mod:`superglm.distributional.tail_checks`): a splice that is right leaves it with chance at
-    most ``alpha`` whatever the number of thresholds, and since it compares the data with the
-    splice rather than with a line, it holds when the tail's scale has inputs. It assumes
+    with the data's curve ranked among them (Myllymaki, Mrkvicka, Grabarnik, Seijo and Hahn
+    2017, *JRSS B* 79(2); the band of :func:`~superglm.mean_reliability`): a splice that is
+    right leaves it with chance at most ``alpha`` whatever the number of thresholds, and since
+    it compares the data with the splice rather than with a line, it holds when the tail's
+    scale has inputs. It assumes
     independent rows and a tail shape below 1, where the mean excess is finite; it reads the
     rows the splice was fitted on, as threshold choice does, so it is conservative.
     Experimental: its name, arguments and return layout may change in a minor release without a
@@ -1121,7 +1127,7 @@ class ChanceAbove:
     redraws: int
     alpha: float
     seed: int
-    band_source: BandSource
+    band_source: str
     band_scale: float
     outside: int
     note: str | None
@@ -1174,8 +1180,8 @@ def chance_above(
 
     Each row's chance ``q = P(Y > u)`` comes from the splice: its exceedance model in the split
     method, the body's own mass above ``u`` in the layer method. The rows fall into ``steps``
-    steps of equal rows by ``q``, every tied chance in one step
-    (:func:`superglm._utils.score_bins`), and each step's share of values above ``u`` is set
+    steps of equal rows by ``q``, every tied chance in one step (the equal-mass bins of the
+    library's other reliability tables), and each step's share of values above ``u`` is set
     against its mean chance: the reliability diagram of the event ``Y > u``. In the layer
     method a gap says the body's mass above the threshold is off, the reading
     :meth:`~superglm.Splice.summary` names.
@@ -1245,7 +1251,7 @@ def chance_above(
     predicted = np.bincount(codes, weight * q, width) / size
     observed = np.bincount(codes, events, width) / size
 
-    band_source: BandSource = "model_law"
+    band_source: Literal["model_law", "holdout_predictive"] = "model_law"
     note = None
     chances = None
     outcome_seed = np.random.SeedSequence(seed, spawn_key=(1,))

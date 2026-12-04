@@ -29,6 +29,7 @@ read-crps-by-threshold
 compare-an-old-model-with-new-data
 read-exceedance-reliability
 read-threshold-stability
+read-tail-checks
 read-return-levels
 read-centile-fan
 read-posterior-curves

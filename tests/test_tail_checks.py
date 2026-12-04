@@ -75,6 +75,23 @@ def _clean(payload) -> dict:
     return json.loads(json.dumps(payload.to_json(), allow_nan=False))
 
 
+@pytest.mark.parametrize(
+    "name", ["shape_likelihood", "splice_mean_excess", "tail_qq", "chance_above"]
+)
+def test_each_entry_point_warns_on_its_first_call(name, book, monkeypatch):
+    X, y = book
+    model = _quiet(Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g")]).fit, X, y)
+    calls = {
+        "shape_likelihood": lambda: sg.shape_likelihood(y, THRESHOLD),
+        "splice_mean_excess": lambda: sg.splice_mean_excess(model, X, y, redraws=19),
+        "tail_qq": lambda: sg.tail_qq(model, X, y),
+        "chance_above": lambda: sg.chance_above(model, X, y, redraws=19),
+    }
+    monkeypatch.setattr("superglm._experimental._announced", False)
+    with pytest.warns(sg.ExperimentalWarning, match=rf"^{name} is experimental"):
+        calls[name]()
+
+
 # --------------------------------------------------------------------------- #
 # Shape likelihood
 # --------------------------------------------------------------------------- #
