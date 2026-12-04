@@ -118,9 +118,11 @@ _LUCK_NOTES = {
 _UNRESOLVED = (
     "The thresholds are spaced too far apart to follow {who}'s distribution on some rows, which "
     "rises more steeply than they are spaced, so {who}'s CRPS on these thresholds is not its CRPS "
-    "from the row scores."
+    "from the row scores{split}."
 )
-_MISSED = "{who}'s CRPS on these thresholds misses its CRPS from the row scores by {share}%."
+_MISSED = "{who}'s CRPS on these thresholds misses its CRPS from the row scores by {share}%{split}."
+#: What either sentence adds where the body splits the CRPS: its parts carry the same error.
+_SPLIT_ERROR = ", and its MCB, DSC and UNC carry the same error"
 #: Whose curve each model's totals are, in each view's words.
 _WHO = {
     "check_threshold_calibration": {"a": "the model"},
@@ -194,16 +196,20 @@ def _scores_json(scores: ThresholdScores) -> dict[str, Any]:
 def _notes(report: str, scores: ThresholdScores) -> list[str]:
     """The editor's sentences for what the library notes of a curve whose area misses its CRPS,
     by its rule: a gap above the CRPS is a law the thresholds cannot follow, one above a
-    thousandth of it a share missed. The library's other notes cannot arise here: the split
+    thousandth of it a share missed; where the body splits the CRPS, either adds that its MCB,
+    DSC and UNC carry the same error, as its MCB total can then fall below 0. The library's
+    other notes cannot arise here: the split
     refuses frequency weights that are not whole counts, and a count family outcomes that are
     not whole numbers."""
     notes = []
     for name, entry in scores.totals.items():
         who, crps, gap = _WHO[report][name], entry["crps"], abs(entry["gap"])
+        split = _SPLIT_ERROR if "mcb" in entry else ""
         if gap > max(crps, 0.0):
-            notes.append(_UNRESOLVED.format(who=who))
+            notes.append(_UNRESOLVED.format(who=who, split=split))
         elif gap > 1e-3 * crps:
-            notes.append(_MISSED.format(who=who.capitalize(), share=f"{100.0 * gap / crps:.2g}"))
+            share = f"{100.0 * gap / crps:.2g}"
+            notes.append(_MISSED.format(who=who.capitalize(), share=share, split=split))
     return notes
 
 

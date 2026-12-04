@@ -951,7 +951,8 @@ def _notes(
     omitted ends, which lower it, and where a law is not linear between thresholds. A grid
     that resolves the law misses a share of the CRPS. A gap larger than the CRPS itself is an
     area more than twice it: a law rising faster than the thresholds are spaced, which a
-    share of a CRPS near 0 cannot describe.
+    share of a CRPS near 0 cannot describe. Either note says that a split's totals, integrated
+    by the same rule, carry the same error: on such a grid the MCB total can fall below 0.
     """
     notes = []
     if lattice and not fractional:
@@ -969,8 +970,8 @@ def _notes(
         )
     for name, entry in totals.items():
         crps, gap = entry["crps"], abs(entry["gap"])
+        split = ", and the split's totals carry the same error" if "mcb" in entry else ""
         if gap > max(crps, 0.0):
-            split = ", and the split's totals carry the same error" if "mcb" in entry else ""
             notes.append(
                 f"the thresholds cannot resolve model {name}'s law: on some rows it rises more "
                 "steeply than they are spaced (a point mass, or a spread far below their "
@@ -981,7 +982,7 @@ def _notes(
         elif gap > 1e-3 * crps:
             notes.append(
                 f"model {name}'s curve misses {100.0 * gap / crps:.2g}% of its CRPS on these "
-                "thresholds; pass a finer or wider grid as thresholds="
+                f"thresholds{split}; pass a finer or wider grid as thresholds="
             )
     return tuple(notes)
 

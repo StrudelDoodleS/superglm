@@ -531,6 +531,37 @@ def test_a_missed_share_names_the_two_crps_it_compares():
     ]
 
 
+def test_a_missed_share_beside_a_split_says_the_split_carries_the_same_error():
+    """On a grid that misses part of the CRPS the cell rule's split totals carry the same
+    error, so the MCB total can fall below 0: Sol's outlier case, the fit read on Validation
+    with one outcome at 100, gives MCB -0.0635 beside "misses 8%". The library's share note
+    then says the split's totals carry the error, as its unresolved note does, and the
+    editor's sentence names the MCB, DSC and UNC it shows; without a split neither changes.
+    Mutation check: the share note without the clause fails both."""
+    fit, _, rows = _tight_gaussian_case()
+    held = dataclasses.replace(
+        rows, name="validation", label="Validation", y=np.r_[rows.y[:-1], 100.0]
+    )
+    chart = sg.crps_by_threshold(fit, held.X, held.y, decompose=True, n_redraws=39, seed=42)
+    totals = chart.totals["a"]
+    share = f"{100.0 * abs(totals['gap']) / totals['crps']:.2g}"
+    assert totals["mcb"] < 0.0 and share == "8"
+    assert chart.notes == (
+        "model a's curve misses 8% of its CRPS on these thresholds, and the split's totals "
+        "carry the same error; pass a finer or wider grid as thresholds=",
+    )
+    assert sg.crps_by_threshold(fit, held.X, held.y).notes == (
+        "model a's curve misses 8% of its CRPS on these thresholds; pass a finer or wider grid "
+        "as thresholds=",
+    )
+    body = calibration_body(fit, None, held)
+    assert body["scores"]["totals"]["a"]["mcb"] < 0.0
+    assert body["notes"] == [
+        "The model's CRPS on these thresholds misses its CRPS from the row scores by 8%, and its "
+        "MCB, DSC and UNC carry the same error."
+    ]
+
+
 def _far_count_case():
     """An NB fit with a numeric Mean predictor to two groups at ``x = -1`` and ``1`` with the
     same counts in each, read on two Validation rows at ``x = 1000``. Both fitted means are 2.6,

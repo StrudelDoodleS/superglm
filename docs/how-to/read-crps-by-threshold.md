@@ -213,7 +213,9 @@ What that note tells you:
   point mass with zero spread, use `sg.compare(..., which="crps")` or a mean
   score instead of a threshold curve. (When a resolvable law simply has a
   slightly coarse grid, `chart.notes` instead reports the exact percentage
-  missed: *"misses X% of its CRPS on these thresholds"*.)
+  missed: *"misses X% of its CRPS on these thresholds"*, and under
+  `decompose=True` adds that the split's totals carry the same error, since the
+  `mcb` total can then fall below 0.)
 
 ## Six shapes you will see
 
