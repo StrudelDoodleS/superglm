@@ -103,6 +103,20 @@ from superglm.solvers.dispersion import model_weight_semantics
 # Re-profiling replaces the model and cannot be undone, so it would drop
 # waiting changes with no way back.
 _PROFILE_WHILE_WAITING = "Refit or undo the waiting changes before re-profiling."
+# A splice is three fitted models joined at a threshold, which the editor does not open yet.
+_SPLICE = (
+    "The editor opens a SuperGLM or a SuperLSS, not yet a Splice. Read a fitted splice in "
+    "Python: its summary(), actual_expected() and residuals(), and "
+    "sg.crps_by_threshold(splice, X, y)."
+)
+
+
+def _refuse_splice(model: Any) -> None:
+    """Refuse a Splice, fitted or not, in its own words (``_SPLICE``), before anything reads it."""
+    from superglm.distributional.splice import Splice
+
+    if isinstance(model, Splice):
+        raise EditorValueError(_SPLICE)
 
 
 def _edit_span(term: EditableTerm, indices: NDArray[np.intp]) -> dict[str, Any]:
@@ -400,6 +414,7 @@ class EditorSession:
         cv_data: EvaluationDataset | None = None,
         with_se: bool = True,
     ):
+        _refuse_splice(model)
         # Inside a public method, or following the fit: no second follow starts (``FitFollow``).
         self._acting = False
         # Each New levels copy, by its fit: the fit identity it stands for (``_fit_identity``).
@@ -489,6 +504,7 @@ class EditorSession:
         in every parameter. ``amount_unit`` names the currency or unit of the
         response.
         """
+        _refuse_splice(model)
         if is_lss(model):
             require_scalar_response(model.family, "editor")
             return open_lss(
