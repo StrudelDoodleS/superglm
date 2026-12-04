@@ -331,20 +331,20 @@ export function calibrationAxis(scores, body) {
 }
 
 /** The x titles of each way of drawing the thresholds. */
-const X_TITLES = Object.freeze({ count: "Count", log: "Value (log scale)", linear: "Value" });
+const X_TITLES = Object.freeze({ count: "Threshold (count)", log: "Threshold (log scale)", linear: "Threshold" });
 
 /** @param {ThresholdAxis} axis @returns {string} what a log axis with a shift takes the log of */
-const shifted = (axis) => (axis.kind === "count" ? "1 + count" : `${fmtFigures(axis.shift ?? 0, 2)} + value`);
+const shifted = (axis) => (axis.kind === "count" ? "1 + threshold" : `${fmtFigures(axis.shift ?? 0, 2)} + threshold`);
 
 /**
  * A panel's y title: `name` times what its curves are multiplied by.
  * @param {ThresholdAxis} axis @param {string} name @param {string} plain the title where nothing multiplies
  * @returns {string}
  */
-const yTitle = (axis, name, plain) => (axis.shift === 0 ? `${name} × value` : axis.shift ? `${name} × (${shifted(axis)})` : plain);
+const yTitle = (axis, name, plain) => (axis.shift === 0 ? `${name} × threshold` : axis.shift ? `${name} × (${shifted(axis)})` : plain);
 
 /** @param {ThresholdAxis} axis @returns {string} the x title */
-const xTitle = (axis) => (axis.shift ? `${axis.kind === "count" ? "Count" : "Value"} (log scale of ${shifted(axis)})` : X_TITLES[axis.kind]);
+const xTitle = (axis) => (axis.shift ? `Threshold (log scale of ${shifted(axis)})` : X_TITLES[axis.kind]);
 
 /**
  * Calibration by threshold: the model in force's MCB at each threshold (`line`, or `edited` bars

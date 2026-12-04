@@ -56,7 +56,7 @@ test("a law on the whole line is drawn against its values, below 0 too", () => {
   assert.equal(axis.kind, "linear");
   const scene = thresholdCalibrationScene(body, null, BOX, DRAW);
   assert.equal(scene.marks.length, body.scores.z.length);
-  assert.ok(scene.labels.some((label) => label.axis && label.text === "Value"));
+  assert.ok(scene.labels.some((label) => label.axis && label.text === "Threshold"));
 });
 
 test("Highlight colours exactly the thresholds above the luck line, and nothing without it", () => {
@@ -184,7 +184,7 @@ test("a count read at 200 thresholds draws every one of them, 0 among them, as l
   assert.equal(dotCentres(layer(scene, "outside")).length, above);
   assert.equal(barCount(layer(scene, "edited")), 0);
   const texts = scene.labels.map((label) => label.text);
-  assert.ok(texts.includes("Count (log scale of 1 + count)") && texts.includes("Miscalibration × (1 + count)"), texts.join(" | "));
+  assert.ok(texts.includes("Threshold (log scale of 1 + threshold)") && texts.includes("Miscalibration × (1 + threshold)"), texts.join(" | "));
   // The axis starts at 0: its first tick is 0, at the plot's left edge, where the threshold at 0 is drawn.
   const zero = scene.labels.find((label) => label.text === "0" && label.anchor === "middle");
   assert.ok(zero && Math.abs(zero.x - scene.marks[0].x) < 1e-9 && Math.abs(zero.x - plotRect(BOX).left) < 1e-9);
@@ -211,9 +211,9 @@ test("a count threshold between whole numbers names the whole count it scores, a
   assert.match(lower[55].text, /^At most 690 events · fit minus edit /);
   const titles = (each) => each.labels.filter((label) => label.axis).map((label) => label.text);
   // The lower panel is multiplied as the upper one is, so its title says so.
-  assert.ok(titles(gain).includes("Fit minus edit × (1 + count)"), titles(gain).join(" | "));
+  assert.ok(titles(gain).includes("Fit minus edit × (1 + threshold)"), titles(gain).join(" | "));
   const amounts = titles(thresholdGainScene(thresholdCompareBody("amounts"), null, BOX, DRAW));
-  assert.ok(amounts.includes("Brier score × value") && amounts.includes("Fit minus edit × value"), amounts.join(" | "));
+  assert.ok(amounts.includes("Brier score × threshold") && amounts.includes("Fit minus edit × threshold"), amounts.join(" | "));
   assert.ok(titles(thresholdGainScene(thresholdCompareBody("counts"), null, BOX, DRAW)).includes("Fit minus edit"));
 });
 
@@ -233,7 +233,7 @@ test("a TweedieLSS's zero threshold, which carries its zeros, is drawn at the le
   // The orange points are the card's count, the zero threshold among them.
   assert.equal(dotCentres(layer(scene, "outside")).length, body.outside);
   const texts = scene.labels.map((label) => label.text);
-  assert.ok(texts.includes("Value (log scale of 0.0024 + value)") && texts.includes("Miscalibration × (0.0024 + value)"), texts.join(" | "));
+  assert.ok(texts.includes("Threshold (log scale of 0.0024 + threshold)") && texts.includes("Miscalibration × (0.0024 + threshold)"), texts.join(" | "));
   // The axis starts at 0: its first tick is 0, at the plot's left edge, where the threshold at 0 is drawn.
   const zero = scene.labels.find((label) => label.text === "0" && label.anchor === "middle");
   assert.ok(zero && Math.abs(zero.x - scene.marks[0].x) < 1e-9 && Math.abs(zero.x - plotRect(BOX).left) < 1e-9);
