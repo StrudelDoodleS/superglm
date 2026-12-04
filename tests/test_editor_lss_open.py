@@ -216,6 +216,27 @@ def test_interactions_are_not_editable(terms):
     assert list(session.terms) == ["mean:age", "mean:power", "scale:age"]
 
 
+@pytest.mark.parametrize("fitted", [False, True])
+def test_a_splice_is_refused_in_plain_words(fitted):
+    """A Splice, fitted or not, is refused as a splice, with what to use instead: never as a
+    model "that must be fitted". Mutation check: without the splice refusal a fitted splice
+    reads "Model must be fitted before creating an editor session."."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    y = rng.gamma(2.0, 250.0, 400)
+    y[:40] = 3000.0 + rng.pareto(2.5, 40) * 1000.0
+    splice = superglm.Splice(GammaLS(), threshold=3000.0)
+    if fitted:
+        splice = splice.fit(X, y)
+    with pytest.raises(EditorValueError) as refused:
+        edit(splice, train_data=(X, y))
+    assert str(refused.value) == (
+        "The editor opens a SuperGLM or a SuperLSS, not yet a Splice. Read a fitted splice in "
+        "Python: its summary(), actual_expected() and residuals(), and "
+        "sg.crps_by_threshold(splice, X, y)."
+    )
+
+
 def _refusal(case_id):
     """The model, the keywords to open it with, the error and its exact message."""
     case = lognormal_case()

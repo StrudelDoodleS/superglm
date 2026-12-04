@@ -103,6 +103,12 @@ from superglm.solvers.dispersion import model_weight_semantics
 # Re-profiling replaces the model and cannot be undone, so it would drop
 # waiting changes with no way back.
 _PROFILE_WHILE_WAITING = "Refit or undo the waiting changes before re-profiling."
+# A splice is three fitted models joined at a threshold, which the editor does not open yet.
+_SPLICE = (
+    "The editor opens a SuperGLM or a SuperLSS, not yet a Splice. Read a fitted splice in "
+    "Python: its summary(), actual_expected() and residuals(), and "
+    "sg.crps_by_threshold(splice, X, y)."
+)
 
 
 def _edit_span(term: EditableTerm, indices: NDArray[np.intp]) -> dict[str, Any]:
@@ -489,6 +495,10 @@ class EditorSession:
         in every parameter. ``amount_unit`` names the currency or unit of the
         response.
         """
+        from superglm.distributional.splice import Splice
+
+        if isinstance(model, Splice):
+            raise EditorValueError(_SPLICE)
         if is_lss(model):
             require_scalar_response(model.family, "editor")
             return open_lss(
