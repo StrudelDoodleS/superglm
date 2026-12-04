@@ -258,6 +258,28 @@ def test_calibration_and_pit_payloads_read_the_splice(case, held):
     np.testing.assert_array_equal(histogram.counts, counted)
 
 
+@pytest.mark.parametrize("case", ["split"], indirect=True)
+def test_calibration_tails_keep_a_chance_below_rounding(case, held):
+    """The exceedance model's predictor 40 lower puts each row's chance above the threshold near
+    ``e^-42``, below float64's spacing at one. The tail table's expected count, its standard
+    error and the reliability curve read it from the law's upper window, as SciPy's inverse
+    logit gives it; one minus the distribution function rounds every chance to zero."""
+    _, splice = case
+    X, y = held
+    shift = np.full(len(X), -40.0)
+    payload = calibration_payload(
+        SplicedFit.of(splice), X, y, offsets={"exceedance": shift}, thresholds=(THRESHOLD,)
+    )
+    q = special.expit(special.logit(splice.exceedance_.predict(X)) + shift)
+    tail = payload.tails[payload.tails["group"] == "all"].iloc[0]
+    assert tail["expected"] == pytest.approx(q.sum(), rel=1e-12, abs=0)
+    assert tail["se"] == pytest.approx(np.sqrt(np.sum(q * (1.0 - q))), rel=1e-12, abs=0)
+    assert tail["realised"] == np.sum(y > THRESHOLD)
+    curve = payload.reliability[THRESHOLD]
+    assert curve.x.min() == pytest.approx(q.min(), rel=1e-12, abs=0)
+    assert curve.x.max() == pytest.approx(q.max(), rel=1e-12, abs=0)
+
+
 def test_row_law_of_the_reading_is_the_splices(case, held):
     """Proper scores read the reading as its splice."""
     _, splice = case
