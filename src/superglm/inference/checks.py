@@ -878,24 +878,50 @@ def _coefficient_shifts(
     rows block by block. ``scales``, one per draw, multiply its shift: the square root of a
     drawn dispersion over the fitted one.
     """
-    from superglm._frame import as_eager_frame
-    from superglm._weight_units import coefficient_covariance
-    from superglm.inference._metrics_design import EvaluationDesign
+    selected = _drawn_columns(model)
+    return _delta_shifts(
+        model, X, selected, _coefficient_deltas(model, selected, count, rng, scales)
+    )
+
+
+def _drawn_columns(model) -> Any:
+    """The design columns the coefficient draws move besides the intercept: the fit's selected
+    columns."""
     from superglm.inference.metrics import _selected_group_state
     from superglm.model.fit_state import fitted_penalty
 
-    augmented = model._fit_inference_info["XtWX_inv_aug"]
     result = model.result
     rank_info = getattr(result, "rank_info", None)
     if rank_info is not None:
-        selected = np.asarray(rank_info.selected_columns, dtype=np.intp)
-    else:
-        selected, _ = _selected_group_state(result, model._groups, penalty=fitted_penalty(model))
+        return np.asarray(rank_info.selected_columns, dtype=np.intp)
+    selected, _ = _selected_group_state(result, model._groups, penalty=fitted_penalty(model))
+    return selected
+
+
+def _coefficient_deltas(
+    model, selected: Any, count: int, rng: np.random.Generator, scales: NDArray | None = None
+) -> NDArray[np.float64]:
+    """``count`` draws of the intercept and the ``selected`` coefficients less their fitted
+    values, one row per draw, as :func:`_coefficient_shifts` draws them."""
+    from superglm._weight_units import coefficient_covariance
+
+    augmented = model._fit_inference_info["XtWX_inv_aug"]
     delta = _covariance_draws(
-        coefficient_covariance(augmented, result), rng.standard_normal((count, len(selected) + 1))
+        coefficient_covariance(augmented, model.result),
+        rng.standard_normal((count, len(selected) + 1)),
     )
     if scales is not None:
         delta *= scales[:, None]
+    return delta
+
+
+def _delta_shifts(model, X, selected: Any, delta: NDArray) -> NDArray[np.float64]:
+    """Each draw of ``delta`` (:func:`_coefficient_deltas`) pushed through the exact design of
+    the rows of ``X`` block by block: each row's linear predictor less its fitted value."""
+    from superglm._frame import as_eager_frame
+    from superglm.inference._metrics_design import EvaluationDesign
+
+    augmented = model._fit_inference_info["XtWX_inv_aug"]
     design = EvaluationDesign(
         model, as_eager_frame(X), selected, shift=getattr(augmented, "intercept_shift", None)
     )
