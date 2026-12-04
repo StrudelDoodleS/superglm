@@ -208,7 +208,12 @@ def test_a_piece_refitted_outside_the_splice_is_refused_in_the_librarys_words():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         body.fit_reml(case.X.iloc[rows], np.minimum(case.y[rows], U))
-    _refused(case, "The splice's body was refitted outside the splice")
+    with pytest.raises(ValueError) as library:
+        case.splice.predict(case.X)
+    with pytest.raises(EditorValueError) as opened:
+        _open(case)
+    assert "body was refitted outside the splice" in str(library.value)
+    assert str(opened.value) == str(library.value)
 
 
 def test_censored_rows_are_refused():

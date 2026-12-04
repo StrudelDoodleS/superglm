@@ -88,7 +88,8 @@ def _censored_rows(state: Any, method: str) -> int:
     return censored
 
 
-def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv_data: Any):
+def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv_data: Any) -> Any:
+    """The splice's published fit, once nothing refuses it."""
     if splice._state.tag != "fitted":
         raise RuntimeError(UNFITTED)
     state = _current(splice)
@@ -115,6 +116,7 @@ def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv
         raise EditorValueError(NATIVE_ONLY)
     if cv is not None or cv_data is not None:
         raise EditorValueError(NO_CV)
+    return state
 
 
 def _refuse_other_rows(splice: Any, state: Any, train: EvaluationDataset) -> None:
@@ -239,8 +241,7 @@ def open_splice_pieces(
     # Imported here: the session module dispatches a splice to this one.
     from superglm.editor.session import EditorSession
 
-    _refuse_unopenable(splice, train_data, centering, cv, cv_data)
-    state = _current(splice)
+    state = _refuse_unopenable(splice, train_data, centering, cv, cv_data)
     accepted, _ = splice._offset_keys(state)
     splits = coerce_evaluation_data(
         train_data=train_data,
