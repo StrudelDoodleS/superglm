@@ -279,7 +279,8 @@ class DistributionalEFSIteration:
     # exact LAML gradient (with its finite-difference certificate) that
     # produced their step, the largest Hessian certificate on the active set
     # (``None`` on a pass that formed no exact Hessian: a quasi-Newton step
-    # from the reused memory or a bracket step), the
+    # from the reused memory, an interpolation step back into a step that
+    # overshot, or a bracket step), the
     # projected-gradient norm judged for convergence, and the largest
     # eigenvalue raise that made the active Hessian positive definite
     # (``0.0`` when it already was, ``None`` for a BFGS or bracket step).  A convergence check that makes no trial fit is not an
@@ -288,7 +289,7 @@ class DistributionalEFSIteration:
     # ``endpoint_components`` to their upper bounds; a row that lists them under
     # another source, or is not accepted, tried that and refused it.
     stage: Literal["efs", "newton"] = "efs"
-    step_source: Literal["efs", "newton", "bfgs", "bracket", "endpoint"] = "efs"
+    step_source: Literal["efs", "newton", "bfgs", "interpolation", "bracket", "endpoint"] = "efs"
     endpoint_components: tuple[str, ...] = ()
     gradient: Mapping[str, float] | None = None
     gradient_certificate: Mapping[str, float] | None = None

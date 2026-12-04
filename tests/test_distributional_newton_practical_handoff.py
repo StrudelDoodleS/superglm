@@ -106,6 +106,7 @@ def _spy_on_the_endgame(monkeypatch, outcome=lambda outcome: outcome):
     return calls
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_a_default_plateau_finishes_tighter_than_its_own_bar_within_the_budget(monkeypatch):
     calls = _spy_on_the_endgame(monkeypatch)
     model, frame, response = _two_smooth_gaussian()
@@ -192,6 +193,7 @@ def test_the_outward_stop_and_the_interior_stop_reach_one_stationary_point(monke
     assert smoothing.objective == pytest.approx(reference.objective, abs=1e-6)
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_an_outward_stop_keeps_its_plateau_when_the_finish_stalls(monkeypatch):
     calls = _spy_on_the_endgame(
         monkeypatch, lambda outcome: dataclasses.replace(outcome, kind="gradient_unresolved")
@@ -206,6 +208,7 @@ def test_an_outward_stop_keeps_its_plateau_when_the_finish_stalls(monkeypatch):
     assert not smoothing.matched_certified
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 @pytest.mark.parametrize(
     "kind",
     ["gradient_unresolved", "max_iterations", "objective_rejected", "derivative_unavailable"],
@@ -255,35 +258,75 @@ def _refuse_fellner_schall_steps_after(monkeypatch, rounds):
     monkeypatch.setattr(loop, "_within_ceiling", refuse_later_steps)
 
 
-@pytest.mark.pins_behaviour
-def test_a_step_rejected_at_every_length_beside_no_trial_s_cap_stops_the_default_search(
-    monkeypatch,
-):
-    """Pins the default search's stop at a rejected Fellner-Schall round with no trial's cap beside it.
+def test_a_step_rejected_at_every_length_hands_the_default_search_to_its_finish(monkeypatch):
+    """A round rejected at every length, beside no trial's cap, goes to the early finish (#758).
 
     Neither smooth of this fit is flat, so no endpoint trial puts a penalty on its
-    bound. The objective is made to refuse every step after the second round, so
-    the third is rejected at all nine lengths, and the fit stops there, not
-    converged, without running the finish. Only a round rejected beside a cap a
-    trial holds goes to the finish, which the endpoint-trial tests cover.
+    bound. The objective is made to refuse every Fellner-Schall step after the second
+    round, so the third is rejected at all nine lengths; the finish takes the search
+    from there at the objective's resolution and ends stationary. Mutation check: with
+    the round's ``reject`` hand-off removed, the fit stops ``objective_rejected`` at the
+    third round and runs no finish, as master does.
     """
     calls = _spy_on_the_endgame(monkeypatch)
     _refuse_fellner_schall_steps_after(monkeypatch, 2)
     model, frame, response = _two_smooth_gaussian()
-    with pytest.warns(ConvergenceWarning, match="objective_rejected"):
-        model.fit_reml(frame, response)
+    model.fit_reml(frame, response)
 
     smoothing = model._require_fitted().smoothing
-    assert calls == []
-    assert (smoothing.converged, smoothing.convergence_reason) == (False, "objective_rejected")
-    assert [(row.stage, row.accepted) for row in smoothing.history] == [
+    (call,) = calls
+    assert call["efs_config"].tolerance == smoothing.config.objective_tolerance
+    assert [(row.stage, row.accepted) for row in smoothing.history[:3]] == [
         ("efs", True),
         ("efs", True),
         ("efs", False),
     ]
-    assert smoothing.history[-1].backtracks == smoothing.config.max_backtracks
-    assert all(value < smoothing.config.upper(name) for name, value in smoothing.lambdas.items())
-    assert smoothing.lambdas == smoothing.history[-1].lambdas_before
+    assert smoothing.history[2].backtracks == smoothing.config.max_backtracks
+    assert {row.stage for row in smoothing.history[3:]} == {"newton"}
+    assert (smoothing.converged, smoothing.convergence_reason) == (True, "stationary")
+
+
+def test_an_uphill_step_goes_to_the_finish_without_shorter_trials(monkeypatch):
+    """A rejected step the exact gradient certifies uphill is not tried shorter (#758).
+
+    Backtracking makes progress only along a descent direction. The third round's
+    Fellner-Schall step is reversed, so its slope is positive beyond its certificate:
+    the round makes its one trial and hands off, and the finish starts from the
+    gradient pass that test took. Mutation check: with no step judged uphill, the
+    round tries all nine lengths before it hands off.
+    """
+    real_backtrack, real_scaled = loop._SmoothingSearch._backtrack, loop._scaled_proposal
+    real_derivatives, gradient_fits, third = newton_module.laml_derivatives, [], []
+
+    def note_the_round(search, round_):
+        third.append(len(search.history) == 2)
+        return real_backtrack(search, round_)
+
+    def reverse_the_third(lambdas, log_steps, *args):
+        if third[-1]:
+            log_steps = {name: -value for name, value in log_steps.items()}
+        return real_scaled(lambdas, log_steps, *args)
+
+    def note_gradients(*args, **kwargs):
+        if not kwargs["want_hessian"]:
+            gradient_fits.append(kwargs["fit"])
+        return real_derivatives(*args, **kwargs)
+
+    monkeypatch.setattr(loop._SmoothingSearch, "_backtrack", note_the_round)
+    monkeypatch.setattr(loop, "_scaled_proposal", reverse_the_third)
+    monkeypatch.setattr(newton_module, "laml_derivatives", note_gradients)
+    calls = _spy_on_the_endgame(monkeypatch)
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response)
+
+    smoothing = model._require_fitted().smoothing
+    rejected = smoothing.history[2]
+    assert (rejected.stage, rejected.accepted, rejected.backtracks) == ("efs", False, 0)
+    (call,) = calls
+    entry = call["entry"]
+    assert entry is not None and entry.fit is call["state"].fit
+    assert sum(fit is entry.fit for fit in gradient_fits) == 1
+    assert (smoothing.converged, smoothing.convergence_reason) == (True, "stationary")
 
 
 @pytest.mark.pins_behaviour
@@ -514,6 +557,7 @@ def test_aitken_s_estimate_of_the_fall_left_hands_a_linear_tail_to_the_finish(mo
     assert started == ["running"]
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkeypatch):
     """The early finish runs at the objective's resolution; stalled, the rounds go on and the
     plateau's finish runs at its own bar."""
@@ -764,6 +808,7 @@ def _flat_direction(real_derivatives, slope, curvature):
     return forced
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolution(
     monkeypatch,
 ):

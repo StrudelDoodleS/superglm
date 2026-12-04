@@ -1,5 +1,6 @@
 """Refresh an old negative-curvature verdict once BFGS approaches a stop."""
 
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -297,3 +298,71 @@ def test_a_refused_mixed_step_retries_the_full_quasi_newton_step(monkeypatch):
     np.testing.assert_allclose(np.log(list(outcome.state.lambdas.values())), [-0.005, -0.005])
     assert len(hessian_passes) == 1
     assert outcome.kind == "max_iterations" and outcome.bfgs_iterations == 1
+
+
+# ``lss_gamma``'s VehPower tail (#758) as a cubic: f'(0) = 0.154, f'(-1.25) = -0.3 and
+# f(-1.25) just below f(0), with the curvature 0.0127 at 0 that asks Newton for -12.2.
+_TAIL = (0.154, 0.006335, -0.09347)
+
+
+def _tail(x):
+    a, b, c = _TAIL
+    return a * x + b * x**2 + c * x**3, a + 2 * b * x + 3 * c * x**2, 2 * b + 6 * c * x
+
+
+def test_an_overshooting_newton_step_is_resolved_by_one_interpolation_fit(monkeypatch):
+    """The step back into a bracketed minimum resolves an overshoot in at most two fits.
+
+    On ``f(x) + y^2 / 2`` from ``(0, 0)`` the Newton step ``-12.2`` is capped at ``-5`` and
+    halving accepts ``x = -1.25``, past the minimum, where the slope along the step has
+    turned to twice its size at the start. The minimum along the step is bracketed and the
+    objective is cubic along it, so the cubic through both ends (Nocedal and Wright 2006,
+    eq. 3.59) is the objective itself and the interpolation step lands on its minimum.
+    (``y``, whose gradient is zero, takes its Fellner-Schall step beside ``x``.) Mutation
+    check: without that step the quasi-Newton secant steps take seven fits, through the
+    points ``lss_gamma``'s took (-0.42, -0.63, -0.74, -0.72, ...).
+    """
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: _tail(r[0])[0] + 0.5 * r[1] ** 2,
+        lambda r: np.array([_tail(r[0])[1], r[1]]),
+        lambda r: np.diag([_tail(r[0])[2], 1.0]),
+        certificate=0.0,
+        budget=8,
+    )
+    overshoot, *after = steps
+    x, y = overshoot.lambdas_after
+    eps = np.finfo(float).eps
+    assert overshoot.accepted
+    assert abs(math.log(overshoot.lambdas_after[x]) + 1.25) <= 4 * eps
+    assert after[0].step_source == "interpolation" and after[0].accepted
+    assert sum(len(step.coefficient_fit_indices) for step in after) <= 2
+    # The minimum of phi(t) = f(t x1) + (t y1)^2 / 2 on the step from (0, 0) to (x1, y1):
+    # phi'(t) = 3 c x1^3 t^2 + (2 b x1^2 + y1^2) t + a x1.
+    a, b, c = _TAIL
+    x1, y1 = (math.log(overshoot.lambdas_after[name]) for name in (x, y))
+    quadratic, linear, constant = 3 * c * x1**3, 2 * b * x1**2 + y1**2, a * x1
+    fraction = (-linear + math.sqrt(linear**2 - 4 * quadratic * constant)) / (2 * quadratic)
+    landed = math.log(after[0].lambdas_after[x])
+    # One cubic solve from slopes of size 0.4 over a step of size 1.25: a few roundings of u.
+    assert abs(landed - fraction * x1) <= 64 * eps
+    assert outcome.kind == "stationary"
+
+
+@pytest.mark.parametrize(
+    ("scale", "slope_after", "overshot"),
+    [(1.0, -0.3, True), (1.0e-12, -0.3, False), (1.0, -0.1, False)],
+    ids=["overshot", "within-resolution", "within-wolfe-bar"],
+)
+def test_the_interpolation_step_needs_a_resolvable_overshoot(scale, slope_after, overshot):
+    """The zoom takes a step only past a bracketed minimum whose gain clears the objective's
+    resolution: a fall the size of rounding locates nothing (the step back could undo a
+    step taken within rounding), and a slope within the strong Wolfe bar (0.9 of the start's)
+    is no overshoot."""
+    step = np.array([-1.25, 0.0])
+    start = (np.array([0.154, 0.0]) * scale, np.zeros(2))
+    end = (np.array([slope_after, 0.0]) * scale, np.zeros(2))
+    fraction = newton.overshoot_minimiser(step, -4.3e-5 * scale, start, end, 1.0e-9)
+    assert (fraction is not None) is overshot
+    if overshot:
+        assert 0.0 < fraction < 1.0
