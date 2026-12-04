@@ -224,8 +224,8 @@ def _known_truth_splits(seed: int):
 
 def test_count_bodies_read_whole_numbers():
     """A negative binomial's bodies read the whole numbers from 0, each a step to the next, so
-    the chart draws bars; the By threshold body names the most events a row has, which the bars
-    reach. Mutation check: a count of the rows' outcomes other than their largest."""
+    the chart draws bars; both bodies name the most events a row has, which the bars reach.
+    Mutation check: a count of the rows' outcomes other than their largest."""
     full, flat, held, _ = _two_nb_models()
     calibration = calibration_body(full, None, held)
     gap = compare_threshold_body(full, flat, held, None)
@@ -233,8 +233,19 @@ def test_count_bodies_read_whole_numbers():
         z = body["scores"]["z"]
         assert body["available"] and body["scores"]["lattice"] is True and body["kind"] == "count"
         assert z == list(range(len(z))) and body["cells"] == len(z)
-    assert gap["largest_count"] == int(np.max(held.y)) < len(gap["scores"]["z"])
-    assert "largest_count" not in calibration
+    for body in (calibration, gap):
+        assert body["largest_count"] == int(np.max(held.y)) < len(body["scores"]["z"])
+
+
+def test_count_calibration_names_a_largest_count_its_unc_cannot_place():
+    """Every Validation row at 30 events makes UNC 0 at every count, so UNC cannot place the
+    largest observed count; Calibration by threshold names it, as By threshold does, and the
+    bars reach it. Mutation check: leaving ``largest_count`` out of the body."""
+    full, _, held, _ = _two_nb_models()
+    body = calibration_body(full, None, dataclasses.replace(held, y=np.full(held.n_obs, 30.0)))
+    assert set(body["scores"]["unc"]) == {0.0}
+    assert body["largest_count"] == 30
+    assert body["scores"]["z"][-1] >= 30
 
 
 def test_threshold_split_equals_compare_by(calm, halved):

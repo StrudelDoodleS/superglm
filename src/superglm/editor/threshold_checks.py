@@ -283,7 +283,9 @@ def calibration_body(
 ) -> dict[str, Any]:
     """``check_threshold_calibration``: ``model``'s Brier score of "value at most z" on
     ``dataset`` at ``THRESHOLD_POINTS`` thresholds, split into MCB, DSC and UNC, with MCB(z)
-    against its luck line. ``outside``, the flag, counts the thresholds above that line.
+    against its luck line. ``outside``, the flag, counts the thresholds above that line. For
+    counts, ``largest_count`` is the most events a row of the split has, which the bars reach at
+    least.
 
     ``model`` is a SuperLSS or the editor's view of one; ``scored``, its fitted model as a caller
     captured it (``model``'s own when omitted), is the model read; ``fit`` is the fit whose
@@ -307,6 +309,7 @@ def _calibration(
     body = {
         **fields,
         "scores": _scores_json(scores),
+        "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
         "kind": response_kind(scored.family),
         "unit_label": "per row",
         "notes": _notes(report, scores),
