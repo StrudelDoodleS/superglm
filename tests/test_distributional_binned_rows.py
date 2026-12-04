@@ -655,3 +655,40 @@ def test_mutation_base_level_reading_the_first_column_fails(problem, monkeypatch
     monkeypatch.setattr(br, "_codes", base_reads_level_zero)
     reader = br.binned_rows(layout)
     assert not _within(reader.rows(0, 0, N), matrices[0], matrices[0].shape[1])
+
+
+@pytest.mark.pins_behaviour
+def test_gathers_add_each_pair_in_order_on_their_block_alone():
+    """Pins the leverage gathers' sums: a block's rows add each pair's entry, then each dot,
+    in the order given, onto what the rows held; rows outside the block keep their bits."""
+    from superglm._group_matrix._lookup_tables import _gather_channels, _gather_dots
+
+    rng = np.random.default_rng(7)
+    n, sizes = 300, (1, 4, 7)
+    codes = np.stack([rng.integers(0, size, n) for size in sizes]).astype(np.int32)
+    tables, pairs, offset = [], [], 0
+    for channel, t, u in ((0, 0, 1), (1, 1, 2), (0, 2, 2), (2, 1, 1), (0, 1, 2)):
+        tables.append(rng.standard_normal(sizes[t] * sizes[u]))
+        pairs.append((channel, t, u, offset, sizes[u]))
+        offset += tables[-1].size
+    table, pairs = np.concatenate(tables), np.array(pairs, dtype=np.int64)
+    Q, A = rng.standard_normal(sizes[2] * 6), rng.standard_normal(sizes[1] * 6)
+    dots = np.array([(1, 2, 1, 0, 0, 3), (0, 2, 1, 3 * sizes[2], 3 * sizes[1], 3)], dtype=np.int64)
+    held = rng.standard_normal((n, 3))
+    start, stop = 37, 211
+    expected = held.copy()
+    block = slice(start, stop)
+    for channel, t, u, base, m_u in pairs:
+        expected[block, channel] += table[base + codes[t, block] * m_u + codes[u, block]]
+    for channel, x, y, q_offset, a_offset, width in dots:
+        total = np.zeros(stop - start)
+        for c in range(width):
+            total += (
+                Q[q_offset + codes[x, block] * width + c]
+                * A[a_offset + codes[y, block] * width + c]
+            )
+        expected[block, channel] += total
+    got = held.copy()
+    _gather_channels(start, stop, codes, pairs, table, got)
+    _gather_dots(start, stop, codes, dots, Q, A, got)
+    np.testing.assert_array_equal(got, expected)

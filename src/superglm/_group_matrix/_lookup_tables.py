@@ -1140,21 +1140,43 @@ def _gather_leverages(
             out[r] = 0.0
 
 
+# Called only from the gathers below, which release the GIL for them.
+@njit(cache=True)
+def _channel_rows(out, start, stop):  # pragma: no cover - compiled
+    """``out[start:stop]`` channel-major, ``(channels, rows)``: one contiguous run a channel."""
+    held = np.empty((out.shape[1], stop - start))
+    for channel in range(out.shape[1]):
+        for i in range(stop - start):
+            held[channel, i] = out[start + i, channel]
+    return held
+
+
+@njit(cache=True)
+def _store_channel_rows(held, out, start):  # pragma: no cover - compiled
+    for channel in range(held.shape[0]):
+        for i in range(held.shape[1]):
+            out[start + i, channel] = held[channel, i]
+
+
 @njit(cache=True, nogil=True)
 def _gather_channels(start, stop, codes, pairs, tables, out):  # pragma: no cover - compiled
     """``out[r, channel] += tables[offset + k_t(r) m_u + k_u(r)]`` on ``[start, stop)``.
 
     ``pairs`` holds ``(channel, t, u, offset, m_u)``: one table at a time, each
-    row in the fixed pair order, whatever the block.
+    row in the fixed pair order, whatever the block. The block's channels are
+    summed channel-major, each a contiguous run, and copied back: copies are exact,
+    so every entry adds the same values in the same order.
     """
+    held = _channel_rows(out, start, stop)
     for q in range(pairs.shape[0]):
-        channel = pairs[q, 0]
-        ca = codes[pairs[q, 1]]
-        cb = codes[pairs[q, 2]]
+        column = held[pairs[q, 0]]
+        ca = codes[pairs[q, 1], start:stop]
+        cb = codes[pairs[q, 2], start:stop]
         base = pairs[q, 3]
         mb = pairs[q, 4]
-        for r in range(start, stop):
-            out[r, channel] += tables[base + ca[r] * mb + cb[r]]
+        for i in range(stop - start):
+            column[i] += tables[base + ca[i] * mb + cb[i]]
+    _store_channel_rows(held, out, start)
 
 
 def gather_channels(codes: NDArray, pairs: NDArray, tables: NDArray, n_channels: int) -> NDArray:
@@ -1179,22 +1201,25 @@ def _gather_dots(start, stop, codes, dots, Q, A, out):  # pragma: no cover - com
 
     ``dots`` holds ``(channel, x, y, q_offset, a_offset, width)``: an accumulated
     pair's rows ``Q = T_x V_xy`` and ``A = T_y``, both ``width`` wide, each row in
-    the fixed pair order, whatever the block.
+    the fixed pair order, whatever the block; summed channel-major as
+    :func:`_gather_channels` sums.
     """
+    held = _channel_rows(out, start, stop)
     for q in range(dots.shape[0]):
-        channel = dots[q, 0]
-        cx = codes[dots[q, 1]]
-        cy = codes[dots[q, 2]]
+        column = held[dots[q, 0]]
+        cx = codes[dots[q, 1], start:stop]
+        cy = codes[dots[q, 2], start:stop]
         q0 = dots[q, 3]
         a0 = dots[q, 4]
         width = dots[q, 5]
-        for r in range(start, stop):
-            left = q0 + cx[r] * width
-            right = a0 + cy[r] * width
+        for i in range(stop - start):
+            left = q0 + cx[i] * width
+            right = a0 + cy[i] * width
             total = 0.0
             for c in range(width):
                 total += Q[left + c] * A[right + c]
-            out[r, channel] += total
+            column[i] += total
+    _store_channel_rows(held, out, start)
 
 
 def gather_dots(codes: NDArray, dots: NDArray, Q: NDArray, A: NDArray, out: NDArray) -> None:
