@@ -801,7 +801,7 @@ The top bar has two tabs: **Editor** and **Assess** (plus **Explain** for a Supe
   - **Distribution**: **Q-Q plot** and **PIT histogram** (on by default).
   - **Calibration**: **Actual over expected**, **Mean reliability** (on by default for every family
     with a predicted Mean), **Quantile calibration** (on by default), and **Exceedance reliability**
-    (added from **+**).
+    and **Calibration by threshold** (added from **+**).
   - **Residuals**: **Residuals by input** (on by default), plus **Residual map** and **Worm plot**
     (added from **+**).
   - **Compare**: **Edit against fit** (added from **+**, at most once).
@@ -809,8 +809,8 @@ The top bar has two tabs: **Editor** and **Assess** (plus **Explain** for a Supe
   groups are not yet shown.
 
 Below the overview's cards, the **+** (**Add a graph**) card opens the graph choice panel to add
-optional graphs (**Exceedance reliability**, **Edit against fit**, **Residual map**, **Worm plot**)
-or bring back any default graph you removed. Removing a graph removes its card and list entry;
+optional graphs (**Exceedance reliability**, **Calibration by threshold**, **Edit against fit**,
+**Residual map**, **Worm plot**) or bring back any default graph you removed. Removing a graph removes its card and list entry;
 **Restore the default graphs** puts hidden defaults back. The choice is kept in this browser.
 
 Overview cards show these states:
@@ -819,11 +819,16 @@ Overview cards show these states:
 - When a first request fails: "Report unavailable." or "Check unavailable.".
 - When a card keeps a number from an earlier result: "Earlier result", with "Update failed. …" when
   an update failed.
+- For **Calibration by threshold**, which is computed only when you open it: "Not read yet · open it
+  to compute" until you do.
 - Without `cv=`: "No cross-validation result supplied".
 - Before Final fit has run: "Not run", with Python's own note.
 
 Switching back to a report or check already loaded for the current model is instant. The page keeps
-each one and asks Python again only after a change.
+each one and asks Python again only after a change. The two threshold views (**Calibration by
+threshold** and **Edit against fit**'s **By threshold** mode) are the exception: each reads every row
+at many thresholds, so it is computed only when you open it and is not computed again after an edit
+until you press **Update**.
 
 The square-arrow icon (**Open in new window**) on the overview and on each report or check opens the
 current view in a second browser window for another monitor. That window shows **Assess** only and
@@ -834,7 +839,8 @@ only watches:
   threshold box and **Edit against fit**'s **Split the gap by** — are disabled there with the
   popover "Change it in the main window.";
 - controls that only change what is drawn (**Compare with the fit**, **Highlight outside the band**,
-  and **Edit against fit**'s **Mode** and **Quantile** level) work in both windows;
+  **Edit against fit**'s **Mode** and **Quantile** level, and **Calibration by threshold**'s
+  reading) work in both windows, and so does **Update**;
 - it follows every change made in the main window;
 - it is not offered inside a notebook cell, because a second window cannot reach the notebook.
 
@@ -938,6 +944,60 @@ on linear percentage axes with no zero strip, scored under the Brier score ($\te
   says whether the model's chances allow it. One threshold checks one event; **Quantile calibration** checks the whole distribution. Added graphs are drawn whole (no
   zoom). See also [Read an exceedance reliability diagram](../how-to/read-exceedance-reliability.md).
 
+### Calibration by threshold
+
+**Calibration by threshold** sits under **Calibration** and is added from **+** (at most once). It
+reads the model's whole predicted distribution, not just its Mean. Each threshold asks one question
+of every row: is the value at most this threshold? At each threshold the view measures how far the
+model's chance of that event is from what the rows show, its miscalibration (`MCB`), and draws it
+against a dashed **luck line**: the most miscalibration a model whose distribution is right reaches
+by chance, for the whole curve at once, about 19 times in 20.
+
+- **Computed when you open it:** the view reads every row at 200 thresholds (or at each count, for
+  counts), with 39 redraws behind the luck line, which takes several seconds on a large split. So
+  Assess does not compute it when it opens. Its card reads "Not read yet · open it to compute" until
+  you open the view; a moving bar and "Reading every row at 200 thresholds, …" show while it
+  computes, with how long the last read took. After an edit the view keeps its earlier result,
+  marked "From before your last edit", and computes nothing until you press **Update**. It reads the
+  model as edited.
+- **Card and flag:** the card says where `MCB` is above the luck line and what share of the rows
+  has values in that range, for example "Above the luck line in 2 stretches from 3.8 to 23,516, a
+  range holding 99% of rows", or "Not above the luck line at any threshold". The range runs from
+  the lowest to the highest threshold above the line, gaps between stretches included. The note
+  under it gives `MCB` on the thresholds against its luck total, with $p$. Any threshold above the
+  luck line puts the orange dot on the card; the luck total is a note, never a flag.
+- **Two readings,** chosen in the view's header:
+  - **Against the luck line** (the view opens here) draws `MCB` divided by the luck line on a log
+    axis, so the luck line is flat at 1. Every threshold is judged on its own chance, and a miss
+    among small values shows as clearly as one among large. A curve at 8 is eight times what luck
+    reaches there.
+  - **Where the score is lost** draws threshold × `MCB` beside the luck line. The area under it is
+    the score's `MCB`, so the curve is high where the total comes from. Small values carry little
+    of the score, so a miss among them looks small here even when it is far above luck.
+- **Reading it:** above the luck line is evidence of a miss at those values; below is no evidence
+  either way. With many rows the line is low, so judge how far, not only whether. The **Reading
+  guide** shows six shapes (below the line everywhere, above at high values, above at low values,
+  above across the range, a narrow spike at one value, and one count's bar above its tick) with what
+  to try for each. `MCB`
+  has no direction: **Exceedance reliability** at that value shows which way the chances are off.
+- **Axes:** amounts are drawn on a log axis of the value; where some values are 0, the axis is a
+  log of $s$ + value from 0, with $s$ the first positive threshold. Counts are bars at 0, 1, 2, …
+  events, or a line on a log axis of 1 + count when they are read at 200 thresholds (under weights
+  other than 1, or past 2,048 counts). Hover reads out each threshold with its multiple of the luck
+  line. **Highlight above the luck line** colours the thresholds above it.
+- **The numbers:** under the chart, `MCB`, `DSC` (discrimination) and `UNC` (uncertainty) with
+  $\text{CRPS on the thresholds} = \text{MCB} - \text{DSC} + \text{UNC}$, the CRPS from the row
+  scores beside it, and the `MCB` the luck line reads against its luck with $p$. A rescale or a
+  better spread lowers `MCB`; only better inputs raise `DSC`. Calibrated is not the same as good:
+  read **Edit against fit**'s **By threshold** mode beside it. The far tail flattens here, because
+  few rows pass the highest thresholds; **Exceedance reliability** at a high threshold reads the
+  tail.
+
+On public freMTPL2 severity data (26,444 claims), the threshold at 300 is about 8 times its luck
+line, and the largest miss, about 85 times the luck line, sits at the point masses from 1,128 to
+1,204, where many claims share one amount. Under **Where the score is lost** the miss at 300 draws
+at only 1.4 on a scale of 100. See also [Read CRPS by threshold](../how-to/read-crps-by-threshold.md#in-the-editor).
+
 ### Edit against fit
 
 **Edit against fit** sits in the **Compare** group and is added from **+** (at most once; once
@@ -964,12 +1024,23 @@ on every row predicted above it.
   are the rows the model was fitted on; Validation is the fairer test." Added graphs are drawn whole (no
   zoom).
 - **Mode and score line:** the view opens on **Mean**; **Mode** switches to **Quantile** (50%, 75%,
-  90% or 95%) without sending a request, because every mode rides in the one response. For count
+  90% or 95%) without sending a request, because both modes ride in the one response. For count
   families, **Quantile** mode is left out with a one-line note because count quantiles take only
   one or two values. Under the chart in **Mean** mode, the score line gives fit minus edit `±` SE
   and $t$ under each score for the Mean (squared error, Poisson deviance, Gamma deviance and
   Tweedie deviances, with heavy-tailed or undefined scores greyed and explained on hover or focus);
   in **Quantile** mode it gives the paired quantile score difference at the chosen level.
+- **By threshold mode:** the third **Mode** reads each model's whole predicted distribution, for a
+  SuperLSS model. The top panel draws each model's Brier score of "value at most this threshold" at
+  200 thresholds (bars at each count for counts); added up over every threshold, it is that model's
+  CRPS. The bottom panel draws fit minus edit with the same two bands, so above zero these rows
+  prefer the edit's chances of values there. The line under the chart gives the CRPS per row from
+  the row scores, which side these rows prefer and by how much, `±` its standard error, and $t$; the
+  curves' areas only approximate those row scores. **Split the gap by** gives the CRPS gap in each
+  group. Like **Calibration by threshold**, this mode is computed when you first choose it, not when
+  the view opens, and after an edit it keeps its earlier result until you press **Update**. Where
+  the model has no distribution function to read (for example, under weights its family cannot
+  take), **By threshold** is left out and one line says why.
 - **Split the gap by:** chooses any column of the split's rows (even a column the model does not
   use) to retarget the graph in place (its list entry reads, for example, **Edit against fit · by
   year**) and display a table under the score line with each group's fit minus edit `±` SE, a 95%
@@ -1030,8 +1101,8 @@ scrolls the page. (When a tall **Actual over expected** plot scrolls inside its 
 wheel scrolls the frame.) Ctrl or Cmd with the wheel, or a pinch, zooms at any time. Shift and drag
 zooms to a box, drag pans once zoomed, and a double-click, Home or `0` resets to the whole plot
 (`+` and `-` zoom about the middle while the plot has focus). **Residuals by input** and added
-graphs (**Exceedance reliability**, **Edit against fit**, **Residual map** and **Worm plot**) are
-drawn whole.
+graphs (**Exceedance reliability**, **Calibration by threshold**, **Edit against fit**, **Residual
+map** and **Worm plot**) are drawn whole.
 
 ## Cross-validation
 

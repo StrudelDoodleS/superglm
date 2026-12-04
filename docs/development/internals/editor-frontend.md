@@ -123,7 +123,8 @@ builds `ASSESS_GROUPS` in `state/assess.js` from **Reports** followed by the fou
 
 - **Distribution** (`distribution`): `check_qq`, `check_pit` (default);
 - **Calibration** (`calibration`): `check_ae`, `check_mean`, `check_calibration` (default), plus
-  `check_exceedance` (added);
+  `check_exceedance` and `check_threshold_calibration` (**Calibration by threshold**, added, single
+  per choice);
 - **Residuals** (`residuals`): `check_residuals` (default), plus `check_residual_map` and
   `check_worm` (added);
 - **Compare** (`compare`): `check_compare` (**Edit against fit**, added, single per choice).
@@ -133,7 +134,9 @@ Because **Compare** has no default entry, `assessGroups` and the overview omit i
 `src/superglm/editor/checks.py` orders the six default checks cheapest first (`check_pit`,
 `check_ae`, `check_mean`, `check_residuals`, `check_calibration`, `check_qq`). Python keeps
 `SIMULATED_REPORTS` for the default checks that share `null_replicates`, while `check_mean`,
-`check_exceedance` and `check_compare` are answered by `src/superglm/editor/mean_checks.py`.
+`check_exceedance` and `check_compare` are answered by `src/superglm/editor/mean_checks.py`, and the
+two threshold views (`THRESHOLD_REPORTS`: `check_threshold_calibration` and the facet
+`check_compare_threshold`) by `src/superglm/editor/threshold_checks.py`.
 
 Every added check (`AddedCheck`) declares what arguments it reads in `GRAPH_ARGUMENTS` (mirrored in
 `app/api/contracts.js` and `src/superglm/editor/checks.py`):
@@ -144,6 +147,7 @@ Every added check (`AddedCheck`) declares what arguments it reads in `GRAPH_ARGU
 | `check_worm` | `"columns"` | 1 / 1 | — | one model input (`check_inputs`) |
 | `check_exceedance` | `"threshold"` | 1 / 1 | — | one finite threshold in canonical text |
 | `check_compare` | `"split"` | 0 / 1 | `true` | optional column of the split's rows (`split_columns`) |
+| `check_threshold_calibration` | `"none"` | 0 / 0 | `true` | nothing; its key is `check_threshold_calibration:` |
 
 - `canonicalThreshold` strips spaces and thousands commas and returns the shortest round-trip
   number string (`"0"` for `-0`, `null` when non-finite). Python keys threshold jobs and cached
@@ -152,7 +156,7 @@ Every added check (`AddedCheck`) declares what arguments it reads in `GRAPH_ARGU
   `parseGraphKey(key)` serialize added graphs as `<kind>:<encoded-args-joined-by-|>` (for example,
   `check_exceedance:25000`, `check_compare:` with no split, `check_compare:year`), URI-encoding
   each argument so names containing `:` or `|` round-trip. An empty tail means zero arguments.
-- A `single: true` kind (`check_compare`) is limited to one entry per choice: `chooseGraph` refuses
+- A `single: true` kind (`check_compare`, `check_threshold_calibration`) is limited to one entry per choice: `chooseGraph` refuses
   a second add, `normaliseGraphChoice` keeps only the first from storage, and the picker marks it
   **Added** once held.
 - `shownGraphs(choice, offered, inputs, columns)` hides an added **Edit against fit** whose split
@@ -165,25 +169,101 @@ Every added check (`AddedCheck`) declares what arguments it reads in `GRAPH_ARGU
   so the second Assess window draws them disabled.
 
 `app/state/compare_view.js` owns **Edit against fit**'s per-window diagram mode in
-`view.compareView` (`{ state: "mean" | "quantile", level: 0.5 | 0.75 | 0.9 | 0.95 }`, starting at
-`{ state: "mean", level: 0.5 }` via `initialCompareView()` in `store.js`). Its lifecycle table
-`COMPARE_VIEW` is declared with `defineMachine`:
+`view.compareView` (`{ state: "mean" | "quantile" | "threshold", level: 0.5 | 0.75 | 0.9 | 0.95 }`,
+starting at `{ state: "mean", level: 0.5 }` via `initialCompareView()` in `store.js`). Its lifecycle
+table `COMPARE_VIEW` is declared with `defineMachine`:
 
-| From | `quantile` | `mean` | `level` | `fallback` |
-|---|---|---|---|---|
-| `mean` | `quantile` | — | — | — |
-| `quantile` | — | `mean` | `quantile` | `mean` |
+| From | `quantile` | `mean` | `level` | `threshold` | `fallback` |
+|---|---|---|---|---|---|
+| `mean` | `quantile` | — | — | `threshold` | — |
+| `quantile` | — | `mean` | `quantile` | `threshold` | `mean` |
+| `threshold` | `quantile` | `mean` | — | — | `mean` |
 
 - `moveCompareView(view, event)` and `withCompareView(state, event)` are the sole writer of
   `view.compareView` (verified by `tests/editor_frontend/compare_view.test.js`). Any unlisted event
   or level outside `COMPARE_LEVELS` (`0.5`, `0.75`, `0.9`, `0.95`) leaves the state unchanged;
   returning to `mean` preserves the last selected `level`.
-- `fallback` is sent only by `syncCompareView(state, body)` when the drawn `CompareStats` body has
-  no quantile mode (`body.quantile` is `null`, as for count families or when a model switches under
-  an open view).
-- Because the mean Murphy diagram and all four quantile diagrams arrive in one `check_compare`
-  body (with `models.original` set to `null`), `COMPARE_VIEW` is window-local, never stored, never
-  posted to Python, and works in the second Assess window without sending a `/report` request.
+- `fallback` is sent only by `syncCompareView(state, body)` when the drawn `CompareStats` body
+  lacks the mode in view: no quantile mode (`body.quantile` is `null`, as for count families or
+  when a model switches under an open view), or no By threshold mode (`body.threshold_mode.available`
+  is `false`, whose `reason` the header shows in the button's place).
+- The mean Murphy diagram and all four quantile diagrams arrive in one `check_compare` body (with
+  `models.original` set to `null`), so `COMPARE_VIEW` is window-local, never stored and never posted
+  to Python, and **Mean** and **Quantile** work in the second Assess window without a `/report`
+  request. **By threshold** draws a facet with its own body (below), asked when the mode is first
+  chosen.
+
+#### Facets
+
+A facet is a body of an added graph that one mode of that graph's large view draws. It is declared
+in `GRAPH_FACETS` (mirrored in `app/api/contracts.js` and `src/superglm/editor/checks.py`):
+
+```text
+check_compare_threshold   of: check_compare   mode: threshold
+```
+
+- `facetKey(kind, parent)` builds a facet's key from its parent's: the parent's key with the facet's
+  kind in place of the parent's, so it carries the parent's arguments as written
+  (`check_compare:year` gives `check_compare_threshold:year`). `parseFacetKey` reads it back.
+- A facet is held exactly while its parent is: `holdsGraph` and `choiceHolds` read the parent, so
+  removing **Edit against fit** drops its facet's evidence too. A retarget (**Split the gap by**)
+  leaves the old key's facet evidence behind with the parent's, and the facet follows the parent's
+  new key, which the open view then asks (below).
+- A facet is never a view, never in `GRAPH_CATALOGUE` and never offered by **+**. Its evidence sits
+  in `request.graphEvidence` beside the added graphs' (`isGraphEvidenceKey`).
+- `drawnKey(state, view)` in `selectors.js` names what a large view draws: the facet's key when
+  **Edit against fit** is in `threshold` mode, else the view's own. `selectVisibleEvidencePanels`
+  then shows both the view's evidence and the facet's, so the header reads its modes from the
+  parent's body while the plot draws the facet's.
+- Python answers a facet through `/report` like an added graph, reading its parent's arguments
+  (`graph_inputs`).
+
+#### Reports asked on open
+
+The two threshold views read every row at 200 thresholds, for seconds on a large split. They are
+asked only when the analyst opens them, never on a load, an edit or the overview. That is a rule,
+not a separate lifecycle:
+
+- `ON_OPEN_REPORTS` in `contracts.js` (twin of Python's `THRESHOLD_REPORTS`) lists them, and
+  `isOnOpenKey(key)` is the one predicate. The generic ask paths, `askVisibleReports` and
+  `reportsLeftStale`, skip such a key, so no store subscription asks it.
+- `askOnOpen(key)` in `actions.js` is the only function that queues one. The view calls it through
+  `askShownOnOpen` when the analyst opens the view, chooses a mode that draws one, presses **Update**
+  or **Retry**, or retargets the graph. A body already `queued` or `updating` is joined; any other is
+  queued for the model in force.
+- The body's freshness is the ordinary `EVIDENCE` lifecycle in `store.js`, which gained one state
+  for it. `queue` moves `idle`, `stale` or `error` to `queued`; the report queue sends the request
+  (`ask`, to `updating`) only while it is still `queued` (`turnDue`). An edit while it waits moves it
+  by `lapse` to `stale`, so no later model is read without **Update**. It is never queued while
+  `current`, since the page holds it for this model.
+
+| From | `queue` | `ask` | `answer` | `lapse` |
+|---|---|---|---|---|
+| `idle` | `queued` | `updating` | — | — |
+| `queued` | — | `updating` | — | `stale` |
+| `updating` | — | `updating` | `current` | `stale` |
+| `current` | — | `updating` | — | `stale` |
+| `stale` | `queued` | `updating` | `current` | `stale` |
+| `error` | `queued` | `updating` | — | `stale` |
+
+  (The other moves, `fail`, `fail_kept`, `defer` and `install`, are as for every panel; the table
+  is in `EVIDENCE`, walked by `tests/editor_frontend/store.test.js` and `on_open.test.js`.)
+- What each state shows: the card reads "Not read yet · open it to compute" before the first body
+  (`NOT_READ_FACE`); the large view shows a moving bar and "Reading every row …" while `queued` or
+  `updating`, with the last read's duration; after an edit it keeps the earlier body, marked
+  **Earlier result** on the card and "From before your last edit." in the view, with **Update**
+  (`onOpenStatus` in `views/assess_check.js`). **Update** changes no choice, so it works in the
+  second Assess window.
+
+#### The reading switch
+
+**Calibration by threshold** reads its body two ways, chosen in its header: `"luck"` (**Against the
+luck line**: MCB ÷ luck line on a log axis, the line flat at 1) and `"score"` (**Where the score is
+lost**: MCB × threshold, whose area is the score's MCB). The choice is `view.thresholdReading`,
+starting at `"luck"` (`DEFAULT_READING` in `chart/threshold_plots.js`) and written by
+`actions.patchView` from the header's buttons (`meanControls` in `views/mean_view.js`). Both
+readings draw from one body, so a switch sends no request. Like `view.compareView` it is
+window-local: never stored, never posted to Python, and live in the second Assess window.
 
 ## JSON Requests and Semantic Revisions
 
@@ -484,7 +564,15 @@ widget session; current-model scalars are cleared whenever the current revision 
 values contain floats only—never DataFrames, dense design matrices, prediction arrays, or category
 strings.
 
-`evidence.py` runs at most one cache miss and retains at most one latest pending request. Identical
+`evidence.py` runs at most one cache miss and retains at most one latest pending request. A widget
+runs three such lanes (`EvidenceCoordinator`), each with one job running and one waiting: the
+Editor's (edit materialisation and scores), the checks' and the threshold views'. The threshold
+lane (`_threshold_evidence`) answers only `THRESHOLD_REPORTS`, so a threshold view's seconds of work
+never hold up a check, and a check's simulation never holds up a threshold view. That lane keeps the
+last 8 threshold bodies of the opened model's fit (`_threshold_bodies`, about 60 KB each), keyed by
+the model in force, the report and its arguments, the split and the fit, so a second window's ask,
+or an undo back to a model already read, computes nothing again. A refit or new rows read again,
+and a new fit's first body drops the others. Identical
 keys share a future; an intermediate pending revision is marked superseded. Materialization and
 scoring run outside the widget mutation lock against a captured request. Evaluation frames,
 weights, offsets, and the fitted design matrix are shared by identity rather than copied. Temporary
