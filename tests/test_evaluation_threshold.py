@@ -1741,6 +1741,12 @@ class _CountedCdf:
     def betaincc(self, *args):
         return self._counted(special.betaincc, *args)
 
+    def pdtr(self, *args):
+        return self._counted(special.pdtr, *args)
+
+    def pdtrc(self, *args):
+        return self._counted(special.pdtrc, *args)
+
 
 def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeypatch):
     """Three hundred binomial shares of 90,000 to 110,000 trials each (prior weights), at
@@ -1868,6 +1874,35 @@ def test_a_threshold_at_a_weighted_count_holds_that_counts_mass(family):
     chart = sg.crps_by_threshold(model, X, y, sample_weight=weight, thresholds=[0.5 * z, z])
     expected = np.mean((at_k - (y <= z)) ** 2)
     np.testing.assert_allclose(chart.brier_a[1], expected, rtol=64 * U, atol=0)
+
+
+def test_a_decomposed_chart_reads_the_same_across_grid_blocks(monkeypatch):
+    """A gamma SuperLSS law on 300 rows at 40 thresholds, its distribution function read over
+    the grid in blocks of 37 cells and its thresholds swept in blocks of 7, so blocks end mid
+    row and mid grid: every threshold's Brier score, the calibration split and the totals
+    equal one block's to a few ``u``."""
+    from superglm.evaluation import _law
+    from superglm.evaluation import _moments as moments_module
+
+    rng = np.random.default_rng(29)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 300)})
+    y = rng.gamma(2.0, np.exp(0.5 + X["x"].to_numpy()) / 2.0)
+    family = sg.GammaLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(family, family.mean(sg.s("x", k=5)), family.scale()).fit_reml(X, y)
+
+    def chart():
+        found = sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=19, n_points=40)
+        parts = (found.brier_a, found.mcb_a, found.dsc_a, found.luck_a)
+        totals = [found.totals["a"][key] for key in ("crps", "area", "mcb", "dsc", "unc")]
+        return np.concatenate([*parts, totals])
+
+    whole = chart()
+    monkeypatch.setattr(_law, "_GRID_CELLS", 37)
+    monkeypatch.setattr(moments_module, "_BLOCK_CELLS", 7 * 300)
+    blocked = chart()
+    np.testing.assert_allclose(blocked, whole, rtol=16 * U, atol=16 * U * np.max(np.abs(whole)))
 
 
 # --------------------------------------------------------------------------- #
@@ -2231,18 +2266,33 @@ def _default_payloads() -> dict:
         }
 
 
+#: Curves that are differences of Brier scores, whose rounding is the Brier score's.
+_SPLIT_CURVES = ("mcb", "dsc", "luck")
+
+#: The luck line is an order statistic of the redraws' MCB rescaled by their whole-curve
+#: spread, which amplifies that rounding; the decision it drives, ``outside``, stays exact.
+_LUCK_ROUNDINGS = 1024
+
+
 def _assert_payload_pinned(new, old, path: str = "", size: float | None = None) -> None:
-    """``new`` equals ``old``: a curve within ``64 u`` of its largest magnitude, a total within
-    ``64 u`` of its model's largest total, ``sup_t`` within ``1e-6`` of itself (its Gaussian
-    draws' covariance factor varies with the BLAS), anything else exactly."""
+    """``new`` equals ``old``: a curve within ``64 u`` of its largest magnitude, or of the
+    largest Brier score for the split's curves (each a difference of Brier scores, which
+    carries their rounding; the luck line within ``_LUCK_ROUNDINGS u`` of it); a total within
+    ``64 u`` of its model's largest total; ``sup_t`` within ``1e-6`` of itself (its Gaussian
+    draws' covariance factor varies with the BLAS); anything else exactly."""
     if isinstance(old, dict):
         assert isinstance(new, dict) and new.keys() == old.keys(), path
         numbers = [abs(v) for v in old.values() if isinstance(v, float)]
         inner = max(numbers) if path.startswith(".totals.") and numbers else None
+        briers = [abs(v) for key in ("brier_a", "brier_b") for v in old.get(key) or ()]
         for key in old:
-            _assert_payload_pinned(new[key], old[key], f"{path}.{key}", inner)
+            split = key.startswith(_SPLIT_CURVES) and briers
+            _assert_payload_pinned(
+                new[key], old[key], f"{path}.{key}", max(briers) if split else inner
+            )
     elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
-        bound = 64 * U * max(abs(v) for v in old)
+        roundings = _LUCK_ROUNDINGS if path.rsplit(".", 1)[-1].startswith("luck") else 64
+        bound = roundings * U * (size or max(abs(v) for v in old))
         assert len(new) == len(old) and all(
             abs(a - b) <= bound for a, b in zip(new, old, strict=True)
         ), path
@@ -2266,3 +2316,483 @@ def test_crps_by_threshold_default_payload_keeps_its_fields():
     assert sources == ["model_law"] * 3
     for name, payload in payloads.items():
         _assert_payload_pinned(json.loads(json.dumps(payload)), pinned[name], "")
+
+
+# --------------------------------------------------------------------------- #
+# A grid of thresholds read at once
+# --------------------------------------------------------------------------- #
+
+
+def _exact_count_law(mp, law: int, parameters: tuple[float, ...]):
+    """A count law's mass, distribution function and mode at mpmath's working precision."""
+    from superglm.evaluation._threshold_kernels import NEGATIVE_BINOMIAL, POISSON
+
+    if law == POISSON:
+        rate = mp.mpf(parameters[0])
+        return (
+            lambda k: mp.exp(-rate) * rate**k / mp.factorial(k),
+            lambda k: mp.gammainc(k + 1, rate, mp.inf, regularized=True),
+            np.floor(parameters[0]),
+        )
+    if law == NEGATIVE_BINOMIAL:
+        mean, size = (mp.mpf(value) for value in parameters)
+        success = size / (size + mean)
+        return (
+            lambda k: (
+                mp.exp(mp.loggamma(k + size) - mp.loggamma(size) - mp.loggamma(k + 1))
+                * success**size
+                * (1 - success) ** k
+            ),
+            # Each tail from its own incomplete beta, which converges where it is the smaller.
+            lambda k: (
+                mp.betainc(size, k + 1, 0, success, regularized=True)
+                if k <= parameters[0]
+                else 1 - mp.betainc(k + 1, size, 0, 1 - success, regularized=True)
+            ),
+            np.floor((parameters[1] - 1.0) * parameters[0] / parameters[1])
+            if parameters[1] > 1.0
+            else 0.0,
+        )
+    trials, chance = int(parameters[0]), mp.mpf(parameters[1])
+    return (
+        lambda k: mp.binomial(trials, k) * chance**k * (1 - chance) ** (trials - k),
+        lambda k: (
+            mp.betainc(trials - k, k + 1, 0, 1 - chance, regularized=True)
+            if k <= trials * parameters[1]
+            else 1 - mp.betainc(k + 1, trials - k, 0, chance, regularized=True)
+        ),
+        np.floor((trials + 1) * parameters[1]),
+    )
+
+
+def test_the_count_walk_reads_each_tail_to_its_rounding_against_forty_digits():
+    """The walk alone (``lattice_cdf``), fed its mode's mass at 40 digits rounded once, on
+    Poisson, NB2 and binomial laws with means from 1e-6 to 900 and NB2 sizes from 0.01 to 1e6,
+    read at the counts -1 to 79, a spread to 520 and far past its window (1e6, ``2^53`` and
+    infinity): each ``F`` is within ``(5R + 3) u min(F, 1 - F) + u`` of the law's, ``R`` the
+    window's end (the masses' ``gamma_{4R}``, a tail sum's ``gamma_R``, the mode's rounding,
+    and the ``u`` of ``1 - S`` with the ``u / 4`` left past ``R``), and ``(R + 1) 2^-1074``
+    more where masses fall below the normal range, as a binomial of 500 trials at 0.9 has
+    below count 94. The laws whose tails take more than ``_WALK_COUNTS`` counts to fall to
+    ``u / 4`` (a Poisson of mean 900, NB2s of size 0.01 and of mean 500) are left to be read
+    one threshold at a time.
+    Mutation checks: a walk started at count 0 rather than at the mode misses, or overflows
+    and leaves the law unwalked; leaving ``2^-40`` past the window misses the upper tails; a
+    gather one count off and an NB2 ratio without its size each miss."""
+    mp = pytest.importorskip("mpmath")
+    from superglm.evaluation._threshold_kernels import (
+        BINOMIAL,
+        NEGATIVE_BINOMIAL,
+        POISSON,
+        lattice_cdf,
+        native,
+    )
+
+    laws = [
+        *((POISSON, (rate,)) for rate in (1e-6, 0.3, 4.0, 37.5, 300.0, 900.0)),
+        *(
+            (NEGATIVE_BINOMIAL, pair)
+            for pair in (
+                (0.5, 0.01), (3.0, 0.3), (3.0, 2.0), (19.0, 250.0), (40.0, 1e6), (500.0, 3.0)
+            )
+        ),
+        *((BINOMIAL, pair) for pair in ((30.0, 0.2), (60.0, 0.97), (100.0, 0.5), (500.0, 0.9))),
+    ]  # fmt: skip
+    spread = [94.0, 100.0, 119.0, 200.0, 299.0, 300.0, 301.0, 380.0, 449.0, 450.0, 451.0]
+    far = [480.0, 499.0, 500.0, 520.0, 1e6, 2.0**53, np.inf]
+    counts = np.concatenate((np.arange(-1.0, 80.0), spread, far))
+    misses, unwalked = [], []
+    with mp.workdps(40):
+        for law, parameters in laws:
+            mass, cdf, mode = _exact_count_law(mp, law, parameters)
+            if law == POISSON:
+                ratio = (parameters[0],) * 3
+            elif law == NEGATIVE_BINOMIAL:
+                ratio = (parameters[0] / (parameters[0] + parameters[1]), parameters[1], 0.0)
+            else:
+                ratio = (parameters[1], 1.0 - parameters[1], parameters[0])
+            out, ends = lattice_cdf(
+                native([counts]), native([mode]), native([float(mass(int(mode)))]), law,
+                *(native([value]) for value in ratio),
+            )  # fmt: skip
+            last = int(ends[0])
+            if last < 0:
+                unwalked.append((law, parameters))
+                continue
+            # Past the window, and past a binomial's trials, the law's F is 1 within far less
+            # than u for every law here.
+            top = parameters[0] if law == BINOMIAL else 1e5
+            exact = [mp.mpf(0) if k < 0 else mp.mpf(1) if k >= top else cdf(int(k)) for k in counts]
+            tails = np.array([float(min(f, 1 - f)) for f in exact])
+            error = np.array([float(abs(mp.mpf(v) - f)) for v, f in zip(out[0], exact)])
+            bound = (5 * last + 3) * U * tails + U + (last + 1) * 2.0**-1074
+            if np.any(error > bound):
+                misses.append((law, parameters, last, float(np.max(error / bound))))
+    assert not misses, misses
+    assert unwalked == [
+        (POISSON, (900.0,)),
+        (NEGATIVE_BINOMIAL, (0.5, 0.01)),
+        (NEGATIVE_BINOMIAL, (500.0, 3.0)),
+    ]
+
+
+@pytest.fixture(scope="module")
+def count_pairs():
+    """Count GLM pairs, each a model with an input and one without it: Poisson and NB2 on
+    counts, and Poisson on rates under exposure as prior weights."""
+    rng = np.random.default_rng(73)
+    n = 1500
+    X = pd.DataFrame({"g": rng.choice(["a", "b", "c"], n), "h": rng.uniform(0.0, 1.0, n)})
+    mean = np.where(X["g"] == "a", 0.3, np.where(X["g"] == "b", 1.2, 2.5)) * np.exp(X["h"])
+    exposure = rng.uniform(0.1, 1.0, n)
+    books = (
+        ("poisson", rng.poisson(mean).astype(float), None),
+        (sg.families.nb2(theta=1.5), rng.negative_binomial(1.5, 1.5 / (1.5 + mean)) * 1.0, None),
+        ("poisson", rng.poisson(mean * exposure) / exposure, exposure),
+    )
+    pairs = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for family, y, weight in books:
+            full = sg.SuperGLM(
+                family=family, features={"g": sg.Categorical(), "h": sg.Spline(n_knots=5)}
+            ).fit(X, y, sample_weight=weight)
+            flat = sg.SuperGLM(family=family, features={"h": sg.Spline(n_knots=5)}).fit(
+                X, y, sample_weight=weight
+            )
+            pairs.append((full, flat, y, weight))
+    return X, pairs
+
+
+def test_count_curves_read_on_whole_numbers_are_the_per_threshold_readings(
+    count_pairs, monkeypatch
+):
+    """A Poisson and an NB2 pair on their default whole-number grids, and Poisson rates under
+    exposure on the thresholds 0 to 24 (each row's counts ``floor(z e)``), decomposed with
+    their luck lines: every curve, total and band reads the same as with each threshold read
+    alone, within ``2^12 u`` of each curve's scale (the walk's ``(5D + 3) u`` and the
+    incomplete gamma's or beta's own few hundred ``u``, twice for a square), times the grid's
+    width for an integral, and the band's critical value within 1e-9 of its own. Mutation
+    check: an NB2 ratio without its size moves the NB2 pair's curves by far more."""
+    from superglm.evaluation import _law
+
+    X, pairs = count_pairs
+
+    def charts(full, flat, y, weight):
+        thresholds = None if weight is None else np.arange(0.0, 25.0)
+        return sg.crps_by_threshold(
+            full, X, y, b=flat, sample_weight=weight, thresholds=thresholds, decompose=True
+        )
+
+    walked = [charts(*pair) for pair in pairs]
+    monkeypatch.setattr(
+        _law, "_read_grid", lambda cdf, z, rows: np.column_stack([cdf(v, rows) for v in z])
+    )
+    for chart, pair in zip(walked, pairs, strict=True):
+        alone = charts(*pair)
+        assert chart.lattice == (pair[3] is None)
+        np.testing.assert_array_equal(chart.z, alone.z)
+        tolerance = 2**12 * U
+        for name in (
+            "brier_a", "brier_b", "difference", "difference_se", "unc",
+            "mcb_a", "dsc_a", "luck_a", "mcb_b", "dsc_b", "luck_b",
+        ):  # fmt: skip
+            np.testing.assert_allclose(
+                getattr(chart, name), getattr(alone, name), rtol=0, atol=tolerance, err_msg=name
+            )
+        # The band's critical value reads the covariance through its factorisation, whose
+        # conditioning across neighbouring thresholds lifts their rounding to about 1e-11.
+        assert chart.sup_t == pytest.approx(alone.sup_t, rel=1e-9, abs=0)
+        for model, key in _numeric_totals(chart):
+            assert chart.totals[model][key] == pytest.approx(
+                alone.totals[model][key], rel=0, abs=tolerance * chart.z[-1]
+            ), (model, key)
+
+
+def _numeric_totals(chart):
+    """Each model's numeric totals."""
+    return [
+        (model, key)
+        for model, entries in chart.totals.items()
+        for key, value in entries.items()
+        if isinstance(value, float) and key != "mcb_p"
+    ]
+
+
+def test_a_count_walk_keeps_a_tail_below_the_normal_range_and_an_nb2_at_its_poisson_limit():
+    """Two laws at the walk's edges. Shares of 500 trials at chance 0.9 on the counts 0 to
+    119: ``P(C = 0) = 0.1^500`` is below the float range, while ``F(119)``, about 1e-269, is
+    not, and the walk from the mode keeps every ``F`` within ``(5R + 3) u`` of each threshold
+    read alone, plus the mode's log mass and the incomplete beta's own errors, relative to
+    it. An NB2 of mean 100 at size 1e300 (its Poisson limit) on the counts 90 to 111, where
+    SciPy's incomplete beta for the survival is NaN (asserted): its ratios are the
+    Poisson's, and the walk, which reads no special function, gives the Poisson's
+    distribution function within the same bound. Mutation checks: a walk started at count 0
+    rather than at the mode misses the first law; an NB2 ratio without its size misses the
+    second."""
+    from superglm.evaluation._law import _binomial_law, _negative_binomial_cdf
+
+    one = np.arange(1)
+    shares = _binomial_law(np.array([0.9]), np.array([0.1]), np.zeros(1), np.array([500.0]))[0]
+    z = np.arange(0.0, 120.0) / 500.0
+    walked = shares.grid(z, one)
+    alone = np.column_stack([shares(level, one) for level in z])
+    assert 0.1**500 == 0.0 and 1e-280 < alone[0, -1] < 1e-260
+    # The walk's (5R + 3) u over its 501 counts; the log mass at the mode, whose terms reach
+    # the trials; and SciPy's few hundred u. Below the normal range SciPy's error is absolute.
+    rtol = (5 * 500 + 3 + 2 * 500 + 2**9) * U
+    np.testing.assert_allclose(walked, alone, rtol=rtol, atol=2.0**-1022)
+    size, mean = 1e300, 100.0
+    assert np.isnan(special.betainc(102.0, size, mean / (size + mean)))
+    near = _negative_binomial_cdf(np.array([mean]), np.array([size]), np.ones(1))
+    z = np.arange(90.0, 112.0)
+    rtol = (5 * 200 + 3 + 2 * 100 + 2**9) * U
+    np.testing.assert_allclose(near.grid(z, one)[0], stats.poisson.cdf(z, mean), rtol=rtol, atol=0)
+
+
+def test_count_thresholds_read_no_special_function_on_a_walked_row(count_pairs, monkeypatch):
+    """A Poisson and an NB2 law on the 40 whole numbers 0 to 39: one threshold at a time
+    reads an incomplete gamma or beta 40 times per row; the walk reads none, only the log
+    mass at the mode. Mutation check: reading each threshold alone exceeds the budget."""
+    from superglm.evaluation import _law
+
+    X, pairs = count_pairs
+    z = np.arange(0.0, 40.0)
+    for full, _, y, weight in pairs[:2]:
+        law = row_law(full, X, y, sample_weight=weight)
+        rows = np.arange(len(y))
+        counted = _CountedCdf(budget=0)
+        monkeypatch.setattr(_law, "special", counted)
+        walked = law.cdf_grid(z, rows)
+        monkeypatch.undo()
+        alone = np.column_stack([law.cdf(level, rows) for level in z])
+        np.testing.assert_allclose(walked, alone, rtol=0, atol=2**11 * U)
+
+
+def test_an_amount_grid_is_read_in_blocks_of_rows_with_each_thresholds_numbers(
+    spread_models, monkeypatch
+):
+    """A log-normal SuperLSS and a gamma SuperGLM on 200 amounts: the grid read as one family
+    call per block of rows by thresholds gives each cell the expression one threshold at a
+    time gives, so the two agree to the last ``u`` of a probability (an elementwise function
+    may round differently by an array's layout), and the family is called a few times rather
+    than once per threshold. Mutation check: repeating the thresholds where the rows should
+    repeat gives other rows' numbers."""
+    from superglm.evaluation._law import _GRID_CELLS
+
+    right, _, X, y = spread_models
+    gamma = sg.SuperGLM(family="gamma", features={"x": sg.Spline(n_knots=5)}).fit(X, y)
+    z = np.concatenate(([0.0], np.geomspace(1.0, 1e6, 199)))
+    rows = np.arange(len(y))
+    for model, family in ((right, type(right.family)), (gamma, sg.GammaLS)):
+        law = row_law(model, X, y)
+        calls = []
+        original = family.cdf
+        monkeypatch.setattr(family, "cdf", lambda self, *a: calls.append(1) or original(self, *a))
+        walked = law.cdf_grid(z, rows)
+        monkeypatch.undo()
+        alone = np.column_stack([law.cdf(level, rows) for level in z])
+        np.testing.assert_allclose(walked, alone, rtol=0, atol=4 * U)
+        assert len(calls) <= 1 + len(rows) * len(z) // _GRID_CELLS
+
+
+# --------------------------------------------------------------------------- #
+# A count walk's window: the law's own
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(("link", "offset"), [("logit", 750.0), ("cloglog", 7.0)])
+def test_a_saturated_binomial_reads_its_brier_scores_at_each_threshold(link, offset):
+    """Pins master's reading of a binomial whose complement is exactly 0, which the count walk
+    must keep: one-trial shares under a logit offset of 750 or a cloglog offset of 7 have all
+    their mass on 1, so each Brier score is SciPy's and the CRPS is the share of zeros, 1/2.
+    The walk's ratios divide by the complement, so such a law is read one threshold at a time.
+    Mutation check: walking it divides by zero."""
+    X = pd.DataFrame(index=range(10))
+    y = np.repeat([0.0, 1.0], 5)
+    model = sg.SuperGLM(family="binomial", link=link, features={}).fit(X, y)
+    offsets = np.full(10, offset)
+    p, q = model._predict_with_complement(X, offsets)
+    assert np.all(q == 0.0)
+    chart = sg.crps_by_threshold(model, X, y, offset=offsets)
+    events = y[:, None] <= chart.z[None, :]
+    expected = np.mean((stats.binom.cdf(chart.z, 1, p[:, None]) - events) ** 2, axis=0)
+    np.testing.assert_allclose(chart.brier_a, expected, rtol=0, atol=4 * U)
+    assert chart.totals["a"]["crps"] == pytest.approx(0.5, rel=4 * U, abs=0)
+
+
+@pytest.mark.pins_behaviour
+def test_two_rows_of_one_count_law_under_different_weights_are_one_forecast(monkeypatch):
+    """Pins master's split of a tie, which the count walk must keep. Two Poisson rows under
+    prior weights 0.25 and 1 with means 5.25 and 1.3125 per unit share one count law, Poisson
+    of mean 1.3125 (the means are set exactly, so on every platform), and at threshold 0 are
+    one forecast ``F``: the PAV fit pools them, and the split there is that block's, MCB
+    ``(F - 1/2)^2`` and DSC 0, on the grid 0, 1, on the grid 0, 1, 3, and on the latter read
+    in blocks of two thresholds. Mutation check: a walk anchored at each row's mode held
+    inside its grid counts, as before, reads the two an ulp apart, and the PAV fit splits
+    them."""
+    X = pd.DataFrame(index=range(2))
+    model = sg.SuperGLM(family="poisson", features={}).fit(X, [0.0, 2.0])
+    monkeypatch.setattr(model, "predict", lambda X, offset=None: np.array([5.25, 1.3125]))
+    w, y = np.array([0.25, 1.0]), np.array([4.0, 0.0])
+    tied = stats.poisson.cdf(0.0, 1.3125)
+
+    def split(thresholds: list[float]) -> tuple[float, float]:
+        chart = sg.crps_by_threshold(
+            model, X, y, sample_weight=w, thresholds=thresholds, decompose=True, n_redraws=0
+        )
+        return float(chart.mcb_a[0]), float(chart.dsc_a[0])
+
+    readings = [split([0.0, 1.0]), split([0.0, 1.0, 3.0])]
+    monkeypatch.setattr(_moments, "_BLOCK_CELLS", 4)
+    readings.append(split([0.0, 1.0, 3.0]))
+    for mcb, dsc in readings:
+        assert mcb == pytest.approx((tied - 0.5) ** 2, rel=0, abs=8 * U)
+        assert dsc == 0.0
+
+
+def test_a_count_law_reads_one_f_at_each_count_whatever_its_weight_grid_or_block():
+    """Rows that share a count law bit for bit, under prior weights from 0.25 to 4 (Poisson
+    means 0.04 to 900, NB2 sizes 0.3 to 250) or at one count of trials (binomials of 1 to 400
+    trials, whose law is its weight), read over grids of different extents and spacings, all
+    rows at once and one row at a time: every reading of one law at one count is the same
+    float, since the walk's window, anchor and tail ends are the law's own. Mutation check: a
+    walk anchored at each row's mode held inside its grid counts, as before, reads one law's
+    ``F`` differently on different grids."""
+    from itertools import product
+
+    from superglm.evaluation._law import (
+        _binomial_law,
+        _lattice_count,
+        _negative_binomial_cdf,
+        _poisson_law,
+        _read_grid,
+    )
+
+    weights = np.array([0.25, 0.5, 1.0, 2.0, 4.0])
+    rate = np.repeat([0.04, 1.3125, 7.5, 900.0], len(weights))
+    mean, size = np.repeat([0.3, 2.5, 40.0], len(weights)), np.repeat([0.3, 2.0, 250.0], 5)
+    trials, chance = np.repeat([1.0, 12.0, 400.0], 3), np.repeat([0.3, 0.6, 0.97], 3)
+    laws = [
+        (_poisson_law(rate, rate, np.tile(weights, 4))[0], np.tile(weights, 4), len(weights)),
+        (_negative_binomial_cdf(mean, size, np.tile(weights, 3)), np.tile(weights, 3), 5),
+        (_binomial_law(chance, 1.0 - chance, trials, trials)[0], trials, 3),
+    ]
+    grids = (
+        np.arange(0.0, 4.0),
+        np.arange(0.0, 60.0),
+        np.arange(25.0, 45.0),
+        np.array([0.0, 1.0, 3.0, 7.5, 40.0, 1e3]),
+    )
+    parts = []
+    for (family, (cdf, w, repeats)), z, alone in product(enumerate(laws), grids, (False, True)):
+        rows = np.arange(len(w))
+        if alone:
+            block = np.vstack([_read_grid(cdf, z, rows[i : i + 1]) for i in rows])
+        else:
+            block = _read_grid(cdf, z, rows)
+        counts = _lattice_count(z[None, :], w[:, None])
+        law = np.broadcast_to((100 * family + rows // repeats)[:, None], block.shape)
+        parts.append(
+            pd.DataFrame(
+                {
+                    "law": law.ravel(),
+                    "count": counts.ravel(),
+                    "weight": np.broadcast_to(w[:, None], block.shape).ravel(),
+                    "bits": block.ravel().view(np.int64),
+                }
+            )
+        )
+    readings = pd.concat(parts).groupby(["law", "count"])
+    assert readings["bits"].nunique().max() == 1
+    # The laws are shared across weights at many counts, so the test reads across weights.
+    assert (readings["weight"].nunique() > 1).sum() >= 100
+
+
+@pytest.mark.parametrize(
+    ("thresholds", "per_block"),
+    [(np.arange(0.0, 4.0), None), (np.array([0.0, 1.0, 3.0, 7.5]), 2)],
+)
+def test_a_tie_heavy_split_reads_as_each_threshold_read_alone(monkeypatch, thresholds, per_block):
+    """Four hundred Poisson rows of three count laws (means 0.4, 1.3125 and 3), each law shared
+    by rows under prior weights from 0.25 to 2 with the mean per unit set to match, so the
+    forecasts at a threshold tie in runs, one per law and count. Decomposed with their luck
+    lines on the whole numbers 0 to 3, and on 0, 1, 3, 7.5 read in blocks of two thresholds,
+    the walk's Brier
+    curve, MCB, DSC, UNC and luck line are those of each threshold read alone within ``2^12
+    u``: the PAV fit sees the same forecasts either way. Mutation check: a walk anchored at
+    each row's mode held inside its grid counts, as before, splits the ties, and the split
+    moves by far more."""
+    from superglm.evaluation import _law
+
+    rng = np.random.default_rng(83)
+    n = 400
+    X = pd.DataFrame(index=range(n))
+    model = sg.SuperGLM(family="poisson", features={}).fit(X, rng.poisson(1.0, n) * 1.0)
+    count_mean = rng.choice([0.4, 1.3125, 3.0], n)
+    w = rng.choice([0.25, 0.5, 1.0, 2.0], n)
+    y = rng.poisson(count_mean) / w
+    monkeypatch.setattr(model, "predict", lambda X, offset=None: count_mean / w)
+    if per_block is not None:
+        monkeypatch.setattr(_moments, "_BLOCK_CELLS", per_block * n)
+
+    def chart():
+        found = sg.crps_by_threshold(
+            model, X, y, sample_weight=w, thresholds=thresholds, decompose=True, n_redraws=19
+        )
+        return {
+            name: getattr(found, name) for name in ("brier_a", "mcb_a", "dsc_a", "unc", "luck_a")
+        }
+
+    walked = chart()
+    monkeypatch.setattr(
+        _law, "_read_grid", lambda cdf, z, rows: np.column_stack([cdf(v, rows) for v in z])
+    )
+    alone = chart()
+    for name, values in walked.items():
+        np.testing.assert_allclose(values, alone[name], rtol=0, atol=2**12 * U, err_msg=name)
+
+
+@pytest.mark.pins_behaviour
+def test_weighted_thresholds_whose_counts_overflow_read_one():
+    """Pins master's reading of thresholds whose weighted counts pass the float range, which
+    the count walk must keep. Poisson rates under prior weights of 1e308 (a count mean near
+    7e305) and 1e300 (a count mean near 2.7) put the thresholds 2 and 3 at infinite counts on
+    the first row and at counts near 1e300 on the second: every ``F`` is 1 and each Brier score
+    0, as SciPy reads those counts. The walk's window is the law's own and is never sized by a
+    grid's counts. Mutation check: a window sized by the rows' grid counts raises."""
+    X = pd.DataFrame(index=range(2))
+    model = sg.SuperGLM(family="poisson", features={}).fit(X, [0.0, 2.0])
+    w = np.array([1e308, 1e300])
+    offset = np.array([-5.0, np.log(1e-300)])
+    z = np.array([2.0, 3.0])
+    with np.errstate(over="ignore"):
+        counts = np.floor(z[None, :] * w[:, None])
+    assert np.isinf(counts[0]).all() and np.isfinite(counts[1]).all()
+    expected = (stats.poisson.cdf(counts, (w * model.predict(X, offset))[:, None]) - 1.0) ** 2
+    np.testing.assert_array_equal(expected, 0.0)
+    chart = sg.crps_by_threshold(
+        model, X, np.zeros(2), sample_weight=w, offset=offset, thresholds=z
+    )
+    np.testing.assert_array_equal(chart.brier_a, 0.0)
+
+
+@pytest.mark.pins_behaviour
+def test_counts_at_the_binary64_integer_boundary_read_each_laws_own_f():
+    """Pins master's reading at counts near ``2^53``, which the count walk must keep. A
+    Poisson of mean ``2^53 - 1e8`` on the thresholds ``2^53 - 1`` and ``2^53``, where a count's
+    successor rounds to itself: its Brier score at the first is the incomplete gamma's at the
+    exact shape ``2^53``. Beside it a Poisson of mean 7.5 reads 1 at both. No walk steps a
+    count past its law's window, a few thousand counts from 0, so the first law is read one
+    threshold at a time and the second's ``F`` is 1 past its window. Mutation check: a window
+    from the grid's first count, as before, counts the mass at ``2^53`` twice."""
+    X = pd.DataFrame(index=range(2))
+    model = sg.SuperGLM(family="poisson", features={}).fit(X, [0.0, 2.0])
+    offset = np.log([2.0**53 - 1e8, 7.5])
+    rate = model.predict(X, offset)
+    chart = sg.crps_by_threshold(
+        model, X, np.zeros(2), offset=offset, thresholds=[2.0**53 - 1.0, 2.0**53]
+    )
+    expected = ((special.gammaincc(2.0**53, rate[0]) - 1.0) ** 2 + 0.0) / 2.0
+    assert chart.brier_a[0] == pytest.approx(expected, rel=16 * U, abs=0)
