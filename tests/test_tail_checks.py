@@ -423,10 +423,11 @@ def test_counts_read_as_repeated_rows(book, splice):
     repeated = sg.splice_mean_excess(
         splice, X.iloc[index].reset_index(drop=True), y[index], redraws=19
     )
-    # A count multiplies a row's survival where repeated rows add it: the sums agree to rounding.
+    # A count multiplies a row's survival where repeated rows add it: two sums of the same
+    # positive terms in another order agree to (n - 1) u relative (Higham 2002, section 4.2).
     for column in ("splice", "expected_above"):
         assert weighted.table[column].to_numpy() == pytest.approx(
-            repeated.table[column].to_numpy(), rel=64 * U, abs=0
+            repeated.table[column].to_numpy(), rel=len(index) * U, abs=0
         )
     exact = ["threshold", "band_lower", "band_upper", "outside"]
     assert weighted.table[exact].equals(repeated.table[exact])
