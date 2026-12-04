@@ -111,6 +111,14 @@ _SPLICE = (
 )
 
 
+def _refuse_splice(model: Any) -> None:
+    """Refuse a Splice, fitted or not, in its own words (``_SPLICE``), before anything reads it."""
+    from superglm.distributional.splice import Splice
+
+    if isinstance(model, Splice):
+        raise EditorValueError(_SPLICE)
+
+
 def _edit_span(term: EditableTerm, indices: NDArray[np.intp]) -> dict[str, Any]:
     """The first and last edited point by axis position, as ``{"lo", "hi"}``.
 
@@ -406,6 +414,7 @@ class EditorSession:
         cv_data: EvaluationDataset | None = None,
         with_se: bool = True,
     ):
+        _refuse_splice(model)
         # Inside a public method, or following the fit: no second follow starts (``FitFollow``).
         self._acting = False
         # Each New levels copy, by its fit: the fit identity it stands for (``_fit_identity``).
@@ -495,10 +504,7 @@ class EditorSession:
         in every parameter. ``amount_unit`` names the currency or unit of the
         response.
         """
-        from superglm.distributional.splice import Splice
-
-        if isinstance(model, Splice):
-            raise EditorValueError(_SPLICE)
+        _refuse_splice(model)
         if is_lss(model):
             require_scalar_response(model.family, "editor")
             return open_lss(

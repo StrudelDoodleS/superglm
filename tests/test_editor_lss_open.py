@@ -14,7 +14,7 @@ import pytest
 import superglm
 from superglm import GammaLS, LogNormalLS, Numeric, SuperLSS, TweedieLSS, s, ti
 from superglm.distributional.families import LomaxLSS, NegativeBinomialLS
-from superglm.editor import edit
+from superglm.editor import EditorSession, edit
 from superglm.editor.display import (
     ADDITIVE,
     average_parameter,
@@ -218,9 +218,11 @@ def test_interactions_are_not_editable(terms):
 
 @pytest.mark.parametrize("fitted", [False, True])
 def test_a_splice_is_refused_in_plain_words(fitted):
-    """A Splice, fitted or not, is refused as a splice, with what to use instead: never as a
-    model "that must be fitted". Mutation check: without the splice refusal a fitted splice
-    reads "Model must be fitted before creating an editor session."."""
+    """A Splice, fitted or not, is refused as a splice, with what to use instead, through
+    ``edit`` and through the session's own constructor alike: never as a model "that must be
+    fitted". Mutation checks: without the refusal in ``from_model`` a fitted splice reads "Model
+    must be fitted before creating an editor session."; without it in the constructor
+    ``EditorSession(splice, {})`` opens an empty session."""
     rng = np.random.default_rng(3)
     X = pd.DataFrame({"x": rng.uniform(size=400)})
     y = rng.gamma(2.0, 250.0, 400)
@@ -228,8 +230,11 @@ def test_a_splice_is_refused_in_plain_words(fitted):
     splice = superglm.Splice(GammaLS(), threshold=3000.0)
     if fitted:
         splice = splice.fit(X, y)
+    with pytest.raises(EditorValueError) as direct:
+        EditorSession(splice, {})
     with pytest.raises(EditorValueError) as refused:
         edit(splice, train_data=(X, y))
+    assert str(direct.value) == str(refused.value)
     assert str(refused.value) == (
         "The editor opens a SuperGLM or a SuperLSS, not yet a Splice. Read a fitted splice in "
         "Python: its summary(), actual_expected() and residuals(), and "
