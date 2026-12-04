@@ -720,9 +720,11 @@ def _order_statistic_levels(
     side = None if log_q is None else np.asarray(log_q, dtype=np.float64)
 
     def tails(values: NDArray, ranks: NDArray, logs: NDArray | None) -> NDArray:
+        if logs is None:
+            return (_log_beta_tail_levels if log else _beta_tail_levels)(values, ranks, n)
         if log:
             return _log_beta_tail_levels(values, ranks, n, logs)
-        return _beta_tail_levels(values, ranks, n, None if logs is None else np.exp(logs))
+        return _beta_tail_levels(values, ranks, n, np.exp(logs))
 
     def block_of(start: int) -> tuple[NDArray, NDArray | None]:
         stop = start + _SCREEN_BLOCK
