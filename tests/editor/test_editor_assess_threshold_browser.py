@@ -453,6 +453,28 @@ def test_an_edit_leaves_an_open_threshold_view_to_update(threshold_page, choose_
         assert popup.errors == []
 
 
+def test_a_threshold_view_opened_in_a_new_window_reads_without_update(threshold_page):
+    """Open in new window from Calibration by threshold opens the Assess window on that view,
+    before the window has its first snapshot; the view is read once the snapshot is in, as
+    opening it is, without Update. Mutation: the Assess window not asking its shown view after
+    the first load -> the view stays "Not read yet" with no request."""
+    with threshold_page() as page:
+        _open_picker(page)
+        _add_card(page)
+        _open_view(page, CARD)
+        _drawn(page)
+        with page.expect_popup() as opened:
+            page.locator("#checkPanel [data-assess-window]").click()
+        popup = opened.value
+        popup.errors = []
+        popup.on("pageerror", lambda error: popup.errors.append(str(error)))
+        popup.locator(f'#checkPanel[data-report="{CARD}"]').wait_for(state="visible")
+        _drawn(popup)
+        assert popup.locator("#checkUpdate").is_hidden()
+        assert "Times the luck line (log scale)" in _titles(popup)
+        assert popup.errors == []
+
+
 def test_a_model_without_a_distribution_function_says_why(threshold_page):
     """Row 13. Under prior weights a family without a distribution function there gives the
     card its sentence, and Edit against fit no By threshold button but one line why; neither

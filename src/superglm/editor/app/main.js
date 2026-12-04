@@ -3513,7 +3513,12 @@ if (assessWindow) void showView(assessWindowView);
 loadState().then(async () => {
   // This page may have missed a job's end while it was closed or loading.
   peer?.hello();
-  if (assessWindow) return;
+  // An Assess window opened on a view asked on open asks it now: the ask its showView made
+  // came before the first snapshot, which an ask waits for, and so sent nothing.
+  if (assessWindow) {
+    askOpenView();
+    return;
+  }
   await refreshMetricsView();
   await refreshSummaryView();
 }).catch((error) => {
