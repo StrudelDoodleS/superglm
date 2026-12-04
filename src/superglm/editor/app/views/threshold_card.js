@@ -55,6 +55,37 @@ function shapeNumber(value) {
 }
 
 /**
+ * The share in force beside the opened fit's share `fitted` (as shown), by `reading`: null where
+ * it is the opened fit's at the shown rounding or the page holds none yet, "—" where the page
+ * has no share for the model in force. The card and the Summary tab both draw it by this rule.
+ * @param {string} fitted
+ * @param {ThresholdShare|null} reading
+ * @returns {{inForce:string|null, status:"current"|"updating"|"unread"}}
+ */
+export function shareInForce(fitted, reading) {
+  const status = reading?.status ?? "current";
+  const inForce = status === "unread" ? "—" : reading?.share == null ? null : sharePercent(reading.share);
+  return { inForce: inForce !== null && inForce !== fitted ? inForce : null, status };
+}
+
+/**
+ * The arrow to the share in force, with what it says to a screen reader: "now", as edited, only
+ * for the model in force's share; an earlier edit's while a newer one is asked; not read after a
+ * failure. Empty where there is no share in force to give.
+ * @param {{inForce:string|null, status:"current"|"updating"|"unread"}} share
+ */
+export function shareArrowMarkup({ inForce, status }) {
+  if (inForce === null) return "";
+  const said = {
+    current: `now ${inForce}, as edited`,
+    updating: `${inForce} for an earlier edit, updating`,
+    unread: "as edited: not read",
+  }[status];
+  return ` <span class="threshold-arrow"${status === "current" ? "" : ` data-${status}="true"`}`
+    + ` aria-label="${escapeHTML(said)}">→ ${escapeHTML(inForce)}</span>`;
+}
+
+/**
  * The card for `splice`, with `reading`, the share in force as the page holds it: an earlier
  * model's share is drawn only while a newer one is asked, marked updating, and a dash where
  * the page has none for the model in force.
@@ -64,8 +95,7 @@ function shapeNumber(value) {
  */
 export function thresholdCard(splice, reading) {
   const fitted = sharePercent(splice.fitted_share);
-  const status = reading?.status ?? "current";
-  const inForce = status === "unread" ? "—" : reading?.share == null ? null : sharePercent(reading.share);
+  const { inForce, status } = shareInForce(fitted, reading);
   const shape = splice.tail_shape;
   const level = Math.round(100 * (shape.level ?? 0.95));
   return {
@@ -75,7 +105,7 @@ export function thresholdCard(splice, reading) {
     observed: sharePercent(splice.observed_share),
     fittedLabel: splice.share_source === "body" ? "From the body" : "Fitted",
     fitted,
-    inForce: inForce !== null && inForce !== fitted ? inForce : null,
+    inForce,
     status,
     shape: shapeNumber(shape.value),
     band: `${level}% ${shapeNumber(shape.lower)} to ${shapeNumber(shape.upper)}`,
@@ -90,15 +120,7 @@ export function thresholdCard(splice, reading) {
  */
 export function thresholdCardMarkup(card) {
   const unit = card.unit ? `<span class="threshold-unit">${escapeHTML(card.unit)}</span>` : "";
-  const said = {
-    current: `now ${card.inForce}, as edited`,
-    updating: `${card.inForce} for an earlier edit, updating`,
-    unread: "as edited: not read",
-  }[card.status];
-  const arrow = card.inForce === null
-    ? ""
-    : ` <span class="threshold-arrow"${card.status === "current" ? "" : ` data-${card.status}="true"`}`
-      + ` aria-label="${escapeHTML(said)}">→ ${escapeHTML(card.inForce)}</span>`;
+  const arrow = shareArrowMarkup(card);
   const note = card.shapeNote ? ` <span class="threshold-muted">${escapeHTML(card.shapeNote)}</span>` : "";
   return `<div class="threshold-card-head">`
     + `<span class="threshold-card-title" tabindex="0" data-help-control="splice_threshold">Threshold</span>`

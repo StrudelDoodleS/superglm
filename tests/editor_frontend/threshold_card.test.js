@@ -98,27 +98,42 @@ test("the share above names its denominator: the rows, each counted by its weigh
   assert.match(CONTROL_HELP.splice_threshold.body, /share of rows above the threshold, each row counted by its weight/);
 });
 
-// The reviewer's case: a layer splice edited to a 2.31% share, Undo back to the opened fit,
-// whose summary refresh then fails; then a second edit whose refresh fails.
+// The reviewer's case: a layer splice edited by hand to a 2.31% share. The widget's flag stays
+// true through the edit (the session's model and reference model are one view), so only the
+// summary's own `in_force` says which model a share belongs to. Then Undo back to the opened fit,
+// and a second edit whose refresh fails.
 test("the card calls a share current only for the model in force, by the model its summary names", () => {
   const RETRY = { path: "/summary", payload: {} };
   const edited = spliceSnapshot("layer", { model_revision: 4, in_force: "edited" });
+  assert.equal(edited.in_force_is_original, true);
   const summary = spliceSummary("layer", { in_force_share: 0.0231, model_revision: 4, in_force: "edited" });
   const ask = (state, revision, sequence, inForce) => beginEvidence(state, "summary", revision, sequence, RETRY, inForce);
   const card = (state) => thresholdCardMarkup(thresholdCard(state.remote.snapshot.splice, selectThresholdShare(state)));
   const fitted = (state) => lines(card(state))[3];
 
-  const answered = completeEvidence(ask(createInitialEditorState(edited), 4, 1, "edited"), "summary", 4, 1, summary, "edited");
+  // Before the summary answers, the page has only the opened fit's share and draws no arrow.
+  const asked = ask(createInitialEditorState(edited), 4, 1, "edited");
+  assert.deepEqual(selectThresholdShare(asked), { share: null, status: "updating" });
+  assert.equal(fitted(asked), "From the body 1.70%");
+
+  const answered = completeEvidence(asked, "summary", 4, 1, summary, "edited");
   assert.deepEqual(selectThresholdShare(answered), { share: 0.0231, status: "current" });
   assert.equal(fitted(answered), "From the body 1.70% → 2.31% now 2.31%, as edited");
 
-  // Undo back to the opened fit: its share is the fitted one, whatever its refresh does.
-  const opened = { ...edited, model_revision: 5, in_force: "opened", in_force_is_original: true };
-  const undone = failEvidence(ask(commitRemote(answered, opened), 5, 2, "opened"), "summary", 5, 2, "HTTP 503");
-  assert.equal(undone.request.evidence.summary.status, "stale");
+  // Undo back to the opened fit: its share is current once its own answer comes, and while its
+  // refresh is out the edit's share is drawn as updating, never as the opened fit's.
+  const opened = { ...edited, model_revision: 5, in_force: "opened" };
+  const undoing = ask(commitRemote(answered, opened), 5, 2, "opened");
+  assert.deepEqual(selectThresholdShare(undoing), { share: 0.0231, status: "updating" });
+  const undone = completeEvidence(undoing, "summary", 5, 2,
+    spliceSummary("layer", { model_revision: 5, in_force: "opened" }), "opened");
   assert.deepEqual(selectThresholdShare(undone), { share: 0.017, status: "current" });
   assert.equal(fitted(undone), "From the body 1.70%");
   assert.doesNotMatch(card(undone), /threshold-arrow|data-updating/);
+  // Its refresh failing instead leaves the page with no share for it.
+  const undoFailed = failEvidence(undoing, "summary", 5, 2, "HTTP 503");
+  assert.equal(undoFailed.request.evidence.summary.status, "stale");
+  assert.deepEqual(selectThresholdShare(undoFailed), { share: null, status: "unread" });
 
   // A second edit: the held share is drawn as updating while its refresh is out, and once that
   // fails the page has no share for the model in force.
@@ -165,9 +180,16 @@ test("the card's help is in its title's popover, and every string it shows is ne
   }
 });
 
-test("the chance above's Help says odds only for a logit link, as a binomial model's curves read", () => {
+test("the chance above's Help reads each link's curve as a binomial model's axis names it", () => {
   const body = CONTROL_HELP.splice_exceedance.body;
-  assert.match(body, /on a logit link a relativity of the odds, on another link the effect on that link's scale/);
+  // display.py's labels for a binomial model: logit "relativity of the odds", log "relativity"
+  // (the factor on the chance: η −2 moved by 0.5 multiplies the chance by e^0.5), identity
+  // "effect on the mean" (the chance), any other link "effect on the <link> scale".
+  assert.match(body, /the axis names which/);
+  assert.match(body, /on a logit link a relativity of the odds/);
+  assert.match(body, /on a log link a relativity of the chance itself/);
+  assert.match(body, /on an identity link the amount added to the chance/);
+  assert.match(body, /on any other link the effect on that link's scale/);
   // Odds appear in that one clause and nowhere else.
   assert.equal(body.match(/odds/g).length, 1);
 });

@@ -12,6 +12,7 @@
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SpliceExceedanceLink} SpliceExceedanceLink */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SplicePanelResponse} SplicePanelResponse */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {import('../../src/superglm/editor/app/api/contracts.js').DistributionPanelResponse} DistributionPanelResponse */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').DisplaySpec} DisplaySpec */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').TermKnots} TermKnots */
 
@@ -207,7 +208,9 @@ export function spliceSnapshot(method, overrides = {}) {
   return {
     model_revision: 4,
     in_force: "edited",
-    in_force_is_original: false,
+    // The widget compares model objects, and a splice session's view is both its model and its
+    // reference model (§5.1), so the flag stays true through every edit.
+    in_force_is_original: true,
     selected_term: "body.mean:group",
     terms,
     selection: {},
@@ -252,6 +255,27 @@ export function splicePanel(kind = "splice") {
     cap_note: null,
   };
 }
+
+/**
+ * A /distribution answer's predictors, the two formats told apart by `kind` alone: tsc checks
+ * that a splice tag narrows the answer to the splice format and any other tag to the SuperLSS
+ * one, which holds only while the two formats share no tag (§6.4).
+ * @param {DistributionPanelResponse|SplicePanelResponse} panel
+ */
+export function panelPredictors(panel) {
+  switch (panel.kind) {
+    case "splice":
+    case "unavailable":
+      return panel.pieces;
+    default:
+      return panel.eta;
+  }
+}
+
+/** @param {SplicePanelResponse["kind"]} kind */
+const spliceKind = (kind) => kind;
+// @ts-expect-error a SuperLSS panel's tag is never a splice panel's
+spliceKind("numeric");
 
 /**
  * The /risk answer of a split splice whose chance above the threshold has `link`.

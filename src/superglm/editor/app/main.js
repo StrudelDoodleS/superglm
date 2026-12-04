@@ -2469,7 +2469,7 @@ function renderSpliceSummary(payload) {
   summarySearchCount.textContent = "";
   summaryModelChips.innerHTML = "";
   summaryTiles.innerHTML = "";
-  const markup = spliceSummaryMarkup(payload);
+  const markup = spliceSummaryMarkup(payload, selectThresholdShare(store.getState()));
   if (markup === spliceSummaryShown && summaryFrame.firstElementChild !== null) return;
   summaryFrame.innerHTML = markup;
   spliceSummaryShown = markup;

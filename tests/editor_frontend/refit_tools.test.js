@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { selectStructuralOff } from "../../src/superglm/editor/app/state/selectors.js";
-import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
+import { commitRemote, createEditorStore, createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
 import { offeredKnotTool, renderStructuralOff } from "../../src/superglm/editor/app/views/refit_tools.js";
 import { renderToolRail } from "../../src/superglm/editor/app/views/tool_rail.js";
 import { STRUCTURAL, spliceSnapshot } from "./splice_payloads.js";
@@ -16,6 +16,7 @@ import { STRUCTURAL, spliceSnapshot } from "./splice_payloads.js";
 const APP = join(import.meta.dirname, "../../src/superglm/editor/app");
 const PAGE = readFileSync(join(APP, "index.html"), "utf8");
 const PANELS = readFileSync(join(APP, "styles", "panels.css"), "utf8");
+const MAIN = readFileSync(join(APP, "main.js"), "utf8");
 
 // A rail radio button, as renderToolRail draws it.
 class FakeButton {
@@ -98,4 +99,36 @@ test("on a splice the rail's Knots tool is off with the session's sentence, what
   renderToolRail(rail, { mode: "knots", handlesAvailable: true, knotsAvailable: on.available, knotsReason: on.reason });
   assert.equal(knots.getAttribute("aria-disabled"), "false");
   assert.equal(knots.getAttribute("aria-checked"), "true");
+});
+
+// main.js's own lines that keep the root's mark in step with the store, run over a real store.
+const GATE_FROM = "// A session that offers no change that refits hides every control that makes one.";
+const GATE_TO = "renderThresholdCard(selectThresholdCardState(store.getState()));";
+function wireGate(store, root) {
+  const start = MAIN.indexOf(GATE_FROM);
+  const end = MAIN.indexOf(GATE_TO, start);
+  assert.ok(start >= 0 && end > start, "main.js holds the refit gate's wiring");
+  Function("store", "selectStructuralOff", "renderStructuralOff", "document", MAIN.slice(start, end))(
+    store, selectStructuralOff, renderStructuralOff, { documentElement: root },
+  );
+}
+
+test("the page marks its root when a splice's snapshot arrives, and clears it when one that refits does", () => {
+  // The page starts with no snapshot, as it does before the first state reaches it.
+  const root = { dataset: {} };
+  const store = createEditorStore(createInitialEditorState());
+  wireGate(store, root);
+  assert.equal(root.dataset.structuralOff, undefined);
+
+  store.update((state) => commitRemote(state, spliceSnapshot("split")));
+  assert.equal(root.dataset.structuralOff, STRUCTURAL);
+
+  const ordinary = { ...spliceSnapshot("split", { model_revision: 5 }), splice: undefined, unavailable: undefined };
+  store.update((state) => commitRemote(state, ordinary));
+  assert.equal(root.dataset.structuralOff, undefined);
+
+  // A page that opens on a splice's snapshot is marked at once.
+  const opened = { dataset: {} };
+  wireGate(createEditorStore(createInitialEditorState(spliceSnapshot("layer"))), opened);
+  assert.equal(opened.dataset.structuralOff, STRUCTURAL);
 });

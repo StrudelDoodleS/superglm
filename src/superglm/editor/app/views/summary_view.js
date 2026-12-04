@@ -5,7 +5,7 @@
 // Pure but for three small bindings; summary.js turns the result into markup.
 
 import { escapeHTML, fmtCount } from "../format.js";
-import { sharePercent, thresholdNumber } from "./threshold_card.js";
+import { shareArrowMarkup, shareInForce, sharePercent, thresholdNumber } from "./threshold_card.js";
 
 /** @typedef {import('../api/contracts.js').SpliceSummaryPayload} SpliceSummaryPayload */
 
@@ -436,18 +436,19 @@ function shapeNumber(value) {
  * The Summary tab of a splice session: its header, the threshold, the rows, the
  * share above the threshold observed and fitted (with the share in force when
  * an edit moved it), a table of the pieces, and the tail shape with its band.
+ * The share in force follows the threshold card's rule, by `reading`
+ * (state/selectors.js `selectThresholdShare`): a payload held for an earlier
+ * model never gives its share as the one in force.
  * @param {SpliceSummaryPayload} payload
+ * @param {import('./threshold_card.js').ThresholdShare|null} reading
  */
-export function spliceSummaryMarkup(payload) {
+export function spliceSummaryMarkup(payload, reading) {
   if (payload.available === false) {
     return `<div class="summary-empty">${escapeHTML(payload.error || "Summary unavailable.")}</div>`;
   }
   const unit = payload.unit ? ` ${escapeHTML(payload.unit)}` : "";
   const fitted = sharePercent(payload.fitted_share);
-  const inForce = sharePercent(payload.in_force_share);
-  const moved = inForce !== fitted
-    ? ` <span class="threshold-arrow" aria-label="${escapeHTML(`now ${inForce}, as edited`)}">→ ${escapeHTML(inForce)}</span>`
-    : "";
+  const moved = shareArrowMarkup(shareInForce(fitted, reading));
   const fittedLabel = payload.share_source === "body" ? "From the body" : "Fitted";
   const rows = (payload.pieces ?? []).map((piece) => {
     const terms = Array.isArray(piece.terms) ? piece.terms.join(", ") : String(piece.terms ?? "");

@@ -797,7 +797,7 @@
  * column's per-piece predictors in place of `eta`, and `slot` naming the predictor the dragged
  * term moves, for the drag preview.
  * @typedef {Omit<DistributionPanelResponse, "eta"|"family"|"kind"> & {
- *   kind: DistributionPanelResponse["kind"]|"splice"|"unavailable",
+ *   kind: "splice"|"unavailable",
  *   pieces:{fitted:{rows:SplicePredictors[], columns:SplicePredictors[]},
  *     edited:{rows:SplicePredictors[], columns:SplicePredictors[]}},
  *   slot:{piece:SplicePiece, index:number}}} SplicePanelResponse

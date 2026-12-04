@@ -358,9 +358,10 @@ export const CONTROL_HELP = Object.freeze({
   splice_exceedance: Object.freeze({
     title: "Chance above threshold",
     body: "The chance that a row's value lies above the threshold, fitted on every row (split method only) as a "
-      + "binomial model. Its curves read as any binomial model's on its link: on a logit link a relativity of "
-      + "the odds, on another link the effect on that link's scale, as the axis says. An edit here moves the "
-      + "chance above and nothing else.",
+      + "binomial model. Its curves read as any binomial model's on its link, and the axis names which: on a "
+      + "logit link a relativity of the odds, on a log link a relativity of the chance itself, on an identity "
+      + "link the amount added to the chance, and on any other link the effect on that link's scale. An edit "
+      + "here moves the chance above and nothing else.",
   }),
   splice_tail: Object.freeze({
     title: "Tail",
