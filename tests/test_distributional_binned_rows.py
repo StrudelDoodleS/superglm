@@ -398,10 +398,12 @@ def _wide_random_effect(levels: int):
     return layout, dense_predictor_matrices(layout), slices
 
 
+@pytest.mark.pins_behaviour
 def test_a_wide_random_effect_reads_its_own_diagonal_not_a_square_table(monkeypatch):
     """600 levels: the random effect's own pair reads 601 cells of its table's diagonal, inside a
     1 MiB budget its whole table (361,201 cells, 2.9 MB) would exceed. Mutation check: reading a
-    term's own pair through its whole table declines under the same budget."""
+    term's own pair through its whole table declines under the same budget. Pins behaviour master
+    already has: the threaded gathers keep the diagonal read inside the budget."""
     layout, matrices, slices = _wide_random_effect(600)
     rng = np.random.default_rng(600)
     size = layout.n_coefficients
@@ -543,8 +545,10 @@ def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
     np.testing.assert_array_equal(serial, pooled)
 
 
+@pytest.mark.pins_behaviour
 def test_crosses_keep_their_bits_at_every_worker_count():
-    """Each term pair is one task writing its own block, its rows summed in row order."""
+    """Each term pair is one task writing its own block, its rows summed in row order. Pins
+    behaviour master already has (its crosses were serial): threading them keeps the bits."""
     layout, _matrices, slices, rng = _layout(3, dense=False)
     weights = _set_weights(layout, rng)
     reader = br.binned_rows(layout)
