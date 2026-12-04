@@ -162,10 +162,13 @@ test("another window's retarget of the split asks the By threshold view shown he
   first.store.subscribe((state) => state.view.graphChoice, (choice) => saveGraphChoice(choice, storage));
   const second = makePage({ view: YEAR });
   const loading = makePage({ view: "editor" });
+  // The second window's graph has answered, as it has before its Mode offers By threshold.
+  second.actions.askVisibleReports();
+  await second.answer(second.sent[0], PARENT);
   for (const page of [second, loading]) page.store.update((state) => withCompareView(state, { type: "threshold" }));
   void second.actions.askOnOpen(facetOf(YEAR));
   await settled();
-  await second.answer(second.sent[0], FACET);
+  await second.answer(second.sent.at(-1), FACET);
   // Another window's change arrives through the storage event, as main.js wires it.
   const windows = [second, loading].map((page) => {
     const target = new EventTarget();
@@ -178,7 +181,7 @@ test("another window's retarget of the split asks the By threshold view shown he
   };
   share({ type: "add", kind: "check_exceedance", inputs: ["25000"] });
   assert.ok(items.has(GRAPH_CHOICE_KEY));
-  assert.equal(second.sent.length, 1, "a load that moves no view asks nothing");
+  assert.equal(second.sent.length, 2, "a load that moves no view asks nothing");
 
   share({ type: "retarget", key: YEAR, inputs: ["region"] });
   const state = second.store.getState();
@@ -186,7 +189,7 @@ test("another window's retarget of the split asks the By threshold view shown he
   assert.equal(selectors.drawnKey(state, REGION), facetOf(REGION));
   assert.equal(second.at(facetOf(REGION)).status, "queued");
   // The graph's own answer goes first, as after a retarget made here.
-  await second.answer(second.sent.find(({ body }) => body.report === "check_compare"), PARENT);
+  await second.answer(second.sent.findLast(({ body }) => body.report === "check_compare"), PARENT);
   assert.deepEqual(second.asked("check_compare_threshold"), [[0, "edit", ["year"]], [0, "edit", ["region"]]]);
   // A window not on that graph, as one is while it loads, follows the choice and asks nothing.
   assert.equal(loading.store.getState().view.activeView, "editor");

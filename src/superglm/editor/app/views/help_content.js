@@ -320,6 +320,11 @@ export const CONTROL_HELP = Object.freeze({
     body: "Colours the points, bars and groups that lie outside their band. The count on each card is the same "
       + "either way.",
   }),
+  highlight_above_luck: Object.freeze({
+    title: "Highlight above the luck line",
+    body: "Colours the thresholds whose miscalibration is above the luck line. The count on the card is the same "
+      + "either way.",
+  }),
   band: Object.freeze({
     title: "Band",
     body: "A model that fits keeps the whole plot inside, about 19 times in 20. Outside is evidence of a miss; "

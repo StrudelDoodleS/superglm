@@ -228,7 +228,7 @@ const weighted = (values, weight) => (/** @type {number} */ i) => {
 };
 
 /** The x titles of each way of drawing the thresholds. */
-const X_TITLES = Object.freeze({ count: "Events", log: "Value (log scale)", linear: "Value" });
+const X_TITLES = Object.freeze({ count: "Count", log: "Value (log scale)", linear: "Value" });
 
 /**
  * Calibration by threshold: the model in force's MCB at each threshold (`line`, or `edited` bars

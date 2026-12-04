@@ -45,7 +45,8 @@ test("every graph has a guide: the band first, then at least four shapes, each w
     assert.equal(new Set(sketches).size, sketches.length, `${kind}: two shapes share a sketch`);
     assert.ok(guide.sources.length > 0, kind);
     const text = shownText(guideMarkup(kind, "CV", "widens"));
-    const headings = ["The band", "Shapes", ...(guide.numbers ? ["The numbers"] : []), ...(guide.readings ? ["Readings"] : []), "Notes", "Sources"];
+    const first = kind === "check_threshold_calibration" ? "The luck line" : "The band";
+    const headings = [first, "Shapes", ...(guide.numbers ? ["The numbers"] : []), ...(guide.readings ? ["Readings"] : []), "Notes", "Sources"];
     const at = headings.map((heading) => text.indexOf(` ${heading} `));
     assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
   }
@@ -153,7 +154,10 @@ test("the threshold guides: the luck line or band first, six shapes each, the nu
     const guide = GUIDES[kind];
     assert.equal(guide.shapes.length, 6, kind);
     const text = shownText(guideMarkup(kind, "CV", "widens"));
-    const headings = ["The band", "Shapes", "The numbers", ...(guide.readings ? ["Readings"] : []), "Notes", "Sources"];
+    // Calibration by threshold draws a luck line, By threshold a band: each guide opens with its own.
+    const first = kind === "check_threshold_calibration" ? "The luck line" : "The band";
+    const headings = [first, "Shapes", "The numbers", ...(guide.readings ? ["Readings"] : []), "Notes", "Sources"];
+    if (kind === "check_threshold_calibration") assert.doesNotMatch(text, /\bThe band\b/, kind);
     const at = headings.map((heading) => text.indexOf(` ${heading} `));
     assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])), `${kind}: ${at}`);
     for (const [name] of guide.numbers.rows) assert.ok(text.includes(` ${name} `), `${kind} ${name}`);

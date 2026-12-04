@@ -276,6 +276,10 @@ def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
             "path => getComputedStyle(path).strokeDasharray"
         ) not in ("", "none")
         assert list(_corner(page)) == ["MCB", "Luck line", "p", "DSC", "UNC", "CRPS per row"]
+        # The view draws a luck line, and its Highlight switch says so.
+        assert (
+            page.locator("#checkHighlight").inner_text().strip() == "Highlight above the luck line"
+        )
         assert page.locator("#checkNotes").inner_text().count("CRPS = MCB − DSC + UNC") == 1
         page.locator('#assessList [data-assess-entry="assess"]').click()
         page.locator(f'#assessCards [data-card="{CARD}"][data-freshness="current"]').wait_for()
@@ -337,20 +341,28 @@ def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
 
 
 def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
-    """Rows 6 and 11. For counts, Calibration by threshold draws a bar per count from 0 with a
-    dashed luck tick on each, over "Events"; By threshold draws the edit's and the fit's bars in
-    pairs above, and below a difference bar per count inside its two bands. Mutation: the count
-    axis drawn as amounts -> a line, no bars."""
+    """Rows 6 and 11. For counts, Calibration by threshold says on its first read that it reads
+    at each count, then draws a bar per count from 0 with a dashed luck tick on each, over
+    "Count", and its card counts the counts above the luck line; By threshold draws the edit's
+    and the fit's bars in pairs above, and below a difference bar per count inside its two
+    bands. Mutation: the count axis drawn as amounts -> a line, no bars."""
     with threshold_page(_nb_session) as page:
         _open_picker(page)
         _add_card(page)
         _add_compare_from_plus(page)
+        held = _hold(page, "check_threshold_calibration")
         _open_view(page, CARD)
+        _wait_held(page)
+        page.locator("#checkProgress").wait_for(state="visible")
+        reading = page.locator("#checkFreshness").inner_text()
+        assert reading.startswith("Reading every row at each count, with 39 redraws"), reading
+        _release(page, held)
         _drawn(page)
         drawn = page.evaluate(_SUBPATHS)
         bars = drawn["edited"]
         assert bars >= 2 and drawn["reference"] == bars and "line" not in drawn
-        assert "Events" in page.locator("#checkFrame svg.check-plot text").all_text_contents()
+        titles = page.locator("#checkFrame svg.check-plot text").all_text_contents()
+        assert "Count" in titles and "Events" not in titles
         _open_graph(page, COMPARE)
         _mode(page, "threshold")
         page.locator(
@@ -362,6 +374,9 @@ def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
         assert drawn["edited"] == 2 * pairs  # the edit's bar above, its difference below
         assert drawn["band"] == pairs and drawn["band-inner"] == pairs
         assert "outside" not in drawn and "line" not in drawn
+        page.locator('#assessList [data-assess-entry="assess"]').click()
+        value = _card(page, CARD).locator(".assess-card-value").inner_text()
+        assert re.fullmatch(r"\d+ of \d+ counts above the luck line", value), value
 
 
 def test_an_edit_leaves_an_open_threshold_view_to_update(threshold_page, choose_feature):
@@ -541,7 +556,7 @@ def test_split_the_gap_by_gives_one_crps_row_per_group(threshold_page):
 @pytest.mark.parametrize(
     ("view", "sections"),
     [
-        ("calibration", ["The band", "Shapes", "The numbers", "Notes", "Sources"]),
+        ("calibration", ["The luck line", "Shapes", "The numbers", "Notes", "Sources"]),
         ("by_threshold", ["The band", "Shapes", "The numbers", "Readings", "Notes", "Sources"]),
     ],
 )

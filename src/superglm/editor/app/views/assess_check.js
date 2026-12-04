@@ -10,6 +10,7 @@ import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../
 import { escapeHTML, fmt, fmtEstimate } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
+import { CONTROL_HELP } from "./help_content.js";
 import { defineMachine } from "../state/machine.js";
 
 /** @typedef {import('../api/contracts.js').CheckReport} CheckReport */
@@ -226,7 +227,9 @@ function answeredFace(report, payload, body) {
     }
     case "check_threshold_calibration": {
       const { scores } = /** @type {CheckBody & ThresholdCalibrationStats} */ (body);
-      return { value: `${outside} of ${cells} thresholds above the luck line`, note: luckTotalText(scores.totals.a ?? {}) };
+      // A count law's thresholds are its counts, as its axis names them.
+      const unit = scores.lattice ? "counts" : "thresholds";
+      return { value: `${outside} of ${cells} ${unit} above the luck line`, note: luckTotalText(scores.totals.a ?? {}) };
     }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
@@ -287,17 +290,21 @@ export const clockText = (ms) => {
 };
 
 /**
- * The status line of a large view asked on open (`OnOpenStatus`).
+ * The status line of a large view asked on open (`OnOpenStatus`). It reads at each count where
+ * the body held says its thresholds are counts, or, before any body, where the model's outcome
+ * is a count (`response_kind`).
  * @param {keyof typeof ON_OPEN_READING} kind @param {EvidenceState} evidence
  * @param {number|undefined} lastMs how long its last read took, where one finished
+ * @param {import('../api/contracts.js').ResponseKind} [responseKind] the snapshot's `response_kind`
  * @returns {OnOpenStatus}
  */
-export function onOpenStatus(kind, evidence, lastMs) {
+export function onOpenStatus(kind, evidence, lastMs, responseKind) {
   const { status, error } = evidence;
   if (status === "queued" || status === "updating") {
     const body = answered(checkPayload(evidence));
     const scores = /** @type {{scores?: {lattice?: boolean}}|null} */ (body)?.scores;
-    const where = scores?.lattice ? "at each count" : "at 200 thresholds";
+    const counts = scores ? Boolean(scores.lattice) : responseKind === "count";
+    const where = counts ? "at each count" : "at 200 thresholds";
     const last = typeof lastMs === "number" ? ` Last time: ${clockText(lastMs)}.` : "";
     return {
       text: `Reading every row ${where}${ON_OPEN_READING[kind]}. On a large split this takes several seconds.${last}`,
@@ -429,14 +436,25 @@ export function renderCompareSwitch(button, control) {
   button.dataset.popoverBody = control.body;
 }
 
+// The large view's Highlight switch in each view's own words: Calibration by threshold draws a
+// luck line, every other check a band.
+/** @type {Readonly<Record<string, string>>} */
+const HIGHLIGHT_CONTROL = Object.freeze({ check_threshold_calibration: "highlight_above_luck" });
+
 /**
- * Write Highlight outside the band's state onto its button; a model that offers no check hides
- * it. It is always live: it changes only how the plots colour what left a band.
- * @param {HTMLElement} button @param {boolean} checked @param {boolean} shown
+ * Write the Highlight switch's state onto its button; a model that offers no check hides it. It
+ * is always live: it changes only how the plots colour what left a band or passed a luck line.
+ * The large view's switch, given the `kind` it draws, takes that view's name and Help.
+ * @param {HTMLElement} button @param {boolean} checked @param {boolean} shown @param {string} [kind]
  */
-export function renderHighlightSwitch(button, checked, shown) {
+export function renderHighlightSwitch(button, checked, shown, kind) {
   button.hidden = !shown;
   button.setAttribute("aria-checked", String(checked));
+  const label = button.querySelector("[data-switch-label]");
+  if (kind === undefined || label === null) return;
+  const control = HIGHLIGHT_CONTROL[kind] ?? "highlight_outside";
+  button.dataset.helpControl = control;
+  label.textContent = CONTROL_HELP[control].title;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";

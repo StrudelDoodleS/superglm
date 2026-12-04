@@ -9,10 +9,11 @@ import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choic
 import { drawnKey } from "../../src/superglm/editor/app/state/selectors.js";
 import { createInitialEditorState, patchView } from "../../src/superglm/editor/app/state/store.js";
 import {
-  NOT_READ_FACE, checkFace, clockText, compareSwitch, onOpenStatus, renderCheckHeading, sceneKindOf,
+  NOT_READ_FACE, checkFace, clockText, compareSwitch, onOpenStatus, renderCheckHeading, renderHighlightSwitch, sceneKindOf,
 } from "../../src/superglm/editor/app/views/assess_check.js";
 import { overviewGroups, overviewMarkup } from "../../src/superglm/editor/app/views/assess_overview.js";
 import { hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
+import { CONTROL_HELP } from "../../src/superglm/editor/app/views/help_content.js";
 import {
   READS_THE_EDIT, checkNotesMarkup, meanControls, meanControlsMarkup,
 } from "../../src/superglm/editor/app/views/mean_view.js";
@@ -36,6 +37,10 @@ test("Calibration by threshold's face: not read until opened, then the threshold
   assert.equal(face.value, `${wrong.outside} of 200 thresholds above the luck line`);
   assert.equal(face.note, "MCB 12.00 against luck 4.95 · p 0.025");
   assert.equal(face.flagged, true);
+  // A count law's thresholds are its counts, the word its axis uses.
+  const counts = calibrationBody("counts");
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value,
+    `${counts.outside} of ${counts.cells} counts above the luck line`);
   // The flag is the card's own `outside`: none above, no dot, whatever the total says.
   const calm = calibrationBody("amounts");
   calm.outside = 0;
@@ -75,6 +80,13 @@ test("the open view's line: the moving bar and what it reads, from the second ti
   const counts = thresholdPayload("check_compare_threshold", thresholdCompareBody("counts"));
   assert.equal(onOpenStatus("check_compare_threshold", evidence("updating", counts), undefined).text,
     "Reading every row at each count for the edit and the fit. On a large split this takes several seconds.");
+  // A count model's first read, with no body yet, names its counts from the snapshot's outcome; an amount's
+  // names its 200 thresholds, and a body held outranks the snapshot.
+  assert.equal(onOpenStatus(KIND, evidence("queued"), undefined, "count").text,
+    "Reading every row at each count, with 39 redraws behind the luck line. On a large split this takes several seconds.");
+  assert.match(onOpenStatus(KIND, evidence("updating"), undefined, "amount").text, /^Reading every row at 200 thresholds,/);
+  assert.match(onOpenStatus(KIND, evidence("updating", thresholdPayload(KIND, calibrationBody())), undefined, "count").text,
+    /^Reading every row at 200 thresholds,/);
   const stale = onOpenStatus(KIND, evidence("stale", thresholdPayload(KIND, calibrationBody())), 1000);
   assert.deepEqual(stale, { text: "From before your last edit.", busy: false, update: true, retry: false });
   assert.deepEqual(onOpenStatus(KIND, evidence("error", null, "The lane failed."), undefined),
@@ -82,6 +94,21 @@ test("the open view's line: the moving bar and what it reads, from the second ti
   assert.equal(onOpenStatus(KIND, evidence("idle"), undefined).update, true);
   assert.deepEqual(onOpenStatus(KIND, evidence("current", thresholdPayload(KIND, calibrationBody())), 1000),
     { text: "", busy: false, update: false, retry: false });
+});
+
+test("the large view's Highlight switch says what Calibration by threshold draws: the luck line, not a band", () => {
+  const label = { textContent: "Highlight outside the band" };
+  const attributes = new Map();
+  const button = { hidden: true, dataset: { helpControl: "highlight_outside" },
+    setAttribute: (name, value) => attributes.set(name, value),
+    querySelector: (selector) => (selector === "[data-switch-label]" ? label : null) };
+  renderHighlightSwitch(button, true, true, KIND);
+  assert.deepEqual([label.textContent, button.dataset.helpControl, button.hidden, attributes.get("aria-checked")],
+    ["Highlight above the luck line", "highlight_above_luck", false, "true"]);
+  assert.deepEqual(neutralCopy(`${CONTROL_HELP.highlight_above_luck.title} ${CONTROL_HELP.highlight_above_luck.body}`), []);
+  // Every other check draws a band, and the switch takes its band words back.
+  renderHighlightSwitch(button, false, true, "check_qq");
+  assert.deepEqual([label.textContent, button.dataset.helpControl], ["Highlight outside the band", "highlight_outside"]);
 });
 
 test("Edit against fit's Mode gains By threshold, or one line saying why the model cannot have it", () => {

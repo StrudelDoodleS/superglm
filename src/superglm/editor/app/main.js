@@ -1504,7 +1504,7 @@ function renderCheckPanel() {
   const ownPair = kindOf(activeView) === "check_compare";
   renderCompareSwitch(checkCompare, compare);
   const highlight = state.view.highlightOutside;
-  renderHighlightSwitch(checkHighlight, highlight, shown.length > 0 && !ownPair);
+  renderHighlightSwitch(checkHighlight, highlight, shown.length > 0 && !ownPair, drawnKind);
 
   checkPanel.dataset.report = activeView;
   checkFrame.setAttribute("aria-busy", evidence.status === "updating" || evidence.status === "queued" ? "true" : "false");
@@ -1524,7 +1524,7 @@ function renderCheckPanel() {
   if (drawnKind === "check_threshold_calibration" || drawnKind === "check_compare_threshold") {
     // A body asked on open is never asked again by itself: its view says when it is computing,
     // and offers Update once an edit leaves it from before that edit.
-    const status = onOpenStatus(drawnKind, evidence, evidenceTiming.durations()[drawnKind]);
+    const status = onOpenStatus(drawnKind, evidence, evidenceTiming.durations()[drawnKind], state.remote.snapshot?.response_kind);
     checkFreshness.dataset.freshness = evidence.status;
     checkFreshness.textContent = status.text;
     checkRetry.hidden = !status.retry;
@@ -3041,7 +3041,7 @@ for (const button of [overviewCompare, checkCompare]) {
     actions.patchView({ compareOriginal: !store.getState().view.compareOriginal });
   });
 }
-// Highlight outside the band colours what left a band; it asks Python for nothing, and the
+// Highlight colours what left a band or passed a luck line; it asks Python for nothing, and the
 // flags and counts stay as they are. The large view's switch is the same one view flag.
 for (const button of [overviewHighlight, checkHighlight]) {
   button.addEventListener("click", () => {

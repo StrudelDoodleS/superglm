@@ -240,6 +240,10 @@ export function sketchMarkup(plot, shape) {
     + ` height="${SKETCH.height}" aria-hidden="true">${SKETCHES[plot](shape)}${plot === "map" ? "" : AXES}</svg>`;
 }
 
+// The first section's heading: what the calm plot is read against, a band unless named here.
+/** @type {Readonly<Partial<Record<import('./guide_content.js').Guide['plot'], string>>>} */
+const BAND_HEADINGS = Object.freeze({ luck: "The luck line" });
+
 /** @param {string[]} lines @returns {string} */
 const list = (lines) => `<ul>${lines.map((text) => `<li>${escapeHTML(text)}</li>`).join("")}</ul>`;
 
@@ -264,7 +268,7 @@ export function guideMarkup(kind, param, direction) {
     + `<span class="reading-guide-for">${escapeHTML(guide.title)}</span>`
     + `<button class="icon-button" type="button" data-guide-close aria-label="Close the reading guide">`
     + `<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>`
-    + `<div class="reading-guide-body"><h4>The band</h4>`
+    + `<div class="reading-guide-body"><h4>${BAND_HEADINGS[guide.plot] ?? "The band"}</h4>`
     + `<div class="guide-shape">${sketchMarkup(guide.plot, calm)}${list(guide.band.slice(0, 2).map((t) => fillParameter(t, param, direction)))}</div>`
     + list(guide.band.slice(2).map((t) => fillParameter(t, param, direction)))
     + (guide.lineup ? `<div class="guide-lineup" data-lineup-slot></div>` : "")

@@ -230,9 +230,6 @@ const isCheckKey = (panel) => isCheckReport(panel) || isGraphEvidenceKey(panel);
 /** @param {unknown} panel @returns {panel is ReportKey} a panel asked through /report */
 const isReportKey = (panel) => isReportName(panel) || isGraphEvidenceKey(panel);
 
-/** @param {ReportKey} panel a report the generic asks reach: every one not asked on open */
-const askedByThePage = (panel) => !isOnOpenKey(panel);
-
 /**
  * What /report is asked for `panel`: a report or default check by its name, an added graph or a
  * facet by its kind and its inputs (a facet's are its parent's).
@@ -1047,9 +1044,9 @@ export function createEditorActions({
 
   /**
    * Ask every report and graph the page shows, an added graph's as a default check's, at once or
-   * after the shared debounce: one the page holds for this model is skipped by its turn, and one
-   * asked on open (`ON_OPEN_REPORTS`) is left to `askOnOpen`. With `onlyStale`, only those
-   * `selectReportNeedsAsk` names are queued, a failed one among them.
+   * after the shared debounce: one the page holds for this model, and one asked on open
+   * (`ON_OPEN_REPORTS`) that `askOnOpen` has not queued, is skipped by its turn (`turnDue`). With
+   * `onlyStale`, only those `selectReportNeedsAsk` names are queued, a failed one among them.
    * @param {{immediate?:boolean, onlyStale?:boolean}} [options]
    * @returns {void}
    */
@@ -1057,7 +1054,6 @@ export function createEditorActions({
     const state = store.getState();
     const reports = selectVisibleEvidencePanels(state)
       .filter(isReportKey)
-      .filter(askedByThePage)
       .filter((panel) => !onlyStale || selectReportNeedsAsk(state, panel));
     // An empty ask at once still drains the queue now; an empty debounced one leaves its timer.
     if (reports.length > 0 || immediate) scheduleReports(reports, { immediate });
@@ -1089,12 +1085,12 @@ export function createEditorActions({
 
   /**
    * Ask a body asked on open (`ON_OPEN_REPORTS`), as the analyst opening its view, Update or
-   * Retry does. One the page holds for this model is not asked again, and one queued or
-   * computing is joined; any other is queued for the model in force (state/store.js `EVIDENCE`),
-   * and the queue sends it only while it is still queued, so an edit before then leaves it for
-   * Update. Answers, when a turn of it ends with it neither queued nor computing, whether it is
-   * current (`answerOnOpen`); a key not asked on open, one the choice does not hold, or any before
-   * the first snapshot is answered false and sends nothing.
+   * Retry does. One queued or computing is joined; any other is queued for the model in force
+   * (state/store.js `EVIDENCE`, where one the page holds for this model takes no `queue`), and the
+   * queue sends it only while it is still queued (`turnDue`), so a current one is not asked again
+   * and an edit before then leaves it for Update. Answers, when a turn of it ends with it neither
+   * queued nor computing, whether it is current (`answerOnOpen`); a key not asked on open, one the
+   * choice does not hold, or any before the first snapshot is answered false and sends nothing.
    * @param {ReportKey} key @returns {Promise<boolean>}
    */
   function askOnOpen(key) {
@@ -1103,7 +1099,6 @@ export function createEditorActions({
       return Promise.resolve(false);
     }
     const { status } = evidenceAt(state, key);
-    if (status === "current") return Promise.resolve(true);
     const ended = onOpenEnd(key);
     if (status !== "queued" && status !== "updating") {
       store.update((next) => queueEvidence(next, key));
@@ -1173,15 +1168,15 @@ export function createEditorActions({
    * The reports the page shows that hold nothing current and wait for nothing: `idle`, or
    * `stale` with no request in flight (a request a lapse superseded is not), not queued, and not
    * yet asked at the session's key. A report whose request failed (an error, or a payload kept
-   * over one) is left to Retry, so a failing report is never asked in a loop, and one asked on
-   * open waits for the analyst.
+   * over one) is left to Retry, so a failing report is never asked in a loop. One asked on open
+   * is queued with the rest, and its turn sends nothing until the analyst asks it (`turnDue`).
    * @param {EditorState} state
    * @returns {ReportKey[]}
    */
   function reportsLeftStale(state) {
     const snapshot = state.remote.snapshot;
     if (snapshot === null) return [];
-    const waiting = selectVisibleEvidencePanels(state).filter(isReportKey).filter(askedByThePage).filter((panel) => {
+    const waiting = selectVisibleEvidencePanels(state).filter(isReportKey).filter((panel) => {
       const { status, error } = evidenceAt(state, panel);
       return (status === "idle" || (status === "stale" && error === null)) && !reportQueue.has(panel);
     });
