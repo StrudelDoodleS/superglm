@@ -1,6 +1,7 @@
 // @ts-nocheck
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { checkScene, nearestMark, sceneMarkup } from "../../src/superglm/editor/app/chart/check_plots.js";
@@ -192,6 +193,34 @@ test("a count read at 200 thresholds draws every one of them, 0 among them, as l
   assert.match(gain.marks[0].text, /^At most 0 events · fit minus edit /);
   assert.equal(gain.marks.length, 3 * 200);
   assert.equal(barCount(layer(gain, "edited")), 0);
+});
+
+test("a TweedieLSS's zero threshold, which carries its zeros, is drawn at the left end of a log axis of s + value and counted", () => {
+  // tests/test_editor_threshold_checks.py::_tweedie_bodies: held-out rows with more zeros than the
+  // fit expects, so MCB at 0 is above its luck line.
+  const tweedie = JSON.parse(readFileSync(new URL("./fixtures/threshold_tweedie.json", import.meta.url), "utf8"));
+  const body = tweedie.calibration;
+  const { z } = body.scores;
+  assert.equal(z[0], 0);
+  const s = Math.min(...z.filter((v) => v > 0));
+  const axis = thresholdAxis(body.scores, body, [[body.scores.mcb_a]]);
+  assert.deepEqual([axis.kind, axis.shift, axis.index.length], ["log", s, z.length]);
+  const scene = thresholdCalibrationScene(body, null, BOX, { ...DRAW, highlight: true });
+  assert.equal(scene.marks.length, z.length);
+  assert.match(scene.marks[0].text, /^At most 0 · MCB \S+ · luck \S+ · above the luck line$/);
+  // The orange points are the card's count, the zero threshold among them.
+  assert.equal(dotCentres(layer(scene, "outside")).length, body.outside);
+  const texts = scene.labels.map((label) => label.text);
+  assert.ok(texts.includes("Value (log scale of 0.0024 + value)") && texts.includes("Miscalibration × (0.0024 + value)"), texts.join(" | "));
+  // The axis starts at 0: its first tick is 0, at the plot's left edge, where the threshold at 0 is drawn.
+  const zero = scene.labels.find((label) => label.text === "0" && label.anchor === "middle");
+  assert.ok(zero && Math.abs(zero.x - scene.marks[0].x) < 1e-9 && Math.abs(zero.x - plotRect(BOX).left) < 1e-9);
+  const gain = thresholdGainScene(tweedie.compare, null, BOX, DRAW);
+  assert.equal(gain.marks.length, 3 * z.length);
+  assert.match(gain.marks[0].text, /^At most 0 · fit minus edit /);
+  // An amount with no outcome at 0 still leaves its zero threshold out, on a log axis of the value.
+  const plain = calibrationBody("amounts");
+  assert.deepEqual(thresholdAxis(plain.scores, plain, [[plain.scores.mcb_a]]).shift, 0);
 });
 
 test("each readout names its own threshold: neighbouring thresholds read differently in both views, to at most 12 figures", () => {

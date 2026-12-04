@@ -11,8 +11,11 @@
  * are not whole numbers is a line on a log axis of 1 + count, each curve times 1 + count, which
  * keeps the zero threshold. Amounts on [0, ∞) are drawn against a log
  * axis of the value with each curve times the value, z·f(z), so equal areas still mean equal
- * parts of the score (∫ f dz = ∫ z f d log z); the threshold at 0 has no place on it and is left
- * out. A law on the whole line is drawn against the value itself.
+ * parts of the score (∫ f dz = ∫ z f d log z). Their threshold at 0 is left out only where it
+ * carries nothing, every Brier score and the UNC there exactly 0, as for a law on (0, ∞) with no
+ * outcome at 0; otherwise the axis is the log of s + value, s the first positive threshold, with
+ * each curve times s + value, as counts' is the log of 1 + count. A law on the whole line is drawn
+ * against the value itself.
  *
  * Calibration by threshold draws the model in force's miscalibration (MCB, the CORP split of the
  * Brier score at each threshold; Dimitriadis, Gneiting and Jordan 2021) and its luck line, the
@@ -48,13 +51,14 @@ import { PREFERS } from "./mean_plots.js";
 /** @typedef {import('./mean_plots.js').MeanDraw} Draw */
 /**
  * The thresholds a scene draws and how. The axis follows the response: `count` from 0, `log` an
- * amount's positive values on a log axis with each curve times the value, `linear` the values as
- * they are. The marks follow the grid: `bars` over whole numbers 0 … `reach` where the thresholds
- * are the counts, else lines; a count's lines sit on a log axis of 1 + count, each curve times
- * 1 + count. `index` lists the thresholds drawn, in order; `weight(i)` is what a curve is
- * multiplied by.
- * @typedef {{kind: 'count'|'log'|'linear', bars: boolean, index: number[], weight: (i: number) => number,
- *   at: (i: number) => number, reach: number|null}} ThresholdAxis
+ * amount on a log axis, `linear` the values as they are. The marks follow the grid: `bars` over
+ * whole numbers 0 … `reach` where the thresholds are the counts, else lines. A line on a log axis
+ * sits at log(`shift` + value), each curve times `shift` + value: `shift` is 0 for an amount's
+ * positive values, the first positive threshold for an amount whose zero threshold carries
+ * something, 1 for a count, and null off a log axis. `index` lists the thresholds drawn, in
+ * order; `weight(i)` is what a curve is multiplied by.
+ * @typedef {{kind: 'count'|'log'|'linear', bars: boolean, shift: number|null, index: number[],
+ *   weight: (i: number) => number, at: (i: number) => number, reach: number|null}} ThresholdAxis
  */
 
 /** @param {unknown} v @returns {v is number} */
@@ -111,10 +115,26 @@ export function countReach(scores, body, panels, kept = []) {
 }
 
 /**
+ * Whether threshold `i` carries part of a score: some model's Brier score or the UNC the body
+ * sends there is not exactly 0. Where every row's law gives no chance at or below the threshold,
+ * each Brier score is 0 exactly when no outcome is there, and so is the UNC.
+ * @param {ThresholdScoresJSON} scores @param {number} i @returns {boolean}
+ */
+const carries = (scores, i) => [scores.brier_a, scores.brier_b, scores.unc].some((values) => values && values[i] !== 0);
+
+/**
+ * Lines on a log axis of `shift` + value through the thresholds `index`.
+ * @param {'count'|'log'} kind @param {number} shift @param {number[]} index @param {(i: number) => number} at
+ * @returns {ThresholdAxis}
+ */
+const logAxis = (kind, shift, index, at) => ({ kind, bars: false, shift, index, weight: (i) => shift + at(i), at, reach: null });
+
+/**
  * How a body's thresholds are drawn (`ThresholdAxis`): counts read at each count as bars to their
  * reach, which takes in `kept`, and counts read at other thresholds as lines through every one of
- * them, 0 among them; amounts on a log axis of their positive values when every threshold is at
- * or above 0; else the values.
+ * them, 0 among them, on a log axis of 1 + count; amounts, when every threshold is at or above 0,
+ * on a log axis of their positive values, or of s + value from 0 where the zero threshold carries
+ * something (`carries`), s the first positive threshold; else the values.
  * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null, kind?: string}} body
  * @param {ReadonlyArray<ReadonlyArray<ReadonlyArray<number|null>|null|undefined>>} panels
  * @param {readonly number[]} [kept] the indices of thresholds that are always drawn
@@ -126,11 +146,16 @@ export function thresholdAxis(scores, body, panels, kept = []) {
   const at = (/** @type {number} */ i) => /** @type {number} */ (z[i]);
   if (scores.lattice) {
     const reach = countReach(scores, body, panels, kept);
-    return { kind: "count", bars: true, index: reach === null ? all : all.filter((i) => at(i) <= reach), weight: () => 1, at, reach };
+    const index = reach === null ? all : all.filter((i) => at(i) <= reach);
+    return { kind: "count", bars: true, shift: null, index, weight: () => 1, at, reach };
   }
-  if (body.kind === "count") return { kind: "count", bars: false, index: all, weight: (i) => 1 + at(i), at, reach: null };
-  if (all.every((i) => at(i) >= 0)) return { kind: "log", bars: false, index: all.filter((i) => at(i) > 0), weight: at, at, reach: null };
-  return { kind: "linear", bars: false, index: all, weight: () => 1, at, reach: null };
+  if (body.kind === "count") return logAxis("count", 1, all, at);
+  if (all.every((i) => at(i) >= 0)) {
+    const positive = all.filter((i) => at(i) > 0);
+    if (!all.some((i) => at(i) === 0 && carries(scores, i))) return logAxis("log", 0, positive, at);
+    return logAxis("log", positive.length ? Math.min(...positive.map(at)) : 1, all, at);
+  }
+  return { kind: "linear", bars: false, shift: null, index: all, weight: () => 1, at, reach: null };
 }
 
 /**
@@ -181,15 +206,15 @@ const atMost = (axis, i, write) => {
 };
 
 /**
- * The position on `axis` of a threshold's value: the log of an amount, the log of 1 + a count
- * drawn as a line, else the value.
+ * The position on `axis` of a threshold's value: the log of `shift` + the value on a log axis,
+ * else the value.
  * @param {ThresholdAxis} axis @returns {(v: number) => number}
  */
-const placed = (axis) => (axis.kind === "log" ? Math.log10 : axis.kind === "count" && !axis.bars ? (v) => Math.log10(1 + v) : (v) => v);
+const placed = ({ shift }) => (shift === null ? (v) => v : (v) => Math.log10(shift + v));
 
 /**
  * The x scale of `axis` across `rect`: whole counts with half a bar of room at each end, the log
- * of positive values or of 1 + a count, or the values.
+ * of `shift` + the value, or the values.
  * @param {ThresholdAxis} axis @param {Rect} rect
  * @returns {{sx: (v: number) => number, domain: [number, number], xOf: (i: number) => number}}
  */
@@ -206,19 +231,23 @@ function xScale(axis, rect) {
 }
 
 /**
- * The x axis's ticks and texts: whole counts, 0 then 1, 2 and 5 times each power of ten on a log
- * axis of 1 + count (powers of ten alone past six ticks), a log axis's decades or round values,
- * or round values.
+ * The x axis's ticks and texts: whole counts; on a log axis of `shift` + value, 0 then 1, 2 and 5
+ * times each power of ten from `shift` up (powers of ten alone past six ticks), so no tick is
+ * nearer the 0 than a factor of 2; a log axis's decades or round values; or round values.
  * @param {ThresholdAxis} axis @param {[number, number]} domain @param {(v: number) => number} sx
  * @returns {Array<[number, string]>}
  */
 function xTicks(axis, domain, sx) {
-  if (axis.kind === "count" && !axis.bars) {
-    const top = 10 ** domain[1] - 1;
+  const { shift } = axis;
+  if (shift) {
+    const top = 10 ** domain[1] - shift;
     const steps = [0];
-    for (let power = 1; power <= top; power *= 10) steps.push(...[power, 2 * power, 5 * power].filter((v) => v <= top));
+    for (let k = Math.floor(Math.log10(shift)); 10 ** k <= top; k++) {
+      steps.push(...[1, 2, 5].map((m) => m * 10 ** k).filter((v) => v >= shift && v <= top));
+    }
     const ticks = steps.length > 6 ? steps.filter((v) => v === 0 || Number.isInteger(Math.log10(v))) : steps;
-    return ticks.map((v) => [sx(Math.log10(1 + v)), fmtCount(v)]);
+    const texts = tickTexts(ticks, fmtCount);
+    return ticks.map((v, k) => [sx(Math.log10(shift + v)), texts[k]]);
   }
   if (axis.kind === "log") {
     const ticks = logTicks(domain[0], domain[1]);
@@ -303,16 +332,18 @@ export function calibrationAxis(scores, body) {
 /** The x titles of each way of drawing the thresholds. */
 const X_TITLES = Object.freeze({ count: "Count", log: "Value (log scale)", linear: "Value" });
 
+/** @param {ThresholdAxis} axis @returns {string} what a log axis with a shift takes the log of */
+const shifted = (axis) => (axis.kind === "count" ? "1 + count" : `${fmtFigures(axis.shift ?? 0, 2)} + value`);
+
 /**
  * A panel's y title: `name` times what its curves are multiplied by.
  * @param {ThresholdAxis} axis @param {string} name @param {string} plain the title where nothing multiplies
  * @returns {string}
  */
-const yTitle = (axis, name, plain) => (axis.kind === "log" ? `${name} × value`
-  : axis.kind === "count" && !axis.bars ? `${name} × (1 + count)` : plain);
+const yTitle = (axis, name, plain) => (axis.shift === 0 ? `${name} × value` : axis.shift ? `${name} × (${shifted(axis)})` : plain);
 
 /** @param {ThresholdAxis} axis @returns {string} the x title */
-const xTitle = (axis) => (axis.kind === "count" && !axis.bars ? "Count (log scale of 1 + count)" : X_TITLES[axis.kind]);
+const xTitle = (axis) => (axis.shift ? `${axis.kind === "count" ? "Count" : "Value"} (log scale of ${shifted(axis)})` : X_TITLES[axis.kind]);
 
 /**
  * Calibration by threshold: the model in force's MCB at each threshold (`line`, or `edited` bars

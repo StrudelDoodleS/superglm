@@ -650,7 +650,8 @@ export const GUIDES = Object.freeze({
         + "miscalibration on that question at each threshold, its MCB. The dashed luck line is the most miscalibration a "
         + "model whose distribution is right reaches by chance at each threshold, for the whole curve at once, about 19 "
         + "times in 20.",
-      "Amounts are drawn as threshold × MCB on a log axis of values, so the curve is high where the total comes from; "
+      "Amounts are drawn as threshold × MCB on a log axis of values, so the curve is high where the total comes from, "
+        + "and where some outcomes are 0 on a log scale of s + value from 0, s the first positive threshold; "
         + "counts read at each count are bars at 0, 1, 2, … events, and counts read at 200 thresholds a line on a log "
         + "scale of 1 + count, from 0.",
       "Above the luck line is evidence of a miss at those values; below is no evidence either way.",
@@ -778,7 +779,8 @@ export const GUIDES = Object.freeze({
       "Mean and Quantile modes score one number per row; By threshold scores the whole distribution, so it also sees "
         + "an edit to {param}.",
       "For counts read at each count, each threshold holds from one whole number to the next, so both panels are bars; "
-        + "counts read at 200 thresholds are lines on a log scale of 1 + count, from 0.",
+        + "counts read at 200 thresholds are lines on a log scale of 1 + count, from 0, and amounts where some outcomes "
+        + "are 0 on a log scale of s + value, from 0, s the first positive threshold.",
     ],
     sources: [
       "Gneiting and Ranjan (2011), Journal of Business & Economic Statistics 29(3): comparing two models threshold by "
