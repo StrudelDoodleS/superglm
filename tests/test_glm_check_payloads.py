@@ -26,6 +26,7 @@ from superglm import Categorical, Numeric, Spline, SuperGLM
 from superglm.distributions import Binomial, Gamma, NegativeBinomial
 from superglm.inference import checks
 from superglm.stats import intervals
+from tests._beta_tail_oracle import lower_edge_z, mp
 from tests.test_plot_diagnostics_master_pins import master_figure_arrays
 
 U = 2.0**-53
@@ -1219,3 +1220,40 @@ def test_actual_over_expected_does_not_depend_on_the_weights_unit():
     # carries that rounding times about ``z^2 = 80``.
     logs = [table.log_statistic for table in tables]
     np.testing.assert_allclose(logs, logs[0], rtol=4096 * U)
+
+
+def test_a_qq_upper_edge_within_u_of_one_is_drawn_where_it_lies():
+    """A Gaussian fit to 1,000 rows, read on the same rows with one moved 40 standard
+    deviations above its mean and one below, at a given local level of 1e-20. The top order statistics' upper Beta quantiles lie within
+    ``u`` of 1, so as probabilities they read 1. Each edge is drawn where it lies, against a
+    60-digit inverse of the Beta tail; the upper edge of rank ``n + 1 - i`` is minus the lower
+    edge of rank ``i``. The quantile residuals stop at ``Phi^-1(1 - 1e-10)``, whose two-sided
+    tail at either end, read to 60 digits, is far above the level, so no row is flagged.
+    Demonstration: at 42b5ed6f6 the top edges were ``Phi^-1(1)``, infinite and sent as null,
+    while the bottom ones were finite. Mutation check: reading the upper edges from the band's
+    probabilities again sends them as null.
+    """
+    n, level = 1_000, 1e-20
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
+    y = 1.0 + 2.0 * X["x"].to_numpy() + rng.normal(0.0, 1.0, n)
+    model = SuperGLM(family="gaussian", features={"x": Numeric()})
+    model.fit(X, y)
+    far = y.copy()
+    far[:2] += np.array([40.0, -40.0]) * math.sqrt(model.result.phi)
+    rows = checks.glm_residual_rows(model, X, far)
+    qq = checks.qq_check(rows, local_level=level).to_json()
+    json.dumps(qq, allow_nan=False)
+    index = list(qq["index"])
+    assert None not in qq["band_upper"] and None not in qq["band_lower"]
+    lower, upper = dict(zip(index, qq["band_lower"])), dict(zip(index, qq["band_upper"]))
+    for i in (1, 2, 3):
+        edge = lower_edge_z(i, n + 1 - i, level)
+        assert lower[i - 1] == pytest.approx(edge, rel=1e-9)
+        assert upper[n - i] == pytest.approx(-edge, rel=1e-9)
+    with mp.workdps(60):
+        survival = mp.ncdf(-mp.mpf(float(rows.quantile.max())))
+        top = 2 * (1 - (1 - survival) ** n)
+        bottom = 2 * (1 - (1 - mp.ncdf(mp.mpf(float(rows.quantile.min())))) ** n)
+    assert min(top, bottom) > 1e6 * level
+    assert (qq["outside"], qq["flagged"]) == (0, False)

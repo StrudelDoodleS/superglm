@@ -503,7 +503,9 @@ def _normal_band(
     """The equal local levels band of ``n`` order statistics on the normal scale, its Beta
     medians and its level's body fields, at ``local_level`` (with ``log``, its natural log) or
     by default at the known-parameter level; below twice the least normal float each edge is
-    found in logs and mapped from its log (``ndtri_exp``)."""
+    found in logs and mapped from its log (``ndtri_exp``), however the level is given."""
+    if not log and local_level is not None and 0.0 < local_level < _LOG_BELOW:
+        local_level, log = math.log(local_level), True
     if log and local_level is not None and local_level < math.log(_LOG_BELOW):
         lower = special.ndtri_exp(_log_band_lower(n, local_level))
         median = _frozen(_stored_median(n))
@@ -513,8 +515,10 @@ def _normal_band(
         if local_level is None
         else band_at_level(n, math.exp(local_level) if log else local_level, alpha=CHECK_ALPHA)
     )
-    lower, upper = special.ndtri(band.lower), special.ndtri(band.upper)
-    return lower, upper, band.median, _level_fields(float(band.local_level), log=False)
+    # The upper edge of rank i is the negated lower edge of rank n + 1 - i, so an upper edge
+    # within u of 1, which reads 1 as a probability, keeps its place on the normal scale.
+    lower = special.ndtri(band.lower)
+    return lower, -lower[::-1], band.median, _level_fields(float(band.local_level), log=False)
 
 
 def _shown(z, lower, upper, outside, *, budget: int, ends: int) -> NDArray[np.intp]:

@@ -1294,7 +1294,10 @@ def _normal_band(
     def held(pit: NDArray) -> NDArray:
         return (pit >= band.lower) & (pit <= band.upper)
 
-    return special.ndtri(band.lower), special.ndtri(band.upper), band.median, held
+    # The upper edge of rank i is the negated lower edge of rank n + 1 - i, so an upper edge
+    # within u of 1, which reads 1 as a probability, keeps its place on the normal scale.
+    lower = special.ndtri(band.lower)
+    return lower, -lower[::-1], band.median, held
 
 
 def qq_check(
