@@ -513,8 +513,10 @@ def _normal_band(
         if local_level is None
         else band_at_level(n, math.exp(local_level) if log else local_level, alpha=CHECK_ALPHA)
     )
-    lower, upper = special.ndtri(band.lower), special.ndtri(band.upper)
-    return lower, upper, band.median, _level_fields(float(band.local_level), log=False)
+    # The upper edge of rank i is the negated lower edge of rank n + 1 - i, so an upper edge
+    # within u of 1, which reads 1 as a probability, keeps its place on the normal scale.
+    lower = special.ndtri(band.lower)
+    return lower, -lower[::-1], band.median, _level_fields(float(band.local_level), log=False)
 
 
 def _shown(z, lower, upper, outside, *, budget: int, ends: int) -> NDArray[np.intp]:

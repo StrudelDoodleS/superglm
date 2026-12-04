@@ -77,7 +77,7 @@ from superglm.stats import (
     monte_carlo_level,
     order_statistic_level,
 )
-from tests._beta_tail_oracle import log_beta_tail, mp
+from tests._beta_tail_oracle import log_beta_tail, lower_edge_z, mp
 
 SEED = 20261127
 #: ``.fit`` holds each smooth's penalty fixed, so each smooth names its own.
@@ -1158,11 +1158,14 @@ def test_a_far_misfit_sends_its_outside_points_thinned_to_the_budget(misfit):
     assert len(json.dumps(body)) < 300_000
 
 
-def test_a_held_out_qq_band_left_open_counts_its_edge_as_infinite():
+def test_a_held_out_qq_band_draws_its_upper_edges_where_they_round_to_one():
     """An intercept-only GaussianLS fitted on 10 rows and read on 2,000: the fit's own noise
     puts the local level near 1e-130, so the top order statistics' upper Beta quantiles round
-    to 1 and their normal-scale edges are infinite, sent as ``null``. ``outside`` counts them as
-    infinite, as a count from SciPy's law does; read as 0 they would put points outside."""
+    to 1 as probabilities. Each upper edge is still drawn where it lies, finite, minus the lower
+    edge of the mirrored rank, which a 60-digit inverse of the Beta tail places, and ``outside``
+    counts the band drawn. Demonstration: at 42b5ed6f6 those edges were infinite, sent as
+    null. Mutation check: reading the upper edges from the band's probabilities again sends
+    them as null."""
     rng = np.random.default_rng(0)
     y = rng.standard_normal(2_010)
     X = pd.DataFrame({"x": np.zeros(2_010)})
@@ -1171,17 +1174,51 @@ def test_a_held_out_qq_band_left_open_counts_its_edge_as_infinite():
     held = _validation(X.iloc[10:].reset_index(drop=True), y[10:])
     body = check_body("check_qq", lss, held, inputs=[])
     json.dumps(body, allow_nan=False)
-    assert body["level_source"] == "simulated" and body["n"] == 2_000
+    n, level = body["n"], body["local_level"]
+    assert body["level_source"] == "simulated" and n == 2_000
+    band = band_at_level(n, level)
+    assert np.count_nonzero(band.upper == 1.0) > 1
+    assert None not in body["band_upper"]
+    index = list(body["index"])
+    lower, upper = dict(zip(index, body["band_lower"])), dict(zip(index, body["band_upper"]))
+    for i in (1, 2, 3):
+        edge = lower_edge_z(i, n + 1 - i, level)
+        assert lower[i - 1] == pytest.approx(edge, rel=1e-9)
+        assert upper[n - i] == pytest.approx(-edge, rel=1e-9)
     theta = lss.predict_parameters(held.X)
     z = np.sort((held.y - theta["location"].to_numpy()) / theta["scale"].to_numpy())
-    band = band_at_level(2_000, body["local_level"])
-    lower, upper = special.ndtri(band.lower), special.ndtri(band.upper)
-    assert np.isposinf(upper).any()
-    assert body["outside"] == int(np.sum((z < lower) | (z > upper)))
-    sent_upper = np.array([0.0 if v is None else v for v in body["band_upper"]])
-    observed = np.asarray(body["observed"])
-    assert None in body["band_upper"]
-    assert np.sum(observed > sent_upper) > body["outside"]
+    edges = special.ndtri(band.lower)
+    assert body["outside"] == int(np.sum((z < edges) | (z > -edges[::-1])))
+
+
+def test_a_qq_point_beyond_an_upper_edge_that_rounds_to_one_leaves_the_band():
+    """Residuals given unclipped: 1,000 standard normals with the largest set to 40 and the
+    smallest to -40, at a local level of 1e-20. Each of those two order statistics' two-sided
+    Beta tail, ``2 (1 - (1 - Phi(-40))^n)`` at 60 digits, is far below the level, and every
+    other's, read from SciPy's Beta law, is far above it. So both leave the band and no other
+    does, and the top edge is drawn where it
+    lies. Demonstration: at 42b5ed6f6 the top edges were ``Phi^-1(1)``, infinite, so the point
+    at 40 stayed in while the one at -40 left: ``outside`` was 1. Mutation check: reading the
+    upper edges from the band's probabilities again counts only the low point."""
+    n, level = 1_000, 1e-20
+    z = np.random.default_rng(6).standard_normal(n)
+    z[np.argmax(z)], z[np.argmin(z)] = 40.0, -40.0
+    body = qq_from_residuals(z, local_level=level)
+    json.dumps(body, allow_nan=False)
+    order = np.sort(z)
+    with mp.workdps(60):
+        far = 2 * (1 - (1 - mp.ncdf(-40)) ** n)
+    rank = np.arange(2.0, n)
+    u = special.ndtr(order[1:-1])
+    near = 2.0 * np.minimum(
+        stats.beta.cdf(u, rank, n + 1 - rank), stats.beta.sf(u, rank, n + 1 - rank)
+    )
+    assert far < 1e-300 * level and near.min() > 1e10 * level
+    assert (body["outside"], body["flagged"]) == (2, True)
+    index = list(body["index"])
+    upper = dict(zip(index, body["band_upper"]))
+    assert upper[n - 1] == pytest.approx(-lower_edge_z(1, n, level), rel=1e-9)
+    assert upper[n - 1] < 40.0
 
 
 def test_offered_checks_and_inputs(calm, poisson_glm):
@@ -1452,7 +1489,10 @@ def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
     band = band_at_level(qq["n"], eta)
     k = np.asarray(qq["index"])
     np.testing.assert_array_equal(qq["band_lower"], special.ndtri(band.lower[k]))
-    np.testing.assert_array_equal(qq["band_upper"], special.ndtri(band.upper[k]))
+    # The upper edge of rank i is minus the lower edge of rank n + 1 - i; SciPy's own upper
+    # inverse agrees to its accuracy, about 1e-12.
+    np.testing.assert_array_equal(qq["band_upper"], -special.ndtri(band.lower[::-1][k]))
+    np.testing.assert_allclose(qq["band_upper"], special.ndtri(band.upper[k]), rtol=1e-10)
     for report in ("check_pit", "check_calibration"):
         level = monte_carlo_level(statistics[report], alpha=0.05)
         assert bodies[report]["local_level"] == replicates.levels[report] == level
