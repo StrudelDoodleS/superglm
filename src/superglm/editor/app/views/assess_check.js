@@ -526,7 +526,7 @@ export function splitLine(payload, fitDrawn) {
   // Only drawn models count: nothing is drawn when the edit has no answer.
   const drawn = answered(payload);
   if (drawn === null) return { text, level: null, note: null };
-  // Edit against fit on the rows the model was fitted on says they favour the fit.
+  // Edit against fit on the rows the model was fitted on says so, and that Validation is the fairer test.
   const rows = drawn.fitted_rows === true ? `${text} · ${FITTED_ROWS}` : text;
   const edited = levelNote(drawn);
   const fitted = fitDrawn && payload.models.original?.available ? levelNote(payload.models.original) : undefined;
@@ -540,7 +540,7 @@ export function splitLine(payload, fitDrawn) {
 }
 
 /** Edit against fit's note on the split line, on the rows the model was fitted on. */
-export const FITTED_ROWS = "These are the rows the model was fitted on, which favour the fit.";
+export const FITTED_ROWS = "These are the rows the model was fitted on; Validation is the fairer test.";
 
 /**
  * What surrounds a check drawn large: its label and its Help icon, its split line, the legend when

@@ -282,8 +282,8 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
       + "on these rows, never a verdict, and never orange. Mode switches to a quantile, or to By threshold: each "
       + "model's Brier score at every threshold, computed when you choose it; the CRPS gap and its ± come from the row "
       + "scores, which the curves' areas only approximate. Split the gap by "
-      + "gives the difference in each group of a column. It reads the validation rows, else the training rows, which "
-      + "favour the fit.",
+      + "gives the difference in each group of a column. It reads the validation rows, else the training rows, the "
+      + "ones the model was fitted on; validation rows are the fairer test.",
   }),
   check_threshold_calibration: Object.freeze({
     title: "Calibration by threshold",

@@ -9,7 +9,7 @@ import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choic
 import { drawnKey } from "../../src/superglm/editor/app/state/selectors.js";
 import { createInitialEditorState, patchView } from "../../src/superglm/editor/app/state/store.js";
 import {
-  NOT_READ_FACE, checkFace, clockText, compareSwitch, onOpenStatus, renderCheckHeading, renderHighlightSwitch, sceneKindOf,
+  NOT_READ_FACE, checkFace, clockText, compareSwitch, onOpenStatus, renderCheckHeading, renderHighlightSwitch, sceneKindOf, splitLine,
 } from "../../src/superglm/editor/app/views/assess_check.js";
 import { overviewGroups, overviewMarkup } from "../../src/superglm/editor/app/views/assess_overview.js";
 import { GUIDES, hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
@@ -178,6 +178,17 @@ test("By threshold's gap comes from the row scores, and no text reads a drawn cu
     ...["check_threshold_calibration", "check_compare_threshold"].map((kind) => JSON.stringify(GUIDES[kind]))];
   for (const text of texts) assert.doesNotMatch(text, /area is (its|that model's) CRPS|areas add up|area is its share/, text.slice(0, 80));
   assert.match(GUIDES.check_compare_threshold.numbers.lead, /^The CRPS line and its ± come from the row scores/);
+});
+
+test("on Train, Edit against fit says these are the rows the model was fitted on and Validation is the fairer test, never which side they favour", () => {
+  const body = thresholdCompareBody("amounts");
+  body.fitted_rows = true;
+  const payload = { ...thresholdPayload("check_compare_threshold", body), split: { name: "train", label: "Train", n_obs: 100, rows_id: 1 } };
+  assert.equal(splitLine(payload, true).text, "Train, 100 rows · These are the rows the model was fitted on; Validation is the fairer test.");
+  assert.match(GUIDES.check_compare_threshold.band.join(" "), /Train holds the rows the model was fitted on, so a validation split is the fairer test\./);
+  for (const text of [CHECK_HELP.check_compare.body, JSON.stringify(GUIDES.check_compare), JSON.stringify(GUIDES.check_compare_threshold)]) {
+    assert.doesNotMatch(text, /favou?rs? the fit/, text.slice(0, 60));
+  }
 });
 
 test("under Calibration by threshold: MCB, DSC, UNC and the CRPS they add to, the row scores' CRPS, the luck line's MCB, and with an edit that it reads the edit alone", () => {

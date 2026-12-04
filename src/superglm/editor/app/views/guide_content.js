@@ -152,8 +152,7 @@ const shapeList = (shapes) => Object.freeze(shapes);
 /** @param {number} x @returns {number} the top steps above the diagonal */
 const STAIR_TOP = (x) => x + Math.max(0, x - 0.62) * 1.3;
 // Edit against fit's line on the fitted rows.
-const COMPARE_SPLIT = "On the rows the model was fitted on, the comparison favours the fit by construction, so a "
-  + "validation split is the fairer test.";
+const COMPARE_SPLIT = "Train holds the rows the model was fitted on, so a validation split is the fairer test.";
 const LUCK = "The luck line is the MCB a model whose distribution is right reaches by chance, 19 times in 20. "
   + "Above it is a note, never a flag: the steps carry the flag.";
 /** @type {readonly [string, string]} */

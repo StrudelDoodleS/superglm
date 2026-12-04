@@ -961,7 +961,7 @@ on every row predicted above it.
   gap there is more than luck; a band that never clears zero is not "no difference" when the score
   line's $t$ is large, because a small gap across every cut-off can still be real. When no
   validation split is supplied and the card reads the training rows, the split line notes: "These
-  are the rows the model was fitted on, which favour the fit." Added graphs are drawn whole (no
+  are the rows the model was fitted on; Validation is the fairer test." Added graphs are drawn whole (no
   zoom).
 - **Mode and score line:** the view opens on **Mean**; **Mode** switches to **Quantile** (50%, 75%,
   90% or 95%) without sending a request, because every mode rides in the one response. For count
