@@ -1367,9 +1367,11 @@ def run_newton_endgame(
                         active_certificate = float(
                             np.max(hessian_pass.hessian_certificate[active_pairs])
                         )
-                        # The active terms whose curvature the certificate signs on its own.
+                        # The active terms whose curvature the certificate signs on its own,
+                        # either sign: a certified negative curvature is the modified Newton
+                        # step's to take (``newton_direction``'s |Lambda|, WPS16 4(d)).
                         certified = active & (
-                            config.hessian_certificate_fraction * np.diag(hessian)
+                            config.hessian_certificate_fraction * np.abs(np.diag(hessian))
                             > active_certificate
                         )
                         hessian_trusted = bool(np.all(certified[active_index]))

@@ -95,9 +95,13 @@ def test_newton_refreshes_indefinite_curvature_after_accepted_bfgs_steps(monkeyp
     )
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "untrusted", "indefinite"])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("failure", ["unavailable", "untrusted"])
 def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failure):
     """A refresh failure keeps the accepted state and the existing inverse memory.
+
+    Pins the fallback for the two refreshes that fail; an indefinite refresh is curvature
+    the modified Newton step takes, not a failure (#758).
 
     ``max_reml_iter=30`` bounds warm-up and endgame together; with its refreshes
     failing, the fallback needs more than that, so the budget ends it.
@@ -124,12 +128,6 @@ def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failu
                     result.hessian, 1.0 + np.linalg.norm(result.hessian, 2)
                 ),
             )
-        if kwargs["want_hessian"] and len(hessian_calls) > 1 and failure == "indefinite":
-            result = replace(
-                result,
-                hessian=-np.eye(len(result.names))
-                * (1.0 + np.linalg.norm(result.hessian_certificate, 2)),
-            )
         return result
 
     monkeypatch.setattr(newton, "laml_derivatives", fail_refresh)
@@ -155,7 +153,7 @@ def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failu
     )
     assert smoothing.smoothing_hessian is None
     assert smoothing.smoothing_hessian_certificate is None
-    if failure in {"unavailable", "indefinite"}:
+    if failure == "unavailable":
         assert len(hessian_calls) > 2
         assert not smoothing.converged
         assert smoothing.convergence_reason == "max_iterations"
@@ -255,8 +253,8 @@ def test_a_hessian_with_an_uncertified_diagonal_steps_the_rest_by_newton(monkeyp
     """WPS16 §3.1 4(b), (e): an exact Hessian whose certificate signs some active diagonals but
     not all steps the signed terms by Newton on their block and the others by the quasi-Newton
     step on theirs, so the step descends. Hessian ``diag(1, 0.05)`` under a certificate of
-    ``0.05``, which signs only the first, as ``lss_gamma``'s did on ``VehPower`` (#758); the
-    unfixed search discarded the Hessian and stepped every term by BFGS from the identity."""
+    ``0.05``, which signs only the first; the unfixed search discarded the Hessian and stepped
+    every term by BFGS from the identity."""
     outcome, steps, events = _controlled_endgame(
         monkeypatch,
         lambda r: 0.02 * (r[0] + r[1]) + 0.5 * r[0] ** 2 + 0.025 * r[1] ** 2,
@@ -275,19 +273,23 @@ def test_a_hessian_with_an_uncertified_diagonal_steps_the_rest_by_newton(monkeyp
     assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
 
 
+@pytest.mark.pins_behaviour
 def test_a_refused_mixed_step_retries_the_full_quasi_newton_step(monkeypatch):
-    """WPS16 §3.1 4(e): when every backtrack of the mixed step is refused, the full quasi-Newton
+    """Pins the retry of #846, on a diagonal its certificate cannot sign (#758 signs a negative one).
+
+    WPS16 §3.1 4(e): when every backtrack of the mixed step is refused, the full quasi-Newton
     step from the same point is tried on the Hessian pass already formed. On
-    ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - y^2 / 2`` from ``(0, 0)`` the mixed step ``(-5, -0.02)``
+    ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - 5e-7 y^2`` from ``(0, 0)`` under a certificate of
+    ``1e-6``, which signs ``x``'s curvature but not ``y``'s, the mixed step ``(-5, -0.02)``
     fails all its trials and the step ``(-0.02, -0.02)`` is accepted at a quarter of its length.
     Mutation check: without the retry the search ends ``objective_rejected`` where it started."""
     hessian_passes = []
     outcome, steps, _events = _controlled_endgame(
         monkeypatch,
-        lambda r: 0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 0.5 * r[1] ** 2,
-        lambda r: np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - r[1]]),
-        lambda r: hessian_passes.append(r) or np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1.0]),
-        certificate=0.0,
+        lambda r: 0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 5e-7 * r[1] ** 2,
+        lambda r: np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - 1e-6 * r[1]]),
+        lambda r: hessian_passes.append(r) or np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1e-6]),
+        certificate=1e-6,
         budget=2,
     )
     mixed, retry = steps
@@ -298,6 +300,35 @@ def test_a_refused_mixed_step_retries_the_full_quasi_newton_step(monkeypatch):
     np.testing.assert_allclose(np.log(list(outcome.state.lambdas.values())), [-0.005, -0.005])
     assert len(hessian_passes) == 1
     assert outcome.kind == "max_iterations" and outcome.bfgs_iterations == 1
+
+
+def test_a_certified_negative_curvature_takes_the_modified_newton_step(monkeypatch):
+    """A diagonal its certificate signs is curvature, whichever its sign (#758).
+
+    Hessian ``diag(1, -0.1)`` with a zero certificate on ``0.02 (x + y) + x^2 / 2 - y^2 / 20``:
+    the indefinite block takes the modified Newton step ``-g / |h|`` (Gill, Murray and
+    Wright 1981; WPS16 §3.1 4(d)), ``(-0.02, -0.2)``, raising the negative eigenvalue by 0.2.
+    The unfixed search counted the negative diagonal unsigned and stepped ``y`` by BFGS from
+    the identity, ``-0.02``, as it stepped ``lss_gamma``'s ``VehPower`` for two iterations.
+    """
+    outcome, steps, events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * r[0] ** 2 - 0.05 * r[1] ** 2,
+        lambda r: np.array([0.02 + r[0], 0.02 - 0.1 * r[1]]),
+        lambda r: np.diag([1.0, -0.1]),
+        certificate=0.0,
+        budget=1,
+    )
+    assert [(kind, mask.tolist()) for kind, mask in events] == [("newton", [True, True])]
+    (step,) = steps
+    assert step.step_source == "newton" and step.accepted
+    # The eigensolver's backward error, amplified by the block's condition number of 10.
+    tolerance = 64 * 10 * np.finfo(float).eps
+    np.testing.assert_allclose(
+        list(step.proposed_log_steps.values()), [-0.02, -0.2], rtol=tolerance
+    )
+    assert step.newton_ridge == pytest.approx(0.2, rel=tolerance)
+    assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
 
 
 # ``lss_gamma``'s VehPower tail (#758) as a cubic: f'(0) = 0.154, f'(-1.25) = -0.3 and
