@@ -10,8 +10,11 @@ const {
   summaryCountText,
   summaryRowTerm,
   summaryViewModel,
-  waitingCounts
+  waitingCounts,
+  isSpliceSummary,
+  spliceSummaryMarkup
 } = await import(summaryViewModulePath);
+const { shownText, spliceBannedWords, spliceSummary } = await import("./splice_payloads.js");
 
 // Compact rows as Python sends them, in model order.
 const ROWS = [
@@ -225,4 +228,61 @@ test("waiting changes are counted per term", () => {
     { Area: 2, VehBrand: 1 }
   );
   assert.deepEqual(waitingCounts([]), {});
+});
+
+// The facts of a splice summary as [term, value] pairs, and the piece table's rows.
+const facts = (html) => [...html.matchAll(/<dt>([^<]*)<\/dt><dd>(.*?)<\/dd>/g)]
+  .map(([, label, value]) => [label, shownText(value)]);
+const pieceRows = (html) => [...html.matchAll(/<tr data-piece="[^"]*">(.*?)<\/tr>/g)]
+  .map(([, cells]) => [...cells.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((cell) => cell[1]));
+
+test("a splice's Summary tab gives its header, threshold, rows, shares, pieces and tail shape", () => {
+  const html = spliceSummaryMarkup(spliceSummary("split", { unit: "EUR" }));
+  assert.match(html, /<div class="splice-summary-header">Splice · Gamma body · split<\/div>/);
+  assert.deepEqual(facts(html), [
+    ["Threshold", "10000 EUR"],
+    ["Rows", "24,000"],
+    ["Above the threshold", "4.04%"],
+    ["Fitted", "4.04%"],
+    ["Tail shape", "0.22"],
+    ["95%", "0.15 to 0.31"],
+  ]);
+  assert.deepEqual([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((cell) => cell[1]), ["Piece", "Rows", "Converged", "Terms"]);
+  assert.deepEqual(pieceRows(html), [
+    ["Body", "23,030", "yes", "Mean: age, group · CV: group"],
+    ["Chance above threshold", "24,000", "yes", "age, group, region"],
+    ["Tail", "970", "no", "Scale: age, group · Shape: one value"],
+  ]);
+});
+
+test("a layer splice's tab takes its share from the body and gives the share in force after an edit", () => {
+  const html = spliceSummaryMarkup(spliceSummary("layer", { in_force_share: 0.0231 }));
+  assert.deepEqual(facts(html).slice(2, 4), [
+    ["Above the threshold", "4.04%"],
+    ["From the body", "1.70% → 2.31% now 2.31%, as edited"],
+  ]);
+  assert.deepEqual(pieceRows(html).map(([piece]) => piece), ["Body", "Tail"]);
+  // Unedited, or edited inside the shown rounding: no arrow.
+  assert.doesNotMatch(spliceSummaryMarkup(spliceSummary("layer", { in_force_share: 0.01701 })), /threshold-arrow/);
+});
+
+test("a splice summary is told from a coefficient summary, and an unavailable one says why", () => {
+  assert.equal(isSpliceSummary(spliceSummary("split")), true);
+  for (const payload of [{ available: true, compact: {} }, null, undefined, "splice", { kind: "other" }]) {
+    assert.equal(isSpliceSummary(payload), false, JSON.stringify(payload));
+  }
+  assert.equal(
+    spliceSummaryMarkup({ kind: "splice", available: false, error: "The splice <b>changed</b>." }),
+    '<div class="summary-empty">The splice &lt;b&gt;changed&lt;/b&gt;.</div>',
+  );
+});
+
+test("every string a splice's Summary tab shows is neutral, whatever the pieces' terms", () => {
+  for (const method of ["split", "layer"]) {
+    const shown = shownText(spliceSummaryMarkup(spliceSummary(method, { in_force_share: 0.05, unit: "EUR" })));
+    assert.deepEqual(spliceBannedWords(shown), [], method);
+  }
+  // The tab escapes what it is given, so a sentence from Python is shown as text.
+  const html = spliceSummaryMarkup(spliceSummary("split", { header: "Splice <i>x</i>" }));
+  assert.match(html, /Splice &lt;i&gt;x&lt;\/i&gt;/);
 });

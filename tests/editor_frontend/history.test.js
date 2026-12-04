@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderHistory } from "../../src/superglm/editor/app/history.js";
+import { parameterChip, renderHistory } from "../../src/superglm/editor/app/history.js";
+import { spliceBannedWords, spliceEdit, shownText } from "./splice_payloads.js";
 
 const at = (hours, minutes) => new Date(2026, 9, 3, hours, minutes).getTime() / 1000;
 
@@ -343,4 +344,25 @@ test("an edit on a curve shown falling in its effect is named by the shown direc
   assert.equal(label("8293041"), "Make increasing 30 – 40");
   assert.equal(label("9304152"), "Snap to highest 30 – 40");
   assert.equal(label("a415263"), "Decrease 30 – 40");
+});
+
+test("a splice entry's chip names its piece, then its parameter; the chance above the threshold has its piece alone", () => {
+  const node = { innerHTML: "" };
+  const entries = [
+    spliceEdit("body.mean:age", "1a2b3c4"),
+    spliceEdit("body.scale:group", "2b3c4d5"),
+    spliceEdit("exceedance:region", "3c4d5e6"),
+    spliceEdit("tail.scale:age", "4d5e6f7"),
+  ];
+  renderHistory([...entries, { kind: "marker" }], node);
+  assert.match(row(node, "1a2b3c4"), /<span class="parameter-chip" data-role="average">Body · Mean<\/span> age · edit/);
+  assert.match(row(node, "2b3c4d5"), /<span class="parameter-chip" data-role="spread">Body · CV<\/span> group · edit/);
+  assert.match(row(node, "3c4d5e6"), /<span class="parameter-chip" data-role="average">Chance above threshold<\/span> region · edit/);
+  assert.match(row(node, "4d5e6f7"), /<span class="parameter-chip" data-role="average">Tail · Scale<\/span> age · edit/);
+  for (const entry of entries) assert.doesNotMatch(row(node, entry.id), /body\.|tail\.|exceedance:/);
+  assert.deepEqual(spliceBannedWords(shownText(node.innerHTML)), []);
+  // A SuperLSS entry, with no piece, keeps its parameter alone; a SuperGLM entry has no chip.
+  assert.equal(parameterChip({ predictor_label: "CV", predictor_role: "spread" }),
+    '<span class="parameter-chip" data-role="spread">CV</span> ');
+  assert.equal(parameterChip({ term: "age" }), "");
 });

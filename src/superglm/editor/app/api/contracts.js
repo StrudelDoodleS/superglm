@@ -74,10 +74,14 @@
  * @property {string|null} [note] the analyst's note, saved with the exported model
  * @property {"applied"|"waiting"|"edit"} [status]
  * @property {string|null} [predictor] SuperLSS only: the family parameter the step acted in
- * @property {string} [predictor_label] SuperLSS only: the history chip: "Mean", "CV" or "1/θ"
+ * @property {string|null} [predictor_label] SuperLSS and splice only: the history chip: "Mean", "CV" or "1/θ";
+ *   null for a splice's chance above the threshold
  * @property {"average"|"spread"} [predictor_role] SuperLSS only: the chip's colour group; an entry without one is read from the chip text
  * @property {string} [term_label] SuperLSS only: the bare feature name, without its parameter prefix
  * @property {boolean} [display_decreasing] SuperLSS only: the shown curve falls as the recorded effect rises
+ * @property {SplicePiece} [piece] splice only: the piece the step acted in; its `predictor` is the
+ *   splice's own ("body.mean"), and `predictor_label` is null for the chance above the threshold
+ * @property {string} [piece_label] splice only: the piece's name, which the history chip leads with
  */
 /**
  * @typedef {Object} GroupDisplayPayload
@@ -365,12 +369,16 @@
  * @property {string} [x_label]
  * @property {string} [title]
  * @property {string} [parameter]
- * @property {string} [parameter_label]
+ * @property {string|null} [parameter_label] null for a splice's chance above the threshold, whose
+ *   piece has one parameter
  * @property {string} [parameter_role]
  * @property {'widens'|'narrows'|'neither'|null} [parameter_raising] what raising the term's
  *   shown curve does to the response's spread; null where its parameter states nothing
  * @property {string} [term_label]
- * @property {Record<string, string>} [unavailable] SuperLSS terms only: the reason for each term tool that is off
+ * @property {Record<string, string>} [unavailable] SuperLSS and splice terms only: the reason for each term tool that is off
+ * @property {SplicePiece} [piece] splice terms only: the piece the term acts in
+ * @property {string} [piece_label] splice terms only: "Body", "Chance above threshold" or "Tail"
+ * @property {string} [piece_note] splice terms only: "up to the threshold", "odds" or "above the threshold"
  */
 /**
  * A spline term fitted with its smoothing switched off (/unsmoothed). Its line
@@ -703,6 +711,89 @@
  * shown curve does to the response's spread (null where its family states nothing).
  * @typedef {{parameter: string, label: string, raising: 'widens'|'narrows'|'neither'|null}} SpreadParameter
  */
+/** @typedef {"body"|"exceedance"|"tail"} SplicePiece a splice's piece */
+/** @typedef {"split"|"layer"} SpliceMethod how a splice's chance above the threshold is fitted */
+/**
+ * A splice's tail shape at the threshold, read from the fitted tail, with its band. `varies`
+ * names the columns a declared shape term reads; it is empty when the shape is one value.
+ * @typedef {Object} SpliceTailShape
+ * @property {number|null} value
+ * @property {number|null} lower
+ * @property {number|null} upper
+ * @property {number} level the band's level, 0.95
+ * @property {string[]} varies
+ */
+/**
+ * What a splice session's editor state says of the whole splice (`EditorSnapshot.splice`).
+ * The shares are count-weighted over the training rows: `observed_share` the data's,
+ * `fitted_share` the opened fit's, its chance above the threshold coming from `share_source`.
+ * @typedef {Object} SpliceState
+ * @property {number} threshold
+ * @property {SpliceMethod} method
+ * @property {string|null} unit the amount's unit, shown beside the threshold when set
+ * @property {number} observed_share
+ * @property {number} fitted_share
+ * @property {"exceedance"|"body"} share_source
+ * @property {Array<{piece:SplicePiece, label:string, note:string}>} pieces in order
+ * @property {SpliceTailShape} tail_shape
+ */
+/**
+ * The /summary answer for a splice session. `in_force_share` is the edited splice's share
+ * above the threshold, `fitted_share` the opened fit's; the card and the Summary tab both
+ * read it. `header` is the line the tab heads with ("Splice · Gamma body · split").
+ * @typedef {Object} SpliceSummaryPayload
+ * @property {"splice"} kind
+ * @property {boolean} available
+ * @property {string} [error]
+ * @property {string} header
+ * @property {number} threshold
+ * @property {string|null} unit
+ * @property {number} rows training rows with a positive count
+ * @property {number} observed_share
+ * @property {number} fitted_share
+ * @property {number} in_force_share
+ * @property {"exceedance"|"body"} share_source
+ * @property {Array<{piece:SplicePiece, label:string, rows:number, converged:boolean,
+ *   terms:string}>} pieces
+ * @property {SpliceTailShape} tail_shape
+ * @property {number} model_revision
+ * @property {number} [request_sequence]
+ * @property {string} [in_force]
+ */
+/**
+ * A risk's link-scale predictors per splice piece: the body's in its parameters' order, the
+ * tail's scale and shape, and the chance above's, null in the layer method.
+ * @typedef {{body:number[], tail:number[], exceedance:number|null}} SplicePredictors
+ */
+/**
+ * The /risk answer for a splice session (`kind` "splice", or "unavailable" with its `reason`).
+ * Every offset is at zero. `layer_check` is observed against expected inside the layer the
+ * request named, over the default split; null when no layer was asked.
+ * @typedef {Object} SpliceRiskResponse
+ * @property {"splice"|"unavailable"} kind
+ * @property {string|null} reason
+ * @property {RiskFeature[]} features
+ * @property {{fitted:SplicePredictors, edited:SplicePredictors}} reference
+ * @property {Array<{id?:RiskId, values:RiskValues, pieces:{fitted:SplicePredictors,
+ *   edited:SplicePredictors}}>} risks
+ * @property {{threshold:number, method:SpliceMethod, body_family:"gamma"|"lognormal_mean",
+ *   body_links:DistributionLink[], tail_links:DistributionLink[],
+ *   exceedance_link:DistributionLink|null}} splice
+ * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
+ * @property {string|null} amount_unit
+ * @property {{split:string, label:string, attachment:number, end:number, observed:number,
+ *   expected:number, rows_reaching:number}|null} layer_check
+ */
+/**
+ * The /distribution answer for a splice term: the SuperLSS panel's, with each row's and
+ * column's per-piece predictors in place of `eta`, and `slot` naming the predictor the dragged
+ * term moves, for the drag preview.
+ * @typedef {Omit<DistributionPanelResponse, "eta"|"family"> & {
+ *   kind: DistributionPanelResponse["kind"]|"splice"|"unavailable",
+ *   pieces:{fitted:{rows:SplicePredictors[], columns:SplicePredictors[]},
+ *     edited:{rows:SplicePredictors[], columns:SplicePredictors[]}},
+ *   slot:{piece:SplicePiece, index:number}}} SplicePanelResponse
+ */
 /**
  * @typedef {Object} EditorSnapshot
  * @property {number} model_revision
@@ -726,7 +817,8 @@
  * @property {number} [results_generation] counts the Run CV and Final fit jobs that ended, done,
  *   failed or cancelled: it moves when a job ends
  * @property {number} [fit_token] changes only when the fitted model in force is replaced
- * @property {Record<string, string>} [unavailable] SuperLSS sessions only: the reason for each session tool that is off
+ * @property {Record<string, string>} [unavailable] SuperLSS and splice sessions only: the reason for each session
+ *   tool that is off; a splice's `structural` says why no change that refits is offered
  * @property {SpreadParameter[]} [spread_parameters] SuperLSS sessions only: the family's parameters
  *   beside its average, whether or not a term shows them
  * @property {GraphKind[]} [checks] the checks the model's family supports, those of inputs
@@ -735,6 +827,8 @@
  * @property {ResponseKind} [response_kind] SuperLSS sessions only: the family's outcome
  * @property {CheckInput[]} [split_columns] the columns of the default split's rows, by kind, which
  *   Edit against fit's "Split the gap by" lists
+ * @property {SpliceState} [splice] splice sessions only: the threshold, the shares above it, the
+ *   pieces and the tail shape
  */
 /**
  * @typedef {Object} StructuralTransitionTiming

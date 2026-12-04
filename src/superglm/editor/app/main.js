@@ -42,6 +42,7 @@ import {
   selectOfferedChecks,
   selectOfferedGraphs,
   selectPendingSteps,
+  selectStructuralOff,
   selectRenderableTerm,
   selectShownCompare,
   selectShownGraphs,
@@ -123,7 +124,8 @@ import {
   renderFeatureList,
   storeFeatureListOpen
 } from "./views/feature_list.js";
-import { hasParameters, parameterGroups } from "./views/feature_groups.js";
+import { hasParameters, parameterGroups, pieceGroups } from "./views/feature_groups.js";
+import { thresholdCard, thresholdCardMarkup } from "./views/threshold_card.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
 import { guideDirection, guideParameter, hasGuide } from "./views/guide_content.js";
 import {
@@ -158,7 +160,9 @@ import {
   bindSummaryFilter,
   bindSummarySearch,
   bindSummarySections,
+  isSpliceSummary,
   renderSummaryFilter,
+  spliceSummaryMarkup,
   waitingCounts
 } from "./views/summary_view.js";
 import { mountThemeSwitch } from "./views/theme.js";
@@ -308,6 +312,12 @@ const featureListNodes = Object.freeze({
   strip: document.getElementById("featureListStrip")
 });
 let featureQuery = "";
+// A splice's threshold card heads the feature list; any other session has none.
+const thresholdCardNode = document.createElement("section");
+thresholdCardNode.className = "threshold-card";
+thresholdCardNode.setAttribute("aria-label", "Threshold");
+thresholdCardNode.hidden = true;
+featureListNodes.rows?.before(thresholdCardNode);
 // Open by default only where the open list still leaves the chart 600px beside
 // the inspector: 1086px plus the 192px the open list takes over its strip.
 let featureListOpen = readFeatureListOpen(window.matchMedia("(min-width: 1278px)").matches);
@@ -399,6 +409,7 @@ const profileTraceLegend = document.getElementById("profileTraceLegend");
 const profileTracePlot = document.getElementById("profileTracePlot");
 const profileTraceTable = document.getElementById("profileTraceTable");
 const summaryStatus = document.getElementById("summaryStatus");
+const summaryPane = document.getElementById("summaryPane");
 const summaryRetry = document.getElementById("summaryRetry");
 const summaryNote = document.getElementById("summaryNote");
 const summaryFrame = document.getElementById("summaryFrame");
@@ -1577,7 +1588,7 @@ function renderChartWorkspace() {
     : currentSelection();
   statusNode.classList.remove("is-error");
   if (updateHandleCount(term)) return;
-  const knotTool = knotToolState(term, displayCollapsed(term));
+  const knotTool = offeredKnotTool(term);
   renderToolRail(toolRail, {
     mode: view.mode,
     handlesAvailable: Boolean(term.controls),
@@ -1585,6 +1596,8 @@ function renderChartWorkspace() {
     knotsAvailable: knotTool.available,
     knotsReason: knotTool.reason
   });
+  const knotsButton = toolRail.querySelector('[data-tool="knots"]');
+  if (knotsButton instanceof HTMLElement) knotsButton.hidden = selectStructuralOff(store.getState()) !== null;
   renderKnotControls(term, view.mode === "knots" && knotTool.available);
   updateGroupDisplayControl(term);
   updateNewLevelsControl(term);
@@ -1636,9 +1649,16 @@ function displayCollapsed(term) {
     Boolean(term.group_display && term.group_display.available && term.group_display.collapsed);
 }
 
+// The Knots tool as the session offers it: a session that offers no change that
+// refits (a splice's) offers no knots, with its sentence as the reason.
+function offeredKnotTool(term) {
+  const off = selectStructuralOff(store.getState());
+  return off ? { available: false, reason: off } : knotToolState(term, displayCollapsed(term));
+}
+
 function knotsModeOn(term = currentTerm()) {
   return store.getState().view.mode === "knots" && Boolean(term) &&
-    knotToolState(term, displayCollapsed(term)).available;
+    offeredKnotTool(term).available;
 }
 
 // The knots chip shows in every mode; the knot controls, and the chart's
@@ -2019,16 +2039,19 @@ function renderChartOnly() {
   drawChart(term, selection, chartContext);
 }
 
-// A distributional model groups its features by family parameter.
-function featureGroups(terms) {
+// A splice groups its features by piece, then by parameter; another
+// distributional model by family parameter.
+function featureGroups(terms, splice) {
+  if (splice) return pieceGroups(terms, splice);
   return hasParameters(terms)
     ? parameterGroups(terms).map((group) => [group.label, group.terms, group.role])
     : groupedTerms(terms);
 }
 
 // Every row's mini curve follows every edit, so the key carries the chart generation.
-function termCatalogueKey(terms, chartGeneration) {
-  const groups = featureGroups(terms).map(
+// A splice's locked shape row changes only with the fit, which the revision keys.
+function termCatalogueKey(terms, chartGeneration, splice) {
+  const groups = featureGroups(terms, splice).map(
     ([group, names]) => `${group}\u0000${names.join("\u0000")}`
   ).join("\u0001");
   return `${groups}\u0002${chartGeneration ?? 0}`;
@@ -2040,7 +2063,7 @@ function selectFeatureListRenderState(state) {
   const snapshot = selectSnapshot(state);
   return {
     ready: snapshot !== null,
-    catalogueKey: snapshot ? termCatalogueKey(snapshot.terms || {}, snapshot.chart_generation) : "",
+    catalogueKey: snapshot ? termCatalogueKey(snapshot.terms || {}, snapshot.chart_generation, snapshot.splice) : "",
     revision: selectModelRevision(state),
     activeTerm: selectActiveTermName(state),
     waiting: selectWaitingTerms(state).join("\u0000")
@@ -2057,9 +2080,10 @@ function sameFeatureListRenderState(next, previous) {
 
 function renderFeatureListState() {
   const state = store.getState();
-  const terms = selectSnapshot(state)?.terms ?? {};
+  const snapshot = selectSnapshot(state);
+  const terms = snapshot?.terms ?? {};
   renderFeatureList(featureListNodes, {
-    groups: featureGroups(terms),
+    groups: featureGroups(terms, snapshot?.splice),
     terms,
     activeTerm: selectActiveTermName(state),
     query: featureQuery,
@@ -2388,7 +2412,8 @@ function renderSummaryEvidence(evidence, previous = null) {
   const evidenceMatchesRevision = evidence.revision === revision;
   const retainedPayloadIsFromPriorRevision = evidence.status === "updating" &&
     previous !== null && previous.revision !== evidence.revision;
-  const payloadMatchesLevelDisplay = evidence.payload === null ||
+  // A splice's summary has no coefficient rows, so no level display to match.
+  const payloadMatchesLevelDisplay = evidence.payload === null || isSpliceSummary(evidence.payload) ||
     (evidence.payload.level_display || "expanded") === selectSummaryLevelDisplay(state);
   const payload = evidenceMatchesRevision &&
     !retainedPayloadIsFromPriorRevision &&
@@ -2410,7 +2435,9 @@ function renderSummaryEvidence(evidence, previous = null) {
     effectiveEvidence.status === "updating" ? "true" : "false"
   );
   summaryFrame.dataset.freshness = effectiveEvidence.status;
-  if (payload !== null) {
+  if (payload !== null && isSpliceSummary(payload)) {
+    renderSpliceSummary(payload);
+  } else if (payload !== null) {
     renderSummary(payload, summaryNodes());
   } else if (retainedPayloadIsFromOtherLevelDisplay) {
     summaryFrame.innerHTML = "";
@@ -2430,6 +2457,54 @@ function renderSummaryEvidence(evidence, previous = null) {
     stale: `${summaryLabel} · Summary may be stale.`,
     error: "Summary unavailable."
   });
+}
+
+let spliceSummaryShown = "";
+
+// A splice's Summary tab: its own view, with no coefficient table, header
+// chips or tiles. Its search, filter and level display, which act on the
+// table, are hidden for a splice by the pane's kind.
+function renderSpliceSummary(payload) {
+  summaryStatus.textContent = "Summary";
+  summaryNote.textContent = "";
+  summarySearchCount.textContent = "";
+  summaryModelChips.innerHTML = "";
+  summaryTiles.innerHTML = "";
+  const markup = spliceSummaryMarkup(payload);
+  if (markup === spliceSummaryShown && summaryFrame.firstElementChild !== null) return;
+  summaryFrame.innerHTML = markup;
+  spliceSummaryShown = markup;
+}
+
+let thresholdCardShown = "";
+
+// The splice's threshold card reads the snapshot's splice and the share in
+// force from the summary evidence, which a splice's Editor view asks for. An
+// answer for an earlier model still gives that share, marked as updating.
+function selectThresholdCardState(state) {
+  const snapshot = state.remote.snapshot;
+  const evidence = state.request.evidence.summary;
+  return {
+    splice: snapshot?.splice ?? null,
+    current: evidence.status === "current" && evidence.revision === snapshot?.model_revision,
+    payload: evidence.payload
+  };
+}
+
+function sameThresholdCardState(next, previous) {
+  return next.splice === previous.splice &&
+    next.current === previous.current &&
+    next.payload === previous.payload;
+}
+
+function renderThresholdCard({ splice, current, payload }) {
+  thresholdCardNode.hidden = splice === null;
+  const markup = splice === null
+    ? ""
+    : thresholdCardMarkup(thresholdCard(splice, isSpliceSummary(payload) ? payload : null, current));
+  if (markup === thresholdCardShown) return;
+  thresholdCardNode.innerHTML = markup;
+  thresholdCardShown = markup;
 }
 
 function renderEvidenceFreshness(evidence, options) {
@@ -2467,9 +2542,11 @@ function updateNewLevelsControl(term) {
   renderNewLevelsControl({ wrap: newLevelsWrap, select: newLevelsMode }, term);
 }
 
+// A session that offers no change that refits (a splice's) hides every one.
 function updateCollapseAction(term, selection) {
   const type = term.term_type || term.kind || "";
-  const isLevelTerm = type === "categorical" || type === "ordered categorical";
+  const refits = selectStructuralOff(store.getState()) === null;
+  const isLevelTerm = refits && (type === "categorical" || type === "ordered categorical");
   if (collapseLevels) {
     collapseLevels.hidden = !(isLevelTerm && selection.size >= 2);
   }
@@ -2481,8 +2558,8 @@ function updateCollapseAction(term, selection) {
     setReference.hidden = label === null || label === term.reference?.level;
   }
   const special = specialActions(term, isLevelTerm ? selectedLevels(term, selection) : []);
-  renderSpecialAction(makeSpecial, special.make);
-  renderSpecialAction(returnToCurve, special.back);
+  renderSpecialAction(makeSpecial, refits ? special.make : { ...special.make, visible: false });
+  renderSpecialAction(returnToCurve, refits ? special.back : { ...special.back, visible: false });
 }
 
 // Make special and Back on the curve show their state; a disabled one says
@@ -2614,7 +2691,7 @@ function renderUnsmoothedToggle(snapshot) {
   const term = selectedTerm();
   const entry = unsmoothedEntry(view.unsmoothed, term, snapshot.fit_token);
   const toggle = unsmoothedToggle(view.showUnsmoothed, snapshot.terms?.[term], entry);
-  unsmoothedButton.hidden = toggle.hidden;
+  unsmoothedButton.hidden = toggle.hidden || selectStructuralOff(store.getState()) !== null;
   unsmoothedButton.setAttribute("aria-pressed", String(toggle.pressed));
   unsmoothedButton.setAttribute("aria-disabled", String(toggle.disabled));
   if (toggle.busy) unsmoothedButton.setAttribute("aria-busy", "true");
@@ -2625,7 +2702,8 @@ function renderUnsmoothedToggle(snapshot) {
 function renderFreeLevelsToggle(snapshot) {
   if (!freeLevelsToggle) return;
   const term = snapshot.terms?.[selectedTerm()];
-  freeLevelsToggle.hidden = (term?.term_type || term?.kind) !== "ordered categorical";
+  freeLevelsToggle.hidden = (term?.term_type || term?.kind) !== "ordered categorical" ||
+    selectStructuralOff(store.getState()) !== null;
   freeLevelsToggle.setAttribute("aria-pressed", String(shownFreeLevels() !== null));
 }
 
@@ -2634,9 +2712,11 @@ function renderFreeLevelsToggle(snapshot) {
 // with them, and the palette's refit row only when something is on it.
 function updateShapeActions(term, selection) {
   let shapesVisible = false;
+  const refits = selectStructuralOff(store.getState()) === null;
   for (const button of shapeButtons) {
     const degree = Number(button.dataset.shapeDegree);
-    const { visible, enabled, reason } = shapeButtonState(term, selection, degree);
+    const { visible: offered, enabled, reason } = shapeButtonState(term, selection, degree);
+    const visible = refits && offered;
     button.hidden = !visible;
     button.setAttribute("aria-disabled", String(!enabled));
     renderShapeReason(button, reason);
@@ -2747,7 +2827,7 @@ function applyTermDefaults(term) {
     };
   }
   // A term whose knots cannot change, or a display that hides them, leaves Knots for Select.
-  if (view.mode === "knots" && !knotToolState(term, displayCollapsed(term)).available) {
+  if (view.mode === "knots" && !offeredKnotTool(term).available) {
     patch.mode = "select";
   }
   if (!term.controls) {
@@ -3328,6 +3408,15 @@ store.subscribe(
   renderFeatureListState,
   sameFeatureListRenderState
 );
+store.subscribe(selectThresholdCardState, renderThresholdCard, sameThresholdCardState);
+renderThresholdCard(selectThresholdCardState(store.getState()));
+function renderSummaryKind(splice) {
+  if (!summaryPane) return;
+  if (splice) summaryPane.dataset.kind = "splice";
+  else delete summaryPane.dataset.kind;
+}
+store.subscribe((state) => state.remote.snapshot?.splice !== undefined, renderSummaryKind);
+renderSummaryKind(store.getState().remote.snapshot?.splice !== undefined);
 store.subscribe(
   (state) => JSON.stringify(state.remote.snapshot?.unavailable ?? {}),
   (unavailable) => renderSessionAvailability(JSON.parse(unavailable))

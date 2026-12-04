@@ -9,7 +9,10 @@ import {
   readFeatureListOpen,
   renderFeatureList,
   storeFeatureListOpen,
+  stripLabel,
 } from "../../src/superglm/editor/app/views/feature_list.js";
+import { pieceGroups } from "../../src/superglm/editor/app/views/feature_groups.js";
+import { layerTerms, spliceBannedWords, spliceState, splitTerms } from "./splice_payloads.js";
 
 // A small DOM: enough tree, selectors and focus bookkeeping for the list.
 class FakeDocument {
@@ -471,4 +474,116 @@ test("a SuperGLM list draws every row's mini curve, a line for a curve and bars 
     [["PATH"], ["PATH"], ["RECT", "RECT", "RECT"], ["RECT", "RECT"]],
   );
   assert.ok(nodes.rows.children.every((section) => section.dataset.role === undefined));
+});
+
+// A splice's list: pieces, then parameters, then rows, and the tail's locked shape.
+function renderSplice(method = "split", overrides = {}) {
+  const fixed = fixture();
+  const terms = method === "split" ? splitTerms() : layerTerms();
+  fixed.render({ groups: pieceGroups(terms, spliceState(method)), terms, activeTerm: "body.mean:age", ...overrides });
+  return fixed;
+}
+const pieceSections = (nodes) => nodes.rows.children.filter((node) => node.className === "feature-piece");
+const pieceTitle = (section) => section.children[0].children.map((part) => part.textContent);
+const subheadings = (section) => section.children.slice(1)
+  .map((group) => group.children.find((child) => child.className === "feature-group-title")?.textContent ?? null);
+const lockedRows = (nodes) => nodes.rows.descendants().filter((node) => /feature-row-locked/.test(node.className));
+// Every string a node shows or names, its own and its children's.
+const allText = (node) => [node.textContent, node.title ?? "", node.getAttribute?.("aria-label") ?? "",
+  ...node.children.map(allText)].join(" ");
+
+test("a splice's list heads each piece once, then its parameters, then their rows, in the splice's order", () => {
+  const { nodes, rows } = renderSplice();
+  const pieces = pieceSections(nodes);
+  assert.equal(pieces.length, nodes.rows.children.length);
+  assert.deepEqual(pieces.map((section) => section.dataset.piece), ["body", "exceedance", "tail"]);
+  assert.deepEqual(pieces.map(pieceTitle), [
+    ["Body", "up to the threshold"], ["Chance above threshold", "odds"], ["Tail", "above the threshold"],
+  ]);
+  assert.deepEqual(pieces.map((section) => section.children[0].dataset.helpControl),
+    ["splice_body", "splice_exceedance", "splice_tail"]);
+  // The chance above has one parameter, so no subheading.
+  assert.deepEqual(pieces.map(subheadings), [["Mean", "CV"], [null], ["Scale", "Shape"]]);
+  assert.deepEqual(rows().map((row) => row.dataset.term), [
+    "body.mean:age", "body.mean:group", "body.scale:group",
+    "exceedance:age", "exceedance:group", "exceedance:region",
+    "tail.scale:age", "tail.scale:group",
+  ]);
+  assert.deepEqual(
+    rows().map((row) => row.children.find((part) => part.className === "feature-row-name").textContent),
+    ["age", "group", "group", "age", "group", "region", "age", "group"],
+  );
+});
+
+test("a layer splice's list has no Chance above threshold piece", () => {
+  const { nodes } = renderSplice("layer");
+  assert.deepEqual(pieceSections(nodes).map((section) => section.dataset.piece), ["body", "tail"]);
+});
+
+test("the tail's shape row is locked: not a button, no term, out of the keyboard steps, and a click selects nothing", () => {
+  const { doc, nodes, calls, rows } = renderSplice();
+  const [locked] = lockedRows(nodes);
+  assert.equal(lockedRows(nodes).length, 1);
+  assert.equal(locked.tagName, "DIV");
+  assert.equal(locked.dataset.term, undefined);
+  assert.equal(locked.type, undefined);
+  assert.ok(!rows().includes(locked));
+  assert.deepEqual(locked.children.map((part) => part.className),
+    ["feature-row-name", "feature-row-kind", "feature-row-edf"]);
+  assert.deepEqual(locked.children.map((part) => part.textContent), ["one value", "95% 0.15 to 0.31", "0.22"]);
+  const lock = locked.children[0].children[0];
+  assert.equal(lock.getAttribute("class"), "feature-row-lock");
+  assert.equal(lock.getAttribute("aria-hidden"), "true");
+  assert.match(locked.title, /^Tail shape 0\.22, 95% 0\.15 to 0\.31\. Locked/);
+
+  locked.emit("click");
+  locked.children[0].emit("click");
+  assert.deepEqual(calls.selected, []);
+  // End from any row lands on the last term, never on the shape.
+  const last = rows().at(-1);
+  rows()[0].focus();
+  rows()[0].emit("keydown", { key: "End" });
+  assert.equal(doc.activeElement, last);
+  last.emit("keydown", { key: "ArrowDown" });
+  assert.equal(doc.activeElement, last);
+});
+
+test("a search keeps the piece and parameter headings of the rows it keeps", () => {
+  const { nodes, render, rows } = renderSplice();
+  const terms = splitTerms();
+  const groups = pieceGroups(terms, spliceState("split"));
+  render({ groups, terms, activeTerm: "body.mean:age", query: "reg" });
+  assert.deepEqual(rows().map((row) => row.dataset.term), ["exceedance:region"]);
+  assert.deepEqual(pieceSections(nodes).map(pieceTitle), [["Chance above threshold", "odds"]]);
+
+  render({ groups, terms, activeTerm: "body.mean:age", query: "AGE" });
+  const pieces = pieceSections(nodes);
+  assert.deepEqual(pieces.map((section) => section.dataset.piece), ["body", "exceedance", "tail"]);
+  assert.deepEqual(pieces.map(subheadings), [["Mean"], [null], ["Scale"]]);
+  assert.deepEqual(lockedRows(nodes), []);
+
+  // The locked row is found by its own name; the list then says nothing about no match.
+  render({ groups, terms, activeTerm: "body.mean:age", query: "one val" });
+  assert.deepEqual(rows(), []);
+  assert.deepEqual(pieceSections(nodes).map(subheadings), [["Shape"]]);
+  assert.equal(lockedRows(nodes).length, 1);
+  assert.ok(!nodes.rows.children.some((node) => node.className === "feature-empty"));
+});
+
+test("the collapsed strip names a splice feature by term, piece and parameter", () => {
+  const terms = splitTerms();
+  assert.equal(stripLabel(terms["body.mean:age"], "body.mean:age"), "age · Body · Mean");
+  assert.equal(stripLabel(terms["exceedance:region"], "exceedance:region"), "region · Chance above threshold");
+  assert.equal(stripLabel(terms["tail.scale:group"], "tail.scale:group"), "group · Tail · Scale");
+  assert.equal(stripLabel(LSS_TERMS["scale:age"], "scale:age"), "age · CV");
+  assert.equal(stripLabel(TERMS.age, "age"), "age");
+  const { nodes } = renderSplice("split", { activeTerm: "tail.scale:age", open: false });
+  assert.equal(nodes.strip.textContent, "age · Tail · Scale");
+});
+
+test("every string a splice's list shows is neutral", () => {
+  for (const method of ["split", "layer"]) {
+    const { nodes } = renderSplice(method);
+    assert.deepEqual(spliceBannedWords(allText(nodes.root)), [], method);
+  }
 });
