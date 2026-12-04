@@ -4,8 +4,9 @@ Run ``uv run python -m tests.editor.assess_table`` to print one Markdown row per
 model: the top bar, the Assess list, the overview cards, the check groups and the
 check cards with their value, note and flag, the graphs "+" offers, the cards of
 the graphs "+" adds with no input (Exceedance reliability at its middle suggested
-threshold, and Edit against fit), each report's heading, and where Open in new
-window is offered. It reads whatever page the head
+threshold, Edit against fit and Calibration by threshold), the two views asked only
+when opened (Calibration by threshold, and Edit against fit's By threshold mode),
+each report's heading, and where Open in new window is offered. It reads whatever page the head
 serves, so on a page without Assess the Assess columns read "—".
 
 The session builders and the ``open_report`` / ``wait_for_report`` /
@@ -38,6 +39,7 @@ COLUMNS = (
     "check cards",
     "add",
     "added",
+    "threshold views",
     "reports",
     "new window",
 )
@@ -308,10 +310,11 @@ def _settled_cards(root):
         cards.first.wait_for(state="visible", timeout=_CARDS_TIMEOUT_MS)
     except PlaywrightTimeoutError:
         return None
-    # Cards carry their evidence state once they have one; wait out the loading ones.
+    # Cards carry their evidence state once they have one; wait out the loading ones. A card
+    # asked only when its view is opened stays idle here by design.
     root.locator(
         ", ".join(
-            f'#assessCards [data-card][data-freshness="{status}"]'
+            f'#assessCards [data-card]:not([data-asked="on-open"])[data-freshness="{status}"]'
             for status in ("idle", "loading", "updating")
         )
     ).first.wait_for(state="detached")
@@ -373,7 +376,15 @@ def _read_add(root) -> str:
 
 
 #: The graphs "+" adds with no input of the model's, in the order they are added.
-ADDED_KINDS = ("check_exceedance", "check_compare")
+ADDED_KINDS = ("check_exceedance", "check_compare", "check_threshold_calibration")
+#: The card asked only when its view is opened, and the graph whose By threshold mode is.
+THRESHOLD_CARD = "check_threshold_calibration:"
+COMPARE_CARD = "check_compare:"
+# A large view done reading: its answer, an earlier one, or a failure.
+_VIEW_SETTLED = ", ".join(
+    f'#checkFrame[aria-busy="false"][data-freshness="{status}"]'
+    for status in ("current", "stale", "error")
+)
 
 
 def _add_without_inputs(picker, kind: str) -> bool:
@@ -415,6 +426,48 @@ def _read_added(root) -> str:
     return _read_check_cards(read) if read else "None"
 
 
+def _open_entry(root, key: str) -> None:
+    root.locator(f'#assessRows [data-assess-entry="{key}"]').click()
+    root.locator(f'#checkPanel[data-report="{key}"]').wait_for(state="visible")
+    root.locator(_VIEW_SETTLED).wait_for(state="attached")
+
+
+def _read_threshold_views(root) -> str:
+    """The two views asked only when opened, as their reader sees them once read: Calibration
+    by threshold's card after its view is opened, "**title**: value / note / flagged or calm",
+    then Edit against fit's By threshold line, or the line saying why it has none. "None" when
+    neither graph was added; the overview is shown again afterwards."""
+    if not _present(root, "#assessOverview"):
+        return MISSING
+    read = []
+    if _present(root, f'#assessRows [data-assess-entry="{THRESHOLD_CARD}"]'):
+        _open_entry(root, THRESHOLD_CARD)
+        _show_overview(root)
+        cards = root.locator(f'#assessCards [data-card="{THRESHOLD_CARD}"]').all()
+        read.append(_read_check_cards(cards))
+    if _present(root, f'#assessRows [data-assess-entry="{COMPARE_CARD}"]'):
+        _open_entry(root, COMPARE_CARD)
+        mode = root.locator('#checkMeanControls button[data-mode="threshold"]')
+        if mode.count():
+            mode.click()
+            root.locator(
+                '#checkMeanControls button[data-mode="threshold"][aria-pressed="true"]'
+            ).wait_for()
+            root.locator(_VIEW_SETTLED).wait_for(state="attached")
+            line = _text(root.locator("#checkNotes .check-score"))
+            if line == MISSING:
+                line = _text(root.locator("#checkFrame"))
+            root.locator('#checkMeanControls button[data-mode="mean"]').click()
+        else:
+            # No mode to choose: the line saying why, or the view's own refusal.
+            line = _text(root.locator("#checkMeanControls .check-mode-note"))
+            if line == MISSING:
+                line = _text(root.locator("#checkFrame"))
+        read.append(f"**By threshold**: {line}")
+        _show_overview(root)
+    return "; ".join(read) or "None"
+
+
 def _window_button_shown(root) -> bool:
     return root.locator("[data-assess-window]:visible").count() > 0
 
@@ -441,6 +494,7 @@ def read_page(page_or_frame) -> dict[str, str]:
         "add": _read_add(root),
     }
     read["added"] = _read_added(root)
+    read["threshold views"] = _read_threshold_views(root)
     has_window_button = _present(root, "[data-assess-window]")
     window_shown = []
     if has_window_button and _present(root, "#assessOverview"):
@@ -545,6 +599,7 @@ def _table(rows: list[tuple[str, dict[str, str] | str]]) -> str:
         "Check cards: value / note / flag",
         "Add a graph",
         "Added cards: value / note / flag",
+        "Threshold views, once opened",
         "Each report",
         "New window",
     ]
