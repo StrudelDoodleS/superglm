@@ -207,9 +207,11 @@ function overviewCard(entry, evidence, options, removable) {
   if (error) {
     return { ...card, ...face, note: `Update failed. ${error}`, marker: EARLIER, markerShown: true };
   }
-  if (status === "updating") return { ...card, ...face, marker: `${EARLIER}, updating` };
-  // A graph asked on open is not asked again after an edit: its earlier numbers say so in view.
-  if (status === "stale" && isOnOpenKey(id)) return { ...card, ...face, marker: EARLIER, markerShown: true };
+  // A graph asked on open is not asked again after an edit: its earlier numbers say so in view
+  // until its new answer replaces them, through the wait for an Update and the Update itself.
+  const onOpen = isOnOpenKey(id);
+  if (status === "updating") return { ...card, ...face, marker: `${EARLIER}, updating`, markerShown: onOpen };
+  if (onOpen && (status === "stale" || status === "queued")) return { ...card, ...face, marker: EARLIER, markerShown: true };
   if (status === "stale") return { ...card, ...face, marker: `${EARLIER}, may be out of date` };
   return { ...card, ...face };
 }

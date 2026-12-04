@@ -78,6 +78,11 @@ test("the overview card says it is read on open, keeps its numbers under Earlier
   assert.equal(stale.markerShown, true);
   assert.match(stale.value, /thresholds above the luck line$/);
   assert.equal(stale.flagged, true);
+  // The earlier figures keep their visible label while an Update waits and while it runs.
+  for (const [status, marker] of [["queued", "Earlier result"], ["updating", "Earlier result, updating"]]) {
+    const [card] = groups(evidence(status, payload)).flatMap((group) => group.cards);
+    assert.deepEqual([card.value, card.marker, card.markerShown, card.flagged], [stale.value, marker, true, true], status);
+  }
   // A check asked by the page says "may be out of date" to a screen reader only, as before.
   assert.doesNotMatch(overviewMarkup(overviewGroups({}, { offered: CHECK_REPORTS, compare: false })), /data-asked/);
 });
