@@ -20,7 +20,7 @@ from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.kernels import two_piece as tp
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Numeric
-from tests._r_harness import ROOT, r_environment, require_r_harness
+from tests._r_harness import R_PROBE_TIMEOUT, ROOT, r_environment, require_r_harness
 from tests.bound_predictor_fixtures import model_from_templates
 
 
@@ -197,14 +197,18 @@ _GAMLSS_PROBE = "suppressMessages(library(gamlss)); suppressMessages(library(jso
 
 @cache
 def _gamlss_available() -> bool:
-    completed = subprocess.run(
-        ["Rscript", "-e", _GAMLSS_PROBE],
-        cwd=ROOT,
-        env=r_environment(),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        completed = subprocess.run(
+            ["Rscript", "-e", _GAMLSS_PROBE],
+            cwd=ROOT,
+            env=r_environment(),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=R_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return completed.returncode == 0 and completed.stdout.strip().endswith("ok")
 
 
