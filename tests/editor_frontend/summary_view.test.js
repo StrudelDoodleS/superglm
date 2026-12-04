@@ -10,8 +10,17 @@ const {
   summaryCountText,
   summaryRowTerm,
   summaryViewModel,
-  waitingCounts
+  waitingCounts,
+  isSpliceSummary,
+  spliceSummaryMarkup
 } = await import(summaryViewModulePath);
+const { shownText, spliceBannedWords, spliceSnapshot, spliceSummary } = await import("./splice_payloads.js");
+const { selectThresholdShare } = await import("../../src/superglm/editor/app/state/selectors.js");
+const { beginEvidence, commitRemote, completeEvidence, createInitialEditorState, failEvidence } =
+  await import("../../src/superglm/editor/app/state/store.js");
+
+// A splice's Summary tab for a payload that names the model in force.
+const spliceTab = (payload) => spliceSummaryMarkup(payload, { share: payload.in_force_share ?? null, status: "current" });
 
 // Compact rows as Python sends them, in model order.
 const ROWS = [
@@ -225,4 +234,85 @@ test("waiting changes are counted per term", () => {
     { Area: 2, VehBrand: 1 }
   );
   assert.deepEqual(waitingCounts([]), {});
+});
+
+// The facts of a splice summary as [term, value] pairs, and the piece table's rows.
+const facts = (html) => [...html.matchAll(/<dt>([^<]*)<\/dt><dd>(.*?)<\/dd>/g)]
+  .map(([, label, value]) => [label, shownText(value)]);
+const pieceRows = (html) => [...html.matchAll(/<tr data-piece="[^"]*">(.*?)<\/tr>/g)]
+  .map(([, cells]) => [...cells.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((cell) => cell[1]));
+
+test("a splice's Summary tab gives its header, threshold, rows, shares, pieces and tail shape", () => {
+  const html = spliceTab(spliceSummary("split", { unit: "EUR" }));
+  assert.match(html, /<div class="splice-summary-header">Splice · Gamma body · split<\/div>/);
+  assert.deepEqual(facts(html), [
+    ["Threshold", "10000 EUR"],
+    ["Rows", "24,000"],
+    ["Above the threshold", "4.04%"],
+    ["Fitted", "4.04%"],
+    ["Tail shape", "0.22"],
+    ["95%", "0.15 to 0.31"],
+  ]);
+  assert.deepEqual([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((cell) => cell[1]), ["Piece", "Rows", "Converged", "Terms"]);
+  assert.deepEqual(pieceRows(html), [
+    ["Body", "23,030", "yes", "Mean: age, group · CV: group"],
+    ["Chance above threshold", "24,000", "yes", "age, group, region"],
+    ["Tail", "970", "no", "Scale: age, group · Shape: one value"],
+  ]);
+});
+
+test("a layer splice's tab takes its share from the body and gives the share in force after an edit", () => {
+  const html = spliceTab(spliceSummary("layer", { in_force_share: 0.0231 }));
+  assert.deepEqual(facts(html).slice(2, 4), [
+    ["Above the threshold", "4.04%"],
+    ["From the body", "1.70% → 2.31% now 2.31%, as edited"],
+  ]);
+  assert.deepEqual(pieceRows(html).map(([piece]) => piece), ["Body", "Tail"]);
+  // Unedited, or edited inside the shown rounding: no arrow.
+  assert.doesNotMatch(spliceTab(spliceSummary("layer", { in_force_share: 0.01701 })), /threshold-arrow/);
+});
+
+// The card's rule on the Summary tab: after an edit whose refresh fails, the tab keeps the
+// earlier answer under its status, but never tells a screen reader that share is the one now.
+test("a splice's Summary tab gives an earlier model's share as the one in force only by the card's rule", () => {
+  const RETRY = { path: "/summary", payload: {} };
+  const edited = spliceSnapshot("layer", { model_revision: 4, in_force: "edited" });
+  const summary = spliceSummary("layer", { in_force_share: 0.0231, model_revision: 4, in_force: "edited" });
+  const ask = (state, revision, sequence, inForce) => beginEvidence(state, "summary", revision, sequence, RETRY, inForce);
+  const tab = (state) => spliceSummaryMarkup(state.request.evidence.summary.payload, selectThresholdShare(state));
+  const share = (state) => facts(tab(state))[3];
+
+  const answered = completeEvidence(ask(createInitialEditorState(edited), 4, 1, "edited"), "summary", 4, 1, summary, "edited");
+  assert.deepEqual(share(answered), ["From the body", "1.70% → 2.31% now 2.31%, as edited"]);
+
+  const twice = { ...edited, model_revision: 5, in_force: "edited twice" };
+  const asking = ask(commitRemote(answered, twice), 5, 2, "edited twice");
+  assert.deepEqual(share(asking), ["From the body", "1.70% → 2.31% 2.31% for an earlier edit, updating"]);
+  assert.match(tab(asking), /class="threshold-arrow" data-updating="true"/);
+
+  const failed = failEvidence(asking, "summary", 5, 2, "HTTP 503");
+  assert.equal(failed.request.evidence.summary.payload, summary);
+  assert.deepEqual(share(failed), ["From the body", "1.70% → — as edited: not read"]);
+  assert.doesNotMatch(tab(failed), /now /);
+});
+
+test("a splice summary is told from a coefficient summary, and an unavailable one says why", () => {
+  assert.equal(isSpliceSummary(spliceSummary("split")), true);
+  for (const payload of [{ available: true, compact: {} }, null, undefined, "splice", { kind: "other" }]) {
+    assert.equal(isSpliceSummary(payload), false, JSON.stringify(payload));
+  }
+  assert.equal(
+    spliceTab({ kind: "splice", available: false, error: "The splice <b>changed</b>." }),
+    '<div class="summary-empty">The splice &lt;b&gt;changed&lt;/b&gt;.</div>',
+  );
+});
+
+test("every string a splice's Summary tab shows is neutral, whatever the pieces' terms", () => {
+  for (const method of ["split", "layer"]) {
+    const shown = shownText(spliceTab(spliceSummary(method, { in_force_share: 0.05, unit: "EUR" })));
+    assert.deepEqual(spliceBannedWords(shown), [], method);
+  }
+  // The tab escapes what it is given, so a sentence from Python is shown as text.
+  const html = spliceTab(spliceSummary("split", { header: "Splice <i>x</i>" }));
+  assert.match(html, /Splice &lt;i&gt;x&lt;\/i&gt;/);
 });

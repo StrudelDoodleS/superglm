@@ -4,10 +4,20 @@ import { sparkline } from "../chart/sparkline.js";
 import { fmtEdf } from "../format.js";
 
 /** @typedef {import('../api/contracts.js').TermPayload} TermPayload */
+/** @typedef {{key:string, label:string, note:string}} FeaturePiece a splice piece's heading */
+/**
+ * A row the list shows and never selects: a splice tail's shape. `kind` and `value` fill the
+ * places a term's kind and EDF take; `label` says it all in one sentence.
+ * @typedef {{name:string, kind:string, value:string, label:string}} LockedRow
+ */
 /**
  * A heading and its terms; a distributional model's group also names the
- * parameter's role, which colours the heading and the rows' mini curves.
- * @typedef {[string, string[]]|[string, string[], "average"|"spread"]} FeatureGroup
+ * parameter's role, which colours the heading and the rows' mini curves. A
+ * splice's group also carries its piece's heading, which every group of the
+ * piece shares, and the tail's shape group its locked row. An empty heading
+ * draws no subheading.
+ * @typedef {[string, string[]]|[string, string[], "average"|"spread"]|
+ *   [string, string[], "average"|"spread"|undefined, FeaturePiece, LockedRow|null]} FeatureGroup
  */
 /** @typedef {{terms:Record<string, TermPayload>, activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>}} RowState */
 
@@ -15,10 +25,13 @@ const STORAGE_KEY = "superglm.editor.featureList";
 const STEP_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MINI_CURVE = { width: 96, height: 16 };
+const LOCK_PATH = "M5 7V5a3 3 0 0 1 6 0v2M4 7h8v6H4z";
 
 /**
  * Keep the features whose displayed name contains the query, ignoring case; a
- * group left empty drops out. An empty query returns the groups untouched.
+ * group left empty drops out, and a group's piece heading stays with it. A
+ * locked row is kept when its own name matches. An empty query returns the
+ * groups untouched.
  *
  * @param {FeatureGroup[]} groups
  * @param {string} query
@@ -30,9 +43,12 @@ export function filterFeatures(groups, query, label = (name) => name) {
   if (!needle) return groups;
   /** @type {FeatureGroup[]} */
   const kept = [];
-  for (const [group, names, ...role] of groups) {
+  for (const [group, names, ...rest] of groups) {
     const matches = names.filter((name) => label(name).toLowerCase().includes(needle));
-    if (matches.length) kept.push(/** @type {FeatureGroup} */ ([group, matches, ...role]));
+    const locked = rest.length > 2 ? rest[2] : null;
+    if (matches.length || locked?.name.toLowerCase().includes(needle)) {
+      kept.push(/** @type {FeatureGroup} */ ([group, matches, ...rest]));
+    }
   }
   return kept;
 }
@@ -132,6 +148,7 @@ export function renderFeatureList(
   const doc = root.ownerDocument;
   const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? name);
   const names = visible.flatMap(([, groupNames]) => groupNames);
+  const hasLocked = visible.some((group) => group.length > 3 && group[4]);
   const tabStop = names.includes(activeTerm) ? activeTerm : names[0];
   const focused = doc.activeElement;
   const focusedTerm = focused instanceof HTMLElement && rows.contains(focused)
@@ -140,8 +157,8 @@ export function renderFeatureList(
 
   /** @type {RowState} */
   const rowState = { terms, activeTerm, tabStop, waiting };
-  rows.replaceChildren(...visible.map(([group, groupNames, role]) => featureGroup(doc, group, groupNames, role, rowState)));
-  if (query.trim() && names.length === 0) {
+  rows.replaceChildren(...groupNodes(doc, visible, rowState));
+  if (query.trim() && names.length === 0 && !hasLocked) {
     const notice = doc.createElement("p");
     notice.className = "feature-empty";
     notice.textContent = "No features match.";
@@ -179,18 +196,98 @@ export function storeFeatureListOpen(open, storage) {
 }
 
 /**
+ * The groups' sections, each splice group inside its piece's section, which
+ * opens with the piece's heading once.
+ * @param {Document} doc @param {FeatureGroup[]} groups @param {RowState} rowState
+ * @returns {HTMLElement[]}
+ */
+function groupNodes(doc, groups, rowState) {
+  /** @type {HTMLElement[]} */
+  const nodes = [];
+  /** @type {HTMLElement|null} */
+  let pieceSection = null;
+  for (const group of groups) {
+    const [heading, names, role] = group;
+    const piece = group.length > 3 ? group[3] : null;
+    const locked = group.length > 3 ? group[4] : null;
+    const section = featureGroup(doc, heading, names, role, rowState, locked);
+    if (!piece) {
+      nodes.push(section);
+      pieceSection = null;
+      continue;
+    }
+    if (pieceSection?.dataset.piece !== piece.key) {
+      pieceSection = pieceNode(doc, piece);
+      nodes.push(pieceSection);
+    }
+    pieceSection.append(section);
+  }
+  return nodes;
+}
+
+/** A splice piece's section and heading: its name, then a note of where it acts. @param {Document} doc @param {FeaturePiece} piece */
+function pieceNode(doc, piece) {
+  const section = doc.createElement("section");
+  section.className = "feature-piece";
+  section.dataset.piece = piece.key;
+  const title = doc.createElement("h3");
+  title.className = "feature-piece-title";
+  title.dataset.helpControl = `splice_${piece.key}`;
+  title.append(span(doc, "feature-piece-name", piece.label), span(doc, "feature-piece-note", piece.note));
+  section.append(title);
+  return section;
+}
+
+/**
  * @param {Document} doc @param {string} group @param {string[]} names
  * @param {"average"|"spread"|undefined} role @param {RowState} rowState
+ * @param {LockedRow|null} [locked]
  */
-function featureGroup(doc, group, names, role, rowState) {
+function featureGroup(doc, group, names, role, rowState, locked = null) {
   const section = doc.createElement("section");
   section.className = "feature-group";
-  const title = doc.createElement("h3");
-  title.className = "feature-group-title";
-  title.textContent = group;
-  if (role) section.dataset.role = title.dataset.role = role;
-  section.append(title, ...names.map((name) => featureRow(doc, name, rowState)));
+  if (role) section.dataset.role = role;
+  if (group) {
+    const title = doc.createElement("h3");
+    title.className = "feature-group-title";
+    title.textContent = group;
+    if (role) title.dataset.role = role;
+    section.append(title);
+  }
+  section.append(...names.map((name) => featureRow(doc, name, rowState)));
+  if (locked) section.append(lockedRow(doc, locked));
   return section;
+}
+
+/**
+ * A row shown and never selected: not a button, no term, out of the list's
+ * keyboard steps. A lock after its name says it cannot be edited.
+ * @param {Document} doc @param {LockedRow} locked
+ */
+function lockedRow(doc, locked) {
+  const row = doc.createElement("div");
+  row.className = "feature-row feature-row-locked";
+  row.title = locked.label;
+  const name = span(doc, "feature-row-name", locked.name);
+  name.append(lockIcon(doc));
+  row.append(
+    name,
+    span(doc, "feature-row-kind", locked.kind),
+    span(doc, "feature-row-edf", locked.value),
+  );
+  return row;
+}
+
+/** @param {Document} doc */
+function lockIcon(doc) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "feature-row-lock");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", LOCK_PATH);
+  svg.append(path);
+  return svg;
 }
 
 /** @param {Document} doc @param {string} name @param {RowState} rowState */
@@ -214,12 +311,13 @@ function featureRow(doc, name, { terms, activeTerm, tabStop, waiting }) {
 
 /**
  * The active feature as the collapsed strip names it: a distributional
- * model's feature carries its parameter, since one name is in two groups.
+ * model's feature carries its parameter, since one name is in two groups, and
+ * a splice's its piece before the parameter.
  * @param {TermPayload|undefined} term @param {string} name
  */
-function stripLabel(term, name) {
+export function stripLabel(term, name) {
   if (!term?.term_label) return name;
-  return term.parameter_label ? `${term.term_label} · ${term.parameter_label}` : term.term_label;
+  return [term.term_label, term.piece_label, term.parameter_label].filter(Boolean).join(" · ");
 }
 
 /**

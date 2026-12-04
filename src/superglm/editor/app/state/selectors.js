@@ -254,13 +254,62 @@ export function selectVisibleEvidencePanels(state, { summaryCommitted = false } 
   // A panel whose tool the session does not offer is never requested.
   const off = state.remote.snapshot?.unavailable ?? {};
   const panels = /** @type {EvidenceKey[]} */ (off.metrics ? [] : ["metrics"]);
-  if (
-    !summaryCommitted &&
-    !off.summary &&
-    state.view.inspectorOpen &&
-    state.view.inspectorPane === "summary"
-  ) {
+  // A splice's threshold card reads the share in force from the summary, so the
+  // Editor view asks for it whether or not the inspector shows it.
+  const summaryShown = state.remote.snapshot?.splice !== undefined ||
+    (state.view.inspectorOpen && state.view.inspectorPane === "summary");
+  if (!summaryCommitted && !off.summary && summaryShown) {
     panels.push("summary");
   }
   return panels;
+}
+
+/**
+ * The sentence that says why the session offers no change that refits (a
+ * splice's), or null where those changes are offered. While it is set, the
+ * page hides every tool that refits.
+ * @param {EditorState} state
+ * @returns {string|null}
+ */
+export function selectStructuralOff(state) {
+  return state.remote.snapshot?.unavailable?.structural ?? null;
+}
+
+/**
+ * The splice's share above the threshold for the model in force, as its threshold card may
+ * give it, or null where the session is not a splice's.
+ *
+ * - `current`: the summary's payload names (`in_force`) the model in force, so its share is that
+ *   model's. The opened fit's share counts only by that answer too: `in_force_is_original`
+ *   compares model objects, and a splice session's edits leave it true.
+ * - `updating`: the summary held is another model's and a newer one is asked or about to be;
+ *   `share` is the one held, or null before any answer.
+ * - `unread`: the summary held is another model's and no request is out, as after a failure;
+ *   the page has no share for the model in force.
+ *
+ * @param {EditorState} state
+ * @returns {{share:number|null, status:"current"|"updating"|"unread"}|null}
+ */
+export function selectThresholdShare(state) {
+  const snapshot = state.remote.snapshot;
+  if (!snapshot?.splice) return null;
+  const evidence = state.request.evidence.summary;
+  const held = /** @type {{kind?:unknown, available?:unknown, in_force?:unknown, in_force_share?:unknown}|null} */ (
+    evidence.payload
+  );
+  const payload = held?.kind === "splice" && held.available !== false && typeof held.in_force_share === "number"
+    ? held
+    : null;
+  const share = /** @type {number|null} */ (payload?.in_force_share ?? null);
+  // A payload names its model; without both names, a current answer is for the revision it holds.
+  const describes = payload !== null && (
+    typeof payload.in_force === "string" && typeof snapshot.in_force === "string"
+      ? payload.in_force === snapshot.in_force
+      : evidence.status === "current" && evidence.revision === snapshot.model_revision
+  );
+  if (describes) return { share, status: "current" };
+  if (evidence.status === "idle" || evidence.status === "queued" || evidence.status === "updating") {
+    return { share, status: "updating" };
+  }
+  return { share: null, status: "unread" };
 }
