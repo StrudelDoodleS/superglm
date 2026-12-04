@@ -14,6 +14,7 @@ integral above the level (Acerbi and Tasche 2002, *J. Banking Finance* 26(7)).
 from __future__ import annotations
 
 import hashlib
+import sys
 import warnings
 from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass, field
@@ -802,6 +803,17 @@ def _posterior_draws_from_covariance(
     )
 
 
+#: A splice's reading, ``SplicedFit``, lives in this module, which imports this one; it is
+#: loaded only once a splice is read, so a fit read before then is not one.
+_SPLICE_LAW = "superglm.distributional.splice_law"
+
+
+def _spliced(fitted: Any) -> bool:
+    """Whether ``fitted`` is a splice's reading, whose posterior is its pieces'."""
+    module = sys.modules.get(_SPLICE_LAW)
+    return module is not None and isinstance(fitted, module.SplicedFit)
+
+
 def _draw_provenance(fitted: Any) -> tuple[str, int]:
     """The (fit identifier, revision) stamped on draws and checked when they are reused.
 
@@ -839,7 +851,11 @@ def posterior_draws(
     ``sqrt(u ||G||)`` of each coefficient's standard deviation along a null
     direction, whose eigenvalue LAPACK builds may round to either side of zero.
     ``G`` is ``V`` scaled to unit-order variances by powers of two.
+
+    A splice's reading (``splice_law.SplicedFit``) draws one independent draw per piece.
     """
+    if _spliced(fitted):
+        return fitted.posterior_draws(n_draws, covariance=covariance, seed=seed)
     count = _posterior_draw_count(n_draws)
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     return _posterior_draws_from_covariance(
@@ -891,8 +907,20 @@ def posterior_parameters(
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
-    parameter: that cell is NaN.
+    parameter: that cell is NaN. A splice's reading pushes each piece's draw
+    through that piece (``splice_law.SplicedFit.posterior_parameters``).
     """
+    if _spliced(fitted):
+        yield from fitted.posterior_parameters(
+            X,
+            draws,
+            offsets=offsets,
+            chunk_rows=chunk_rows,
+            name_levels=name_levels,
+            shift=shift,
+            designs=designs,
+        )
+        return
     for rows, block, outside in _posterior_blocks(
         fitted,
         X,
@@ -912,6 +940,8 @@ def _frame_designs(fitted: Any, X: FrameLike | EagerFrame) -> list[tuple[slice, 
     """Every predictor's prediction design on ``X``'s rows, in the ``DESIGN_BLOCK_ROWS``
     blocks ``posterior_parameters`` forms them in, for its ``designs``. The caller holds a
     matrix with a row per observation, so it bounds the frame's size."""
+    if _spliced(fitted):
+        return fitted.frame_designs(X)
     return map_design_blocks(
         as_eager_frame(X), fitted.compiled_predictors, fitted.layout, lambda r, local: (r, local)
     )
