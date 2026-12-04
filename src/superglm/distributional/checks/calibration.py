@@ -59,7 +59,7 @@ from superglm.distributional.model import (
     _unvalidated_response_shape,
 )
 from superglm.distributional.offsets import take_prediction_replacements
-from superglm.distributional.posterior import _predictive_variance
+from superglm.distributional.posterior import _predictive_variance, _spliced
 from superglm.distributional.residuals import (
     ResidualSet,
     _residual_rng,
@@ -609,6 +609,26 @@ def _decile_grouping(values: NDArray, name: str) -> _Grouping:
     )
 
 
+def _exceedance(
+    fitted: Any, cdf: Callable[[NDArray, NDArray], NDArray], threshold: float, theta: NDArray
+) -> NDArray[np.float64]:
+    """``P(Y > t)`` per row, the chance of the tail table's event ``y > t``.
+
+    A splice's law forms its upper tail from its pieces' own windows, so its chance is read
+    from the window ``(t, inf]``, never as one minus a distribution function, which rounds to
+    zero once the chance falls below float64's spacing at one; the law is continuous, so that
+    window is the strict event's. Any other law reads one minus its distribution function.
+    """
+    n_rows = len(theta)
+    if _spliced(fitted):
+        log_chance = fitted.family.log_window_probability(
+            np.full(n_rows, threshold), np.full(n_rows, np.inf), theta
+        )
+        with np.errstate(under="ignore"):
+            return np.exp(log_chance)
+    return 1.0 - np.asarray(cdf(np.full(n_rows, threshold), theta), dtype=np.float64)
+
+
 def calibration_payload(
     fitted: Any,
     X: FrameLike | EagerFrame,
@@ -707,7 +727,7 @@ def calibration_payload(
     reliability: dict[float, ReliabilityCurve] = {}
     replication = sample.rows
     for threshold in asked_thresholds:
-        exceedance = 1.0 - np.asarray(cdf(np.full(n_rows, threshold), theta), dtype=np.float64)
+        exceedance = _exceedance(fitted, cdf, threshold, theta)
         event = (response > threshold).astype(np.float64)
         clipped = np.clip(exceedance, _LOG_SCORE_FLOOR, 1.0 - _LOG_SCORE_FLOOR)
         score = -(event * np.log(clipped) + (1.0 - event) * np.log1p(-clipped))
