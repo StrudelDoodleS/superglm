@@ -348,7 +348,7 @@ def _dense_leverages(matrices, slices, inverse):
 
 @pytest.mark.parametrize("case", ["K2", "K3", "compressed"])
 def test_leverages_equal_the_dense_row_products(case, monkeypatch):
-    monkeypatch.setattr(lookup_tables, "_BLOCK_ROWS", 64)
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
     if case == "compressed":
         layout, matrices, slices, rng = _compressed_layout(dense=False)
     else:
@@ -408,6 +408,8 @@ def test_a_wide_random_effect_reads_its_own_diagonal_not_a_square_table(monkeypa
     inverse = np.eye(size) + (noise + noise.T) / (2.0 * size)
     reader = br.binned_rows(layout)
     with parallel_config(max_memory=1 << 22):
+        # A first pass loads the pool's threading layer; measure a fresh reader after it.
+        br.binned_rows(layout).leverages(inverse, slices)
         tracemalloc.start()
         try:
             got = reader.leverages(inverse, slices)
@@ -432,18 +434,13 @@ def test_leverages_read_shared_rows_on_the_diagonal_and_dot_wide_support_pairs(m
     layout, matrices, slices, rng = _layout(2, dense=False)
     inverse = _inverse(layout, rng)
     seen = {}
-    tables, dots = br.gather_channels, br.gather_dots
+    gather = br.gather_jobs
 
-    def spy_tables(codes, pairs, flat, channels):
-        seen["pairs"] = pairs.copy()
-        return tables(codes, pairs, flat, channels)
+    def spy(codes, pairs, flat, dot_pairs, left, right, out):
+        seen["pairs"], seen["dots"] = pairs.copy(), dot_pairs.copy()
+        return gather(codes, pairs, flat, dot_pairs, left, right, out)
 
-    def spy_dots(codes, dot_pairs, left, right, out):
-        seen["dots"] = dot_pairs.copy()
-        return dots(codes, dot_pairs, left, right, out)
-
-    monkeypatch.setattr(br, "gather_channels", spy_tables)
-    monkeypatch.setattr(br, "gather_dots", spy_dots)
+    monkeypatch.setattr(br, "gather_jobs", spy)
     reader = br.binned_rows(layout)
     got = reader.leverages(inverse, slices)
     assert _within(got, _dense_leverages(matrices, slices, inverse), layout.n_coefficients)
@@ -495,17 +492,17 @@ def test_crosses_equal_the_group_route_for_every_set(case, monkeypatch):
         layout, matrices, slices, rng = _layout(int(case[1]), dense=False)
     weights = _set_weights(layout, rng)
     forms = []
-    pair_gram = br._pair_gram
+    pair_sweep = br._pair_cross
 
     def counted(form, *args):
         forms.append(form)
-        return pair_gram(form, *args)
+        return pair_sweep(form, *args)
 
-    monkeypatch.setattr(br, "_pair_gram", counted)
+    monkeypatch.setattr(br, "_pair_cross", counted)
     width = layout.n_coefficients
     got = br.binned_rows(layout).crosses(weights, slices, width)
     if case != "compressed":
-        assert set(forms) == {"diagonal", "table", "accumulate"}
+        assert set(forms) == {br.CROSS_DIAGONAL, br.CROSS_TABLE, br.CROSS_ACCUMULATE}
     n = weights.shape[1]
     bound = 2 * (n + 16 * width) * U * _absolute_grams(matrices, slices, weights)
     for j in range(weights.shape[2]):
@@ -532,15 +529,8 @@ def test_crosses_decline_a_dense_term_exact_arithmetic_and_a_small_budget():
 
 
 def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
-    monkeypatch.setattr(lookup_tables, "_BLOCK_ROWS", 64)
-    started = []
-    pool = lookup_tables.ThreadPoolExecutor
-
-    def spy(*args, **kwargs):
-        started.append(kwargs["max_workers"])
-        return pool(*args, **kwargs)
-
-    monkeypatch.setattr(lookup_tables, "ThreadPoolExecutor", spy)
+    """The gathers run in fixed row blocks on the fit's crew, each row written by one block."""
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
     layout, _matrices, slices, rng = _layout(3, dense=False)
     inverse = _inverse(layout, rng)
     reader = br.binned_rows(layout)
@@ -548,8 +538,47 @@ def test_leverages_keep_their_bits_at_every_worker_count(monkeypatch):
         serial = reader.leverages(inverse, slices)
     with parallel_config(n_jobs=4):
         pooled = reader.leverages(inverse, slices)
-    assert started
     np.testing.assert_array_equal(serial, pooled)
+
+
+def test_crosses_keep_their_bits_at_every_worker_count():
+    """Each term pair is one task writing its own block, its rows summed in row order."""
+    layout, _matrices, slices, rng = _layout(3, dense=False)
+    weights = _set_weights(layout, rng)
+    reader = br.binned_rows(layout)
+    with parallel_config(n_jobs=1):
+        serial = reader.crosses(weights, slices, layout.n_coefficients)
+    with parallel_config(n_jobs=4):
+        pooled = reader.crosses(weights, slices, layout.n_coefficients)
+    np.testing.assert_array_equal(serial, pooled)
+
+
+@pytest.mark.parametrize("case", ["K2", "K3", "compressed"])
+def test_direction_rows_are_the_row_products_of_every_row(case, monkeypatch):
+    """One gather per predictor adds the terms' ``T C`` in the order the row products add them,
+    so it gives their bits, in row blocks at any worker count."""
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    if case == "compressed":
+        layout, _matrices, slices, rng = _compressed_layout(dense=False)
+    else:
+        layout, _matrices, slices, rng = _layout(int(case[1]), dense=False)
+    coefficients = rng.normal(size=(layout.n_coefficients, 4))
+    reader = br.binned_rows(layout)
+    with parallel_config(n_jobs=1):
+        serial = reader.direction_rows(coefficients, slices)
+    with parallel_config(n_jobs=4):
+        pooled = reader.direction_rows(coefficients, slices)
+    np.testing.assert_array_equal(serial, pooled)
+    for q, block in enumerate(slices):
+        reference = reader.row_products(q, coefficients[block])(slice(0, reader.n))
+        np.testing.assert_array_equal(serial[q], reference)
+    dense_layout = _layout(2)
+    assert (
+        br.binned_rows(dense_layout[0]).direction_rows(
+            coefficients[: dense_layout[0].n_coefficients], dense_layout[2]
+        )
+        is None
+    )
 
 
 def test_crosses_read_the_range_of_the_factors_their_tables_round():
@@ -614,15 +643,18 @@ def test_mutation_leverage_reading_each_pair_at_its_table_once_fails(monkeypatch
     """A diagonal channel holds both orders of a pair: its table at twice its value."""
     layout, matrices, slices, rng = _layout(2, dense=False)
     inverse = _inverse(layout, rng)
-    original = br.gather_channels
+    original = br.gather_jobs
 
-    def halved(codes, pairs, flat, channels):
-        out = original(codes, pairs, flat, channels)
+    def halved(codes, pairs, flat, dot_pairs, left, right, out):
         one_read = pairs[pairs[:, 1] != pairs[:, 2]]
-        return out - 0.5 * original(codes, one_read, flat, channels)
+        extra = np.zeros_like(out)
+        jobs = original(codes, pairs, flat, dot_pairs, left, right, out)
+        jobs += original(codes, one_read, flat, dot_pairs[:0], left, right, extra)
+        return [*jobs, lambda: out.__isub__(0.5 * extra)]
 
-    monkeypatch.setattr(br, "gather_channels", halved)
-    got = br.binned_rows(layout).leverages(inverse, slices)
+    monkeypatch.setattr(br, "gather_jobs", halved)
+    with parallel_config(n_jobs=1):
+        got = br.binned_rows(layout).leverages(inverse, slices)
     assert not _within(got, _dense_leverages(matrices, slices, inverse), layout.n_coefficients)
 
 

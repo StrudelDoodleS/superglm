@@ -1062,17 +1062,17 @@ def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, mon
 
     family, layout, y, plan, options = _binned_case(case)
     sweeps, grams = [], []
-    pair_gram, curvature = rows_module._pair_gram, derivatives_module.grouped_curvature
+    pair_sweep, curvature = rows_module._pair_cross, derivatives_module.grouped_curvature
 
     def sweep(*args):
         sweeps.append(args[0])
-        return pair_gram(*args)
+        return pair_sweep(*args)
 
     def gram(*args, **kwargs):
         grams.append(args)
         return curvature(*args, **kwargs)
 
-    monkeypatch.setattr(rows_module, "_pair_gram", sweep)
+    monkeypatch.setattr(rows_module, "_pair_cross", sweep)
     monkeypatch.setattr(derivatives_module, "grouped_curvature", gram)
     matrices = bounded_predictor_matrices(layout)
     result = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
@@ -1080,6 +1080,68 @@ def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, mon
     assert len(result.names) > 1
     assert len(sweeps) == terms * (terms + 1) // 2
     assert grams == []
+
+
+@pytest.mark.parametrize("authority", ["analytic", "finite-difference"])
+def test_a_hessian_pass_keeps_its_bits_at_every_worker_count(authority, monkeypatch) -> None:
+    """The pass's row chunks, directions, term pairs and gather blocks are tasks on the fit's
+    crew; each writes its own output or joins its sum in a fixed order, so one worker and four
+    give the same bits. The chunks and blocks are small enough that every section has tasks."""
+    from superglm._group_matrix import _lookup_tables as lookup_tables
+    from superglm._parallel import parallel_config
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    family = _binned_family(family, authority)
+    matrices = bounded_predictor_matrices(layout)
+    results = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            results.append(
+                laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+            )
+    for name in _LAML_RESULTS:
+        np.testing.assert_array_equal(getattr(results[1], name), getattr(results[0], name), name)
+
+
+def test_a_hessian_pass_gathers_its_predictor_directions_once(monkeypatch) -> None:
+    """Work count: the cross-products' row weights and the fourth-derivative row loop read one
+    gather of ``X_q beta_k`` for every predictor, row and direction; no row chunk forms them
+    again. The route it replaces formed them for the weights and again in every chunk."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.smoothing.derivatives import LamlDerivativeWorkspace
+    from superglm.distributional.solver import binned_rows as rows_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    matrices = bounded_predictor_matrices(layout)
+    workspace = LamlDerivativeWorkspace()
+    common = dict(dense_matrices=matrices, reuse=workspace, **options)
+    laml_derivatives(family, layout, y, plan, want_hessian=False, **common)
+    gathers, chunks = [], []
+    direction_rows, products = (
+        rows_module.BinnedRows.direction_rows,
+        rows_module.RowProducts.__call__,
+    )
+
+    def gather(self, coefficients, slices):
+        gathers.append(coefficients.shape)
+        return direction_rows(self, coefficients, slices)
+
+    def chunk(self, rows):
+        chunks.append(rows)
+        return products(self, rows)
+
+    monkeypatch.setattr(rows_module.BinnedRows, "direction_rows", gather)
+    monkeypatch.setattr(rows_module.RowProducts, "__call__", chunk)
+    result = laml_derivatives(family, layout, y, plan, **common)
+    assert not np.any(workspace._pass.certificate_leverage)  # analytic: no |X beta| contraction
+    assert gathers == [(layout.n_coefficients, len(result.names))]
+    assert chunks == []
 
 
 def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
@@ -1094,15 +1156,15 @@ def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
     matrices = bounded_predictor_matrices(layout)
     whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
     sets = []
-    crosses = rows_module.BinnedRows.crosses
+    cross_jobs = rows_module.BinnedRows.cross_jobs
 
     def counted(self, weights, *args):
         sets.append(weights.shape[2])
-        return crosses(self, weights, *args)
+        return cross_jobs(self, weights, *args)
 
     n_observations = layout.predictors[0].design.n
     per_direction = 8 * n_observations * (len(packed_pairs(2)) + 2)
-    monkeypatch.setattr(rows_module.BinnedRows, "crosses", counted)
+    monkeypatch.setattr(rows_module.BinnedRows, "cross_jobs", counted)
     monkeypatch.setattr(derivatives_module, "resolve_max_memory", lambda: 4 * per_direction)
     split = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
     assert sets == [1] * len(whole.names)
@@ -1132,14 +1194,14 @@ def test_a_row_weight_past_float64_stops_the_derivative_not_the_fit(monkeypatch)
     with pytest.raises(LamlDerivativeError, match="crossproduct"):
         laml_derivatives(family, layout, y, plan, reuse=workspace, **common)
 
-    leverages = BinnedRows.leverages
+    leverage_jobs = BinnedRows.leverage_jobs
 
     def overflowing(self, inverse, slices):
-        blocks = leverages(self, inverse, slices).copy()
-        blocks[0] = np.inf
-        return blocks
+        jobs, blocks = leverage_jobs(self, inverse, slices)
+        # Row 0 past float64 whichever job runs first: inf plus a finite gather stays inf.
+        return [*jobs, lambda: blocks.__setitem__(0, np.inf)], blocks
 
-    monkeypatch.setattr(BinnedRows, "leverages", overflowing)
+    monkeypatch.setattr(BinnedRows, "leverage_jobs", overflowing)
     with (
         np.errstate(invalid="ignore"),
         pytest.raises(LamlDerivativeError, match="third derivative"),
