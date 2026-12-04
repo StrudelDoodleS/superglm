@@ -50,7 +50,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -62,6 +62,7 @@ from scipy import optimize, stats
 from superglm._experimental import warn_experimental
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._utils import score_bins
+from superglm.distributional._common import json_number
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
 from superglm.distributional.splice import Splice, _law_quantile, _log_survival_and_mean_excess
@@ -135,7 +136,7 @@ _SECTION_SPAN = 30.0
 
 
 def _json_level(value: float) -> float | None:
-    return _json_scalar(float(value))
+    return json_number(float(value))
 
 
 def _fitted_splice(splice: Any, caller: str) -> Splice:
@@ -845,7 +846,7 @@ def _tail_replicates(
     drawn = np.concatenate([block for _, block in blocks], axis=1)[:, literal]
     if not np.all(np.isfinite(drawn)):
         raise _Unsampled(_UNSAMPLED)
-    family = fitted.family
+    family = cast(GeneralizedParetoLSS, fitted.family)
     uniforms = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
     levels = uniforms.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, (count, len(literal)))
     excess = family.quantile(levels.ravel(), drawn.reshape(-1, drawn.shape[-1]))
@@ -997,7 +998,7 @@ def tail_qq(
     tail_family, theta = rows.law[1], rows.law[3][literal]
     scale = -tail_family.log_window_probability(rows.response[literal] - u, np.inf, theta)
     order = np.argsort(scale, kind="stable")
-    e = scale[order]
+    e = np.asarray(scale[order], dtype=np.float64)
     p = -np.expm1(-e)
     n = len(e)
     known = equal_local_levels_band(n, alpha=alpha)
@@ -1041,7 +1042,7 @@ def tail_qq(
     # The edges only screen: an order statistic is outside when its own Beta tail is below the
     # level, the rule a replicate's statistic is read by, so a tie with the level is inside.
     screened = np.flatnonzero((e < lower) | (e > upper))
-    rank, survival = screened + 1.0, -e[screened]
+    rank, survival = screened.astype(np.float64) + 1.0, -e[screened]
     tails = (
         _log_beta_tail_levels(p[screened], rank, n, survival) < log_level
         if deep
@@ -1096,7 +1097,8 @@ def _posterior_chances(
 
     family = law[0]
     frame = as_eager_frame(as_eager_frame(X).take_rows(positions))
-    exceedance = splice.exceedance_
+    # A fitted SuperGLM's distribution and link are set at fit (model/base.py), not declared.
+    exceedance: Any = splice.exceedance_
     try:
         if exceedance is not None:
             supplied = {} if offsets is None else dict(offsets)

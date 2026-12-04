@@ -1163,7 +1163,9 @@ class Splice:
                 required.append(key)
         return tuple(accepted), tuple(required)
 
-    def _exceedance_offset(self, X: FrameLike, supplied: Mapping[str, ArrayLike]) -> Any:
+    def _exceedance_offset(
+        self, X: FrameLike | EagerFrame, supplied: Mapping[str, ArrayLike]
+    ) -> Any:
         """The split method's exceedance offset on the rows of ``X``, or ``None`` without one."""
         declaration = self._config.exceedance_offset
         if declaration.offset is None and "exceedance" not in supplied:
