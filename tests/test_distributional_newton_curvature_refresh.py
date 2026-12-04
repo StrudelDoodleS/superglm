@@ -332,6 +332,54 @@ def test_a_certified_negative_curvature_takes_the_modified_newton_step(monkeypat
     assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
 
 
+def test_a_refused_modified_newton_step_retries_the_full_quasi_newton_step(monkeypatch):
+    """A refused modified Newton step falls back as a refused mixed one does (WPS16 §3.1 4(e)).
+
+    On ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - y^2 / 2 + y^4`` from ``(0, 0)`` a zero certificate
+    signs both diagonals, ``1e-4`` and ``-1``, and the modified Newton step ``-g / |h|``, capped,
+    fails all its trials on the quartic in ``x``. The quasi-Newton step from the identity,
+    ``(-0.02, -0.02)``, is accepted at a quarter of its length, and the search ends stationary
+    at the objective's minimum. Mutation checks: with no retry the search ends
+    ``objective_rejected`` where it started; with the refused step's ``|Lambda|`` seeding the
+    memory, the retry repeats that step and is refused too.
+    """
+
+    def value(r):
+        return (
+            0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 0.5 * r[1] ** 2 + r[1] ** 4
+        )
+
+    def slope(r):
+        return np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - r[1] + 4 * r[1] ** 3])
+
+    def curvature(r):
+        return np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1.0 + 12 * r[1] ** 2])
+
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch, value, slope, curvature, certificate=0.0, budget=25
+    )
+    modified, retry, *_ = steps
+    assert modified.step_source == "newton" and modified.newton_ridge > 0.0
+    assert not modified.accepted
+    assert retry.step_source == "bfgs" and retry.accepted
+    np.testing.assert_allclose(np.log(list(retry.lambdas_after.values())), [-0.005, -0.005])
+    assert outcome.kind == "stationary"
+    # Separable: the minimiser takes the real root of each coordinate's cubic slope with the
+    # lower value. About it the objective is strongly convex with modulus ``mu``, its smaller
+    # curvature (about 2.1), so ``f - f* <= |g|^2 / (2 mu)``; the factor 2 covers the
+    # curvature's change over the distance ``|g| / mu`` left, and ``8 eps`` the rounding of
+    # objectives below 1 in size.
+    roots = np.roots([4e5, 0.0, 1e-4, 0.02])
+    x = roots[np.argmin(np.abs(roots.imag))].real
+    y = min(np.roots([4.0, 0.0, -1.0, 0.02]).real, key=lambda t: value([0.0, t]))
+    minimiser = np.array([x, y])
+    mu = float(np.min(np.diag(curvature(minimiser))))
+    final = slope(np.log(list(outcome.state.lambdas.values())))
+    gap = outcome.state.objective - value(minimiser)
+    eps = np.finfo(float).eps
+    assert -8 * eps <= gap <= final @ final / mu + 8 * eps
+
+
 # ``lss_gamma``'s VehPower tail (#758) as a cubic: f'(0) = 0.154, f'(-1.25) = -0.3 and
 # f(-1.25) just below f(0), with the curvature 0.0127 at 0 that asks Newton for -12.2.
 _TAIL = (0.154, 0.006335, -0.09347)
@@ -398,3 +446,4 @@ def test_the_interpolation_step_needs_a_resolvable_overshoot(scale, slope_after,
     assert (fraction is not None) is overshot
     if overshot:
         assert 0.0 < fraction < 1.0
+

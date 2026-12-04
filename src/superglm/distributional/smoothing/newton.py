@@ -1332,11 +1332,14 @@ def run_newton_endgame(
             )
         )
         force_exact = False
-        mixed_refused = False
+        newton_refused = False
         while True:
             hessian_pass: LamlDerivatives | None = None
             active_certificate: float | None = None
             ridge: float | None = None
+            # A trusted exact Hessian becomes the memory once its step is accepted: the
+            # quasi-Newton retry of a refused modified step would repeat it from |Lambda|.
+            seed: NDArray[np.float64] | None = None
             reused = inverse_memory is not None and memory_reusable and not force_exact
             step_source: Literal["newton", "bfgs", "interpolation"]
             if overshoot is not None:
@@ -1382,7 +1385,7 @@ def run_newton_endgame(
                         active_certificate = 0.0
                         hessian_trusted = True
                         last_exact_positive_definite = True
-                if hessian_trusted:
+                if hessian_trusted and not newton_refused:
                     assert hessian is not None
                     try:
                         step, ridge_value = newton_direction(
@@ -1391,8 +1394,7 @@ def run_newton_endgame(
                     except np.linalg.LinAlgError:
                         return finish("objective_rejected", hessian_pass, norm)
                     ridge = float(ridge_value)
-                    last_good_hessian = hessian
-                    inverse_memory = _positive_definite_inverse(hessian)
+                    seed = hessian
                     # |Lambda| reverses the curvature of every direction it
                     # flipped, so a memory seeded from it misjudges the next
                     # step there: that step forms the exact Hessian again, as
@@ -1410,7 +1412,7 @@ def run_newton_endgame(
                         )
                     memory_reusable = False
                     step_source = "bfgs"
-                    if hessian is not None and np.any(certified) and not mixed_refused:
+                    if hessian is not None and np.any(certified) and not newton_refused:
                         # WPS16 4(b) and (e): the exact Hessian steps the terms it certifies
                         # and the rest take the quasi-Newton step on their own block. Both
                         # blocks are positive definite, so the step descends.
@@ -1565,10 +1567,11 @@ def run_newton_endgame(
                 inverse_memory = None
                 force_exact = True
                 continue
-            if step_source == "newton" and not hessian_trusted and remaining > 0:
-                # WPS16 4(e): a refused mixed step falls back to the full quasi-Newton
-                # step from the same point, on the Hessian pass already formed.
-                mixed_refused = True
+            if step_source == "newton" and (not hessian_trusted or ridge != 0.0) and remaining > 0:
+                # WPS16 4(e): a refused mixed or modified Newton step falls back to the
+                # full quasi-Newton step from the same point, on the Hessian pass
+                # already formed. Only a refused unmodified Newton step ends the search.
+                newton_refused = True
                 checked_curvature = hessian_pass
                 continue
             # A dead line search with the gradient under the bar is convergence
@@ -1579,6 +1582,9 @@ def run_newton_endgame(
         workspace.clear()
         assert accepted_fit is not None and accepted_lambdas is not None
         assert accepted_objective is not None
+        if seed is not None:
+            last_good_hessian = seed
+            inverse_memory = _positive_definite_inverse(seed)
         previous = recorded
         previous_rho = rho
         previous_gradient = gradient
