@@ -2269,17 +2269,23 @@ def _default_payloads() -> dict:
 #: Curves that are differences of Brier scores, whose rounding is the Brier score's.
 _SPLIT_CURVES = ("mcb", "dsc", "luck")
 
+#: The payload's numbers pass through SciPy's distribution functions, whose agreement across
+#: platforms is not a fixed multiple of ``u`` (a tail CDF is ``exp`` of a sum of tens, so one
+#: ulp there is tens of ``u``): each number is held to the rounding contract, ``1e-12`` of
+#: its scale.
+_PLATFORM = 1e-12
+
 #: The luck line is an order statistic of the redraws' MCB rescaled by their whole-curve
 #: spread, which amplifies that rounding; the decision it drives, ``outside``, stays exact.
-_LUCK_ROUNDINGS = 1024
+_LUCK_AMPLIFICATION = 16
 
 
 def _assert_payload_pinned(new, old, path: str = "", size: float | None = None) -> None:
-    """``new`` equals ``old``: a curve within ``64 u`` of its largest magnitude, or of the
-    largest Brier score for the split's curves (each a difference of Brier scores, which
-    carries their rounding; the luck line within ``_LUCK_ROUNDINGS u`` of it); a total within
-    ``64 u`` of its model's largest total; ``sup_t`` within ``1e-6`` of itself (its Gaussian
-    draws' covariance factor varies with the BLAS); anything else exactly."""
+    """``new`` equals ``old``: a curve within ``_PLATFORM`` of its largest magnitude, or of
+    the largest Brier score for the split's curves (each a difference of Brier scores, which
+    carries their rounding; the luck line within ``_LUCK_AMPLIFICATION`` times that); a total
+    within ``_PLATFORM`` of its model's largest total; ``sup_t`` within ``1e-6`` of itself (its
+    Gaussian draws' covariance factor varies with the BLAS); anything else exactly."""
     if isinstance(old, dict):
         assert isinstance(new, dict) and new.keys() == old.keys(), path
         numbers = [abs(v) for v in old.values() if isinstance(v, float)]
@@ -2291,15 +2297,15 @@ def _assert_payload_pinned(new, old, path: str = "", size: float | None = None) 
                 new[key], old[key], f"{path}.{key}", max(briers) if split else inner
             )
     elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
-        roundings = _LUCK_ROUNDINGS if path.rsplit(".", 1)[-1].startswith("luck") else 64
-        bound = roundings * U * (size or max(abs(v) for v in old))
+        luck = path.rsplit(".", 1)[-1].startswith("luck")
+        bound = (_LUCK_AMPLIFICATION if luck else 1) * _PLATFORM * (size or max(map(abs, old)))
         assert len(new) == len(old) and all(
             abs(a - b) <= bound for a, b in zip(new, old, strict=True)
         ), path
     elif isinstance(old, float) and path.endswith(".sup_t"):
         assert new == pytest.approx(old, rel=1e-6, abs=0), path
     elif isinstance(old, float):
-        assert isinstance(new, float) and abs(new - old) <= 64 * U * (size or abs(old)), path
+        assert isinstance(new, float) and abs(new - old) <= _PLATFORM * (size or abs(old)), path
     else:
         assert new == old and type(new) is type(old), path
 
