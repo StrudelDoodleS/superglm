@@ -563,7 +563,14 @@ class Categorical:
         universe = self._working_universe()
         if universe is None:
             # Single-pass O(n) factorize — avoids O(n log n) sort + O(n * levels) loop
-            codes, uniques = pd.factorize(x, sort=True)
+            try:
+                codes, uniques = pd.factorize(x, sort=True)
+            except TypeError as error:
+                raise ValueError(
+                    f"The column's levels cannot be put in order ({error}), so superglm "
+                    "cannot choose a reference level. Pass levels=[...] to cat() or "
+                    "Categorical() to give their order."
+                ) from error
 
             # pd.factorize encodes NaN/None as -1 in codes. Reject them here
             # so they don't silently corrupt the design matrix.
