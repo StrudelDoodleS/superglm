@@ -197,8 +197,8 @@ near zero), and `chart.notes` warns:
 > *the thresholds cannot resolve model a's law: on some rows it rises more
 > steeply than they are spaced (a point mass, or a spread far below their
 > spacing), so the curve's area is not the model's CRPS, and the split's totals
-> carry the same error. Each threshold's Brier score is exact; to draw the curve
-> between them, pass thresholds= spaced finer than the law's spread*
+> can carry the grid's error too. Each threshold's Brier score is exact; to draw
+> the curve between them, pass thresholds= spaced finer than the law's spread*
 
 What that note tells you:
 
@@ -214,7 +214,7 @@ What that note tells you:
   score instead of a threshold curve. (When a resolvable law simply has a
   slightly coarse grid, `chart.notes` instead reports the exact percentage
   missed: *"misses X% of its CRPS on these thresholds"*, and under
-  `decompose=True` adds that the split's totals carry the same error, since the
+  `decompose=True` adds that the split's totals can carry the grid's error too, since the
   `mcb` total can then fall below 0.)
 
 ## Six shapes you will see

@@ -952,7 +952,8 @@ def _notes(
     that resolves the law misses a share of the CRPS. A gap larger than the CRPS itself is an
     area more than twice it: a law rising faster than the thresholds are spaced, which a
     share of a CRPS near 0 cannot describe. Either note says that a split's totals, integrated
-    by the same rule, carry the same error: on such a grid the MCB total can fall below 0.
+    by the same rule, can carry the grid's error too: on such a grid the MCB total can fall
+    below 0. The gap is their combined error, so it sizes none of them alone.
     """
     notes = []
     if lattice and not fractional:
@@ -970,7 +971,7 @@ def _notes(
         )
     for name, entry in totals.items():
         crps, gap = entry["crps"], abs(entry["gap"])
-        split = ", and the split's totals carry the same error" if "mcb" in entry else ""
+        split = ", and the split's totals can carry the grid's error too" if "mcb" in entry else ""
         if gap > max(crps, 0.0):
             notes.append(
                 f"the thresholds cannot resolve model {name}'s law: on some rows it rises more "

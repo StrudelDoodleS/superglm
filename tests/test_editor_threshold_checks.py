@@ -531,12 +531,13 @@ def test_a_missed_share_names_the_two_crps_it_compares():
     ]
 
 
-def test_a_missed_share_beside_a_split_says_the_split_carries_the_same_error():
-    """On a grid that misses part of the CRPS the cell rule's split totals carry the same
+def test_a_missed_share_beside_a_split_says_the_split_can_carry_the_grids_error():
+    """On a grid that misses part of the CRPS the cell rule's split totals carry part of that
     error, so the MCB total can fall below 0: Sol's outlier case, the fit read on Validation
     with one outcome at 100, gives MCB -0.0635 beside "misses 8%". The library's share note
-    then says the split's totals carry the error, as its unresolved note does, and the
-    editor's sentence names the MCB, DSC and UNC it shows; without a split neither changes.
+    then says the split's totals can carry the grid's error, as its unresolved note does,
+    without sizing any one of them (the gap is their combined error), and the editor's
+    sentence names the MCB, DSC and UNC it shows; without a split neither changes.
     Mutation check: the share note without the clause fails both."""
     fit, _, rows = _tight_gaussian_case()
     held = dataclasses.replace(
@@ -548,7 +549,7 @@ def test_a_missed_share_beside_a_split_says_the_split_carries_the_same_error():
     assert totals["mcb"] < 0.0 and share == "8"
     assert chart.notes == (
         "model a's curve misses 8% of its CRPS on these thresholds, and the split's totals "
-        "carry the same error; pass a finer or wider grid as thresholds=",
+        "can carry the grid's error too; pass a finer or wider grid as thresholds=",
     )
     assert sg.crps_by_threshold(fit, held.X, held.y).notes == (
         "model a's curve misses 8% of its CRPS on these thresholds; pass a finer or wider grid "
@@ -558,7 +559,7 @@ def test_a_missed_share_beside_a_split_says_the_split_carries_the_same_error():
     assert body["scores"]["totals"]["a"]["mcb"] < 0.0
     assert body["notes"] == [
         "The model's CRPS on these thresholds misses its CRPS from the row scores by 8%, and its "
-        "MCB, DSC and UNC carry the same error."
+        "MCB, DSC and UNC can carry the grid's error too."
     ]
 
 

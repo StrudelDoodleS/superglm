@@ -121,8 +121,8 @@ _UNRESOLVED = (
     "from the row scores{split}."
 )
 _MISSED = "{who}'s CRPS on these thresholds misses its CRPS from the row scores by {share}%{split}."
-#: What either sentence adds where the body splits the CRPS: its parts carry the same error.
-_SPLIT_ERROR = ", and its MCB, DSC and UNC carry the same error"
+#: What either sentence adds where the body splits the CRPS: its parts can carry the grid's error.
+_SPLIT_ERROR = ", and its MCB, DSC and UNC can carry the grid's error too"
 #: Whose curve each model's totals are, in each view's words.
 _WHO = {
     "check_threshold_calibration": {"a": "the model"},
@@ -197,7 +197,7 @@ def _notes(report: str, scores: ThresholdScores) -> list[str]:
     """The editor's sentences for what the library notes of a curve whose area misses its CRPS,
     by its rule: a gap above the CRPS is a law the thresholds cannot follow, one above a
     thousandth of it a share missed; where the body splits the CRPS, either adds that its MCB,
-    DSC and UNC carry the same error, as its MCB total can then fall below 0. The library's
+    DSC and UNC can carry the grid's error too, as its MCB total can then fall below 0. The library's
     other notes cannot arise here: the split
     refuses frequency weights that are not whole counts, and a count family outcomes that are
     not whole numbers."""
