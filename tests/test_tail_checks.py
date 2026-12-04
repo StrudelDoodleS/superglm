@@ -748,3 +748,30 @@ def test_every_band_refuses_a_level_or_redraws_it_cannot_rank_on_any_path(
     }
     with pytest.raises(ValueError, match=name + words):
         calls[name]()
+
+
+def test_the_tail_checks_guide_runs():
+    """The "How to draw it" block of docs/how-to/read-tail-checks.md runs as written on simulated
+    rows with its columns (age, group), split into training and held-out rows, and each payload
+    it names answers. The docs harness exempts the page for this test."""
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[1] / "docs" / "how-to" / "read-tail-checks.md"
+    text = page.read_text(encoding="utf-8")
+    block = text.split("## How to draw it", 1)[1].split("```python", 1)[1].split("```", 1)[0]
+    rng = np.random.default_rng(7)
+    X, y = _book(n=4000, seed=11)
+    X = pd.DataFrame({"age": rng.uniform(18.0, 80.0, len(y)), "group": X["g"]})
+    y = np.where(y > THRESHOLD, 10_000.0 + (y - THRESHOLD), np.minimum(y, 9_999.0))
+    namespace = {
+        "X_train": X.iloc[:3000].reset_index(drop=True),
+        "y_train": y[:3000],
+        "X_valid": X.iloc[3000:].reset_index(drop=True),
+        "y_valid": y[3000:],
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        exec(compile(block, str(page), "exec"), namespace)
+    for name in ("excess", "shape", "qq", "chance"):
+        json.dumps(namespace[name].to_json(), allow_nan=False)
+    assert namespace["shape"].interval is not None

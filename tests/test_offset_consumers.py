@@ -439,6 +439,9 @@ EXEMPT = {
         "refits a clone through fit: test_offset_input's clone-refit test walks it"
     ),
     "sg.threshold_stability": "a tail model's offset is a column of X (SuperLSS)",
+    "sg.splice_mean_excess": "reads a Splice, whose pieces take offsets by name (offsets=)",
+    "sg.tail_qq": "reads a Splice, whose pieces take offsets by name (offsets=)",
+    "sg.chance_above": "reads a Splice, whose pieces take offsets by name (offsets=)",
     "sg.score_ladder": "reads SuperLSS bodies only, whose offset is a column of X",
     "sg.gg_map": "reads a SuperLSS generalized gamma only, whose offset is a column of X",
 }

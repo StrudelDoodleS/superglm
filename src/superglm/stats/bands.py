@@ -700,20 +700,16 @@ def _order_statistic_levels(
     log: bool = False,
     log_q: NDArray[np.float64] | None = None,
 ) -> NDArray:
-    """Each ``(replicates, n)`` ascending row's level, exact for its ``resolve`` smallest; in
-    logs with ``log``, exact below float64's range too.
-
-    A screen of each row's end points and ``_SCREEN_POINTS`` largest standardised deviations
-    bounds its level; ``t`` is the ``resolve``-th smallest bound. Every point outside the band
-    at ``2 t`` is read, with every point whose edge level is below ``_EDGE_MARGIN t`` or not
-    finite, so a row with level at most ``t`` is exact and any other returns the next float
-    above ``t``, at most its level. A target below the least normal float reads every point;
-    with ``log`` it reads those outside the band at ``2 t`` found in logs, whose Newton edges
-    are good to ``1e-10``.
-
-    With ``log_q``, each value's ``log(1 - u)`` given apart, every upper tail is read from it
-    and every upper edge is compared on that side: the upper edge of rank ``i`` is one less the
-    lower edge of rank ``n + 1 - i``. So a value whose ``u`` rounds to 1 keeps its tail.
+    """Each ``(replicates, n)`` ascending row's level, exact for its ``resolve`` smallest (in
+    logs with ``log``, exact below float64's range too). A screen of end points and the
+    ``_SCREEN_POINTS`` largest standardised deviations bounds each level; ``t`` is the
+    ``resolve``-th smallest bound. Every point outside the band at ``2 t``, or whose edge level
+    is below ``_EDGE_MARGIN t`` or not finite, is read, so a level at most ``t`` is exact and any
+    other returns the next float above ``t``. Below the least normal float every point is read;
+    with ``log``, those outside the band at ``2 t`` in logs (Newton edges good to ``1e-10``).
+    With ``log_q`` (each ``log(1 - u)``), upper tails and edges are read on that side, the upper
+    edge of rank ``i`` being one less the lower edge of rank ``n + 1 - i``: a ``u`` that rounds
+    to 1 keeps its tail.
     """
     count, n = u_sorted.shape
     i = np.arange(1, n + 1, dtype=np.float64)
