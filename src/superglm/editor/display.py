@@ -263,6 +263,17 @@ def _superlss(model: Any) -> SuperLSS | None:
     return model if isinstance(model, SuperLSS) else None
 
 
+def _piece_owner(model: Any, key: str | None) -> tuple[Any, str] | None:
+    """The piece model and its own key for a splice key: a splice term is shown as its piece
+    shows it. ``None`` for any other model."""
+    # Imported here: superglm.editor.splice imports this module.
+    from superglm.editor.splice.view import SpliceModelView
+
+    if key is None or not isinstance(model, SpliceModelView):
+        return None
+    return model.owner(key)
+
+
 def _split(key: str) -> tuple[str, str]:
     """The parameter and the term a SuperLSS key names."""
     from superglm.editor.lss.view import split_key
@@ -306,6 +317,8 @@ def is_edited(transform: DisplayTransform, original: ArrayLike, edited: ArrayLik
 
 def display_for(model: Any, key: str) -> DisplayTransform:
     """How the term ``key`` of ``model`` is shown, from the link its predictor was fitted on."""
+    if (owned := _piece_owner(model, key)) is not None:
+        return display_for(*owned)
     lss = _superlss(model)
     if lss is None:
         link = getattr(model, "_link", None)
@@ -317,6 +330,8 @@ def display_for(model: Any, key: str) -> DisplayTransform:
 
 def term_y_label(model: Any, key: str) -> str:
     """The axis label of the term ``key`` of ``model``'s curve (:func:`y_label_for`)."""
+    if (owned := _piece_owner(model, key)) is not None:
+        return term_y_label(*owned)
     transform = display_for(model, key)
     lss = _superlss(model)
     if lss is None:
@@ -343,6 +358,8 @@ def _raising_shown(lss: SuperLSS, parameter: str) -> str | None:
 
 def shown_raising(model: Any, key: str) -> str | None:
     """What raising the SuperLSS term ``key``'s shown curve does to the response's spread."""
+    if (owned := _piece_owner(model, key)) is not None:
+        return shown_raising(*owned)
     lss = _superlss(model)
     return None if lss is None else _raising_shown(lss, _split(key)[0])
 
@@ -391,8 +408,12 @@ def fold_chart_display(key: str, model: Any) -> FoldTermDisplay:
     """How the Cross-validation tab shows the term ``key`` of ``model``.
 
     The curve is the one the Editor tab draws for the term, so a theta curve is
-    the relativity of the overdispersion and rises with it.
+    the relativity of the overdispersion and rises with it. A splice term is shown as its
+    piece shows it.
     """
+    if (owned := _piece_owner(model, key)) is not None:
+        piece_model, local = owned
+        return fold_chart_display(local, piece_model)
     transform = display_for(model, key)
     lss = _superlss(model)
     if lss is None:

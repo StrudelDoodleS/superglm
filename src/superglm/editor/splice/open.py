@@ -1,0 +1,285 @@
+"""Open a fitted Splice in the editor as its pieces, each in a session of its own kind.
+
+The body and the tail open as SuperLSS sessions over the rows each was fitted on, and the split
+method's chance above the threshold as a SuperGLM session; the composite session joins them.
+The refusals are checked in a fixed order, so a splice that breaks several rules is told about
+the first: a splice never fitted, a piece refitted outside the splice, censored rows, a column
+named by something other than a string, missing training rows, a centering other than native,
+cross-validation, the offsets, training rows that are not the fit's, then the terms asked for.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from superglm.editor.errors import EditorKeyError, EditorValueError
+from superglm.editor.evaluation import EvaluationDataset, coerce_evaluation_data
+from superglm.editor.lss.view import rows_describe_fit
+from superglm.editor.splice.view import (
+    LSS_PIECES,
+    SpliceModelView,
+    _current,
+    global_key,
+    piece_splits,
+)
+
+#: The parameters whose terms open, by piece; ``None`` opens every parameter. The tail's shape
+#: is read-only (stage 5b, decision 1): add ``"shape"`` here once a shape can be held while the
+#: scale refits.
+_OPENED_PARAMETERS: Mapping[str, tuple[str, ...] | None] = {
+    "body": None,
+    "exceedance": None,
+    "tail": ("scale",),
+}
+
+UNFITTED = "Model must be fitted before creating an editor session."
+CENSORED = (
+    "The editor opens a splice fitted without censored rows, as it opens a SuperLSS; this "
+    "splice was fitted with {n} censored rows. Read it in Python, or fit it without censored= "
+    "to open it in the editor."
+)
+UNNAMED = (
+    "The editor names each splice term '<predictor>:<column>', so it opens splices whose "
+    "columns are named by strings; this splice reads column {column!r}. Rename the column to a "
+    "string and refit to open it in the editor."
+)
+NEEDS_ROWS = (
+    "Opening a splice needs its training rows: pass train_data=(X, y, counts, offsets), with "
+    "offsets a dict keyed as the splice's offsets= takes them, such as 'body.mean', or None."
+)
+NATIVE_ONLY = "Splice terms open on their native scale; pass centering='native'."
+NO_CV = "Cross-validation is not offered for a splice yet; open it without cv= and cv_data=."
+OTHER_ROW_COUNT = (
+    "The editor needs the rows the splice was fitted on: train_data has {given} rows, and the "
+    "splice was fitted on {fitted}. Pass the frame the splice was fitted on."
+)
+OTHER_COUNTS = (
+    "The editor needs the counts the splice was fitted with: train_data gives a positive count "
+    "to other rows than the splice's fit kept. Pass the counts the splice was fitted with."
+)
+OTHER_ABOVE = (
+    "The editor needs the rows the splice was fitted on: train_data puts other rows above the "
+    "threshold {threshold:g} than the splice's fit did. Pass the frame and amounts the splice "
+    "was fitted on, in their order."
+)
+OTHER_PIECE_ROWS = (
+    "The editor needs the rows the splice was fitted on: train_data's rows for the {piece} hold "
+    "other amounts, counts, offsets or inputs than the {piece} was fitted on. Pass the frame, "
+    "amounts, counts and offsets the splice was fitted on."
+)
+SHAPE_READ_ONLY = (
+    "The tail's shape is read-only in the editor: {name!r} is a term of the tail's shape, "
+    "which is shown with its band and not opened."
+)
+INTERACTION = "Interactions are not editable in v1: {name!r}"
+NOT_FOUND = "Term not found: {name!r}"
+
+
+def _censored_rows(state: Any, method: str) -> int:
+    """The rows the splice was fitted with as censored. In the layer method the body also
+    counts every row above the threshold as censored there, which the tail's rows count."""
+    counts = state.record.counts
+    censored = counts["tail"][1]
+    if method == "layer":
+        censored += counts["body"][1] - counts["tail"][0]
+    return censored
+
+
+def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv_data: Any):
+    if splice._state.tag != "fitted":
+        raise RuntimeError(UNFITTED)
+    state = _current(splice)
+    censored = _censored_rows(state, splice.method)
+    if censored:
+        raise EditorValueError(CENSORED.format(n=censored))
+    for model in (state.body, state.tail):
+        from superglm.distributional.prediction_design import _required_columns
+
+        unnamed = [
+            name
+            for name in _required_columns(model._require_fitted().compiled_predictors)
+            if not isinstance(name, str)
+        ]
+        if unnamed:
+            raise EditorValueError(UNNAMED.format(column=unnamed[0]))
+    if state.exceedance is not None:
+        unnamed = [name for name in state.exceedance._feature_order if not isinstance(name, str)]
+        if unnamed:
+            raise EditorValueError(UNNAMED.format(column=unnamed[0]))
+    if train_data is None:
+        raise EditorValueError(NEEDS_ROWS)
+    if centering != "native":
+        raise EditorValueError(NATIVE_ONLY)
+    if cv is not None or cv_data is not None:
+        raise EditorValueError(NO_CV)
+
+
+def _refuse_other_rows(splice: Any, state: Any, train: EvaluationDataset) -> None:
+    """Refuse training rows that are not the ones the splice was fitted on: their number, the
+    rows of positive count, the rows above the threshold, then each piece's rows as that piece
+    kept them (amounts, counts, offsets and the columns it reads)."""
+    record = state.record
+    if train.n_obs != record.n_rows:
+        raise EditorValueError(OTHER_ROW_COUNT.format(given=train.n_obs, fitted=record.n_rows))
+    counts = (
+        np.ones(train.n_obs)
+        if train.sample_weight is None
+        else np.asarray(train.sample_weight, dtype=np.float64)
+    )
+    kept = record.piece_rows("exceedance" if splice.method == "split" else "body")
+    if not np.array_equal(np.flatnonzero(counts > 0), kept):
+        raise EditorValueError(OTHER_COUNTS)
+    y = np.asarray(train.y, dtype=np.float64).reshape(-1)
+    above = np.flatnonzero((counts > 0) & (y > splice.threshold))
+    if not np.array_equal(above, record.piece_rows("tail")):
+        raise EditorValueError(OTHER_ABOVE.format(threshold=splice.threshold))
+    splits = piece_splits(splice, state, train)
+    for piece in LSS_PIECES:
+        if not rows_describe_fit(getattr(state, piece), splits[piece]):
+            raise EditorValueError(OTHER_PIECE_ROWS.format(piece=piece))
+    if state.exceedance is not None and not _exceedance_rows_match(
+        state.exceedance, splits["exceedance"]
+    ):
+        raise EditorValueError(OTHER_PIECE_ROWS.format(piece="chance above the threshold"))
+
+
+def _exceedance_rows_match(model: Any, split: EvaluationDataset) -> bool:
+    """Whether ``split`` holds the rows the exceedance model kept from its fit, where it kept
+    them: the response, counts, offset and the columns it reads."""
+    from superglm.model.fit_ops import _required_fit_columns
+
+    y_ref, X_ref = getattr(model, "_fit_y_ref", None), getattr(model, "_fit_X_ref", None)
+    if y_ref is None or X_ref is None:
+        return True
+    pairs = [(split.y, y_ref)]
+    if (weights := getattr(model, "_fit_weights", None)) is not None:
+        pairs.append(
+            (np.ones(split.n_obs) if split.sample_weight is None else split.sample_weight, weights)
+        )
+    if (offset := getattr(model, "_fit_offset", None)) is not None:
+        pairs.append((np.zeros(split.n_obs) if split.offset is None else split.offset, offset))
+    same = all(
+        np.shape(given) == np.shape(fitted)
+        and np.array_equal(np.asarray(given, dtype=np.float64), np.asarray(fitted, np.float64))
+        for given, fitted in pairs
+    )
+    from superglm._frame import as_eager_frame
+
+    given, fitted = as_eager_frame(split.X), as_eager_frame(X_ref)
+    return same and all(
+        np.array_equal(
+            np.asarray(given.column_array(name), dtype=object),
+            np.asarray(fitted.column_array(name), dtype=object),
+        )
+        for name in _required_fit_columns(model)
+    )
+
+
+def opened_keys(view: SpliceModelView, piece: str) -> list[str]:
+    """The keys of ``piece``'s own model whose terms open, in that model's order."""
+    model = view.piece_model(piece)
+    opened = _OPENED_PARAMETERS[piece]
+    if opened is None or piece not in LSS_PIECES:
+        return list(model._feature_order)
+    return [key for key in model._feature_order if model.parameter_of(key) in opened]
+
+
+def _keys_named(view: SpliceModelView, name: Any, opened: list[str]) -> list[str]:
+    """The splice keys ``name`` opens: a splice key, or a column's term in every opened
+    predictor."""
+    if name in opened:
+        return [name]
+    if name in view._specs:
+        raise EditorValueError(SHAPE_READ_ONLY.format(name=name))
+    if name in view._interaction_specs:
+        raise EditorValueError(INTERACTION.format(name=name))
+    keys = [key for key in opened if view.column_of(key) == name]
+    if keys:
+        return keys
+    if any(view.column_of(key) == name for key in view._interaction_specs):
+        raise EditorValueError(INTERACTION.format(name=name))
+    raise EditorKeyError(NOT_FOUND.format(name=name))
+
+
+def _term_keys(view: SpliceModelView, terms: Sequence[str] | None) -> dict[str, list[str]]:
+    """Each piece's own keys to open, in the piece's order, from ``terms`` named globally."""
+    opened = {piece: opened_keys(view, piece) for piece in view.pieces}
+    every = [global_key(piece, local) for piece, keys in opened.items() for local in keys]
+    if terms is None:
+        return opened
+    asked = {key for name in terms for key in _keys_named(view, name, every)}
+    return {
+        piece: [local for local in keys if global_key(piece, local) in asked]
+        for piece, keys in opened.items()
+    }
+
+
+def open_splice_pieces(
+    splice: Any,
+    terms: Sequence[str] | None,
+    *,
+    train_data: Any,
+    validation_data: Any = None,
+    test_data: Any = None,
+    n_points: int = 200,
+    with_se: bool = True,
+    amount_unit: str | None = None,
+    centering: str = "native",
+    cv: Any = None,
+    cv_data: Any = None,
+) -> tuple[SpliceModelView, dict[str, EvaluationDataset], dict[str, Any]]:
+    """The view of a fitted splice, its splits, and one ``EditorSession`` per piece, in the
+    editor's piece order. Each piece session holds the terms of ``terms`` in its piece, under
+    the piece's own keys, over the rows that piece was fitted on; a piece with none of them
+    holds no term. ``terms`` names splice keys or bare columns; ``None`` opens every term of
+    the opened parameters (``_OPENED_PARAMETERS``)."""
+    # Imported here: the session module dispatches a splice to this one.
+    from superglm.editor.session import EditorSession
+
+    _refuse_unopenable(splice, train_data, centering, cv, cv_data)
+    state = _current(splice)
+    accepted, _ = splice._offset_keys(state)
+    splits = coerce_evaluation_data(
+        train_data=train_data,
+        validation_data=validation_data,
+        test_data=test_data,
+        family=state.body.family,
+        weight_semantics="frequency",
+        offset_parameters=accepted,
+    )
+    train = splits["train"]
+    for split in splits.values():
+        try:
+            splice._piece_offsets(split.offset)
+        except ValueError as error:
+            raise EditorValueError(f"{split.name}_data offsets: {error}") from error
+    _refuse_other_rows(splice, state, train)
+    view = SpliceModelView(splice, amount_unit=amount_unit, splits=splits)
+    keys = _term_keys(view, terms)
+    pieces: dict[str, Any] = {}
+    for piece in view.pieces:
+        model, piece_train = view.piece_model(piece), view.piece_train(piece)
+        editable = EditorSession._editable_terms_from_model(
+            model,
+            keys[piece],
+            n_points=n_points,
+            centering="native",
+            with_se=with_se,
+            train_data=piece_train,
+        )
+        pieces[piece] = EditorSession(
+            model,
+            editable,
+            n_points=n_points,
+            centering="native",
+            reference_model=model,
+            evaluation_data={"train": piece_train},
+            with_se=with_se,
+        )
+    return view, splits, pieces
+
+
+__all__ = ["open_splice_pieces", "opened_keys"]

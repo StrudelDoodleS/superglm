@@ -1,0 +1,333 @@
+"""A fitted Splice, read by the editor as its pieces: a body, a chance above, a tail.
+
+A splice's terms are keyed ``"<predictor>:<term>"``, where the predictor is the splice's own
+``offsets=`` key: ``body.<parameter>``, ``tail.<parameter>`` or ``exceedance`` (the chance above
+the threshold, in the split method). :func:`piece_key` names the piece a key belongs to and the
+key that piece's own model uses: ``"body.mean:age"`` is ``("body", "mean:age")`` and
+``"exceedance:region"`` is ``("exceedance", "region")``.
+
+:class:`SpliceModelView` holds the opened splice and the session's splits, and reads each piece
+as the editor reads that kind of model: the body and the tail through an
+:class:`~superglm.editor.lss.view.LSSModelView` over the rows that piece was fitted on, the
+chance above as its own binomial SuperGLM. What it reads is kept per published fit of the
+splice, and read again when the splice is refitted in place.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pandas as pd
+
+from superglm._frame import as_eager_frame
+from superglm.distributional.offsets import offset_columns
+from superglm.editor.errors import EditorKeyError, EditorValueError
+from superglm.editor.evaluation import EvaluationDataset
+from superglm.editor.lss.view import LSSModelView
+
+if TYPE_CHECKING:
+    from superglm.distributional.splice import Splice
+    from superglm.distributional.splice_law import SplicedFit
+
+#: The pieces in the order the editor lists them; the layer method has no ``exceedance``.
+PIECES = ("body", "exceedance", "tail")
+#: The pieces modelled by a SuperLSS, whose keys name a parameter.
+LSS_PIECES = ("body", "tail")
+
+
+def splice_key(predictor: str, term: str) -> str:
+    """The editor's key for ``term`` in the splice predictor ``predictor`` (``body.mean``)."""
+    return f"{predictor}:{term}"
+
+
+def global_key(piece: str, local: str) -> str:
+    """The splice key of ``local``, a key of ``piece``'s own model (:func:`piece_key` inverse)."""
+    return f"{piece}.{local}" if piece in LSS_PIECES else splice_key(piece, local)
+
+
+def piece_key(key: str) -> tuple[str, str]:
+    """The piece a splice key belongs to and that piece's own key for the term."""
+    predictor, separator, term = key.partition(":") if isinstance(key, str) else ("", "", "")
+    piece, dot, parameter = predictor.partition(".")
+    if separator and term:
+        if piece in LSS_PIECES and dot and parameter:
+            return piece, f"{parameter}:{term}"
+        if piece == "exceedance" and not dot:
+            return piece, term
+    raise EditorKeyError(
+        f"{key!r} is not a splice term key; expected '<predictor>:<term>' with the predictor "
+        "'body.<parameter>', 'exceedance' or 'tail.<parameter>', such as 'body.mean:age'."
+    )
+
+
+def is_splice(model: object) -> bool:
+    """Whether ``model`` is a Splice or the view the editor holds of one."""
+    if isinstance(model, SpliceModelView):
+        return True
+    # A Splice exists only once its module is loaded, so a session of another model never
+    # imports it here.
+    module = sys.modules.get("superglm.distributional.splice")
+    splice = getattr(module, "Splice", None)
+    return splice is not None and isinstance(model, splice)
+
+
+def _current(splice: Splice) -> Any:
+    """The splice's published fit, refused in the library's own words when a piece was
+    refitted outside it."""
+    try:
+        return splice._current()
+    except ValueError as error:
+        raise EditorValueError(str(error)) from error
+
+
+def piece_responses(method: str, threshold: float, y: np.ndarray) -> dict[str, np.ndarray]:
+    """Each piece's response on rows with amounts ``y``, as the splice fitted it: the split
+    body the amount, the layer body the amount capped at the threshold, the tail the excess
+    over it, the chance above 1 for an amount above it."""
+    return {
+        "body": y if method == "split" else np.minimum(y, threshold),
+        "exceedance": (y > threshold).astype(np.float64),
+        "tail": y - threshold,
+    }
+
+
+def piece_splits(splice: Splice, state: Any, train: EvaluationDataset) -> dict[str, Any]:
+    """Each piece's training split: the rows the fit recorded for it, the response it was fitted
+    on, their counts and its own offsets (a dict by parameter for the body and the tail)."""
+    record = state.record
+    frame = as_eager_frame(train.X)
+    y = np.asarray(train.y, dtype=np.float64).reshape(-1)
+    weights = None if train.sample_weight is None else np.asarray(train.sample_weight)
+    supplied: Mapping[str, Any] = train.offset or {}
+    pieces = [piece for piece in PIECES if piece != "exceedance" or state.exceedance is not None]
+    splits: dict[str, Any] = {}
+    for piece in pieces:
+        rows = record.piece_rows(piece)
+        response = piece_responses(splice.method, splice.threshold, y[rows])[piece]
+        if piece == "exceedance":
+            full = splice._exceedance_offset(frame, supplied)
+            offset: Any = None if full is None else np.asarray(full)[rows]
+        else:
+            prefix = f"{piece}."
+            owned = {
+                key.removeprefix(prefix): np.asarray(values)[rows]
+                for key, values in supplied.items()
+                if key.startswith(prefix)
+            }
+            offset = owned or None
+        splits[piece] = EvaluationDataset(
+            name="train",
+            label="Train",
+            X=frame.take_rows(rows),
+            y=response,
+            sample_weight=None if weights is None else weights[rows],
+            offset=offset,
+            source=train.source,
+        )
+    return splits
+
+
+@dataclass
+class _SpliceReading:
+    """What a ``SpliceModelView`` read from one published fit of its splice: each piece's
+    model as the editor reads it, its training split, and the fitted core the checks read.
+    The view replaces it whole when the splice is refitted in place."""
+
+    state: Any
+    core: SplicedFit
+    models: Mapping[str, Any]
+    splits: Mapping[str, Any]
+    specs: Mapping[str, Any]
+    feature_order: list[str]
+    interaction_specs: Mapping[str, Any]
+    reference_row: pd.DataFrame | None = None
+
+    @classmethod
+    def of(
+        cls, splice: Splice, train: EvaluationDataset, amount_unit: str | None
+    ) -> _SpliceReading:
+        from superglm.distributional.splice_law import SplicedFit
+
+        state = _current(splice)
+        splits = piece_splits(splice, state, train)
+        models: dict[str, Any] = {}
+        specs: dict[str, Any] = {}
+        interactions: dict[str, Any] = {}
+        for piece, split in splits.items():
+            fitted = getattr(state, piece)
+            model = (
+                LSSModelView(fitted, None, amount_unit=amount_unit, splits={"train": split})
+                if piece in LSS_PIECES
+                else fitted
+            )
+            models[piece] = model
+            for local in model._feature_order:
+                specs[global_key(piece, local)] = model._specs[local]
+            for local, spec in model._interaction_specs.items():
+                interactions[global_key(piece, local)] = spec
+        return cls(
+            state,
+            SplicedFit.of(splice),
+            MappingProxyType(models),
+            MappingProxyType(splits),
+            MappingProxyType(specs),
+            list(specs),
+            MappingProxyType(interactions),
+        )
+
+
+class SpliceModelView:
+    """The editor's view of a fitted Splice and the rows it was fitted on.
+
+    ``splits`` are the session's splits of the whole splice, shared, not copied
+    (``share_splits``): their ``"train"`` split holds every row the splice was fitted on, its
+    counts and its offsets keyed as the splice's ``offsets=`` takes them. ``amount_unit`` only
+    labels what the editor shows.
+    """
+
+    def __init__(
+        self,
+        splice: Splice,
+        *,
+        amount_unit: str | None = None,
+        splits: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.splice = splice
+        self.amount_unit = amount_unit
+        self._splits: Mapping[str, Any] = {} if splits is None else splits
+        self._read: _SpliceReading | None = None
+        self._read = self._reading
+
+    def share_splits(self, splits: Mapping[str, Any]) -> None:
+        """Read the training split from ``splits``, the session's own, from now on."""
+        self._splits = splits
+
+    @property
+    def _train(self) -> EvaluationDataset:
+        train = self._splits.get("train")
+        if train is None:
+            raise EditorValueError(
+                "Opening a splice needs its training rows: pass train_data=(X, y, counts, offsets)."
+            )
+        return train
+
+    @property
+    def _reading(self) -> _SpliceReading:
+        """What the view read from the fit the splice publishes now; a refit in place publishes
+        another, and everything read here is read again from it."""
+        read = self._read
+        if read is None or self.splice._state is not read.state:
+            self._read = read = _SpliceReading.of(self.splice, self._train, self.amount_unit)
+        return read
+
+    @property
+    def threshold(self) -> float:
+        return self.splice.threshold
+
+    @property
+    def method(self) -> str:
+        return self.splice.method
+
+    @property
+    def fit_in_force(self) -> SplicedFit:
+        """The fitted core of the splice's published fit, the same object while it lives."""
+        return self._reading.core
+
+    @property
+    def pieces(self) -> tuple[str, ...]:
+        """The splice's pieces in the editor's order."""
+        return tuple(self._reading.models)
+
+    def piece_model(self, piece: str) -> Any:
+        """The piece's model as the editor reads it: an ``LSSModelView`` or the SuperGLM."""
+        models = self._reading.models
+        if piece not in models:
+            raise EditorKeyError(
+                f"This {self.method} splice has no {piece!r} piece; its pieces are "
+                f"{', '.join(models)}."
+            )
+        return models[piece]
+
+    def piece_train(self, piece: str) -> EvaluationDataset:
+        """The rows the piece was fitted on, with its own response, counts and offsets."""
+        self.piece_model(piece)
+        return self._reading.splits[piece]
+
+    def owner(self, key: str) -> tuple[Any, str]:
+        """The piece model that holds the term ``key``, and that model's own key for it."""
+        piece, local = piece_key(key)
+        return self.piece_model(piece), local
+
+    def piece_of(self, key: str) -> str:
+        """The piece of this splice that holds the term ``key``."""
+        piece, _ = piece_key(key)
+        self.piece_model(piece)
+        return piece
+
+    @property
+    def _specs(self) -> Mapping[str, Any]:
+        return self._reading.specs
+
+    @property
+    def _feature_order(self) -> list[str]:
+        return self._reading.feature_order
+
+    @property
+    def _interaction_specs(self) -> Mapping[str, Any]:
+        return self._reading.interaction_specs
+
+    def column_of(self, key: str) -> str:
+        """The data column a splice key's term reads."""
+        piece, local = piece_key(key)
+        return local.partition(":")[2] if piece in LSS_PIECES else local
+
+    def data_columns(self) -> tuple[str, ...]:
+        """Every column a piece reads: its feature, interaction-parent and offset columns."""
+        from superglm.model.fit_ops import _required_fit_columns
+
+        names: list[str] = []
+        for piece, model in self._reading.models.items():
+            if piece in LSS_PIECES:
+                names.extend(model.data_columns())
+            else:
+                names.extend(_required_fit_columns(model))
+                names.extend(offset_columns((self.splice._config.exceedance_offset,)))
+        return tuple(dict.fromkeys(names))
+
+    def reference_row(self) -> pd.DataFrame:
+        """One row with every column the splice reads at its training centre, read over the
+        rows of positive count as an ``LSSModelView`` reads its own (``_reference_value``): a
+        column a body or tail term reads by that piece's fit, any other by its values alone.
+        Computed once per fit; each call returns a copy."""
+        from superglm.distributional.terms import _reference_value
+
+        reading = self._reading
+        if reading.reference_row is None:
+            train = self._train
+            counts = (
+                np.ones(train.n_obs)
+                if train.sample_weight is None
+                else np.asarray(train.sample_weight, dtype=np.float64)
+            )
+            frame = as_eager_frame(as_eager_frame(train.X).take_rows(np.flatnonzero(counts > 0)))
+            readers = [reading.models[piece] for piece in LSS_PIECES if piece in reading.models]
+
+            def fitted_reading(name: str) -> Any:
+                for view in readers:
+                    if name in view.data_columns():
+                        return view._fitted
+                return readers[0]._fitted
+
+            reading.reference_row = pd.DataFrame(
+                {
+                    name: [_reference_value(fitted_reading(name), frame, name)]
+                    for name in self.data_columns()
+                },
+                index=[0],
+            )
+        return reading.reference_row.copy()
