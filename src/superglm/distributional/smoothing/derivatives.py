@@ -21,6 +21,7 @@ caller at one fit sums in the same order.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from numpy.typing import NDArray
 import superglm.distributional.kernels._curvature_direction as curvature_kernels
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._lookup_tables import cross_weights
-from superglm._parallel import pooled_for, resolve_max_memory
+from superglm._parallel import pooled_for, resolve_max_memory, section_threads
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
     PredictorMatrix,
@@ -68,6 +69,7 @@ from superglm.distributional.smoothing.endpoint_laml import (
 from superglm.distributional.smoothing.face_efs import projected_component_states
 from superglm.distributional.smoothing.objective import _component_states, _estimated_names
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
+from superglm.distributional.solver._likelihood_cache import _BUILTIN_FAMILIES
 from superglm.distributional.solver.assembly import _grouped_predictor_plans, grouped_curvature
 from superglm.distributional.solver.binned_rows import BinnedRows, binned_rows
 from superglm.distributional.solver.derivatives import (
@@ -86,6 +88,8 @@ _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
 #: Rows per chunk of the row-chunked assemblies (scratch of ``chunk * m * P_r`` doubles).
 _ROW_CHUNK = 4096
+#: Most bytes of row-chunk addends the Hessian pass holds before reducing them in order.
+_HELD_ADDEND_BYTES = 16 << 20
 #: Which terminal curvature ``laml_derivatives`` differentiates: always the
 #: observed one, or whatever the fit accepted (see the module docstring).
 LamlCurvature = Literal["observed", "terminal"]
@@ -379,6 +383,7 @@ def _binned_crosses(
     directions: NDArray[np.float64],
     slices: tuple[slice, ...],
     beside: Callable[[], object] | None = None,
+    family: DistributionalFamily | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, object]:
     """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
@@ -387,7 +392,7 @@ def _binned_crosses(
     Where it declines, each direction is one Gram on the group route, sharing one set of pass
     factors. Also returns the predictor directions ``X_q beta_k`` as ``(K, n, m)`` when one
     set holds every direction (else None), for the Hessian pass's row loop, and the value of
-    ``beside()``, run as one more job of the first set's section.
+    ``beside()``, ``family``'s evaluation, run beside the first set's section (``_beside``).
     """
     width = layout.n_coefficients
     count = directions.shape[1]
@@ -426,7 +431,7 @@ def _binned_crosses(
             if pending is None:
                 pooled_for(_call, jobs, job_bytes)
             else:
-                value, pending = _alongside(pending, jobs, job_bytes), None
+                value, pending = _beside(family, pending, jobs, job_bytes), None
             block = 0.5 * (out + np.transpose(out, (0, 2, 1)))
         crosses[start:stop] = block
         if stop - start == count:
@@ -440,13 +445,21 @@ def _call(job: Callable[[], object]) -> object:
     return job()
 
 
-def _alongside(work: Callable[[], object], jobs: list, job_bytes: int) -> object:
-    """``work()``'s value, ``work`` run as one more item of the jobs' section on the fit's crew.
+def _beside(
+    family: DistributionalFamily | None, work: Callable[[], object], jobs: list, job_bytes: int
+) -> object:
+    """``work()``'s value, ``family``'s evaluation, with the jobs' section run on the fit's crew.
 
-    The jobs write only their own outputs and ``work`` reads none of them, so the order
-    in which the crew takes them changes no bit.
+    A built-in family's ``work`` is one more item of the section. Any other family's runs
+    first on the calling thread, as its likelihood chunks do: its callbacks never promised
+    to be thread-safe. The jobs write only their own outputs and ``work`` reads none of
+    them, so neither the order in which the crew takes them nor the route changes a bit.
     """
-    return pooled_for(_call, [work, *jobs], job_bytes)[0]
+    if type(family) in _BUILTIN_FAMILIES:
+        return pooled_for(_call, [work, *jobs], job_bytes)[0]
+    value = work()
+    pooled_for(_call, jobs, job_bytes)
+    return value
 
 
 def _absolute_contraction(
@@ -937,7 +950,7 @@ def _gradient_pass(
         analytic_first, leverages = family_first(), None
     else:
         jobs, leverages = section
-        analytic_first = cast("_AnalyticFirst | None", _alongside(family_first, jobs, 1 << 12))
+        analytic_first = cast("_AnalyticFirst | None", _beside(family, family_first, jobs, 1 << 12))
     try:
         first, first_certificate, stencils, evaluations = _first_derivatives(
             curvature_rows, eta, step, analytic_first=analytic_first
@@ -1124,7 +1137,13 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         analytic_second = family_second()
     else:
         crosses, kept, analytic_second = _binned_crosses(
-            p.layout, p.tables, p.first, p.coefficient_directions, p.slices, family_second
+            p.layout,
+            p.tables,
+            p.first,
+            p.coefficient_directions,
+            p.slices,
+            family_second,
+            p.family,
         )
     if analytic_second is not None:
         second, second_certificate = analytic_second
@@ -1236,9 +1255,14 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
                 return chunk_terms(rows, [products(rows) for products in row_products])
             return chunk_terms(rows, [kept[q, rows] for q in range(k_parameters)])
 
+        # The crew holds a window's addends until the reduction reaches them, so windows of
+        # chunks keep what is held within _HELD_ADDEND_BYTES however many chunks there are.
         scratch = 8 * chunk * (4 * k_parameters * count + 4 * channels)
-        for terms in pooled_for(chunk_task, starts, scratch):
-            add(terms)
+        held = 8 * (count * count + 16) * k_parameters * (2 * k_parameters + 1)
+        window = max(2 * section_threads(), _HELD_ADDEND_BYTES // held)
+        for group in itertools.batched(starts, window):
+            for terms in pooled_for(chunk_task, list(group), scratch):
+                add(terms)
 
     # Certificate in the H metric (Y_i = X_i H^-1/2, ||Y_i||_F^2 = tr G_i):
     # e_k = sum_i tr(G_i) <C_k[i], w> >= ||H^-1/2 delta H_k H^-1/2||_2, and

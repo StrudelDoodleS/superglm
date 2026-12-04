@@ -1144,6 +1144,95 @@ def test_a_hessian_pass_gathers_its_predictor_directions_once(monkeypatch) -> No
     assert chunks == []
 
 
+def test_a_custom_familys_derivatives_run_on_the_calling_thread(monkeypatch) -> None:
+    """A family from outside the package never promised thread-safe callbacks, so its third
+    and fourth derivatives run on the calling thread while the crew gathers the leverages and
+    cross-products. Every section here runs on another thread, so a callback the crew took
+    shows. Mutation check: running the family as one more job of the section fails."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    def elsewhere(fn, items, item_bytes, **kwargs):
+        with ThreadPoolExecutor(1) as pool:
+            return list(pool.map(fn, items))
+
+    threads: list[int] = []
+
+    class Recording(GaussianLS):
+        def predictor_curvature_directional_derivative(self, *args, **kwargs):
+            threads.append(threading.get_ident())
+            return super().predictor_curvature_directional_derivative(*args, **kwargs)
+
+        def predictor_curvature_second_directional_derivative(self, *args, **kwargs):
+            threads.append(threading.get_ident())
+            return super().predictor_curvature_second_directional_derivative(*args, **kwargs)
+
+    _, layout, y, plan, options = _binned_case("K2-lookup")
+    matrices = bounded_predictor_matrices(layout)
+    monkeypatch.setattr(derivatives_module, "pooled_for", elsewhere)
+    laml_derivatives(Recording(), layout, y, plan, dense_matrices=matrices, **options)
+    assert len(threads) >= 2
+    assert set(threads) == {threading.get_ident()}
+
+
+def test_the_hessian_pass_holds_a_window_of_chunk_addends(monkeypatch) -> None:
+    """The crew's row chunks wait for the in-order reduction a window at a time, so the
+    addends held stay bounded however many chunks there are, and the windows change no bit.
+    Mutation check: one section over every chunk holds all ten."""
+    from superglm._parallel import parallel_config
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    family = _binned_family(family, "finite-difference")
+    matrices = bounded_predictor_matrices(layout)
+    pooled_for, sections = derivatives_module.pooled_for, []
+
+    def counted(fn, items, *args, **kwargs):
+        if fn.__name__ == "chunk_task":
+            sections.append(len(items))
+        return pooled_for(fn, items, *args, **kwargs)
+
+    monkeypatch.setattr(derivatives_module, "pooled_for", counted)
+    with parallel_config(n_jobs=2):
+        whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+        assert sections == [len(range(0, len(y), 97))] == [10]
+        sections.clear()
+        monkeypatch.setattr(derivatives_module, "_HELD_ADDEND_BYTES", 0)
+        windowed = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert sections == [4, 4, 2]
+    for name in _LAML_RESULTS:
+        np.testing.assert_array_equal(getattr(windowed, name), getattr(whole, name), name)
+
+
+def test_only_the_dense_route_reads_the_callers_matrix_values() -> None:
+    """A binned layout's passes read its own tables, so a non-finite value in a supplied matrix
+    the pass never reads leaves their bits as they are; the dense route reads that matrix and
+    refuses it. Same input for both routes."""
+    from unittest import mock
+
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.solver.assembly import dense_predictor_matrices
+
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    clean = dense_predictor_matrices(layout)
+    poisoned = [np.array(clean[0], copy=True), *clean[1:]]
+    poisoned[0][0, 0] = np.nan
+    reference = laml_derivatives(family, layout, y, plan, dense_matrices=clean, **options)
+    binned = laml_derivatives(family, layout, y, plan, dense_matrices=poisoned, **options)
+    for name in _LAML_RESULTS:
+        np.testing.assert_array_equal(getattr(binned, name), getattr(reference, name), name)
+    with (
+        mock.patch.object(derivatives_module, "binned_rows", lambda layout: None),
+        pytest.raises(ValueError, match="dense matrix for predictor"),
+    ):
+        laml_derivatives(family, layout, y, plan, dense_matrices=poisoned, **options)
+
+
 def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
     """The Hessian's cross-products sweep the directions in sets that keep their row weights
     within a quarter of ``max_memory``. Sets of one direction give the Hessian one set gives,
