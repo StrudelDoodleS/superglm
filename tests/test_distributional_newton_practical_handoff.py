@@ -264,9 +264,10 @@ def test_a_step_rejected_at_every_length_hands_the_default_search_to_its_finish(
     Neither smooth of this fit is flat, so no endpoint trial puts a penalty on its
     bound. The objective is made to refuse every Fellner-Schall step after the second
     round, so the third is rejected at all nine lengths; the finish takes the search
-    from there at the objective's resolution and ends stationary. Mutation check: with
+    from there at the plateau finish's bar and ends stationary. Mutation checks: with
     the round's ``reject`` hand-off removed, the fit stops ``objective_rejected`` at the
-    third round and runs no finish, as master does.
+    third round and runs no finish, as master does; with that finish held at the
+    objective's resolution instead, its tolerance is 1e-9, not the bar's 1e-7.
     """
     calls = _spy_on_the_endgame(monkeypatch)
     _refuse_fellner_schall_steps_after(monkeypatch, 2)
@@ -275,7 +276,7 @@ def test_a_step_rejected_at_every_length_hands_the_default_search_to_its_finish(
 
     smoothing = model._require_fitted().smoothing
     (call,) = calls
-    assert call["efs_config"].tolerance == smoothing.config.objective_tolerance
+    assert call["efs_config"].tolerance == loop._FINISH_TOLERANCE * smoothing.config.tolerance
     assert [(row.stage, row.accepted) for row in smoothing.history[:3]] == [
         ("efs", True),
         ("efs", True),
@@ -607,10 +608,12 @@ def test_an_early_finish_stops_at_the_finer_of_its_positive_tolerances(resolutio
 
 def test_the_early_finish_walks_its_table():
     """Every move the table lists is made and every other is refused. Only ``available`` hands
-    off and no move returns to it, so the finish runs once; a stall rewinds to ``spent``."""
+    off and no move returns to it, so the finish runs once; a stall rewinds to ``spent``. A
+    rejected round spends the hand-off and never starts it, so its finish keeps the plateau's
+    bar."""
     moves = loop._AITKEN_MOVES
     for state, event in itertools.product(
-        ("available", "running", "spent"), ("hand_off", "stall", "round")
+        ("available", "running", "spent"), ("hand_off", "stall", "round", "reject")
     ):
         search = SimpleNamespace(aitken=state)
         target = moves.get((state, event))
@@ -625,6 +628,10 @@ def test_the_early_finish_walks_its_table():
         target for (state, _), target in moves.items() if state != "available"
     }
     assert moves[("running", "stall")] == "spent"
+    assert {state: target for (state, event), target in moves.items() if event == "reject"} == {
+        "available": "spent",
+        "spent": "spent",
+    }
 
 
 def _gaussian_with_a_random_effect():

@@ -388,24 +388,23 @@ class _PlateauWindows:
     ordinary_run: int = 0
 
 
-type _AitkenFinish = Literal["available", "running", "closing", "spent"]
+type _AitkenFinish = Literal["available", "running", "spent"]
 
 #: The early finish's lifecycle as (state, event) -> next state. Aitken's estimate
 #: starts it once in a search (``hand_off``), and it is spent by its stall
 #: (``stall``, which rewinds the search to where the finish started) or by the
-#: next Fellner--Schall round (``round``). A round rejected at every length starts
-#: the same finish (``reject``) whenever none is running; it is ``closing``, as no
-#: round can follow from that state, so its stall leaves the round's verdict. A
-#: finish that converges ends the search.
+#: next Fellner--Schall round (``round``). A round rejected at every length goes to
+#: the plateau's finish (``reject``) whenever no early finish is running, and spends
+#: Aitken's hand-off: a stall there leaves the round's verdict. A finish that
+#: converges ends the search.
 _AITKEN_MOVES: Mapping[tuple[_AitkenFinish, str], _AitkenFinish] = MappingProxyType(
     {
         ("available", "hand_off"): "running",
-        ("available", "reject"): "closing",
+        ("available", "reject"): "spent",
         ("available", "round"): "available",
         ("running", "stall"): "spent",
         ("running", "round"): "spent",
-        ("closing", "round"): "spent",
-        ("spent", "reject"): "closing",
+        ("spent", "reject"): "spent",
         ("spent", "round"): "spent",
     }
 )
@@ -1507,14 +1506,15 @@ class _SmoothingSearch:
     def _finish_config(self) -> DistributionalEFSConfig:
         """The finish's config: an early finish stops, on every arm, at the objective's resolution.
 
-        An early finish (one Aitken's estimate or a rejected round started) begins
-        before the plateau, farther along a flat direction, where a stop at the
-        plateau finish's bar can leave the objective short by more than that bar. A
-        zero ``objective_tolerance`` (no rounding slack) leaves the endgame's own
-        tolerance.
+        An early finish (one Aitken's estimate started) begins before the plateau,
+        farther along a flat direction, where a stop at the plateau finish's bar can
+        leave the objective short by more than that bar. A finish a rejected round
+        started stops at the plateau finish's bar, as one beside a cap does: below that
+        bar its steps move the objective within rounding. A zero ``objective_tolerance``
+        (no rounding slack) leaves the endgame's own tolerance.
         """
         config = self.endgame_config
-        if self.aitken not in ("running", "closing"):
+        if self.aitken != "running":
             return config
         resolution = self.outer_config.objective_tolerance
         return replace(config, tolerance=min(config.tolerance, resolution or config.tolerance))
