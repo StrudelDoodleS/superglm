@@ -287,17 +287,10 @@ def test_a_step_rejected_at_every_length_hands_the_default_search_to_its_finish(
     assert (smoothing.converged, smoothing.convergence_reason) == (True, "stationary")
 
 
-def test_an_uphill_step_goes_to_the_finish_without_shorter_trials(monkeypatch):
-    """A rejected step the exact gradient certifies uphill is not tried shorter (#758).
-
-    Backtracking makes progress only along a descent direction. The third round's
-    Fellner-Schall step is reversed, so its slope is positive beyond its certificate:
-    the round makes its one trial and hands off, and the finish starts from the
-    gradient pass that test took. Mutation check: with no step judged uphill, the
-    round tries all nine lengths before it hands off.
-    """
+def _reverse_the_third_round(monkeypatch):
+    """Reverse the third round's Fellner-Schall step, so its slope is certified uphill."""
     real_backtrack, real_scaled = loop._SmoothingSearch._backtrack, loop._scaled_proposal
-    real_derivatives, gradient_fits, third = newton_module.laml_derivatives, [], []
+    third = []
 
     def note_the_round(search, round_):
         third.append(len(search.history) == 2)
@@ -308,13 +301,27 @@ def test_an_uphill_step_goes_to_the_finish_without_shorter_trials(monkeypatch):
             log_steps = {name: -value for name, value in log_steps.items()}
         return real_scaled(lambdas, log_steps, *args)
 
+    monkeypatch.setattr(loop._SmoothingSearch, "_backtrack", note_the_round)
+    monkeypatch.setattr(loop, "_scaled_proposal", reverse_the_third)
+
+
+def test_an_uphill_step_goes_to_the_finish_without_shorter_trials(monkeypatch):
+    """A rejected step the exact gradient certifies uphill is not tried shorter (#758).
+
+    Backtracking makes progress only along a descent direction. The third round's
+    Fellner-Schall step is reversed, so its slope is positive beyond its certificate:
+    the round makes its one trial and hands off, and the finish starts from the
+    gradient pass that test took. Mutation check: with no step judged uphill, the
+    round tries all nine lengths before it hands off.
+    """
+    real_derivatives, gradient_fits = newton_module.laml_derivatives, []
+
     def note_gradients(*args, **kwargs):
         if not kwargs["want_hessian"]:
             gradient_fits.append(kwargs["fit"])
         return real_derivatives(*args, **kwargs)
 
-    monkeypatch.setattr(loop._SmoothingSearch, "_backtrack", note_the_round)
-    monkeypatch.setattr(loop, "_scaled_proposal", reverse_the_third)
+    _reverse_the_third_round(monkeypatch)
     monkeypatch.setattr(newton_module, "laml_derivatives", note_gradients)
     calls = _spy_on_the_endgame(monkeypatch)
     model, frame, response = _two_smooth_gaussian()
@@ -328,6 +335,40 @@ def test_an_uphill_step_goes_to_the_finish_without_shorter_trials(monkeypatch):
     assert entry is not None and entry.fit is call["state"].fit
     assert sum(fit is entry.fit for fit in gradient_fits) == 1
     assert (smoothing.converged, smoothing.convergence_reason) == (True, "stationary")
+
+
+def test_an_uphill_step_in_the_budget_s_last_round_is_tried_shorter(monkeypatch):
+    """The uphill test cuts a round short only when the endgame keeps an iteration after it.
+
+    With ``max_reml_iter=3`` the reversed third round is the budget's last: recorded, it
+    leaves the endgame none, so no gradient pass is taken and the round backtracks exactly
+    as it does with the uphill test switched off. Mutation check: with the round left out
+    of the test's budget, the round stops at its first trial and the fit ends
+    ``objective_rejected`` where the plain search goes on to shorter steps.
+    """
+    real_entry, entries, fits = loop.entry_gradient, [], []
+    for uphill_test in (True, False):
+        with monkeypatch.context() as patch:
+            _reverse_the_third_round(patch)
+            patch.setattr(
+                loop, "entry_gradient", lambda *a, **kw: entries.append(1) or real_entry(*a, **kw)
+            )
+            if not uphill_test:
+                patch.setattr(loop._SmoothingSearch, "_uphill", lambda self, log_steps: False)
+            model, frame, response = _two_smooth_gaussian()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ConvergenceWarning)
+                model.fit_reml(frame, response, max_reml_iter=3)
+            fits.append(model._require_fitted().smoothing)
+
+    tested, plain = fits
+    assert entries == []
+    assert tested.history[2].backtracks > 0
+    assert [(row.stage, row.accepted, row.backtracks) for row in tested.history] == [
+        (row.stage, row.accepted, row.backtracks) for row in plain.history
+    ]
+    assert tested.convergence_reason == plain.convergence_reason
+    assert tested.lambdas == plain.lambdas
 
 
 @pytest.mark.pins_behaviour

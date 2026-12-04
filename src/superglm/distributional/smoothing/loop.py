@@ -1382,9 +1382,14 @@ class _SmoothingSearch:
 
     # The Newton endgame: for a component released beyond the cap, and every hand-off.
 
-    def _endgame_budget(self) -> int:
-        """The endgame iterations left: ``max_iterations`` bounds warm-up and endgame together."""
-        return min(self.newton_budget, self.outer_config.max_iterations - len(self.history))
+    def _endgame_budget(self, pending: int = 0) -> int:
+        """The endgame iterations left once ``pending`` more rounds are recorded.
+
+        ``max_iterations`` bounds warm-up and endgame together.
+        """
+        return min(
+            self.newton_budget, self.outer_config.max_iterations - len(self.history) - pending
+        )
 
     def _run_endgame(self) -> DistributionalEFSResult | None:
         """Run the endgame from the accepted state; a result ends the fit, ``None`` continues."""
@@ -1800,9 +1805,10 @@ class _SmoothingSearch:
         within its error the search goes on with shorter steps, as Shi, Xie, Byrd
         and Nocedal (arXiv 2010.04352, sec. 4.2) do. Where a rejected round hands
         off, an uphill step goes to the exact-gradient endgame at once, which
-        starts from this gradient pass.
+        starts from this gradient pass. The round is recorded before it hands off,
+        so it counts against the budget the endgame needs.
         """
-        if not self._rejection_hands_off("objective_rejected"):
+        if not self._rejection_hands_off("objective_rejected", pending=1):
             return False
         entry = entry_gradient(
             self.family,
@@ -1916,14 +1922,17 @@ class _SmoothingSearch:
             return None
         return self._result(converged=False, reason=reason)
 
-    def _rejection_hands_off(self, reason: EFSConvergenceReason) -> bool:
-        """Whether a round rejected for ``reason`` goes to the endgame."""
-        return self._endgame_budget() > 0 and (
+    def _rejection_hands_off(self, reason: EFSConvergenceReason, pending: int = 0) -> bool:
+        """Whether a round rejected for ``reason`` goes to the endgame.
+
+        ``pending`` counts the rounds still to be recorded before it would.
+        """
+        return self._endgame_budget(pending) > 0 and (
             (reason == "objective_rejected" and self.mode.finishes_plateau)
             or should_hand_off(
                 reason,
                 max_accepted_step=0.0,
-                iterations=len(self.history),
+                iterations=len(self.history) + pending,
                 config=self.outer_config,
             )
         )
