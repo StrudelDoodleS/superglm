@@ -21,6 +21,7 @@ caller at one fit sums in the same order.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -31,7 +32,8 @@ from numpy.typing import NDArray
 
 import superglm.distributional.kernels._curvature_direction as curvature_kernels
 from superglm._group_matrix._group_matrix_algebra import PassFactors
-from superglm._parallel import resolve_max_memory
+from superglm._group_matrix._lookup_tables import cross_weights
+from superglm._parallel import pooled_for, resolve_max_memory, section_threads
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
     PredictorMatrix,
@@ -67,6 +69,7 @@ from superglm.distributional.smoothing.endpoint_laml import (
 from superglm.distributional.smoothing.face_efs import projected_component_states
 from superglm.distributional.smoothing.objective import _component_states, _estimated_names
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
+from superglm.distributional.solver._likelihood_cache import _BUILTIN_FAMILIES
 from superglm.distributional.solver.assembly import _grouped_predictor_plans, grouped_curvature
 from superglm.distributional.solver.binned_rows import BinnedRows, binned_rows
 from superglm.distributional.solver.derivatives import (
@@ -85,6 +88,8 @@ _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
 #: Rows per chunk of the row-chunked assemblies (scratch of ``chunk * m * P_r`` doubles).
 _ROW_CHUNK = 4096
+#: Most bytes of row-chunk addends the Hessian pass holds before reducing them in order.
+_HELD_ADDEND_BYTES = 16 << 20
 #: Which terminal curvature ``laml_derivatives`` differentiates: always the
 #: observed one, or whatever the fit accepted (see the module docstring).
 LamlCurvature = Literal["observed", "terminal"]
@@ -187,7 +192,14 @@ def _validated_matrices(
     layout: StackedLayout,
     dense_matrices: Sequence[PredictorMatrix],
     n_observations: int,
+    *,
+    read: bool = True,
 ) -> tuple[PredictorMatrix, ...]:
+    """The caller's matrices, their shapes checked, and their values where the pass reads them.
+
+    ``read`` false: a binned layout's pass reads its own tables (``BinnedRows`` checks
+    those), so the matrices' values are not scanned.
+    """
     matrices = tuple(
         matrix
         if isinstance(matrix, BoundedPredictorMatrix)
@@ -199,7 +211,9 @@ def _validated_matrices(
     for state, matrix in zip(layout.predictors, matrices, strict=True):
         width = state.coefficient_slice.stop - state.coefficient_slice.start
         if matrix.shape != (n_observations, width) or (
-            not isinstance(matrix, BoundedPredictorMatrix) and not np.all(np.isfinite(matrix))
+            read
+            and not isinstance(matrix, BoundedPredictorMatrix)
+            and not np.all(np.isfinite(matrix))
         ):
             raise ValueError(f"dense matrix for predictor {state.name!r} has invalid shape")
     return matrices
@@ -368,12 +382,17 @@ def _binned_crosses(
     first: list[NDArray[np.float64]],
     directions: NDArray[np.float64],
     slices: tuple[slice, ...],
-) -> NDArray[np.float64]:
+    beside: Callable[[], object] | None = None,
+    family: DistributionalFamily | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, object]:
     """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
-    ``BinnedRows.crosses`` reads each term pair's index columns once for a set of directions,
-    the sets sized to keep their row weights within a quarter of ``max_memory``. Where it
-    declines, each direction is one Gram on the group route, sharing one set of pass factors.
+    ``BinnedRows.cross_jobs`` reads each term pair's index columns once for a set of
+    directions, the sets sized to keep their row weights within a quarter of ``max_memory``.
+    Where it declines, each direction is one Gram on the group route, sharing one set of pass
+    factors. Also returns the predictor directions ``X_q beta_k`` as ``(K, n, m)`` when one
+    set holds every direction (else None), for the Hessian pass's row loop, and the value of
+    ``beside()``, ``family``'s evaluation, run beside the first set's section (``_beside``).
     """
     width = layout.n_coefficients
     count = directions.shape[1]
@@ -383,24 +402,64 @@ def _binned_crosses(
     batch = max(1, min(count, resolve_max_memory() // 4 // per_direction))
     crosses = np.empty((count, width, width), dtype=np.float64)
     factors = PassFactors()
+    stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
+    kept, value, pending = None, None, beside
     for start in range(0, count, batch):
         stop = min(start + batch, count)
-        weights = np.zeros((n_channels, n_observations, stop - start), dtype=np.float64)
-        for q, derivative in enumerate(first):
-            eta = tables.row_products(q, directions[slices[q], start:stop])(every_row)
-            weights += derivative.T[:, :, None] * eta[None, :, :]
-        if not np.all(np.isfinite(weights)):
+        weights = np.empty((n_channels, n_observations, stop - start), dtype=np.float64)
+        eta = tables.direction_rows(directions[:, start:stop], slices)
+        if eta is not None:
+            finite = cross_weights(stacked, eta, weights)
+        else:
+            weights[...] = 0.0
+            for q, derivative in enumerate(first):
+                local = tables.row_products(q, directions[slices[q], start:stop])(every_row)
+                weights += derivative.T[:, :, None] * local[None, :, :]
+            finite = bool(np.all(np.isfinite(weights)))
+        if not finite:
             raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
-        block = tables.crosses(weights, slices, width)
-        if block is None:
+        section = tables.cross_jobs(weights, slices, width)
+        if section is None:
             block = np.stack(
                 [
                     grouped_curvature(layout, weights[:, :, k], factors=factors)
                     for k in range(stop - start)
                 ]
             )
+        else:
+            jobs, out, job_bytes = section
+            if pending is None:
+                pooled_for(_call, jobs, job_bytes)
+            else:
+                value, pending = _beside(family, pending, jobs, job_bytes), None
+            block = 0.5 * (out + np.transpose(out, (0, 2, 1)))
         crosses[start:stop] = block
-    return crosses
+        if stop - start == count:
+            kept = eta
+    if pending is not None:
+        value = pending()
+    return crosses, kept, value
+
+
+def _call(job: Callable[[], object]) -> object:
+    return job()
+
+
+def _beside(
+    family: DistributionalFamily | None, work: Callable[[], object], jobs: list, job_bytes: int
+) -> object:
+    """``work()``'s value, ``family``'s evaluation, with the jobs' section run on the fit's crew.
+
+    A built-in family's ``work`` is one more item of the section. Any other family's runs
+    first on the calling thread, as its likelihood chunks do: its callbacks never promised
+    to be thread-safe. The jobs write only their own outputs and ``work`` reads none of
+    them, so neither the order in which the crew takes them nor the route changes a bit.
+    """
+    if type(family) in _BUILTIN_FAMILIES:
+        return pooled_for(_call, [work, *jobs], job_bytes)[0]
+    value = work()
+    pooled_for(_call, jobs, job_bytes)
+    return value
 
 
 def _absolute_contraction(
@@ -426,12 +485,11 @@ def _leverage_blocks(
     matrices: tuple[PredictorMatrix, ...],
     slices: tuple[slice, ...],
     inverse: NDArray[np.float64],
-    tables: BinnedRows | None = None,
 ) -> NDArray[np.float64]:
-    """``G_i = X_i H^-1 X_i^T`` for every row, packed ``(n, K(K+1)/2)``."""
-    blocks = None if tables is None else tables.leverages(inverse, slices)
-    if blocks is not None:
-        return blocks
+    """``G_i = X_i H^-1 X_i^T`` for every row from the rows, packed ``(n, K(K+1)/2)``.
+
+    A binned layout reads its tables instead (``BinnedRows.leverage_jobs``) unless they decline.
+    """
     k_parameters = len(matrices)
     pairs = packed_pairs(k_parameters)
     blocks = np.empty((matrices[0].shape[0], len(pairs)), dtype=np.float64)
@@ -849,8 +907,8 @@ def _gradient_pass(
 
     eta = np.asarray(fit.eta, dtype=np.float64)
     n_observations, k_parameters = eta.shape
-    matrices = _validated_matrices(layout, dense_matrices, n_observations)
     tables = binned_rows(layout)
+    matrices = _validated_matrices(layout, dense_matrices, n_observations, read=tables is None)
     if tables is not None:
         # Chunk by the fit's own row budget, as its bounded matrices and the
         # corrected-covariance replay do, so memory stays bounded and every caller
@@ -876,14 +934,23 @@ def _gradient_pass(
     curvature_rows = (
         _substitute_rows(family, y, links, likelihood_plan, source) if substitute else observed_rows
     )
-    # A family's analytic directions differentiate its observed curvature only.
-    analytic_first = (
-        None
-        if substitute
-        else _analytic_first_derivative(
+
+    def family_first() -> _AnalyticFirst | None:
+        # A family's analytic directions differentiate its observed curvature only.
+        if substitute:
+            return None
+        return _analytic_first_derivative(
             family, y, eta, links, likelihood_plan, n_observations, k_parameters
         )
-    )
+
+    # The leverages read nothing of the family's derivatives, so the family's evaluation
+    # runs beside the leverage gathers' jobs.
+    section = None if tables is None else tables.leverage_jobs(inverse, slices)
+    if section is None:
+        analytic_first, leverages = family_first(), None
+    else:
+        jobs, leverages = section
+        analytic_first = cast("_AnalyticFirst | None", _beside(family, family_first, jobs, 1 << 12))
     try:
         first, first_certificate, stencils, evaluations = _first_derivatives(
             curvature_rows, eta, step, analytic_first=analytic_first
@@ -922,7 +989,9 @@ def _gradient_pass(
     beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(count)]
     coefficient_directions = np.column_stack(beta_k)
     weights = _packed_weights(k_parameters)
-    weighted_blocks = _leverage_blocks(matrices, slices, inverse, tables) * weights
+    if leverages is None:
+        leverages = _leverage_blocks(matrices, slices, inverse)
+    weighted_blocks = leverages * weights
     absolute_weighted_blocks = np.abs(weighted_blocks)
     diagonal_channels = [
         channel for channel, (left, right) in enumerate(packed_pairs(k_parameters)) if left == right
@@ -1053,13 +1122,29 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     in the comments below); every quantity is one row pass or ``O(m P^3)``.
     """
     p = gradient_pass
-    analytic_second = (
-        None
-        if p.substitute
-        else _analytic_second_derivatives(
+
+    def family_second():
+        if p.substitute:
+            return None
+        return _analytic_second_derivatives(
             p.family, p.y, p.eta, p.links, p.likelihood_plan, step=p.step
         )
-    )
+
+    # The family's fourth derivatives and the binned cross-products read nothing of
+    # each other, so the family's evaluation runs beside the cross-products' jobs.
+    kept = None
+    if p.tables is None:
+        analytic_second = family_second()
+    else:
+        crosses, kept, analytic_second = _binned_crosses(
+            p.layout,
+            p.tables,
+            p.first,
+            p.coefficient_directions,
+            p.slices,
+            family_second,
+            p.family,
+        )
     if analytic_second is not None:
         second, second_certificate = analytic_second
         evaluations = 0
@@ -1092,31 +1177,60 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     )
     channels = weighted_blocks.shape[1]
 
-    # H_k = lambda_k S_k + X' V_k X with V_k[i] = D3_i[eta_k[i]] = sum_q eta_k[i, q] D1_q[i].
-    embedded = []
-    for k, component in enumerate(estimated):
-        matrix = np.zeros((width, width), dtype=np.float64)
-        block = component.coefficient_slice
-        matrix[block, block] = lambda_values[k] * component.penalty
-        embedded.append(matrix)
-    # Predictor directions and derivative row weights depend on the number of
-    # smoothing components. Keep both local to a bounded row chunk.
+    # Predictor directions and derivative row weights depend on the number of smoothing
+    # components. The dense route keeps both to a bounded row chunk; the binned route reads
+    # the directions its cross-products kept, whose direction sets bound them.
     hessian_error_norm = np.zeros(count, dtype=np.float64)
     fourth_trace = np.zeros((count, count), dtype=np.float64)
     fourth_certificate = np.zeros((count, count), dtype=np.float64)
     chunk = matrix_row_chunk(matrices, _ROW_CHUNK)
-    row_products = None
+    starts = list(range(0, n_observations, chunk))
+    # A certificate that is zero on every row (a closed form's) adds exact zeros to its
+    # sums, so its products are not formed and its sums stay at zero.
+    first_certified = any(np.any(certificate) for certificate in first_certificate)
+    second_certified = any(np.any(certificate) for certificate in second_certificate.values())
+
+    def chunk_terms(rows: slice, directions: list[NDArray[np.float64]]) -> list:
+        """One row chunk's addends of the three sums below, in the order they are added."""
+        absolute_directions = [np.abs(direction) for direction in directions]
+        terms: list = []
+        for q in range(k_parameters):
+            if first_certified:
+                certificate_weight = (first_certificate[q][rows] @ weights) * leverage_trace[rows]
+                terms.append(absolute_directions[q].T @ certificate_weight)
+            else:
+                terms.append(None)
+            for r in range(k_parameters):
+                pair = (q, r) if q <= r else (r, q)
+                second_leverage = np.sum(weighted_blocks[rows] * second[pair][rows], axis=1)
+                terms.append((directions[q] * second_leverage[:, None]).T @ directions[r])
+                if not second_certified:
+                    terms.append(None)
+                    continue
+                second_certificate_leverage = np.sum(
+                    absolute_weighted_blocks[rows] * second_certificate[pair][rows], axis=1
+                )
+                terms.append(
+                    (absolute_directions[q] * second_certificate_leverage[:, None]).T
+                    @ absolute_directions[r]
+                )
+        return terms
+
+    def add(terms: list) -> None:
+        nonlocal hessian_error_norm, fourth_trace, fourth_certificate
+        addends = iter(terms)
+        for _q in range(k_parameters):
+            if (error := next(addends)) is not None:
+                hessian_error_norm += error
+            for _r in range(k_parameters):
+                fourth_trace += next(addends)
+                if (bound := next(addends)) is not None:
+                    fourth_certificate += bound
+
     if p.tables is None:
         crosses = np.zeros((count, width, width), dtype=np.float64)
-    else:
-        crosses = _binned_crosses(p.layout, p.tables, first, p.coefficient_directions, slices)
-        row_products = [
-            p.tables.row_products(q, p.coefficient_directions[slices[q]])
-            for q in range(k_parameters)
-        ]
-    for start in range(0, n_observations, chunk):
-        rows = slice(start, min(start + chunk, n_observations))
-        if row_products is None:
+        for start in starts:
+            rows = slice(start, min(start + chunk, n_observations))
             local = tuple(matrix[rows] for matrix in matrices)
             directions = [
                 local[q] @ p.coefficient_directions[slices[q]] for q in range(k_parameters)
@@ -1125,45 +1239,70 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             for q in range(k_parameters):
                 packed += directions[q][:, :, None] * first[q][rows, None, :]
             crosses += _cross_all(local, slices, packed, width)
-        else:
-            directions = [products(rows) for products in row_products]
-        absolute_directions = [np.abs(direction) for direction in directions]
-        for q in range(k_parameters):
-            certificate_weight = (first_certificate[q][rows] @ weights) * leverage_trace[rows]
-            hessian_error_norm += absolute_directions[q].T @ certificate_weight
-            for r in range(k_parameters):
-                pair = (q, r) if q <= r else (r, q)
-                second_leverage = np.sum(weighted_blocks[rows] * second[pair][rows], axis=1)
-                second_certificate_leverage = np.sum(
-                    absolute_weighted_blocks[rows] * second_certificate[pair][rows], axis=1
-                )
-                fourth_trace += (directions[q] * second_leverage[:, None]).T @ directions[r]
-                fourth_certificate += (
-                    absolute_directions[q] * second_certificate_leverage[:, None]
-                ).T @ absolute_directions[r]
-    hessians = [embedded[k] + crosses[k] for k in range(count)]
-    products = [inverse @ hessians[k] for k in range(count)]
+            add(chunk_terms(rows, directions))
+    else:
+        row_products = [
+            p.tables.row_products(q, p.coefficient_directions[slices[q]])
+            for q in range(k_parameters)
+            if kept is None
+        ]
+
+        # Each chunk is a task on the fit's crew; its addends join the sums in chunk order,
+        # as the serial loop adds them, so the bits do not depend on the workers.
+        def chunk_task(start: int) -> list[NDArray]:
+            rows = slice(start, min(start + chunk, n_observations))
+            if kept is None:
+                return chunk_terms(rows, [products(rows) for products in row_products])
+            return chunk_terms(rows, [kept[q, rows] for q in range(k_parameters)])
+
+        # The crew holds a window's addends until the reduction reaches them, so windows of
+        # chunks keep what is held within _HELD_ADDEND_BYTES however many chunks there are.
+        scratch = 8 * chunk * (4 * k_parameters * count + 4 * channels)
+        held = 8 * (count * count + 16) * k_parameters * (2 * k_parameters + 1)
+        window = max(2 * section_threads(), _HELD_ADDEND_BYTES // held)
+        for group in itertools.batched(starts, window):
+            for terms in pooled_for(chunk_task, list(group), scratch):
+                add(terms)
 
     # Certificate in the H metric (Y_i = X_i H^-1/2, ||Y_i||_F^2 = tr G_i):
     # e_k = sum_i tr(G_i) <C_k[i], w> >= ||H^-1/2 delta H_k H^-1/2||_2, and
-    # |tr(H^-1 H_l H^-1 delta H_k)| <= ||H^-1/2 H_l H^-1/2||_2 e_k.
-    values, vectors = np.linalg.eigh(inverse)
-    root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
-    relative_norm = np.array(
-        [
-            float(np.max(np.abs(np.linalg.eigvalsh(root @ matrix @ root)), initial=0.0))
-            for matrix in hessians
-        ]
-    )
+    # |tr(H^-1 H_l H^-1 delta H_k)| <= ||H^-1/2 H_l H^-1/2||_2 e_k. Both bounds below
+    # scale e, so where e is zero (a closed form's rows) neither norm is formed.
+    measured = bool(np.any(hessian_error_norm))
+    if measured:
+        values, vectors = np.linalg.eigh(inverse)
+        root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
+
+    def direction(k: int) -> tuple[NDArray, NDArray, float]:
+        """``H_k = lambda_k S_k + X' V_k X``, ``H^-1 H_k`` and ``||H^-1/2 H_k H^-1/2||_2``.
+
+        One task on the fit's crew, with ``V_k[i] = sum_q eta_k[i, q] D1_q[i]``.
+        """
+        component = estimated[k]
+        matrix = np.zeros((width, width), dtype=np.float64)
+        block = component.coefficient_slice
+        matrix[block, block] = lambda_values[k] * component.penalty
+        hessian = matrix + crosses[k]
+        if not measured:
+            return hessian, inverse @ hessian, 0.0
+        spectrum = np.linalg.eigvalsh(root @ hessian @ root)
+        return hessian, inverse @ hessian, float(np.max(np.abs(spectrum), initial=0.0))
+
+    by_direction = pooled_for(direction, list(range(count)), 8 * 5 * width * width)
+    hessians = [hessian for hessian, _, _ in by_direction]
+    products = [product for _, product, _ in by_direction]
+    relative_norm = np.array([norm for _, _, norm in by_direction])
     # eta_kl drift through H_l's error: ||X_i delta beta_kl|| <= sqrt(tr G_i) e_l
     # ||H^1/2 beta_k||, with ||H^1/2 beta_k||^2 = -lambda_k (S_k beta) . beta_k.
-    first_norm = np.sqrt(sum(first[q] * first[q] for q in range(k_parameters)))
-    drift_base = float(
-        np.sum(
-            np.sqrt(leverage_trace)[:, None] * absolute_weighted_blocks * first_norm,
-            dtype=np.float64,
+    drift_base = 0.0
+    if measured:
+        first_norm = np.sqrt(sum(first[q] * first[q] for q in range(k_parameters)))
+        drift_base = float(
+            np.sum(
+                np.sqrt(leverage_trace)[:, None] * absolute_weighted_blocks * first_norm,
+                dtype=np.float64,
+            )
         )
-    )
     direction_h_norm = np.sqrt(
         np.maximum(
             [-lambda_values[k] * float(penalty_beta[k] @ beta_k[k]) for k in range(count)], 0.0

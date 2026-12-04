@@ -524,10 +524,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::_Sweeps.__init__": (
         "test_lookup_table_gram.py::test_sweep_ranges_are_capped_whatever_the_row_count"
     ),
-    "_group_matrix/_lookup_tables.py::gather_channels": (
-        "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
-    ),
-    "_group_matrix/_lookup_tables.py::gather_dots": (
+    "_group_matrix/_lookup_tables.py::gather_jobs": (
         "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
     ),
     "_group_matrix/_lookup_tables.py::table_leverages": (
