@@ -751,7 +751,7 @@ export const GUIDES = Object.freeze({
           + "free here." },
       { name: "The darker band clears zero, the pale one does not", sketch: (x) => 0.3 * bump(x, 0.5, 0.1),
         width: () => 0.42, inner: () => 0.22,
-        means: "At one threshold alone the gap looks real, but across 200 thresholds a few clear zero by luck.",
+        means: "At one threshold alone the gap looks real, but across many thresholds a few clear zero by luck.",
         tryText: "Read it as luck, unless the CRPS line's t says otherwise." },
       { name: "Big swings, wide band", sketch: (x) => 0.42 * Math.sin(13 * x), width: () => 0.62,
         means: "Too few rows to tell the edit and the fit apart.",
