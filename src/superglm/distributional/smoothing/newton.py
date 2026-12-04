@@ -43,7 +43,9 @@ from superglm.distributional.smoothing.derivatives import (
     LamlDerivativeError,
     LamlDerivatives,
     LamlDerivativeWorkspace,
+    LamlPassInputs,
     laml_derivatives,
+    laml_pass_inputs,
 )
 from superglm.distributional.smoothing.evidence import _fresh_raw_evidence, _FreshRawEvidence
 from superglm.distributional.smoothing.history import compact_coefficient_history
@@ -740,8 +742,14 @@ def _exact_pass(
     want_hessian: bool,
     workspace: LamlDerivativeWorkspace,
     phase_recorder: FitPhaseRecorder | None,
+    reuse_session: _DenseObservedReuseSession,
+    inputs: LamlPassInputs | None = None,
 ) -> LamlDerivatives:
-    """The endgame's exact LAML derivatives at ``state``, booked under its phase."""
+    """The endgame's exact LAML derivatives at ``state``, booked under its phase.
+
+    Every pass of one fit reads the bins through the session's one reader; ``inputs``
+    is the penalty geometry and inverse at ``state``'s fit where its evidence formed them.
+    """
     with measure_phase(phase_recorder, _ENDGAME_PHASE):
         return laml_derivatives(
             family,
@@ -757,6 +765,8 @@ def _exact_pass(
             # A fit whose final curvature fell back is differentiated with
             # the curvature it accepted, the one its Laplace objective uses.
             curvature="terminal",
+            tables=reuse_session.binned_reader(layout),
+            inputs=inputs,
         )
 
 
@@ -800,6 +810,7 @@ def entry_gradient(
             want_hessian=False,
             workspace=workspace,
             phase_recorder=phase_recorder,
+            reuse_session=reuse_session,
         )
     except LamlDerivativeError:
         return None
@@ -961,6 +972,8 @@ def run_newton_endgame(
         else entry.dense
     )
     current = state
+    # The last accepted fit's penalty geometry and inverse, which its next gradient pass reads.
+    accepted_inputs: LamlPassInputs | None = None
     previous: LamlDerivatives | None = None
     previous_rho: NDArray[np.float64] | None = None
     previous_gradient: NDArray[np.float64] | None = None
@@ -1031,6 +1044,8 @@ def run_newton_endgame(
             want_hessian=want_hessian,
             workspace=workspace,
             phase_recorder=phase_recorder,
+            reuse_session=reuse_session,
+            inputs=accepted_inputs,
         )
 
     def endpoint_names(log_steps: NDArray[np.float64]) -> tuple[str, ...]:
@@ -1532,8 +1547,20 @@ def run_newton_endgame(
             if landing is not None:
                 evidence = landing
             elif accepted and accepted_lambdas is not None and accepted_fit is not None:
+                # The accepted fit's evidence and its next gradient pass read one penalty
+                # geometry and inverse, formed here; the pass's lambdas and fit must match.
+                accepted_inputs = (
+                    laml_pass_inputs(layout, accepted_lambdas, accepted_fit)
+                    if current.face is None
+                    else None
+                )
                 evidence = _fresh_raw_evidence(
-                    layout, accepted_lambdas, accepted_fit, config, face=current.face
+                    layout,
+                    accepted_lambdas,
+                    accepted_fit,
+                    config,
+                    face=current.face,
+                    inputs=accepted_inputs,
                 )
             else:
                 evidence = current.evidence

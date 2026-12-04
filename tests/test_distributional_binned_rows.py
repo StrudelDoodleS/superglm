@@ -482,11 +482,13 @@ def _absolute_grams(matrices, slices, weights):
     return out
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("case", ["K2", "K3", "compressed"])
-def test_crosses_equal_the_group_route_for_every_set(case, monkeypatch):
+def test_crosses_equal_the_group_route_for_every_set(case):
     """One sweep of each term pair for every set equals one group-route Gram per set: both sum
     the same rows in other orders, from tables within ``8 p u`` of the rows, so each entry is
-    within ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. The fixtures reach every pair form."""
+    within ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. The fixtures reach every pair form. Pins
+    the bound master already meets, now that pairs share their row sums."""
     from superglm.distributional.solver.assembly import grouped_curvature
 
     if case == "compressed":
@@ -494,18 +496,12 @@ def test_crosses_equal_the_group_route_for_every_set(case, monkeypatch):
     else:
         layout, matrices, slices, rng = _layout(int(case[1]), dense=False)
     weights = _set_weights(layout, rng)
-    forms = []
-    pair_sweep = br._pair_cross
-
-    def counted(form, *args):
-        forms.append(form)
-        return pair_sweep(form, *args)
-
-    monkeypatch.setattr(br, "_pair_cross", counted)
     width = layout.n_coefficients
-    got = br.binned_rows(layout).crosses(weights, slices, width)
+    reader = br.binned_rows(layout)
+    got = reader.crosses(weights, slices, width)
+    forms = {form for _t, _u, form, _x, _y in reader._cross_pairs()[0]}
     if case != "compressed":
-        assert set(forms) == {br.CROSS_DIAGONAL, br.CROSS_TABLE, br.CROSS_ACCUMULATE}
+        assert forms == {br.CROSS_DIAGONAL, br.CROSS_TABLE, br.CROSS_ACCUMULATE}
     n = weights.shape[1]
     bound = 2 * (n + 16 * width) * U * _absolute_grams(matrices, slices, weights)
     for j in range(weights.shape[2]):
@@ -640,6 +636,141 @@ def test_an_index_past_the_budget_is_declined_before_it_is_formed(reader_pass):
             tracemalloc.stop()
     assert got is None and reader._codes is None
     assert peak < index_bytes
+
+
+def _relabelled_layout():
+    """Exact mode on integer covariates, both predictors on the same columns: each support's
+    codes in one predictor relabel the other's, and its wide pairs accumulate."""
+    rng = np.random.default_rng(29)
+    n = 1500
+    frame = as_eager_frame(
+        pd.DataFrame(
+            {
+                "a": rng.integers(18, 90, n).astype(float),
+                "b": rng.integers(0, 40, n).astype(float),
+                "h": rng.choice(list("pqrs"), n),
+            }
+        )
+    )
+    family = GaussianLS()
+    names = [parameter.name for parameter in family.parameters]
+    predictors = [
+        Predictor(
+            names[0],
+            {
+                "a": Spline(kind="cr", n_knots=6),
+                "b": Spline(kind="cr", n_knots=5),
+                "h": Categorical(base="p"),
+            },
+        ),
+        Predictor(
+            names[1],
+            {
+                "a": Spline(kind="cr", n_knots=4),
+                "b": Spline(kind="cr", n_knots=3),
+                "h": Categorical(base="p"),
+            },
+        ),
+    ]
+    compiled = compile_predictors(
+        frame, resolved_prior(np.ones(n)), family.parameters, predictors, model_discrete=False
+    )
+    layout = build_stacked_layout(compiled)
+    matrices = dense_predictor_matrices(layout)
+    return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors), rng
+
+
+def _shared_sums(reader, weights, slices, width):
+    """The cross jobs' blocks before symmetrising: the diagonal and table groups' alone, and all."""
+    jobs, out, _ = reader.cross_jobs(weights, slices, width)
+    groups, _ = reader._cross_groups()
+    for job, (lead, _members) in zip(jobs, groups, strict=True):
+        if isinstance(lead, int):
+            job()
+    tables = out.copy()
+    for job, (lead, _members) in zip(jobs, groups, strict=True):
+        if not isinstance(lead, int):
+            job()
+    return tables, 0.5 * (out + np.transpose(out, (0, 2, 1)))
+
+
+def _own_tables(reader, weights, slices, width):
+    """Each diagonal and table pair on the table of row sums it forms itself."""
+    from superglm.distributional.solver.packing import packed_pairs
+
+    terms = reader._flat_terms()
+    codes = reader._index()
+    channels = {pair: index for index, pair in enumerate(packed_pairs(len(reader._terms)))}
+    out = np.zeros((weights.shape[2], width, width))
+    for t, u, form, x, y in reader._cross_pairs()[0]:
+        if form == br.CROSS_ACCUMULATE:
+            continue
+        (q, term_t), (r, term_u) = terms[t], terms[u]
+        (table_x, m_x, w_x, hot_x), (table_y, m_y, w_y, hot_y) = (
+            br._cross_operand(terms[x][1]),
+            br._cross_operand(terms[y][1]),
+        )
+        lookup_tables._pair_cross(
+            form, codes[x], codes[y], weights[channels[(q, r)]], table_x, table_y, m_x, m_y,
+            w_x, w_y, hot_x, hot_y, x == t, out, slices[q].start + term_t.columns.start,
+            slices[r].start + term_u.columns.start, t != u, np.zeros((0, 0)),
+        )  # fmt: skip
+    return out
+
+
+def test_pairs_on_one_row_partition_share_their_row_sums(monkeypatch):
+    """Owner of the groups: the reader. Pairs whose columns partition the rows alike read one
+    table of row sums: a diagonal or table pair reads it relabelled, bit for bit the table it
+    forms itself; an accumulating pair reads the row sums of its partition's cells, whose
+    crosses stay within the group route's ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. Mutations:
+    reading the lead's cells unrelabelled, and the partition cells' codes misplaced."""
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    layout, matrices, slices, rng = _relabelled_layout()
+    width = layout.n_coefficients
+    weights = _set_weights(layout, rng)
+    reader = br.binned_rows(layout)
+    groups, _ = reader._cross_groups()
+    reads = [read for _lead, members in groups for _pair, read in members]
+    assert any(isinstance(read, np.ndarray) for read in reads)
+    assert any(isinstance(read, tuple) for read in reads)
+    tables, crosses = _shared_sums(reader, weights, slices, width)
+    np.testing.assert_array_equal(tables, _own_tables(reader, weights, slices, width))
+    bound = 2 * (weights.shape[1] + 16 * width) * U * _absolute_grams(matrices, slices, weights)
+    for j in range(weights.shape[2]):
+        assert np.all(np.abs(crosses[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
+
+    monkeypatch.setattr(br.BinnedRows, "_cell_map", lambda self, lead, member, sizes: None)
+    unrelabelled, _ = _shared_sums(br.binned_rows(layout), weights, slices, width)
+    assert not np.array_equal(unrelabelled, tables)
+    monkeypatch.undo()
+    cells = br.BinnedRows._partition_cells
+
+    def misplaced(self, classes):
+        cell_of_row, labels = cells(self, classes)
+        return cell_of_row, labels[::-1]
+
+    monkeypatch.setattr(br.BinnedRows, "_partition_cells", misplaced)
+    _, misread = _shared_sums(br.binned_rows(layout), weights, slices, width)
+    assert not all(
+        np.all(np.abs(misread[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
+        for j in range(weights.shape[2])
+    )
+
+
+def test_a_fit_session_keeps_one_reader_per_layout():
+    """Owner: the fit's session; one reader for a layout object, and another layout object,
+    even an equal one, its own. A layout that is not binned has none."""
+    from superglm.distributional.solver.solver import _DenseObservedReuseSession
+
+    session = _DenseObservedReuseSession()
+    layout, other = _layout(2, dense=False)[0], _layout(2, dense=False)[0]
+    reader = session.binned_reader(layout)
+    assert reader is not None and reader.layout is layout
+    assert session.binned_reader(layout) is reader
+    assert session.binned_reader(other) is not reader
+    assert session.binned_reader(other).layout is other
+    assert session.binned_reader(_layout(2, discrete=False)[0]) is None
 
 
 # Mutation checks: the comparison fails against a deliberately broken reader.

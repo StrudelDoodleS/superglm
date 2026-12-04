@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverResult
+from superglm.distributional.smoothing.derivatives import LamlPassInputs
 from superglm.distributional.smoothing.face_efs import projected_component_states
 from superglm.distributional.smoothing.objective import (
     _component_states,
@@ -45,6 +46,7 @@ def _fresh_raw_evidence(
     face: PenaltyFace | None = None,
     penalty_memo: _PenaltyEvaluationMemo | None = None,
     held: frozenset[str] = frozenset(),
+    inputs: LamlPassInputs | None = None,
 ) -> _FreshRawEvidence:
     """Rebuild the proposal and normalized stationarity residual at one fit.
 
@@ -54,10 +56,16 @@ def _fresh_raw_evidence(
     then no part of ``maximum``, ``working_infinity`` or
     ``unresolved_upper_bound``, and the caller answers for its cap before it
     returns. A held name whose raw step turns inward is ordinary evidence again.
+    ``inputs`` (:func:`laml_pass_inputs` at this fit) supplies the component
+    states and inverse it would form.
     """
 
+    if inputs is not None and (face is not None or not inputs.serves(layout, fit, lambdas)):
+        inputs = None
     components = (
-        _component_states(layout, lambdas)
+        inputs.components
+        if inputs is not None
+        else _component_states(layout, lambdas)
         if face is None
         else projected_component_states(
             layout=layout,
@@ -76,7 +84,7 @@ def _fresh_raw_evidence(
             working_infinity=(),
             unresolved_upper_bound=(),
         )
-    inverse = fit.terminal_pseudo_inverse()
+    inverse = fit.terminal_pseudo_inverse() if inputs is None else inputs.inverse
     update = wood_fasiolo_update(
         components,
         fit.coefficients,

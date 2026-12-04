@@ -61,6 +61,7 @@ from superglm.distributional.smoothing.endpoint_direction import (
     _unit_directions,
     analytic_curvature_direction,
     analytic_curvature_second_direction,
+    curvature_direction_state,
 )
 from superglm.distributional.smoothing.endpoint_laml import (
     EndpointLaplaceError,
@@ -547,10 +548,12 @@ class _AnalyticFirst:
     ``axes[q]`` is ``(values, certificate)`` along ``e_q``: the slice
     ``-l[:, :, q]`` of the row's third-derivative tensor in the predictors.
     All axes are evaluated first, so one refused axis sends the whole pass to
-    differences.
+    differences. ``state`` is the family's row state at the pass's ``eta``
+    (``curvature_direction_state``), which its second directions there read too.
     """
 
     axes: tuple[_CertifiedRows, ...]
+    state: object | None = None
 
 
 def _no_error(values: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -588,8 +591,11 @@ def _analytic_first_derivative(
         eta_rows: NDArray[np.float64],
         unit: NDArray[np.float64],
         plan_rows: FamilyLikelihoodPlan,
+        state: object | None = None,
     ) -> _CertifiedRows:
-        analytic = analytic_curvature_direction(family, y_rows, eta_rows, unit, links, plan_rows)
+        analytic = analytic_curvature_direction(
+            family, y_rows, eta_rows, unit, links, plan_rows, state=state
+        )
         if analytic is None:
             raise UnsupportedLikelihoodContractError("the family refused these links")
         expected = (*unit.shape[:-1], channels)
@@ -612,11 +618,14 @@ def _analytic_first_derivative(
             units[q, :, q] = 1.0
         return units
 
+    state = None
     try:
         if getattr(family, "stacked_curvature_directions", False) is True:
             chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations)
             if chunk == n_observations:
-                values, certificate = derivative(y, eta, axis_units(chunk), likelihood_plan)
+                # One block of rows: the family's state at eta serves both passes' directions.
+                state = curvature_direction_state(family, y, eta, links, likelihood_plan)
+                values, certificate = derivative(y, eta, axis_units(chunk), likelihood_plan, state)
             else:
                 values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
                 certificate = None
@@ -651,7 +660,7 @@ def _analytic_first_derivative(
         LamlDerivativeError,
     ):
         return None
-    return _AnalyticFirst(axes=tuple(axes))
+    return _AnalyticFirst(axes=tuple(axes), state=state)
 
 
 def _analytic_second_derivatives(
@@ -662,6 +671,7 @@ def _analytic_second_derivatives(
     likelihood_plan: FamilyLikelihoodPlan,
     *,
     step: float,
+    state: object | None = None,
 ) -> (
     tuple[
         dict[tuple[int, int], NDArray[np.float64]],
@@ -674,9 +684,10 @@ def _analytic_second_derivatives(
     Stacked over the ``K(K+1)/2`` pairs, a family with
     ``stacked_curvature_directions`` in blocks of ``STACKED_ROW_CHUNK`` rows so
     that its scratch is bounded by the block; ``step`` is the differenced pass's
-    step, used as a near-kink certificate's reach. Returns ``(D2, C2)`` like
-    :func:`_second_derivatives`, or ``None`` (the caller then differences) when
-    the family cannot supply them.
+    step, used as a near-kink certificate's reach. ``state`` is the family's row
+    state at ``eta`` from the gradient pass, read where one block holds every row.
+    Returns ``(D2, C2)`` like :func:`_second_derivatives`, or ``None`` (the caller
+    then differences) when the family cannot supply them.
     """
     if not isinstance(
         family,
@@ -703,9 +714,18 @@ def _analytic_second_derivatives(
             if chunk == n_observations
             else likelihood_plan.take(np.arange(start, stop, dtype=np.intp))
         )
+        whole = chunk == n_observations
         try:
             analytic = analytic_curvature_second_direction(
-                family, y[start:stop], eta[start:stop], first, second, links, plan_rows, step=step
+                family,
+                y if whole else y[start:stop],
+                eta if whole else eta[start:stop],
+                first,
+                second,
+                links,
+                plan_rows,
+                step=step,
+                state=state if whole else None,
             )
         except (TypeError, ValueError, FloatingPointError, OverflowError):
             return None
@@ -802,6 +822,10 @@ class _GradientPass:
     first: list[NDArray[np.float64]]
     first_certificate: list[NDArray[np.float64]]
     stencils: list[_Stencil | None]
+    # The family's row state at ``eta`` its first directions read (None without one).
+    family_state: object | None
+    # Whether any first-derivative certificate is nonzero on some row.
+    first_certified: bool
     lambda_values: NDArray[np.float64]
     penalty_beta: list[NDArray[np.float64]]
     quadratic: NDArray[np.float64]
@@ -839,6 +863,58 @@ class _GradientPass:
         )
 
 
+@dataclass(frozen=True, eq=False)
+class LamlPassInputs:
+    """A gradient pass's penalty geometry and covariance at one fit, formed once for its readers.
+
+    The penalty log-determinant evaluation, the component states read from it and the fit's
+    pseudo-inverse (read-only). Owner: the caller that formed it (:func:`laml_pass_inputs`),
+    for that fit's evidence and derivative passes; it serves only the same layout and fit
+    objects at equal lambdas without a coefficient face, and any other pass forms its own.
+    """
+
+    layout: StackedLayout
+    fit: DenseSolverResult
+    lambdas: dict[str, float]
+    evaluation: _PenaltyLogdetEvaluation
+    components: tuple[EFSComponentState, ...]
+    inverse: NDArray[np.float64]
+
+    def serves(
+        self, layout: StackedLayout, fit: DenseSolverResult, lambdas: Mapping[str, float]
+    ) -> bool:
+        return (
+            self.layout is layout
+            and self.fit is fit
+            and fit.coefficient_face is None
+            and self.lambdas == dict(lambdas)
+        )
+
+
+def laml_pass_inputs(
+    layout: StackedLayout, lambdas: Mapping[str, float], fit: DenseSolverResult
+) -> LamlPassInputs | None:
+    """:class:`LamlPassInputs` at ``fit``; None on a coefficient face or an uncertified penalty."""
+    from superglm.reml.penalty_support import PenaltyNumericalError
+
+    if fit.coefficient_face is not None:
+        return None
+    try:
+        evaluation = _compute_penalty_logdet_evaluation(dict(lambdas), list(layout.penalties))
+    except PenaltyNumericalError:
+        return None
+    inverse = np.array(fit.terminal_pseudo_inverse(), dtype=np.float64)
+    inverse.setflags(write=False)
+    return LamlPassInputs(
+        layout,
+        fit,
+        dict(lambdas),
+        evaluation,
+        _component_states(layout, lambdas, evaluation=evaluation),
+        inverse,
+    )
+
+
 class LamlDerivativeWorkspace:
     """Carries a gradient pass's stencils and leverage blocks to a Hessian pass at the same fit.
 
@@ -866,15 +942,21 @@ def _gradient_pass(
     fit: DenseSolverResult,
     dense_matrices: Sequence[PredictorMatrix],
     step: float,
+    tables: BinnedRows | None = None,
+    inputs: LamlPassInputs | None = None,
 ) -> _GradientPass:
     from superglm.reml.penalty_support import PenaltyNumericalError
 
     source = fit.terminal_curvature.actual_source
     substitute = source != "observed"
     face = fit.coefficient_face
+    if inputs is not None and not inputs.serves(layout, fit, lambdas):
+        inputs = None
     try:
         penalty_evaluation = (
-            _compute_penalty_logdet_evaluation(dict(lambdas), list(layout.penalties))
+            inputs.evaluation
+            if inputs is not None
+            else _compute_penalty_logdet_evaluation(dict(lambdas), list(layout.penalties))
             if face is None
             else _projected_finite_penalty_evaluation(layout=layout, lambdas=lambdas, face=face)
         )
@@ -887,7 +969,9 @@ def _gradient_pass(
             "finite penalty geometry could not be certified on the face"
         ) from exc
     components = (
-        _component_states(layout, lambdas, evaluation=penalty_evaluation)
+        inputs.components
+        if inputs is not None
+        else _component_states(layout, lambdas, evaluation=penalty_evaluation)
         if face is None
         else projected_component_states(
             layout=layout, lambdas=lambdas, face=face, evaluation=penalty_evaluation
@@ -907,7 +991,8 @@ def _gradient_pass(
 
     eta = np.asarray(fit.eta, dtype=np.float64)
     n_observations, k_parameters = eta.shape
-    tables = binned_rows(layout)
+    if tables is None or tables.layout is not layout:
+        tables = binned_rows(layout)
     matrices = _validated_matrices(layout, dense_matrices, n_observations, read=tables is None)
     if tables is not None:
         # Chunk by the fit's own row budget, as its bounded matrices and the
@@ -926,7 +1011,11 @@ def _gradient_pass(
     beta = np.asarray(fit.coefficients, dtype=np.float64)
     if beta.shape != (width,):
         raise ValueError("fit coefficients do not match the layout width")
-    inverse = np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64)
+    inverse = (
+        inputs.inverse
+        if inputs is not None
+        else np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64)
+    )
 
     def observed_rows(values: NDArray[np.float64]) -> NDArray[np.float64]:
         return _curvature_packed(family, y, values, links, likelihood_plan)
@@ -1002,11 +1091,18 @@ def _gradient_pass(
     first_leverage = np.column_stack(
         [np.sum(weighted_blocks * first[q], axis=1) for q in range(k_parameters)]
     )
-    certificate_leverage = np.column_stack(
-        [
-            np.sum(absolute_weighted_blocks * first_certificate[q], axis=1)
-            for q in range(k_parameters)
-        ]
+    # A certificate that is zero on every row (a closed form's) contracts to exact zeros
+    # wherever the leverages are finite, and non-finite leverages refuse the pass below.
+    first_certified = any(np.any(certificate) for certificate in first_certificate)
+    certificate_leverage = (
+        np.column_stack(
+            [
+                np.sum(absolute_weighted_blocks * first_certificate[q], axis=1)
+                for q in range(k_parameters)
+            ]
+        )
+        if first_certified
+        else np.zeros((n_observations, k_parameters), dtype=np.float64)
     )
     third_vector = np.zeros(width, dtype=np.float64)
     gradient_certificate = np.zeros(count, dtype=np.float64)
@@ -1037,13 +1133,15 @@ def _gradient_pass(
     #   1/2 delta_kl lambda_k (beta'S_k beta + tr(H^-1 S_k)) + lambda_k beta'S_k beta_l
     #   - 1/2 lambda_k lambda_l tr(H^-1 S_l H^-1 S_k) - 1/2 d^2 log|S|_+ / d rho_k d rho_l
     penalty_hessian = np.empty((count, count))
+    # (H^-1)_kl S_l for every ordered pair, once: h_kl reads it and (H^-1)_lk S_k.
+    blocks = [
+        [inverse[k.coefficient_slice, ell.coefficient_slice] @ ell.penalty for ell in estimated]
+        for k in estimated
+    ]
     for k, component_k in enumerate(estimated):
-        block_k = component_k.coefficient_slice
         for ell, component_l in enumerate(estimated):
-            block_l = component_l.coefficient_slice
             same = k == ell
-            left = inverse[block_k, block_l] @ component_l.penalty
-            right = inverse[block_l, block_k] @ component_k.penalty
+            left, right = blocks[k][ell], blocks[ell][k]
             product_trace = float(np.sum(left * right.T, dtype=np.float64))
             penalty_hessian[k, ell] = (
                 (0.5 * quadratic[k] if same else 0.0)
@@ -1097,6 +1195,8 @@ def _gradient_pass(
         first=first,
         first_certificate=first_certificate,
         stencils=stencils,
+        family_state=None if analytic_first is None else analytic_first.state,
+        first_certified=first_certified,
         lambda_values=lambda_values,
         penalty_beta=penalty_beta,
         quadratic=quadratic,
@@ -1127,7 +1227,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         if p.substitute:
             return None
         return _analytic_second_derivatives(
-            p.family, p.y, p.eta, p.links, p.likelihood_plan, step=p.step
+            p.family, p.y, p.eta, p.links, p.likelihood_plan, step=p.step, state=p.family_state
         )
 
     # The family's fourth derivatives and the binned cross-products read nothing of
@@ -1187,12 +1287,25 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     starts = list(range(0, n_observations, chunk))
     # A certificate that is zero on every row (a closed form's) adds exact zeros to its
     # sums, so its products are not formed and its sums stay at zero.
-    first_certified = any(np.any(certificate) for certificate in first_certificate)
+    first_certified = p.first_certified
     second_certified = any(np.any(certificate) for certificate in second_certificate.values())
 
     def chunk_terms(rows: slice, directions: list[NDArray[np.float64]]) -> list:
         """One row chunk's addends of the three sums below, in the order they are added."""
         absolute_directions = [np.abs(direction) for direction in directions]
+        # Q_qr = <D2_qr, G>_w (and its certificate's) once per unordered pair.
+        second_leverage = {
+            pair: np.sum(weighted_blocks[rows] * values[rows], axis=1)
+            for pair, values in second.items()
+        }
+        second_certificate_leverage = (
+            {
+                pair: np.sum(absolute_weighted_blocks[rows] * values[rows], axis=1)
+                for pair, values in second_certificate.items()
+            }
+            if second_certified
+            else {}
+        )
         terms: list = []
         for q in range(k_parameters):
             if first_certified:
@@ -1202,16 +1315,12 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
                 terms.append(None)
             for r in range(k_parameters):
                 pair = (q, r) if q <= r else (r, q)
-                second_leverage = np.sum(weighted_blocks[rows] * second[pair][rows], axis=1)
-                terms.append((directions[q] * second_leverage[:, None]).T @ directions[r])
+                terms.append((directions[q] * second_leverage[pair][:, None]).T @ directions[r])
                 if not second_certified:
                     terms.append(None)
                     continue
-                second_certificate_leverage = np.sum(
-                    absolute_weighted_blocks[rows] * second_certificate[pair][rows], axis=1
-                )
                 terms.append(
-                    (absolute_directions[q] * second_certificate_leverage[:, None]).T
+                    (absolute_directions[q] * second_certificate_leverage[pair][:, None]).T
                     @ absolute_directions[r]
                 )
         return terms
@@ -1395,6 +1504,8 @@ def laml_derivatives(
     want_hessian: bool = True,
     reuse: LamlDerivativeWorkspace | None = None,
     curvature: LamlCurvature = "observed",
+    tables: BinnedRows | None = None,
+    inputs: LamlPassInputs | None = None,
 ) -> LamlDerivatives:
     """Exact gradient (and Hessian) of the negative LAML in log lambda at ``fit``.
 
@@ -1407,7 +1518,9 @@ def laml_derivatives(
 
     ``curvature="observed"`` refuses a fit whose terminal curvature fell back;
     ``curvature="terminal"`` differentiates the accepted substitute (see the
-    module docstring).
+    module docstring). ``tables`` is a reader of ``layout``'s bins the caller keeps
+    across passes (``binned_rows``); without one the pass builds its own. ``inputs``
+    (:func:`laml_pass_inputs`) is this fit's penalty geometry and inverse, already formed.
     """
     if not isinstance(fit, DenseSolverResult):
         raise TypeError("fit must be a DenseSolverResult")
@@ -1445,6 +1558,8 @@ def laml_derivatives(
             fit=fit,
             dense_matrices=dense_matrices,
             step=float(step),
+            tables=tables,
+            inputs=inputs,
         )
         if reuse is not None and not want_hessian:
             reuse._pass = gradient_pass
@@ -1457,5 +1572,7 @@ __all__ = [
     "LamlDerivativeError",
     "LamlDerivativeWorkspace",
     "LamlDerivatives",
+    "LamlPassInputs",
     "laml_derivatives",
+    "laml_pass_inputs",
 ]

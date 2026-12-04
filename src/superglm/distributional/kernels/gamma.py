@@ -222,9 +222,9 @@ def _scaled_digamma_residual(shape: NDArray) -> NDArray[np.float64]:
     if np.any(small):
         result[small] = _small_shape_series(values[small], 0)
     large = values >= 16.0
-    inverse = np.zeros_like(values)
-    inverse[large] = 1.0 / values[large]
-    asymptotic = large & ((691.0 / 32760.0) * inverse**11 <= _EPS / 8.0)
+    # The series' next term, read on the large rows alone.
+    asymptotic = large.copy()
+    asymptotic[large] = (691.0 / 32760.0) * (1.0 / values[large]) ** 11 <= _EPS / 8.0
     result[asymptotic] = _large_a_residual(values[asymptotic])
     direct = ~(small | asymptotic)
     direct_values = values[direct]
@@ -275,8 +275,12 @@ def _direct_polygammas(
 ) -> NDArray[np.float64]:
     if polygammas is None:
         return _polygamma_123(values[rows])
-    # Every channel's direct rows lie inside the stored rows.
-    return polygammas.values[rows[polygammas.rows]]
+    # Every channel's direct rows lie inside the stored rows; where they are all of them,
+    # the stored values are the rows' as they stand.
+    stored = rows[polygammas.rows]
+    if len(polygammas.rows) == np.count_nonzero(rows) and stored.all():
+        return polygammas.values
+    return polygammas.values[stored]
 
 
 def _scaled_trigamma_residual(
@@ -293,9 +297,9 @@ def _scaled_trigamma_residual(
     if np.any(small):
         result[small] = _small_shape_series(values[small], 1)
     large = values >= 16.0
-    inverse = np.zeros_like(values)
-    inverse[large] = 1.0 / values[large]
-    asymptotic = large & ((7.0 / 6.0) * inverse**13 <= _EPS / 8.0)
+    # The series' next term, read on the large rows alone.
+    asymptotic = large.copy()
+    asymptotic[large] = (7.0 / 6.0) * (1.0 / values[large]) ** 13 <= _EPS / 8.0
     result[asymptotic] = _large_j_residual(values[asymptotic])
     direct = ~(small | asymptotic)
     direct_values = values[direct]
@@ -604,21 +608,22 @@ def _vector_scaled_ratio_candidates(
     _, response_exponent = np.frexp(response)
     _, location_exponent = np.frexp(location)
     close = np.abs(response_exponent - location_exponent) <= 1
-    t = np.full_like(response, np.inf)
-    t[close] = (response[close] - location[close]) / location[close]
+    # Each row's t is the same quotient whichever rows are formed beside it.
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        t = np.where(close, (response - location) / location, np.inf)
     near = close & (np.abs(t) <= 0.125)
     candidate_ad[near] = a_values[near] * _vector_deviance_from_t(t[near])
     safe = np.isfinite(ratio) & (ratio > 0.0) & np.isfinite(candidate_ad)
     if az is not None:
         assert candidate_az is not None
         safe &= np.isfinite(candidate_az)
-        az[safe] = candidate_az[safe]
+        np.copyto(az, candidate_az, where=safe)
     if at is not None:
         assert candidate_at is not None
         candidate_at[near] = a_values[near] * t[near]
         safe &= np.isfinite(candidate_at)
-        at[safe] = candidate_at[safe]
-    ad[safe] = candidate_ad[safe]
+        np.copyto(at, candidate_at, where=safe)
+    np.copyto(ad, candidate_ad, where=safe)
     return az, at, ad, safe
 
 
@@ -1173,14 +1178,32 @@ def initialize_gamma(
     ) from last_error
 
 
-def _gamma_predictor_curvature_channels(
+class GammaCurvatureState(NamedTuple):
+    """A Gamma row's shape terms at one ``eta``, which its third and fourth derivatives share.
+
+    Owner: the caller that formed it with :func:`gamma_curvature_state`, for derivatives at
+    that same ``eta`` (held here; a different array is no match), response and weights.
+    """
+
+    eta: NDArray[np.float64]
+    shape: NDArray[np.float64]
+    multiplier: NDArray[np.float64]
+    az: NDArray[np.float64]
+    at: NDArray[np.float64]
+    b: NDArray[np.float64]
+    polygammas: _ShapePolygammas
+    j_residual: NDArray[np.float64]
+    j_log_derivative: NDArray[np.float64]
+
+
+def _gamma_curvature_terms(
     response: NDArray[np.float64],
     mean: NDArray[np.float64],
     scale: NDArray[np.float64],
-    direction: NDArray[np.float64],
     weights: NDArray[np.float64],
     semantics: WeightSemantics,
-) -> NDArray[np.float64]:
+) -> tuple:
+    """``shape, multiplier, az, at, b, polygammas, J, Jd`` of every row."""
     shape, multiplier = _shape_from_scale(scale, weights, semantics)
     az, at, ad = _scaled_ratio_terms(response, mean, shape, derivative_order=2)
     assert az is not None and at is not None
@@ -1189,6 +1212,17 @@ def _gamma_predictor_curvature_channels(
     j_residual = _scaled_trigamma_residual(shape, polygammas)
     j_log_derivative = _scaled_trigamma_log_derivative(shape, polygammas)
     b = _stable_row_sum(a_residual, ad)
+    return shape, multiplier, az, at, b, polygammas, j_residual, j_log_derivative
+
+
+def _gamma_third_contraction(
+    multiplier: NDArray[np.float64],
+    az: NDArray[np.float64],
+    at: NDArray[np.float64],
+    shape_terms: NDArray[np.float64],
+    direction: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """The packed third-derivative contraction along ``direction``; ``shape_terms = b + J + Jd``."""
     mean_direction = direction[..., 0]
     scale_direction = direction[..., 1]
     result = np.empty((*direction.shape[:-1], 3), dtype=_FLOAT)
@@ -1196,13 +1230,106 @@ def _gamma_predictor_curvature_channels(
         result[..., 0] = -multiplier * az * (mean_direction + 2.0 * scale_direction)
         result[..., 1] = 2.0 * multiplier * (-az * mean_direction - 2.0 * at * scale_direction)
         result[..., 2] = (
-            4.0
-            * multiplier
-            * (-at * mean_direction - 2.0 * (b + j_residual + j_log_derivative) * scale_direction)
+            4.0 * multiplier * (-at * mean_direction - 2.0 * shape_terms * scale_direction)
         )
     if not np.all(np.isfinite(result)):
         raise ValueError("Gamma predictor-curvature derivative is not representable")
     return result
+
+
+def _gamma_predictor_curvature_channels(
+    response: NDArray[np.float64],
+    mean: NDArray[np.float64],
+    scale: NDArray[np.float64],
+    direction: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    semantics: WeightSemantics,
+) -> NDArray[np.float64]:
+    _shape, multiplier, az, at, b, _polygammas, j_residual, j_log_derivative = (
+        _gamma_curvature_terms(response, mean, scale, weights, semantics)
+    )
+    return _gamma_third_contraction(
+        multiplier, az, at, b + j_residual + j_log_derivative, direction
+    )
+
+
+def _gamma_rows(
+    response: NDArray, eta: NDArray, weights: NDArray, semantics: WeightSemantics
+) -> tuple[NDArray[np.float64], NDArray[np.float64], WeightSemantics, NDArray[np.float64]]:
+    """Validated response, predictors, semantics and weights of a Gamma derivative call."""
+    response_values = _as_positive_vector(response, name="response")
+    weight_semantics = validated_semantics(semantics)
+    weight_values = positive_weights(_as_positive_vector(weights, name="weights"), weight_semantics)
+    if response_values.shape != weight_values.shape:
+        raise ValueError("Gamma row arrays must have the same shape")
+    try:
+        predictors = np.asarray(eta, dtype=_FLOAT)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            "Gamma predictor state and direction must be finite n-by-2 arrays"
+        ) from exc
+    if predictors.shape != (len(response_values), 2) or not np.all(np.isfinite(predictors)):
+        raise ValueError("Gamma predictor state and direction must be finite n-by-2 arrays")
+    return response_values, predictors, weight_semantics, weight_values
+
+
+def _gamma_parameters(predictors: NDArray[np.float64]) -> tuple[NDArray, NDArray]:
+    """``exp`` of the two predictors, refused where not finite and strictly positive."""
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        mean = np.exp(predictors[:, 0])
+        scale = np.exp(predictors[:, 1])
+    if not np.all(np.isfinite(mean)) or not np.all(np.isfinite(scale)):
+        raise ValueError("mean and scale parameters must be finite and strictly positive")
+    if np.any(mean <= 0.0) or np.any(scale <= 0.0):
+        raise ValueError("mean and scale parameters must be finite and strictly positive")
+    return mean, scale
+
+
+def _gamma_direction(direction: NDArray, rows: int) -> NDArray[np.float64]:
+    try:
+        values = np.asarray(direction, dtype=_FLOAT)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            "Gamma predictor state and direction must be finite n-by-2 arrays"
+        ) from exc
+    if (
+        values.ndim not in (2, 3)
+        or values.shape[-2:] != (rows, 2)
+        or not np.all(np.isfinite(values))
+    ):
+        raise ValueError("Gamma predictor state and direction must be finite n-by-2 arrays")
+    return values
+
+
+def gamma_curvature_state(
+    response: NDArray, eta: NDArray, weights: NDArray, semantics: WeightSemantics
+) -> GammaCurvatureState:
+    """The shape terms :func:`gamma_predictor_curvature_directional` and
+    :func:`gamma_predictor_fourth_derivatives` read at ``eta``, formed once for both."""
+    response_values, predictors, weight_semantics, weight_values = _gamma_rows(
+        response, eta, weights, semantics
+    )
+    mean, scale = _gamma_parameters(predictors)
+    return GammaCurvatureState(
+        eta,
+        *_gamma_curvature_terms(response_values, mean, scale, weight_values, weight_semantics),
+    )
+
+
+def gamma_state_curvature_directional(
+    state: GammaCurvatureState, eta_direction: NDArray
+) -> NDArray[np.float64]:
+    """:func:`gamma_predictor_curvature_directional` at ``state.eta``, read from ``state``."""
+    direction = _gamma_direction(eta_direction, len(state.shape))
+    return readonly(
+        _gamma_third_contraction(
+            state.multiplier,
+            state.az,
+            state.at,
+            state.b + state.j_residual + state.j_log_derivative,
+            direction,
+        )
+    )
 
 
 def gamma_predictor_curvature_directional(
@@ -1217,34 +1344,11 @@ def gamma_predictor_curvature_directional(
     A stacked direction ``(m, n, 2)`` gives ``(m, n, 3)`` on one evaluation of the state.
     """
 
-    response_values = _as_positive_vector(response, name="response")
-    weight_semantics = validated_semantics(semantics)
-    weight_values = positive_weights(_as_positive_vector(weights, name="weights"), weight_semantics)
-    if response_values.shape != weight_values.shape:
-        raise ValueError("Gamma row arrays must have the same shape")
-    try:
-        predictors = np.asarray(eta, dtype=_FLOAT)
-        direction = np.asarray(eta_direction, dtype=_FLOAT)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(
-            "Gamma predictor state and direction must be finite n-by-2 arrays"
-        ) from exc
-    expected = (len(response_values), 2)
-    if (
-        predictors.shape != expected
-        or direction.ndim not in (2, 3)
-        or direction.shape[-2:] != expected
-        or not np.all(np.isfinite(predictors))
-        or not np.all(np.isfinite(direction))
-    ):
-        raise ValueError("Gamma predictor state and direction must be finite n-by-2 arrays")
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        mean = np.exp(predictors[:, 0])
-        scale = np.exp(predictors[:, 1])
-    if not np.all(np.isfinite(mean)) or not np.all(np.isfinite(scale)):
-        raise ValueError("mean and scale parameters must be finite and strictly positive")
-    if np.any(mean <= 0.0) or np.any(scale <= 0.0):
-        raise ValueError("mean and scale parameters must be finite and strictly positive")
+    response_values, predictors, weight_semantics, weight_values = _gamma_rows(
+        response, eta, weights, semantics
+    )
+    direction = _gamma_direction(eta_direction, len(response_values))
+    mean, scale = _gamma_parameters(predictors)
     result = _gamma_predictor_curvature_channels(
         response_values,
         mean,
@@ -1353,50 +1457,44 @@ def gamma_predictor_fourth_derivatives(
     eta: NDArray,
     weights: NDArray,
     semantics: WeightSemantics,
+    *,
+    state: GammaCurvatureState | None = None,
 ) -> NDArray[np.float64]:
     """Packed fourth derivatives ``(aaaa, ..., bbbb)`` of the Gamma row in ``(log mean, log scale)``.
 
     ``-az, -2 az, -4 az, -8 at, -16 (b + J + Jd + Jdd)`` times the multiplier
     (generated, ``gamma_log_fourth``): each ``log scale`` derivative of a term
     linear in the shape doubles it with a sign, and the shape residuals take
-    one more log-shape derivative each.
+    one more log-shape derivative each. ``state``, formed at this ``eta`` by
+    :func:`gamma_curvature_state`, supplies every term but ``Jdd``.
     """
     from superglm.distributional.kernels._curvature_direction import stack_columns
     from superglm.distributional.kernels._fourth_generated import gamma_log_fourth
 
-    response_values = _as_positive_vector(response, name="response")
-    weight_semantics = validated_semantics(semantics)
-    weight_values = positive_weights(_as_positive_vector(weights, name="weights"), weight_semantics)
-    predictors = np.asarray(eta, dtype=_FLOAT)
-    if predictors.shape != (len(response_values), 2) or not np.all(np.isfinite(predictors)):
-        raise ValueError("Gamma predictor state must be a finite n-by-2 array")
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        mean = np.exp(predictors[:, 0])
-        scale = np.exp(predictors[:, 1])
-    if not np.all(np.isfinite(mean)) or not np.all(np.isfinite(scale)):
-        raise ValueError("mean and scale parameters must be finite and strictly positive")
-    if np.any(mean <= 0.0) or np.any(scale <= 0.0):
-        raise ValueError("mean and scale parameters must be finite and strictly positive")
-    shape, multiplier = _shape_from_scale(scale, weight_values, weight_semantics)
-    az, at, ad = _scaled_ratio_terms(response_values, mean, shape, derivative_order=2)
-    assert az is not None and at is not None
-    b = _stable_row_sum(_scaled_digamma_residual(shape), ad)
-    polygammas = _shape_polygammas(shape)
-    j_log_derivative = _scaled_trigamma_log_derivative(shape, polygammas)
+    if state is None or state.eta is not eta:
+        response_values, predictors, weight_semantics, weight_values = _gamma_rows(
+            response, eta, weights, semantics
+        )
+        mean, scale = _gamma_parameters(predictors)
+        state = GammaCurvatureState(
+            eta,
+            *_gamma_curvature_terms(response_values, mean, scale, weight_values, weight_semantics),
+        )
+    shape, polygammas, j_log_derivative = state.shape, state.polygammas, state.j_log_derivative
     with np.errstate(over="ignore", invalid="ignore"):
         fourth = stack_columns(
             gamma_log_fourth(
-                az,
-                at,
+                state.az,
+                state.at,
                 0.0,
-                b,
-                _scaled_trigamma_residual(shape, polygammas),
+                state.b,
+                state.j_residual,
                 j_log_derivative,
                 _scaled_trigamma_log_second_derivative(shape, polygammas, j_log_derivative),
             ),
-            len(response_values),
+            len(shape),
         )
-        fourth *= multiplier[:, None]
+        fourth *= state.multiplier[:, None]
     if not np.all(np.isfinite(fourth)):
         raise ValueError("Gamma fourth derivatives are not representable")
     return fourth

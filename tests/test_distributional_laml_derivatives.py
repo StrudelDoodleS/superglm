@@ -49,6 +49,7 @@ from superglm.distributional.smoothing.derivatives import (
     _first_derivatives,
     _second_derivatives,
     laml_derivatives,
+    laml_pass_inputs,
 )
 from superglm.distributional.smoothing.endpoint_direction import (
     DEFAULT_STEP,
@@ -607,6 +608,84 @@ def test_hessian_certificate_costs_no_absolute_assembly(monkeypatch) -> None:
     assert calls == [False]
 
 
+# --- Shared state across one fit's passes -------------------------------------
+
+
+def _same_derivatives(left, right) -> bool:
+    return all(
+        (a is None and b is None) or np.array_equal(a, b)
+        for a, b in (
+            (getattr(left, name), getattr(right, name))
+            for name in (
+                "gradient",
+                "gradient_certificate",
+                "hessian",
+                "hessian_certificate",
+                "penalty_hessian",
+            )
+        )
+    )
+
+
+def test_pass_inputs_serve_their_own_fit_and_lambdas_alone(monkeypatch) -> None:
+    """Owner: the endgame that formed them at an accepted fit. A pass at that fit and those
+    lambdas reads them and its evidence too, with the bits each gives without them; at other
+    lambdas the pass forms its own. Mutation: inputs read at other lambdas change the pass."""
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.distributional.smoothing.evidence import _fresh_raw_evidence
+
+    family, layout, y, plan, lambdas, fit, _config, session = _interior_case("gamma", "observed")
+    common = dict(fit=fit, dense_matrices=session.dense_matrices(layout))
+    inputs = laml_pass_inputs(layout, lambdas, fit)
+    assert inputs is not None and not inputs.inverse.flags.writeable
+    alone = laml_derivatives(family, layout, y, plan, lambdas=lambdas, **common)
+    shared = laml_derivatives(family, layout, y, plan, lambdas=lambdas, inputs=inputs, **common)
+    assert _same_derivatives(shared, alone)
+    efs = DistributionalEFSConfig()
+    with_inputs = _fresh_raw_evidence(layout, lambdas, fit, efs, inputs=inputs)
+    without = _fresh_raw_evidence(layout, lambdas, fit, efs)
+    assert with_inputs.maximum == without.maximum
+    assert dict(with_inputs.update.raw_log_steps) == dict(without.update.raw_log_steps)
+    other = {name: 4.0 * value for name, value in lambdas.items()}
+    fresh = laml_derivatives(family, layout, y, plan, lambdas=other, **common)
+    ignored = laml_derivatives(family, layout, y, plan, lambdas=other, inputs=inputs, **common)
+    assert _same_derivatives(ignored, fresh)
+    monkeypatch.setattr(derivatives_module.LamlPassInputs, "serves", lambda *args: True)
+    misread = laml_derivatives(family, layout, y, plan, lambdas=other, inputs=inputs, **common)
+    assert not _same_derivatives(misread, fresh)
+
+
+def test_a_hessian_pass_reads_the_shape_terms_its_gradient_pass_formed(monkeypatch) -> None:
+    """Work count: a Gamma fit's gradient and Hessian passes evaluate the rows' shape terms
+    once between them, the Hessian pass reading the gradient pass's state; a Hessian pass
+    without it (the mutation) evaluates them again, to the same bits."""
+    from superglm.distributional.kernels import gamma as gamma_kernels
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    family, layout, y, plan, lambdas, fit, _config, session = _interior_case("gamma", "observed")
+    terms = gamma_kernels._gamma_curvature_terms
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return terms(*args, **kwargs)
+
+    monkeypatch.setattr(gamma_kernels, "_gamma_curvature_terms", counted)
+    common = dict(lambdas=lambdas, fit=fit, dense_matrices=session.dense_matrices(layout))
+    shared = laml_derivatives(family, layout, y, plan, **common)
+    assert len(calls) == 1
+    second = derivatives_module._analytic_second_derivatives
+    monkeypatch.setattr(
+        derivatives_module,
+        "_analytic_second_derivatives",
+        lambda *args, state=None, **kwargs: second(*args, **kwargs),
+    )
+    calls.clear()
+    alone = laml_derivatives(family, layout, y, plan, **common)
+    assert len(calls) == 2
+    assert _same_derivatives(shared, alone)
+
+
 # --- Derivative-pass cost: the family's state once per pass, not once per axis --
 
 _U = 2.0**-53
@@ -1062,17 +1141,18 @@ def test_a_hessian_pass_sweeps_each_term_pair_once_for_every_direction(case, mon
 
     family, layout, y, plan, options = _binned_case(case)
     sweeps, grams = [], []
-    pair_sweep, curvature = rows_module._pair_cross, derivatives_module.grouped_curvature
+    group_sweep, curvature = rows_module._cross_group, derivatives_module.grouped_curvature
 
-    def sweep(*args):
-        sweeps.append(args[0])
-        return pair_sweep(*args)
+    def sweep(head, members, *args):
+        # Each member row is one term pair's sweep, on its group's one table of row sums.
+        sweeps.extend(members[:, 0])
+        return group_sweep(head, members, *args)
 
     def gram(*args, **kwargs):
         grams.append(args)
         return curvature(*args, **kwargs)
 
-    monkeypatch.setattr(rows_module, "_pair_cross", sweep)
+    monkeypatch.setattr(rows_module, "_cross_group", sweep)
     monkeypatch.setattr(derivatives_module, "grouped_curvature", gram)
     matrices = bounded_predictor_matrices(layout)
     result = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
