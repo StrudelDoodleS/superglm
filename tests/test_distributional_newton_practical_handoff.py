@@ -106,6 +106,7 @@ def _spy_on_the_endgame(monkeypatch, outcome=lambda outcome: outcome):
     return calls
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_a_default_plateau_finishes_tighter_than_its_own_bar_within_the_budget(monkeypatch):
     calls = _spy_on_the_endgame(monkeypatch)
     model, frame, response = _two_smooth_gaussian()
@@ -192,6 +193,7 @@ def test_the_outward_stop_and_the_interior_stop_reach_one_stationary_point(monke
     assert smoothing.objective == pytest.approx(reference.objective, abs=1e-6)
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_an_outward_stop_keeps_its_plateau_when_the_finish_stalls(monkeypatch):
     calls = _spy_on_the_endgame(
         monkeypatch, lambda outcome: dataclasses.replace(outcome, kind="gradient_unresolved")
@@ -206,6 +208,7 @@ def test_an_outward_stop_keeps_its_plateau_when_the_finish_stalls(monkeypatch):
     assert not smoothing.matched_certified
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 @pytest.mark.parametrize(
     "kind",
     ["gradient_unresolved", "max_iterations", "objective_rejected", "derivative_unavailable"],
@@ -255,35 +258,177 @@ def _refuse_fellner_schall_steps_after(monkeypatch, rounds):
     monkeypatch.setattr(loop, "_within_ceiling", refuse_later_steps)
 
 
-@pytest.mark.pins_behaviour
-def test_a_step_rejected_at_every_length_beside_no_trial_s_cap_stops_the_default_search(
-    monkeypatch,
-):
-    """Pins the default search's stop at a rejected Fellner-Schall round with no trial's cap beside it.
+def test_a_step_rejected_at_every_length_hands_the_default_search_to_its_finish(monkeypatch):
+    """A round rejected at every length, beside no trial's cap, goes to the early finish (#758).
 
     Neither smooth of this fit is flat, so no endpoint trial puts a penalty on its
-    bound. The objective is made to refuse every step after the second round, so
-    the third is rejected at all nine lengths, and the fit stops there, not
-    converged, without running the finish. Only a round rejected beside a cap a
-    trial holds goes to the finish, which the endpoint-trial tests cover.
+    bound. The objective is made to refuse every Fellner-Schall step after the second
+    round, so the third is rejected at all nine lengths; the finish takes the search
+    from there at the plateau finish's bar and ends stationary. Mutation checks: with
+    the round's ``reject`` hand-off removed, the fit stops ``objective_rejected`` at the
+    third round and runs no finish, as master does; with that finish held at the
+    objective's resolution instead, its tolerance is 1e-9, not the bar's 1e-7.
     """
     calls = _spy_on_the_endgame(monkeypatch)
     _refuse_fellner_schall_steps_after(monkeypatch, 2)
     model, frame, response = _two_smooth_gaussian()
-    with pytest.warns(ConvergenceWarning, match="objective_rejected"):
-        model.fit_reml(frame, response)
+    model.fit_reml(frame, response)
 
     smoothing = model._require_fitted().smoothing
-    assert calls == []
-    assert (smoothing.converged, smoothing.convergence_reason) == (False, "objective_rejected")
-    assert [(row.stage, row.accepted) for row in smoothing.history] == [
+    (call,) = calls
+    assert call["efs_config"].tolerance == loop._FINISH_TOLERANCE * smoothing.config.tolerance
+    assert [(row.stage, row.accepted) for row in smoothing.history[:3]] == [
         ("efs", True),
         ("efs", True),
         ("efs", False),
     ]
-    assert smoothing.history[-1].backtracks == smoothing.config.max_backtracks
-    assert all(value < smoothing.config.upper(name) for name, value in smoothing.lambdas.items())
-    assert smoothing.lambdas == smoothing.history[-1].lambdas_before
+    assert smoothing.history[2].backtracks == smoothing.config.max_backtracks
+    assert {row.stage for row in smoothing.history[3:]} == {"newton"}
+    assert (smoothing.converged, smoothing.convergence_reason) == (True, "stationary")
+
+
+def _reverse_the_third_round(monkeypatch):
+    """Reverse the third round's Fellner-Schall step, so its slope is certified uphill."""
+    real_backtrack, real_scaled = loop._SmoothingSearch._backtrack, loop._scaled_proposal
+    third = []
+
+    def note_the_round(search, round_):
+        third.append(len(search.history) == 2)
+        return real_backtrack(search, round_)
+
+    def reverse_the_third(lambdas, log_steps, *args):
+        if third[-1]:
+            log_steps = {name: -value for name, value in log_steps.items()}
+        return real_scaled(lambdas, log_steps, *args)
+
+    monkeypatch.setattr(loop._SmoothingSearch, "_backtrack", note_the_round)
+    monkeypatch.setattr(loop, "_scaled_proposal", reverse_the_third)
+
+
+def test_an_uphill_step_goes_to_the_finish_without_shorter_trials(monkeypatch):
+    """A rejected step the exact gradient certifies uphill is not tried shorter (#758).
+
+    Backtracking makes progress only along a descent direction. The third round's
+    Fellner-Schall step is reversed, so its slope is positive beyond its certificate:
+    the round makes its one trial and hands off, and the finish starts from the
+    gradient pass that test took. Mutation check: with no step judged uphill, the
+    round tries all nine lengths before it hands off.
+    """
+    real_derivatives, gradient_fits = newton_module.laml_derivatives, []
+
+    def note_gradients(*args, **kwargs):
+        if not kwargs["want_hessian"]:
+            gradient_fits.append(kwargs["fit"])
+        return real_derivatives(*args, **kwargs)
+
+    _reverse_the_third_round(monkeypatch)
+    monkeypatch.setattr(newton_module, "laml_derivatives", note_gradients)
+    calls = _spy_on_the_endgame(monkeypatch)
+    model, frame, response = _two_smooth_gaussian()
+    model.fit_reml(frame, response)
+
+    smoothing = model._require_fitted().smoothing
+    rejected = smoothing.history[2]
+    assert (rejected.stage, rejected.accepted, rejected.backtracks) == ("efs", False, 0)
+    (call,) = calls
+    entry = call["entry"]
+    assert entry is not None and entry.fit is call["state"].fit
+    assert sum(fit is entry.fit for fit in gradient_fits) == 1
+    assert (smoothing.converged, smoothing.convergence_reason) == (True, "stationary")
+
+
+def test_an_uphill_step_in_the_budget_s_last_round_is_tried_shorter(monkeypatch):
+    """The uphill test cuts a round short only when the endgame keeps an iteration after it.
+
+    With ``max_reml_iter=3`` the reversed third round is the budget's last: recorded, it
+    leaves the endgame none, so no gradient pass is taken and the round backtracks exactly
+    as it does with the uphill test switched off. Mutation check: with the round left out
+    of the test's budget, the round stops at its first trial and the fit ends
+    ``objective_rejected`` where the plain search goes on to shorter steps.
+    """
+    real_entry, entries, fits = loop.entry_gradient, [], []
+    for uphill_test in (True, False):
+        with monkeypatch.context() as patch:
+            _reverse_the_third_round(patch)
+            patch.setattr(
+                loop, "entry_gradient", lambda *a, **kw: entries.append(1) or real_entry(*a, **kw)
+            )
+            if not uphill_test:
+                patch.setattr(loop._SmoothingSearch, "_uphill", lambda self, log_steps: False)
+            model, frame, response = _two_smooth_gaussian()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ConvergenceWarning)
+                model.fit_reml(frame, response, max_reml_iter=3)
+            fits.append(model._require_fitted().smoothing)
+
+    tested, plain = fits
+    assert entries == []
+    assert tested.history[2].backtracks > 0
+    assert [(row.stage, row.accepted, row.backtracks) for row in tested.history] == [
+        (row.stage, row.accepted, row.backtracks) for row in plain.history
+    ]
+    assert tested.convergence_reason == plain.convergence_reason
+    assert tested.lambdas == plain.lambdas
+
+
+@pytest.mark.parametrize(
+    ("distance", "slope_y", "taken"),
+    [(0.125, 1.0, ((0.125, 0.0625), 4, [])), (1.5, 3.0, (None, 1, [(1.0, 0.5)]))],
+    ids=["clipped-then-accepted", "tested-once-unclipped"],
+)
+def test_a_proposal_a_bound_cut_short_is_not_tested_uphill(distance, slope_y, taken):
+    """Each coordinate is clipped on its own, so a clipped proposal's slope does not settle
+    the shorter ones'. A controlled round: raw log steps ``(2, 1)``, the first coordinate's
+    upper bound ``distance`` away, objective change ``-x + slope_y y + x^2 + y^2`` and its
+    exact gradient ``(-1, slope_y)``. With the bound 0.125 away, the clipped trials up to
+    scale 1/8 are rejected (the full one's slope is +0.875) and scale 1/16 is accepted,
+    lowering the objective by 0.04296875. With it 1.5 away, the half step ``(1, 0.5)`` is the
+    first no bound clipped: its slope +0.5 is tested there and hands off. Mutation check: the
+    unfixed search tests the clipped full trial and hands off at once in both rounds."""
+    upper = math.exp(distance)
+    config = SimpleNamespace(
+        max_backtracks=8,
+        backtrack_factor=0.5,
+        lower=lambda name: 1e-8,
+        upper=lambda name: upper if name == "a" else 1e8,
+    )
+    tested = []
+
+    def change(steps):
+        x, y = steps["a"], steps["b"]
+        return -x + slope_y * y + x * x + y * y
+
+    def uphill(steps):
+        tested.append((steps["a"], steps["b"]))
+        return -steps["a"] + slope_y * steps["b"] >= 0.0
+
+    search = SimpleNamespace(
+        outer_config=config,
+        state=SimpleNamespace(lambdas={"a": 1.0, "b": 1.0}),
+        estimated_names=("a", "b"),
+        phase_recorder=None,
+        _trial=lambda round_, lambdas, log_steps: log_steps,
+        _no_worse=lambda steps: change(steps) <= 0.0,
+        _uphill=uphill,
+    )
+    search._clipped = lambda lambdas: loop._SmoothingSearch._clipped(search, lambdas)
+    round_ = SimpleNamespace(
+        update=SimpleNamespace(log_steps={"a": 2.0, "b": 1.0}),
+        raw_backtracks=0,
+        accepted=None,
+        plateau_eligible=True,
+    )
+    loop._SmoothingSearch._backtrack(search, round_)
+
+    accepted, backtracks, uphill_tests = taken
+    assert round_.raw_backtracks == backtracks
+    assert tested == pytest.approx(uphill_tests, rel=4 * 2.0**-53)
+    if accepted is None:
+        assert round_.accepted is None
+    else:
+        steps = (round_.accepted["a"], round_.accepted["b"])
+        assert steps == pytest.approx(accepted, rel=4 * 2.0**-53)
+        assert change(round_.accepted) == pytest.approx(-0.04296875, rel=16 * 2.0**-53)
 
 
 @pytest.mark.pins_behaviour
@@ -514,6 +659,7 @@ def test_aitken_s_estimate_of_the_fall_left_hands_a_linear_tail_to_the_finish(mo
     assert started == ["running"]
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkeypatch):
     """The early finish runs at the objective's resolution; stalled, the rounds go on and the
     plateau's finish runs at its own bar."""
@@ -563,10 +709,12 @@ def test_an_early_finish_stops_at_the_finer_of_its_positive_tolerances(resolutio
 
 def test_the_early_finish_walks_its_table():
     """Every move the table lists is made and every other is refused. Only ``available`` hands
-    off and no move returns to it, so the finish runs once; a stall rewinds to ``spent``."""
+    off and no move returns to it, so the finish runs once; a stall rewinds to ``spent``. A
+    rejected round spends the hand-off and never starts it, so its finish keeps the plateau's
+    bar."""
     moves = loop._AITKEN_MOVES
     for state, event in itertools.product(
-        ("available", "running", "spent"), ("hand_off", "stall", "round")
+        ("available", "running", "spent"), ("hand_off", "stall", "round", "reject")
     ):
         search = SimpleNamespace(aitken=state)
         target = moves.get((state, event))
@@ -581,6 +729,10 @@ def test_the_early_finish_walks_its_table():
         target for (state, _), target in moves.items() if state != "available"
     }
     assert moves[("running", "stall")] == "spent"
+    assert {state: target for (state, event), target in moves.items() if event == "reject"} == {
+        "available": "spent",
+        "spent": "spent",
+    }
 
 
 def _gaussian_with_a_random_effect():
@@ -764,6 +916,7 @@ def _flat_direction(real_derivatives, slope, curvature):
     return forced
 
 
+@pytest.mark.usefixtures("no_uphill_handoff")
 def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolution(
     monkeypatch,
 ):

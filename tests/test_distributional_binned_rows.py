@@ -482,11 +482,13 @@ def _absolute_grams(matrices, slices, weights):
     return out
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("case", ["K2", "K3", "compressed"])
-def test_crosses_equal_the_group_route_for_every_set(case, monkeypatch):
+def test_crosses_equal_the_group_route_for_every_set(case):
     """One sweep of each term pair for every set equals one group-route Gram per set: both sum
     the same rows in other orders, from tables within ``8 p u`` of the rows, so each entry is
-    within ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. The fixtures reach every pair form."""
+    within ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. The fixtures reach every pair form. Pins
+    the bound master already meets, now that pairs share their row sums."""
     from superglm.distributional.solver.assembly import grouped_curvature
 
     if case == "compressed":
@@ -494,18 +496,12 @@ def test_crosses_equal_the_group_route_for_every_set(case, monkeypatch):
     else:
         layout, matrices, slices, rng = _layout(int(case[1]), dense=False)
     weights = _set_weights(layout, rng)
-    forms = []
-    pair_sweep = br._pair_cross
-
-    def counted(form, *args):
-        forms.append(form)
-        return pair_sweep(form, *args)
-
-    monkeypatch.setattr(br, "_pair_cross", counted)
     width = layout.n_coefficients
-    got = br.binned_rows(layout).crosses(weights, slices, width)
+    reader = br.binned_rows(layout)
+    got = reader.crosses(weights, slices, width)
+    forms = {form for _t, _u, form, _x, _y in reader._cross_pairs()[0]}
     if case != "compressed":
-        assert set(forms) == {br.CROSS_DIAGONAL, br.CROSS_TABLE, br.CROSS_ACCUMULATE}
+        assert forms == {br.CROSS_DIAGONAL, br.CROSS_TABLE, br.CROSS_ACCUMULATE}
     n = weights.shape[1]
     bound = 2 * (n + 16 * width) * U * _absolute_grams(matrices, slices, weights)
     for j in range(weights.shape[2]):
@@ -642,6 +638,301 @@ def test_an_index_past_the_budget_is_declined_before_it_is_formed(reader_pass):
     assert peak < index_bytes
 
 
+def _relabelled_layout():
+    """Exact mode on integer covariates, both predictors on the same columns: each support's
+    codes in one predictor relabel the other's, and its wide pairs accumulate."""
+    rng = np.random.default_rng(29)
+    n = 1500
+    frame = as_eager_frame(
+        pd.DataFrame(
+            {
+                "a": rng.integers(18, 90, n).astype(float),
+                "b": rng.integers(0, 40, n).astype(float),
+                "h": rng.choice(list("pqrs"), n),
+            }
+        )
+    )
+    family = GaussianLS()
+    names = [parameter.name for parameter in family.parameters]
+    predictors = [
+        Predictor(
+            names[0],
+            {
+                "a": Spline(kind="cr", n_knots=6),
+                "b": Spline(kind="cr", n_knots=5),
+                "h": Categorical(base="p"),
+            },
+        ),
+        Predictor(
+            names[1],
+            {
+                "a": Spline(kind="cr", n_knots=4),
+                "b": Spline(kind="cr", n_knots=3),
+                "h": Categorical(base="p"),
+            },
+        ),
+    ]
+    compiled = compile_predictors(
+        frame, resolved_prior(np.ones(n)), family.parameters, predictors, model_discrete=False
+    )
+    layout = build_stacked_layout(compiled)
+    matrices = dense_predictor_matrices(layout)
+    return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors), rng
+
+
+def _shared_sums(reader, weights, slices, width):
+    """The cross jobs' blocks before symmetrising: the diagonal and table groups' alone, and all."""
+    jobs, out, _ = reader.cross_jobs(weights, slices, width)
+    groups, _ = reader._cross_groups()
+    for job, (lead, _members) in zip(jobs, groups, strict=True):
+        if isinstance(lead, int):
+            job()
+    tables = out.copy()
+    for job, (lead, _members) in zip(jobs, groups, strict=True):
+        if not isinstance(lead, int):
+            job()
+    return tables, 0.5 * (out + np.transpose(out, (0, 2, 1)))
+
+
+def _own_tables(reader, weights, slices, width):
+    """Each diagonal and table pair on the table of row sums it forms itself."""
+    from superglm.distributional.solver.packing import packed_pairs
+
+    terms = reader._flat_terms()
+    codes = reader._index()
+    channels = {pair: index for index, pair in enumerate(packed_pairs(len(reader._terms)))}
+    out = np.zeros((weights.shape[2], width, width))
+    for t, u, form, x, y in reader._cross_pairs()[0]:
+        if form == br.CROSS_ACCUMULATE:
+            continue
+        (q, term_t), (r, term_u) = terms[t], terms[u]
+        (table_x, m_x, w_x, hot_x), (table_y, m_y, w_y, hot_y) = (
+            br._cross_operand(terms[x][1]),
+            br._cross_operand(terms[y][1]),
+        )
+        lookup_tables._pair_cross(
+            form, codes[x], codes[y], weights[channels[(q, r)]], table_x, table_y, m_x, m_y,
+            w_x, w_y, hot_x, hot_y, x == t, out, slices[q].start + term_t.columns.start,
+            slices[r].start + term_u.columns.start, t != u, np.zeros((0, 0)),
+        )  # fmt: skip
+    return out
+
+
+def test_pairs_on_one_row_partition_share_their_row_sums(monkeypatch):
+    """Owner of the groups: the reader. Pairs whose columns partition the rows alike read one
+    table of row sums: a diagonal or table pair reads it relabelled, bit for bit the table it
+    forms itself; an accumulating pair reads the row sums of its partition's cells, whose
+    crosses stay within the group route's ``2 (n + 16 p) u`` of ``|X|' |W| |X|``. Mutations:
+    reading the lead's cells unrelabelled, and the partition cells' codes misplaced."""
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    layout, matrices, slices, rng = _relabelled_layout()
+    width = layout.n_coefficients
+    weights = _set_weights(layout, rng)
+    reader = br.binned_rows(layout)
+    groups, _ = reader._cross_groups()
+    reads = [read for _lead, members in groups for _pair, read in members]
+    assert any(isinstance(read, np.ndarray) for read in reads)
+    assert any(isinstance(read, tuple) for read in reads)
+    tables, crosses = _shared_sums(reader, weights, slices, width)
+    np.testing.assert_array_equal(tables, _own_tables(reader, weights, slices, width))
+    bound = 2 * (weights.shape[1] + 16 * width) * U * _absolute_grams(matrices, slices, weights)
+    for j in range(weights.shape[2]):
+        assert np.all(np.abs(crosses[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
+
+    monkeypatch.setattr(br.BinnedRows, "_cell_map", lambda self, lead, member, sizes: None)
+    unrelabelled, _ = _shared_sums(br.binned_rows(layout), weights, slices, width)
+    assert not np.array_equal(unrelabelled, tables)
+    monkeypatch.undo()
+    cells = br.BinnedRows._partition_cells
+
+    def misplaced(self, classes):
+        cell_of_row, labels = cells(self, classes)
+        return cell_of_row, labels[::-1]
+
+    monkeypatch.setattr(br.BinnedRows, "_partition_cells", misplaced)
+    _, misread = _shared_sums(br.binned_rows(layout), weights, slices, width)
+    assert not all(
+        np.all(np.abs(misread[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
+        for j in range(weights.shape[2])
+    )
+
+
+def _discrete_layout(columns, location, scale, location_intercept=True):
+    """A discrete GaussianLS layout on ``columns``, one bin per distinct value."""
+    n = len(next(iter(columns.values())))
+    frame = as_eager_frame(pd.DataFrame(columns))
+    family = GaussianLS()
+    names = [parameter.name for parameter in family.parameters]
+    predictors = [
+        Predictor(names[0], location, intercept=location_intercept),
+        Predictor(names[1], scale),
+    ]
+    compiled = compile_predictors(
+        frame,
+        resolved_prior(np.ones(n)),
+        family.parameters,
+        predictors,
+        model_discrete=True,
+        n_bins_config=n,
+    )
+    layout = build_stacked_layout(compiled)
+    matrices = dense_predictor_matrices(layout)
+    return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors)
+
+
+def _crosses_match_the_group_route(layout, matrices, slices, got, weights):
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    bound = 2 * (weights.shape[1] + 16 * layout.n_coefficients) * U
+    bound = bound * _absolute_grams(matrices, slices, weights)
+    return all(
+        np.all(np.abs(got[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
+        for j in range(weights.shape[2])
+    )
+
+
+def test_two_partitions_join_in_scratch_proportional_to_their_rows():
+    """Two 2,048-bin supports on 4,096 rows, ``z`` being ``x`` with its last two rows swapped:
+    their pair accumulates, and its two partitions make 2,050 joint cells. Numbering them
+    takes scratch proportional to the rows and codes read, never the supports' product, so
+    the crosses keep within an 8 MiB ``max_memory`` (its quarter bounds the jobs' scratch)
+    and equal the group route. Cells are numbered by first appearance, as a dictionary does.
+    Mutation check: the unfixed planning forms the 2,048 x 2,048 grid, 32 MiB, before the
+    scratch-budget check."""
+    bins = 2048
+    x = np.tile(np.arange(bins, dtype=float), 2)
+    z = x.copy()
+    z[-2:] = z[-2:][::-1]
+    layout, matrices, slices = _discrete_layout(
+        {"x": x, "z": z},
+        {"x": Spline(kind="cr", n_knots=5)},
+        {"z": Spline(kind="cr", n_knots=5)},
+    )
+    reader = br.binned_rows(layout)
+    weights = _set_weights(layout, np.random.default_rng(5))
+    budget = 8 << 20
+    with parallel_config(max_memory=budget):
+        tracemalloc.start()
+        try:
+            got = reader.crosses(weights, slices, layout.n_coefficients)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak <= budget
+    groups, _ = reader._cross_groups()
+    joined = [lead for lead, _members in groups if not isinstance(lead, int)]
+    assert [cells for _channel, _cell_of_row, cells in joined] == [bins + 2]
+    assert got is not None
+    assert _crosses_match_the_group_route(layout, matrices, slices, got, weights)
+
+    codes, partitions = reader._index(), reader._row_partitions()
+    classes = tuple(sorted({partition.klass for partition in partitions} - {-1}))
+    assert len(classes) == 2
+    first_seen: dict[tuple[int, int], int] = {}
+    pairs = zip(
+        partitions[classes[0]].rank[codes[classes[0]]],
+        partitions[classes[1]].rank[codes[classes[1]]],
+        strict=True,
+    )
+    expected = [first_seen.setdefault((int(a), int(b)), len(first_seen)) for a, b in pairs]
+    cell_of_row, labels = reader._partition_cells(classes)
+    np.testing.assert_array_equal(cell_of_row, expected)
+    np.testing.assert_array_equal(labels, np.array(list(first_seen), dtype=np.int64))
+
+
+def test_a_column_every_row_reads_alike_joins_an_accumulating_pair():
+    """A one-level random effect's table keeps a row no data read, so beside a 64-bin spline
+    on 64 rows its pair accumulates while every row reads one code. That column has no class
+    of its own: the pair reads its one code at each of the spline's cells, and the crosses
+    equal the group route. Mutation check: the unfixed grouping looks the column's class up
+    among the spline's and raises ``ValueError``."""
+    x = np.arange(64.0)
+    layout, matrices, slices = _discrete_layout(
+        {"x": x, "r": np.array(["one"] * 64)},
+        {"x": Spline(kind="cr", n_knots=5), "r": RandomEffect()},
+        {"x": Spline(kind="cr", n_knots=5)},
+        location_intercept=False,
+    )
+    reader = br.binned_rows(layout)
+    partitions = reader._row_partitions()
+    accumulating = [
+        (x_term, y_term)
+        for _t, _u, form, x_term, y_term in reader._cross_pairs()[0]
+        if form == br.CROSS_ACCUMULATE
+    ]
+    assert any(-1 in (partitions[a].klass, partitions[b].klass) for a, b in accumulating)
+    weights = _set_weights(layout, np.random.default_rng(64))
+    got = reader.crosses(weights, slices, layout.n_coefficients)
+    assert got is not None
+    assert _crosses_match_the_group_route(layout, matrices, slices, got, weights)
+
+
+def _kept_bytes(value, seen=None) -> int:
+    """Bytes of the arrays ``value`` holds, each array once, a view as the array it views."""
+    seen = set() if seen is None else seen
+    while isinstance(value, np.ndarray) and isinstance(value.base, np.ndarray):
+        value = value.base
+    if id(value) in seen:
+        return 0
+    seen.add(id(value))
+    if isinstance(value, np.ndarray):
+        return value.nbytes
+    if isinstance(value, dict):
+        return sum(_kept_bytes(item, seen) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return sum(_kept_bytes(item, seen) for item in value)
+    return 0
+
+
+@pytest.mark.parametrize("case", ["K2", "relabelled"])
+def test_the_cross_plan_is_charged_against_max_memory_before_it_is_formed(case):
+    """Owner: the fit's session, through its reader, for the fit. The cross plan (partition
+    cells, codes at each cell, cell maps, their packing) grows with the rows and the
+    accumulating pairs, so ``_cross_plan_bound`` bounds it before it is formed and the bound
+    is charged beside the index and a job's scratch (its table's cells bounded alike). A quarter budget a byte short of the
+    three declines with no plan formed; at the three the crosses form, and the plan they keep
+    is within the bound. Mutation check: without the plan's charge the short budget forms
+    and keeps the plan."""
+    if case == "K2":
+        layout, _matrices, slices, rng = _layout(2, dense=False)
+    else:
+        layout, _matrices, slices, rng = _relabelled_layout()
+    weights = _set_weights(layout, rng)
+    fresh = br.binned_rows(layout)
+    index = 4 * len(fresh._flat_terms()) * fresh.n
+    bound, bound_cells = fresh._cross_plan_bound()
+    assert fresh._cross_groups()[1] <= bound_cells
+    scratch = 16 * max(fresh._cross_pairs()[1], bound_cells) * weights.shape[2]
+    needed = index + bound + scratch
+
+    short = br.binned_rows(layout)
+    with parallel_config(max_memory=4 * needed - 4):
+        assert short.crosses(weights, slices, layout.n_coefficients) is None
+    assert short._cross_groups_plan is None and short._cross_packed is None
+
+    reader = br.binned_rows(layout)
+    with parallel_config(max_memory=4 * needed):
+        assert reader.crosses(weights, slices, layout.n_coefficients) is not None
+    kept = _kept_bytes([reader._cross_groups_plan, reader._cross_packed, reader._partitions])
+    assert 0 < kept <= bound
+
+
+def test_a_fit_session_keeps_one_reader_per_layout():
+    """Owner: the fit's session; one reader for a layout object, and another layout object,
+    even an equal one, its own. A layout that is not binned has none."""
+    from superglm.distributional.solver.solver import _DenseObservedReuseSession
+
+    session = _DenseObservedReuseSession()
+    layout, other = _layout(2, dense=False)[0], _layout(2, dense=False)[0]
+    reader = session.binned_reader(layout)
+    assert reader is not None and reader.layout is layout
+    assert session.binned_reader(layout) is reader
+    assert session.binned_reader(other) is not reader
+    assert session.binned_reader(other).layout is other
+    assert session.binned_reader(_layout(2, discrete=False)[0]) is None
+
+
 # Mutation checks: the comparison fails against a deliberately broken reader.
 
 
@@ -693,3 +984,40 @@ def test_mutation_base_level_reading_the_first_column_fails(problem, monkeypatch
     monkeypatch.setattr(br, "_codes", base_reads_level_zero)
     reader = br.binned_rows(layout)
     assert not _within(reader.rows(0, 0, N), matrices[0], matrices[0].shape[1])
+
+
+@pytest.mark.pins_behaviour
+def test_gathers_add_each_pair_in_order_on_their_block_alone():
+    """Pins the leverage gathers' sums: a block's rows add each pair's entry, then each dot,
+    in the order given, onto what the rows held; rows outside the block keep their bits."""
+    from superglm._group_matrix._lookup_tables import _gather_channels, _gather_dots
+
+    rng = np.random.default_rng(7)
+    n, sizes = 300, (1, 4, 7)
+    codes = np.stack([rng.integers(0, size, n) for size in sizes]).astype(np.int32)
+    tables, pairs, offset = [], [], 0
+    for channel, t, u in ((0, 0, 1), (1, 1, 2), (0, 2, 2), (2, 1, 1), (0, 1, 2)):
+        tables.append(rng.standard_normal(sizes[t] * sizes[u]))
+        pairs.append((channel, t, u, offset, sizes[u]))
+        offset += tables[-1].size
+    table, pairs = np.concatenate(tables), np.array(pairs, dtype=np.int64)
+    Q, A = rng.standard_normal(sizes[2] * 6), rng.standard_normal(sizes[1] * 6)
+    dots = np.array([(1, 2, 1, 0, 0, 3), (0, 2, 1, 3 * sizes[2], 3 * sizes[1], 3)], dtype=np.int64)
+    held = rng.standard_normal((n, 3))
+    start, stop = 37, 211
+    expected = held.copy()
+    block = slice(start, stop)
+    for channel, t, u, base, m_u in pairs:
+        expected[block, channel] += table[base + codes[t, block] * m_u + codes[u, block]]
+    for channel, x, y, q_offset, a_offset, width in dots:
+        total = np.zeros(stop - start)
+        for c in range(width):
+            total += (
+                Q[q_offset + codes[x, block] * width + c]
+                * A[a_offset + codes[y, block] * width + c]
+            )
+        expected[block, channel] += total
+    got = held.copy()
+    _gather_channels(start, stop, codes, pairs, table, got)
+    _gather_dots(start, stop, codes, dots, Q, A, got)
+    np.testing.assert_array_equal(got, expected)

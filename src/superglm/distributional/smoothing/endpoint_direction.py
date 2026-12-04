@@ -12,7 +12,9 @@ analytic derivatives supply them directly
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import functools
+import inspect
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -210,6 +212,49 @@ def _unit_directions(
     return norms, direction / safe[:, None]
 
 
+@functools.cache
+def _takes_state(method: Callable) -> bool:
+    """Whether a family's curvature-direction method takes ``state=`` (an override may not)."""
+    try:
+        return "state" in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _state_keywords(method: object, state: object | None) -> dict[str, object]:
+    if state is None or not _takes_state(getattr(method, "__func__", method)):
+        return {}
+    return {"state": state}
+
+
+def curvature_direction_state(
+    family: DistributionalFamily,
+    y: NDArray,
+    eta: NDArray,
+    links: Sequence[Link],
+    plan: FamilyLikelihoodPlan,
+) -> object | None:
+    """The family's row state at ``eta`` that its curvature directions there share, if any.
+
+    A family offers one with ``curvature_direction_state(y, eta, links, plan)``; its
+    directions then take it as ``state=`` with that same ``eta`` array and give the
+    bits they give without it. None for any other family, rows it declines, or links
+    it refuses.
+    """
+    form = getattr(family, "curvature_direction_state", None)
+    first = getattr(family, "predictor_curvature_directional_derivative", None)
+    if (
+        not callable(form)
+        or not callable(first)
+        or not _takes_state(getattr(first, "__func__", first))
+    ):
+        return None
+    try:
+        return form(y, eta, links, plan)
+    except UnsupportedLikelihoodContractError:
+        return None
+
+
 def analytic_curvature_direction(
     family: DistributionalFamily,
     y: NDArray,
@@ -217,6 +262,8 @@ def analytic_curvature_direction(
     eta_direction: NDArray,
     links: Sequence[Link],
     plan: FamilyLikelihoodPlan,
+    *,
+    state: object | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None] | None:
     """The family's analytic curvature direction and its certified error, if it has one.
 
@@ -224,19 +271,22 @@ def analytic_curvature_direction(
     links with :class:`UnsupportedLikelihoodContractError` (e.g. NB2 and
     GammaLS off their log links), so the caller differences. The certificate
     is the family's certified absolute error, or ``None`` for closed forms.
-    Numerical failures propagate.
+    Numerical failures propagate. ``state`` is :func:`curvature_direction_state`
+    at this ``eta``, passed on to the family.
     """
     certified = getattr(family, "certified_predictor_curvature_directional_derivative", None)
     plain = getattr(family, "predictor_curvature_directional_derivative", None)
     try:
         if isinstance(family, CertifiedCurvatureDirectionalFamily) and callable(certified):
-            values, certificate = certified(y, eta, eta_direction, links, plan)
+            shared = _state_keywords(certified, state)
+            values, certificate = certified(y, eta, eta_direction, links, plan, **shared)
             return (
                 np.asarray(values, dtype=np.float64),
                 np.asarray(certificate, dtype=np.float64),
             )
         if isinstance(family, PredictorCurvatureDirectionalFamily) and callable(plain):
-            return np.asarray(plain(y, eta, eta_direction, links, plan), dtype=np.float64), None
+            values = plain(y, eta, eta_direction, links, plan, **_state_keywords(plain, state))
+            return np.asarray(values, dtype=np.float64), None
     except UnsupportedLikelihoodContractError:
         return None
     return None
@@ -252,27 +302,31 @@ def analytic_curvature_second_direction(
     plan: FamilyLikelihoodPlan,
     *,
     step: float = DEFAULT_STEP,
+    state: object | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None] | None:
     """The family's analytic second curvature direction and its certified error, if any.
 
     ``None`` when the family does not implement the protocol or refuses these
     links or rows (:class:`UnsupportedLikelihoodContractError`), so the caller
     differences. ``a`` and ``b`` may be stacked ``(m, n, K)`` pairs; ``step``
-    goes to a certified family whose certificate depends on it.
+    goes to a certified family whose certificate depends on it, and ``state``
+    (:func:`curvature_direction_state` at this ``eta``) to the family.
     """
     certified = getattr(family, "certified_predictor_curvature_second_directional_derivative", None)
     plain = getattr(family, "predictor_curvature_second_directional_derivative", None)
     try:
         if isinstance(family, CertifiedCurvatureSecondDirectionalFamily) and callable(certified):
+            shared = _state_keywords(certified, state)
             values, certificate = certified(
-                y, eta, direction_a, direction_b, links, plan, step=step
+                y, eta, direction_a, direction_b, links, plan, step=step, **shared
             )
             return (
                 np.asarray(values, dtype=np.float64),
                 np.asarray(certificate, dtype=np.float64),
             )
         if isinstance(family, PredictorCurvatureSecondDirectionalFamily) and callable(plain):
-            values = plain(y, eta, direction_a, direction_b, links, plan)
+            shared = _state_keywords(plain, state)
+            values = plain(y, eta, direction_a, direction_b, links, plan, **shared)
             return np.asarray(values, dtype=np.float64), None
     except UnsupportedLikelihoodContractError:
         return None
@@ -383,6 +437,7 @@ __all__ = [
     "FiniteDifferenceDirection",
     "analytic_curvature_direction",
     "analytic_curvature_second_direction",
+    "curvature_direction_state",
     "finite_difference_curvature_direction",
     "finite_difference_curvature_second_direction",
 ]

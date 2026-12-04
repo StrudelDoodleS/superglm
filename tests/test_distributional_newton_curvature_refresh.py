@@ -1,5 +1,6 @@
 """Refresh an old negative-curvature verdict once BFGS approaches a stop."""
 
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -94,12 +95,17 @@ def test_newton_refreshes_indefinite_curvature_after_accepted_bfgs_steps(monkeyp
     )
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "untrusted", "indefinite"])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("failure", ["unavailable", "untrusted"])
 def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failure):
     """A refresh failure keeps the accepted state and the existing inverse memory.
 
-    ``max_reml_iter=30`` bounds warm-up and endgame together; with its refreshes
-    failing, the fallback needs more than that, so the budget ends it.
+    Pins the fallback for the two refreshes that fail; an indefinite refresh is curvature
+    the modified Newton step takes, not a failure (#758).
+
+    ``max_reml_iter=30`` bounds warm-up and endgame together. Whether the fallback
+    reaches stationarity inside it depends on the BLAS build's path, so the test
+    checks whichever stop it takes.
     """
     real_derivatives = newton.laml_derivatives
     hessian_calls = []
@@ -122,12 +128,6 @@ def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failu
                 hessian_certificate=np.full_like(
                     result.hessian, 1.0 + np.linalg.norm(result.hessian, 2)
                 ),
-            )
-        if kwargs["want_hessian"] and len(hessian_calls) > 1 and failure == "indefinite":
-            result = replace(
-                result,
-                hessian=-np.eye(len(result.names))
-                * (1.0 + np.linalg.norm(result.hessian_certificate, 2)),
             )
         return result
 
@@ -154,9 +154,9 @@ def test_failed_curvature_refresh_keeps_bounded_bfgs_fallback(monkeypatch, failu
     )
     assert smoothing.smoothing_hessian is None
     assert smoothing.smoothing_hessian_certificate is None
-    if failure in {"unavailable", "indefinite"}:
+    if failure == "unavailable":
         assert len(hessian_calls) > 2
-        assert not smoothing.converged
+    if not smoothing.converged:
         assert smoothing.convergence_reason == "max_iterations"
     if smoothing.converged:
         # The existing fallback contract certifies first-order stationarity;
@@ -254,8 +254,8 @@ def test_a_hessian_with_an_uncertified_diagonal_steps_the_rest_by_newton(monkeyp
     """WPS16 §3.1 4(b), (e): an exact Hessian whose certificate signs some active diagonals but
     not all steps the signed terms by Newton on their block and the others by the quasi-Newton
     step on theirs, so the step descends. Hessian ``diag(1, 0.05)`` under a certificate of
-    ``0.05``, which signs only the first, as ``lss_gamma``'s did on ``VehPower`` (#758); the
-    unfixed search discarded the Hessian and stepped every term by BFGS from the identity."""
+    ``0.05``, which signs only the first; the unfixed search discarded the Hessian and stepped
+    every term by BFGS from the identity."""
     outcome, steps, events = _controlled_endgame(
         monkeypatch,
         lambda r: 0.02 * (r[0] + r[1]) + 0.5 * r[0] ** 2 + 0.025 * r[1] ** 2,
@@ -274,19 +274,23 @@ def test_a_hessian_with_an_uncertified_diagonal_steps_the_rest_by_newton(monkeyp
     assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
 
 
+@pytest.mark.pins_behaviour
 def test_a_refused_mixed_step_retries_the_full_quasi_newton_step(monkeypatch):
-    """WPS16 §3.1 4(e): when every backtrack of the mixed step is refused, the full quasi-Newton
+    """Pins the retry of #846, on a diagonal its certificate cannot sign (#758 signs a negative one).
+
+    WPS16 §3.1 4(e): when every backtrack of the mixed step is refused, the full quasi-Newton
     step from the same point is tried on the Hessian pass already formed. On
-    ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - y^2 / 2`` from ``(0, 0)`` the mixed step ``(-5, -0.02)``
+    ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - 5e-7 y^2`` from ``(0, 0)`` under a certificate of
+    ``1e-6``, which signs ``x``'s curvature but not ``y``'s, the mixed step ``(-5, -0.02)``
     fails all its trials and the step ``(-0.02, -0.02)`` is accepted at a quarter of its length.
     Mutation check: without the retry the search ends ``objective_rejected`` where it started."""
     hessian_passes = []
     outcome, steps, _events = _controlled_endgame(
         monkeypatch,
-        lambda r: 0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 0.5 * r[1] ** 2,
-        lambda r: np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - r[1]]),
-        lambda r: hessian_passes.append(r) or np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1.0]),
-        certificate=0.0,
+        lambda r: 0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 5e-7 * r[1] ** 2,
+        lambda r: np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - 1e-6 * r[1]]),
+        lambda r: hessian_passes.append(r) or np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1e-6]),
+        certificate=1e-6,
         budget=2,
     )
     mixed, retry = steps
@@ -297,3 +301,192 @@ def test_a_refused_mixed_step_retries_the_full_quasi_newton_step(monkeypatch):
     np.testing.assert_allclose(np.log(list(outcome.state.lambdas.values())), [-0.005, -0.005])
     assert len(hessian_passes) == 1
     assert outcome.kind == "max_iterations" and outcome.bfgs_iterations == 1
+
+
+def test_a_certified_negative_curvature_takes_the_modified_newton_step(monkeypatch):
+    """A diagonal its certificate signs is curvature, whichever its sign (#758).
+
+    Hessian ``diag(1, -0.1)`` with a zero certificate on ``0.02 (x + y) + x^2 / 2 - y^2 / 20``:
+    the indefinite block takes the modified Newton step ``-g / |h|`` (Gill, Murray and
+    Wright 1981; WPS16 §3.1 4(d)), ``(-0.02, -0.2)``, raising the negative eigenvalue by 0.2.
+    The unfixed search counted the negative diagonal unsigned and stepped ``y`` by BFGS from
+    the identity, ``-0.02``, as it stepped ``lss_gamma``'s ``VehPower`` for two iterations.
+    """
+    outcome, steps, events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * r[0] ** 2 - 0.05 * r[1] ** 2,
+        lambda r: np.array([0.02 + r[0], 0.02 - 0.1 * r[1]]),
+        lambda r: np.diag([1.0, -0.1]),
+        certificate=0.0,
+        budget=1,
+    )
+    assert [(kind, mask.tolist()) for kind, mask in events] == [("newton", [True, True])]
+    (step,) = steps
+    assert step.step_source == "newton" and step.accepted
+    # The eigensolver's backward error, amplified by the block's condition number of 10.
+    tolerance = 64 * 10 * np.finfo(float).eps
+    np.testing.assert_allclose(
+        list(step.proposed_log_steps.values()), [-0.02, -0.2], rtol=tolerance
+    )
+    assert step.newton_ridge == pytest.approx(0.2, rel=tolerance)
+    assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
+
+
+def test_a_refused_modified_newton_step_retries_the_full_quasi_newton_step(monkeypatch):
+    """A refused modified Newton step falls back as a refused mixed one does (WPS16 §3.1 4(e)).
+
+    On ``0.02 (x + y) + 5e-5 x^2 + 1e5 x^4 - y^2 / 2 + y^4`` from ``(0, 0)`` a zero certificate
+    signs both diagonals, ``1e-4`` and ``-1``, and the modified Newton step ``-g / |h|``, capped,
+    fails all its trials on the quartic in ``x``. The quasi-Newton step from the identity,
+    ``(-0.02, -0.02)``, is accepted at a quarter of its length, and the search ends stationary
+    at the objective's minimum. Mutation checks: with no retry the search ends
+    ``objective_rejected`` where it started; with the refused step's ``|Lambda|`` seeding the
+    memory, the retry repeats that step and is refused too.
+    """
+
+    def value(r):
+        return (
+            0.02 * (r[0] + r[1]) + 5e-5 * r[0] ** 2 + 1e5 * r[0] ** 4 - 0.5 * r[1] ** 2 + r[1] ** 4
+        )
+
+    def slope(r):
+        return np.array([0.02 + 1e-4 * r[0] + 4e5 * r[0] ** 3, 0.02 - r[1] + 4 * r[1] ** 3])
+
+    def curvature(r):
+        return np.diag([1e-4 + 1.2e6 * r[0] ** 2, -1.0 + 12 * r[1] ** 2])
+
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch, value, slope, curvature, certificate=0.0, budget=25
+    )
+    modified, retry, *_ = steps
+    assert modified.step_source == "newton" and modified.newton_ridge > 0.0
+    assert not modified.accepted
+    assert retry.step_source == "bfgs" and retry.accepted
+    np.testing.assert_allclose(np.log(list(retry.lambdas_after.values())), [-0.005, -0.005])
+    assert outcome.kind == "stationary"
+    # Separable: the minimiser takes the real root of each coordinate's cubic slope with the
+    # lower value. About it the objective is strongly convex with modulus ``mu``, its smaller
+    # curvature (about 2.1), so ``f - f* <= |g|^2 / (2 mu)``; the factor 2 covers the
+    # curvature's change over the distance ``|g| / mu`` left, and ``8 eps`` the rounding of
+    # objectives below 1 in size.
+    roots = np.roots([4e5, 0.0, 1e-4, 0.02])
+    x = roots[np.argmin(np.abs(roots.imag))].real
+    y = min(np.roots([4.0, 0.0, -1.0, 0.02]).real, key=lambda t: value([0.0, t]))
+    minimiser = np.array([x, y])
+    mu = float(np.min(np.diag(curvature(minimiser))))
+    final = slope(np.log(list(outcome.state.lambdas.values())))
+    gap = outcome.state.objective - value(minimiser)
+    eps = np.finfo(float).eps
+    assert -8 * eps <= gap <= final @ final / mu + 8 * eps
+
+
+# ``lss_gamma``'s VehPower tail (#758) as a cubic: f'(0) = 0.154, f'(-1.25) = -0.3 and
+# f(-1.25) just below f(0), with the curvature 0.0127 at 0 that asks Newton for -12.2.
+_TAIL = (0.154, 0.006335, -0.09347)
+
+
+def _tail(x):
+    a, b, c = _TAIL
+    return a * x + b * x**2 + c * x**3, a + 2 * b * x + 3 * c * x**2, 2 * b + 6 * c * x
+
+
+def test_an_overshooting_newton_step_is_resolved_by_one_interpolation_fit(monkeypatch):
+    """The step back into a bracketed minimum resolves an overshoot in at most two fits.
+
+    On ``f(x) + y^2 / 2`` from ``(0, 0)`` the Newton step ``-12.2`` is capped at ``-5`` and
+    halving accepts ``x = -1.25``, past the minimum, where the slope along the step has
+    turned to twice its size at the start. The minimum along the step is bracketed and the
+    objective is cubic along it, so the cubic through both ends (Nocedal and Wright 2006,
+    eq. 3.59) is the objective itself and the interpolation step lands on its minimum.
+    (``y``, whose gradient is zero, takes its Fellner-Schall step beside ``x``.) Mutation
+    check: without that step the quasi-Newton secant steps take seven fits, through the
+    points ``lss_gamma``'s took (-0.42, -0.63, -0.74, -0.72, ...).
+    """
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: _tail(r[0])[0] + 0.5 * r[1] ** 2,
+        lambda r: np.array([_tail(r[0])[1], r[1]]),
+        lambda r: np.diag([_tail(r[0])[2], 1.0]),
+        certificate=0.0,
+        budget=8,
+    )
+    overshoot, *after = steps
+    x, y = overshoot.lambdas_after
+    eps = np.finfo(float).eps
+    assert overshoot.accepted
+    assert abs(math.log(overshoot.lambdas_after[x]) + 1.25) <= 4 * eps
+    assert after[0].step_source == "interpolation" and after[0].accepted
+    assert sum(len(step.coefficient_fit_indices) for step in after) <= 2
+    # The minimum of phi(t) = f(t x1) + (t y1)^2 / 2 on the step from (0, 0) to (x1, y1):
+    # phi'(t) = 3 c x1^3 t^2 + (2 b x1^2 + y1^2) t + a x1.
+    a, b, c = _TAIL
+    x1, y1 = (math.log(overshoot.lambdas_after[name]) for name in (x, y))
+    quadratic, linear, constant = 3 * c * x1**3, 2 * b * x1**2 + y1**2, a * x1
+    fraction = (-linear + math.sqrt(linear**2 - 4 * quadratic * constant)) / (2 * quadratic)
+    landed = math.log(after[0].lambdas_after[x])
+    # One cubic solve from slopes of size 0.4 over a step of size 1.25: a few roundings of u.
+    assert abs(landed - fraction * x1) <= 64 * eps
+    assert outcome.kind == "stationary"
+
+
+@pytest.mark.parametrize(
+    ("scale", "slope_after", "overshot"),
+    [(1.0, -0.3, True), (1.0e-12, -0.3, False), (1.0, -0.1, False)],
+    ids=["overshot", "within-resolution", "within-wolfe-bar"],
+)
+def test_the_interpolation_step_needs_a_resolvable_overshoot(scale, slope_after, overshot):
+    """The zoom takes a step only past a bracketed minimum whose gain clears the objective's
+    resolution: a fall the size of rounding locates nothing (the step back could undo a
+    step taken within rounding), and a slope within the strong Wolfe bar (0.9 of the start's)
+    is no overshoot."""
+    step = np.array([-1.25, 0.0])
+    start = (np.array([0.154, 0.0]) * scale, np.zeros(2))
+    end = (np.array([slope_after, 0.0]) * scale, np.zeros(2))
+    fraction = newton.overshoot_minimiser(step, -4.3e-5 * scale, start, end, 1.0e-9)
+    assert (fraction is not None) is overshot
+    if overshot:
+        assert 0.0 < fraction < 1.0
+
+
+@pytest.mark.pins_behaviour
+def test_an_interpolation_step_that_freezing_erases_falls_back_to_the_next_direction(monkeypatch):
+    """Pins master's next direction where freezing erases the step back into an overshoot.
+
+    The step back runs along the last step; erased by freezing, it gives way to the next
+    direction, as a refused interpolation step does, and the search goes on as master's does.
+
+    On ``f(x) + y / 64 + y^2 / 2``, ``f`` the overshooting tail above, with ``y`` held in the
+    first iteration, Newton accepts ``x = -1.25`` past ``f``'s minimum. ``x`` is held from the
+    second iteration on, which zeroes the step back along ``x``; ``y``, whose gradient is
+    ``1/64``, then takes the unit-curvature step ``-1/64`` and the search ends stationary.
+    Mutation check: with an erased interpolation step ending the search, it stops
+    ``objective_rejected`` at ``(-1.25, 0)``.
+    """
+    real_freeze, held = newton.freeze_flat_directions, []
+
+    def hold(*args, **kwargs):
+        decision = real_freeze(*args, **kwargs)
+        held.append(np.array([False, True]) if not held else np.array([True, False]))
+        return replace(decision, frozen=np.asarray(decision.frozen) | held[-1])
+
+    monkeypatch.setattr(newton, "freeze_flat_directions", hold)
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: _tail(r[0])[0] + r[1] / 64 + 0.5 * r[1] ** 2,
+        lambda r: np.array([_tail(r[0])[1], 1 / 64 + r[1]]),
+        lambda r: np.diag([_tail(r[0])[2], 1.0]),
+        certificate=0.0,
+        budget=8,
+    )
+    overshoot, after = steps
+    eps = np.finfo(float).eps
+    assert overshoot.accepted
+    np.testing.assert_allclose(
+        np.log(list(overshoot.lambdas_after.values())), [-1.25, 0.0], rtol=0, atol=4 * eps
+    )
+    assert after.step_source != "interpolation" and after.accepted
+    # The log lambdas round-trip through exp: a few roundings of u on values of size 1.25.
+    np.testing.assert_allclose(
+        np.log(list(after.lambdas_after.values())), [-1.25, -1 / 64], rtol=0, atol=4 * eps
+    )
+    assert outcome.kind == "stationary"

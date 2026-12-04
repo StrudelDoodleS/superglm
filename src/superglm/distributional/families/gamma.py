@@ -69,16 +69,19 @@ from superglm.distributional.kernels._mean_excess import (
     on_positive_support,
 )
 from superglm.distributional.kernels.gamma import (
-    GammaInitializationError as GammaInitializationError,
-)
-from superglm.distributional.kernels.gamma import (
+    GammaCurvatureState,
     evaluate_gamma_rows,
+    gamma_curvature_state,
     gamma_expected_information,
     gamma_expected_shortfall,
     gamma_predictor_curvature_directional,
     gamma_predictor_fourth_derivatives,
     gamma_shape_plus_one_log_increment,
+    gamma_state_curvature_directional,
     initialize_gamma,
+)
+from superglm.distributional.kernels.gamma import (
+    GammaInitializationError as GammaInitializationError,
 )
 from superglm.distributional.likelihood_identity import (
     LOG_ERROR_UNITS,
@@ -525,6 +528,36 @@ class GammaLS(MeanPredictor, ScalePredictor):
             gamma_plan.weights.provenance.contract.semantics,
         )
 
+    def curvature_direction_state(
+        self,
+        y: NDArray,
+        eta: NDArray,
+        links: Sequence[Link],
+        plan: FamilyLikelihoodPlan,
+    ) -> GammaCurvatureState | None:
+        """The rows' shape terms at ``eta``, shared by both curvature directions there.
+
+        Pass it as ``state=`` with this same ``eta`` array; None for a bounded response,
+        whose directions add their window terms to the complete rows'.
+        """
+        response = _validated_response(
+            y, getattr(plan, "observation", None), getattr(plan, "weights", None)
+        )
+        link_tuple = tuple(links)
+        if len(link_tuple) != 2 or any(type(link) is not LogLink for link in link_tuple):
+            raise UnsupportedLikelihoodContractError(
+                "Gamma endpoint curvature derivatives require the built-in log links"
+            )
+        gamma_plan = _validated_plan(plan, n_observations=len(response))
+        if gamma_plan.observation.bounds is not None:
+            return None
+        return gamma_curvature_state(
+            _density_response(gamma_plan.exact_response, gamma_plan.observation),
+            eta,
+            gamma_plan.weights.values,
+            gamma_plan.weights.provenance.contract.semantics,
+        )
+
     def predictor_curvature_directional_derivative(
         self,
         y: NDArray,
@@ -532,9 +565,16 @@ class GammaLS(MeanPredictor, ScalePredictor):
         eta_direction: NDArray,
         links: Sequence[Link],
         plan: FamilyLikelihoodPlan,
+        *,
+        state: GammaCurvatureState | None = None,
     ) -> NDArray[np.float64]:
-        """Differentiate observed predictor curvature along one predictor path."""
+        """Differentiate observed predictor curvature along one predictor path.
 
+        ``state`` is :meth:`curvature_direction_state` at this ``eta``, ``y`` and ``plan``.
+        """
+
+        if state is not None and state.eta is eta:
+            return gamma_state_curvature_directional(state, eta_direction)
         response = _validated_response(
             y, getattr(plan, "observation", None), getattr(plan, "weights", None)
         )
@@ -566,8 +606,22 @@ class GammaLS(MeanPredictor, ScalePredictor):
         direction_b: NDArray,
         links: Sequence[Link],
         plan: FamilyLikelihoodPlan,
+        *,
+        state: GammaCurvatureState | None = None,
     ) -> NDArray[np.float64]:
-        """Differentiate observed predictor curvature twice, along ``a`` then ``b``."""
+        """Differentiate observed predictor curvature twice, along ``a`` then ``b``.
+
+        ``state`` is :meth:`curvature_direction_state` at this ``eta``, ``y`` and ``plan``.
+        """
+
+        single = np.ndim(direction_a) == 2
+        if state is not None and state.eta is eta:
+            _predictors, first, second = second_direction_arrays(
+                y, eta, direction_a, direction_b, 2
+            )
+            fourth = gamma_predictor_fourth_derivatives(None, eta, None, "prior", state=state)
+            result = contract_second_direction(fourth, first, second)
+            return readonly(result[0] if single else result)
 
         response = _validated_response(
             y, getattr(plan, "observation", None), getattr(plan, "weights", None)
@@ -578,7 +632,6 @@ class GammaLS(MeanPredictor, ScalePredictor):
                 "Gamma endpoint curvature derivatives require the built-in log links"
             )
         gamma_plan = _validated_plan(plan, n_observations=len(response))
-        single = np.ndim(direction_a) == 2
         predictors, first, second = second_direction_arrays(
             response, eta, direction_a, direction_b, 2
         )

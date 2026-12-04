@@ -57,6 +57,7 @@ from superglm.distributional.solver.assembly import (
     dense_predictor_matrices,
     validated_dense_penalty,
 )
+from superglm.distributional.solver.binned_rows import BinnedRows, binned_rows
 from superglm.distributional.solver.curvature import (
     CurvatureDecision,
     CurvaturePolicyState,
@@ -172,6 +173,7 @@ class _DenseObservedReuseSession:
         ] = {}
         self._chunk_results: dict[int, _ChunkObservedReuseRecord] = {}
         self._dense: dict[int, tuple[StackedLayout, tuple[NDArray[np.float64], ...]]] = {}
+        self._readers: dict[int, tuple[StackedLayout, BinnedRows | None]] = {}
         self._likelihood: (
             tuple[DistributionalFamily, FamilyLikelihoodPlan, _LikelihoodCache | None] | None
         ) = None
@@ -244,6 +246,20 @@ class _DenseObservedReuseSession:
             matrices = dense_predictor_matrices(layout)
         self._dense[id(layout)] = (layout, matrices)
         return matrices
+
+    def binned_reader(self, layout: StackedLayout) -> BinnedRows | None:
+        """``layout``'s :class:`BinnedRows`, built once per layout identity; None if not binned.
+
+        Owner: this session, for its fit. The reader and the plans it fills read only the
+        layout's fixed bases and index columns, so nothing invalidates it while the session
+        holds the layout; another layout object takes its own.
+        """
+        entry = self._readers.get(id(layout))
+        if entry is not None and entry[0] is layout:
+            return entry[1]
+        reader = binned_rows(layout)
+        self._readers[id(layout)] = (layout, reader)
+        return reader
 
     def remembers(
         self,

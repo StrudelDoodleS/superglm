@@ -582,7 +582,12 @@ def pooled_map(fn: Callable, items: list, item_bytes: int) -> Generator:
 
 
 def pooled_for(
-    fn: Callable, items: list, item_bytes: int, *, max_workers: int | None = None
+    fn: Callable,
+    items: list,
+    item_bytes: int,
+    *,
+    max_workers: int | None = None,
+    kernels: tuple = (),
 ) -> list:
     """``[fn(item), ...]`` in item order, the calling thread working beside its helpers.
 
@@ -599,6 +604,12 @@ def pooled_for(
     items after a failure are not started.  An interruption while the caller waits
     is raised at once.  Helpers run on the fit's crew (:func:`fit_pool`) or, outside
     a fit or in a nested section, on threads started for this call.
+
+    ``kernels`` are compiled (Numba) kernels every item calls. Numba loads a kernel
+    from its cache once per process, under one lock, and helpers that reach it
+    together queue behind that load at several times its cost; so while one of them
+    has no compiled signature, the caller runs items alone, and the helpers start
+    once each is loaded.
     """
     import contextvars
 
@@ -627,8 +638,8 @@ def pooled_for(
         claimed = [0]
         finished: queue.SimpleQueue = queue.SimpleQueue()
 
-        def claim() -> None:
-            while not failures:
+        def claim(alone: bool = False) -> None:
+            while not failures and not (alone and all(k.signatures for k in kernels)):
                 with lock:
                     index = claimed[0]
                     claimed[0] = index + 1
@@ -642,6 +653,7 @@ def pooled_for(
 
         posted = 0
         try:
+            claim(alone=True)
             for slot in range(helpers):
                 crew.post(partial(contextvars.copy_context().run, claim), finished, slot)
                 posted += 1
@@ -661,7 +673,9 @@ def pooled_for(
         return results
 
 
-def pooled_row_blocks(fn: Callable[[int, int], object], n_rows: int, block_rows: int) -> list:
+def pooled_row_blocks(
+    fn: Callable[[int, int], object], n_rows: int, block_rows: int, *, kernels: tuple = ()
+) -> list:
     """``[fn(start, stop), ...]`` over consecutive blocks of ``block_rows`` rows, in row order.
 
     The blocks depend on ``n_rows`` and ``block_rows`` alone, never on the
@@ -669,7 +683,10 @@ def pooled_row_blocks(fn: Callable[[int, int], object], n_rows: int, block_rows:
     the same bits whichever worker runs a block and however many there are.
     The kernels run on :func:`pooled_for` (they must release the GIL to run
     side by side); a block's working set is its kernel's scratch, a few
-    hundred bytes, against outputs the caller already holds.
+    hundred bytes, against outputs the caller already holds. ``kernels`` are the
+    compiled kernels every block calls (:func:`pooled_for`).
     """
     starts = list(range(0, n_rows, block_rows))
-    return pooled_for(lambda start: fn(start, min(start + block_rows, n_rows)), starts, 1 << 12)
+    return pooled_for(
+        lambda start: fn(start, min(start + block_rows, n_rows)), starts, 1 << 12, kernels=kernels
+    )
