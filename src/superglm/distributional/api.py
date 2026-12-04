@@ -2099,7 +2099,7 @@ class SuperLSS:
             )
         from superglm.evaluation.paired import _reads_bounds, compare
 
-        if _reads_bounds(truncation, censored):
+        if _reads_bounds(truncation, censored, X, y):
             return compare(
                 self,
                 candidate,

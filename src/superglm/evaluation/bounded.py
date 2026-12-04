@@ -33,7 +33,12 @@ from superglm.distributional.checks.scores import (
     _ScoringRows,
 )
 from superglm.distributional.model import DenseDistributionalModel
-from superglm.distributional.observation import BoundPair, CensoredRows
+from superglm.distributional.observation import (
+    BoundPair,
+    CensoredRows,
+    bounds_left_open,
+    unvalidated_bound_arrays,
+)
 from superglm.distributional.weights import UnsupportedLikelihoodContractError
 
 
@@ -72,6 +77,18 @@ def fitted_model(model: Any, label: str) -> DenseDistributionalModel:
         f"{label} is a {type(model).__name__}; the log score under truncation= and censored= "
         "reads a SuperLSS, so pass one fitted with .fit() or .fit_reml()"
     )
+
+
+def rows_bounded(truncation: BoundPair, censored: CensoredRows, n_rows: int) -> bool:
+    """Whether the bounds given for ``n_rows`` rows may leave a row truncated or censored.
+
+    They are read by the parser ``SuperLSS.fit`` and ``SuperLSS.scores`` use, which refuses
+    a malformed pair in its own words. Rows whose every truncation side is open and every
+    flag uncensored are complete: ``truncation=(None, None)``, ``(-inf, inf)`` and
+    ``censored=False`` each say so. Any other bounds are read row by row where the rows are
+    scored.
+    """
+    return not bounds_left_open(unvalidated_bound_arrays(truncation, censored, n_rows))
 
 
 def require_bounds(
@@ -182,4 +199,4 @@ def paired_bounded_scores(
     return scored, first.aggregation_mass
 
 
-__all__ = ["BoundedScores", "bounded_log_scores", "paired_bounded_scores"]
+__all__ = ["BoundedScores", "bounded_log_scores", "paired_bounded_scores", "rows_bounded"]

@@ -249,11 +249,27 @@ def one_pass_moments(
 
 
 def paired_summary(differences: NDArray[np.float64], units: PairedUnits) -> dict[str, Any]:
-    """Mean difference per unit of weight, its HC1 or CV1 standard error, ``t``, df and p."""
+    """Mean difference per unit of weight, its HC1 or CV1 standard error, ``t``, df and p.
+
+    A difference every counted row shares is that difference, with standard error 0 and
+    ``t`` undefined, as the complete comparison of two laws reads it: a weighted mean
+    rounded away from it would give a spread no row has. One row or one cluster gives no
+    standard error at all.
+    """
     import scipy.spatial
     from scipy import stats
 
     values = np.asarray(differences, dtype=np.float64)
+    counted = values[units.weight > 0.0]
+    if np.isfinite(units.factor) and np.all(counted == counted[0]):
+        return {
+            "mean_diff": float(counted[0]),
+            "se": 0.0,
+            "t": float("nan"),
+            "n": units.n_rows,
+            "df": units.df,
+            "p": None,
+        }
     result = units.moments(lambda rows: (values[rows][:, None], None), 1)
     mean = float(result.mean[0])
     se = float(np.sqrt(result.covariance[0, 0]))

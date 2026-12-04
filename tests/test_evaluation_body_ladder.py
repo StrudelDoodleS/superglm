@@ -24,6 +24,7 @@ import superglm as sg
 from superglm.distributional.kernels.generalized_gamma import (
     GeneralizedGammaInitializationWarning,
 )
+from superglm.evaluation import ladder as ladder_module
 
 U = 8_000.0
 WINDOW = (None, U)
@@ -399,3 +400,222 @@ def test_gg_map_q_interval_covers_the_weibull_shape():
         body = sg.gg_map(model, X)
         covered += int(body.line("Weibull").rows_inside == len(X))
     assert covered >= 180, f"Q's interval covered Q = 1 on {covered} of 200 books"
+
+
+# --------------------------------------------------------------------------
+# Rows, offsets, joint responses, constant gaps, the level and the bounds
+# --------------------------------------------------------------------------
+
+ROUNDOFF = np.finfo(np.float64).eps / 2
+
+
+def _weibull_rows(seed: int = 42, n: int = 3_000) -> tuple[pd.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"x": rng.normal(size=n)})
+    return X, 2_500.0 * rng.weibull(1.0 / 0.6, n)
+
+
+@pytest.fixture(scope="module")
+def shape_on_x():
+    """A generalized gamma whose shape has a slope in ``x``, fitted to Weibull claims."""
+    X, claims = _weibull_rows()
+    family = sg.GeneralizedGammaLSS()
+    return sg.SuperLSS(family, family.mean(), family.scale(), family.shape("x")).fit(X, claims)
+
+
+@pytest.fixture(scope="module")
+def shape_offset():
+    """A generalized gamma whose shape reads a different array offset at every row."""
+    X, claims = _weibull_rows()
+    offset = np.linspace(-0.15, 0.15, len(X))
+    family = sg.GeneralizedGammaLSS()
+    model = sg.SuperLSS(family, family.mean(), family.scale(), family.shape(offset=offset))
+    return model.fit(X, claims), X, offset
+
+
+def test_gg_map_reads_each_row_at_its_own_design_row(shape_on_x, monkeypatch):
+    """Rows an offset brings to one ``(sigma, Q)`` keep the intervals and line distances of
+    their own design rows, which are ``predict_link``'s at each row; rows with one design row
+    and offset are one entry; and the map is the same in any row order, and when every row
+    hashes alike, so that its rows are grouped by their bytes."""
+    model = shape_on_x
+    Z = pd.DataFrame({"x": [0.0, 4.0, 4.0, 0.0, 4.0]})
+    offset = 0.8 - model.predict_link(Z)["shape"].to_numpy()
+    _, link_se = model.predict_link(Z, offsets={"shape": offset}, se_fit=True)
+    q = model.predict_parameters(Z, offsets={"shape": offset})["shape"].to_numpy()
+    q_se = link_se["shape"].to_numpy()  # Q's link is the identity
+    critical = stats.norm.ppf(0.975)
+    maps = [
+        sg.gg_map(model, Z.iloc[order], offsets={"shape": offset[order]})
+        for order in ([0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 0, 4, 3, 1])
+    ]
+    for body in maps[1:]:
+        assert body.to_json() == maps[0].to_json()
+    body = maps[0]
+    # Two design rows: x = 0 at rows 0 and 3, x = 4 at rows 1, 2 and 4.
+    assert sorted(body.rows.tolist()) == [2, 3]
+    for count, row in ((2, 0), (3, 1)):
+        entry = int(np.flatnonzero(body.rows == count)[0])
+        assert body.q[entry] == pytest.approx(q[row], rel=4 * ROUNDOFF, abs=0)
+        half = body.q_upper[entry] - body.q[entry]
+        assert half / critical == pytest.approx(q_se[row], rel=1e-12, abs=0)
+        z = body.line("Weibull").z[entry]
+        assert z == pytest.approx((q[row] - 1.0) / q_se[row], rel=1e-12, abs=0)
+    # Only the x = 4 rows' intervals reach Q = 1.
+    inside = int(np.count_nonzero(np.abs(q - 1.0) <= critical * q_se))
+    assert body.line("Weibull").rows_inside == inside == 3
+    monkeypatch.setattr(
+        ladder_module, "_row_hash_multipliers", lambda p: np.zeros(p, dtype=np.uint64)
+    )
+    assert sg.gg_map(model, Z, offsets={"shape": offset}).to_json() == body.to_json()
+
+
+def test_gg_map_training_rows_read_the_offsets_the_fit_read(shape_offset):
+    """``gg_map(model)`` reads the training rows with the array offset the fit read: it is
+    the map of those rows given that offset. Explicit rows keep prediction offsets, which an
+    array source must be given, and an offset without rows is refused."""
+    model, X, offset = shape_offset
+    training = sg.gg_map(model)
+    assert training.to_json() == sg.gg_map(model, X, offsets={"shape": offset}).to_json()
+    q = model.predict_parameters(X, offsets={"shape": offset})["shape"].to_numpy()
+    # One design row for every row, and each row's own offset: each row is its own entry.
+    assert training.rows.tolist() == [1] * len(X)
+    np.testing.assert_allclose(training.q, np.sort(q), rtol=4 * ROUNDOFF, atol=0)
+    with pytest.raises(ValueError, match="offset for 'shape' needs replacement new-row values"):
+        sg.gg_map(model, X)
+    with pytest.raises(ValueError, match="no X was passed"):
+        sg.gg_map(model, offsets={"shape": offset})
+
+
+def test_ladder_refuses_a_joint_response_read_in_two_component_orders():
+    """A positional joint response gives laws fitted in two component orders different
+    outcomes, which ``compare`` refuses and the ladder now refuses too; named columns give
+    each law its own components, and two fits of one law then tie."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"one": np.zeros(180)})
+    y = pd.DataFrame(rng.dirichlet([1.0, 3.0, 8.0], size=len(X)), columns=["red", "green", "blue"])
+
+    def fit(order):
+        family = sg.DirichletLSS(order)
+        model = sg.SuperLSS(family, *(family.alpha(c) for c in order), weight_semantics="frequency")
+        return model.fit(X, y)
+
+    fits = {"rgb": fit(("red", "green", "blue")), "bgr": fit(("blue", "green", "red"))}
+    with pytest.raises(ValueError, match=r"rungs 'rgb' and 'bgr' .* matching component order"):
+        sg.score_ladder(fits, X, y.to_numpy())
+    ladder = sg.score_ladder(fits, X, y)
+    assert abs(ladder.rungs[1].gap) <= 1e-9 * abs(ladder.rungs[0].mean_score)
+
+
+def test_constant_score_differences_have_no_standard_error():
+    """An exactly constant per-row difference has standard error 0 and no ``t`` on every
+    route through the shared paired summary (the bounded comparison, the ladder and the
+    comparison of means), as the complete comparison of two laws already gives."""
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame({"one": np.zeros(200)})
+    y = rng.lognormal(7.0, 0.8, len(X))
+    lognormal, gamma = sg.LogNormalLS(), sg.GammaLS()
+    a = sg.SuperLSS(lognormal, lognormal.mean(), lognormal.scale()).fit(X, y)
+    b = sg.SuperLSS(gamma, gamma.mean(), gamma.scale()).fit(X, y)
+    Z, v, window = X.iloc[:63], np.full(63, 1_000.0), (None, 10_000.0)
+
+    def log_scores(model):
+        return model.scores(Z, v, which=("log",), truncation=window)["log"].to_numpy()
+
+    d = log_scores(a) - log_scores(b)
+    assert np.all(d == d[0])
+    bounded = sg.compare(a, b, Z, v, truncation=window).overall
+    assert (bounded["mean_diff"], bounded["se"]) == (d[0], 0.0)
+    assert math.isnan(bounded["t"])
+    rung = sg.score_ladder({"a": a, "b": b}, Z, v, truncation=window).rungs[1]
+    assert (rung.gap, rung.se, rung.lower, rung.upper) == (-d[0], 0.0, -d[0], -d[0])
+    assert math.isnan(rung.t)
+    means = sg.compare(np.full(63, 0.9), np.full(63, 1.3), None, np.ones(63), which="poisson")
+    assert means.overall["se"] == 0.0
+    assert math.isnan(means.overall["t"])
+
+
+def test_intervals_at_the_largest_level_below_one(body):
+    """``level`` one rounding below 1 gives the critical value of its reflected lower tail
+    ``(1 - level) / 2``, on the ladder and on the map, rather than an error."""
+    fits, X, y = body
+    level = float(np.nextafter(1.0, 0.0))
+    critical = stats.norm.isf(0.5 * (1.0 - level))
+    ladder = sg.score_ladder(fits, X, y, truncation=WINDOW, level=level)
+    for rung in ladder.rungs[1:]:
+        assert rung.upper - rung.gap == pytest.approx(critical * rung.se, rel=1e-12, abs=0)
+        assert rung.gap - rung.lower == pytest.approx(critical * rung.se, rel=1e-12, abs=0)
+    usual = sg.gg_map(fits["gg"], X)
+    q_se = (usual.q_upper - usual.q) / stats.norm.ppf(0.975)
+    wide = sg.gg_map(fits["gg"], X, level=level)
+    assert wide.q_upper - wide.q == pytest.approx(critical * q_se, rel=1e-12, abs=0)
+
+
+#: Bound forms, the rows they leave, and what every route does with them.
+BOUND_FORMS = {
+    "omitted": (lambda n: {}, "omitted"),
+    "open pair": (lambda n: {"truncation": (None, None)}, "complete"),
+    "infinite pair": (lambda n: {"truncation": (-np.inf, np.inf)}, "complete"),
+    "uncensored flag": (lambda n: {"censored": False}, "complete"),
+    "open rows": (
+        lambda n: {"truncation": (np.full(n, -np.inf), None), "censored": ["none"] * n},
+        "complete",
+    ),
+    "window": (lambda n: {"truncation": (None, U)}, "bounded"),
+    "window with an infinite side": (lambda n: {"truncation": (-np.inf, U)}, "bounded"),
+    "malformed pair": (lambda n: {"truncation": [None]}, "refused"),
+}
+
+
+@pytest.mark.parametrize("form", list(BOUND_FORMS))
+def test_bound_dispatch_reads_bounds_as_scores_reads_them(body, form):
+    """Each form of bounds is complete, bounded or refused on every route as
+    ``SuperLSS.scores`` reads it. Complete rows take the CRPS silently, equal to the mean
+    difference of ``scores``, and the ladder calls them unbounded; bounded rows are compared
+    by the log score and refuse the CRPS; a malformed pair is refused in ``scores``' words;
+    and bounds omitted on bounded fits still warn in ``compare`` and refuse the ladder."""
+    fits, X, y = body
+    a, b = fits["lognormal"], fits["gamma"]
+    make, reading = BOUND_FORMS[form]
+    bounds = make(len(y))
+    ladder = lambda: sg.score_ladder({"a": a, "b": b}, X, y, **bounds)  # noqa: E731
+    if reading == "refused":
+        message = r"truncation must be a \(lower, upper\) pair; use None for an open side"
+        for call in (
+            lambda: a.scores(X, y, which=("log",), **bounds),
+            lambda: sg.compare(a, b, X, y, **bounds),
+            lambda: a.compare(b, X, y, **bounds),
+            ladder,
+        ):
+            with pytest.raises(TypeError, match=message):
+                call()
+        return
+    if reading == "omitted":
+        with pytest.raises(ValueError, match="pass truncation= and censored= for these rows"):
+            ladder()
+        with pytest.warns(UserWarning, match="pass the rows' truncation= and censored="):
+            sg.compare(a, b, X, y, which="crps")
+        return
+
+    def column(model, score):
+        return model.scores(X, y, which=(score,), **bounds)[score].to_numpy()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert ladder().bounded is (reading == "bounded")
+        if reading == "bounded":
+            for call in (sg.compare, lambda *args, **kw: args[0].compare(*args[1:], **kw)):
+                with pytest.raises(NotImplementedError, match="complete rows only"):
+                    call(a, b, X, y, which="crps", **bounds)
+            d = column(a, "log") - column(b, "log")
+            result = sg.compare(a, b, X, y, **bounds)
+            assert result.score == "log"
+        else:
+            d = column(a, "crps") - column(b, "crps")
+            result = sg.compare(a, b, X, y, which="crps", **bounds)
+            assert a.compare(b, X, y, which="crps", **bounds).to_json() == result.to_json()
+            assert result.score == "crps"
+    magnitude = float(np.mean(np.abs(d)))
+    assert result.overall["mean_diff"] == pytest.approx(
+        float(np.mean(d)), rel=0, abs=64 * ROUNDOFF * magnitude
+    )

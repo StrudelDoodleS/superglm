@@ -258,6 +258,27 @@ def unvalidated_bound_arrays(
     )
 
 
+def bounds_left_open(arrays: tuple[NDArray, NDArray, NDArray] | None) -> bool:
+    """Whether :func:`unvalidated_bound_arrays` leave every row complete, as
+    :func:`resolve_response_bounds` would read them: each truncation side open (``None`` or
+    infinite) and each flag ``False`` or ``"none"``. An entry it would refuse, such as a
+    missing bound or an unknown flag, is not open, so the rows go on to that reader.
+    """
+    if arrays is None:
+        return True
+    lower, upper, flags = arrays
+    try:
+        sides_open = bool(
+            np.all(_floats(lower, "truncation lower bound") == -np.inf)
+            and np.all(_floats(upper, "truncation upper bound") == np.inf)
+        )
+    except TypeError:
+        return False
+    if flags.dtype == np.bool_:
+        return sides_open and not np.any(flags)
+    return sides_open and all(_label_side(value) == 0 for value in flags.tolist())
+
+
 def _refuse_rows(mask: NDArray[np.bool_], positions: NDArray, message: str) -> None:
     if np.any(mask):
         first = int(positions[np.flatnonzero(mask)[0]])
@@ -342,6 +363,7 @@ __all__ = [
     "RIGHT_CENSORED",
     "CensoredRows",
     "ResponseBounds",
+    "bounds_left_open",
     "resolve_response_bounds",
     "unvalidated_bound_arrays",
     "validate_response_bounds",

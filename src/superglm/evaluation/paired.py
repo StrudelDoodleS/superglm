@@ -243,7 +243,7 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
-    bounded = _reads_bounds(truncation, censored)
+    bounded = _reads_bounds(truncation, censored, X, y)
     if truncation is None and censored is None:
         _warn_bounded(a, b, "compare", remedy=_PASS_BOUNDS)
     elif bounded and which is None:
@@ -403,12 +403,18 @@ def _warn_bounded(a: Any, b: Any, method: str, remedy: str | None = None) -> Non
             )
 
 
-def _reads_bounds(truncation: Any, censored: Any) -> bool:
-    """Whether the rows carry bounds a score must read: censoring flags, or a window with a
-    finite side. ``truncation=(None, None)`` says the rows come from a complete source."""
-    return censored is not None or (
-        truncation is not None and any(side is not None for side in truncation)
-    )
+def _reads_bounds(truncation: Any, censored: Any, X: Any, y: Any) -> bool:
+    """Whether the bounds given for the rows of ``X`` (else of ``y``) may leave a row
+    truncated or censored, read by the parser ``SuperLSS.scores`` uses
+    (:func:`~superglm.evaluation.bounded.rows_bounded`). ``truncation=(None, None)``,
+    ``(-inf, inf)`` and ``censored=False`` say the rows come from a complete source."""
+    if truncation is None and censored is None:
+        return False
+    from superglm._frame import as_eager_frame
+    from superglm.evaluation.bounded import rows_bounded
+
+    n_rows = len(as_eager_frame(X)) if X is not None else 0 if y is None else len(y)
+    return rows_bounded(truncation, censored, n_rows)
 
 
 def _distributional(

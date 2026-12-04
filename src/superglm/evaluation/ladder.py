@@ -19,8 +19,8 @@ parameter, on the link ``log(sigma - scale_floor)``) and shape ``Q`` (the
 Its named special cases are lines on the ``(sigma, Q)`` plane (Cox, Chu,
 Schneider and Munoz 2007, *Stat. Med.* 26(23)): ``Q = 0`` the log-normal,
 ``Q = 1`` the Weibull and ``Q = sigma`` the gamma. The map reports where the
-fit sits: ``sigma`` and ``Q`` at each distinct point the rows reach, Wald
-intervals from the delta method on the fit's Bayesian coefficient covariance
+fit sits: ``sigma`` and ``Q`` at each row, Wald intervals from the delta
+method on the fit's Bayesian coefficient covariance at the row's own design rows
 (Wood 2017, *Generalized Additive Models*, 2nd ed., section 6.10; Marra and
 Wood 2012, *Scand. J. Stat.* 39(1) on its coverage), and the Wald distance of
 ``Q`` from each line. These intervals are not the profile-likelihood region
@@ -30,7 +30,7 @@ quadratic, which a body of thousands of claims usually is.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from statistics import NormalDist
 from typing import Any
@@ -40,20 +40,25 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._group_matrix._group_matrix_support import _row_hash_multipliers
 from superglm.distributional._common import json_floats, json_number, readonly_float
+from superglm.distributional.checks.compare import response_mismatch
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.observation import BoundPair, CensoredRows
 from superglm.distributional.posterior import CovarianceKind, posterior_covariance
 from superglm.distributional.prediction_design import map_design_blocks
+from superglm.distributional.response import response_spec
 from superglm.evaluation._moments import PairedUnits, paired_summary
 from superglm.evaluation.bounded import fitted_model, paired_bounded_scores
 
 
 def _normal_quantile(level: float) -> float:
+    """The two-sided normal critical value of ``level``, read from the lower tail
+    ``(1 - level) / 2``, which stays above 0 for every float64 level below 1."""
     value = float(level)
     if not 0.0 < value < 1.0:
         raise ValueError(f"level must lie strictly between 0 and 1, not {level!r}")
-    return NormalDist().inv_cdf(0.5 + 0.5 * value)
+    return -NormalDist().inv_cdf(0.5 * (1.0 - value))
 
 
 # --------------------------------------------------------------------------
@@ -244,6 +249,15 @@ def score_ladder(
         fitted_model(model, f"rung {name!r}")
         for name, (_, model) in zip(names, entries, strict=True)
     ]
+    specs = [response_spec(model.family) for model in fitted]
+    for name, spec in zip(names[1:], specs[1:], strict=True):
+        mismatch = response_mismatch(specs[0], spec, y)
+        if mismatch is not None:
+            raise ValueError(
+                f"rungs {names[0]!r} and {name!r} would score different outcomes from y: "
+                f"{mismatch}. A ladder ranks laws of one outcome: give every rung the same "
+                "components, and pass a joint response as a DataFrame whose columns name them"
+            )
     scored, mass = paired_bounded_scores(
         [
             (f"rung {name!r}", model, per_rung.get(name))
@@ -283,7 +297,8 @@ def score_ladder(
         rungs=tuple(rungs),
         level=float(level),
         n_observations=int(np.sum(mass, dtype=np.float64)),
-        bounded=truncation is not None or censored is not None,
+        # What the scores read: bounds that leave every row complete are no bounds.
+        bounded=any(score.rows.bounds is not None for score in scored),
     )
 
 
@@ -299,8 +314,8 @@ class NamedLawLine:
     ``z`` is the Wald distance of ``Q`` from the line at each map point:
     ``Q / se(Q)`` for ``Q = 0``, ``(Q - 1) / se(Q)`` for ``Q = 1`` and
     ``(Q - sigma) / se(Q - sigma)`` for ``Q = sigma``, the last with the
-    covariance of ``sigma`` and ``Q``. ``rows_inside`` counts the rows at whose
-    point the line lies inside the map's ``level`` interval.
+    covariance of ``sigma`` and ``Q``. ``rows_inside`` counts the rows whose own
+    ``level`` interval reaches the line.
     """
 
     name: str
@@ -325,13 +340,17 @@ class NamedLawLine:
 class GGMap:
     """Where a generalized gamma fit sits on the ``(sigma, Q)`` plane.
 
-    One entry per distinct ``(sigma, Q)`` point the rows reach, in increasing
-    ``sigma``: ``rows`` counts the rows at each point, ``sigma`` and ``q`` are
-    the fitted spread and shape there, and ``[q_lower, q_upper]`` and
-    ``[sigma_lower, sigma_upper]`` their ``level`` Wald intervals by the delta
-    method. ``lines`` are the log-normal, Weibull and gamma lines with the Wald
-    distance of ``Q`` from each. ``covariance`` names the coefficient
-    covariance read (``"fixed"`` or ``"corrected"``).
+    Each row is read at its own ``(sigma, Q)`` with its own intervals, and
+    rows whose point, intervals and line distances are all equal are one entry,
+    in increasing ``sigma``, then ``Q``: ``rows`` counts the rows of each entry,
+    ``sigma`` and ``q`` are the fitted spread and shape there, and
+    ``[q_lower, q_upper]`` and ``[sigma_lower, sigma_upper]`` their ``level``
+    Wald intervals by the delta method. Two rows at one point can differ in
+    their intervals (through different design rows, with offsets bringing them
+    to one point), and are then two entries. ``lines`` are the log-normal,
+    Weibull and gamma lines with the Wald distance of ``Q`` from each. The
+    entries do not depend on the order of the rows. ``covariance`` names the
+    coefficient covariance read (``"fixed"`` or ``"corrected"``).
     """
 
     sigma: NDArray[np.float64]
@@ -419,10 +438,12 @@ def _link_variances(
     out = np.empty((3, len(frame)), dtype=np.float64)
 
     def quadratic_forms(rows: slice, local: dict[str, NDArray]) -> None:
-        x, z = local["scale"], local["shape"]
-        out[0, rows] = np.einsum("ij,ij->i", x @ blocks[0], x)
-        out[1, rows] = np.einsum("ij,ij->i", z @ blocks[1], z)
-        out[2, rows] = np.einsum("ij,ij->i", z @ blocks[2], x)
+        # Rows with one design row share its forms, taken once per distinct row of the block.
+        first, inverse, _ = _row_groups([*local["scale"].T, *local["shape"].T])
+        x, z = local["scale"][first], local["shape"][first]
+        out[0, rows] = np.einsum("ij,ij->i", x @ blocks[0], x)[inverse]
+        out[1, rows] = np.einsum("ij,ij->i", z @ blocks[1], z)[inverse]
+        out[2, rows] = np.einsum("ij,ij->i", z @ blocks[2], x)[inverse]
 
     map_design_blocks(
         frame, fitted.compiled_predictors, fitted.layout, quadratic_forms, blas_one_thread=True
@@ -433,6 +454,44 @@ def _link_variances(
 def _wald_distance(values: NDArray[np.float64], errors: NDArray[np.float64]) -> NDArray:
     with np.errstate(divide="ignore", invalid="ignore"):
         return values / errors
+
+
+def _bits(column: NDArray[np.float64]) -> NDArray[np.uint64]:
+    """A column's float bits, with ``-0`` read as ``0`` and every NaN as one NaN."""
+    return np.where(np.isnan(column), np.nan, column + 0.0).view(np.uint64)
+
+
+def _row_groups(
+    columns: Sequence[NDArray[np.float64]],
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.int64]]:
+    """The groups of equal rows of ``columns``: a row of each group, each row's group and
+    each group's size.
+
+    Rows are equal when every entry has the same :func:`_bits`. They are keyed by the
+    wrapping uint64 mix of those bits that the group-matrix row support uses, a column at a
+    time, and every group is then checked bit for bit; two rows that share a key without
+    being equal send the rows to a sort of their bytes. Groups come in the order of their
+    keys, so neither the groups nor their order depend on the order of the rows.
+    """
+    keys = np.zeros(len(columns[0]), dtype=np.uint64)
+    for column, multiplier in zip(columns, _row_hash_multipliers(len(columns)), strict=True):
+        keys += _bits(column) * multiplier
+    _, first, inverse, counts = np.unique(
+        keys, return_index=True, return_inverse=True, return_counts=True
+    )
+    inverse = inverse.reshape(-1)
+    held = first[inverse]
+    if all(np.array_equal(bits, bits[held]) for bits in map(_bits, columns)):
+        return first, inverse, counts
+    # Two different rows share a key: group the rows by their bytes.
+    record = np.column_stack([_bits(column) for column in columns])
+    _, first, inverse, counts = np.unique(
+        record.view(np.dtype((np.void, record.itemsize * record.shape[1]))).reshape(-1),
+        return_index=True,
+        return_inverse=True,
+        return_counts=True,
+    )
+    return first, inverse.reshape(-1), counts
 
 
 def gg_map(
@@ -449,22 +508,24 @@ def gg_map(
     (its ``scale`` parameter) and shape ``Q`` (its ``shape`` parameter) in both
     its mean and location forms; ``Q = 0`` is the log-normal, ``Q = 1`` the
     Weibull and ``Q = sigma`` the gamma (Cox, Chu, Schneider and Munoz 2007).
-    The map reads ``sigma`` and ``Q`` over the rows, which reach one point when
-    both are intercept-only and one per distinct value when either has terms.
-    Each point carries Wald intervals for ``sigma`` and ``Q`` by the delta
-    method on the coefficient covariance, and each named law the Wald distance
-    of ``Q`` from its line. A line inside ``Q``'s interval is a law the data do
-    not rule out at that point; the likelihood-ratio test against the law fitted
-    in its own right is the sharper check.
+    The map reads ``sigma`` and ``Q`` at each row, with Wald intervals by the
+    delta method on the coefficient covariance from the row's own design rows,
+    and each named law the Wald distance of ``Q`` from its line; rows with the
+    same point, intervals and distances are one entry, so intercept-only
+    ``sigma`` and ``Q`` without offsets give one. A line inside ``Q``'s interval
+    is a law the data do not rule out at that point; the likelihood-ratio test
+    against the law fitted in its own right is the sharper check.
 
     Parameters
     ----------
     model : SuperLSS
         A fitted ``GeneralizedGammaLSS`` model.
     X : DataFrame, optional
-        The rows to read ``sigma`` and ``Q`` over; the training rows by default.
+        The rows to read ``sigma`` and ``Q`` over; the training rows by default,
+        read with the offsets the fit read for them.
     offsets : mapping, optional
-        Predictor offsets for ``X``, as in ``predict_parameters``.
+        Predictor offsets for ``X``, as in ``predict_parameters``; given only
+        with ``X``.
     level : float, default=0.95
         The level of the Wald intervals.
     covariance : {"fixed", "corrected"}, default="fixed"
@@ -499,12 +560,19 @@ def gg_map(
             f"gg_map reads a generalized gamma fit (GeneralizedGammaLSS); this model's family is "
             f"{type(family).__name__}. Fit the generalized gamma to the same rows to place them"
         )
-    if X is None:
+    training = X is None
+    if training:
         X = getattr(model, "_training_frame", None)
         if X is None:
             raise ValueError(
                 "this model keeps no training rows (it was loaded from a file or fitted with "
                 "retain_rows=False); pass the rows to read sigma and Q over as X"
+            )
+        if offsets is not None:
+            raise ValueError(
+                "offsets= are the offsets of the rows passed as X, and no X was passed: the "
+                "training rows carry the offsets the fit read. Pass X with offsets=, or leave "
+                "both out"
             )
     hand_edit_warning = getattr(model, "_warn_if_hand_edited", None)
     if hand_edit_warning is not None:
@@ -513,17 +581,24 @@ def gg_map(
     if len(frame) == 0:
         raise ValueError("gg_map needs at least one row to read sigma and Q over")
     states = {state.name: state for state in fitted.layout.predictors}
-    eta = fitted.predict_eta(frame, offsets=offsets)
+    eta = (
+        # The training rows are read with the offsets the fit summed for them.
+        fitted._predict_eta_resolved(
+            fitted.prediction_coefficients,
+            frame,
+            {state.name: state.offset for state in fitted.layout.predictors},
+        )
+        if training
+        else fitted.predict_eta(frame, offsets=offsets)
+    )
     scale_eta = eta[:, states["scale"].parameter_index]
     shape_eta = eta[:, states["shape"].parameter_index]
     sigma = np.asarray(states["scale"].link.inverse(scale_eta), dtype=np.float64)
     q = np.asarray(states["shape"].link.inverse(shape_eta), dtype=np.float64)
-    points, first, counts = np.unique(
-        np.column_stack((sigma, q)), axis=0, return_index=True, return_counts=True
-    )
-    var_scale, var_shape, cross = _link_variances(fitted, frame.take_rows(first), covariance)
-    d_sigma = np.asarray(states["scale"].link.deriv_inverse(scale_eta[first]), dtype=np.float64)
-    d_q = np.asarray(states["shape"].link.deriv_inverse(shape_eta[first]), dtype=np.float64)
+    # Each row's intervals and distances come from its own design row and predictors.
+    var_scale, var_shape, cross = _link_variances(fitted, frame, covariance)
+    d_sigma = np.asarray(states["scale"].link.deriv_inverse(scale_eta), dtype=np.float64)
+    d_q = np.asarray(states["shape"].link.deriv_inverse(shape_eta), dtype=np.float64)
     sigma_se = np.abs(d_sigma) * np.sqrt(var_scale)
     q_se = np.abs(d_q) * np.sqrt(var_shape)
     gap_se = np.sqrt(
@@ -532,25 +607,43 @@ def gg_map(
             0.0,
         )
     )
-    point_sigma, point_q = points[:, 0], points[:, 1]
-    lines = []
-    for name, rule, distance, error in (
-        ("log-normal", "Q = 0", point_q, q_se),
-        ("Weibull", "Q = 1", point_q - 1.0, q_se),
-        ("gamma", "Q = sigma", point_q - point_sigma, gap_se),
-    ):
-        z = _wald_distance(distance, error)
-        inside = np.abs(z) <= critical
-        lines.append(NamedLawLine(name, rule, z, int(np.sum(counts[inside]))))
+    # Rows with one point and one set of standard errors read alike: read each set once.
+    first, _, counts = _row_groups((sigma, q, sigma_se, q_se, gap_se))
+    sigma, q, sigma_se, q_se, gap_se = (v[first] for v in (sigma, q, sigma_se, q_se, gap_se))
+    columns = (
+        sigma,
+        q,
+        sigma - critical * sigma_se,
+        sigma + critical * sigma_se,
+        q - critical * q_se,
+        q + critical * q_se,
+        *(
+            _wald_distance(distance, error)
+            for distance, error in ((q, q_se), (q - 1.0, q_se), (q - sigma, gap_se))
+        ),
+    )
+    # Rows are one map entry only where the point, its intervals and its distances agree.
+    first, inverse, _ = _row_groups(columns)
+    counts = np.bincount(inverse, weights=counts).astype(np.int64)
+    points = np.column_stack([column[first] for column in columns])
+    order = np.lexsort(points.T[::-1])
+    points, counts = points[order], counts[order]
+    names = (("log-normal", "Q = 0"), ("Weibull", "Q = 1"), ("gamma", "Q = sigma"))
+    lines = tuple(
+        NamedLawLine(
+            name, rule, points[:, 6 + k], int(counts[np.abs(points[:, 6 + k]) <= critical].sum())
+        )
+        for k, (name, rule) in enumerate(names)
+    )
     return GGMap(
-        sigma=point_sigma,
-        q=point_q,
-        q_lower=point_q - critical * q_se,
-        q_upper=point_q + critical * q_se,
-        sigma_lower=point_sigma - critical * sigma_se,
-        sigma_upper=point_sigma + critical * sigma_se,
+        sigma=points[:, 0],
+        q=points[:, 1],
+        q_lower=points[:, 4],
+        q_upper=points[:, 5],
+        sigma_lower=points[:, 2],
+        sigma_upper=points[:, 3],
         rows=counts,
-        lines=tuple(lines),
+        lines=lines,
         level=float(level),
         parametrisation=str(family.parametrisation),
         covariance=str(covariance),
