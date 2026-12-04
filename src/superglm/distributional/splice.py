@@ -354,11 +354,12 @@ class _Fitted:
 type _State = _Unfitted | _Fitted
 
 #: The splice's lifecycle as (state, event) -> next state. ``fit`` and ``fit_reml``
-#: publish a fit from either state. Unpickling a fitted splice restores its fit onto a
-#: new, unfitted one. A failed fit publishes nothing: the pieces are fitted as copies
-#: of the templates and the state moves only once all of them have fitted. A piece
-#: refitted outside the splice leaves the state ``fitted`` with a revision that no
-#: longer matches, and every answer refuses until the splice is refitted.
+#: publish a fit from either state. Unpickling a fitted splice, or the editor's copy with
+#: hand-edited pieces, restores its fit onto a new, unfitted one. A failed fit publishes
+#: nothing: the pieces are fitted as copies of the templates and the state moves only once
+#: all of them have fitted. A piece refitted outside the splice leaves the state ``fitted``
+#: with a revision that no longer matches, and every answer refuses until the splice is
+#: refitted.
 MOVES: Mapping[tuple[str, str], str] = MappingProxyType(
     {
         ("unfitted", "fit"): "fitted",
@@ -553,19 +554,48 @@ def _lambda_error(role: str, error: ValueError) -> ValueError | None:
     )
 
 
-def _restore_splice(version: int, config: tuple, fitted: tuple | None) -> Splice:
+#: The attributes a pickle carries beside the fit, when the splice has them: the editor's
+#: timeline on an exported splice.
+_EXTRAS = ("_editor_history",)
+
+
+def _restore_splice(
+    version: int, config: tuple, fitted: tuple | None, extras: Mapping[str, Any] | None = None
+) -> Splice:
     if version != _VERSION:
         raise ValueError(f"unsupported Splice artifact version {version}")
-    splice = Splice.__new__(Splice)
     *settings, offset = config
-    splice._config = _Config(*settings, _ExceedanceOffset(offset))
-    splice._state = _Unfitted()
+    restored = None
     if fitted is not None:
         fit_method, body, tail, exceedance, lambdas, record = fitted
         revisions = (_revision(body), _revision(tail), _revision(exceedance))
         restored = _Fitted(fit_method, body, tail, exceedance, revisions, lambdas, record)
-        _advance(splice, "restore", restored)
+    splice = _restored(_Config(*settings, _ExceedanceOffset(offset)), restored)
+    for name, value in (extras or {}).items():
+        if name in _EXTRAS:
+            setattr(splice, name, value)
     return splice
+
+
+def _restored(config: _Config, fitted: _Fitted | None) -> Splice:
+    """A new splice on ``config``, moved by ``restore`` to ``fitted`` when one is given."""
+    splice = Splice.__new__(Splice)
+    splice._start(config)
+    if fitted is not None:
+        _advance(splice, "restore", fitted)
+    return splice
+
+
+def _layout(model: object) -> tuple | None:
+    """What an edit of a fitted piece keeps: its kind, family and coefficient names."""
+    if isinstance(model, SuperLSS) and model._model is not None:
+        fitted: Any = model._model
+        return ("lss", fitted.family.to_config(), tuple(fitted.fitted_result.coefficient_names))
+    glm: Any = model
+    if isinstance(model, SuperGLM) and getattr(model, "_result", None) is not None:
+        family = (type(glm._distribution).__name__, type(glm._link).__name__)
+        return ("glm", family, tuple((group.name, group.size) for group in glm._groups))
+    return None
 
 
 def _converged(model: SuperLSS | SuperGLM) -> bool:
@@ -830,7 +860,7 @@ class Splice:
                 state.lambdas,
                 state.record,
             )
-        return _restore_splice, (
+        arguments: tuple = (
             _VERSION,
             (
                 config.method,
@@ -842,6 +872,8 @@ class Splice:
             ),
             fitted,
         )
+        extras = {name: vars(self)[name] for name in _EXTRAS if name in vars(self)}
+        return _restore_splice, (*arguments, extras) if extras else arguments
 
     @property
     def threshold(self) -> float:
@@ -1148,6 +1180,60 @@ class Splice:
                     "longer come from one fit; refit the splice with fit or fit_reml."
                 )
         return state
+
+    def _with_edited_pieces(
+        self,
+        X: FrameLike,
+        sample_weight: ArrayLike | None = None,
+        offsets: Mapping[str, ArrayLike] | None = None,
+        *,
+        body: SuperLSS | None = None,
+        tail: SuperLSS | None = None,
+        exceedance: SuperGLM | None = None,
+    ) -> Splice:
+        """A new fitted splice whose given pieces replace this one's; this splice is unchanged.
+
+        For the editor: each piece given is this splice's piece with hand-edited
+        coefficients, of the same family and coefficient names. The new splice keeps
+        this one's configuration, fit method, smoothing strengths and rows, and records
+        the given pieces' revisions, so refitting one of them refuses as on any splice.
+        ``X``, ``sample_weight`` and ``offsets`` are the training rows, their counts and
+        their array offsets: the fitted share of claims above the threshold in
+        :meth:`summary` is recomputed on them from the edited pieces.
+        """
+        state = self._current()
+        if self.method == "layer" and exceedance is not None:
+            raise ValueError(
+                "The layer method has no exceedance model: its P(Y > u) is the body's own. "
+                "Edit the body to move it."
+            )
+        given = zip(_PIECES, (body, tail, exceedance), (state.body, state.tail, state.exceedance))
+        for role, piece, opened in given:
+            if piece is not None and _layout(piece) != _layout(opened):
+                raise ValueError(
+                    f"The edited {role} has another family or other coefficients than the "
+                    f"splice's {role}. Give the {role} with only its coefficient values edited."
+                )
+        body = state.body if body is None else body
+        tail = state.tail if tail is None else tail
+        exceedance = state.exceedance if exceedance is None else exceedance
+        revisions = (_revision(body), _revision(tail), _revision(exceedance))
+        lambdas = dict(state.lambdas)
+        edited = _Fitted(state.fit_method, body, tail, exceedance, revisions, lambdas, state.record)
+        record = state.record
+        frame = as_eager_frame(X)
+        if len(frame) != record.n_rows:
+            raise ValueError(
+                f"X has {len(frame)} rows, and the splice was fitted on {record.n_rows}. "
+                "Pass the frame the splice was fitted on."
+            )
+        counts = np.ones(len(frame))
+        if sample_weight is not None:
+            counts = _weight_values(np.asarray(sample_weight), len(frame), _FREQUENCY)
+        kept = counts > 0
+        q = _restored(self._config, edited)._law(X, offsets)[4]
+        share = float(counts[kept] @ q[kept]) / float(counts[kept].sum())
+        return _restored(self._config, replace(edited, record=replace(record, fitted_share=share)))
 
     def _offset_keys(self, state: _Fitted) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The accepted ``offsets`` keys, and those whose declarations need new-row values."""

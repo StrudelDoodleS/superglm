@@ -1,0 +1,350 @@
+"""A splice rebuilt from hand-edited pieces: the editor's copy of a fitted splice.
+
+Each edited law is checked against SciPy rebuilt from the edited pieces' own
+parameters; the fitted share above the threshold against SciPy from the opened
+pieces with the edit applied by hand.
+"""
+
+from __future__ import annotations
+
+import copy
+import pickle
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import integrate, special, stats
+
+import superglm as sg
+from superglm.distributional.splice import MOVES, _Record, _restore_splice
+from superglm.editor.apply import apply_edits_to_model_copy_with_data
+from superglm.editor.terms import term_from_inference
+
+U = 100.0
+REL = 1e-10
+BODY_MEAN = np.log(1.1)
+TAIL_SCALE = np.log(1.3)
+EXCEEDANCE_B = 0.3
+
+
+def _sample(n=2000):
+    rng = np.random.default_rng(5)
+    g = rng.choice(np.array(list("ABC")), n)
+    X = pd.DataFrame({"g": pd.Categorical(g)})
+    level = (g == "B") * 0.3 - (g == "C") * 0.2
+    y = stats.gamma.ppf(
+        rng.random(n) * stats.gamma.cdf(U, 2, scale=20), 2, scale=20 * np.exp(level)
+    )
+    large = rng.random(n) < 0.2 + 0.1 * (g == "B")
+    excess = stats.genpareto.rvs(0.2, scale=30, size=large.sum(), random_state=rng)
+    y[large] = U + excess * np.exp(level[large])
+    counts = rng.integers(0, 3, n).astype(float)
+    counts[:2] = 1.0
+    return X, y, counts
+
+
+@pytest.fixture(scope="module")
+def data():
+    return _sample()
+
+
+def _splice(method, data):
+    X, y, counts = data
+    return sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("g")], method=method).fit(
+        X, y, counts
+    )
+
+
+@pytest.fixture(scope="module")
+def split(data):
+    return _splice("split", data)
+
+
+@pytest.fixture(scope="module")
+def layer(data):
+    return _splice("layer", data)
+
+
+def _shifted(model, name, shift, term):
+    coefficients = np.fromiter(model.coef_.values(), dtype=np.float64)
+    coefficients[list(model.coef_).index(name)] += shift
+    return model._with_revised_coefficients(coefficients, edited_terms=[term])
+
+
+def _edited_body(splice):
+    return _shifted(splice.body_, "mean:(intercept)", BODY_MEAN, "mean:g")
+
+
+def _edited_tail(splice):
+    return _shifted(splice.tail_, "scale:(intercept)", TAIL_SCALE, "scale:g")
+
+
+def _edited_exceedance(splice, data):
+    """The exceedance with level B moved by ``EXCEEDANCE_B``, as the editor writes it."""
+    X, y, counts = data
+    model = splice.exceedance_
+    term = term_from_inference(model.term_inference("g"))
+    term.edited_log_effect = term.edited_log_effect + EXCEEDANCE_B * (np.array(term.levels) == "B")
+    rows = counts > 0
+    return apply_edits_to_model_copy_with_data(
+        model,
+        {"g": term},
+        X=X[rows],
+        y=(y[rows] > U).astype(float),
+        sample_weight=counts[rows],
+    )
+
+
+def _pieces(splice, data, edit):
+    return {
+        "body": lambda: {"body": _edited_body(splice)},
+        "tail": lambda: {"tail": _edited_tail(splice)},
+        "exceedance": lambda: {"exceedance": _edited_exceedance(splice, data)},
+        "all": lambda: {
+            "body": _edited_body(splice),
+            "tail": _edited_tail(splice),
+            **(
+                {"exceedance": _edited_exceedance(splice, data)} if splice.method == "split" else {}
+            ),
+        },
+    }[edit]()
+
+
+class _ScipyLaw:
+    """One row's spliced law, rebuilt with SciPy from the pieces' parameters."""
+
+    def __init__(self, method, mean, cv, tail_scale, tail_shape, chance):
+        k = 1.0 / cv**2
+        self.body = stats.gamma(k, scale=mean / k)
+        self.tail = stats.genpareto(tail_shape, scale=tail_scale)
+        self.method = method
+        self.q = self.body.sf(U) if method == "layer" else chance
+
+    def pdf(self, y):
+        if y > U:
+            return self.q * self.tail.pdf(y - U)
+        if self.method == "layer":
+            return self.body.pdf(y)
+        return (1 - self.q) * self.body.pdf(y) / self.body.cdf(U)
+
+    def survival(self, y):
+        if y > U:
+            return self.q * self.tail.sf(y - U)
+        if self.method == "layer":
+            return self.body.sf(y)
+        return 1 - (1 - self.q) * self.body.cdf(y) / self.body.cdf(U)
+
+    def quantile(self, p):
+        if p > 1 - self.q:
+            return U + self.tail.ppf(1 - (1 - p) / self.q)
+        if self.method == "layer":
+            return self.body.ppf(p)
+        return self.body.ppf(p / (1 - self.q) * self.body.cdf(U))
+
+    def layer(self, a, w):
+        cuts = [a, *([U] if a < U < a + w else []), a + w]
+        return sum(
+            integrate.quad(self.survival, lo, hi, epsabs=0.0, epsrel=1e-13, limit=200)[0]
+            for lo, hi in zip(cuts, cuts[1:], strict=False)
+        )
+
+
+def _scipy_laws(splice, X):
+    body = splice.body_.predict_parameters(X)
+    tail = splice.tail_.predict_parameters(X)
+    chance = splice.exceedance_.predict(X) if splice.method == "split" else np.full(len(X), np.nan)
+    return [
+        _ScipyLaw(splice.method, *body.iloc[i], *tail.iloc[i], chance[i]) for i in range(len(X))
+    ]
+
+
+def _answers(splice, X):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return {
+            "pdf": [splice.predict_pdf(X, y) for y in (0.5 * U, 0.95 * U, 1.2 * U, 3 * U)],
+            "survival": [
+                splice.predict_survival(X, y) for y in (0.5 * U, 0.95 * U, 1.2 * U, 3 * U)
+            ],
+            "quantile": [splice.predict_quantile(X, p) for p in (0.1, 0.5, 0.9, 0.99)],
+            "layer": [splice.predict_layer(X, a, w) for a, w in ((0.5 * U, U), (1.5 * U, 2 * U))],
+            "mean": [splice.predict(X)],
+        }
+
+
+def _references(laws):
+    return {
+        "pdf": [[law.pdf(y) for law in laws] for y in (0.5 * U, 0.95 * U, 1.2 * U, 3 * U)],
+        "survival": [
+            [law.survival(y) for law in laws] for y in (0.5 * U, 0.95 * U, 1.2 * U, 3 * U)
+        ],
+        "quantile": [[law.quantile(p) for law in laws] for p in (0.1, 0.5, 0.9, 0.99)],
+        "layer": [[law.layer(a, w) for law in laws] for a, w in ((0.5 * U, U), (1.5 * U, 2 * U))],
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "edit"),
+    [
+        ("split", "body"),
+        ("split", "tail"),
+        ("split", "exceedance"),
+        ("split", "all"),
+        ("layer", "body"),
+        ("layer", "tail"),
+        ("layer", "all"),
+    ],
+)
+def test_the_edited_law_is_the_edited_pieces_law(method, edit, split, layer, data):
+    """A6: each row's law is SciPy's, rebuilt from the edited pieces; the opened splice holds."""
+    opened = split if method == "split" else layer
+    X, _, counts = data
+    rows = X.iloc[:: len(X) // 12].reset_index(drop=True)
+    before = _answers(opened, rows)
+    pieces = _pieces(opened, data, edit)
+
+    edited = opened._with_edited_pieces(X, counts, **pieces)
+
+    for role in ("body", "tail", "exceedance"):
+        expected = pieces.get(role, getattr(opened, f"{role}_"))
+        assert getattr(edited, f"{role}_") is expected
+    answers = _answers(edited, rows)
+    for name, reference in _references(_scipy_laws(edited, rows)).items():
+        np.testing.assert_allclose(np.array(answers[name]), np.array(reference), rtol=REL)
+    assert not np.array_equal(answers["mean"][0], before["mean"][0])
+    after = _answers(opened, rows)
+    for name in before:
+        np.testing.assert_array_equal(np.array(after[name]), np.array(before[name]))
+
+
+def test_layer_share_follows_a_body_edit(layer, data):
+    """A5: Mean x 1.1 on every body row moves the share above, read from the body."""
+    X, _, counts = data
+    edited = layer._with_edited_pieces(X, counts, body=_edited_body(layer))
+
+    rows = counts > 0
+    parameters = layer.body_.predict_parameters(X[rows])
+    k = 1.0 / parameters["scale"].to_numpy() ** 2
+    mean = 1.1 * parameters["mean"].to_numpy()
+    q = stats.gamma.sf(U, k, scale=mean / k)
+    expected = counts[rows] @ q / counts[rows].sum()
+    share = edited.summary(X_train=X).fitted_share
+    assert share == pytest.approx(expected, rel=REL)
+    assert share > layer.summary(X_train=X).fitted_share
+    assert edited.summary(X_train=X).observed_share == layer.summary(X_train=X).observed_share
+
+
+def test_split_share_follows_the_exceedance_not_the_body(split, data):
+    """A5: in the split method only an edit of the chance above moves the share."""
+    X, _, counts = data
+    opened_share = split.summary(X_train=X).fitted_share
+    body_only = split._with_edited_pieces(X, counts, body=_edited_body(split))
+    assert body_only.summary(X_train=X).fitted_share == pytest.approx(opened_share, rel=1e-12)
+
+    edited = split._with_edited_pieces(X, counts, exceedance=_edited_exceedance(split, data))
+    rows = counts > 0
+    eta = special.logit(split.exceedance_.predict(X[rows]))
+    q = special.expit(eta + EXCEEDANCE_B * (X["g"][rows] == "B").to_numpy())
+    expected = counts[rows] @ q / counts[rows].sum()
+    share = edited.summary(X_train=X).fitted_share
+    assert share == pytest.approx(expected, rel=REL)
+    assert share != pytest.approx(opened_share, rel=1e-6)
+
+
+def test_the_guard_trips_when_an_edited_piece_is_refitted(data):
+    """The edited splice records its pieces' revisions: refitting one in place refuses."""
+    X, y, counts = data
+    opened = _splice("split", data)  # the refit below must not reach a shared fixture
+    edited = opened._with_edited_pieces(X, counts, **_pieces(opened, data, "all"))
+    edited.predict(X.iloc[:3])
+    large = (y > U) & (counts > 0)
+    edited.tail_.fit(X[large], y[large] - U, counts[large])
+    with pytest.raises(ValueError, match="tail was refitted outside the splice"):
+        edited.predict(X.iloc[:3])
+
+
+def test_a_piece_of_another_layout_is_refused(split, layer, data):
+    """A piece of another family, or with other coefficients, is not an edit of the opened one."""
+    X, y, counts = data
+    other_family = _splice_with(sg.LogNormalLS(), [sg.cat("g")], data).body_
+    assert list(other_family.coef_) == list(split.body_.coef_)
+    other_terms = _splice_with(sg.GammaLS(), [], data).body_
+    refused = "The edited body has another family or other coefficients than the splice's body"
+    for piece in (other_family, other_terms, split.tail_):
+        with pytest.raises(ValueError, match=refused):
+            split._with_edited_pieces(X, counts, body=piece)
+    with pytest.raises(ValueError, match="The edited exceedance has another family"):
+        split._with_edited_pieces(X, counts, exceedance=layer.body_)
+    with pytest.raises(ValueError, match="X has 5 rows, and the splice was fitted on 2000"):
+        split._with_edited_pieces(X.iloc[:5], body=_edited_body(split))
+
+
+def test_the_layer_method_refuses_an_exceedance(split, layer, data):
+    X, _, counts = data
+    with pytest.raises(ValueError, match="The layer method has no exceedance model"):
+        layer._with_edited_pieces(X, counts, exceedance=split.exceedance_)
+
+
+def _splice_with(family, terms, data):
+    X, y, counts = data
+    return sg.Splice(family, threshold=U, terms=terms).fit(X, y, counts)
+
+
+def test_an_exported_edited_splice_round_trips_with_its_history(split, data):
+    """A23: the editor's history rides the pickle; the edited law and share come back."""
+    X, _, counts = data
+    edited = split._with_edited_pieces(X, counts, **_pieces(split, data, "all"))
+    exported = copy.copy(edited)
+    history = [{"action": "shift", "term": "body.mean:g", "step": 1}]
+    exported._editor_history = history
+
+    function, arguments = exported.__reduce__()
+    assert function is _restore_splice and len(arguments) == 4
+    restored = pickle.loads(pickle.dumps(exported))
+
+    assert restored._editor_history == history
+    rows = X.iloc[:20]
+    for name, values in _answers(edited, rows).items():
+        np.testing.assert_array_equal(np.array(_answers(restored, rows)[name]), np.array(values))
+    share = restored.summary(X_train=X).fitted_share
+    assert share == edited.summary(X_train=X).fitted_share
+    assert not hasattr(pickle.loads(pickle.dumps(edited)), "_editor_history")
+
+
+@pytest.mark.pins_behaviour
+def test_a_plain_splice_reduces_as_before(split):
+    """Pins the reduce tuple of a splice without editor history: the 3-argument shape of #809."""
+    function, arguments = split.__reduce__()
+    assert function is _restore_splice
+    assert len(arguments) == 3
+    version, config, fitted = arguments
+    assert version == 1
+    assert [type(value) for value in config] == [
+        str,
+        float,
+        sg.SuperLSS,
+        sg.SuperLSS,
+        sg.SuperGLM,
+        type(None),
+    ]
+    assert [type(value) for value in fitted] == [
+        str,
+        sg.SuperLSS,
+        sg.SuperLSS,
+        sg.SuperGLM,
+        dict,
+        _Record,
+    ]
+    unfitted = sg.Splice(sg.GammaLS(), threshold=U)
+    assert unfitted.__reduce__()[1][2] is None and len(unfitted.__reduce__()[1]) == 3
+
+
+@pytest.mark.pins_behaviour
+def test_moves_are_unchanged():
+    """A24: pins the splice's lifecycle table; an edited splice is a restore, not a new move."""
+    assert dict(MOVES) == {
+        ("unfitted", "fit"): "fitted",
+        ("fitted", "fit"): "fitted",
+        ("unfitted", "restore"): "fitted",
+    }
