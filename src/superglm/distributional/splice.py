@@ -61,6 +61,11 @@ _VERSION = 1
 _FREQUENCY = WeightContract("frequency")
 _METHODS = ("split", "layer")
 _PIECES = ("body", "tail", "exceedance")
+# Why a row has no predicted law, as the answers that cannot give it NaN say.
+_NO_LAW = (
+    "a piece's predicted parameters are not finite there, or give a generalized gamma "
+    "body without a mean"
+)
 
 type _Body = GammaLS | LogNormalLS | GeneralizedGammaLSS
 type _Method = Literal["split", "layer"]
@@ -1212,10 +1217,14 @@ class Splice:
             q, mass = state.exceedance._predict_with_complement(X, offset=offset)
         else:
             # The layer method's q is the body's own survival at u, and its mass F_body(u).
+            # A family reads no parameters on zero rows, so rows without a law are left NaN.
             q, mass = np.full(len(body), np.nan), np.full(len(body), np.nan)
-            u = np.full(int(finite.sum()), self.threshold)
-            q[finite] = np.exp(family.log_window_probability(u, np.inf, body[finite]))
-            mass[finite] = np.exp(family.log_window_probability(np.zeros(len(u)), u, body[finite]))
+            if np.any(finite):
+                u = np.full(int(finite.sum()), self.threshold)
+                q[finite] = np.exp(family.log_window_probability(u, np.inf, body[finite]))
+                mass[finite] = np.exp(
+                    family.log_window_probability(np.zeros(len(u)), u, body[finite])
+                )
         valid = (q >= 0.0) & (q <= 1.0) & finite
         return family, tail_family, body, tail, q, mass, valid
 
@@ -1432,8 +1441,8 @@ class Splice:
         if not np.all(law[-1]):
             invalid = positions[~law[-1]]
             raise ValueError(
-                f"{caller}: rows {invalid[:5].tolist()} have no valid predicted law (a piece's "
-                "parameters are not finite there); check those rows' inputs and offsets."
+                f"{caller}: rows {invalid[:5].tolist()} have no valid predicted law "
+                f"({_NO_LAW}); check those rows' inputs and offsets."
             )
         return _ScoredRows(n, positions, counts[positions], response, right, law)
 
@@ -1829,9 +1838,10 @@ class Splice:
         ValueError
             If ``row`` does not have length 1, ``kind`` is unknown,
             ``n_points < 2`` (when ``y`` is ``None``), ``y`` is not a 1-D
-            strictly increasing finite array of at least two amounts, an
-            ``offsets`` key is unknown or missing, or a piece was refitted
-            outside the splice.
+            strictly increasing finite array of at least two amounts, the
+            row has no valid predicted law (when ``y`` is ``None``; given ``y``
+            its values are ``NaN``), an ``offsets`` key is unknown or missing,
+            or a piece was refitted outside the splice.
         """
         warn_experimental("distribution_curve")
         return self._curve(row, kind, y, n_points, offsets, "distribution_curve")
@@ -1943,6 +1953,11 @@ class Splice:
         family, tail_family, body, tail, q, mass, valid = law
         u = self.threshold
         empty = np.empty(0)
+        if grid is None and not valid[0]:
+            raise ValueError(
+                f"{caller}: the row has no valid predicted law ({_NO_LAW}), so there is no "
+                "range of amounts to draw; check the row's inputs and offsets."
+            )
         if grid is None:
             p_low, p_high = LEVELS[kind]
             low = family.quantile_from_log_probability(
