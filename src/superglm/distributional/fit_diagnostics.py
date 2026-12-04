@@ -779,11 +779,86 @@ def _analyze_authority(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindin
                 ),
                 _stationarity_evidence(smoothing),
                 *stationary_evidence,
+                *(
+                    ()
+                    if smoothing.efs_stop_gradient_withheld is None
+                    else _evidence_set(
+                        _SMOOTHING_HISTORY,
+                        ("efs_stop_gradient", smoothing.efs_stop_gradient_withheld),
+                    )
+                ),
             ),
             action_kind=wording["termination.action_kind"],
             action_question=wording["termination.action_question"],
             action_metrics=_TERMINATION_ACTION_METRICS[kind],
         ),
+    )
+
+
+def _analyze_stop_slope(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
+    """One warning per term whose exact slope at a plain Fellner--Schall stop is above the bar.
+
+    The slope must clear the bar by more than its certificate, so a warning is
+    never a reading inside the measurement's own error.
+    """
+    smoothing = context.smoothing
+    if smoothing is None or smoothing.efs_stop_gradient is None:
+        return ()
+    certificate = smoothing.efs_stop_gradient_certificate or {}
+    bar = smoothing.stationarity_bar
+    # The sign gives the direction; the size less its certificate is what clears the bar.
+    certified = {
+        name: abs(slope) - certificate.get(name, 0.0)
+        for name, slope in smoothing.efs_stop_gradient.items()
+    }
+    return tuple(
+        _finding(
+            "fit.stop_not_stationary",
+            _component_subject(context, name),
+            priority=1,
+            identifier=f"fit.stop_not_stationary:{name}",
+            impacts=("smoothing_selection", "inference_reliability"),
+            headline=(
+                f"The smoothing search stopped where the REML score still slopes for "
+                f"{_part_phrase(name)}."
+            ),
+            observed=(
+                f"Its slope is {slope:.3g}, measured to within {certificate.get(name, 0.0):.3g}, "
+                f"so its size is at least {certified[name]:.3g}, and an optimum allows "
+                f"{bar:.3g}. The quick smoothing updates (outer='efs') stopped because they no "
+                "longer moved, not because the score was at its best."
+            ),
+            interpretation=(
+                "A better smoothing for this term exists nearby, so its curve, effective degrees "
+                "of freedom and standard errors may differ from the best fit's. The fit's "
+                "converged flag is unchanged."
+            ),
+            evidence=(
+                DiagnosticEvidence(
+                    metric="efs_stop_gradient_certified_size",
+                    value=certified[name],
+                    unit="objective scale",
+                    window="accepted terminal smoothing state",
+                    provenance=_SMOOTHING_HISTORY,
+                    comparator="<=",
+                    threshold=bar,
+                ),
+                *_evidence_set(
+                    _SMOOTHING_HISTORY,
+                    ("efs_stop_gradient", slope),
+                    ("efs_stop_gradient_certificate", float(certificate.get(name, 0.0))),
+                    ("terminal_reason", smoothing.convergence_reason),
+                ),
+            ),
+            action_kind="compare_default_search",
+            action_question=(
+                "Refit without outer='efs': the default search finishes with Newton steps on this "
+                "slope. Do the curve, effective degrees of freedom or REML score change?"
+            ),
+            action_metrics=(_STATIONARITY_METRIC, "effective degrees of freedom", "REML score"),
+        )
+        for name, slope in smoothing.efs_stop_gradient.items()
+        if certified[name] > bar
     )
 
 
@@ -1953,6 +2028,7 @@ _ANALYZERS = (
     _analyze_fit_status,
     _analyze_lambda_caps,
     _analyze_authority,
+    _analyze_stop_slope,
     _analyze_exact_faces,
     _analyze_smoothing_state,
     _analyze_accepted_trajectory,

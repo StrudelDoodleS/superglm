@@ -155,7 +155,12 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         "_dirichlet_numba.py": {"kernels._severity_primitives"},
         "_tweedie_numba.py": {"kernels._fourth_generated", "kernels._severity_primitives"},
         "gaussian.py": {"kernels._common", "kernels._weighted", *chain},
-        "gamma.py": {"kernels._common", "kernels._declared", *chain},
+        "gamma.py": {
+            "kernels._common",
+            "kernels._declared",
+            "kernels._severity_primitives",
+            *chain,
+        },
         "generalized_gamma.py": {
             "kernels._common",
             "kernels._generalized_gamma_numba",

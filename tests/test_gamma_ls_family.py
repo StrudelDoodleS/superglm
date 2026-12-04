@@ -1038,7 +1038,7 @@ def test_special_function_routes_are_continuous_at_error_gates() -> None:
 def test_ordinary_gamma_rows_batch_each_scipy_special_function_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Kills Python-row dispatch to SciPy on the ordinary direct mask."""
+    """Kills Python-row dispatch to SciPy or the polygamma kernel on the ordinary direct mask."""
 
     n_rows = 4096
     family = GammaLS()
@@ -1049,7 +1049,7 @@ def test_ordinary_gamma_rows_batch_each_scipy_special_function_once(
     originals = {
         "gammaln": special.gammaln,
         "digamma": special.digamma,
-        "polygamma": special.polygamma,
+        "polygamma": gamma_kernel._polygamma_123,
     }
 
     def counted_gammaln(values):
@@ -1060,13 +1060,13 @@ def test_ordinary_gamma_rows_batch_each_scipy_special_function_once(
         seen["digamma"].append(np.asarray(values).shape)
         return originals["digamma"](values)
 
-    def counted_polygamma(order, values):
+    def counted_polygamma(values):
         seen["polygamma"].append(np.asarray(values).shape)
-        return originals["polygamma"](order, values)
+        return originals["polygamma"](values)
 
     monkeypatch.setattr(gamma_kernel.special, "gammaln", counted_gammaln)
     monkeypatch.setattr(gamma_kernel.special, "digamma", counted_digamma)
-    monkeypatch.setattr(gamma_kernel.special, "polygamma", counted_polygamma)
+    monkeypatch.setattr(gamma_kernel, "_polygamma_123", counted_polygamma)
     # SciPy's functions belong to the array route, which the compiled rows would bypass.
     monkeypatch.setattr(gamma_kernel, "density_rows", lambda *args, **kwargs: None)
     result = family.evaluate_natural(y, theta, plan, derivative_order=2)
@@ -1077,6 +1077,148 @@ def test_ordinary_gamma_rows_batch_each_scipy_special_function_once(
         "digamma": [(n_rows,)],
         "polygamma": [(n_rows,)],
     }
+
+
+# Polygamma kernel accuracy, relative to mpmath:  |err| <= C u |f| + 4 * 2**-1074.
+# Below 16 the shift recurrence adds at most 16 same-signed terms to the Bernoulli
+# series, whose truncation after B_14 leaves under u/4 of each channel (pentagamma's
+# term 17 * 18 B_16 x^-19 at x = 16).  Recursive summation of n same-signed terms
+# errs by at most (n - 1) u of their sum (Higham, Accuracy and Stability of Numerical
+# Algorithms, 2nd ed., eq. 4.4); with n <= 20 summands, each within 6u (the lifted
+# argument's roundings, one division and the powers), C = 32.  Measured worst 6.1
+# (x86-64 Linux, glibc); scipy.special.polygamma's own worst on this grid is 11.1.
+_POLYGAMMA_C = 32.0
+
+
+def _polygamma_grid() -> np.ndarray:
+    """Every shape the trigamma channels send to the kernel, its switches, and the edges."""
+    low, high = gamma_kernel._POLYGAMMA_SHAPES
+    switch = 16.0
+    points = [low, high, switch, np.nextafter(switch, 0.0), np.nextafter(high, 0.0), 1.0, 2.0]
+    return np.unique(
+        np.concatenate([np.geomspace(low, high, 241), np.geomspace(1e-300, 1e300, 121), points])
+    )
+
+
+def _polygamma_worst(kernel) -> float:
+    import mpmath as mp
+
+    grid = _polygamma_grid()
+    actual = kernel(grid)
+    worst = 0.0
+    with mp.workdps(40):
+        u = mp.mpf(2) ** -53
+        floor = 4 * mp.mpf(2) ** -1074 / _POLYGAMMA_C
+        for row, x in enumerate(grid):
+            for column, order in enumerate((1, 2, 3)):
+                exact = mp.polygamma(order, mp.mpf(float(x)))
+                if abs(exact) > np.finfo(np.float64).max / 16.0:
+                    continue  # beyond float64, where the kernel overflows with the answer
+                bound = u * abs(exact) + floor
+                error = abs(mp.mpf(float(actual[row, column])) - exact)
+                worst = max(worst, float(error / bound))
+    return worst
+
+
+def test_polygamma_kernel_holds_the_summation_bound_over_every_reachable_shape() -> None:
+    assert _polygamma_worst(gamma_kernel._polygamma_123) <= _POLYGAMMA_C
+
+
+def test_polygamma_bound_fails_an_early_switch_to_the_series(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation check: the Bernoulli series from x = 4 instead of 16 fails the bound."""
+    from superglm.distributional.kernels import _severity_primitives as prims
+
+    monkeypatch.setattr(prims, "_POLYGAMMA_FROM", 4.0)
+    monkeypatch.setattr(gamma_kernel, "polygamma_0123", prims.polygamma_0123.py_func)
+    with np.errstate(over="ignore"):
+        assert _polygamma_worst(gamma_kernel._polygamma_123.py_func) > _POLYGAMMA_C
+
+
+def test_gamma_derivative_passes_share_one_polygamma_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The curvature and fourth-derivative passes evaluate the polygammas once, unchanged."""
+    shapes = np.geomspace(0.1, 64.0, 97)
+    standalone = (
+        _scaled_trigamma_residual(shapes),
+        gamma_kernel._scaled_trigamma_log_derivative(shapes),
+        gamma_kernel._scaled_trigamma_log_second_derivative(shapes),
+    )
+    polygammas = gamma_kernel._shape_polygammas(shapes)
+    log_derivative = gamma_kernel._scaled_trigamma_log_derivative(shapes, polygammas)
+    shared = (
+        _scaled_trigamma_residual(shapes, polygammas),
+        log_derivative,
+        gamma_kernel._scaled_trigamma_log_second_derivative(shapes, polygammas, log_derivative),
+    )
+    for alone, together in zip(standalone, shared, strict=True):
+        np.testing.assert_array_equal(alone, together)
+
+    calls: list[int] = []
+    original = gamma_kernel._polygamma_123
+
+    def counted(values):
+        calls.append(len(values))
+        return original(values)
+
+    monkeypatch.setattr(gamma_kernel, "_polygamma_123", counted)
+    scale = 1.0 / np.sqrt(shapes)
+    response = np.linspace(0.5, 2.0, len(shapes))
+    eta = np.column_stack((np.zeros(len(shapes)), np.log(scale)))
+    weights = np.ones(len(shapes))
+    gamma_kernel.gamma_predictor_fourth_derivatives(response, eta, weights, "frequency")
+    gamma_kernel._gamma_predictor_curvature_channels(
+        response, np.ones(len(shapes)), scale, np.ones((len(shapes), 2)), weights, "frequency"
+    )
+    assert len(calls) == 2
+
+
+def test_shape_polygammas_store_only_the_rows_that_read_them() -> None:
+    """Kills an n-by-3 polygamma buffer on batches whose shapes all take the expansions."""
+    import tracemalloc
+
+    n_rows = 200_000
+    shape = np.full(n_rows, 64.0)
+    gamma_kernel._shape_polygammas(shape[:1])  # compile outside the measured window
+    tracemalloc.start()
+    try:
+        polygammas = gamma_kernel._shape_polygammas(shape)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # The row masks cost a byte per row; one float64 column would cost eight.
+    assert peak < 8 * n_rows
+    assert polygammas.values.shape == (0, 3)
+    mixed = np.geomspace(0.1, 64.0, 97)
+    stored = gamma_kernel._shape_polygammas(mixed)
+    low, high = gamma_kernel._POLYGAMMA_SHAPES
+    np.testing.assert_array_equal(stored.rows, np.flatnonzero((mixed >= low) & (mixed < high)))
+    assert stored.values.shape == (len(stored.rows), 3)
+
+
+@pytest.mark.pins_behaviour
+def test_expected_scale_information_at_the_float64_edge_stays_finite() -> None:
+    """Kills a refusal when the compiled trigamma's rounding tips a finite channel over.
+
+    Pins master's finite answer, which the SciPy route already gave.
+    """
+    import mpmath as mp
+
+    family = GammaLS()
+    y, weights = np.array([1.0]), np.array([2.0632931640519516e-307])
+    theta = np.array([[1.0, 1.0643714559229856e-154]])
+    information = family.expected_information_natural(theta, _plan(family, y, weights, "prior"))
+    # SciPy's trigamma route, as the kernel evaluated it before the compiled polygammas.
+    reference = 1.797693134862293e308
+    # Each trigamma is within _POLYGAMMA_C u; J = a (a psi'(a) - 1) amplifies that by
+    # kappa = a^2 psi'(a) / J, the products add a few u, and both routes err.
+    a = mp.mpf(weights[0]) / mp.mpf(theta[0, 1]) ** 2
+    kappa = float(a**2 * mp.psi(1, a) / (a * (a * mp.psi(1, a) - 1)))
+    tolerance = 2.0 * (kappa * _POLYGAMMA_C + 8.0) * 2.0**-53
+    assert math.isfinite(information[0, 2])
+    assert abs(information[0, 2] / reference - 1.0) <= tolerance
 
 
 def test_vector_shape_preserves_the_certified_composed_rounding() -> None:
