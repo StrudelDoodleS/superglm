@@ -200,6 +200,8 @@ export const TEMME_D = [
 // d_n eta^n of the truncated sum fall below 1e-18 of its first.
 const UNIFORM_SHAPE = 12;
 const UNIFORM_EXCESS = 0.5;
+// Below this |lambda - 1| the excess lambda - 1 - ln(lambda) is read from its atanh series.
+const EXCESS_SERIES_BELOW = 0.5;
 
 /**
  * @param {string} where @param {string} name @param {number} value @param {string} rule
@@ -504,16 +506,31 @@ export function gammaQ(a, x) {
 
 /**
  * lambda - 1 - ln(lambda) >= 0 for lambda = x / a, which is eta^2 / 2 (Gil, Segura & Temme 2.6).
- * Near lambda = 1 its difference carries an absolute error of a few u |lambda - 1|, which moves
- * a tail by no more than a rounding of x does; ln(lambda) is read from ln x - ln a where lambda
- * leaves the normal range.
+ * Near lambda = 1 it is mu^2 / (2 + mu) - 2 (r^3 / 3 + r^5 / 5 + ...), mu = lambda - 1 and
+ * r = mu / (2 + mu), from ln(1 + mu) = 2 atanh(r): relative to its size it keeps its digits as mu
+ * goes to 0, where the difference lambda - 1 - ln(lambda) would carry an absolute error of a few
+ * u |mu|, which a times it turns into sqrt(a) |z| u on a tail. Away from 1, ln(lambda) is read
+ * from ln x - ln a where lambda leaves the normal range.
  * @param {number} a @param {number} x
  */
 function gammaExcess(a, x) {
-  const lambda = x / a;
-  if (lambda === Infinity) return Infinity;
-  const logLambda = lambda >= Number.MIN_VALUE * 2 ** 52 ? Math.log(lambda) : Math.log(x) - Math.log(a);
-  return Math.max(lambda - 1 - logLambda, 0);
+  // x - a is exact there (Sterbenz), so mu is one rounding from lambda - 1.
+  const mu = (x - a) / a;
+  if (!(Math.abs(mu) < EXCESS_SERIES_BELOW)) {
+    const lambda = x / a;
+    if (lambda === Infinity) return Infinity;
+    const logLambda = lambda >= Number.MIN_VALUE * 2 ** 52 ? Math.log(lambda) : Math.log(x) - Math.log(a);
+    return lambda - 1 - logLambda;
+  }
+  const r = mu / (2 + mu);
+  const r2 = r * r;
+  let power = r * r2;
+  let sum = power / 3;
+  for (let k = 5; Math.abs(power) > EPS * Math.abs(sum); k += 2) {
+    power *= r2;
+    sum += power / k;
+  }
+  return (mu * mu) / (2 + mu) - 2 * sum;
 }
 
 /**

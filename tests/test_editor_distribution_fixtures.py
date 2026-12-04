@@ -1198,9 +1198,11 @@ class _ExactBody:
         if family == "gamma":
             self.shape = mp.exp(-2 * e1)
             self.theta = self.mean / self.shape
+            self.log_spread = min(mp.exp(e1), 1)
         else:
             self.s = mp.mpf(links[1].get("floor", 0.0)) + mp.exp(e1)
             self.mu = e0 - self.s**2 / 2
+            self.log_spread = min(self.s, 1)
 
     def window(self, lo, hi, biased=False):
         """P(lo < Y <= hi), or under the size-biased law (Y weighted by y)."""
@@ -1333,13 +1335,13 @@ class _ExactSplice:
         def gap(t):
             return mp.log(self.body.window(0, mp.exp(t))) - target
 
-        # ln F(e^t) rises in t: bisect to a bracket a thousandth wide, then Newton with the slope
-        # y f(y) / F(y), each step kept inside the bracket.
+        # ln F(e^t) rises in t: bisect to a bracket a thousandth of the body's spread in ln y
+        # wide, then Newton with the slope y f(y) / F(y), each step kept inside the bracket.
         hi = mp.log(self.u)
         lo = hi - 1
         while gap(lo) > 0:
             lo = hi - 2 * (hi - lo)
-        while hi - lo > mp.mpf("1e-3"):
+        while hi - lo > self.body.log_spread / 1000:
             mid = (lo + hi) / 2
             lo, hi = (mid, hi) if gap(mid) < 0 else (lo, mid)
         t = (lo + hi) / 2
@@ -1400,7 +1402,7 @@ def _exact_cases() -> list[tuple[str, dict, list]]:
     """(group, parts, checks). `truncated`: thresholds where ln F_body(u) is about -520, -1060 and
     -880. `narrow`: layers a cent and 1e-4 wide ending at u, with q = e^-40, on exponential and
     log-normal bodies, held to their predictors' condition (`_exact_check` without ends).
-    `tight`: gamma bodies of CV 0.009, 1e-3 and 1e-5 in the layer method, their thresholds seven
+    `tight`: gamma bodies of CV 0.009 down to 1e-7 in the layer method, their thresholds seven
     standard deviations above the mean."""
     gamma = [{"kind": "log"}, {"kind": "log"}]
     lognormal = [_link_spec(spec.default_link) for spec in LogNormalLS().parameters]
@@ -1453,7 +1455,7 @@ def _exact_cases() -> list[tuple[str, dict, list]]:
             ("narrow", parts(u, "split", family, [np.log(mean), spread], -40.0),
              [*layers, ("layer", [u - 0.01, u + 0.01])])
         )  # fmt: skip
-    for cv in (0.009, 1e-3, 1e-5):
+    for cv in (0.009, 1e-3, 1e-5, 1e-7):
         u = _ten_digits(1000.0 * (1.0 + 7.0 * cv))
         checks = [
             ("above", []),
