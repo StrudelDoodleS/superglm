@@ -289,9 +289,9 @@ def calibration_body(
 ) -> dict[str, Any]:
     """``check_threshold_calibration``: ``model``'s Brier score of "value at most z" on
     ``dataset`` at ``THRESHOLD_POINTS`` thresholds, split into MCB, DSC and UNC, with MCB(z)
-    against its luck line. ``outside``, the flag, counts the thresholds above that line. For
-    counts, ``largest_count`` is the most events a row of the split has, which the bars reach at
-    least.
+    against its luck line. ``outside``, the flag, counts the thresholds above that line, and
+    ``above_luck`` says where they lie (:func:`_above_luck`). For counts, ``largest_count`` is the
+    most events a row of the split has, which the bars reach at least.
 
     ``model`` is a SuperLSS or the editor's view of one; ``scored``, its fitted model as a caller
     captured it (``model``'s own when omitted), is the model read; ``fit`` is the fit whose
@@ -315,12 +315,40 @@ def _calibration(
     body = {
         **fields,
         "scores": _scores_json(scores),
+        "above_luck": _above_luck(scores, split.rows),
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
         "kind": response_kind(scored.family),
         "unit_label": "per row",
         "notes": _notes(report, scores),
     }
     return _answered(body, outside=int(scores.totals["a"]["outside"] or 0), cells=len(scores.z))
+
+
+def _above_luck(scores: ThresholdScores, rows: Any) -> dict[str, Any] | None:
+    """Where MCB is above its luck line, as the card reads it: the lowest and highest such
+    threshold, the stretches of neighbouring thresholds they make, and the share of the rows,
+    each counted as many times as its frequency weight, whose outcome lies from the lowest to the
+    highest. ``None`` where no threshold is above the line. A threshold is above where both its
+    MCB and its luck line are finite and MCB is the larger, as the chart draws it."""
+    if scores.mcb_a is None or scores.luck_a is None:
+        return None
+    mcb = np.asarray(scores.mcb_a, dtype=np.float64)
+    luck = np.asarray(scores.luck_a, dtype=np.float64)
+    where = np.flatnonzero(np.isfinite(mcb) & np.isfinite(luck) & (mcb > luck))
+    if where.size == 0:
+        return None
+    z = np.asarray(scores.z, dtype=np.float64)
+    low, high = float(z[where[0]]), float(z[where[-1]])
+    y = np.asarray(rows.response, dtype=np.float64)
+    mass = rows.weights if rows.semantics == "frequency" else np.ones(y.size)
+    mass = np.asarray(mass, dtype=np.float64)
+    inside = (y >= low) & (y <= high)
+    return {
+        "low": low,
+        "high": high,
+        "stretches": int(1 + np.count_nonzero(np.diff(where) > 1)),
+        "share": float(mass[inside].sum() / mass.sum()),
+    }
 
 
 # --------------------------------------------------------------------------- #

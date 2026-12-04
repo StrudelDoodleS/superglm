@@ -673,7 +673,14 @@
  * the sentence when it fell back, the unit, the outcome's kind, for counts the largest count
  * observed where the body gives it, and the editor's own sentences.
  * @typedef {{scores:ThresholdScoresJSON, level_source?:string, n_draws?:number, level_note?:string|null,
- *   unit_label:string, kind:ResponseKind, largest_count?:number|null, notes:string[]}} ThresholdCalibrationStats
+ *   unit_label:string, kind:ResponseKind, largest_count?:number|null, notes:string[],
+ *   above_luck?:ThresholdsAboveLuck|null}} ThresholdCalibrationStats
+ */
+/**
+ * Where Calibration by threshold's MCB is above its luck line: the lowest and highest threshold
+ * above it, the stretches of neighbouring thresholds they make, and the share of the split's rows,
+ * each counted by its frequency weight, whose outcome lies from the lowest to the highest.
+ * @typedef {{low:number, high:number, stretches:number, share:number}} ThresholdsAboveLuck
  */
 /**
  * Edit against fit's By threshold body: the edit's (`a`) and the fit's (`b`) scores, their CRPS
@@ -787,6 +794,8 @@
  *   beside the edited one; off until turned on
  * @property {boolean} highlightOutside Highlight outside the band: the checks colour what left
  *   its band; off until turned on, and it moves no count or flag
+ * @property {import('../chart/threshold_plots.js').ThresholdReading} thresholdReading how
+ *   Calibration by threshold reads MCB: against its luck line until another reading is chosen
  * @property {Partial<Record<CheckReport, import('../chart/check_zoom.js').Viewport>>} checkViewport
  *   each zoomed check's viewport, kept for the session and drawn only on the rows it was made
  *   on (chart/check_zoom.js); a check not in it is drawn whole

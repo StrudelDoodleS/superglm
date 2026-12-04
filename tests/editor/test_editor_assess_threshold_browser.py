@@ -180,6 +180,18 @@ def _mode(page, mode: str) -> None:
     page.locator(f'#checkMeanControls button[data-mode="{mode}"][aria-pressed="true"]').wait_for()
 
 
+def _reading(page, reading: str) -> None:
+    """Choose Calibration by threshold's reading, which redraws the plot in the same task."""
+    page.locator(f'#checkMeanControls button[data-reading="{reading}"]').click()
+    pressed = f'#checkMeanControls button[data-reading="{reading}"][aria-pressed="true"]'
+    page.locator(pressed).wait_for()
+
+
+def _titles(page) -> list[str]:
+    """The texts of the open view's plot."""
+    return page.locator("#checkFrame svg.check-plot text").all_text_contents()
+
+
 def _two_frames(page) -> None:
     page.evaluate(
         "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
@@ -252,10 +264,11 @@ def test_adding_calibration_by_threshold_asks_nothing(threshold_page):
 
 def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
     """Row 2. Opening the card shows the moving bar and the sentence while it reads, then the
-    line and its dashed luck line, the corner's MCB, luck line, p, DSC, UNC and CRPS, and on
-    the card "N of 200 thresholds above the luck line" with the orange dot. One request, held
-    to see the bar. Mutation: `showView` not asking the view it opens -> no request, the view
-    stays unread."""
+    line and its dashed luck line, against the luck line until Where the score is lost is
+    chosen, the corner's MCB, luck line, p, DSC, UNC and CRPS, and on the card where MCB is
+    above the luck line and the share of rows there, with the orange dot. One request, held to
+    see the bar; the reading asks nothing. Mutation: `showView` not asking the view it opens ->
+    no request, the view stays unread."""
     with threshold_page() as page:
         _open_picker(page)
         _add_card(page)
@@ -271,10 +284,19 @@ def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
         assert _threshold_asks(asked) == [("check_threshold_calibration", [])]
         assert asked == [("check_threshold_calibration", [])]
         drawn = page.evaluate(_SUBPATHS)
-        assert drawn["line"] == 1 and drawn["reference"] == 1
+        # A multiple far below the luck line leaves the plot at its foot, which breaks the line.
+        assert drawn["line"] >= 1 and drawn["reference"] == 1
         assert page.locator("#checkFrame path.check-reference").evaluate(
             "path => getComputedStyle(path).strokeDasharray"
         ) not in ("", "none")
+        assert "Times the luck line (log scale)" in _titles(page)
+        luck = '#checkMeanControls button[data-reading="luck"][aria-pressed="true"]'
+        assert page.locator(luck).count() == 1
+        _reading(page, "score")
+        assert any(title.startswith("Miscalibration × ") for title in _titles(page))
+        _reading(page, "luck")
+        assert "Times the luck line (log scale)" in _titles(page)
+        assert asked == [("check_threshold_calibration", [])]
         assert list(_corner(page)) == ["MCB", "DSC", "UNC", "CRPS on the thresholds"]
         # The view draws a luck line, and its Highlight switch says so.
         assert (
@@ -293,8 +315,10 @@ def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
         face = page.evaluate(_FACE, ["check_threshold_calibration", []])
         assert value == face["value"]
         assert card.locator(".assess-card-note").inner_text() == face["note"]
-        match = re.fullmatch(r"(\d+) of 200 thresholds above the luck line", value)
-        assert match and int(match.group(1)) > 0, value
+        assert re.fullmatch(
+            r"Above the luck line (from \S+ to \S+|at \S+)( in \d+ stretches)?, where .+ lies?",
+            value,
+        ), value
         assert re.fullmatch(
             r"MCB on the thresholds \S+ against luck \S+.* · p \S+", face["note"]
         ), face["note"]
@@ -316,7 +340,8 @@ def test_calibration_on_fitted_rows_reads_the_models_own_law(threshold_page):
         _drawn(page)
         assert page.locator("#checkSplit").inner_text().startswith("Train")
         drawn = page.evaluate(_SUBPATHS)
-        assert drawn["line"] == 1 and drawn["reference"] == 1
+        # A multiple far below the luck line leaves the plot at its foot, which breaks the line.
+        assert drawn["line"] >= 1 and drawn["reference"] == 1
         body = page.evaluate(
             """async () => {
               const token = new URLSearchParams(location.search).get("token") || "";
@@ -330,7 +355,7 @@ def test_calibration_on_fitted_rows_reads_the_models_own_law(threshold_page):
 
 
 def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
-    """Row 5. A calibrated Gamma reads "0 of 200 thresholds above the luck line", with no dot.
+    """Row 5. A calibrated Gamma reads "Below the luck line at every threshold", with no dot.
     Mutation: the card's flag read from the total's p rather than `outside` -> it is flagged."""
     with threshold_page(_calm_session) as page:
         _open_picker(page)
@@ -341,7 +366,7 @@ def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
         page.locator(f'#assessCards [data-card="{CARD}"][data-freshness="current"]').wait_for()
         card = _card(page, CARD)
         assert card.locator(".assess-card-value").inner_text() == (
-            "0 of 200 thresholds above the luck line"
+            "Below the luck line at every threshold"
         )
         assert card.get_attribute("data-flagged") == "false"
         assert card.locator(".assess-flag").count() == 0 or card.locator(".assess-flag").is_hidden()
@@ -350,10 +375,11 @@ def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
 def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
     """Rows 6 and 11. For counts, Calibration by threshold's first read names no grid (a count
     model under weights other than 1 reads 200 thresholds), then draws a bar per count from 0
-    with a dashed luck tick on each, over "Threshold (count)", and its card counts the counts above the luck
-    line out of the bars drawn; By threshold draws the edit's and the fit's bars in pairs above,
-    and below a difference bar per count inside its two bands. Mutations: the count axis drawn
-    as amounts -> a line, no bars; the card counting the body's cells -> 9 against 6 bars."""
+    rising or falling from the luck line at 1, and read where the score is lost, with a dashed
+    luck tick on each, over "Threshold (count)"; its card names the counts above the luck line
+    in events. By threshold draws the edit's and the fit's bars in pairs above, and below a
+    difference bar per count inside its two bands. Mutation: the count axis drawn as amounts ->
+    a line, no bars."""
     with threshold_page(_nb_session) as page:
         _open_picker(page)
         _add_card(page)
@@ -367,10 +393,12 @@ def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
         _release(page, held)
         _drawn(page)
         drawn = page.evaluate(_SUBPATHS)
-        bars = drawn["edited"]
-        assert bars >= 2 and drawn["reference"] == bars and "line" not in drawn
-        ticks = drawn["reference"]
-        titles = page.locator("#checkFrame svg.check-plot text").all_text_contents()
+        bars = drawn["edited"] + drawn.get("outside", 0)
+        assert bars >= 2 and drawn["reference"] == 1 and "line" not in drawn
+        _reading(page, "score")
+        drawn = page.evaluate(_SUBPATHS)
+        assert drawn["edited"] + drawn.get("outside", 0) == bars and drawn["reference"] == bars
+        titles = _titles(page)
         assert "Threshold (count)" in titles and "Events" not in titles
         _open_graph(page, COMPARE)
         _mode(page, "threshold")
@@ -385,7 +413,10 @@ def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
         assert "outside" not in drawn and "line" not in drawn
         page.locator('#assessList [data-assess-entry="assess"]').click()
         value = _card(page, CARD).locator(".assess-card-value").inner_text()
-        assert re.fullmatch(rf"\d+ of {ticks} counts above the luck line", value), value
+        assert value == "Below the luck line at every count" or re.fullmatch(
+            r"Above the luck line (from \d+ to|at) \d+ events?( in \d+ stretches)?, where .+ lies?",
+            value,
+        ), value
 
 
 def test_an_edit_leaves_an_open_threshold_view_to_update(threshold_page, choose_feature):

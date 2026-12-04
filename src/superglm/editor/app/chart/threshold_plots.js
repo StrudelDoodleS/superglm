@@ -18,11 +18,16 @@
  * against the value itself.
  *
  * Calibration by threshold draws the model in force's miscalibration (MCB, the CORP split of the
- * Brier score at each threshold; Dimitriadis, Gneiting and Jordan 2021) and its luck line, the
+ * Brier score at each threshold; Dimitriadis, Gneiting and Jordan 2021) against its luck line, the
  * most MCB a model whose distribution is right reaches by chance for the whole curve at once
- * (Gneiting and Resin 2023, App. B, at Barnard's rank). With Highlight, the thresholds whose MCB
- * is above the line are `outside`: a point no redraw rises at has its line on the curves' median,
- * which the observed curve cannot pass, so above the line is exactly the library's `outside`.
+ * (Gneiting and Resin 2023, App. B, at Barnard's rank). It reads it two ways (`ThresholdReading`):
+ * `luck`, MCB as a multiple of its luck line on a log axis, the line at 1, so a threshold where
+ * the luck line is small counts as much as one where it is large, as a scaled envelope reads each
+ * point of a curve on its own spread (Myllymäki et al. 2017, JRSS B 79(2)); and `score`, MCB times
+ * the threshold, whose area is the score's MCB, so the height shows where the score is lost. With
+ * Highlight, the thresholds whose MCB is above the line are `outside`: a point no redraw rises at
+ * has its line on the curves' median, which the observed curve cannot pass, so above the line is
+ * exactly the library's `outside`.
  *
  * Edit against fit's By threshold mode draws each model's Brier score above, and below the fit's
  * minus the edit's with the band for every threshold at once (`band`, sup-t; Montiel Olea and
@@ -60,6 +65,17 @@ import { PREFERS } from "./mean_plots.js";
  * @typedef {{kind: 'count'|'log'|'linear', bars: boolean, shift: number|null, index: number[],
  *   weight: (i: number) => number, at: (i: number) => number, reach: number|null}} ThresholdAxis
  */
+/**
+ * How Calibration by threshold reads MCB: as a multiple of its luck line (`luck`), or times the
+ * threshold, where the score is lost (`score`).
+ * @typedef {'luck'|'score'} ThresholdReading
+ */
+
+/** The reading Calibration by threshold opens in. */
+export const DEFAULT_READING = /** @type {ThresholdReading} */ ("luck");
+// The decades below the luck line a `luck` reading's axis reaches at most: a multiple under
+// 0.01 is well below the line, and its curve leaves the plot at the foot.
+const RATIO_DECADES_BELOW = 2;
 
 /** @param {unknown} v @returns {v is number} */
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
@@ -347,22 +363,77 @@ const yTitle = (axis, name, plain) => (axis.shift === 0 ? `${name} × threshold`
 const xTitle = (axis) => (axis.shift ? `Threshold (log scale of ${shifted(axis)})` : X_TITLES[axis.kind]);
 
 /**
+ * MCB at threshold `i` as a multiple of its luck line: null where either is not finite or the
+ * luck line is 0, which no MCB passes.
+ * @param {ThresholdScoresJSON} scores @param {number} i @returns {number|null}
+ */
+const timesLuck = (scores, i) => {
+  const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
+  return finite(m) && finite(l) && l > 0 ? m / l : null;
+};
+
+/** @param {number} r a multiple of the luck line, as a readout writes it @returns {string} */
+const timesText = (r) => `${r >= 10 ? fmtCount(Math.round(r)) : small(r)}×`;
+
+/**
+ * The log10 range a `luck` reading's axis spans: from the smallest multiple drawn, at most
+ * `RATIO_DECADES_BELOW` decades below the line, to the largest, with the line at 1 inside and
+ * room around it.
+ * @param {number[]} ratios @returns {[number, number]}
+ */
+function ratioRange(ratios) {
+  const positive = ratios.filter((r) => r > 0);
+  const lo = Math.max(Math.log10(Math.min(1, ...positive)), -RATIO_DECADES_BELOW);
+  const hi = Math.log10(Math.max(1, ...positive));
+  const [from, to] = [Math.min(lo, -0.5), Math.max(hi, 0.5)];
+  const room = (to - from) * 0.04;
+  return [from - room, to + room];
+}
+
+/**
+ * The y ticks of a `luck` reading: decades, or round multiples where the range spans under two.
+ * @param {[number, number]} range log10 @param {(v: number) => number} sy @returns {Array<[number, string]>}
+ */
+function ratioTicks(range, sy) {
+  const ticks = logTicks(range[0], range[1]);
+  const texts = tickTexts(ticks.map((t) => 10 ** t), (v) => `${fmtCount(v)}×`);
+  return ticks.map((t, k) => [sy(t), texts[k]]);
+}
+
+/**
  * Calibration by threshold: the model in force's MCB at each threshold (`line`, or `edited` bars
- * for counts) and its luck line (`reference`, a tick per bar for counts); with Highlight, the
- * thresholds whose MCB is above the luck line in `outside`, and only those. A thumbnail draws the
- * same without labels.
+ * for counts) against its luck line (`reference`), read as `reading` says: a multiple of the line
+ * on a log axis, the line flat at 1 and each count's bar rising or falling from it; or MCB times
+ * the threshold with the line beside it, a tick per bar for counts. With Highlight, the
+ * thresholds whose MCB is above the luck line are in `outside`, and only those. A thumbnail
+ * draws the same without labels.
  * @param {CheckBody} editedBody @param {CheckBody|null} _original @param {Box} box @param {Draw} draw
  * @returns {Scene}
  */
-export function thresholdCalibrationScene(editedBody, _original, box, { highlight }) {
+export function thresholdCalibrationScene(editedBody, _original, box, { highlight, reading }) {
   const body = /** @type {ThresholdCalibrationStats} */ (/** @type {unknown} */ (editedBody));
   const { scores } = body;
   const axis = calibrationAxis(scores, body);
   const rect = plotRect(box);
   const { sx, domain, xOf } = xScale(axis, rect);
-  const mcb = weighted(scores.mcb_a, axis.weight);
-  const luck = weighted(scores.luck_a, axis.weight);
-  const yRange = fromZero(axis.index.flatMap((i) => [mcb(i), luck(i)]).filter(finite));
+  const againstLuck = (reading ?? DEFAULT_READING) === "luck";
+  const mcbTimes = weighted(scores.mcb_a, axis.weight);
+  const luckTimes = weighted(scores.luck_a, axis.weight);
+  /** @type {[number, number]} */
+  let yRange;
+  /** @type {(i: number) => number|null} the curve's height at threshold `i`, in the y scale's units */
+  let height;
+  if (againstLuck) {
+    yRange = ratioRange(axis.index.map((i) => timesLuck(scores, i)).filter(finite));
+    // A multiple of 0 sits below the axis's foot, so its curve leaves the plot there.
+    height = (i) => {
+      const r = timesLuck(scores, i);
+      return r === null ? null : r > 0 ? Math.max(Math.log10(r), yRange[0] - 1) : yRange[0] - 1;
+    };
+  } else {
+    yRange = fromZero(axis.index.flatMap((i) => [mcbTimes(i), luckTimes(i)]).filter(finite));
+    height = mcbTimes;
+  }
   const sy = linear(yRange[0], yRange[1], rect.bottom, rect.top);
   const parts = emptyParts();
   /** @type {Label[]} */
@@ -372,35 +443,42 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
   const above = (/** @type {number} */ i) => aboveLuck(scores, i);
   if (axis.bars) {
     const half = Math.max(0.5, (sx(1) - sx(0)) * HALF_BAR);
+    // A multiple's bar rises or falls from the line at 1; MCB's rises from 0. Both stay in the plot.
+    const base = sy(againstLuck ? 0 : yRange[0]);
+    const inside = (/** @type {number} */ y) => Math.min(rect.bottom, Math.max(rect.top, y));
     for (const i of axis.index) {
-      const [m, l, x] = [mcb(i), luck(i), xOf(i)];
-      if (m !== null) parts[highlight && above(i) ? "outside" : "edited"].push(bar(x - half, x + half, sy(0), sy(m)));
-      if (l !== null) parts.reference.push(hline(x - half, x + half, sy(l)));
+      const [h, l, x] = [height(i), luckTimes(i), xOf(i)];
+      if (h !== null) parts[highlight && above(i) ? "outside" : "edited"].push(bar(x - half, x + half, base, inside(sy(h))));
+      if (!againstLuck && l !== null) parts.reference.push(hline(x - half, x + half, sy(l)));
     }
+    if (againstLuck) parts.reference.push(hline(rect.left, rect.right, sy(0)));
   } else {
-    const line = curvePath(axis.index, xOf, mcb, sy, rect);
-    if (line) parts.line.push(line);
-    const reference = curvePath(axis.index, xOf, luck, sy, rect);
+    const curve = curvePath(axis.index, xOf, height, sy, rect);
+    if (curve) parts.line.push(curve);
+    const reference = againstLuck ? hline(rect.left, rect.right, sy(0)) : curvePath(axis.index, xOf, luckTimes, sy, rect);
     if (reference) parts.reference.push(reference);
     if (highlight) {
       for (const i of axis.index) {
-        const m = mcb(i);
-        if (m !== null && above(i)) parts.outside.push(dot(xOf(i), sy(m), radius(box)));
+        const h = height(i);
+        if (h !== null && above(i)) parts.outside.push(dot(xOf(i), sy(h), radius(box)));
       }
     }
   }
   const write = thresholdText(axis);
   for (const i of axis.index) {
     const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
-    const y = mcb(i);
-    if (!finite(m) || y === null) continue;
-    const reading = finite(l) ? ` · luck ${small(l)} · ${m > l ? "above" : "below"} the luck line` : "";
-    marks.push({ x: xOf(i), y: sy(y), text: `${atMost(axis, i, write)} · MCB ${small(m)}${reading}` });
+    if (!finite(m)) continue;
+    const h = height(i);
+    const r = timesLuck(scores, i);
+    const y = h === null ? sy(yRange[0]) : Math.min(rect.bottom, sy(h));
+    const times = r === null ? "" : `, ${timesText(r)}`;
+    const luck = finite(l) ? ` · luck ${small(l)} · ${m > l ? "above" : "below"} the luck line${times}` : "";
+    marks.push({ x: xOf(i), y, text: `${atMost(axis, i, write)} · MCB ${small(m)}${luck}` });
   }
   if (!box.thumb) {
-    frame(parts, labels, rect, xTicks(axis, domain, sx), yTicks(yRange, sy), {
-      x: xTitle(axis), y: yTitle(axis, "Miscalibration", "Miscalibration (MCB)"), xGrid: !axis.bars,
-    });
+    const y = againstLuck ? "Times the luck line (log scale)" : yTitle(axis, "Miscalibration", "Miscalibration (MCB)");
+    const ys = againstLuck ? ratioTicks(yRange, sy) : yTicks(yRange, sy);
+    frame(parts, labels, rect, xTicks(axis, domain, sx), ys, { x: xTitle(axis), y, xGrid: !axis.bars });
   }
   return { ...finish(box, parts, labels, marks, null), columns: true };
 }

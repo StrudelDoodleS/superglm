@@ -6,9 +6,8 @@
  */
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
-import { calibrationAxis } from "../chart/threshold_plots.js";
 import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../api/contracts.js";
-import { escapeHTML, fmt, fmtEstimate } from "../format.js";
+import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtSignificant } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { CONTROL_HELP } from "./help_content.js";
@@ -149,6 +148,42 @@ function luckTotalText(totals) {
   return `MCB on the thresholds ${scaledPair(mcb, luck)}${typeof p === "number" ? ` · p ${fmt(p)}` : ""}`;
 }
 
+/**
+ * A threshold as the card writes it: a count as the whole number of events it scores, an amount
+ * to two significant figures under 100 and as a whole number from there.
+ * @param {number} v @param {boolean} counts
+ */
+const thresholdPlace = (v, counts) => (counts ? fmtCount(Math.floor(v))
+  : Math.abs(v) >= 100 ? fmtCount(Math.round(v)) : fmtSignificant(v, 2));
+
+/**
+ * The share of rows a range holds, as the card says it: never 100% unless every row is in it.
+ * @param {number} share
+ */
+const rowShareText = (share) => {
+  if (share >= 1) return "where every row lies";
+  if (share <= 0) return "where no row lies";
+  const percent = 100 * share;
+  return percent < 1 ? "where under 1% of rows lie" : `where ${Math.min(99, Math.round(percent))}% of rows lie`;
+};
+
+/**
+ * Calibration by threshold's card: where MCB is above its luck line, from its lowest to its
+ * highest threshold there, in how many stretches when more than one, and the share of rows whose
+ * outcome lies in that range; a count body names events. Below the line everywhere, it says so.
+ * @param {ThresholdCalibrationStats} stats @returns {string}
+ */
+export function aboveLuckText(stats) {
+  const counts = stats.kind === "count";
+  const above = stats.above_luck;
+  if (!above) return `Below the luck line at every ${counts ? "count" : "threshold"}`;
+  const [low, high] = [thresholdPlace(above.low, counts), thresholdPlace(above.high, counts)];
+  const unit = counts ? (Math.floor(above.high) === 1 ? " event" : " events") : "";
+  const range = low === high ? `at ${high}${unit}` : `from ${low} to ${high}${unit}`;
+  const stretches = above.stretches > 1 ? ` in ${fmtCount(above.stretches)} stretches` : "";
+  return `Above the luck line ${range}${stretches}, ${rowShareText(above.share)}`;
+}
+
 /** Edit against fit's face where the model in force is the fit. */
 export const NO_EDIT_FACE = Object.freeze({ value: "No edit to compare", note: "The model is as fitted." });
 
@@ -228,13 +263,7 @@ function answeredFace(report, payload, body) {
     }
     case "check_threshold_calibration": {
       const stats = /** @type {CheckBody & ThresholdCalibrationStats} */ (body);
-      const { scores } = stats;
-      const note = luckTotalText(scores.totals.a ?? {});
-      if (!scores.lattice) return { value: `${outside} of ${cells} thresholds above the luck line`, note };
-      // A count law's thresholds are its counts, as its axis names them, and the card counts the
-      // bars its view draws, which hold every count above the luck line.
-      const drawn = countText(calibrationAxis(scores, stats).index.length);
-      return { value: `${outside} of ${drawn} counts above the luck line`, note };
+      return { value: aboveLuckText(stats), note: luckTotalText(stats.scores.totals.a ?? {}) };
     }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
@@ -582,10 +611,10 @@ export function renderCheckHeading(nodes, report, payload, compare) {
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene|null} the scene drawn, whose marks the hover reads; null when none is
  */
-export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, mode = null, width, height }) {
+export function renderCheckView(nodes, report, payload, { compare, highlight, domain = null, mode = null, reading = null, width, height }) {
   renderCheckHeading(nodes, report, payload, compare);
   const scene = payload === null || answered(payload) === null ? null
-    : checkScene(sceneKindOf(report), payload, { width, height }, { compare, highlight, domain, mode });
+    : checkScene(sceneKindOf(report), payload, { width, height }, { compare, highlight, domain, mode, reading });
   const { frame } = nodes;
   frame.dataset.zoomed = String(scene !== null && domain !== null);
   if (payload === null || scene === null) {
@@ -614,8 +643,8 @@ export function renderCheckView(nodes, report, payload, { compare, highlight, do
  * @param {SceneOptions & {width: number, height: number}} options
  * @returns {Scene}
  */
-export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, mode = null, width, height }) {
-  const scene = checkScene(sceneKindOf(report), payload, { width, height }, { compare, highlight, domain, label, mode });
+export function redrawCheckPlot(frame, report, payload, { compare, highlight, domain = null, label = true, mode = null, reading = null, width, height }) {
+  const scene = checkScene(sceneKindOf(report), payload, { width, height }, { compare, highlight, domain, label, mode, reading });
   frame.dataset.zoomed = String(domain !== null);
   const svg = frame.querySelector("svg");
   if (!svg) {

@@ -287,6 +287,7 @@ def test_a_tweedie_law_reads_its_zero_threshold():
     scores = calibration["scores"]
     assert scores["brier_a"][0] > 0.0 and scores["unc"][0] > 0.0
     assert scores["mcb_a"][0] > scores["luck_a"][0] and calibration["outside"] > 0
+    assert calibration["above_luck"]["low"] == 0.0
     assert compare["scores"]["brier_a"][0] > 0.0 and compare["scores"]["brier_b"][0] > 0.0
     stored = json.loads(TWEEDIE_FIXTURE.read_text(encoding="utf-8"))
     for name, body in bodies.items():
@@ -294,6 +295,33 @@ def test_a_tweedie_law_reads_its_zero_threshold():
         np.testing.assert_allclose(
             stored[name]["scores"]["z"], body["scores"]["z"], rtol=1e-9, atol=0
         )
+
+
+def test_the_card_reads_where_mcb_is_above_its_luck_line():
+    """``above_luck`` is the lowest and highest threshold whose MCB is above its luck line, the
+    stretches of neighbouring thresholds they make, and the share of rows from the lowest to the
+    highest, each row counted by its frequency weight; a threshold with no finite MCB or luck is
+    not above, and none above is ``None``. Mutation checks: the rows counted once each, or the
+    stretches counted as thresholds."""
+    from types import SimpleNamespace
+
+    nan = float("nan")
+    scores = SimpleNamespace(
+        z=[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        mcb_a=[0.1, 0.5, 0.6, 0.2, 0.7, nan, 0.9],
+        luck_a=[0.2, 0.4, 0.4, 0.3, 0.3, 0.1, nan],
+    )
+    rows = SimpleNamespace(
+        response=np.array([0.0, 1.5, 2.0, 4.0, 4.5, 9.0]),
+        weights=np.array([1.0, 3.0, 1.0, 2.0, 1.0, 2.0]),
+        semantics="frequency",
+    )
+    above = threshold_checks._above_luck(scores, rows)
+    assert above == {"low": 1.0, "high": 4.0, "stretches": 2, "share": 6.0 / 10.0}
+    prior = SimpleNamespace(**{**vars(rows), "semantics": "prior"})
+    assert threshold_checks._above_luck(scores, prior)["share"] == 3.0 / 6.0
+    below = SimpleNamespace(z=scores.z, mcb_a=[0.1] * 7, luck_a=[0.2] * 7)
+    assert threshold_checks._above_luck(below, rows) is None
 
 
 def test_threshold_split_equals_compare_by(calm, halved):

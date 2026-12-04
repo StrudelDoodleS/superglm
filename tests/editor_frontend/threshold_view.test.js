@@ -28,34 +28,41 @@ const PAIR = graphKey("check_compare", []);
 const KIND = "check_threshold_calibration";
 const evidence = (status, payload = null, error = null) => ({ status, revision: 0, inForce: null, sequence: 1, payload, error, retry: null });
 const THRESHOLD_VIEW = moveCompareView(INITIAL_COMPARE_VIEW, { type: "threshold" });
-/** The large view of Calibration by threshold for `body`, with Highlight on. */
-const calibrationView = (body) => thresholdCalibrationScene(body, null, { width: 600, height: 300 }, { highlight: true });
+/** The large view of Calibration by threshold for `body`, with Highlight on, read where the score is lost: a luck tick per bar. */
+const calibrationView = (body) => thresholdCalibrationScene(body, null, { width: 600, height: 300 }, { highlight: true, reading: "score" });
 /** The bars a count scene draws in `role`: one subpath each. */
 const barsIn = (scene, role) => (scene.layers.find((layer) => layer.role === role)?.d.match(/M /g) ?? []).length;
 
-test("Calibration by threshold's face: not read until opened, then the thresholds above the luck line and its total", () => {
+test("Calibration by threshold's face: not read until opened, then where it is above the luck line, the rows there, and its total", () => {
   for (const status of ["idle", "updating", "stale"]) assert.deepEqual(checkFace(KIND, null, status), { ...NOT_READ_FACE, flagged: false }, status);
   assert.equal(NOT_READ_FACE.value, "Not read yet · open it to compute");
   assert.equal(checkFace(KIND, null, "error").note, "Check unavailable.");
   const wrong = calibrationBody("wrong");
   const face = checkFace(KIND, thresholdPayload(KIND, wrong), "current");
-  assert.equal(face.value, `${wrong.outside} of 200 thresholds above the luck line`);
+  // Where MCB is above its luck line and the share of rows in that range, not a count of
+  // thresholds, which a grid reaching far past the data dilutes.
+  assert.equal(face.value, "Above the luck line from 67,342 to 453,488, where under 1% of rows lie");
   // The face names its MCB as the corner does: the MCB on the thresholds, not the split's MCB.
   assert.equal(face.note, "MCB on the thresholds 12.00 against luck 4.95 · p 0.025");
   const corner = checkNotesMarkup(KIND, thresholdPayload(KIND, wrong), INITIAL_COMPARE_VIEW);
   assert.match(corner, /MCB on the thresholds 12\.0, luck 4\.95/);
   assert.doesNotMatch(face.note, /^MCB \d/);
   assert.equal(face.flagged, true);
-  // A count law's thresholds are its counts, the word its axis uses, and the card counts the bars
-  // the view draws: 7 of the 41 counts, the rest left out as the view's note says.
+  // A count law's thresholds are its counts, the word its axis uses: 7 of the 41 counts are drawn,
+  // the rest left out as the view's note says.
   const counts = calibrationBody("counts");
   assert.equal(barsIn(calibrationView(counts), "reference"), 7);
-  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "0 of 7 counts above the luck line");
-  // A count above the luck line is drawn wherever it is, and the card counts it among the bars.
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Below the luck line at every count");
+  // A count above the luck line is drawn wherever it is, and the card names it in events.
   counts.scores.mcb_a[30] = 2e-7;
-  Object.assign(counts, { outside: 1, flagged: true });
+  Object.assign(counts, { outside: 1, flagged: true, above_luck: { low: 30, high: 30, stretches: 1, share: 0.012 } });
   assert.deepEqual([barsIn(calibrationView(counts), "reference"), barsIn(calibrationView(counts), "outside")], [31, 1]);
-  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "1 of 31 counts above the luck line");
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line at 30 events, where 1% of rows lie");
+  // Two stretches apart are said as such; every row in the range, and none, are said in words.
+  counts.above_luck = { low: 0, high: 30, stretches: 2, share: 1 };
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line from 0 to 30 events in 2 stretches, where every row lies");
+  wrong.above_luck = { ...wrong.above_luck, share: 0.996 };
+  assert.match(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, /, where 99% of rows lie$/);
   // The flag is the card's own `outside`: none above, no dot, whatever the total says.
   const calm = calibrationBody("amounts");
   calm.outside = 0;
@@ -80,7 +87,7 @@ test("the overview card says it is read on open, keeps its numbers under Earlier
   const [stale] = groups(evidence("stale", payload)).flatMap((group) => group.cards);
   assert.equal(stale.marker, "Earlier result");
   assert.equal(stale.markerShown, true);
-  assert.match(stale.value, /thresholds above the luck line$/);
+  assert.match(stale.value, /^Above the luck line from /);
   assert.equal(stale.flagged, true);
   // The earlier figures keep their visible label while an Update waits and while it runs.
   for (const [status, marker] of [["queued", "Earlier result"], ["updating", "Earlier result, updating"]]) {

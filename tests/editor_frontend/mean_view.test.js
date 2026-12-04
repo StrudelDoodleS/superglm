@@ -85,6 +85,15 @@ test("a second window disables the threshold and the split, saying where to chan
   assert.doesNotMatch(meanControlsMarkup(meanControls("check_compare", [], context(graphPayload("check_compare", "edited")))), /disabled/);
 });
 
+test("Calibration by threshold's header: its two readings, against the luck line until the other is chosen, in any window", () => {
+  const opened = meanControlsMarkup(meanControls("check_threshold_calibration", [], context(null)));
+  assert.match(opened, /data-reading="luck" aria-pressed="true">Against the luck line<\/button><button[^>]*data-reading="score" aria-pressed="false">Where the score is lost</);
+  const score = meanControlsMarkup(meanControls("check_threshold_calibration", [], { ...context(null, false), reading: "score" }));
+  assert.match(score, /data-reading="luck" aria-pressed="false">[^<]*<\/button><button[^>]*data-reading="score" aria-pressed="true">/);
+  assert.doesNotMatch(score, /disabled/);
+  assert.deepEqual(neutralCopy(text(opened)), []);
+});
+
 /** A node that keeps its listeners, for the controls' events; focus stays in it. */
 function eventNode() {
   const listeners = {};
@@ -96,7 +105,7 @@ function eventNode() {
   };
 }
 
-test("each control asks for what it names: a threshold on Enter or a change, a mode, a level, a split", () => {
+test("each control asks for what it names: a threshold on Enter or a change, a mode, a level, a split, a reading", () => {
   const node = eventNode();
   const asked = [];
   bindMeanControls(node, (event) => asked.push(event));
@@ -113,9 +122,12 @@ test("each control asks for what it names: a threshold on Enter or a change, a m
   node.listeners.change({ target: Object.assign(new HTMLSelectElement(), { dataset: { split: "" }, value: "" }) });
   const button = Object.assign(new HTMLElement(), { dataset: { mode: "quantile" } });
   node.listeners.click({ target: Object.assign(new Element(), { closest: () => button }) });
+  const reading = Object.assign(new HTMLElement(), { dataset: { reading: "score" } });
+  node.listeners.click({ target: Object.assign(new Element(), { closest: () => reading }) });
   assert.deepEqual(asked, [
     { type: "threshold", text: "10,000" }, { type: "threshold", text: "10,000" },
     { type: "level", level: 0.95 }, { type: "split", column: "" }, { type: "mode", mode: "quantile" },
+    { type: "reading", reading: "score" },
   ]);
 });
 

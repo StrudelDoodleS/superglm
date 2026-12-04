@@ -1516,7 +1516,7 @@ function renderCheckPanel() {
   const mode = state.view.compareView;
   renderMeanControls(checkMeanControls, meanControls(kindOf(activeView), graph?.inputs ?? [], {
     payload: own?.report === kindOf(activeView) ? own : null, view: mode, suggestions: thresholdSuggestions(state),
-    columns: selectSplitColumns(state), editable: canChangeGraphs
+    columns: selectSplitColumns(state), editable: canChangeGraphs, reading: state.view.thresholdReading
   }));
   renderCheckNotes(checkNotes, checkNotesMarkup(drawnKind, drawn, mode));
   // Home shows a zoomed check whole; a graph that does not zoom has none.
@@ -1548,7 +1548,9 @@ function renderCheckPanel() {
   renderCheckHeading(checkNodes, drawnFrom, drawn, compare.checked);
   const { width, height } = checkFrameSize();
   const domain = checkDomain(state, activeView);
-  checkDrawing.draw(drawnFrom, drawn, { compare: compare.checked, highlight, width, height, domain, mode });
+  checkDrawing.draw(drawnFrom, drawn, {
+    compare: compare.checked, highlight, width, height, domain, mode, reading: state.view.thresholdReading
+  });
   popovers.anchorUpdated();
 }
 
@@ -3000,6 +3002,11 @@ bindGraphInputs(checkInputs, (selected) => {
 // A threshold typed, or a split chosen, points the graph on screen at it in its place, as the
 // input selects do; the Mode and the level only change what Edit against fit draws, in any window.
 bindMeanControls(checkMeanControls, (event) => {
+  // Calibration by threshold's reading only changes how its plot is drawn, in any window.
+  if (event.type === "reading") {
+    actions.patchView({ thresholdReading: event.reading });
+    return;
+  }
   if (event.type === "mode" || event.type === "level") {
     store.update((state) => withCompareView(state, event.type === "level" ? event : { type: event.mode }));
     // By threshold draws a body asked when chosen; one the page holds for this model sends nothing.
@@ -3421,6 +3428,7 @@ store.subscribe(
     selectCheckInputs(state),
     selectSplitColumns(state),
     state.view.compareView,
+    state.view.thresholdReading,
     // Only Exceedance reliability's view reads Mean reliability's answer, for its suggestions.
     isAddedGraphKey(state.view.activeView) && kindOf(state.view.activeView) === "check_exceedance"
       ? evidenceAt(state, "check_mean") : null,

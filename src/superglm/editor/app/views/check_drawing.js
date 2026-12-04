@@ -28,7 +28,8 @@ import { bindCheckZoom } from "./check_gestures.js";
 /** @typedef {import('./chart_focus.js').ChartFocus} ChartFocus */
 /**
  * @typedef {{compare: boolean, highlight: boolean, domain?: Domain|null, width: number, height: number,
- *   mode?: import('../state/compare_view.js').CompareView|null}} DrawOptions
+ *   mode?: import('../state/compare_view.js').CompareView|null,
+ *   reading?: import('../chart/threshold_plots.js').ThresholdReading|null}} DrawOptions
  */
 /**
  * What the frame holds: nothing; `report`'s message, drawn at `size`; or `report`'s plot of

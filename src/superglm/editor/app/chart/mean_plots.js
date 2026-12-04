@@ -43,7 +43,8 @@ import {
 /**
  * What a scene reads from its options: whether to colour the steps outside, the domain asked for,
  * whether to place the band's label, and Edit against fit's mode.
- * @typedef {{highlight:boolean, domain:Domain|null, label:boolean, mode?:CompareView|null}} MeanDraw
+ * @typedef {{highlight:boolean, domain:Domain|null, label:boolean, mode?:CompareView|null,
+ *   reading?:import('./threshold_plots.js').ThresholdReading|null}} MeanDraw
  */
 /**
  * A staircase's steps as drawn: each step's prediction range, height, rows, weight, expected,

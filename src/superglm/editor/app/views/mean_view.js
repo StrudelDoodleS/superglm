@@ -22,7 +22,7 @@
 
 import { COMPARE_LEVELS, hasQuantileMode } from "../state/compare_view.js";
 import { thresholdText } from "../state/graph_choice.js";
-import { calibrationAxis, countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
+import { DEFAULT_READING, calibrationAxis, countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
 import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
 
 /** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
@@ -34,21 +34,30 @@ import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
 /** @typedef {import('../api/contracts.js').ThresholdCalibrationStats} ThresholdCalibrationStats */
 /** @typedef {import('../api/contracts.js').ThresholdCompareStats} ThresholdCompareStats */
 /** @typedef {import('../state/compare_view.js').CompareView} CompareView */
+/** @typedef {import('../chart/threshold_plots.js').ThresholdReading} ThresholdReading */
 /**
  * The header's controls for the graph on screen: none; a threshold, as its canonical text, with
  * its suggestions; or Edit against fit's mode, level and split, with the rows' columns, and By
- * threshold offered (`threshold`) or, where the model cannot have it, the reason in its place.
- * `editable` says whether this window may change the graph.
+ * threshold offered (`threshold`) or, where the model cannot have it, the reason in its place;
+ * or Calibration by threshold's reading. `editable` says whether this window may change the graph.
  * @typedef {{kind: 'none'}
+ *   | {kind: 'reading', reading: ThresholdReading}
  *   | {kind: 'threshold', value: string, suggestions: readonly number[], editable: boolean}
  *   | {kind: 'compare', view: CompareView, quantile: boolean, threshold: boolean, thresholdReason: string|null,
  *     split: string, columns: readonly CheckInput[], editable: boolean}} MeanControls
  */
 /**
- * What a control asks for: a threshold as typed, a mode, a level, or a split ("" for none).
+ * What a control asks for: a threshold as typed, a mode, a level, a split ("" for none), or a
+ * reading.
  * @typedef {{type: 'threshold', text: string} | {type: 'mode', mode: 'mean'|'quantile'|'threshold'}
- *   | {type: 'level', level: number} | {type: 'split', column: string}} MeanControlEvent
+ *   | {type: 'level', level: number} | {type: 'split', column: string}
+ *   | {type: 'reading', reading: ThresholdReading}} MeanControlEvent
  */
+
+/** Calibration by threshold's readings, as its header's buttons name them. */
+const READINGS = Object.freeze(/** @type {Array<[ThresholdReading, string]>} */ ([
+  ["luck", "Against the luck line"], ["score", "Where the score is lost"],
+]));
 
 /** What a disabled control says, in a window that may not change the graphs. */
 export const MAIN_WINDOW_ONLY = "Change it in the main window.";
@@ -60,11 +69,12 @@ const answered = (payload) => (payload?.available && payload.models.edited.avail
  * The header controls of the graph `kind`, read with `args` its arguments.
  * @param {string} kind @param {readonly string[]} args
  * @param {{payload: CheckPayload|null, view: CompareView, suggestions: readonly number[],
- *   columns: readonly CheckInput[], editable: boolean}} context
+ *   columns: readonly CheckInput[], editable: boolean, reading?: ThresholdReading}} context
  * @returns {MeanControls}
  */
-export function meanControls(kind, args, { payload, view, suggestions, columns, editable }) {
+export function meanControls(kind, args, { payload, view, suggestions, columns, editable, reading = DEFAULT_READING }) {
   if (kind === "check_exceedance") return { kind: "threshold", value: args[0] ?? "", suggestions, editable };
+  if (kind === "check_threshold_calibration") return { kind: "reading", reading };
   if (kind !== "check_compare") return { kind: "none" };
   const body = /** @type {CompareStats|null} */ (/** @type {unknown} */ (answered(payload)));
   // Until the body is in, the mode it may lack is not offered, unless the view is in it: a body
@@ -99,6 +109,11 @@ export const thresholdOptionsMarkup = (suggestions) => suggestions.filter(Number
  * @param {MeanControls} model @returns {string}
  */
 export function meanControlsMarkup(model) {
+  if (model.kind === "reading") {
+    const buttons = READINGS.map(([reading, label]) => `<button class="check-mode-button" type="button"`
+      + ` data-reading="${reading}" aria-pressed="${model.reading === reading}">${label}</button>`).join("");
+    return `<span class="check-mode" role="group" aria-label="Reading">${buttons}</span>`;
+  }
   if (model.kind === "threshold") {
     return `<label class="check-input check-threshold"${lockNote(model.editable, "Threshold")}>Threshold at least `
       + `<input type="text" inputmode="decimal" data-threshold list="checkThresholdList" aria-label="Threshold"`
@@ -181,7 +196,7 @@ export function restoreMeanControls(node) {
 
 /**
  * Wire the header controls once: a threshold typed is asked for on Enter or when the box is left,
- * a Mode button on its click, a level and a split on their change. Escape in the box puts back
+ * a Mode or Reading button on its click, a level and a split on their change. Escape in the box puts back
  * the graph's own threshold. A control the answer redraws keeps focus, in its replacement; a box
  * left for elsewhere is not given it back.
  * @param {HTMLElement} node @param {(event: MeanControlEvent) => unknown} onEvent
@@ -213,8 +228,13 @@ export function bindMeanControls(node, onEvent) {
     }
   });
   node.addEventListener("click", (event) => {
-    const button = event.target instanceof Element ? event.target.closest("button[data-mode]") : null;
+    const button = event.target instanceof Element ? event.target.closest("button[data-mode], button[data-reading]") : null;
     if (!(button instanceof HTMLElement) || !node.contains(button)) return;
+    if (button.dataset.reading !== undefined) {
+      const reading = button.dataset.reading === "score" ? "score" : "luck";
+      send({ type: "reading", reading }, `button[data-reading="${reading}"]`);
+      return;
+    }
     const mode = button.dataset.mode === "quantile" || button.dataset.mode === "threshold" ? button.dataset.mode : "mean";
     send({ type: "mode", mode }, `button[data-mode="${mode}"]`);
   });

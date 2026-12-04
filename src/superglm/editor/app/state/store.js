@@ -35,6 +35,7 @@ export function createInitialEditorState(snapshot = null) {
       showUnsmoothed: false,
       compareOriginal: false,
       highlightOutside: false,
+      thresholdReading: "luck",
       checkViewport: {},
       risks: createRiskProfiles(),
       unsmoothed: {},

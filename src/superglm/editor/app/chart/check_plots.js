@@ -126,7 +126,8 @@ function qqShown(s, box, budget) {
 /**
  * What a scene function reads from its options: whether to colour what left the band, the
  * domain asked for, which it fits inside its whole one, and Edit against fit's mode.
- * @typedef {{highlight:boolean, domain:Domain|null, label:boolean, mode?:import('../state/compare_view.js').CompareView|null}} Draw
+ * @typedef {{highlight:boolean, domain:Domain|null, label:boolean, mode?:import('../state/compare_view.js').CompareView|null,
+ *   reading?:import('./threshold_plots.js').ThresholdReading|null}} Draw
  */
 
 /**
@@ -1087,7 +1088,8 @@ export function checkScene(report, payload, box, options) {
   const { edited, original } = payload.models;
   if (!payload.available || !edited.available) return finish(box, emptyParts(), [], [], null);
   return SCENES[report](edited, options.compare && original?.available ? original : null, box,
-    { highlight: options.highlight, domain: options.domain ?? null, label: options.label ?? true, mode: options.mode ?? null });
+    { highlight: options.highlight, domain: options.domain ?? null, label: options.label ?? true, mode: options.mode ?? null,
+      reading: options.reading ?? null });
 }
 
 // Whether a check's fit has a series to draw on its large plot, from the fit's answer and the

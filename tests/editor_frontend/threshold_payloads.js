@@ -60,6 +60,21 @@ export function thresholdScores(name = "amounts", { pair = false, top = 40, larg
   };
 }
 
+/**
+ * Where `scores`' MCB is above its luck line, as the body says it (`above_luck`): the lowest and
+ * highest threshold above, the stretches they make, and the share of rows from the one to the
+ * other, read off the set's shares at most each threshold. Null where none is above.
+ */
+export function aboveLuck(scores, name = "amounts", { largest = 6 } = {}) {
+  const { z, mcb_a: mcb, luck_a: luck } = scores;
+  const where = z.flatMap((_, i) => (mcb[i] > luck[i] ? [i] : []));
+  if (!where.length) return null;
+  const p = shares(z, name === "wrong" ? "amounts" : name, largest);
+  const [first, last] = [where[0], where.at(-1)];
+  const stretches = 1 + where.filter((i, k) => k > 0 && i - where[k - 1] > 1).length;
+  return { low: z[first], high: z[last], stretches, share: p[last] - (first > 0 ? p[first - 1] : 0) };
+}
+
 /** Calibration by threshold's body for the set `name`. */
 export function calibrationBody(name = "amounts", options = {}) {
   const scores = thresholdScores(name, options);
@@ -67,7 +82,7 @@ export function calibrationBody(name = "amounts", options = {}) {
   return {
     available: true, reason: null, flagged: outside > 0, outside, cells: scores.z.length, scores,
     level_source: "simulated", n_draws: 39, level_note: null, unit_label: "per row",
-    kind: name === "counts" ? "count" : "amount", notes: [],
+    kind: name === "counts" ? "count" : "amount", notes: [], above_luck: aboveLuck(scores, name, options),
   };
 }
 

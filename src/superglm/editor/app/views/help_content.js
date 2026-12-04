@@ -288,9 +288,13 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
   check_threshold_calibration: Object.freeze({
     title: "Calibration by threshold",
     body: "Each threshold asks every row whether its value is at most that threshold. The line is the model's "
-      + "miscalibration (MCB) at each threshold, and the dashed luck line the most a model whose distribution is right "
-      + "reaches by chance, for the whole curve at once; the card counts the thresholds above it. Amounts are drawn as "
-      + "threshold × MCB on a log axis, so the curve is high where the total comes from, and where some outcomes are 0 "
+      + "miscalibration (MCB) at each threshold, against the dashed luck line, the most a model whose distribution is "
+      + "right reaches by chance, for the whole curve at once. Against the luck line, the first reading, draws MCB as "
+      + "a multiple of the luck line on a log scale, the line flat at 1, so every threshold is read on its own chance "
+      + "and a miss among small amounts shows as clearly as one among large. Where the score is lost draws "
+      + "threshold × MCB beside the luck line, so the curve is high where the total comes from. The card says from "
+      + "which threshold to which MCB is above the luck line, and what share of the rows' values lie in that range. "
+      + "Amounts are drawn on a log axis, and where some outcomes are 0 "
       + "on a log scale of s + threshold from 0, s the first positive threshold; counts as bars at 0, 1, 2, … "
       + "events, or as a line on a log scale of 1 + threshold, from 0, where they are read at 200 thresholds. The corner "
       + "splits the CRPS on the thresholds into MCB, DSC and UNC, CRPS = MCB − DSC + UNC, and gives the CRPS from the "
@@ -327,8 +331,7 @@ export const CONTROL_HELP = Object.freeze({
   }),
   highlight_above_luck: Object.freeze({
     title: "Highlight above the luck line",
-    body: "Colours the thresholds whose miscalibration is above the luck line. The count on the card is the same "
-      + "either way.",
+    body: "Colours the thresholds whose miscalibration is above the luck line. The card reads the same either way.",
   }),
   band: Object.freeze({
     title: "Band",

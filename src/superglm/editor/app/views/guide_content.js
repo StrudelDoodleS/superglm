@@ -173,14 +173,14 @@ const COMPARE_READINGS = Object.freeze([
 const GAP_IS_A_COST = "A gap is a cost on these rows, not a verdict: rows from the same source carry the same bias, so "
   + "they catch noise the fit learned, never a pattern that should not be predicted on.";
 
-// Calibration by threshold's sketches, along a log axis of values from 0 to 1: threshold × MCB and its luck line, both
-// falling to zero at the two ends as few rows sit beyond them.
-/** @param {number} x @returns {number} the luck line */
-const LUCK_LINE = (x) => 0.04 + 0.5 * bump(x, 0.5, 0.3);
+// Calibration by threshold's sketches, along a log axis of values from 0 to 1, as its first reading draws them: MCB
+// as a multiple of the luck line, the line flat.
+/** @param {number} _x @returns {number} the luck line */
+const LUCK_LINE = (_x) => 0.4;
 /** @param {number} x @param {number} [scale] @returns {number} a curve below the luck line, `scale` of its height */
 const underLuck = (x, scale = 0.55) => scale * LUCK_LINE(x) * (1 + 0.08 * Math.sin(17 * x));
-// A count model's six counts, 0 to 5 events: the luck line's tick on each bar, highest at no events.
-const COUNT_LUCK = [0.5, 0.34, 0.2, 0.11, 0.06, 0.03];
+// A count model's six counts, 0 to 5 events: the luck line's tick on each bar, at the same height.
+const COUNT_LUCK = [0.4, 0.4, 0.4, 0.4, 0.4, 0.4];
 const EXCEEDANCE_TELLS = "Exceedance reliability at that value shows which way.";
 const LUCK_SPLIT = "On validation rows the luck line comes from simulating new data from the fit, its parameter "
   + "uncertainty included. On the rows the model was fitted on, it comes from the model's own distributions, and a "
@@ -650,10 +650,15 @@ export const GUIDES = Object.freeze({
         + "miscalibration on that question at each threshold, its MCB. The dashed luck line is the most miscalibration a "
         + "model whose distribution is right reaches by chance at each threshold, for the whole curve at once, about 19 "
         + "times in 20.",
-      "Amounts are drawn as threshold × MCB on a log axis of values, so the curve is high where the total comes from, "
-        + "and where some outcomes are 0 on a log scale of s + value from 0, s the first positive threshold; "
-        + "counts read at each count are bars at 0, 1, 2, … events, and counts read at 200 thresholds a line on a log "
-        + "scale of 1 + count, from 0.",
+      "Against the luck line, the first reading, draws MCB as a multiple of the luck line on a log scale, the line "
+        + "flat at 1, so each threshold is judged on its own chance and a miss among small values shows as clearly as "
+        + "one among large; the sketches below are drawn this way. Where the score is lost draws threshold × MCB beside "
+        + "the luck line, so the curve is high where the total comes from.",
+      "Amounts are drawn on a log axis of values, and where some outcomes are 0 on a log scale of s + value from 0, s "
+        + "the first positive threshold; counts read at each count are bars at 0, 1, 2, … events, and counts read at "
+        + "200 thresholds a line on a log scale of 1 + count, from 0.",
+      "The card says from which threshold to which MCB is above the luck line, and the share of the rows whose values "
+        + "lie in that range: a miss across the values most rows hold is not one a single threshold can hide.",
       "Above the luck line is evidence of a miss at those values; below is no evidence either way.",
       LUCK_SPLIT,
       "With many rows the line is low: judge how far, not only whether.",
@@ -679,7 +684,7 @@ export const GUIDES = Object.freeze({
         means: "Many rows share one value, such as a rounded one, that the model's distributions smear across nearby values: the share "
           + "of rows at most that value jumps there, and the model's chance does not.",
         tryText: `Check the values for rounding, or for one value given to many rows. ${EXCEEDANCE_TELLS}` },
-      { name: "Counts: one bar above its luck tick", sketch: bars([0.86, 0.16, 0.09, 0.05, 0.03, 0.015]),
+      { name: "Counts: one bar above its luck tick", sketch: bars([0.86, 0.24, 0.2, 0.26, 0.18, 0.22]),
         luck: bars(COUNT_LUCK), counts: COUNT_LUCK.length,
         means: "The chance of that many events, such as none, is off.",
         tryText: `Let Overdispersion vary with an input. ${EXCEEDANCE_TELLS}` },

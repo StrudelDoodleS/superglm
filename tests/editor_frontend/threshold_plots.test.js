@@ -15,7 +15,8 @@ import { calibrationBody, thresholdCompareBody, thresholdPayload } from "./thres
 
 const BOX = { width: 820, height: 520 };
 const THUMB = { width: 160, height: 62, thumb: true };
-const DRAW = { highlight: false, domain: null, label: true, mode: null };
+// These tests pin the reading of where the score is lost; the luck reading has its own below.
+const DRAW = { highlight: false, domain: null, label: true, mode: null, reading: "score" };
 
 /** A layer's path by its role, or "". */
 const layer = (scene, role) => scene.layers.find((each) => each.role === role)?.d ?? "";
@@ -73,7 +74,7 @@ test("Highlight colours exactly the thresholds above the luck line, and nothing 
   for (const [k, i] of above.entries()) {
     const mark = lit.marks[i - 1];
     assert.ok(Math.abs(centres[k][0] - mark.x) < 0.01 && Math.abs(centres[k][1] - mark.y) < 0.01, `threshold ${i}`);
-    assert.match(mark.text, /above the luck line$/);
+    assert.match(mark.text, /above the luck line, [\d.,]+×$/);
   }
   // A count body lights bars: as many as thresholds above, the rest stay blue.
   const counts = calibrationBody("counts");
@@ -82,6 +83,47 @@ test("Highlight colours exactly the thresholds above the luck line, and nothing 
   const bars = thresholdCalibrationScene(counts, null, BOX, { ...DRAW, highlight: true });
   assert.equal(barCount(layer(bars, "outside")), countsAbove);
   assert.equal(barCount(layer(thresholdCalibrationScene(counts, null, BOX, DRAW), "outside")), 0);
+});
+
+test("against the luck line, by default: MCB as a multiple of its luck line on a log axis, the line flat at 1", () => {
+  const body = calibrationBody("wrong");
+  const { mcb_a: mcb, luck_a: luck, z } = body.scores;
+  const luckDraw = { ...DRAW, reading: "luck", highlight: true };
+  const scene = thresholdCalibrationScene(body, null, BOX, luckDraw);
+  // With no reading asked for, the view reads against the luck line.
+  assert.deepEqual(thresholdCalibrationScene(body, null, BOX, { ...luckDraw, reading: undefined }), scene);
+  const texts = scene.labels.map((label) => label.text);
+  assert.ok(texts.includes("Times the luck line (log scale)") && texts.includes("1×"), texts.join(" | "));
+  // The luck line is one level line, at the 1× tick.
+  const reference = layer(scene, "reference");
+  const level = reference.match(/^M (-?[\d.]+) (-?[\d.]+) H (-?[\d.]+)$/);
+  assert.ok(level, reference);
+  // The 1× tick's label sits 4 px under its line; the path's coordinates are rounded.
+  const one = scene.labels.find((label) => label.text === "1×").y - 4;
+  assert.ok(Math.abs(Number(level[2]) - one) < 0.01);
+  // Each threshold sits as far above or below the line as its multiple, on a log scale: twice the
+  // decades sits twice as far from it.
+  const rect = plotRect(BOX);
+  const shown = z.flatMap((v, i) => (v > 0 && luck[i] > 0 && mcb[i] > 0 ? [i] : []));
+  const decades = (i) => Math.log10(mcb[i] / luck[i]);
+  const placed = shown.filter((i) => Math.abs(decades(i)) > 0.05 && scene.marks[i - 1].y > rect.top && scene.marks[i - 1].y < rect.bottom);
+  const perDecade = placed.map((i) => (one - scene.marks[i - 1].y) / decades(i));
+  assert.ok(placed.length > 20 && perDecade.every((v) => Math.abs(v - perDecade[0]) < 1e-6 * Math.abs(perDecade[0])));
+  // The orange points are the thresholds above the line, each drawn above it.
+  const above = z.flatMap((v, i) => (v > 0 && mcb[i] > luck[i] ? [i] : []));
+  const centres = dotCentres(layer(scene, "outside"));
+  assert.equal(centres.length, above.length);
+  assert.ok(centres.every(([, y]) => y < one));
+  assert.match(scene.marks[above[0] - 1].text, /above the luck line, [\d.,]+×$/);
+  // A count's bars rise or fall from the line at 1.
+  const counts = calibrationBody("counts");
+  counts.scores.mcb_a = counts.scores.mcb_a.map((m, i) => (i === 2 ? counts.scores.luck_a[i] * 2 : m));
+  const bars = thresholdCalibrationScene(counts, null, BOX, luckDraw);
+  const base = Number(layer(bars, "reference").match(/^M -?[\d.]+ (-?[\d.]+) H/)[1]);
+  const all = `${layer(bars, "edited")} ${layer(bars, "outside")}`;
+  const feet = [...all.matchAll(/M -?[\d.]+ (-?[\d.]+) V/g)].map((m) => Number(m[1]));
+  assert.ok(feet.length > 2 && feet.every((y) => Math.abs(y - base) < 0.01));
+  assert.equal(barCount(layer(bars, "outside")), 1);
 });
 
 test("counts draw a bar for each of 0 … K, K the largest observed count or the last that holds 0.1% of a curve", () => {
@@ -180,7 +222,7 @@ test("a count read at 200 thresholds draws every one of them, 0 among them, as l
   const above = body.scores.mcb_a.filter((m, i) => m > body.scores.luck_a[i]).length;
   const scene = thresholdCalibrationScene(body, null, BOX, { ...DRAW, highlight: true });
   assert.equal(scene.marks.length, 200);
-  assert.match(scene.marks[0].text, /^At most 0 events · MCB \S+ · luck \S+ · above the luck line$/);
+  assert.match(scene.marks[0].text, /^At most 0 events · MCB \S+ · luck \S+ · above the luck line, 2\.0×$/);
   assert.equal(dotCentres(layer(scene, "outside")).length, above);
   assert.equal(barCount(layer(scene, "edited")), 0);
   const texts = scene.labels.map((label) => label.text);
@@ -229,7 +271,7 @@ test("a TweedieLSS's zero threshold, which carries its zeros, is drawn at the le
   assert.deepEqual([axis.kind, axis.shift, axis.index.length], ["log", s, z.length]);
   const scene = thresholdCalibrationScene(body, null, BOX, { ...DRAW, highlight: true });
   assert.equal(scene.marks.length, z.length);
-  assert.match(scene.marks[0].text, /^At most 0 · MCB \S+ · luck \S+ · above the luck line$/);
+  assert.match(scene.marks[0].text, /^At most 0 · MCB \S+ · luck \S+ · above the luck line, [\d.,]+×$/);
   // The orange points are the card's count, the zero threshold among them.
   assert.equal(dotCentres(layer(scene, "outside")).length, body.outside);
   const texts = scene.labels.map((label) => label.text);
@@ -276,12 +318,12 @@ test("each readout names its own threshold: neighbouring thresholds read differe
   assert.equal(thresholdText({ ...crowded, kind: "linear" })(1 + 1e-15), "1");
 });
 
-test("the readouts say the threshold, the MCB, the luck and the side; every label is in neutral words", () => {
+test("the readouts say the threshold, the MCB, the luck, the side and the multiple; every label is in neutral words", () => {
   const body = calibrationBody("wrong");
   const scene = thresholdCalibrationScene(body, null, BOX, DRAW);
   assert.match(scene.marks.findLast((mark) => mark.text.includes("above")).text,
-    /^At most [\d,]+ · MCB [\d.e-]+ · luck [\d.e-]+ · above the luck line$/);
-  assert.match(scene.marks[3].text, /^At most [\d,.]+ · MCB [\d.e-]+ · luck [\d.e-]+ · below the luck line$/);
+    /^At most [\d,]+ · MCB [\d.e-]+ · luck [\d.e-]+ · above the luck line, [\d.,]+×$/);
+  assert.match(scene.marks[3].text, /^At most [\d,.]+ · MCB [\d.e-]+ · luck [\d.e-]+ · below the luck line, 0\.\d+×$/);
   const counts = thresholdCalibrationScene(calibrationBody("counts"), null, BOX, DRAW);
   assert.match(counts.marks[2].text, /^At most 2 events · MCB /);
   for (const each of [scene, counts, thresholdGainScene(thresholdCompareBody("amounts"), null, BOX, DRAW),
