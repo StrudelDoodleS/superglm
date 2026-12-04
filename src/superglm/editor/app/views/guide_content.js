@@ -23,7 +23,8 @@
  *   Jordan and Krüger 2016, Theorem 1b and section 3.3). The lower panel is fit minus edit.
  * - Calibration by threshold and By threshold: the CRPS is the Brier score of "the value is at
  *   most z" added up over every threshold z (Gneiting and Raftery 2007; Arnold, Walz, Ziegel and
- *   Gneiting 2024, eqs. 6 and 14), so each curve's area is its CRPS. A model is threshold
+ *   Gneiting 2024, eqs. 6 and 14); a drawn curve reads only the thresholds, so its area approximates
+ *   the CRPS, and the figures come from the row scores. A model is threshold
  *   calibrated where the chance it gives at z comes true, Q(Y ≤ z | F(z)) = F(z) (Gneiting and
  *   Resin 2023, eq. 5), and MCB(z) measures the miss at z by its own recalibration (Dimitriadis,
  *   Gneiting and Jordan 2021); MCB is never negative, so it says where a chance is off and not
@@ -650,7 +651,7 @@ export const GUIDES = Object.freeze({
         + "miscalibration on that question at each threshold, its MCB. The dashed luck line is the most miscalibration a "
         + "model whose distribution is right reaches by chance at each threshold, for the whole curve at once, about 19 "
         + "times in 20.",
-      "Amounts are drawn as threshold × MCB on a log axis of values, so a stretch's area is its share of the total; "
+      "Amounts are drawn as threshold × MCB on a log axis of values, so the curve is high where the total comes from; "
         + "counts are bars at 0, 1, 2, … events.",
       "Above the luck line is evidence of a miss at those values; below is no evidence either way.",
       LUCK_SPLIT,
@@ -729,7 +730,7 @@ export const GUIDES = Object.freeze({
     plot: "gain",
     band: [
       "Each threshold asks one question of every row: is the value at most this threshold? The top panel is each "
-        + "model's Brier score on that question, and each curve's area is that model's CRPS. Below is fit minus edit, "
+        + "model's Brier score on that question; added up over every threshold, it is that model's CRPS. Below is fit minus edit, "
         + "so above zero these rows prefer the edit there. The pale band holds the difference at every threshold at "
         + "once, about 19 times in 20; the darker band, each threshold alone.",
       "Where the pale band clears zero, the gap there is more than luck.",
@@ -762,10 +763,10 @@ export const GUIDES = Object.freeze({
         tryText: "Judge on more rows: a larger validation split." },
     ]),
     numbers: numberList(
-      "Each curve's area is that model's CRPS, so the difference panel's area is the CRPS gap, which the CRPS line "
-        + "adds up.",
+      "The CRPS line and its ± come from the row scores, each row's own CRPS. The curves read only the thresholds, "
+        + "so their areas approximate the CRPS and, on a coarse grid, need not order the two models as the CRPS line does.",
       [
-        ["CRPS line", "The CRPS per row of one model against the other, ± its standard error. Both models score the "
+        ["CRPS line", "The CRPS per row of one model against the other from the row scores, ± its standard error. Both models score the "
           + "same rows, so the noise they share cancels."],
         ["t", "The difference over its standard error. Beyond about 2 either way, the gap is more than luck."],
         ["Split the gap by", "The CRPS difference in each group of a column, with its standard error, t and weight."],

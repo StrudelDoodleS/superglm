@@ -224,7 +224,7 @@ test("By threshold's guide reads above zero as these rows preferring the edit, i
   assert.deepEqual(guide.shapes.map((s) => s.name), ["Above zero in one range", "Below zero in one range", "Crosses zero",
     "Hugs zero inside the band", "The darker band clears zero, the pale one does not", "Big swings, wide band"]);
   assert.match(guide.band[0], /is the value at most this threshold\?/);
-  assert.match(guide.band[0], /each curve's area is that model's CRPS\. Below is fit minus edit, so above zero these rows prefer the edit there/);
+  assert.match(guide.band[0], /added up over every threshold, it is that model's CRPS\. Below is fit minus edit, so above zero these rows prefer the edit there/);
   assert.match(guide.band[0], /The pale band holds the difference at every threshold at once, about 19 times in 20; the darker band, each threshold alone\./);
   // §7.5: a band that never clears zero is not "no difference" when t is large.
   assert.ok(guide.band.some((line) => /never clears zero is not "no difference" when the CRPS line's t is large/.test(line)));

@@ -5,7 +5,8 @@
  *
  * The CRPS is the Brier score of "the outcome is at most z" integrated over every threshold z
  * (Gneiting and Ranjan 2011, JBES 29(3); Arnold, Walz, Ziegel and Gneiting 2024, EJS 18(2)), so
- * each curve is drawn where its area is the quantity it splits. Counts are whole numbers: a bar
+ * each curve is drawn where its area approximates the quantity it splits, as far as the thresholds
+ * resolve it. Counts are whole numbers: a bar
  * per count from 0 to K, each curve a step of width 1. Amounts on [0, ∞) are drawn against a log
  * axis of the value with each curve times the value, z·f(z), so equal areas still mean equal
  * parts of the score (∫ f dz = ∫ z f d log z); the threshold at 0 has no place on it and is left

@@ -280,7 +280,8 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
       + "cut-off, and below, fit minus edit with a band that holds for every cut-off at once. Above zero these rows "
       + "prefer the edit. The card says which side these rows prefer and by how much, ± its standard error: a cost "
       + "on these rows, never a verdict, and never orange. Mode switches to a quantile, or to By threshold: each "
-      + "model's Brier score at every threshold, whose area is its CRPS, computed when you choose it. Split the gap by "
+      + "model's Brier score at every threshold, computed when you choose it; the CRPS gap and its ± come from the row "
+      + "scores, which the curves' areas only approximate. Split the gap by "
       + "gives the difference in each group of a column. It reads the validation rows, else the training rows, which "
       + "favour the fit.",
   }),
@@ -289,7 +290,7 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
     body: "Each threshold asks every row whether its value is at most that threshold. The line is the model's "
       + "miscalibration (MCB) at each threshold, and the dashed luck line the most a model whose distribution is right "
       + "reaches by chance, for the whole curve at once; the card counts the thresholds above it. Amounts are drawn as "
-      + "threshold × MCB on a log axis, so areas add up to the total; counts as bars at 0, 1, 2, … events, or as a line "
+      + "threshold × MCB on a log axis, so the curve is high where the total comes from; counts as bars at 0, 1, 2, … events, or as a line "
       + "where they are read at 200 thresholds. The corner "
       + "splits the CRPS on the thresholds into MCB, DSC and UNC, CRPS = MCB − DSC + UNC, and gives the CRPS from the "
       + "row scores beside it; below it, the MCB the luck line reads, against its luck with p. It reads every row at each "

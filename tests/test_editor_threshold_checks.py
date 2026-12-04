@@ -441,6 +441,37 @@ def test_held_out_luck_line_keeps_the_model_law_where_it_cannot_redraw(calm, mon
     assert body["scores"]["totals"]["a"]["luck_source"] == "model_law"
 
 
+def _tight_gaussian_case():
+    """An intercept-only GaussianLS fitted to 100 outcomes ``10 + N(0, 1e-4^2)``
+    (``default_rng(42)``), its edit the same model fitted to the outcomes moved by ``2e-4``, and
+    the Train rows."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"x": np.arange(100)})
+    y = 10.0 + rng.normal(0.0, 1e-4, len(X))
+    family = sg.GaussianLS()
+
+    def model(response):
+        return SuperLSS(family, family.location(), family.scale()).fit(X, response)
+
+    return model(y), model(y + 2e-4), EvaluationDataset("train", "Train", X, y)
+
+
+def test_a_missed_share_names_the_two_crps_it_compares():
+    """The note on a grid that misses part of the CRPS says which two quantities it compares:
+    each model's CRPS on these thresholds against its CRPS from the row scores. Sol's case, on
+    Validation with one outcome at 100, misses 8% for each. Mutation check: the old sentence,
+    "The curve of the edit misses 8% of its CRPS on these thresholds", fails it."""
+    fit, edit, rows = _tight_gaussian_case()
+    held = dataclasses.replace(
+        rows, name="validation", label="Validation", y=np.r_[rows.y[:-1], 100.0]
+    )
+    body = compare_threshold_body(edit, fit, held, None)
+    assert body["notes"] == [
+        f"The {who}'s CRPS on these thresholds misses its CRPS from the row scores by 8%."
+        for who in ("edit", "fit")
+    ]
+
+
 def _far_count_case():
     """An NB fit with a numeric Mean predictor to two groups at ``x = -1`` and ``1`` with the
     same counts in each, read on two Validation rows at ``x = 1000``. Both fitted means are 2.6,

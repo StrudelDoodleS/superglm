@@ -514,7 +514,7 @@ def test_by_threshold_asks_once_draws_two_panels_and_is_kept(threshold_page):
         assert re.fullmatch(
             r"these data prefer the (fit|edit) by \S+( ± \S+)? · t \d+\.\d", score
         ), score
-        assert page.locator("#checkNotes").inner_text().count("Each curve's area is its CRPS") == 1
+        assert page.locator("#checkNotes").inner_text().count("CRPS from the row scores:") == 1
         _mode(page, "mean")
         _drawn(page)
         _mode(page, "threshold")

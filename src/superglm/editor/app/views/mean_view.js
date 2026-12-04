@@ -361,8 +361,9 @@ export function calibrationNotesMarkup(body, edited) {
 
 /**
  * Edit against fit's lines under the By threshold chart: the CRPS difference these rows show,
- * which side they prefer by how much ± its SE, and t; each curve's area; the split's CRPS table;
- * and for counts, the counts left out past the last drawn.
+ * which side they prefer by how much ± its SE, and t, all from the row scores; each model's CRPS
+ * from the row scores, which the drawn curves only approximate; the split's CRPS table; and for
+ * counts, the counts left out past the last drawn.
  * @param {ThresholdCompareStats} body @returns {string}
  */
 export function thresholdNotesMarkup(body) {
@@ -375,9 +376,10 @@ export function thresholdNotesMarkup(body) {
   const t = finite(overall.t) ? ` · t ${Math.abs(overall.t).toFixed(1)}` : "";
   const [a, b] = [scores.totals.a ?? {}, scores.totals.b ?? {}];
   const tail = countTailNote(thresholdAxis(scores, body, [[scores.brier_a, scores.brier_b], [scores.difference]]), scores);
-  return `<div class="check-score-line"><span class="check-score-head">CRPS per row</span>`
+  return `<div class="check-score-line"><span class="check-score-head">CRPS per row, from the row scores</span>`
     + `<span class="check-score">${escapeHTML(prefer + t)}</span></div>`
-    + `<p class="check-note">Each curve's area is its CRPS: edit ${escapeHTML(total(a.crps))}, fit ${escapeHTML(total(b.crps))}.</p>`
+    + `<p class="check-note">CRPS from the row scores: edit ${escapeHTML(total(a.crps))}, fit ${escapeHTML(total(b.crps))}. `
+    + "The curves read only the thresholds, so their areas approximate these and need not order the two the same way.</p>"
     + (body.by ? splitTableMarkup(body.by) : "")
     + (tail ? `<p class="check-note">${escapeHTML(tail)}</p>` : "");
 }

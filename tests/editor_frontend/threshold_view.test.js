@@ -12,7 +12,7 @@ import {
   NOT_READ_FACE, checkFace, clockText, compareSwitch, onOpenStatus, renderCheckHeading, renderHighlightSwitch, sceneKindOf,
 } from "../../src/superglm/editor/app/views/assess_check.js";
 import { overviewGroups, overviewMarkup } from "../../src/superglm/editor/app/views/assess_overview.js";
-import { hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
+import { GUIDES, hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
 import { thresholdCalibrationScene } from "../../src/superglm/editor/app/chart/threshold_plots.js";
 import { CHECK_HELP, CONTROL_HELP } from "../../src/superglm/editor/app/views/help_content.js";
 import {
@@ -152,16 +152,32 @@ test("Edit against fit's Mode gains By threshold, or one line saying why the mod
   assert.match(second, /data-split aria-label="Split the gap by" disabled/);
 });
 
-test("under the By threshold chart: the CRPS line, each curve's area, the split's table, and never a library note", () => {
+test("under the By threshold chart: the CRPS line, each model's CRPS from the row scores, the split's table, and never a library note", () => {
   const body = thresholdCompareBody("amounts", { split: true });
   body.notes = ["The laws agree on these rows."];
   const markup = checkNotesMarkup("check_compare_threshold", thresholdPayload("check_compare_threshold", body), THRESHOLD_VIEW);
-  assert.match(markup, /CRPS per row<\/span><span class="check-score">these data prefer the fit by 0\.00120 ± 0\.00040 · t 3\.0</);
-  assert.match(markup, /Each curve's area is its CRPS: edit 812, fit 811\./);
+  assert.match(markup, /CRPS per row, from the row scores<\/span><span class="check-score">these data prefer the fit by 0\.00120 ± 0\.00040 · t 3\.0</);
+  assert.match(markup, /CRPS from the row scores: edit 812, fit 811\./);
   assert.match(markup, /aria-label="Split the gap by year"/);
   assert.equal((markup.match(/<tr><th scope="row">/g) ?? []).length, 3);
   assert.match(markup, /The laws agree on these rows\./);
   assert.deepEqual(neutralCopy(markup), []);
+});
+
+test("By threshold's gap comes from the row scores, and no text reads a drawn curve's area as a CRPS", () => {
+  // A tight GaussianLS and the fit to its outcomes moved by 0.0002, on Validation with one outcome at 100: the
+  // drawn areas prefer the fit by 0.003 while the row scores prefer the edit by 0.0000004.
+  const body = thresholdCompareBody("amounts");
+  body.overall = { mean_diff: -4.339364750093318e-7, se: 0.000002024, t: -0.2144, n: 100 };
+  body.scores.totals = { a: { crps: 0.9022570135909714, area: 0.9743129689228678, gap: -0.07205595533189635 },
+    b: { crps: 0.9022574475274464, area: 0.9745847345112227, gap: -0.07232728698377633 } };
+  const markup = checkNotesMarkup("check_compare_threshold", thresholdPayload("check_compare_threshold", body), THRESHOLD_VIEW);
+  assert.match(markup, /CRPS per row, from the row scores<\/span><span class="check-score">these data prefer the edit by 0\.0000004 ± 0\.0000020 · t 0\.2</);
+  assert.match(markup, /CRPS from the row scores: edit 0\.902, fit 0\.902\. The curves read only the thresholds, so their areas approximate these and need not order the two the same way\./);
+  const texts = [markup, CHECK_HELP.check_compare.body, CHECK_HELP.check_threshold_calibration.body,
+    ...["check_threshold_calibration", "check_compare_threshold"].map((kind) => JSON.stringify(GUIDES[kind]))];
+  for (const text of texts) assert.doesNotMatch(text, /area is (its|that model's) CRPS|areas add up|area is its share/, text.slice(0, 80));
+  assert.match(GUIDES.check_compare_threshold.numbers.lead, /^The CRPS line and its ± come from the row scores/);
 });
 
 test("under Calibration by threshold: MCB, DSC, UNC and the CRPS they add to, the row scores' CRPS, the luck line's MCB, and with an edit that it reads the edit alone", () => {

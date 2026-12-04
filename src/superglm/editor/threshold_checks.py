@@ -6,8 +6,8 @@ against fit's By threshold mode.
   luck line (:func:`superglm.crps_by_threshold` with ``decompose=True``; Gneiting and Ranjan
   2011, *JBES* 29(3); Arnold, Walz, Ziegel and Gneiting 2024, *EJS* 18(2), eq. 16).
 * ``check_compare_threshold``: the edited model against the fitted one on the split's rows: each
-  one's Brier curve, whose area is its CRPS, their difference with its whole-graph band, and the
-  CRPS per row overall and by a column of the rows (:func:`superglm.compare`,
+  one's Brier curve, whose integral over every threshold is its CRPS, their difference with its
+  whole-graph band, and the CRPS per row from the row scores, overall and by a column of the rows (:func:`superglm.compare`,
   ``which="crps"``).
 
 **The luck line.** On the rows the model was fitted on, each of ``THRESHOLD_REDRAWS`` redraws
@@ -117,9 +117,10 @@ _LUCK_NOTES = {
 }
 _UNRESOLVED = (
     "The thresholds are spaced too far apart to follow {who}'s distribution on some rows, which "
-    "rises more steeply than they are spaced, so {who}'s curve's area is not its CRPS."
+    "rises more steeply than they are spaced, so {who}'s CRPS on these thresholds is not its CRPS "
+    "from the row scores."
 )
-_MISSED = "The curve of {who} misses {share}% of its CRPS on these thresholds."
+_MISSED = "{who}'s CRPS on these thresholds misses its CRPS from the row scores by {share}%."
 #: Whose curve each model's totals are, in each view's words.
 _WHO = {
     "check_threshold_calibration": {"a": "the model"},
@@ -202,7 +203,7 @@ def _notes(report: str, scores: ThresholdScores) -> list[str]:
         if gap > max(crps, 0.0):
             notes.append(_UNRESOLVED.format(who=who))
         elif gap > 1e-3 * crps:
-            notes.append(_MISSED.format(who=who, share=f"{100.0 * gap / crps:.2g}"))
+            notes.append(_MISSED.format(who=who.capitalize(), share=f"{100.0 * gap / crps:.2g}"))
     return notes
 
 
