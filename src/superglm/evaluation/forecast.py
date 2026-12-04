@@ -583,6 +583,21 @@ def _scaled(draw: Sampler, scale: NDArray[np.float64] | None) -> Sampler:
 # --------------------------------------------------------------------------- #
 
 
+def _generated(draw: Callable[..., Any], *parameters: Any) -> Any:
+    """``draw(*parameters)``, one of NumPy's generator methods. Parameters it refuses, such as a
+    Poisson rate past the largest it draws or a binomial chance that is NaN, are a law it cannot
+    represent: ``UnrepresentableLawError``, which a band reads as rows it cannot redraw, as it
+    reads a draw that is not finite."""
+    from superglm.distributional.kernels._common import UnrepresentableLawError
+
+    try:
+        return draw(*parameters)
+    except ValueError as refused:
+        raise UnrepresentableLawError(
+            f"NumPy draws no {draw.__name__} here: {refused}"
+        ) from refused
+
+
 def _glm_law_sampler(
     family: Any, mu: NDArray[np.float64], precision: NDArray[np.float64], phi: float
 ) -> Sampler:
@@ -605,7 +620,7 @@ def _glm_law_sampler(
     )
 
     if isinstance(family, Poisson):
-        return lambda rng: rng.poisson(mu * precision) / precision
+        return lambda rng: _generated(rng.poisson, mu * precision) / precision
     if isinstance(family, Gaussian):
         # A row with no spread draws ``mu + 0 z``: the point mass at its mean.
         spread = np.sqrt(phi / precision)
@@ -622,7 +637,7 @@ def _glm_law_sampler(
                 "a binomial law draws whole numbers of trials, and these weights are not whole; "
                 "pass replicates= with outcomes drawn under the law you claim"
             )
-        return lambda rng: rng.binomial(trials.astype(np.int64), mu) / trials
+        return lambda rng: _generated(rng.binomial, trials.astype(np.int64), mu) / trials
     if isinstance(family, NegativeBinomial):
         return _negative_binomial_sampler(mu, np.full(len(mu), float(family.theta)), precision)
     raise ValueError(
@@ -639,7 +654,7 @@ def _gamma_sampler(mean: NDArray[np.float64], shape: NDArray[np.float64]) -> Sam
 
     def draw(rng: np.random.Generator) -> NDArray[np.float64]:
         drawn = mean.copy()
-        drawn[live] = rng.gamma(live_shape, live_scale)
+        drawn[live] = _generated(rng.gamma, live_shape, live_scale)
         return drawn
 
     return draw
@@ -671,7 +686,8 @@ def _tweedie_sampler(
 
     def tweedie(rng: np.random.Generator) -> NDArray[np.float64]:
         drawn = mu.copy()
-        drawn[counted] = rng.gamma(rng.poisson(counted_rate) * claim_shape, claim_scale)
+        claims = _generated(rng.poisson, counted_rate)
+        drawn[counted] = _generated(rng.gamma, claims * claim_shape, claim_scale)
         if np.any(limiting):
             drawn[limiting] = limit(rng)
         return drawn
@@ -845,7 +861,7 @@ def _negative_binomial_sampler(
     where the gamma's scale ``m / theta`` keeps the law's Poisson limit."""
     shape = precision * size
     scale = mean / size
-    return lambda rng: rng.poisson(rng.gamma(shape, scale)) / precision
+    return lambda rng: _generated(rng.poisson, _generated(rng.gamma, shape, scale)) / precision
 
 
 def _lss_sampler(

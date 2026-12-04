@@ -74,6 +74,7 @@ from superglm.evaluation.forecast import (
     Forecast,
     Sampler,
     _direct_sampler,
+    _generated,
     _occurrence_sampler,
 )
 from superglm.evaluation.paired import compare
@@ -622,7 +623,7 @@ def _event_sampler(
         at = chance
         if theta is not split.estimate:
             at = exceedance_probability(family, theta, threshold, rows.prior_law)
-        return lambda rng: rng.binomial(count, at) / mass
+        return lambda rng: _generated(rng.binomial, count, at) / mass
 
     return shares
 

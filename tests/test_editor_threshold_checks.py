@@ -441,6 +441,68 @@ def test_held_out_luck_line_keeps_the_model_law_where_it_cannot_redraw(calm, mon
     assert body["scores"]["totals"]["a"]["luck_source"] == "model_law"
 
 
+def _far_count_case():
+    """An NB fit with a numeric Mean predictor to two groups at ``x = -1`` and ``1`` with the
+    same counts in each, read on two Validation rows at ``x = 1000``. Both fitted means are 2.6,
+    but the posterior's slope reaches so far out there that a replicate's gamma rate passes the
+    largest Poisson rate NumPy draws."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"x": np.repeat([-1.0, 1.0], 100)})
+    y = np.tile(rng.negative_binomial(2.0, 0.45, 100), 2).astype(float)
+    family = sg.NegativeBinomialLS()
+    fit = SuperLSS(family, family.mean("x"), family.theta()).fit(X, y)
+    far = pd.DataFrame({"x": [1000.0, 1000.0]})
+    return fit, EvaluationDataset("validation", "Validation", far, np.array([1.0, 2.0]))
+
+
+def test_a_redraw_numpy_cannot_draw_keeps_the_model_law():
+    """A held-out replicate whose Poisson rate NumPy refuses ("lam value too large") is rows the
+    luck line cannot redraw: Calibration by threshold keeps the model law's luck line and says
+    why, and the Mean card keeps its known-parameter band, as for a draw outside the family's
+    domain. Mutation check: the samplers' generator calls left untranslated raise NumPy's
+    ``ValueError`` out of both bodies."""
+    fit, rows = _far_count_case()
+    body = calibration_body(fit, None, rows)
+    assert (body["level_source"], body["n_draws"], body["level_note"]) == (
+        "known",
+        0,
+        "The luck line treats the fitted parameters as exact, because these rows could not be "
+        "simulated.",
+    )
+    assert body["scores"] == _library(fit, rows, decompose=True, seed=42)
+    mean = mean_checks.mean_body(fit, None, rows)
+    assert mean["available"]
+    assert (mean["level_source"], mean["level_note"]) == (
+        "known",
+        "The band treats the fitted parameters as exact, because these rows could not be "
+        "simulated.",
+    )
+
+
+def _refused_draws():
+    """Each generator call in the samplers at parameters NumPy refuses."""
+    from superglm.distributions import Binomial, NegativeBinomial, Poisson
+    from superglm.evaluation import forecast
+
+    one, huge = np.ones(1), np.full(1, 1e30)
+    return {
+        "poisson": forecast._glm_law_sampler(Poisson(), huge, one, 1.0),
+        "binomial": forecast._glm_law_sampler(Binomial(), np.full(1, np.nan), one, 1.0),
+        "nb2": forecast._glm_law_sampler(NegativeBinomial(theta=1.0), huge, one, 1.0),
+        "gamma": forecast._gamma_sampler(-one, one),
+        "nb_lss": forecast._negative_binomial_sampler(huge, one, one),
+    }
+
+
+@pytest.mark.parametrize("name", ["poisson", "binomial", "nb2", "gamma", "nb_lss"])
+def test_a_draw_numpy_refuses_is_an_unrepresentable_law(name):
+    """Every generator call the samplers make turns NumPy's refusal of its parameters into
+    ``UnrepresentableLawError``, the refusal a band reads as rows it cannot redraw. Mutation
+    check: one call left untranslated raises a plain ``ValueError``."""
+    with pytest.raises(UnrepresentableLawError, match="NumPy draws no"):
+        _refused_draws()[name](np.random.default_rng(0))
+
+
 def test_threshold_mode_reads_no_distribution_function(calm, halved, monkeypatch):
     """Edit against fit's body says whether it has its By threshold mode from the family and the
     rows alone: with the distribution function forced to raise, the mode still answers, as the
