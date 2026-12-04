@@ -290,8 +290,9 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
       + "miscalibration (MCB) at each threshold, and the dashed luck line the most a model whose distribution is right "
       + "reaches by chance, for the whole curve at once; the card counts the thresholds above it. Amounts are drawn as "
       + "threshold × MCB on a log axis, so areas add up to the total; counts as bars at 0, 1, 2, … events. The corner "
-      + "gives MCB against its luck with p, then DSC and UNC: CRPS = MCB − DSC + UNC. It reads every row at 200 "
-      + "thresholds, so it is computed only when you open it, and it reads the model as edited. Thresholds: Gneiting "
+      + "gives MCB against its luck with p, then DSC and UNC: CRPS = MCB − DSC + UNC. It reads every row at each "
+      + "count, or at 200 thresholds for an amount and for a count under weights other than 1 or past 2,048 counts, "
+      + "so it is computed only when you open it, and it reads the model as edited. Thresholds: Gneiting "
       + "and Resin (2023); the luck line: Myllymäki et al. (2017).",
   }),
 }).map(([check, entry]) => [check, Object.freeze({ ...entry, body: `${entry.body} ${GUIDE_END}`, guide: check })])));

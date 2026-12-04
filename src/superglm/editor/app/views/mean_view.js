@@ -22,7 +22,7 @@
 
 import { COMPARE_LEVELS, hasQuantileMode } from "../state/compare_view.js";
 import { thresholdText } from "../state/graph_choice.js";
-import { countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
+import { calibrationAxis, countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
 import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
 
 /** @typedef {import('../api/contracts.js').CheckPayload} CheckPayload */
@@ -350,7 +350,7 @@ export function calibrationNotesMarkup(body, edited) {
     ["DSC", total(a.dsc)], ["UNC", total(a.unc)], [`CRPS ${body.unit_label}`, total(a.crps)],
   ];
   const redraws = finite(scores.n_redraws) ? ` · luck line from ${scores.n_redraws} redraws` : "";
-  const tail = countTailNote(thresholdAxis(scores, body, [[scores.mcb_a, scores.luck_a]]), scores);
+  const tail = countTailNote(calibrationAxis(scores, body), scores);
   return `<dl class="check-corner">${items.map(([name, value]) => `<div><dt>${escapeHTML(name)}</dt><dd>${escapeHTML(value)}</dd></div>`).join("")}</dl>`
     + `<p class="check-note">CRPS = MCB − DSC + UNC${redraws}</p>`
     + (edited ? `<p class="check-note">${READS_THE_EDIT}</p>` : "")

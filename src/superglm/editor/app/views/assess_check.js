@@ -6,6 +6,7 @@
  */
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
+import { calibrationAxis } from "../chart/threshold_plots.js";
 import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../api/contracts.js";
 import { escapeHTML, fmt, fmtEstimate } from "../format.js";
 import { countText } from "../reports.js";
@@ -226,10 +227,14 @@ function answeredFace(report, payload, body) {
       return { value: preferenceText(overall), note: `${score} ${unit}${t}` };
     }
     case "check_threshold_calibration": {
-      const { scores } = /** @type {CheckBody & ThresholdCalibrationStats} */ (body);
-      // A count law's thresholds are its counts, as its axis names them.
-      const unit = scores.lattice ? "counts" : "thresholds";
-      return { value: `${outside} of ${cells} ${unit} above the luck line`, note: luckTotalText(scores.totals.a ?? {}) };
+      const stats = /** @type {CheckBody & ThresholdCalibrationStats} */ (body);
+      const { scores } = stats;
+      const note = luckTotalText(scores.totals.a ?? {});
+      if (!scores.lattice) return { value: `${outside} of ${cells} thresholds above the luck line`, note };
+      // A count law's thresholds are its counts, as its axis names them, and the card counts the
+      // bars its view draws, which hold every count above the luck line.
+      const drawn = countText(calibrationAxis(scores, stats).index.length);
+      return { value: `${outside} of ${drawn} counts above the luck line`, note };
     }
     case "check_worm": {
       const { panels, q_statistics: rows } = /** @type {CheckBody & WormStats} */ (body);
@@ -290,9 +295,10 @@ export const clockText = (ms) => {
 };
 
 /**
- * The status line of a large view asked on open (`OnOpenStatus`). It reads at each count where
- * the body held says its thresholds are counts, or, before any body, where the model's outcome
- * is a count (`response_kind`).
+ * The status line of a large view asked on open (`OnOpenStatus`). It names the grid the body held
+ * read: each count where its thresholds are counts, else 200 thresholds. Before any body it names
+ * 200 thresholds for an amount (`response_kind`) and no grid for a count, which is read at each
+ * count or, under weights other than 1 or past 2,048 counts, at 200 thresholds.
  * @param {keyof typeof ON_OPEN_READING} kind @param {EvidenceState} evidence
  * @param {number|undefined} lastMs how long its last read took, where one finished
  * @param {import('../api/contracts.js').ResponseKind} [responseKind] the snapshot's `response_kind`
@@ -303,11 +309,11 @@ export function onOpenStatus(kind, evidence, lastMs, responseKind) {
   if (status === "queued" || status === "updating") {
     const body = answered(checkPayload(evidence));
     const scores = /** @type {{scores?: {lattice?: boolean}}|null} */ (body)?.scores;
-    const counts = scores ? Boolean(scores.lattice) : responseKind === "count";
-    const where = counts ? "at each count" : "at 200 thresholds";
+    const where = scores ? (scores.lattice ? " at each count" : " at 200 thresholds")
+      : responseKind === "count" ? "" : " at 200 thresholds";
     const last = typeof lastMs === "number" ? ` Last time: ${clockText(lastMs)}.` : "";
     return {
-      text: `Reading every row ${where}${ON_OPEN_READING[kind]}. On a large split this takes several seconds.${last}`,
+      text: `Reading every row${where}${ON_OPEN_READING[kind]}. On a large split this takes several seconds.${last}`,
       busy: true, update: false, retry: false,
     };
   }

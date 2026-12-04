@@ -13,7 +13,8 @@ import {
 } from "../../src/superglm/editor/app/views/assess_check.js";
 import { overviewGroups, overviewMarkup } from "../../src/superglm/editor/app/views/assess_overview.js";
 import { hasGuide } from "../../src/superglm/editor/app/views/guide_content.js";
-import { CONTROL_HELP } from "../../src/superglm/editor/app/views/help_content.js";
+import { thresholdCalibrationScene } from "../../src/superglm/editor/app/chart/threshold_plots.js";
+import { CHECK_HELP, CONTROL_HELP } from "../../src/superglm/editor/app/views/help_content.js";
 import {
   READS_THE_EDIT, checkNotesMarkup, meanControls, meanControlsMarkup,
 } from "../../src/superglm/editor/app/views/mean_view.js";
@@ -27,6 +28,10 @@ const PAIR = graphKey("check_compare", []);
 const KIND = "check_threshold_calibration";
 const evidence = (status, payload = null, error = null) => ({ status, revision: 0, inForce: null, sequence: 1, payload, error, retry: null });
 const THRESHOLD_VIEW = moveCompareView(INITIAL_COMPARE_VIEW, { type: "threshold" });
+/** The large view of Calibration by threshold for `body`, with Highlight on. */
+const calibrationView = (body) => thresholdCalibrationScene(body, null, { width: 600, height: 300 }, { highlight: true });
+/** The bars a count scene draws in `role`: one subpath each. */
+const barsIn = (scene, role) => (scene.layers.find((layer) => layer.role === role)?.d.match(/M /g) ?? []).length;
 
 test("Calibration by threshold's face: not read until opened, then the thresholds above the luck line and its total", () => {
   for (const status of ["idle", "updating", "stale"]) assert.deepEqual(checkFace(KIND, null, status), { ...NOT_READ_FACE, flagged: false }, status);
@@ -37,10 +42,16 @@ test("Calibration by threshold's face: not read until opened, then the threshold
   assert.equal(face.value, `${wrong.outside} of 200 thresholds above the luck line`);
   assert.equal(face.note, "MCB 12.00 against luck 4.95 · p 0.025");
   assert.equal(face.flagged, true);
-  // A count law's thresholds are its counts, the word its axis uses.
+  // A count law's thresholds are its counts, the word its axis uses, and the card counts the bars
+  // the view draws: 7 of the 41 counts, the rest left out as the view's note says.
   const counts = calibrationBody("counts");
-  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value,
-    `${counts.outside} of ${counts.cells} counts above the luck line`);
+  assert.equal(barsIn(calibrationView(counts), "reference"), 7);
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "0 of 7 counts above the luck line");
+  // A count above the luck line is drawn wherever it is, and the card counts it among the bars.
+  counts.scores.mcb_a[30] = 2e-7;
+  Object.assign(counts, { outside: 1, flagged: true });
+  assert.deepEqual([barsIn(calibrationView(counts), "reference"), barsIn(calibrationView(counts), "outside")], [31, 1]);
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "1 of 31 counts above the luck line");
   // The flag is the card's own `outside`: none above, no dot, whatever the total says.
   const calm = calibrationBody("amounts");
   calm.outside = 0;
@@ -80,10 +91,12 @@ test("the open view's line: the moving bar and what it reads, from the second ti
   const counts = thresholdPayload("check_compare_threshold", thresholdCompareBody("counts"));
   assert.equal(onOpenStatus("check_compare_threshold", evidence("updating", counts), undefined).text,
     "Reading every row at each count for the edit and the fit. On a large split this takes several seconds.");
-  // A count model's first read, with no body yet, names its counts from the snapshot's outcome; an amount's
-  // names its 200 thresholds, and a body held outranks the snapshot.
+  // A count model's first read, with no body yet, names no grid: under weights other than 1 it reads
+  // 200 thresholds, else each count. An amount's names its 200 thresholds, and a body held outranks the snapshot.
   assert.equal(onOpenStatus(KIND, evidence("queued"), undefined, "count").text,
-    "Reading every row at each count, with 39 redraws behind the luck line. On a large split this takes several seconds.");
+    "Reading every row, with 39 redraws behind the luck line. On a large split this takes several seconds.");
+  assert.equal(onOpenStatus("check_compare_threshold", evidence("queued"), undefined, "count").text,
+    "Reading every row for the edit and the fit. On a large split this takes several seconds.");
   assert.match(onOpenStatus(KIND, evidence("updating"), undefined, "amount").text, /^Reading every row at 200 thresholds,/);
   assert.match(onOpenStatus(KIND, evidence("updating", thresholdPayload(KIND, calibrationBody())), undefined, "count").text,
     /^Reading every row at 200 thresholds,/);
@@ -94,6 +107,13 @@ test("the open view's line: the moving bar and what it reads, from the second ti
   assert.equal(onOpenStatus(KIND, evidence("idle"), undefined).update, true);
   assert.deepEqual(onOpenStatus(KIND, evidence("current", thresholdPayload(KIND, calibrationBody())), 1000),
     { text: "", busy: false, update: false, retry: false });
+});
+
+test("Calibration by threshold's Help says where it reads each count and where 200 thresholds", () => {
+  const { body } = CHECK_HELP.check_threshold_calibration;
+  assert.ok(body.includes("It reads every row at each count, or at 200 thresholds for an amount and for a count under "
+    + "weights other than 1 or past 2,048 counts, so it is computed only when you open it"), body);
+  assert.deepEqual(neutralCopy(body), []);
 });
 
 test("the large view's Highlight switch says what Calibration by threshold draws: the luck line, not a band", () => {

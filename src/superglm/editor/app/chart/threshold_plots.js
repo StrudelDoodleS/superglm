@@ -81,15 +81,17 @@ function largestObserved(scores, body) {
 }
 
 /**
- * The last count drawn: the larger of the largest observed count and the last count at which any
- * curve of `panels` is at least `COUNT_TAIL_SHARE` of its panel's largest magnitude; past it, no
- * curve holds that share. Null where no count has a finite value.
+ * The last count drawn: the largest of the largest observed count, every count in `kept`, and the
+ * last count at which any curve of `panels` is at least `COUNT_TAIL_SHARE` of its panel's largest
+ * magnitude; past it, no curve holds that share. Null where no count has a finite value.
  * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null}} body
  * @param {ReadonlyArray<ReadonlyArray<ReadonlyArray<number|null>|null|undefined>>} panels each panel's curves
+ * @param {readonly number[]} [kept] the indices of thresholds that are always drawn
  * @returns {number|null}
  */
-export function countReach(scores, body, panels) {
+export function countReach(scores, body, panels, kept = []) {
   let reach = largestObserved(scores, body);
+  for (const z of kept.map((i) => scores.z[i])) if (finite(z) && (reach === null || z > reach)) reach = z;
   for (const curves of panels) {
     const values = curves.flatMap((curve) => (curve ?? []).map((v, i) => [i, finite(v) ? Math.abs(v) : 0]));
     const largest = Math.max(0, ...values.map(([, v]) => v));
@@ -103,18 +105,20 @@ export function countReach(scores, body, panels) {
 }
 
 /**
- * How a body's thresholds are drawn (`ThresholdAxis`): counts as bars to their reach; amounts on
- * a log axis of their positive values when every threshold is at or above 0; else the values.
+ * How a body's thresholds are drawn (`ThresholdAxis`): counts as bars to their reach, which takes
+ * in `kept`; amounts on a log axis of their positive values when every threshold is at or above 0;
+ * else the values.
  * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null}} body
  * @param {ReadonlyArray<ReadonlyArray<ReadonlyArray<number|null>|null|undefined>>} panels
+ * @param {readonly number[]} [kept] the indices of thresholds that are always drawn
  * @returns {ThresholdAxis}
  */
-export function thresholdAxis(scores, body, panels) {
+export function thresholdAxis(scores, body, panels, kept = []) {
   const z = scores.z;
   const all = z.flatMap((v, i) => (finite(v) ? [i] : []));
   const at = (/** @type {number} */ i) => /** @type {number} */ (z[i]);
   if (scores.lattice) {
-    const reach = countReach(scores, body, panels);
+    const reach = countReach(scores, body, panels, kept);
     return { kind: "count", index: reach === null ? all : all.filter((i) => at(i) <= reach), weight: () => 1, at, reach };
   }
   if (all.every((i) => at(i) >= 0)) return { kind: "log", index: all.filter((i) => at(i) > 0), weight: at, at, reach: null };
@@ -227,6 +231,25 @@ const weighted = (values, weight) => (/** @type {number} */ i) => {
   return finite(v) ? v * weight(i) : null;
 };
 
+/**
+ * Whether the model in force's MCB at threshold `i` is above its luck line.
+ * @param {ThresholdScoresJSON} scores @param {number} i @returns {boolean}
+ */
+const aboveLuck = (scores, i) => {
+  const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
+  return finite(m) && finite(l) && m > l;
+};
+
+/**
+ * Calibration by threshold's axis: its MCB and luck line to their reach, and every threshold above
+ * the luck line, so the counts its card counts are the bars its view draws.
+ * @param {ThresholdScoresJSON} scores @param {{largest_count?: number|null}} body @returns {ThresholdAxis}
+ */
+export function calibrationAxis(scores, body) {
+  const above = scores.z.flatMap((_z, i) => (aboveLuck(scores, i) ? [i] : []));
+  return thresholdAxis(scores, body, [[scores.mcb_a, scores.luck_a]], above);
+}
+
 /** The x titles of each way of drawing the thresholds. */
 const X_TITLES = Object.freeze({ count: "Count", log: "Value (log scale)", linear: "Value" });
 
@@ -241,7 +264,7 @@ const X_TITLES = Object.freeze({ count: "Count", log: "Value (log scale)", linea
 export function thresholdCalibrationScene(editedBody, _original, box, { highlight }) {
   const body = /** @type {ThresholdCalibrationStats} */ (/** @type {unknown} */ (editedBody));
   const { scores } = body;
-  const axis = thresholdAxis(scores, body, [[scores.mcb_a, scores.luck_a]]);
+  const axis = calibrationAxis(scores, body);
   const rect = plotRect(box);
   const { sx, domain, xOf } = xScale(axis, rect);
   const mcb = weighted(scores.mcb_a, axis.weight);
@@ -253,10 +276,7 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
   const labels = [];
   /** @type {Mark[]} */
   const marks = [];
-  const above = (/** @type {number} */ i) => {
-    const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
-    return finite(m) && finite(l) && m > l;
-  };
+  const above = (/** @type {number} */ i) => aboveLuck(scores, i);
   if (axis.kind === "count") {
     const half = Math.max(0.5, (sx(1) - sx(0)) * HALF_BAR);
     for (const i of axis.index) {

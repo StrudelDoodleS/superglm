@@ -341,11 +341,12 @@ def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
 
 
 def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
-    """Rows 6 and 11. For counts, Calibration by threshold says on its first read that it reads
-    at each count, then draws a bar per count from 0 with a dashed luck tick on each, over
-    "Count", and its card counts the counts above the luck line; By threshold draws the edit's
-    and the fit's bars in pairs above, and below a difference bar per count inside its two
-    bands. Mutation: the count axis drawn as amounts -> a line, no bars."""
+    """Rows 6 and 11. For counts, Calibration by threshold's first read names no grid (a count
+    model under weights other than 1 reads 200 thresholds), then draws a bar per count from 0
+    with a dashed luck tick on each, over "Count", and its card counts the counts above the luck
+    line out of the bars drawn; By threshold draws the edit's and the fit's bars in pairs above,
+    and below a difference bar per count inside its two bands. Mutations: the count axis drawn
+    as amounts -> a line, no bars; the card counting the body's cells -> 9 against 6 bars."""
     with threshold_page(_nb_session) as page:
         _open_picker(page)
         _add_card(page)
@@ -355,12 +356,13 @@ def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
         _wait_held(page)
         page.locator("#checkProgress").wait_for(state="visible")
         reading = page.locator("#checkFreshness").inner_text()
-        assert reading.startswith("Reading every row at each count, with 39 redraws"), reading
+        assert reading.startswith("Reading every row, with 39 redraws"), reading
         _release(page, held)
         _drawn(page)
         drawn = page.evaluate(_SUBPATHS)
         bars = drawn["edited"]
         assert bars >= 2 and drawn["reference"] == bars and "line" not in drawn
+        ticks = drawn["reference"]
         titles = page.locator("#checkFrame svg.check-plot text").all_text_contents()
         assert "Count" in titles and "Events" not in titles
         _open_graph(page, COMPARE)
@@ -376,7 +378,7 @@ def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
         assert "outside" not in drawn and "line" not in drawn
         page.locator('#assessList [data-assess-entry="assess"]').click()
         value = _card(page, CARD).locator(".assess-card-value").inner_text()
-        assert re.fullmatch(r"\d+ of \d+ counts above the luck line", value), value
+        assert re.fullmatch(rf"\d+ of {ticks} counts above the luck line", value), value
 
 
 def test_an_edit_leaves_an_open_threshold_view_to_update(threshold_page, choose_feature):
