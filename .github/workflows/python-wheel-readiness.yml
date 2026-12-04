@@ -19,18 +19,47 @@ env:
   PYTHON_VERSION: ${{ inputs.python-version || '3.15' }}
 
 jobs:
-  resolve:
+  check-needed:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      issues: read
     outputs:
-      lock-url: ${{ steps.candidate.outputs.artifact-url }}
+      needed: ${{ steps.issue.outputs.needed }}
+      issue-marker: ${{ steps.issue.outputs.issue-marker }}
     steps:
-      - name: Validate the target minor version
+      - name: Check whether the scheduled alert is still needed
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$PYTHON_VERSION" =~ ^3\.[0-9]+$ ]]; then
             echo 'Use a CPython minor version such as 3.15.' >&2
             exit 1
           fi
+
+          marker="<!-- python-wheel-readiness:$PYTHON_VERSION -->"
+          printf 'issue-marker=%s\n' "$marker" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            existing_bodies=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+              --jq '.[].body // empty')
+            if grep -Fxq -- "$marker" <<< "$existing_bodies"; then
+              echo "The readiness alert for Python $PYTHON_VERSION has already been sent."
+              echo 'needed=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo 'needed=true' >> "$GITHUB_OUTPUT"
+
+  resolve:
+    needs: check-needed
+    if: needs.check-needed.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      lock-url: ${{ steps.candidate.outputs.artifact-url }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -79,7 +108,7 @@ jobs:
           --no-build --no-cache --no-install-project --extra dev --extra bench --extra plotting
 
   notify:
-    needs: [resolve, install-wheels]
+    needs: [check-needed, resolve, install-wheels]
     # Manual runs can check another interpreter without filing a readiness issue.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -90,18 +119,10 @@ jobs:
       - name: Open one readiness issue per Python minor version
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_MARKER: ${{ needs.check-needed.outputs.issue-marker }}
           LOCK_URL: ${{ needs.resolve.outputs.lock-url }}
         run: |
           title="Python $PYTHON_VERSION dependency wheels are ready"
-          marker="<!-- python-wheel-readiness:$PYTHON_VERSION -->"
-          existing_bodies=$(gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
-            --jq '.[].body // empty')
-          if grep -Fxq -- "$marker" <<< "$existing_bodies"; then
-            echo "A readiness issue already exists for Python $PYTHON_VERSION."
-            exit 0
-          fi
-
           gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file - <<EOF
           All four CI platforms installed the third-party dependencies for the
           dev, bench, and plotting extras on CPython $PYTHON_VERSION from wheels.
@@ -112,5 +133,5 @@ jobs:
 
           Run the full compatibility suite before declaring Python $PYTHON_VERSION support.
 
-          $marker
+          $ISSUE_MARKER
           EOF

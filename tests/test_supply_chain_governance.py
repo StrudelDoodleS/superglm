@@ -105,9 +105,21 @@ def test_python_wheel_readiness_only_notifies_after_the_scheduled_matrix_succeed
     )
     assert workflow["permissions"] == {"contents": "read"}
     notify = workflow["jobs"]["notify"]
-    assert set(notify["needs"]) == {"resolve", "install-wheels"}
+    assert set(notify["needs"]) == {"check-needed", "resolve", "install-wheels"}
     assert notify["if"] == "github.event_name == 'schedule'"
     assert notify["permissions"] == {"issues": "write"}
+
+
+def test_python_wheel_readiness_gates_resolution_on_the_issue_lookup():
+    workflow = yaml.load(
+        _read(".github/workflows/python-wheel-readiness.yml"), Loader=yaml.BaseLoader
+    )
+    jobs = workflow["jobs"]
+    gate = jobs["check-needed"]
+    assert gate["permissions"] == {"issues": "read"}
+    assert gate["outputs"]["needed"] == "${{ steps.issue.outputs.needed }}"
+    assert jobs["resolve"]["needs"] == "check-needed"
+    assert jobs["resolve"]["if"] == "needs.check-needed.outputs.needed == 'true'"
 
 
 def test_security_workflow_collects_core_governance_evidence():
