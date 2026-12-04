@@ -41,7 +41,7 @@ test("Calibration by threshold's face: not read until opened, then where it is a
   const face = checkFace(KIND, thresholdPayload(KIND, wrong), "current");
   // Where MCB is above its luck line and the share of rows in that range, not a count of
   // thresholds, which a grid reaching far past the data dilutes.
-  assert.equal(face.value, "Above the luck line from 67,342 to 453,488, where under 1% of rows lie");
+  assert.equal(face.value, "Above the luck line from 67,342 to 453,488, a range holding under 1% of rows");
   // The face names its MCB as the corner does: the MCB on the thresholds, not the split's MCB.
   assert.equal(face.note, "MCB on the thresholds 12.00 against luck 4.95 · p 0.025");
   const corner = checkNotesMarkup(KIND, thresholdPayload(KIND, wrong), INITIAL_COMPARE_VIEW);
@@ -52,17 +52,26 @@ test("Calibration by threshold's face: not read until opened, then where it is a
   // the rest left out as the view's note says.
   const counts = calibrationBody("counts");
   assert.equal(barsIn(calibrationView(counts), "reference"), 7);
-  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Below the luck line at every count");
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Not above the luck line at any count");
   // A count above the luck line is drawn wherever it is, and the card names it in events.
   counts.scores.mcb_a[30] = 2e-7;
   Object.assign(counts, { outside: 1, flagged: true, above_luck: { low: 30, high: 30, stretches: 1, share: 0.012 } });
   assert.deepEqual([barsIn(calibrationView(counts), "reference"), barsIn(calibrationView(counts), "outside")], [31, 1]);
-  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line at 30 events, where 1% of rows lie");
-  // Two stretches apart are said as such; every row in the range, and none, are said in words.
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line at 30 events, which 1% of rows have");
+  // Two stretches apart are said as such, and the share is of the whole range, gaps included;
+  // every row in the range, and none, are said in words.
   counts.above_luck = { low: 0, high: 30, stretches: 2, share: 1 };
-  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line from 0 to 30 events in 2 stretches, where every row lies");
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line in 2 stretches from 0 to 30 events, a range holding every row");
+  // A count threshold between whole numbers names the count it scores.
+  counts.above_luck = { low: 10.3015, high: 51.5075, stretches: 1, share: 0.5 };
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, counts), "current").value, "Above the luck line from 10 to 51 events, a range holding 50% of rows");
   wrong.above_luck = { ...wrong.above_luck, share: 0.996 };
-  assert.match(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, /, where 99% of rows lie$/);
+  assert.match(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, /, a range holding 99% of rows$/);
+  // Two different ends never read as one: they get the figures that tell them apart.
+  wrong.above_luck = { low: 1.021, high: 1.047, stretches: 2, share: 1 };
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, "Above the luck line in 2 stretches from 1.02 to 1.05, a range holding every row");
+  wrong.above_luck = { low: 100.2, high: 100.4, stretches: 1, share: 0 };
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, "Above the luck line from 100.2 to 100.4, a range holding no row");
   // The flag is the card's own `outside`: none above, no dot, whatever the total says.
   const calm = calibrationBody("amounts");
   calm.outside = 0;
@@ -87,7 +96,7 @@ test("the overview card says it is read on open, keeps its numbers under Earlier
   const [stale] = groups(evidence("stale", payload)).flatMap((group) => group.cards);
   assert.equal(stale.marker, "Earlier result");
   assert.equal(stale.markerShown, true);
-  assert.match(stale.value, /^Above the luck line from /);
+  assert.match(stale.value, /^Above the luck line from .*, a range holding /);
   assert.equal(stale.flagged, true);
   // The earlier figures keep their visible label while an Update waits and while it runs.
   for (const [status, marker] of [["queued", "Earlier result"], ["updating", "Earlier result, updating"]]) {

@@ -657,8 +657,8 @@ export const GUIDES = Object.freeze({
       "Amounts are drawn on a log axis of values, and where some outcomes are 0 on a log scale of s + value from 0, s "
         + "the first positive threshold; counts read at each count are bars at 0, 1, 2, … events, and counts read at "
         + "200 thresholds a line on a log scale of 1 + count, from 0.",
-      "The card says from which threshold to which MCB is above the luck line, and the share of the rows whose values "
-        + "lie in that range: a miss across the values most rows hold is not one a single threshold can hide.",
+      "The card says the lowest and highest threshold where MCB is above the luck line, in how many stretches, and the "
+        + "share of the rows whose values lie between them, gaps between stretches included.",
       "Above the luck line is evidence of a miss at those values; below is no evidence either way.",
       LUCK_SPLIT,
       "With many rows the line is low: judge how far, not only whether.",

@@ -300,9 +300,10 @@ def test_a_tweedie_law_reads_its_zero_threshold():
 def test_the_card_reads_where_mcb_is_above_its_luck_line():
     """``above_luck`` is the lowest and highest threshold whose MCB is above its luck line, the
     stretches of neighbouring thresholds they make, and the share of rows from the lowest to the
-    highest, each row counted by its frequency weight; a threshold with no finite MCB or luck is
-    not above, and none above is ``None``. Mutation checks: the rows counted once each, or the
-    stretches counted as thresholds."""
+    highest, each row counted by its frequency weight, a count law's from the floor of the lowest;
+    a threshold with no finite MCB or luck is not above, and none above is ``None``. Mutation
+    checks: the rows counted once each, the stretches counted as thresholds, or a count range
+    started at its lowest threshold."""
     from types import SimpleNamespace
 
     nan = float("nan")
@@ -316,12 +317,20 @@ def test_the_card_reads_where_mcb_is_above_its_luck_line():
         weights=np.array([1.0, 3.0, 1.0, 2.0, 1.0, 2.0]),
         semantics="frequency",
     )
-    above = threshold_checks._above_luck(scores, rows)
+    above = threshold_checks._above_luck(scores, rows, counts=False)
     assert above == {"low": 1.0, "high": 4.0, "stretches": 2, "share": 6.0 / 10.0}
     prior = SimpleNamespace(**{**vars(rows), "semantics": "prior"})
-    assert threshold_checks._above_luck(scores, prior)["share"] == 3.0 / 6.0
+    assert threshold_checks._above_luck(scores, prior, counts=False)["share"] == 3.0 / 6.0
     below = SimpleNamespace(z=scores.z, mcb_a=[0.1] * 7, luck_a=[0.2] * 7)
-    assert threshold_checks._above_luck(below, rows) is None
+    assert threshold_checks._above_luck(below, rows, counts=False) is None
+    # A count threshold between whole numbers asks "at most floor(z) events": the range of a
+    # count law starts at the floor of its lowest threshold, the count the card names.
+    wide = SimpleNamespace(z=[10.3, 51.5], mcb_a=[0.5, 0.5], luck_a=[0.1, 0.1])
+    counted = SimpleNamespace(
+        response=np.array([10.0, 2050.0]), weights=np.ones(2), semantics="prior"
+    )
+    assert threshold_checks._above_luck(wide, counted, counts=True)["share"] == 0.5
+    assert threshold_checks._above_luck(wide, counted, counts=False)["share"] == 0.0
 
 
 def test_threshold_split_equals_compare_by(calm, halved):

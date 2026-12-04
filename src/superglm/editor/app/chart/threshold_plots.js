@@ -25,9 +25,9 @@
  * the luck line is small counts as much as one where it is large, as a scaled envelope reads each
  * point of a curve on its own spread (Myllymäki et al. 2017, JRSS B 79(2)); and `score`, MCB times
  * the threshold, whose area is the score's MCB, so the height shows where the score is lost. With
- * Highlight, the thresholds whose MCB is above the line are `outside`: a point no redraw rises at
- * has its line on the curves' median, which the observed curve cannot pass, so above the line is
- * exactly the library's `outside`.
+ * Highlight, the thresholds whose MCB is above the line are `outside`, exactly the library's
+ * `outside`, a luck line of 0 among them: no redraw rose there, and the `luck` reading draws MCB
+ * above it at the top of its axis.
  *
  * Edit against fit's By threshold mode draws each model's Brier score above, and below the fit's
  * minus the edit's with the band for every threshold at once (`band`, sup-t; Montiel Olea and
@@ -76,6 +76,9 @@ export const DEFAULT_READING = /** @type {ThresholdReading} */ ("luck");
 // The decades below the luck line a `luck` reading's axis reaches at most: a multiple under
 // 0.01 is well below the line, and its curve leaves the plot at the foot.
 const RATIO_DECADES_BELOW = 2;
+// The decades above it the axis reaches at most: a multiple past a million, or MCB over a luck
+// line of 0, is drawn at the top, so a miss is never left off the plot.
+const RATIO_DECADES_ABOVE = 6;
 
 /** @param {unknown} v @returns {v is number} */
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
@@ -363,39 +366,53 @@ const yTitle = (axis, name, plain) => (axis.shift === 0 ? `${name} × threshold`
 const xTitle = (axis) => (axis.shift ? `Threshold (log scale of ${shifted(axis)})` : X_TITLES[axis.kind]);
 
 /**
- * MCB at threshold `i` as a multiple of its luck line: null where either is not finite or the
- * luck line is 0, which no MCB passes.
+ * MCB at threshold `i` against its luck line, in decades: the log10 of MCB over the line, taken as
+ * a difference of logs so no quotient overflows; Infinity where MCB is above a luck line of 0,
+ * -Infinity where it is 0 under a positive one, and null where either is not finite or both are 0.
  * @param {ThresholdScoresJSON} scores @param {number} i @returns {number|null}
  */
-const timesLuck = (scores, i) => {
+const luckDecades = (scores, i) => {
   const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
-  return finite(m) && finite(l) && l > 0 ? m / l : null;
+  if (!finite(m) || !finite(l) || (m <= 0 && l <= 0)) return null;
+  if (l <= 0) return Infinity;
+  return m <= 0 ? -Infinity : Math.log10(m) - Math.log10(l);
 };
 
-/** @param {number} r a multiple of the luck line, as a readout writes it @returns {string} */
-const timesText = (r) => `${r >= 10 ? fmtCount(Math.round(r)) : small(r)}×`;
+/**
+ * A multiple of the luck line given in decades, as a readout writes it; none where it has no
+ * number (a luck line of 0, or MCB 0).
+ * @param {number} decades @returns {string}
+ */
+const timesText = (decades) => {
+  if (!finite(decades)) return "";
+  if (decades > RATIO_DECADES_ABOVE) return `, over ${fmtCount(10 ** RATIO_DECADES_ABOVE)}×`;
+  const r = 10 ** decades;
+  return `, ${r >= 10 ? fmtCount(Math.round(r)) : small(r)}×`;
+};
 
 /**
  * The log10 range a `luck` reading's axis spans: from the smallest multiple drawn, at most
- * `RATIO_DECADES_BELOW` decades below the line, to the largest, with the line at 1 inside and
- * room around it.
- * @param {number[]} ratios @returns {[number, number]}
+ * `RATIO_DECADES_BELOW` decades below the line, to the largest, at most `RATIO_DECADES_ABOVE`
+ * above it, with the line at 1 inside and room around it.
+ * @param {number[]} decades finite or not @returns {[number, number]}
  */
-function ratioRange(ratios) {
-  const positive = ratios.filter((r) => r > 0);
-  const lo = Math.max(Math.log10(Math.min(1, ...positive)), -RATIO_DECADES_BELOW);
-  const hi = Math.log10(Math.max(1, ...positive));
-  const [from, to] = [Math.min(lo, -0.5), Math.max(hi, 0.5)];
+function ratioRange(decades) {
+  const shown = decades.filter(finite);
+  const lo = Math.max(Math.min(0, ...shown), -RATIO_DECADES_BELOW);
+  const hi = Math.min(Math.max(0, ...shown), RATIO_DECADES_ABOVE);
+  const [from, to] = [Math.min(lo, -0.5), Math.max(hi, decades.includes(Infinity) ? 1 : 0.5)];
   const room = (to - from) * 0.04;
   return [from - room, to + room];
 }
 
 /**
- * The y ticks of a `luck` reading: decades, or round multiples where the range spans under two.
+ * The y ticks of a `luck` reading: decades, or round multiples where the range spans under two,
+ * and always 1×, where the luck line is.
  * @param {[number, number]} range log10 @param {(v: number) => number} sy @returns {Array<[number, string]>}
  */
 function ratioTicks(range, sy) {
-  const ticks = logTicks(range[0], range[1]);
+  const found = logTicks(range[0], range[1]);
+  const ticks = found.some((t) => Math.abs(t) < 1e-9) ? found : [...found, 0].sort((a, b) => a - b);
   const texts = tickTexts(ticks.map((t) => 10 ** t), (v) => `${fmtCount(v)}×`);
   return ticks.map((t, k) => [sy(t), texts[k]]);
 }
@@ -424,11 +441,13 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
   /** @type {(i: number) => number|null} the curve's height at threshold `i`, in the y scale's units */
   let height;
   if (againstLuck) {
-    yRange = ratioRange(axis.index.map((i) => timesLuck(scores, i)).filter(finite));
-    // A multiple of 0 sits below the axis's foot, so its curve leaves the plot there.
+    const decades = axis.index.map((i) => luckDecades(scores, i));
+    yRange = ratioRange(decades.filter((d) => d !== null));
+    // A multiple past the top, or over a luck line of 0, is drawn at the top; one far below the
+    // line, or of MCB 0, sits under the axis's foot, so its curve leaves the plot there.
     height = (i) => {
-      const r = timesLuck(scores, i);
-      return r === null ? null : r > 0 ? Math.max(Math.log10(r), yRange[0] - 1) : yRange[0] - 1;
+      const d = luckDecades(scores, i);
+      return d === null ? null : Math.min(Math.max(d, yRange[0] - 1), yRange[1]);
     };
   } else {
     yRange = fromZero(axis.index.flatMap((i) => [mcbTimes(i), luckTimes(i)]).filter(finite));
@@ -469,10 +488,13 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
     const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
     if (!finite(m)) continue;
     const h = height(i);
-    const r = timesLuck(scores, i);
+    const d = luckDecades(scores, i);
     const y = h === null ? sy(yRange[0]) : Math.min(rect.bottom, sy(h));
-    const times = r === null ? "" : `, ${timesText(r)}`;
-    const luck = finite(l) ? ` · luck ${small(l)} · ${m > l ? "above" : "below"} the luck line${times}` : "";
+    let luck = "";
+    if (finite(l)) {
+      const side = m > l ? "above" : m === l ? "on" : "below";
+      luck = ` · luck ${small(l)} · ${side} the luck line${d === null || m === l ? "" : timesText(d)}`;
+    }
     marks.push({ x: xOf(i), y, text: `${atMost(axis, i, write)} · MCB ${small(m)}${luck}` });
   }
   if (!box.thumb) {

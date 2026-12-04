@@ -316,7 +316,8 @@ def test_opening_the_card_asks_once_and_draws_its_luck_line(threshold_page):
         assert value == face["value"]
         assert card.locator(".assess-card-note").inner_text() == face["note"]
         assert re.fullmatch(
-            r"Above the luck line (from \S+ to \S+|at \S+)( in \d+ stretches)?, where .+ lies?",
+            r"Above the luck line(( in \d+ stretches)? from \S+ to \S+, a range holding .+"
+            r"| at \S+, which .+ ha(s|ve))",
             value,
         ), value
         assert re.fullmatch(
@@ -355,7 +356,7 @@ def test_calibration_on_fitted_rows_reads_the_models_own_law(threshold_page):
 
 
 def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
-    """Row 5. A calibrated Gamma reads "Below the luck line at every threshold", with no dot.
+    """Row 5. A calibrated Gamma reads "Not above the luck line at any threshold", no dot.
     Mutation: the card's flag read from the total's p rather than `outside` -> it is flagged."""
     with threshold_page(_calm_session) as page:
         _open_picker(page)
@@ -366,7 +367,7 @@ def test_a_calibrated_model_reads_none_above_the_luck_line(threshold_page):
         page.locator(f'#assessCards [data-card="{CARD}"][data-freshness="current"]').wait_for()
         card = _card(page, CARD)
         assert card.locator(".assess-card-value").inner_text() == (
-            "Below the luck line at every threshold"
+            "Not above the luck line at any threshold"
         )
         assert card.get_attribute("data-flagged") == "false"
         assert card.locator(".assess-flag").count() == 0 or card.locator(".assess-flag").is_hidden()
@@ -413,8 +414,9 @@ def test_counts_draw_bars_with_a_tick_each_in_both_views(threshold_page):
         assert "outside" not in drawn and "line" not in drawn
         page.locator('#assessList [data-assess-entry="assess"]').click()
         value = _card(page, CARD).locator(".assess-card-value").inner_text()
-        assert value == "Below the luck line at every count" or re.fullmatch(
-            r"Above the luck line (from \d+ to|at) \d+ events?( in \d+ stretches)?, where .+ lies?",
+        assert value == "Not above the luck line at any count" or re.fullmatch(
+            r"Above the luck line(( in \d+ stretches)? from \d+ to \d+ events?, a range holding .+"
+            r"| at \d+ events?, which .+ ha(s|ve))",
             value,
         ), value
 

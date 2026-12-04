@@ -7,7 +7,7 @@
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../api/contracts.js";
-import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtSignificant } from "../format.js";
+import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtFigures, fmtSignificant } from "../format.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { CONTROL_HELP } from "./help_content.js";
@@ -149,39 +149,53 @@ function luckTotalText(totals) {
 }
 
 /**
- * A threshold as the card writes it: a count as the whole number of events it scores, an amount
- * to two significant figures under 100 and as a whole number from there.
- * @param {number} v @param {boolean} counts
+ * The two ends of the range above the luck line as the card writes them, told apart where they
+ * differ: a count as the whole number of events it scores ("at most z" is at most floor(z)); an
+ * amount to two significant figures under 100 and whole from there, given more figures, up to 12,
+ * until two different ends read differently.
+ * @param {number} low @param {number} high @param {boolean} counts @returns {[string, string]}
  */
-const thresholdPlace = (v, counts) => (counts ? fmtCount(Math.floor(v))
-  : Math.abs(v) >= 100 ? fmtCount(Math.round(v)) : fmtSignificant(v, 2));
+function rangeEnds(low, high, counts) {
+  if (counts) return [fmtCount(Math.floor(low)), fmtCount(Math.floor(high))];
+  /** @param {number} v */
+  const plain = (v) => (Math.abs(v) >= 100 ? fmtCount(Math.round(v)) : fmtSignificant(v, 2));
+  let ends = /** @type {[string, string]} */ ([plain(low), plain(high)]);
+  for (let figures = 3; low !== high && ends[0] === ends[1] && figures <= 12; figures++) {
+    ends = [fmtFigures(low, figures), fmtFigures(high, figures)];
+  }
+  return ends;
+}
 
 /**
- * The share of rows a range holds, as the card says it: never 100% unless every row is in it.
- * @param {number} share
+ * The share of rows as the card says it: never 100% unless every row is in it.
+ * @param {number} share @returns {string}
  */
 const rowShareText = (share) => {
-  if (share >= 1) return "where every row lies";
-  if (share <= 0) return "where no row lies";
+  if (share >= 1) return "every row";
+  if (share <= 0) return "no row";
   const percent = 100 * share;
-  return percent < 1 ? "where under 1% of rows lie" : `where ${Math.min(99, Math.round(percent))}% of rows lie`;
+  return percent < 1 ? "under 1% of rows" : `${Math.min(99, Math.round(percent))}% of rows`;
 };
 
 /**
  * Calibration by threshold's card: where MCB is above its luck line, from its lowest to its
  * highest threshold there, in how many stretches when more than one, and the share of rows whose
- * outcome lies in that range; a count body names events. Below the line everywhere, it says so.
+ * outcome lies in that whole range, gaps between stretches included; a count body names events.
+ * Nowhere above the line, it says so, a tie with the line included.
  * @param {ThresholdCalibrationStats} stats @returns {string}
  */
 export function aboveLuckText(stats) {
   const counts = stats.kind === "count";
   const above = stats.above_luck;
-  if (!above) return `Below the luck line at every ${counts ? "count" : "threshold"}`;
-  const [low, high] = [thresholdPlace(above.low, counts), thresholdPlace(above.high, counts)];
+  if (!above) return `Not above the luck line at any ${counts ? "count" : "threshold"}`;
+  const [low, high] = rangeEnds(above.low, above.high, counts);
   const unit = counts ? (Math.floor(above.high) === 1 ? " event" : " events") : "";
-  const range = low === high ? `at ${high}${unit}` : `from ${low} to ${high}${unit}`;
+  const share = rowShareText(above.share);
+  if (low === high) {
+    return `Above the luck line at ${high}${unit}, which ${share} ${above.share > 0 && above.share < 1 ? "have" : "has"}`;
+  }
   const stretches = above.stretches > 1 ? ` in ${fmtCount(above.stretches)} stretches` : "";
-  return `Above the luck line ${range}${stretches}, ${rowShareText(above.share)}`;
+  return `Above the luck line${stretches} from ${low} to ${high}${unit}, a range holding ${share}`;
 }
 
 /** Edit against fit's face where the model in force is the fit. */

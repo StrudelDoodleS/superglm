@@ -312,24 +312,27 @@ def _calibration(
     posterior = scored if fit is None else fit
     source = _source(scored, posterior, dataset, split, count=THRESHOLD_REDRAWS)
     scores, fields = _luck_line(scored, dataset, split, source)
+    kind = response_kind(scored.family)
     body = {
         **fields,
         "scores": _scores_json(scores),
-        "above_luck": _above_luck(scores, split.rows),
+        "above_luck": _above_luck(scores, split.rows, counts=scores.lattice or kind == "count"),
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
-        "kind": response_kind(scored.family),
+        "kind": kind,
         "unit_label": "per row",
         "notes": _notes(report, scores),
     }
     return _answered(body, outside=int(scores.totals["a"]["outside"] or 0), cells=len(scores.z))
 
 
-def _above_luck(scores: ThresholdScores, rows: Any) -> dict[str, Any] | None:
+def _above_luck(scores: ThresholdScores, rows: Any, *, counts: bool) -> dict[str, Any] | None:
     """Where MCB is above its luck line, as the card reads it: the lowest and highest such
     threshold, the stretches of neighbouring thresholds they make, and the share of the rows,
     each counted as many times as its frequency weight, whose outcome lies from the lowest to the
-    highest. ``None`` where no threshold is above the line. A threshold is above where both its
-    MCB and its luck line are finite and MCB is the larger, as the chart draws it."""
+    highest, gaps between stretches included. For ``counts`` a threshold ``z`` asks "at most
+    floor(z) events", so the range starts at floor of the lowest, as the card writes it.
+    ``None`` where no threshold is above the line. A threshold is above where both its MCB and
+    its luck line are finite and MCB is the larger, as the chart draws it."""
     if scores.mcb_a is None or scores.luck_a is None:
         return None
     mcb = np.asarray(scores.mcb_a, dtype=np.float64)
@@ -342,7 +345,7 @@ def _above_luck(scores: ThresholdScores, rows: Any) -> dict[str, Any] | None:
     y = np.asarray(rows.response, dtype=np.float64)
     mass = rows.weights if rows.semantics == "frequency" else np.ones(y.size)
     mass = np.asarray(mass, dtype=np.float64)
-    inside = (y >= low) & (y <= high)
+    inside = (y >= (np.floor(low) if counts else low)) & (y <= high)
     return {
         "low": low,
         "high": high,

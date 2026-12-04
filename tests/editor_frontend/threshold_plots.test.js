@@ -126,6 +126,37 @@ test("against the luck line, by default: MCB as a multiple of its luck line on a
   assert.equal(barCount(layer(bars, "outside")), 1);
 });
 
+test("against the luck line, MCB over a luck line of 0 or a tiny one is drawn at the top, a tie reads as on the line, and 1× is always a tick", () => {
+  const luckDraw = { ...DRAW, reading: "luck", highlight: true };
+  const rect = plotRect(BOX);
+  const body = (mcb, luck) => {
+    const made = calibrationBody("amounts");
+    made.scores = { ...made.scores, z: [1, 2, 3], mcb_a: mcb, luck_a: luck, brier_a: [0.1, 0.1, 0.1], unc: [0.1, 0.1, 0.1] };
+    return made;
+  };
+  const clean = (scene) => {
+    for (const each of scene.layers) assert.doesNotMatch(each.d, /NaN|Infinity/, each.role);
+    for (const mark of scene.marks) assert.ok(Number.isFinite(mark.y) && mark.y >= rect.top - 1e-6 && mark.y <= rect.bottom + 1e-6, mark.text);
+  };
+  // No redraw rose at the middle threshold, so its luck line is 0, and MCB is above it.
+  const zero = thresholdCalibrationScene(body([0.01, 0.5, 0.01], [0.02, 0, 0.02]), null, BOX, luckDraw);
+  clean(zero);
+  const [dot] = dotCentres(layer(zero, "outside"));
+  assert.ok(dot && Math.abs(dot[1] - rect.top) < 0.01, `${dot}`);
+  assert.match(zero.marks[1].text, /^At most 2 · MCB 0\.50 · luck 0 · above the luck line$/);
+  // A luck line so small the multiple overflows: drawn at the top, said as past a million.
+  const tiny = thresholdCalibrationScene(body([0.01, 0.5, 0.01], [0.02, Number.MIN_VALUE, 0.02]), null, BOX, luckDraw);
+  clean(tiny);
+  assert.equal(dotCentres(layer(tiny, "outside")).length, 1);
+  assert.match(tiny.marks[1].text, /above the luck line, over 1,000,000×$/);
+  // A tie is on the line, not below it.
+  const tie = thresholdCalibrationScene(body([0.01, 0.08, 0.03], [0.01, 0.01, 0.01]), null, BOX, luckDraw);
+  assert.match(tie.marks[0].text, / · on the luck line$/);
+  assert.match(tie.marks[2].text, / · above the luck line, 3\.0×$/);
+  // A range spanning under a decade still has a tick at the luck line.
+  assert.ok(tie.labels.some((label) => label.text === "1×"), tie.labels.map((label) => label.text).join(" | "));
+});
+
 test("counts draw a bar for each of 0 … K, K the largest observed count or the last that holds 0.1% of a curve", () => {
   // Outcomes up to 6 events; past it no curve holds 0.1% of its largest: K is the largest observed.
   const body = calibrationBody("counts", { top: 40, largest: 6 });
