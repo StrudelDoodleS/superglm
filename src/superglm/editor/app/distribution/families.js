@@ -88,6 +88,9 @@ import {
  * @property {(y: number) => number} sf P(Y > y), accurate in the upper tail
  * @property {(p: number) => number} quantile the y with P(Y <= y) = p, p in [PROBABILITY_MIN, 1 - PROBABILITY_MIN]
  * @property {(l: number) => number} log10Density the density of log10 Y at l, on a log10 scale
+ * @property {(lo: number, hi: number) => number} [partialMoment] E[Y 1(lo < Y <= hi)] for
+ *   0 <= lo <= hi <= Infinity, read from the smaller tail of the size-biased law; the log-normal and
+ *   the gamma have it
  */
 
 /** Above this gamma shape (CV below 0.01) the cdf, sf and quantile use Wilson-Hilferty. */
@@ -125,6 +128,36 @@ function refuse(what, got, rule) {
 function requireNumber(value, what) {
   if (Number.isNaN(value)) refuse(what, value, "a number");
 }
+
+/**
+ * The partial moment's window: `lo` and `hi` numbers with 0 <= lo <= hi.
+ * @param {number} lo @param {number} hi
+ */
+function requireWindow(lo, hi) {
+  requireNumber(lo, "lo");
+  requireNumber(hi, "hi");
+  if (!(lo >= 0 && hi >= lo)) refuse("[lo, hi]", [lo, hi], "a window with 0 <= lo <= hi");
+}
+
+/**
+ * P(lo < X <= hi) from a law's two tails, read from the smaller one, so neither difference
+ * subtracts from a number near 1.
+ * @param {(x: number) => number} lower P(X <= x) @param {(x: number) => number} upper P(X > x)
+ * @param {number} lo @param {number} hi
+ */
+function windowOf(lower, upper, lo, hi) {
+  const below = lower(hi);
+  const above = upper(lo);
+  return Math.max(below <= above ? below - lower(lo) : above - upper(hi), 0);
+}
+
+/**
+ * The Wilson-Hilferty standard normal deviate of y under a gamma of this mean and CV:
+ * ((y / mean)^(1/3) - (1 - CV^2 / 9)) / (CV / 3).
+ * @param {number} y @param {number} mean @param {number} cv @param {number} cv2
+ */
+const wilsonHilferty = (y, mean, cv, cv2) =>
+  (3 * (Math.expm1(Math.log1p((y - mean) / mean) / 3) + cv2 / 9)) / cv;
 
 /**
  * @param {number} p
@@ -204,6 +237,14 @@ function logNormalLaw(eta0, eta1, floor) {
   const standardised = (y) => (Math.log(y) - mu) / scale;
   /** @param {number} p */
   const quantile = (p) => Math.exp(mu + scale * normQuantile(requireQuantileLevel(p)));
+  // Y weighted by y is the log-normal at location mu + s^2, so the partial moment is the mean
+  // times that law's window: (ln y - mu - s^2) / s = (ln y - ln(mean)) / s - s / 2.
+  /** @param {number} y */
+  const sizeBiased = (y) => (Math.log(y) - eta0) / scale - scale / 2;
+  /** @param {number} y */
+  const biasedBelow = (y) => (y > 0 ? (y < Infinity ? normCdf(sizeBiased(y)) : 1) : 0);
+  /** @param {number} y */
+  const biasedAbove = (y) => (y > 0 ? (y < Infinity ? normSf(sizeBiased(y)) : 0) : 1);
   return {
     mean,
     zero: 0,
@@ -224,6 +265,10 @@ function logNormalLaw(eta0, eta1, floor) {
       // f_L(l) = ln 10 * phi(z) / s with z = (l ln 10 - mu) / s.
       const z = (l * Math.LN10 - mu) / scale;
       return (LN_LN10 - Math.log(scale) - LN_SQRT_2PI - (z * z) / 2) / Math.LN10;
+    },
+    partialMoment(lo, hi) {
+      requireWindow(lo, hi);
+      return mean * windowOf(biasedBelow, biasedAbove, lo, hi);
     },
   };
 }
@@ -251,8 +296,26 @@ function gammaLaw(eta0, eta1) {
 
   // Wilson-Hilferty: ((y / mean)^(1/3) - (1 - CV^2 / 9)) / (CV / 3) is standard normal.
   /** @param {number} y */
-  const standardised = (y) =>
-    (3 * (Math.expm1(Math.log1p((y - mean) / mean) / 3) + cv2 / 9)) / cv;
+  const standardised = (y) => wilsonHilferty(y, mean, cv, cv2);
+  // Y weighted by y is the gamma of shape k + 1 and the same scale theta: mean + theta, CV^2
+  // 1 / (k + 1). The partial moment is the mean times its window (Loss Models, appendix A).
+  const biasedMean = mean + theta;
+  const biasedCv2 = 1 / (shape + 1);
+  const biasedCv = Math.sqrt(biasedCv2);
+  /** @param {number} y */
+  const biasedZ = (y) => wilsonHilferty(y, biasedMean, biasedCv, biasedCv2);
+  /** @param {number} y */
+  const biasedBelow = (y) => {
+    if (!(y > 0)) return 0;
+    if (y === Infinity) return 1;
+    return approximate ? normCdf(biasedZ(y)) : gammaP(shape + 1, scaled(y));
+  };
+  /** @param {number} y */
+  const biasedAbove = (y) => {
+    if (!(y > 0)) return 1;
+    if (y === Infinity) return 0;
+    return approximate ? normSf(biasedZ(y)) : gammaQ(shape + 1, scaled(y));
+  };
   /** @param {number} y */
   const scaled = (y) => (y / mean) * shape;
   /** @param {number} p */
@@ -299,6 +362,10 @@ function gammaLaw(eta0, eta1) {
       requireNumber(l, "l");
       if (!Number.isFinite(l)) return -Infinity;
       return (LN_LN10 + logMass(l)) / Math.LN10;
+    },
+    partialMoment(lo, hi) {
+      requireWindow(lo, hi);
+      return mean * windowOf(biasedBelow, biasedAbove, lo, hi);
     },
   };
 }
