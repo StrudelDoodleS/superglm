@@ -378,14 +378,17 @@ const luckDecades = (scores, i) => {
   return m <= 0 ? -Infinity : Math.log10(m) - Math.log10(l);
 };
 
+// The most decades a readout writes a multiple to in full; past it, it says only that it is over.
+const READOUT_DECADES = 15;
+
 /**
- * A multiple of the luck line given in decades, as a readout writes it; none where it has no
- * number (a luck line of 0, or MCB 0).
+ * A multiple of the luck line given in decades, as a readout writes it, in full even where the
+ * axis draws it at its top; none where it has no number (a luck line of 0, or MCB 0).
  * @param {number} decades @returns {string}
  */
 const timesText = (decades) => {
   if (!finite(decades)) return "";
-  if (decades > RATIO_DECADES_ABOVE) return `, over ${fmtCount(10 ** RATIO_DECADES_ABOVE)}×`;
+  if (decades > READOUT_DECADES) return `, over ${fmtCount(10 ** READOUT_DECADES)}×`;
   const r = 10 ** decades;
   return `, ${r >= 10 ? fmtCount(Math.round(r)) : small(r)}×`;
 };

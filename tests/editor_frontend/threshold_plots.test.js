@@ -148,7 +148,12 @@ test("against the luck line, MCB over a luck line of 0 or a tiny one is drawn at
   const tiny = thresholdCalibrationScene(body([0.01, 0.5, 0.01], [0.02, Number.MIN_VALUE, 0.02]), null, BOX, luckDraw);
   clean(tiny);
   assert.equal(dotCentres(layer(tiny, "outside")).length, 1);
-  assert.match(tiny.marks[1].text, /above the luck line, over 1,000,000×$/);
+  assert.match(tiny.marks[1].text, /above the luck line, over 1,000,000,000,000,000×$/);
+  // Multiples past the axis's top are drawn there, and their readouts still tell them apart.
+  const two = thresholdCalibrationScene(body([0.01, 0.5, 0.5], [0.01, 5e-8, 5e-13]), null, BOX, luckDraw);
+  clean(two);
+  assert.match(two.marks[1].text, /, 10,000,000×$/);
+  assert.match(two.marks[2].text, /, 1,000,000,000,000×$/);
   // A tie is on the line, not below it.
   const tie = thresholdCalibrationScene(body([0.01, 0.08, 0.03], [0.01, 0.01, 0.01]), null, BOX, luckDraw);
   assert.match(tie.marks[0].text, / · on the luck line$/);

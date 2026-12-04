@@ -7,7 +7,8 @@
 
 import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, sceneMarkup } from "../chart/check_plots.js";
 import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../api/contracts.js";
-import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtFigures, fmtSignificant } from "../format.js";
+import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtFigures } from "../format.js";
+import { calibrationAxis, thresholdText } from "../chart/threshold_plots.js";
 import { countText } from "../reports.js";
 import { assessEntry } from "../state/assess.js";
 import { CONTROL_HELP } from "./help_content.js";
@@ -149,17 +150,13 @@ function luckTotalText(totals) {
 }
 
 /**
- * The two ends of the range above the luck line as the card writes them, told apart where they
- * differ: a count as the whole number of events it scores ("at most z" is at most floor(z)); an
- * amount to two significant figures under 100 and whole from there, given more figures, up to 12,
- * until two different ends read differently.
- * @param {number} low @param {number} high @param {boolean} counts @returns {[string, string]}
+ * An amount range's two ends as the card writes them: as the view's readouts name those
+ * thresholds (`write`, `thresholdText`), with the figures that tell neighbouring thresholds apart;
+ * two different ends that still read alike get more figures, up to 12.
+ * @param {number} low @param {number} high @param {(v: number) => string} write @returns {[string, string]}
  */
-function rangeEnds(low, high, counts) {
-  if (counts) return [fmtCount(Math.floor(low)), fmtCount(Math.floor(high))];
-  /** @param {number} v */
-  const plain = (v) => (Math.abs(v) >= 100 ? fmtCount(Math.round(v)) : fmtSignificant(v, 2));
-  let ends = /** @type {[string, string]} */ ([plain(low), plain(high)]);
+function rangeEnds(low, high, write) {
+  let ends = /** @type {[string, string]} */ ([write(low), write(high)]);
   for (let figures = 3; low !== high && ends[0] === ends[1] && figures <= 12; figures++) {
     ends = [fmtFigures(low, figures), fmtFigures(high, figures)];
   }
@@ -179,8 +176,9 @@ const rowShareText = (share) => {
 
 /**
  * Calibration by threshold's card: where MCB is above its luck line, from its lowest to its
- * highest threshold there, in how many stretches when more than one, and the share of rows whose
- * outcome lies in that whole range, gaps between stretches included; a count body names events.
+ * highest threshold there, named as the view's readouts name them, in how many stretches when
+ * more than one, and the share of rows whose outcome lies in that whole range, gaps between
+ * stretches included; a count body names events, from the count its lowest threshold scores.
  * Nowhere above the line, it says so, a tie with the line included.
  * @param {ThresholdCalibrationStats} stats @returns {string}
  */
@@ -188,7 +186,8 @@ export function aboveLuckText(stats) {
   const counts = stats.kind === "count";
   const above = stats.above_luck;
   if (!above) return `Not above the luck line at any ${counts ? "count" : "threshold"}`;
-  const [low, high] = rangeEnds(above.low, above.high, counts);
+  const [low, high] = counts ? [fmtCount(Math.floor(above.low)), fmtCount(Math.floor(above.high))]
+    : rangeEnds(above.low, above.high, thresholdText(calibrationAxis(stats.scores, stats)));
   const unit = counts ? (Math.floor(above.high) === 1 ? " event" : " events") : "";
   const share = rowShareText(above.share);
   if (low === high) {

@@ -70,6 +70,16 @@ test("Calibration by threshold's face: not read until opened, then where it is a
   // Two different ends never read as one: they get the figures that tell them apart.
   wrong.above_luck = { low: 1.021, high: 1.047, stretches: 2, share: 1 };
   assert.equal(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, "Above the luck line in 2 stretches from 1.02 to 1.05, a range holding every row");
+  // The ends are the view's own names for those thresholds: on a tight grid, with the figures
+  // its readouts need, so a range just above 10 never reads as ending at 10.
+  const tight = calibrationBody("amounts");
+  tight.scores.z = tight.scores.z.map((_, i) => 9.99 + 0.0001 * i);
+  tight.above_luck = { low: tight.scores.z[45], high: tight.scores.z[139], stretches: 1, share: 1 };
+  const names = thresholdCalibrationScene(tight, null, { width: 600, height: 300 }, { highlight: false, reading: "score" }).marks
+    .map((mark) => mark.text.split(" · ")[0].replace("At most ", ""));
+  assert.equal(checkFace(KIND, thresholdPayload(KIND, tight), "current").value,
+    `Above the luck line from ${names[45]} to ${names[139]}, a range holding every row`);
+  assert.deepEqual([names[45], names[139]], ["9.9945", "10.0039"]);
   wrong.above_luck = { low: 100.2, high: 100.4, stretches: 1, share: 0 };
   assert.equal(checkFace(KIND, thresholdPayload(KIND, wrong), "current").value, "Above the luck line from 100.2 to 100.4, a range holding no row");
   // The flag is the card's own `outside`: none above, no dot, whatever the total says.
