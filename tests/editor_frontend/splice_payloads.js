@@ -9,6 +9,11 @@
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SpliceSummaryPayload} SpliceSummaryPayload */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').TimelineEntry} TimelineEntry */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SplicePiece} SplicePiece */
+/** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SpliceExceedanceLink} SpliceExceedanceLink */
+/** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SplicePanelResponse} SplicePanelResponse */
+/** @typedef {import('../../src/superglm/editor/app/api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {import('../../src/superglm/editor/app/api/contracts.js').DisplaySpec} DisplaySpec */
+/** @typedef {import('../../src/superglm/editor/app/api/contracts.js').TermKnots} TermKnots */
 
 import { neutralCopy } from "./neutral_copy.js";
 
@@ -33,17 +38,62 @@ export function shownText(html) {
 
 export const STRUCTURAL = "Changes that refit are not offered for a splice yet.";
 
+/** The session tools a splice does not offer (§6.1), each with its sentence. */
+export const SPLICE_SESSION_OFF = Object.freeze({
+  refit: STRUCTURAL,
+  final_fit: "A final fit is not offered for a splice yet.",
+  cv: "Cross-validation is not offered for a splice yet.",
+  structural: STRUCTURAL,
+  metrics: "Compare splice fits in Validation, under Assess.",
+  refit_offset: "Refitting with an edited offset is not offered for a splice.",
+  profile_distribution: "A splice fits its pieces' distribution parameters in the fit itself.",
+  export_structure: "Export a splice as joblib; it keeps its history.",
+  export_xlsx: "Export a splice as joblib; it keeps its history.",
+  export_final: "A final fit is not offered for a splice yet.",
+  save_session: "Session files hold SuperGLM models. Export the edited splice as joblib.",
+  rating_table: "A table of factors is not offered for a splice.",
+});
+
+/** The term tools a splice term does not offer (§6.1), each with its sentence. */
+export const SPLICE_TERM_OFF = Object.freeze({
+  special: STRUCTURAL,
+  free_levels: STRUCTURAL,
+  unsmoothed: STRUCTURAL,
+  unseen: STRUCTURAL,
+});
+
+/** A splice term's Knots tool: off, with the structural sentence, and no knots to adjust. @returns {TermKnots} */
+function knotsOff() {
+  return {
+    available: false, reason: STRUCTURAL, positions: null, count: null, strategy: null, alpha: null,
+    from_editor: false, lo: null, hi: null, min_gap: null, max_count: null, resettable: false, even_only: null,
+  };
+}
+
+/**
+ * The chance above the threshold is an ordinary binomial SuperGLM: its curves are shown as one
+ * is under its link (editor/display.py), "odds" only on a logit link.
+ * @type {Readonly<Record<"logit"|"probit", {display:DisplaySpec, y_label:string, note:string}>>}
+ */
+export const EXCEEDANCE_DISPLAY = Object.freeze({
+  logit: { display: { kind: "relativity", link: "logit" }, y_label: "relativity of the odds", note: "odds" },
+  probit: { display: { kind: "additive", link: "probit" }, y_label: "effect on the probit scale", note: "" },
+});
+
 const PIECES = Object.freeze({
   body: { piece: /** @type {SplicePiece} */ ("body"), label: "Body", note: "up to the threshold" },
   exceedance: { piece: /** @type {SplicePiece} */ ("exceedance"), label: "Chance above threshold", note: "odds" },
   tail: { piece: /** @type {SplicePiece} */ ("tail"), label: "Tail", note: "above the threshold" },
 });
 
+/** @type {DisplaySpec} */
+const LOG_RELATIVITY = { kind: "relativity", link: "log" };
+
 const PARAMETERS = Object.freeze({
-  "body.mean": { label: "Mean", role: "average" },
-  "body.scale": { label: "CV", role: "spread" },
-  exceedance: { label: null, role: "average" },
-  "tail.scale": { label: "Scale", role: "average" },
+  "body.mean": { label: "Mean", role: "average", y_label: "relativity" },
+  "body.scale": { label: "CV", role: "spread", y_label: "relativity of the CV" },
+  exceedance: { label: null, role: "average", y_label: EXCEEDANCE_DISPLAY.logit.y_label },
+  "tail.scale": { label: "Scale", role: "average", y_label: "relativity of the scale" },
 });
 
 /**
@@ -54,7 +104,7 @@ const PARAMETERS = Object.freeze({
 function spliceTerm(parameter, column, kind) {
   const piece = /** @type {SplicePiece} */ (parameter.split(".")[0]);
   const { label, note } = PIECES[piece];
-  const { label: parameterLabel, role } = PARAMETERS[parameter];
+  const { label: parameterLabel, role, y_label: yLabel } = PARAMETERS[parameter];
   const levels = kind === "categorical" ? ["a", "b", "c"] : null;
   return {
     kind,
@@ -82,9 +132,24 @@ function spliceTerm(parameter, column, kind) {
     term_label: column,
     title: column,
     x_label: column,
-    y_label: piece === "exceedance" ? "Odds relativity" : "Relativity",
-    unavailable: { special: STRUCTURAL, free_levels: STRUCTURAL, unsmoothed: STRUCTURAL, unseen: STRUCTURAL },
+    y_label: yLabel,
+    display: piece === "exceedance" ? { ...EXCEEDANCE_DISPLAY.logit.display } : { ...LOG_RELATIVITY },
+    knots: knotsOff(),
+    unavailable: { ...SPLICE_TERM_OFF },
   };
+}
+
+/**
+ * The split splice's terms with its chance above the threshold fitted under a probit link: its
+ * curves are effects on the probit scale, and its heading says nothing of odds.
+ * @returns {Record<string, TermPayload>}
+ */
+export function probitTerms() {
+  const { display, y_label: yLabel, note } = EXCEEDANCE_DISPLAY.probit;
+  return Object.fromEntries(Object.entries(splitTerms()).map(([key, term]) => [
+    key,
+    term.piece === "exceedance" ? { ...term, display: { ...display }, y_label: yLabel, piece_note: note } : term,
+  ]));
 }
 
 /**
@@ -127,6 +192,90 @@ export function spliceState(method, overrides = {}) {
     pieces: split ? [PIECES.body, PIECES.exceedance, PIECES.tail] : [PIECES.body, PIECES.tail],
     tail_shape: { value: 0.22, lower: 0.15, upper: 0.31, level: 0.95, varies: [] },
     ...overrides,
+  };
+}
+
+/**
+ * A splice session's editor state: its terms, its splice, every session tool it does not offer,
+ * and the model in force, `edited` unless `overrides` says otherwise.
+ * @param {"split"|"layer"} method
+ * @param {Partial<import('../../src/superglm/editor/app/api/contracts.js').EditorSnapshot>} [overrides]
+ * @returns {import('../../src/superglm/editor/app/api/contracts.js').EditorSnapshot}
+ */
+export function spliceSnapshot(method, overrides = {}) {
+  const terms = method === "split" ? splitTerms() : layerTerms();
+  return {
+    model_revision: 4,
+    in_force: "edited",
+    in_force_is_original: false,
+    selected_term: "body.mean:group",
+    terms,
+    selection: {},
+    undo_redo: { undo: "Shift", redo: null },
+    timeline: [],
+    unavailable: { ...SPLICE_SESSION_OFF },
+    splice: spliceState(method),
+    ...overrides,
+  };
+}
+
+/**
+ * The link-scale predictors of one row of a split splice's Gamma body, log-linked tail and
+ * chance above.
+ * @param {number} shift moves every predictor, so the fitted and edited rows differ
+ */
+function predictors(shift) {
+  return { body: [7 + shift, -1], tail: [6 + shift, 0.22], exceedance: -3 + shift };
+}
+
+/**
+ * The /distribution answer for a splice term: per-row piece predictors, and the slot the
+ * dragged term moves.
+ * @param {"splice"|"unavailable"} [kind]
+ * @returns {SplicePanelResponse}
+ */
+export function splicePanel(kind = "splice") {
+  const rows = (/** @type {number} */ shift) => ({ rows: [predictors(shift)], columns: [predictors(shift)] });
+  return {
+    kind,
+    feature: "age",
+    empty_reason: null,
+    rows: [{ label: "40", x: 40, level: null }],
+    columns: [{ x: 40, level: null }],
+    parameters: [],
+    term_keys: { "body.mean": "body.mean:age" },
+    pieces: { fitted: rows(0), edited: rows(0.1) },
+    slot: { piece: "body", index: 0 },
+    amount_axis: { min_log10: 1, max_log10: 6, clipped_below: false },
+    amount_unit: null,
+    reference: [],
+    cap_note: null,
+  };
+}
+
+/**
+ * The /risk answer of a split splice whose chance above the threshold has `link`.
+ * @param {SpliceExceedanceLink} link
+ * @returns {SpliceRiskResponse}
+ */
+export function spliceRisk(link) {
+  return {
+    kind: "splice",
+    reason: null,
+    features: [{ column: "age", kind: "numeric", min: 18, max: 90, reference: 40, levels: null, terms: {} }],
+    reference: { fitted: predictors(0), edited: predictors(0) },
+    risks: [{ id: "a", values: { age: 40 }, pieces: { fitted: predictors(0), edited: predictors(0.1) } }],
+    splice: {
+      threshold: 10000,
+      method: "split",
+      body_family: "gamma",
+      body_links: [{ kind: "log" }, { kind: "log" }],
+      tail_links: [{ kind: "log" }, { kind: "bounded_logit", lower: 0, upper: 1 }],
+      exceedance_link: link,
+    },
+    amount_axis: { min_log10: 1, max_log10: 6, clipped_below: false },
+    amount_unit: null,
+    layer_check: null,
   };
 }
 

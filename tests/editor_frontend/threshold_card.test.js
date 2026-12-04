@@ -10,10 +10,21 @@ import {
   thresholdNumber,
 } from "../../src/superglm/editor/app/views/threshold_card.js";
 import { CONTROL_HELP, HELP_SECTIONS } from "../../src/superglm/editor/app/views/help_content.js";
-import { shownText, spliceBannedWords, spliceState, spliceSummary } from "./splice_payloads.js";
+import { selectThresholdShare } from "../../src/superglm/editor/app/state/selectors.js";
+import {
+  beginEvidence,
+  commitRemote,
+  completeEvidence,
+  createInitialEditorState,
+  failEvidence,
+} from "../../src/superglm/editor/app/state/store.js";
+import { shownText, spliceBannedWords, spliceSnapshot, spliceState, spliceSummary } from "./splice_payloads.js";
 
+// The share in force a summary answer gives, as the page reads it for the model the answer names.
+const reading = (summary, status = "current") =>
+  summary?.kind === "splice" && summary.available !== false ? { share: summary.in_force_share, status } : null;
 const markup = (method, summary = null, current = true, overrides = {}) =>
-  thresholdCardMarkup(thresholdCard(spliceState(method, overrides), summary, current));
+  thresholdCardMarkup(thresholdCard(spliceState(method, overrides), reading(summary, current ? "current" : "updating")));
 // The card's lines as text, the head and the box (with its label) first.
 const lines = (html) => html.split(/(?=<div class="threshold-card-)/).map(shownText).filter(Boolean);
 const box = (html) => html.match(/<span class="threshold-box"([^>]*)>([^<]*)<\/span>(.*?)<\/div>/);
@@ -36,7 +47,7 @@ test("a split card gives the share above, the fitted share and the tail shape wi
   assert.deepEqual(lines(markup("split", spliceSummary("split"))), [
     "Threshold Split",
     "10000 Threshold",
-    "Above 4.04% of rows",
+    "Above 4.04% of rows, weighted",
     "Fitted 4.04%",
     "Tail shape 0.22 95% 0.15 to 0.31",
   ]);
@@ -46,7 +57,7 @@ test("a layer card says the share above comes from the body", () => {
   assert.deepEqual(lines(markup("layer", spliceSummary("layer"))), [
     "Threshold Layer",
     "10000 Threshold",
-    "Above 4.04% of rows",
+    "Above 4.04% of rows, weighted",
     "From the body 1.70%",
     "Tail shape 0.22 95% 0.15 to 0.31",
   ]);
@@ -74,7 +85,58 @@ test("an answer for an earlier model still gives the share in force, marked as u
   const summary = spliceSummary("layer", { in_force_share: 0.0231 });
   assert.match(markup("layer", summary, false), /class="threshold-arrow" data-updating="true"/);
   assert.doesNotMatch(markup("layer", summary, true), /data-updating/);
-  assert.equal(thresholdCard(spliceState("layer"), spliceSummary("layer"), false).updating, true);
+  assert.equal(thresholdCard(spliceState("layer"), reading(spliceSummary("layer"), "updating")).status, "updating");
+});
+
+test("the share above names its denominator: the rows, each counted by its weight", () => {
+  // Two rows of weights 99 and 1, the second alone above the threshold: half the rows, 1% by weight.
+  const rows = [{ y: 1, weight: 99 }, { y: 20000, weight: 1 }];
+  const weight = (list) => list.reduce((total, row) => total + row.weight, 0);
+  const share = weight(rows.filter((row) => row.y > 10000)) / weight(rows);
+  assert.equal(share, 0.01);
+  assert.equal(lines(markup("split", null, true, { observed_share: share }))[2], "Above 1.00% of rows, weighted");
+  assert.match(CONTROL_HELP.splice_threshold.body, /share of rows above the threshold, each row counted by its weight/);
+});
+
+// The reviewer's case: a layer splice edited to a 2.31% share, Undo back to the opened fit,
+// whose summary refresh then fails; then a second edit whose refresh fails.
+test("the card calls a share current only for the model in force, by the model its summary names", () => {
+  const RETRY = { path: "/summary", payload: {} };
+  const edited = spliceSnapshot("layer", { model_revision: 4, in_force: "edited" });
+  const summary = spliceSummary("layer", { in_force_share: 0.0231, model_revision: 4, in_force: "edited" });
+  const ask = (state, revision, sequence, inForce) => beginEvidence(state, "summary", revision, sequence, RETRY, inForce);
+  const card = (state) => thresholdCardMarkup(thresholdCard(state.remote.snapshot.splice, selectThresholdShare(state)));
+  const fitted = (state) => lines(card(state))[3];
+
+  const answered = completeEvidence(ask(createInitialEditorState(edited), 4, 1, "edited"), "summary", 4, 1, summary, "edited");
+  assert.deepEqual(selectThresholdShare(answered), { share: 0.0231, status: "current" });
+  assert.equal(fitted(answered), "From the body 1.70% → 2.31% now 2.31%, as edited");
+
+  // Undo back to the opened fit: its share is the fitted one, whatever its refresh does.
+  const opened = { ...edited, model_revision: 5, in_force: "opened", in_force_is_original: true };
+  const undone = failEvidence(ask(commitRemote(answered, opened), 5, 2, "opened"), "summary", 5, 2, "HTTP 503");
+  assert.equal(undone.request.evidence.summary.status, "stale");
+  assert.deepEqual(selectThresholdShare(undone), { share: 0.017, status: "current" });
+  assert.equal(fitted(undone), "From the body 1.70%");
+  assert.doesNotMatch(card(undone), /threshold-arrow|data-updating/);
+
+  // A second edit: the held share is drawn as updating while its refresh is out, and once that
+  // fails the page has no share for the model in force.
+  const twice = { ...edited, model_revision: 5, in_force: "edited twice" };
+  const asking = ask(commitRemote(answered, twice), 5, 2, "edited twice");
+  assert.deepEqual(selectThresholdShare(asking), { share: 0.0231, status: "updating" });
+  assert.match(card(asking), /data-updating="true" aria-label="2\.31% for an earlier edit, updating">→ 2\.31%/);
+  const failed = failEvidence(asking, "summary", 5, 2, "HTTP 503");
+  assert.deepEqual(selectThresholdShare(failed), { share: null, status: "unread" });
+  assert.equal(fitted(failed), "From the body 1.70% → — as edited: not read");
+  assert.doesNotMatch(card(failed), /data-updating|now /);
+
+  // Undo back to the first edit: the held answer names it, so its share is current again.
+  const back = commitRemote(failed, { ...edited, model_revision: 6 });
+  assert.deepEqual(selectThresholdShare(back), { share: 0.0231, status: "current" });
+
+  // A session that is not a splice's has no card.
+  assert.equal(selectThresholdShare(createInitialEditorState({ ...edited, splice: undefined })), null);
 });
 
 test("a shape that varies with inputs is read at the threshold; a missing band reads as a dash", () => {
@@ -96,9 +158,18 @@ test("the card's help is in its title's popover, and every string it shows is ne
   const html = markup("layer", spliceSummary("layer", { in_force_share: 0.0231 }), true, { unit: "EUR" });
   assert.match(html, /<span class="threshold-card-title" tabindex="0" data-help-control="splice_threshold">Threshold<\/span>/);
   for (const method of ["split", "layer"]) {
-    const shown = shownText(markup(method, spliceSummary(method, { in_force_share: 0.03 }), false));
-    assert.deepEqual(spliceBannedWords(shown), [], method);
+    for (const status of ["current", "updating", "unread"]) {
+      const card = thresholdCard(spliceState(method), { share: status === "unread" ? null : 0.03, status });
+      assert.deepEqual(spliceBannedWords(shownText(thresholdCardMarkup(card))), [], `${method} ${status}`);
+    }
   }
+});
+
+test("the chance above's Help says odds only for a logit link, as a binomial model's curves read", () => {
+  const body = CONTROL_HELP.splice_exceedance.body;
+  assert.match(body, /on a logit link a relativity of the odds, on another link the effect on that link's scale/);
+  // Odds appear in that one clause and nowhere else.
+  assert.equal(body.match(/odds/g).length, 1);
 });
 
 test("Help explains the threshold, each piece and the layer, in neutral words", () => {

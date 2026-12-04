@@ -24,7 +24,9 @@ import {
   readsArguments,
   reportKindOf
 } from "../../src/superglm/editor/app/api/contracts.js";
-import { spliceEdit, spliceState, spliceSummary, splitTerms } from "./splice_payloads.js";
+import {
+  EXCEEDANCE_DISPLAY, STRUCTURAL, probitTerms, spliceEdit, spliceSnapshot, spliceState, spliceSummary, splitTerms,
+} from "./splice_payloads.js";
 
 test("frontend tests execute as native ES modules", () => {
   assert.deepEqual({ runner: "node", modules: "esm" }, {
@@ -120,12 +122,34 @@ test("the splice payloads carry the fields of their contracts", () => {
     "pieces", "request_sequence", "rows", "share_source", "tail_shape", "threshold", "unit",
   ]);
   assert.deepEqual(sorted(spliceSummary("split").pieces[0]), ["converged", "label", "piece", "rows", "terms"]);
-  const term = splitTerms()["exceedance:region"];
-  for (const field of ["piece", "piece_label", "piece_note", "parameter", "parameter_label", "parameter_role",
-    "term_label", "title", "x_label", "y_label", "unavailable", "pending", "unseen", "unsmoothed"]) {
-    assert.ok(field in term, field);
+  // §6.1: the session tools a splice does not offer, each with its sentence.
+  const unavailable = spliceSnapshot("split").unavailable ?? {};
+  assert.deepEqual(sorted(unavailable), [
+    "cv", "export_final", "export_structure", "export_xlsx", "final_fit", "metrics", "profile_distribution",
+    "rating_table", "refit", "refit_offset", "save_session", "structural",
+  ]);
+  assert.equal(unavailable.structural, STRUCTURAL);
+  for (const [key, term] of Object.entries(splitTerms())) {
+    for (const field of ["piece", "piece_label", "piece_note", "parameter", "parameter_label", "parameter_role",
+      "term_label", "title", "x_label", "y_label", "display", "knots", "shape", "unavailable", "pending", "unseen",
+      "unsmoothed"]) {
+      assert.ok(field in term, `${key} ${field}`);
+    }
+    // Every term tool off, the Knots tool and the shape tools off with the structural sentence.
+    assert.deepEqual(sorted(term.unavailable ?? {}), ["free_levels", "special", "unseen", "unsmoothed"], key);
+    assert.deepEqual([term.knots?.available, term.knots?.reason], [false, STRUCTURAL], key);
+    assert.deepEqual([term.shape.available, term.shape.reason], [false, STRUCTURAL], key);
+    assert.deepEqual([term.pending, term.unseen, term.unsmoothed], [null, null, false], key);
+    // The piece's display transform: the exceedance a binomial model's on its link, else a log relativity.
+    const expected = term.piece === "exceedance" ? EXCEEDANCE_DISPLAY.logit.display : { kind: "relativity", link: "log" };
+    assert.deepEqual(term.display, expected, key);
   }
-  assert.equal(term.parameter_label, null);
+  assert.equal(splitTerms()["exceedance:region"].parameter_label, null);
+  // The chance above is labelled as a binomial SuperGLM's under its link: odds only on a logit link.
+  const exceedance = (/** @type {Record<string, import('../../src/superglm/editor/app/api/contracts.js').TermPayload>} */ terms) =>
+    [terms["exceedance:age"].display, terms["exceedance:age"].y_label, terms["exceedance:age"].piece_note];
+  assert.deepEqual(exceedance(splitTerms()), [{ kind: "relativity", link: "logit" }, "relativity of the odds", "odds"]);
+  assert.deepEqual(exceedance(probitTerms()), [{ kind: "additive", link: "probit" }, "effect on the probit scale", ""]);
   const entry = spliceEdit("exceedance:region", "1a2b3c4");
   assert.deepEqual([entry.piece, entry.piece_label, entry.predictor, entry.predictor_label],
     ["exceedance", "Chance above threshold", "exceedance", null]);

@@ -378,7 +378,8 @@
  * @property {Record<string, string>} [unavailable] SuperLSS and splice terms only: the reason for each term tool that is off
  * @property {SplicePiece} [piece] splice terms only: the piece the term acts in
  * @property {string} [piece_label] splice terms only: "Body", "Chance above threshold" or "Tail"
- * @property {string} [piece_note] splice terms only: "up to the threshold", "odds" or "above the threshold"
+ * @property {string} [piece_note] splice terms only: "up to the threshold", "above the threshold", or
+ *   for the chance above the threshold "odds" on a logit link and "" on any other
  */
 /**
  * A spline term fitted with its smoothing switched off (/unsmoothed). Its line
@@ -714,6 +715,13 @@
 /** @typedef {"body"|"exceedance"|"tail"} SplicePiece a splice's piece */
 /** @typedef {"split"|"layer"} SpliceMethod how a splice's chance above the threshold is fitted */
 /**
+ * The link of a split splice's chance above the threshold, as the browser inverts it: any link
+ * a binomial SuperGLM fits under (distribution/splice.js, `exceedanceChance`).
+ * @typedef {{kind:"logit"} | {kind:"probit"} | {kind:"cloglog"} | {kind:"cauchit"} | {kind:"log"} |
+ *   {kind:"identity"} | {kind:"sqrt"} | {kind:"inverse"} | {kind:"inverse_squared"} |
+ *   {kind:"power", power:number}} SpliceExceedanceLink
+ */
+/**
  * A splice's tail shape at the threshold, read from the fitted tail, with its band. `varies`
  * names the columns a declared shape term reads; it is empty when the shape is one value.
  * @typedef {Object} SpliceTailShape
@@ -778,7 +786,7 @@
  *   edited:SplicePredictors}}>} risks
  * @property {{threshold:number, method:SpliceMethod, body_family:"gamma"|"lognormal_mean",
  *   body_links:DistributionLink[], tail_links:DistributionLink[],
- *   exceedance_link:DistributionLink|null}} splice
+ *   exceedance_link:SpliceExceedanceLink|null}} splice
  * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
  * @property {string|null} amount_unit
  * @property {{split:string, label:string, attachment:number, end:number, observed:number,
@@ -788,7 +796,7 @@
  * The /distribution answer for a splice term: the SuperLSS panel's, with each row's and
  * column's per-piece predictors in place of `eta`, and `slot` naming the predictor the dragged
  * term moves, for the drag preview.
- * @typedef {Omit<DistributionPanelResponse, "eta"|"family"> & {
+ * @typedef {Omit<DistributionPanelResponse, "eta"|"family"|"kind"> & {
  *   kind: DistributionPanelResponse["kind"]|"splice"|"unavailable",
  *   pieces:{fitted:{rows:SplicePredictors[], columns:SplicePredictors[]},
  *     edited:{rows:SplicePredictors[], columns:SplicePredictors[]}},

@@ -43,6 +43,7 @@ import {
   selectOfferedGraphs,
   selectPendingSteps,
   selectStructuralOff,
+  selectThresholdShare,
   selectRenderableTerm,
   selectShownCompare,
   selectShownGraphs,
@@ -126,6 +127,7 @@ import {
 } from "./views/feature_list.js";
 import { hasParameters, parameterGroups, pieceGroups } from "./views/feature_groups.js";
 import { thresholdCard, thresholdCardMarkup } from "./views/threshold_card.js";
+import { offeredKnotTool as sessionKnotTool, renderStructuralOff } from "./views/refit_tools.js";
 import { renderHelpDrawer } from "./views/help_drawer.js";
 import { guideDirection, guideParameter, hasGuide } from "./views/guide_content.js";
 import {
@@ -1596,8 +1598,6 @@ function renderChartWorkspace() {
     knotsAvailable: knotTool.available,
     knotsReason: knotTool.reason
   });
-  const knotsButton = toolRail.querySelector('[data-tool="knots"]');
-  if (knotsButton instanceof HTMLElement) knotsButton.hidden = selectStructuralOff(store.getState()) !== null;
   renderKnotControls(term, view.mode === "knots" && knotTool.available);
   updateGroupDisplayControl(term);
   updateNewLevelsControl(term);
@@ -1652,8 +1652,7 @@ function displayCollapsed(term) {
 // The Knots tool as the session offers it: a session that offers no change that
 // refits (a splice's) offers no knots, with its sentence as the reason.
 function offeredKnotTool(term) {
-  const off = selectStructuralOff(store.getState());
-  return off ? { available: false, reason: off } : knotToolState(term, displayCollapsed(term));
+  return sessionKnotTool(selectStructuralOff(store.getState()), knotToolState(term, displayCollapsed(term)));
 }
 
 function knotsModeOn(term = currentTerm()) {
@@ -2479,29 +2478,20 @@ function renderSpliceSummary(payload) {
 let thresholdCardShown = "";
 
 // The splice's threshold card reads the snapshot's splice and the share in
-// force from the summary evidence, which a splice's Editor view asks for. An
-// answer for an earlier model still gives that share, marked as updating.
+// force from the summary evidence, which a splice's Editor view asks for.
 function selectThresholdCardState(state) {
-  const snapshot = state.remote.snapshot;
-  const evidence = state.request.evidence.summary;
-  return {
-    splice: snapshot?.splice ?? null,
-    current: evidence.status === "current" && evidence.revision === snapshot?.model_revision,
-    payload: evidence.payload
-  };
+  return { splice: state.remote.snapshot?.splice ?? null, reading: selectThresholdShare(state) };
 }
 
 function sameThresholdCardState(next, previous) {
   return next.splice === previous.splice &&
-    next.current === previous.current &&
-    next.payload === previous.payload;
+    next.reading?.share === previous.reading?.share &&
+    next.reading?.status === previous.reading?.status;
 }
 
-function renderThresholdCard({ splice, current, payload }) {
+function renderThresholdCard({ splice, reading }) {
   thresholdCardNode.hidden = splice === null;
-  const markup = splice === null
-    ? ""
-    : thresholdCardMarkup(thresholdCard(splice, isSpliceSummary(payload) ? payload : null, current));
+  const markup = splice === null ? "" : thresholdCardMarkup(thresholdCard(splice, reading));
   if (markup === thresholdCardShown) return;
   thresholdCardNode.innerHTML = markup;
   thresholdCardShown = markup;
@@ -2542,11 +2532,9 @@ function updateNewLevelsControl(term) {
   renderNewLevelsControl({ wrap: newLevelsWrap, select: newLevelsMode }, term);
 }
 
-// A session that offers no change that refits (a splice's) hides every one.
 function updateCollapseAction(term, selection) {
   const type = term.term_type || term.kind || "";
-  const refits = selectStructuralOff(store.getState()) === null;
-  const isLevelTerm = refits && (type === "categorical" || type === "ordered categorical");
+  const isLevelTerm = type === "categorical" || type === "ordered categorical";
   if (collapseLevels) {
     collapseLevels.hidden = !(isLevelTerm && selection.size >= 2);
   }
@@ -2558,8 +2546,8 @@ function updateCollapseAction(term, selection) {
     setReference.hidden = label === null || label === term.reference?.level;
   }
   const special = specialActions(term, isLevelTerm ? selectedLevels(term, selection) : []);
-  renderSpecialAction(makeSpecial, refits ? special.make : { ...special.make, visible: false });
-  renderSpecialAction(returnToCurve, refits ? special.back : { ...special.back, visible: false });
+  renderSpecialAction(makeSpecial, special.make);
+  renderSpecialAction(returnToCurve, special.back);
 }
 
 // Make special and Back on the curve show their state; a disabled one says
@@ -2691,7 +2679,7 @@ function renderUnsmoothedToggle(snapshot) {
   const term = selectedTerm();
   const entry = unsmoothedEntry(view.unsmoothed, term, snapshot.fit_token);
   const toggle = unsmoothedToggle(view.showUnsmoothed, snapshot.terms?.[term], entry);
-  unsmoothedButton.hidden = toggle.hidden || selectStructuralOff(store.getState()) !== null;
+  unsmoothedButton.hidden = toggle.hidden;
   unsmoothedButton.setAttribute("aria-pressed", String(toggle.pressed));
   unsmoothedButton.setAttribute("aria-disabled", String(toggle.disabled));
   if (toggle.busy) unsmoothedButton.setAttribute("aria-busy", "true");
@@ -2702,8 +2690,7 @@ function renderUnsmoothedToggle(snapshot) {
 function renderFreeLevelsToggle(snapshot) {
   if (!freeLevelsToggle) return;
   const term = snapshot.terms?.[selectedTerm()];
-  freeLevelsToggle.hidden = (term?.term_type || term?.kind) !== "ordered categorical" ||
-    selectStructuralOff(store.getState()) !== null;
+  freeLevelsToggle.hidden = (term?.term_type || term?.kind) !== "ordered categorical";
   freeLevelsToggle.setAttribute("aria-pressed", String(shownFreeLevels() !== null));
 }
 
@@ -2712,11 +2699,9 @@ function renderFreeLevelsToggle(snapshot) {
 // with them, and the palette's refit row only when something is on it.
 function updateShapeActions(term, selection) {
   let shapesVisible = false;
-  const refits = selectStructuralOff(store.getState()) === null;
   for (const button of shapeButtons) {
     const degree = Number(button.dataset.shapeDegree);
-    const { visible: offered, enabled, reason } = shapeButtonState(term, selection, degree);
-    const visible = refits && offered;
+    const { visible, enabled, reason } = shapeButtonState(term, selection, degree);
     button.hidden = !visible;
     button.setAttribute("aria-disabled", String(!enabled));
     renderShapeReason(button, reason);
@@ -3409,6 +3394,9 @@ store.subscribe(
   sameFeatureListRenderState
 );
 store.subscribe(selectThresholdCardState, renderThresholdCard, sameThresholdCardState);
+// A session that offers no change that refits hides every control that makes one.
+store.subscribe(selectStructuralOff, (structural) => renderStructuralOff(document.documentElement, structural));
+renderStructuralOff(document.documentElement, selectStructuralOff(store.getState()));
 renderThresholdCard(selectThresholdCardState(store.getState()));
 function renderSummaryKind(splice) {
   if (!summaryPane) return;

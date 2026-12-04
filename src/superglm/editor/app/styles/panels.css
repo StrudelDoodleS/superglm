@@ -590,6 +590,11 @@
   opacity: 0.6;
 }
 
+/* No share for the model in force: the dash is muted, as a missing value is. */
+.threshold-arrow[data-unread="true"] {
+  color: var(--muted);
+}
+
 /* A splice piece's heading, above its parameter groups, with a ruled top. */
 .feature-piece + .feature-piece {
   margin-top: 6px;
@@ -697,4 +702,11 @@
 .splice-summary-pieces .splice-summary-number {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* A session that offers no change that refits (a splice's) shows none of the
+   controls that make one: each carries data-refits in the page, and the root
+   carries the session's sentence while those changes are off. */
+:root[data-structural-off] [data-refits] {
+  display: none !important;
 }

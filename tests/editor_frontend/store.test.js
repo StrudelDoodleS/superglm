@@ -10,7 +10,7 @@ import {
 } from "../../src/superglm/editor/app/api/contracts.js";
 import * as selectors from "../../src/superglm/editor/app/state/selectors.js";
 import * as storeModule from "../../src/superglm/editor/app/state/store.js";
-import { spliceState } from "./splice_payloads.js";
+import { spliceSnapshot } from "./splice_payloads.js";
 
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').EvidencePanel} EvidencePanel */
@@ -903,6 +903,7 @@ test("state modules expose only their requested public symbols", () => {
     "selectSplitColumns",
     "selectStructuralOff",
     "selectSummaryLevelDisplay",
+    "selectThresholdShare",
     "selectVisibleEvidencePanels",
     "selectWaitingTerms"
   ]);
@@ -942,20 +943,8 @@ test("an evidence panel whose tool the session does not offer is never requested
   assert.deepEqual(selectVisibleEvidencePanels(patchView(state, { activeView: "validation" })), ["validation"]);
 });
 
-// A splice session's state as Python sends it: its metrics and every change that refits off.
-function spliceSnapshot(revision = 4) {
-  return {
-    ...snapshot(revision),
-    unavailable: {
-      metrics: "Compare splice fits in Validation, under Assess.",
-      structural: "Changes that refit are not offered for a splice yet.",
-    },
-    splice: spliceState("split"),
-  };
-}
-
 test("a splice's Editor view asks for the summary its threshold card reads, whatever the inspector shows", () => {
-  const state = createInitialEditorState(spliceSnapshot());
+  const state = createInitialEditorState(spliceSnapshot("split"));
   /** @type {Partial<import('../../src/superglm/editor/app/api/contracts.js').EditorViewState>[]} */
   const views = [{ inspectorOpen: false }, { inspectorOpen: true, inspectorPane: "help" }, { inspectorPane: "summary" }];
   for (const view of views) {
@@ -972,7 +961,7 @@ test("a splice's Editor view asks for the summary its threshold card reads, what
 
 test("the tools that refit are off exactly while the session gives a structural sentence", () => {
   assert.equal(
-    selectStructuralOff(createInitialEditorState(spliceSnapshot())),
+    selectStructuralOff(createInitialEditorState(spliceSnapshot("split"))),
     "Changes that refit are not offered for a splice yet.",
   );
   assert.equal(selectStructuralOff(createInitialEditorState(snapshot(4))), null);

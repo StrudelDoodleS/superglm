@@ -342,9 +342,11 @@ export const CONTROL_HELP = Object.freeze({
   splice_threshold: Object.freeze({
     title: "Threshold",
     body: "A splice joins two laws at this value: the body below it and the tail above it. Above gives the share "
-      + "of rows above the threshold. Fitted is the chance above it from its own piece (split method); From the "
-      + "body is the body's own mass above it (layer method). An arrow gives the share as edited. The tail shape "
-      + "is read from the fitted tail at the threshold, with its 95% band. The threshold is read-only here.",
+      + "of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
+      + "Fitted is the chance above it from its own piece (split method); From the body is the body's own mass "
+      + "above it (layer method). An arrow gives the share as edited, and a dash while it cannot be read for the "
+      + "edits in force. The tail shape is read from the fitted tail at the threshold, with its 95% band. The "
+      + "threshold is read-only here.",
   }),
   splice_body: Object.freeze({
     title: "Body",
@@ -355,8 +357,10 @@ export const CONTROL_HELP = Object.freeze({
   }),
   splice_exceedance: Object.freeze({
     title: "Chance above threshold",
-    body: "The chance that a row's value lies above the threshold, fitted on every row (split method only). Its "
-      + "curves are relativities of the odds. An edit here moves the chance above and nothing else.",
+    body: "The chance that a row's value lies above the threshold, fitted on every row (split method only) as a "
+      + "binomial model. Its curves read as any binomial model's on its link: on a logit link a relativity of "
+      + "the odds, on another link the effect on that link's scale, as the axis says. An edit here moves the "
+      + "chance above and nothing else.",
   }),
   splice_tail: Object.freeze({
     title: "Tail",

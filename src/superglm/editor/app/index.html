@@ -221,7 +221,7 @@
               </svg>
             </button>
             <button type="button" role="radio" aria-checked="false" aria-label="Knots"
-              aria-keyshortcuts="K" data-tool="knots" tabindex="-1" disabled>
+              aria-keyshortcuts="K" data-tool="knots" data-refits tabindex="-1" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M3 14c3-7 6-7 9-2s6 5 9-2"></path>
                 <path d="M3 20h18"></path>
@@ -321,10 +321,10 @@
         <div class="toolbar-actions">
         <button id="ciToggle" type="button" aria-pressed="false" aria-label="Reference CI"
           title="Show the fitted term's confidence band">Reference CI</button>
-        <button id="freeLevelsToggle" type="button" aria-pressed="false" hidden
+        <button id="freeLevelsToggle" type="button" aria-pressed="false" data-refits hidden
           data-popover-title="Free levels"
           data-popover-body="Fit the model again with this term's levels free, as a plain categorical, and draw each level's relativity to the reference behind the curve, joined by a line, with its interval while Reference CI is on. A level the smoothing overrides is filled in. Off and on again, the same fit is drawn at once.">Free levels</button>
-        <button id="unsmoothedToggle" class="icon-button" type="button" aria-pressed="false"
+        <button id="unsmoothedToggle" class="icon-button" type="button" aria-pressed="false" data-refits
           aria-label="Unsmoothed" hidden data-popover-title="Unsmoothed"
           data-popover-body="Draw the spline fitted again with its smoothing switched off, over the curve. It keeps its knots, and every other term stays as fitted. One fit per term, kept until the model changes.">
           <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -455,9 +455,9 @@
             </button>
           </div>
         </div>
-        <div id="selectionRefitBreak" class="selection-break" aria-hidden="true"></div>
-        <span id="selectionRefitLabel" class="selection-group-label">Structure</span>
-        <button id="collapseLevels" class="selection-item"
+        <div id="selectionRefitBreak" class="selection-break" aria-hidden="true" data-refits></div>
+        <span id="selectionRefitLabel" class="selection-group-label" data-refits>Structure</span>
+        <button id="collapseLevels" class="selection-item" data-refits
           data-help-operation="collapse_levels" type="button" aria-label="Collapse" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M6 7h5"></path><path d="M13 7h5"></path>
@@ -465,7 +465,7 @@
             <path d="M10 13h4"></path><path d="M12 13v4"></path>
           </svg>
         </button>
-        <button id="ungroupLevels" class="selection-item"
+        <button id="ungroupLevels" class="selection-item" data-refits
           data-help-operation="ungroup_levels" type="button" aria-label="Ungroup" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M6 7h12"></path><path d="M6 17h5"></path><path d="M13 17h5"></path>
@@ -473,7 +473,7 @@
             <path d="m9 13 3 3 3-3"></path>
           </svg>
         </button>
-        <button id="setReference" class="selection-item"
+        <button id="setReference" class="selection-item" data-refits
           data-help-operation="set_reference" type="button" aria-label="Set reference" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 18c-3-3.2-4.5-5.8-4.5-8a4.5 4.5 0 0 1 9 0c0 2.2-1.5 4.8-4.5 8z"></path>
@@ -481,7 +481,7 @@
             <path d="M5 20h14"></path>
           </svg>
         </button>
-        <button id="makeSpecial" class="selection-item"
+        <button id="makeSpecial" class="selection-item" data-refits
           data-help-operation="make_special" type="button" aria-label="Make special" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M3 19c4-1 6-4 9-4s5 3 9 4"></path>
@@ -489,7 +489,7 @@
             <path d="M12 10v2.5"></path>
           </svg>
         </button>
-        <button id="returnToCurve" class="selection-item"
+        <button id="returnToCurve" class="selection-item" data-refits
           data-help-operation="return_to_curve" type="button" aria-label="Back on the curve" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M3 19c4-1 6-4 9-4s5 3 9 4"></path>
@@ -497,36 +497,36 @@
             <path d="M12 3v5"></path><path d="m9.5 5.5 2.5 2.5 2.5-2.5"></path>
           </svg>
         </button>
-        <button id="shapeFlat" class="selection-item" data-shape-degree="0"
+        <button id="shapeFlat" class="selection-item" data-refits data-shape-degree="0"
           data-help-operation="shape_flat" type="button" aria-label="Flat" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path class="range-ticks" d="M4 4v16M20 4v16"></path>
             <path d="M4 12h16"></path>
           </svg>
         </button>
-        <button id="shapeLine" class="selection-item" data-shape-degree="1"
+        <button id="shapeLine" class="selection-item" data-refits data-shape-degree="1"
           data-help-operation="shape_line" type="button" aria-label="Line" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path class="range-ticks" d="M4 4v16M20 4v16"></path>
             <path d="M4 18 20 6"></path>
           </svg>
         </button>
-        <button id="shapeQuadratic" class="selection-item" data-shape-degree="2"
+        <button id="shapeQuadratic" class="selection-item" data-refits data-shape-degree="2"
           data-help-operation="shape_quadratic" type="button" aria-label="Quadratic" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path class="range-ticks" d="M4 4v16M20 4v16"></path>
             <path d="M4 18Q12 -2 20 18"></path>
           </svg>
         </button>
-        <button id="shapeCubic" class="selection-item" data-shape-degree="3"
+        <button id="shapeCubic" class="selection-item" data-refits data-shape-degree="3"
           data-help-operation="shape_cubic" type="button" aria-label="Cubic" hidden>
           <svg class="selection-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path class="range-ticks" d="M4 4v16M20 4v16"></path>
             <path d="M4 18C12 18 12 6 20 6"></path>
           </svg>
         </button>
-        <div id="shapeJoinSeparator" class="selection-separator" aria-hidden="true" hidden></div>
-        <div id="shapeJoin" class="join-toggle" role="radiogroup" aria-label="Join at the range edges" hidden>
+        <div id="shapeJoinSeparator" class="selection-separator" aria-hidden="true" data-refits hidden></div>
+        <div id="shapeJoin" class="join-toggle" data-refits role="radiogroup" aria-label="Join at the range edges" hidden>
           <button class="join-option" type="button" role="radio" aria-checked="true"
             aria-label="Tangent" data-join="tangent" data-popover-title="Tangent"
             data-popover-body="The curve leaves the shape along its slope.">

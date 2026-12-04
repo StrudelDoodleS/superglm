@@ -274,3 +274,42 @@ export function selectVisibleEvidencePanels(state, { summaryCommitted = false } 
 export function selectStructuralOff(state) {
   return state.remote.snapshot?.unavailable?.structural ?? null;
 }
+
+/**
+ * The splice's share above the threshold for the model in force, as its threshold card may
+ * give it, or null where the session is not a splice's.
+ *
+ * - `current`: the share is the model in force's. The opened fit's own share needs no answer;
+ *   any other is the summary's, once its payload names (`in_force`) the model in force.
+ * - `updating`: the summary held is another model's and a newer one is asked or about to be;
+ *   `share` is the one held, or null before any answer.
+ * - `unread`: the summary held is another model's and no request is out, as after a failure;
+ *   the page has no share for the model in force.
+ *
+ * @param {EditorState} state
+ * @returns {{share:number|null, status:"current"|"updating"|"unread"}|null}
+ */
+export function selectThresholdShare(state) {
+  const snapshot = state.remote.snapshot;
+  if (!snapshot?.splice) return null;
+  if (snapshot.in_force_is_original) return { share: snapshot.splice.fitted_share, status: "current" };
+  const evidence = state.request.evidence.summary;
+  const held = /** @type {{kind?:unknown, available?:unknown, in_force?:unknown, in_force_share?:unknown}|null} */ (
+    evidence.payload
+  );
+  const payload = held?.kind === "splice" && held.available !== false && typeof held.in_force_share === "number"
+    ? held
+    : null;
+  const share = /** @type {number|null} */ (payload?.in_force_share ?? null);
+  // A payload names its model; without both names, a current answer is for the revision it holds.
+  const describes = payload !== null && (
+    typeof payload.in_force === "string" && typeof snapshot.in_force === "string"
+      ? payload.in_force === snapshot.in_force
+      : evidence.status === "current" && evidence.revision === snapshot.model_revision
+  );
+  if (describes) return { share, status: "current" };
+  if (evidence.status === "idle" || evidence.status === "queued" || evidence.status === "updating") {
+    return { share, status: "updating" };
+  }
+  return { share: null, status: "unread" };
+}
