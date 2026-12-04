@@ -45,12 +45,13 @@ from superglm.inference._sandwich_core import (
     ClusterScoreAccumulator,
     build_unavailable_covariance,
 )
+from tests._r_harness import R_PROBE_TIMEOUT
 
 
 @functools.cache
 def _r_mgcv_available() -> bool:
     """Whether ``Rscript`` with ``mgcv`` is usable (cached, no import-time subprocess): an R that
-    does not answer within the probe's 30 seconds is not usable here, and its tests skip."""
+    does not answer within ``R_PROBE_TIMEOUT`` seconds is not usable here, and its tests skip."""
     if shutil.which("Rscript") is None:
         return False
     try:
@@ -59,7 +60,7 @@ def _r_mgcv_available() -> bool:
             check=False,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=R_PROBE_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
         return False
@@ -671,10 +672,12 @@ class TestMgcvBlackBoxParity:
                 check=True,
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=R_PROBE_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
-            pytest.skip("R with mgcv did not finish the reference fit within 30 seconds")
+            pytest.skip(
+                f"R with mgcv did not finish the reference fit within {R_PROBE_TIMEOUT} seconds"
+            )
 
         parsed: dict[str, np.ndarray] = {}
         for line in proc.stdout.splitlines():
