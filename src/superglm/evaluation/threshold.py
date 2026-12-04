@@ -822,7 +822,7 @@ def crps_by_threshold(
     ------
     ValueError
         When a row is censored, the models read different rows, or a model has no law. The
-        message says what to do. :class:`NonFiniteCrpsError`, a ``ValueError``, when a model's
+        message says what to do. ``NonFiniteCrpsError``, a ``ValueError``, when a model's
         CRPS is not finite on some rows.
 
     Examples
