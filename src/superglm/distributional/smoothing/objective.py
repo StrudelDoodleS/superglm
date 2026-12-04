@@ -148,24 +148,8 @@ def _restricted_objective(
     alignment = 0.0
     if own is not None and own.shape[1]:
         own = np.asarray(own, dtype=np.float64)
-        scale, other_scale = rank.column_scale, other.column_scale
-        weight = np.where(scale > 0.0, scale, np.where(other_scale > 0.0, other_scale, 1.0))
-        stretch = weight[other_scale > 0.0] / other_scale[other_scale > 0.0]
-        other_error = _discarded_space_error(other)
-        tolerance = _discarded_space_error(rank) + _eigensolver_relative_bar(rank.width)
-        if other_error:
-            tolerance += float(stretch.max() / stretch.min()) * other_error
-        basis = np.linalg.qr(weight[:, None] * null)[0]
-        own_basis = np.linalg.qr(weight[:, None] * own)[0]
-        sines = np.linalg.svd(own_basis - basis @ (basis.T @ own_basis), compute_uv=False)
-        if sines.max() > tolerance:
-            return None
-        cosines = np.linalg.svd(np.linalg.qr(own)[0].T @ np.linalg.qr(null)[0], compute_uv=False)
-        # A vacuous bound admits any angle, and the correction falls without
-        # limit as one nears 90 degrees: a pair closer to orthogonal than to
-        # nested compares as computed, which caps the correction at log(2)/2
-        # per discarded direction.
-        if float(np.min(cosines)) ** 2 <= 0.5:
+        cosines = _nested_cosines(rank, other)
+        if cosines is None:
             return None
         alignment = float(np.sum(np.log(cosines)))
         null = null @ np.linalg.svd(own.T @ null)[2][own.shape[1] :].T
@@ -174,6 +158,55 @@ def _restricted_objective(
     _, log_gram = np.linalg.slogdet(null.T @ null)
     value = objective + 0.5 * (log_det - log_gram) + alignment
     return value if sign > 0 and math.isfinite(value) else None
+
+
+def _nested_cosines(rank: RankDecomposition, other: RankDecomposition) -> NDArray | None:
+    """Cosines of the principal angles from ``rank``'s discarded space into ``other``'s.
+
+    ``None`` when the decompositions resolve that the first space does not lie in
+    the second (the containment test of :func:`_restricted_objective`), or when the
+    pair is closer to orthogonal than to nested.
+    """
+    own = np.asarray(rank.parameter_null_basis, dtype=np.float64)
+    null = np.asarray(other.parameter_null_basis, dtype=np.float64)
+    scale, other_scale = rank.column_scale, other.column_scale
+    weight = np.where(scale > 0.0, scale, np.where(other_scale > 0.0, other_scale, 1.0))
+    stretch = weight[other_scale > 0.0] / other_scale[other_scale > 0.0]
+    other_error = _discarded_space_error(other)
+    tolerance = _discarded_space_error(rank) + _eigensolver_relative_bar(rank.width)
+    if other_error:
+        tolerance += float(stretch.max() / stretch.min()) * other_error
+    basis = np.linalg.qr(weight[:, None] * null)[0]
+    own_basis = np.linalg.qr(weight[:, None] * own)[0]
+    sines = np.linalg.svd(own_basis - basis @ (basis.T @ own_basis), compute_uv=False)
+    if sines.max() > tolerance:
+        return None
+    cosines = np.linalg.svd(np.linalg.qr(own)[0].T @ np.linalg.qr(null)[0], compute_uv=False)
+    # A vacuous bound admits any angle, and the correction falls without
+    # limit as one nears 90 degrees: a pair closer to orthogonal than to
+    # nested compares as computed, which caps the correction at log(2)/2
+    # per discarded direction.
+    if float(np.min(cosines)) ** 2 <= 0.5:
+        return None
+    return cosines
+
+
+def same_retained_subspace(left: DenseSolverResult, right: DenseSolverResult) -> bool:
+    """Whether two fits' Laplace objectives are taken over the same coefficient subspace.
+
+    Equal ranks whose discarded spaces the decompositions do not resolve apart
+    (:func:`_nested_cosines`; at equal dimension containment is equality). Across a
+    change of either the pseudo-determinant jumps by an amount the smoothing
+    parameters did not cause (:func:`rank_matched_objectives`), so a difference of
+    the two objectives is no fall the search made.
+    """
+    left_rank, right_rank = left.terminal_rank, right.terminal_rank
+    if (left_rank.width, left_rank.rank) != (right_rank.width, right_rank.rank):
+        return False
+    own, other = left_rank.parameter_null_basis, right_rank.parameter_null_basis
+    if own is None or other is None or not own.shape[1]:
+        return True
+    return _nested_cosines(left_rank, right_rank) is not None
 
 
 def rank_matched_objectives(

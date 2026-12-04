@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import NamedTuple
+from types import MappingProxyType
+from typing import Literal, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -79,7 +80,9 @@ from superglm.distributional.smoothing.newton import (
     BracketRelease,
     EndgameState,
     NewtonEndgameOutcome,
+    StopSlope,
     bracket_refused_component,
+    fellner_schall_stop_slope,
     newton_iteration_record,
     run_newton_endgame,
     should_hand_off,
@@ -91,6 +94,7 @@ from superglm.distributional.smoothing.objective import (
     no_higher_within_rounding,
     rank_matched_objectives,
     remaining_fall,
+    same_retained_subspace,
 )
 from superglm.distributional.smoothing.penalty_face import PenaltyFace, PenaltyFaceError
 from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
@@ -179,6 +183,7 @@ def _efs_result(
     terminal_endpoint_directions: Mapping[str, EndpointDirectionEvidence] | None = None,
     endgame: NewtonEndgameOutcome | None = None,
     beyond_cap_components: tuple[str, ...] = (),
+    stop_slope: StopSlope = StopSlope(),
 ) -> DistributionalEFSResult:
     compact_coefficient_history(
         coefficient_fits, history, terminal_fit_index=terminal_fit_index, config=config
@@ -233,6 +238,9 @@ def _efs_result(
         newton_iterations=sum(item.stage == "newton" for item in history),
         bfgs_fallback_iterations=sum(item.step_source == "bfgs" for item in history),
         beyond_cap_components=tuple(beyond_cap_components),
+        efs_stop_gradient=stop_slope.gradient,
+        efs_stop_gradient_certificate=stop_slope.certificate,
+        efs_stop_gradient_withheld=stop_slope.withheld,
     )
 
 
@@ -320,6 +328,7 @@ class _Round:
     max_accepted_step: float = 0.0
     ordinary_step: float = 0.0  # the largest step of the components not taken to a bound
     parameter_change: float = math.inf
+    kept_subspace: bool = True  # the accepted fit retains the subspace of the one before
 
     def accept_as_proposed(self, trial: _Trial, names: tuple[str, ...]) -> None:
         """Accept a trial made away from the plain update: its point is the one proposed."""
@@ -372,6 +381,39 @@ class _PlateauWindows:
     practical_run: int = 0
     plateau_qualified: bool = False
     previous_accepted_step: float = math.inf
+    # Consecutive rounds that took the plain update at full length on one retained
+    # coefficient subspace, the map whose linear rate Aitken's estimate reads.
+    ordinary_run: int = 0
+
+
+type _AitkenFinish = Literal["available", "running", "spent"]
+
+#: The early finish's lifecycle as (state, event) -> next state. It runs at most
+#: once in a search: ``hand_off`` starts it, and it is spent by its stall
+#: (``stall``, which rewinds the search to where the finish started) or by the
+#: next Fellner--Schall round (``round``). A finish that converges ends the search.
+_AITKEN_MOVES: Mapping[tuple[_AitkenFinish, str], _AitkenFinish] = MappingProxyType(
+    {
+        ("available", "hand_off"): "running",
+        ("available", "round"): "available",
+        ("running", "stall"): "spent",
+        ("running", "round"): "spent",
+        ("spent", "round"): "spent",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _SearchMark:
+    """Every piece of search state a Newton finish can change, to rewind it whole."""
+
+    state: EndgameState
+    coefficient_fits: tuple[DenseSolverResult, ...]
+    history_length: int
+    newton_budget: int
+    endpoint_tried: frozenset[str]
+    endpoint_caps: frozenset[str]
+    endgame_outcome: NewtonEndgameOutcome | None
 
 
 def fit_distributional_efs(
@@ -496,6 +538,13 @@ class _SmoothingSearch:
         # The objective's fall over the last two accepted Fellner--Schall rounds.
         self.fall = self.previous_fall = math.inf
         self.windows = _PlateauWindows()
+        # Fellner--Schall converges linearly near the optimum (Wood and Fasiolo 2017,
+        # Theorem 3), so ``"efs+finish"`` hands over once Aitken's estimate of the
+        # fall left is within the plateau's bar, before the practical plateau's
+        # fitted-parameter test is met. That finish runs once in a search
+        # (``_AITKEN_MOVES``) with every arm of its stop at the objective's
+        # resolution; a stall leaves the rounds to go on to the plateau.
+        self.aitken: _AitkenFinish = "available"
 
     def fit_start(self, lambdas: Mapping[str, float] | None, initial: NDArray | None) -> None:
         """Fit the start: its smoothing parameters, coefficients, objective and evidence."""
@@ -694,6 +743,24 @@ class _SmoothingSearch:
             # revalidation judged the endgame's own fit, so the derivatives the
             # endgame published are already those of the published fit.
             evidence = replace(evidence, unresolved_upper_bound=())
+        # A plain search makes no claim on the exact slope; on a family whose
+        # derivatives are exact one pass measures it, for diagnose to disclose.
+        stop_slope = (
+            fellner_schall_stop_slope(
+                self.family,
+                self.layout,
+                self.y,
+                self.likelihood_plan,
+                state=self.state,
+                config=self.outer_config,
+                phase_recorder=self.phase_recorder,
+                reuse_session=self.reuse_session,
+            )
+            if converged
+            and not self.mode.has_endgame
+            and getattr(getattr(self.family, "capabilities", None), "continuous_curvature", False)
+            else StopSlope()
+        )
         return _efs_result(
             layout=self.layout,
             config=self.outer_config,
@@ -712,6 +779,7 @@ class _SmoothingSearch:
             beyond_cap_components=tuple(
                 name for name in self.state.lambdas if name in self.beyond_cap
             ),
+            stop_slope=stop_slope,
         )
 
     # When a cap is pressed outward.
@@ -1325,10 +1393,44 @@ class _SmoothingSearch:
         self.endgame_due = self._release_held_caps() and pause
         if self.endgame_due:
             return None
+        # An early finish that stalls leaves no trace: the rounds go on from where it
+        # started, with the budget and endpoint trials the plateau's finish would have had.
+        mark = self._mark() if self.aitken == "running" else None
         outcome, stalled = self._endgame_from_here(budget)
+        if stalled and mark is not None:
+            self._rewind(mark)
+            self._move_aitken("stall")
+            return None
         if stalled:
             return self._after_stalled_finish()
         return self._after_endgame(outcome)
+
+    def _move_aitken(self, event: str) -> None:
+        """Make the early finish's move ``event``; the only writer of ``aitken``."""
+        target = _AITKEN_MOVES.get((self.aitken, event))
+        if target is None:
+            raise ValueError(f"an early finish {self.aitken} has no {event!r} move")
+        self.aitken = target
+
+    def _mark(self) -> _SearchMark:
+        return _SearchMark(
+            self.state,
+            tuple(self.coefficient_fits),
+            len(self.history),
+            self.newton_budget,
+            frozenset(self.endpoint_tried),
+            frozenset(self.endpoint_caps),
+            self.endgame_outcome,
+        )
+
+    def _rewind(self, mark: _SearchMark) -> None:
+        self.state = mark.state
+        self.coefficient_fits[:] = mark.coefficient_fits
+        del self.history[mark.history_length :]
+        self.newton_budget = mark.newton_budget
+        self.endpoint_tried = set(mark.endpoint_tried)
+        self.endpoint_caps = set(mark.endpoint_caps)
+        self.endgame_outcome = mark.endgame_outcome
 
     def _endgame_from_here(self, budget: int) -> tuple[NewtonEndgameOutcome, bool]:
         """Run the endgame and take the state it ends at; whether a plateau's finish stalled.
@@ -1376,7 +1478,7 @@ class _SmoothingSearch:
             self.likelihood_plan,
             state=entry,
             solver_config=self.inner_config,
-            efs_config=self.endgame_config,
+            efs_config=self._finish_config(),
             chunk_size=self.chunk_size,
             phase_recorder=self.phase_recorder,
             reuse_session=self.reuse_session,
@@ -1387,6 +1489,20 @@ class _SmoothingSearch:
             cap_tolerance=self.outer_config.tolerance,
             endpoint_trial=self._endpoint_names,
         )
+
+    def _finish_config(self) -> DistributionalEFSConfig:
+        """The finish's config: an early finish stops, on every arm, at the objective's resolution.
+
+        An early finish (one Aitken's estimate started) begins before the plateau,
+        farther along a flat direction, where a stop at the plateau finish's bar can
+        leave the objective short by more than that bar. A zero ``objective_tolerance``
+        (no rounding slack) leaves the endgame's own tolerance.
+        """
+        config = self.endgame_config
+        if self.aitken != "running":
+            return config
+        resolution = self.outer_config.objective_tolerance
+        return replace(config, tolerance=min(config.tolerance, resolution or config.tolerance))
 
     def _after_stalled_finish(self) -> DistributionalEFSResult | None:
         """A plateau's finish stalled: the plateau stands, or the search goes on.
@@ -1478,6 +1594,7 @@ class _SmoothingSearch:
 
     def _fellner_schall_round(self) -> DistributionalEFSResult | None:
         """One round: propose, try the bound, the accelerated point and shorter steps."""
+        self._move_aitken("round")
         round_ = self._propose()
         if round_.endpoint_names:
             self._try_endpoint(round_)
@@ -1728,6 +1845,7 @@ class _SmoothingSearch:
     def _rejected_round(self, round_: _Round) -> DistributionalEFSResult | None:
         """No trial was accepted: record the round, then hand off, judge held caps, or stop."""
         self.history.append(round_.row(self.state))
+        self.windows.ordinary_run = 0
         reason: EFSConvergenceReason = (
             "objective_rejected" if round_.any_converged_trial else "coefficient_not_converged"
         )
@@ -1774,6 +1892,7 @@ class _SmoothingSearch:
             if self.outer_config.practical_convergence
             else math.inf
         )
+        round_.kept_subspace = same_retained_subspace(self.state.fit, trial.fit)
         self.history.append(round_.row(self.state))
         self.unearned = False  # a rejected round's verdict lasts until a round is accepted
         self.previous_fall, self.fall = self.fall, self.state.objective - trial.objective
@@ -1806,6 +1925,14 @@ class _SmoothingSearch:
             round_.plateau_eligible and round_.objective_change <= config.plateau_tolerance
         )
         windows.plateau_run = windows.plateau_run + 1 if comparable_flat_step else 0
+        ordinary = (
+            round_.plateau_eligible
+            and round_.kept_subspace
+            and round_.endpoint_evidence is None
+            and round_.acceleration_outcome != "accepted"
+            and round_.raw_backtracks == 0
+        )
+        windows.ordinary_run = windows.ordinary_run + 1 if ordinary else 0
         windows.plateau_qualified = (
             windows.plateau_run >= config.plateau_iterations
             and round_.max_accepted_step <= windows.previous_accepted_step
@@ -1899,6 +2026,9 @@ class _SmoothingSearch:
             ):
                 return self._run_endgame()
             return self._plateau_result()
+        if self._aitken_hands_off():
+            self._move_aitken("hand_off")
+            return self._run_endgame()
         if self._endgame_budget() > 0 and should_hand_off(
             None,
             max_accepted_step=round_.ordinary_step,
@@ -1907,6 +2037,34 @@ class _SmoothingSearch:
         ):
             return self._run_endgame()
         return None
+
+    def _aitken_hands_off(self) -> bool:
+        """Whether the fall left, by Aitken's estimate from two ordinary rounds, is within the bar.
+
+        The estimate (``remaining_fall``) is the stop of Boehning et al. (1994) for
+        linearly converging sequences. It is consulted once a search, under the
+        plateau hand-off's gates: interior, no lower-bound pressure, finish budget left.
+        """
+        config, evidence = self.outer_config, self.state.evidence
+        update = evidence.update
+        if (
+            update is None
+            or not config.practical_convergence
+            or not self.mode.finishes_plateau
+            or self.aitken != "available"
+            or self.windows.ordinary_run < 2
+            or self._endgame_budget() <= 0
+            or evidence.maximum <= config.tolerance
+            or evidence.unresolved_upper_bound
+            or evidence.working_infinity
+            or _lower_bound_pressure(evidence, self.state.lambdas, update.raw_log_steps, config)
+        ):
+            return False
+        scale = 1.0 + abs(self.state.objective)
+        fall_left = remaining_fall(
+            self.fall, self.previous_fall, config.objective_tolerance * scale
+        )
+        return fall_left <= config.plateau_tolerance * scale
 
     def _plateau_result(self) -> DistributionalEFSResult | None:
         """End at a practical plateau, or go on (``None``).

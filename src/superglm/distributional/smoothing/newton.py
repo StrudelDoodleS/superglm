@@ -13,7 +13,7 @@ the bracketed root search in ``tau = 1/lambda`` beyond the cap (Brent's method,
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 from scipy.linalg import cho_solve
 from scipy.optimize import brentq
 
-from superglm.distributional._row_design import bounded_predictor_matrices
+from superglm.distributional._row_design import PredictorMatrix, bounded_predictor_matrices
 from superglm.distributional.family import DistributionalFamily, FamilyLikelihoodPlan
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.iteration import (
@@ -677,6 +677,86 @@ def _lambda_from_log(
     return float(math.exp(value))
 
 
+def _derivative_matrices(
+    layout: StackedLayout,
+    fit: DenseSolverResult,
+    reuse_session: _DenseObservedReuseSession,
+    phase_recorder: FitPhaseRecorder | None,
+) -> Sequence[PredictorMatrix]:
+    """The predictor matrices a derivative pass reads: bounded row adapters for a chunked fit."""
+    if fit.resolved_chunk_size is not None:
+        return bounded_predictor_matrices(layout, chunk_size=min(fit.resolved_chunk_size, 4096))
+    return reuse_session.dense_matrices(layout, phase_recorder=phase_recorder)
+
+
+@dataclass(frozen=True)
+class StopSlope:
+    """The exact slope at a plain Fellner--Schall stop and its certificate, by name.
+
+    ``withheld`` says why no slope was measured; empty when none was attempted
+    or the pass could not be evaluated.
+    """
+
+    gradient: Mapping[str, float] | None = None
+    certificate: Mapping[str, float] | None = None
+    withheld: str | None = None
+
+
+def fellner_schall_stop_slope(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    *,
+    state: EndgameState,
+    config: DistributionalEFSConfig,
+    phase_recorder: FitPhaseRecorder | None,
+    reuse_session: _DenseObservedReuseSession,
+) -> StopSlope:
+    """The exact LAML slope in log lambda at a Fellner--Schall stop, projected on the box.
+
+    That fixed point is stationary for LAML only where the log-likelihood Hessian
+    does not depend on lambda (Wood and Fasiolo 2017, sec. 3), so one gradient pass
+    measures the slope a plain search stops on, for disclosure. Over a substituted
+    terminal curvature (Fisher, or the nearest semidefinite) the pass would take the
+    mode's response to lambda from the substitute's inverse, an error its certificate
+    does not bound, so no slope is measured and the result says why. The pass is
+    disclosure only: one that cannot be evaluated publishes nothing.
+    """
+    if state.fit.terminal_curvature.actual_source != "observed":
+        return StopSlope(withheld="slope not certified: terminal curvature substituted")
+    try:
+        with measure_phase(phase_recorder, _ENDGAME_PHASE):
+            derivatives = laml_derivatives(
+                family,
+                layout,
+                y,
+                likelihood_plan,
+                lambdas=state.lambdas,
+                fit=state.fit,
+                dense_matrices=_derivative_matrices(
+                    layout, state.fit, reuse_session, phase_recorder
+                ),
+                step=config.derivative_step,
+                want_hessian=False,
+            )
+    except (LamlDerivativeError, ValueError, FloatingPointError, OverflowError):
+        return StopSlope()
+    names = derivatives.names
+    projected = project_reml_gradient(
+        derivatives.gradient,
+        np.log([state.lambdas[name] for name in names]),
+        np.ones(len(names), dtype=bool),
+        log_lower=np.log([config.lower(name) for name in names]),
+        log_upper=np.log([config.upper(name) for name in names]),
+        bound_window=0.0,
+    )
+    return StopSlope(
+        dict(zip(names, projected.tolist(), strict=True)),
+        dict(zip(names, derivatives.gradient_certificate.tolist(), strict=True)),
+    )
+
+
 def run_newton_endgame(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -752,11 +832,7 @@ def run_newton_endgame(
         phase_recorder=phase_recorder,
         reuse_session=reuse_session,
     )
-    dense = (
-        bounded_predictor_matrices(layout, chunk_size=min(state.fit.resolved_chunk_size, 4096))
-        if state.fit.resolved_chunk_size is not None
-        else reuse_session.dense_matrices(layout, phase_recorder=phase_recorder)
-    )
+    dense = _derivative_matrices(layout, state.fit, reuse_session, phase_recorder)
     current = state
     previous: LamlDerivatives | None = None
     previous_rho: NDArray[np.float64] | None = None
