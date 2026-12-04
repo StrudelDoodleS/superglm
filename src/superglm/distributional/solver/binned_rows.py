@@ -18,6 +18,7 @@ eq. 2.7), so its cost per row does not depend on the number of columns.
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -42,6 +43,7 @@ from superglm._group_matrix._lookup_tables import (
     CROSS_TABLE,
     _cross_group,
     _first_appearance,
+    _gather_channels,
     _joint_cells,
     _row_cell_map,
     _same_partition,
@@ -63,6 +65,9 @@ _GROUPS = (*_SUPPORTS, *_LEVELS, *ONE_HOT_CODE_TYPES, DenseGroupMatrix)
 # Cells the leverage's term-pair tables may hold together; a layout past this
 # (a wide random effect) keeps the row products.
 _LEVERAGE_MAX_CELLS = 1 << 26
+# The compiled kernel every leverage job and every cross job calls (``pooled_for``'s ``kernels``).
+LEVERAGE_KERNELS = (_gather_channels,)
+CROSS_KERNELS = (_cross_group,)
 
 
 def binned_layout(layout: StackedLayout) -> bool:
@@ -196,6 +201,7 @@ class BinnedRows:
 
     __slots__ = (
         "_codes",
+        "_cross_bound",
         "_cross_groups_plan",
         "_cross_packed",
         "_crosses_plan",
@@ -230,6 +236,7 @@ class BinnedRows:
         self._partitions: list[_Partition] | None = None
         self._exact_tables: bool | None = None
         self._cross_packed: tuple | None = None
+        self._cross_bound: tuple[int, int] | None = None
         self._cross_groups_plan: tuple[list[_CrossGroup], int] | None = None
         self._crosses_plan: tuple[list[tuple[int, int, int, int, int]], int] | None = None
         self._leverage_plan: tuple[list[tuple[int, int, str, int, int]], int] | None = None
@@ -326,7 +333,7 @@ class BinnedRows:
         if section is None:
             return None
         jobs, out = section
-        pooled_for(_run, jobs, 1 << 12)
+        pooled_for(_run, jobs, 1 << 12, kernels=LEVERAGE_KERNELS)
         return out
 
     def leverage_jobs(
@@ -447,7 +454,7 @@ class BinnedRows:
         if section is None:
             return None
         jobs, out, job_bytes = section
-        pooled_for(_run, jobs, job_bytes)
+        pooled_for(_run, jobs, job_bytes, kernels=CROSS_KERNELS)
         return 0.5 * (out + np.transpose(out, (0, 2, 1)))
 
     def cross_jobs(
@@ -464,12 +471,15 @@ class BinnedRows:
         n_sets = weights.shape[2]
         if self._tables_need_exact() or _ssp_gram_needs_exact(weights.reshape(-1, n_sets)):
             return None
-        pairs, cells = self._cross_pairs()
-        groups, table_cells = self._cross_groups()
-        # A group's job holds its table and one member's relabelled copy or sums at a time.
-        cells = max(cells, table_cells)
-        if 16 * cells * n_sets > resolve_max_memory() // 4:
+        # A group's job holds its table and one member's relabelled copy or sums at a time. The
+        # index, the plan this reader keeps and the pairs' own tables (which bound the cell maps
+        # grouping forms) are charged before the plan is formed.
+        _pairs, cells = self._cross_pairs()
+        plan_bytes, plan_cells = self._cross_plan_bound()
+        kept = 4 * len(terms) * self.n + plan_bytes
+        if kept + 16 * max(cells, plan_cells) * n_sets > resolve_max_memory() // 4:
             return None
+        cells = max(cells, self._cross_groups()[1])
         codes = self._index()
         heads, members, cell_codes, cell_maps, tables, meta = self._cross_packing(slices)
         out = np.zeros((n_sets, width, width), dtype=np.float64)
@@ -636,6 +646,65 @@ class BinnedRows:
             self._partitions = partitions
         return self._partitions
 
+    def _cross_keys(self) -> list[tuple[int, tuple[int, ...], bool]]:
+        """Each of :meth:`crosses`' pairs' group: its channel, its columns' row-partition classes
+        (``-1``, a column every row reads alike, left out) and whether it accumulates."""
+        terms = self._flat_terms()
+        partitions = self._row_partitions()
+        channels = {pair: index for index, pair in enumerate(packed_pairs(len(self._terms)))}
+        return [
+            (
+                channels[(terms[t][0], terms[u][0])],
+                tuple(sorted({partitions[s].klass for s in (x, y)} - {-1})),
+                form == CROSS_ACCUMULATE,
+            )
+            for t, u, form, x, y in self._cross_pairs()[0]
+        ]
+
+    def _cross_plan_bound(self) -> tuple[int, int]:
+        """Upper bounds on the bytes :meth:`_cross_groups` and its packing keep, and on the cells
+        of an accumulating group's table, known before either is formed.
+
+        An accumulating partition keeps each row's cell (int32) and an accumulating pair its
+        two codes at each cell (int32; a partition has at most a cell a row), another member
+        of a diagonal or table group a cell map (int64 a lead cell), each twice (the plan and
+        its packing), beside the packed tables, the groups' descriptor rows (``_cross_group``'s
+        ``head`` and ``members``, at most one each a pair) and the partitions' ranks. Owner:
+        this reader; it reads only the layout's fixed index columns and tables.
+        """
+        if self._cross_bound is not None:
+            return self._cross_bound
+        terms = self._flat_terms()
+        pairs, _ = self._cross_pairs()
+        partitions = self._row_partitions()
+        sizes = [_table_rows(term) for _, term in terms]
+        leads: dict[tuple, int] = {}
+        partitioned: set[tuple[int, ...]] = set()
+        plan = largest = 0
+        for pair, key in zip(pairs, self._cross_keys(), strict=True):
+            _channel, classes, accumulates = key
+            if accumulates:
+                cells = min(self.n, math.prod(len(partitions[c].order) for c in classes))
+                if classes not in partitioned:
+                    partitioned.add(classes)
+                    plan += 4 * self.n
+                plan += 8 * cells
+                largest = max(largest, cells)
+            elif key in leads:
+                plan += 8 * leads[key]
+            else:
+                leads[key] = _table_cells(pair, sizes)
+        tables = sum(
+            8 * term.table.size
+            for _, term in terms
+            if type(term.group) not in ONE_HOT_CODE_TYPES and term.table is not None
+        )
+        self._cross_bound = (
+            2 * plan + tables + 8 * (9 + 16) * len(pairs) + 16 * sum(sizes),
+            largest,
+        )
+        return self._cross_bound
+
     def _cross_groups(self) -> tuple[list[_CrossGroup], int]:
         """:meth:`crosses`' pairs grouped by the row sums they read, and the most cells one holds.
 
@@ -652,15 +721,14 @@ class BinnedRows:
             terms = self._flat_terms()
             partitions = self._row_partitions()
             sizes = [_table_rows(term) for _, term in terms]
-            channels = {pair: index for index, pair in enumerate(packed_pairs(len(self._terms)))}
             groups: list[_CrossGroup] = []
             leads: dict[tuple, _CrossGroup] = {}
             cells: dict[tuple[int, ...], tuple[NDArray[np.int32], NDArray]] = {}
             table_cells = 0
-            for index, (t, u, form, x, y) in enumerate(pairs):
-                classes = tuple(sorted({partitions[s].klass for s in (x, y)} - {-1}))
-                channel = channels[(terms[t][0], terms[u][0])]
-                key = (channel, classes, form == CROSS_ACCUMULATE)
+            for index, ((_t, _u, form, x, y), key) in enumerate(
+                zip(pairs, self._cross_keys(), strict=True)
+            ):
+                channel, classes, _accumulates = key
                 group = leads.get(key)
                 if form == CROSS_ACCUMULATE:
                     if classes not in cells:
@@ -670,8 +738,11 @@ class BinnedRows:
                         leads[key] = group = ((channel, cell_of_row, len(labels)), [])
                         groups.append(group)
                         table_cells = max(table_cells, len(labels))
+                    # A column every row reads alike has no class: its one code at every cell.
                     reads = tuple(
-                        partitions[s]
+                        np.full(len(labels), partitions[s].order[0], dtype=np.int32)
+                        if partitions[s].klass < 0
+                        else partitions[s]
                         .order[labels[:, classes.index(partitions[s].klass)]]
                         .astype(np.int32)
                         for s in (x, y)
@@ -729,8 +800,9 @@ class BinnedRows:
             ]
         second = partitions[classes[1]]
         return _joint_cells(
-            codes[classes[0]], first.rank, codes[classes[1]], second.rank, len(second.order)
-        )
+            codes[classes[0]], first.rank, len(first.order),
+            codes[classes[1]], second.rank, len(second.order),
+        )  # fmt: skip
 
 
 # A pair's reading of its group's row sums: a cell map (None: the lead's own cells) for a

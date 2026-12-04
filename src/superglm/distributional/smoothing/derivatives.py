@@ -72,7 +72,12 @@ from superglm.distributional.smoothing.objective import _component_states, _esti
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.solver._likelihood_cache import _BUILTIN_FAMILIES
 from superglm.distributional.solver.assembly import _grouped_predictor_plans, grouped_curvature
-from superglm.distributional.solver.binned_rows import BinnedRows, binned_rows
+from superglm.distributional.solver.binned_rows import (
+    CROSS_KERNELS,
+    LEVERAGE_KERNELS,
+    BinnedRows,
+    binned_rows,
+)
 from superglm.distributional.solver.derivatives import (
     nearest_semidefinite_curvature,
     transform_natural_information,
@@ -430,9 +435,9 @@ def _binned_crosses(
         else:
             jobs, out, job_bytes = section
             if pending is None:
-                pooled_for(_call, jobs, job_bytes)
+                pooled_for(_call, jobs, job_bytes, kernels=CROSS_KERNELS)
             else:
-                value, pending = _beside(family, pending, jobs, job_bytes), None
+                value, pending = _beside(family, pending, jobs, job_bytes, CROSS_KERNELS), None
             block = 0.5 * (out + np.transpose(out, (0, 2, 1)))
         crosses[start:stop] = block
         if stop - start == count:
@@ -447,7 +452,11 @@ def _call(job: Callable[[], object]) -> object:
 
 
 def _beside(
-    family: DistributionalFamily | None, work: Callable[[], object], jobs: list, job_bytes: int
+    family: DistributionalFamily | None,
+    work: Callable[[], object],
+    jobs: list,
+    job_bytes: int,
+    kernels: tuple,
 ) -> object:
     """``work()``'s value, ``family``'s evaluation, with the jobs' section run on the fit's crew.
 
@@ -455,11 +464,16 @@ def _beside(
     first on the calling thread, as its likelihood chunks do: its callbacks never promised
     to be thread-safe. The jobs write only their own outputs and ``work`` reads none of
     them, so neither the order in which the crew takes them nor the route changes a bit.
+    ``kernels`` are the compiled kernels every job calls (``pooled_for``). While one is not
+    loaded the caller runs items alone, so a job leads and loads it; otherwise ``work``
+    leads, and the caller runs it.
     """
     if type(family) in _BUILTIN_FAMILIES:
-        return pooled_for(_call, [work, *jobs], job_bytes)[0]
+        lead = 1 if jobs and not all(kernel.signatures for kernel in kernels) else 0
+        items = [*jobs[:lead], work, *jobs[lead:]]
+        return pooled_for(_call, items, job_bytes, kernels=kernels)[lead]
     value = work()
-    pooled_for(_call, jobs, job_bytes)
+    pooled_for(_call, jobs, job_bytes, kernels=kernels)
     return value
 
 
@@ -1039,7 +1053,10 @@ def _gradient_pass(
         analytic_first, leverages = family_first(), None
     else:
         jobs, leverages = section
-        analytic_first = cast("_AnalyticFirst | None", _beside(family, family_first, jobs, 1 << 12))
+        analytic_first = cast(
+            "_AnalyticFirst | None",
+            _beside(family, family_first, jobs, 1 << 12, LEVERAGE_KERNELS),
+        )
     try:
         first, first_certificate, stencils, evaluations = _first_derivatives(
             curvature_rows, eta, step, analytic_first=analytic_first

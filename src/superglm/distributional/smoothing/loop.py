@@ -1771,7 +1771,9 @@ class _SmoothingSearch:
         """Try the plain proposal at shorter and shorter steps until one is no worse.
 
         Once a step is judged worse, the shorter ones are not tried along a
-        direction the exact gradient certifies uphill (``_uphill``).
+        direction the exact gradient certifies uphill (``_uphill``). The test waits
+        for a proposal no bound cut short (``_clipped``): only then are the shorter
+        proposals along its direction.
         """
         tested = False
         for raw_backtrack in range(self.outer_config.max_backtracks + 1):
@@ -1791,10 +1793,23 @@ class _SmoothingSearch:
             elif self._no_worse(trial):
                 round_.accepted = trial
                 return
-            elif not tested:
+            elif not tested and not self._clipped(lambdas):
                 tested = True
                 if self._uphill(log_steps):
                     return
+
+    def _clipped(self, lambdas: Mapping[str, float]) -> bool:
+        """Whether a bound cut a moving coordinate of the proposal ``lambdas`` short.
+
+        ``_scaled_proposal`` clips each coordinate on its own, so a clipped proposal
+        points another way than the shorter ones, and its slope does not settle
+        theirs. A coordinate already at its bound stays there at every length.
+        """
+        current, config = self.state.lambdas, self.outer_config
+        return any(
+            value != current[name] and value in (config.lower(name), config.upper(name))
+            for name, value in lambdas.items()
+        )
 
     def _uphill(self, log_steps: Mapping[str, float]) -> bool:
         """Whether the exact gradient certifies ``log_steps`` no descent direction.

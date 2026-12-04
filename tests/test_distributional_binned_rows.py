@@ -758,6 +758,166 @@ def test_pairs_on_one_row_partition_share_their_row_sums(monkeypatch):
     )
 
 
+def _discrete_layout(columns, location, scale, location_intercept=True):
+    """A discrete GaussianLS layout on ``columns``, one bin per distinct value."""
+    n = len(next(iter(columns.values())))
+    frame = as_eager_frame(pd.DataFrame(columns))
+    family = GaussianLS()
+    names = [parameter.name for parameter in family.parameters]
+    predictors = [
+        Predictor(names[0], location, intercept=location_intercept),
+        Predictor(names[1], scale),
+    ]
+    compiled = compile_predictors(
+        frame,
+        resolved_prior(np.ones(n)),
+        family.parameters,
+        predictors,
+        model_discrete=True,
+        n_bins_config=n,
+    )
+    layout = build_stacked_layout(compiled)
+    matrices = dense_predictor_matrices(layout)
+    return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors)
+
+
+def _crosses_match_the_group_route(layout, matrices, slices, got, weights):
+    from superglm.distributional.solver.assembly import grouped_curvature
+
+    bound = 2 * (weights.shape[1] + 16 * layout.n_coefficients) * U
+    bound = bound * _absolute_grams(matrices, slices, weights)
+    return all(
+        np.all(np.abs(got[j] - grouped_curvature(layout, weights[:, :, j])) <= bound[j])
+        for j in range(weights.shape[2])
+    )
+
+
+def test_two_partitions_join_in_scratch_proportional_to_their_rows():
+    """Two 2,048-bin supports on 4,096 rows, ``z`` being ``x`` with its last two rows swapped:
+    their pair accumulates, and its two partitions make 2,050 joint cells. Numbering them
+    takes scratch proportional to the rows and codes read, never the supports' product, so
+    the crosses keep within an 8 MiB ``max_memory`` (its quarter bounds the jobs' scratch)
+    and equal the group route. Cells are numbered by first appearance, as a dictionary does.
+    Mutation check: the unfixed planning forms the 2,048 x 2,048 grid, 32 MiB, before the
+    scratch-budget check."""
+    bins = 2048
+    x = np.tile(np.arange(bins, dtype=float), 2)
+    z = x.copy()
+    z[-2:] = z[-2:][::-1]
+    layout, matrices, slices = _discrete_layout(
+        {"x": x, "z": z},
+        {"x": Spline(kind="cr", n_knots=5)},
+        {"z": Spline(kind="cr", n_knots=5)},
+    )
+    reader = br.binned_rows(layout)
+    weights = _set_weights(layout, np.random.default_rng(5))
+    budget = 8 << 20
+    with parallel_config(max_memory=budget):
+        tracemalloc.start()
+        try:
+            got = reader.crosses(weights, slices, layout.n_coefficients)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak <= budget
+    groups, _ = reader._cross_groups()
+    joined = [lead for lead, _members in groups if not isinstance(lead, int)]
+    assert [cells for _channel, _cell_of_row, cells in joined] == [bins + 2]
+    assert got is not None
+    assert _crosses_match_the_group_route(layout, matrices, slices, got, weights)
+
+    codes, partitions = reader._index(), reader._row_partitions()
+    classes = tuple(sorted({partition.klass for partition in partitions} - {-1}))
+    assert len(classes) == 2
+    first_seen: dict[tuple[int, int], int] = {}
+    pairs = zip(
+        partitions[classes[0]].rank[codes[classes[0]]],
+        partitions[classes[1]].rank[codes[classes[1]]],
+        strict=True,
+    )
+    expected = [first_seen.setdefault((int(a), int(b)), len(first_seen)) for a, b in pairs]
+    cell_of_row, labels = reader._partition_cells(classes)
+    np.testing.assert_array_equal(cell_of_row, expected)
+    np.testing.assert_array_equal(labels, np.array(list(first_seen), dtype=np.int64))
+
+
+def test_a_column_every_row_reads_alike_joins_an_accumulating_pair():
+    """A one-level random effect's table keeps a row no data read, so beside a 64-bin spline
+    on 64 rows its pair accumulates while every row reads one code. That column has no class
+    of its own: the pair reads its one code at each of the spline's cells, and the crosses
+    equal the group route. Mutation check: the unfixed grouping looks the column's class up
+    among the spline's and raises ``ValueError``."""
+    x = np.arange(64.0)
+    layout, matrices, slices = _discrete_layout(
+        {"x": x, "r": np.array(["one"] * 64)},
+        {"x": Spline(kind="cr", n_knots=5), "r": RandomEffect()},
+        {"x": Spline(kind="cr", n_knots=5)},
+        location_intercept=False,
+    )
+    reader = br.binned_rows(layout)
+    partitions = reader._row_partitions()
+    accumulating = [
+        (x_term, y_term)
+        for _t, _u, form, x_term, y_term in reader._cross_pairs()[0]
+        if form == br.CROSS_ACCUMULATE
+    ]
+    assert any(-1 in (partitions[a].klass, partitions[b].klass) for a, b in accumulating)
+    weights = _set_weights(layout, np.random.default_rng(64))
+    got = reader.crosses(weights, slices, layout.n_coefficients)
+    assert got is not None
+    assert _crosses_match_the_group_route(layout, matrices, slices, got, weights)
+
+
+def _kept_bytes(value, seen=None) -> int:
+    """Bytes of the arrays ``value`` holds, each array once, a view as the array it views."""
+    seen = set() if seen is None else seen
+    while isinstance(value, np.ndarray) and isinstance(value.base, np.ndarray):
+        value = value.base
+    if id(value) in seen:
+        return 0
+    seen.add(id(value))
+    if isinstance(value, np.ndarray):
+        return value.nbytes
+    if isinstance(value, dict):
+        return sum(_kept_bytes(item, seen) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return sum(_kept_bytes(item, seen) for item in value)
+    return 0
+
+
+@pytest.mark.parametrize("case", ["K2", "relabelled"])
+def test_the_cross_plan_is_charged_against_max_memory_before_it_is_formed(case):
+    """Owner: the fit's session, through its reader, for the fit. The cross plan (partition
+    cells, codes at each cell, cell maps, their packing) grows with the rows and the
+    accumulating pairs, so ``_cross_plan_bound`` bounds it before it is formed and the bound
+    is charged beside the index and a job's scratch (its table's cells bounded alike). A quarter budget a byte short of the
+    three declines with no plan formed; at the three the crosses form, and the plan they keep
+    is within the bound. Mutation check: without the plan's charge the short budget forms
+    and keeps the plan."""
+    if case == "K2":
+        layout, _matrices, slices, rng = _layout(2, dense=False)
+    else:
+        layout, _matrices, slices, rng = _relabelled_layout()
+    weights = _set_weights(layout, rng)
+    fresh = br.binned_rows(layout)
+    index = 4 * len(fresh._flat_terms()) * fresh.n
+    bound, bound_cells = fresh._cross_plan_bound()
+    assert fresh._cross_groups()[1] <= bound_cells
+    scratch = 16 * max(fresh._cross_pairs()[1], bound_cells) * weights.shape[2]
+    needed = index + bound + scratch
+
+    short = br.binned_rows(layout)
+    with parallel_config(max_memory=4 * needed - 4):
+        assert short.crosses(weights, slices, layout.n_coefficients) is None
+    assert short._cross_groups_plan is None and short._cross_packed is None
+
+    reader = br.binned_rows(layout)
+    with parallel_config(max_memory=4 * needed):
+        assert reader.crosses(weights, slices, layout.n_coefficients) is not None
+    kept = _kept_bytes([reader._cross_groups_plan, reader._cross_packed, reader._partitions])
+    assert 0 < kept <= bound
+
+
 def test_a_fit_session_keeps_one_reader_per_layout():
     """Owner: the fit's session; one reader for a layout object, and another layout object,
     even an equal one, its own. A layout that is not binned has none."""

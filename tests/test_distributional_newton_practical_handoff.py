@@ -371,6 +371,66 @@ def test_an_uphill_step_in_the_budget_s_last_round_is_tried_shorter(monkeypatch)
     assert tested.lambdas == plain.lambdas
 
 
+@pytest.mark.parametrize(
+    ("distance", "slope_y", "taken"),
+    [(0.125, 1.0, ((0.125, 0.0625), 4, [])), (1.5, 3.0, (None, 1, [(1.0, 0.5)]))],
+    ids=["clipped-then-accepted", "tested-once-unclipped"],
+)
+def test_a_proposal_a_bound_cut_short_is_not_tested_uphill(distance, slope_y, taken):
+    """Each coordinate is clipped on its own, so a clipped proposal's slope does not settle
+    the shorter ones'. A controlled round: raw log steps ``(2, 1)``, the first coordinate's
+    upper bound ``distance`` away, objective change ``-x + slope_y y + x^2 + y^2`` and its
+    exact gradient ``(-1, slope_y)``. With the bound 0.125 away, the clipped trials up to
+    scale 1/8 are rejected (the full one's slope is +0.875) and scale 1/16 is accepted,
+    lowering the objective by 0.04296875. With it 1.5 away, the half step ``(1, 0.5)`` is the
+    first no bound clipped: its slope +0.5 is tested there and hands off. Mutation check: the
+    unfixed search tests the clipped full trial and hands off at once in both rounds."""
+    upper = math.exp(distance)
+    config = SimpleNamespace(
+        max_backtracks=8,
+        backtrack_factor=0.5,
+        lower=lambda name: 1e-8,
+        upper=lambda name: upper if name == "a" else 1e8,
+    )
+    tested = []
+
+    def change(steps):
+        x, y = steps["a"], steps["b"]
+        return -x + slope_y * y + x * x + y * y
+
+    def uphill(steps):
+        tested.append((steps["a"], steps["b"]))
+        return -steps["a"] + slope_y * steps["b"] >= 0.0
+
+    search = SimpleNamespace(
+        outer_config=config,
+        state=SimpleNamespace(lambdas={"a": 1.0, "b": 1.0}),
+        estimated_names=("a", "b"),
+        phase_recorder=None,
+        _trial=lambda round_, lambdas, log_steps: log_steps,
+        _no_worse=lambda steps: change(steps) <= 0.0,
+        _uphill=uphill,
+    )
+    search._clipped = lambda lambdas: loop._SmoothingSearch._clipped(search, lambdas)
+    round_ = SimpleNamespace(
+        update=SimpleNamespace(log_steps={"a": 2.0, "b": 1.0}),
+        raw_backtracks=0,
+        accepted=None,
+        plateau_eligible=True,
+    )
+    loop._SmoothingSearch._backtrack(search, round_)
+
+    accepted, backtracks, uphill_tests = taken
+    assert round_.raw_backtracks == backtracks
+    assert tested == pytest.approx(uphill_tests, rel=4 * 2.0**-53)
+    if accepted is None:
+        assert round_.accepted is None
+    else:
+        steps = (round_.accepted["a"], round_.accepted["b"])
+        assert steps == pytest.approx(accepted, rel=4 * 2.0**-53)
+        assert change(round_.accepted) == pytest.approx(-0.04296875, rel=16 * 2.0**-53)
+
+
 @pytest.mark.pins_behaviour
 @pytest.mark.usefixtures("no_endpoint_trial")
 def test_a_finish_that_moved_far_and_was_rejected_does_not_relabel_where_it_stalled():

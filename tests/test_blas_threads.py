@@ -778,6 +778,52 @@ def test_pooled_for_gives_the_serial_list_on_any_crew_and_ends_its_threads():
     assert not named()
 
 
+def test_a_section_loads_its_kernels_on_the_caller_before_its_helpers_start():
+    """Numba loads a kernel from its cache once per process, under one lock, and helpers that
+    reach it together queue behind the load. While a kernel in ``kernels`` has no compiled
+    signature, the caller runs items alone: the slow first item and the item that loads the
+    kernel run on the caller, the helpers then take the rest, and the list is the serial one.
+    A kernel already loaded starts the helpers at once. Mutation check: ignoring ``kernels``
+    lets a helper take the loading item while the caller sleeps in the first."""
+    import threading
+    import time
+
+    from superglm._parallel import fit_pool, parallel_config, pooled_for
+
+    class Kernel:
+        signatures: list = []
+
+    kernel = Kernel()
+    caller = threading.get_ident()
+    entered: list = []
+
+    def item_run(item):
+        entered.append((item, threading.get_ident(), bool(kernel.signatures)))
+        if item == 0:
+            time.sleep(0.05)  # the section's slow first item, a family's evaluation
+        elif not kernel.signatures:
+            kernel.signatures = ["loaded"]  # the first call loads the kernel
+        return item * item
+
+    items = list(range(16))
+    with parallel_config(n_jobs=4, max_memory=2**30), fit_pool():
+        assert pooled_for(item_run, items, 1, kernels=(kernel,)) == [i * i for i in items]
+        before = [(item, thread) for item, thread, loaded in entered if not loaded]
+        assert before == [(0, caller), (1, caller)]
+
+        entered.clear()
+        released = threading.Event()
+
+        def wait_for_a_helper(item):
+            if item == 0:
+                assert released.wait(20)  # a helper starts while the caller is still here
+            elif threading.get_ident() != caller:
+                released.set()
+            return item
+
+        assert pooled_for(wait_for_a_helper, items, 1, kernels=(kernel,)) == items
+
+
 def test_a_fit_crew_starts_only_the_helpers_a_section_admits():
     """The crew grows with the widest section, not to ``n_jobs``: 4 items admit ``(4 + 1) // 2 = 2``
     helpers, so a crew configured for 32 workers holds 2 threads, then 15 for a section of 30."""

@@ -1271,6 +1271,7 @@ def gather_sums(
         lambda start, stop: _gather_sums(start, stop, codes, terms, offsets, values, out),
         codes.shape[1],
         _GATHER_ROWS,
+        kernels=(_gather_sums,),
     )
 
 
@@ -1334,6 +1335,7 @@ def cross_weights(first: NDArray, eta: NDArray, out: NDArray) -> bool:
             lambda start, stop: _cross_weights(start, stop, first, eta, out),
             out.shape[1],
             _GATHER_ROWS,
+            kernels=(_cross_weights,),
         )
     )
 
@@ -1407,24 +1409,51 @@ def _row_cell_map(
 
 
 @njit(cache=True)
-def _joint_cells(codes_a, rank_a, codes_b, rank_b, size_b):  # pragma: no cover - compiled
+def _joint_cells(codes_a, rank_a, size_a, codes_b, rank_b, size_b):  # pragma: no cover - compiled
     """Each row's cell of the partition two columns make together, numbered by first appearance,
-    and each cell's ranks of first appearance in the two columns."""
-    seen = np.full(rank_a.shape[0] * size_b if size_b else 1, -1, dtype=np.int64)
-    cell_of_row = np.empty(codes_a.shape[0], dtype=np.int32)
-    labels = np.empty((codes_a.shape[0], 2), dtype=np.int64)
-    cells = 0
-    for r in range(codes_a.shape[0]):
+    and each cell's ranks of first appearance in the two columns (``size_a``, ``size_b`` ranks).
+
+    Scratch is proportional to the rows and ranks, never their product: the rows are sorted by
+    their rank in ``a`` (a counting sort), and within one rank of ``a`` each rank of ``b`` holds
+    its cell until the next rank of ``a`` stamps it again.
+    """
+    n = codes_a.shape[0]
+    end = np.zeros(size_a + 1, dtype=np.int64)
+    for r in range(n):
+        end[rank_a[codes_a[r]] + 1] += 1
+    for a in range(size_a):
+        end[a + 1] += end[a]
+    by_a = np.empty(n, dtype=np.int64)
+    for r in range(n):
         a = rank_a[codes_a[r]]
-        b = rank_b[codes_b[r]]
-        joint = a * size_b + b
-        if seen[joint] < 0:
-            seen[joint] = cells
-            labels[cells, 0] = a
-            labels[cells, 1] = b
-            cells += 1
-        cell_of_row[r] = seen[joint]
-    return cell_of_row, labels[:cells].copy()
+        by_a[end[a]] = r
+        end[a] += 1
+    stamp = np.full(size_b, -1, dtype=np.int64)
+    slot = np.empty(size_b, dtype=np.int64)
+    found = np.empty(n, dtype=np.int64)
+    cells, begin = 0, 0
+    for a in range(size_a):
+        for i in range(begin, end[a]):
+            b = rank_b[codes_b[by_a[i]]]
+            if stamp[b] != a:
+                stamp[b] = a
+                slot[b] = cells
+                cells += 1
+            found[by_a[i]] = slot[b]
+        begin = end[a]
+    number = np.full(cells, -1, dtype=np.int64)
+    cell_of_row = np.empty(n, dtype=np.int32)
+    labels = np.empty((cells, 2), dtype=np.int64)
+    seen = 0
+    for r in range(n):
+        cell = found[r]
+        if number[cell] < 0:
+            number[cell] = seen
+            labels[seen, 0] = rank_a[codes_a[r]]
+            labels[seen, 1] = rank_b[codes_b[r]]
+            seen += 1
+        cell_of_row[r] = number[cell]
+    return cell_of_row, labels
 
 
 @njit(cache=True)
@@ -1816,7 +1845,7 @@ def _warmup_lookup_tables() -> None:
     _relabelled(f64_2d, i64, 0)
     _same_partition(i32, i64, i32, i64)
     _row_cell_map(i32, i32, 0, i32, i32, 0, 0)
-    _joint_cells(i32, i64, i32, i64, 0)
+    _joint_cells(i32, i64, 0, i32, i64, 0)
     _first_appearance(i32, 0)
     _first_appearance(i64, 0)
     _margins_sweep(i32, f64, f64, f64, f64)
