@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
+import decimal
 import functools
 import math
 import pickle
@@ -1143,8 +1145,9 @@ class TestFitBindingAndRoundTrip:
         ``B``, ``C`` publish zero coefficients, and the intercept is level ``A``'s or
         ``B``'s mean: HC0 errors ``0.5`` and ``1.0``.  So do ``Numeric`` and
         ``Categorical(base=-1.0)`` on ``x = [-1, -1, 1, 1]``, ``y = [1, -1, 1, -1]``:
-        intercept errors ``0.5`` and ``sqrt(1/2)``.  No reader takes the other's
-        covariance, and a default fit never digests its terms.
+        intercept errors ``0.5`` and ``sqrt(1/2)``.  Levels that are dates, Timestamps,
+        Periods or Decimals hold no attributes, so their own values tell the bases apart.
+        No reader takes the other's covariance, and a default fit never digests its terms.
         """
         from superglm.inference import sandwich
 
@@ -1171,6 +1174,18 @@ class TestFitBindingAndRoundTrip:
                 (0.5, math.sqrt(0.5)),
             ),
         }
+        values = {
+            "date": [datetime.date(2020, 1, day) for day in (1, 2, 3)],
+            "Timestamp": list(pd.date_range("2020-01-01", periods=3)),
+            "Period": list(pd.period_range("2020-01", periods=3, freq="M")),
+            "Decimal": [decimal.Decimal(text) for text in ("1.5", "2.5", "3.5")],
+        }
+        for kind, levels_of_kind in values.items():
+            column = pd.DataFrame({"x": pd.Series(np.repeat(levels_of_kind, 4), dtype=object)})
+            pairs[f"{kind} reference level"] = (
+                [(column, spread, {"x": Categorical(base=base)}) for base in levels_of_kind[:2]],
+                (0.5, 1.0),
+            )
         for (first_rows, second_rows), intercept_se in pairs.values():
             fits = [
                 SuperGLM(family="gaussian", features=features).fit(frame, response)
