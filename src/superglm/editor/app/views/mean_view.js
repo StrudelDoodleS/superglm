@@ -335,8 +335,10 @@ const total = (v) => (finite(v) ? (v === 0 ? "0" : fmtSignificant(v, 3)) : "—"
 export const READS_THE_EDIT = "Reads the model as edited. Edit against fit's By threshold mode compares it with the fit.";
 
 /**
- * Calibration by threshold's lines under the chart: MCB against its luck line with p, DSC, UNC
- * and the CRPS they make, the identity and the redraws behind the line; with an edit, that it
+ * Calibration by threshold's lines under the chart. The corner is the library's one split, read
+ * by the cell rule: MCB, DSC and UNC, and the CRPS on the thresholds they add up to. Beside it,
+ * the CRPS from the row scores, and the MCB the luck line reads (the thresholds' trapezoid, as the
+ * redraws are read) against its luck with p, neither part of the identity. With an edit, that it
  * reads the edit alone; and for counts, the counts left out past the last drawn.
  * @param {ThresholdCalibrationStats} body @param {boolean} edited whether the model in force is an edit
  * @returns {string}
@@ -345,14 +347,14 @@ export function calibrationNotesMarkup(body, edited) {
   const { scores } = body;
   const a = scores.totals.a ?? {};
   /** @type {Array<[string, string]>} */
-  const items = [
-    ["MCB", total(a.mcb_on_thresholds ?? a.mcb)], ["Luck line", total(a.mcb_luck)], ["p", finite(a.mcb_p) ? fmt(a.mcb_p) : "—"],
-    ["DSC", total(a.dsc)], ["UNC", total(a.unc)], [`CRPS ${body.unit_label}`, total(a.crps)],
-  ];
-  const redraws = finite(scores.n_redraws) ? ` · luck line from ${scores.n_redraws} redraws` : "";
+  const items = [["MCB", total(a.mcb)], ["DSC", total(a.dsc)], ["UNC", total(a.unc)], ["CRPS on the thresholds", total(a.area)]];
+  const redraws = finite(scores.n_redraws) ? `, from ${scores.n_redraws} redraws` : "";
+  const p = finite(a.mcb_p) ? `, p ${fmt(a.mcb_p)}` : "";
+  const luck = `Against the luck line: MCB on the thresholds ${total(a.mcb_on_thresholds)}, luck ${total(a.mcb_luck)}${p}${redraws}.`;
   const tail = countTailNote(calibrationAxis(scores, body), scores);
   return `<dl class="check-corner">${items.map(([name, value]) => `<div><dt>${escapeHTML(name)}</dt><dd>${escapeHTML(value)}</dd></div>`).join("")}</dl>`
-    + `<p class="check-note">CRPS = MCB − DSC + UNC${redraws}</p>`
+    + `<p class="check-note">CRPS on the thresholds = MCB − DSC + UNC. From the row scores, CRPS ${escapeHTML(body.unit_label)} is ${total(a.crps)}.</p>`
+    + `<p class="check-note">${escapeHTML(luck)}</p>`
     + (edited ? `<p class="check-note">${READS_THE_EDIT}</p>` : "")
     + (tail ? `<p class="check-note">${escapeHTML(tail)}</p>` : "");
 }

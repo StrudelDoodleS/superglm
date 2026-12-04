@@ -684,17 +684,21 @@ export const GUIDES = Object.freeze({
     ]),
     numbers: numberList(
       "Recalibrating removes miscalibration: a rescale, or a better fitted {param}, lowers MCB. Only better inputs "
-        + "raise discrimination. CRPS = MCB − DSC + UNC.",
+        + "raise discrimination. CRPS on the thresholds = MCB − DSC + UNC.",
       [
         ["MCB", "Miscalibration: what the predicted chances lose against their own recalibration, added up over the "
           + "thresholds."],
-        ["Luck", "The MCB a model whose distribution is right reaches by chance, 19 times in 20, from 39 redraws. Above "
-          + "it is a note, never a flag: the thresholds above the luck line carry the flag."],
+        ["Luck", "The MCB a model whose distribution is right reaches by chance, 19 times in 20, from 39 redraws, against "
+          + "this model's MCB on the thresholds, added up the way the redraws are. Above it is a note, never a flag: the "
+          + "thresholds above the luck line carry the flag."],
         ["p", "The share of the redraws whose MCB is at least this model's. With 39 redraws the smallest is 0.025."],
         ["DSC", "Discrimination: what ordering the rows by their chance earns at each threshold, added up. Only better "
           + "inputs raise it."],
         ["UNC", "Uncertainty: the CRPS of one distribution for every row, the rows' own. Nothing to fix."],
-        ["CRPS", "MCB − DSC + UNC: each threshold's Brier score added up over the thresholds. Lower is better."],
+        ["CRPS on the thresholds", "MCB − DSC + UNC: each threshold's Brier score added up over the thresholds. Lower "
+          + "is better."],
+        ["CRPS from the row scores", "Each row's own CRPS, averaged. The thresholds' total misses it only by what the "
+          + "grid leaves out."],
       ],
     ),
     also: [

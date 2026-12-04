@@ -164,17 +164,36 @@ test("under the By threshold chart: the CRPS line, each curve's area, the split'
   assert.deepEqual(neutralCopy(markup), []);
 });
 
-test("under Calibration by threshold: MCB against its luck line, DSC, UNC and CRPS, and with an edit that it reads the edit alone", () => {
+test("under Calibration by threshold: MCB, DSC, UNC and the CRPS they add to, the row scores' CRPS, the luck line's MCB, and with an edit that it reads the edit alone", () => {
   const payload = thresholdPayload(KIND, calibrationBody("wrong"));
   const markup = checkNotesMarkup(KIND, payload, INITIAL_COMPARE_VIEW);
-  for (const [name, value] of [["MCB", "12.0"], ["Luck line", "4.95"], ["p", "0.025"], ["DSC", "40.2"], ["UNC", "840"], ["CRPS per row", "812"]]) {
+  for (const [name, value] of [["MCB", "12.1"], ["DSC", "40.2"], ["UNC", "840"], ["CRPS on the thresholds", "812"]]) {
     assert.match(markup, new RegExp(`<dt>${name}</dt><dd>${value.replace(".", "\\.")}</dd>`), name);
   }
-  assert.match(markup, /CRPS = MCB − DSC \+ UNC · luck line from 39 redraws/);
+  assert.match(markup, /CRPS on the thresholds = MCB − DSC \+ UNC\. From the row scores, CRPS per row is 812\./);
+  assert.match(markup, /Against the luck line: MCB on the thresholds 12\.0, luck 4\.95, p 0\.025, from 39 redraws\./);
   assert.ok(markup.includes(READS_THE_EDIT));
   assert.ok(!checkNotesMarkup(KIND, { ...payload, compares_edit: false }, INITIAL_COMPARE_VIEW).includes(READS_THE_EDIT));
   const counts = checkNotesMarkup(KIND, thresholdPayload(KIND, calibrationBody("counts")), INITIAL_COMPARE_VIEW);
   assert.match(counts, /Counts above 6 are left out/);
+});
+
+test("Calibration by threshold's corner is one split whose parts add up to the CRPS it shows", () => {
+  // The library's totals for an intercept-only GaussianLS on 100 training outcomes 10 + N(0, 1e-4²)
+  // (default_rng(42)), read on Train: the cell rule's MCB − DSC + UNC is its area, while the MCB the
+  // luck line reads (the thresholds' trapezoid) and the row scores' CRPS are other quantities.
+  const body = calibrationBody("amounts");
+  body.scores.totals.a = { crps: 0.002337188653469062, area: 0.0023374709940069205, gap: -2.8234053785864896e-7,
+    mcb: 0.002289159875966385, dsc: 0, unc: 0.0000483111180405355, mcb_luck: 0.00015971489996121643, mcb_p: 0.025,
+    mcb_on_thresholds: 0.0023290521196193325, outside: 34, luck_source: "model_law" };
+  const markup = checkNotesMarkup(KIND, thresholdPayload(KIND, body), INITIAL_COMPARE_VIEW);
+  const corner = Object.fromEntries([...markup.matchAll(/<dt>([^<]+)<\/dt><dd>([^<]+)<\/dd>/g)].map(([, name, value]) => [name, Number(value)]));
+  assert.deepEqual(Object.keys(corner), ["MCB", "DSC", "UNC", "CRPS on the thresholds"]);
+  // Each shown to three figures: the identity holds within their rounding, half a unit in the third figure of each.
+  const rounding = 0.5e-5 + 0.5e-7 + 0.5e-5;
+  assert.ok(Math.abs(corner.MCB - corner.DSC + corner.UNC - corner["CRPS on the thresholds"]) <= rounding, JSON.stringify(corner));
+  assert.match(markup, /CRPS on the thresholds = MCB − DSC \+ UNC\. From the row scores, CRPS per row is 0\.00234\./);
+  assert.match(markup, /Against the luck line: MCB on the thresholds 0\.00233, luck 0\.000160, p 0\.025, from 39 redraws\./);
 });
 
 test("neither threshold view reads Compare with the fit, and an unread card keeps no other check waiting for it", () => {

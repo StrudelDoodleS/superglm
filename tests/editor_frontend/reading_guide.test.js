@@ -168,8 +168,8 @@ test("the threshold guides: the luck line or band first, six shapes each, the nu
   assert.match(calibration.band[0], /most miscalibration a model whose distribution is right reaches by chance at each threshold, for the whole curve at once, about 19 times in 20/);
   assert.ok(calibration.band.includes("Above the luck line is evidence of a miss at those values; below is no evidence either way."));
   assert.ok(calibration.band.some((line) => /^On validation rows the luck line comes from simulating new data/.test(line)));
-  assert.match(calibration.numbers.lead, /a rescale, or a better fitted \{param\}, lowers MCB\. Only better inputs raise discrimination\. CRPS = MCB − DSC \+ UNC\./);
-  assert.deepEqual(calibration.numbers.rows.map(([name]) => name), ["MCB", "Luck", "p", "DSC", "UNC", "CRPS"]);
+  assert.match(calibration.numbers.lead, /a rescale, or a better fitted \{param\}, lowers MCB\. Only better inputs raise discrimination\. CRPS on the thresholds = MCB − DSC \+ UNC\./);
+  assert.deepEqual(calibration.numbers.rows.map(([name]) => name), ["MCB", "Luck", "p", "DSC", "UNC", "CRPS on the thresholds", "CRPS from the row scores"]);
   assert.ok(calibration.also.some((line) => line.startsWith("Calibrated is not the same as good") && /By threshold mode/.test(line)));
   assert.ok(calibration.also.some((line) => /far tail/.test(line) && /Exceedance reliability/.test(line)));
   // MCB is never negative, so it says where a chance is off and not which way: every shape's advice but the calm one's

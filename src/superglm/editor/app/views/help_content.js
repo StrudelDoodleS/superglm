@@ -291,7 +291,8 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
       + "reaches by chance, for the whole curve at once; the card counts the thresholds above it. Amounts are drawn as "
       + "threshold × MCB on a log axis, so areas add up to the total; counts as bars at 0, 1, 2, … events, or as a line "
       + "where they are read at 200 thresholds. The corner "
-      + "gives MCB against its luck with p, then DSC and UNC: CRPS = MCB − DSC + UNC. It reads every row at each "
+      + "splits the CRPS on the thresholds into MCB, DSC and UNC, CRPS = MCB − DSC + UNC, and gives the CRPS from the "
+      + "row scores beside it; below it, the MCB the luck line reads, against its luck with p. It reads every row at each "
       + "count, or at 200 thresholds for an amount and for a count under weights other than 1 or past 2,048 counts, "
       + "so it is computed only when you open it, and it reads the model as edited. Thresholds: Gneiting "
       + "and Resin (2023); the luck line: Myllymäki et al. (2017).",
