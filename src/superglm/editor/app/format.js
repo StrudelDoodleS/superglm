@@ -58,6 +58,24 @@ function plainFormatter(digits) {
   return formatter;
 }
 
+/** @type {Map<number, Intl.NumberFormat>} */
+const FIGURE_FORMATTERS = new Map();
+
+/**
+ * `value` to at most `figures` significant figures, grouped by thousands, trailing zeros dropped:
+ * 0.0000000123, 9.9625, 25,000.4.
+ * @param {number} value @param {number} figures
+ */
+export function fmtFigures(value, figures) {
+  if (!Number.isFinite(value)) return "";
+  let formatter = FIGURE_FORMATTERS.get(figures);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("en-US", { maximumSignificantDigits: figures });
+    FIGURE_FORMATTERS.set(figures, formatter);
+  }
+  return formatter.format(value);
+}
+
 /**
  * An estimate and its standard error, as text: the SE to two significant figures and the estimate
  * to the same decimals, so the two read alike ("0.219 ± 0.097", "20.2 ± 9.0"). A whole part longer

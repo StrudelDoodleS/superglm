@@ -7,7 +7,7 @@ import { checkScene, nearestMark, sceneMarkup } from "../../src/superglm/editor/
 import { PREFERS } from "../../src/superglm/editor/app/chart/mean_plots.js";
 import { plotRect } from "../../src/superglm/editor/app/chart/scene_kit.js";
 import {
-  countReach, countTailNote, thresholdAxis, thresholdCalibrationScene, thresholdGainScene,
+  MOST_FIGURES, countReach, countTailNote, thresholdAxis, thresholdCalibrationScene, thresholdGainScene, thresholdText,
 } from "../../src/superglm/editor/app/chart/threshold_plots.js";
 import { neutralCopy } from "./neutral_copy.js";
 import { calibrationBody, thresholdCompareBody, thresholdPayload } from "./threshold_payloads.js";
@@ -192,6 +192,37 @@ test("a count read at 200 thresholds draws every one of them, 0 among them, as l
   assert.match(gain.marks[0].text, /^At most 0 events · fit minus edit /);
   assert.equal(gain.marks.length, 3 * 200);
   assert.equal(barCount(layer(gain, "edited")), 0);
+});
+
+test("each readout names its own threshold: neighbouring thresholds read differently in both views, to at most 12 figures", () => {
+  /** A body cut to the thresholds `z`, each curve's values kept for the first `z.length`. */
+  const onGrid = (body, z) => {
+    for (const key of ["brier_a", "brier_b", "difference", "difference_se", "unc", "mcb_a", "dsc_a", "luck_a"]) {
+      if (body.scores[key]) body.scores[key] = body.scores[key].slice(0, z.length);
+    }
+    body.scores.z = z;
+    return body;
+  };
+  /** The threshold each mark that opens with one names. */
+  const opening = (scene) => scene.marks.filter((mark) => mark.text.startsWith("At most")).map((mark) => mark.text.split(" · ")[0]);
+  // Tiny positive amounts, which the count format writes as 0.
+  const tiny = onGrid(calibrationBody("amounts"), [0, 1e-8, 2e-8, 1e-7]);
+  assert.deepEqual(opening(thresholdCalibrationScene(tiny, null, BOX, DRAW)), ["At most 0.00000001", "At most 0.00000002", "At most 0.0000001"]);
+  // A tight law on the whole line: 200 thresholds 0.00038 apart about 10, which two decimals cannot tell apart.
+  const tight = Array.from({ length: 200 }, (_, i) => 9.962 + 0.00038 * i);
+  for (const scene of [thresholdCalibrationScene(onGrid(calibrationBody("line"), tight), null, BOX, DRAW),
+    thresholdGainScene(onGrid(thresholdCompareBody("line"), tight), null, BOX, DRAW)]) {
+    // One mark per threshold opens with it: the MCB, or By threshold's difference.
+    const own = opening(scene);
+    assert.deepEqual([own.length, new Set(own).size], [200, 200]);
+  }
+  // A grid the readout keeps as it was, and counts read at each count keep whole numbers.
+  assert.match(thresholdCalibrationScene(calibrationBody("amounts"), null, BOX, DRAW).marks[0].text, /^At most 100 · /);
+  assert.match(thresholdCalibrationScene(calibrationBody("counts"), null, BOX, DRAW).marks[2].text, /^At most 2 events · /);
+  // Neighbours no 12 figures tell apart stop at 12.
+  const crowded = thresholdAxis({ z: [1, 1 + 1e-15, 1 + 2e-15], lattice: false }, {}, []);
+  assert.equal(MOST_FIGURES, 12);
+  assert.equal(thresholdText({ ...crowded, kind: "linear" })(1 + 1e-15), "1");
 });
 
 test("the readouts say the threshold, the MCB, the luck and the side; every label is in neutral words", () => {

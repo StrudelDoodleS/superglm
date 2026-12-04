@@ -27,7 +27,7 @@
  * edit. It is a cost on these rows, never a verdict, so nothing in it is `outside`.
  */
 
-import { fmt, fmtCount, fmtSignificant } from "../format.js";
+import { fmt, fmtCount, fmtFigures, fmtSignificant } from "../format.js";
 import { niceTicks } from "./fan.js";
 import {
   bandLabel, bar, clipPolygon, clipPolyline, dot, emptyParts, finish, frame, hline, linear, logTicks, named, plotRect,
@@ -146,12 +146,38 @@ export function countTailNote(axis, scores) {
 /** @param {number} v a small score, to two significant figures */
 const small = (v) => (v === 0 ? "0" : fmtSignificant(v, 2));
 
-/** @param {ThresholdAxis} axis @param {number} i @returns {string} a threshold as its readout opens */
-const atMost = (axis, i) => {
+/** The most significant figures a readout gives a threshold to tell it from its neighbours. */
+export const MOST_FIGURES = 12;
+
+/**
+ * How `axis`'s readouts write a threshold, chosen once per grid: whole counts where the bars are
+ * the counts; else the axis's own format where every two neighbouring drawn thresholds read
+ * differently in it, and otherwise the fewest significant figures, from 3 up to `MOST_FIGURES`,
+ * that tell every two neighbours apart.
+ * @param {ThresholdAxis} axis @returns {(v: number) => string}
+ */
+export function thresholdText(axis) {
+  if (axis.bars) return fmtCount;
+  const own = axis.kind === "log" ? fmtCount : fmt;
+  const values = axis.index.map(axis.at);
+  const apart = (/** @type {(v: number) => string} */ write) => values.every((v, k) => k === 0 || write(v) !== write(values[k - 1]));
+  if (apart(own)) return own;
+  for (let figures = 3; figures < MOST_FIGURES; figures++) {
+    const write = (/** @type {number} */ v) => fmtFigures(v, figures);
+    if (apart(write)) return write;
+  }
+  return (v) => fmtFigures(v, MOST_FIGURES);
+}
+
+/**
+ * A threshold as its readout opens.
+ * @param {ThresholdAxis} axis @param {number} i @param {(v: number) => string} write `thresholdText(axis)`
+ * @returns {string}
+ */
+const atMost = (axis, i, write) => {
   const z = axis.at(i);
-  if (axis.bars) return `At most ${fmtCount(z)} ${z === 1 ? "event" : "events"}`;
-  if (axis.kind === "count") return `At most ${fmt(z)} events`;
-  return `At most ${axis.kind === "log" ? fmtCount(z) : fmt(z)}`;
+  if (axis.bars) return `At most ${write(z)} ${z === 1 ? "event" : "events"}`;
+  return `At most ${write(z)}${axis.kind === "count" ? " events" : ""}`;
 };
 
 /**
@@ -331,12 +357,13 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
       }
     }
   }
+  const write = thresholdText(axis);
   for (const i of axis.index) {
     const [m, l] = [scores.mcb_a?.[i], scores.luck_a?.[i]];
     const y = mcb(i);
     if (!finite(m) || y === null) continue;
     const reading = finite(l) ? ` · luck ${small(l)} · ${m > l ? "above" : "below"} the luck line` : "";
-    marks.push({ x: xOf(i), y: sy(y), text: `${atMost(axis, i)} · MCB ${small(m)}${reading}` });
+    marks.push({ x: xOf(i), y: sy(y), text: `${atMost(axis, i, write)} · MCB ${small(m)}${reading}` });
   }
   if (!box.thumb) {
     frame(parts, labels, rect, xTicks(axis, domain, sx), yTicks(yRange, sy), {
@@ -424,6 +451,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
     if (line) parts.line.push(line);
   }
   parts.reference.push(hline(bottom.left, bottom.right, sd(0)));
+  const write = thresholdText(axis);
   for (const i of axis.index) {
     const d = diff(i);
     if (d === null) continue;
@@ -431,7 +459,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
     const raw = -(/** @type {number} */ (scores.difference?.[i]));
     marks.push({
       x: xOf(i), y: sd(d),
-      text: `${atMost(axis, i)} · fit minus edit ${signed(raw)}${finite(s) ? ` ± ${small(s)}` : ""} · `
+      text: `${atMost(axis, i, write)} · fit minus edit ${signed(raw)}${finite(s) ? ` ± ${small(s)}` : ""} · `
         + `${d > 0 ? PREFERS.edit : d < 0 ? PREFERS.fit : "no difference"}`,
     });
   }
@@ -455,7 +483,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
       for (const i of axis.index) {
         const v = values?.[i];
         const y = weighted(values, axis.weight)(i);
-        if (finite(v) && y !== null) marks.push({ x: xOf(i), y: st(y), text: named(true, model, `${atMost(axis, i)} · Brier score ${small(v)}`) });
+        if (finite(v) && y !== null) marks.push({ x: xOf(i), y: st(y), text: named(true, model, `${atMost(axis, i, write)} · Brier score ${small(v)}`) });
       }
     }
     for (const [x, text] of xTicks(axis, domain, sx)) {
