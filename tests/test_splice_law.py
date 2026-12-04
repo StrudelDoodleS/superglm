@@ -528,6 +528,32 @@ def test_one_reading_per_fit_and_none_across_a_refit(book):
         SplicedFit.of(body)
 
 
+def test_a_reading_refuses_once_a_piece_is_refitted_outside(book, held):
+    """The exceedance model refitted in place, outside the splice, keeps the splice's published
+    fit but changes the piece under it. The splice refuses, and so does every answer of a
+    reading taken before, so draws from the old fit are never pushed through the new model."""
+    X, y = book
+    splice = _splice("split", X, y)
+    Xh = held[0].iloc[:10]
+    reading = SplicedFit.of(splice)
+    draws = posterior_draws(reading, 4, seed=2)
+    _drawn(reading, Xh, draws)
+    _quiet(splice.exceedance_.fit, X, (X["age"].to_numpy() > 50.0).astype(float))
+    sentence = "exceedance was refitted outside the splice"
+    with pytest.raises(ValueError, match=sentence):
+        splice.predict_survival(Xh, THRESHOLD)
+    with pytest.raises(ValueError, match=sentence):
+        next(posterior_parameters(reading, Xh, draws))
+    with pytest.raises(ValueError, match=sentence):
+        posterior_draws(reading, 4, seed=2)
+    with pytest.raises(ValueError, match=sentence):
+        _frame_designs(reading, Xh)
+    with pytest.raises(ValueError, match=sentence):
+        reading.signature()
+    with pytest.raises(ValueError, match=sentence):
+        SplicedFit.of(splice)
+
+
 # --------------------------------------------------------------------------- #
 # Dispatch while the module loads
 # --------------------------------------------------------------------------- #

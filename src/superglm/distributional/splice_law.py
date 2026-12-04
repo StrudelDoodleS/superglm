@@ -395,7 +395,13 @@ class SplicedFit:
     @property
     def splice(self) -> Splice:
         """The splice, while it still publishes the fit this reading was taken of."""
-        if self._splice._state is not self._state:
+        return self._live()
+
+    def _live(self) -> Splice:
+        """The splice, refused once it publishes another fit, and, as the splice's own answers
+        refuse it, once a piece was refitted outside it. Every answer of the reading reads the
+        splice here first, so draws and predictions never mix pieces of two fits."""
+        if self._splice._current() is not self._state:
             raise ValueError(
                 "The splice was refitted after this reading of it was taken; read it again "
                 "with SplicedFit.of(splice)."
@@ -432,6 +438,7 @@ class SplicedFit:
         """What the checks read from this fit, for a cache keyed on it: the law's threshold,
         method and piece families, every piece's fit, revision and edit, and the coefficients.
         A refit of any piece is a new fit, so it changes the signature."""
+        self._live()
         coefficients = self.prediction_coefficients.tobytes()
         return (repr(self.family.to_config()), self._provenance, coefficients)
 
@@ -443,6 +450,7 @@ class SplicedFit:
         ``seed`` (:func:`piece_seeds`); the exceedance model's less their fitted values."""
         from superglm.inference.checks import _coefficient_deltas
 
+        self._live()
         if covariance != "fixed":
             raise ValueError(
                 "A splice's posterior draws hold each piece's smoothing at its fitted values; "
@@ -467,6 +475,7 @@ class SplicedFit:
     def frame_designs(self, X: FrameLike | EagerFrame) -> _SplicedDesigns:
         """The body's and the tail's prediction designs on ``X``'s rows, for
         :meth:`posterior_parameters`' ``designs``."""
+        self._live()
         return _SplicedDesigns(_frame_designs(self._body, X), _frame_designs(self._tail, X))
 
     def posterior_parameters(
@@ -490,6 +499,7 @@ class SplicedFit:
         are the body draw's own (:func:`layer_chance`). A splice's draws centre on its pieces'
         own coefficients, edits included, so they take no ``shift``.
         """
+        splice = self.splice
         if not isinstance(draws, PosteriorDraws):
             raise TypeError("draws must be a PosteriorDraws")
         if draws.coefficient_names != self.layout.coefficient_names:
@@ -501,7 +511,6 @@ class SplicedFit:
                 "A splice's draws centre on its pieces' own coefficients, edits included, so "
                 "they take no shift; draw from the edited splice's own reading."
             )
-        splice = self.splice
         frame = as_eager_frame(X)
         n, count, k = len(frame), draws.n_draws, len(self.layout.predictors)
         # The stand-ins refuse an unknown key, a missing array and a replacement of columns.
