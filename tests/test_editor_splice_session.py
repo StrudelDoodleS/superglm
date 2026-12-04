@@ -359,6 +359,24 @@ def test_a_revert_is_one_action_across_every_piece():
     assert session.redo_target() is None
 
 
+def test_a_change_that_ends_part_of_a_revert_ends_all_of_it():
+    """After a revert is undone, a reset of a body term ends the body's Redo of its part of the
+    revert, as a change ends a step's Redo in any session; the revert then leaves Redo whole,
+    in every piece. Mutation check: a revert torn this way that leaves the other pieces' Redo
+    in place."""
+    session = _open(split_case())
+    _edit_each_piece(session)
+    session.revert_to_reference_model()
+    session.undo()
+    assert session.redo_target().label == "revert to original model"
+    session.reset("body.mean:group")
+    assert session.redo_target() is None
+    assert [piece.redo_target() for piece in session.pieces.values()] == [None, None, None]
+    assert _terms(session.timeline_items()[0]) == ["tail.scale:group", "exceedance:region"]
+    session.redo()
+    assert session.edited_terms() == ["exceedance:region", "tail.scale:group"]
+
+
 def _terms(items) -> list[str | None]:
     return [item.term for item, _ in items]
 
