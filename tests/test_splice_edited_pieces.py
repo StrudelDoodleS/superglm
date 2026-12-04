@@ -18,7 +18,7 @@ from scipy import integrate, special, stats
 
 import superglm as sg
 from superglm.distributional.splice import MOVES, _Record, _restore_splice
-from superglm.editor.apply import apply_edits_to_model_copy_with_data
+from superglm.editor.apply import apply_edits_to_model_copy_with_data, model_for_split_scoring
 from superglm.editor.terms import term_from_inference
 
 U = 100.0
@@ -348,3 +348,118 @@ def test_moves_are_unchanged():
         ("fitted", "fit"): "fitted",
         ("unfitted", "restore"): "fitted",
     }
+
+
+def _book(case):
+    """Rows where a level never reaches some piece's training set."""
+    rng = np.random.default_rng(42)
+    n = 1600
+    g = rng.choice(np.array(list("ABC")), n)
+    y = rng.gamma(3, 10, n)
+    large = rng.random(n) < np.where(g == "B", 0.30, 0.15)
+    y[large] = U + 20 * rng.pareto(5, large.sum())
+    counts = np.ones(n)
+    if case == "a level only above":
+        # B only above u, D only below: the split body never sees B, the tail never D.
+        g = np.where((y <= U) & (g == "B"), "D", g)
+    else:
+        # D on one row of count zero: no piece sees it.
+        g[0], counts[0] = "D", 0.0
+    return pd.DataFrame({"g": g}), y, counts
+
+
+@pytest.mark.parametrize(
+    ("method", "case"),
+    [
+        ("split", "a level only above"),
+        ("split", "a zero-count level"),
+        ("layer", "a zero-count level"),
+    ],
+)
+def test_the_share_is_read_where_the_piece_that_sets_it_was_fitted(method, case):
+    """A5: q from the exceedance model (split) or the body (layer), on its own rows only."""
+    X, y, counts = _book(case)
+    opened = sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("g")], method=method).fit(
+        X, y, counts
+    )
+
+    edited = opened._with_edited_pieces(X, counts, body=_edited_body(opened))
+
+    rows = counts > 0
+    if method == "split":
+        q = opened.exceedance_.predict(X[rows])
+    else:
+        parameters = opened.body_.predict_parameters(X[rows])
+        k = 1.0 / parameters["scale"].to_numpy() ** 2
+        q = stats.gamma.sf(U, k, scale=1.1 * parameters["mean"].to_numpy() / k)
+    expected = counts[rows] @ q / counts[rows].sum()
+    assert edited.summary(X_train=X).fitted_share == pytest.approx(expected, rel=REL)
+
+
+def test_counts_on_other_rows_than_the_fit_are_refused(split, data):
+    """The share is over the fit's rows: counts that give a zero-count row weight refuse."""
+    X, _, counts = data
+    assert np.any(counts == 0)
+    with pytest.raises(ValueError, match="sample_weight gives a positive count to other rows"):
+        split._with_edited_pieces(X, body=_edited_body(split))
+
+
+@pytest.mark.parametrize(
+    ("terms", "other"),
+    [
+        ([sg.cat("g", base="A")], [sg.cat("g", base="C")]),
+        ([sg.s("x", k=5)], [sg.s("x", k=5, knot_strategy="quantile")]),
+    ],
+    ids=["another reference level", "other knots"],
+)
+def test_a_piece_coding_its_terms_otherwise_is_refused(terms, other, data):
+    """Same names and widths, other meaning: neither a body nor an exceedance is an edit."""
+    X, y, counts = data
+    X = X.assign(x=np.random.default_rng(3).uniform(0.0, 1.0, len(X)) ** 2)
+    opened, coded = (
+        sg.Splice(sg.GammaLS(), threshold=U, terms=t).fit_reml(X, y, counts) for t in (terms, other)
+    )
+    assert list(coded.body_.coef_) == list(opened.body_.coef_)
+    assert [(g.name, g.size) for g in coded.exceedance_._groups] == [
+        (g.name, g.size) for g in opened.exceedance_._groups
+    ]
+    for role in ("body", "exceedance"):
+        with pytest.raises(ValueError, match=f"The edited {role} has another family"):
+            opened._with_edited_pieces(X, counts, **{role: getattr(coded, f"{role}_")})
+
+
+def test_an_exceedance_edited_without_statistics_cannot_reach_the_summary(split, data):
+    """The summary shows the exceedance model's own table: its edit must be scored.
+
+    The split-scoring copy carries no statistics, so it builds a predictor only; the
+    copy scored on the exceedance model's own rows gives the summary, at the A5 share.
+    """
+    X, y, counts = data
+    model = split.exceedance_
+    term = term_from_inference(model.term_inference("g"))
+    term.edited_log_effect = term.edited_log_effect + EXCEEDANCE_B * (np.array(term.levels) == "B")
+    with pytest.raises(ValueError, match="The edited exceedance model has no fit statistics"):
+        split._with_edited_pieces(X, counts, exceedance=model_for_split_scoring(model, {"g": term}))
+    predictor = split._with_edited_pieces(
+        X, counts, exceedance=model_for_split_scoring(model, {"g": term}), statistics=False
+    )
+
+    rows = split._current().record.piece_rows("exceedance")
+    scored = apply_edits_to_model_copy_with_data(
+        model,
+        {"g": term},
+        X=X.iloc[rows],
+        y=(y[rows] > U).astype(float),
+        sample_weight=counts[rows],
+    )
+    edited = split._with_edited_pieces(X, counts, exceedance=scored)
+
+    summary = edited.summary(X_train=X)
+    assert summary.tables["exceedance"] is not None
+    eta = special.logit(model.predict(X.iloc[rows]))
+    q = special.expit(eta + EXCEEDANCE_B * (X["g"].iloc[rows] == "B").to_numpy())
+    assert summary.fitted_share == pytest.approx(counts[rows] @ q / counts[rows].sum(), rel=REL)
+    assert predictor._current().record.fitted_share == pytest.approx(summary.fitted_share, rel=REL)
+    np.testing.assert_allclose(
+        predictor.predict(X.iloc[:50]), edited.predict(X.iloc[:50]), rtol=REL
+    )

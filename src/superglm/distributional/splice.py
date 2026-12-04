@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -52,7 +53,7 @@ from superglm.distributional.weights import WeightContract, _weight_values
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
 from superglm.model.base import model_build_design_matrix
-from superglm.model.fit_state import fitted_lambda2
+from superglm.model.fit_state import edited_statistics_unavailable, fitted_lambda2
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.terms import TermInput
@@ -73,7 +74,7 @@ def _aligned(frame: EagerFrame, values: object, name: str) -> None:
             raise ValueError(f"{name} index must match X in row order")
 
 
-def _kept_offset(frame: EagerFrame, key: str, value: object, positions: NDArray) -> object:
+def _kept_offset(frame: EagerFrame, key: str, value: object, positions: NDArray) -> Any:
     """A replacement offset checked against every row of ``frame`` as prediction checks it
     (its index and length), then its retained rows. A column name is passed on for prediction
     to refuse."""
@@ -587,15 +588,36 @@ def _restored(config: _Config, fitted: _Fitted | None) -> Splice:
 
 
 def _layout(model: object) -> tuple | None:
-    """What an edit of a fitted piece keeps: its kind, family and coefficient names."""
+    """What an edit of a fitted piece keeps, which fixes what each coefficient means.
+
+    Its kind, family and links, its coefficients in order, and a digest of each term's
+    fitted encoding: levels and their order, reference level, knots, basis and
+    constraints. Names alone do not fix the meaning: a categorical term with another
+    reference level, or a spline on other knots, keeps its width and its names.
+    """
+    from superglm.inference.sandwich import _feed_state, _settings, _terms_digest
+
     if isinstance(model, SuperLSS) and model._model is not None:
         fitted: Any = model._model
-        return ("lss", fitted.family.to_config(), tuple(fitted.fitted_result.coefficient_names))
+        encoding = hashlib.blake2b(digest_size=16)
+        for predictor in fitted.compiled_predictors:
+            design = predictor.compiled
+            terms = (design.specs, design.interaction_specs)
+            _feed_state(encoding, (predictor.name, _settings(predictor.link), *terms))
+        _feed_state(encoding, (model._discrete, model._n_bins))
+        names = tuple(fitted.fitted_result.coefficient_names)
+        return ("lss", fitted.family.to_config(), names, encoding.digest())
     glm: Any = model
     if isinstance(model, SuperGLM) and getattr(model, "_result", None) is not None:
-        family = (type(glm._distribution).__name__, type(glm._link).__name__)
-        return ("glm", family, tuple((group.name, group.size) for group in glm._groups))
+        family = (_settings(glm._distribution), _settings(glm._link))
+        groups = tuple((group.name, group.start, group.end) for group in glm._groups)
+        return ("glm", family, groups, _terms_digest(glm))
     return None
+
+
+def _scored(model: Any) -> bool:
+    """Whether the model's fit statistics describe its coefficients, or say why they cannot."""
+    return model._fit_stats is not None or edited_statistics_unavailable(model) is not None
 
 
 def _converged(model: SuperLSS | SuperGLM) -> bool:
@@ -1190,16 +1212,24 @@ class Splice:
         body: SuperLSS | None = None,
         tail: SuperLSS | None = None,
         exceedance: SuperGLM | None = None,
+        statistics: bool = True,
     ) -> Splice:
         """A new fitted splice whose given pieces replace this one's; this splice is unchanged.
 
         For the editor: each piece given is this splice's piece with hand-edited
-        coefficients, of the same family and coefficient names. The new splice keeps
+        coefficients, of the same family and coefficient layout. The new splice keeps
         this one's configuration, fit method, smoothing strengths and rows, and records
         the given pieces' revisions, so refitting one of them refuses as on any splice.
         ``X``, ``sample_weight`` and ``offsets`` are the training rows, their counts and
         their array offsets: the fitted share of claims above the threshold in
-        :meth:`summary` is recomputed on them from the edited pieces.
+        :meth:`summary` is recomputed on them, from the piece that sets the chance above
+        (the exceedance model in the split method, the body in the layer method) on
+        that piece's own rows.
+
+        :meth:`summary` shows the exceedance model's own summary, so by default an
+        edited exceedance must carry fit statistics for its edit (or the reason it has
+        none). ``statistics=False`` builds a splice only to predict and score, which
+        accepts an exceedance edited without them.
         """
         state = self._current()
         if self.method == "layer" and exceedance is not None:
@@ -1214,6 +1244,12 @@ class Splice:
                     f"The edited {role} has another family or other coefficients than the "
                     f"splice's {role}. Give the {role} with only its coefficient values edited."
                 )
+        if statistics and exceedance is not None and not _scored(exceedance):
+            raise ValueError(
+                "The edited exceedance model has no fit statistics for its edit, and the "
+                "splice's summary shows them. Score the edit on the exceedance model's "
+                "training rows, or build the splice with statistics=False to predict only."
+            )
         body = state.body if body is None else body
         tail = state.tail if tail is None else tail
         exceedance = state.exceedance if exceedance is None else exceedance
@@ -1230,9 +1266,21 @@ class Splice:
         counts = np.ones(len(frame))
         if sample_weight is not None:
             counts = _weight_values(np.asarray(sample_weight), len(frame), _FREQUENCY)
-        kept = counts > 0
-        q = _restored(self._config, edited)._law(X, offsets)[4]
-        share = float(counts[kept] @ q[kept]) / float(counts[kept].sum())
+        # q is read where the piece that sets it was fitted: every row of positive count.
+        rows = record.piece_rows("exceedance" if self.method == "split" else "body")
+        if not np.array_equal(np.flatnonzero(counts > 0), rows):
+            raise ValueError(
+                "sample_weight gives a positive count to other rows than the splice was "
+                "fitted on. Pass the counts the splice was fitted with."
+            )
+        kept = frame.native if len(rows) == len(frame) else frame.take_rows(rows)
+        kept_offsets = (
+            None
+            if offsets is None
+            else {key: _kept_offset(frame, key, value, rows) for key, value in offsets.items()}
+        )
+        q = _restored(self._config, edited)._chance_above(kept, kept_offsets)
+        share = float(counts[rows] @ q) / float(counts[rows].sum())
         return _restored(self._config, replace(edited, record=replace(record, fitted_share=share)))
 
     def _offset_keys(self, state: _Fitted) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -1259,8 +1307,11 @@ class Splice:
         replacement = {"exceedance": supplied["exceedance"]} if "exceedance" in supplied else None
         return prediction_offsets((declaration,), as_eager_frame(X), replacement)["exceedance"]
 
-    def _law(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> tuple:
-        """Each row's predicted pieces: families, parameters, ``q``, the body mass, validity."""
+    def _piece_offsets(
+        self, offsets: Mapping[str, ArrayLike] | None
+    ) -> tuple[_Fitted, Mapping[str, ArrayLike], dict[str, dict[str, Any]]]:
+        """The published fit, ``offsets`` checked against its accepted keys, and the body's
+        and tail's offsets by name."""
         supplied: Mapping[str, ArrayLike] = {} if offsets is None else offsets
         if not isinstance(supplied, Mapping):
             raise TypeError("offsets must be a mapping such as {'body.mean': values}")
@@ -1276,11 +1327,31 @@ class Splice:
                 "sources, so new rows need their own values"
             )
             raise ValueError(f"{problem}. Accepted keys are {', '.join(accepted)}.")
-        by_piece: dict[str, dict[str, ArrayLike]] = {"body": {}, "tail": {}}
+        by_piece: dict[str, dict[str, Any]] = {"body": {}, "tail": {}}
         for key, value in supplied.items():
             role, _, name = key.partition(".")
             if role in by_piece:
                 by_piece[role][name] = value
+        return state, supplied, by_piece
+
+    def _chance_above(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> NDArray:
+        """``q`` on the rows of ``X`` from the one piece that sets it, as :meth:`_law` reads it.
+
+        The split method's exceedance model, or the layer method's body survival at ``u``:
+        the other pieces are not read, so rows outside their training sets are fine.
+        """
+        state, supplied, by_piece = self._piece_offsets(offsets)
+        if state.exceedance is not None:
+            offset = self._exceedance_offset(X, supplied)
+            return state.exceedance._predict_with_complement(X, offset=offset)[0]
+        body = state.body.predict_parameters(X, offsets=by_piece["body"] or None).to_numpy()
+        family: Any = state.body._require_fitted().family
+        u = np.full(len(body), self.threshold)
+        return np.exp(family.log_window_probability(u, np.inf, body))
+
+    def _law(self, X: FrameLike, offsets: Mapping[str, ArrayLike] | None) -> tuple:
+        """Each row's predicted pieces: families, parameters, ``q``, the body mass, validity."""
+        state, supplied, by_piece = self._piece_offsets(offsets)
         body = state.body.predict_parameters(X, offsets=by_piece["body"] or None).to_numpy()
         tail = state.tail.predict_parameters(X, offsets=by_piece["tail"] or None).to_numpy()
         family = state.body._require_fitted().family
