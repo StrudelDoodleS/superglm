@@ -195,6 +195,28 @@ test("a count read at 200 thresholds draws every one of them, 0 among them, as l
   assert.equal(barCount(layer(gain, "edited")), 0);
 });
 
+test("a count threshold between whole numbers names the whole count it scores, and fit minus edit names its multiplier", () => {
+  const wide = (body) => {
+    body.scores.z = Array.from({ length: 200 }, (_, i) => (2500 * i) / 199);
+    body.scores.lattice = false;
+    body.kind = "count";
+    return body;
+  };
+  const scene = thresholdCalibrationScene(wide(calibrationBody("counts", { top: 199, largest: 199 })), null, BOX, DRAW);
+  // 2,500 × 55 / 199 = 690.95…: a row of 691 events lies above that threshold, so it reads 690.
+  assert.match(scene.marks[55].text, /^At most 690 events · /);
+  assert.match(scene.marks[1].text, /^At most 12 events · /);
+  const gain = thresholdGainScene(wide(thresholdCompareBody("counts", { top: 199, largest: 199 })), null, BOX, DRAW);
+  const lower = gain.marks.filter((mark) => mark.text.startsWith("At most "));
+  assert.match(lower[55].text, /^At most 690 events · fit minus edit /);
+  const titles = (each) => each.labels.filter((label) => label.axis).map((label) => label.text);
+  // The lower panel is multiplied as the upper one is, so its title says so.
+  assert.ok(titles(gain).includes("Fit minus edit × (1 + count)"), titles(gain).join(" | "));
+  const amounts = titles(thresholdGainScene(thresholdCompareBody("amounts"), null, BOX, DRAW));
+  assert.ok(amounts.includes("Brier score × value") && amounts.includes("Fit minus edit × value"), amounts.join(" | "));
+  assert.ok(titles(thresholdGainScene(thresholdCompareBody("counts"), null, BOX, DRAW)).includes("Fit minus edit"));
+});
+
 test("a TweedieLSS's zero threshold, which carries its zeros, is drawn at the left end of a log axis of s + value and counted", () => {
   // tests/test_editor_threshold_checks.py::_tweedie_bodies: held-out rows with more zeros than the
   // fit expects, so MCB at 0 is above its luck line.

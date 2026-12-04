@@ -175,14 +175,15 @@ const small = (v) => (v === 0 ? "0" : fmtSignificant(v, 2));
 export const MOST_FIGURES = 12;
 
 /**
- * How `axis`'s readouts write a threshold, chosen once per grid: whole counts where the bars are
- * the counts; else the axis's own format where every two neighbouring drawn thresholds read
- * differently in it, and otherwise the fewest significant figures, from 3 up to `MOST_FIGURES`,
- * that tell every two neighbours apart.
+ * How `axis`'s readouts write a threshold, chosen once per grid: on a count axis the whole count
+ * the threshold scores, its floor, since "at most z events" is "at most floor(z)"; else the
+ * axis's own format where every two neighbouring drawn thresholds read differently in it, and
+ * otherwise the fewest significant figures, from 3 up to `MOST_FIGURES`, that tell every two
+ * neighbours apart.
  * @param {ThresholdAxis} axis @returns {(v: number) => string}
  */
 export function thresholdText(axis) {
-  if (axis.bars) return fmtCount;
+  if (axis.kind === "count") return (v) => fmtCount(Math.floor(v));
   const own = axis.kind === "log" ? fmtCount : fmt;
   const values = axis.index.map(axis.at);
   const apart = (/** @type {(v: number) => string} */ write) => values.every((v, k) => k === 0 || write(v) !== write(values[k - 1]));
@@ -201,8 +202,8 @@ export function thresholdText(axis) {
  */
 const atMost = (axis, i, write) => {
   const z = axis.at(i);
-  if (axis.bars) return `At most ${write(z)} ${z === 1 ? "event" : "events"}`;
-  return `At most ${write(z)}${axis.kind === "count" ? " events" : ""}`;
+  if (axis.kind !== "count") return `At most ${write(z)}`;
+  return `At most ${write(z)} ${Math.floor(z) === 1 ? "event" : "events"}`;
 };
 
 /**
@@ -529,7 +530,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
     }
     labels.push({ x: (rect.left + rect.right) / 2, y: bottom.bottom + 36, text: xTitle(axis), anchor: "middle", axis: true });
     labels.push({ x: 8, y: top.top - 14, text: yTitle(axis, "Brier score", "Brier score"), anchor: "start", axis: true });
-    labels.push({ x: 8, y: bottom.top - 14, text: "Fit minus edit", anchor: "start", axis: true });
+    labels.push({ x: 8, y: bottom.top - 14, text: yTitle(axis, "Fit minus edit", "Fit minus edit"), anchor: "start", axis: true });
     labels.push({ x: bottom.left + 6, y: bottom.top + 14, text: PREFERS.edit, anchor: "start" });
     labels.push({ x: bottom.left + 6, y: bottom.bottom - 6, text: PREFERS.fit, anchor: "start" });
   }
