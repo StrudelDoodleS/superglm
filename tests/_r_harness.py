@@ -35,8 +35,9 @@ _AVAILABILITY_PROBE = (
 )
 
 SKIP_REASON = "requires R with mgcv and jsonlite"
-#: Seconds an R availability probe waits; an R that does not answer by then is not usable here.
-R_PROBE_TIMEOUT = 30
+#: Seconds an R process may take before it counts as unusable here. A cold Rscript start on
+#: Windows CI takes up to about 30 s, so the limit sits well clear of it.
+R_PROBE_TIMEOUT = 120
 
 
 def r_environment() -> dict[str, str]:
