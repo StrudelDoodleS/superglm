@@ -349,6 +349,24 @@ def test_a_tail_window_keeps_its_width_off_the_thresholds_grid(book):
         _log_close(actual, expected)
 
 
+def test_a_tail_window_wider_than_its_scale_can_hold_is_the_open_window(book):
+    """A finite window whose width over the scale at its start overflows float64, here the tail
+    scale 0.028 and an upper end of 1e308, holds the whole tail above its start: it reads as the
+    open window and as mpmath at 80 digits. Demonstration: at 421daa55c the overflowed ratio
+    gave ``inf / inf`` and the window read NaN."""
+    X, y = book
+    splice = _quiet(Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g"), "age"]).fit, X, y)
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(X.iloc[:3]).copy()
+    theta[:, 2], theta[:, 3] = 0.027984619134605156, 0.05417990163839148
+    finite = reading.family.log_window_probability(THRESHOLD, 1e308, theta)
+    open_ = reading.family.log_window_probability(THRESHOLD, np.inf, theta)
+    assert np.all(np.isfinite(finite))
+    np.testing.assert_array_equal(finite, open_)
+    expected = np.array([_mp_log_tail_window(row, THRESHOLD, THRESHOLD, 1e308) for row in theta])
+    _log_close(finite, expected)
+
+
 def test_residuals_of_the_reading_are_the_splices(case, book):
     """The library's residuals read through the reading give the splice's own PIT, clipped as
     both clip it, on the rows of positive count."""
@@ -757,6 +775,21 @@ def test_a_suspended_stream_refuses_its_next_block_once_a_piece_is_refitted(
     else:
         _quiet(splice.body_.fit, X, y)
     with pytest.raises(ValueError, match=f"{piece} was refitted outside the splice"):
+        next(stream)
+
+
+def test_a_stream_ends_as_usual_when_a_piece_is_refitted_after_its_last_block(book, held):
+    """A stream whose last block is given out, then resumed after a piece was refitted outside
+    the splice, ends as usual: it reads no piece again. Demonstration: at 421daa55c the check
+    ran before learning the stream was done and raised the refit sentence."""
+    X, y = book
+    splice = _splice("split", X, y)
+    reading = SplicedFit.of(splice)
+    draws = posterior_draws(reading, 4, seed=2)
+    stream = posterior_parameters(reading, held[0].iloc[:2], draws, chunk_rows=2)
+    assert next(stream)[0] == slice(0, 2)
+    _quiet(splice.exceedance_.fit, X, (X["age"].to_numpy() > 50.0).astype(float))
+    with pytest.raises(StopIteration):
         next(stream)
 
 

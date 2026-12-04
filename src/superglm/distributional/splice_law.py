@@ -125,7 +125,9 @@ def _log_excess_window(
         small = np.abs(v) < 1e-8
         safe = np.where(small, 1.0, v)
         d = r * np.where(small, 1.0 - 0.5 * v, np.log1p(safe) / safe)
-    d[width == np.inf] = np.inf
+    # An open window, or a width so far beyond the start's scale that ``r`` overflows, holds
+    # the whole tail above the start: ``e^-d`` is 0 well before ``r`` reaches the overflow.
+    d[(width == np.inf) | np.isinf(r)] = np.inf
     return np.where(log_start == -np.inf, -np.inf, log_start + _log1mexp(d))
 
 
@@ -615,7 +617,8 @@ class SplicedFit:
                 # One whole-frame prediction gives the notices a prediction would.
                 predict_eta_raw_exact(self.exceedance, frame, offset)
         width = self.family._width
-        for (span, body), (tail_span, tail) in self._while_live(zip(*streams, strict=True)):
+        blocks = len(range(0, n, rows))
+        for (span, body), (tail_span, tail) in self._while_live(zip(*streams, strict=True), blocks):
             if span != tail_span:
                 raise RuntimeError("the body's and the tail's draws cover different rows")
             block = np.empty((*body.shape[:2], k), dtype=np.float64)
@@ -635,12 +638,13 @@ class SplicedFit:
             block[..., width + 3] = np.reshape(mass, body.shape[:2])
             yield span, block
 
-    def _while_live(self, blocks: Iterator[Any]) -> Generator[Any, None, None]:
-        """``blocks``, each read only after the splice is checked still to publish this
-        reading's fit with every piece unrefitted: a stream suspended between blocks while a
-        piece is refitted refuses its next block rather than push old draws through the new
-        piece."""
-        while True:
+    def _while_live(self, blocks: Iterator[Any], total: int) -> Generator[Any, None, None]:
+        """The ``total`` blocks of ``blocks``, each read only after the splice is checked still
+        to publish this reading's fit with every piece unrefitted: a stream suspended between
+        blocks while a piece is refitted refuses its next block rather than push old draws
+        through the new piece. After the last block the stream ends without a check, since it
+        reads no piece again."""
+        for _ in range(total):
             self._live()
             found = next(blocks, None)
             if found is None:
