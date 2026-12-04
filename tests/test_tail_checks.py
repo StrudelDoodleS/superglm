@@ -775,3 +775,19 @@ def test_the_tail_checks_guide_runs():
     for name in ("excess", "shape", "qq", "chance"):
         json.dumps(namespace[name].to_json(), allow_nan=False)
     assert namespace["shape"].interval is not None
+
+
+def test_mean_excess_with_too_few_values_above_still_answers(splice):
+    """Three held-out values that leave fewer than 2 above every threshold of the grid get a
+    payload without the pointwise figure, which needs 2 for its standard error; the table and
+    the whole-curve band still read. Mutation check: computing the figure whatever the counts
+    raises "No candidate threshold leaves 2 or more claims above it"."""
+    X, _ = _book(n=3, seed=5)
+    result = _quiet(
+        sg.splice_mean_excess, splice, X, np.array([10.0, 20.0, 30.0]), min_above=2, redraws=19
+    )
+    assert result.figure is None
+    assert (result.table["n_above"] < 2).all()
+    payload = result.to_json()
+    assert payload["figure"] is None
+    json.dumps(payload, allow_nan=False)

@@ -577,11 +577,12 @@ class SpliceMeanExcess:
 
     Attributes
     ----------
-    figure : MeanExcessFigure
+    figure : MeanExcessFigure or None
         The data's mean excess with its pointwise band (``figure.table``) at the thresholds
         with 2 or more values above, the straight line of one scale and one shape fitted
         above the splice's threshold (``figure.line``, ``None`` with fewer than ``min_above``
-        values above it), and where few values remain (``figure.shaded_from``).
+        values above it), and where few values remain (``figure.shaded_from``). ``None`` where
+        no threshold of the grid has 2 values above it: the table and the band still read.
     table : DataFrame
         One row per threshold: ``threshold``; ``n_above`` and ``mean_excess``, the data's
         count above it and mean excess (NaN with none above); ``splice``, the splice's own
@@ -602,7 +603,7 @@ class SpliceMeanExcess:
         Thresholds outside the band, and thresholds the band covers.
     """
 
-    figure: MeanExcessFigure
+    figure: MeanExcessFigure | None
     table: pd.DataFrame
     threshold: float
     method: str
@@ -627,7 +628,7 @@ class SpliceMeanExcess:
             "schema_version": self.schema_version,
             "threshold": self.threshold,
             "method": self.method,
-            "figure": self.figure.to_json(),
+            "figure": None if self.figure is None else self.figure.to_json(),
             "table": _json_frame(self.table),
             "redraws": self.redraws,
             "alpha": self.alpha,
@@ -637,6 +638,15 @@ class SpliceMeanExcess:
             "flagged": self.flagged,
             "band_points": self.band_points,
         }
+
+
+def _counts_above(
+    values: NDArray[np.float64], counts: NDArray[np.float64], grid: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The weighted count of values strictly above each threshold of ``grid``."""
+    order = np.argsort(values, kind="stable")
+    tail = np.concatenate([np.cumsum(counts[order][::-1])[::-1], [0.0]])
+    return tail[np.searchsorted(values[order], grid, side="right")]
 
 
 def splice_mean_excess(
@@ -748,9 +758,13 @@ def splice_mean_excess(
         grid = drawn.table["threshold"].to_numpy()
     else:
         grid = _explicit_thresholds(thresholds)
-    data = mean_excess(rows.response, rows.counts, thresholds=grid, min_above=2)
-    enough = float(rows.counts[rows.response > u].sum()) >= min_above
-    figure = data.figure(u if enough else None, few_claims=few_claims)
+    # The pointwise figure needs 2 values above a threshold for its standard error; with
+    # fewer at every threshold it is left out, and the table and whole-curve band still read.
+    figure = None
+    if np.any(_counts_above(rows.response, rows.counts, grid) >= 2.0):
+        data = mean_excess(rows.response, rows.counts, thresholds=grid, min_above=2)
+        enough = float(rows.counts[rows.response > u].sum()) >= min_above
+        figure = data.figure(u if enough else None, few_claims=few_claims)
     expected, curve = _book_excess(u, grid, rows.law, rows.counts)
 
     values = rows.response[literal]
