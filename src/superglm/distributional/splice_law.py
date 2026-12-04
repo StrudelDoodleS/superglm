@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import weakref
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -85,7 +85,50 @@ def piece_offsets(
 def layer_chance(family: Any, u: float, theta: NDArray) -> NDArray:
     """``q = 1 - F_body(u)`` at each row of body parameters ``theta``, from the body's tail-safe
     window: the layer method's chance above."""
-    return np.exp(family.log_window_probability(np.full(len(theta), u), np.inf, theta))
+    return _probability(family.log_window_probability(np.full(len(theta), u), np.inf, theta))
+
+
+def _probability(log_probability: NDArray) -> NDArray[np.float64]:
+    """A probability from its log, a log rounded above zero read as zero: a probability lies in
+    ``[0, 1]`` before anything reads it."""
+    with np.errstate(under="ignore"):
+        return np.exp(np.minimum(log_probability, 0.0))
+
+
+def _log1mexp(d: NDArray) -> NDArray[np.float64]:
+    """``log(1 - exp(-d))`` for ``d >= 0``: ``log(-expm1(-d))`` up to ``log 2``, where
+    ``1 - exp(-d)`` would cancel, ``log1p(-exp(-d))`` beyond, where ``expm1`` would round to
+    ``-1`` (Maechler, *Accurately Computing log(1 - exp(-|a|))*, Rmpfr vignette, 2012)."""
+    with np.errstate(divide="ignore", under="ignore"):
+        return np.where(d <= np.log(2.0), np.log(-np.expm1(-d)), np.log1p(-np.exp(-d)))
+
+
+def _log_excess_window(
+    family: GeneralizedParetoLSS, start: NDArray, width: NDArray, tail: NDArray
+) -> NDArray[np.float64]:
+    """``log P(start < Z <= start + width)`` of each row's generalized Pareto excess ``Z``.
+
+    The window is read from its start and its width, never from two translated ends, whose
+    roundings can erase or double a width far below the start's spacing. With
+    ``S(z) = (1 + xi z / sigma)^(-1/xi)``,
+    ``log S(start) - log S(start + width) = d = log1p(xi r) / xi``, ``r = width / (sigma + xi
+    start)``, the scale at the start, so the log window is ``log S(start) + log(1 - e^-d)``.
+    ``d`` is read as ``r log1p(v) / v``, ``v = xi r``, with its limit ``r (1 - v / 2)`` where
+    ``v`` is too small to divide by, the exponential excess's ``width / sigma`` at ``xi = 0``;
+    an open window has ``d = inf``. ``log S(start)`` is the family's own upper window.
+    """
+    scale, shape = tail.T
+    log_start = family.log_window_probability(start, np.inf, tail)
+    with np.errstate(over="ignore", invalid="ignore"):
+        r = width / (scale + shape * start)
+        v = shape * r
+        small = np.abs(v) < 1e-8
+        safe = np.where(small, 1.0, v)
+        d = r * np.where(small, 1.0 - 0.5 * v, np.log1p(safe) / safe)
+    # An open window, or a width so far beyond the start's scale that ``r`` overflows, holds
+    # the whole tail above the start: ``e^-d`` is 0 well before ``r`` reaches the overflow.
+    d[(width == np.inf) | np.isinf(r)] = np.inf
+    return np.where(log_start == -np.inf, -np.inf, log_start + _log1mexp(d))
 
 
 def exceedance_chances(
@@ -217,12 +260,14 @@ class SplicedLaw:
         The window splits at the threshold ``u``. Below it the body's part is the body's own
         window ``P_body(lower < Y <= min(upper, u))``, scaled in the split method by
         ``mass / P_body(0 < Y <= u)`` and taken whole in the layer method, whose body below
-        ``u`` is the whole body's. Above it the tail's part is ``q`` times the excess law's own
-        window, the layer method's ``log q`` being the body's log survival at ``u`` from the
-        body's parameters. The parts add in log space, so a window narrower than its ends'
-        survivals can tell apart keeps its mass, and a survival beyond float64's range keeps
-        its log. The whole support is zero exactly. A splice's rows carry counts, never prior
-        weights, so ``weights`` must be ``None``.
+        ``u`` is the whole body's. Above it the tail's part is ``q`` times the excess law's
+        window from ``max(lower, u) - u`` of width ``upper - max(lower, u)``, both taken in the
+        original amounts (:func:`_log_excess_window`), the layer method's ``log q`` being the
+        body's log survival at ``u`` from the body's parameters. The parts add in log space, so
+        a window narrower than its ends' survivals can tell apart keeps its mass, and a
+        survival beyond float64's range keeps its log. Every value is at most zero, a sum
+        rounded above it read as zero, and the whole support is zero exactly. A splice's rows
+        carry counts, never prior weights, so ``weights`` must be ``None``.
         """
         if weights is not None:
             raise ValueError("a splice's rows carry counts, not prior weights")
@@ -247,11 +292,10 @@ class SplicedLaw:
                     log_q = np.log(q[rows])
             else:
                 log_q = _log_window(family, u, np.inf, body[rows])
-            excess = tail_family.log_window_probability(
-                np.maximum(low[rows], u) - u, high[rows] - u, tail[rows]
-            )
+            start = np.maximum(low[rows], u)
+            excess = _log_excess_window(tail_family, start - u, high[rows] - start, tail[rows])
             log_tail[rows] = log_q + excess
-        out = np.where(valid, np.logaddexp(log_body, log_tail), np.nan)
+        out = np.where(valid, np.minimum(np.logaddexp(log_body, log_tail), 0.0), np.nan)
         out[valid & (low <= 0.0) & (high == np.inf)] = 0.0
         return out
 
@@ -573,7 +617,8 @@ class SplicedFit:
                 # One whole-frame prediction gives the notices a prediction would.
                 predict_eta_raw_exact(self.exceedance, frame, offset)
         width = self.family._width
-        for (span, body), (tail_span, tail) in zip(*streams, strict=True):
+        blocks = len(range(0, n, rows))
+        for (span, body), (tail_span, tail) in self._while_live(zip(*streams, strict=True), blocks):
             if span != tail_span:
                 raise RuntimeError("the body's and the tail's draws cover different rows")
             block = np.empty((*body.shape[:2], k), dtype=np.float64)
@@ -593,6 +638,19 @@ class SplicedFit:
             block[..., width + 3] = np.reshape(mass, body.shape[:2])
             yield span, block
 
+    def _while_live(self, blocks: Iterator[Any], total: int) -> Generator[Any, None, None]:
+        """The ``total`` blocks of ``blocks``, each read only after the splice is checked still
+        to publish this reading's fit with every piece unrefitted: a stream suspended between
+        blocks while a piece is refitted refuses its next block rather than push old draws
+        through the new piece. After the last block the stream ends without a check, since it
+        reads no piece again."""
+        for _ in range(total):
+            self._live()
+            found = next(blocks, None)
+            if found is None:
+                return
+            yield found
+
     def _layer_chances(self, body: NDArray) -> tuple[NDArray, NDArray]:
         """The layer method's ``q`` and body mass ``F_body(u)`` at each row of body parameters,
         as :meth:`Splice._law` forms them; NaN where they give no law."""
@@ -601,7 +659,9 @@ class SplicedFit:
         has = _has_law(family, body)
         q[has] = layer_chance(family, u, body[has])
         ends = np.full(int(has.sum()), u)
-        mass[has] = np.exp(family.log_window_probability(np.zeros(len(ends)), ends, body[has]))
+        mass[has] = _probability(
+            family.log_window_probability(np.zeros(len(ends)), ends, body[has])
+        )
         return q, mass
 
 

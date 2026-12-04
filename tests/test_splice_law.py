@@ -295,6 +295,78 @@ def test_layer_survival_keeps_its_log_below_float64(case, held):
         _log_close(actual, np.array([expected]))
 
 
+def _mp_log_tail_window(row, u: float, a: float, b: float) -> float:
+    """``log(q (S(a - u) - S(b - u)))`` of one row's stacked law, a window above ``u``, by
+    mpmath at 80 digits on the exact float ends: ``S(z) = exp(-log1p(xi z / sigma) / xi)``,
+    the generalized Pareto excess survival, read through ``log1p`` so a shape far below the
+    working precision keeps its exponential limit."""
+    mp = pytest.importorskip("mpmath")
+    with mp.workdps(80):
+        sigma, xi, q = (mp.mpf(float(value)) for value in row[2:5])
+
+        def survival(x):
+            if x == mp.inf:
+                return mp.mpf(0)
+            return mp.exp(-mp.log1p(xi * x / sigma) / xi)
+
+        lo, hi = mp.mpf(a) - mp.mpf(u), mp.mpf(b) - mp.mpf(u)
+        return float(mp.log(q) + mp.log(survival(lo) - survival(hi)))
+
+
+def test_a_tail_window_keeps_its_width_off_the_thresholds_grid(book):
+    """A threshold two floats above 8000 sits off the grid of amounts near 28000, so the two
+    ends of a window one float wide there each round on their way to the excess: they meet, or
+    lie two floats apart. Read from its start and its width in the original amounts, the window
+    keeps its mass, against mpmath at 80 digits, at the fitted shape, next to the lower wall at
+    zero (the exponential limit: the least positive float, whose product with a narrow width
+    underflows to zero, 1e-300, 1e-12 and 1e-9) and next to the upper wall at one."""
+    X, y = book
+    u = THRESHOLD + 2.0 * np.spacing(THRESHOLD)
+    splice = _quiet(Splice(GammaLS(), threshold=u, terms=[cat("g"), "age"]).fit, X, y)
+    reading = SplicedFit.of(splice)
+    fitted = reading.predict_eta(X.iloc[:3])
+    shapes = (None, 5e-324, 1e-300, 1e-12, 1e-9, 1.0 - 1e-9)
+    theta = np.vstack(
+        [
+            fitted if xi is None else np.c_[fitted[:, :3], np.full(3, xi), fitted[:, 4:]]
+            for xi in shapes
+        ]
+    )
+    a = np.nextafter(28000.0, np.inf)
+    b = np.nextafter(a, np.inf)
+    c = np.nextafter(b, np.inf)
+    windows = [
+        (a, b),
+        (b, c),
+        (u, np.nextafter(u, np.inf)),
+        (u + 1.0, u + 1.0 + 1e-6),
+        (28000.0, 1e7),
+        (5e4, np.inf),
+    ]
+    for lower, upper in windows:
+        actual = reading.family.log_window_probability(lower, upper, theta)
+        expected = np.array([_mp_log_tail_window(row, u, lower, upper) for row in theta])
+        _log_close(actual, expected)
+
+
+def test_a_tail_window_wider_than_its_scale_can_hold_is_the_open_window(book):
+    """A finite window whose width over the scale at its start overflows float64, here the tail
+    scale 0.028 and an upper end of 1e308, holds the whole tail above its start: it reads as the
+    open window and as mpmath at 80 digits. Demonstration: at 421daa55c the overflowed ratio
+    gave ``inf / inf`` and the window read NaN."""
+    X, y = book
+    splice = _quiet(Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g"), "age"]).fit, X, y)
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(X.iloc[:3]).copy()
+    theta[:, 2], theta[:, 3] = 0.027984619134605156, 0.05417990163839148
+    finite = reading.family.log_window_probability(THRESHOLD, 1e308, theta)
+    open_ = reading.family.log_window_probability(THRESHOLD, np.inf, theta)
+    assert np.all(np.isfinite(finite))
+    np.testing.assert_array_equal(finite, open_)
+    expected = np.array([_mp_log_tail_window(row, THRESHOLD, THRESHOLD, 1e308) for row in theta])
+    _log_close(finite, expected)
+
+
 def test_residuals_of_the_reading_are_the_splices(case, book):
     """The library's residuals read through the reading give the splice's own PIT, clipped as
     both clip it, on the rows of positive count."""
@@ -350,6 +422,43 @@ def test_calibration_tails_keep_a_chance_below_rounding(case, held):
     curve = payload.reliability[THRESHOLD]
     assert curve.x.min() == pytest.approx(q.min(), rel=1e-12, abs=0)
     assert curve.x.max() == pytest.approx(q.max(), rel=1e-12, abs=0)
+
+
+@pytest.mark.parametrize("case", ["split"], indirect=True)
+def test_a_near_certain_chance_stays_at_most_one(case, held):
+    """The exceedance predictor shifted from 0 to 40 over 2,000 rows rounds the chance above the
+    threshold to exactly one on the rows past 36.7, while the body keeps a positive mass, so the
+    two pieces add to more than one. Above a cutoff of 0.001 the law's log chance is still at
+    most zero, and the tail table counts each row's chance, ``1 - mass F(t) / F(u)`` by SciPy,
+    at most one."""
+    _, splice = case
+    X, y = held
+    rows = np.arange(2000) % len(X)
+    Xn, yn = X.iloc[rows].reset_index(drop=True), y[rows]
+    shift = np.linspace(0.0, 40.0, len(rows))
+    reading = SplicedFit.of(splice)
+    theta = reading.predict_eta(Xn, offsets={"exceedance": shift})
+    assert np.any((theta[:, 4] == 1.0) & (theta[:, 5] > 0.0))
+    cutoff = 1e-3
+    assert np.all(reading.family.log_window_probability(cutoff, np.inf, theta) <= 0.0)
+    payload = calibration_payload(
+        reading, Xn, yn, offsets={"exceedance": shift}, thresholds=(cutoff,)
+    )
+    mean, cv = theta[:, 0], theta[:, 1]
+    body = stats.gamma(cv**-2, scale=mean * cv**2)
+    chance = np.minimum(1.0 - theta[:, 5] * body.cdf(cutoff) / body.cdf(THRESHOLD), 1.0)
+    tail = payload.tails[payload.tails["group"] == "all"].iloc[0]
+    assert tail["expected"] == pytest.approx(chance.sum(), rel=1e-12, abs=0)
+    assert payload.reliability[cutoff].x.max() <= 1.0
+
+
+def test_calibration_refuses_a_nan_threshold(case, held):
+    """No row lies above NaN or below it, so a NaN threshold is refused before anything is
+    counted, as every law's table refused it before."""
+    _, splice = case
+    X, y = held
+    with pytest.raises(ValueError, match="thresholds must not be NaN"):
+        calibration_payload(SplicedFit.of(splice), X.iloc[:20], y[:20], thresholds=(np.nan,))
 
 
 def test_row_law_of_the_reading_is_the_splices(case, held):
@@ -646,6 +755,42 @@ def test_a_reading_refuses_once_a_piece_is_refitted_outside(book, held):
         reading.signature()
     with pytest.raises(ValueError, match=sentence):
         SplicedFit.of(splice)
+
+
+@pytest.mark.parametrize(("kind", "piece"), [("split", "exceedance"), ("layer", "body")])
+def test_a_suspended_stream_refuses_its_next_block_once_a_piece_is_refitted(
+    book, held, kind, piece
+):
+    """A posterior stream that yielded its first block, then waited while a piece was refitted
+    outside the splice, refuses its next block rather than push the old draws through the new
+    piece."""
+    X, y = book
+    splice = _splice(kind, X, y)
+    reading = SplicedFit.of(splice)
+    draws = posterior_draws(reading, 4, seed=2)
+    stream = posterior_parameters(reading, held[0].iloc[:10], draws, chunk_rows=2)
+    assert next(stream)[0] == slice(0, 2)
+    if piece == "exceedance":
+        _quiet(splice.exceedance_.fit, X, (X["age"].to_numpy() > 50.0).astype(float))
+    else:
+        _quiet(splice.body_.fit, X, y)
+    with pytest.raises(ValueError, match=f"{piece} was refitted outside the splice"):
+        next(stream)
+
+
+def test_a_stream_ends_as_usual_when_a_piece_is_refitted_after_its_last_block(book, held):
+    """A stream whose last block is given out, then resumed after a piece was refitted outside
+    the splice, ends as usual: it reads no piece again. Demonstration: at 421daa55c the check
+    ran before learning the stream was done and raised the refit sentence."""
+    X, y = book
+    splice = _splice("split", X, y)
+    reading = SplicedFit.of(splice)
+    draws = posterior_draws(reading, 4, seed=2)
+    stream = posterior_parameters(reading, held[0].iloc[:2], draws, chunk_rows=2)
+    assert next(stream)[0] == slice(0, 2)
+    _quiet(splice.exceedance_.fit, X, (X["age"].to_numpy() > 50.0).astype(float))
+    with pytest.raises(StopIteration):
+        next(stream)
 
 
 # --------------------------------------------------------------------------- #
