@@ -595,7 +595,8 @@ def _layout(model: object) -> tuple | None:
     constraints. Names alone do not fix the meaning: a categorical term with another
     reference level, or a spline on other knots, keeps its width and its names. The
     digest records a level value such as a date by its class alone, so the values
-    themselves (``_level_values``) and the GLM's coefficient labels are compared too.
+    themselves (``_level_values``, compared by their own equality) and the GLM's
+    coefficient labels are compared too.
     """
     from superglm.inference.sandwich import _feed_state, _settings, _terms_digest
     from superglm.reml.identified import coefficient_labels
@@ -626,8 +627,9 @@ def _layout(model: object) -> tuple | None:
     return None
 
 
-def _level_values(value: Any, enclosing: frozenset[int] = frozenset()) -> Iterator[str]:
-    """The class and ``repr`` of every value object held in ``value``'s fitted state.
+def _level_values(value: Any, enclosing: frozenset[int] = frozenset()) -> Iterator[tuple[str, Any]]:
+    """The class name and the value itself of every value object held in ``value``'s
+    fitted state, so two layouts compare their levels by the levels' own equality.
 
     A value object is one without instance attributes that compares by value, such
     as a ``datetime.date``, ``pandas.Timestamp``, ``pandas.Period`` or
@@ -640,8 +642,8 @@ def _level_values(value: Any, enclosing: frozenset[int] = frozenset()) -> Iterat
     if isinstance(value, np.ndarray) and not value.dtype.hasobject:
         return
     if isinstance(value, set | frozenset):
-        members = sorted(tuple(_level_values(member, enclosing)) for member in value)
-        yield from (text for member in members for text in member)
+        members = sorted((tuple(_level_values(member, enclosing)) for member in value), key=repr)
+        yield from (pair for member in members for pair in member)
     elif isinstance(value, Mapping):
         for key, item in value.items():
             yield from _level_values(key, enclosing)
@@ -655,7 +657,7 @@ def _level_values(value: Any, enclosing: frozenset[int] = frozenset()) -> Iterat
         for _, attribute in sorted(vars(value).items()):
             yield from _level_values(attribute, enclosing | {id(value)})
     elif type(value).__eq__ is not object.__eq__:
-        yield f"{type(value).__qualname__}:{value!r}"
+        yield (type(value).__qualname__, value)
 
 
 def _body_defined(family: object, body: NDArray) -> NDArray[np.bool_]:

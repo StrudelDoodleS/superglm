@@ -503,21 +503,23 @@ _LEVELS = {
     "Timestamp": [pd.Timestamp(2024, month, 1, tz="UTC") for month in (1, 2, 3)],
     "Period": [pd.Period(f"2024-0{month}", "M") for month in (1, 2, 3)],
     "Decimal": [decimal.Decimal(f"{month}.5") for month in (1, 2, 3)],
+    # Distinct by equality, identical by repr: compared by value, never by text.
+    "calendar": [pd.offsets.CustomBusinessDay(holidays=[f"2024-0{m}-01"]) for m in (1, 2, 3)],
 }
 
 
 @pytest.mark.parametrize("kind", list(_LEVELS))
 def test_a_reference_level_of_any_level_type_is_part_of_the_layout(kind, data):
-    """Value-object levels (dates, timestamps, periods, decimals): another reference level
-    is another layout for the body and the exceedance; the same fit, copied or pickled,
-    is the same layout."""
+    """Value-object levels (dates, timestamps, periods, decimals, calendar offsets that
+    print alike): another reference level is another layout for the body and the
+    exceedance; the same fit, copied or pickled, is the same layout."""
     X, y, counts = data
     levels = dict(zip("ABC", _LEVELS[kind], strict=True))
     X = X.assign(q=pd.Series([levels[g] for g in X["g"]], dtype=object))
     opened, coded = (
-        sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("q", base=levels[base])]).fit(
-            X, y, counts
-        )
+        sg.Splice(
+            sg.GammaLS(), threshold=U, terms=[sg.cat("q", base=levels[base], levels=_LEVELS[kind])]
+        ).fit(X, y, counts)
         for base in "AB"
     )
     assert opened.exceedance_._specs["q"]._base_level == levels["A"]
