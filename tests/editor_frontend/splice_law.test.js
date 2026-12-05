@@ -175,6 +175,38 @@ test("a layer-method body quantile inverts the body at ln p, never through the r
   checkExact("layer_quantile");
 });
 
+test("a layer quantile at the cut reads ln p against ln F(u): thresholds where F(u) rounds to p, with the quantile in the body and in the tail", () => {
+  // An exponential body of mean 1e5 (gamma, CV 1) under a layer splice, at thresholds whose
+  // chance above is (1 - p)(1 -/+ 4e-5): F(u) rounds to p on both, yet the quantile at p is
+  // below u on one and above it on the other. Closed forms: the body's -mean ln(1 - p), and
+  // u + sigma expm1(xi ln(q / (1 - p))) / xi in the tail.
+  const layer = FIXTURE.exact.cases.find((c) => c.group === "layer_quantile").parts;
+  const p = 1 - 1e-12;
+  const level = 1 - p;
+  const mean = 1e5;
+  const [sigma, xi] = [1e8, 1 / (1 + Math.exp(2))];
+  for (const side of [-1, 1]) {
+    const u = mean * (-Math.log(level) - Math.log1p(side * 4e-5));
+    const law = lawOfParts(layer, { u, body: { ...layer.body, eta: [Math.log(mean), 0] }, tail: { ...layer.tail, eta: [Math.log(sigma), -2] } });
+    const q = Math.exp(-u / mean);
+    const expected = q <= level ? -mean * Math.log(level) : u + (sigma * Math.expm1(xi * Math.log(q / level))) / xi;
+    const got = law.quantile(p);
+    assert.equal(1 - law.above, p, `u=${u}: F(u) rounds to p`);
+    assert.ok(Math.abs(got - expected) <= 1e-9 * expected, `u=${u}: ${got} vs ${expected}`);
+  }
+});
+
+test("on a deep row, log10Density at log10(u) is the log10 of ln 10 u f(u), read in the join frame without a round trip through the amount", () => {
+  for (const c of FIXTURE.exact.cases.filter((e) => e.group === "deep")) {
+    const law = lawOfParts(c.parts);
+    const u = c.parts.u;
+    const expected = Math.log10(Math.LN10 * u * law.density(u));
+    const tolerance = (ULPS * EPS * (1 + Math.abs(Math.log(u)))) / Math.LN10;
+    const got = law.log10Density(Math.log10(u));
+    assert.ok(Math.abs(got - expected) <= tolerance, `u=${u} body=${JSON.stringify(c.parts.body.eta)}: ${got} vs ${expected}`);
+  }
+});
+
 test("below the threshold the split body is rescaled by (1 - q) / F(u), the layer body not at all", () => {
   for (const entry of allRows) {
     const { splice, row } = entry;

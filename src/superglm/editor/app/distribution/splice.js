@@ -727,10 +727,13 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
   /** @param {number} p */
   const quantile = (p) => {
     requireQuantileLevel(p);
-    if (p === mass) return u;
-    if (p < mass) {
-      // Layer: the body itself below u, so ln F_body(y) = ln p, never through the rounded 1 - q.
-      if (method === "layer") return bodyQuantileAtLog(body, Math.log(p), u);
+    // Layer: the body itself below u, so ln F_body(y) = ln p, read against ln F_body(u) and
+    // never against its rounded exponential, which can equal p on either side of the cut.
+    if (method === "layer" && Math.log(p) <= logAtU) {
+      return bodyQuantileAtLog(body, Math.log(p), u);
+    }
+    if (method !== "layer" && p === mass) return u;
+    if (method !== "layer" && p < mass) {
       if (deep) return joinQuantile(p);
       // Split: ln F_body(y) = ln(p / (1 - q)) + ln F_body(u).
       const ratio = p / mass;
@@ -794,7 +797,9 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
       if (!Number.isFinite(l)) return -Infinity;
       if (l <= logU) {
         // ln(ln 10 * y * f(y)), weighted, over ln 10: in the join frame, y f(y) is h(ln y).
-        if (deep) return (LN_LN10 + logJoinScale - join.drop(logQuotient(u, 10 ** l))) / Math.LN10;
+        // tau = ln(u / y) from the chart's own coordinate: exactly 0 at the join, with no
+        // round trip through the amount, whose rounding there exceeds the law's scale.
+        if (deep) return (LN_LN10 + logJoinScale - join.drop((logU - l) * Math.LN10)) / Math.LN10;
         return body.log10Density(l) + logWeight / Math.LN10;
       }
       if (!(q > 0)) return -Infinity;
