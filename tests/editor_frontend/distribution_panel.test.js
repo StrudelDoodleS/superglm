@@ -1,6 +1,7 @@
 // @ts-nocheck
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -17,7 +18,9 @@ import {
   distributionFailure,
   guardedPanelModel,
   panelModel,
+  thresholdMark,
 } from "../../src/superglm/editor/app/views/distribution_panel.js";
+import { CHANCE_NOT_DRAWN } from "../../src/superglm/editor/app/distribution/splice.js";
 import {
   clampToPlot,
   fanBeyondRegion,
@@ -402,4 +405,135 @@ test("the line starts at the decade nearest the middle row's 95th percentile", (
     value: 10 ** Math.round(Math.log10(q)),
     style: "percent",
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A splice term's panel
+
+// Written by tests/test_editor_distribution_fixtures.py from the library's Splice: each row's
+// per-piece predictors, and the library's answers at them with their condition numbers.
+const SPLICE_LAWS = JSON.parse(
+  readFileSync(new URL("./fixtures/splice_laws.json", import.meta.url), "utf8")
+);
+const SPLICE_AXIS = { min_log10: -4, max_log10: 8, clipped_below: false };
+
+/** A splice panel whose rows are a fixture splice's rows, each its own level. */
+function splicePanelOf(splice, { edited = null, sweep = "levels", link = splice.exceedance_link } = {}) {
+  const fitted = splice.rows.map((row) => row.eta);
+  const points = splice.rows.map((_, i) => ({ label: `r${i}`, x: null, level: `r${i}` }));
+  const shown = edited ?? fitted;
+  return {
+    kind: "splice",
+    sweep,
+    feature: "row",
+    empty_reason: null,
+    rows: points,
+    columns: points.map(({ x, level }) => ({ x, level })),
+    parameters: [],
+    term_keys: { "body.mean": "body.mean:row" },
+    pieces: { fitted: { rows: fitted, columns: fitted }, edited: { rows: shown, columns: shown } },
+    slot: { piece: "body", index: 0 },
+    splice: {
+      threshold: splice.threshold,
+      method: splice.method,
+      body_family: splice.body_family,
+      body_links: splice.body_links,
+      tail_links: splice.tail_links,
+      exceedance_link: link,
+    },
+    amount_axis: SPLICE_AXIS,
+    amount_unit: null,
+    reference: [],
+    cap_note: null,
+  };
+}
+
+const within = (actual, r, what) =>
+  assert.ok(
+    Math.abs(actual - r.value) <= 1e4 * Number.EPSILON * Math.max(1, r.kappa) * Math.abs(r.value),
+    `${what}: ${actual} against the library's ${r.value}`
+  );
+
+test("a splice panel draws each row's whole spliced law: its chance above the threshold and its 99th percentile are the library's", () => {
+  for (const splice of SPLICE_LAWS.splices) {
+    const panel = splicePanelOf(splice);
+    const above = panelModel(panel, { mode: "amount", value: splice.threshold, style: "percent" }, "edited");
+    const at99 = panelModel(panel, { mode: "percentile", value: 0.99, style: "percent" }, "edited");
+    const label = `${splice.body_family} ${splice.method}`;
+    splice.rows.forEach((row, i) => {
+      within(above.rows[i].beyond, row.above, `${label} row ${i} chance above u`);
+      within(at99.rows[i].beyond, row.quantile.find((r) => r.p === 0.99), `${label} row ${i} 99th`);
+      within(above.rows[i].mean, row.mean, `${label} row ${i} mean`);
+      assert.equal(above.rows[i].ghost, undefined, "nothing edited, no ghost");
+    });
+    assert.equal(above.threshold, splice.threshold);
+    assert.equal(above.empty, null);
+  }
+});
+
+test("a splice row moved by an edit keeps the fitted row's readout as its ghost", () => {
+  const splice = SPLICE_LAWS.splices[0];
+  const edited = splice.rows.map((row) => row.eta);
+  edited[1] = { ...edited[1], exceedance: edited[1].exceedance + 0.5 };
+  const panel = splicePanelOf(splice, { edited });
+  const model = panelModel(panel, { mode: "amount", value: splice.threshold, style: "percent" }, "edited");
+  model.rows.forEach((row, i) => assert.equal(row.ghost === undefined, i !== 1, `row ${i}`));
+  within(model.rows[1].ghostBeyond, splice.rows[1].above, "the ghost is the fitted law's");
+  // In the split method the chance above the threshold is the chance-above model's own.
+  const q = 1 / (1 + Math.exp(-edited[1].exceedance));
+  assert.ok(Math.abs(model.rows[1].beyond - q) <= 64 * Number.EPSILON * q);
+});
+
+test("a splice panel's fan follows how its term sweeps the column", () => {
+  const splice = SPLICE_LAWS.splices[1];
+  const line = { mode: "amount", value: splice.threshold, style: "percent" };
+  assert.equal(panelModel(splicePanelOf(splice), line, "edited").fan.kind, "levels");
+  assert.equal(panelModel(splicePanelOf(splice, { sweep: "numeric" }), line, "edited").fan.kind, "numeric");
+});
+
+test("a split row whose chance above its link cannot give is not drawn, and the panel says why", () => {
+  const splice = SPLICE_LAWS.splices[0];
+  const edited = splice.rows.map((row) => ({ ...row.eta, exceedance: -1 }));
+  const panel = splicePanelOf(splice, { edited, link: { kind: "inverse" } });
+  const guarded = guardedPanelModel(panel, { mode: "amount", value: 1000, style: "percent" }, "edited");
+  assert.deepEqual(guarded, { ok: false, message: CHANCE_NOT_DRAWN });
+});
+
+test("a splice panel the server does not draw shows its reason", () => {
+  const panel = {
+    ...splicePanelOf(SPLICE_LAWS.splices[0]),
+    kind: "unavailable",
+    sweep: null,
+    empty_reason: "The distribution panel does not draw GeneralizedGammaLSS models yet.",
+    amount_axis: null,
+  };
+  const model = panelModel(panel, { mode: "amount", value: 1000, style: "percent" }, "edited");
+  assert.equal(model.empty, panel.empty_reason);
+  assert.equal(model.threshold, null);
+  assert.deepEqual(defaultLineState(panel), { mode: "amount", value: 1e4, style: "percent" });
+});
+
+test("a gamma body's CV past the panel's largest is drawn at it, and the panel says so", () => {
+  const splice = SPLICE_LAWS.splices[0];
+  const edited = splice.rows.map((row) => row.eta);
+  edited[0] = { ...edited[0], body: [edited[0].body[0], Math.log(GAMMA_CV_MAX) + 1] };
+  const model = panelModel(splicePanelOf(splice, { edited }), { mode: "amount", value: 1000, style: "percent" }, "edited");
+  assert.equal(model.rows[0].spreadPinned, true);
+  assert.ok(model.rows.slice(1).every((row) => !row.spreadPinned));
+  assert.match(model.spreadNote, /CV exceeds/);
+});
+
+test("the ridges and the fan mark a splice's threshold, and a SuperLSS panel's none", () => {
+  const splice = SPLICE_LAWS.splices[0];
+  const line = { mode: "amount", value: 1000, style: "percent" };
+  const model = panelModel(splicePanelOf(splice), line, "edited");
+  assert.deepEqual(thresholdMark(model, SPLICE_AXIS), {
+    log10: Math.log10(splice.threshold),
+    label: `threshold ${formatAmount(splice.threshold, null)}`,
+    hover: `The threshold, ${formatAmount(splice.threshold, null)}: below it each row's law is the body's, above it the tail's.`,
+  });
+  assert.equal(thresholdMark(model, { min_log10: 4, max_log10: 8, clipped_below: false }), null, "off the axis");
+  const plain = panelModel(lognormalPanel(), line, "edited");
+  assert.equal(plain.threshold, null);
+  assert.equal(thresholdMark(plain, plain.axis), null);
 });

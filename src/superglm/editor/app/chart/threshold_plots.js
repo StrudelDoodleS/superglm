@@ -33,6 +33,9 @@
  * minus the edit's with the band for every threshold at once (`band`, sup-t; Montiel Olea and
  * Plagborg-Møller 2019) and each threshold's own (`band-inner`): above zero these rows prefer the
  * edit. It is a cost on these rows, never a verdict, so nothing in it is `outside`.
+ *
+ * A splice's body names its threshold (`threshold_mark`), where its body and its tail join, and
+ * both views mark it: a dashed line across each panel at its value, labelled with it.
  */
 
 import { fmt, fmtCount, fmtFigures, fmtSignificant } from "../format.js";
@@ -330,6 +333,33 @@ const weighted = (values, weight) => (/** @type {number} */ i) => {
   return finite(v) ? v * weight(i) : null;
 };
 
+// Room the threshold's label takes beside its line, and the gap between them.
+const MARK_LABEL = { width: 110, gap: 4, drop: 12 };
+
+/**
+ * A splice's threshold on a threshold view: a dashed line at its value across each of `panels`,
+ * in the `reference` role, and its label at the top of the first, on the side with room. Nothing
+ * for a body that names none, or where the value lies off the axis's domain.
+ * @param {{threshold_mark?: number|null}} body @param {ThresholdAxis} axis
+ * @param {(v: number) => number} sx @param {[number, number]} domain @param {Rect[]} panels
+ * @param {Parts} parts @param {Label[]} labels
+ */
+function markThreshold(body, axis, sx, domain, panels, parts, labels) {
+  const u = body.threshold_mark;
+  if (!finite(u)) return;
+  const at = placed(axis)(u);
+  if (!(at >= domain[0] && at <= domain[1])) return;
+  const x = sx(at);
+  for (const panel of panels) parts.reference.push(vline(x, panel.top, panel.bottom));
+  const room = x + MARK_LABEL.gap + MARK_LABEL.width <= panels[0].right;
+  labels.push({
+    x: room ? x + MARK_LABEL.gap : x - MARK_LABEL.gap,
+    y: panels[0].top + MARK_LABEL.drop,
+    text: `threshold ${fmtFigures(u, MOST_FIGURES)}`,
+    anchor: room ? "start" : "end",
+  });
+}
+
 /**
  * Whether the model in force's MCB at threshold `i` is above its luck line.
  * @param {ThresholdScoresJSON} scores @param {number} i @returns {boolean}
@@ -500,6 +530,7 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
     }
     marks.push({ x: xOf(i), y, text: `${atMost(axis, i, write)} · MCB ${small(m)}${luck}` });
   }
+  markThreshold(body, axis, sx, domain, [rect], parts, labels);
   if (!box.thumb) {
     const y = againstLuck ? "Times the luck line (log scale)" : yTitle(axis, "Miscalibration", "Miscalibration (MCB)");
     const ys = againstLuck ? ratioTicks(yRange, sy) : yTicks(yRange, sy);
@@ -586,6 +617,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
     if (line) parts.line.push(line);
   }
   parts.reference.push(hline(bottom.left, bottom.right, sd(0)));
+  markThreshold(body, axis, sx, domain, thumb ? [rect] : [top, bottom], parts, labels);
   const write = thresholdText(axis);
   for (const i of axis.index) {
     const d = diff(i);

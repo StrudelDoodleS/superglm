@@ -18,6 +18,11 @@
  * A Tweedie law has an atom: a chance of exactly zero. The ridges and the shading draw only the
  * amounts above zero, each row writes its chance of exactly zero under its readout, and a
  * percentile inside the atom reads 0, drawn as a 0 in the dot column with one note.
+ *
+ * A splice term's panel draws each row's whole spliced law, built by `splicedLaw` from every
+ * piece's predictors and the splice's facts, its body's CV capped as a gamma's is; the ridges and
+ * the fan mark the threshold where the body and the tail join. A row whose chance above the
+ * threshold its link cannot give is not drawn, and the panel says why.
  */
 
 import { GAMMA_CV_MAX, PROBABILITY_MIN, lawOf, meanAboveZero, medianAboveZero } from "../distribution/families.js";
@@ -32,6 +37,7 @@ import {
   pinToAxis,
 } from "../distribution/line.js";
 import { normCdf, normQuantile } from "../distribution/math.js";
+import { exceedanceChance, splicedLaw } from "../distribution/splice.js";
 import { fmt } from "../format.js";
 import { CHANCE_TICKS } from "./risk_counts.js";
 import { el, patchChildren, setAttributes, text } from "../chart/svg.js";
@@ -55,6 +61,11 @@ import {
 } from "../chart/fan.js";
 
 /** @typedef {import('../api/contracts.js').DistributionPanelResponse} DistributionPanel */
+/** @typedef {import('../api/contracts.js').SplicePanelResponse} SplicePanel */
+/** @typedef {import('../api/contracts.js').SplicePredictors} SplicePredictors */
+/** @typedef {SplicePanel["splice"]} SpliceFacts */
+/** @typedef {DistributionPanel | SplicePanel} AnyPanel a SuperLSS feature's panel, or a splice term's */
+/** @typedef {readonly number[] | SplicePredictors} Predictors one row's: a SuperLSS's by parameter, a splice's by piece */
 /** @typedef {import('../api/contracts.js').DistributionLink} DistributionLink */
 /** @typedef {import('../distribution/families.js').Law} Law */
 /** @typedef {import('../distribution/families.js').LinkSpec} LinkSpec */
@@ -75,7 +86,8 @@ import {
  */
 /**
  * Which predictors to draw: the payload's fitted or edited set, or explicit rows and columns.
- * @typedef {"fitted" | "edited" | {rows: number[][], columns: number[][]}} EtaSet
+ * @typedef {{rows: Predictors[], columns: Predictors[]}} PredictorSet
+ * @typedef {"fitted" | "edited" | PredictorSet} EtaSet
  */
 /**
  * @typedef {object} RowModel
@@ -119,6 +131,7 @@ import {
  *   given a claim: the amounts above zero
  * @property {string | null} unit
  * @property {string} caption
+ * @property {number | null} threshold  a splice's threshold, marked on both plots; null otherwise
  */
 /** @typedef {{onChange: (next: LineState) => void}} PanelHandlers */
 
@@ -177,13 +190,69 @@ export function clampedLaw(panel, inputs, eta) {
 }
 
 /**
- * @param {DistributionPanel} panel @param {EtaSet} etaSet
- * @returns {{rows: number[][], columns: number[][]}}
+ * Whether `panel` is a splice term's, whose rows carry each piece's predictors.
+ * @param {AnyPanel} panel @returns {panel is SplicePanel}
+ */
+export function isSplicePanel(panel) {
+  return panel.kind === "splice" || panel.kind === "unavailable";
+}
+
+/**
+ * The payload's fitted and edited predictors.
+ * @param {AnyPanel} panel @returns {{fitted: PredictorSet, edited: PredictorSet}}
+ */
+function predictorSets(panel) {
+  return isSplicePanel(panel) ? panel.pieces : panel.eta;
+}
+
+/**
+ * @param {AnyPanel} panel @param {EtaSet} etaSet
+ * @returns {PredictorSet}
  */
 function pickEta(panel, etaSet) {
-  if (etaSet === "fitted") return panel.eta.fitted;
-  if (etaSet === "edited") return panel.eta.edited;
+  if (etaSet === "fitted") return predictorSets(panel).fitted;
+  if (etaSet === "edited") return predictorSets(panel).edited;
   return etaSet;
+}
+
+/** A row's chance above the threshold is not drawn: the message says why. */
+export class NotDrawn extends RangeError {}
+
+/**
+ * A splice row's law from its pieces' predictors, a gamma body's CV capped at GAMMA_CV_MAX.
+ * @param {SpliceFacts} facts @param {SplicePredictors} at
+ * @returns {ClampedLaw}
+ */
+export function splicedRowLaw(facts, at) {
+  const body = at.body.slice();
+  const spreadPinned = facts.body_family === "gamma" && body[1] > ETA_CV_MAX;
+  if (spreadPinned) body[1] = ETA_CV_MAX;
+  let q = null;
+  if (facts.method === "split") {
+    q = exceedanceChance(/** @type {number} */ (at.exceedance), facts.exceedance_link);
+    if (q.kind === "not_drawn") throw new NotDrawn(q.reason);
+  }
+  const law = splicedLaw({
+    u: facts.threshold,
+    method: facts.method,
+    body: { family: facts.body_family, eta: body, links: /** @type {readonly LinkSpec[]} */ (facts.body_links) },
+    tail: { eta: at.tail, links: /** @type {readonly LinkSpec[]} */ (facts.tail_links) },
+    q,
+  });
+  return { law, spreadPinned };
+}
+
+/**
+ * How the panel builds one row's law from its predictors.
+ * @param {AnyPanel} panel @returns {(at: Predictors) => ClampedLaw}
+ */
+function lawReader(panel) {
+  if (isSplicePanel(panel)) {
+    const facts = panel.splice;
+    return (at) => splicedRowLaw(facts, /** @type {SplicePredictors} */ (at));
+  }
+  const inputs = lawInputs(panel);
+  return (at) => clampedLaw(panel, inputs, /** @type {readonly number[]} */ (at));
 }
 
 /** @type {WeakMap<object, {rows: ClampedLaw[], columns: ClampedLaw[]}>} */
@@ -192,16 +261,13 @@ const LAWS_BY_ETA = new WeakMap();
 /**
  * The laws of a set of predictors, one set of laws per set of predictors: a line that moves draws
  * from the same predictors, and laws cost far more to build than to read.
- * @param {DistributionPanel} panel @param {ReturnType<typeof lawInputs>} inputs
- * @param {{rows: number[][], columns: number[][]}} eta
+ * @param {AnyPanel} panel @param {PredictorSet} eta
  */
-function lawsOf(panel, inputs, eta) {
+function lawsOf(panel, eta) {
   let laws = LAWS_BY_ETA.get(eta);
   if (!laws) {
-    laws = {
-      rows: eta.rows.map((row) => clampedLaw(panel, inputs, row)),
-      columns: eta.columns.map((column) => clampedLaw(panel, inputs, column)),
-    };
+    const read = lawReader(panel);
+    laws = { rows: eta.rows.map(read), columns: eta.columns.map(read) };
     LAWS_BY_ETA.set(eta, laws);
   }
   return laws;
@@ -210,7 +276,13 @@ function lawsOf(panel, inputs, eta) {
 /** @typedef {{law: Law, spreadPinned: boolean}} ClampedLaw */
 
 /** @param {readonly number[]} a @param {readonly number[]} b */
-const sameEta =(a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameNumbers = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/** @param {Predictors} a @param {Predictors} b */
+function sameEta(a, b) {
+  if (!("body" in a) || !("body" in b)) return sameNumbers(/** @type {readonly number[]} */ (a), /** @type {readonly number[]} */ (b));
+  return sameNumbers(a.body, b.body) && sameNumbers(a.tail, b.tail) && a.exceedance === b.exceedance;
+}
 
 /**
  * The line as drawn and read.
@@ -279,7 +351,7 @@ const readsZero = (law, line) => line.mode === "percentile" && line.p <= law.zer
 const referenceValue = (value) => (typeof value === "number" ? fmt(value) : String(value));
 
 /**
- * @param {DistributionPanel} panel
+ * @param {AnyPanel} panel
  * @returns {string}
  */
 function captionOf(panel) {
@@ -292,7 +364,7 @@ function captionOf(panel) {
 
 /**
  * Every number the panel draws, for one line state and one set of predictors.
- * @param {DistributionPanel} panel @param {LineState} state @param {EtaSet} etaSet
+ * @param {AnyPanel} panel @param {LineState} state @param {EtaSet} etaSet
  * @returns {PanelModel}
  */
 export function panelModel(panel, state, etaSet) {
@@ -304,7 +376,7 @@ export function panelModel(panel, state, etaSet) {
     unit,
     caption: captionOf(panel),
   };
-  if (panel.kind === "empty" || !panel.amount_axis) {
+  if (panel.kind === "empty" || panel.kind === "unavailable" || !panel.amount_axis) {
     return {
       ...base,
       empty: panel.empty_reason ?? NO_PANEL,
@@ -315,12 +387,13 @@ export function panelModel(panel, state, etaSet) {
       spreadNote: null,
       zeroNote: null,
       aboveZero: false,
+      threshold: null,
     };
   }
-  const inputs = lawInputs(panel);
   const drawn = pickEta(panel, etaSet);
-  const drawnLaws = lawsOf(panel, inputs, drawn);
-  const fittedLaws = lawsOf(panel, inputs, panel.eta.fitted);
+  const fittedSet = predictorSets(panel).fitted;
+  const drawnLaws = lawsOf(panel, drawn);
+  const fittedLaws = lawsOf(panel, fittedSet);
   const lineName = line.mode === "amount" ? `chance above ${line.label}` : `at the ${line.label}`;
   const pinnedNote = `The CV is drawn at ${GAMMA_CV_MAX}, the largest the panel computes.`;
 
@@ -340,7 +413,7 @@ export function panelModel(panel, state, etaSet) {
       spreadPinned,
       title: "",
     };
-    const fittedEta = panel.eta.fitted.rows[i];
+    const fittedEta = fittedSet.rows[i];
     if (!sameEta(fittedEta, drawn.rows[i])) {
       const fitted = readLaw(fittedLaws.rows[i].law, line, state, unit);
       model.ghost = fitted.readout;
@@ -380,7 +453,7 @@ export function panelModel(panel, state, etaSet) {
     ...base,
     empty: null,
     rows,
-    fan: { kind: panel.kind === "levels" ? "levels" : "numeric", columns },
+    fan: { kind: (isSplicePanel(panel) ? panel.sweep : panel.kind) === "levels" ? "levels" : "numeric", columns },
     axis: panel.amount_axis,
     axisNote: panel.amount_axis.clipped_below ? AXIS_NOTE : null,
     spreadNote: anyPinned
@@ -388,13 +461,14 @@ export function panelModel(panel, state, etaSet) {
       : null,
     zeroNote: anyZero ? ZERO_NOTE : null,
     aboveZero: rows.some((row) => row.zero > 0) || columns.some((column) => column.law.zero > 0),
+    threshold: isSplicePanel(panel) ? panel.splice.threshold : null,
   };
 }
 
 /**
  * The panel model, or the message to show instead when a law refuses its predictors, as one
- * whose parameters leave float64 does.
- * @param {DistributionPanel} panel @param {LineState} state @param {EtaSet} etaSet
+ * whose parameters leave float64 does, or a splice row whose chance above is not drawn does.
+ * @param {AnyPanel} panel @param {LineState} state @param {EtaSet} etaSet
  * @returns {{ok: true, model: PanelModel} | {ok: false, message: string}}
  */
 export function guardedPanelModel(panel, state, etaSet) {
@@ -402,7 +476,7 @@ export function guardedPanelModel(panel, state, etaSet) {
     return { ok: true, model: panelModel(panel, state, etaSet) };
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
-    return { ok: false, message: DISTRIBUTION_UNDRAWABLE };
+    return { ok: false, message: error instanceof NotDrawn ? error.message : DISTRIBUTION_UNDRAWABLE };
   }
 }
 
@@ -427,17 +501,16 @@ export function distributionFailure(error) {
 /**
  * A line to start from: the decade nearest the middle row's 95th percentile, moved inside the
  * amount axis where the decade sits on its top edge, so some of the tail past the line is drawn.
- * @param {DistributionPanel} panel
+ * @param {AnyPanel} panel
  * @returns {LineState}
  */
 export function defaultLineState(panel) {
   const fallback = { mode: /** @type {const} */ ("amount"), value: 1e4, style: /** @type {const} */ ("percent") };
-  if (panel.kind === "empty" || !panel.amount_axis || !panel.rows.length) return fallback;
-  const inputs = lawInputs(panel);
-  const middle = panel.eta.edited.rows[Math.floor(panel.rows.length / 2)];
+  if (panel.kind === "empty" || panel.kind === "unavailable" || !panel.amount_axis || !panel.rows.length) return fallback;
+  const middle = predictorSets(panel).edited.rows[Math.floor(panel.rows.length / 2)];
   let q = Number.NaN;
   try {
-    const { zero, quantile } = clampedLaw(panel, inputs, middle).law;
+    const { zero, quantile } = lawReader(panel)(middle).law;
     // A row that is zero at the 95th percentile starts from the 95th percentile of its amounts above zero.
     q = quantile(zero < 0.95 ? 0.95 : Math.min(P_MAX, zero + 0.95 * (1 - zero)));
   } catch (error) {
@@ -472,7 +545,7 @@ export function defaultLineState(panel) {
  * @property {HTMLButtonElement} retry
  * @property {string | null} invalid  the hint for unreadable typed text, until the next good value
  * @property {{amount: number | null, percentile: number | null}} remembered  each mode's last value
- * @property {{panel: DistributionPanel, state: LineState, handlers: PanelHandlers, model: PanelModel} | null} current
+ * @property {{panel: AnyPanel, state: LineState, handlers: PanelHandlers, model: PanelModel} | null} current
  * @property {{ridges: (x: number, y: number) => LineState | null, fan: (x: number, y: number) => LineState | null}} drag
  */
 
@@ -749,7 +822,7 @@ export function renderDistributionMessage(root, content, onRetry = null) {
 
 /**
  * Draws the panel for `state`, from `etaSet`'s predictors (the edited model by default).
- * @param {HTMLElement} root @param {DistributionPanel} panel @param {LineState} state
+ * @param {HTMLElement} root @param {AnyPanel} panel @param {LineState} state
  * @param {PanelHandlers} handlers @param {EtaSet} [etaSet]
  * @param {number} [measuredWidth] the panel's width where the caller has it, sparing a layout
  */
@@ -1000,6 +1073,15 @@ function drawRidges(target, model, state, width) {
     hover(clip, model.axisNote);
   }
 
+  const threshold = thresholdMark(model, axis);
+  if (threshold) {
+    const x = scale.x(threshold.log10);
+    const mark = add(svg, "g", { class: "dist-threshold" });
+    add(mark, "line", { x1: x, x2: x, y1: 36, y2: layout.axisY - 10, class: "dist-threshold-line" });
+    text(mark, x + 4, 44, threshold.label, "dist-muted dist-small", "start");
+    hover(mark, threshold.hover);
+  }
+
   if (state.mode === "amount") {
     const x = scale.x(model.line.log10);
     const marker = add(svg, "g", { class: model.line.pinned ? "ridge-marker is-pinned" : "ridge-marker" });
@@ -1024,6 +1106,24 @@ function drawRidges(target, model, state, width) {
 
 /** @param {number} p */
 const clampP = (p) => Math.min(SLIDER_P[1], Math.max(SLIDER_P[0], p));
+
+/**
+ * A splice's threshold as both plots mark it: its log10 amount, its label and hover text; null
+ * for any other model, or where it lies off the amount axis.
+ * @param {PanelModel} model @param {PanelAxis} axis
+ * @returns {{log10: number, label: string, hover: string} | null}
+ */
+export function thresholdMark(model, axis) {
+  if (model.threshold === null) return null;
+  const log10 = Math.log10(model.threshold);
+  if (!(log10 >= axis.min_log10 && log10 <= axis.max_log10)) return null;
+  const amount = formatAmount(model.threshold, model.unit);
+  return {
+    log10,
+    label: `threshold ${amount}`,
+    hover: `The threshold, ${amount}: below it each row's law is the body's, above it the tail's.`,
+  };
+}
 
 // ---------------------------------------------------------------------------------------------
 // The fan
@@ -1188,6 +1288,14 @@ function drawFan(nodes, model, state, width, colours, dragging) {
     const d = pathOf(line.value);
     add(svg, "path", { d, class: "fan-halo" });
     add(svg, "path", { d, class: `fan-line ${line.cls}` });
+  }
+  const threshold = thresholdMark(model, axis);
+  if (threshold) {
+    const at = y(threshold.log10);
+    const mark = add(svg, "g", { class: "dist-threshold" });
+    add(mark, "line", { x1: left, x2: right, y1: at, y2: at, class: "dist-threshold-line" });
+    text(mark, left + 4, at - 4, threshold.label, "dist-muted dist-small", "start");
+    hover(mark, threshold.hover);
   }
   const last = fan.columns[n - 1];
   const labelYs = spreadLabels(lines.map((line) => y(line.value(last)) + 3.5), 12, top + 4, bottom + 4);

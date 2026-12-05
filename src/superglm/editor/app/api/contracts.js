@@ -681,9 +681,11 @@
  * where the luck line's redraws came from (`level_source` "known" or "simulated") and how many,
  * the sentence when it fell back, the unit, the outcome's kind, for counts the largest count
  * observed where the body gives it, and the editor's own sentences.
+ * `threshold_mark` is the value the view marks on its threshold axis: a splice's threshold, null
+ * for any other model.
  * @typedef {{scores:ThresholdScoresJSON, level_source?:string, n_draws?:number, level_note?:string|null,
  *   unit_label:string, kind:ResponseKind, largest_count?:number|null, notes:string[],
- *   above_luck?:ThresholdsAboveLuck|null}} ThresholdCalibrationStats
+ *   above_luck?:ThresholdsAboveLuck|null, threshold_mark?:number|null}} ThresholdCalibrationStats
  */
 /**
  * Where Calibration by threshold's MCB is above its luck line: the lowest and highest threshold
@@ -695,10 +697,12 @@
  * Edit against fit's By threshold body: the edit's (`a`) and the fit's (`b`) scores, their CRPS
  * difference overall (edit minus fit, below zero these rows prefer the edit) and by the split's
  * groups, whether the rows are the fitted ones, for counts the largest count observed where the
- * body gives it, and the editor's sentences.
+ * body gives it, the editor's sentences, and the value it marks on its threshold axis
+ * (`threshold_mark`, a splice's threshold).
  * @typedef {{fitted_rows:boolean, scores:ThresholdScoresJSON, largest_count?:number|null,
  *   overall:{mean_diff:number|null, se:number|null, t:number|null, n:number},
- *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[]}} ThresholdCompareStats
+ *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[],
+ *   threshold_mark?:number|null}} ThresholdCompareStats
  */
 /**
  * What Undo and Redo would take next, edits and structural steps alike; null
@@ -795,9 +799,13 @@
 /**
  * The /distribution answer for a splice term: the SuperLSS panel's, with each row's and
  * column's per-piece predictors in place of `eta`, and `slot` naming the predictor the dragged
- * term moves, for the drag preview.
+ * term moves, for the drag preview. `sweep` says how the term's column is swept, as a SuperLSS
+ * panel's `kind` does, null where nothing is drawn; `splice` holds the facts each row's law is
+ * built from, as Explain's.
  * @typedef {Omit<DistributionPanelResponse, "eta"|"family"|"kind"> & {
  *   kind: "splice"|"unavailable",
+ *   sweep: "numeric"|"levels"|null,
+ *   splice: SpliceRiskResponse["splice"],
  *   pieces:{fitted:{rows:SplicePredictors[], columns:SplicePredictors[]},
  *     edited:{rows:SplicePredictors[], columns:SplicePredictors[]}},
  *   slot:{piece:SplicePiece, index:number}}} SplicePanelResponse

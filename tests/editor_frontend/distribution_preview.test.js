@@ -148,3 +148,89 @@ test("a level term shifts the rows and columns of its own level only", () => {
     assert.ok(close(set[1][1], rows[1][1] + effect), "South's spread moves by the drag");
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// A splice term: the drag moves its slot's predictor alone
+
+const SPLICE_FACTS = {
+  threshold: 10000,
+  method: "split",
+  body_family: "gamma",
+  body_links: [LOG, LOG],
+  tail_links: [LOG, { kind: "bounded_logit", lower: 0, upper: 1 }],
+  exceedance_link: { kind: "logit" },
+};
+
+/** A split splice panel over age for the term `key`, whose drag moves `slot`. */
+function splicePanel(key, slot) {
+  const at = (i) => ({ body: [8 + 0.1 * i, -0.4], tail: [8.3, -1.5 + 0.01 * i], exceedance: -3 + 0.2 * i });
+  const rows = [0, 1, 2, 3, 4].map(at);
+  const columns = [0, 2, 4].map(at);
+  return {
+    kind: "splice",
+    sweep: "numeric",
+    feature: "age",
+    empty_reason: null,
+    rows: [10, 24, 37.5, 52.5, 95].map((x) => ({ label: String(x), x, level: null })),
+    columns: [18, 45, 85].map((x) => ({ x, level: null })),
+    parameters: [],
+    term_keys: { [key.split(":")[0]]: key },
+    pieces: { fitted: { rows, columns }, edited: { rows, columns } },
+    slot,
+    splice: SPLICE_FACTS,
+    amount_axis: { min_log10: 1, max_log10: 7, clipped_below: false },
+    amount_unit: null,
+    reference: [],
+    cap_note: null,
+  };
+}
+
+const SLOTS = [
+  ["body.mean:age", { piece: "body", index: 0 }],
+  ["body.scale:age", { piece: "body", index: 1 }],
+  ["tail.scale:age", { piece: "tail", index: 0 }],
+  ["exceedance:age", { piece: "exceedance", index: 0 }],
+];
+
+/** The predictor at `slot` of one row's pieces. */
+const slotOf = (at, { piece, index }) => (piece === "exceedance" ? at.exceedance : at[piece][index]);
+
+test("a splice drag moves its slot's predictor by the curve's change and leaves every other piece's as it is", () => {
+  for (const [key, slot] of SLOTS) {
+    const panel = splicePanel(key, slot);
+    const set = previewEta(panel, key, curve(undefined), curve(undefined, DRAG));
+    for (const [name, points] of [["rows", panel.rows], ["columns", panel.columns]]) {
+      set[name].forEach((moved, i) => {
+        const before = panel.pieces.edited[name][i];
+        const expected = slotOf(before, slot) + interp(points[i].x, GRID, DRAG);
+        assert.ok(close(slotOf(moved, slot), expected), `${key} ${name} ${i}`);
+        for (const piece of ["body", "tail", "exceedance"]) {
+          const kept = piece === slot.piece
+            ? (slot.piece === "exceedance" ? [] : before[piece].map((v, j) => (j === slot.index ? null : v)))
+            : before[piece];
+          const got = piece === slot.piece
+            ? (slot.piece === "exceedance" ? [] : moved[piece].map((v, j) => (j === slot.index ? null : v)))
+            : moved[piece];
+          assert.deepEqual(got, kept, `${key}: ${name} ${i}'s ${piece}`);
+        }
+      });
+    }
+  }
+});
+
+test("a splice drag on another term leaves the edited predictors as they are", () => {
+  const panel = splicePanel("body.mean:age", SLOTS[0][1]);
+  assert.equal(previewEta(panel, "tail.scale:age", curve(undefined), curve(undefined, DRAG)), panel.pieces.edited);
+});
+
+test("a drag of the chance above moves each row's chance above the threshold to the logistic of its moved predictor", () => {
+  const panel = splicePanel("exceedance:age", SLOTS[3][1]);
+  const set = previewEta(panel, "exceedance:age", curve(undefined), curve(undefined, DRAG));
+  const model = panelModel(panel, { mode: "amount", value: 10000, style: "percent" }, set);
+  panel.rows.forEach((row, i) => {
+    const eta = panel.pieces.edited.rows[i].exceedance + interp(row.x, GRID, DRAG);
+    const q = 1 / (1 + Math.exp(-eta));
+    assert.ok(Math.abs(model.rows[i].beyond - q) <= 64 * EPS * q, `row ${i}`);
+    assert.notEqual(model.rows[i].ghost, undefined, "the fitted readout stays as the ghost");
+  });
+});

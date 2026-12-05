@@ -538,6 +538,13 @@
   stroke-width: 1.4;
 }
 
+/* A splice's threshold, where its body and its tail join, on the ridges and the fan. */
+.dist-threshold-line {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+}
+
 .fan-halo {
   fill: none;
   stroke: var(--surface);
