@@ -1138,6 +1138,35 @@ class TestFitBindingAndRoundTrip:
             with pytest.raises(ValueError, match="different fit"):
                 fits[own].summary(covariance=covs[other])
 
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(
+        ("universe", "terms", "specification"),
+        [
+            (list("ABC"), "c3b2be22aef3fc46d832f175362beba5", "e8adc2ec3c1a0ad44425167e2b262fbc"),
+            ([1, 2, 3], "bfcb3f35fa4ebb36fa1cccfd8f1bdc7e", "44ab0e2901c7eec996ebe7a728bab35e"),
+        ],
+        ids=["string levels", "integer levels"],
+    )
+    def test_ordinary_categorical_fits_keep_the_digests_of_0_44(
+        self, universe, terms, specification
+    ):
+        """Pins the term and specification digests of covariances saved by superglm 0.44.0.
+
+        A Gaussian fit on string or integer levels with the first as base has the digests
+        0.44.0 and master give it. A covariance saved by 0.44 binds to a model through
+        these digests, so a change to either value refuses every such saved covariance:
+        feeding superglm's own term state (constraint rules, level groupings) by value
+        instead of attribute by attribute, say.
+        """
+        from superglm.inference import sandwich
+
+        X = pd.DataFrame({"x": pd.Series(np.repeat(universe, 4), dtype=object)})
+        y = np.repeat([1.0, 2.0, 3.0], 4) * np.tile([-1.0, 1.0], 6)
+        model = SuperGLM(family="gaussian", features={"x": Categorical(base=universe[0])})
+        model.fit(X, y)
+        assert sandwich._terms_digest(model).hex() == terms
+        assert model.sandwich_covariance().binding.specification_digest.hex() == specification
+
     def test_a_terms_encoding_is_part_of_the_fit(self, monkeypatch):
         """Equal coefficients on the same rows, two encodings: two covariances.
 
