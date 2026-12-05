@@ -2150,15 +2150,18 @@ class EditorSession:
         self,
         model,
         *,
-        with_se: bool = True,
+        with_se: bool | None = None,
         level_orders: dict[str, list[str]] | None = None,
     ) -> EditorSession:
         """Replace the editable in-force model while retaining the original reference model.
 
         Display level reorders carry over unless ``level_orders`` replaces them.
         Edits and waiting changes do not carry over. A SuperLSS is wrapped in the
-        view of the model in force, over the same rows.
+        view of the model in force, over the same rows. The terms carry standard
+        errors as the session was opened (``with_se``) unless ``with_se`` says.
         """
+        if with_se is None:
+            with_se = self.with_se
         if is_lss(self.model) and not isinstance(model, LSSModelView):
             model = self.model.with_model(model)
         if isinstance(model, LSSModelView):
