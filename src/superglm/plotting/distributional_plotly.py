@@ -1585,6 +1585,8 @@ def plotly_distribution_curve(curve: Any) -> go.Figure:
     joins the two one-sided values there by a vertical step. A survival curve of positive
     amounts is drawn on log axes. An infinite mean excess is not drawn.
     """
+    from superglm.distributional.row_law import blank_curve_note
+
     y = np.asarray(curve.y, dtype=np.float64)
     values = _drawn(curve.values)
     piece = np.asarray(curve.piece)
@@ -1618,9 +1620,9 @@ def plotly_distribution_curve(curve: Any) -> go.Figure:
         )
     if curve.threshold is not None and y[0] <= curve.threshold <= y[-1]:
         _vertical(fig, curve.threshold, name="threshold")
-    if not np.any(np.isfinite(values)):
+    if (note := blank_curve_note(curve.values)) is not None:
         fig.add_annotation(
-            text="the mean excess is infinite at every amount on the grid",
+            text=note,
             xref="paper",
             yref="paper",
             x=0.5,
