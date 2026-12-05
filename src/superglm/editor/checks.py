@@ -126,7 +126,7 @@ from superglm.editor.errors import no_quote_message
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.validation import lss_rows_reason
 from superglm.editor.lss.view import LSSModelView, is_lss, lss_key
-from superglm.editor.splice.rows import splice_predictors, splice_rows_reason
+from superglm.editor.splice.rows import splice_outcomes, splice_predictors, splice_rows_reason
 from superglm.editor.splice.view import SpliceModelView, is_splice
 from superglm.evaluation._law import distribution_function_reason
 from superglm.features.categorical import Categorical
@@ -367,6 +367,15 @@ def _rows_reason(law: Any, dataset: EvaluationDataset, fitted: Any) -> str | Non
     if isinstance(law, SuperLSS):
         return lss_rows_reason(law, dataset, fitted)
     return splice_rows_reason(law, dataset, fitted)
+
+
+def _outcomes(fitted: Any, dataset: EvaluationDataset) -> NDArray[np.float64]:
+    """``dataset``'s outcomes as the checks hand them to the library, one per row: a splice
+    reading's as :meth:`~superglm.Splice.scores` reads them, the counted rows' amounts alone
+    (``splice_outcomes``), and any other fitted model's as given."""
+    if _spliced(fitted):
+        return splice_outcomes(fitted, dataset)
+    return np.asarray(dataset.y, dtype=np.float64).ravel()
 
 
 def _predictors(fitted: Any) -> Sequence[Any]:
@@ -1395,7 +1404,7 @@ def _body(
     )
     if reason is not None:
         raise CheckUnavailable(reason)
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(fitted, dataset)
     # The level is read once the body's own rows are known to be scorable.
     level = functools.partial(_level, report, model, dataset, inputs, replicates, fitted)
     simulated = functools.partial(_replicates_of, model, dataset, inputs, replicates, fitted)
@@ -1604,7 +1613,7 @@ def _split(fitted: Any, dataset: EvaluationDataset) -> _Split:
     fractional weight has no literal occurrence, and a truncated or censored row no law a
     replicate draws, so neither is drawn.
     """
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(fitted, dataset)
     residuals = compute_residuals(
         fitted,
         dataset.X,
@@ -1952,7 +1961,7 @@ def _replicates(
     ``responses``, one row per replicate over the occurrences the replicates draw, stand in for
     simulated ones. ``cancelled`` is asked before each block is drawn (see ``null_replicates``).
     """
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(fitted, dataset)
     split = _split(fitted, dataset)
     tables: list[_AETable] = []
     # Actual over expected reads every occurrence, so its tables are built only when every one

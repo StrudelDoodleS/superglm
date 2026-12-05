@@ -65,6 +65,7 @@ from superglm.editor.checks import (
     _law_model,
     _no_quote,
     _NotSampled,
+    _outcomes,
     _rows_reason,
     _unavailable,
     _within_support,
@@ -338,7 +339,7 @@ class _Split(NamedTuple):
 def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
     """``dataset``'s retained rows and ``scored``'s parameters on them; a row without a quote or
     a finite Mean is refused in the card's words."""
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(scored, dataset)
     rows = _retained_rows(
         scored, dataset.X, y, sample_weight=dataset.sample_weight, offsets=dataset.offset
     )
@@ -526,14 +527,25 @@ def _staircase(
     return chart(fallback), fallback
 
 
-def _law_sampler(family: Any, rows: Any) -> Callable[[NDArray[np.float64]], Sampler]:
+def _law_sampler(
+    family: Any, rows: Any, *, each_occurrence: bool = False
+) -> Callable[[NDArray[np.float64]], Sampler]:
     """Each replicate's sampler at its parameters, as the forecast's own law draws: the
-    family's own generator, else each occurrence through the quantile function."""
+    family's own generator, else each occurrence through the quantile function. A row of
+    frequency weight ``m`` draws the mean of its ``m`` occurrences, or with ``each_occurrence``
+    the ``m`` outcomes themselves in turn, all at the row's parameters of that replicate."""
     precision = np.asarray(rows.weights, dtype=np.float64)
     mass = precision if rows.semantics == "frequency" else np.ones(len(precision))
+    repeats = None
+    if each_occurrence and not np.all(mass == 1.0):
+        # Whole counts: a split of other frequency weights is refused before it is read.
+        repeats = np.rint(mass).astype(np.int64)
+        precision = mass = np.ones(int(repeats.sum()))
     quantile: list[Any] = []
 
     def build(theta: NDArray[np.float64]) -> Sampler:
+        if repeats is not None:
+            theta = np.repeat(theta, repeats, axis=0)
         draw = _direct_sampler(family, theta, precision)
         if draw is not None:
             return draw
