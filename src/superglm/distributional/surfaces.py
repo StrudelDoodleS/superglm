@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._utils import bin_rows, score_bins
+from superglm._warn import warn_caller
 from superglm.distributional._common import json_number, readonly
 from superglm.distributional.checks._aggregate import _replicated_quantiles, grouped_ratio
 from superglm.distributional.family import (
@@ -201,12 +202,29 @@ class Spread:
     parameters: Mapping[str, Histogram]
     tail_quantile: Histogram
     tail_p: float
-    identically_priced: pd.DataFrame
+    identically_predicted: pd.DataFrame
     threshold: float
     by: str
     n_bins: int
     kind: str = "spread"
     schema_version: int = SCHEMA_VERSION
+
+    @property
+    def identically_priced(self) -> pd.DataFrame:
+        """Deprecated name of :attr:`identically_predicted`, the same table."""
+        warn_caller(
+            "Spread.identically_priced is deprecated; read Spread.identically_predicted, "
+            "the same table.",
+            DeprecationWarning,
+        )
+        return self.identically_predicted
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # A Spread pickled before the rename stores the table as ``identically_priced``.
+        if "identically_priced" in state:
+            state = dict(state)
+            state["identically_predicted"] = state.pop("identically_priced")
+        self.__dict__.update(state)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -217,7 +235,9 @@ class Spread:
             },
             "tail_quantile": self.tail_quantile.to_json(),
             "tail_p": float(self.tail_p),
-            "identically_priced": _json_frame(self.identically_priced),
+            "identically_predicted": _json_frame(self.identically_predicted),
+            # The pre-rename key, kept so a reader of saved payloads still finds it.
+            "identically_priced": _json_frame(self.identically_predicted),
             "threshold": float(self.threshold),
             "by": str(self.by),
             "n_bins": int(self.n_bins),
@@ -691,7 +711,7 @@ def parameter_spread(
         parameters=MappingProxyType(parameters),
         tail_quantile=_histogram(tail_values, histogram_counts),
         tail_p=tail,
-        identically_priced=table,
+        identically_predicted=table,
         threshold=float(threshold),
         by=str(by),
         n_bins=bins,

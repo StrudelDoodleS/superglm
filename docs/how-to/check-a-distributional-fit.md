@@ -362,7 +362,7 @@ all.
 
 ```python
 spread = model.parameter_spread(frame, threshold=25.0, sample_weight=exposure)
-spread.identically_priced      # per prediction bin: n, the mean prediction, and the tail-risk spread
+spread.identically_predicted    # per prediction bin: n, the mean prediction, and the tail-risk spread
 ```
 
 With frequency semantics, the spread matches literal replication:
