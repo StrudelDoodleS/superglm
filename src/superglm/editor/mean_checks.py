@@ -1,5 +1,5 @@
-"""The editor's mean cards of a SuperLSS on one split: Mean reliability, Exceedance reliability
-and Edit against fit.
+"""The editor's mean cards of a SuperLSS or a splice on one split: Mean reliability, Exceedance
+reliability and Edit against fit.
 
 * ``check_mean``: the CORP staircase of the outcome on the predicted Mean, its band for the
   whole staircase and its score's three parts (:func:`superglm.mean_reliability`; Gneiting and
@@ -18,7 +18,9 @@ Algorithm 1): ``MEAN_DRAWS`` coefficient sets from the fit's posterior at fixed 
 pushed to the rows, and each row redrawn from its law there. A hand-edited model has no
 posterior of its own: it keeps its fit's covariance, so its replicate ``b`` is the fit's draw
 ``b`` shifted by the edit, ``h(eta_b + delta)`` with ``delta = eta_edited - eta_fit`` on the link
-scale, drawn with the fit's seed so the fit and the edit share their random numbers. Where the
+scale, drawn with the fit's seed so the fit and the edit share their random numbers. A splice's
+edited pieces each draw around their own edit on their fit's covariance, with the fit's seeds, so
+an edited splice's replicates are its own draws, which are the same shift. Where the
 posterior refuses its draws or a draw leaves the family's domain, the band keeps the model law
 and the body says which, as the other checks do.
 
@@ -46,7 +48,7 @@ from superglm.distributional.family import (
     ResponseWindowFamily,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
-from superglm.distributional.posterior import _frame_designs, posterior_parameters
+from superglm.distributional.posterior import _frame_designs, _spliced, posterior_parameters
 from superglm.distributional.response import response_spec
 from superglm.editor.checks import (
     _FIT_ROWS,
@@ -59,14 +61,15 @@ from superglm.editor.checks import (
     CheckUnavailable,
     _answered,
     _draws,
-    _lss,
+    _fitted_core,
+    _law_model,
     _no_quote,
     _NotSampled,
+    _rows_reason,
     _unavailable,
     _within_support,
 )
 from superglm.editor.evaluation import EvaluationDataset
-from superglm.editor.lss.validation import lss_rows_reason
 from superglm.evaluation._bregman import BregmanScore
 from superglm.evaluation._isotonic import PooledIsotonic
 from superglm.evaluation._tail import counts, exceedance_probability
@@ -365,6 +368,9 @@ def _source(
     """``replicate_source`` on a split already read, of ``count`` replicates."""
     if dataset.name == _FIT_ROWS:
         return _known(split, None, count)
+    if _spliced(scored):
+        # Its stacked parameters take no shift, and its own draws are already the fit's shifted.
+        fit = scored
     try:
         draws = _draws(fit, count, MEAN_SEED)
     except _NotSampled as unsampled:
@@ -384,7 +390,8 @@ def _source(
 def replicate_source(model: Any, fit: Any, dataset: EvaluationDataset) -> ReplicateSource:
     """The replicates of ``model``'s band on ``dataset``, drawn from ``fit``'s posterior.
 
-    ``model`` is the model scored (a SuperLSS, the editor's view of one, or its fitted model);
+    ``model`` is the model scored (a SuperLSS or a splice, the editor's view of one, or its
+    fitted model);
     ``fit`` is the fitted model it was edited from, whose covariance it keeps (``model``'s own
     when ``None``). The rows the model was fitted on, and a held-out split whose posterior
     refuses its draws, keep the model law at ``model``'s parameters; any other split draws a
@@ -398,8 +405,15 @@ def replicate_source(model: Any, fit: Any, dataset: EvaluationDataset) -> Replic
 
 def _scored(model: Any) -> Any:
     """The fitted model ``model`` is, or holds."""
-    lss = _lss(model)
-    return model if lss is None else lss._require_fitted()
+    law = _law_model(model)
+    return model if law is None else _fitted_core(law)
+
+
+def _library_model(scored: Any) -> Any:
+    """``scored`` as the library's readers of a model take it (``Forecast.from_model``,
+    ``compare``): a splice's reading as its splice, whose own answers those are, and any other
+    fitted model as it is."""
+    return scored.splice if _spliced(scored) else scored
 
 
 def _counted(source: ReplicateSource, build: Callable[[NDArray[np.float64]], Sampler]) -> Sampler:
@@ -423,9 +437,10 @@ def _counted(source: ReplicateSource, build: Callable[[NDArray[np.float64]], Sam
 
 def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -> str | None:
     """Why ``report`` cannot be read on ``dataset``: the model, its family, then the split's
-    rows (``lss_rows_reason``, the one refusal every check and Validation give)."""
-    lss = _lss(model)
-    if lss is None:
+    rows (``lss_rows_reason``, or a splice's ``splice_rows_reason``, the one refusal every check
+    and Validation give)."""
+    law = _law_model(model)
+    if law is None:
         return _NOT_LSS
     family = scored.family
     card = _CARDS[report]
@@ -433,7 +448,7 @@ def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -
         return _NO_MEAN.format(card=card)
     if report == "check_exceedance" and not isinstance(family, ResponseWindowFamily):
         return _NO_WINDOW.format(card=card)
-    return lss_rows_reason(lss, dataset, scored)
+    return _rows_reason(law, dataset, scored)
 
 
 def _steps(forecast: Forecast) -> None:
@@ -570,7 +585,11 @@ def _mean(model: Any, fit: Any, dataset: EvaluationDataset, scored: Any) -> dict
         raise CheckUnavailable(reason)
     split = _read("check_mean", scored, dataset)
     forecast = Forecast.from_model(
-        scored, dataset.X, split.y, sample_weight=dataset.sample_weight, offsets=dataset.offset
+        _library_model(scored),
+        dataset.X,
+        split.y,
+        sample_weight=dataset.sample_weight,
+        offsets=dataset.offset,
     )
     score = forecast.default_score
     undefined = _score_reason(score, forecast, dataset.label)
@@ -900,7 +919,10 @@ def _compare(
     y = _read("check_compare", scored, dataset).y
     _read("check_compare", reference, dataset)
     asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
-    forecasts = [Forecast.from_model(model, dataset.X, y, **asked) for model in (scored, reference)]
+    forecasts = [
+        Forecast.from_model(_library_model(model), dataset.X, y, **asked)
+        for model in (scored, reference)
+    ]
     score = forecasts[0].default_score
     for forecast in forecasts:
         undefined = _score_reason(score, forecast, dataset.label)

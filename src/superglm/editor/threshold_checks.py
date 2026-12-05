@@ -1,5 +1,5 @@
-"""The editor's threshold views of a SuperLSS on one split: Calibration by threshold and Edit
-against fit's By threshold mode.
+"""The editor's threshold views of a SuperLSS or a splice on one split: Calibration by threshold
+and Edit against fit's By threshold mode.
 
 * ``check_threshold_calibration``: the model in force's Brier score of "value at most z" at every
   threshold, split into miscalibration, discrimination and uncertainty, with MCB(z) against its
@@ -52,12 +52,12 @@ from superglm.editor.checks import (
     CHECK_SEED,
     CheckUnavailable,
     _answered,
-    _lss,
+    _law_model,
     _NotSampled,
+    _rows_reason,
     _unavailable,
 )
 from superglm.editor.evaluation import EvaluationDataset
-from superglm.editor.lss.validation import lss_rows_reason
 from superglm.editor.mean_checks import (
     _CARDS,
     _NO_EDIT,
@@ -66,6 +66,7 @@ from superglm.editor.mean_checks import (
     _counted,
     _groups,
     _law_sampler,
+    _library_model,
     _read,
     _scored,
     _segments,
@@ -149,9 +150,11 @@ def _prior(scored: Any, dataset: EvaluationDataset) -> NDArray[np.float64] | Non
 def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -> str | None:
     """Why ``report`` cannot be read on ``dataset``, in order: the model, its family's
     distribution function under the split's weights, a fit to bounded rows, then the split's
-    rows (``lss_rows_reason``). Reads no distribution function."""
-    lss = _lss(model)
-    if lss is None:
+    rows (``lss_rows_reason``, or a splice's ``splice_rows_reason``). Reads no distribution
+    function. A splice's bounded rows are its own, never its pieces': a split body is fitted to
+    truncated rows, yet the splice reads every row whole."""
+    law = _law_model(model)
+    if law is None:
         return _NOT_LSS
     family, label = scored.family, _CARDS[report]
     if response_spec(family).shape or distribution_function_reason(family, None) is not None:
@@ -162,7 +165,7 @@ def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -
     state = scored.fit_state
     if state.truncated_row_count + state.censored_row_count:
         return _BOUNDED_FIT.format(label=label)
-    return lss_rows_reason(lss, dataset, scored)
+    return _rows_reason(law, dataset, scored)
 
 
 def threshold_mode(model: Any, dataset: EvaluationDataset, *, scored: Any = None) -> dict:
@@ -416,11 +419,11 @@ def _compare(
     # "Split the gap by"'s groups of the rows and the forecast whose weights they read.
     grouped = None
     if by is not None:
-        forecast = Forecast.from_model(scored, dataset.X, split.y, **asked)
+        forecast = Forecast.from_model(_library_model(scored), dataset.X, split.y, **asked)
         grouped = (_groups(dataset, by, forecast), forecast)
     comparison = compare(
-        scored,
-        reference,
+        _library_model(scored),
+        _library_model(reference),
         dataset.X,
         split.y,
         which="crps",
