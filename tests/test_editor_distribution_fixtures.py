@@ -6,14 +6,16 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import warnings
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import special, stats
+from scipy import integrate, special, stats
 
 from superglm.distributional.families import GammaLS, LogNormalLS, LowerBoundedLogLink
 from superglm.links import LogLink
@@ -426,11 +428,19 @@ SPLICE_PROBABILITIES = [
 # Amounts: shares of the threshold u, then the 0.99 and 0.9999 quantiles.
 SPLICE_SHARES = [0.01, 0.1, 0.5, 0.9, 0.999, 1.0, 1.001, 1.5]
 SPLICE_LEVELS = {"q99": 0.99, "q9999": 0.9999}
-# Layers [a, b]: shares of u, or a named quantile.
+# Layers [a, b]: shares of u, a named quantile, or (share, offset) for share * u + offset. The
+# last four are a cent wide ending at u, a unit wide ending at u, a cent either side of u, and a
+# cent inside the body; on the synthetic row whose chance above is e^-40, a layer ending at u is
+# the body's ramp alone.
 SPLICE_LAYERS = [
     (-0.1, 0.2), (0.0, 0.5), (0.25, 1.0), (0.5, 0.6), (0.5, 2.0), (1.0, "q99"),
-    (0.01, "q9999"), ("q99", "q9999"),
+    (0.01, "q9999"), ("q99", "q9999"), ((1.0, -0.01), 1.0), ((1.0, -1.0), 1.0),
+    ((1.0, -0.01), (1.0, 0.01)), (0.5, (0.5, 0.01)),
 ]  # fmt: skip
+# Synthetic rows' predictors: the exceedance at -40 (a chance above of e^-40) and the tail's shape
+# at 40, where the library represents the shape by the float below the upper wall.
+SYNTHETIC_EXCEEDANCE_ETA = -40.0
+SYNTHETIC_WALL_SHAPE_ETA = 40.0
 # Central differences of ln v in ln x or eta: truncation h^2 and rounding u / h both near 1e-8, so
 # kappa is good to many more digits than a tolerance scale needs.
 DIFFERENCE_STEP = 1e-4
@@ -439,18 +449,6 @@ KAPPA_AGREEMENT = 1e-6
 # A refit's predictors match the stored ones to this: the fit's own tolerance, far above the
 # rounding a BLAS build moves them by.
 FIT_AGREEMENT = 1e-6
-
-EXCEEDANCE_LINK_KINDS = {
-    "LogitLink": "logit",
-    "ProbitLink": "probit",
-    "CloglogLink": "cloglog",
-    "CauchitLink": "cauchit",
-    "LogLink": "log",
-    "IdentityLink": "identity",
-    "SqrtLink": "sqrt",
-    "InverseLink": "inverse",
-    "InverseSquaredLink": "inverse_squared",
-}
 
 
 def _piece_link_spec(link) -> dict:
@@ -463,11 +461,12 @@ def _piece_link_spec(link) -> dict:
 
 
 def _exceedance_link_spec(link) -> dict:
-    from superglm.links import PowerLink
-
-    if type(link) is PowerLink:
-        return {"kind": "power", "power": float(link.power)}
-    return {"kind": EXCEEDANCE_LINK_KINDS[type(link).__name__]}
+    """A link object as the browser reads it, derived from the object: its class name in snake
+    case less "Link", and the parameters its constructor keeps. A shipped link the browser does
+    not know gets a kind of its own, which the browser test then finds not drawn."""
+    name = type(link).__name__.removesuffix("Link")
+    kind = re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+    return {"kind": kind, **{key: float(value) for key, value in vars(link).items()}}
 
 
 def _splice_book():
@@ -507,9 +506,12 @@ def _pieces_links(splice) -> tuple[list, list, object | None]:
 
 
 def _fitted_predictors(splice) -> list[dict]:
-    """Each SPLICE_X row's link-scale predictors, as the fitted pieces give them, then the middle
-    row with the body's mean moved to the threshold: there the body puts about half its mass
-    above u, so a split law's 1e-12 quantile asks the body for a level below 1e-12."""
+    """Each SPLICE_X row's link-scale predictors, as the fitted pieces give them, then synthetic
+    rows from the middle one: the body's mean moved to the threshold, where the body puts about
+    half its mass above u, so a split law's 1e-12 quantile asks the body for a level below 1e-12;
+    in the split method the exceedance at SYNTHETIC_EXCEEDANCE_ETA, where a layer ending at u is
+    the body's ramp alone; and the tail's shape at SYNTHETIC_WALL_SHAPE_ETA, where the library
+    represents the shape by the float below the upper wall."""
     X = pd.DataFrame({"x": SPLICE_X})
     body = splice.body_.predict_link(X).to_numpy()
     tail = splice.tail_.predict_link(X).to_numpy()
@@ -525,7 +527,11 @@ def _fitted_predictors(splice) -> list[dict]:
         for i in range(len(SPLICE_X))
     ]
     middle = rows[len(rows) // 2]
-    return [*rows, {**middle, "body": [float(np.log(splice.threshold)), middle["body"][1]]}]
+    synthetic = [{**middle, "body": [float(np.log(splice.threshold)), middle["body"][1]]}]
+    if middle["exceedance"] is not None:
+        synthetic.append({**middle, "exceedance": SYNTHETIC_EXCEEDANCE_ETA})
+    synthetic.append({**middle, "tail": [middle["tail"][0], SYNTHETIC_WALL_SHAPE_ETA]})
+    return [*rows, *synthetic]
 
 
 @contextlib.contextmanager
@@ -571,10 +577,9 @@ class _SplicedRebuild:
             self.s = body_links[1].get("floor", 0.0) + np.exp(e1)
             self.mu = e0 - self.s**2 / 2.0
         t0, t1 = eta["tail"]
-        lower, upper = tail_links[1]["lower"], tail_links[1]["upper"]
         self.sigma = np.exp(t0)
-        self.xi = lower + (upper - lower) * special.expit(t1)
-        self.decay = (upper - lower) * special.expit(-t1) + (1.0 - upper)
+        self.xi = _represented_shape(t1, tail_links[1]["lower"], tail_links[1]["upper"])
+        self.decay = 1.0 - self.xi
         at_u = self.body_cdf(u)
         if method == "layer":
             self.q, self.mass, self.weight = self.body_sf(u), at_u, 1.0
@@ -629,6 +634,17 @@ class _SplicedRebuild:
 
     def partial_moment(self, lo, hi):
         return self.mean * self.body_window(lo, hi, biased=True)
+
+    def ramp(self, a, b):
+        """E[(Y - a) 1(a < Y <= b)]: the partial moment less a times the window, or, for a window
+        narrower than a hundredth of its start, where those cancel, SciPy's quad of t f(a + t)
+        over the window's width."""
+        if a > 0.0 and b - a <= 0.01 * a:
+            value, _ = integrate.quad(
+                lambda t: t * np.exp(self.body_logpdf(a + t)), 0.0, b - a, epsabs=0.0, epsrel=1e-13
+            )
+            return value
+        return max(self.partial_moment(a, b) - a * self.body_window(a, b), 0.0)
 
     # the tail
     def tail_logsf(self, x):
@@ -685,8 +701,7 @@ class _SplicedRebuild:
         out = certain + self.q * below
         if below > 0.0:
             end = min(start + below, u)
-            ramp = self.partial_moment(start, end) - start * self.body_window(start, end)
-            out += self.weight * (below * self.body_window(end, u) + max(ramp, 0.0))
+            out += self.weight * (below * self.body_window(end, u) + self.ramp(start, end))
         rest = w - certain - below
         if rest > 0.0:
             out += self.q * self.tail_layer(max(start - u, 0.0), rest)
@@ -763,9 +778,13 @@ def _splice_row(splice, body_name: str, method: str, x: float, eta: dict) -> dic
     amounts = [share * u for share in SPLICE_SHARES] + list(named.values())
 
     def point(key) -> float:
+        if isinstance(key, tuple):
+            return key[0] * u + key[1]
         return named[key] if isinstance(key, str) else key * u
 
-    layers = [(point(a), point(b)) for a, b in SPLICE_LAYERS]
+    # A layer whose named end falls before its start is left out: at q = e^-40 the 0.99 quantile
+    # lies below u.
+    layers = [(point(a), point(b)) for a, b in SPLICE_LAYERS if point(b) >= point(a)]
 
     y = np.array(amounts)
     with _library_at(splice, eta, len(y)) as X:
@@ -855,7 +874,9 @@ def _splice_content(fitted: dict, stored: dict | None = None) -> dict:
                 else _exceedance_link_spec(exceedance),
                 "rows": [
                     _splice_row(splice, body_name, method, x, eta)
-                    for x, eta in zip([*SPLICE_X, None], etas, strict=True)
+                    for x, eta in zip(
+                        [*SPLICE_X, *[None] * (len(etas) - len(SPLICE_X))], etas, strict=True
+                    )
                 ],
             }
         )
@@ -864,7 +885,10 @@ def _splice_content(fitted: dict, stored: dict | None = None) -> dict:
         "splices": splices,
         "partial_moments": _partial_moment_rows(),
         "tail_layers": _tail_layer_rows(),
+        "tail_means": _tail_mean_rows(),
         "exceedance": _exceedance_rows(),
+        "exact": _exact_content(None if stored is None else stored["exact"]),
+        "temme_d": [float(d) for d in _temme_coefficients(TEMME_COUNT)],
     }
 
 
@@ -1012,16 +1036,23 @@ EXCEEDANCE_ETAS = [-40.0, -5.0, -1.0, -1e-3, 0.0, 0.3, 0.97, 2.0, 8.0, 40.0]
 
 
 def _exceedance_links() -> list:
-    from superglm.links import PowerLink
+    """Every link the library ships, each at its defaults, then the parameterised ones again at
+    other parameters: power 2 and -1, negative binomial theta 2."""
+    from superglm.links import SHIPPED_LINKS, NegativeBinomialLink, PowerLink
 
-    return [*(kind for kind in EXCEEDANCE_LINK_KINDS.values()), PowerLink(2.0), PowerLink(-1.0)]
+    return [
+        *(link() for link in SHIPPED_LINKS),
+        PowerLink(2.0),
+        PowerLink(-1.0),
+        NegativeBinomialLink(2.0),
+    ]
 
 
 def _exceedance_rows() -> list[dict]:
-    """The chance above the threshold and its complement under every binomial link SuperGLM
-    fits, from the library's own `predict_with_complement` at each predictor: logit, probit and
-    cloglog at the row's predictor, the others clipped as the library clips them, and a row
-    with no mean (an inverse link at eta <= 0) not drawn."""
+    """The chance above the threshold and its complement under every link the library ships, each
+    fitted by a binomial SuperGLM, from the library's own `predict_with_complement` at each
+    predictor: logit, probit and cloglog at the row's predictor, the others clipped as the library
+    clips them, and a row with no mean (an inverse link at eta <= 0) not drawn."""
     import superglm as sg
     from superglm.model import base as model_base
 
@@ -1065,6 +1096,501 @@ def _exceedance_rows() -> list[dict]:
                 entry[name] = {"value": float(value), "kappa": 1.0 + (1.0 + abs(eta)) * slope}
             rows.append(entry)
     return rows
+
+
+def _represented_shape(eta: float, lower: float, upper: float) -> float:
+    """The generalized Pareto shape the library represents: lower + (upper - lower) expit(eta),
+    clipped to the floats strictly inside the walls, re-derived here with NumPy's nextafter."""
+    shape = lower + (upper - lower) * special.expit(eta)
+    return float(np.clip(shape, np.nextafter(lower, upper), np.nextafter(upper, lower)))
+
+
+# Shape predictors from past the lower wall to past the upper one.
+TAIL_MEAN_SHAPE_ETAS = [-800.0, -40.0, 0.0, 30.0, 36.0, 40.0, 800.0]
+
+
+def _tail_mean_rows() -> list[dict]:
+    """The generalized Pareto mean sigma / (1 - xi) at the represented shape, in 50-digit
+    arithmetic, from the lower wall to the upper one. The library's link represents the same
+    float. The shape is exact, so kappa is the scale predictor's: 1 + (1 + |eta|)."""
+    from superglm.distributional.families import GeneralizedParetoLSS
+
+    mp = pytest.importorskip("mpmath")
+    links = [spec.default_link for spec in GeneralizedParetoLSS().parameters]
+    specs = [_piece_link_spec(link) for link in links]
+    rows = []
+    with mp.workdps(50):
+        for eta in TAIL_MEAN_SHAPE_ETAS:
+            shape = _represented_shape(eta, specs[1]["lower"], specs[1]["upper"])
+            assert float(links[1].inverse(np.array([eta]))[0]) == shape, eta
+            value = mp.exp(TAIL_SCALE_ETA) / (1 - mp.mpf(shape))
+            rows.append(
+                {
+                    "links": specs,
+                    "eta": [TAIL_SCALE_ETA, eta],
+                    "shape": shape,
+                    "value": float(value),
+                    "kappa": 2.0 + TAIL_SCALE_ETA,
+                }
+            )
+    return rows
+
+
+# math.js TEMME_D's length.
+TEMME_COUNT = 34
+
+
+def _temme_coefficients(count: int) -> list[Fraction]:
+    """The coefficients d_n of eta / (lambda - 1) = sum d_n eta^n (Gil, Segura & Temme (2012)
+    (2.36)), in exact rational arithmetic: eta^2 / 2 = mu - ln(1 + mu) with mu = lambda - 1 gives
+    eta = mu g(mu), g(mu)^2 = sum_j 2 (-1)^j mu^j / (j + 2); Lagrange inversion gives
+    mu = sum_k c_k eta^k with c_k = [mu^(k-1)] g^(-k) / k; and eta / mu is the reciprocal series
+    of sum_k c_k eta^(k-1)."""
+    n = count + 2
+
+    def times(a, b):
+        return [sum(a[i] * b[k - i] for i in range(k + 1)) for k in range(n)]
+
+    def reciprocal(a):
+        out = [1 / a[0]]
+        for k in range(1, n):
+            out.append(-sum(a[i] * out[k - i] for i in range(1, k + 1)) / a[0])
+        return out
+
+    square = [Fraction(2 * (-1) ** j, j + 2) for j in range(n)]
+    g = [Fraction(1)]
+    for k in range(1, n):
+        g.append((square[k] - sum(g[i] * g[k - i] for i in range(1, k))) / 2)
+    inverse = reciprocal(g)
+    power = [Fraction(1)] + [Fraction(0)] * (n - 1)
+    c = [Fraction(0)]
+    for k in range(1, n):
+        power = times(power, inverse)
+        c.append(power[k - 1] / k)
+    return reciprocal([*c[1:], Fraction(0)])[:count]
+
+
+# ── the 40-digit spliced law ────────────────────────────────────────────────────────────────────
+#
+# Rows float64 SciPy cannot reference: a body truncated far into its lower tail, where F(u) is
+# below the smallest float64; cent-wide layers, whose ramp cancels in a difference of tails; a
+# gamma body of CV down to 1e-5, where SciPy's incomplete gamma loses digits off its centre.
+
+EXACT_DPS = 40
+# Up to this shape mpmath's incomplete gamma converges quickly; above it the oracle integrates.
+EXACT_QUADRATURE_SHAPE = 1e5
+# Central differences in 40-digit arithmetic: truncation h^2 and rounding 1e-40 / h are both far
+# below the digit kappa needs.
+EXACT_STEP = 1e-12
+
+
+class _ExactBody:
+    """A gamma or log-normal body from its link-scale predictors, in 40-digit arithmetic. Windows
+    are integrals of the density, never differences of tails: the log-normal's from mpmath's ncdf
+    on the smaller side, the gamma's from mpmath's incomplete gamma up to EXACT_QUADRATURE_SHAPE
+    and above it by quadrature in z = (t - a) / sqrt(a) of exp(-a (lambda - 1 - ln lambda)) /
+    lambda over sqrt(2 pi) Gamma*(a), lambda = 1 + z / sqrt(a) (Gil, Segura & Temme (2012) (2.4))."""
+
+    def __init__(self, mp, family, eta, links):
+        self.mp, self.family = mp, family
+        e0, e1 = (mp.mpf(v) for v in eta)
+        self.mean = mp.exp(e0)
+        if family == "gamma":
+            self.shape = mp.exp(-2 * e1)
+            self.theta = self.mean / self.shape
+            self.log_spread = min(mp.exp(e1), 1)
+        else:
+            self.s = mp.mpf(links[1].get("floor", 0.0)) + mp.exp(e1)
+            self.mu = e0 - self.s**2 / 2
+            self.log_spread = min(self.s, 1)
+
+    def window(self, lo, hi, biased=False):
+        """P(lo < Y <= hi), or under the size-biased law (Y weighted by y)."""
+        mp = self.mp
+        lo, hi = mp.mpf(lo), mp.mpf(hi)
+        if not hi > lo:
+            return mp.mpf(0)
+        if self.family == "lognormal_mean":
+            centre = self.mu + (self.s**2 if biased else 0)
+            z_lo = (mp.log(lo) - centre) / self.s if lo > 0 else -mp.inf
+            z_hi = (mp.log(hi) - centre) / self.s
+            if z_lo + z_hi <= 0:
+                return mp.ncdf(z_hi) - mp.ncdf(z_lo)
+            return mp.ncdf(-z_lo) - mp.ncdf(-z_hi)
+        a = self.shape + (1 if biased else 0)
+        x_lo, x_hi = lo / self.theta, hi / self.theta
+        if a <= EXACT_QUADRATURE_SHAPE:
+            return mp.gammainc(a, x_lo, x_hi, regularized=True)
+        root = mp.sqrt(a)
+        star = mp.exp(mp.loggamma(a) - (mp.log(2 * mp.pi / a) / 2 + a * mp.log(a) - a))
+        scale = 1 / (mp.sqrt(2 * mp.pi) * star)
+
+        def exponent(z):
+            ratio = 1 + z / root
+            return -a * (ratio - 1 - mp.log(ratio))
+
+        z_lo, z_hi = (x_lo - a) / root, (x_hi - a) / root
+        # The exponent at the window's point nearest the mode (z = 0) is taken out: mp.quad's
+        # convergence test misreads integrands of order e^-1e7 far in a tail.
+        top = exponent(min(max(mp.mpf(0), z_lo), z_hi))
+
+        def integrand(z):
+            ratio = 1 + z / root
+            return mp.exp(exponent(z) - top) / ratio if ratio > 0 else 0
+
+        marks = {-64, -16, -8, -4, -2, -1, 0, 1, 2, 4, 8, 16, 64}
+        # Inward from an end beyond those marks, 1 to 128 times the distance over which the
+        # integrand changes by e there: a window far in a tail holds its mass within a few such
+        # distances of one end.
+        for end in (z_lo, z_hi):
+            ratio = 1 + end / root
+            if ratio > 0 and abs(end) > 64:
+                slope = abs(root * (1 - 1 / ratio) + 1 / (ratio * root))
+                inward = 1 if end == z_lo else -1
+                marks |= {end + inward * mp.mpf(2) ** j / slope for j in range(8)}
+        nodes = sorted({z_lo, z_hi, *(m for m in marks if z_lo < m < z_hi)})
+        return scale * mp.exp(top) * mp.quad(integrand, nodes)
+
+    def density(self, y):
+        mp = self.mp
+        y = mp.mpf(y)
+        if self.family == "lognormal_mean":
+            return mp.npdf((mp.log(y) - self.mu) / self.s) / (y * self.s)
+        k = self.shape
+        return mp.exp(
+            (k - 1) * mp.log(y) - y / self.theta - mp.loggamma(k) - k * mp.log(self.theta)
+        )
+
+    def partial_moment(self, lo, hi):
+        return self.mean * self.window(lo, hi, biased=True)
+
+
+class _ExactSplice:
+    """One row's spliced law in 40-digit arithmetic from the parts the browser reads: the body of
+    `_ExactBody`, the generalized Pareto tail of Coles (2001) chapter 4 at the smooth shape
+    lower + span expit(eta), and q from the exceedance's logit or the body's S(u) (Reynkens et al.
+    (2017) section 2.1). `eta` is [body mean, body spread, tail scale, tail shape(, exceedance)]."""
+
+    def __init__(self, parts, eta):
+        mp = self.mp = pytest.importorskip("mpmath")
+        body = parts["body"]
+        self.body = _ExactBody(mp, body["family"], eta[:2], body["links"])
+        self.u = mp.mpf(parts["u"])
+        t0, t1 = (mp.mpf(v) for v in eta[2:4])
+        tail_links = parts["tail"]["links"]
+        lower, upper = (mp.mpf(tail_links[1][k]) for k in ("lower", "upper"))
+        self.sigma = mp.exp(t0)
+        self.xi = lower + (upper - lower) / (1 + mp.exp(-t1))
+        at_u = self.body.window(0, self.u)
+        if parts["method"] == "layer":
+            self.q, self.mass, self.weight = self.body.window(self.u, mp.inf), at_u, mp.mpf(1)
+        else:
+            assert parts["exceedance"]["link"] == {"kind": "logit"}
+            x = mp.mpf(eta[4])
+            self.q, self.mass = 1 / (1 + mp.exp(-x)), 1 / (1 + mp.exp(x))
+            self.weight = self.mass / at_u
+
+    def tail_sf(self, x):
+        return (1 + self.xi * x / self.sigma) ** (-1 / self.xi)
+
+    def tail_layer(self, a, b):
+        scale = self.sigma + self.xi * a
+        decay = (1 + self.xi * (b - a) / scale) ** (-(1 - self.xi) / self.xi)
+        return self.tail_sf(a) * scale / (1 - self.xi) * (1 - decay)
+
+    def above(self):
+        return self.q
+
+    def mean(self):
+        body = self.weight * self.body.partial_moment(0, self.u)
+        return self.q * self.u + body + self.q * self.sigma / (1 - self.xi)
+
+    def density(self, y):
+        y = self.mp.mpf(y)
+        if y <= self.u:
+            return self.weight * self.body.density(y)
+        x = y - self.u
+        return self.q / self.sigma * (1 + self.xi * x / self.sigma) ** (-1 / self.xi - 1)
+
+    def cdf(self, y):
+        y = self.mp.mpf(y)
+        if y < self.u:
+            return self.weight * self.body.window(0, y)
+        return self.mass + self.q * (1 - self.tail_sf(y - self.u))
+
+    def sf(self, y):
+        y = self.mp.mpf(y)
+        if y < self.u:
+            return self.weight * self.body.window(y, self.u) + self.q
+        return self.q * self.tail_sf(y - self.u)
+
+    def layer(self, a, b):
+        mp, u = self.mp, self.u
+        a, b = mp.mpf(a), mp.mpf(b)
+        width = b - a
+        certain = min(max(-a, 0), width)
+        start = max(a, 0)
+        below = min(max(u - start, 0), width - certain)
+        rest = width - certain - below
+        out = certain + self.q * below
+        if below > 0:
+            end = start + below
+            ramp = self.body.partial_moment(start, end) - start * self.body.window(start, end)
+            out += self.weight * (below * self.body.window(end, u) + ramp)
+        if rest > 0:
+            x = max(start - u, 0)
+            out += self.q * self.tail_layer(x, x + rest)
+        return out
+
+    def quantile(self, p):
+        mp = self.mp
+        p = mp.mpf(p)
+        if p >= self.mass:
+            d = -mp.log((1 - p) / self.q)
+            return self.u + self.sigma * mp.expm1(self.xi * d) / self.xi
+        target = mp.log(p / self.weight)
+
+        def gap(t):
+            return mp.log(self.body.window(0, mp.exp(t))) - target
+
+        # ln F(e^t) rises in t: from a bracket the body's spread in ln y wide below u, widened
+        # until it holds the root, bisect to a thousandth of that spread, then Newton with the
+        # slope y f(y) / F(y), each step kept inside the bracket.
+        hi = mp.log(self.u)
+        lo = hi - self.body.log_spread
+        while gap(lo) > 0:
+            lo = hi - 2 * (hi - lo)
+        while hi - lo > self.body.log_spread / 1000:
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if gap(mid) < 0 else (lo, mid)
+        t = (lo + hi) / 2
+        for _ in range(60):
+            y = mp.exp(t)
+            step = gap(t) / (y * self.body.density(y) / self.body.window(0, y))
+            t = min(max(t - step, lo), hi)
+            if abs(step) < mp.mpf(10) ** (-EXACT_DPS + 5):
+                break
+        return mp.exp(t)
+
+
+def _exact_eta(parts) -> list[float]:
+    extra = [] if parts["method"] == "layer" else [parts["exceedance"]["eta"]]
+    return [*parts["body"]["eta"], *parts["tail"]["eta"], *extra]
+
+
+def _exact_eta_condition(mp, parts, value_of) -> object:
+    """sum_j (1 + |eta_j|) |d ln v / d eta_j| by central differences in 40-digit arithmetic."""
+    eta = [mp.mpf(v) for v in _exact_eta(parts)]
+    total = mp.mpf(0)
+    for j, eta_j in enumerate(eta):
+        moved = [[*eta[:j], eta_j + sign * EXACT_STEP, *eta[j + 1 :]] for sign in (1, -1)]
+        up, down = (value_of(_ExactSplice(parts, m)) for m in moved)
+        total += (1 + abs(eta_j)) * abs(mp.log(up) - mp.log(down)) / (2 * EXACT_STEP)
+    return total
+
+
+def _exact_check(mp, parts, law, call, args, *, ends=True) -> tuple:
+    """The value of law.call(*args) and its kappa, by the fixture's convention for that call.
+    Without ``ends`` the amounts' terms are left out, a layer's ends and a cdf's, sf's or
+    density's y: they are exact floats, as are a layer's width b - a and y's distance below u, and
+    so the value is held to its predictors' condition alone."""
+    value = getattr(law, call)(*args)
+    if call in ("above", "mean"):
+        return value, 1 + _exact_eta_condition(mp, parts, lambda r: getattr(r, call)())
+    if call == "layer":
+        a, b = (mp.mpf(v) for v in args)
+        term = (abs(a) * law.sf(a) + abs(b) * law.sf(b)) / value if ends else 0
+        return value, 1 + term + _exact_eta_condition(mp, parts, lambda r: r.layer(*args))
+    if call == "quantile":
+        side = "cdf" if args[0] <= 0.5 else "sf"
+        tail = getattr(law, side)(value)
+        # d ln y = -(d tail) / (y f(y)): the level's own condition and the predictors' through it.
+        spread = tail / (value * law.density(value))
+        eta_term = _exact_eta_condition(mp, parts, lambda r: getattr(r, side)(value))
+        return value, spread * (1 + eta_term)
+    # cdf, sf and density at y: |ln v|, |y d ln v / d y| (from the left at u), the predictors'.
+    y = mp.mpf(args[0])
+    eta_term = _exact_eta_condition(mp, parts, lambda r: getattr(r, call)(y))
+    if not ends:
+        return value, abs(mp.log(value)) + eta_term
+    lower = getattr(law, call)(y * (1 - EXACT_STEP))
+    upper = value if y == law.u else getattr(law, call)(y * (1 + EXACT_STEP))
+    steps = 1 if y == law.u else 2
+    slope = abs(mp.log(upper) - mp.log(lower)) / (steps * EXACT_STEP)
+    return value, abs(mp.log(value)) + slope + eta_term
+
+
+def _exact_cases() -> list[tuple[str, dict, list]]:
+    """(group, parts, checks). `truncated`: thresholds where ln F_body(u) is about -520, -1060 and
+    -880. `narrow`: layers a cent and 1e-4 wide ending at u, with q = e^-40, on exponential and
+    log-normal bodies, held to their predictors' condition (`_exact_check` without ends).
+    `tight`: gamma bodies of CV 0.009 down to 1e-7 in the layer method, their thresholds seven
+    standard deviations above the mean. The narrow group also reads P(u - 0.01 < Y <= u), alone
+    and as a layer's flat part, and layers 5 and 20 wide ending at u, whose ramp is a difference
+    of moments that are themselves differences of tails a thousand times their size.
+    `deep`: split thresholds where ln F_body(u) is -5.4e5 to -5.6e11, held to the predictors'
+    condition: the review's rows, a log-normal of scale 1e-7 under the zero floor and gamma bodies
+    of CV 1e-5 to 1e-7 at a mean of 300000, then a gamma and a log-normal of spread 1e-4 at 0.9
+    of a mean of 1000, whose conditional spread is wide enough for a quantile's cdf to resolve
+    1e-9 at float64's spacing. Amounts sit a power of two near the conditional spread below u.
+    `layer_quantile`: an exponential body's 1 - 1e-12 quantile in the layer method under
+    thresholds of 2.9e6 and 3e6, where 1 - q is 1 - 2.5e-13 and 1 - 9.4e-14."""
+    gamma = [{"kind": "log"}, {"kind": "log"}]
+    lognormal = [_link_spec(spec.default_link) for spec in LogNormalLS().parameters]
+    floor = lognormal[1].get("floor", 0.0)
+    zero_floor = [lognormal[0], {"kind": "floored_log", "floor": 0.0}]
+    from superglm.distributional.families import GeneralizedParetoLSS
+
+    tail_links = [_piece_link_spec(spec.default_link) for spec in GeneralizedParetoLSS().parameters]
+    tail = {"eta": [float(np.log(25.0)), -2.0], "links": tail_links}
+
+    def parts(u, method, family, eta, exceedance=None, links=None):
+        links = links or (gamma if family == "gamma" else lognormal)
+        return {
+            "u": u,
+            "method": method,
+            "body": {"family": family, "eta": [float(v) for v in eta], "links": links},
+            "tail": tail,
+            "exceedance": None
+            if exceedance is None
+            else {"eta": exceedance, "link": {"kind": "logit"}},
+        }
+
+    def truncated(u):
+        return [
+            *(("quantile", [p]) for p in (1e-12, 1e-6, 0.3, 0.49)),
+            ("density", [u]),
+            ("density", [0.999 * u]),
+            ("cdf", [0.999 * u]),
+            ("sf", [0.999 * u]),
+            ("mean", []),
+            ("layer", [0.99 * u, u]),
+        ]
+
+    log_normal_spread = np.log(0.05 - floor)
+    cases = [
+        ("truncated", parts(u, "split", "lognormal_mean", [np.log(1e4), log_normal_spread], 0.0),
+         truncated(u))
+        for u in (2000.0, 1000.0)
+    ]  # fmt: skip
+    cases.append(
+        ("truncated", parts(3000.0, "split", "gamma", [np.log(3e4), np.log(0.04)], 0.0),
+         truncated(3000.0))
+    )  # fmt: skip
+    for u, mean, family, spread in (
+        (3000.0, 1000.0, "gamma", 0.0),
+        (300000.0, 100000.0, "gamma", 0.0),
+        (3000.0, 1000.0, "lognormal_mean", np.log(0.7 - floor)),
+    ):
+        layers = [("layer", [u - w, u]) for w in (0.01, 1e-4)]
+        near = [("sf", [u - 0.01]), ("layer", [u - 1.0, u - 0.01])]
+        near += [("layer", [u - w, u]) for w in (5.0, 20.0)]
+        cases.append(
+            ("narrow", parts(u, "split", family, [np.log(mean), spread], -40.0),
+             [*layers, ("layer", [u - 0.01, u + 0.01]), *near])
+        )  # fmt: skip
+    for cv in (0.009, 1e-3, 1e-5, 1e-7):
+        u = _ten_digits(1000.0 * (1.0 + 7.0 * cv))
+        checks = [
+            ("above", []),
+            ("cdf", [_ten_digits(1000.0 * (1.0 - 3.0 * cv))]),
+            ("sf", [_ten_digits(1000.0 * (1.0 + 3.0 * cv))]),
+            ("density", [1000.0]),
+            ("layer", [u, u + 10.0]),
+            ("layer", [_ten_digits(1000.0 * (1.0 - cv)), u]),
+            ("mean", []),
+            *(("quantile", [p]) for p in (1e-12, 0.5, 0.999)),
+        ]
+        cases.append(("tight", parts(u, "layer", "gamma", [np.log(1000.0), np.log(cv)]), checks))
+
+    def deep(u, family, mean, spread):
+        e0, e1 = float(np.log(mean)), float(np.log(spread))
+        if family == "gamma":
+            shape = np.exp(-2.0 * e1)
+            slope = (shape - 1.0) / u - shape / mean
+        else:
+            slope = (-(np.log(u) - e0 + spread * spread / 2.0) / spread**2 - 1.0) / u
+        step = 2.0 ** round(-np.log2(slope))
+        checks = [
+            ("density", [u]),
+            *((call, [u - step]) for call in ("density", "cdf", "sf")),
+            ("mean", []),
+            ("layer", [u - 0.01, u]),
+            ("layer", [u - 2.0 * step, u - step]),
+            ("quantile", [0.5]),
+        ]
+        links = zero_floor if family == "lognormal_mean" else None
+        return ("deep", parts(u, "split", family, [e0, e1], -40.0, links), checks)
+
+    cases.append(deep(270000.0, "lognormal_mean", 300000.0, 1e-7))
+    for cv, u in ((1e-5, 270000.0), (1e-6, 297000.0), (1e-7, 297000.0), (1e-7, 270000.0)):
+        cases.append(deep(u, "gamma", 300000.0, cv))
+    cases += [deep(900.0, family, 1000.0, 1e-4) for family in ("gamma", "lognormal_mean")]
+    for u in (2.9e6, 3e6):
+        checks = [("quantile", [1.0 - 1e-12]), ("quantile", [1.0 - 1e-9])]
+        cases.append(("layer_quantile", parts(u, "layer", "gamma", [np.log(1e5), 0.0]), checks))
+    return cases
+
+
+# Gamma bodies of small CV for the partial moment, at a mean of 1000; windows end this many
+# standard deviations of the size-biased law from its mean.
+TIGHT_GAMMA_CVS = [0.009, 1e-3, 1e-5]
+TIGHT_Z = [-7.0, -3.0, -1.0, 0.0, 1.0, 3.0, 7.0]
+
+
+def _exact_partial_moments(mp, stored) -> list[dict]:
+    """E[Y 1(lo < Y <= hi)] of gamma bodies of small CV, in 40-digit arithmetic. kappa as
+    `_partial_moment_rows`: 1, each end's c^2 f(c) / value, and the predictors'."""
+    rows = []
+    links = [{"kind": "log"}, {"kind": "log"}]
+    for cv in TIGHT_GAMMA_CVS:
+        eta = [float(np.log(1000.0)), float(np.log(cv))]
+        body = _ExactBody(mp, "gamma", eta, links)
+        biased_mean, biased_cv = 1000.0 * (1.0 + cv * cv), cv / np.sqrt(1.0 + cv * cv)
+        ends = [_ten_digits(biased_mean * (1.0 + z * biased_cv)) for z in TIGHT_Z]
+        for lo, hi in [(0.0, c) for c in ends] + list(zip(ends[:-1], ends[1:])):
+            value = body.partial_moment(lo, hi)
+            row = {"family": "gamma", "links": links, "eta": eta, "lo": lo, "hi": hi}
+            row["value"] = float(value)
+            if stored is None:
+                kappa = 1 + sum(c * c * body.density(c) for c in (lo, hi) if c > 0) / value
+                for j in range(2):
+                    moved = [
+                        [*eta[:j], mp.mpf(eta[j]) + sign * EXACT_STEP, *eta[j + 1 :]]
+                        for sign in (1, -1)
+                    ]
+                    up, down = (_ExactBody(mp, "gamma", m, links).partial_moment(lo, hi)
+                                for m in moved)  # fmt: skip
+                    kappa += (1 + abs(eta[j])) * abs(mp.log(up) - mp.log(down)) / (2 * EXACT_STEP)
+                row["kappa"] = float(kappa)
+            else:
+                row["kappa"] = stored[len(rows)]["kappa"]
+            rows.append(row)
+    return rows
+
+
+def _exact_content(stored: dict | None) -> dict:
+    """The 40-digit rows. With ``stored``, the values are recomputed and its kappas kept: kappa
+    is a tolerance scale, and its differences cost minutes the values do not."""
+    mp = pytest.importorskip("mpmath")
+    cases = []
+    with mp.workdps(EXACT_DPS):
+        for i, (group, parts, checks) in enumerate(_exact_cases()):
+            law = _ExactSplice(parts, _exact_eta(parts))
+            rows = []
+            for j, (call, args) in enumerate(checks):
+                if stored is None:
+                    ends = group not in ("narrow", "deep")
+                    value, kappa = _exact_check(mp, parts, law, call, args, ends=ends)
+                else:
+                    value = getattr(law, call)(*args)
+                    kappa = stored["cases"][i]["checks"][j]["kappa"]
+                rows.append(
+                    {"call": call, "args": args, "value": float(value), "kappa": float(kappa)}
+                )
+            cases.append({"group": group, "parts": parts, "checks": rows})
+        moments = _exact_partial_moments(mp, None if stored is None else stored["partial_moments"])
+    return {"cases": cases, "partial_moments": moments}
 
 
 def _assert_splice_current(old, new, where: str = "") -> None:

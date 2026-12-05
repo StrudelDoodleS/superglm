@@ -30,7 +30,9 @@
  * Brown (1974), "Error analysis of some normal approximations to the chi-square distribution",
  * J. Academy of Marketing Science 2(3): 447-454, tabulates it per degrees of freedom (only its
  * abstract was read, so its range is unverified); no explicit bound for shapes above 1e4 was
- * found. The mean, mode and log-density stay exact at every shape. The approximation keeps the
+ * found. The mean, mode, log-density and `logMassBelow` stay exact at every shape, and so do
+ * `logWindow`, `logPartialMoment` and `partialMoment`, which read the exact incomplete gamma of math.js's
+ * `logGammaTails` at every shape and the log of the normal tails. The approximation keeps the
  * properties of a law: distribution function and survival function are monotone and sum to one,
  * and the quantile inverts them.
  *
@@ -63,6 +65,8 @@ import {
   gammaQ,
   gammaQuantile,
   lnGamma,
+  logGammaTails,
+  logNormCdf,
   normCdf,
   normQuantile,
   normSf,
@@ -91,6 +95,25 @@ import {
  * @property {(lo: number, hi: number) => number} [partialMoment] E[Y 1(lo < Y <= hi)] for
  *   0 <= lo <= hi <= Infinity, read from the smaller tail of the size-biased law; the log-normal and
  *   the gamma have it
+ * @property {(lo: number, hi: number) => number} [logWindow] ln P(lo < Y <= hi), read from the
+ *   smaller tail, finite wherever the window holds mass in exact arithmetic; -Infinity for an empty
+ *   window. The log-normal and the gamma have it, exact at every CV.
+ * @property {(lo: number, hi: number) => number} [logPartialMoment] ln E[Y 1(lo < Y <= hi)], as
+ *   `logWindow` is for the size-biased law
+ * @property {(y: number) => MassFrame} [logMassBelow] the density of ln Y seen from ln y, y > 0
+ *   finite: the log-normal and the gamma have it
+ */
+
+/**
+ * The density h of ln Y seen from an amount y, in tau = ln y - ln Y (negative above y). Both
+ * families' h is log-concave: normal for the log-normal, and k t - e^t / theta for the gamma.
+ * `drop` is formed from closed forms in tau, never as a difference of two values of ln h, so it
+ * keeps its digits where ln h itself is far from zero.
+ * @typedef {object} MassFrame
+ * @property {number} peak the tau of the mode of h
+ * @property {(tau: number) => number} drop ln h(ln y) - ln h(ln y - tau)
+ * @property {(tau: number) => number} slope d drop / d tau
+ * @property {(tau: number) => number} curvature d^2 drop / d tau^2, positive
  */
 
 /** Above this gamma shape (CV below 0.01) the cdf, sf and quantile use Wilson-Hilferty. */
@@ -111,6 +134,8 @@ export const medianAboveZero = (law) =>
 export const meanAboveZero = (law) => law.mean / (1 - law.zero);
 
 const ETA_CV_MAX = Math.log(GAMMA_CV_MAX);
+// The smallest normal float64, 2^-1022.
+const MIN_NORMAL = 2 ** -1022;
 const LN_LN10 = Math.log(Math.LN10);
 // Below this |w| the series for exp(w) - 1 - w converges to the roundoff in a dozen terms and
 // the difference of the two terms would lose digits.
@@ -139,25 +164,31 @@ function requireWindow(lo, hi) {
   if (!(lo >= 0 && hi >= lo)) refuse("[lo, hi]", [lo, hi], "a window with 0 <= lo <= hi");
 }
 
+/** ln(e^big - e^small), -Infinity where small >= big. @param {number} big @param {number} small */
+const logDifference = (big, small) =>
+  small < big ? big + Math.log(-Math.expm1(small - big)) : -Infinity;
+
 /**
- * P(lo < X <= hi) from a law's two tails, read from the smaller one, so neither difference
- * subtracts from a number near 1.
- * @param {(x: number) => number} lower P(X <= x) @param {(x: number) => number} upper P(X > x)
+ * ln P(lo < X <= hi) from a law's two log tails, read from the smaller one, so the difference
+ * never subtracts from a number near 1 and never underflows.
+ * @param {(x: number) => [number, number]} tails x -> [ln P(X <= x), ln P(X > x)]
  * @param {number} lo @param {number} hi
  */
-function windowOf(lower, upper, lo, hi) {
-  const below = lower(hi);
-  const above = upper(lo);
-  return Math.max(below <= above ? below - lower(lo) : above - upper(hi), 0);
+function logWindowOf(tails, lo, hi) {
+  requireWindow(lo, hi);
+  if (!(hi > lo)) return -Infinity;
+  const [belowHi, aboveHi] = tails(hi);
+  const [belowLo, aboveLo] = tails(lo);
+  return belowHi <= aboveLo ? logDifference(belowHi, belowLo) : logDifference(aboveLo, aboveHi);
 }
 
 /**
- * The Wilson-Hilferty standard normal deviate of y under a gamma of this mean and CV:
- * ((y / mean)^(1/3) - (1 - CV^2 / 9)) / (CV / 3).
- * @param {number} y @param {number} mean @param {number} cv @param {number} cv2
+ * A law's log tails at amounts from 0 to Infinity, from its log tails at a positive finite one.
+ * @param {(y: number) => [number, number]} inside
+ * @returns {(y: number) => [number, number]}
  */
-const wilsonHilferty = (y, mean, cv, cv2) =>
-  (3 * (Math.expm1(Math.log1p((y - mean) / mean) / 3) + cv2 / 9)) / cv;
+const tailsOver = (inside) => (y) =>
+  y > 0 ? (y < Infinity ? inside(y) : [0, -Infinity]) : [-Infinity, 0];
 
 /**
  * @param {number} p
@@ -241,10 +272,16 @@ function logNormalLaw(eta0, eta1, floor) {
   // times that law's window: (ln y - mu - s^2) / s = (ln y - ln(mean)) / s - s / 2.
   /** @param {number} y */
   const sizeBiased = (y) => (Math.log(y) - eta0) / scale - scale / 2;
-  /** @param {number} y */
-  const biasedBelow = (y) => (y > 0 ? (y < Infinity ? normCdf(sizeBiased(y)) : 1) : 0);
-  /** @param {number} y */
-  const biasedAbove = (y) => (y > 0 ? (y < Infinity ? normSf(sizeBiased(y)) : 0) : 1);
+  const tails = tailsOver((y) => {
+    const z = standardised(y);
+    return [logNormCdf(z), logNormCdf(-z)];
+  });
+  const biasedTails = tailsOver((y) => {
+    const z = sizeBiased(y);
+    return [logNormCdf(z), logNormCdf(-z)];
+  });
+  /** @param {number} lo @param {number} hi */
+  const logPartialMoment = (lo, hi) => eta0 + logWindowOf(biasedTails, lo, hi);
   return {
     mean,
     zero: 0,
@@ -266,9 +303,20 @@ function logNormalLaw(eta0, eta1, floor) {
       const z = (l * Math.LN10 - mu) / scale;
       return (LN_LN10 - Math.log(scale) - LN_SQRT_2PI - (z * z) / 2) / Math.LN10;
     },
-    partialMoment(lo, hi) {
-      requireWindow(lo, hi);
-      return mean * windowOf(biasedBelow, biasedAbove, lo, hi);
+    partialMoment: (lo, hi) => Math.exp(logPartialMoment(lo, hi)),
+    logWindow: (lo, hi) => logWindowOf(tails, lo, hi),
+    logPartialMoment,
+    logMassBelow(y) {
+      // ln h(t) = -(t - mu)^2 / (2 s^2) + const, so drop(tau) = tau (tau / 2 - d) / s^2 with
+      // d = ln y - mu, the mode at tau = d.
+      const d = Math.log(y) - mu;
+      const s2 = scale * scale;
+      return {
+        peak: d,
+        drop: (tau) => (tau * (0.5 * tau - d)) / s2,
+        slope: (tau) => (tau - d) / s2,
+        curvature: () => 1 / s2,
+      };
     },
   };
 }
@@ -296,28 +344,26 @@ function gammaLaw(eta0, eta1) {
 
   // Wilson-Hilferty: ((y / mean)^(1/3) - (1 - CV^2 / 9)) / (CV / 3) is standard normal.
   /** @param {number} y */
-  const standardised = (y) => wilsonHilferty(y, mean, cv, cv2);
-  // Y weighted by y is the gamma of shape k + 1 and the same scale theta: mean + theta, CV^2
-  // 1 / (k + 1). The partial moment is the mean times its window (Loss Models, appendix A).
-  const biasedMean = mean + theta;
-  const biasedCv2 = 1 / (shape + 1);
-  const biasedCv = Math.sqrt(biasedCv2);
-  /** @param {number} y */
-  const biasedZ = (y) => wilsonHilferty(y, biasedMean, biasedCv, biasedCv2);
-  /** @param {number} y */
-  const biasedBelow = (y) => {
-    if (!(y > 0)) return 0;
-    if (y === Infinity) return 1;
-    return approximate ? normCdf(biasedZ(y)) : gammaP(shape + 1, scaled(y));
-  };
-  /** @param {number} y */
-  const biasedAbove = (y) => {
-    if (!(y > 0)) return 1;
-    if (y === Infinity) return 0;
-    return approximate ? normSf(biasedZ(y)) : gammaQ(shape + 1, scaled(y));
-  };
+  const standardised = (y) =>
+    (3 * (Math.expm1(Math.log1p((y - mean) / mean) / 3) + cv2 / 9)) / cv;
   /** @param {number} y */
   const scaled = (y) => (y / mean) * shape;
+  // The exact incomplete gamma at every shape, never Wilson-Hilferty. Y weighted by y is the
+  // gamma of shape k + 1 and the same scale theta, so the partial moment is the mean times its
+  // window (Loss Models, appendix A). Where x = y / theta is below the normal range, P(a, x) is
+  // its series' first term x^a / Gamma(a + 1) to float64, read from ln y.
+  const logTheta = eta0 + 2 * eta1;
+  /** @param {number} a @param {number} y @returns {[number, number]} */
+  const gammaTails = (a, y) => {
+    const x = scaled(y);
+    if (x >= MIN_NORMAL) return logGammaTails(a, x);
+    const logP = a * (Math.log(y) - logTheta) - lnGamma(a + 1);
+    return [logP, Math.log1p(-Math.exp(logP))];
+  };
+  const tails = tailsOver((y) => gammaTails(shape, y));
+  const biasedTails = tailsOver((y) => gammaTails(shape + 1, y));
+  /** @param {number} lo @param {number} hi */
+  const logPartialMoment = (lo, hi) => eta0 + logWindowOf(biasedTails, lo, hi);
   /** @param {number} p */
   const quantile = (p) => {
     requireQuantileLevel(p);
@@ -363,9 +409,21 @@ function gammaLaw(eta0, eta1) {
       if (!Number.isFinite(l)) return -Infinity;
       return (LN_LN10 + logMass(l)) / Math.LN10;
     },
-    partialMoment(lo, hi) {
-      requireWindow(lo, hi);
-      return mean * windowOf(biasedBelow, biasedAbove, lo, hi);
+    partialMoment: (lo, hi) => Math.exp(logPartialMoment(lo, hi)),
+    logWindow: (lo, hi) => logWindowOf(tails, lo, hi),
+    logPartialMoment,
+    logMassBelow(y) {
+      // ln h(t) = k (t - ln theta) - e^t / theta - ln Gamma(k), so with x = y / theta,
+      // drop(tau) = k tau - x (1 - e^-tau) = (k - x) tau + x (e^-tau - 1 + tau): two terms of one
+      // sign below the mode, k - x = k (mean - y) / mean. The mode of h is at the mean.
+      const x = scaled(y);
+      const excess = shape * ((mean - y) / mean);
+      return {
+        peak: Math.log(y / mean),
+        drop: (tau) => excess * tau + x * expm1MinusX(-tau),
+        slope: (tau) => excess - x * Math.expm1(-tau),
+        curvature: (tau) => x * Math.exp(-tau),
+      };
     },
   };
 }
