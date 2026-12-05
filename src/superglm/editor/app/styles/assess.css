@@ -239,6 +239,15 @@
   stroke-dasharray: 4 3;
 }
 
+/* A splice's threshold, where its body and its tail join: a dash-dot line, apart from the dashed
+   reference such as the luck line. */
+.check-threshold {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-dasharray: 8 3 2 3;
+}
+
 .check-original {
   fill: none;
   stroke: var(--grey);
@@ -798,7 +807,7 @@
 }
 
 /* A thumbnail's strokes are thinner, the fit's still wider than the edit's. */
-.assess-card-plot :is(.check-edited, .check-band, .check-band-inner, .check-reference) {
+.assess-card-plot :is(.check-edited, .check-band, .check-band-inner, .check-reference, .check-threshold) {
   stroke-width: 0.7;
 }
 

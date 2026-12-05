@@ -534,7 +534,9 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
   if (bodyParts?.family !== "gamma" && bodyParts?.family !== "lognormal_mean") {
     refuse("the body family", bodyParts?.family, '"gamma" or "lognormal_mean"');
   }
-  const body = lawOf(bodyParts.family, bodyParts.eta, bodyParts.links);
+  // The spliced law reads only the body's log windows, partial moments, `logMassBelow` and
+  // density, which are exact at every CV, so its gamma body is not capped at GAMMA_CV_MAX.
+  const body = lawOf(bodyParts.family, bodyParts.eta, bodyParts.links, { cvCapped: false });
   const tailEta = tailParts?.eta ?? [];
   const tail = gpdLaw(tailEta[0], tailEta[1], tailParts?.links ?? []);
   const logWindow = /** @type {NonNullable<Law["logWindow"]>} */ (body.logWindow);

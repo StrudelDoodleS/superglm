@@ -323,10 +323,11 @@ function logNormalLaw(eta0, eta1, floor) {
 
 /**
  * @param {number} eta0 @param {number} eta1
+ * @param {boolean} [cvCapped] whether a CV above GAMMA_CV_MAX is refused
  * @returns {Law}
  */
-function gammaLaw(eta0, eta1) {
-  if (eta1 > ETA_CV_MAX) {
+function gammaLaw(eta0, eta1, cvCapped = true) {
+  if (cvCapped && eta1 > ETA_CV_MAX) {
     refuse("the gamma CV", Math.exp(eta1), `at most ${GAMMA_CV_MAX} (GAMMA_CV_MAX)`);
   }
   const mean = Math.exp(eta0);
@@ -435,16 +436,19 @@ function gammaLaw(eta0, eta1) {
  *   log-normal scale s or the gamma coefficient of variation; for "tweedie" three, [mean,
  *   dispersion, power]
  * @param {readonly LinkSpec[]} links the families' links for the predictors
+ * @param {{cvCapped?: boolean}} [options] `cvCapped: false` builds a gamma above GAMMA_CV_MAX, for
+ *   a caller that reads only its log windows, partial moments, `logMassBelow` and density, which
+ *   are exact at every CV; its cdf, sf and quantile keep the accuracy limit above
  * @returns {Law}
  */
-export function lawOf(family, eta, links) {
+export function lawOf(family, eta, links, { cvCapped = true } = {}) {
   if (family === "lognormal_mean") {
     const { eta0, eta1, floor } = readInputs(eta, links, ["log", "floored_log"]);
     return logNormalLaw(eta0, eta1, floor);
   }
   if (family === "gamma") {
     const { eta0, eta1 } = readInputs(eta, links, ["log"]);
-    return gammaLaw(eta0, eta1);
+    return gammaLaw(eta0, eta1, cvCapped);
   }
   if (family === "tweedie") {
     return tweedieLaw(eta, links, { refuse, requireNumber, requireQuantileLevel });

@@ -40,6 +40,7 @@ from numpy.typing import NDArray
 
 from superglm.distributional.checks.scores import _scoring_rows
 from superglm.distributional.kernels._common import UnrepresentableLawError
+from superglm.distributional.posterior import _spliced
 from superglm.distributional.response import response_spec
 from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
 from superglm.editor.checks import (
@@ -281,6 +282,12 @@ def _luck_line(
     return _decomposed(scored, dataset, split.y, CHECK_SEED, None), known
 
 
+def _threshold_mark(scored: Any) -> float | None:
+    """The value both threshold views mark on their axis: a splice's threshold, where its body
+    and its tail join; ``None`` for any other model."""
+    return float(scored.family.threshold) if _spliced(scored) else None
+
+
 def calibration_body(
     model: Any, fit: Any, dataset: EvaluationDataset, *, scored: Any = None
 ) -> dict[str, Any]:
@@ -316,6 +323,7 @@ def _calibration(
         "above_luck": _above_luck(scores, split.rows, counts=scores.lattice or kind == "count"),
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
         "kind": kind,
+        "threshold_mark": _threshold_mark(scored),
         "unit_label": "per row",
         "notes": _notes(report, scores),
     }
@@ -441,6 +449,7 @@ def _compare(
         "by": segments,
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
         "kind": response_kind(scored.family),
+        "threshold_mark": _threshold_mark(scored),
         "unit_label": "per row",
         "notes": _notes(report, scores),
     }

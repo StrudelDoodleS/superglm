@@ -381,3 +381,81 @@ test("both views are drawn through checkScene by their kind, and a card's thumbn
   assert.equal(pair.layers.some((each) => each.role === "outside"), false);
   assert.ok(pair.layers.some((each) => each.role === "original"));
 });
+
+// ---------------------------------------------------------------------------------------------
+// A splice's threshold
+
+/** Every vertical segment of a path: its x and its two ends. */
+const verticals = (d) => [...d.matchAll(/M (-?[\d.]+) (-?[\d.]+) V (-?[\d.]+)/g)].map((m) => m.slice(1).map(Number));
+
+test("a splice's threshold is marked at its x on Calibration by threshold, in both readings, and on both panels of By threshold", () => {
+  const k = 120;
+  const calibration = calibrationBody("amounts");
+  const u = calibration.scores.z[k];
+  calibration.threshold_mark = u;
+  const rect = plotRect(BOX);
+  for (const reading of ["luck", "score"]) {
+    const scene = thresholdCalibrationScene(calibration, null, BOX, { ...DRAW, reading });
+    // The thresholds are drawn from z[1] on, one mark each in order, so z[k]'s is the (k - 1)th.
+    const x = scene.marks[k - 1].x;
+    const lines = verticals(layer(scene, "threshold"));
+    assert.equal(lines.length, 1, reading);
+    // The luck line keeps the dashed reference style; the threshold is drawn apart from it.
+    assert.deepEqual(verticals(layer(scene, "reference")), [], reading);
+    assert.ok(layer(scene, "reference") !== "", `${reading}: the luck line is drawn`);
+    assert.ok(Math.abs(lines[0][0] - x) < 0.01, `${reading}: ${lines[0][0]} against ${x}`);
+    assert.deepEqual(lines[0].slice(1), [rect.top, rect.bottom]);
+    const label = scene.labels.find((each) => each.text.startsWith("threshold "));
+    assert.equal(label.text, `threshold ${u.toLocaleString("en-US", { maximumSignificantDigits: 12 })}`);
+    assert.ok(Math.abs(label.x - x) <= 4.01, "the label sits beside its line");
+  }
+  const compare = thresholdCompareBody("amounts");
+  compare.threshold_mark = u;
+  const scene = thresholdGainScene(compare, null, BOX, DRAW);
+  const gaps = scene.marks.filter((mark) => mark.text.includes("fit minus edit")).sort((a, b) => a.x - b.x);
+  const lines = verticals(layer(scene, "threshold"));
+  assert.equal(lines.length, 2, "one line on each panel");
+  for (const line of lines) assert.ok(Math.abs(line[0] - gaps[k - 1].x) < 0.01, `${line[0]} against ${gaps[k - 1].x}`);
+  assert.ok(scene.labels.some((each) => each.text.startsWith("threshold ")));
+});
+
+test("a thumbnail marks the threshold without its label", () => {
+  const body = { ...calibrationBody("amounts"), threshold_mark: 10_000 };
+  const scene = thresholdCalibrationScene(body, null, THUMB, DRAW);
+  assert.equal(verticals(layer(scene, "threshold")).length, 1);
+  assert.deepEqual(scene.labels, []);
+});
+
+test("a model with no threshold, a SuperLSS, has no mark on either view", () => {
+  for (const reading of ["luck", "score"]) {
+    const scene = thresholdCalibrationScene(calibrationBody("amounts"), null, BOX, { ...DRAW, reading });
+    assert.equal(layer(scene, "threshold"), "", reading);
+    assert.ok(!scene.labels.some((each) => each.text.startsWith("threshold ")));
+  }
+  const gain = thresholdGainScene(thresholdCompareBody("amounts"), null, BOX, DRAW);
+  assert.equal(layer(gain, "threshold"), "");
+});
+
+test("a threshold past the last score-grid level widens the x range, so its line and label are drawn in both readings and on By threshold", () => {
+  // The review's case: no validation row comes near the threshold, so the grid stops at about
+  // 40% of it (last level 39,805 against a threshold of 100,000).
+  const calibration = calibrationBody("amounts");
+  const last = Math.max(...calibration.scores.z);
+  const u = 2.5 * last;
+  calibration.threshold_mark = u;
+  const rect = plotRect(BOX);
+  for (const reading of ["luck", "score"]) {
+    const scene = thresholdCalibrationScene(calibration, null, BOX, { ...DRAW, reading });
+    const lines = verticals(layer(scene, "threshold"));
+    assert.equal(lines.length, 1, reading);
+    assert.ok(Math.abs(lines[0][0] - rect.right) < 0.01, `${reading}: the threshold is the range's right end`);
+    const lastMark = Math.max(...scene.marks.map((mark) => mark.x));
+    assert.ok(lastMark < lines[0][0] - 1, `${reading}: the grid stops short of the threshold`);
+    // At the right end there is no room after the line, so the label sits before it.
+    assert.ok(scene.labels.some((each) => each.text.startsWith("threshold ") && each.anchor === "end"), reading);
+  }
+  const compare = { ...thresholdCompareBody("amounts"), threshold_mark: 2.5 * Math.max(...thresholdCompareBody("amounts").scores.z) };
+  const gain = thresholdGainScene(compare, null, BOX, DRAW);
+  assert.equal(verticals(layer(gain, "threshold")).length, 2);
+  assert.ok(gain.labels.some((each) => each.text.startsWith("threshold ")));
+});
