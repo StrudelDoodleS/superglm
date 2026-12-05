@@ -694,7 +694,9 @@ def test_a_prior_weight_also_weighs_the_spread_table(weighted_fits):
         frame, threshold=float(np.quantile(y, 0.9)), n_bins=4, sample_weight=weights
     )
     unweighted = model.parameter_spread(frame, threshold=float(np.quantile(y, 0.9)), n_bins=4)
-    assert not np.allclose(spread.identically_predicted["mean"], unweighted.identically_predicted["mean"])
+    assert not np.allclose(
+        spread.identically_predicted["mean"], unweighted.identically_predicted["mean"]
+    )
 
 
 def test_a_frequency_weight_is_not_a_row_law(case):
