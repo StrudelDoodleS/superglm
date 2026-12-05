@@ -1225,13 +1225,31 @@ class _ExactBody:
         star = mp.exp(mp.loggamma(a) - (mp.log(2 * mp.pi / a) / 2 + a * mp.log(a) - a))
         scale = 1 / (mp.sqrt(2 * mp.pi) * star)
 
-        def integrand(z):
+        def exponent(z):
             ratio = 1 + z / root
-            return scale * mp.exp(-a * (ratio - 1 - mp.log(ratio))) / ratio if ratio > 0 else 0
+            return -a * (ratio - 1 - mp.log(ratio))
 
         z_lo, z_hi = (x_lo - a) / root, (x_hi - a) / root
-        marks = [-64, -16, -8, -4, -2, -1, 0, 1, 2, 4, 8, 16, 64]
-        return mp.quad(integrand, sorted({z_lo, z_hi, *(m for m in marks if z_lo < m < z_hi)}))
+        # The exponent at the window's point nearest the mode (z = 0) is taken out: mp.quad's
+        # convergence test misreads integrands of order e^-1e7 far in a tail.
+        top = exponent(min(max(mp.mpf(0), z_lo), z_hi))
+
+        def integrand(z):
+            ratio = 1 + z / root
+            return mp.exp(exponent(z) - top) / ratio if ratio > 0 else 0
+
+        marks = {-64, -16, -8, -4, -2, -1, 0, 1, 2, 4, 8, 16, 64}
+        # Inward from an end beyond those marks, 1 to 128 times the distance over which the
+        # integrand changes by e there: a window far in a tail holds its mass within a few such
+        # distances of one end.
+        for end in (z_lo, z_hi):
+            ratio = 1 + end / root
+            if ratio > 0 and abs(end) > 64:
+                slope = abs(root * (1 - 1 / ratio) + 1 / (ratio * root))
+                inward = 1 if end == z_lo else -1
+                marks |= {end + inward * mp.mpf(2) ** j / slope for j in range(8)}
+        nodes = sorted({z_lo, z_hi, *(m for m in marks if z_lo < m < z_hi)})
+        return scale * mp.exp(top) * mp.quad(integrand, nodes)
 
     def density(self, y):
         mp = self.mp
@@ -1335,10 +1353,11 @@ class _ExactSplice:
         def gap(t):
             return mp.log(self.body.window(0, mp.exp(t))) - target
 
-        # ln F(e^t) rises in t: bisect to a bracket a thousandth of the body's spread in ln y
-        # wide, then Newton with the slope y f(y) / F(y), each step kept inside the bracket.
+        # ln F(e^t) rises in t: from a bracket the body's spread in ln y wide below u, widened
+        # until it holds the root, bisect to a thousandth of that spread, then Newton with the
+        # slope y f(y) / F(y), each step kept inside the bracket.
         hi = mp.log(self.u)
-        lo = hi - 1
+        lo = hi - self.body.log_spread
         while gap(lo) > 0:
             lo = hi - 2 * (hi - lo)
         while hi - lo > self.body.log_spread / 1000:
@@ -1372,8 +1391,9 @@ def _exact_eta_condition(mp, parts, value_of) -> object:
 
 def _exact_check(mp, parts, law, call, args, *, ends=True) -> tuple:
     """The value of law.call(*args) and its kappa, by the fixture's convention for that call.
-    Without ``ends`` a layer's kappa leaves out its ends' term: they are exact floats, its width
-    b - a is exact, and so the value is held to its predictors' condition alone."""
+    Without ``ends`` the amounts' terms are left out, a layer's ends and a cdf's, sf's or
+    density's y: they are exact floats, as are a layer's width b - a and y's distance below u, and
+    so the value is held to its predictors' condition alone."""
     value = getattr(law, call)(*args)
     if call in ("above", "mean"):
         return value, 1 + _exact_eta_condition(mp, parts, lambda r: getattr(r, call)())
@@ -1390,11 +1410,13 @@ def _exact_check(mp, parts, law, call, args, *, ends=True) -> tuple:
         return value, spread * (1 + eta_term)
     # cdf, sf and density at y: |ln v|, |y d ln v / d y| (from the left at u), the predictors'.
     y = mp.mpf(args[0])
+    eta_term = _exact_eta_condition(mp, parts, lambda r: getattr(r, call)(y))
+    if not ends:
+        return value, abs(mp.log(value)) + eta_term
     lower = getattr(law, call)(y * (1 - EXACT_STEP))
     upper = value if y == law.u else getattr(law, call)(y * (1 + EXACT_STEP))
     steps = 1 if y == law.u else 2
     slope = abs(mp.log(upper) - mp.log(lower)) / (steps * EXACT_STEP)
-    eta_term = _exact_eta_condition(mp, parts, lambda r: getattr(r, call)(y))
     return value, abs(mp.log(value)) + slope + eta_term
 
 
@@ -1403,17 +1425,27 @@ def _exact_cases() -> list[tuple[str, dict, list]]:
     -880. `narrow`: layers a cent and 1e-4 wide ending at u, with q = e^-40, on exponential and
     log-normal bodies, held to their predictors' condition (`_exact_check` without ends).
     `tight`: gamma bodies of CV 0.009 down to 1e-7 in the layer method, their thresholds seven
-    standard deviations above the mean."""
+    standard deviations above the mean. The narrow group also reads P(u - 0.01 < Y <= u), alone
+    and as a layer's flat part, and layers 5 and 20 wide ending at u, whose ramp is a difference
+    of moments that are themselves differences of tails a thousand times their size.
+    `deep`: split thresholds where ln F_body(u) is -5.4e5 to -5.6e11, held to the predictors'
+    condition: the review's rows, a log-normal of scale 1e-7 under the zero floor and gamma bodies
+    of CV 1e-5 to 1e-7 at a mean of 300000, then a gamma and a log-normal of spread 1e-4 at 0.9
+    of a mean of 1000, whose conditional spread is wide enough for a quantile's cdf to resolve
+    1e-9 at float64's spacing. Amounts sit a power of two near the conditional spread below u.
+    `layer_quantile`: an exponential body's 1 - 1e-12 quantile in the layer method under
+    thresholds of 2.9e6 and 3e6, where 1 - q is 1 - 2.5e-13 and 1 - 9.4e-14."""
     gamma = [{"kind": "log"}, {"kind": "log"}]
     lognormal = [_link_spec(spec.default_link) for spec in LogNormalLS().parameters]
     floor = lognormal[1].get("floor", 0.0)
+    zero_floor = [lognormal[0], {"kind": "floored_log", "floor": 0.0}]
     from superglm.distributional.families import GeneralizedParetoLSS
 
     tail_links = [_piece_link_spec(spec.default_link) for spec in GeneralizedParetoLSS().parameters]
     tail = {"eta": [float(np.log(25.0)), -2.0], "links": tail_links}
 
-    def parts(u, method, family, eta, exceedance=None):
-        links = gamma if family == "gamma" else lognormal
+    def parts(u, method, family, eta, exceedance=None, links=None):
+        links = links or (gamma if family == "gamma" else lognormal)
         return {
             "u": u,
             "method": method,
@@ -1451,9 +1483,11 @@ def _exact_cases() -> list[tuple[str, dict, list]]:
         (3000.0, 1000.0, "lognormal_mean", np.log(0.7 - floor)),
     ):
         layers = [("layer", [u - w, u]) for w in (0.01, 1e-4)]
+        near = [("sf", [u - 0.01]), ("layer", [u - 1.0, u - 0.01])]
+        near += [("layer", [u - w, u]) for w in (5.0, 20.0)]
         cases.append(
             ("narrow", parts(u, "split", family, [np.log(mean), spread], -40.0),
-             [*layers, ("layer", [u - 0.01, u + 0.01])])
+             [*layers, ("layer", [u - 0.01, u + 0.01]), *near])
         )  # fmt: skip
     for cv in (0.009, 1e-3, 1e-5, 1e-7):
         u = _ten_digits(1000.0 * (1.0 + 7.0 * cv))
@@ -1468,6 +1502,33 @@ def _exact_cases() -> list[tuple[str, dict, list]]:
             *(("quantile", [p]) for p in (1e-12, 0.5, 0.999)),
         ]
         cases.append(("tight", parts(u, "layer", "gamma", [np.log(1000.0), np.log(cv)]), checks))
+
+    def deep(u, family, mean, spread):
+        e0, e1 = float(np.log(mean)), float(np.log(spread))
+        if family == "gamma":
+            shape = np.exp(-2.0 * e1)
+            slope = (shape - 1.0) / u - shape / mean
+        else:
+            slope = (-(np.log(u) - e0 + spread * spread / 2.0) / spread**2 - 1.0) / u
+        step = 2.0 ** round(-np.log2(slope))
+        checks = [
+            ("density", [u]),
+            *((call, [u - step]) for call in ("density", "cdf", "sf")),
+            ("mean", []),
+            ("layer", [u - 0.01, u]),
+            ("layer", [u - 2.0 * step, u - step]),
+            ("quantile", [0.5]),
+        ]
+        links = zero_floor if family == "lognormal_mean" else None
+        return ("deep", parts(u, "split", family, [e0, e1], -40.0, links), checks)
+
+    cases.append(deep(270000.0, "lognormal_mean", 300000.0, 1e-7))
+    for cv, u in ((1e-5, 270000.0), (1e-6, 297000.0), (1e-7, 297000.0), (1e-7, 270000.0)):
+        cases.append(deep(u, "gamma", 300000.0, cv))
+    cases += [deep(900.0, family, 1000.0, 1e-4) for family in ("gamma", "lognormal_mean")]
+    for u in (2.9e6, 3e6):
+        checks = [("quantile", [1.0 - 1e-12]), ("quantile", [1.0 - 1e-9])]
+        cases.append(("layer_quantile", parts(u, "layer", "gamma", [np.log(1e5), 0.0]), checks))
     return cases
 
 
@@ -1519,7 +1580,8 @@ def _exact_content(stored: dict | None) -> dict:
             rows = []
             for j, (call, args) in enumerate(checks):
                 if stored is None:
-                    value, kappa = _exact_check(mp, parts, law, call, args, ends=group != "narrow")
+                    ends = group not in ("narrow", "deep")
+                    value, kappa = _exact_check(mp, parts, law, call, args, ends=ends)
                 else:
                     value = getattr(law, call)(*args)
                     kappa = stored["cases"][i]["checks"][j]["kappa"]

@@ -143,12 +143,36 @@ test("a quantile below the smallest float64 is 0, the float nearest it, and one 
   assert.ok(y > 0 && wide.cdf(y - step) <= 1e-3 && wide.cdf(y + step) >= 1e-3, `CV 10.45: ${y}`);
 });
 
-test("a layer a cent or 1e-4 wide ending at u, where the body's ramp is the whole value, matches the 40-digit law", () => {
+test("a layer a cent or 1e-4 wide ending at u, where the body's ramp is the whole value, and P(u - 0.01 < Y <= u), alone and as a layer's flat part, match the 40-digit law", () => {
   checkExact("narrow");
 });
 
 test("gamma bodies of CV 0.009 to 1e-7 read the exact incomplete gamma: chance above, tails, layers, mean and quantiles match the 40-digit law", () => {
   checkExact("tight");
+});
+
+test("a threshold so far in the body's lower tail that ln F(u) is -5e5 to -6e11: density, cdf, sf, mean, layers and median of the body below u match the 40-digit law to their predictors' condition", () => {
+  checkExact("deep");
+});
+
+test("there a quantile inverts the cdf to the spacing of float64 amounts", () => {
+  for (const c of FIXTURE.exact.cases.filter((e) => e.group === "deep")) {
+    const law = lawOfParts(c.parts);
+    const mass = 1 - law.above;
+    for (const p of [1e-12, 1e-6, 0.1, 0.5, 0.9, 1 - 1e-6].map((r) => r * mass)) {
+      const y = law.quantile(p);
+      // The nearest float to the root is half a spacing from it, which moves the cdf by the
+      // density times that.
+      const spacing = 2 ** (Math.floor(Math.log2(y)) - 52);
+      const allowed = 1e-9 * p + law.density(y) * spacing;
+      const where = `u=${c.parts.u} body=${JSON.stringify(c.parts.body.eta)} p=${p}: ${y}`;
+      assert.ok(y > 0 && y <= c.parts.u && Math.abs(law.cdf(y) - p) <= allowed, `${where} cdf ${law.cdf(y)}`);
+    }
+  }
+});
+
+test("a layer-method body quantile inverts the body at ln p, never through the rounded 1 - q: 1 - 1e-12 under thresholds of 2.9e6 and 3e6", () => {
+  checkExact("layer_quantile");
 });
 
 test("below the threshold the split body is rescaled by (1 - q) / F(u), the layer body not at all", () => {

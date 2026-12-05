@@ -33,10 +33,18 @@
  * keeps a finite law.
  *
  * Accuracy. Each value is a few units of roundoff times its condition number, as the body laws
- * of families.js are. Inside the body, a layer's ramp E[(Y - a) 1(a < Y <= b)] is a partial
- * moment less a times a window; where the window holds under 1/64 of the body's smaller tail at
- * it, those would cancel on top of the tails' own difference, so the ramp is integrated from the
- * density over the window instead, by Gauss-Legendre in ln y.
+ * of families.js are. Three of them are differences of two rounded quantities: every value below
+ * u in the split method subtracts ln F(u) from a log of its own; a layer's ramp
+ * E[(Y - a) 1(a < Y <= b)] is a partial moment less a times a window; and P(y < Y <= u) is
+ * F(u) - F(y). Each log carries up to LOG_ROUNDINGS roundings of terms no larger than itself
+ * (math.js's log tails are within 25 u (1 + |ln tail|)), so such a difference loses that many
+ * units of roundoff times its terms over its own size. Where that exceeds LOSS_TOLERANCE, the
+ * value is integrated from the density instead, in tau = ln(anchor / y) by Gauss-Legendre on
+ * panels, from the body's `logMassBelow`, whose drop in log mass from the anchor is formed
+ * without either log. In the split method, when ln F(u) itself is too large to subtract, the
+ * anchor is u and every value below u is read from that frame: the law conditioned on Y <= u in
+ * tau = ln(u / y), near u the distance (u - y) / u, normalised by its own integral (the join
+ * frame). Neither path runs on an ordinary row's density, cdf, sf, quantile or wide layer.
  *
  * Domain, and what throws. `splicedLaw` throws a RangeError for a threshold that is not a positive
  * finite number, a method other than "split" or "layer", a split law without a drawn chance, a
@@ -50,6 +58,7 @@ import { normCdf, normSf } from "./math.js";
 
 /** @typedef {import("./families.js").Law} Law */
 /** @typedef {import("./families.js").LinkSpec} LinkSpec */
+/** @typedef {import("./families.js").MassFrame} MassFrame */
 
 /**
  * A binomial link as the browser inverts it: the links a binomial SuperGLM fits under.
@@ -124,10 +133,15 @@ const NEGATIVE_BINOMIAL_BAND = /** @type {[number, number]} */ ([-30, -1e-10]);
 const NEWTON_STEP = 4 * Number.EPSILON;
 const NEWTON_FLOOR = 1e-6;
 const NEWTON_ITERATIONS = 200;
-// A ramp window holding less than 1 / 64 of the body's smaller tail at it, and at most e times
-// its start wide, is integrated from the density.
-const LOG_NARROW_SHARE = -Math.log(64);
-const NARROW_LOG_WIDTH = 1;
+// A difference of two rounded logs is off by up to LOG_ROUNDINGS units of roundoff times their
+// sizes; one that loses more than LOSS_TOLERANCE of its value is integrated instead.
+const LOG_ROUNDINGS = 32;
+const UNIT_ROUNDOFF = Number.EPSILON / 2;
+const LOSS_TOLERANCE = 2 ** -36;
+// Quadrature panels double in width away from the peak until the integrand has fallen this far
+// in log below the largest value it reached, at most PANELS_MAX a side.
+const PANEL_STOP = 64;
+const PANELS_MAX = 64;
 const GAUSS_NODES = 20;
 
 /** @param {string} what @param {unknown} got @param {string} rule @returns {never} */
@@ -224,6 +238,70 @@ function logSumExp(values) {
   const top = Math.max(...values);
   if (top === -Infinity) return -Infinity;
   return top + Math.log(values.reduce((sum, v) => sum + Math.exp(v - top), 0));
+}
+
+/**
+ * The relative error of a value e^logValue formed as a difference of terms no larger than
+ * e^logTerm, each from a rounded log: LOG_ROUNDINGS u (1 + |ln term|) times term / value.
+ * Infinity for a value that rounded to nothing.
+ * @param {number} logTerm @param {number} logValue
+ */
+const cancellation = (logTerm, logValue) =>
+  LOG_ROUNDINGS * UNIT_ROUNDOFF * (1 + Math.abs(logTerm)) * Math.exp(logTerm - logValue);
+
+/**
+ * ln(y0 / y) for y0 > 0 and y >= 0, from (y0 - y) / y where the two are close; Infinity at 0.
+ * @param {number} y0 @param {number} y
+ */
+function logQuotient(y0, y) {
+  if (!(y > 0)) return Infinity;
+  const ratio = y0 / y;
+  return ratio > 0.5 && ratio < 2 ? Math.log1p((y0 - y) / y) : Math.log(y0) - Math.log(y);
+}
+
+/**
+ * y0 e^-tau, as y0 + y0 (e^-tau - 1) near y0 so that it rounds once there.
+ * @param {number} y0 @param {number} tau
+ */
+const amountBelow = (y0, tau) => (tau < Math.LN2 ? y0 + y0 * Math.expm1(-tau) : y0 * Math.exp(-tau));
+
+/**
+ * ln of the integral over tau in [lo, hi] of exp(logFactor(tau) - frame.drop(tau)); hi may be
+ * Infinity. 20-point Gauss-Legendre on panels that start at the point of [lo, hi] nearest the
+ * frame's peak, where drop is least, as wide as the log mass there takes to change by about one,
+ * 1 / (|drop'| + sqrt(drop'')), and double in width outward until an end of the range or until
+ * the integrand has fallen PANEL_STOP in log below the largest value it reached. drop is convex
+ * and each factor here log-concave, so the integrand falls at least as fast beyond that point.
+ * @param {MassFrame} frame @param {number} lo @param {number} hi
+ * @param {(tau: number) => number} [logFactor]
+ */
+function logIntegral(frame, lo, hi, logFactor = () => 0) {
+  if (!(hi > lo)) return -Infinity;
+  const start = Math.min(Math.max(frame.peak, lo), hi);
+  let unit = 1 / (Math.abs(frame.slope(start)) + Math.sqrt(frame.curvature(start)));
+  if (!(unit > 0 && unit < Infinity)) unit = Number.isFinite(hi - lo) ? hi - lo : 1;
+  const integrand = (/** @type {number} */ tau) => logFactor(tau) - frame.drop(tau);
+  /** @type {number[]} */
+  const terms = [];
+  let top = -Infinity;
+  for (const end of [hi, lo]) {
+    let from = start;
+    let width = end > start ? unit : -unit;
+    for (let panel = 0; panel < PANELS_MAX && from !== end; panel++) {
+      const to = width > 0 ? Math.min(from + width, end) : Math.max(from + width, end);
+      const half = 0.5 * (to - from);
+      const middle = from + half;
+      for (const [node, weight] of GAUSS) {
+        const value = integrand(middle + half * node);
+        if (value > top) top = value;
+        terms.push(Math.log(weight * Math.abs(half)) + value);
+      }
+      if (integrand(to) < top - PANEL_STOP) break;
+      from = to;
+      width *= 2;
+    }
+  }
+  return logSumExp(terms);
 }
 
 /**
@@ -463,6 +541,7 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
   const logPartialMoment = /** @type {NonNullable<Law["logPartialMoment"]>} */ (
     body.logPartialMoment
   );
+  const logMassBelow = /** @type {NonNullable<Law["logMassBelow"]>} */ (body.logMassBelow);
   const logAtU = logWindow(0, u);
   if (!(logAtU > -Infinity)) refuse("the body's chance at or below the threshold", 0, "positive");
 
@@ -481,54 +560,143 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
     logWeight = Math.log(mass) - logAtU;
   }
 
+  // Every value below u in the split method subtracts ln F(u) from a log of about its size, and
+  // so carries up to 2 LOG_ROUNDINGS u |ln F(u)| more error than its own. Where that is above the
+  // tolerance (F(u) below about e^-2000), every value below u is read from the join frame: the
+  // body's log mass seen from u, and ln of the weight (1 - q) / I that turns its integral into the
+  // weighted body's probability, I = F(u) / h(ln u) being that frame's own integral.
+  const deep =
+    method === "split" && 2 * LOG_ROUNDINGS * UNIT_ROUNDOFF * Math.abs(logAtU) > LOSS_TOLERANCE;
+  const join = logMassBelow(u);
+  const logJoinMass = deep ? logIntegral(join, 0, Infinity) : NaN;
+  const logJoinScale = Math.log(mass) - logJoinMass;
+
   /** f(y) below u, the body's density weighted; at u, its left limit. @param {number} y */
-  const logBodyPart = (y) => logWeight + bodyLogDensity(body, y);
+  const logBodyPart = (y) =>
+    deep
+      ? logJoinScale - join.drop(logQuotient(u, y)) - Math.log(y)
+      : logWeight + bodyLogDensity(body, y);
 
   /**
-   * ln E[(Y - a) 1(a < Y <= a + w)] of the body over a window holding a small share of its tail,
-   * by Gauss-Legendre in tau = ln(y / a): the integrand a (e^tau - 1) y f(y), its factor
-   * e^tau - 1 formed from tau so that it keeps its digits at the window's start.
-   * @param {number} a @param {number} w
+   * ln of the weighted body's integral of g(y) f(y) over (lo, hi], 0 <= lo < hi <= u, by
+   * quadrature in tau = ln(anchor / y): from u in the join frame, else from the point of the
+   * window where the body's log mass is highest, whose weight is formed from its own log mass.
+   * @param {number} lo @param {number} hi
+   * @param {(anchor: number) => (tau: number) => number} [factorAt] ln g in tau, from the anchor
    */
-  const logRampByQuadrature = (a, w) => {
-    const span = Math.log1p(w / a);
-    const logStart = Math.log10(a);
-    const terms = GAUSS.map(([node, weight]) => {
-      const tau = 0.5 * span * (1 + node);
-      const logMass = body.log10Density(logStart + tau / Math.LN10) * Math.LN10 - LN_LN10;
-      return Math.log(weight) + Math.log(Math.expm1(tau)) + logMass;
-    });
-    return Math.log(a) + Math.log(0.5 * span) + logSumExp(terms);
-  };
-
-  /**
-   * ln E[(Y - a) 1(a < Y <= b)] of the body, w = b - a, as the partial moment less a times the
-   * window, or by quadrature where that window holds under 1/64 of the body's smaller tail at it
-   * and the two would cancel. @param {number} a @param {number} b @param {number} w
-   */
-  const logRamp = (a, b, w) => {
-    const logMoment = logPartialMoment(a, b);
-    if (!(a > 0)) return logMoment;
-    const logMass = logWindow(a, b);
-    const share = logMass - Math.min(logWindow(0, b), logWindow(a, Infinity));
-    if (share < LOG_NARROW_SHARE && Math.log1p(w / a) <= NARROW_LOG_WIDTH) {
-      return logRampByQuadrature(a, w);
+  const logBodyIntegral = (lo, hi, factorAt = () => () => 0) => {
+    if (deep) {
+      return logJoinScale + logIntegral(join, logQuotient(u, hi), logQuotient(u, lo), factorAt(u));
     }
-    const gap = Math.min(Math.log(a) + logMass - logMoment, 0);
-    return logMoment + Math.log(-Math.expm1(gap));
+    const peak = Math.min(Math.max(logMassBelow(hi).peak, 0), logQuotient(hi, lo));
+    let anchor = Math.min(Math.max(hi * Math.exp(-peak), lo), hi);
+    if (!(anchor > 0)) anchor = hi;
+    const logScale = logWeight + bodyLogMass(body, anchor);
+    const frame = logMassBelow(anchor);
+    return (
+      logScale +
+      logIntegral(frame, logQuotient(anchor, hi), logQuotient(anchor, lo), factorAt(anchor))
+    );
+  };
+  /** ln y in tau from the anchor. @param {number} anchor */
+  const amountFactor = (anchor) => {
+    const logAnchor = Math.log(anchor);
+    return (/** @type {number} */ tau) => logAnchor - tau;
+  };
+  /** ln(anchor - y) in tau from the anchor: ln anchor + ln(1 - e^-tau). @param {number} anchor */
+  const shortfallFactor = (anchor) => {
+    const logAnchor = Math.log(anchor);
+    return (/** @type {number} */ tau) => logAnchor + Math.log(-Math.expm1(-tau));
+  };
+  /** ln(y - a) in tau from the anchor: ln a + ln(e^(tau_a - tau) - 1). @param {number} a */
+  const rampFactor = (a) => (/** @type {number} */ anchor) => {
+    const logA = Math.log(a);
+    const tauA = logQuotient(anchor, a);
+    return (/** @type {number} */ tau) => logA + Math.log(Math.max(Math.expm1(tauA - tau), 0));
   };
 
   /**
-   * The body's part of the layer [a, a + w], a + w <= u: (1 - q) E[(min(Y, a + w) - a)+ | Y <= u]
-   * of the body truncated at u. The width is passed, as the library passes it, so that a narrow
-   * layer keeps it when a + w rounds. @param {number} a @param {number} w
+   * ln of the weighted body's P(y < Y <= u), 0 < y < u: a difference of the smaller of the tails
+   * F(u) and S(y), or integrated where it is small against that tail. @param {number} y
+   */
+  const logBodyAbove = (y) => {
+    if (deep) return logBodyIntegral(y, u);
+    const logInside = logWindow(y, u);
+    const logTerm = Math.min(logAtU, logWindow(y, Infinity));
+    if (cancellation(logTerm, logInside) > LOSS_TOLERANCE) return logBodyIntegral(y, u);
+    return logWeight + logInside;
+  };
+
+  /**
+   * ln of the weighted body's E[(Y - a) 1(a < Y <= b)]: the partial moment less a times the
+   * window, each a difference of the smaller tail at the window's ends, or integrated where the
+   * ramp is small against those tails. @param {number} a @param {number} b
+   */
+  const logBodyRamp = (a, b) => {
+    if (!(a > 0)) return deep ? logBodyIntegral(0, b, amountFactor) : logWeight + logPartialMoment(0, b);
+    if (deep) return logBodyIntegral(a, b, rampFactor(a));
+    const logA = Math.log(a);
+    const logMoment = logPartialMoment(a, b);
+    const logFlat = logA + logWindow(a, b);
+    const logRamp =
+      logFlat < logMoment ? logMoment + Math.log(-Math.expm1(logFlat - logMoment)) : -Infinity;
+    const logTerm = Math.max(
+      Math.min(logPartialMoment(0, b), logPartialMoment(a, Infinity)),
+      logA + Math.min(logWindow(0, b), logWindow(a, Infinity))
+    );
+    if (cancellation(logTerm, logRamp) > LOSS_TOLERANCE) return logBodyIntegral(a, b, rampFactor(a));
+    return logWeight + logRamp;
+  };
+
+  /**
+   * The body's part of the layer [a, a + w], a + w <= u: E[(min(Y, a + w) - a)+ ; Y <= u] of the
+   * weighted body, at most (1 - q) w. The width is passed, as the library passes it, so that a
+   * narrow layer keeps it when a + w rounds. @param {number} a @param {number} w
    */
   const bodyLayer = (a, w) => {
     const b = Math.min(a + w, u);
-    // w P(b < Y <= u) + E[(Y - a) 1(a < Y <= b)], over F(u).
-    const flat = b < u ? Math.exp(Math.log(w) + logWindow(b, u) - logAtU) : 0;
-    const ramp = b > a ? Math.exp(logRamp(a, b, a + w <= u ? w : u - a) - logAtU) : 0;
-    return mass * Math.min(flat + ramp, w);
+    // w P(b < Y <= u) + E[(Y - a) 1(a < Y <= b)], each weighted.
+    const flat = b < u ? Math.exp(Math.log(w) + logBodyAbove(b)) : 0;
+    const ramp = b > a ? Math.exp(logBodyRamp(a, b)) : 0;
+    return Math.min(flat + ramp, mass * w);
+  };
+
+  /**
+   * The body's quantile at p < 1 - q in the join frame: the tau = ln(u / y) where the frame's
+   * integral beyond tau is p / (1 - q) of I, or, for p above half of 1 - q, where its integral up
+   * to tau is (1 - q - p) / (1 - q) of I. Newton's method from the exponential law of slope
+   * drop'(0), kept inside a bracket that bisection (or doubling, while it is open) takes over;
+   * each integral is log-concave in tau, as in `bodyQuantileAtLog`. @param {number} p
+   */
+  const joinQuantile = (p) => {
+    const near = p > 0.5 * mass;
+    const level = (near ? mass - p : p) / mass;
+    const target = Math.log(level) + logJoinMass;
+    const logTail = (/** @type {number} */ tau) =>
+      near ? logIntegral(join, 0, tau) : logIntegral(join, tau, Infinity);
+    let tau = (near ? -Math.log1p(-level) : -Math.log(level)) / join.slope(0);
+    let lo = 0;
+    let hi = Infinity;
+    let previous = Infinity;
+    for (let iteration = 0; iteration < NEWTON_ITERATIONS; iteration++) {
+      const tail = logTail(tau);
+      // Increasing in tau.
+      const residual = near ? tail - target : target - tail;
+      if (residual === 0) break;
+      if (residual > 0) hi = Math.min(hi, tau);
+      else lo = Math.max(lo, tau);
+      const step = -residual / Math.exp(-join.drop(tau) - tail);
+      const size = Math.abs(step);
+      if (size <= NEWTON_STEP * tau || (size < NEWTON_FLOOR * tau && size >= previous)) {
+        tau = Math.min(Math.max(tau + step, lo), hi);
+        break;
+      }
+      previous = size;
+      let next = tau + step;
+      if (!(next > lo && next < hi)) next = hi < Infinity ? 0.5 * (lo + hi) : 2 * tau;
+      tau = next;
+    }
+    return Math.min(Math.max(amountBelow(u, tau), 0), u);
   };
 
   /** @param {number} y */
@@ -536,6 +704,7 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
     requireNumber(y, "y");
     if (!(y > 0)) return 0;
     if (y < u) {
+      if (deep) return Math.min(Math.exp(logBodyIntegral(0, y)), mass);
       const logBelow = logWindow(0, y);
       return method === "layer" ? Math.exp(logBelow) : mass * Math.exp(Math.min(logBelow - logAtU, 0));
     }
@@ -549,7 +718,7 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
     if (!(y > 0)) return 1;
     if (y < u) {
       if (method === "layer") return Math.exp(logWindow(y, Infinity));
-      return mass * Math.exp(Math.min(logWindow(y, u) - logAtU, 0)) + q;
+      return Math.min(Math.exp(logBodyAbove(y)), mass) + q;
     }
     if (y === u) return q;
     if (q === 0 || y === Infinity) return 0;
@@ -560,7 +729,10 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
     requireQuantileLevel(p);
     if (p === mass) return u;
     if (p < mass) {
-      // ln F_body(y) = ln(p / (1 - q)) + ln F_body(u); in the layer method 1 - q is F_body(u).
+      // Layer: the body itself below u, so ln F_body(y) = ln p, never through the rounded 1 - q.
+      if (method === "layer") return bodyQuantileAtLog(body, Math.log(p), u);
+      if (deep) return joinQuantile(p);
+      // Split: ln F_body(y) = ln(p / (1 - q)) + ln F_body(u).
       const ratio = p / mass;
       const logRatio = ratio > 0.5 ? Math.log1p((p - mass) / mass) : Math.log(ratio);
       return bodyQuantileAtLog(body, logRatio + logAtU, u);
@@ -598,7 +770,11 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
         : [0, startOfBody(bodyParts, logWeight)];
   const mode = bodyPeak >= tailStart && mass > 0 ? bodyAt : u;
 
-  const bodyMean = mass * Math.exp(Math.min(logPartialMoment(0, u) - logAtU, Math.log(u)));
+  // In the join frame, (1 - q) u less the weighted E[u - Y], u - y = u (1 - e^-tau), so that only
+  // the last subtraction rounds at the scale of u.
+  const bodyMean = deep
+    ? mass * u - Math.min(Math.exp(logBodyIntegral(0, u, shortfallFactor)), mass * u)
+    : mass * Math.exp(Math.min(logPartialMoment(0, u) - logAtU, Math.log(u)));
   // The side of u a log10 amount reads, decided on l itself so that log10(u) reads the body's
   // left limit, as the density at u does, whichever way 10^l rounds.
   const logU = Math.log10(u);
@@ -616,7 +792,11 @@ export function splicedLaw({ u, method, body: bodyParts, tail: tailParts, q: cha
     log10Density(l) {
       requireNumber(l, "l");
       if (!Number.isFinite(l)) return -Infinity;
-      if (l <= logU) return body.log10Density(l) + logWeight / Math.LN10;
+      if (l <= logU) {
+        // ln(ln 10 * y * f(y)), weighted, over ln 10: in the join frame, y f(y) is h(ln y).
+        if (deep) return (LN_LN10 + logJoinScale - join.drop(logQuotient(u, 10 ** l))) / Math.LN10;
+        return body.log10Density(l) + logWeight / Math.LN10;
+      }
       if (!(q > 0)) return -Infinity;
       const y = 10 ** l;
       // ln(ln 10 * y * q * g(y - u)) / ln 10.

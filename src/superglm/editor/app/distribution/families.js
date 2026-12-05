@@ -30,8 +30,8 @@
  * Brown (1974), "Error analysis of some normal approximations to the chi-square distribution",
  * J. Academy of Marketing Science 2(3): 447-454, tabulates it per degrees of freedom (only its
  * abstract was read, so its range is unverified); no explicit bound for shapes above 1e4 was
- * found. The mean, mode and log-density stay exact at every shape, and so do `logWindow`,
- * `logPartialMoment` and `partialMoment`, which read the exact incomplete gamma of math.js's
+ * found. The mean, mode, log-density and `logMassBelow` stay exact at every shape, and so do
+ * `logWindow`, `logPartialMoment` and `partialMoment`, which read the exact incomplete gamma of math.js's
  * `logGammaTails` at every shape and the log of the normal tails. The approximation keeps the
  * properties of a law: distribution function and survival function are monotone and sum to one,
  * and the quantile inverts them.
@@ -100,6 +100,20 @@ import {
  *   window. The log-normal and the gamma have it, exact at every CV.
  * @property {(lo: number, hi: number) => number} [logPartialMoment] ln E[Y 1(lo < Y <= hi)], as
  *   `logWindow` is for the size-biased law
+ * @property {(y: number) => MassFrame} [logMassBelow] the density of ln Y seen from ln y, y > 0
+ *   finite: the log-normal and the gamma have it
+ */
+
+/**
+ * The density h of ln Y seen from an amount y, in tau = ln y - ln Y (negative above y). Both
+ * families' h is log-concave: normal for the log-normal, and k t - e^t / theta for the gamma.
+ * `drop` is formed from closed forms in tau, never as a difference of two values of ln h, so it
+ * keeps its digits where ln h itself is far from zero.
+ * @typedef {object} MassFrame
+ * @property {number} peak the tau of the mode of h
+ * @property {(tau: number) => number} drop ln h(ln y) - ln h(ln y - tau)
+ * @property {(tau: number) => number} slope d drop / d tau
+ * @property {(tau: number) => number} curvature d^2 drop / d tau^2, positive
  */
 
 /** Above this gamma shape (CV below 0.01) the cdf, sf and quantile use Wilson-Hilferty. */
@@ -292,6 +306,18 @@ function logNormalLaw(eta0, eta1, floor) {
     partialMoment: (lo, hi) => Math.exp(logPartialMoment(lo, hi)),
     logWindow: (lo, hi) => logWindowOf(tails, lo, hi),
     logPartialMoment,
+    logMassBelow(y) {
+      // ln h(t) = -(t - mu)^2 / (2 s^2) + const, so drop(tau) = tau (tau / 2 - d) / s^2 with
+      // d = ln y - mu, the mode at tau = d.
+      const d = Math.log(y) - mu;
+      const s2 = scale * scale;
+      return {
+        peak: d,
+        drop: (tau) => (tau * (0.5 * tau - d)) / s2,
+        slope: (tau) => (tau - d) / s2,
+        curvature: () => 1 / s2,
+      };
+    },
   };
 }
 
@@ -386,6 +412,19 @@ function gammaLaw(eta0, eta1) {
     partialMoment: (lo, hi) => Math.exp(logPartialMoment(lo, hi)),
     logWindow: (lo, hi) => logWindowOf(tails, lo, hi),
     logPartialMoment,
+    logMassBelow(y) {
+      // ln h(t) = k (t - ln theta) - e^t / theta - ln Gamma(k), so with x = y / theta,
+      // drop(tau) = k tau - x (1 - e^-tau) = (k - x) tau + x (e^-tau - 1 + tau): two terms of one
+      // sign below the mode, k - x = k (mean - y) / mean. The mode of h is at the mean.
+      const x = scaled(y);
+      const excess = shape * ((mean - y) / mean);
+      return {
+        peak: Math.log(y / mean),
+        drop: (tau) => excess * tau + x * expm1MinusX(-tau),
+        slope: (tau) => excess - x * Math.expm1(-tau),
+        curvature: (tau) => x * Math.exp(-tau),
+      };
+    },
   };
 }
 
