@@ -229,6 +229,16 @@ def test_levels_without_an_order_are_refused_plainly_and_fit_once_declared():
         assert model._specs["x"]._base_level == levels[0]
 
 
+def test_a_column_that_cannot_be_factorized_keeps_its_own_error():
+    """Lists sort, ``[1] < [2]``, but cannot be hashed, so no level order would help:
+    the build raises pandas' own error, not the advice to pass ``levels=``.
+    """
+    x = np.empty(4, dtype=object)
+    x[:] = [[2], [1], [2], [1]]
+    with pytest.raises(TypeError, match="unhashable type: 'list'"):
+        Categorical().build(x)
+
+
 class TestZeroWeightAndBaseFallback:
     def test_zero_weight_level_is_pinned(self):
         spec = Categorical(base="first", levels=["a", "b", "c"])
