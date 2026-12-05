@@ -1273,7 +1273,7 @@ def _evenly(positions: NDArray[np.intp], budget: int) -> NDArray[np.intp]:
 
 def _normal_band(
     n: int, level: _Level, alpha: float
-) -> tuple[NDArray, NDArray, NDArray, Callable[[NDArray], NDArray]]:
+) -> tuple[NDArray, NDArray, NDArray, Callable[[NDArray, NDArray], NDArray]]:
     """The band's edges on the normal scale, the Beta medians, and which of ``n`` sorted ``pit``
     lie between its edges on the probability scale, each upper side read from ``log_q``, the
     values' ``log(1 - pit)``; edges below twice the least normal float are found in logs and

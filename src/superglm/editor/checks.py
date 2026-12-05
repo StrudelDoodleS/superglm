@@ -1717,7 +1717,9 @@ def _transforms(
     return np.clip(drawn, _PROBABILITY_FLOOR, _PROBABILITY_CEILING), quantiles.reshape(count, width)
 
 
-def _atom_randomiser(split: _Split, count: int) -> Callable[[NDArray, NDArray], NDArray]:
+def _atom_randomiser(
+    split: _Split, count: int
+) -> Callable[[NDArray, NDArray], tuple[NDArray, NDArray]]:
     """Each replicate's transforms, each atom ``lower < upper`` drawn as the split's own are.
 
     ``compute_residuals`` draws ``uniform(lower, upper)`` for every row, atom or not, from

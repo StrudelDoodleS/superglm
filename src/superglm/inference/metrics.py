@@ -1457,7 +1457,8 @@ class ModelMetrics:
             far &= ~point
         if np.any(far):
             rows = np.flatnonzero(far)
-            log_u, log_q = drawn_log_tails(*tails(rows), r[rows])
+            log_a, log_b, log_sa, log_sb = tails(rows)
+            log_u, log_q = drawn_log_tails(log_a, log_b, log_sa, log_sb, r[rows])
             # A tail SciPy's probability rounds to zero lies below float64's range, and is read
             # at its least positive float, the farthest residual float64 holds, 38.47.
             log_u, log_q = (np.where(np.isneginf(t), LOG_LEAST_TAIL, t) for t in (log_u, log_q))

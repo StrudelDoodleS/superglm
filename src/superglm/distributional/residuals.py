@@ -312,7 +312,8 @@ def _quantiles(
     if log_tails is None:
         clipped[far] = True
         return quantile, clipped
-    read = normal_scores(*drawn_log_tails(*log_tails[far].T, r[far]))
+    log_a, log_b, log_sa, log_sb = log_tails[far].T
+    read = normal_scores(*drawn_log_tails(log_a, log_b, log_sa, log_sb, r[far]))
     held = np.isfinite(read)
     quantile[far[held]] = read[held]
     clipped[far[~held]] = True
