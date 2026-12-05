@@ -156,7 +156,7 @@ and their ratio.
 
 ```{code-cell} ipython3
 spread = model.parameter_spread(book, threshold=5000.0)
-priced = spread.identically_priced
+priced = spread.identically_predicted
 widest = priced.loc[priced["ratio"].idxmax()]
 pd.Series(
     {

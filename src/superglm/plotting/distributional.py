@@ -1144,7 +1144,7 @@ def _draw_histogram(ax: Axes, histogram: Histogram, title: str, xlabel: str) -> 
 def plot_spread(payload: Spread, *, fig: Figure | None = None) -> Figure:
     """Draw the sharpness histograms and the spread among rows with one predicted mean."""
     names = list(payload.parameters)
-    table = payload.identically_priced
+    table = payload.identically_predicted
     with matplotlib_context():
         fig, axes = _panel_grid(fig, len(names) + 2, 2)
         for ax, name in zip(axes, names, strict=False):

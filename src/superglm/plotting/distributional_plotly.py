@@ -1858,7 +1858,7 @@ def plotly_spread(payload: Any) -> go.Figure:
         col=col + 1,
     )
 
-    table = payload.identically_priced
+    table = payload.identically_predicted
     mean = table["mean"].to_numpy(dtype=np.float64)
     low = table["p_lo"].to_numpy(dtype=np.float64)
     high = table["p_hi"].to_numpy(dtype=np.float64)
