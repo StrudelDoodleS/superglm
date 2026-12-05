@@ -16,6 +16,7 @@ import {
   validationCard
 } from "../../src/superglm/editor/app/views/assess_overview.js";
 import { CHECK_FIXTURE as FIXTURE, withCurrentChecks } from "./check_evidence.js";
+import { SPLICE_SESSION_OFF } from "./splice_payloads.js";
 
 // Trimmed from a SuperLSS session's /report (demo 8767) and a bare Poisson GLM's.
 const LSS_LABELS = { log_score: "Log score", crps: "CRPS", actual_expected: "Actual / expected" };
@@ -182,6 +183,18 @@ test("a card with nothing yet says it is loading, or unavailable", () => {
   const failed = overviewCards({ ...evidence, cv: { ...evidence.cv, status: "error", error: "boom" } });
   assert.deepEqual(failed.filter((c) => c.id === "cv" || c.id === "final").map((c) => [c.value, c.note, c.freshness]), [
     ["—", "Report unavailable.", "error"], ["—", "Report unavailable.", "error"]]);
+});
+
+test("a splice's Cross-validation and Final fit cards say they are not offered, whatever the cv report holds", () => {
+  const evidence = createInitialEditorState(snapshot(0)).request.evidence;
+  const held = { ...evidence, cv: { ...evidence.cv, status: "current", payload: finalDone(LSS_CV, 400, false) } };
+  const cards = overviewCards(held, { offered: [], compare: false, off: SPLICE_SESSION_OFF });
+  assert.deepEqual(cards.filter((c) => c.id === "cv" || c.id === "final").map((c) => [c.id, c.value, c.note, c.freshness]), [
+    ["cv", "—", "Cross-validation is not offered for a splice yet.", "current"],
+    ["final", "—", "A final fit is not offered for a splice yet.", "current"]]);
+  // A session that offers both reads the cv report as before.
+  const offered = overviewCards(held, { offered: [], compare: false, off: {} });
+  assert.deepEqual(offered.filter((c) => c.id === "final").map((c) => c.value), ["400 rows"]);
 });
 
 test("a card shows its report's payload, and Final fit takes the freshness of the cv report", () => {

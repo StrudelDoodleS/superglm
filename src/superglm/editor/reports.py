@@ -14,6 +14,7 @@ from superglm.editor.evaluation import edited_statistics_dataset, evaluation_dat
 from superglm.editor.lss.validation import LSS_METRIC_LABELS
 from superglm.editor.lss.view import is_lss
 from superglm.editor.metrics import METRIC_LABELS, compute_dataset_metrics
+from superglm.editor.splice.view import is_splice
 from superglm.editor.summaries import summary_payload
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ def report_metrics(model) -> dict[str, str]:
     A SuperLSS's CRPS is in the units of the response, so its label carries the
     session's amount unit where it has one.
     """
-    if is_lss(model):
+    if is_lss(model) or is_splice(model):
         labels = dict(LSS_METRIC_LABELS)
         unit = getattr(model, "amount_unit", None)
         if unit:

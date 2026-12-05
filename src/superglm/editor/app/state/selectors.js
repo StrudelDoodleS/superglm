@@ -244,7 +244,12 @@ export function selectVisibleEvidencePanels(state, { summaryCommitted = false } 
   const view = state.view.activeView;
   // A report or check shows its own evidence, the overview the reports its cards read and
   // each graph it shows; the Explain tab asks for its own risks and shows none.
-  if (view === "assess") return overviewReports(selectShownGraphs(state));
+  if (view === "assess") {
+    // The cv report feeds the Cross-validation and Final fit cards: asked while either is offered.
+    const off = state.remote.snapshot?.unavailable ?? {};
+    const reports = overviewReports(selectShownGraphs(state));
+    return off.cv && off.final_fit ? reports.filter((name) => name !== "cv") : reports;
+  }
   // A graph drawn from a facet shows the facet's evidence beside its own.
   if (isAddedGraphKey(view)) {
     const drawn = drawnKey(state, view);

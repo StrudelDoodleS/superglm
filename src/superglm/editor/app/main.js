@@ -1460,7 +1460,10 @@ function renderOverview() {
   const graphs = selectOfferedGraphs(state);
   const inputs = selectCheckInputs(state);
   const plus = { shown: graphAddable(state), open: state.view.picker.state !== "closed" };
-  const options = { offered, groups: listGroups(state), compare: compare.checked, highlight, removable: canChangeGraphs };
+  const options = {
+    offered, groups: listGroups(state), compare: compare.checked, highlight, removable: canChangeGraphs,
+    off: state.remote.snapshot?.unavailable ?? {}
+  };
   drawOverview(assessCards, overviewGroups(evidence, options), plus);
   const suggestions = thresholdSuggestions(state);
   renderGraphPicker(graphPicker, pickerModel(state.view.picker, { choice: state.view.graphChoice, offered: graphs, inputs, suggestions }));

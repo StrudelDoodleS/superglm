@@ -19,6 +19,7 @@ from superglm.editor.evaluation import (
 from superglm.editor.lss.availability import unavailable_evidence
 from superglm.editor.lss.validation import RowScores, lss_dataset_scores
 from superglm.editor.lss.view import is_lss
+from superglm.editor.splice.view import is_splice
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.solvers.working_rows import pearson_chi2
 
@@ -106,14 +107,17 @@ def metrics_payload(
     # Compare both models on the same requested split.
     metric = metric if metric in METRIC_LABELS else "deviance"
     revision = session.model_revision if model_revision is None else int(model_revision)
-    calm = unavailable_evidence(
-        session.model,
-        "metrics",
-        model_revision=revision,
-        request_sequence=request_sequence,
-        metric=metric,
-        source=source,
-    )
+    fields = {
+        "model_revision": revision,
+        "request_sequence": request_sequence,
+        "metric": metric,
+        "source": source,
+    }
+    if is_splice(session.model):
+        from superglm.editor.splice.availability import splice_unavailable_evidence
+
+        return splice_unavailable_evidence("metrics", **fields)
+    calm = unavailable_evidence(session.model, "metrics", **fields)
     if calm is not None:
         return calm
     reference_model = getattr(session, "reference_model", session.model)
@@ -183,6 +187,10 @@ def paired_metrics(
 
     if dataset.name == _FIT_ROWS:
         return {}
+    if is_splice(edited):
+        from superglm.editor.splice.validation import splice_paired_metrics
+
+        return splice_paired_metrics(edited, reference, dataset)
     if is_lss(edited):
         held = None if scores is None else _paired_scores(*scores)
         if held is not None:
@@ -307,6 +315,11 @@ def compute_dataset_metrics(model, dataset: EvaluationDataset, *, keep_scores: b
     held-out split (``RowScores``), which ``paired_metrics`` reads, and ``None`` for a
     SuperGLM, the fitted rows or a split with no scores.
     """
+    if is_splice(model):
+        from superglm.editor.splice.validation import splice_dataset_scores
+
+        metrics = splice_dataset_scores(model, dataset)
+        return (metrics, None) if keep_scores else metrics
     if is_lss(model):
         metrics, scores = lss_dataset_scores(model, dataset)
         if not keep_scores:

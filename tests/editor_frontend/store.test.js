@@ -586,6 +586,15 @@ test("visible evidence selectors catch editor panels up after returning from rep
   assert.deepEqual(selectVisibleEvidencePanels(state), ["metrics"]);
 });
 
+test("the overview asks no cv report of a session that offers neither Cross-validation nor Final fit", () => {
+  const splice = patchView(createInitialEditorState(spliceSnapshot("split")), { activeView: "assess" });
+  assert.deepEqual(selectVisibleEvidencePanels(splice), ["validation", "diagnose"]);
+  // One of the two still offered keeps the report its card reads.
+  const { cv: _cv, ...finalOff } = spliceSnapshot("split").unavailable ?? {};
+  const partly = patchView(createInitialEditorState(spliceSnapshot("split", { unavailable: finalOff })), { activeView: "assess" });
+  assert.deepEqual(selectVisibleEvidencePanels(partly), ["validation", "cv", "diagnose"]);
+});
+
 test("selector subscriptions ignore unrelated state changes", () => {
   const store = createEditorStore(createInitialEditorState(snapshot()));
   let calls = 0;

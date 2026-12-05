@@ -25,6 +25,7 @@ from superglm.editor.lss.availability import lss_availability
 from superglm.editor.lss.display import lss_history_fields
 from superglm.editor.lss.rules import rule_payload
 from superglm.editor.shapes import shape_payload, waiting_ranges
+from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import term_from_inference
 from superglm.editor.unseen import unseen_payload
 from superglm.editor.unsmoothed import unsmoothed_available
@@ -42,6 +43,10 @@ def session_payload(
     # This is the sole shape consumed by the browser. It intentionally converts
     # link-scale session state to relativity-scale display arrays and includes
     # only JSON-safe primitives.
+    if is_splice(session.model):
+        from superglm.editor.splice.payloads import splice_session_payload
+
+        return splice_session_payload(session, control_counts)
     session._follow_fit_in_place()
     payload: dict[str, dict[str, Any]] = {}
     edited = set(session.edited_terms())
@@ -121,7 +126,7 @@ def timeline_payload(session) -> list[dict[str, Any]]:
     """
     done, undone = session.timeline_items()
     notes = getattr(session, "step_notes", {})
-    lss = is_lss(getattr(session, "model", None))
+    history_fields = _history_fields(getattr(session, "model", None))
     entries: list[dict[str, Any]] = []
     parent: str | None = None
     for position, pair in enumerate([*done, None, *undone]):
@@ -137,8 +142,8 @@ def timeline_payload(session) -> list[dict[str, Any]]:
             status=status,
         )
         parent = entry.get("hash", parent)
-        if lss:
-            entry.update(lss_history_fields(session.model, entry.get("term")))
+        if history_fields is not None:
+            entry.update(history_fields(session.model, entry.get("term")))
         entries.append(entry)
     return entries
 
@@ -146,7 +151,7 @@ def timeline_payload(session) -> list[dict[str, Any]]:
 def pending_payload(session) -> list[dict[str, Any]]:
     """The structural changes waiting for a Refit, oldest first."""
     notes = getattr(session, "step_notes", {})
-    lss = is_lss(getattr(session, "model", None))
+    history_fields = _history_fields(getattr(session, "model", None))
     return [
         {
             "id": step.step_id,
@@ -156,10 +161,20 @@ def pending_payload(session) -> list[dict[str, Any]]:
             "params": _json_safe(step.params),
             "note": notes.get(step.step_id),
             "time": float(step.created_at),
-            **(lss_history_fields(session.model, step.term) if lss else {}),
+            **({} if history_fields is None else history_fields(session.model, step.term)),
         }
         for step in getattr(session, "pending", ())
     ]
+
+
+def _history_fields(model):
+    """What names the predictor of a history entry of ``model``'s session: a SuperLSS's
+    parameter, a splice's piece and predictor; None for a SuperGLM."""
+    if is_splice(model):
+        from superglm.editor.splice.payloads import splice_history_fields
+
+        return splice_history_fields
+    return lss_history_fields if is_lss(model) else None
 
 
 def _timeline_entry(item, parent_hash: str | None, *, redo: bool) -> dict[str, Any]:

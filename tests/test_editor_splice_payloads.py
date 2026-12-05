@@ -1,0 +1,670 @@
+"""A splice session's payloads, widget routes and reports (stage 5b plan §6.1, §6.2; A4, A5,
+A8, A9, A11, A16, A17, A23, A25, A26).
+
+Simulated data only (``tests/_splice_editor_cases.py``). Every reference is computed here from
+the fitted pieces or the public library API: SciPy for the shares, ``threshold_stability`` for
+the tail shape, ``Splice.scores`` with NumPy means for Validation.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import re
+import urllib.error
+import urllib.request
+import warnings
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pytest
+from scipy import special, stats
+
+import superglm as sg
+import superglm.editor as ed
+from superglm.editor.checks import CHECK_REPORTS, GRAPH_ARGUMENTS, GRAPH_FACETS
+from superglm.editor.diagnose import fit_trace
+from superglm.editor.errors import EditorValueError
+from superglm.editor.server import create_editor_app
+from superglm.editor.splice.availability import (
+    SESSION_TOOLS,
+    SPLICE_UNAVAILABLE,
+    STRUCTURAL,
+    TERM_TOOLS,
+)
+from superglm.editor.widget import EditorWidget
+from tests._splice_editor_cases import book, build_case, layer_case, split_case
+
+U = 10_000.0
+ROOT = Path(__file__).resolve().parents[1]
+SPLICE_PACKAGE = ROOT / "src" / "superglm" / "editor" / "splice"
+NEUTRAL_COPY = ROOT / "tests" / "editor_frontend" / "neutral_copy.js"
+
+
+def _session(case, **kwargs):
+    return ed.edit(case.splice, train_data=case.train_data, **kwargs)
+
+
+@pytest.fixture
+def widget_of():
+    opened: list[EditorWidget] = []
+
+    def open_widget(session) -> EditorWidget:
+        widget = _quiet_widget(session)
+        opened.append(widget)
+        return widget
+
+    yield open_widget
+    for widget in opened:
+        widget.close()
+
+
+def _quiet_widget(session) -> EditorWidget:
+    return EditorWidget(session)
+
+
+def _select_all(session, key: str) -> None:
+    session.select_indices(key, np.arange(session.terms[key].size))
+
+
+def _positive(case):
+    return case.counts > 0
+
+
+# --------------------------------------------------------------------------- A4: the card
+
+
+def _observed_share(case) -> float:
+    keep = _positive(case)
+    w = case.counts[keep]
+    return float(np.sum(w * (case.y[keep] > U)) / np.sum(w))
+
+
+def _gamma_chance(mean, cv) -> np.ndarray:
+    """P(Y > u) under a gamma of mean ``mean`` and coefficient of variation ``cv``."""
+    shape = 1.0 / np.asarray(cv) ** 2
+    return stats.gamma.sf(U, shape, scale=np.asarray(mean) / shape)
+
+
+def _fitted_chance(case, *, mean_factor: float = 1.0, logit_shift: float = 0.0) -> np.ndarray:
+    """q per row of positive count, read from the pieces: the chance above's mean (split), or
+    the body's gamma survival at u (layer), with the edit moved by hand."""
+    X = case.X[_positive(case)]
+    if case.splice.method == "split":
+        q = np.asarray(case.splice.exceedance_.predict(X), dtype=np.float64)
+        return special.expit(special.logit(q) + logit_shift)
+    body = case.splice.body_.predict_parameters(X)
+    return _gamma_chance(mean_factor * body["mean"].to_numpy(), body["scale"].to_numpy())
+
+
+def _weighted(case, values) -> float:
+    w = case.counts[_positive(case)]
+    return float(np.sum(w * values) / np.sum(w))
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_the_state_carries_the_threshold_card(case, widget_of):
+    case = case()
+    splice = widget_of(_session(case))._state()["splice"]
+    assert splice["threshold"] == U
+    assert splice["method"] == case.splice.method
+    assert splice["unit"] is None
+    assert splice["observed_share"] == pytest.approx(_observed_share(case), rel=1e-12)
+    assert splice["fitted_share"] == pytest.approx(_weighted(case, _fitted_chance(case)), rel=1e-9)
+    split = case.splice.method == "split"
+    assert splice["share_source"] == ("exceedance" if split else "body")
+    assert [piece["piece"] for piece in splice["pieces"]] == (
+        ["body", "exceedance", "tail"] if split else ["body", "tail"]
+    )
+    # The tail shape and its band at u, as threshold_stability refits them there.
+    table = sg.threshold_stability(
+        case.X, case.y, thresholds=[U], tail=case.splice, sample_weight=case.counts
+    ).table
+    row = table.loc[table["threshold"] == U].iloc[0]
+    shape = splice["tail_shape"]
+    assert shape["level"] == 0.95
+    assert shape["varies"] == []
+    for field, column in (("value", "shape"), ("lower", "shape_lower"), ("upper", "shape_upper")):
+        assert shape[field] == pytest.approx(row[column], rel=1e-8)
+
+
+def test_a_shape_that_varies_is_its_mean_over_the_rows_and_names_its_columns(widget_of):
+    case = build_case("tail_shape")
+    shape = widget_of(_session(case))._state()["splice"]["tail_shape"]
+    table = sg.threshold_stability(
+        case.X, case.y, thresholds=[U], tail=case.splice, sample_weight=case.counts
+    ).table
+    row = table.iloc[0]
+    assert shape["varies"] == ["group"]
+    assert shape["value"] == pytest.approx(row["shape"], rel=1e-8)
+    assert [shape["lower"], shape["upper"]] == pytest.approx(
+        [row["shape_lower"], row["shape_upper"]], rel=1e-8
+    )
+
+
+# --------------------------------------------------------------------------- A5: the share in force
+
+
+def test_a_layer_body_edit_moves_the_share_in_force(widget_of):
+    case = layer_case()
+    session = _session(case)
+    widget = widget_of(session)
+    _select_all(session, "body.mean:group")
+    session.shift("body.mean:group", float(np.log(1.1)))
+    summary = widget._summary("in_force")
+    expected = _weighted(case, _fitted_chance(case, mean_factor=1.1))
+    assert summary["in_force_share"] == pytest.approx(expected, rel=1e-9)
+    assert summary["fitted_share"] == pytest.approx(_weighted(case, _fitted_chance(case)), rel=1e-9)
+    assert summary["in_force_share"] > summary["fitted_share"]
+    # The opened fit's share, asked as the original, is the record's.
+    assert widget._summary("original")["in_force_share"] == summary["fitted_share"]
+
+
+def test_a_split_share_moves_with_the_chance_above_only(widget_of):
+    case = split_case()
+    session = _session(case)
+    widget = widget_of(session)
+    fitted = widget._summary("in_force")["fitted_share"]
+    _select_all(session, "body.mean:group")
+    session.shift("body.mean:group", 0.3)
+    assert widget._summary("in_force")["in_force_share"] == pytest.approx(fitted, rel=1e-12)
+    _select_all(session, "exceedance:group")
+    session.shift("exceedance:group", 0.25)
+    expected = _weighted(case, _fitted_chance(case, logit_shift=0.25))
+    assert widget._summary("in_force")["in_force_share"] == pytest.approx(expected, rel=1e-9)
+
+
+# --------------------------------------------------------------------------- A11: the Summary tab
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_the_summary_tab_shows_the_splice_and_its_pieces(case, widget_of):
+    case = case()
+    widget = widget_of(_session(case))
+    payload = widget._summary("in_force")
+    method = case.splice.method
+    assert payload["kind"] == "splice"
+    assert payload["header"] == f"Splice · Gamma body · {method}"
+    assert payload["rows"] == int(np.count_nonzero(_positive(case)))
+    library = case.splice.summary()
+    assert payload["observed_share"] == library.observed_share
+    assert payload["fitted_share"] == library.fitted_share
+    assert payload["tail_shape"] == widget._state()["splice"]["tail_shape"]
+    pieces = library.pieces
+    order = ["body", "exceedance", "tail"] if method == "split" else ["body", "tail"]
+    assert [row["piece"] for row in payload["pieces"]] == order
+    assert sorted(order) == sorted(pieces.index)
+    assert [row["label"] for row in payload["pieces"]] == [
+        {"body": "Body", "exceedance": "Chance above threshold", "tail": "Tail"}[p] for p in order
+    ]
+    assert [row["rows"] for row in payload["pieces"]] == [pieces.loc[p, "rows"] for p in order]
+    assert [row["converged"] for row in payload["pieces"]] == [
+        bool(pieces.loc[p, "converged"]) for p in order
+    ]
+    terms = {row["piece"]: row["terms"] for row in payload["pieces"]}
+    assert terms["body"] == "Mean: age, group · CV: group"
+    assert terms["tail"] == "Scale: age, group · Shape: one value"
+    if method == "split":
+        assert terms["exceedance"] == "age, group, region"
+    assert set(payload) >= {"model_revision", "request_sequence", "in_force"}
+    assert payload["in_force"] == widget._state()["in_force"]
+
+
+# --------------------------------------------------------------------------- §6.1: the terms
+
+
+def test_each_term_names_its_piece_and_switches_off_the_tools_that_refit(widget_of):
+    session = _session(split_case())
+    terms = widget_of(session)._state()["terms"]
+    assert list(terms) == list(session.terms)
+    expected = {
+        "body.mean:age": ("body", "Body", "up to the threshold", "Mean", "relativity"),
+        "body.scale:group": ("body", "Body", "up to the threshold", "CV", "relativity of the CV"),
+        "exceedance:region": (
+            "exceedance",
+            "Chance above threshold",
+            "odds",
+            None,
+            "relativity of the odds",
+        ),
+        "tail.scale:age": ("tail", "Tail", "above the threshold", "Scale", None),
+    }
+    for key, (piece, label, note, parameter_label, y_label) in expected.items():
+        term = terms[key]
+        assert (term["piece"], term["piece_label"], term["piece_note"]) == (piece, label, note)
+        assert term["parameter"] == key.partition(":")[0]
+        assert term["parameter_label"] == parameter_label
+        if y_label is not None:
+            assert term["y_label"] == y_label
+        column = key.partition(":")[2]
+        assert term["term_label"] == term["title"] == term["x_label"] == column
+        assert term["unavailable"] == {tool: STRUCTURAL for tool in TERM_TOOLS}
+        assert term["knots"]["available"] is False and term["knots"]["reason"] == STRUCTURAL
+        assert term["shape"]["available"] is False and term["shape"]["reason"] == STRUCTURAL
+        assert term["pending"] is None and term["unseen"] is None
+        assert term["unsmoothed"] is False
+        assert "display" in term
+    assert terms["exceedance:region"]["display"] == {"kind": "relativity", "link": "logit"}
+    assert terms["exceedance:region"]["parameter_role"] == "average"
+
+
+def test_a_term_shows_its_pieces_curve(widget_of):
+    session = _session(layer_case())
+    terms = widget_of(session)._state()["terms"]
+    piece = session.pieces["body"]
+    own = piece.terms["mean:group"]
+    shown = terms["body.mean:group"]
+    np.testing.assert_array_equal(shown["y"], np.exp(own.edited_log_effect))
+    assert shown["levels"] == own.levels
+
+
+# --------------------------------------------------------------------------- A8: the timeline
+
+
+def test_history_entries_name_their_piece_and_predictor(widget_of):
+    session = _session(split_case())
+    widget = widget_of(session)
+    for key in ("body.scale:group", "exceedance:group", "tail.scale:group"):
+        _select_all(session, key)
+        session.shift(key, 0.1)
+    session.revert_to_reference_model()
+    timeline = widget._state()["timeline"]
+    entries = [entry for entry in timeline if entry["kind"] != "marker"]
+    fields = [
+        (e["term"], e["piece"], e["piece_label"], e["predictor"], e["predictor_label"])
+        for e in entries
+    ]
+    assert fields == [
+        ("body.scale:group", "body", "Body", "body.scale", "CV"),
+        ("exceedance:group", "exceedance", "Chance above threshold", "exceedance", None),
+        ("tail.scale:group", "tail", "Tail", "tail.scale", "Scale"),
+        (None, None, None, None, None),
+    ]
+    assert entries[0]["term_label"] == "group"
+
+
+# --------------------------------------------------------------------------- A9: tools off
+
+
+def test_the_session_lists_every_tool_it_does_not_offer(widget_of):
+    state = widget_of(_session(layer_case()))._state()
+    assert state["unavailable"] == {tool: SPLICE_UNAVAILABLE[tool] for tool in SESSION_TOOLS}
+    assert len(SESSION_TOOLS) == 12
+    assert "summary" not in state["unavailable"]
+    assert state["response_kind"] == "amount"
+
+
+_REFUSED_ROUTES = {
+    "export_xlsx": lambda w: w._export_bytes("xlsx"),
+    "export_structure": lambda w: w._export_bytes("structure"),
+    "export_final": lambda w: w._export_bytes("final"),
+    "rating_table": lambda w: w._rating_table("body.mean:age"),
+    "cv": lambda w: w._job_start("cv"),
+    "final_fit": lambda w: w._job_start("final_fit"),
+    "refit_offset": lambda w: w._refit_offset(),
+    "profile_distribution": lambda w: w._start_profile_distribution_job("scale"),
+    "structural": lambda w: w._stage("collapse", "body.mean:group", {}),
+    "refit": lambda w: w._refit_pending(),
+    "unseen": lambda w: w._set_unseen("body.mean:group", "base"),
+    "free_levels": lambda w: w._free_level_comparison("body.mean:group"),
+    "unsmoothed": lambda w: w._unsmoothed_line("body.mean:age"),
+}
+
+
+@pytest.mark.parametrize("tool", sorted(_REFUSED_ROUTES))
+def test_each_route_of_a_tool_off_refuses_in_its_sentence(tool, widget_of):
+    widget = widget_of(_session(layer_case()))
+    with pytest.raises(EditorValueError) as refused:
+        _REFUSED_ROUTES[tool](widget)
+    assert refused.value.public_message == SPLICE_UNAVAILABLE[tool]
+
+
+def test_metrics_answer_calmly_in_their_sentence(widget_of):
+    widget = widget_of(_session(layer_case()))
+    payload = widget._metrics("deviance")
+    assert payload["available"] is False
+    assert payload["error"] == SPLICE_UNAVAILABLE["metrics"]
+
+
+# --------------------------------------------------------------------------- A16: Validation
+
+
+def _validation_split():
+    X, y, counts = book(n=1_200, seed=7)
+    return X, y, counts
+
+
+def _count_means(splice, X, y, counts) -> dict[str, float]:
+    table = splice.scores(X, y, sample_weight=counts)
+    keep = counts > 0
+    w = counts[keep]
+    mean = np.asarray(splice.predict(X))[keep]
+    return {
+        "log_score": float(np.sum(table["log"].to_numpy()[keep]) / np.sum(w)),
+        "crps": float(np.sum(table["crps"].to_numpy()[keep]) / np.sum(w)),
+        "actual_expected": float(np.sum(w * y[keep]) / np.sum(w * mean)),
+    }
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_validation_scores_each_split_by_the_whole_law(case, widget_of):
+    case = case()
+    held = _validation_split()
+    session = _session(case, validation_data=held)
+    widget = widget_of(session)
+    report = widget._report("validation")
+    assert report["metric_labels"] == {
+        "log_score": "Log score",
+        "crps": "CRPS",
+        "actual_expected": "Actual / expected",
+    }
+    splits = {split["name"]: split for split in report["splits"]}
+    for name, (X, y, counts) in (("train", case.train_data), ("validation", held)):
+        expected = _count_means(case.splice, X, y, counts)
+        got = splits[name]["metrics"]["original"]
+        for metric, value in expected.items():
+            assert got[metric] == pytest.approx(value, rel=1e-12), (name, metric)
+    # After an edit, the edited splice scores the held-out rows, paired against the fit.
+    key = "body.mean:group"
+    _select_all(session, key)
+    session.shift(key, 0.2)
+    edited = session.to_model()
+    report = widget._report("validation")
+    validation = next(split for split in report["splits"] if split["name"] == "validation")
+    expected = _count_means(edited, *held)
+    for metric, value in expected.items():
+        assert validation["metrics"]["edited"][metric] == pytest.approx(value, rel=1e-10)
+    paired = validation["metrics"]["paired"]
+    direct = sg.compare(edited, case.splice, held[0], held[1], which="log", sample_weight=held[2])
+    assert paired["log_score"]["difference"] == pytest.approx(
+        direct.overall["mean_diff"], rel=1e-10
+    )
+
+
+# --------------------------------------------------------------------------- A17: the reports
+
+
+def test_cross_validation_and_final_fit_say_they_are_not_offered(widget_of):
+    widget = widget_of(_session(split_case()))
+    cv = widget._report("cv")
+    assert cv["note"] == SPLICE_UNAVAILABLE["cv"]
+    assert cv["results"] == [] and cv["metrics"] == []
+    assert cv["run_cv"] == {"available": False, "reason": SPLICE_UNAVAILABLE["cv"], "note": None}
+    assert cv["final_fit"]["reason"] == SPLICE_UNAVAILABLE["final_fit"]
+    final = widget._report("final")
+    assert final["available"] is False
+    assert final["note"] == final["error"] == SPLICE_UNAVAILABLE["final_fit"]
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_the_smoothing_search_shows_each_pieces_trace(case, widget_of):
+    case = case()
+    session = _session(case)
+    payload = widget_of(session)._report("diagnose")
+    pieces = ["body", "exceedance", "tail"] if case.splice.method == "split" else ["body", "tail"]
+    assert [fit["id"] for fit in payload["fits"]] == pieces
+    assert [fit["label"] for fit in payload["fits"]] == [
+        {"body": "Body", "exceedance": "Chance above threshold", "tail": "Tail"}[p] for p in pieces
+    ]
+    for fit, piece in zip(payload["fits"], pieces, strict=True):
+        own = fit_trace(session.model.piece_model(piece), fit_id=piece, label="")
+        prefix = f"{piece}." if piece != "exceedance" else "exceedance:"
+        assert fit["terms"] == {f"{prefix}{local}": cell for local, cell in own["terms"].items()}
+        assert fit["path"] == own["path"]
+    assert all(term["name"] in session.terms for term in payload["terms"])
+
+
+# --------------------------------------------------------------------------- A23: export
+
+
+def test_the_exported_splice_round_trips_with_its_history(widget_of):
+    case = split_case()
+    session = _session(case)
+    widget = widget_of(session)
+    for key in ("body.mean:group", "exceedance:region"):
+        _select_all(session, key)
+        session.shift(key, 0.15)
+    exported = widget._export_bytes("joblib")
+    loaded = joblib.load(io.BytesIO(exported.data))
+    np.testing.assert_array_equal(loaded.predict(case.X), session.to_model().predict(case.X))
+    assert loaded._editor_history == session.editor_history_records()
+    assert [entry["predictor"] for entry in loaded._editor_history] == [
+        "body.mean",
+        "exceedance",
+    ]
+    # The opened splice is untouched.
+    assert not hasattr(case.splice, "_editor_history")
+
+
+# --------------------------------------------------------------------------- notices
+
+
+def test_a_piece_sessions_notice_reaches_the_page_once(widget_of):
+    session = _session(layer_case())
+    widget = widget_of(session)
+    session.pieces["tail"]._notice = "The tail piece says this."
+    session.pieces["body"]._notice = "The body piece says that."
+    assert widget._state()["notice"] == "The body piece says that. The tail piece says this."
+    assert widget._state()["notice"] is None
+
+
+# --------------------------------------------------------------------------- A25: neutral words
+
+
+def _banned_words() -> list[str]:
+    listed = re.search(
+        r"BANNED_WORDS = Object\.freeze\(\[(.*?)\]\)", NEUTRAL_COPY.read_text(), re.S
+    )
+    assert listed is not None
+    return [*re.findall(r'"([^"]+)"', listed.group(1)), "price", "priced", "charged"]
+
+
+def _banned_in(text: str) -> list[str]:
+    found = []
+    for word in _banned_words():
+        stem = re.escape(word).replace(r"\ ", r"\s+")
+        plural = f"(?:{stem}|{stem[:-1]}ies)" if word.endswith("y") else f"{stem}(?:s|es)?"
+        if re.search(rf"\b{plural}\b", text, re.I):
+            found.append(word)
+    return found
+
+
+def _module_strings(path: Path) -> list[str]:
+    """Every sentence of a module: its string constants of more than one word, docstrings
+    aside. A one-word string is a value the code reads, such as a weight semantics."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+    }
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and " " in node.value.strip()
+        and id(node) not in docstrings
+    ]
+
+
+def test_every_sentence_of_the_splice_package_is_neutral():
+    found = {
+        path.name: words
+        for path in sorted(SPLICE_PACKAGE.glob("*.py"))
+        for text in _module_strings(path)
+        if (words := _banned_in(text))
+    }
+    assert found == {}
+
+
+def _labels(payload, *, skip=("exposure",)) -> list[str]:
+    if isinstance(payload, dict):
+        return [s for key, value in payload.items() if key not in skip for s in _labels(value)]
+    if isinstance(payload, list):
+        return [s for value in payload for s in _labels(value)]
+    return [payload] if isinstance(payload, str) else []
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_every_label_the_payloads_send_is_neutral(case, widget_of):
+    session = _session(case())
+    widget = widget_of(session)
+    _select_all(session, "body.mean:group")
+    session.shift("body.mean:group", 0.1)
+    payloads = [
+        widget._state(),
+        widget._summary("in_force"),
+        widget._report("cv"),
+        widget._report("final"),
+        widget._report("diagnose"),
+        widget._report("validation"),
+        widget._metrics("deviance"),
+        widget._distribution("body.mean:group"),
+        widget._risk([{"values": {}}]),
+    ]
+    words = {text: _banned_in(text) for p in payloads for text in _labels(p) if _banned_in(text)}
+    assert words == {}
+
+
+# --------------------------------------------------------------------------- A26: every route
+
+
+class _Answer:
+    def __init__(self, status_code: int, body):
+        self.status_code = status_code
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+class _Client:
+    """Requests to the widget's own local server, with its token (``test_editor_security``)."""
+
+    def __init__(self, widget):
+        self.widget = widget
+
+    def _send(self, path: str, payload) -> _Answer:
+        request = urllib.request.Request(
+            f"{self.widget.url}{path}",
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={
+                "X-SuperGLM-Editor-Token": self.widget._token,
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            response = urllib.request.urlopen(request, timeout=120)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return _Answer(response.code, json.loads(response.read()))
+
+    def post(self, path: str, json=None) -> _Answer:  # noqa: A002 - the request's body
+        return self._send(path, {} if json is None else json)
+
+    def get(self, path: str) -> _Answer:
+        return self._send(path, None)
+
+
+def _client(widget) -> _Client:
+    return _Client(widget)
+
+
+def _requests(key: str) -> dict[str, tuple[str, dict]]:
+    """A request to each POST route, by route path, for a splice term ``key``."""
+    return {
+        "/term": ("post", {"term": key}),
+        "/select": ("post", {"term": key, "indices": [0]}),
+        "/op": ("post", {"operation": "shift_up", "term": key}),
+        "/drag": ("post", {"term": key, "indices": [0], "delta": 0.05}),
+        "/control": ("post", {"term": "body.mean:age", "handle_index": 0, "value": 1.02}),
+        "/control_count": ("post", {"term": "body.mean:age", "count": 6}),
+        "/metrics": ("post", {"metric": "deviance"}),
+        "/summary": ("post", {"source": "in_force"}),
+        "/report": ("post", {"report": "validation"}),
+        "/export_file": ("post", {"format": "xlsx", "directory": "."}),
+        "/free_levels": ("post", {"term": key}),
+        "/unsmoothed": ("post", {"term": "body.mean:age"}),
+        "/rating_table": ("post", {"term": key}),
+        "/distribution": ("post", {"feature": key}),
+        "/risk": ("post", {"risks": [{"values": {}}]}),
+        "/risk_row": ("post", {"index": 0}),
+        "/save_directory": ("post", {"path": str(ROOT)}),
+        "/refit_offset": ("post", {}),
+        "/profile_distribution/start": ("post", {"parameter": "scale"}),
+        "/job_start": ("post", {"kind": "cv"}),
+        "/job_status": ("post", {"job_id": "none"}),
+        "/job_cancel": ("post", {"job_id": "none"}),
+        "/reorder_levels": ("post", {"term": key, "target_index": 0}),
+        "/revert_to_original": ("post", {}),
+        "/stage": ("post", {"operation": "collapse", "term": key, "params": {}}),
+        "/refit_pending": ("post", {}),
+        "/set_unseen": ("post", {"term": key, "unseen": "base"}),
+        "/note": ("post", {"id": "0000000", "note": "x"}),
+    }
+
+
+def test_every_route_answers_on_a_splice_offered_or_refused():
+    session = _session(split_case())
+    widget = _quiet_widget(session)
+    try:
+        client = _client(widget)
+        app = create_editor_app(widget)
+        posts = {
+            route.path
+            for route in app.routes
+            if "POST" in getattr(route, "methods", ()) and "{" not in route.path
+        }
+        requests = _requests("body.mean:group")
+        # Opening a directory starts the desktop's file browser and reads no model.
+        assert posts - {"/open_directory"} == set(requests), "a route without a request here"
+        answers = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for path, (_, body) in requests.items():
+                answers[path] = client.post(path, json=body)
+            answers["/state"] = client.get("/state")
+        crashed = {path: r.json() for path, r in answers.items() if r.status_code >= 500}
+        assert crashed == {}
+        refused = {path: r.json()["error"] for path, r in answers.items() if r.status_code == 400}
+        sentences = set(SPLICE_UNAVAILABLE.values())
+        for path in ("/free_levels", "/rating_table", "/refit_offset", "/stage", "/set_unseen"):
+            assert refused[path] in sentences, path
+        assert answers["/state"].json()["splice"]["method"] == "split"
+        assert answers["/summary"].json()["kind"] == "splice"
+    finally:
+        widget.close()
+
+
+def _report_names() -> list[str]:
+    return sorted({"validation", "cv", "final", "diagnose", *CHECK_REPORTS})
+
+
+@pytest.mark.parametrize("report", _report_names())
+def test_every_report_answers_on_a_splice(report):
+    session = _session(layer_case())
+    widget = _quiet_widget(session)
+    try:
+        inputs = ["age"] if report in GRAPH_ARGUMENTS or report in GRAPH_FACETS else None
+        response = _client(widget).post("/report", json={"report": report, "inputs": inputs})
+        assert response.status_code < 500, response.json()
+    finally:
+        widget.close()
+
+
+@pytest.mark.parametrize("kind", ["cv", "final_fit"])
+def test_every_job_kind_refuses_on_a_splice(kind):
+    widget = _quiet_widget(_session(layer_case()))
+    try:
+        response = _client(widget).post("/job_start", json={"kind": kind})
+        assert response.status_code == 400
+        assert response.json()["error"] == SPLICE_UNAVAILABLE[kind]
+    finally:
+        widget.close()

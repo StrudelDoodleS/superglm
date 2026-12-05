@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
+from typing import Any
 
 STRUCTURAL = "Changes that refit are not offered for a splice yet."
 _JOBLIB = "Export a splice as joblib; it keeps its history."
@@ -39,4 +40,41 @@ SPLICE_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
     }
 )
 
-__all__ = ["SPLICE_UNAVAILABLE", "STRUCTURAL"]
+#: The tools tied to one term, listed on each splice term's payload.
+TERM_TOOLS = ("special", "free_levels", "unsmoothed", "unseen")
+#: The tools of the whole session, listed on a splice session's editor state.
+SESSION_TOOLS = tuple(tool for tool in SPLICE_UNAVAILABLE if tool not in TERM_TOOLS)
+
+
+def splice_availability(session: Any = None) -> dict[str, str]:
+    """The reason for each tool of the whole session that is off, for a splice's editor state.
+
+    Every one is off for any splice, so the session is not read; the argument keeps the
+    SuperLSS signature (``lss.availability.session_availability``).
+    """
+    return {tool: SPLICE_UNAVAILABLE[tool] for tool in SESSION_TOOLS}
+
+
+def term_availability() -> dict[str, str]:
+    """The reason for each term tool that is off, for a splice term's payload."""
+    return {tool: SPLICE_UNAVAILABLE[tool] for tool in TERM_TOOLS}
+
+
+def splice_unavailable_evidence(tool: str, **fields: Any) -> dict[str, Any]:
+    """The calm payload an evidence route answers for a tool a splice does not offer.
+
+    ``fields`` (the revision, request sequence and source) are echoed so the page files the
+    answer like any other; ``error`` is the tool's sentence.
+    """
+    return {"available": False, **fields, "error": SPLICE_UNAVAILABLE[tool]}
+
+
+__all__ = [
+    "SESSION_TOOLS",
+    "SPLICE_UNAVAILABLE",
+    "STRUCTURAL",
+    "TERM_TOOLS",
+    "splice_availability",
+    "splice_unavailable_evidence",
+    "term_availability",
+]
