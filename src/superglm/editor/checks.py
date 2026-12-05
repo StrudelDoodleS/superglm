@@ -85,6 +85,7 @@ from numpy.typing import NDArray
 from scipy import special, stats
 
 from superglm._frame import EagerFrame, as_eager_frame
+from superglm._quantile_tails import residual_tails
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.checks.binned import _Binning, _cell_means, _covariate_bins
 from superglm.distributional.checks.calibration import (
@@ -109,6 +110,9 @@ from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
     _PROBABILITY_FLOOR,
     ResidualSet,
+    _law_windows,
+    _log_tails,
+    _quantiles,
     _residual_rng,
     _ResidualSample,
     _sample_residuals,
@@ -811,14 +815,14 @@ def _bin_moments(z: NDArray, codes: NDArray[np.intp], width: int) -> tuple[NDArr
 
 
 def _residual_statistics(
-    transforms: NDArray[np.float64], panels: Sequence[tuple[NDArray[np.intp], int]]
+    quantiles: NDArray[np.float64], panels: Sequence[tuple[NDArray[np.intp], int]]
 ) -> NDArray[np.float64]:
-    """Each replicate's least log level over every cell of residuals by input: ``transforms``
+    """Each replicate's least log level over every cell of residuals by input: ``quantiles``
     is ``(replicates, occurrences)``, and each panel the bin of every occurrence and its
     count of bins."""
-    least = np.full(len(transforms), np.inf)
-    for start in range(0, len(transforms), _REPLICATE_BLOCK):
-        z = special.ndtri(transforms[start : start + _REPLICATE_BLOCK])
+    least = np.full(len(quantiles), np.inf)
+    for start in range(0, len(quantiles), _REPLICATE_BLOCK):
+        z = quantiles[start : start + _REPLICATE_BLOCK]
         for codes, width in panels:
             n, mean, sd, skew = _bin_moments(z, codes, width)
             levels = normal_moment_levels(n, mean, sd, skew, log=True)
@@ -899,16 +903,16 @@ def _replicate_level(
     simulated: Callable[[], NullReplicates | None],
     statistic: Callable[[NDArray[np.float64]], tuple[float, float | None]],
 ) -> _Level:
-    """The level ``statistic`` reads from the split's replicates' transforms, as ``(level, log
-    level or None)``; the known-parameter level on the rows the model was fitted on, and with
-    the replicates' note where none were simulated or the level cannot be formed."""
+    """The level ``statistic`` reads from the split's replicates' quantile residuals, as
+    ``(level, log level or None)``; the known-parameter level on the rows the model was fitted
+    on, and with the replicates' note where none were simulated or the level cannot be formed."""
     replicates = simulated()
     if replicates is None:
         return _Level(None, 0, None)
-    if replicates.transforms is None:
+    if replicates.quantiles is None:
         return _Level(None, replicates.n_draws, replicates.note)
     try:
-        value, log_value = statistic(replicates.transforms)
+        value, log_value = statistic(replicates.quantiles)
     except ValueError:
         return _Level(None, replicates.n_draws, _UNSIMULATED_ROWS)
     if not math.isfinite(value):
@@ -937,11 +941,11 @@ def _map_body(
     flat = x_bins.codes * y_bins.n_groups + y_bins.codes
     size, rows = x_bins.n_groups * y_bins.n_groups, count.ravel()
 
-    def largest(transforms: NDArray[np.float64]) -> tuple[float, None]:
+    def largest(quantiles: NDArray[np.float64]) -> tuple[float, None]:
         # Each replicate's largest |z| over the cells some row falls in, read as the split's.
-        values = np.empty(len(transforms))
-        for start in range(0, len(transforms), _REPLICATE_BLOCK):
-            block = special.ndtri(transforms[start : start + _REPLICATE_BLOCK])
+        values = np.empty(len(quantiles))
+        for start in range(0, len(quantiles), _REPLICATE_BLOCK):
+            block = quantiles[start : start + _REPLICATE_BLOCK]
             offsets = flat[None, :] + size * np.arange(len(block))[:, None]
             totals = np.bincount(offsets.ravel(), block.ravel(), minlength=size * len(block))
             totals = totals.reshape(len(block), size)[:, rows > 0]
@@ -975,15 +979,15 @@ def _map_body(
 
 def _panel_levels(blocks: Iterable[NDArray[np.float64]], *, log: bool) -> float:
     """Barnard's level at ``CHECK_ALPHA`` of each replicate's least equal-local-levels statistic
-    over its panels, each block one panel's ``(replicates, n)`` sorted values; with ``log``, of
-    their logs. Exact: each panel resolves the rank Barnard's rule reads, and a row a panel
-    leaves at a floor stands above every resolved row of the least."""
-    levels = [
-        _order_statistic_levels(
-            block, resolve=max(_monte_carlo_rank(len(block), CHECK_ALPHA), 1), log=log
-        )
-        for block in blocks
-    ]
+    over its panels, each block one panel's ``(replicates, n)`` sorted quantile residuals, whose
+    two tails it reads; with ``log``, of their logs. Exact: each panel resolves the rank
+    Barnard's rule reads, and a row a panel leaves at a floor stands above every resolved row of
+    the least."""
+    levels = []
+    for block in blocks:
+        pit, log_q = residual_tails(block)
+        rank = max(_monte_carlo_rank(len(block), CHECK_ALPHA), 1)
+        levels.append(_order_statistic_levels(pit, resolve=rank, log=log, log_q=log_q))
     return monte_carlo_level(np.min(levels, axis=0), alpha=CHECK_ALPHA)
 
 
@@ -1161,9 +1165,9 @@ def _worm_body(
     # Compare pairs a panel with the fit's by its identity: its level's, or its distinct title.
     keys = labels if groups.keys is None else [groups.keys[p] for p in kept]
 
-    def least(transforms: NDArray[np.float64]) -> tuple[float, float | None]:
+    def least(quantiles: NDArray[np.float64]) -> tuple[float, float | None]:
         def blocks():
-            return (np.sort(transforms[:, rows], axis=1) for rows in members)
+            return (np.sort(quantiles[:, rows], axis=1) for rows in members)
 
         level = _panel_levels(blocks(), log=False)
         return level, _panel_levels(blocks(), log=True) if level < _LOG_BELOW else None
@@ -1207,9 +1211,9 @@ def _worm_body(
     else:
 
         def block(rows: slice) -> NDArray[np.float64]:
-            return special.ndtri(replicates.transforms[rows][:, ordered])
+            return replicates.quantiles[rows][:, ordered]
 
-        largest = _q_largest(block, len(replicates.transforms), codes, len(members))
+        largest = _q_largest(block, len(replicates.quantiles), codes, len(members))
         q_band = monte_carlo_level(largest, alpha=CHECK_ALPHA, larger_is_extreme=True)
     with np.errstate(invalid="ignore"):
         flagged = np.any(np.abs(scores) > q_band, axis=1)
@@ -1506,12 +1510,13 @@ class NullReplicates:
     the statistics' logs. ``levels`` then holds float64's rounding of it, zero or a subnormal,
     and the band is drawn at the log. Every other check maps to ``None``.
 
-    ``transforms`` are each replicate's transforms of the occurrences Q-Q and PIT read, a
-    read-only ``(n_draws, occurrences)`` block in the order of the split's residual sample
-    (``_sample_residuals`` at ``CHECK_SEED``), or ``None`` when nothing was simulated. The
-    checks of ``INPUT_CHECKS`` read their levels from them, binned as their own view bins the
-    split. They hold ``8 n_draws`` bytes per occurrence: 1.6 MB at 2,000 rows, 79 MB at the
-    sampler's cap of 100,000.
+    ``quantiles`` are each replicate's quantile residuals of the occurrences Q-Q and PIT read,
+    scored as the split's are, a read-only ``(n_draws, occurrences)`` block in the order of the
+    split's residual sample (``_sample_residuals`` at ``CHECK_SEED``), or ``None`` when nothing
+    was simulated. The checks of ``INPUT_CHECKS`` read their levels from them, binned as their
+    own view bins the split. They hold ``8 n_draws`` bytes per occurrence: 1.6 MB at 2,000
+    rows, 79 MB at the sampler's cap of 100,000. ``transforms``, a caller's block of their PITs
+    in their place, is read as ``ndtri(transforms)``.
     """
 
     levels: Mapping[str, float | None]
@@ -1520,6 +1525,7 @@ class NullReplicates:
     note: str | None = None
     log_levels: Mapping[str, float | None] = field(default_factory=dict)
     transforms: NDArray[np.float64] | None = None
+    quantiles: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         for name in ("levels", "log_levels"):
@@ -1533,6 +1539,12 @@ class NullReplicates:
             transforms = np.asarray(self.transforms, dtype=np.float64)
             transforms.setflags(write=False)
             object.__setattr__(self, "transforms", transforms)
+            if self.quantiles is None:
+                object.__setattr__(self, "quantiles", special.ndtri(transforms))
+        if self.quantiles is not None:
+            quantiles = np.asarray(self.quantiles, dtype=np.float64)
+            quantiles.setflags(write=False)
+            object.__setattr__(self, "quantiles", quantiles)
 
 
 class _Split(NamedTuple):
@@ -1679,9 +1691,10 @@ def _transforms(
     split: _Split,
     span: slice,
     responses: NDArray,
-    randomise: Callable[[NDArray, NDArray], NDArray] | None,
-) -> NDArray:
-    """Each response's transform under the fitted law, randomised and clipped as the split's."""
+    randomise: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None,
+) -> tuple[NDArray, NDArray]:
+    """Each response's transform under the fitted law, randomised and clipped as the split's,
+    and its quantile residual, read past the clip from its log tails as the split's are."""
     family = split.fitted.family
     count, width = responses.shape
     theta = np.tile(split.residuals.theta[split.rows[span]], (count, 1))
@@ -1691,12 +1704,17 @@ def _transforms(
         family.cdf(values, theta) if law is None else family.cdf_prior_weighted(values, theta, law),
         dtype=np.float64,
     ).reshape(count, width)
+    lower, drawn, r = upper, upper, np.ones(upper.shape)
     if randomise is not None:
         lower = np.asarray(
             family.cdf_left_limit(values, theta, weights=law), dtype=np.float64
         ).reshape(count, width)
-        upper = randomise(lower, upper)
-    return np.clip(upper, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
+        drawn, r = randomise(lower, upper)
+    windows = _law_windows(family, values, theta, law)
+    quantiles = _quantiles(
+        drawn.ravel(), r.ravel(), _log_tails(lower.ravel(), upper.ravel(), windows)
+    )[0]
+    return np.clip(drawn, _PROBABILITY_FLOOR, _PROBABILITY_CEILING), quantiles.reshape(count, width)
 
 
 def _atom_randomiser(split: _Split, count: int) -> Callable[[NDArray, NDArray], NDArray]:
@@ -1710,15 +1728,17 @@ def _atom_randomiser(split: _Split, count: int) -> Callable[[NDArray, NDArray], 
     """
     streams = [_residual_rng(CHECK_SEED, 1 if split.per_occurrence else 0) for _ in range(count)]
 
-    def randomise(lower: NDArray, upper: NDArray) -> NDArray:
+    def randomise(lower: NDArray, upper: NDArray) -> tuple[NDArray, NDArray]:
         drawn = np.array(upper, dtype=np.float64)
-        for stream, row, low, high in zip(streams, drawn, lower, upper, strict=True):
+        r = np.ones(drawn.shape)
+        for stream, row, at, low, high in zip(streams, drawn, r, lower, upper, strict=True):
             atoms = low < high
             if split.per_occurrence:
-                row[atoms] = stream.uniform(low[atoms], high[atoms])
+                at[atoms] = stream.uniform(size=np.count_nonzero(atoms))
             else:
-                row[atoms] = stream.uniform(low, high)[atoms]
-        return drawn
+                at[atoms] = stream.uniform(size=len(low))[atoms]
+            row[atoms] = low[atoms] + (high[atoms] - low[atoms]) * at[atoms]
+        return drawn, r
 
     return randomise
 
@@ -1758,13 +1778,14 @@ def _ae_statistics(tables: list[_AETable], totals: NDArray) -> NDArray[np.float6
 
 
 class _Scores(NamedTuple):
-    """What the replicates give: each replicate's sorted transforms the Q-Q plot reads, a
-    ``(replicates, n)`` block; each other check's statistic per replicate, or ``None`` where it
+    """What the replicates give: each replicate's sorted quantile residuals the Q-Q plot reads,
+    a ``(replicates, n)`` block; each other check's statistic per replicate, or ``None`` where it
     has none; each replicate's PIT histogram; each actual-over-expected table's
     ``(replicates, cells)`` actual totals by name; the natural logs of the PIT, quantile
-    calibration and residual statistics; and the transforms unsorted, in the sample's order."""
+    calibration and residual statistics; and the quantile residuals unsorted, in the sample's
+    order."""
 
-    transforms: NDArray[np.float64]
+    quantiles: NDArray[np.float64]
     statistics: dict[str, NDArray[np.float64] | None]
     counts: NDArray[np.int64]
     totals: dict[str, NDArray[np.float64]]
@@ -1779,9 +1800,11 @@ class _Scores(NamedTuple):
         Each level is selected on its own: a check whose replicate statistics give no finite
         level (one undefined, too few replicates) has none, and the others keep theirs.
         """
+        # Each residual's two tails, so one whose PIT rounds to 1 keeps its upper tail.
+        pit, log_q = residual_tails(self.quantiles)
         selections = {
             "check_qq": functools.partial(
-                _monte_carlo_order_statistic_level, self.transforms, alpha=CHECK_ALPHA
+                _monte_carlo_order_statistic_level, pit, alpha=CHECK_ALPHA, log_q=log_q
             )
         }
         for report, values in self.statistics.items():
@@ -1795,7 +1818,7 @@ class _Scores(NamedTuple):
                 )
         in_logs = {
             "check_qq": functools.partial(
-                _monte_carlo_order_statistic_level, self.transforms, alpha=CHECK_ALPHA, log=True
+                _monte_carlo_order_statistic_level, pit, alpha=CHECK_ALPHA, log=True, log_q=log_q
             )
         }
         for report, values in self.log_statistics.items():
@@ -1847,13 +1870,15 @@ def _scores(
     order = np.argsort(chosen, kind="stable")
     by_occurrence = chosen[order]
     read = np.empty((count, len(chosen)))
+    read_quantiles = np.empty((count, len(chosen)))
     exceeded = np.zeros((count, grid.size), dtype=np.int64)
     totals = np.zeros((count, width))
     for span, responses in blocks:
         rows = split.rows[span]
         lo, hi = np.searchsorted(by_occurrence, (span.start, span.stop))
-        transforms = _transforms(split, span, responses, randomise)
+        transforms, quantiles = _transforms(split, span, responses, randomise)
         read[:, order[lo:hi]] = transforms[:, by_occurrence[lo:hi] - span.start]
+        read_quantiles[:, order[lo:hi]] = quantiles[:, by_occurrence[lo:hi] - span.start]
         if thresholds is not None:
             exceeded += np.count_nonzero(responses[:, :, None] > thresholds[rows], axis=1)
         if tables:
@@ -1871,9 +1896,9 @@ def _scores(
     # Residuals by input reads each occurrence read in the bins of its retained row.
     retained = split.rows[chosen]
     panels = [(binning.codes[retained], binning.n_groups) for binning in binnings]
-    occurrences = read.copy()
+    occurrences = read_quantiles.copy()
     residual = _residual_statistics(occurrences, panels) if panels else None
-    read.sort(axis=1)
+    read_quantiles.sort(axis=1)
     pit_levels, log_pit_levels = _cell_statistics(pit, read.shape[1], 1.0 / PIT_BINS)
     statistics = {
         "check_pit": pit_levels,
@@ -1890,7 +1915,7 @@ def _scores(
         "check_calibration": log_calibration,
         "check_residuals": residual,
     }
-    return _Scores(read, statistics, pit, by_table, log_statistics, occurrences)
+    return _Scores(read_quantiles, statistics, pit, by_table, log_statistics, occurrences)
 
 
 def _cell_statistics(
@@ -2013,7 +2038,7 @@ def null_replicates(
         seed=int(seed),
         note=_UNSIMULATED_ROWS if refused or not split.complete else None,
         log_levels=log_levels,
-        transforms=scores.occurrences,
+        quantiles=scores.occurrences,
     )
 
 

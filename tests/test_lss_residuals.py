@@ -23,6 +23,7 @@ from superglm.distributional.residuals import (
     residual_values,
 )
 from superglm.distributional.weights import UnsupportedLikelihoodContractError
+from tests._beta_tail_oracle import mp
 from tests.bound_predictor_fixtures import model_from_templates
 
 
@@ -360,14 +361,22 @@ def test_the_true_model_gives_a_uniform_unclipped_pit(fit_case) -> None:
 
 
 def test_a_misspecified_model_shows_in_the_pit(misspecified_case) -> None:
+    """Log-normal responses read through a Gaussian with one scale: the PIT is far from uniform,
+    and the rows past ``1 - 1e-12`` are drawn where they are, each at its standardised distance
+    ``(y - mu) / sigma``, a Gaussian's quantile residual, rather than clipped. Demonstration: at
+    f16f470f5 they stopped at ``Phi^-1(1 - 1e-12)`` = 7.03 and counted as clipped."""
     fitted, X, y = misspecified_case
     residuals = compute_residuals(fitted, X, y)
 
     assert stats.kstest(residuals.pit, "uniform").pvalue < 1.0e-3
-    assert residuals.clipped_rows > 0
     assert np.all(residuals.pit >= 1.0e-12)
     assert np.all(residuals.pit <= 1.0 - 1.0e-12)
-    assert np.all(np.isfinite(residuals.quantile))
+    far = np.abs(residuals.quantile) > special.ndtri(1.0 - 1.0e-12)
+    assert np.any(far) and residuals.clipped_rows == 0
+    theta = residuals.theta[far]
+    np.testing.assert_allclose(
+        residuals.quantile[far], (y[far] - theta[:, 0]) / theta[:, 1], rtol=1e-12
+    )
 
 
 def test_residual_values_returns_the_named_kind(fit_case) -> None:
@@ -598,3 +607,37 @@ def test_residual_set_validates_its_payload(field, value, message) -> None:
     kwargs[field] = value
     with pytest.raises(ValueError, match=message):
         ResidualSet(**kwargs)
+
+
+def test_a_far_row_is_drawn_where_it_is_and_a_far_censored_row_from_its_tail(fit_case) -> None:
+    """Rows 7.5, 30 and -30 standard deviations from a GaussianLS fit's law: each residual is the
+    standardised distance ``(y - mu) / sigma``, a Gaussian's quantile residual, which float64
+    holds far past where ``u`` rounds to 0 or 1. A row right-censored 30 standard deviations up
+    has its PIT uniform on ``(F(c), 1)``: at its own draw ``r`` (stream 0 of the seed) its upper
+    tail is ``S(c) (1 - r)``, and its residual solves ``Phi(-z) = S(c) (1 - r)``, found here by
+    mpmath at 60 digits. No row is clipped.
+
+    Demonstration: at f16f470f5 the residuals stopped at ``Phi^-1(1 - 1e-12)`` = 7.03, and the far
+    rows counted as clipped. Mutation check: reading each draw past the clip as its clipped
+    ``ndtri`` again does the same.
+    """
+    fitted, X, y = fit_case
+    theta = np.asarray(fitted.predict_parameters(X.iloc[:4]), dtype=np.float64)
+    far = np.array([7.5, 30.0, -30.0, 30.0])
+    moved = np.asarray(y, dtype=np.float64).copy()
+    moved[:4] = theta[:, 0] + far * theta[:, 1]
+    distance = (moved[:4] - theta[:, 0]) / theta[:, 1]
+    residuals = compute_residuals(fitted, X, moved)
+    np.testing.assert_allclose(residuals.quantile[:4], distance, rtol=1e-12)
+    assert residuals.clipped_rows == 0
+
+    censored = np.array(["none"] * len(moved), dtype=object)
+    censored[3] = "right"
+    bounded = compute_residuals(fitted, X, moved, censored=censored)
+    r = np.random.default_rng(np.random.SeedSequence(42, spawn_key=(0,))).random(len(moved))[3]
+    with mp.workdps(60):
+        log_tail = mp.log(mp.ncdf(-mp.mpf(float(distance[3])))) + mp.log(1 - mp.mpf(float(r)))
+        expected = mp.findroot(lambda z: mp.log(mp.ncdf(-z)) - log_tail, float(distance[3]))
+    assert bounded.quantile[3] == pytest.approx(float(expected), rel=1e-12)
+    np.testing.assert_array_equal(bounded.quantile[:3], residuals.quantile[:3])
+    assert bounded.clipped_rows == 0

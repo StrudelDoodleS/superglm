@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.optimize import brentq, minimize, minimize_scalar, root
-from scipy.special import expit, log_ndtr
+from scipy.special import expit, log_ndtr, ndtri_exp
 from scipy.stats import norm
 
 from superglm import Categorical, Numeric, Spline, SuperGLM
@@ -273,13 +273,14 @@ def test_its_residuals_are_the_likelihoods(held_against):
     }
     for kind, reference in expected.items():
         np.testing.assert_allclose(metrics.residuals(kind), reference, rtol=1e-9, err_msg=kind)
-    # an outcome of probability below the residual's own 1e-10 floor sits on that floor
+    # An outcome of probability below the old 1e-10 floor is read from its own 60-digit tail
+    # at its draw r on its jump: an event's upper tail p (1 - r), a non-event's lower (1 - p) r.
     rare = np.where(event, log_p, log_q) < math.log(1e-10)
-    np.testing.assert_allclose(
-        metrics.residuals("quantile")[rare],
-        np.where(event, norm.ppf(1.0 - 1e-10), norm.ppf(1e-10))[rare],
-        rtol=1e-12,
-    )
+    r = np.random.default_rng(42).uniform(size=len(y))
+    with np.errstate(divide="ignore"):
+        drawn = np.where(event, -ndtri_exp(log_p + np.log1p(-r)), ndtri_exp(log_q + np.log(r)))
+    assert np.all(np.abs(drawn[rare]) > norm.ppf(1.0 - 1e-10))
+    np.testing.assert_allclose(metrics.residuals("quantile")[rare], drawn[rare], rtol=1e-12)
 
 
 def test_one_distant_event_does_not_move_the_other_rows_predictions():

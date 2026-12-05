@@ -255,18 +255,21 @@ def test_glm_residual_at_an_overflowing_prior_weight_stays_saturated(family):
 
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
-    ("family", "observed", "response", "weight", "level"),
+    ("family", "observed", "response", "weight"),
     [
         # Endpoints either side of the shape switch: F(9999) from SciPy, F(10000) the log tail.
-        ("poisson", [0.0, 1.0, 1.0, 2.0], 10000.0 / 9192.0, 9192.0, 1.0 - 1e-10),
+        ("poisson", [0.0, 1.0, 1.0, 2.0], 10000.0 / 9192.0, 9192.0),
         # y / mu rounds to zero at an ordinary shape.
-        ("gamma", [0.5, 1.5, 0.5, 1.5], 1e-20, 1.0, 1e-10),
+        ("gamma", [0.5, 1.5, 0.5, 1.5], 1e-20, 1.0),
     ],
 )
 def test_glm_residual_at_the_edges_of_the_tail_switch_is_the_cap(
-    family, observed, response, weight, level
+    family, observed, response, weight
 ):
-    """Pins master's behaviour at two boundary rows: the capped residual, with no warning.
+    """Pins master's behaviour at two boundary rows, with no warning. Each lies past the old cap
+    ``1e-10``, so its residual is read from its tail, here at 60 digits by mpmath: the Poisson
+    count's upper tail ``P(K >= k) (1 - r) + P(K > k) r`` at its draw ``r``, each ``P(k', lam)``
+    for the count ``k' = k`` or ``k + 1``, and the gamma row's lower tail ``P(a, x)``.
 
     Mutation checks: drawing between unordered Poisson endpoints raises ``high - low < 0``;
     forming ``log1p(-1)`` for the Gamma row without silencing it warns of a division by zero.
@@ -278,7 +281,21 @@ def test_glm_residual_at_the_edges_of_the_tail_switch_is_the_cap(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         residual = metrics.residuals("quantile")
-    assert residual == pytest.approx([special.ndtri(level)], rel=1e-12)
+    mean = float(metrics._mu[0])
+    with mp.workdps(60):
+        if family == "poisson":
+            count, rate = round(weight * response), mp.mpf(weight) * mp.mpf(mean)
+            r = mp.mpf(float(np.random.default_rng(42).uniform(size=1)[0]))
+            tail = (1 - r) * mp.gammainc(count, 0, rate, regularized=True) + r * mp.gammainc(
+                count + 1, 0, rate, regularized=True
+            )
+            expected = -special.ndtri(float(tail))
+        else:
+            shape = 1.0 / likelihood_scale(model.result).phi
+            x = mp.mpf(shape) * mp.mpf(response) / mp.mpf(mean)
+            expected = special.ndtri(float(mp.gammainc(mp.mpf(shape), 0, x, regularized=True)))
+    assert abs(expected) > -special.ndtri(1e-10)
+    assert residual == pytest.approx([expected], rel=1e-12)
 
 
 @pytest.mark.pins_behaviour

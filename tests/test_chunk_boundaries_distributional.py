@@ -19,6 +19,7 @@ import pytest
 
 from superglm import GeneralizedParetoLSS, TweedieLSS
 from superglm._frame import as_eager_frame
+from superglm.distributional import residuals as residuals_module
 from superglm.distributional._row_design import bounded_predictor_matrices
 from superglm.distributional.checks import qq
 from superglm.distributional.families import gaussian
@@ -73,8 +74,11 @@ def _discrete_layout(n: int):
     return build_stacked_layout(compiled)
 
 
+@pytest.mark.pins_behaviour
 def test_qq_envelope_is_the_same_in_simulation_blocks(monkeypatch) -> None:
-    """Blocks of three simulated vectors over ten (ragged last) give the one-block envelope.
+    """Pins that blocks of three simulated vectors over ten (ragged last) give the one-block
+    envelope, which held before the residuals read their log tails; its spy now also reads the
+    inverse in the residuals' module, where the envelope scores its cells.
 
     Tweedie has an atom at zero, so every simulated cell takes a uniform from one stream for
     its randomised PIT: blocks must take the stream's draws in order, each once, and read the
@@ -139,6 +143,8 @@ def test_qq_envelope_is_the_same_in_simulation_blocks(monkeypatch) -> None:
     )
     monkeypatch.setattr(TweedieLSS, "cdf", cdf)
     monkeypatch.setattr(qq, "special", SimpleNamespace(ndtri=ndtri))
+    # The envelope scores its cells through the residuals' own inverse.
+    monkeypatch.setattr(residuals_module, "special", SimpleNamespace(ndtri=ndtri))
     monkeypatch.setattr(qq, "_simulated_envelope", envelope)
 
     def payload(block_cells: int):

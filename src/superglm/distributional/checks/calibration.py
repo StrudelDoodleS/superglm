@@ -50,6 +50,7 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedVarianceFamily,
+    ResponseWindowFamily,
     VarianceFamily,
 )
 
@@ -424,6 +425,34 @@ def _row_law(family: Any, prior_law: NDArray | None) -> tuple[Any, Any]:
     return weighted_cdf, weighted_quantile
 
 
+def _exceedance(
+    family: Any,
+    cdf: Callable[[NDArray, NDArray], NDArray],
+    threshold: float,
+    theta: NDArray,
+    prior_law: NDArray | None,
+) -> NDArray[np.float64]:
+    """``P(Y > t)`` per row, the chance of the tail table's event ``y > t``.
+
+    A family with a window probability reads it from the window ``(t, inf]``, which is the
+    strict event's, in logs: one minus a distribution function rounds to zero once the chance
+    falls below float64's spacing at one, ``2**-53``. A family without one, or whose window
+    refuses, reads one minus its distribution function.
+    """
+    n_rows = len(theta)
+    if isinstance(family, ResponseWindowFamily):
+        try:
+            log_chance = family.log_window_probability(
+                np.full(n_rows, threshold), np.full(n_rows, np.inf), theta, prior_law
+            )
+        except ValueError:
+            pass
+        else:
+            with np.errstate(under="ignore"):
+                return np.exp(np.asarray(log_chance, dtype=np.float64))
+    return 1.0 - np.asarray(cdf(np.full(n_rows, threshold), theta), dtype=np.float64)
+
+
 def _validated_probability(name: str, value: float) -> float:
     number = float(value)
     if not 0.0 < number < 1.0:
@@ -707,7 +736,7 @@ def calibration_payload(
     reliability: dict[float, ReliabilityCurve] = {}
     replication = sample.rows
     for threshold in asked_thresholds:
-        exceedance = 1.0 - np.asarray(cdf(np.full(n_rows, threshold), theta), dtype=np.float64)
+        exceedance = _exceedance(family, cdf, threshold, theta, rows.prior_law)
         event = (response > threshold).astype(np.float64)
         clipped = np.clip(exceedance, _LOG_SCORE_FLOOR, 1.0 - _LOG_SCORE_FLOOR)
         score = -(event * np.log(clipped) + (1.0 - event) * np.log1p(-clipped))

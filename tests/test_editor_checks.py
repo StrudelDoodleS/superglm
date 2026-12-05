@@ -43,7 +43,6 @@ from superglm.distributional.kernels.generalized_pareto import (
 )
 from superglm.distributional.posterior import PosteriorDraws, posterior_parameters
 from superglm.distributional.residuals import (
-    _PROBABILITY_CEILING,
     compute_residuals,
     replication_sample,
 )
@@ -75,7 +74,6 @@ from superglm.stats import (
     bonferroni_binomial_band,
     equal_local_levels_band,
     monte_carlo_level,
-    order_statistic_level,
 )
 from tests._beta_tail_oracle import log_beta_tail, lower_edge_z, mp
 
@@ -423,10 +421,12 @@ def test_levels_below_float64s_range_still_flag_a_far_misfit():
 
     Each level is read in logs, and each check leaves its band at exactly the cells and points
     whose log tail is below it. Quantile calibration's tails have the closed form
-    ``n log(1 - p)``, since every response exceeds every quantile. Q-Q's are each order
-    statistic's upper tail at the clipped transform, read to 60 digits. The band each body draws
-    is the band it counts, and its extreme Q-Q edges are finite. Demonstration: at a71b72274
-    both levels were 0 and neither check flagged. Mutation checks: reading Q-Q's or quantile
+    ``n log(1 - p)``, since every response exceeds every quantile. Each Q-Q residual lies
+    ``(100 - mu) / sigma`` standard deviations up, past the farthest float64 holds, so it is
+    drawn there, at ``-Phi^-1(2**-1074)``, and each order statistic's upper tail at it is read to
+    60 digits. The band each body draws is the band it counts, and its
+    extreme Q-Q edges are finite. Demonstration: at a71b72274 both levels were 0 and neither
+    check flagged. Mutation checks: reading Q-Q's or quantile
     calibration's level from the probabilities alone, dropping the continued fraction, or mapping the edges
     to the normal scale through their probabilities, which underflow, each fails it.
     """
@@ -455,11 +455,14 @@ def test_levels_below_float64s_range_still_flag_a_far_misfit():
 
     qq = bodies["check_qq"]
     n, level = qq["n"], qq["log_local_level"]
-    assert np.all(np.asarray(qq["observed"]) == special.ndtri(_PROBABILITY_CEILING))
+    theta = np.asarray(lss._require_fitted().predict_parameters(held.X), dtype=np.float64)
+    assert (100.0 - theta[0, 0]) / theta[0, 1] > 100.0
+    far = -special.ndtri(2.0**-1074)
+    np.testing.assert_allclose(qq["observed"], far, rtol=1e-12)
     # Order statistic ``n + 1 - m`` leaves upward when ``log 2 + log P(Bin(n, 1 - u) >= m)`` is
     # below the level; the tail falls with ``m``, so past ``m = 100`` every one leaves.
     with mp.workdps(60):
-        above = 1 - mp.mpf(_PROBABILITY_CEILING)
+        above = mp.ncdf(-mp.mpf(far))
     tails = np.array([math.log(2.0) + log_beta_tail(m, n + 1 - m, above) for m in range(1, 101)])
     assert tails[-1] < level
     expected = n - 100 + int(np.count_nonzero(tails < level))
@@ -492,7 +495,7 @@ def test_a_pit_level_below_float64s_range_is_read_and_drawn_in_logs():
     logs = np.r_[-rng.uniform(800.0, 3000.0, 5), np.log(rng.uniform(1e-30, 1.0, 94))]
     probabilities = np.exp(logs)
     scores = checks._Scores(
-        transforms=np.sort(rng.uniform(size=(99, 30)), axis=1),
+        quantiles=special.ndtri(np.sort(rng.uniform(size=(99, 30)), axis=1)),
         statistics={"check_pit": probabilities, "check_calibration": None, "check_ae": None},
         counts=np.zeros((99, 20), dtype=np.int64),
         totals={},
@@ -991,7 +994,9 @@ def test_a_capped_split_scores_the_sample_it_reads_across_blocks(name, request, 
     sample = replication_sample(residuals, max_rows=50, seed=42)
     assert len(sample) == 50 and sample.max() >= 3 * 64
     # The family's distribution function over a block or over every row: equal within rounding.
-    np.testing.assert_allclose(scored.transforms[0], np.sort(residuals.pit[sample]), rtol=8 * _U)
+    np.testing.assert_allclose(
+        special.ndtr(scored.quantiles[0]), np.sort(residuals.pit[sample]), rtol=64 * _U
+    )
 
 
 def test_a_capped_split_holds_the_transforms_of_its_sample_alone(calm, monkeypatch):
@@ -1439,24 +1444,26 @@ def _statistics(bodies: dict[str, dict[str, Any]]) -> dict[str, float]:
     trials = np.rint(cal["quantiles"]["weight"])
     exceeded = np.rint(np.asarray(cal["quantiles"]["realised_exceedance"]) * trials)
     return {
-        "check_qq": order_statistic_level(special.ndtr(qq["observed"])),
+        "check_qq": _direct_qq_levels(np.asarray(qq["observed"], dtype=np.float64)[None, :])[0],
         "check_pit": binomial_cell_level(pit["counts"], pit["n_rows"], 1 / 20),
         "check_calibration": binomial_cell_level(exceeded, trials, 1 - np.asarray(QUANTILE_GRID)),
         "check_ae": _ae_statistic(bodies["check_ae"]),
     }
 
 
-def _direct_qq_levels(transforms: np.ndarray) -> np.ndarray:
-    """Each row's least two-sided tail, every order statistic read from SciPy's Beta law."""
-    n = transforms.shape[1]
+def _direct_qq_levels(quantiles: np.ndarray) -> np.ndarray:
+    """Each row's least two-sided tail, every order statistic read from SciPy's Beta law: below
+    at the residual's ``Phi(z)``, above at its own upper tail, ``exp(log Phi(-z))``."""
+    n = quantiles.shape[1]
     i = np.arange(1, n + 1)
-    lower, upper = stats.beta.cdf(transforms, i, n + 1 - i), stats.beta.sf(transforms, i, n + 1 - i)
+    lower = stats.beta.cdf(special.ndtr(quantiles), i, n + 1 - i)
+    upper = stats.beta.cdf(np.exp(special.log_ndtr(-quantiles)), n + 1 - i, i)
     return np.min(2 * np.minimum(lower, upper), axis=1)
 
 
 def _replicate_statistics(scored: Any) -> dict[str, np.ndarray]:
     """Each check's statistic on every replicate ``_scored_replicates`` scores, Q-Q's direct."""
-    return {**scored.statistics, "check_qq": _direct_qq_levels(scored.transforms)}
+    return {**scored.statistics, "check_qq": _direct_qq_levels(scored.quantiles)}
 
 
 def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
@@ -1469,7 +1476,7 @@ def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
     replicates = null_replicates(calm.lss, calm.validation, inputs=["x", "g"])
     assert (replicates.n_draws, replicates.seed, replicates.note) == (99, 42, None)
     fields = [field.name for field in dataclasses.fields(replicates)]
-    assert fields == ["levels", "n_draws", "seed", "note", "log_levels", "transforms"]
+    assert fields == ["levels", "n_draws", "seed", "note", "log_levels", "transforms", "quantiles"]
     assert all(type(replicates.levels[report]) is float for report in SIMULATED_REPORTS)
     statistics = _replicate_statistics(
         checks._scored_replicates(calm.lss, calm.validation, inputs=["x", "g"])
@@ -2807,3 +2814,29 @@ def test_a_qq_level_below_the_normal_range_given_as_a_number_draws_its_edges():
     assert by_number["outside"] == by_log["outside"] == 2
     np.testing.assert_array_equal(by_number["band_upper"], by_log["band_upper"])
     np.testing.assert_array_equal(by_number["band_lower"], by_log["band_lower"])
+
+
+def test_a_replicate_level_reads_the_upper_tail_of_a_residual_whose_pit_rounds_to_one():
+    """Ninety-nine replicates of 30 residuals, twenty with their largest at 9 standard
+    deviations, whose PIT rounds to 1. Each replicate's Q-Q statistic, and each worm panel's,
+    reads that residual's upper tail from the residual itself, so Barnard's level is the 5th
+    smallest of the statistics read from SciPy's Beta law at both tails, about ``7e-18``, not 0.
+
+    Demonstration: at f16f470f5 the replicates carried clipped PITs, and a worm panel read its
+    block as PITs. Mutation check: reading the levels from the PIT alone reads those twenty
+    statistics as 0, and the level as 0.
+    """
+    z = np.sort(np.random.default_rng(8).normal(size=(99, 30)), axis=1)
+    z[:20, -1] = 9.0
+    assert np.all(special.ndtr(z[:20, -1]) == 1.0)
+    scores = checks._Scores(
+        quantiles=z,
+        statistics={"check_pit": None, "check_calibration": None, "check_ae": None},
+        counts=np.zeros((99, 20), dtype=np.int64),
+        totals={},
+        log_statistics={"check_pit": None, "check_calibration": None},
+    )
+    expected = monte_carlo_level(_direct_qq_levels(z), alpha=checks.CHECK_ALPHA)
+    assert 0.0 < expected < 1e-16
+    assert scores.levels()[0]["check_qq"] == expected
+    assert checks._panel_levels([z], log=False) == expected

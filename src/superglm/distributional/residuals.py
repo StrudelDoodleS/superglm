@@ -4,9 +4,13 @@
 quantile residual of Dunn and Smyth (1996), *JCGS* 5(3); under a correct model
 ``u`` is uniform and ``r`` standard normal (calibration reading: Gneiting,
 Balabdaoui and Raftery 2007, *JRSS B* 69(2)). A point mass takes
-``u ~ U(F(y-), F(y))``, counted in ``randomised_rows``; ``u`` is clipped into
-``[1e-12, 1 - 1e-12]`` before the inverse, and the clipped count is reported
-as misfit. A truncated row with window ``(a, b]`` and ``D = F(b) - F(a)`` has
+``u ~ U(F(y-), F(y))``, counted in ``randomised_rows``. ``pit`` is ``u``
+clipped into ``[1e-12, 1 - 1e-12]``. Inside that interval ``r = Phi^-1(u)``;
+past it ``r`` is read from the row's log tails (``drawn_log_tails``), each
+end of its jump read again from the family's window where float64 cannot
+hold it as a probability, so a far residual is drawn where it is. Only a
+tail of zero, the law's own end, keeps the clip, and those rows are counted
+in ``clipped_rows``. A truncated row with window ``(a, b]`` and ``D = F(b) - F(a)`` has
 ``u = (F(y) - F(a)) / D``; a right-censored row at ``c`` is uniform on
 ``((F(c) - F(a)) / D, 1)`` and a left-censored one on
 ``(0, (F(c) - F(a)) / D)``, both randomised.
@@ -24,6 +28,8 @@ from numpy.typing import NDArray
 from scipy import special
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._quantile_tails import drawn_log_tails, normal_scores
+from superglm._roundoff import TINY
 from superglm._utils import occurrence_rows
 from superglm.distributional._common import json_floats, readonly_float
 from superglm.distributional.family import (
@@ -62,6 +68,14 @@ _PROBABILITY_FLOOR = 1.0e-12
 _PROBABILITY_CEILING = 1.0 - _PROBABILITY_FLOOR
 #: Most occurrences a row-level check reads; above it a subset without replacement.
 _MAX_REPLICATION_ROWS = 100_000
+#: An end ``p`` of a row's jump is read as ``log p`` from the least normal float up, and
+#: ``log(1 - p)`` as ``log1p(-p)`` while ``1 - p`` is at least ``2**-26``, where rounding ``p``
+#: costs at most ``2**-27`` of it; nearer 0 or 1 the family's window reads the end again.
+_NEAR_ONE = 2.0**-26
+
+#: ``windows(rows)`` gives the rows' ``log P(Y <= y)`` and ``log P(Y > y)`` under their law, or
+#: ``None`` where the family refuses them.
+Windows = Callable[[NDArray[np.intp]], "tuple[NDArray, NDArray] | None"]
 
 
 def _validated_kind(kind: str) -> ResidualKind:
@@ -79,8 +93,10 @@ class ResidualSet:
     law's own weights (ones under the frequency contract). Zero-weight rows
     are absent. ``pit_lower`` and ``pit_upper``, when present, are the
     unclipped bounds ``F(y-)`` and ``F(y)``; ``bounds`` are the resolved
-    truncation and censoring of the retained rows, or ``None``. Everything
-    describes physical rows.
+    truncation and censoring of the retained rows, or ``None``. ``log_tails``,
+    when present, is a ``(rows, 4)`` block of each row's ``log F(y-)``,
+    ``log F(y)``, ``log P(Y >= y)`` and ``log P(Y > y)``, which a residual past
+    the clip is read from. Everything describes physical rows.
     """
 
     pit: NDArray[np.float64]
@@ -96,6 +112,7 @@ class ResidualSet:
     pit_lower: NDArray[np.float64] | None = None
     pit_upper: NDArray[np.float64] | None = None
     bounds: ResponseBounds | None = None
+    log_tails: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         pit = readonly_float(self.pit)
@@ -145,6 +162,11 @@ class ResidualSet:
                 raise ValueError("CDF intervals must give finite ordered bounds in [0, 1] per row")
             object.__setattr__(self, "pit_lower", lower)
             object.__setattr__(self, "pit_upper", upper)
+        if self.log_tails is not None:
+            tails = readonly_float(self.log_tails)
+            if tails.shape != (n_rows, 4):
+                raise ValueError("log_tails must give four log tails per row")
+            object.__setattr__(self, "log_tails", tails)
         object.__setattr__(self, "pit", pit)
 
     @property
@@ -210,17 +232,125 @@ def compute_residuals(
         censored=censored,
     )
     lower, upper = evaluation.pit_lower, evaluation.pit_upper
-    atoms = lower < upper
-    u = np.where(atoms, _residual_rng(seed, 0).uniform(lower, upper), upper)
-    clipped_rows = int(np.count_nonzero((u < _PROBABILITY_FLOOR) | (u > _PROBABILITY_CEILING)))
-    u = np.clip(u, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
+    atoms = _jumps(lower, upper, evaluation.log_tails)
+    r = np.where(atoms, _residual_rng(seed, 0).uniform(size=len(lower)), 1.0)
+    u = np.where(atoms, lower + (upper - lower) * r, upper)
+    quantile, clipped = _quantiles(u, r, evaluation.log_tails)
     return ResidualSet(
-        pit=u,
-        quantile=special.ndtri(u),
-        clipped_rows=clipped_rows,
+        pit=np.clip(u, _PROBABILITY_FLOOR, _PROBABILITY_CEILING),
+        quantile=quantile,
+        clipped_rows=int(np.count_nonzero(clipped)),
         randomised_rows=int(np.count_nonzero(atoms)),
         **evaluation._asdict(),
     )
+
+
+def _jumps(lower: NDArray, upper: NDArray, log_tails: NDArray | None) -> NDArray[np.bool_]:
+    """The rows whose PIT is drawn across a jump of their law: ``F(y-) < F(y)``, or, where the
+    two ends round to one probability, a jump their log tails still hold."""
+    jumps = np.asarray(lower) < np.asarray(upper)
+    if log_tails is not None:
+        jumps |= (log_tails[:, 0] < log_tails[:, 1]) | (log_tails[:, 2] > log_tails[:, 3])
+    return jumps
+
+
+def _log_tails(
+    lower: NDArray,
+    upper: NDArray,
+    windows: Windows | None,
+    own: tuple[NDArray, NDArray] | None = None,
+) -> NDArray[np.float64]:
+    """Each row's ``log F(y-)``, ``log F(y)``, ``log P(Y >= y)`` and ``log P(Y > y)``, a
+    ``(rows, 4)`` block, from its jump ``[lower, upper] = [F(y-), F(y)]``.
+
+    ``own`` marks the ends that are the law's own 0 and 1 (a censored row's open side); by
+    default, and besides, an end of a jump that is exactly 0 or 1 is one (an atom at the bottom
+    of the support). Every other end is ``F(y)``. An end float64 cannot hold as a probability
+    (below the least normal float, or within ``_NEAR_ONE`` of 1) is read again from
+    ``windows``; where there are none, or they refuse, it keeps its probability's.
+    """
+    lower = np.asarray(lower, dtype=np.float64)
+    upper = np.asarray(upper, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        tails = np.column_stack([np.log(lower), np.log(upper), np.log1p(-lower), np.log1p(-upper)])
+    interval = lower < upper
+    own = (
+        (interval & (lower == 0.0)) | (False if own is None else own[0]),
+        (interval & (upper == 1.0)) | (False if own is None else own[1]),
+    )
+    tails[own[0], 0], tails[own[0], 2] = -np.inf, 0.0
+    tails[own[1], 1], tails[own[1], 3] = 0.0, -np.inf
+    unheld = np.zeros(len(lower), dtype=bool)
+    for end, law in zip((lower, upper), own, strict=True):
+        unheld |= ~law & ((end < TINY) | (1.0 - end < _NEAR_ONE))
+    rows = np.flatnonzero(unheld)
+    found = None if windows is None or not rows.size else windows(rows)
+    if found is not None:
+        below, above = found
+        for column, law in enumerate(own):
+            at = ~law[rows]
+            tails[rows[at], column] = below[at]
+            tails[rows[at], column + 2] = above[at]
+    return tails
+
+
+def _quantiles(
+    u: NDArray, r: NDArray, log_tails: NDArray | None
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """The quantile residuals of the draws ``u``, each at ``r`` in its row's jump, and which met
+    the clip.
+
+    Inside ``[_PROBABILITY_FLOOR, _PROBABILITY_CEILING]`` each is ``ndtri(u)``. Past it each is
+    read from its row's ``log_tails``, and only a tail of zero, the law's own end, keeps the
+    clip; without log tails (a payload made before them) every one past it does.
+    """
+    quantile = special.ndtri(np.clip(u, _PROBABILITY_FLOOR, _PROBABILITY_CEILING))
+    far = np.flatnonzero((u < _PROBABILITY_FLOOR) | (u > _PROBABILITY_CEILING))
+    clipped = np.zeros(len(u), dtype=bool)
+    if not far.size:
+        return quantile, clipped
+    if log_tails is None:
+        clipped[far] = True
+        return quantile, clipped
+    read = normal_scores(*drawn_log_tails(*log_tails[far].T, r[far]))
+    held = np.isfinite(read)
+    quantile[far[held]] = read[held]
+    clipped[far[~held]] = True
+    return quantile, clipped
+
+
+def _law_windows(
+    family: Any,
+    values: NDArray,
+    theta: NDArray,
+    prior_law: NDArray | None,
+    bounds: tuple[NDArray, NDArray, NDArray] | None = None,
+) -> Windows | None:
+    """``windows`` for ``_log_tails`` from the family's window probability, or ``None`` where it
+    has none. ``bounds``, each row's ``(lower, upper, log mass)``, are a bounded row's window
+    and the log of its mass: its tails are the parent's over that mass, and a row with no mass
+    lies at the top. A window the family refuses is ``None``, which keeps the probabilities."""
+    if not isinstance(family, ResponseWindowFamily):
+        return None
+
+    def windows(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray] | None:
+        y = values[rows]
+        if bounds is None:
+            low, high, log_mass = np.full(len(rows), -np.inf), np.full(len(rows), np.inf), 0.0
+        else:
+            low, high, log_mass = (part[rows] for part in bounds)
+        weights = None if prior_law is None else prior_law[rows]
+        try:
+            below = family.log_window_probability(low, y, theta[rows], weights)
+            above = family.log_window_probability(y, high, theta[rows], weights)
+        except ValueError:
+            return None
+        with np.errstate(invalid="ignore"):
+            below, above = np.asarray(below) - log_mass, np.asarray(above) - log_mass
+        empty = ~np.isfinite(np.broadcast_to(log_mass, below.shape))
+        return np.where(empty, 0.0, below), np.where(empty, -np.inf, above)
+
+    return windows
 
 
 class _ResidualEvaluation(NamedTuple):
@@ -233,6 +363,7 @@ class _ResidualEvaluation(NamedTuple):
     pit_lower: NDArray
     pit_upper: NDArray
     bounds: ResponseBounds | None
+    log_tails: NDArray
 
 
 def _bounded_intervals(
@@ -241,11 +372,13 @@ def _bounded_intervals(
     upper: NDArray,
     bounds: ResponseBounds,
     log_window: Callable[[NDArray, NDArray, NDArray], NDArray],
-) -> tuple[NDArray, NDArray]:
+) -> tuple[NDArray, NDArray, tuple[NDArray, NDArray, NDArray]]:
     """Map the parent CDF interval of each bounded row to its truncated or censored one.
 
     Probabilities are ratios of tail-safe log window probabilities; a window
     with no fitted mass puts the row at the top, where the clipped count shows it.
+    Also returns each row's window and the log of its mass, ``(-inf, inf, 0)`` on
+    a row with no bounds, which ``_law_windows`` reads its tails over.
     """
     new_lower = np.array(lower, dtype=np.float64, copy=True)
     new_upper = np.array(upper, dtype=np.float64, copy=True)
@@ -260,7 +393,9 @@ def _bounded_intervals(
     # interval runs from its edge to the end beyond its bound.
     new_lower[rows] = np.where(has_mass & (side == LEFT_CENSORED), 0.0, edge)
     new_upper[rows] = np.where(has_mass & (side == RIGHT_CENSORED), 1.0, edge)
-    return np.clip(new_lower, 0.0, 1.0), np.clip(new_upper, 0.0, 1.0)
+    window = (np.full(len(values), -np.inf), np.full(len(values), np.inf), np.zeros(len(values)))
+    window[0][rows], window[1][rows], window[2][rows] = a, b, log_mass
+    return np.clip(new_lower, 0.0, 1.0), np.clip(new_upper, 0.0, 1.0), window
 
 
 def _evaluate_residuals(
@@ -360,6 +495,7 @@ def _evaluate_residuals(
             family.cdf_left_limit(values, theta, weights=prior_law),
             dtype=np.float64,
         )
+    window = own = None
     if bounds is not None:
         if not isinstance(family, ResponseWindowFamily) or isinstance(family, AtomFamily):
             raise NotImplementedError(
@@ -375,7 +511,11 @@ def _evaluate_residuals(
                 dtype=np.float64,
             )
 
-        lower, upper = _bounded_intervals(values, lower, upper, bounds, log_window)
+        lower, upper, window = _bounded_intervals(values, lower, upper, bounds, log_window)
+        # A censored row's open side is its law's own end, wherever its other end rounds.
+        held = np.isfinite(window[2])
+        own = (held & (bounds.side == LEFT_CENSORED), held & (bounds.side == RIGHT_CENSORED))
+    windows = _law_windows(family, values, theta, prior_law, window)
     return _ResidualEvaluation(
         theta=theta,
         eta=eta,
@@ -386,6 +526,7 @@ def _evaluate_residuals(
         pit_lower=lower,
         pit_upper=upper,
         bounds=bounds,
+        log_tails=_log_tails(lower, upper, windows, own),
     )
 
 
@@ -425,18 +566,24 @@ def _validate_residual_evaluation(
                     "residuals must come from the same rows and deterministic evaluation"
                 )
             continue
-        # Legacy continuous payloads do not carry intervals. Their transform
-        # is still checked below against the current deterministic CDF.
-        if stored is None and name in ("pit_lower", "pit_upper"):
+        # Legacy continuous payloads do not carry intervals or log tails. Their
+        # transform is still checked below against the current deterministic CDF.
+        if stored is None and name in ("pit_lower", "pit_upper", "log_tails"):
             continue
         if not np.array_equal(stored, expected):
             raise ValueError("residuals must come from the same rows and deterministic evaluation")
     lower = np.clip(current.pit_lower, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
     upper = np.clip(current.pit_upper, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
+    # Inside the clip a residual is ``ndtri`` of its ``pit``; at the clip it lies there or
+    # beyond it, read from its log tails.
+    ndtri_pit = special.ndtri(residuals.pit)
+    at_clip = (residuals.pit == _PROBABILITY_FLOOR) | (residuals.pit == _PROBABILITY_CEILING)
+    beyond = np.sign(residuals.quantile) * (residuals.quantile - ndtri_pit) >= 0.0
     if (
         not np.all((residuals.pit >= lower) & (residuals.pit <= upper))
-        or not np.array_equal(residuals.quantile, special.ndtri(residuals.pit))
-        or residuals.randomised_rows != np.count_nonzero(current.pit_lower < current.pit_upper)
+        or not np.all(np.where(at_clip, beyond, residuals.quantile == ndtri_pit))
+        or residuals.randomised_rows
+        != np.count_nonzero(_jumps(current.pit_lower, current.pit_upper, current.log_tails))
     ):
         raise ValueError("residuals must come from the same rows and deterministic evaluation")
 
@@ -476,13 +623,12 @@ def _sample_residuals(
                 raise ValueError("frequency atom replication needs retained CDF intervals")
         else:
             lower, upper = residuals.pit_lower[rows], residuals.pit_upper[rows]
-            atoms = lower < upper
-            pit[atoms] = np.clip(
-                _residual_rng(seed, 1).uniform(lower[atoms], upper[atoms]),
-                _PROBABILITY_FLOOR,
-                _PROBABILITY_CEILING,
-            )
-            quantile[atoms] = special.ndtri(pit[atoms])
+            tails = None if residuals.log_tails is None else residuals.log_tails[rows]
+            atoms = _jumps(lower, upper, tails)
+            r = _residual_rng(seed, 1).uniform(size=np.count_nonzero(atoms))
+            u = lower[atoms] + (upper[atoms] - lower[atoms]) * r
+            pit[atoms] = np.clip(u, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
+            quantile[atoms] = _quantiles(u, r, None if tails is None else tails[atoms])[0]
     return _ResidualSample(rows, pit, quantile)
 
 

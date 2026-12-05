@@ -1611,3 +1611,32 @@ def test_reliability_curve_validates_its_inputs() -> None:
         reliability_curve(np.array([0.5]), np.array([1.0]), n_boot=0)
     with pytest.raises(ValueError, match="at least one row"):
         reliability_curve(np.zeros(0), np.zeros(0))
+
+
+@pytest.mark.parametrize("case", ["gaussian_case", "gamma_case"])
+def test_a_tail_table_keeps_a_deep_chance_float64_holds(case, request) -> None:
+    """A threshold far above every row's law: each row's chance of ``y > t`` lies below
+    ``2**-53``, where one minus the distribution function rounds to 0, yet float64 holds it.
+    The expected count is their sum and its standard error ``sqrt(sum p (1 - p))``, each against
+    SciPy's survival function at the row's own law (``loc, scale`` for the Gaussian, shape
+    ``1 / cv^2`` and scale ``mean cv^2`` for the gamma). The strict event ``y > t`` is still
+    counted: none of the rows lies there.
+
+    Demonstration: at f16f470f5 the table read ``1 - F(t)``, and both were 0. Mutation check:
+    reading the chance as ``1 - F(t)`` again gives 0.
+    """
+    fitted, X, y = request.getfixturevalue(case)
+    theta = np.asarray(fitted.predict_parameters(X), dtype=np.float64)
+    if case == "gaussian_case":
+        threshold = float(np.max(theta[:, 0] + 12.0 * theta[:, 1]))
+        chance = stats.norm.sf(threshold, loc=theta[:, 0], scale=theta[:, 1])
+    else:
+        shape, scale = theta[:, 1] ** -2.0, theta[:, 0] * theta[:, 1] ** 2
+        threshold = float(np.max(stats.gamma.isf(1e-20, a=shape, scale=scale)))
+        chance = stats.gamma.sf(threshold, a=shape, scale=scale)
+    assert 0.0 < np.max(chance) < 2.0**-53
+    payload = calibration_payload(fitted, X, y, thresholds=(threshold,), by_parameter_deciles=False)
+    row = payload.tails.iloc[0]
+    assert row["expected"] == pytest.approx(np.sum(chance), rel=1e-10, abs=0)
+    assert row["se"] == pytest.approx(math.sqrt(np.sum(chance * (1.0 - chance))), rel=1e-10, abs=0)
+    assert row["realised"] == 0.0

@@ -1026,21 +1026,82 @@ def test_nullable_missing_labels_form_their_own_group():
     assert payload["groups"]["label"] == ["(missing)", "a"]
 
 
+def test_a_held_out_row_40_sds_out_leaves_a_band_at_a_replicate_level():
+    """The reported case: a Gaussian fitted on 40 rows and read on 1,000 held-out rows, one of
+    them 40 standard deviations above its mean. The replicates carry the fit's own noise, and
+    their level is far below the known-parameter one (about ``1.7e-32``), so the band's top edge
+    lies near 12.4. The row's residual is its standardised distance, out to the farthest float64
+    holds (38.47), above that edge, and the check flags it.
+
+    Demonstration: at f16f470f5 the residual stopped at ``Phi^-1(1 - 1e-10)`` = 6.36, inside the
+    band, and nothing was flagged. Mutation check: clipping the residuals again does the same.
+    """
+    rng = np.random.default_rng(7)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 40)})
+    model = SuperGLM(family="gaussian", features={"x": Numeric()})
+    model.fit(X, 1.0 + 2.0 * X["x"].to_numpy() + rng.normal(0.0, 1.0, 40))
+    held = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 1000)})
+    y = 1.0 + 2.0 * held["x"].to_numpy() + rng.normal(0.0, 1.0, 1000)
+    y[0] = model.predict(held.iloc[:1])[0] + 40.0 * math.sqrt(model.result.phi)
+    rows = checks.glm_residual_rows(model, held, y)
+    replicates = checks.glm_null_replicates(model, held, rows, n_draws=99, seed=7)
+    qq = checks.qq_check(rows, replicates=replicates).to_json()
+    metrics = model.metrics(held, y)
+    distance = (y[0] - metrics._mu[0]) / math.sqrt(metrics.phi_likelihood)
+    reach = -special.ndtri(2.0**-1074)
+    assert rows.quantile[0] == pytest.approx(min(distance, reach), rel=1e-12) and distance > 39.0
+    assert qq["local_level"] < 1e-20
+    top = int(np.flatnonzero(np.asarray(qq["index"]) == rows.n_rows - 1)[0])
+    assert qq["observed"][top] == rows.quantile[0] > qq["band_upper"][top]
+    assert (qq["outside"], qq["flagged"]) == (1, True)
+
+
+def test_a_qq_reads_the_upper_tail_of_a_residual_whose_pit_rounds_to_one():
+    """A Gaussian fit to 1,000 rows, read with one row 9.5 standard deviations above its mean, at
+    a given local level of ``1e-30``. The row's residual is drawn there, and its ``pit``,
+    ``1 - 1.1e-21``, rounds to 1, but its upper tail is read from the residual: the top order
+    statistic's two-sided tail, ``2 (1 - (1 - s)^n)`` at ``s = Phi(-9.5)``, read to 60 digits, is
+    about ``2e-18``, above the level, so it stays inside the band.
+
+    Demonstration: at f16f470f5 the residual stopped at 6.36. Mutation check: reading the upper
+    tails from ``pit`` alone reads that tail as 0 and flags the row.
+    """
+    n, level = 1_000, 1e-30
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
+    y = 1.0 + 2.0 * X["x"].to_numpy() + rng.normal(0.0, 1.0, n)
+    model = SuperGLM(family="gaussian", features={"x": Numeric()})
+    model.fit(X, y)
+    metrics = model.metrics(X, y)
+    far = y.copy()
+    far[0] = metrics._mu[0] + 9.5 * math.sqrt(metrics.phi_likelihood)
+    rows = checks.glm_residual_rows(model, X, far)
+    assert rows.quantile[0] == pytest.approx(9.5, rel=1e-12) and rows.pit[0] == 1.0
+    with mp.workdps(60):
+        tail = -2 * mp.expm1(n * mp.log1p(-mp.ncdf(-mp.mpf(float(rows.quantile[0])))))
+    assert tail > 1e6 * level
+    qq = checks.qq_check(rows, local_level=level).to_json()
+    assert (qq["outside"], qq["flagged"]) == (0, False)
+
+
 def test_held_binomial_rows_are_scored_from_the_likelihood_tail():
     """A binomial row at offset 35 with response 0 is past the working clip, and its residual
-    reads the likelihood's tail at the unclipped predictor (``pit`` at the ``1e-10`` floor). The
-    rows' transform reads it the same way, so ``transform(y)`` is ``pit``, and a frequency weight
-    of 2 reads as the duplicated rows do.
+    reads the likelihood's tail at the unclipped predictor: a draw on ``[0, 1 - p]``, with
+    ``log(1 - p)`` SciPy's ``log_expit(-eta)``, so ``pit`` lies below ``1 - p``, past the old
+    ``1e-10`` floor. The rows' transform reads it the same way, so ``transform(y)`` is ``pit``, and
+    a frequency weight of 2 reads as the duplicated rows do.
 
-    Mutation check: scoring the transform at the clipped mean (``_held`` set to ``None`` in
-    ``_quantile_transform``) gives ``2.3e-8``.
+    Demonstration: at f16f470f5 ``pit`` stopped at the ``1e-10`` floor. Mutation check: scoring
+    the transform at the clipped mean (``_held`` set to ``None`` in ``_quantile_transform``)
+    gives ``2.3e-8``.
     """
     X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 20)})
     model = SuperGLM(family=Binomial(), features={"x": Numeric()}, weight_semantics="frequency")
     model.fit(X, np.tile([0.0, 1.0], 10), sample_weight=np.ones(20))
     first = X.iloc[:1]
     rows = checks.glm_residual_rows(model, first, [0.0], offset=[35.0])
-    assert rows.pit[0] == pytest.approx(CLIP[0], rel=64 * U, abs=0)
+    non_event = math.exp(special.log_expit(-float(rows._input_eta[0])))
+    assert 0.0 < rows.pit[0] <= non_event * (1.0 + 64 * U) and non_event < 1e-14
     np.testing.assert_array_equal(rows.transform(rows.y), rows.pit)
     weighted = checks.glm_residual_rows(model, first, [0.0], sample_weight=[2.0], offset=[35.0])
     duplicated = checks.glm_residual_rows(
@@ -1224,14 +1285,18 @@ def test_actual_over_expected_does_not_depend_on_the_weights_unit():
 
 def test_a_qq_upper_edge_within_u_of_one_is_drawn_where_it_lies():
     """A Gaussian fit to 1,000 rows, read on the same rows with one moved 40 standard
-    deviations above its mean and one below, at a given local level of 1e-20. The top order statistics' upper Beta quantiles lie within
-    ``u`` of 1, so as probabilities they read 1. Each edge is drawn where it lies, against a
-    60-digit inverse of the Beta tail; the upper edge of rank ``n + 1 - i`` is minus the lower
-    edge of rank ``i``. The quantile residuals stop at ``Phi^-1(1 - 1e-10)``, whose two-sided
-    tail at either end, read to 60 digits, is far above the level, so no row is flagged.
-    Demonstration: at 42b5ed6f6 the top edges were ``Phi^-1(1)``, infinite and sent as null,
-    while the bottom ones were finite. Mutation check: reading the upper edges from the band's
-    probabilities again sends them as null.
+    deviations above its mean and one below, at a given local level of 1e-20. The top order
+    statistics' upper Beta quantiles lie within ``u`` of 1, so as probabilities they read 1.
+    Each edge is drawn where it lies, against a 60-digit inverse of the Beta tail; the upper edge
+    of rank ``n + 1 - i`` is minus the lower edge of rank ``i``. The two moved rows' residuals
+    are their standardised distances ``(y - mu) / sigma``, a Gaussian's quantile residual, out
+    to the farthest float64 holds, ``-Phi^-1(2**-1074)`` = 38.47, and each one's two-sided tail
+    at its end, read to 60 digits, lies far below the level, so both leave the band. Demonstration: at 42b5ed6f6 the top edges were ``Phi^-1(1)``, infinite and
+    sent as null, while the bottom ones were finite; at f16f470f5 the two residuals stopped at
+    ``Phi^-1(1 - 1e-10)`` = 6.36, inside the band, and nothing was flagged. Mutation checks:
+    reading the upper edges from the band's probabilities again sends them as null; clipping the
+    residuals again leaves both rows inside; reading the floored row's lower tail as ``ndtr``
+    rounds it, 0, flags it at a log level of -800.
     """
     n, level = 1_000, 1e-20
     rng = np.random.default_rng(4)
@@ -1242,6 +1307,11 @@ def test_a_qq_upper_edge_within_u_of_one_is_drawn_where_it_lies():
     far = y.copy()
     far[:2] += np.array([40.0, -40.0]) * math.sqrt(model.result.phi)
     rows = checks.glm_residual_rows(model, X, far)
+    metrics = model.metrics(X, far)
+    distance = (far[:2] - metrics._mu[:2]) / math.sqrt(metrics.phi_likelihood)
+    reach = -special.ndtri(2.0**-1074)
+    assert distance[0] > reach and distance[1] < -reach
+    np.testing.assert_allclose(rows.quantile[:2], [reach, -reach], rtol=1e-12)
     qq = checks.qq_check(rows, local_level=level).to_json()
     json.dumps(qq, allow_nan=False)
     index = list(qq["index"])
@@ -1252,8 +1322,16 @@ def test_a_qq_upper_edge_within_u_of_one_is_drawn_where_it_lies():
         assert lower[i - 1] == pytest.approx(edge, rel=1e-9)
         assert upper[n - i] == pytest.approx(-edge, rel=1e-9)
     with mp.workdps(60):
-        survival = mp.ncdf(-mp.mpf(float(rows.quantile.max())))
-        top = 2 * (1 - (1 - survival) ** n)
-        bottom = 2 * (1 - (1 - mp.ncdf(mp.mpf(float(rows.quantile.min())))) ** n)
-    assert min(top, bottom) > 1e6 * level
-    assert (qq["outside"], qq["flagged"]) == (0, False)
+        # Each end's two-sided tail, 2 (1 - (1 - s)^n) at its own tail s.
+        top, bottom = (
+            -2 * mp.expm1(n * mp.log1p(-mp.ncdf(-abs(mp.mpf(float(z))))))
+            for z in (rows.quantile.max(), rows.quantile.min())
+        )
+    assert 0 < max(top, bottom) < level
+    assert (qq["outside"], qq["flagged"]) == (2, True)
+    # At a log level of -800 the band reaches 40.07 on either side. Each floored row's tail,
+    # read at the least positive float, and its true tail, Phi(-40) = exp(-804.6), give its end
+    # a two-sided tail near exp(-797), above the level, so neither leaves.
+    deep = checks.qq_check(rows, local_level=-800.0, log=True).to_json()
+    assert deep["band_upper"][-1] > 40.0 and deep["band_lower"][0] < -40.0
+    assert (deep["outside"], deep["flagged"]) == (0, False)
