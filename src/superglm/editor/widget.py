@@ -1173,8 +1173,13 @@ class EditorWidget:
         # Keyed on the opened model's captured fit too: a request made after a refit in place
         # names the same edited model, yet compares it with another fit. The fit's identity
         # joins its signature, which two fits with the same arrays and other designs share.
-        fitted = repr(_check_signature(reference_fit)).encode()
-        fitted = hashlib.blake2b(fitted, digest_size=16).hexdigest()
+        try:
+            signature = _check_signature(reference_fit)
+        except ValueError:
+            # A splice refitted outside the editor since this request was asked: its captured
+            # reading refuses, so the request is superseded and the newer state asks again.
+            return _superseded_payload(revision, request_sequence, source.token)
+        fitted = hashlib.blake2b(repr(signature).encode(), digest_size=16).hexdigest()
         fitted = f"{_fit_serial(reference_fit)}-{fitted}"
         # The arguments join the key: two graphs of one check read other inputs or thresholds.
         arguments = _argument_key(report, graph_inputs)
