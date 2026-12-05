@@ -224,6 +224,12 @@ class _Entry:
     steps: tuple[tuple[str, str], ...]
 
 
+#: Forward routes that can change a curve without taking a step of their own (a reset puts
+#: values back and drops their history). One that changes the curve is still a new action,
+#: which ends every piece's Redo, as an edit does.
+_ACTS_WITHOUT_A_STEP = frozenset({"reset"})
+
+
 def _forwarded(name: str) -> Callable[..., Any]:
     """``EditorSession.<name>`` for a splice term: the call goes to the term's piece, under the
     piece's own key, and the history follows that piece. Returns the composite where the piece
@@ -232,7 +238,16 @@ def _forwarded(name: str) -> Callable[..., Any]:
     def forward(self: SpliceSession, term: str, *args: Any, **kwargs: Any) -> Any:
         piece, local = self._owner(term)
         session = self.pieces[piece]
-        result = self._through((piece,), lambda: getattr(session, name)(local, *args, **kwargs))
+
+        def call() -> Any:
+            return getattr(session, name)(local, *args, **kwargs)
+
+        if name in _ACTS_WITHOUT_A_STEP:
+            result = self._through(
+                tuple(self.pieces), lambda: self._ending_redo_on_change(session, local, call)
+            )
+        else:
+            result = self._through((piece,), call)
         return self if result is session else result
 
     forward.__name__ = name
@@ -402,6 +417,18 @@ class SpliceSession(EditorSession):
                 self._advance_model_revision()
 
     # ------------------------------------------------------------------ the one history
+
+    def _ending_redo_on_change(
+        self, session: EditorSession, local: str, call: Callable[[], Any]
+    ) -> Any:
+        """``call()`` on ``session``'s term ``local``; when it changed that term's curve, every
+        piece's Redo ends, as after an edit (``_ACTS_WITHOUT_A_STEP``)."""
+        curve = session.terms[local].edited_log_effect.copy()
+        result = call()
+        if not np.array_equal(curve, session.terms[local].edited_log_effect):
+            for piece in self.pieces.values():
+                piece._end_redo()
+        return result
 
     def _stacks(self) -> dict[Place, list[_Entry]]:
         return {Place.DONE: self._done, Place.UNDONE: self._undone}

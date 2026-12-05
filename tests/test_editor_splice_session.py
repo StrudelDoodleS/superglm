@@ -14,6 +14,7 @@ import warnings
 
 import joblib
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import special, stats
 
@@ -132,6 +133,15 @@ def test_opening_through_edit_refuses_in_each_sentence():
             edit(case.splice, terms=[name], train_data=case.train_data)
     with pytest.raises(EditorValueError, match=re.escape(NO_CV_REPORT)):
         EditorSession.from_model(case.splice, train_data=case.train_data, cv_report={"folds": 5})
+    # The same rows and the same counted rows, with two counted amounts swapped across the
+    # threshold: only which rows lie above it changes.
+    below = np.flatnonzero((counts > 0) & (y <= U))[0]
+    above = np.flatnonzero((counts > 0) & (y > U))[0]
+    swapped = y.copy()
+    swapped[[below, above]] = y[[above, below]]
+    with pytest.raises(EditorValueError) as refused:
+        edit(case.splice, train_data=(X, swapped, counts))
+    assert str(refused.value) == splice_open.OTHER_ABOVE.format(threshold=U)
     censored = censored_case()
     with pytest.raises(EditorValueError, match=re.escape(splice_open.CENSORED.format(n=5))):
         edit(censored.splice, train_data=censored.train_data)
@@ -377,6 +387,74 @@ def test_a_change_that_ends_part_of_a_revert_ends_all_of_it():
     assert session.edited_terms() == ["exceedance:region", "tail.scale:group"]
 
 
+def test_a_reset_that_changes_a_curve_ends_every_redo():
+    """A7: a reset that changes a curve is a new action, as an edit is, though it takes no
+    step of its own, so it ends every piece's Redo: undone edits in its own piece and others,
+    and an undone revert. A reset that changes nothing ends nothing. Mutation check: a reset
+    that leaves the other pieces' Redo lets the tail's undone edit come back."""
+    body, scale, tail = "body.mean:group", "body.scale:group", "tail.scale:group"
+    session = _open(split_case())
+    session.select_levels(body, ["B"]).shift(body, 0.1)
+    session.select_levels(scale, ["A"]).shift(scale, 0.05)
+    session.select_levels(tail, ["C"]).shift(tail, 0.2)
+    session.undo().undo()
+    assert _terms(session.timeline_items()[1]) == [scale, tail]
+    session.reset("exceedance:region")
+    assert _terms(session.timeline_items()[1]) == [scale, tail]
+    session.reset(body)
+    assert session.timeline_items() == ([], [])
+    assert [piece.redo_target() for piece in session.pieces.values()] == [None, None, None]
+    session.redo()
+    assert session.edited_terms() == []
+
+    session = _open(split_case())
+    _edit_each_piece(session)
+    session.revert_to_reference_model()
+    session.undo().undo()
+    assert _terms(session.timeline_items()[1]) == ["exceedance:region", None]
+    session.reset(tail)
+    assert session.redo_target() is None
+    assert [piece.redo_target() for piece in session.pieces.values()] == [None, None, None]
+    assert _terms(session.timeline_items()[0]) == [body]
+    session.redo()
+    assert session.edited_terms() == [body]
+
+
+def test_rebuilds_keep_the_sessions_with_se(monkeypatch):
+    """A session opened with ``with_se=False`` shows no bands after a rebuild either: a
+    splice's Revert, its Undo and its Redo, and a SuperGLM session's re-profiled fit. Mutation
+    check: a structural step or a profile rebuilt at the default ``with_se=True`` shows bands."""
+    session = _open(split_case())
+    _edit_each_piece(session)
+    for move in (session.revert_to_reference_model, session.undo, session.redo):
+        move()
+        assert [
+            key for key, term in session.terms.items() if term.ci_lower_log_effect is not None
+        ] == []
+
+    rng = np.random.default_rng(20261205)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300), "g": rng.choice(["a", "b", "c"], 300)})
+    y = np.sin(X["x"].to_numpy()) + 0.3 * (X["g"] == "b").to_numpy() + rng.normal(0.0, 0.1, 300)
+    model = sg.SuperGLM(
+        family="gaussian",
+        selection_penalty=0.0,
+        spline_penalty=0.1,
+        features={"x": sg.Spline(n_knots=6), "g": sg.Categorical(base="first")},
+    )
+    model.fit(X, y)
+
+    def profiled(self, X, y, sample_weight=None, offset=None, **kwargs):
+        self.fit(X, y, sample_weight=sample_weight, offset=offset)
+
+    monkeypatch.setattr(type(model), "estimate_p", profiled)
+    for with_se in (True, False):
+        glm = EditorSession.from_model(model, train_data=(X, y, None), with_se=with_se)
+        glm.reprofile_distribution("tweedie_p")
+        assert glm.model is not model
+        banded = [term.ci_lower_log_effect is not None for term in glm.terms.values()]
+        assert banded == [with_se] * len(glm.terms), with_se
+
+
 def _terms(items) -> list[str | None]:
     return [item.term for item, _ in items]
 
@@ -594,10 +672,11 @@ def _changed(before, after) -> set[str]:
 
 def test_the_session_follows_its_splice_through_every_outcome():
     """``SpliceFollow`` walked with forced events: untouched, the session is in step; a refit
-    in place restarts every piece on the new fit and drops the edits, with a notice; a piece
-    refitted outside the splice refuses every public method in the library's words; a refit
-    on other rows refuses; a refit on the session's rows restarts again. Mutation check: a
-    follow that keeps the pieces' edits across a refit fails here."""
+    in place restarts every piece on the new fit and drops the edits, with a notice, and
+    drops a selection alone with the same notice; a piece refitted outside the splice refuses
+    every public method in the library's words; a refit on other rows refuses; a refit on the
+    session's rows restarts again. Mutation checks: a follow that keeps the pieces' edits
+    across a refit, and one that warns only when there was history, fail here."""
     case = build_case("split")
     splice, X, y, counts = case.splice, case.X, case.y, case.counts
     session = _open(case)
@@ -624,6 +703,17 @@ def test_the_session_follows_its_splice_through_every_outcome():
         warnings.simplefilter("error", EditorFitReplacedWarning)
         session.timeline_items()
     assert session._take_notice() is None
+
+    # A selection alone, with no history, is dropped by a restart too, and says so.
+    session.select_levels("body.mean:group", ["B"])
+    assert session.timeline_items() == ([], [])
+    _fit(splice, X, y, counts)
+    with pytest.warns(EditorFitReplacedWarning, match=re.escape(_EDITS_NOT_CARRIED)):
+        assert session._follow_fit_in_place() is SpliceFollow.RESTARTED
+    assert session._take_notice() == _EDITS_NOT_CARRIED
+    assert not any(
+        np.size(chosen) for piece in session.pieces.values() for chosen in piece._selection.values()
+    )
 
     rows = np.flatnonzero((counts > 0) & (y <= U))
     with warnings.catch_warnings():
