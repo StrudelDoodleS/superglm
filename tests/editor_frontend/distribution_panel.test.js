@@ -513,14 +513,41 @@ test("a splice panel the server does not draw shows its reason", () => {
   assert.deepEqual(defaultLineState(panel), { mode: "amount", value: 1e4, style: "percent" });
 });
 
-test("a gamma body's CV past the panel's largest is drawn at it, and the panel says so", () => {
-  const splice = SPLICE_LAWS.splices[0];
-  const edited = splice.rows.map((row) => row.eta);
-  edited[0] = { ...edited[0], body: [edited[0].body[0], Math.log(GAMMA_CV_MAX) + 1] };
-  const model = panelModel(splicePanelOf(splice, { edited }), { mode: "amount", value: 1000, style: "percent" }, "edited");
-  assert.equal(model.rows[0].spreadPinned, true);
-  assert.ok(model.rows.slice(1).every((row) => !row.spreadPinned));
-  assert.match(model.spreadNote, /CV exceeds/);
+// A split splice of gamma body whose group A had its body CV raised to 36.9 by an edit, and whose
+// chance above was lowered by 14 (the review's edges.py case, on tests/_splice_editor_cases.py's
+// seeded "split" splice): rows A and B's predictors at the panel's reference row, and the
+// library's in-force Splice at those rows (predict_quantile, predict_survival, predict).
+const HIGH_CV = {
+  splice: { threshold: 10000, method: "split", body_family: "gamma", body_links: [{ kind: "log" }, { kind: "log" }],
+    tail_links: [{ kind: "log" }, { kind: "bounded_logit", lower: 0, upper: 1 }], exceedance_link: { kind: "logit" } },
+  rows: [
+    { body: [7.364488985316879, 3.6080226021102297], tail: [8.327131105179, -1.545767450953562], exceedance: -17.296652154129696 },
+    { body: [7.422777212720323, -0.3072815025570344], tail: [8.81528702184981, -1.545767450953562], exceedance: -16.985608731503213 },
+  ],
+  library: { q99: [0.011404702174249168, 5737.97885431279], above1: [0.006740656075762729, 0.9999980471170226], aboveU: [3.077226053063355e-08, 4.199947270004506e-08], mean: [7.325054773251413, 1672.3800428074667] },
+};
+
+test("a gamma body's CV past the panel's largest is drawn at it, and every figure is still the splice's own", () => {
+  const splice = { ...HIGH_CV.splice, rows: HIGH_CV.rows.map((eta) => ({ eta })) };
+  const panel = splicePanelOf(splice);
+  const read = (line) => panelModel(panel, { ...line, style: "percent" }, "edited");
+  const at99 = read({ mode: "percentile", value: 0.99 });
+  const above1 = read({ mode: "amount", value: 1 });
+  const aboveU = read({ mode: "amount", value: HIGH_CV.splice.threshold });
+  const close = (actual, expected, what) =>
+    assert.ok(Math.abs(actual - expected) <= 1e-10 * Math.abs(expected), `${what}: ${actual} against the library's ${expected}`);
+  for (const i of [0, 1]) {
+    close(at99.rows[i].beyond, HIGH_CV.library.q99[i], `row ${i} 99th percentile`);
+    close(above1.rows[i].beyond, HIGH_CV.library.above1[i], `row ${i} chance above 1`);
+    close(aboveU.rows[i].beyond, HIGH_CV.library.aboveU[i], `row ${i} chance above the threshold`);
+    close(at99.rows[i].mean, HIGH_CV.library.mean[i], `row ${i} mean`);
+  }
+  for (const i of [0, 1]) close(at99.fan.columns[i].mean, HIGH_CV.library.mean[i], `column ${i} mean`);
+  // Only row A's drawing is capped, and the note says so and that the figures are the model's.
+  assert.deepEqual(at99.rows.map((row) => row.spreadPinned), [true, false]);
+  assert.notEqual(at99.rows[0].law, at99.rows[0].figures);
+  assert.equal(at99.rows[1].law, at99.rows[1].figures);
+  assert.match(at99.spreadNote, /draws it at 20.*: row r0\. Every figure reads the model's own CV\./);
 });
 
 test("the ridges and the fan mark a splice's threshold, and a SuperLSS panel's none", () => {

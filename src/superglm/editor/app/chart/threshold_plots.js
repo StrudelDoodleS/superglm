@@ -35,7 +35,8 @@
  * edit. It is a cost on these rows, never a verdict, so nothing in it is `outside`.
  *
  * A splice's body names its threshold (`threshold_mark`), where its body and its tail join, and
- * both views mark it: a dashed line across each panel at its value, labelled with it.
+ * both views mark it: a dash-dot line across each panel at its value, labelled with it, its x
+ * range taking it in where the thresholds stop short of it.
  */
 
 import { fmt, fmtCount, fmtFigures, fmtSignificant } from "../format.js";
@@ -237,13 +238,15 @@ const placed = ({ shift }) => (shift === null ? (v) => v : (v) => Math.log10(shi
 
 /**
  * The x scale of `axis` across `rect`: whole counts with half a bar of room at each end, the log
- * of `shift` + the value, or the values.
- * @param {ThresholdAxis} axis @param {Rect} rect
+ * of `shift` + the value, or the values. The range takes in `mark`, a splice's threshold, where
+ * the axis can place it, so its line is drawn even where the grid stops short of it.
+ * @param {ThresholdAxis} axis @param {Rect} rect @param {number|null} [mark]
  * @returns {{sx: (v: number) => number, domain: [number, number], xOf: (i: number) => number}}
  */
-function xScale(axis, rect) {
-  const values = axis.index.map(axis.at);
+function xScale(axis, rect, mark = null) {
   const tf = placed(axis);
+  const values = axis.index.map(axis.at);
+  if (finite(mark) && finite(tf(mark))) values.push(mark);
   const lo = values.length ? tf(Math.min(...values)) : 0;
   const hi = values.length ? tf(Math.max(...values)) : 1;
   const pad = axis.bars ? 0.5 : 0;
@@ -337,9 +340,10 @@ const weighted = (values, weight) => (/** @type {number} */ i) => {
 const MARK_LABEL = { width: 110, gap: 4, drop: 12 };
 
 /**
- * A splice's threshold on a threshold view: a dashed line at its value across each of `panels`,
- * in the `reference` role, and its label at the top of the first, on the side with room. Nothing
- * for a body that names none, or where the value lies off the axis's domain.
+ * A splice's threshold on a threshold view: a line at its value across each of `panels`, in the
+ * `threshold` role, drawn apart from the dashed luck line, and its label at the top of the first,
+ * on the side with room. The x scale takes the value in (`xScale`), so nothing is drawn only for a
+ * body that names none or a value the axis cannot place.
  * @param {{threshold_mark?: number|null}} body @param {ThresholdAxis} axis
  * @param {(v: number) => number} sx @param {[number, number]} domain @param {Rect[]} panels
  * @param {Parts} parts @param {Label[]} labels
@@ -350,7 +354,7 @@ function markThreshold(body, axis, sx, domain, panels, parts, labels) {
   const at = placed(axis)(u);
   if (!(at >= domain[0] && at <= domain[1])) return;
   const x = sx(at);
-  for (const panel of panels) parts.reference.push(vline(x, panel.top, panel.bottom));
+  for (const panel of panels) parts.threshold.push(vline(x, panel.top, panel.bottom));
   const room = x + MARK_LABEL.gap + MARK_LABEL.width <= panels[0].right;
   labels.push({
     x: room ? x + MARK_LABEL.gap : x - MARK_LABEL.gap,
@@ -465,7 +469,7 @@ export function thresholdCalibrationScene(editedBody, _original, box, { highligh
   const { scores } = body;
   const axis = calibrationAxis(scores, body);
   const rect = plotRect(box);
-  const { sx, domain, xOf } = xScale(axis, rect);
+  const { sx, domain, xOf } = xScale(axis, rect, body.threshold_mark);
   const againstLuck = (reading ?? DEFAULT_READING) === "luck";
   const mcbTimes = weighted(scores.mcb_a, axis.weight);
   const luckTimes = weighted(scores.luck_a, axis.weight);
@@ -557,7 +561,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
   const topH = thumb ? 0 : (rect.bottom - rect.top - PANEL_GAP) * TOP_SHARE;
   const top = { ...rect, bottom: rect.top + topH };
   const bottom = thumb ? rect : { ...rect, top: top.bottom + PANEL_GAP };
-  const { sx, domain, xOf } = xScale(axis, rect);
+  const { sx, domain, xOf } = xScale(axis, rect, body.threshold_mark);
   const parts = emptyParts();
   /** @type {Label[]} */
   const labels = [];

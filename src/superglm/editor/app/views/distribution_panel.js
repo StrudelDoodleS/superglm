@@ -20,8 +20,11 @@
  * percentile inside the atom reads 0, drawn as a 0 in the dot column with one note.
  *
  * A splice term's panel draws each row's whole spliced law, built by `splicedLaw` from every
- * piece's predictors and the splice's facts, its body's CV capped as a gamma's is; the ridges and
- * the fan mark the threshold where the body and the tail join. A row whose chance above the
+ * piece's predictors and the splice's facts; the ridges and the fan mark the threshold where the
+ * body and the tail join. The spliced law holds at every body CV, so every figure the panel reads
+ * out (percentiles, chances, the median and the mean) is the splice's own and agrees with the
+ * library's `Splice.predict_*`; only the ridges and the shading draw a gamma body's CV capped at
+ * GAMMA_CV_MAX, and say so. A row whose chance above the
  * threshold its link cannot give is not drawn, and the panel says why.
  */
 
@@ -92,7 +95,8 @@ import {
 /**
  * @typedef {object} RowModel
  * @property {string} label
- * @property {Law} law
+ * @property {Law} law  the law the ridge draws
+ * @property {Law} figures  the law every figure is read from: the model's own, uncapped for a splice
  * @property {number} median  the median of the amounts above zero, which the ridge draws and marks
  * @property {number} mean  the mean of the amounts above zero
  * @property {number} beyond  the chance above the line (amount mode) or the amount at it
@@ -121,7 +125,7 @@ import {
  * @property {string | null} empty  the reason the panel draws nothing, or null
  * @property {string} feature
  * @property {RowModel[]} rows
- * @property {FanModel} fan
+ * @property {{kind: "numeric" | "levels", columns: PanelColumn[]}} fan
  * @property {LineModel} line
  * @property {PanelAxis | null} axis
  * @property {string | null} axisNote  hover text when the axis cuts the lower tail
@@ -177,7 +181,7 @@ export function lawInputs(panel) {
  * A law of the family at one row of predictors, the gamma CV capped at GAMMA_CV_MAX.
  * @param {LawSource} panel @param {{order: number[], links: DistributionLink[]}} inputs
  * @param {readonly number[]} eta
- * @returns {{law: Law, spreadPinned: boolean}}
+ * @returns {ClampedLaw}
  */
 export function clampedLaw(panel, inputs, eta) {
   const picked = inputs.order.map((at) => eta[at]);
@@ -186,7 +190,9 @@ export function clampedLaw(panel, inputs, eta) {
   // The server names a family here only where its fitted links are the ones this maths reads.
   const family = /** @type {"lognormal_mean" | "gamma" | "tweedie"} */ (panel.family);
   const links = /** @type {readonly LinkSpec[]} */ (inputs.links);
-  return { law: lawOf(family, picked, links), spreadPinned };
+  const law = lawOf(family, picked, links);
+  // A plain gamma's cdf, sf and quantile lose accuracy past the cap, so its figures are capped too.
+  return { law, figures: law, spreadPinned };
 }
 
 /**
@@ -219,27 +225,29 @@ function pickEta(panel, etaSet) {
 export class NotDrawn extends RangeError {}
 
 /**
- * A splice row's law from its pieces' predictors, a gamma body's CV capped at GAMMA_CV_MAX.
+ * A splice row's law from its pieces' predictors: the splice's own, which every figure reads, and
+ * the law drawn, its gamma body's CV capped at GAMMA_CV_MAX.
  * @param {SpliceFacts} facts @param {SplicePredictors} at
  * @returns {ClampedLaw}
  */
 export function splicedRowLaw(facts, at) {
-  const body = at.body.slice();
-  const spreadPinned = facts.body_family === "gamma" && body[1] > ETA_CV_MAX;
-  if (spreadPinned) body[1] = ETA_CV_MAX;
   let q = null;
   if (facts.method === "split") {
     q = exceedanceChance(/** @type {number} */ (at.exceedance), facts.exceedance_link);
     if (q.kind === "not_drawn") throw new NotDrawn(q.reason);
   }
-  const law = splicedLaw({
+  /** @param {readonly number[]} body */
+  const lawAt = (body) => splicedLaw({
     u: facts.threshold,
     method: facts.method,
     body: { family: facts.body_family, eta: body, links: /** @type {readonly LinkSpec[]} */ (facts.body_links) },
     tail: { eta: at.tail, links: /** @type {readonly LinkSpec[]} */ (facts.tail_links) },
     q,
   });
-  return { law, spreadPinned };
+  const figures = lawAt(at.body);
+  const spreadPinned = facts.body_family === "gamma" && at.body[1] > ETA_CV_MAX;
+  const law = spreadPinned ? lawAt([at.body[0], ETA_CV_MAX, ...at.body.slice(2)]) : figures;
+  return { law, figures, spreadPinned };
 }
 
 /**
@@ -273,7 +281,12 @@ function lawsOf(panel, eta) {
   return laws;
 }
 
-/** @typedef {{law: Law, spreadPinned: boolean}} ClampedLaw */
+/**
+ * A row's law as drawn (`law`) and as its figures read it (`figures`), and whether the drawn one's
+ * CV is capped.
+ * @typedef {{law: Law, figures: Law, spreadPinned: boolean}} ClampedLaw
+ */
+/** @typedef {FanColumn & {figures: Law}} PanelColumn a fan column, its figures read from `figures` */
 
 /** @param {readonly number[]} a @param {readonly number[]} b */
 const sameNumbers = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -395,35 +408,39 @@ export function panelModel(panel, state, etaSet) {
   const drawnLaws = lawsOf(panel, drawn);
   const fittedLaws = lawsOf(panel, fittedSet);
   const lineName = line.mode === "amount" ? `chance above ${line.label}` : `at the ${line.label}`;
-  const pinnedNote = `The CV is drawn at ${GAMMA_CV_MAX}, the largest the panel computes.`;
+  const splice = isSplicePanel(panel);
+  const pinnedNote = splice
+    ? `The CV is drawn at ${GAMMA_CV_MAX}; the figures read the model's own CV.`
+    : `The CV is drawn at ${GAMMA_CV_MAX}, the largest the panel computes.`;
 
   const rows = panel.rows.map((row, i) => {
     const label = row.level ?? fmt(Number(row.x));
-    const { law, spreadPinned } = drawnLaws.rows[i];
-    const reading = readLaw(law, line, state, unit);
+    const { law, figures, spreadPinned } = drawnLaws.rows[i];
+    const reading = readLaw(figures, line, state, unit);
     /** @type {RowModel} */
     const model = {
       label,
       law,
-      median: medianAboveZero(law),
-      mean: meanAboveZero(law),
+      figures,
+      median: medianAboveZero(figures),
+      mean: meanAboveZero(figures),
       ...reading,
-      zero: law.zero,
-      readsZero: readsZero(law, line),
+      zero: figures.zero,
+      readsZero: readsZero(figures, line),
       spreadPinned,
       title: "",
     };
     const fittedEta = fittedSet.rows[i];
     if (!sameEta(fittedEta, drawn.rows[i])) {
-      const fitted = readLaw(fittedLaws.rows[i].law, line, state, unit);
+      const fitted = readLaw(fittedLaws.rows[i].figures, line, state, unit);
       model.ghost = fitted.readout;
       model.ghostBeyond = fitted.beyond;
     }
-    const claim = law.zero > 0 ? " claim" : "";
+    const claim = figures.zero > 0 ? " claim" : "";
     model.title = [
       `${panel.feature} ${label}: median${claim} ${formatAmount(model.median, unit)}, mean${claim} ${formatAmount(model.mean, unit)}; ${lineName}: ${reading.readout}`,
-      law.zero > 0
-        ? `chance of exactly zero ${formatChance(law.zero, state.style)}, so the mean of every amount is ${formatAmount(law.mean, unit)}`
+      figures.zero > 0
+        ? `chance of exactly zero ${formatChance(figures.zero, state.style)}, so the mean of every amount is ${formatAmount(figures.mean, unit)}`
         : null,
       model.ghost === undefined ? null : `before the edit: ${model.ghost}`,
       spreadPinned ? pinnedNote : null,
@@ -432,15 +449,16 @@ export function panelModel(panel, state, etaSet) {
   });
 
   const columns = panel.columns.map((column, i) => {
-    const { law, spreadPinned } = drawnLaws.columns[i];
-    /** @type {FanColumn} */
+    const { law, figures, spreadPinned } = drawnLaws.columns[i];
+    /** @type {PanelColumn} */
     const model = {
       x: column.x,
       level: column.level,
       law,
-      median: medianAboveZero(law),
-      mean: meanAboveZero(law),
-      cut: readLaw(law, line, state, unit).cut,
+      figures,
+      median: medianAboveZero(figures),
+      mean: meanAboveZero(figures),
+      cut: readLaw(figures, line, state, unit).cut,
       spreadPinned,
     };
     return model;
@@ -448,7 +466,7 @@ export function panelModel(panel, state, etaSet) {
 
   const pinnedLabels = rows.filter((row) => row.spreadPinned).map((row) => row.label);
   const anyPinned = pinnedLabels.length > 0 || columns.some((column) => column.spreadPinned);
-  const anyZero = rows.some((row) => row.readsZero) || columns.some((column) => readsZero(column.law, line));
+  const anyZero = rows.some((row) => row.readsZero) || columns.some((column) => readsZero(column.figures, line));
   return {
     ...base,
     empty: null,
@@ -457,11 +475,11 @@ export function panelModel(panel, state, etaSet) {
     axis: panel.amount_axis,
     axisNote: panel.amount_axis.clipped_below ? AXIS_NOTE : null,
     spreadNote: anyPinned
-      ? `Where the CV exceeds ${GAMMA_CV_MAX}, the panel draws it at ${GAMMA_CV_MAX}, the largest it computes${pinnedLabels.length ? `: ${panel.feature} ${pinnedLabels.join(", ")}` : ""}.`
+      ? `Where the CV exceeds ${GAMMA_CV_MAX}, the panel draws it at ${GAMMA_CV_MAX}, the largest it ${splice ? "draws" : "computes"}${pinnedLabels.length ? `: ${panel.feature} ${pinnedLabels.join(", ")}` : ""}.${splice ? " Every figure reads the model's own CV." : ""}`
       : null,
     zeroNote: anyZero ? ZERO_NOTE : null,
-    aboveZero: rows.some((row) => row.zero > 0) || columns.some((column) => column.law.zero > 0),
-    threshold: isSplicePanel(panel) ? panel.splice.threshold : null,
+    aboveZero: rows.some((row) => row.zero > 0) || columns.some((column) => column.figures.zero > 0),
+    threshold: splice ? panel.splice.threshold : null,
   };
 }
 
@@ -510,7 +528,7 @@ export function defaultLineState(panel) {
   const middle = predictorSets(panel).edited.rows[Math.floor(panel.rows.length / 2)];
   let q = Number.NaN;
   try {
-    const { zero, quantile } = lawReader(panel)(middle).law;
+    const { zero, quantile } = lawReader(panel)(middle).figures;
     // A row that is zero at the 95th percentile starts from the 95th percentile of its amounts above zero.
     q = quantile(zero < 0.95 ? 0.95 : Math.min(P_MAX, zero + 0.95 * (1 - zero)));
   } catch (error) {
@@ -1100,7 +1118,7 @@ function drawRidges(target, model, state, width) {
     const l = clampToPlot(scale.l(x), axis);
     if (state.mode === "amount") return { ...state, value: 10 ** l };
     const i = Math.min(rows.length - 1, Math.max(0, Math.round((y - layout.top - 16) / layout.row - 1)));
-    return { ...state, value: clampP(rows[i].law.cdf(10 ** l)) };
+    return { ...state, value: clampP(rows[i].figures.cdf(10 ** l)) };
   };
 }
 
@@ -1329,6 +1347,6 @@ function drawFan(nodes, model, state, width, colours, dragging) {
     const l = axis.min_log10 + ((bottom - yy) / plotH) * span;
     if (state.mode === "amount") return { ...state, value: 10 ** l };
     const column = fan.columns[columnAt(fan, positions, x - left, plotW)];
-    return { ...state, value: clampP(column.law.cdf(10 ** l)) };
+    return { ...state, value: clampP(column.figures.cdf(10 ** l)) };
   };
 }

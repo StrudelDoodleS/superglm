@@ -19,9 +19,18 @@ import superglm as sg
 import superglm.editor as ed
 from superglm.editor.checks import check_body, check_inputs
 from superglm.editor.lss.panel import N_COLUMNS, N_ROWS
-from superglm.editor.splice.panel import panel_payload
+from superglm.editor.splice.panel import BODY_LINK_NOT_DRAWN, panel_payload
 from superglm.editor.widget import EditorWidget
-from tests._splice_editor_cases import U, build_case, gg_body_case, layer_case, split_case
+from superglm.links import PowerLink
+from tests._splice_editor_cases import (
+    U,
+    _fit,
+    book,
+    build_case,
+    gg_body_case,
+    layer_case,
+    split_case,
+)
 
 CASES = {"split": split_case, "layer": layer_case}
 
@@ -261,6 +270,27 @@ def test_a_generalized_gamma_body_is_not_drawn_and_says_so():
     assert payload["feature"] == "group"
     assert payload["slot"] == {"piece": "body", "index": 0}
     assert payload["amount_axis"] is None
+
+
+def test_a_body_on_a_link_the_browser_does_not_read_says_the_link_is_not_drawn():
+    """A gamma body is drawn on its log links. Fitted with an inverse power mean link, the panel
+    is unavailable with the link's own sentence, which does not say the family is undrawn.
+    Mutation check: the link guard reading the family alone draws the panel."""
+    X, y, counts = book()
+    family = sg.GammaLS()
+    splice = _fit(
+        sg.Splice(
+            family, family.mean(sg.cat("group"), link=PowerLink(-1)), threshold=U, method="layer"
+        ),
+        X,
+        y,
+        counts,
+    )
+    session = ed.edit(splice, train_data=(X, y, counts), with_se=False)
+    payload = panel_payload(session, "body.mean:group")
+    assert payload["kind"] == "unavailable"
+    assert payload["empty_reason"] == BODY_LINK_NOT_DRAWN
+    assert "GammaLS" not in payload["empty_reason"]
 
 
 # --------------------------------------------------------------------------- A14: the mark

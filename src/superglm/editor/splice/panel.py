@@ -15,7 +15,8 @@ opened splice's. The amount axis spans the 0.001 to 0.999 quantiles of the fitte
 rows, read from the library's own spliced law at those predictors, in whole decades and at most
 ``MAX_AXIS_DECADES`` wide.
 
-The panel draws a gamma or a mean-parametrised log-normal body on the links the browser reads,
+The panel draws a gamma or a mean-parametrised log-normal body on the links the browser reads
+(another body family, or one of those on another link, each says so in its own sentence),
 a generalized Pareto tail on its log scale and bounded-logit shape, and a chance above on any
 link ``exceedanceChance`` inverts. Any other splice answers ``kind: "unavailable"`` with the
 sentence that says what is not drawn.
@@ -48,6 +49,10 @@ from superglm.editor.lss.panel import (
 from superglm.editor.splice.risk import _view, splice_facts
 from superglm.editor.splice.view import SpliceModelView, _current, piece_key
 
+BODY_LINK_NOT_DRAWN = (
+    "The distribution panel does not draw a body fitted on these links yet; the rest of the "
+    "editor works for it."
+)
 TAIL_NOT_DRAWN = (
     "The distribution panel does not draw a tail fitted on these links yet; the rest of the "
     "editor works for it."
@@ -78,8 +83,10 @@ def _not_drawn(view: SpliceModelView, facts: dict[str, Any]) -> str | None:
     """Why the browser cannot draw this splice's law, or ``None`` when it can."""
     state = _current(view.splice)
     body = state.body._require_fitted()
-    if fast_path(body.family, [s.link for s in body.layout.predictors]) is None:
+    if fast_path(body.family) is None:
         return not_drawn_yet(view.piece_model("body"))
+    if fast_path(body.family, [s.link for s in body.layout.predictors]) is None:
+        return BODY_LINK_NOT_DRAWN
     if tuple(spec["kind"] for spec in facts["tail_links"]) != _TAIL_LINKS:
         return TAIL_NOT_DRAWN
     if state.exceedance is not None and facts["exceedance_link"] is None:
@@ -291,4 +298,10 @@ def panel_payload(session: Any, key: str, *, edited: Any = None) -> dict[str, An
     }
 
 
-__all__ = ["AMOUNTS_OUT_OF_RANGE", "LINK_NOT_DRAWN", "TAIL_NOT_DRAWN", "panel_payload"]
+__all__ = [
+    "AMOUNTS_OUT_OF_RANGE",
+    "BODY_LINK_NOT_DRAWN",
+    "LINK_NOT_DRAWN",
+    "TAIL_NOT_DRAWN",
+    "panel_payload",
+]
