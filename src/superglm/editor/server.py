@@ -197,7 +197,9 @@ def create_editor_app(widget: Any) -> FastAPI:
 
     @app.post("/risk")
     def risk(payload: dict[str, Any] = Body(default_factory=dict)) -> Response:
-        return _guarded_json(lambda: widget._risk(_required(payload, "risks")))
+        return _guarded_json(
+            lambda: widget._risk(_required(payload, "risks"), layer=payload.get("layer"))
+        )
 
     @app.post("/risk_row")
     def risk_row(payload: dict[str, Any] = Body(default_factory=dict)) -> Response:

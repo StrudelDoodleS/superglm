@@ -526,7 +526,7 @@ def test_every_label_the_payloads_send_is_neutral(case, widget_of):
         widget._report("validation"),
         widget._metrics("deviance"),
         widget._distribution("body.mean:group"),
-        widget._risk([{"values": {}}]),
+        widget._risk([{}], layer={"attachment": 20_000.0, "end": 50_000.0}),
     ]
     words = {text: _banned_in(text) for p in payloads for text in _labels(p) if _banned_in(text)}
     assert words == {}
@@ -594,7 +594,7 @@ def _requests(key: str) -> dict[str, tuple[str, dict]]:
         "/unsmoothed": ("post", {"term": "body.mean:age"}),
         "/rating_table": ("post", {"term": key}),
         "/distribution": ("post", {"feature": key}),
-        "/risk": ("post", {"risks": [{"values": {}}]}),
+        "/risk": ("post", {"risks": [{}], "layer": {"attachment": 20_000, "end": 50_000}}),
         "/risk_row": ("post", {"index": 0}),
         "/save_directory": ("post", {"path": str(ROOT)}),
         "/refit_offset": ("post", {}),
