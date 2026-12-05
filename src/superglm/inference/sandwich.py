@@ -247,20 +247,33 @@ def _feed_state(digest: Any, value: Any, enclosing: frozenset[int] = frozenset()
 
 
 def _value_bytes(value: Any) -> bytes | None:
-    """The pickled value of a value object, or ``None`` for any other object.
+    """The pickled value of a level value, or ``None`` for any other object.
 
-    A value object holds no instance attributes and compares by value: a
-    ``datetime.date``, ``pandas.Timestamp``, ``pandas.Period``, ``decimal.Decimal``
-    or calendar offset level. Its attributes say nothing, so its class alone would
-    let two reference levels read as one. Its pickle unpickles to an equal value, so
-    two unequal levels never share these bytes, and protocol 4 keeps them the same in
+    A level value is an object of a type outside superglm that defines its own
+    ``__eq__`` and ``__hash__``, so it is hashed and compared by value: a
+    ``datetime.date``, ``pandas.Timestamp``, ``pandas.Timedelta``, ``pandas.Period``,
+    ``decimal.Decimal`` or calendar offset level. Its attributes do not say which
+    value it is: a ``Timedelta`` keeps its days elsewhere and caches other fields in
+    its ``__dict__`` once formatted. Its pickle unpickles to an equal value, so two
+    unequal levels do not share these bytes, and protocol 4 keeps them the same in
     every process and supported Python. A value that cannot be pickled is read by
-    identity, which binds it only to itself.
+    identity, which binds it only to itself. superglm's own term state (constraint
+    rules, level groupings) is walked attribute by attribute, as the digest always
+    has.
+
+    Known limits, left as they are: a custom label whose pickle maps unequal values to
+    the same bytes reads as one level; a label holding a set (inside a dataclass, say)
+    pickles in the set's iteration order, which follows ``PYTHONHASHSEED``, so after a
+    restart its own covariance can be refused. That only refuses a valid covariance,
+    never accepts a wrong one.
     """
+    cls = type(value)
     if (
         isinstance(value, type)
-        or getattr(value, "__dict__", None)
-        or type(value).__eq__ is object.__eq__
+        or cls.__module__.partition(".")[0] == "superglm"
+        or cls.__eq__ is object.__eq__
+        or cls.__hash__ is None
+        or cls.__hash__ is object.__hash__
     ):
         return None
     try:

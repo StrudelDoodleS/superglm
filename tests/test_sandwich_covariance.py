@@ -1203,6 +1203,48 @@ class TestFitBindingAndRoundTrip:
             assert digests
             digests.clear()
 
+    @staticmethod
+    def _timedelta_book():
+        """Levels ``Timedelta(days=1, 2, 3)`` with responses ``+-1``, ``+-2``, ``+-3``:
+        zero coefficients, intercept HC0 error 0.5 at base 1 day and 1.0 at base 2 days.
+        """
+        levels = [pd.Timedelta(days=day) for day in (1, 2, 3)]
+        X = pd.DataFrame({"x": pd.Series(np.repeat(levels, 4), dtype=object)})
+        y = np.repeat([1.0, 2.0, 3.0], 4) * np.tile([-1.0, 1.0], 6)
+        return levels, X, y
+
+    def test_formatted_timedelta_reference_levels_bind_apart(self):
+        """A formatted ``Timedelta`` caches seconds and microseconds in its ``__dict__``,
+        the same for every whole number of days, so ``summary()`` runs before the
+        covariances are taken. Neither fit takes the other's covariance.
+        """
+        levels, X, y = self._timedelta_book()
+        fits = [
+            SuperGLM(family="gaussian", features={"x": Categorical(base=base)}).fit(X, y)
+            for base in levels[:2]
+        ]
+        for fit in fits:
+            fit.summary()
+        covs = [fit.sandwich_covariance() for fit in fits]
+        np.testing.assert_allclose([cov.se[0] for cov in covs], [0.5, 1.0], rtol=1e-12)
+        for own, other in ((0, 1), (1, 0)):
+            with pytest.raises(ValueError, match="different fit"):
+                fits[own].summary(covariance=covs[other])
+
+    def test_a_timedelta_levels_own_covariance_binds_again_and_after_a_reload(self):
+        """The first ``summary`` formats the levels and fills their caches; the fit still
+        takes its own covariance on the next call and after a pickle round trip.
+        """
+        levels, X, y = self._timedelta_book()
+        fit = SuperGLM(family="gaussian", features={"x": Categorical(base=levels[0])}).fit(X, y)
+        cov = fit.sandwich_covariance()
+        for _ in range(2):
+            assert fit.summary(covariance=cov)._coef_rows[0].se == pytest.approx(0.5, rel=1e-12)
+        reloaded, reloaded_cov = pickle.loads(pickle.dumps((fit, cov)))
+        assert reloaded.summary(covariance=reloaded_cov)._coef_rows[0].se == pytest.approx(
+            0.5, rel=1e-12
+        )
+
     def test_a_model_rescored_on_other_rows_replays_no_scores(self):
         """``to_model(X=, y=)`` keeps the fitted design beside the supplied response."""
         from superglm.editor import EditorSession
