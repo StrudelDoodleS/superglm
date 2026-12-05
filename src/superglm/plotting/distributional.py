@@ -35,7 +35,7 @@ from superglm.distributional.checks.pit import PITPayload
 from superglm.distributional.checks.qq import QQPayload
 from superglm.distributional.checks.worm import WormPanel, WormPayload
 from superglm.distributional.residuals import ResidualSet, _sample_residuals
-from superglm.distributional.row_law import DistributionCurve
+from superglm.distributional.row_law import DistributionCurve, blank_curve_note
 from superglm.distributional.surfaces import DensityFan, Histogram, Portfolio, RiskCurves, Spread
 from superglm.distributional.terms import ParameterTermEffect
 from superglm.plotting.editor_style import (
@@ -985,9 +985,11 @@ def plot_distribution_curve(curve: DistributionCurve, *, ax: Axes | None = None)
             )
         if curve.threshold is not None and y[0] <= curve.threshold <= y[-1]:
             ax.axvline(curve.threshold, gid="threshold", label="threshold", **_line(CHART["zero"]))
-        if not np.any(np.isfinite(values)):
-            _note(ax, "the mean excess is infinite at every amount on the grid")
-        if curve.kind == "survival":
+        note = blank_curve_note(curve.values)
+        if note is not None:
+            _note(ax, note)
+        elif curve.kind == "survival":
+            # A log axis needs a positive value to place; a blank curve keeps linear axes.
             ax.set_yscale("log")
             if curve.amount_scale == "log":
                 ax.set_xscale("log")

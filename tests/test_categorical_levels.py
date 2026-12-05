@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import SuperGLM
+from superglm import SuperGLM, cat
 from superglm.features.categorical import Categorical
 from superglm.features.grouping import collapse_levels
 
@@ -199,6 +199,44 @@ class TestDeclaredUniverse:
         assert list(bound.levels) == declared._declared_levels
         _build(declared, column.to_numpy())
         assert declared._base_level == bound.levels[0]
+
+
+def test_levels_without_an_order_are_refused_plainly_and_fit_once_declared():
+    """Calendar offsets ``MonthEnd``, ``Week`` and ``Day`` compare equal or not, but not
+    ``<``, so the inferred universe has no order to read a reference level from.
+
+    The fit says so, naming the column and ``levels=``. Given ``levels=``, through
+    ``Categorical`` or ``cat()``, the fit runs: ``y`` is each level's mean ``1, 2, 3``
+    plus ``-1, +1``, so every row predicts its level's mean and ``base="first"`` is the
+    first declared level.
+    """
+    levels = [pd.offsets.MonthEnd(1), pd.offsets.Week(1), pd.offsets.Day(2)]
+    X = pd.DataFrame({"x": pd.Series(np.repeat(levels, 4), dtype=object)})
+    means = np.repeat([1.0, 2.0, 3.0], 4)
+    y = means + np.tile([-1.0, 1.0], 6)
+    with pytest.raises(
+        ValueError,
+        match=r"^Feature 'x': The column's levels cannot be put in order .*"
+        r"Pass levels=\[\.\.\.\] to cat\(\)",
+    ):
+        SuperGLM(family="gaussian", features={"x": Categorical()}).fit(X, y)
+    for model in (
+        SuperGLM(family="gaussian", features={"x": Categorical(base="first", levels=levels)}),
+        SuperGLM(family="gaussian", terms=[cat("x", base="first", levels=levels)]),
+    ):
+        model.fit(X, y)
+        np.testing.assert_allclose(model.predict(X), means, rtol=1e-10)
+        assert model._specs["x"]._base_level == levels[0]
+
+
+def test_a_column_that_cannot_be_factorized_keeps_its_own_error():
+    """Lists sort, ``[1] < [2]``, but cannot be hashed, so no level order would help:
+    the build raises pandas' own error, not the advice to pass ``levels=``.
+    """
+    x = np.empty(4, dtype=object)
+    x[:] = [[2], [1], [2], [1]]
+    with pytest.raises(TypeError, match="unhashable type: 'list'"):
+        Categorical().build(x)
 
 
 class TestZeroWeightAndBaseFallback:
