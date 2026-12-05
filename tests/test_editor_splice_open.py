@@ -672,3 +672,26 @@ def test_the_reference_row_holds_a_category_only_the_chance_above_reads_at_a_fit
     assert np.median(counted) not in set(counted)  # the median is no level: the event is forced
     assert row.loc[0, "code"] == pd.Series(counted).value_counts().idxmax() == 1
     assert np.all(np.isfinite(case.splice.predict(row)))
+
+
+def test_a_series_offset_opens_on_a_frame_with_its_index_reset():
+    """A chance-above offset fitted as a labelled Series, opened on the same rows in the same
+    order with the index reset and the offset given by position: the offset matches exactly,
+    so it opens, as prediction accepts it. Demonstration: at 8162fbb72 the rounding allowance
+    was read first, shaped the Series against the reset index and raised a raw ValueError."""
+    import superglm as sg
+
+    X, y, counts = book(1000)
+    X.index += 100
+    fitted = pd.Series(np.linspace(-0.2, 0.2, len(X)), index=X.index)
+    splice = sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("group")], exceedance_offset=fitted)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y, counts)
+    offsets = {"exceedance": fitted.to_numpy()}
+    view, _, _ = open_splice_pieces(
+        splice, None, train_data=(X.reset_index(drop=True), y, counts, offsets), with_se=False
+    )
+    np.testing.assert_array_equal(
+        view.piece_train("exceedance").offset, splice.exceedance_._fit_offset
+    )

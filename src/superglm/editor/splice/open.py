@@ -11,7 +11,7 @@ cross-validation, the offsets, training rows that are not the fit's, then the te
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -219,7 +219,15 @@ def _refuse_other_rows(splice: Any, state: Any, train: EvaluationDataset) -> Non
     if state.exceedance is None:
         return
     rows = record.piece_rows("exceedance")
-    scale = exceedance_offset_scale(splice, train.X, train.offset or {}, rows)
+
+    def scale() -> Any:
+        # Read only when the offsets differ: a fitted declaration that cannot be shaped
+        # against these rows allows no rounding, so the rows are refused in plain words.
+        try:
+            return exceedance_offset_scale(splice, train.X, train.offset or {}, rows)
+        except ValueError:
+            return None
+
     if not _exceedance_rows_match(state.exceedance, splits["exceedance"], scale):
         raise EditorValueError(OTHER_PIECE_ROWS.format(piece="chance above the threshold"))
 
@@ -251,11 +259,12 @@ def exceedance_rows_unchecked(model: Any) -> bool:
     return getattr(model, "_fit_y_ref", None) is None or getattr(model, "_fit_X_ref", None) is None
 
 
-def _exceedance_rows_match(model: Any, split: EvaluationDataset, scale: Any) -> bool:
+def _exceedance_rows_match(model: Any, split: EvaluationDataset, scale: Callable[[], Any]) -> bool:
     """Whether ``split`` holds the rows the exceedance model kept from its fit, where it kept
     them: the response, counts, offset and the columns the fitted model reads. An absent offset
-    is zero, on either side. The offset may differ by ``scale`` per row, the rounding of its
-    sum (``exceedance_offset_scale``); everything else is compared exactly. A model that kept
+    is zero, on either side. An offset that differs at all may differ by ``scale()`` per row,
+    the rounding of its sum (``exceedance_offset_scale``), read only then; everything else is
+    compared exactly. A model that kept
     no rows is not compared (``exceedance_rows_unchecked``); opening says so."""
     if exceedance_rows_unchecked(model):
         return True
@@ -276,7 +285,7 @@ def _exceedance_rows_match(model: Any, split: EvaluationDataset, scale: Any) -> 
             for given, fitted in pairs
         )
         and given_offset.shape == fitted_offset.shape
-        and bool(np.all(np.abs(given_offset - fitted_offset) <= (0.0 if scale is None else scale)))
+        and _offsets_agree(given_offset, fitted_offset, scale)
     )
     given, fitted = as_eager_frame(split.X), as_eager_frame(X_ref)
     return same and all(
@@ -286,6 +295,14 @@ def _exceedance_rows_match(model: Any, split: EvaluationDataset, scale: Any) -> 
         )
         for name in exceedance_columns(model)
     )
+
+
+def _offsets_agree(given: np.ndarray, fitted: np.ndarray, scale: Callable[[], Any]) -> bool:
+    """Whether two offsets of one shape are equal, or within ``scale()`` per row of each other."""
+    if np.array_equal(given, fitted):
+        return True
+    allowed = scale()
+    return allowed is not None and bool(np.all(np.abs(given - fitted) <= allowed))
 
 
 def opened_keys(view: SpliceModelView, piece: str) -> list[str]:
