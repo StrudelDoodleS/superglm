@@ -34,8 +34,7 @@ from superglm.editor.splice.availability import (
     STRUCTURAL,
     TERM_TOOLS,
 )
-from superglm.editor.splice.rows import AMOUNTS, COUNTS
-from superglm.editor.splice.validation import NOT_SCORED
+from superglm.editor.splice.rows import AMOUNTS, COUNTS, MISSING_INPUT, NOT_NUMBERS
 from superglm.editor.widget import EditorWidget
 from tests._splice_editor_cases import book, build_case, layer_case, split_case
 
@@ -456,8 +455,29 @@ def test_a_split_the_pieces_cannot_read_refuses_in_the_editors_own_sentences(wid
     )
     splits = _splits(widget_of(session))
     assert splits["test"]["error"] == AMOUNTS.format(split="Test", rows=1)
-    assert splits["validation"]["error"] == NOT_SCORED.format(label="Validation")
+    assert splits["validation"]["error"] == MISSING_INPUT.format(
+        split="Validation", column="age", piece="body"
+    )
     assert _banned_in(splits["test"]["error"] + splits["validation"]["error"]) == []
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_an_amount_that_is_not_a_number_is_read_only_on_counted_rows(case, widget_of):
+    """Text on a row of count zero is never read, as ``Splice.scores`` never reads it: the
+    split scores as its counted rows do. On a counted row it refuses that split alone."""
+    case = case()
+    X, y, counts = _short_split()
+    unused, unread = y.astype(object), y.astype(object)
+    unused[np.flatnonzero(counts == 0)[0]] = "not recorded"
+    unread[np.flatnonzero(counts > 0)[0]] = "not recorded"
+    session = _session(case, validation_data=(X, unused, counts), test_data=(X, unread, counts))
+    splits = _splits(widget_of(session))
+    for metric, value in _count_means(case.splice, X, y, counts).items():
+        assert splits["validation"]["metrics"]["original"][metric] == pytest.approx(
+            value, rel=1e-12
+        ), metric
+    assert splits["test"]["error"] == NOT_NUMBERS.format(split="Test")
+    assert np.isfinite(splits["train"]["metrics"]["original"]["log_score"])
 
 
 # --------------------------------------------------------------------------- A17: the reports
@@ -754,6 +774,21 @@ _ROUTE_STATUS = {
 }
 
 
+#: The tool whose sentence each refusing route answers with on a splice.
+_ROUTE_REFUSAL = {
+    "/export_file": "export_xlsx",
+    "/free_levels": "free_levels",
+    "/unsmoothed": "unsmoothed",
+    "/rating_table": "rating_table",
+    "/refit_offset": "refit_offset",
+    "/profile_distribution/start": "profile_distribution",
+    "/job_start": "cv",
+    "/stage": "structural",
+    "/refit_pending": "refit",
+    "/set_unseen": "unseen",
+}
+
+
 def test_every_route_answers_on_a_splice_offered_or_refused():
     session = _session(split_case())
     widget = _quiet_widget(session)
@@ -780,9 +815,14 @@ def test_every_route_answers_on_a_splice_offered_or_refused():
         statuses = {route: answer.status_code for route, answer in answers.items()}
         assert statuses == _ROUTE_STATUS
         refused = {path: r.json()["error"] for path, r in answers.items() if r.status_code == 400}
+        # A request naming a job or entry that does not exist gets the editor's answer for
+        # every model; every other refusal is its tool's own splice sentence.
         unknown = {"/profile_distribution/status/{job_id}", "/job_status", "/job_cancel", "/note"}
         sentences = set(SPLICE_UNAVAILABLE.values())
-        assert {path for path, error in refused.items() if error not in sentences} == unknown
+        assert not {refused[path] for path in unknown} & sentences
+        assert {path: refused[path] for path in set(refused) - unknown} == {
+            path: SPLICE_UNAVAILABLE[tool] for path, tool in _ROUTE_REFUSAL.items()
+        }
         assert answers["/state"].json()["splice"]["method"] == "split"
         assert answers["/summary"].json()["kind"] == "splice"
     finally:
@@ -816,9 +856,26 @@ def test_every_report_answers_on_a_splice(report):
             "/report", json={"report": report, "inputs": _report_inputs(report)}
         )
         assert response.status_code == 200, response.json()
+        body = response.json()
+        assert body["report"] == report
         # Only the Final fit page answers in its sentence; every other report has a body.
         error = SPLICE_UNAVAILABLE["final_fit"] if report == "final" else None
-        assert response.json().get("error") == error, response.json()
+        assert body.get("error") == error, body
+        if report == "validation":
+            assert [split["name"] for split in body["splits"]] == ["train", "validation"]
+            for split in body["splits"]:
+                assert np.isfinite(split["metrics"]["original"]["log_score"]), split["name"]
+        elif report == "cv":
+            assert body["run_cv"]["reason"] == SPLICE_UNAVAILABLE["cv"]
+        elif report == "diagnose":
+            assert len(body["fits"]) == 2 and body["terms"]
+        elif report in CHECK_REPORTS or report in GRAPH_ARGUMENTS or report in GRAPH_FACETS:
+            check = body["models"]["edited"]
+            # With no edit there is nothing to compare; every other check draws its cells.
+            if report in {"check_compare", "check_compare_threshold"}:
+                assert check["available"] is False and check["reason"], check
+            else:
+                assert check["available"] is True and check["cells"], report
     finally:
         widget.close()
 
