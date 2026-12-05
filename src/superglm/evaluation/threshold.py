@@ -39,7 +39,9 @@ Barnard's Monte Carlo rank of each redraw's largest scaled excess (Myllymaki et 
 *JRSS B* 79(2)), as the mean reliability band does. ``samplers=`` supplies a model's redraws in
 place of its law's, such as a holdout predictive check's, drawn at the fit's posterior draws
 (Moran, Blei and Ranganath 2024, *JRSS B*, doi:10.1093/jrsssb/qkad105, Algorithm 1): each
-threshold reads a supplied outcome as ``1{y* <= z}``, the event a uniform gives.
+threshold reads a supplied outcome as ``1{y* <= z}``, the event a uniform gives. A row of
+frequency weight ``m`` is supplied ``m`` outcomes, one per occurrence, and each threshold reads
+their count at or below it, as its own law's redraws read a row of ``m``.
 
 **Weights** follow the log score and CRPS: a prior weight is inside each row's law and the row
 counts once; a frequency weight counts that many identical rows (``weight_reading``).
@@ -419,8 +421,10 @@ class _Split:
         from superglm.evaluation._threshold_kernels import native
 
         self.response, self.mass = native(law.response), native(law.mass)
-        #: Supplied redraws, ``(redraws, rows)``, read in place of the law's own.
+        #: Supplied redraws, ``(redraws, occurrences)``, read in place of the law's own.
         self.outcomes = outcomes
+        #: Where each row's occurrences start among the supplied ones, where a row has several.
+        self.starts = None
         #: Outcomes inside a count's step cell (``_inside_steps``), grouped by their cell.
         self.inside = None
         if inside is not None:
@@ -441,6 +445,8 @@ class _Split:
         self.rng = np.random.default_rng(seed)
         self.uniforms = self.counts = self.hits = self.next = None
         if outcomes is not None:
+            if not np.all(whole == 1.0):
+                self.starts = np.concatenate(([0], np.cumsum(whole[:-1]))).astype(np.intp)
             return
         if self.redrawn and np.all(whole == 1.0):
             self.uniforms = self.rng.random((redraws, len(whole)))
@@ -490,15 +496,26 @@ class _Split:
             self.totals += np.asarray(cell) / total
         self.previous = current
         if self.redrawn:
-            # A supplied redraw's event is its outcome at or below the threshold.
             outcomes = (
                 self._redrawn_counts(forecast)
                 if self.outcomes is None
-                else native(self.outcomes <= z[j], np.bool_)
+                else self._supplied_events(float(z[j]))
             )
             self.null.append(
                 _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, side, squares, total)
             )
+
+    def _supplied_events(self, level: float) -> NDArray:
+        """Each supplied redraw's events at ``level``, by rows: an outcome at or below it, or a
+        row's count of its occurrences' outcomes at or below it, as ``_redrawn_counts`` reads
+        a row of several."""
+        from superglm.evaluation._threshold_kernels import native
+
+        assert self.outcomes is not None
+        below = self.outcomes <= level
+        if self.starts is None:
+            return native(below, np.bool_)
+        return native(np.add.reduceat(below, self.starts, axis=1, dtype=np.int64), np.int64)
 
     def _inside_cell(
         self, j: int, forecast: NDArray, recalibrated: NDArray, climate: float
@@ -707,22 +724,30 @@ def _supplied(
 
 def _drawn(name: str, sampler: Sampler, law: RowLaw, redraws: int, seed: int) -> NDArray:
     """``redraws`` calls of ``sampler`` with one generator seeded ``seed``, each one outcome for
-    every row the law reads, in its order."""
-    if not np.all(law.mass == 1.0):
+    every occurrence of the rows the law reads, in their order: one per row, and ``m`` in turn
+    for a row of frequency weight ``m``."""
+    whole = np.rint(law.mass)
+    if not np.array_equal(whole, law.mass):
         raise ValueError(
-            f"samplers={{'{name}': ...}} draws one outcome per row, and some of model {name}'s "
-            "rows each stand for several (frequency weights other than 1), which one outcome "
-            "cannot redraw; leave samplers out to redraw them from the model's law"
+            f"samplers={{'{name}': ...}} draws one outcome per occurrence, and some of model "
+            f"{name}'s rows hold frequency weights that are not whole counts, which no number of "
+            "outcomes stands for; leave samplers out"
         )
+    size = int(np.sum(whole))
+    several = size != len(whole)
+    each = "occurrences of the rows" if several else "rows"
+    weights = (
+        "are left out, a row of frequency weight m stands for m" if several else "are left out"
+    )
     rng = np.random.default_rng(seed)
-    drawn = np.empty((redraws, len(law.mass)))
+    drawn = np.empty((redraws, size))
     for b in range(redraws):
         outcome = np.asarray(sampler(rng), dtype=np.float64)
-        if outcome.shape != (len(law.mass),):
+        if outcome.shape != (size,):
             raise ValueError(
                 f"samplers['{name}'] returned outcomes of shape {outcome.shape}; it must return "
-                f"one for each of the {len(law.mass)} rows the model reads (rows of weight zero "
-                "are left out), in their order"
+                f"one for each of the {size} {each} the model reads (rows of weight zero "
+                f"{weights}), in their order"
             )
         unusable = int(np.count_nonzero(~np.isfinite(outcome)))
         if unusable:
@@ -810,7 +835,9 @@ def crps_by_threshold(
         fit's posterior draws (Moran, Blei and Ranganath 2024). ``sampler(rng)`` is called
         ``n_redraws`` times with one generator seeded from ``seed`` and returns one outcome for
         each row the model reads (rows of weight zero left out), in their order; each threshold
-        reads it as ``outcome <= z``. Needs ``decompose=True`` and rows that each stand for one.
+        reads it as ``outcome <= z``. A row of frequency weight ``m`` takes ``m`` outcomes in
+        turn, one per occurrence, and each threshold reads their count at or below it. Needs
+        ``decompose=True`` and whole frequency weights.
 
     Returns
     -------

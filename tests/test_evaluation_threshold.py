@@ -2119,8 +2119,9 @@ def test_a_sampler_of_the_models_own_law_keeps_the_luck_lines_level(gamma_book):
 
 def test_samplers_refusals_say_what_to_do(gamma_book, amount_glms):
     """``samplers=`` is refused in words: without ``decompose=True``, at no redraws, under a
-    key that names no model, for rows that each stand for several, and for a sampler that
-    returns the wrong number of outcomes or one that is not finite."""
+    key that names no model, for frequency weights that are not whole counts, and for a sampler
+    that returns the wrong number of outcomes (one per row where a row stands for two) or one
+    that is not finite."""
     model, X, y = gamma_book
     n = len(y)
 
@@ -2141,11 +2142,66 @@ def test_samplers_refusals_say_what_to_do(gamma_book, amount_glms):
     with pytest.raises(ValueError, match=r"returned 58 outcomes that are not finite in redraw 0"):
         ask({"a": lambda rng: holes})
     a, _, X_glm, y_glm, offset = amount_glms
-    with pytest.raises(ValueError, match=r"rows each stand for several.*leave samplers out"):
+
+    def counted(weight):
         sg.crps_by_threshold(
-            a, X_glm, y_glm, offset=offset, sample_weight=np.full(len(y_glm), 2.0),
+            a, X_glm, y_glm, offset=offset, sample_weight=np.full(len(y_glm), weight),
             decompose=True, samplers={"a": lambda rng: y_glm.copy()},
         )  # fmt: skip
+
+    with pytest.raises(ValueError, match=r"not whole counts.*leave samplers out"):
+        counted(2.5)
+    with pytest.raises(
+        ValueError, match=r"shape \(400,\).*each of the 800 occurrences.*weight m stands for m"
+    ):
+        counted(2.0)
+
+
+def _counted_book(amount_glms):
+    """``amount_glms``'s first model and rows with counts 1, 2 and 3 in turn, the same rows
+    written out once per occurrence, and a sampler of a gamma law per occurrence."""
+    a, _, X, y, offset = amount_glms
+    counts = 1.0 + np.arange(len(y)) % 3
+    each = np.repeat(np.arange(len(y)), counts.astype(np.int64))
+    scale = 50.0 * np.exp(offset[each])
+    rows = {"X": X, "y": y, "offset": offset, "sample_weight": counts}
+    written = {"X": X.iloc[each].reset_index(drop=True), "y": y[each], "offset": offset[each]}
+    return a, rows, written, y[each], lambda rng: rng.gamma(2.0, scale)
+
+
+def test_a_sampler_on_counted_rows_draws_each_occurrence(amount_glms):
+    """A row of count ``m`` takes ``m`` supplied outcomes in turn, and each threshold reads how
+    many are at or below it: the luck line is the one the same outcomes give the rows written
+    out once per occurrence, at every threshold. Mutation checks: each row's count read from
+    the occurrences after its own, or one outcome per row, moves the line or is refused."""
+    a, rows, written, _, law = _counted_book(amount_glms)
+    z = np.geomspace(5.0, 2000.0, 80)
+    counted = sg.crps_by_threshold(a, **rows, thresholds=z, decompose=True, samplers={"a": law})
+    reference = sg.crps_by_threshold(
+        a, **written, thresholds=z, decompose=True, samplers={"a": law}
+    )
+    assert counted.totals["a"]["luck_source"] == reference.totals["a"]["luck_source"] == "supplied"
+    for name in ("mcb_a", "luck_a"):
+        # A Brier term is at most 1, so each sum carries rounding of a few u absolutely.
+        np.testing.assert_allclose(
+            getattr(counted, name), getattr(reference, name), rtol=1e-9, atol=64 * U
+        )
+    for name in ("outside", "mcb_p"):
+        assert counted.totals["a"][name] == reference.totals["a"][name]
+    own = sg.crps_by_threshold(a, **rows, thresholds=z, decompose=True)
+    assert own.totals["a"]["luck_source"] == "model_law"
+    assert not np.allclose(counted.luck_a, own.luck_a, rtol=1e-6)
+
+
+def test_counted_rows_given_back_their_outcomes_lie_on_the_observed_curve(amount_glms):
+    """Each occurrence given back its row's observed outcome makes every redraw's counts the
+    observed ones, so every redraw's MCB is the observed MCB at every threshold: the line is
+    the curve itself and ``mcb_p`` is 1, exactly."""
+    a, rows, _, observed, _ = _counted_book(amount_glms)
+    chart = sg.crps_by_threshold(a, **rows, decompose=True, samplers={"a": lambda rng: observed})
+    totals = chart.totals["a"]
+    assert (totals["luck_source"], totals["mcb_p"], totals["outside"]) == ("supplied", 1.0, 0)
+    np.testing.assert_array_equal(chart.luck_a, chart.mcb_a)
 
 
 def test_the_supplied_route_leaves_every_other_field_unchanged(gamma_book):

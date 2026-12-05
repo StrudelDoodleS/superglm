@@ -488,11 +488,13 @@ def test_a_crps_that_is_not_finite_is_said_in_the_editors_words(calm, monkeypatc
     )
 
 
+@pytest.mark.pins_behaviour
 def test_held_out_luck_line_keeps_the_model_law_where_it_cannot_redraw(calm, monkeypatch):
-    """Where the posterior refuses its draws, or a redraw leaves the family's domain, or the rows
-    each stand for several, a held-out luck line is the model law's, at the checks' seed, and the
-    body says why in a luck line's words. Mutation check: a sampler error left uncaught makes
-    the body an error."""
+    """Pins that where the posterior refuses its draws, or a redraw leaves the family's domain,
+    a held-out luck line is the model law's, at the checks' seed, and the body says why in a
+    luck line's words; rows of several, which it pinned before, now redraw each occurrence
+    (``test_held_out_rows_of_several_redraw_each_occurrence``). Mutation check: a sampler error
+    left uncaught makes the body an error."""
     rows = calm.validation
     law = _library(calm.lss, rows, decompose=True, seed=42)
 
@@ -516,25 +518,43 @@ def test_held_out_luck_line_keeps_the_model_law_where_it_cannot_redraw(calm, mon
         def outside(*args, **kwargs):
             raise UnrepresentableLawError("forced")
 
-        patch.setattr(threshold_checks, "_law_sampler", lambda family, rows: outside)
+        patch.setattr(threshold_checks, "_law_sampler", lambda family, rows, **_: outside)
         known(
             calibration_body(calm.lss, None, rows),
             "The luck line treats the fitted parameters as exact, because these rows could not "
             "be simulated.",
         )
+
+
+def test_held_out_rows_of_several_redraw_each_occurrence():
+    """A held-out row of count ``m`` stands for ``m`` rows, so each redraw draws ``m`` outcomes
+    at that row's parameters of its posterior draw: the luck line is the one the same rows
+    written out once per occurrence give, to rounding, and the level is simulated. Mutation
+    checks: the model law kept for rows of several makes the level known; one outcome per row
+    is refused by the library's sampler reading."""
     _, _, held, fitted_rows = _two_nb_models()
     family = sg.NegativeBinomialLS()
     frequency = SuperLSS(
         family, family.mean(sg.cat("g")), family.theta(), weight_semantics="frequency"
     ).fit(*fitted_rows)
-    doubled = dataclasses.replace(held, sample_weight=np.full(held.n_obs, 2.0))
-    body = calibration_body(frequency, None, doubled)
-    assert (body["level_source"], body["level_note"]) == (
-        "known",
-        "The luck line treats the fitted parameters as exact, because these rows each stand for "
-        "several.",
+    counts = 1.0 + np.arange(held.n_obs) % 3
+    each = np.repeat(np.arange(held.n_obs), counts.astype(np.int64))
+    written = dataclasses.replace(
+        held,
+        X=held.X.iloc[each].reset_index(drop=True),
+        y=np.asarray(held.y)[each],
+        sample_weight=None,
     )
-    assert body["scores"]["totals"]["a"]["luck_source"] == "model_law"
+    body = calibration_body(frequency, None, dataclasses.replace(held, sample_weight=counts))
+    reference = calibration_body(frequency, None, written)
+    assert (body["level_source"], body["n_draws"], body["level_note"]) == ("simulated", 39, None)
+    assert body["scores"]["totals"]["a"]["luck_source"] == "supplied"
+    assert body["scores"]["z"] == reference["scores"]["z"]
+    for name in ("brier_a", "mcb_a", "luck_a"):
+        np.testing.assert_allclose(
+            body["scores"][name], reference["scores"][name], rtol=1e-9, atol=64 * U
+        )
+    assert body["outside"] == reference["outside"]
 
 
 def _tight_gaussian_case():

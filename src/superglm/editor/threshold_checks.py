@@ -16,10 +16,11 @@ any other split it is a holdout predictive check (Moran, Blei and Ranganath 2024
 doi:10.1093/jrsssb/qkad105, Algorithm 1), as every Assess band is: redraw ``b`` draws each row
 from its law at the fit's posterior draw ``b`` shifted by the edit
 (:func:`~superglm.editor.mean_checks.replicate_source`), which the library reads through
-``samplers=``. Rows that each stand for several cannot be redrawn one outcome at a time, so they
-keep the model law, as do rows the posterior cannot draw, and the body says which. The line
-holds for the whole curve at once by Barnard's rank over 39 redraws, exact at the 2nd largest
-(Myllymaki et al. 2017, *JRSS B* 79(2)).
+``samplers=``. A row that stands for several draws one outcome per occurrence, all at that
+row's parameters of draw ``b``, as the other Assess replicates draw them. Rows the posterior
+cannot draw keep the model law, and the body says so. The line holds for the whole curve at
+once by Barnard's rank over 39 redraws, exact at the 2nd largest (Myllymaki et al. 2017,
+*JRSS B* 79(2)).
 
 **Cost.** A body reads every row at ``THRESHOLD_POINTS`` thresholds and is asked only when its
 view is opened. No row is left out: the payload is the library's on the split's own rows.
@@ -101,10 +102,6 @@ _NO_MOVE = (
     "The edit moves no prediction on the rows of {split}, so the edit and the fit read the same "
     "at every threshold."
 )
-_SEVERAL = (
-    "The luck line treats the fitted parameters as exact, because these rows each stand for "
-    "several."
-)
 #: The checks' sentences for a held-out split that keeps the known level, said of a luck line.
 _LUCK_NOTES = {
     _UNSAMPLED_FIT: (
@@ -133,12 +130,12 @@ _WHO = {
 
 def _prior(scored: Any, dataset: EvaluationDataset) -> NDArray[np.float64] | None:
     """The split's prior weights as the library's law reads them, ``None`` for unit or frequency
-    weights; ``None`` too for weights the fit refuses, whose sentence ``lss_rows_reason`` gives."""
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    weights; ``None`` too for weights the fit refuses, whose sentence ``lss_rows_reason`` gives.
+    Reads no outcome."""
     contract = scored.fit_state.weight_contract
     try:
         resolved = resolve_likelihood_weights(
-            dataset.sample_weight, n_observations=y.size, contract=contract
+            dataset.sample_weight, n_observations=dataset.n_obs, contract=contract
         )
     except LikelihoodWeightError:
         return None
@@ -246,14 +243,14 @@ def _decomposed(
 def _sampler(
     scored: Any, dataset: EvaluationDataset, split: _Split, source: ReplicateSource
 ) -> Callable[[np.random.Generator], NDArray[np.float64]]:
-    """Redraw ``b`` of ``source`` at the ``b``-th call, on the rows the library's law reads in
-    its order; a draw the family refuses, or one that is not finite, keeps the model law
-    (``_NotSampled``)."""
+    """Redraw ``b`` of ``source`` at the ``b``-th call, one outcome per occurrence of the rows
+    the library's law reads, in its order; a draw the family refuses, or one that is not
+    finite, keeps the model law (``_NotSampled``)."""
     law = _scoring_rows(
         scored, dataset.X, split.y, sample_weight=dataset.sample_weight, offsets=dataset.offset
     )
     assert np.array_equal(law.positions, split.rows.positions), "redraws read other rows"
-    draw = _counted(source, _law_sampler(scored.family, split.rows))
+    draw = _counted(source, _law_sampler(scored.family, split.rows, each_occurrence=True))
 
     def sampler(rng: np.random.Generator) -> NDArray[np.float64]:
         try:
@@ -270,13 +267,10 @@ def _sampler(
 def _luck_line(
     scored: Any, dataset: EvaluationDataset, split: _Split, source: ReplicateSource
 ) -> tuple[ThresholdScores, dict[str, Any]]:
-    """The decomposed scores, their luck line from ``source``'s redraws on held-out rows of one
-    outcome each and from the model's law otherwise, and the level fields that say which."""
-    rows = split.rows
+    """The decomposed scores, their luck line from ``source``'s redraws on held-out rows and
+    from the model's law otherwise, and the level fields that say which."""
     note = source.note
-    if rows.semantics == "frequency" and not np.all(rows.weights == 1.0):
-        note = None if dataset.name == _FIT_ROWS else _SEVERAL
-    elif source.kind == "holdout_predictive":
+    if source.kind == "holdout_predictive":
         try:
             sampler = _sampler(scored, dataset, split, source)
             scores = _decomposed(scored, dataset, split.y, MEAN_OUTCOME_SEED, sampler)

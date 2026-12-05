@@ -34,10 +34,31 @@ from superglm.editor.checks import (
 )
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.validation import UNSEEN_LEVELS
-from superglm.editor.splice.rows import AMOUNTS, COUNTS
+from superglm.editor.splice.rows import (
+    AMOUNTS,
+    COUNTS,
+    MISSING_INPUT,
+    NOT_FINITE_INPUT,
+    NOT_NUMBERS,
+    OFFSET,
+    ORDER,
+)
 from superglm.inference.checks import _coefficient_shifts
-from superglm.stats import binomial_cell_level, monte_carlo_level, order_statistic_level
-from tests._splice_editor_cases import U, book, gg_body_case, layer_case, split_case
+from superglm.stats import (
+    binomial_cell_level,
+    monte_carlo_level,
+    normal_moment_levels,
+    order_statistic_level,
+)
+from superglm.stats.bands import MOMENT_MIN_ROWS
+from tests._splice_editor_cases import (
+    U,
+    book,
+    gg_body_case,
+    layer_case,
+    offset_case,
+    split_case,
+)
 
 CASES = {"split": split_case, "layer": layer_case}
 METHODS = ("split", "layer")
@@ -278,15 +299,53 @@ def _cdf(y, body, tail, q, method):
     return np.where(y <= U, below, above)
 
 
+def _cells(values) -> tuple[np.ndarray, int]:
+    """Each row's cell of ``values`` as the checks cut a covariate, restated: ten equal-count
+    bins of a number between its deduplicated deciles, each bin closed on its left; one cell per
+    level of anything else, in sorted order."""
+    values = np.asarray(values)
+    if values.dtype.kind == "f":
+        edges = np.unique(np.quantile(values, np.linspace(0.0, 1.0, 11)))
+        return np.searchsorted(edges[1:-1], values, side="right"), len(edges) - 1
+    levels, codes = np.unique(values.astype(str), return_inverse=True)
+    return codes, len(levels)
+
+
+def _residual_level(z: np.ndarray, panels) -> np.ndarray:
+    """Each replicate's least log level over every cell of residuals by input, from pandas
+    group moments (sample SD, moment-ratio skewness) and ``normal_moment_levels``."""
+    least = np.full(len(z), np.inf)
+    for codes, width in panels:
+        for b, row in enumerate(z):
+            grouped = (
+                pd.Series(row)
+                .groupby(codes)
+                .agg(["size", "mean", "std", lambda v: stats.skew(v, bias=True)])
+                .reindex(range(width))
+            )
+            n = grouped["size"].fillna(0).to_numpy(dtype=np.float64)
+            few = n < MOMENT_MIN_ROWS
+            sd = np.where(few, np.nan, grouped["std"].to_numpy(dtype=np.float64))
+            skew = np.where(few, np.nan, grouped.iloc[:, 3].to_numpy(dtype=np.float64))
+            mean = grouped["mean"].to_numpy(dtype=np.float64)
+            least[b] = min(least[b], np.min(normal_moment_levels(n, mean, sd, skew, log=True)))
+    return least
+
+
 @pytest.mark.parametrize("kind", METHODS)
 def test_held_out_levels_are_barnards_over_each_pieces_draws(kind):
     """A13: on held-out rows of one count each, the replicates are rebuilt here: 99 draws of
     each piece from its own posterior on its own stream of ``SeedSequence(42).spawn(3)`` (the
     chance above's linear predictor shifted by its own coefficient draw, or the body draw's own
     survival at ``u``), each row's response drawn at the checks' uniforms through SciPy's
-    spliced quantile. The PIT and Q-Q levels are the public ``monte_carlo_level`` of each
-    replicate's statistic under the fitted law. Mutation checks (``splice_law``): the chance
-    kept at its fitted value, or one seed for every piece, moves the responses."""
+    spliced quantile. Each default check's level is the public ``monte_carlo_level`` of each
+    replicate's statistic under the fitted law, each statistic formed here: PIT's and Q-Q's
+    from SciPy's spliced CDF; quantile calibration's from the replicate's counts above SciPy's
+    spliced quantiles; actual over expected's the largest ``|ratio - 1| / ratio_se`` over the
+    cells of ``splice.actual_expected``; residuals by input's from pandas group moments of
+    ``ndtri`` of the PIT. Mutation checks (``splice_law``): the chance kept at its fitted value,
+    or one seed for every piece, moves the responses; the PIT's statistics read for actual
+    over expected, quantile calibration or residuals by input moves that level."""
     session = _opened(kind)
     splice, view = session.model.splice, session.model
     X, y, _ = book(600, seed=11)
@@ -318,17 +377,48 @@ def test_held_out_levels_are_barnards_over_each_pieces_draws(kind):
     ]
     qq = [order_statistic_level(np.sort(row)) for row in transforms]
 
-    replicates = null_replicates(view, dataset, inputs=_inputs(session))
+    grid = np.asarray(checks.QUANTILE_GRID)
+    quantiles = np.column_stack(
+        [_quantile(np.full(n, p), fitted_body, fitted_tail, fitted_q, kind) for p in grid]
+    )
+    exceeded = np.count_nonzero(responses[:, :, None] > quantiles[None], axis=1)
+    calibration = [binomial_cell_level(row, n, 1.0 - grid) for row in exceeded]
+
+    inputs = _inputs(session)
+    mean = splice.predict(X)
+    tables = [splice.actual_expected(X, y, c, n_bins=10) for c in (mean, *inputs)]
+    cuts = [_cells(mean), *(_cells(X[name]) for name in inputs)]
+    for table, (codes, width) in zip(tables, cuts, strict=True):
+        np.testing.assert_allclose(np.bincount(codes, y, width), table.actual, rtol=1e-12)
+    se = np.concatenate([table.ratio_se for table in tables])
+    expected_total = np.concatenate([table.expected for table in tables])
+    read = np.isfinite(se) & (se > 0.0)
+    totals = np.column_stack(
+        [np.stack([np.bincount(codes, row, width) for row in responses]) for codes, width in cuts]
+    )
+    ae = np.max(np.abs(totals[:, read] / expected_total[read] - 1.0) / se[read], axis=1)
+
+    replicates = null_replicates(view, dataset, inputs=inputs)
     assert (replicates.n_draws, replicates.note) == (count, None)
+    panels = _body("check_residuals", view, dataset, session, replicates=replicates)["panels"]
+    assert [panel["n"] for panel in panels] == [
+        np.bincount(c, minlength=w).tolist() for c, w in cuts
+    ]
+    residual = np.exp(_residual_level(special.ndtri(transforms), cuts))
+
     expected = {
         "check_pit": monte_carlo_level(np.asarray(pit), alpha=0.05),
         "check_qq": monte_carlo_level(np.asarray(qq), alpha=0.05),
+        "check_calibration": monte_carlo_level(np.asarray(calibration), alpha=0.05),
+        "check_ae": monte_carlo_level(ae, alpha=0.05, larger_is_extreme=True),
+        "check_residuals": monte_carlo_level(residual, alpha=0.05),
     }
     for report, level in expected.items():
-        assert replicates.levels[report] == pytest.approx(level, rel=1e-6, abs=0)
+        assert replicates.levels[report] == pytest.approx(level, rel=1e-6, abs=0), report
         body = _body(report, view, dataset, session, replicates=replicates)
         assert (body["level_source"], body["n_draws"]) == ("simulated", count)
-        assert body["local_level"] == replicates.levels[report]
+        if report in ("check_pit", "check_qq"):
+            assert body["local_level"] == replicates.levels[report]
 
 
 # --------------------------------------------------------------------------- A14
@@ -342,21 +432,70 @@ def _library(model, rows, **kwargs):
     return payload
 
 
+def _occurrence_sampler(splice, dataset, kind: str, count: int = 39):
+    """The held-out luck line's redraws rebuilt here: ``count`` draws of each piece from its own
+    posterior on its own stream of ``SeedSequence(42).spawn(3)``, on the counted rows; at the
+    ``b``-th call each row's occurrences, its count of them in turn, are drawn at draw ``b``'s
+    parameters through SciPy's spliced quantile, at uniforms from the generator the library
+    hands the sampler, as a forecast's law draws them."""
+    kept, counts = _counted(dataset)
+    X = dataset.X.iloc[kept]
+    body_seed, tail_seed, chance_seed = _seeds(42)
+    body = _piece_draws(splice.body_, X, count, body_seed)
+    tail = _piece_draws(splice.tail_, X, count, tail_seed)
+    shifts = None
+    if kind == "split":
+        shifts = _coefficient_shifts(
+            splice.exceedance_, X, count, np.random.default_rng(chance_seed)
+        )
+    q = _chance(splice, X, body, shifts)
+    each = np.repeat(np.arange(len(kept)), counts)
+    draws = iter(range(count))
+
+    def sampler(rng):
+        b = next(draws)
+        uniforms = rng.uniform(1e-12, 1.0 - 1e-12, len(each))
+        return _quantile(uniforms, body[b, each], tail[b, each], q[b, each], kind)
+
+    return sampler
+
+
 @pytest.mark.parametrize("name", ["train", "validation"])
 @pytest.mark.parametrize("kind", METHODS)
 def test_calibration_by_threshold_reads_the_whole_spliced_law(kind, name):
     """A14: Calibration by threshold is ``crps_by_threshold`` of the splice itself, split into
-    MCB, DSC and UNC at 200 thresholds with the luck line of 39 redraws from its own law (rows
-    of several counts keep that law on held-out rows). Mutation check: the bounded-fit refusal
-    read from the body's own fit, which the split method truncates at ``u``, refuses it."""
+    MCB, DSC and UNC at 200 thresholds with a luck line of 39 redraws: on the rows it was fitted
+    on, from its own law; held out, where rows have counts of 0, 1 and 2, from each piece's
+    posterior, every occurrence of a counted row drawn at its row's parameters of the same
+    draw (``_occurrence_sampler``). Mutation checks: the bounded-fit refusal read from the
+    body's own fit, which the split method truncates at ``u``, refuses it; the held-out
+    sampler left out keeps the model law."""
     session = _opened(kind)
+    splice = session.model.splice
     dataset = _split(kind, name)
     body = _body("check_threshold_calibration", session.model, dataset, session)
     assert body["available"], body
-    library = _library(session.model.splice, dataset, decompose=True, n_redraws=39, seed=42)
+    if name == "train":
+        library = _library(splice, dataset, decompose=True, n_redraws=39, seed=42)
+        assert library["totals"]["a"]["luck_source"] == "model_law"
+        assert (body["level_source"], body["n_draws"], body["level_note"]) == ("known", 0, None)
+    else:
+        assert np.max(dataset.sample_weight) == 2
+        library = _library(
+            splice,
+            dataset,
+            decompose=True,
+            n_redraws=39,
+            seed=mean_checks.MEAN_OUTCOME_SEED,
+            samplers={"a": _occurrence_sampler(splice, dataset, kind)},
+        )
+        assert library["totals"]["a"]["luck_source"] == "supplied"
+        assert (body["level_source"], body["n_draws"], body["level_note"]) == (
+            "simulated",
+            39,
+            None,
+        )
     assert body["scores"] == library
-    assert library["totals"]["a"]["luck_source"] == "model_law"
-    assert body["level_source"] == "known"
 
 
 # --------------------------------------------------------------------------- A15
@@ -470,3 +609,123 @@ def test_a_split_the_splice_cannot_score_is_refused_in_its_sentence():
     X.loc[X.index[first], "region"] = "R9"
     unseen = UNSEEN_LEVELS.format(job="The Validation split", term="region", levels="['R9']")
     _refused(session, dataclasses.replace(validation, X=X), unseen)
+
+
+def _same_pit(session, dataset, reference) -> None:
+    """The PIT check answers on ``dataset`` exactly as on ``reference``."""
+    found = _body("check_pit", session.model, dataset, session)
+    assert found["available"], found
+    assert found == _body("check_pit", session.model, reference, session)
+
+
+def _same_answers(session, dataset, reference) -> None:
+    """Every check that reads rows answers on ``dataset`` exactly as on ``reference``, its
+    simulated levels included."""
+    inputs = _inputs(session)
+    drawn = [null_replicates(session.model, rows, inputs=inputs) for rows in (dataset, reference)]
+    assert drawn[0].levels == drawn[1].levels and drawn[0].n_draws == drawn[1].n_draws > 0
+    for report in READS_ROWS:
+        found, expected = (
+            _body(report, session.model, rows, session, replicates=replicates)
+            for rows, replicates in zip((dataset, reference), drawn, strict=True)
+        )
+        assert found["available"], (report, found)
+        assert found == expected, report
+
+
+@pytest.mark.parametrize("kind", METHODS)
+def test_held_out_amounts_are_read_as_the_splice_scores_them(kind):
+    """A split's amounts are read as ``Splice.scores`` reads them. Amounts or counts labelled in
+    another order than the rows are refused in the splice's sentence, never read by position;
+    in the rows' own order they read as the plain values. The rows of positive count are chosen
+    before any amount is read, so a placeholder on a row of count zero changes no check,
+    while one on a counted row is refused. Mutation checks: the labels dropped before the order
+    is asked; every amount converted before the counted rows are chosen, in the refusal or in
+    any check's reading of the split."""
+    session = _opened(kind)
+    validation = _split(kind, "validation")
+    index = validation.X.index
+    y = np.asarray(validation.y, dtype=np.float64)
+    counts = np.asarray(validation.sample_weight, dtype=np.float64)
+
+    amounts = pd.Series(y, index=index)
+    labelled = dataclasses.replace(validation, y=amounts, sample_weight=pd.Series(counts, index))
+    _same_pit(session, labelled, validation)
+    _refused(
+        session,
+        dataclasses.replace(validation, y=amounts.iloc[::-1]),
+        ORDER.format(split="Validation", what="amounts"),
+    )
+    _refused(
+        session,
+        dataclasses.replace(validation, sample_weight=pd.Series(counts, index).iloc[::-1]),
+        ORDER.format(split="Validation", what="counts"),
+    )
+
+    placeholder = y.astype(object)
+    placeholder[np.flatnonzero(counts == 0)] = "unused"
+    _same_answers(session, dataclasses.replace(validation, y=placeholder), validation)
+    placeholder[np.flatnonzero(counts > 0)[0]] = "unused"
+    _refused(
+        session,
+        dataclasses.replace(validation, y=placeholder),
+        NOT_NUMBERS.format(split="Validation"),
+    )
+
+
+@pytest.mark.parametrize("kind", METHODS)
+def test_each_input_a_piece_reads_is_asked_on_the_counted_rows(kind):
+    """Every column a piece reads must be in the split, and one it reads as a number finite on
+    every counted row, or each check refuses the split in a sentence that names the column and
+    the piece; a missing or infinite value on a row of count zero is never read. Mutation
+    checks: the numbers left unasked, or asked on every row; the columns left unasked; the
+    chance above left out of the pieces asked."""
+    session = _opened(kind)
+    validation = _split(kind, "validation")
+    counts = np.asarray(validation.sample_weight, dtype=np.float64)
+    counted, uncounted = np.flatnonzero(counts > 0)[0], np.flatnonzero(counts == 0)[0]
+    age = np.asarray(validation.X["age"], dtype=np.float64)
+
+    for value in (np.nan, np.inf):
+        held = age.copy()
+        held[counted] = value
+        X = validation.X.assign(age=held)
+        reason = NOT_FINITE_INPUT.format(split="Validation", column="age", piece="body")
+        _refused(session, dataclasses.replace(validation, X=X), reason)
+    held = age.copy()
+    held[uncounted] = np.nan
+    unread = dataclasses.replace(validation, X=validation.X.assign(age=held))
+    _same_pit(session, unread, validation)
+
+    X = validation.X.drop(columns="age")
+    reason = MISSING_INPUT.format(split="Validation", column="age", piece="body")
+    _refused(session, dataclasses.replace(validation, X=X), reason)
+    if kind == "split":
+        X = validation.X.drop(columns="region")
+        piece = "chance above the threshold"
+        reason = MISSING_INPUT.format(split="Validation", column="region", piece=piece)
+        _refused(session, dataclasses.replace(validation, X=X), reason)
+
+
+def test_an_offset_is_read_on_the_counted_rows():
+    """An array offset is read as prediction reads it, on the counted rows: one that is not
+    finite on a counted row is refused by every check, naming the splice's key for it, and one
+    on a row of count zero is never read. Mutation check: the offsets left unasked let the
+    library's error out of every check."""
+    case = offset_case()
+    X, y, counts = _held()
+    zeros = np.zeros(len(y))
+    session = edit(
+        case.splice,
+        train_data=case.train_data,
+        validation_data=(X, y, counts, {"body.mean": zeros}),
+        with_se=False,
+    )
+    validation = session._evaluation_data["validation"]
+    offset = zeros.copy()
+    offset[np.flatnonzero(counts == 0)[0]] = np.nan
+    unread = dataclasses.replace(validation, offset={"body.mean": offset})
+    _same_pit(session, unread, validation)
+    offset[np.flatnonzero(counts > 0)[0]] = np.nan
+    refused = dataclasses.replace(validation, offset={"body.mean": offset})
+    _refused(session, refused, OFFSET.format(split="Validation", name="body.mean"))
