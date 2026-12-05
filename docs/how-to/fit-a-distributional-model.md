@@ -1078,7 +1078,7 @@ tail fitted below on the 215 excesses, the PIT Kolmogorov–Smirnov statistic is
 deviation 1.026). Pair the plots with a held-out log score of the claims above
 a high fixed point — scoring every claim below it as censored there, since a
 whole-model log score is dominated by the body and favours low thresholds — and
-check that the prices or layers you care about are stable around `u`.
+check that the predictions or layers you care about are stable around `u`.
 
 **Flags and walls.** On the stability plot, hollow points mark a candidate
 whose fit did not converge or sits at a wall of the shape (on the mean excess
@@ -1891,7 +1891,7 @@ non-log scores additionally require a family implementing
 Available tools include the six-panel diagnostic, binned checks and calibration
 tables, per-parameter term effects with Wood (2013) tests and a summary table,
 posterior bounds on derived quantities, risk curves, the spread among
-identically priced rows, portfolio totals, and proper-score comparison between
+identically predicted rows, portfolio totals, and proper-score comparison between
 candidates.
 
 ```python
@@ -2355,7 +2355,7 @@ order you are likely to meet them.
   count families. The joint covariance those will need is already kept on
   the fit.
 
-The scale predictor is not a second price. For an ordinary expected-loss tariff,
+The scale predictor is not a second expected loss. For an ordinary expected-loss tariff,
 the selected technical severity remains the conditional mean. Scale becomes
 decision input when an explicitly chosen business functional needs conditional
 quantiles, prediction intervals, layer costs, capital, or a risk margin.

@@ -1,4 +1,4 @@
-"""What the one-risk view draws: a few named risks, each priced by the fitted and the edited model.
+"""What the one-risk view draws: a few named risks, each predicted by the fitted and edited model.
 
 A risk is a value for each feature column of the model. The browser names the
 columns it changes and the rest take the reference row's value

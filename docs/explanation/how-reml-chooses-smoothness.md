@@ -153,8 +153,8 @@ zero, which the last figure shows.
 ```{admonition} What this means for a tariff
 :class: note sg-pricing
 
-A curve that follows noise is a price that follows noise, and a price that
-follows noise is one a competitor can pick off. REML gives a reproducible,
+A curve that follows noise is a prediction that follows noise, and a tariff
+built on noise is one a competitor can pick off. REML gives a reproducible,
 defensible choice of smoothness that a reviewer can read off the summary:
 the penalty, the effective degrees of freedom, and the criterion value at
 the optimum.

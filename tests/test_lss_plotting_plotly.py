@@ -697,7 +697,7 @@ def test_density_fan_is_one_sequential_heatmap(fan) -> None:
     assert np.asarray(heatmap.z).shape == fan.density.T.shape
 
 
-def test_spread_draws_a_histogram_per_parameter_and_the_identically_priced_band(spread) -> None:
+def test_spread_draws_a_histogram_per_parameter_and_the_identically_predicted_band(spread) -> None:
     fig = dp.plotly_spread(spread)
     assert_editor_template(fig)
     assert len(spread.parameters) == 2
@@ -718,7 +718,7 @@ def test_spread_marks_the_percentiles_of_a_single_price(case) -> None:
     spread = parameter_spread(
         fitted, X.iloc[np.zeros(20, dtype=int)], threshold=float(np.quantile(y, 0.9)), n_bins=6
     )
-    (row,) = spread.identically_priced.itertuples()
+    (row,) = spread.identically_predicted.itertuples()
     fig = dp.plotly_spread(spread)
     title = fig.layout.title.text
     assert [int(n) for n in re.findall(r"(\d+)\s+(?:\w+\s+)?bins?\b", title)] == [1], title

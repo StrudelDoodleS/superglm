@@ -183,7 +183,7 @@ def test_cv_drops_raw_invalid_zero_rows_and_counts_unpriced_rows(repeats):
         )
     assert np.isnan(cv.oof_predictions[3]).all()
     assert np.isfinite(cv.oof_predictions[weight > 0]).all()
-    reports = [item for item in caught if "could not be priced" in str(item.message)]
+    reports = [item for item in caught if "could not be predicted" in str(item.message)]
     assert len(reports) == 1
 
 

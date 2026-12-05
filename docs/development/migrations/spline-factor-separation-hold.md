@@ -10,7 +10,7 @@ all zero over a range of `x`, and only that level's curve can lower the fitted
 rate there, nothing in the data stops the curve from falling. A level that
 REML smooths lightly can then extrapolate to the predictor's floor: on the
 freMTPL2 frequency book's uncorrected claim counts, brand B12's vehicles older
-than 22 years (21 rows, no claims) were priced at a log rate of -80, a premium
+than 22 years (21 rows, no claims) were predicted at a log rate of -80, a frequency
 of essentially zero. On those counts B12's curve was lightly smoothed because
 of a spike in claims at vehicle age 0, and that spike is an artefact: the
 book's `ClaimNb` is wrong for policies with `IDpol` up to 24,500 (Wüthrich &

@@ -13,7 +13,7 @@ scan is exact. It runs at design-build time on the dense and ``discrete=True`` p
 term bounded by an active selection penalty, or a ``Categorical`` under a fit-time cap, is
 skipped (the bounded optimum is finite); only ``selection_penalty`` is consulted, since
 ``Categorical`` blocks carry no ``lambda2``. A SuperGLM fit call states what it found once,
-when it returns, priced by the fit it publishes (``disclosure_scope``).
+when it returns, with the values of the fit it publishes (``disclosure_scope``).
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def disclosure_scope(model: Any) -> Iterator[None]:
     comparison fit) shares that call's scope.
 
     The separated levels and cells its builds find are held for one disclosure.
-    The fit the call publishes states them, priced, before it is installed
+    The fit the call publishes states them, with its values, before it is installed
     (``take_held_levels``, read by ``fit_state.capture_fit_state``), so a warning
     raised as an error leaves the previous fit in place.  A call that publishes
     none (``drop1``), or fails, states them as its builds counted them when it
@@ -687,13 +687,13 @@ def held_lines(
 
 
 def grouping_example(term: str, spec: Any, separated: Sequence[Any]) -> str | None:
-    """A call that groups ``term``'s first separated level with its nearest priced level.
+    """A call that groups ``term``'s first separated level with its nearest estimated level.
 
     Nearest in the term's level order, which is the data's order for an ordered
     factor, among the levels with weight in the fit: a declared level the data
     never hold (``_pinned_levels``) is not one ``collapse_levels`` can group.
     ``None`` when the term already has a grouping (its levels are groups then)
-    or no level is priced.
+    or no level is estimated.
     """
     if getattr(spec, "_grouping", None) is not None:
         return None
@@ -790,7 +790,7 @@ def format_separated_levels(
 
     ``fitted`` says the lines carry a published fit's numbers; a refusal
     (``mode="error"``) and a build outside a fit call carry what the build counted.
-    Every line is listed: each names a price that is not an estimate.
+    Every line is listed: each names a fitted value that is not an estimate.
     """
     n_levels = sum(line.kind == "levels" for line in lines)
     what = " and ".join(
@@ -819,12 +819,12 @@ def format_separated_levels(
             )
     elif fitted:
         opening += (
-            f" The fitted price for {'it' if one else 'each'} is where the fit stopped, not an "
+            f" The fitted value for {'it' if one else 'each'} is where the fit stopped, not an "
             "estimate, and predict, summary() and the rating tables carry it; summary() leaves "
             "its standard error and p-value blank."
         )
     else:
-        opening += f" A fit prices {'it' if one else 'each'} where it stops, not at an estimate."
+        opening += f" A fit leaves {'it' if one else 'each'} where it stops, not at an estimate."
     body = []
     by_term: dict[str, list[SeparatedLine]] = {}
     for line in lines:
@@ -847,7 +847,7 @@ def format_separated_levels(
         )
     else:
         remedies = f"{group}, {random_effect}, or put a selection penalty on the crossed term"
-    remedy = f"To price {'it' if one else 'them'}: {remedies}."
+    remedy = f"To estimate {'it' if one else 'them'}: {remedies}."
     if mode == "error":
         remedy += (
             " Pass separation='warn' to fit with this as a warning, or separation='ignore' to "
@@ -1017,7 +1017,7 @@ def emit_separation_findings(found: SeparatedLevels, mode: str) -> None:
     """Refuse under ``"error"``; otherwise hold the finding for the fit call's one disclosure.
 
     Held in the public call's ``disclosure_scope`` and disclosed when it returns,
-    priced by the fit it published; a build outside any such call warns now,
+    with the values of the fit it published; a build outside any such call warns now,
     with what the build counted.
     """
     if not found.findings or mode == "ignore":

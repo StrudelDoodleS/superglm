@@ -263,7 +263,7 @@ _LOW_CREDIBILITY_NOTE_BODY = (
     "above a fixed floor. The estimate, interval and p-value\n"
     "beside it are unchanged and are the ones the fit produced. A flagged LEVEL\n"
     "is thin: treat it as partially credible and pool it, or blend it toward the\n"
-    "portfolio, before pricing on it. A flagged COEFFICIENT is wide in absolute\n"
+    "portfolio, before relying on it. A flagged COEFFICIENT is wide in absolute\n"
     "terms — a direction the data does not identify does that, and so does a\n"
     "predictor on a much smaller scale than the rest, so check its units before\n"
     "reading it as a shortage of data. The floor makes this column a screen\n"
@@ -284,7 +284,7 @@ _SEPARATED_NOTE_BODY = (
     "A coefficient the other rows do not determine moves with it and is flagged too:\n"
     "every level against a separated base, the intercept, a parent's main effect\n"
     "beside a separated cell. Group the level with similar levels, or fit the term\n"
-    "as a RandomEffect, to price it."
+    "as a RandomEffect, to estimate it."
 )
 _SEPARATED_NOTE = f"{_SEPARATED_TAG}: " + _SEPARATED_NOTE_BODY[0].lower() + _SEPARATED_NOTE_BODY[1:]
 _PARAMETRIC_WALD_NOTE = (

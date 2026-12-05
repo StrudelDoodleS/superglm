@@ -1831,11 +1831,11 @@ def _histogram_bar(histogram: Any, *, name: str, showlegend: bool) -> go.Bar:
 
 
 def plotly_spread(payload: Any) -> go.Figure:
-    """How sharp the fitted parameters are, and how wide the identical prices."""
+    """How sharp the fitted parameters are, and how wide the spread among identical predictions."""
     names = list(payload.parameters)
     titles = [f"{name} across the book" for name in names]
     titles.append(f"{payload.tail_p:g} quantile across the book")
-    titles.append(f"spread among rows priced alike (by {payload.by})")
+    titles.append(f"spread among rows with one predicted {payload.by}")
     rows, cols = _grid(len(titles))
     fig = make_subplots(
         rows=rows,
@@ -1858,7 +1858,7 @@ def plotly_spread(payload: Any) -> go.Figure:
         col=col + 1,
     )
 
-    table = payload.identically_priced
+    table = payload.identically_predicted
     mean = table["mean"].to_numpy(dtype=np.float64)
     low = table["p_lo"].to_numpy(dtype=np.float64)
     high = table["p_hi"].to_numpy(dtype=np.float64)
@@ -1888,7 +1888,7 @@ def plotly_spread(payload: Any) -> go.Figure:
             **cell,
         )
     _style_titles(fig)
-    bins = f"{len(table)} price bin" + ("" if len(table) == 1 else "s")
+    bins = f"{len(table)} prediction bin" + ("" if len(table) == 1 else "s")
     return _finalise(
         fig,
         rows=rows,
