@@ -39,10 +39,13 @@ import { LINK_NOT_DRAWN } from "../../src/superglm/editor/app/distribution/splic
 import {
   layerCheckText,
   parseLayer,
+  renderRiskPanel,
   spliceMarkPlaces
 } from "../../src/superglm/editor/app/views/risk_panel.js";
+import * as riskPanel from "../../src/superglm/editor/app/views/risk_panel.js";
 import { readFileSync } from "node:fs";
-import { spliceBannedWords, spliceRisk } from "./splice_payloads.js";
+import { spliceBannedWords, spliceRisk, spliceRiskUnavailable } from "./splice_payloads.js";
+import { installRiskDom, shownWords } from "./risk_dom.js";
 
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').RiskResponse} RiskResponse */
 /** @typedef {import('../../src/superglm/editor/app/state/risk.js').RiskEvent} RiskEvent */
@@ -886,8 +889,7 @@ test("a splice's table reads Mean, Above the threshold, Median, 99th, 99.5th and
       formatChance(row.above.value, "percent"),
       amount(quantileOf(row, 0.5)),
       amount(quantileOf(row, 0.99)),
-      // The fixture holds no 0.995 level; T7's test pins the law's quantiles at every level it holds.
-      amount(model.curves[0].law.quantile(0.995)),
+      amount(quantileOf(row, 0.995)),
       amount(layer.value),
     ], name);
     // Split and layer differ where the chance above comes from; the library says which.
@@ -902,7 +904,10 @@ test("without a layer a splice's table has no layer column, a line elsewhere add
     ["Mean", "Above the threshold", "Median", "99th", "99.5th", `Above ${model.line.text}`]);
   assert.deepEqual(model.table.rows.map((row) => row.label), ["A", "B", "B ÷ A"]);
   assert.equal(model.selected, "b");
-  assert.deepEqual(model.splice, { threshold: splice.threshold, layer: null, check: null });
+  assert.deepEqual(model.splice, {
+    threshold: splice.threshold, layer: null, check: null,
+    source: "The chance above the threshold comes from the chance-above model.",
+  });
 });
 
 test("a splice risk the session's edits moved is read beside the opened splice's", () => {
@@ -920,7 +925,7 @@ test("the threshold is marked on both plots at its amount, and the layer shaded 
   const axis = { min_log10: 1, max_log10: 6, clipped_below: false };
   const layout = riskLayout(640);
   const x = riskScales(axis, layout, 1).x;
-  const places = spliceMarkPlaces({ threshold: 10_000, layer: { attachment: 20_000, end: 50_000 }, check: null }, axis, layout);
+  const places = spliceMarkPlaces({ threshold: 10_000, layer: { attachment: 20_000, end: 50_000 }, check: null, source: "" }, axis, layout);
   const threshold = places.filter((place) => place.kind === "threshold");
   assert.deepEqual(threshold.map((place) => place.plot), ["density", "chance"]);
   for (const place of threshold) {
@@ -933,10 +938,10 @@ test("the threshold is marked on both plots at its amount, and the layer shaded 
   assert.deepEqual(layer.map((place) => [place.plot, place.from, place.to]),
     [["density", x(Math.log10(20_000)), x(Math.log10(50_000))], ["chance", x(Math.log10(20_000)), x(Math.log10(50_000))]]);
   // A layer from 0 starts at the axis; a threshold off the axis is not drawn.
-  const fromZero = spliceMarkPlaces({ threshold: 1e7, layer: { attachment: 0, end: 100 }, check: null }, axis, layout);
+  const fromZero = spliceMarkPlaces({ threshold: 1e7, layer: { attachment: 0, end: 100 }, check: null, source: "" }, axis, layout);
   assert.deepEqual(fromZero.map((place) => [place.kind, place.from, place.to]),
     [["layer", layout.left, x(2)], ["layer", layout.left, x(2)]]);
-  assert.deepEqual(spliceMarkPlaces({ threshold: 10_000, layer: null, check: null }, axis, layout).map((p) => p.kind),
+  assert.deepEqual(spliceMarkPlaces({ threshold: 10_000, layer: null, check: null, source: "" }, axis, layout).map((p) => p.kind),
     ["threshold", "threshold"]);
 });
 
@@ -1021,4 +1026,178 @@ test("every word a splice's Explain shows is neutral", () => {
     }),
   ];
   for (const text of texts) assert.deepEqual(spliceBannedWords(text), [], text);
+});
+
+// ---------------------------------------------------------------------------------------------
+// A splice's Explain as drawn: the marks, the density's two sides, the layer boxes and the words.
+
+const SPLIT = /** @type {any} */ (SPLICES.find((/** @type {any} */ s) => s.method === "split"));
+const LAYER = /** @type {any} */ (SPLICES.find((/** @type {any} */ s) => s.method === "layer"));
+const WIDTH = 640;
+const HEIGHT = 406;
+
+/**
+ * Draws a splice's Explain into a fake DOM, taken off again when the test ends.
+ * @param {import('node:test').TestContext} t @param {SpliceRiskResponse} reply
+ * @param {{layer?: {attachment: number, end: number} | null}} [options]
+ */
+function drawSplice(t, reply, { layer = null } = {}) {
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  /** @type {Array<unknown>} */
+  const asked = [];
+  const nothing = () => {};
+  const handlers = {
+    onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
+    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+  };
+  /** @param {{attachment: number, end: number} | null} held */
+  const draw = (held) => renderRiskPanel(/** @type {any} */ (dom.root), {
+    reply, loading: false, message: null, retry: false,
+    profiles: { risks: reply.risks.map((risk, i) => ({ id: risk.id ?? (i ? "b" : "a"), values: {} })), selected: "a" },
+    line: LINE, width: WIDTH, height: HEIGHT, layer: held, onLayer: (next) => asked.push(next),
+  }, handlers);
+  draw(layer);
+  return { root: /** @type {any} */ (dom.root), asked, draw };
+}
+
+test("Explain says where each method's chance above the threshold comes from, in a line and in the column's tooltip", (t) => {
+  const expected = {
+    split: ["The chance above the threshold comes from the chance-above model.",
+      "The chance of an amount above the threshold, from the chance-above model."],
+    layer: ["The chance above the threshold comes from the body: its own chance of an amount above the threshold.",
+      "The chance of an amount above the threshold, from the body."],
+  };
+  for (const splice of [SPLIT, LAYER]) {
+    const { root } = drawSplice(t, spliceReply(splice));
+    const [line, tooltip] = expected[/** @type {"split" | "layer"} */ (splice.method)];
+    const source = root.querySelector(".risk-splice-source");
+    assert.equal(source.hidden, false, splice.method);
+    assert.equal(source.textContent, line, splice.method);
+    const head = root.querySelectorAll(".risk-table th").find((/** @type {any} */ th) => th.textContent === "Above the threshold");
+    assert.equal(head.title, tooltip, splice.method);
+  }
+});
+
+test("the threshold is drawn on both plots even where every risk's amounts end short of it", (t) => {
+  // A layer splice whose body mean is cut to e^-3 of its own: the chance above u is tiny, and the
+  // 99.99th percentile, where the plots' own axis ends, falls far below u.
+  const row = LAYER.rows[0];
+  const low = { ...row.eta, body: [row.eta.body[0] - 3, row.eta.body[1]] };
+  const reply = spliceReply({ ...LAYER, rows: [{ ...row, eta: low }] });
+  const u = LAYER.threshold;
+  const law = /** @type {any} */ (riskModel(reply, LINE).curves[0].law);
+  assert.ok(Math.log10(law.quantile(1 - 1e-4)) < Math.log10(u) - 0.25);
+  assert.ok(plotAxis([{ ...riskModel(reply, LINE).curves[0] }], { min_log10: 0, max_log10: 1, clipped_below: false }).max_log10 < Math.log10(u));
+  const { root } = drawSplice(t, reply);
+  const marks = root.querySelectorAll('line[data-mark="threshold"]');
+  assert.deepEqual(marks.map((/** @type {any} */ mark) => mark.getAttribute("data-plot")), ["density", "chance"]);
+  const layout = riskLayout(WIDTH, HEIGHT);
+  for (const mark of marks) {
+    const x = Number(mark.getAttribute("x1"));
+    assert.ok(x > layout.left && x < layout.right, String(x));
+  }
+  // The axis holds u at least a quarter decade inside either end, and is left alone where it already does.
+  const { withThreshold } = riskPanel;
+  assert.deepEqual(withThreshold({ min_log10: 1, max_log10: 3.75, clipped_below: false }, 1e4),
+    { min_log10: 1, max_log10: 4.25, clipped_below: false });
+  assert.deepEqual(withThreshold({ min_log10: 4.5, max_log10: 7, clipped_below: false }, 1e4),
+    { min_log10: 3.75, max_log10: 7, clipped_below: false });
+  assert.deepEqual(withThreshold({ min_log10: 1, max_log10: 6, clipped_below: false }, 1e4),
+    { min_log10: 1, max_log10: 6, clipped_below: false });
+});
+
+test("a splice's density is drawn up to the threshold from each side and never joined across it", (t) => {
+  for (const splice of SPLICES) {
+    const name = `${splice.body_family}/${splice.method}`;
+    const row = splice.rows[0];
+    const u = splice.threshold;
+    // The library's density of log10 amount, ln 10 y f(y), at u and just above it.
+    const at = (/** @type {number} */ y) => y * row.pdf.find((/** @type {any} */ r) => Math.abs(r.y / y - 1) < 1e-12).value;
+    const jump = at(u) / at(1.001 * u);
+    const { root } = drawSplice(t, spliceReply(splice));
+    const [density] = root.querySelectorAll('path.risk-line.is-selected[data-risk="a"]')
+      .filter((/** @type {any} */ path) => !path.hasAttribute("clip-path"));
+    const pieces = density.getAttribute("d").split("M").filter(Boolean)
+      .map((/** @type {string} */ piece) => piece.trim().split(/ L/).map((point) => point.split(",").map(Number)));
+    assert.equal(pieces.length, 2, name);
+    const [left, right] = [pieces[0][pieces[0].length - 1], pieces[1][0]];
+    const mark = Number(root.querySelector('line[data-mark="threshold"][data-plot="density"]').getAttribute("x1"));
+    assert.ok(Math.abs(left[0] - mark) <= 0.05 && Math.abs(right[0] - mark) <= 0.05, name);
+    const bottom = riskLayout(WIDTH, HEIGHT).density.bottom;
+    const [below, above] = [bottom - left[1], bottom - right[1]];
+    // Pixels are written to 0.1: the heights' ratio is the library's to that rounding.
+    assert.ok(Math.abs(below / above - jump) <= 0.01 * jump + 0.1 / above, `${name}: ${below / above} against ${jump}`);
+    // The selected risk's fill is two shapes, one either side of u.
+    assert.equal(root.querySelector("path.risk-fill").getAttribute("d").match(/Z/g).length, 2, name);
+  }
+});
+
+test("the layer boxes ask for a complete layer once, and for a misgrouped, reversed or half-typed one never, saying why", (t) => {
+  const { root, asked, draw } = drawSplice(t, spliceReply(SPLIT));
+  const start = root.querySelector('input[data-layer="attachment"]');
+  const end = root.querySelector('input[data-layer="end"]');
+  const hint = root.querySelector(".risk-layerbar").nextSibling;
+  /** @param {string} a @param {string} b @param {any} box */
+  const type = (a, b, box = end) => {
+    start.value = a;
+    end.value = b;
+    box.dispatch("change");
+  };
+  type("2,5", "100");
+  assert.deepEqual(asked, []);
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent,
+    '"2,5": a comma or space separates digits in groups of three, as in 25,000. Enter the layer\'s start as a number.');
+  assert.equal(start.getAttribute("aria-invalid"), "true");
+  type("20,000", "10,000");
+  assert.equal(hint.textContent, "A layer ends above where it starts.");
+  type("20,000", "", start);
+  assert.equal(hint.textContent, "Enter where the layer ends.");
+  assert.deepEqual(asked, []);
+  type("20,000", "50 000");
+  assert.deepEqual(asked, [{ attachment: 20000, end: 50000 }]);
+  assert.equal(hint.hidden, true);
+  // Drawn with that layer, the same entry asks nothing more.
+  draw({ attachment: 20000, end: 50000 });
+  type("20000", "50,000");
+  assert.equal(asked.length, 1);
+});
+
+test("a comma or space in a layer's number groups its digits in threes, or the number is not read", () => {
+  assert.deepEqual(parseLayer("25,000", "1,000,000.5"), { ok: true, layer: { attachment: 25000, end: 1000000.5 } });
+  assert.deepEqual(parseLayer(" 2 500 ", "1e5"), { ok: true, layer: { attachment: 2500, end: 100000 } });
+  for (const [text, which] of [["2,5", "start"], ["25,00", "start"], ["1,000,00", "start"], ["1,000 000", "start"], [",500", "start"]]) {
+    const parsed = parseLayer(text, "1e9");
+    assert.equal(parsed.ok, false, text);
+    assert.match(/** @type {any} */ (parsed).hint, new RegExp(`separates digits in groups of three.*layer's ${which}`), text);
+  }
+  assert.equal(parseLayer("0", "100,5").ok, false);
+});
+
+test("every word a splice's Explain draws is neutral, the layer boxes, the source line and the risks' tooltips included", (t) => {
+  for (const splice of [SPLIT, LAYER]) {
+    const layer = { attachment: 1500, end: 6000 };
+    const check = { split: "validation", label: "Validation", ...layer, observed: 10, expected: 12, rows_reaching: 3 };
+    const { root } = drawSplice(t, spliceReply(splice, { two: true, layer: check }), { layer });
+    const words = shownWords(root);
+    for (const shown of ["Layer from", "to", "Above the threshold", "In the layer", "threshold 3,000"]) {
+      assert.ok(words.includes(shown), `${splice.method}: ${shown}`);
+    }
+    assert.ok(words.some((word) => word.startsWith("Validation: observed inside the layer")), splice.method);
+    for (const word of words) assert.deepEqual(spliceBannedWords(word), [], `${splice.method}: ${word}`);
+    // A splice has no walk: selecting a risk fills its curve and marks it, and its tooltip says so.
+    for (const pick of root.querySelectorAll(".risk-pick")) {
+      assert.match(pick.title, /^Risk [AB]: select it, to fill its curve and mark its median and mean$/);
+    }
+    assert.equal(root.querySelector(".risk-drivers").hidden, true);
+  }
+});
+
+test("an unavailable splice answer may name no body family, as the server sends it, and Explain says why", (t) => {
+  const reply = spliceRiskUnavailable();
+  assert.equal(reply.splice.body_family, null);
+  assert.equal(riskModel(reply, LINE).empty, reply.reason);
+  const { root } = drawSplice(t, reply);
+  assert.equal(root.querySelector(".risk-note p").textContent, reply.reason);
 });

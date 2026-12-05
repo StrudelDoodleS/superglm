@@ -37,9 +37,9 @@ import { driversModel, parameterValue, renderDrivers, shownValue as shown } from
  * @typedef {{attachment: number, end: number}} LayerEnds
  */
 /**
- * What a splice's view marks: its threshold, the layer the boxes hold, and the line under the
- * table, observed against expected inside that layer.
- * @typedef {{threshold: number, layer: LayerEnds | null, check: string | null}} SpliceMarks
+ * What a splice's view marks: its threshold, the layer the boxes hold, the line under the
+ * table, observed against expected inside that layer, and where the chance above comes from.
+ * @typedef {{threshold: number, layer: LayerEnds | null, check: string | null, source: string}} SpliceMarks
  */
 /** @typedef {import('../api/contracts.js').RiskFeature} RiskFeature */
 /** @typedef {import('../api/contracts.js').RiskProfiles} RiskProfiles */
@@ -260,6 +260,21 @@ export function plotAxis(curves, axis) {
 }
 
 /**
+ * A splice's axis: `axis`, widened where it ends short of the threshold so the threshold sits at
+ * least a quarter decade inside it, and the join and both its marks are always drawn.
+ * @param {RiskAxis} axis @param {number} threshold
+ * @returns {RiskAxis}
+ */
+export function withThreshold(axis, threshold) {
+  const l = Math.log10(threshold);
+  return {
+    ...axis,
+    min_log10: Math.min(axis.min_log10, Math.ceil(l / AXIS_STEP) * AXIS_STEP - AXIS_STEP),
+    max_log10: Math.max(axis.max_log10, Math.floor(l / AXIS_STEP) * AXIS_STEP + AXIS_STEP),
+  };
+}
+
+/**
  * The amounts to label: whole decades, with 2 and 5 between them where a decade is wide enough
  * to hold them, or every few decades where it is narrow.
  * @param {RiskAxis} axis @param {number} plotWidth @param {string | null} unit
@@ -289,6 +304,11 @@ function compactAmount(v, unit) {
 
 // The percentiles a splice's table always reads.
 const SPLICE_PERCENTILES = [0.5, 0.99, 0.995];
+// Where a splice's chance above the threshold comes from, by method.
+export const SPLICE_SOURCE = Object.freeze({
+  split: "The chance above the threshold comes from the chance-above model.",
+  layer: "The chance above the threshold comes from the body: its own chance of an amount above the threshold.",
+});
 
 /** @param {AnyRiskResponse} reply @returns {reply is SpliceRiskResponse} */
 export const isSpliceRisk = (reply) => "splice" in reply && reply.splice !== null && typeof reply.splice === "object";
@@ -305,6 +325,8 @@ const samePieces = (a, b) => sameEta(a.body, b.body) && sameEta(a.tail, b.tail) 
 export function spliceLaw(facts, pieces) {
   const q = facts.method === "split" ? exceedanceChance(pieces.exceedance ?? Number.NaN, facts.exceedance_link) : null;
   if (q !== null && q.kind === "not_drawn") return { ok: false, reason: q.reason };
+  // Only an unavailable answer names no body family.
+  if (facts.body_family === null) return { ok: false, reason: "This splice has no distribution to draw." };
   const law = splicedLaw({
     u: facts.threshold,
     method: facts.method,
@@ -336,9 +358,9 @@ export function layerCheckText(check, layer, unit) {
  * The table's columns for a spliced law: its mean, its chance above the threshold, fixed
  * percentiles, the line, unless it sits at the threshold, and the layer once the boxes hold one.
  * @param {LineModel} line @param {LineState} state @param {number} threshold
- * @param {LayerEnds | null} layer @param {string | null} unit
+ * @param {"split" | "layer"} method @param {LayerEnds | null} layer @param {string | null} unit
  */
-function spliceColumns(line, state, threshold, layer, unit) {
+function spliceColumns(line, state, threshold, method, layer, unit) {
   /** @param {number} v */
   const amount = (v) => formatAmount(v, null);
   /** @param {string} label @param {string} title @param {number} p */
@@ -347,7 +369,7 @@ function spliceColumns(line, state, threshold, layer, unit) {
     { label: "Mean", title: "The expected amount.", read: (/** @type {{law: SplicedLaw}} */ { law }) => law.mean, show: amount },
     {
       label: "Above the threshold",
-      title: "The chance of an amount above the threshold.",
+      title: `The chance of an amount above the threshold, from ${method === "split" ? "the chance-above model" : "the body"}.`,
       read: (/** @type {{law: SplicedLaw}} */ { law }) => law.above,
       show: (/** @type {number} */ p) => formatChance(p, state.style),
     },
@@ -403,7 +425,7 @@ function spliceRiskModel(reply, state, selected, layer = null) {
     id: side.id, name: nameOf(side.id), law: side.inForce.law, original: side.original?.law ?? null,
     cv: Number.NaN, originalCv: null, spreadPinned: false,
   }));
-  const axis = plotAxis(curves, reply.amount_axis);
+  const axis = withThreshold(plotAxis(curves, reply.amount_axis), reply.splice.threshold);
   const line = lineModel({ amount_unit: unit, amount_axis: axis }, state);
   return {
     empty: null,
@@ -413,9 +435,12 @@ function spliceRiskModel(reply, state, selected, layer = null) {
     line,
     axis,
     unit,
-    table: tableOf(sides, spliceColumns(line, state, reply.splice.threshold, layer, unit), unit),
+    table: tableOf(sides, spliceColumns(line, state, reply.splice.threshold, reply.splice.method, layer, unit), unit),
     spreadNote: null,
-    splice: { threshold: reply.splice.threshold, layer, check: layerCheckText(reply.layer_check, layer, unit) },
+    splice: {
+      threshold: reply.splice.threshold, layer, check: layerCheckText(reply.layer_check, layer, unit),
+      source: SPLICE_SOURCE[reply.splice.method],
+    },
   };
 }
 
@@ -510,19 +535,32 @@ export function guardedRiskModel(reply, state, selected, layer = null) {
  */
 export const densityAbove = (law, l) => 10 ** law.log10Density(l) / (1 - law.zero);
 
+// Right of a splice's join by this much in log10 amount, the density is the tail's: the amount is
+// u (1 + 2.3e-12), above u in float64 at every threshold, and nothing a plot can show away from u.
+const PAST_JOIN = 1e-12;
+
 /**
  * A law sampled across the axis: its density given an amount above zero, and log10 of the chance
- * of an amount above each point, the chance of zero included.
- * @param {Law} law @param {RiskAxis} axis @param {number} [samples]
- * @returns {{l: number[], density: number[], chance: number[]}}
+ * of an amount above each point, the chance of zero included. Where the density jumps at `join`,
+ * a log10 amount inside the axis, it is sampled at the join from each side, and `cut` is the
+ * index of the first sample right of it: a line through the density breaks there.
+ * @param {Law} law @param {RiskAxis} axis @param {number} [samples] @param {number | null} [join]
+ * @returns {{l: number[], density: number[], chance: number[], cut: number | null}}
  */
-export function sampleLaw(law, axis, samples = SAMPLES) {
+export function sampleLaw(law, axis, samples = SAMPLES, join = null) {
   const span = axis.max_log10 - axis.min_log10;
-  const l = Array.from({ length: samples + 1 }, (_, j) => axis.min_log10 + (span * j) / samples);
+  let l = Array.from({ length: samples + 1 }, (_, j) => axis.min_log10 + (span * j) / samples);
+  let cut = null;
+  if (join !== null && join > axis.min_log10 && join < axis.max_log10) {
+    const below = l.filter((v) => v < join);
+    cut = below.length + 1;
+    l = [...below, join, join + PAST_JOIN, ...l.filter((v) => v > join + PAST_JOIN)];
+  }
   return {
     l,
     density: l.map((v) => densityAbove(law, v)),
     chance: l.map((v) => Math.log10(law.sf(10 ** v))),
+    cut,
   };
 }
 
@@ -594,25 +632,35 @@ export function lineAt(axis, layout, state, x, y) {
   return { ...state, value: 1 - Number(chance.toPrecision(3)) };
 }
 
+// A number whose whole part is grouped in threes by commas, or by spaces.
+const GROUPED = /^[+-]?\d{1,3}(?:(?:,\d{3})+|(?:\s\d{3})+)(?:\.\d*)?$/;
+
 /**
  * The layer the two boxes hold: both empty is no layer; a number in each, a start of 0 or more
- * and an end above it, is one. Anything else is not read, and `hint` says why; `incomplete` is
+ * and an end above it, is one. A comma or space in a number must group its digits in threes. Anything else is not read, and `hint` says why; `incomplete` is
  * a box still to fill.
  * @param {string} attachment @param {string} end
  * @returns {{ok: true, layer: LayerEnds | null} | {ok: false, hint: string, incomplete: boolean}}
  */
 export function parseLayer(attachment, end) {
-  const texts = [attachment, end].map((text) => text.replace(/[\s,]/g, ""));
+  const texts = [attachment, end].map((text) => text.trim());
   if (texts.every((text) => text === "")) return { ok: true, layer: null };
   if (texts[0] === "") return { ok: false, hint: "Enter where the layer starts.", incomplete: true };
   if (texts[1] === "") return { ok: false, hint: "Enter where the layer ends.", incomplete: true };
-  const [a, b] = texts.map(Number);
-  for (const [i, value] of [a, b].entries()) {
-    if (!Number.isFinite(value)) {
-      const which = i === 0 ? "start" : "end";
-      return { ok: false, hint: `"${[attachment, end][i].trim()}" is not a number: enter the layer's ${which} as a number.`, incomplete: false };
+  const values = [];
+  for (const [i, text] of texts.entries()) {
+    const which = i === 0 ? "start" : "end";
+    // A comma or space only groups digits in threes: "2,5" is not read as 25.
+    if (/[\s,]/.test(text) && !GROUPED.test(text)) {
+      return { ok: false, hint: `"${text}": a comma or space separates digits in groups of three, as in 25,000. Enter the layer's ${which} as a number.`, incomplete: false };
     }
+    const value = Number(text.replace(/[\s,]/g, ""));
+    if (!Number.isFinite(value)) {
+      return { ok: false, hint: `"${text}" is not a number: enter the layer's ${which} as a number.`, incomplete: false };
+    }
+    values.push(value);
   }
+  const [a, b] = values;
   if (a < 0) return { ok: false, hint: "A layer starts at 0 or above.", incomplete: false };
   if (!(b > a)) return { ok: false, hint: "A layer ends above where it starts.", incomplete: false };
   return { ok: true, layer: { attachment: a, end: b } };
@@ -661,6 +709,7 @@ export const sameLayer = (a, b) => (a ?? null) === (b ?? null) ||
  * @property {LayerEnds | null} layer  the layer the view last drew
  * @property {((layer: LayerEnds | null) => void) | null} onLayer
  * @property {HTMLElement} layerCheck  the line under the table
+ * @property {HTMLElement} source  where a splice's chance above the threshold comes from
  */
 
 /** @type {WeakMap<HTMLElement, RiskNodes>} */
@@ -772,8 +821,9 @@ function mount(root) {
   const side = html("div", { class: "risk-side" });
   const table = html("table", { class: "risk-table" });
   const layerCheck = html("p", { class: "risk-layer-check", hidden: "" });
+  const source = html("p", { class: "risk-layer-check risk-splice-source", hidden: "" });
   const drivers = html("section", { class: "risk-drivers" });
-  side.append(table, layerCheck, drivers);
+  side.append(table, source, layerCheck, drivers);
   main.append(pane, side);
   root.append(rowsHost, note, main);
 
@@ -783,7 +833,7 @@ function mount(root) {
     modeButtons: mode.buttons, styleButtons: style.buttons, box, boxPrefix, boxUnit, hint,
     invalid: null, remembered: { amount: null, percentile: null }, current: null,
     plotsHost, plots, table, drivers, driversOf: null, driversTo: null, handlers: null, drag: () => null,
-    layerBar, layerFrom, layerTo, layerUnits, layerHint, layerInvalid: null, layer: null, onLayer: null, layerCheck,
+    layerBar, layerFrom, layerTo, layerUnits, layerHint, layerInvalid: null, layer: null, onLayer: null, layerCheck, source,
   };
   bindLineControls(nodes);
   bindLayerControls(nodes);
@@ -903,7 +953,8 @@ function syncLayerBoxes(nodes) {
 }
 
 /**
- * A splice's layer boxes, their unit and the line under the table; hidden for any other model.
+ * A splice's layer boxes, their unit, where its chance above comes from and the line under the
+ * table; hidden for any other model.
  * @param {RiskNodes} nodes @param {RiskView} view @param {RiskModel} model @param {string | null} unit
  */
 function syncLayer(nodes, view, model, unit) {
@@ -922,6 +973,8 @@ function syncLayer(nodes, view, model, unit) {
   }
   nodes.layerCheck.textContent = splice?.check ?? "";
   nodes.layerCheck.hidden = !splice?.check;
+  nodes.source.textContent = splice?.source ?? "";
+  nodes.source.hidden = splice === null;
 }
 
 /** @param {RiskNodes} nodes @param {Event} event */
@@ -1017,13 +1070,14 @@ function stepOf(feature) {
  * One risk's row: its letter, which selects it; a number box for a numeric feature and a list
  * for a column of levels; and what can be done to it.
  * @param {RiskId} id @param {RiskFeature[]} features @param {boolean} removable
+ * @param {boolean} splice a splice's risk, which has no walk
  */
-function riskRow(id, features, removable) {
+function riskRow(id, features, removable, splice) {
   const row = html("tr", { "data-risk-row": id });
   const head = html("th", { scope: "row" });
   const pick = html("button", {
     type: "button", class: "risk-pick", "data-risk-action": "select", "data-risk": id,
-    "aria-pressed": "false", "aria-label": nameOf(id), title: `${nameOf(id)}: fill its curve and walk to it`,
+    "aria-pressed": "false", "aria-label": nameOf(id), title: `${nameOf(id)}: ${splice ? "select it, to fill its curve and mark its median and mean" : "fill its curve and walk to it"}`,
   });
   pick.append(html("i", { class: "risk-swatch", "data-risk": id }), id.toUpperCase());
   head.append(pick);
@@ -1066,7 +1120,8 @@ function riskRow(id, features, removable) {
  */
 function syncRows(nodes, reply, profiles) {
   const ids = profiles.risks.map((risk) => risk.id);
-  const key = JSON.stringify([reply.features, ids]);
+  const splice = isSpliceRisk(reply);
+  const key = JSON.stringify([reply.features, ids, splice]);
   if (key !== nodes.rowsKey) {
     nodes.rowsKey = key;
     const head = html("tr", {});
@@ -1074,7 +1129,7 @@ function syncRows(nodes, reply, profiles) {
     const thead = html("thead", {});
     thead.append(head);
     const tbody = html("tbody", {});
-    tbody.append(...ids.map((id) => riskRow(id, reply.features, ids.length > 1)));
+    tbody.append(...ids.map((id) => riskRow(id, reply.features, ids.length > 1, splice)));
     nodes.rows.replaceChildren(thead, tbody);
   }
   const full = ids.length >= RISK_IDS.length;
@@ -1127,9 +1182,25 @@ function renderTable(nodes, table, selected) {
   nodes.table.replaceChildren(thead, tbody);
 }
 
-/** @param {number[]} ls @param {number[]} ys @param {(l: number) => number} x */
-const pathOf = (ls, ys, x) =>
-  ls.map((l, j) => `${j ? "L" : "M"}${x(l).toFixed(1)},${ys[j].toFixed(1)}`).join(" ");
+/**
+ * A line through the samples, broken at `cut` where given.
+ * @param {number[]} ls @param {number[]} ys @param {(l: number) => number} x @param {number | null} [cut]
+ */
+const pathOf = (ls, ys, x, cut = null) =>
+  ls.map((l, j) => `${j && j !== cut ? "L" : "M"}${x(l).toFixed(1)},${ys[j].toFixed(1)}`).join(" ");
+
+/**
+ * The area under the samples down to `bottom`: one closed shape, or one each side of `cut`.
+ * @param {number[]} ls @param {number[]} ys @param {(l: number) => number} x @param {number} bottom
+ * @param {number | null} cut
+ */
+function areaOf(ls, ys, x, bottom, cut) {
+  const spans = cut === null ? [[0, ls.length]] : [[0, cut], [cut, ls.length]];
+  return spans.map(([from, to]) => {
+    const [first, last] = [x(ls[from]).toFixed(1), x(ls[to - 1]).toFixed(1)];
+    return `${pathOf(ls.slice(from, to), ys.slice(from, to), x)} L${last},${bottom} L${first},${bottom} Z`;
+  }).join(" ");
+}
 
 /**
  * Draws the two plots and returns the rule for a press on them. The selected risk is filled,
@@ -1142,14 +1213,16 @@ const pathOf = (ls, ys, x) =>
 function drawPlots(nodes, model, state, width, height) {
   const axis = /** @type {RiskAxis} */ (model.axis);
   const layout = riskLayout(width, height);
+  // A splice's density jumps at its threshold: each side is drawn up to it, never joined across.
+  const join = model.splice ? Math.log10(model.splice.threshold) : null;
   const sampled = model.curves
     .map((curve) => {
       const chosen = curve.id === model.selected;
       return {
         curve,
         chosen,
-        inForce: sampleLaw(curve.law, axis),
-        original: chosen && curve.original ? sampleLaw(curve.original, axis) : null,
+        inForce: sampleLaw(curve.law, axis, SAMPLES, join),
+        original: chosen && curve.original ? sampleLaw(curve.original, axis, SAMPLES, join) : null,
       };
     })
     .sort((a, b) => Number(a.chosen) - Number(b.chosen));
@@ -1201,17 +1274,18 @@ function drawPlots(nodes, model, state, width, height) {
   const letters = [];
   for (const { curve, chosen, inForce, original } of sampled) {
     if (original) {
-      add(next, "path", { d: pathOf(original.l, original.density.map(scales.density), scales.x), class: "risk-line risk-line-original" });
+      add(next, "path", {
+        d: pathOf(original.l, original.density.map(scales.density), scales.x, original.cut), class: "risk-line risk-line-original",
+      });
       add(next, "path", {
         d: pathOf(original.l, original.chance.map(scales.chance), scales.x),
         class: "risk-line risk-line-original", "clip-path": `url(#${clip})`,
       });
     }
-    const top = pathOf(inForce.l, inForce.density.map(scales.density), scales.x);
+    const heights = inForce.density.map(scales.density);
+    const top = pathOf(inForce.l, heights, scales.x, inForce.cut);
     if (chosen) {
-      const first = scales.x(inForce.l[0]).toFixed(1);
-      const last = scales.x(inForce.l[inForce.l.length - 1]).toFixed(1);
-      add(next, "path", { d: `${top} L${last},${density.bottom} L${first},${density.bottom} Z`, class: "risk-fill", "data-risk": curve.id });
+      add(next, "path", { d: areaOf(inForce.l, heights, scales.x, density.bottom, inForce.cut), class: "risk-fill", "data-risk": curve.id });
     }
     const line = `risk-line${chosen ? " is-selected" : ""}`;
     add(next, "path", { d: top, class: line, "data-risk": curve.id });

@@ -252,6 +252,8 @@ def test_a_generalized_gamma_body_is_not_drawn_and_says_so(widget_of):
     assert payload["kind"] == "unavailable"
     assert payload["reason"] == splice_risk.NOT_DRAWN.format(family="GeneralizedGammaLSS")
     assert payload["amount_axis"] is None and payload["layer_check"] is None
+    # The wire names no body family; contracts.js allows that, and spliceRiskUnavailable() mirrors it.
+    assert payload["splice"]["body_family"] is None
     # The risks keep their predictors: the body's three, the tail's two and the chance above.
     pieces = payload["risks"][1]["pieces"]["fitted"]
     assert len(pieces["body"]) == 3 and len(pieces["tail"]) == 2

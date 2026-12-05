@@ -776,7 +776,8 @@
 /**
  * The /risk answer for a splice session (`kind` "splice", or "unavailable" with its `reason`).
  * Every offset is at zero. `layer_check` is observed against expected inside the layer the
- * request named, over the default split; null when no layer was asked.
+ * request named, over the default split; null when no layer was asked. `body_family` is null
+ * where the page has no maths for the body, which only an "unavailable" answer sends.
  * @typedef {Object} SpliceRiskResponse
  * @property {"splice"|"unavailable"} kind
  * @property {string|null} reason
@@ -784,7 +785,7 @@
  * @property {{fitted:SplicePredictors, edited:SplicePredictors}} reference
  * @property {Array<{id?:RiskId, values:RiskValues, pieces:{fitted:SplicePredictors,
  *   edited:SplicePredictors}}>} risks
- * @property {{threshold:number, method:SpliceMethod, body_family:"gamma"|"lognormal_mean",
+ * @property {{threshold:number, method:SpliceMethod, body_family:"gamma"|"lognormal_mean"|null,
  *   body_links:DistributionLink[], tail_links:DistributionLink[],
  *   exceedance_link:SpliceExceedanceLink|null}} splice
  * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis

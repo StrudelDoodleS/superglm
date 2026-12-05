@@ -304,6 +304,25 @@ export function spliceRisk(link) {
 }
 
 /**
+ * The /risk answer of a splice whose body the page has no maths for, as the server sends it for
+ * a GeneralizedGammaLSS body: no body family, no axis, and the body's three predictors.
+ * @returns {SpliceRiskResponse}
+ */
+export function spliceRiskUnavailable() {
+  const pieces = { body: [8, -0.4, 0.2], tail: [7.5, 0.1], exceedance: -2.5 };
+  const drawn = spliceRisk({ kind: "logit" });
+  return {
+    ...drawn,
+    kind: "unavailable",
+    reason: "Explain does not draw a splice with a GeneralizedGammaLSS body yet; the rest of the editor works for it.",
+    reference: { fitted: pieces, edited: pieces },
+    risks: [{ id: "a", values: { age: 40 }, pieces: { fitted: pieces, edited: pieces } }],
+    splice: { ...drawn.splice, body_family: null, body_links: [{ kind: "log" }, { kind: "log" }, { kind: "identity" }] },
+    amount_axis: null,
+  };
+}
+
+/**
  * The /summary answer of a splice session.
  * @param {"split"|"layer"} method
  * @param {Partial<SpliceSummaryPayload>} [overrides]
