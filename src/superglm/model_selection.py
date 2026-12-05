@@ -89,7 +89,7 @@ class CrossValidationResult:
     oof_predictions : ndarray or None
         Out-of-fold predictions (response scale; a SuperLSS's conditional
         mean), same length as *y*. ``None`` unless ``return_oof=True``. A SuperLSS's
-        held-out row of weight zero that cannot be priced reads NaN, as does a
+        held-out row of weight zero that cannot be predicted reads NaN, as does a
         held-out row with no predicted mean (a SuperLSS's: no value of a parameter).
         Vector means have shape ``(n, K)`` in the family's component order;
         an unpriced vector row has NaN in all its components.
@@ -999,7 +999,7 @@ def cross_validate(
         If True, keep the fitted model from each fold.
     return_oof : bool
         If True, collect out-of-fold predictions. For a SuperLSS, a held-out row of weight
-        zero that cannot be priced reads NaN, with a warning, and does not fail its fold.
+        zero that cannot be predicted reads NaN, with a warning, and does not fail its fold.
         A held-out row with no predicted mean (``SuperGLM.predict``; for a SuperLSS, no
         value of a parameter) reads NaN, and one warning names every such row by its
         position in the frame.
@@ -1334,7 +1334,7 @@ def cross_validate(
     )
     if unpriced_count:
         warnings.warn(
-            f"{unpriced_count} held-out rows of weight zero could not be priced, so their out-of-fold "
+            f"{unpriced_count} held-out rows of weight zero could not be predicted, so their out-of-fold "
             "predictions are NaN. They hold a value no row the fold fitted has; give them a level "
             "the fit saw, or leave them out of the frame.",
             stacklevel=2,
@@ -1358,7 +1358,7 @@ def cross_validate(
             f"refused a score because held-out rows of positive weight have no predicted mean "
             f"({refused[0][REFUSED_COLUMN]}) Those scores read "
             f"error_score={error_score!r} and are left out of mean_scores, std_scores and "
-            "pooled_scores: the folds left out are the ones the model cannot price, so compare "
+            "pooled_scores: the folds left out are the ones the model cannot predict, so compare "
             "runs on the same folds. Each such fold keeps its fit, its estimator and its "
             f"out-of-fold predictions, and fold_scores' {REFUSED_COLUMN!r} column says why.",
             stacklevel=2,

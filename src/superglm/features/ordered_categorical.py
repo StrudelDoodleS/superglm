@@ -729,7 +729,7 @@ class OrderedCategorical:
         constrain the level effects (Rufibach, CSDA 54(6), 2010, Sec. 5) and
         sign conditions are sufficient but not necessary (Hofner, Kneib &
         Hothorn, Stat. Comput. 26, 2016, Sec. 3.3). A cap and a step limit
-        bind at the levels, which are what gets priced (``_level_rows``). See
+        bind at the levels, which are what gets predicted (``_level_rows``). See
         ``docs/how-to/constrain-a-smooth.md``.
         """
         declared = self._declared_basis

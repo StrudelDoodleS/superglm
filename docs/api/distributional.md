@@ -41,7 +41,7 @@ Means, every parameter, quantiles, simulated draws.
 :link-type: doc
 Residuals, binned moments, calibration, scores.
 :::
-:::{grid-item-card} 5 · Price
+:::{grid-item-card} 5 · Risk and portfolio
 :link: distributional/price
 :link-type: doc
 Risk curves, density fans, the book total.

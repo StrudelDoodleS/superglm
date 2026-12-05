@@ -1235,7 +1235,7 @@ def capture_fit_state(
     """Transfer one complete workspace into a candidate without row-scale copies.
 
     Every solved fit is published through here, so this is where the separated
-    levels and cells its call's builds found are stated, priced by the state it
+    levels and cells its call's builds found are stated, with the values of the state it
     publishes, and its runtime separation finding, read from that state, is
     disclosed under the model's ``separation`` mode: both before the install, so
     a warning raised as an error leaves the previous fit in place.  A call that

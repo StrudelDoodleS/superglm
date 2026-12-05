@@ -254,8 +254,8 @@ def check_terms_on_factor_smooth_groups(
         )
         extra = "" if note is None else note(group, spec, smooth)
         held = (
-            " Beside an sz term, predict prices a held (zero-claim, weightless or "
-            "separated) level at this term's mean over the identified levels, and its "
+            " Beside an sz term, predict gives a held (zero-claim, weightless or "
+            "separated) level this term's mean over the identified levels, and its "
             "reports read it there; its coefficients for that level are not an estimate."
             if smooth.basis == "sz"
             else ""
@@ -340,7 +340,7 @@ def check_fs_level_constants(name: str, null_0: float, floor: float) -> None:
     The data cannot tell the levels' constants from the intercept, so only ``null_0``
     identifies them. At zero they are aliased, which the structured route refuses too.
     Below the REML floor (``_lambda_box``) its penalty can be lost in the rounding of the
-    data's curvature, so the unseen-level price may follow the order the levels are
+    data's curvature, so the unseen-level prediction may follow the order the levels are
     listed in: the fit goes ahead and says so.
     """
     if null_0 <= 0.0:
@@ -1571,7 +1571,7 @@ def held_group_levels(name: Any, interaction_specs: Any) -> tuple[tuple, tuple] 
 
     ``predict`` reads a redundant main term on an sz group into the folding
     term's level lines (``share_group_levels``, ``_score_identified``):
-    beside the sz term scored without the fold, it prices a held level
+    beside the sz term scored without the fold, it predicts a held level
     (``_levels_at_population``) at the main term's mean over the levels the
     population averages (not ``_left_out``), and every other level at its own
     value, because a thin or partly separated level's projector leaves its
@@ -1603,7 +1603,7 @@ def with_held_group_levels(
     value), less its value at the base level, and a held level is found in
     the table under the label the term resolves it to
     (``group_term_report_levels``).  A grouped term keeps its own values: its
-    table has one row per group, where ``predict`` prices each level.
+    table has one row per group, where ``predict`` predicts each level.
     """
     from superglm.features.categorical import Categorical
     from superglm.features.ordered_categorical import OrderedCategorical
@@ -1662,7 +1662,7 @@ def with_population_curve(
     (``population_curve_shift``), so every report of the main effect's curve
     (relativities, reconstruct, term inference, bands) is that one; a curve
     no ``sz`` term moves is returned as it is.  A main term an ``sz`` term
-    folds reports its held levels as ``predict`` prices them
+    folds reports its held levels as ``predict`` predicts them
     (``with_held_group_levels``); ``spec`` is the main term and ``beta`` the
     full coefficient vector.
     """

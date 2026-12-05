@@ -242,7 +242,7 @@ def test_a_label_on_a_dropped_row_cannot_fail_its_fold(label):
     weights = np.random.default_rng(6).uniform(0.5, 2.0, N)
     padding = pd.DataFrame({"age": [40.0, 50.0], "region": [label, label], "unread": [0.0, 0.0]})
     frame = pd.concat([X, padding], ignore_index=True)
-    with pytest.warns(UserWarning, match="could not be priced"):
+    with pytest.warns(UserWarning, match="could not be predicted"):
         result = _fixed_cv(
             frame,
             np.r_[y, 1.0, 1.0],
@@ -268,7 +268,7 @@ def test_a_dropped_row_that_cannot_be_priced_leaves_a_priceable_one_in_its_fold_
         {"age": [40.0] * 8, "region": ["a", "zzz"] * 4, "unread": [0.0] * 8},
     )
     frame = pd.concat([X, padding], ignore_index=True)
-    with pytest.warns(UserWarning, match="could not be priced") as caught:
+    with pytest.warns(UserWarning, match="could not be predicted") as caught:
         result = _fixed_cv(
             frame,
             np.r_[y, np.ones(8)],
@@ -277,9 +277,11 @@ def test_a_dropped_row_that_cannot_be_priced_leaves_a_priceable_one_in_its_fold_
             return_estimators=True,
             cv=RepeatedKFold(n_splits=3, n_repeats=repeats, random_state=2),
         )
-    reports = [str(item.message) for item in caught if "could not be priced" in str(item.message)]
+    reports = [
+        str(item.message) for item in caught if "could not be predicted" in str(item.message)
+    ]
     assert len(reports) == 1
-    assert reports[0].startswith("4 held-out rows of weight zero could not be priced")
+    assert reports[0].startswith("4 held-out rows of weight zero could not be predicted")
     known, unseen = np.arange(N, N + 8, 2), np.arange(N + 1, N + 8, 2)
     assert np.isnan(result.oof_predictions[unseen]).all()
     last_fold = np.full(len(frame), -1)
@@ -304,8 +306,8 @@ def test_an_oof_warning_as_error_does_not_turn_successful_folds_into_failed_fold
     padding = pd.DataFrame({"age": [40.0] * 4, "region": ["a", "zzz"] * 2, "unread": [0.0] * 4})
     frame = pd.concat([X, padding], ignore_index=True)
     with warnings.catch_warnings():
-        warnings.filterwarnings("error", message=r"\d+ held-out rows.*could not be priced")
-        with pytest.raises(UserWarning, match="2 held-out rows.*could not be priced"):
+        warnings.filterwarnings("error", message=r"\d+ held-out rows.*could not be predicted")
+        with pytest.raises(UserWarning, match="2 held-out rows.*could not be predicted"):
             cross_validate(
                 _gamma(),
                 frame,

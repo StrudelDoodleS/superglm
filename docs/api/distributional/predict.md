@@ -40,7 +40,7 @@ parameter on its natural scale, one column per name in
 {py:attr}`~superglm.SuperLSS.parameter_names_`, and
 {py:meth}`~superglm.SuperLSS.predict_link` the same columns on the link scale,
 offsets included. `predict_link(book, se_fit=True)` also returns each column's
-standard error: exact, with no simulation, and quick enough to price a whole
+standard error: exact, with no simulation, and quick enough to run over a whole
 book row by row. {py:meth}`~superglm.SuperLSS.predict_cdf` and
 {py:meth}`~superglm.SuperLSS.predict_quantile` evaluate the fitted law per
 row. On continuous scalar families (and on {py:class}`~superglm.Splice`),
@@ -147,7 +147,7 @@ pd.DataFrame(
 
 `predict` is the conditional mean of the claim amount, not of its logarithm,
 so it sits above the median of a right-skewed law. `predict_quantile` answers
-the price question instead: the 90th percentile of what this policy would
+the tail question instead: the 90th percentile of what this policy would
 claim, between 1.55 and 1.9 times the mean on these rows. `predict_cdf` reads
 the observed claim back through its own fitted law — the five values are spread
 across the unit interval, as they should be for rows that are neither
