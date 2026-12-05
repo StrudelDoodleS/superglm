@@ -1683,7 +1683,7 @@ def discretization_impact(
     if np.any(unpriced):
         warn_caller(
             f"Discretizing at n_bins={n_bins} leaves {np.count_nonzero(unpriced)} rows of "
-            f"positive weight that the fitted terms price with no predicted mean under the "
+            f"positive weight, which the fitted terms predict, with no predicted mean under the "
             f"{type(link).__name__} (row positions "
             f"{base._shown_positions(np.flatnonzero(unpriced))}): the binned predictor is "
             "past the link's domain there, so the comparison is unavailable (NaN) and "

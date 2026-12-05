@@ -94,7 +94,7 @@ This curve rises and never speeds up. The curvature limits on
 ### A rule on a stretch
 
 Limit a rule to a stretch of the feature with `.below(x)`, `.above(x)` or
-`.within(a, b)`. This rule makes the price fall to age 25, stay level from 25
+`.within(a, b)`. This rule makes the prediction fall to age 25, stay level from 25
 to 40, and rise after 40:
 
 ```python
@@ -527,7 +527,7 @@ splines fitted by cross validation", *SIAM J. Sci. Comput.* 15(5), 1994). So a
 fitted monotone curve is the best one in a smaller set than all monotone
 curves, and where the best monotone curve is nearly flat over a stretch the two
 can differ. On 21,000 freMTPL2 policies, a seven-knot increasing BonusMalus
-curve priced up to 6.5% away from the best increasing curve on the same knots
+curve predicted up to 6.5% away from the best increasing curve on the same knots
 and penalty. More knots narrow the gap, because finer coefficients follow the
 curve more closely. Fit-time convexity and concavity on a cubic have no such
 gap: the second derivative is piecewise linear, so the signs of its

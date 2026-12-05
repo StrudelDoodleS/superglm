@@ -14,12 +14,12 @@ Tools for Package Developers*, R Journal 7(1), 2015, whose test this is
 default ``tol``.  A row of the training design reads rounding there.  A row
 the record treats as determined only up to its rank cut (a near alias the
 data rank truncated) can read a share near ``tol`` and warn, as it does in
-``predict.lm``.  The warning is advisory: the price is unchanged.
+``predict.lm``.  The warning is advisory: the prediction is unchanged.
 
 **Which fits are tested.**  Dense ``SuperGLM`` fits that carry both rank records
 below, and structured fits whose nested factor is retained (``_structured_null``).
 A newly binned fit records directions from its fitted bin representatives
-and tests the exact rows it prices. Older binned saves are silent, as are
+and tests the exact rows it predicts. Older binned saves are silent, as are
 fits with a ``FactorSmooth`` term, structured factors kept for a lazy rebuild,
 and fits whose column centres make the check unresolvable in float64
 (``_resolvable``). ``SuperLSS`` has its own ``predict``.

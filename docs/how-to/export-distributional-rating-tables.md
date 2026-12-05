@@ -2,7 +2,7 @@
 
 A fitted {py:class}`~superglm.SuperLSS` can be written out as rating tables, as a
 {py:class}`~superglm.SuperGLM` can (see [Deployment](deploy-a-fitted-model.md)). There is one
-set of tables for each parameter that is a product of factors, so a rater can price the mean and
+set of tables for each parameter that is a product of factors, so a rater can compute the mean and
 the variability of a risk from the same sheet of lookups.
 
 ```python

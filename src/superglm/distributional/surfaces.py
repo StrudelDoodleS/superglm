@@ -4,7 +4,7 @@ Built on :mod:`superglm.distributional.posterior`: :func:`risk_curves`
 (centile curves with posterior bands; Rigby and Stasinopoulos 2005, *JRSS C*
 54(3)), :func:`density_fan` (the conditional density along a sweep),
 :func:`parameter_spread` (sharpness, Gneiting, Balabdaoui and Raftery 2007,
-and tail spread among identically priced rows) and :func:`portfolio`
+and tail spread among rows with one predicted mean) and :func:`portfolio`
 (simulated total loss). Grouped means are ratios of weighted sums
 (:func:`superglm.distributional.checks._aggregate.grouped_ratio`).
 """
@@ -66,7 +66,7 @@ SCHEMA_VERSION = 1
 _HISTOGRAM_BINS = 30
 #: Tail probability bounding the response grid of a density fan.
 _DENSITY_TAIL = 0.001
-#: Percentiles reported within an identically-priced band.
+#: Percentiles reported within a band of one predicted mean.
 _SPREAD_PERCENTILES = (0.05, 0.95)
 #: A differenced density below this multiple of its own scale is round-off.
 _DENSITY_NEGATIVE_TOLERANCE = 1.0e-9
@@ -196,7 +196,7 @@ class DensityFan:
 
 @dataclass(frozen=True)
 class Spread:
-    """Sharpness of the fitted parameters and spread among identical prices."""
+    """Sharpness of the fitted parameters and spread among identical predictions."""
 
     parameters: Mapping[str, Histogram]
     tail_quantile: Histogram
@@ -586,13 +586,13 @@ def parameter_spread(
     weights: NDArray | None = None,
     offsets: Mapping[str, NDArray] | None = None,
 ) -> Spread:
-    """Sharpness of the fitted parameters and spread among identical prices.
+    """Sharpness of the fitted parameters and spread among identical predictions.
 
     Histograms show the spread of fitted parameters and of the predicted
-    ``tail_p`` quantile. The identically-priced table bins rows into ``n_bins``
-    equal-count bins of the predicted mean and reports the weighted mean price
+    ``tail_p`` quantile. The identically-predicted table bins rows into ``n_bins``
+    equal-count bins of the predicted mean and reports the weighted mean prediction
     (a ratio of sums) and the 5th and 95th percentiles of ``P(Y > threshold)``
-    with their ratio. Rows of one price share a bin, so tied prices give uneven
+    with their ratio. Rows of one prediction share a bin, so tied predictions give uneven
     bins; only filled bins are reported, under their bin index.
 
     Under frequency semantics ``sample_weight`` replicates rows everywhere;

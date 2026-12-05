@@ -254,7 +254,7 @@ produce a 3.3× relativity error, which is worse than the binning it replaces.
 That formula is for **bounded rows**. The leading and trailing rows are unbounded and are *read*
 rather than evaluated: their factor is the `Relativity` beside them. `u` on an infinite width is
 `inf/inf`, which is `nan`, and the zero higher coefficients do not absorb it — `0 * nan` is `nan` —
-so a consumer applying the formula uniformly gets `nan` on exactly the rows that price the extremes
+so a consumer applying the formula uniformly gets `nan` on exactly the rows at the extremes
 of the book. The branch costs nothing, because a bound printed `-inf` has to be recognised before it
 can be parsed at all, and what it selects is the plain lookup the first three columns already
 provide. The workbook states this in a note beside every such block.
@@ -285,7 +285,7 @@ constant trailing row, so "match an interval and evaluate it" is correct outside
 too. Under `extrapolation="error"` there are no unbounded rows at all and a value outside the knot
 range matches nothing, which is the answer the model itself gives — with one detail in the key:
 every row reads `[lower, upper)` except the last, which reads `[lower, upper]`. That term declines
-to price *above* the boundary knot, not *at* it, and `model.predict` rates the boundary; since the
+to predict *above* the boundary knot, not *at* it, and `model.predict` rates the boundary; since the
 boundary is the observed maximum whenever knots are data-driven, a right-open final key would leave
 a row of the training frame unrateable by a table claiming to be exact. **Read the closing
 bracket.** `extrapolation="extend"` is

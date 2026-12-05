@@ -4,7 +4,7 @@ A level, or crossed cell, whose rows' responses all sit on the response boundary
 finite maximum-likelihood effect (``diagnostics.separation``); the build-time scan records
 it on the term (``Categorical._separated_levels_at_fit``,
 ``CategoricalInteraction._separated_cells_at_fit``). The fit keeps every such level and its
-coefficient is where the fit stopped. This module reads that one record: it prices the
+coefficient is where the fit stopped. This module reads that one record: it states the
 disclosure a fit call makes before it publishes, decides which reported contrasts every
 reader leaves blank (one rule, below), and names the coefficients and terms the record
 covers for the notices that must not report them twice.
@@ -60,7 +60,7 @@ def warn_separated_predictions(hits: list[str]) -> None:
             + "; ".join(hits)
             + ". Their predictions use the fitted value, which is where the fit stopped, not "
             "an estimate. Group those levels with similar levels, or fit the term as a "
-            "RandomEffect, and refit to price them.",
+            "RandomEffect, and refit to estimate them.",
             SeparationWarning,
         )
 
@@ -877,7 +877,7 @@ def _reml_scale_note(model) -> str | None:
 
 
 def separated_levels_message(held: list[SeparatedLevels], model) -> str | None:
-    """The one disclosure of a fit call whose builds found ``held``, priced by ``model``.
+    """The one disclosure of a fit call whose builds found ``held``, with ``model``'s values.
 
     ``model`` is the fit the call publishes.  The latest build's rows stand for each
     label, and only the labels ``model``'s own record holds are named: ``None`` when it
@@ -903,7 +903,7 @@ def separated_levels_message(held: list[SeparatedLevels], model) -> str | None:
 
 
 def disclose_held_levels(model) -> None:
-    """Warn, priced by ``model``, of the separated levels and cells this fit call's builds found.
+    """Warn, with ``model``'s values, of the separated levels and cells this fit call's builds found.
 
     ``model`` is the candidate a fit call is about to publish: the warning is formed
     and emitted before it is installed, so a warning raised as an error leaves the

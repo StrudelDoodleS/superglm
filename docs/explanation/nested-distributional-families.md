@@ -152,7 +152,7 @@ At 300 training rows the extra parameter costs prediction as well. These are
 | log-normal, scale 0.9 | +0.0023 ± 0.0005 | 88% | 0.02 ± 0.16 (log-normal: 0) | 0.125 (`LogNormalLS` 0.124) |
 
 The mean table is no less accurate; what suffers is the shape of the predicted
-distribution, which is what prices layers and large losses. This matches the
+distribution, which is what layer and large-loss costs rest on. This matches the
 long-standing finding that generalized-gamma estimates are unsteady in small
 samples, and that below a few hundred observations little is gained over the
 simpler Weibull (Hager, Bain and Antle 1971).

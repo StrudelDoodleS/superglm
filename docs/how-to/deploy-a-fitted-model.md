@@ -176,7 +176,7 @@ Two rules a loader must implement, and one it must not assume:
    constant pieces and their factor is `Relativity`. Do **not** put them through
    the formula: `u` on an infinite width is `inf/inf`, which is `NaN`, and the
    zero higher coefficients do not absorb it because `0 * NaN` is `NaN`. You
-   would get `NaN` on exactly the rows that price the extremes of the book. The
+   would get `NaN` on exactly the rows at the extremes of the book. The
    branch costs nothing — `-inf` does not cast to `DECIMAL`, so an unbounded key
    has to be recognised before it can be parsed at all.
 3. **Read the closing bracket.** Rows are `[lower, upper)` — except the last row

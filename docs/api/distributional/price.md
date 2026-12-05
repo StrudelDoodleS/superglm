@@ -10,7 +10,7 @@ kernelspec:
   name: python3
 ---
 
-# Price and portfolio views
+# Risk and portfolio views
 
 ```{code-cell} ipython3
 :tags: [remove-cell]
@@ -39,7 +39,7 @@ set, so the curves are coherent with one another;
 whole conditional density at each point, the picture that shows a shape
 change; it supports continuous families only, and families with atoms refuse.
 {py:meth}`~superglm.SuperLSS.parameter_spread` shows how far the fitted
-parameters spread across rows and, among identically priced rows, how far the
+parameters spread across rows and, among rows with one predicted mean, how far the
 tail probability does. {py:meth}`~superglm.SuperLSS.portfolio` simulates the
 total over a book of rows, optionally by segment, carrying the dependence the
 shared coefficient draws induce.
@@ -98,7 +98,7 @@ model.smoothing_certified_
 ```
 
 A reference policy fixes every column but the one being swept. `risk_curves`
-then prices that policy across the age range and reports the median, the 90th
+then predicts that policy across the age range and reports the median, the 90th
 and the 99th percentile of the claim it would bring, each with its posterior
 band.
 
@@ -124,7 +124,7 @@ All three curves peak near age 30 and then separate. Between age 30 and age 75
 the median falls to 41% of its age-30 value; the 99th percentile keeps 68% of
 its and turns back up past age 55. The location is shrinking and the scale is
 widening at the same time, so the older policy is cheaper on average and
-relatively more exposed in the tail. A mean-only model prices the first move
+relatively more exposed in the tail. A mean-only model predicts the first move
 and misses the second.
 
 `density_fan` is the same sweep as the whole conditional density rather than
@@ -174,8 +174,8 @@ pd.Series(
 In the typical bin the chance of a claim above 5,000 varies by a factor of
 2.8 between the 5th and the 95th percentile row; in the widest bin it varies
 by a factor of 34, from 0.00075 to 0.0252 at those two percentiles, while a
-mean-only model prices every row in that bin between 1,605 and 1,680. Those
-rows are priced as one risk and are not one risk.
+mean-only model predicts every row in that bin between 1,605 and 1,680. Those
+rows are predicted as one risk and are not one risk.
 
 `portfolio` simulates every row on its own predictive law and sums the draws,
 so the quantiles are of the book total.

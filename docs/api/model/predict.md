@@ -94,7 +94,7 @@ model = SuperGLM(
 model.reml_diagnostics()["converged"]
 ```
 
-Three hand-written policies are enough to price. The model was fitted with
+Three hand-written policies are enough to predict on. The model was fitted with
 exposure in the offset, so `predict` with no offset returns the expected claim
 count at one unit of exposure — a rate. Pass the offset for the exposure you
 are actually rating and the mean scales with it: at half a year every number
