@@ -45,6 +45,17 @@ _KNOTS_OFF: dict[str, Any] = {
     "select_available": False,
 }
 
+#: What a splice term's weights are: counts of identical rows, so its weight layer is "rows".
+WEIGHT_LABEL = "rows"
+
+
+def _rows_labelled(term: dict[str, Any]) -> None:
+    """Name the weight layer of ``term`` and of its grouped view by what a splice's weights are."""
+    collapsed = (term.get("group_display") or {}).get("collapsed") or {}
+    for holder in (term, collapsed):
+        if holder.get("exposure") is not None:
+            holder["exposure"] = {**holder["exposure"], "label": WEIGHT_LABEL}
+
 
 def splice_term_fields(view: SpliceModelView, key: str) -> dict[str, Any]:
     """The fields a splice term carries beyond its piece's own payload, and those it replaces."""
@@ -93,6 +104,7 @@ def splice_session_payload(session, control_counts: dict[str, int] | None = None
             term.update(splice_term_fields(view, key))
             # The palette's ranges in force are shown; no new one can be drawn.
             term["shape"] = {**term["shape"], "available": False, "reason": STRUCTURAL}
+            _rows_labelled(term)
             payload[key] = term
     return payload
 

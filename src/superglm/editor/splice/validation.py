@@ -3,7 +3,7 @@
 A splice is scored as a SuperLSS is (``lss.validation``): by the log score and the CRPS
 (Gneiting and Raftery, 2007), each the count-weighted mean over the split's rows of positive
 count, both lower-is-better, and by actual over expected, the total amount over the total
-expected amount. Each reads the whole spliced law (:meth:`Splice.scores`, :meth:`Splice.predict`).
+expected amount. Each reads the whole spliced law over the rows :meth:`Splice.scores` reads.
 
 The Smoothing search shows each piece's own search, one trace each: a splice fits its pieces
 apart, so there is no search of the whole.
@@ -17,12 +17,14 @@ from typing import Any
 import numpy as np
 
 from superglm.editor.display import fold_chart_display
+from superglm.editor.splice.rows import splice_rows_reason
 from superglm.editor.splice.summary import PIECE_LABELS
 from superglm.editor.splice.view import SpliceModelView, global_key
 
 NOT_SCORED = (
-    "The {label} split cannot be scored by the splice: {reason} Pass rows the splice can read, "
-    "or leave those rows out."
+    "The {label} split cannot be scored by the splice: some of its counted rows have no "
+    "predicted law, because a column the splice reads is missing there or a piece's prediction "
+    "is not finite. Check the split's columns and offsets, or leave those rows out."
 )
 
 
@@ -30,44 +32,25 @@ def _splice(model: Any) -> Any:
     return model.splice if isinstance(model, SpliceModelView) else model
 
 
-def _counts(dataset) -> np.ndarray:
-    if dataset.sample_weight is None:
-        return np.ones(dataset.n_obs, dtype=np.float64)
-    return np.asarray(dataset.sample_weight, dtype=np.float64).reshape(-1)
-
-
-def _sentence(dataset, error: Exception) -> str:
-    reason = str(error).strip()
-    if reason and reason[-1] not in ".!?":
-        reason += "."
-    return NOT_SCORED.format(label=dataset.label, reason=reason)
-
-
-def splice_rows_reason(splice: Any, dataset) -> str | None:
-    """Why the splice cannot read ``dataset``'s rows as it scores them; None if it can.
-
-    The rows are read as :meth:`Splice.scores` reads them, every row of positive count with
-    its predicted law, and the first refusal gives the sentence.
-    """
-    splice = _splice(splice)
-    try:
-        splice._scored_rows(
-            dataset.X, dataset.y, dataset.sample_weight, None, dataset.offset, "scores"
-        )
-    except ValueError as error:
-        return _sentence(dataset, error)
-    return None
-
-
 def splice_dataset_scores(model: Any, dataset) -> dict[str, Any]:
     """``dataset``'s log score, CRPS and actual over expected under the splice ``model`` (the
     editor's view of one, or an edited splice); ``{"error": reason}`` for rows it cannot read.
 
-    The log score and the CRPS are ``Splice.scores``' columns, which hold each row's count
-    times its score, summed and divided by the total count: the count-weighted mean.
+    Every metric reads the rows :meth:`Splice.scores` reads, those of positive count with their
+    offsets, so a row of count zero is never predicted. The log score and the CRPS are
+    ``Splice.scores``' columns, which hold each row's count times its score, summed and divided
+    by the total count: the count-weighted mean. A split :func:`splice_rows_reason` refuses
+    (counts that are not whole, an amount that is not positive, a label a piece cannot read)
+    has its sentence.
     """
     splice = _splice(model)
+    reason = splice_rows_reason(splice, dataset)
+    if reason is not None:
+        return {"error": reason}
     try:
+        rows = splice._scored_rows(
+            dataset.X, dataset.y, dataset.sample_weight, None, dataset.offset, "scores"
+        )
         table = splice.scores(
             dataset.X,
             dataset.y,
@@ -75,19 +58,14 @@ def splice_dataset_scores(model: Any, dataset) -> dict[str, Any]:
             sample_weight=dataset.sample_weight,
             offsets=dataset.offset,
         )
-        mean = np.asarray(splice.predict(dataset.X, offsets=dataset.offset), dtype=np.float64)
-    except ValueError as error:
-        return {"error": _sentence(dataset, error)}
-    counts = _counts(dataset)
-    kept = counts > 0
-    total = float(counts[kept].sum())
-    y = np.asarray(dataset.y, dtype=np.float64).reshape(-1)
+    except ValueError:
+        return {"error": NOT_SCORED.format(label=dataset.label)}
+    total = float(rows.counts.sum())
+    mean = np.asarray(splice._mean(rows.law), dtype=np.float64)
     return {
-        "log_score": float(np.sum(table["log"].to_numpy()[kept]) / total),
-        "crps": float(np.sum(table["crps"].to_numpy()[kept]) / total),
-        "actual_expected": float(
-            np.sum(counts[kept] * y[kept]) / np.sum(counts[kept] * mean[kept])
-        ),
+        "log_score": float(np.sum(table["log"].to_numpy()[rows.positions]) / total),
+        "crps": float(np.sum(table["crps"].to_numpy()[rows.positions]) / total),
+        "actual_expected": float(np.sum(rows.counts * rows.response) / np.sum(rows.counts * mean)),
     }
 
 
@@ -192,7 +170,6 @@ __all__ = [
     "splice_diagnose_payload",
     "splice_metric_signature",
     "splice_paired_metrics",
-    "splice_rows_reason",
 ]
 
 

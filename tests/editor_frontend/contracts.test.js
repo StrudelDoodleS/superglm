@@ -25,7 +25,8 @@ import {
   reportKindOf
 } from "../../src/superglm/editor/app/api/contracts.js";
 import {
-  EXCEEDANCE_DISPLAY, STRUCTURAL, probitTerms, spliceEdit, spliceSnapshot, spliceState, spliceSummary, splitTerms,
+  EXCEEDANCE_DISPLAY, STRUCTURAL, probitTerms, spliceEdit, spliceRevert, spliceRiskUnavailable, spliceSnapshot,
+  spliceState, spliceSummary, splitTerms,
 } from "./splice_payloads.js";
 
 test("frontend tests execute as native ES modules", () => {
@@ -119,8 +120,10 @@ test("the splice payloads carry the fields of their contracts", () => {
   assert.deepEqual(sorted(spliceState("split").tail_shape), ["level", "lower", "upper", "value", "varies"]);
   assert.deepEqual(sorted(spliceSummary("layer")), [
     "available", "fitted_share", "header", "in_force", "in_force_share", "kind", "model_revision", "observed_share",
-    "pieces", "request_sequence", "rows", "share_source", "tail_shape", "threshold", "unit",
+    "pieces", "request_sequence", "rows", "share_source", "source", "tail_shape", "threshold", "unit",
   ]);
+  // A summary asked with no sequence answers null for it.
+  assert.equal(spliceSummary("layer", { request_sequence: null }).request_sequence, null);
   assert.deepEqual(sorted(spliceSummary("split").pieces[0]), ["converged", "label", "piece", "rows", "terms"]);
   // §6.1: the session tools a splice does not offer, each with its sentence.
   const unavailable = spliceSnapshot("split").unavailable ?? {};
@@ -153,4 +156,11 @@ test("the splice payloads carry the fields of their contracts", () => {
   const entry = spliceEdit("exceedance:region", "1a2b3c4");
   assert.deepEqual([entry.piece, entry.piece_label, entry.predictor, entry.predictor_label],
     ["exceedance", "Chance above threshold", "exceedance", null]);
+  // A Revert acts in every piece: it names none.
+  const revert = spliceRevert("2b3c4d5");
+  assert.deepEqual([revert.piece, revert.piece_label, revert.predictor, revert.predictor_label],
+    [null, null, null, null]);
+  // The one-risk view not drawn yet keeps the splice's facts and has no reference or risks.
+  const risk = spliceRiskUnavailable();
+  assert.deepEqual([risk.kind, risk.reference, risk.risks, risk.amount_axis], ["unavailable", null, [], null]);
 });

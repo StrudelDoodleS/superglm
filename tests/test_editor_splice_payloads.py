@@ -34,6 +34,8 @@ from superglm.editor.splice.availability import (
     STRUCTURAL,
     TERM_TOOLS,
 )
+from superglm.editor.splice.rows import AMOUNTS, COUNTS
+from superglm.editor.splice.validation import NOT_SCORED
 from superglm.editor.widget import EditorWidget
 from tests._splice_editor_cases import book, build_case, layer_case, split_case
 
@@ -383,6 +385,81 @@ def test_validation_scores_each_split_by_the_whole_law(case, widget_of):
     )
 
 
+def _splits(widget) -> dict[str, dict]:
+    return {split["name"]: split for split in widget._report("validation")["splits"]}
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_counts_that_are_not_whole_refuse_that_split_alone(case, widget_of):
+    case = case()
+    X, y, counts = _validation_split()
+    counts = counts.copy()
+    counts[np.flatnonzero(counts > 0)[0]] = 0.5
+    session = _session(case, validation_data=_validation_split(), test_data=(X, y, counts))
+    splits = _splits(widget_of(session))
+    assert splits["test"]["error"] == COUNTS.format(split="Test")
+    for name in ("train", "validation"):
+        assert "error" not in splits[name], name
+        assert np.isfinite(splits[name]["metrics"]["original"]["log_score"]), name
+
+
+def _short_split():
+    """A held-out split of fewer rows than the export's check reads (512), so it reads all."""
+    return book(n=400, seed=7)
+
+
+def _unseen_on_a_row_of_count_zero():
+    """``_short_split`` with one row of count zero moved to a level no piece saw."""
+    X, y, counts = _short_split()
+    X = X.copy()
+    X["group"] = X["group"].cat.add_categories("never-seen")
+    X.loc[X.index[np.flatnonzero(counts == 0)[0]], "group"] = "never-seen"
+    return X, y, counts
+
+
+@pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
+def test_a_row_of_count_zero_is_never_predicted(case, widget_of):
+    """Validation and the export's check read the rows ``Splice.scores`` reads: a row of
+    count zero is left out, so a level no piece saw there changes nothing."""
+    case = case()
+    clean = _short_split()
+    session = _session(case, validation_data=_unseen_on_a_row_of_count_zero())
+    widget = widget_of(session)
+    got = _splits(widget)["validation"]["metrics"]["original"]
+    for metric, value in _count_means(case.splice, *clean).items():
+        assert got[metric] == pytest.approx(value, rel=1e-12), metric
+    key = "body.mean:group"
+    _select_all(session, key)
+    session.shift(key, 0.2)
+    edited = session.to_model()
+    validation = _splits(widget)["validation"]["metrics"]
+    for metric, value in _count_means(edited, *clean).items():
+        assert validation["edited"][metric] == pytest.approx(value, rel=1e-10), metric
+    direct = sg.compare(edited, case.splice, *clean[:2], which="log", sample_weight=clean[2])
+    assert validation["paired"]["log_score"]["difference"] == pytest.approx(
+        direct.overall["mean_diff"], rel=1e-10
+    )
+    loaded = joblib.load(io.BytesIO(widget._export_bytes("joblib").data))
+    np.testing.assert_array_equal(loaded.predict(case.X), edited.predict(case.X))
+
+
+def test_a_split_the_pieces_cannot_read_refuses_in_the_editors_own_sentences(widget_of):
+    """An amount that is not positive gets the rows' sentence, and a split missing a column
+    the editor's sentence: never the library's error."""
+    X, y, counts = _validation_split()
+    y = y.copy()
+    y[np.flatnonzero(counts > 0)[0]] = 0.0
+    session = _session(
+        split_case(),
+        validation_data=(X.drop(columns="age"), *_validation_split()[1:]),
+        test_data=(X, y, counts),
+    )
+    splits = _splits(widget_of(session))
+    assert splits["test"]["error"] == AMOUNTS.format(split="Test", rows=1)
+    assert splits["validation"]["error"] == NOT_SCORED.format(label="Validation")
+    assert _banned_in(splits["test"]["error"] + splits["validation"]["error"]) == []
+
+
 # --------------------------------------------------------------------------- A17: the reports
 
 
@@ -435,6 +512,16 @@ def test_the_exported_splice_round_trips_with_its_history(widget_of):
         "exceedance",
     ]
     # The opened splice is untouched.
+    assert not hasattr(case.splice, "_editor_history")
+
+
+def test_a_splice_with_no_edit_exports_as_fitted(widget_of):
+    case = layer_case()
+    widget = widget_of(_session(case))
+    loaded = joblib.load(io.BytesIO(widget._export_bytes("joblib").data))
+    assert type(loaded) is type(case.splice)
+    np.testing.assert_array_equal(loaded.predict(case.X), case.splice.predict(case.X))
+    assert loaded._editor_history == []
     assert not hasattr(case.splice, "_editor_history")
 
 
@@ -503,9 +590,9 @@ def test_every_sentence_of_the_splice_package_is_neutral():
     assert found == {}
 
 
-def _labels(payload, *, skip=("exposure",)) -> list[str]:
+def _labels(payload) -> list[str]:
     if isinstance(payload, dict):
-        return [s for key, value in payload.items() if key not in skip for s in _labels(value)]
+        return [s for value in payload.values() for s in _labels(value)]
     if isinstance(payload, list):
         return [s for value in payload for s in _labels(value)]
     return [payload] if isinstance(payload, str) else []
@@ -564,7 +651,9 @@ class _Client:
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            return _Answer(response.code, json.loads(response.read()))
+            body = response.read()
+            kind = response.headers.get("Content-Type") or ""
+            return _Answer(response.code, json.loads(body) if "json" in kind else body)
 
     def post(self, path: str, json=None) -> _Answer:  # noqa: A002 - the request's body
         return self._send(path, {} if json is None else json)
@@ -577,9 +666,18 @@ def _client(widget) -> _Client:
     return _Client(widget)
 
 
-def _requests(key: str) -> dict[str, tuple[str, dict]]:
-    """A request to each POST route, by route path, for a splice term ``key``."""
-    return {
+def _requests(key: str) -> dict[str, tuple[str, str, dict | None]]:
+    """A request to each route, by route path as the app declares it: the method, the path
+    asked (a dynamic route's filled in) and the body, for a splice term ``key``."""
+    gets = {
+        "/": ("/", None),
+        "/assets/{asset_path:path}": ("/assets/main.js", None),
+        "/favicon.ico": ("/favicon.ico", None),
+        "/state": ("/state", None),
+        "/download_export": ("/download_export?format=joblib", None),
+        "/profile_distribution/status/{job_id}": ("/profile_distribution/status/none", None),
+    }
+    posts = {
         "/term": ("post", {"term": key}),
         "/select": ("post", {"term": key, "indices": [0]}),
         "/op": ("post", {"operation": "shift_up", "term": key}),
@@ -609,6 +707,51 @@ def _requests(key: str) -> dict[str, tuple[str, dict]]:
         "/set_unseen": ("post", {"term": key, "unseen": "base"}),
         "/note": ("post", {"id": "0000000", "note": "x"}),
     }
+    return {
+        **{route: ("GET", path, body) for route, (path, body) in gets.items()},
+        **{route: ("POST", route, body) for route, (_, body) in posts.items()},
+    }
+
+
+#: The status each route answers on a splice: 200 where the tool is offered (or answers
+#: calmly in its sentence), 400 where a splice refuses it in its sentence, and 400, the
+#: editor's answer for every model, where the request names a job or step that does not exist.
+_ROUTE_STATUS = {
+    "/": 200,
+    "/assets/{asset_path:path}": 200,
+    "/favicon.ico": 204,
+    "/state": 200,
+    "/download_export": 200,
+    "/profile_distribution/status/{job_id}": 400,
+    "/term": 200,
+    "/select": 200,
+    "/op": 200,
+    "/drag": 200,
+    "/control": 200,
+    "/control_count": 200,
+    "/metrics": 200,
+    "/summary": 200,
+    "/report": 200,
+    "/export_file": 400,
+    "/free_levels": 400,
+    "/unsmoothed": 400,
+    "/rating_table": 400,
+    "/distribution": 200,
+    "/risk": 200,
+    "/risk_row": 200,
+    "/save_directory": 200,
+    "/refit_offset": 400,
+    "/profile_distribution/start": 400,
+    "/job_start": 400,
+    "/job_status": 400,
+    "/job_cancel": 400,
+    "/reorder_levels": 200,
+    "/revert_to_original": 200,
+    "/stage": 400,
+    "/refit_pending": 400,
+    "/set_unseen": 400,
+    "/note": 400,
+}
 
 
 def test_every_route_answers_on_a_splice_offered_or_refused():
@@ -617,26 +760,29 @@ def test_every_route_answers_on_a_splice_offered_or_refused():
     try:
         client = _client(widget)
         app = create_editor_app(widget)
-        posts = {
+        routes = {
             route.path
             for route in app.routes
-            if "POST" in getattr(route, "methods", ()) and "{" not in route.path
+            if {"GET", "POST"} & set(getattr(route, "methods", ()) or ())
         }
         requests = _requests("body.mean:group")
-        # Opening a directory starts the desktop's file browser and reads no model.
-        assert posts - {"/open_directory"} == set(requests), "a route without a request here"
+        # Opening a directory starts the desktop's file browser, which a test must not do, and
+        # reads no model: it is the one route left out.
+        assert routes - {"/open_directory"} == set(requests), "a route without a request here"
+        assert set(_ROUTE_STATUS) == set(requests)
         answers = {}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            for path, (_, body) in requests.items():
-                answers[path] = client.post(path, json=body)
-            answers["/state"] = client.get("/state")
-        crashed = {path: r.json() for path, r in answers.items() if r.status_code >= 500}
-        assert crashed == {}
+            for route, (method, path, body) in requests.items():
+                answers[route] = (
+                    client.get(path) if method == "GET" else client.post(path, json=body)
+                )
+        statuses = {route: answer.status_code for route, answer in answers.items()}
+        assert statuses == _ROUTE_STATUS
         refused = {path: r.json()["error"] for path, r in answers.items() if r.status_code == 400}
+        unknown = {"/profile_distribution/status/{job_id}", "/job_status", "/job_cancel", "/note"}
         sentences = set(SPLICE_UNAVAILABLE.values())
-        for path in ("/free_levels", "/rating_table", "/refit_offset", "/stage", "/set_unseen"):
-            assert refused[path] in sentences, path
+        assert {path for path, error in refused.items() if error not in sentences} == unknown
         assert answers["/state"].json()["splice"]["method"] == "split"
         assert answers["/summary"].json()["kind"] == "splice"
     finally:
@@ -644,17 +790,35 @@ def test_every_route_answers_on_a_splice_offered_or_refused():
 
 
 def _report_names() -> list[str]:
-    return sorted({"validation", "cv", "final", "diagnose", *CHECK_REPORTS})
+    """Every name ``/report`` answers: the four pages, the default checks, the graphs a user
+    adds and their facets."""
+    return sorted(
+        {"validation", "cv", "final", "diagnose", *CHECK_REPORTS, *GRAPH_ARGUMENTS, *GRAPH_FACETS}
+    )
+
+
+def _report_inputs(report: str) -> list[str] | None:
+    """The arguments a graph (or a facet, its graph's) reads, as many as it takes."""
+    kind, count, _ = GRAPH_ARGUMENTS.get(GRAPH_FACETS.get(report, report), ("none", 0, 0))
+    if kind == "columns":
+        return ["age", "group"][:count]
+    if kind == "threshold":
+        return [str(U)]
+    return [] if kind == "split" else None
 
 
 @pytest.mark.parametrize("report", _report_names())
 def test_every_report_answers_on_a_splice(report):
-    session = _session(layer_case())
+    session = _session(layer_case(), validation_data=_validation_split())
     widget = _quiet_widget(session)
     try:
-        inputs = ["age"] if report in GRAPH_ARGUMENTS or report in GRAPH_FACETS else None
-        response = _client(widget).post("/report", json={"report": report, "inputs": inputs})
-        assert response.status_code < 500, response.json()
+        response = _client(widget).post(
+            "/report", json={"report": report, "inputs": _report_inputs(report)}
+        )
+        assert response.status_code == 200, response.json()
+        # Only the Final fit page answers in its sentence; every other report has a body.
+        error = SPLICE_UNAVAILABLE["final_fit"] if report == "final" else None
+        assert response.json().get("error") == error, response.json()
     finally:
         widget.close()
 

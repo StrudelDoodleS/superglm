@@ -24,7 +24,7 @@ from superglm.editor.io import (
 )
 from superglm.editor.lss.availability import require_available
 from superglm.editor.lss.view import LSSModelView
-from superglm.editor.splice.view import is_splice
+from superglm.editor.splice.view import SpliceModelView, is_splice
 from superglm.model import SuperGLM
 
 if TYPE_CHECKING:
@@ -162,12 +162,10 @@ def serialize_validated_model(
             loaded_predictions = lss_prediction_rows(loaded_model, dataset, max_rows)
             no_quote = lss_no_value_rows(model, dataset, max_rows)
         elif is_splice(model):
-            X_rows = _slice_rows(dataset.X, indices)
-            offsets = (
-                None
-                if dataset.offset is None
-                else {key: np.asarray(values)[indices] for key, values in dataset.offset.items()}
-            )
+            from superglm.editor.lss.persistence import _spread_rows
+
+            # The rows of positive count with their offsets, as a splice scores them.
+            X_rows, offsets = _spread_rows(dataset, max_rows)
             original_predictions = np.asarray(model.predict(X_rows, offsets=offsets))
             loaded_predictions = np.asarray(loaded_model.predict(X_rows, offsets=offsets))
             # The rows a splice cannot answer read NaN, before the round trip as after it.
@@ -253,9 +251,14 @@ def with_editor_history(model, records: list[dict[str, Any]]):
     """A shallow copy of ``model`` carrying the editor's timeline as ``_editor_history``.
 
     The copy shares every fitted attribute and owns only the new one, so the
-    in-force or cached model the editor holds is never changed.
+    in-force or cached model the editor holds is never changed. The editor's view of a
+    SuperLSS or a splice exports the model it views.
     """
-    exported = copy.copy(model.lss if isinstance(model, LSSModelView) else model)
+    if isinstance(model, LSSModelView):
+        model = model.lss
+    elif isinstance(model, SpliceModelView):
+        model = model.splice
+    exported = copy.copy(model)
     exported._editor_history = [dict(record) for record in records]
     return exported
 

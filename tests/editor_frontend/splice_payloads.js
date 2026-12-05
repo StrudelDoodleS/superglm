@@ -304,6 +304,24 @@ export function spliceRisk(link) {
 }
 
 /**
+ * The /risk answer of a splice while its one-risk view is not drawn, as the server sends it.
+ * @returns {SpliceRiskResponse}
+ */
+export function spliceRiskUnavailable() {
+  return {
+    kind: "unavailable",
+    reason: "Explain does not draw a splice yet.",
+    features: [],
+    reference: null,
+    risks: [],
+    splice: { ...spliceRisk({ kind: "logit" }).splice },
+    amount_axis: null,
+    amount_unit: "kg",
+    layer_check: null,
+  };
+}
+
+/**
  * The /summary answer of a splice session.
  * @param {"split"|"layer"} method
  * @param {Partial<SpliceSummaryPayload>} [overrides]
@@ -332,6 +350,7 @@ export function spliceSummary(method, overrides = {}) {
     share_source: state.share_source,
     pieces,
     tail_shape: state.tail_shape,
+    source: "in_force",
     model_revision: 4,
     request_sequence: 1,
     in_force: "a1b2c3",
@@ -362,5 +381,29 @@ export function spliceEdit(term, id) {
     piece: payload.piece,
     piece_label: payload.piece_label,
     redo: false,
+  };
+}
+
+/**
+ * A splice session's history entry for a Revert, which acts in every piece: no piece and no
+ * predictor, as the server sends it.
+ * @param {string} id
+ * @returns {TimelineEntry}
+ */
+export function spliceRevert(id) {
+  return {
+    kind: "structural",
+    operation: "revert_to_original",
+    term: null,
+    label: "revert to original model",
+    redo: false,
+    id,
+    time: 1764849600,
+    note: null,
+    status: "applied",
+    piece: null,
+    piece_label: null,
+    predictor: null,
+    predictor_label: null,
   };
 }

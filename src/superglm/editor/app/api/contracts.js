@@ -79,9 +79,11 @@
  * @property {"average"|"spread"} [predictor_role] SuperLSS only: the chip's colour group; an entry without one is read from the chip text
  * @property {string} [term_label] SuperLSS only: the bare feature name, without its parameter prefix
  * @property {boolean} [display_decreasing] SuperLSS only: the shown curve falls as the recorded effect rises
- * @property {SplicePiece} [piece] splice only: the piece the step acted in; its `predictor` is the
- *   splice's own ("body.mean"), and `predictor_label` is null for the chance above the threshold
- * @property {string} [piece_label] splice only: the piece's name, which the history chip leads with
+ * @property {SplicePiece|null} [piece] splice only: the piece the step acted in; its `predictor` is the
+ *   splice's own ("body.mean"), and `predictor_label` is null for the chance above the threshold;
+ *   null on a Revert, which acts in every piece
+ * @property {string|null} [piece_label] splice only: the piece's name, which the history chip leads
+ *   with; null on a Revert
  */
 /**
  * @typedef {Object} GroupDisplayPayload
@@ -764,8 +766,9 @@
  * @property {Array<{piece:SplicePiece, label:string, rows:number, converged:boolean,
  *   terms:string}>} pieces
  * @property {SpliceTailShape} tail_shape
+ * @property {"in_force"|"original"|"refit"} source the model the tab was asked of
  * @property {number} model_revision
- * @property {number} [request_sequence]
+ * @property {number|null} [request_sequence] the request's sequence, null when it sent none
  * @property {string} [in_force]
  */
 /**
@@ -774,12 +777,17 @@
  * @typedef {{body:number[], tail:number[], exceedance:number|null}} SplicePredictors
  */
 /**
- * The /risk answer for a splice session (`kind` "splice", or "unavailable" with its `reason`).
- * Every offset is at zero. `layer_check` is observed against expected inside the layer the
- * request named, over the default split; null when no layer was asked.
- * @typedef {Object} SpliceRiskResponse
- * @property {"splice"|"unavailable"} kind
- * @property {string|null} reason
+ * The /risk answer for a splice session: drawn (`kind` "splice"), or not drawn yet
+ * (`kind` "unavailable", with its `reason`).
+ * @typedef {SpliceRiskDrawn|SpliceRiskUnavailable} SpliceRiskResponse
+ */
+/**
+ * A splice's one-risk view as drawn. Every offset is at zero. `layer_check` is observed against
+ * expected inside the layer the request named, over the default split; null when no layer was
+ * asked.
+ * @typedef {Object} SpliceRiskDrawn
+ * @property {"splice"} kind
+ * @property {null} reason
  * @property {RiskFeature[]} features
  * @property {{fitted:SplicePredictors, edited:SplicePredictors}} reference
  * @property {Array<{id?:RiskId, values:RiskValues, pieces:{fitted:SplicePredictors,
@@ -791,6 +799,20 @@
  * @property {string|null} amount_unit
  * @property {{split:string, label:string, attachment:number, end:number, observed:number,
  *   expected:number, rows_reaching:number}|null} layer_check
+ */
+/**
+ * A splice's one-risk view while it is not drawn: the sentence that says so and the splice's
+ * facts, with no risks, reference predictors or axis.
+ * @typedef {Object} SpliceRiskUnavailable
+ * @property {"unavailable"} kind
+ * @property {string} reason
+ * @property {RiskFeature[]} features
+ * @property {null} reference
+ * @property {never[]} risks
+ * @property {SpliceRiskDrawn["splice"]} splice
+ * @property {null} amount_axis
+ * @property {string|null} amount_unit
+ * @property {null} layer_check
  */
 /**
  * The /distribution answer for a splice term: the SuperLSS panel's, with each row's and

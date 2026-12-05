@@ -9,6 +9,12 @@ import {
   waitingLabel,
 } from "../../src/superglm/editor/app/views/context_bar.js";
 import { HELP_SECTIONS, STRUCTURE_HELP } from "../../src/superglm/editor/app/views/help_content.js";
+import { spliceBannedWords } from "./splice_payloads.js";
+
+// chart.js is outside the type-checked files (jsconfig.json), so it is loaded by its URL, which
+// tsc does not follow.
+const CHART = new URL("../../src/superglm/editor/app/chart.js", import.meta.url).href;
+const { pointTooltipLines } = await import(CHART);
 
 class FakeNode {
   constructor(tagName = "span") {
@@ -244,6 +250,31 @@ test("a SuperLSS term shows its own title and no average-edit relativity", () =>
   renderContextBar(nodes, { name: "age", term, selectionSize: 2 });
   assert.equal(nodes.nameNode.textContent, "Overdispersion: age");
   assert.equal(nodes.statusNode.textContent, "2 of 10 selected · selected exposure 25%");
+});
+
+test("a splice term's weights read as rows, in the status line and the point tooltip", () => {
+  const nodes = {
+    nameNode: new FakeNode(),
+    kindNode: new FakeNode(),
+    edfNode: new FakeNode(),
+    referenceNode: new FakeNode(),
+    statusNode: new FakeNode(),
+  };
+  const term = {
+    ...TERM,
+    piece: "body",
+    levels: ["a", "b"],
+    y: [1.1, 0.9],
+    weights: [120, 80],
+    y_label: "relativity",
+    display: { kind: "relativity", link: "log" },
+  };
+  renderContextBar(nodes, { name: "body.mean:group", term, selectionSize: 2 });
+  const status = nodes.statusNode.textContent;
+  assert.equal(status, "2 of 10 selected · average edit relativity 1.2x · selected rows 25%");
+  const tooltip = pointTooltipLines(term, 0);
+  assert.equal(tooltip.at(-1), "Rows: 120");
+  for (const text of [status, ...tooltip]) assert.deepEqual(spliceBannedWords(text), [], text);
 });
 
 test("the rule chip names a term's rules and says whether edits keep to them", () => {

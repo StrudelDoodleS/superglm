@@ -691,7 +691,7 @@ function drawPoint(pointLayer, x, y, sx, sy, i, selected, supplemental, lensX) {
   return circle;
 }
 
-function pointTooltipLines(term, i) {
+export function pointTooltipLines(term, i) {
   const label = pointLabel(term, i);
   const exposure = Array.isArray(term.weights) ? term.weights[i] : null;
   return [
@@ -699,7 +699,8 @@ function pointTooltipLines(term, i) {
     showsRelativity(term)
       ? `Relativity: ${fmt(term.y[i])}`
       : `${yTooltipLabel(term)}: ${(isAdditive(term.display) ? fmtAdded : fmt)(term.y[i])}`,
-    `Exposure: ${fmtCount(exposure)}`
+    // A splice's weights are counts of identical rows.
+    `${term.piece ? "Rows" : "Exposure"}: ${fmtCount(exposure)}`
   ];
 }
 
