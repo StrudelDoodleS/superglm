@@ -1172,6 +1172,7 @@ _TRAJECTORY = "skips where the fit's path misses its event; runs elsewhere, a fo
 _CAPABILITY = "skips on what the machine or a package provides, not on the fit"
 # Each existing instance and why it stays; a new one needs a reason here.
 _OUTCOME_GUARDS = {
+    "test_evaluation_reliability.py::test_a_callers_sampler_runs_at_the_blas_threads_the_caller_set": "skips only where threadpoolctl sees no BLAS pool, as at the oldest supported versions; every other job asserts the caller's threads",
     "test_binomial_log_mean_space.py::test_subnormal_weights_never_certify_a_wrong_maximum": _ONE_SIDED,
     "test_binomial_log_mean_space.py::test_a_light_level_is_never_published_converged_away_from_its_maximum": _ONE_SIDED,
     "test_binomial_log_mean_space.py::test_three_levels_beside_a_subnormal_level_publish_and_never_a_wrong_maximum": _ONE_SIDED,
