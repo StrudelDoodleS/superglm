@@ -31,6 +31,7 @@ from superglm import (
 )
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels._declared_bounds import (
+    gamma_window_jets,
     gpd_window_jets,
     log_normal_window_jets,
     normal_window_jets,
@@ -2388,3 +2389,30 @@ def test_the_law_routes_warn_for_a_bounded_fit():
         line = (__file__, call.__code__.co_firstlineno)
         assert all((w.filename, w.lineno) == line for w in bounded_warnings)
         assert all(f"and {method}" in str(w.message) for w in bounded_warnings)
+
+
+@pytest.mark.pins_behaviour
+def test_a_batch_of_repeated_windows_reads_each_row_as_it_reads_alone():
+    """Pins the shared-window reuse where the batch outgrows its first inverse map: 40 rows of
+    three windows (past the 16 a map starts with) give each row the jets it has alone, and the
+    map sends every row to a representative with the same window."""
+    from superglm.distributional.kernels._declared_bounds import _shared_window_rows
+
+    rng = np.random.default_rng(7)
+    pick = np.concatenate(([0, 0, 0], rng.integers(0, 3, 37)))
+    lower = np.array([0.0, 1.0, 2.0])[pick]
+    upper = np.array([5.0, np.inf, 2.5])[pick]
+    theta = np.array([[3.0, 0.7], [1.5, 0.4], [2.0, 1.2]])[pick]
+    weight = np.ones(len(pick))
+    count, rows, inverse = _shared_window_rows(
+        lower.view(np.uint64), upper.view(np.uint64), theta.view(np.uint64), weight.view(np.uint64)
+    )
+    assert count == 3
+    assert np.array_equal(pick[rows][inverse], pick)
+    batch = gamma_window_jets(lower, upper, theta, weight, order=2)
+    for row in range(len(pick)):
+        alone = gamma_window_jets(
+            lower[row : row + 1], upper[row : row + 1], theta[row : row + 1], weight[:1], order=2
+        )
+        for level, values in enumerate(alone):
+            assert np.array_equal(batch[level][row], values[0])
