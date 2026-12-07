@@ -5,19 +5,23 @@ import {
   CONTROL_HELP,
   HELP_SECTIONS,
   OPERATION_HELP,
+  SPLICE_HELP_WORDING,
   STRUCTURE_HELP,
   TOOL_HELP,
 } from "./help_content.js";
+
+/** @type {Readonly<Record<string, string>>} */
+const AS_WRITTEN = Object.freeze({});
 
 /**
  * Render the shared editor help catalog into the inspector Help pane. A check's entry ends with
  * its Reading guide link, which a click hands to `onGuide` with the check's name.
  *
  * @param {HTMLElement} root
- * @param {{onGuide?: (check: string) => void}} [options]
+ * @param {{onGuide?: (check: string) => void, splice?: boolean}} [options]
  */
-export function renderHelpDrawer(root, { onGuide } = {}) {
-  root.replaceChildren(...HELP_SECTIONS.map(sectionNode));
+export function renderHelpDrawer(root, { onGuide, splice = false } = {}) {
+  fillHelpDrawer(root, splice);
   if (!onGuide) return;
   root.addEventListener("click", (event) => {
     const link = event.target instanceof Element ? event.target.closest("[data-guide-open]") : null;
@@ -25,8 +29,22 @@ export function renderHelpDrawer(root, { onGuide } = {}) {
   });
 }
 
-/** @param {import('./help_content.js').HelpSection} section @returns {HTMLElement} */
-function sectionNode(section) {
+/**
+ * Fill the Help pane with the catalog, a splice session's in its own wording
+ * (`SPLICE_HELP_WORDING`), which speaks of rows where others speak of exposure.
+ * @param {HTMLElement} root @param {boolean} splice
+ */
+export function fillHelpDrawer(root, splice) {
+  const wording = splice ? SPLICE_HELP_WORDING : AS_WRITTEN;
+  root.replaceChildren(...HELP_SECTIONS.map((section) => sectionNode(section, wording)));
+}
+
+/**
+ * @param {import('./help_content.js').HelpSection} section
+ * @param {Readonly<Record<string, string>>} wording
+ * @returns {HTMLElement}
+ */
+function sectionNode(section, wording) {
   const sectionElement = document.createElement("section");
   sectionElement.className = "help-section";
 
@@ -41,7 +59,7 @@ function sectionNode(section) {
     const term = document.createElement("dt");
     term.textContent = entry.shortcut ? `${entry.title} (${entry.shortcut})` : entry.title;
     const description = document.createElement("dd");
-    description.textContent = entry.body;
+    description.textContent = wording[entry.body] ?? entry.body;
     if (entry.guide) {
       const link = document.createElement("button");
       link.type = "button";
@@ -54,7 +72,7 @@ function sectionNode(section) {
   }
   for (const item of section.items || []) {
     const term = document.createElement("dt");
-    term.textContent = item;
+    term.textContent = wording[item] ?? item;
     list.append(term);
   }
   sectionElement.append(list);

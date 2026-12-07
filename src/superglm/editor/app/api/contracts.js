@@ -722,10 +722,8 @@
 /** @typedef {"split"|"layer"} SpliceMethod how a splice's chance above the threshold is fitted */
 /**
  * The link of a split splice's chance above the threshold, as the browser inverts it: any link
- * a binomial SuperGLM fits under (distribution/splice.js, `exceedanceChance`).
- * @typedef {{kind:"logit"} | {kind:"probit"} | {kind:"cloglog"} | {kind:"cauchit"} | {kind:"log"} |
- *   {kind:"identity"} | {kind:"sqrt"} | {kind:"inverse"} | {kind:"inverse_squared"} |
- *   {kind:"power", power:number}} SpliceExceedanceLink
+ * a binomial SuperGLM fits under, the type `exceedanceChance` reads (distribution/splice.js).
+ * @typedef {import("../distribution/splice.js").BinomialLink} SpliceExceedanceLink
  */
 /**
  * A splice's tail shape at the threshold, read from the fitted tail, with its band. `varies`

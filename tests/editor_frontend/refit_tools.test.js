@@ -44,13 +44,13 @@ const plainOff = () => selectStructuralOff(createInitialEditorState({ ...spliceS
 
 /** Every opening tag of the page that carries `data-refits`, named by its id or rail tool. */
 function refitControls() {
-  return [...PAGE.matchAll(/<[a-z]+\b[^>]*>/g)]
+  return [...PAGE.matchAll(/<[a-z][a-z0-9]*\b[^>]*>/g)]
     .map(([tag]) => tag)
     .filter((tag) => /\sdata-refits[\s>=]/.test(tag))
     .map((tag) => tag.match(/\sid="([^"]+)"/)?.[1] ?? `tool:${tag.match(/\sdata-tool="([^"]+)"/)?.[1]}`);
 }
 
-test("every control of the top bar, the tool rail and the selection bar that refits carries the mark, and no other", () => {
+test("every control of the top bar, the tool rail, the selection bar and Settings that refits carries the mark, and no other", () => {
   assert.deepEqual(refitControls(), [
     "refitPendingAction",
     "tool:knots",
@@ -69,6 +69,9 @@ test("every control of the top bar, the tool rail and the selection bar that ref
     "shapeCubic",
     "shapeJoinSeparator",
     "shapeJoin",
+    "settingsRefitHeading",
+    "settingRefitEveryChangeRow",
+    "settingKeepReferenceRow",
   ]);
 });
 

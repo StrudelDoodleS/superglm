@@ -10,6 +10,23 @@ import { UNSMOOTHED_HELP } from "../unsmoothed.js";
  * @property {string} [guide] the check whose Reading guide the entry ends with a link to
  */
 
+const AVERAGE_BY_EXPOSURE =
+  "Set selected relativities to their exposure-weighted mean (or their unweighted mean when exposure is unavailable).";
+const FOLD_CURVES_BY_EXPOSURE =
+  "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its exposure-weighted mean log matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.";
+
+/**
+ * The Help text a splice session words by rows, as its chart readouts do, in place of each
+ * text that speaks of exposure; any other session reads the text as written.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const SPLICE_HELP_WORDING = Object.freeze({
+  [AVERAGE_BY_EXPOSURE]:
+    "Set selected relativities to their mean weighted by the rows at each value, each row counted by its weight.",
+  [FOLD_CURVES_BY_EXPOSURE]:
+    "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its mean log, weighted by rows, matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.",
+});
+
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
 export const TOOL_HELP = Object.freeze({
   select: Object.freeze({
@@ -89,8 +106,7 @@ export const OPERATION_HELP = Object.freeze({
   }),
   average: Object.freeze({
     title: "Average selection",
-    body:
-      "Set selected relativities to their exposure-weighted mean (or their unweighted mean when exposure is unavailable).",
+    body: AVERAGE_BY_EXPOSURE,
   }),
   level_right: Object.freeze({
     title: "Level from right",
@@ -596,7 +612,7 @@ export const HELP_SECTIONS = Object.freeze([
     title: "Cross-validation",
     items: Object.freeze([
       "Pass a cross_validate() result to edit(model, cv=result). Cross-validation shows each fold's scores and, when the result kept its fold models (return_estimators=True), every term's relativities by fold, least stable first.",
-      "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its exposure-weighted mean log matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.",
+      FOLD_CURVES_BY_EXPOSURE,
       "Each fold keeps its colour and its place within a level, fold 1 leftmost. Hover or focus a fold in a chart's legend to pick it out; a fold with no value at a level, one it never saw, leaves a gap there.",
       "Run CV on current model refits the current structure on the same folds and puts your hand edits back on each fold before scoring. It waits while changes wait for Refit, and needs the rows the folds were drawn on: cv_data=, or train data with the same row count.",
       "Final fit on all rows refits the current structure on train and validation rows and puts your hand edits back; a test split, if you supplied one, stays held out. Final fit then says whether the refit converged. Export then offers it as Final fit model.",

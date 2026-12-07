@@ -68,6 +68,8 @@ const NO_CV = {
   results: []
 };
 const NO_FINAL_ROWS = "Final fit needs the rows the model was fitted on.";
+// final_fit.reason, and the snapshot's unavailable.final_fit, of a SuperLSS saved without its fit settings.
+const NO_FIT_SETTINGS = "This model has no recorded fit settings, so the editor cannot refit it. Fit it again with this version of superglm, then open it in the editor.";
 // final_fit.note on a book with no validation rows, before and after a final fit (bare GLM).
 const TRAIN_ONLY_FINAL = "No validation data was supplied, so Final fit uses the train rows only.";
 function trainOnly(payload) {
@@ -188,13 +190,21 @@ test("a card with nothing yet says it is loading, or unavailable", () => {
 test("a splice's Cross-validation and Final fit cards say they are not offered, whatever the cv report holds", () => {
   const evidence = createInitialEditorState(snapshot(0)).request.evidence;
   const held = { ...evidence, cv: { ...evidence.cv, status: "current", payload: finalDone(LSS_CV, 400, false) } };
-  const cards = overviewCards(held, { offered: [], compare: false, off: SPLICE_SESSION_OFF });
+  const cards = overviewCards(held, { offered: [], compare: false, off: SPLICE_SESSION_OFF, splice: true });
   assert.deepEqual(cards.filter((c) => c.id === "cv" || c.id === "final").map((c) => [c.id, c.value, c.note, c.freshness]), [
     ["cv", "—", "Cross-validation is not offered for a splice yet.", "current"],
     ["final", "—", "A final fit is not offered for a splice yet.", "current"]]);
   // A session that offers both reads the cv report as before.
   const offered = overviewCards(held, { offered: [], compare: false, off: {} });
   assert.deepEqual(offered.filter((c) => c.id === "final").map((c) => c.value), ["400 rows"]);
+});
+
+test("a SuperLSS with no recorded fit settings reads its Final fit status from the cv report, as before splices", () => {
+  // Its snapshot names final_fit off too, but only a splice's cards answer from that sentence.
+  const evidence = createInitialEditorState(snapshot(0)).request.evidence;
+  const held = { ...evidence, cv: { ...evidence.cv, status: "current", payload: refused(LSS_CV, NO_FIT_SETTINGS) } };
+  const cards = overviewCards(held, { offered: [], compare: false, off: { final_fit: NO_FIT_SETTINGS } });
+  assert.deepEqual(cards.filter((c) => c.id === "final").map((c) => [c.value, c.note]), [["Not run", NO_FIT_SETTINGS]]);
 });
 
 test("a card shows its report's payload, and Final fit takes the freshness of the cv report", () => {

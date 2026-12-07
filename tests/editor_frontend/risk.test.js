@@ -1006,6 +1006,13 @@ test("a splice whose chance above the page cannot form, or that the server does 
   assert.equal(riskModel(unavailable, LINE).empty, reason);
 });
 
+test("the risk reply's chance above may come on any link the browser inverts, a negative binomial's too", () => {
+  // tsc checks each descriptor against SpliceExceedanceLink, the links the route sends.
+  for (const link of [{ kind: /** @type {const} */ ("negative_binomial"), theta: 2 }, { kind: /** @type {const} */ ("power"), power: 0.5 }]) {
+    assert.equal(riskModel(spliceRisk(link), LINE).empty, null, link.kind);
+  }
+});
+
 test("a splice's line starts near risk A's 95th percentile", () => {
   const splice = SPLICES[0];
   const value = Number(quantileOf(splice.rows[0], 0.95).toPrecision(1));

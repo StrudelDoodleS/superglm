@@ -13,7 +13,8 @@ The edited predictors are those of the pieces in force, each piece with its own 
 written in, as the in-force splice holds them (``splice_with_edits``); the fitted ones are the
 opened splice's. The amount axis spans the 0.001 to 0.999 quantiles of the fitted and the edited
 rows, read from the library's own spliced law at those predictors, in whole decades and at most
-``MAX_AXIS_DECADES`` wide.
+``MAX_AXIS_DECADES`` wide. A level term draws only the levels every piece fitted rows at; the
+caption names the others, which a piece would read as no level or as another one.
 
 The panel draws a gamma or a mean-parametrised log-normal body on the links the browser reads
 (another body family, or one of those on another link, each says so in its own sentence),
@@ -24,6 +25,7 @@ sentence that says what is not drawn.
 
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
@@ -46,8 +48,13 @@ from superglm.editor.lss.panel import (
     fast_path,
     not_drawn_yet,
 )
-from superglm.editor.splice.risk import _view, splice_facts
-from superglm.editor.splice.view import SpliceModelView, _current, piece_key
+from superglm.editor.splice.risk import _PIECE_WORDS, _view, splice_facts
+from superglm.editor.splice.view import (
+    SpliceModelView,
+    _current,
+    _every_piece_terms,
+    piece_key,
+)
 
 BODY_LINK_NOT_DRAWN = (
     "The distribution panel does not draw a body fitted on these links yet; the rest of the "
@@ -64,6 +71,10 @@ LINK_NOT_DRAWN = (
 AMOUNTS_OUT_OF_RANGE = (
     "The distribution panel cannot draw this term: a row's amounts leave the range of float64. "
     "Check the edited curves of the body's CV and the tail's scale."
+)
+LEVELS_NOT_DRAWN = (
+    "Not drawn: {levels}. The {pieces} had no rows at these levels when fitted, so the splice "
+    "cannot read them; refit with rows at them in the {pieces} to draw them."
 )
 #: The tail's links the browser's ``gpdLaw`` reads: a log scale and a bounded-logit shape.
 _TAIL_LINKS = ("log", "bounded_logit")
@@ -118,25 +129,58 @@ def _numeric_sweep(view: SpliceModelView, column: str) -> dict[str, Any]:
     }
 
 
+def _strict(spec: Any) -> Any:
+    """``spec`` reading a level it never fitted as no level, whatever its ``unseen=`` routes."""
+    if getattr(spec, "unseen", "error") == "error":
+        return spec
+    strict = copy.copy(spec)
+    strict.unseen = "error"
+    return strict
+
+
+def _unread_by(view: SpliceModelView, column: str, values: list[Any]) -> list[set[str]]:
+    """For each raw value of ``column``, the pieces that fitted no level it reads at."""
+    from superglm.distributional.terms import _fitted_level_specs, _read_by_all
+
+    missing: list[set[str]] = [set() for _ in values]
+    for piece, model in view._reading.models.items():
+        specs = _fitted_level_specs(_every_piece_terms({piece: model}), column)
+        readable = _read_by_all([_strict(spec) for spec in specs], values)
+        for i in np.flatnonzero(~readable):
+            missing[i].add(piece)
+    return missing
+
+
 def _level_sweep(view: SpliceModelView, key: str, term: Any) -> dict[str, Any]:
-    """The term's ``MAX_LEVELS`` levels with the most weight, in its own order; a level is a
-    fan column too. A label reads the training value it is the text of, or a declared level."""
-    kept = sorted(np.argsort(-term.weights, kind="stable")[:MAX_LEVELS])
-    levels = [term.levels[i] for i in kept]
+    """The term's ``MAX_LEVELS`` levels with the most weight that every piece reads, in its own
+    order; a level is a fan column too. A label reads the training value it is the text of, or a
+    declared level. A level some piece fitted no rows at is left out and named in ``cap_note``: the
+    piece would read it as no level, or as another one."""
     present = {
         **_native_levels(view._specs[key]),
         **{str(v): v for v in pd.unique(_counted_values(view, view.column_of(key)))},
     }
-    capped = len(term.levels) > MAX_LEVELS
+    values = [present.get(level, level) for level in term.levels]
+    missing = _unread_by(view, view.column_of(key), values)
+    drawn = [i for i, pieces in enumerate(missing) if not pieces]
+    kept = sorted(sorted(drawn, key=lambda i: -term.weights[i])[:MAX_LEVELS])
+    left_out = [i for i, pieces in enumerate(missing) if pieces]
+    pieces = [_PIECE_WORDS[p] for p in view.pieces if any(p in missing[i] for i in left_out)]
+    notes = [
+        f"Showing the {MAX_LEVELS} most common levels of {len(drawn)}."
+        if len(drawn) > MAX_LEVELS
+        else None,
+        LEVELS_NOT_DRAWN.format(
+            levels=", ".join(str(term.levels[i]) for i in left_out), pieces=" and the ".join(pieces)
+        )
+        if left_out
+        else None,
+    ]
     return {
-        "rows": [{"label": level, "x": None, "level": level} for level in levels],
-        "columns": [{"x": None, "level": level} for level in levels],
-        "values": [present.get(level, level) for level in levels],
-        "cap_note": (
-            f"Showing the {MAX_LEVELS} most common levels of {len(term.levels)}."
-            if capped
-            else None
-        ),
+        "rows": [{"label": term.levels[i], "x": None, "level": term.levels[i]} for i in kept],
+        "columns": [{"x": None, "level": term.levels[i]} for i in kept],
+        "values": [values[i] for i in kept],
+        "cap_note": " ".join(note for note in notes if note) or None,
     }
 
 
@@ -212,16 +256,36 @@ def _theta(
 
 
 def _amount_axis(view: SpliceModelView, theta: np.ndarray) -> dict[str, Any]:
-    """Whole decades around the rows' ``AXIS_QUANTILES``, at most ``MAX_AXIS_DECADES`` wide."""
+    """Whole decades around the rows' ``AXIS_QUANTILES`` and the threshold, at most
+    ``MAX_AXIS_DECADES`` wide below the threshold's decade: the threshold always lies inside, so
+    its mark is drawn even where the tail is rare enough to sit beyond the top quantile."""
     law = view.fit_in_force.family
     low, high = (np.asarray(law.quantile(p, theta), dtype=np.float64) for p in AXIS_QUANTILES)
     if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high)) and np.all(high > 0)):
         raise EditorValueError(AMOUNTS_OUT_OF_RANGE)
-    top = math.ceil(math.log10(float(high.max())))
+    mark = math.floor(math.log10(view.threshold))
+    top = max(math.ceil(math.log10(float(high.max()))), mark + 1)
     lowest = float(low.min())
-    wanted = math.floor(math.log10(lowest)) if lowest > 0.0 else -math.inf
-    floor = top - MAX_AXIS_DECADES
+    wanted = min(math.floor(math.log10(lowest)) if lowest > 0.0 else -math.inf, mark)
+    floor = min(top - MAX_AXIS_DECADES, mark)
     return {"min_log10": max(wanted, floor), "max_log10": top, "clipped_below": wanted < floor}
+
+
+def _unavailable(head: dict[str, Any], reason: str) -> dict[str, Any]:
+    """The panel that draws nothing and says ``reason``."""
+    empty = {"rows": [], "columns": []}
+    return {
+        **head,
+        "kind": "unavailable",
+        "empty_reason": reason,
+        "sweep": None,
+        "rows": [],
+        "columns": [],
+        "pieces": {"fitted": dict(empty), "edited": dict(empty)},
+        "amount_axis": None,
+        "reference": [],
+        "cap_note": None,
+    }
 
 
 def panel_payload(session: Any, key: str, *, edited: Any = None) -> dict[str, Any]:
@@ -245,23 +309,13 @@ def panel_payload(session: Any, key: str, *, edited: Any = None) -> dict[str, An
     sweep_kind = _kind([term])
     reason = _not_drawn(view, facts) or (NO_SWEEP if sweep_kind is None else None)
     if reason is not None:
-        empty = {"rows": [], "columns": []}
-        return {
-            **head,
-            "kind": "unavailable",
-            "empty_reason": reason,
-            "sweep": None,
-            "rows": [],
-            "columns": [],
-            "pieces": {"fitted": dict(empty), "edited": dict(empty)},
-            "amount_axis": None,
-            "reference": [],
-            "cap_note": None,
-        }
-
+        return _unavailable(head, reason)
     sweep = (
         _numeric_sweep(view, column) if sweep_kind == "numeric" else _level_sweep(view, key, term)
     )
+    if not sweep["rows"]:
+        # No level every piece reads: the sentence naming the levels left out is the reason.
+        return _unavailable(head, sweep["cap_note"])
     frame = view.reference_row().loc[np.zeros(len(sweep["values"]), dtype=np.intp)]
     frame = frame.reset_index(drop=True)
     frame[column] = sweep["values"]
@@ -301,6 +355,7 @@ def panel_payload(session: Any, key: str, *, edited: Any = None) -> dict[str, An
 __all__ = [
     "AMOUNTS_OUT_OF_RANGE",
     "BODY_LINK_NOT_DRAWN",
+    "LEVELS_NOT_DRAWN",
     "LINK_NOT_DRAWN",
     "TAIL_NOT_DRAWN",
     "panel_payload",

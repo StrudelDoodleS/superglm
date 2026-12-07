@@ -660,8 +660,8 @@
       </div>
       <div id="settingsPane" class="sidepanel-pane settings-pane" role="tabpanel"
         aria-labelledby="settingsTab" data-inspector-pane="settings" hidden>
-        <h3 class="settings-heading">Refitting</h3>
-        <div class="setting-row">
+        <h3 id="settingsRefitHeading" class="settings-heading" data-refits>Refitting</h3>
+        <div id="settingRefitEveryChangeRow" class="setting-row" data-refits>
           <div class="setting-text">
             <span id="settingRefitEveryChangeLabel" class="setting-title">Refit after every structural change</span>
             <span id="settingRefitEveryChangeHint" class="setting-hint">Off: Collapse, Ungroup, Set reference, Make special, Back on the curve, the shapes and knots wait for the Refit button, so you can make several in one go.</span>
@@ -670,7 +670,7 @@
             aria-checked="false" aria-labelledby="settingRefitEveryChangeLabel"
             aria-describedby="settingRefitEveryChangeHint" data-setting="refitEveryChange"></button>
         </div>
-        <div class="setting-row">
+        <div id="settingKeepReferenceRow" class="setting-row" data-refits>
           <div class="setting-text">
             <span id="settingKeepReferenceLabel" class="setting-title">Keep the reference level when collapsing</span>
             <span id="settingKeepReferenceHint" class="setting-hint">The reference stays where it is. Collapse it into a group and that group becomes the reference.</span>

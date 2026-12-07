@@ -128,7 +128,7 @@ import {
 import { hasParameters, parameterGroups, pieceGroups } from "./views/feature_groups.js";
 import { thresholdCard, thresholdCardMarkup } from "./views/threshold_card.js";
 import { offeredKnotTool as sessionKnotTool, renderStructuralOff } from "./views/refit_tools.js";
-import { renderHelpDrawer } from "./views/help_drawer.js";
+import { fillHelpDrawer, renderHelpDrawer } from "./views/help_drawer.js";
 import { guideDirection, guideParameter, hasGuide } from "./views/guide_content.js";
 import {
   bindMeanControls, checkNotesMarkup, meanControls, renderCheckNotes, renderMeanControls, restoreMeanControls
@@ -620,7 +620,12 @@ const narrowQuery = window.matchMedia("(max-width: 1085px)");
 // A check's Help link opens its reading guide on that check, or on the first graph of its kind
 // shown; where none is shown, the choice of graphs opens instead, at the graph's inputs, or at
 // its list, where a hidden default offers Add.
-renderHelpDrawer(helpPane, { onGuide: (kind) => void openGuide(kind) });
+renderHelpDrawer(helpPane, {
+  onGuide: (kind) => void openGuide(kind),
+  splice: store.getState().remote.snapshot?.splice !== undefined
+});
+// A splice's Help speaks of rows where another session's speaks of exposure.
+store.subscribe((state) => state.remote.snapshot?.splice !== undefined, (splice) => fillHelpDrawer(helpPane, splice));
 async function openGuide(kind) {
   const state = store.getState();
   const view = state.view.activeView;
@@ -1462,7 +1467,7 @@ function renderOverview() {
   const plus = { shown: graphAddable(state), open: state.view.picker.state !== "closed" };
   const options = {
     offered, groups: listGroups(state), compare: compare.checked, highlight, removable: canChangeGraphs,
-    off: state.remote.snapshot?.unavailable ?? {}
+    off: state.remote.snapshot?.unavailable ?? {}, splice: state.remote.snapshot?.splice !== undefined
   };
   drawOverview(assessCards, overviewGroups(evidence, options), plus);
   const suggestions = thresholdSuggestions(state);

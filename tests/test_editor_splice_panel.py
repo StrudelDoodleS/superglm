@@ -9,6 +9,10 @@ splice's own ``predict_quantile`` for the amount axis.
 from __future__ import annotations
 
 import functools
+import json
+import urllib.error
+import urllib.request
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -19,7 +23,7 @@ import superglm as sg
 import superglm.editor as ed
 from superglm.editor.checks import check_body, check_inputs
 from superglm.editor.lss.panel import N_COLUMNS, N_ROWS
-from superglm.editor.splice.panel import BODY_LINK_NOT_DRAWN, panel_payload
+from superglm.editor.splice.panel import BODY_LINK_NOT_DRAWN, LEVELS_NOT_DRAWN, panel_payload
 from superglm.editor.widget import EditorWidget
 from superglm.links import PowerLink
 from tests._splice_editor_cases import (
@@ -252,6 +256,53 @@ def test_the_widget_serves_the_panel_of_the_splice_in_force():
         )
     finally:
         widget.close()
+
+
+def _post(widget, path: str, body: dict) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        f"{widget.url}{path}",
+        data=json.dumps(body).encode(),
+        headers={"X-SuperGLM-Editor-Token": widget._token, "Content-Type": "application/json"},
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=120)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.code, json.loads(response.read())
+
+
+@pytest.mark.parametrize("unseen", ["error", "base"])
+def test_a_level_only_the_body_fitted_is_left_out_of_the_panel_and_named(unseen):
+    """A split splice whose tail saw no row at a body level: ``/distribution`` draws the levels
+    every piece fitted and names the left-out one in its caption, whether the tail refuses an
+    unseen level or reads it at its base. Mutation check: the unfiltered sweep answers 500 under
+    ``unseen="error"`` and draws the level at the tail's base under ``unseen="base"``."""
+    rng = np.random.default_rng(515)
+    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    X = pd.DataFrame({"group": group})
+    y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
+    above = (group != "body-only") & (rng.random(len(X)) < 0.3)
+    y[above] = 250.0 + rng.pareto(5.0, size=above.sum()) * 1000.0
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(sg.cat("group", unseen=unseen)), tail.shape()),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
+        threshold=250.0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+    widget = EditorWidget(ed.edit(splice, train_data=(X, y), with_se=False))
+    try:
+        status, payload = _post(widget, "/distribution", {"feature": "body.mean:group"})
+    finally:
+        widget.close()
+    assert status == 200, payload
+    assert payload["kind"] == "splice"
+    assert [row["level"] for row in payload["rows"]] == ["both-1", "both-2"]
+    assert payload["cap_note"] == LEVELS_NOT_DRAWN.format(levels="body-only", pieces="tail")
 
 
 # --------------------------------------------------------------------------- not drawn

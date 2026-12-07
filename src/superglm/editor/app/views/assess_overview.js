@@ -37,9 +37,11 @@ import { verdictParts } from "./diagnose_tab.js";
  * (state/assess.js `assessGroups`), which then decide; whether to draw the fit beside an edit,
  * whether to colour what left a band (off unless given), whether a graph's card can be
  * removed (unless given false), and the session's tools that are off with their sentences
- * (`EditorSnapshot.unavailable`): a card whose report the session does not offer says so.
+ * (`EditorSnapshot.unavailable`): on a splice (`splice` true), a card whose report the session
+ * does not offer says so; any other session's cards read their reports, refusals included.
  * @typedef {{offered: readonly CheckReport[], groups?: readonly Readonly<AssessGroup>[], compare: boolean,
- *   highlight?: boolean, removable?: boolean, off?: Readonly<Record<string, string>>}} OverviewOptions
+ *   highlight?: boolean, removable?: boolean, off?: Readonly<Record<string, string>>,
+ *   splice?: boolean}} OverviewOptions
  */
 /**
  * The "+" card's state: whether it is drawn, and whether the choice it opens is open.
@@ -370,9 +372,10 @@ export function drawOverview(root, groups, plus = NO_PLUS) {
  */
 export function overviewGroups(evidence, options = NO_CHECKS) {
   const scene = { compare: options.compare, highlight: options.highlight ?? false };
+  const off = options.splice ? options.off ?? {} : {};
   return cardGroups(options).map((group) => ({
     name: group.name,
-    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene, options.removable ?? true, options.off ?? {})),
+    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene, options.removable ?? true, off)),
   })).filter((group) => group.cards.length > 0);
 }
 

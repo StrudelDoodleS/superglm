@@ -17,11 +17,13 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
+import pandas as pd
 import pytest
 from tests.editor._chart_layout import wait_for_chart_to_fit
 from tests.editor.assess_table import (
     fit_splice,
     gamma_lss_session,
+    poisson_cv_session,
     splice_session,
     splice_splits,
 )
@@ -381,6 +383,69 @@ def test_no_tool_that_refits_is_shown_on_a_splice(open_splice, open_lss):
             assert opened.errors == []
 
 
+def _refit_jobs_and_settings_shown(page) -> dict[str, bool]:
+    """Whether Cross-validation's two job buttons and Settings' two refit switches are shown."""
+    page.locator("#assessTab").click()
+    page.locator('#assessCards [data-card="cv"]').click()
+    jobs = [f'#reportFrame [data-cv-start="{kind}"]' for kind in ("cv", "final_fit")]
+    page.locator(jobs[0]).wait_for(state="attached", timeout=LONG_MS)
+    shown = {selector: page.locator(selector).is_visible() for selector in jobs}
+    page.locator("#editorTab").click()
+    page.locator("#settingsTab").click()
+    page.locator("#settingFollowBrowserTheme").wait_for()
+    for selector in ("#settingRefitEveryChange", "#settingKeepReference"):
+        shown[selector] = page.locator(selector).is_visible()
+    return shown
+
+
+def test_cross_validation_and_settings_offer_refits_on_every_model_but_a_splice(
+    chromium_browser, open_splice, open_lss
+):
+    """A splice hides Cross-validation's Run CV and Final fit and Settings' refit switches; a
+    SuperLSS and a GLM show all four. Mutation check: the buttons and switches without
+    ``data-refits`` stay shown on a splice."""
+    with open_lss() as lss:
+        assert all(_refit_jobs_and_settings_shown(lss.page).values())
+    with _served(chromium_browser, poisson_cv_session()) as glm:
+        assert all(_refit_jobs_and_settings_shown(glm.page).values())
+    with open_splice("split") as opened:
+        shown = _refit_jobs_and_settings_shown(opened.page)
+        assert not any(shown.values()), shown
+        assert opened.errors == []
+
+
+def _help_entries(page) -> dict[str, str]:
+    """The Help drawer's Average selection entry and its Cross-validation item on fold curves."""
+    page.locator("#helpAction").click()
+    pane = page.locator("#helpPane")
+    pane.locator(".help-section").first.wait_for()
+    return pane.evaluate(
+        """(pane) => {
+            const terms = [...pane.querySelectorAll('dt')];
+            const average = terms.find((dt) => dt.textContent.startsWith('Average selection'));
+            const folds = terms.find((dt) => dt.textContent.includes("Each fold's curve is moved"));
+            return {average: average.nextElementSibling.textContent, folds: folds.textContent};
+        }"""
+    )
+
+
+def test_a_splices_help_speaks_of_rows_where_another_models_speaks_of_exposure(
+    open_splice, open_lss
+):
+    """Help's Average selection and Cross-validation entries weigh by rows on a splice, as its
+    chart readouts do, and by exposure on a SuperLSS. Mutation check: the drawer filled without
+    the splice's wording says exposure on a splice."""
+    with open_lss() as lss:
+        entries = _help_entries(lss.page)
+        assert all("exposure-weighted" in text for text in entries.values()), entries
+    with open_splice("split") as opened:
+        entries = _help_entries(opened.page)
+        assert entries["average"].startswith("Set selected relativities to their mean weighted by")
+        assert "weighted by rows" in entries["folds"], entries
+        assert not any("exposure" in text for text in entries.values()), entries
+        assert opened.errors == []
+
+
 # --------------------------------------------------------------------------------------------- #
 # Assess
 
@@ -433,6 +498,40 @@ def test_calibration_by_threshold_marks_the_splice_threshold(open_splice):
             if text.startswith("threshold")
         ]
         assert labels and all(label == "threshold 10,000" for label in labels), labels
+        assert opened.errors == []
+
+
+def _rare_tail_session():
+    """A split splice whose threshold, 100,000, lies above every row's 99.9th percentile: one
+    row in about 400 of count above it, and the body's amounts near 75."""
+    import superglm as sg
+    from superglm.editor import edit
+
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"group": rng.choice(["a", "b", "c"], 1400)})
+    u = 100_000.0
+    y = np.minimum(rng.gamma(3.0, 25.0 * np.where(X.group == "b", 1.2, 1.0)), u * 0.99)
+    above = rng.uniform(size=len(y)) < 0.18
+    y[above] = u + rng.pareto(5.0, np.sum(above)) * 1000.0
+    counts = np.where(above, 1.0, 400.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice = sg.Splice(sg.GammaLS(), threshold=u, terms=[sg.cat("group")], method="split")
+        splice.fit(X, y, counts)
+        return edit(splice, train_data=(X, y, counts))
+
+
+def test_the_distribution_panel_marks_a_threshold_beyond_every_rows_percentiles(open_splice):
+    """The panel's amount axis takes in the threshold, so both plots mark it. Mutation check: the
+    axis read from the rows' 0.1st to 99.9th percentiles alone ends at 1,000 and marks nothing."""
+    with open_splice(session=_rare_tail_session()) as opened:
+        page = opened.page
+        if page.locator("#status").get_attribute("data-term") != "body.mean:group":
+            _select(opened, "body.mean:group")
+        panel = page.locator("#distributionPanel")
+        panel.locator("svg").first.wait_for(timeout=LONG_MS)
+        labels = panel.locator(".dist-threshold text").all_text_contents()
+        assert labels == ["threshold 100,000"] * 2, labels
         assert opened.errors == []
 
 
