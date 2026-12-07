@@ -1616,9 +1616,11 @@ def _assert_splice_current(old, new, where: str = "") -> None:
         assert old == pytest.approx(new, rel=TOLERANCE, abs=0.0), where
 
 
+@pytest.mark.pins_behaviour
 def test_splice_fixture_is_current():
-    """The stored spliced laws are the library's answers at the stored predictors, and the stored
-    predictors are those this branch's splices fit."""
+    """Pins the browser tests' stored splice fixture to the library: the stored spliced laws are
+    the library's answers at the stored predictors, and the stored predictors are those the
+    splices fit. The library's laws predate the fixture, so this passes before it as after."""
     fitted = _fit_splices()
     if os.environ.get("SUPERGLM_WRITE_FIXTURES") == "1":
         SPLICE_FIXTURE.write_text(json.dumps(_splice_content(fitted), indent=1) + "\n")
