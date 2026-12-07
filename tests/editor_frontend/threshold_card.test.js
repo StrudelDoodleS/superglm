@@ -161,8 +161,8 @@ test("a shape that varies with inputs is read at the threshold; a missing band r
   assert.equal(lines(html).at(-1), "Tail shape 0.30 at the threshold 95% — to —");
 });
 
-test("a shape read over only the rows at levels the tail was fitted on says so", () => {
-  const scope = "at the threshold, over the 300 rows at levels the tail was fitted on";
+test("a shape read over only the rows the tail can read says so", () => {
+  const scope = "at the threshold, over the 300 rows whose inputs the tail can read";
   const html = markup("split", null, true, {
     tail_shape: { value: 0.3, lower: 0.1, upper: 0.5, level: 0.95, varies: ["group"], scope },
   });

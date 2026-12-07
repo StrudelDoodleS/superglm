@@ -70,6 +70,19 @@ def _slice_rows(values: Any, indices: np.ndarray):
     return np.asarray(values)[indices]
 
 
+def _complete_rows(values: Any, offsets: dict[str, np.ndarray] | None) -> np.ndarray:
+    """The indices of the rows of ``values`` with no missing value and finite offsets."""
+    import pandas as pd
+
+    frame = as_eager_frame(values)
+    complete = np.ones(len(frame), dtype=bool)
+    for column in frame.columns:
+        complete &= np.asarray(pd.notna(frame.column_array(column)), dtype=bool)
+    for values_ in (offsets or {}).values():
+        complete &= np.isfinite(np.asarray(values_, dtype=np.float64))
+    return np.flatnonzero(complete)
+
+
 def _validate_artifact_contract(model, loaded_model) -> None:
     """Validate cheap fitted-model invariants after a joblib round trip."""
     if isinstance(model, SuperLSS):
@@ -164,8 +177,13 @@ def serialize_validated_model(
         elif is_splice(model):
             from superglm.editor.lss.persistence import _spread_rows
 
-            # The rows of positive count with their offsets, as a splice scores them.
+            # The rows of positive count with their offsets, as a splice scores them, less any
+            # with a missing value: a piece fitted on some rows only (the tail on those above
+            # the threshold) may read a column missing elsewhere, and prediction refuses it.
             X_rows, offsets = _spread_rows(dataset, max_rows)
+            complete = _complete_rows(X_rows, offsets)
+            X_rows = _slice_rows(X_rows, complete)
+            offsets = None if offsets is None else {k: v[complete] for k, v in offsets.items()}
             original_predictions = np.asarray(model.predict(X_rows, offsets=offsets))
             loaded_predictions = np.asarray(loaded_model.predict(X_rows, offsets=offsets))
             # The rows a splice cannot answer read NaN, before the round trip as after it.

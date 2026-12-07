@@ -83,7 +83,27 @@ def _x_case(unseen: str):
     return splice, (X, y), (held_X, held_y)
 
 
+def _missing_case():
+    """A number only the tail's shape reads, missing on every row the tail was not fitted on,
+    as a field recorded only for amounts above the threshold is."""
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("group"), sg.s("age", k=5)), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(), tail.shape("size")),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
+        threshold=THRESHOLD,
+    )
+
+    def rows(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+        X, y = _group_rows(seed)
+        size = np.random.default_rng(seed + 1).uniform(1.0, 5.0, len(y))
+        return X.assign(size=np.where(y > THRESHOLD, size, np.nan)), y
+
+    return splice, rows(869), rows(4)
+
+
 CASES = {
+    "missing": _missing_case,
     "scale": lambda: _group_case("scale", "error"),
     "scale-base": lambda: _group_case("scale", "base"),
     "shape": lambda: _group_case("shape", "error"),
@@ -126,9 +146,10 @@ def _requests(session, X: pd.DataFrame) -> list[tuple[str, str, dict | None]]:
         ("GET", "/download_export?format=joblib", None),
     ]
     for column in X.columns:
-        values = [v.item() if hasattr(v, "item") else v for v in pd.unique(X[column])[:8]]
+        present = pd.unique(X[column].dropna())
+        values = [v.item() if hasattr(v, "item") else v for v in present[:8]]
         if X[column].dtype.kind in "if":
-            values.append(float(np.sort(pd.unique(X[column]))[:2].mean()))
+            values.append(float(np.sort(present)[:2].mean()))
         asked.extend(("POST", "/risk", {"risks": [{column: v}]}) for v in values)
     reports = {"validation", "cv", "final", "diagnose", *CHECK_REPORTS, *GRAPH_ARGUMENTS}
     asked.extend(
@@ -139,8 +160,8 @@ def _requests(session, X: pd.DataFrame) -> list[tuple[str, str, dict | None]]:
 
 
 def _walk(widget, session, X) -> dict[str, dict]:
-    """Every request of ``_requests``, failing on a 5xx and on a refusal that is not the
-    sentence naming the values; each JSON answer by its request."""
+    """Every request of ``_requests``, failing on a 5xx and on a refusal that is neither the
+    sentence naming the values nor that of a missing value; each JSON answer by its request."""
     client = _client(widget)
     answers = {}
     with warnings.catch_warnings():
@@ -150,7 +171,8 @@ def _walk(widget, session, X) -> dict[str, dict]:
             asked = f"{method} {path} {body}"
             assert answer.status_code in (200, 400), (asked, answer.json())
             if answer.status_code == 400:
-                assert answer.json()["error"].startswith(NOT_DRAWN), (asked, answer.json())
+                error = answer.json()["error"]
+                assert error.startswith(NOT_DRAWN) or "missing value" in error, (asked, error)
             answers[asked] = answer.json() if path != "/download_export?format=joblib" else None
     return answers
 
@@ -183,6 +205,23 @@ def test_every_route_reads_only_values_every_piece_fitted(name, caplog):
     finally:
         widget.close()
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+def test_a_tail_input_missing_below_the_threshold_leaves_those_rows_out_of_the_shape():
+    """A number only the tail's shape reads, missing on every row below the threshold: the
+    editor opens, and the card reads the shape over the rows with it, saying how many. Mutation
+    check: on ``1b6136c0f`` the state request raised the shape term's invalid contribution, so
+    the editor could not open, and the export answered 500."""
+    from superglm.editor.splice.summary import SHAPE_SCOPE
+
+    _, (X, _), _, session = _opened("missing")
+    widget = EditorWidget(session)
+    try:
+        shape = widget._state()["splice"]["tail_shape"]
+    finally:
+        widget.close()
+    assert shape["value"] is not None
+    assert shape["scope"] == SHAPE_SCOPE.format(rows=f"{int(X['size'].notna().sum()):,}")
 
 
 def test_a_split_missing_a_level_column_on_every_row_still_opens():

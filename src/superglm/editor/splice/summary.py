@@ -36,9 +36,9 @@ _FAMILY_NAMES = {
 ONE_VALUE = "one value"
 #: The level of the tail shape's band, as ``threshold_stability``'s default.
 SHAPE_LEVEL = 0.95
-#: Where some training rows sit at levels the tail was never fitted on, the shape is read over
-#: the others, and the card says so.
-SHAPE_SCOPE = "at the threshold, over the {rows} rows at levels the tail was fitted on"
+#: Where the tail cannot read some training rows (a level it never fitted, a missing input), the
+#: shape is read over the others, and the card says so.
+SHAPE_SCOPE = "at the threshold, over the {rows} rows whose inputs the tail can read"
 
 # The tail shape of each published fit, read once: the fit is fixed while it lives.
 _TAIL_SHAPES: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
@@ -105,7 +105,7 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
             if train.sample_weight is None
             else np.asarray(train.sample_weight, dtype=np.float64)
         )
-        read = _tail_reads(view, as_eager_frame(train.X))
+        read = _tail_reads(view, train.X, train.offset)
         rows = np.flatnonzero((counts > 0) & read)
         if not read[counts > 0].all():
             scope = SHAPE_SCOPE.format(rows=f"{rows.size:,}")
@@ -130,12 +130,25 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
     }
 
 
-def _tail_reads(view: SpliceModelView, frame: Any) -> np.ndarray:
-    """Which training rows the tail can read (``levels.unread``), as the panel and Explain
-    leave out the levels it cannot."""
+def _tail_reads(view: SpliceModelView, frame: Any, offsets: Any) -> np.ndarray:
+    """Which training rows the tail can read: none at a level it never fitted
+    (``levels.unread``), none missing a column it reads, none with a tail offset not finite. A
+    field recorded only above the threshold is missing on every other row."""
+    import pandas as pd
+
+    from superglm.distributional.prediction_design import _required_columns
     from superglm.editor.splice.levels import unread
 
-    return ~unread(view._reading.models, frame, pieces=("tail",)).rows
+    frame = as_eager_frame(frame)
+    read = ~unread(view._reading.models, frame, pieces=("tail",)).rows
+    tail = view.piece_model("tail")
+    for column in _required_columns(tail._fitted.compiled_predictors):
+        if column in frame.columns:
+            read &= np.asarray(pd.notna(frame.column_array(column)), dtype=bool)
+    for key, values in (offsets or {}).items():
+        if key.startswith("tail."):
+            read &= np.isfinite(np.asarray(values, dtype=np.float64))
+    return read
 
 
 def splice_state(view: SpliceModelView) -> dict[str, Any]:
