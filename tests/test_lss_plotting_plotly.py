@@ -705,6 +705,9 @@ def test_spread_draws_a_histogram_per_parameter_and_the_identically_predicted_ba
     assert sum(isinstance(trace, go.Bar) for trace in fig.data) == 3
     assert len(band_traces(fig)) == 1
     assert "ratio" in fig.data[-1].hovertemplate
+    # The band's panel names rows grouped by a close predicted mean, not rows priced alike.
+    titles = [annotation.text for annotation in fig.layout.annotations]
+    assert f"tail spread within predicted-{spread.by} bins" in titles, titles
 
 
 def test_spread_marks_the_percentiles_of_a_single_price(case) -> None:
