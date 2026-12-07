@@ -792,3 +792,24 @@ def test_mean_excess_with_too_few_values_above_still_answers(splice):
     payload = result.to_json()
     assert payload["figure"] is None
     json.dumps(payload, allow_nan=False)
+
+
+def test_mean_excess_redraws_read_the_bodys_mass_below_the_threshold_once(book, monkeypatch):
+    """The band's redraws ask one law at new probabilities, so the body's window from 0 to the
+    threshold is read for the rows a fixed number of times, whatever the number of redraws."""
+    X, y = book
+    model = _quiet(Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g")]).fit, X, y)
+    original = GammaLS.log_window_probability
+    reads: list[int] = []
+
+    def counted(self, lower, upper, theta, *args, **kwargs):
+        if np.all(np.asarray(lower) == 0.0) and np.all(np.asarray(upper) == THRESHOLD):
+            reads.append(len(theta))
+        return original(self, lower, upper, theta, *args, **kwargs)
+
+    monkeypatch.setattr(GammaLS, "log_window_probability", counted)
+    sg.splice_mean_excess(model, X, y, redraws=19)
+    few = len(reads)
+    reads.clear()
+    sg.splice_mean_excess(model, X, y, redraws=39)
+    assert len(reads) == few

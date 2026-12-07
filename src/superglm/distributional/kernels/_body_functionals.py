@@ -31,7 +31,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy import integrate, optimize, special
 
-from superglm.distributional.kernels._common import one_plus_product
+from superglm.distributional.kernels._common import blocked_rows, one_plus_product
 from superglm.distributional.kernels._gamma_windows import gamma_shape_scale_window_jets
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._severity_primitives import logratio
@@ -153,6 +153,18 @@ def generalized_gamma_log_partial_moment(
     return log_mean + location_window(np.asarray(a), np.asarray(b), weighted)
 
 
+def _pooled_inverse(inverse: Callable, a: NDArray, level: NDArray) -> NDArray[np.float64]:
+    """SciPy's ``inverse(a, level)`` per row, in row blocks on the worker pool: its loop
+    releases the GIL, and a block of gathered rows is one call of it."""
+    out = np.empty(len(a))
+
+    def block(start: int, stop: int) -> None:
+        out[start:stop] = inverse(a[start:stop], level[start:stop])
+
+    blocked_rows(block, len(a))
+    return out
+
+
 def gamma_quantile_from_log_probability(
     log_p: NDArray, theta: NDArray, u: float, log_window: Window
 ) -> NDArray[np.float64]:
@@ -161,8 +173,10 @@ def gamma_quantile_from_log_probability(
     shape = 1.0 / (cv * cv)
     lower = log_p <= -np.log(2.0)
     quantile = np.empty(len(log_p))
-    quantile[lower] = special.gammaincinv(shape[lower], np.exp(log_p[lower]))
-    quantile[~lower] = special.gammainccinv(shape[~lower], -np.expm1(log_p[~lower]))
+    quantile[lower] = _pooled_inverse(special.gammaincinv, shape[lower], np.exp(log_p[lower]))
+    quantile[~lower] = _pooled_inverse(
+        special.gammainccinv, shape[~lower], -np.expm1(log_p[~lower])
+    )
     with np.errstate(over="ignore", invalid="ignore"):
         quantile *= mean / shape
     below_normal = small_gamma_log_inverse(shape, log_p)[0]
