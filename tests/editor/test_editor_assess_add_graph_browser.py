@@ -539,3 +539,26 @@ def test_shift_click_picks_three_inputs_and_adds_a_worm_plot_for_each(graph_page
             '#assessRows [data-assess-group="residuals"] [data-assess-entry^="check_worm"]'
         ).evaluate_all("nodes => nodes.map((node) => node.dataset.assessEntry)")
         assert entries == keys
+
+
+def test_a_held_key_picks_once_and_a_plain_space_keeps_its_pick(graph_page):
+    """Ctrl+Space held long enough to repeat picks its input once, not on and off again; and a
+    plain Space press let go with Ctrl held still picks its input, as it did before Ctrl or Shift
+    could pick several."""
+    with graph_page() as page:
+        _open_choice(page)
+        page.locator(f'{PICKER} [data-pick-kind="check_worm"]').click()
+        inputs = page.locator(f'{PICKER} .graph-input[data-slot="0"]')
+        inputs.nth(0).focus()
+        page.keyboard.down("Control")
+        page.keyboard.down(" ")
+        page.keyboard.down(" ")
+        page.keyboard.up(" ")
+        page.keyboard.up("Control")
+        assert inputs.nth(0).get_attribute("aria-pressed") == "true"
+        inputs.nth(1).focus()
+        page.keyboard.down(" ")
+        page.keyboard.down("Control")
+        page.keyboard.up(" ")
+        page.keyboard.up("Control")
+        assert inputs.nth(1).get_attribute("aria-pressed") == "true"

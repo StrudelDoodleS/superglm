@@ -75,8 +75,10 @@ export function pickerModel(picker, { choice, offered, inputs, suggestions = [] 
       : slot === "threshold" ? (picker.picked[0] === "" ? "Type a threshold, or pick one" : "The threshold must be a number")
         : gone !== undefined ? `${gone} is no longer in the model. Pick another input.`
           : axes.length === 2 ? "Pick two different inputs" : "Pick an input";
-    const preview = fresh.length > 1 ? `${graphKind(picker.kind).label} · ${fresh.map((graph) => graph.inputs[0]).join(", ")}`
-      : fresh.length === 1 ? graphLabel(fresh[0].kind, fresh[0].inputs) : "";
+    // The preview names what Add adds, or, where every pick is added already, what was picked.
+    const named = fresh.length > 0 ? fresh : adds;
+    const preview = named.length > 1 ? `${graphKind(picker.kind).label} · ${named.map((graph) => graph.inputs[0]).join(", ")}`
+      : named.length === 1 ? graphLabel(named[0].kind, named[0].inputs) : "";
     column = {
       kind: picker.kind, slot, axes, picked: picker.picked, several: picksSeveral(picker.kind), options: inputs,
       suggestions: slot === "threshold" ? suggestions.filter(Number.isFinite).slice(0, 3) : [],
@@ -300,11 +302,18 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
     if (add && root.contains(add) && pending() !== null) event.preventDefault();
   }
 
+  // The input whose Space press was read on its way down: only its release is kept from clicking.
+  /** @type {EventTarget | null} */
+  let readDown = null;
+
   /** @param {KeyboardEvent} event */
   function onKeyDown(event) {
-    // Space or Enter with a key held is read here, with its keys, and the click it would make is not.
+    // Space or Enter with a key held is read here, with its keys, and the click it would make is
+    // not. A key held long enough to repeat is read once.
     if (heldPress(event) && event.target instanceof HTMLElement) {
       event.preventDefault();
+      if (event.repeat) return;
+      readDown = event.key === " " ? event.target : null;
       const { slot, input } = event.target.dataset;
       onEvent({ type: "set", slot: Number(slot), input: input ?? "", ...extendOf(event) });
       return;
@@ -335,10 +344,13 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
     if (next instanceof HTMLElement) next.focus();
   }
 
-  // A button clicks on Space's release, which a held press read on its way down must not make.
+  // A button clicks on Space's release, which a press read on its way down must not make; a
+  // plain Space press keeps its click, whatever keys are held when it is let go.
   /** @param {KeyboardEvent} event */
   function onKeyUp(event) {
-    if (heldPress(event)) event.preventDefault();
+    if (event.key !== " " || event.target !== readDown) return;
+    readDown = null;
+    event.preventDefault();
   }
 
   root.addEventListener("click", onClick);

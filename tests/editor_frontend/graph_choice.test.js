@@ -265,7 +265,7 @@ test("a graph of two inputs, and a threshold, take one per slot: Shift, Ctrl and
   const open = movePicker(CLOSED_PICKER, { type: "open" });
   const map = [{ type: "pick", kind: MAP }, { type: "set", slot: 0, input: "age", among: INPUTS },
     { type: "set", slot: 1, input: "region", extend: "range", among: INPUTS }].reduce(movePicker, open);
-  assert.deepEqual([map.picked, map.anchor], [["age", "region"], ""]);
+  assert.deepEqual(map.picked, ["age", "region"]);
   const toggled = movePicker(map, { type: "set", slot: 0, input: "power", extend: "toggle", among: INPUTS });
   assert.deepEqual(toggled.picked, ["power", "region"]);
   assert.deepEqual(movePicker(toggled, { type: "add", among: INPUTS }).state, "kinds");

@@ -151,3 +151,10 @@ test("Exceedance reliability's slot is a threshold box with its suggestions; Edi
   assert.doesNotMatch(graphPickerMarkup(ctx(held, picked, [])), /graph-suggestion/);
   assert.deepEqual(neutralCopy(markup.replace(/<[^>]+>/g, " ")), []);
 });
+
+test("a graph of two inputs picked again, added already, keeps its name in the preview", () => {
+  const picked = [{ type: "open" }, { type: "pick", kind: MAP }, { type: "set", slot: 0, input: "age", among: INPUTS },
+    { type: "set", slot: 1, input: "region", among: INPUTS }].reduce(movePicker, CLOSED_PICKER);
+  const model = pickerModel(picked, context(added(DEFAULT_GRAPH_CHOICE, MAP, ["age", "region"])));
+  assert.deepEqual([model.inputs.preview, model.inputs.addable, model.inputs.reason], ["Residual map · age × region", false, "Already added"]);
+});
