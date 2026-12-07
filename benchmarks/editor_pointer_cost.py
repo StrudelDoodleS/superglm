@@ -51,6 +51,24 @@ renderer main thread's busy time, over its gestures:
 
 ``--only threshold`` runs the last scenario alone.
 
+``--only splice`` measures a fitted splice on one tree, ``--tree new=PATH`` alone, served as
+``splice_session("layer")`` and ``splice_session("split")`` (the stage-5 mock-up's generator,
+24,000 training rows), each scenario read against the same gesture on ``gamma_lss_session()``,
+a gamma SuperLSS on the same rows:
+
+- a point drag on a body term (the layer splice's Mean by ``group``), 120 moves;
+- a point drag on the chance above the threshold (the split splice's, by ``group``), read
+  against the SuperLSS Mean's drag;
+- Explain: a drag of the line across the plots, 120 moves, and a hover across both plots;
+- the distribution panel's preview while a body term's spline is dragged, 120 moves, at
+  1,278 x 1,400 so the chart and the panel's ridges are both on screen;
+- hovering across Calibration by threshold, added from "+", 120 moves.
+
+The runs go SuperLSS, splice, SuperLSS again, ``--pairs`` times per CPU rate, so the drift is
+the median gap between the two SuperLSS runs of a pair. The gate the table reads: at 1x each
+splice scenario within 16.7 ms per move; at 4x no more than the SuperLSS figure plus that drift.
+Each drag is cancelled, not released, and the API requests sent during its moves are counted.
+
 For each CPU rate, the runs go old, new, old again, ``--pairs`` times. The table
 gives the median old and new figures and the old-against-old drift, the median
 gap between the two old runs of a pair, against which an old-to-new difference
@@ -118,6 +136,28 @@ THRESHOLD_BARS = (None, 2048)
 THRESHOLD_REPORTS = ("check_threshold_calibration", "check_compare_threshold")
 
 CHECK_PLOTS = ("check_qq", "check_ae")
+SPLICE_SCENARIOS = (
+    ("body_drag", "Point drag, a body term (layer splice)", "ms/move"),
+    ("exceedance_drag", "Point drag, the chance above threshold (split splice)", "ms/move"),
+    ("explain_line", "Explain: drag the line across the plots", "ms/move"),
+    ("explain_hover", "Explain: hover across both plots", "ms/move"),
+    ("panel_preview", "Distribution panel preview, a body spline dragged", "ms/move"),
+    ("threshold_hover", "Hover across Calibration by threshold", "ms/move"),
+)
+# The session and term each drag reads, on a splice and on the gamma SuperLSS it is read against.
+SPLICE_DRAGS = {
+    "splice": {
+        "body_drag": ("layer", "body.mean:group"),
+        "exceedance_drag": ("split", "exceedance:group"),
+        "panel_preview": ("layer", "body.mean:age"),
+    },
+    "lss": {
+        "body_drag": ("lss", "mean:group"),
+        "exceedance_drag": ("lss", "mean:group"),
+        "panel_preview": ("lss", "mean:age"),
+    },
+}
+PANEL_VIEWPORT = {"width": 1278, "height": 1400}
 # Build the session named on the command line, print the URL and the superglm it imported,
 # serve until stdin closes.
 _SERVE = """
@@ -619,6 +659,157 @@ def measure_drag(page, cdp) -> tuple[float, int]:
     return cost, len(sent)
 
 
+def _api(request) -> bool:
+    """A request to the editor's API, not for one of the page's own files."""
+    path = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
+    return request.method == "POST" or path == "state"
+
+
+def open_term_page(browser, url: str, term: str, viewport: dict[str, int] = VIEWPORT):
+    """A page on ``url`` with ``term`` selected and drawn."""
+    page = browser.new_page(viewport=viewport)
+    page.goto(f"{url}&test=1", wait_until="domcontentloaded")
+    page.locator("#chart path.edited").first.wait_for()
+    if page.locator("#status").get_attribute("data-term") != term:
+        page.locator(f'#featureList [data-term="{term}"]').click()
+        page.wait_for_function(
+            "term => document.querySelector('#status')?.dataset.term === term", arg=term
+        )
+        page.locator("#chart path.edited").first.wait_for()
+    wait_for_chart_to_fit(page)
+    return page
+
+
+def measure_term_drag(page, cdp, *, panel: bool = False) -> tuple[float, int]:
+    """ms per move of a held Move-tool drag of the selected term's middle point, and the API
+    requests sent during the moves; with ``panel``, once the distribution panel has drawn its
+    ridges, which then preview the drag. The drag is cancelled, not released."""
+    page.get_by_role("radiogroup", name="Chart tools").get_by_role(
+        "radio", name="Move", exact=True
+    ).click()
+    wait_for_chart_to_fit(page)
+    if panel:
+        page.locator("#distributionPanel svg.distribution-ridges path").first.wait_for()
+    points = page.locator("#chart circle.point")
+    x, y = centre(points.nth(points.count() // 2).bounding_box())
+    sent = []
+
+    def count(request) -> None:
+        if _api(request):
+            sent.append(request.url)
+
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.on("request", count)
+    cost = hover_cost(page, cdp, [(x, y - 40), (x, y + 40)])
+    page.remove_listener("request", count)
+    page.dispatch_event("#chart", "pointercancel")
+    page.mouse.up()
+    settle(page)
+    return cost, len(sent)
+
+
+def measure_explain(page, cdp) -> tuple[float, float, int]:
+    """ms per move of a drag of Explain's line across the plots, then of a hover across both
+    plots, and the API requests sent during the drag's moves."""
+    page.locator("#explainTab").click()
+    page.locator("#riskPanel .risk-plots path.risk-line").first.wait_for()
+    settle(page)
+    box = page.locator("#riskPanel svg.risk-plots").bounding_box()
+    left, right = box["x"] + 0.15 * box["width"], box["x"] + 0.85 * box["width"]
+    y = box["y"] + 0.3 * box["height"]
+    sent = []
+
+    def count(request) -> None:
+        if _api(request):
+            sent.append(request.url)
+
+    page.mouse.move(left, y)
+    page.mouse.down()
+    page.on("request", count)
+    line = hover_cost(page, cdp, [(left, y), (right, y)])
+    page.remove_listener("request", count)
+    page.mouse.up()
+    settle(page)
+    top, bottom = box["y"] + 0.05 * box["height"], box["y"] + 0.95 * box["height"]
+    hover = hover_cost(page, cdp, [(left, top), (right, bottom)])
+    page.mouse.move(0, 0)
+    return line, hover, len(sent)
+
+
+def measure_threshold_hover(page, cdp) -> float:
+    """ms per move over Calibration by threshold, added from "+" and read on open."""
+    _open_overview(page)
+    page.locator("#assessCards [data-plus]").click()
+    page.locator('#graphPicker [data-pick-kind="check_threshold_calibration"]').click()
+    page.keyboard.press("Escape")
+    open_check(page, "check_threshold_calibration:")
+    cost = hover_cost(page, cdp, plot_diagonal(page))
+    page.mouse.move(0, 0)
+    return cost
+
+
+def run_splice(browser, urls: dict[str, str], rate: float, side: str) -> dict[str, float]:
+    """Every splice scenario on ``side``, "splice" or "lss", at CPU slowdown ``rate``."""
+    out: dict[str, float] = {}
+    for key, (session, term) in SPLICE_DRAGS[side].items():
+        panel = key == "panel_preview"
+        page = open_term_page(browser, urls[session], term, PANEL_VIEWPORT if panel else VIEWPORT)
+        with throttled(page, rate) as cdp:
+            out[key], out[f"{key}_requests"] = measure_term_drag(page, cdp, panel=panel)
+    url = urls["layer" if side == "splice" else "lss"]
+    page = open_check_page(browser, url)
+    with throttled(page, rate) as cdp:
+        out["explain_line"], out["explain_hover"], out["explain_line_requests"] = measure_explain(
+            page, cdp
+        )
+    page = open_check_page(browser, url)
+    with throttled(page, rate) as cdp:
+        out["threshold_hover"] = measure_threshold_hover(page, cdp)
+    return out
+
+
+def splice_table(results: dict[float, dict[str, list[dict]]], sha: str, pairs: int) -> str:
+    lines = [
+        "| Scenario | CPU | gamma SuperLSS ms/move | splice ms/move | SuperLSS drift "
+        "| gate | within |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for key, label, _unit in SPLICE_SCENARIOS:
+        for rate, runs in results.items():
+            lss, splice = _median(runs["lss"], key), _median(runs["splice"], key)
+            drift = _drift(runs["lss"], runs["lss again"], key)
+            if rate == 1:
+                gate, within = f"≤ {BUDGET_MS}", splice <= BUDGET_MS
+            else:
+                bound = lss + drift
+                gate, within = f"≤ {bound:.2f}", splice <= bound
+            lines.append(
+                f"| {label} | {rate:g}x | {_fmt(lss)} | {_fmt(splice)} | {_fmt(drift)} "
+                f"| {gate} | {'yes' if within else 'no'} |"
+            )
+    sent = {
+        key: sum(
+            run[f"{key}_requests"]
+            for runs in results.values()
+            for side in runs.values()
+            for run in side
+        )
+        for key in ("body_drag", "exceedance_drag", "panel_preview", "explain_line")
+    }
+    lines += [
+        "",
+        "API requests sent during the moves, summed over every run: "
+        + ", ".join(f"{key} {count}" for key, count in sent.items())
+        + ".",
+        "",
+        f"Tree {sha}; {pairs} SuperLSS/splice/SuperLSS runs per CPU rate, {MOVES} moves per "
+        "drag or hover. Main-thread `TaskDuration` only, in headless Chromium's software "
+        "renderer: raster and GPU work are not measured.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def open_page(browser, url: str):
     page = browser.new_page(viewport=VIEWPORT)
     page.goto(f"{url}&test=1", wait_until="domcontentloaded")
@@ -777,6 +968,42 @@ def _tree(text: str) -> tuple[str, Path]:
     return name, tree
 
 
+def main_splice(args, trees: dict[str, Path], parser) -> int:
+    if set(trees) != {"new"}:
+        parser.error("--only splice reads one tree: give --tree new=PATH alone")
+    from playwright.sync_api import sync_playwright
+
+    tree = trees["new"]
+    sessions = {
+        "layer": ["splice_session", "layer"],
+        "split": ["splice_session", "split"],
+        "lss": ["gamma_lss_session"],
+    }
+    results: dict[float, dict[str, list[dict]]] = {}
+    with ExitStack() as resources:
+        urls = {
+            kind: resources.enter_context(serve(tree, session))
+            for kind, session in sessions.items()
+        }
+        playwright = resources.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        resources.callback(browser.close)
+        for rate in args.rates:
+            runs: dict[str, list[dict]] = {"lss": [], "splice": [], "lss again": []}
+            for pair in range(args.pairs):
+                for name, side in (("lss", "lss"), ("splice", "splice"), ("lss again", "lss")):
+                    runs[name].append(run_splice(browser, urls, rate, side))
+                print(f"{rate:g}x: pair {pair + 1} of {args.pairs} done", file=sys.stderr)
+            results[rate] = runs
+    text = splice_table(results, head_sha(tree), args.pairs)
+    print(text, end="")
+    if args.out:
+        out = Path(args.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -797,11 +1024,15 @@ def main(argv: list[str] | None = None) -> int:
         help="a saved SuperLSS {model, train, validation, cv} bundle for the check plots",
     )
     parser.add_argument(
-        "--only", choices=["threshold"], help="run the threshold views' scenarios alone"
+        "--only",
+        choices=["threshold", "splice"],
+        help="run the threshold views' scenarios alone, or the splice's on --tree new=PATH",
     )
     parser.add_argument("--out", metavar="PATH", help="also write the table here as Markdown")
     args = parser.parse_args(argv)
     trees = dict(args.tree)
+    if args.only == "splice":
+        return main_splice(args, trees, parser)
     sessions = {
         "glm": ["poisson_cv_session"],
         "check": (
