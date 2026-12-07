@@ -58,14 +58,19 @@ import { defineMachine } from "./machine.js";
 /** @typedef {'closed'|'kinds'|'inputs'} PickerState */
 /**
  * The choice panel: closed, its list of graphs, or the inputs of `kind`, one slot per input with
- * the input picked in it ("" until one is).
- * @typedef {Readonly<{state: PickerState, kind: GraphKind|null, picked: readonly string[]}>} Picker
+ * the input picked in it ("" until one is). A graph of one input (`picksSeveral`) holds every
+ * input picked, in list order, in its one slot's place, and `anchor`, the input the last click
+ * without Shift picked or let go, where the next Shift-click starts ("" before any).
+ * @typedef {Readonly<{state: PickerState, kind: GraphKind|null, picked: readonly string[], anchor: string}>} Picker
  */
 /**
- * What the choice panel does: open; pick a graph that reads inputs; put `input` in `slot`; add
- * the graph `kind` (from the list, one that reads none) or the one whose inputs are picked, each
- * of them `among` the model's inputs now; go back to the list; close.
- * @typedef {{type: 'open'} | {type: 'pick', kind: GraphKind} | {type: 'set', slot: number, input: string}
+ * What the choice panel does: open; pick a graph that reads inputs; put `input` in `slot`, or for
+ * a graph of one input, with `extend`, pick every input from the anchor to `input` ("range",
+ * Shift) or add or remove `input` ("toggle", Ctrl or Cmd), in the order of `among`; add the graph
+ * `kind` (from the list, one that reads none) or those whose inputs are picked, each of them
+ * `among` the model's inputs now; go back to the list; close.
+ * @typedef {{type: 'open'} | {type: 'pick', kind: GraphKind}
+ *   | {type: 'set', slot: number, input: string, extend?: 'range'|'toggle', among?: readonly string[]}
  *   | {type: 'add', kind?: GraphKind, among?: readonly string[]} | {type: 'back'} | {type: 'close'}} PickerEvent
  */
 
@@ -249,6 +254,7 @@ export const ADDED_GRAPH = defineMachine({
  * The choice panel: closed; its list of graphs, where a graph that fills no slot is added at
  * once; or a graph's slots (inputs, or a threshold as typed), set one at a time, which Add takes
  * back to the list. Picking another graph while one's slots show starts on that graph's, empty.
+ * A graph of one input picks several inputs in its one slot, and Add adds one graph for each.
  */
 export const GRAPH_PICKER = defineMachine({
   name: "graph picker",
@@ -276,10 +282,10 @@ export const DEFAULT_GRAPH_CHOICE = Object.freeze({
 });
 
 /** @type {Picker} */
-export const CLOSED_PICKER = Object.freeze({ state: "closed", kind: null, picked: Object.freeze([]) });
+export const CLOSED_PICKER = Object.freeze({ state: "closed", kind: null, picked: Object.freeze([]), anchor: "" });
 
 /** @type {Picker} */
-const AT_KINDS = Object.freeze({ state: "kinds", kind: null, picked: Object.freeze([]) });
+const AT_KINDS = Object.freeze({ state: "kinds", kind: null, picked: Object.freeze([]), anchor: "" });
 
 /** The browser storage key the choice is kept under. */
 export const GRAPH_CHOICE_KEY = "superglm.editor.graphs";
@@ -371,28 +377,62 @@ export function chooseGraph(choice, move) {
 }
 
 /**
- * The graph `event` adds from `picker`, or null: a graph named in it that fills no slot, from the
- * list, or else the picked graph once its slots read (`readsArguments`): its inputs all picked,
- * distinct, and each still `among` the model's inputs (none, where the event names none), or its
- * threshold, as typed, a finite number, which it takes in its canonical text.
- * @param {Picker} picker @param {PickerEvent} event
- * @returns {{kind: GraphKind, inputs: readonly string[]}|null}
+ * Whether the choice panel picks several inputs for `kind`: a graph of one input of columns,
+ * one graph added per input picked. A graph of two inputs, or of a threshold, takes one per slot.
+ * @param {GraphKind|null} kind
  */
-export function pickerAddition(picker, event) {
-  if (event.type !== "add" || GRAPH_PICKER.next(picker.state, "add") === null) return null;
-  if (event.kind !== undefined) return graphKind(event.kind).arity === 0 ? { kind: event.kind, inputs: [] } : null;
-  if (picker.state !== "inputs") return null;
+export const picksSeveral = (kind) => kind !== null && isAddedCheck(kind) && GRAPH_ARGUMENTS[kind].kind === "columns"
+  && GRAPH_ARGUMENTS[kind].max === 1;
+
+/**
+ * `names` in the order of `among`, any `among` lacks after them in their own order.
+ * @param {readonly string[]} names @param {readonly string[]} among
+ */
+const inListOrder = (names, among) => [...among.filter((name) => names.includes(name)), ...names.filter((name) => !among.includes(name))];
+
+/**
+ * The inputs a graph of one input holds after `event` sets its slot: `input` alone; with
+ * "range", every input of `among` from the anchor to `input`, where both are among it, else
+ * `input` alone; with "toggle", those held with `input` added or removed. None is [""].
+ * @param {Picker} picker @param {{input: string, extend?: 'range'|'toggle', among?: readonly string[]}} event
+ * @returns {readonly string[]}
+ */
+function severalPicked(picker, { input, extend, among = [] }) {
+  const held = picker.picked.filter((name) => name !== "");
+  let names = [input];
+  if (extend === "toggle") names = held.includes(input) ? held.filter((name) => name !== input) : inListOrder([...held, input], among);
+  const [from, to] = [among.indexOf(picker.anchor), among.indexOf(input)];
+  if (extend === "range" && from >= 0 && to >= 0) names = among.slice(Math.min(from, to), Math.max(from, to) + 1);
+  return names.length > 0 ? names : [""];
+}
+
+/**
+ * The graphs `event` adds from `picker`, in list order, none where it adds nothing: a graph named
+ * in it that fills no slot, from the list, or else the picked graph once its slots read
+ * (`readsArguments`): its inputs all picked, distinct, and each still `among` the model's inputs
+ * (none, where the event names none), or its threshold, as typed, a finite number, which it takes
+ * in its canonical text. A graph of one input (`picksSeveral`) adds one graph per input picked,
+ * and none while any of them has left the model.
+ * @param {Picker} picker @param {PickerEvent} event
+ * @returns {readonly {kind: GraphKind, inputs: readonly string[]}[]}
+ */
+export function pickerAdditions(picker, event) {
+  if (event.type !== "add" || GRAPH_PICKER.next(picker.state, "add") === null) return [];
+  if (event.kind !== undefined) return graphKind(event.kind).arity === 0 ? [{ kind: event.kind, inputs: [] }] : [];
+  if (picker.state !== "inputs") return [];
   const { kind, picked } = picker;
-  if (kind === null || !isAddedCheck(kind)) return null;
+  if (kind === null || !isAddedCheck(kind)) return [];
   const threshold = GRAPH_ARGUMENTS[kind].kind === "threshold";
-  const inputs = threshold ? picked.map((text) => canonicalThreshold(text) ?? "") : picked;
-  return readsArguments(kind, inputs, threshold ? null : event.among ?? []) ? { kind, inputs } : null;
+  const graphs = picksSeveral(kind) ? picked.filter((name) => name !== "").map((name) => [name])
+    : [threshold ? picked.map((text) => canonicalThreshold(text) ?? "") : picked];
+  const reads = graphs.length > 0 && graphs.every((inputs) => readsArguments(kind, inputs, threshold ? null : event.among ?? []));
+  return reads ? graphs.map((inputs) => ({ kind, inputs })) : [];
 }
 
 /**
  * Make one move of the choice panel. Picking reads only a graph of inputs, with every slot
- * empty; a slot takes an input by its place; Add is refused until it adds a graph, and so for a
- * pick the model no longer has.
+ * empty; a slot takes an input by its place, and a graph of one input several (`severalPicked`);
+ * Add is refused until it adds a graph, and so for a pick the model no longer has.
  * @param {Picker} picker @param {PickerEvent} event
  * @returns {Picker} `picker` itself where the panel does not take `event`
  */
@@ -408,16 +448,20 @@ export function movePicker(picker, event) {
     case "pick": {
       const { arity } = graphKind(event.kind);
       if (arity === 0 || picker.kind === event.kind) return picker;
-      return Object.freeze({ state: to, kind: event.kind, picked: Object.freeze(Array(arity).fill("")) });
+      return Object.freeze({ state: to, kind: event.kind, picked: Object.freeze(Array(arity).fill("")), anchor: "" });
     }
     case "set": {
-      if (!Number.isInteger(event.slot) || event.slot < 0 || event.slot >= picker.picked.length) return picker;
-      if (picker.picked[event.slot] === event.input) return picker;
-      const picked = picker.picked.map((name, i) => (i === event.slot ? event.input : name));
-      return Object.freeze({ ...picker, picked: Object.freeze(picked) });
+      const several = picksSeveral(picker.kind);
+      if (!Number.isInteger(event.slot) || event.slot < 0 || event.slot >= (several ? 1 : picker.picked.length)) return picker;
+      const picked = several ? severalPicked(picker, event) : picker.picked.map((name, i) => (i === event.slot ? event.input : name));
+      // A Shift-click that found its range starts the next from the same anchor.
+      const ranged = event.extend === "range" && picked.length > 1;
+      const anchor = several && !ranged ? event.input : picker.anchor;
+      if (anchor === picker.anchor && picked.length === picker.picked.length && picked.every((name, i) => name === picker.picked[i])) return picker;
+      return Object.freeze({ ...picker, picked: Object.freeze(picked), anchor });
     }
     case "add":
-      return pickerAddition(picker, event) === null || picker.state === "kinds" ? picker : AT_KINDS;
+      return pickerAdditions(picker, event).length === 0 || picker.state === "kinds" ? picker : AT_KINDS;
   }
 }
 
@@ -620,14 +664,15 @@ export function withGraphChoice(state, move) {
 }
 
 /**
- * Make one move of the editor's choice panel (`movePicker`); an Add it takes adds its graph. An
- * Add the choice refuses (a graph already added) is not taken, so the panel stays where it is.
+ * Make one move of the editor's choice panel (`movePicker`); an Add it takes adds its graphs, in
+ * list order, as one change, skipping any the choice holds already. An Add whose every graph the
+ * choice refuses (each added already) is not taken, so the panel stays where it is.
  * @param {EditorState} state @param {PickerEvent} event @returns {EditorState} `state` where nothing moves
  */
 export function withPicker(state, event) {
-  const adds = pickerAddition(state.view.picker, event);
-  const choice = adds === null ? state.view.graphChoice : chooseGraph(state.view.graphChoice, { type: "add", ...adds });
-  if (adds !== null && choice === state.view.graphChoice) return state;
+  const adds = pickerAdditions(state.view.picker, event);
+  const choice = adds.reduce((held, graph) => chooseGraph(held, { type: "add", ...graph }), state.view.graphChoice);
+  if (adds.length > 0 && choice === state.view.graphChoice) return state;
   return withChoice(state, choice, movePicker(state.view.picker, event));
 }
 
