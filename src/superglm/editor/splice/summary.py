@@ -36,6 +36,9 @@ _FAMILY_NAMES = {
 ONE_VALUE = "one value"
 #: The level of the tail shape's band, as ``threshold_stability``'s default.
 SHAPE_LEVEL = 0.95
+#: Where some training rows sit at levels the tail was never fitted on, the shape is read over
+#: the others, and the card says so.
+SHAPE_SCOPE = "at the threshold, over the {rows} rows at levels the tail was fitted on"
 
 # The tail shape of each published fit, read once: the fit is fixed while it lives.
 _TAIL_SHAPES: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
@@ -94,7 +97,7 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
 
     tail = state.tail
     shape = next(predictor for predictor in tail._predictors if predictor.name == "shape")
-    book = None
+    book, scope = None, None
     if not _is_one_number(shape):
         train = view._train
         counts = (
@@ -102,7 +105,10 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
             if train.sample_weight is None
             else np.asarray(train.sample_weight, dtype=np.float64)
         )
-        rows = np.flatnonzero(counts > 0)
+        read = _tail_reads(view, as_eager_frame(train.X))
+        rows = np.flatnonzero((counts > 0) & read)
+        if not read[counts > 0].all():
+            scope = SHAPE_SCOPE.format(rows=f"{rows.size:,}")
         offsets = {
             key.removeprefix("tail."): np.asarray(values, dtype=np.float64)[rows]
             for key, values in (train.offset or {}).items()
@@ -120,7 +126,31 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
         "upper": _number(fit["shape_upper"]),
         "level": SHAPE_LEVEL,
         "varies": tuple(varies),
+        "scope": scope,
     }
+
+
+def _tail_reads(view: SpliceModelView, frame: Any) -> np.ndarray:
+    """Which training rows the tail can read: a row at a level its terms never fitted it cannot,
+    whatever their ``unseen=`` routes, as the panel and Explain leave such levels out."""
+    import pandas as pd
+
+    from superglm.distributional.prediction_design import _required_columns
+    from superglm.distributional.terms import _fitted_level_specs, _read_by_all
+    from superglm.editor.splice.risk import _strict
+    from superglm.editor.splice.view import _every_piece_terms
+
+    tail = view.piece_model("tail")
+    terms = _every_piece_terms({"tail": tail})
+    read = np.ones(len(frame), dtype=bool)
+    for column in _required_columns(tail._fitted.compiled_predictors):
+        specs = _fitted_level_specs(terms, column)
+        if not specs or column not in frame.columns:
+            continue
+        codes, labels = pd.factorize(frame.column_array(column))
+        readable = _read_by_all([_strict(spec) for spec in specs], list(labels))
+        read &= (codes < 0) | readable[np.maximum(codes, 0)]
+    return read
 
 
 def splice_state(view: SpliceModelView) -> dict[str, Any]:

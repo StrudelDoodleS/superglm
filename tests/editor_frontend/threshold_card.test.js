@@ -161,6 +161,14 @@ test("a shape that varies with inputs is read at the threshold; a missing band r
   assert.equal(lines(html).at(-1), "Tail shape 0.30 at the threshold 95% — to —");
 });
 
+test("a shape read over only the rows at levels the tail was fitted on says so", () => {
+  const scope = "at the threshold, over the 300 rows at levels the tail was fitted on";
+  const html = markup("split", null, true, {
+    tail_shape: { value: 0.3, lower: 0.1, upper: 0.5, level: 0.95, varies: ["group"], scope },
+  });
+  assert.equal(lines(html).at(-1), `Tail shape 0.30 ${scope} 95% 0.10 to 0.50`);
+});
+
 test("shares and the threshold are written plainly", () => {
   assert.deepEqual(
     [0.0404, 0.017, 0.0231, 1, 0, 0.0004, 0.00001234, Number.NaN, null].map(sharePercent),

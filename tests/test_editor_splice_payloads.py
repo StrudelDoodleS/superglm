@@ -131,6 +131,42 @@ def test_the_state_carries_the_threshold_card(case, widget_of):
         assert shape[field] == pytest.approx(row[column], rel=1e-8)
 
 
+def test_a_shape_read_by_a_level_the_tail_never_saw_is_read_over_the_rows_it_did(widget_of):
+    """A split splice whose tail shape reads ``group``, one level of which has no row above the
+    threshold: the editor opens, and the card's shape is its mean over the rows at levels the
+    tail was fitted on, saying so. Mutation check: on ``cf9a3ea73`` the state request raises the
+    tail's unseen-level error, and the whole editor fails to open."""
+    import pandas as pd
+
+    rng = np.random.default_rng(869)
+    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    X = pd.DataFrame({"group": group})
+    y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
+    above = (group != "body-only") & (rng.random(len(X)) < 0.3)
+    y[above] = 250.0 + rng.pareto(5.0, size=above.sum()) * 1000.0
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(), tail.shape(sg.cat("group"))),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
+        threshold=250.0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+    shape = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))._state()["splice"][
+        "tail_shape"
+    ]
+    from superglm.editor.splice.summary import SHAPE_SCOPE
+
+    keep = group != "body-only"
+    row = sg.threshold_stability(X[keep], y[keep], thresholds=[250.0], tail=splice).table.iloc[0]
+    assert shape["varies"] == ["group"]
+    assert shape["scope"] == SHAPE_SCOPE.format(rows="300")
+    for field, column in (("value", "shape"), ("lower", "shape_lower"), ("upper", "shape_upper")):
+        assert shape[field] == pytest.approx(row[column], rel=1e-8)
+
+
 def test_a_shape_that_varies_is_its_mean_over_the_rows_and_names_its_columns(widget_of):
     case = build_case("tail_shape")
     shape = widget_of(_session(case))._state()["splice"]["tail_shape"]

@@ -736,6 +736,8 @@
  * @property {number|null} upper
  * @property {number} level the band's level, 0.95
  * @property {string[]} varies
+ * @property {string|null} [scope] for a varying shape read over only the rows at levels the
+ *   tail was fitted on, the card's note saying so; null otherwise
  */
 /**
  * What a splice session's editor state says of the whole splice (`EditorSnapshot.splice`).

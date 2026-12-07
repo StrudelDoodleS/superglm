@@ -30,7 +30,8 @@ import { escapeHTML } from "../format.js";
  *   earlier model's while a newer one is asked, or missing
  * @property {string} shape the tail shape's value
  * @property {string} band its band, "95% 0.15 to 0.31"
- * @property {string} shapeNote "at the threshold" for a shape that varies with inputs, else ""
+ * @property {string} shapeNote "at the threshold" for a shape that varies with inputs, the
+ *   scope sentence where it is read over only some rows, else ""
  */
 
 /**
@@ -109,7 +110,7 @@ export function thresholdCard(splice, reading) {
     status,
     shape: shapeNumber(shape.value),
     band: `${level}% ${shapeNumber(shape.lower)} to ${shapeNumber(shape.upper)}`,
-    shapeNote: shape.varies?.length ? "at the threshold" : "",
+    shapeNote: shape.scope ?? (shape.varies?.length ? "at the threshold" : ""),
   };
 }
 
