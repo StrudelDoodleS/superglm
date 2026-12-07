@@ -35,7 +35,7 @@ import { countReach } from "../../src/superglm/editor/app/views/risk_counts.js";
 import { lawOf } from "../../src/superglm/editor/app/distribution/families.js";
 import { nbPmf, nbSf } from "../../src/superglm/editor/app/distribution/math.js";
 import { formatAmount, formatChance } from "../../src/superglm/editor/app/distribution/line.js";
-import { LINK_NOT_DRAWN } from "../../src/superglm/editor/app/distribution/splice.js";
+import { LINK_NOT_DRAWN, exceedanceChance, splicedLaw } from "../../src/superglm/editor/app/distribution/splice.js";
 import {
   layerCheckText,
   parseLayer,
@@ -1133,6 +1133,29 @@ test("a splice's density is drawn up to the threshold from each side and never j
   }
 });
 
+test("a tail that falls away within a sliver of a grid step past u is sampled as it falls: the area right of u is the chance of an amount in (u, the axis end]", () => {
+  // A tail scale of 12 at u = 9,500 falls away within 6e-4 of log10 amount, one of 300 within
+  // 0.014; the grid's step is 0.025. Joined straight to the next grid point the first drew an
+  // area of 1.45 for a chance of 0.073.
+  const u = 9500;
+  const axis = { min_log10: 2, max_log10: 6, clipped_below: false };
+  for (const [shape, scale] of [-2, 0, 2].flatMap((s) => [[s, 12.243], [s, 300]])) {
+    const law = splicedLaw({
+      u,
+      method: "split",
+      body: { family: "gamma", eta: [Math.log(2000), Math.log(1.2)], links: [{ kind: "log" }, { kind: "log" }] },
+      tail: { eta: [Math.log(scale), shape], links: [{ kind: "log" }, { kind: "bounded_logit", lower: 0, upper: 1 }] },
+      q: exceedanceChance(Math.log(0.073 / 0.927), { kind: "logit" }),
+    });
+    const { l, density, cut } = sampleLaw(law, axis, 160, Math.log10(u));
+    let area = 0;
+    for (let i = /** @type {number} */ (cut) + 1; i < l.length; i++) area += 0.5 * (density[i] + density[i - 1]) * (l[i] - l[i - 1]);
+    const chance = law.sf(u) - law.sf(10 ** axis.max_log10);
+    // A line through samples of a falling, convex density lies above it: by 2% here, unseen.
+    assert.ok(Math.abs(area / chance - 1) <= 0.05, `shape eta ${shape}, scale ${scale}: ${area} against ${chance}`);
+  }
+});
+
 test("the layer boxes ask for a complete layer once, and for a misgrouped, reversed or half-typed one never, saying why", (t) => {
   const { root, asked, draw } = drawSplice(t, spliceReply(SPLIT));
   const start = root.querySelector('input[data-layer="attachment"]');
@@ -1200,4 +1223,7 @@ test("an unavailable splice answer may name no body family, as the server sends 
   assert.equal(riskModel(reply, LINE).empty, reply.reason);
   const { root } = drawSplice(t, reply);
   assert.equal(root.querySelector(".risk-note p").textContent, reply.reason);
+  // Its risks have no curve to fill, and their buttons promise none.
+  assert.equal(root.querySelector('button.risk-pick[data-risk="a"]').getAttribute("title"),
+    "Risk A: select it; this splice's curves are not drawn");
 });

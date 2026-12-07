@@ -538,6 +538,11 @@ export const densityAbove = (law, l) => 10 ** law.log10Density(l) / (1 - law.zer
 // Right of a splice's join by this much in log10 amount, the density is the tail's: the amount is
 // u (1 + 2.3e-12), above u in float64 at every threshold, and nothing a plot can show away from u.
 const PAST_JOIN = 1e-12;
+// A tail whose scale is small beside u falls away within a sliver of one grid step, so right of
+// the join it is sampled at offsets growing by this ratio from PAST_JOIN until their spacing
+// reaches the grid's: a line through the samples follows the fall at any scale, for about 70
+// more samples.
+const PAST_JOIN_RATIO = Math.SQRT2;
 
 /**
  * A law sampled across the axis: its density given an amount above zero, and log10 of the chance
@@ -553,8 +558,12 @@ export function sampleLaw(law, axis, samples = SAMPLES, join = null) {
   let cut = null;
   if (join !== null && join > axis.min_log10 && join < axis.max_log10) {
     const below = l.filter((v) => v < join);
+    const reach = Math.min(span / samples / (PAST_JOIN_RATIO - 1), axis.max_log10 - join);
+    const above = l.filter((v) => v >= join + reach);
+    const near = [];
+    for (let d = PAST_JOIN; d < reach; d *= PAST_JOIN_RATIO) near.push(join + d);
     cut = below.length + 1;
-    l = [...below, join, join + PAST_JOIN, ...l.filter((v) => v > join + PAST_JOIN)];
+    l = [...below, join, ...near, ...above];
   }
   return {
     l,
@@ -1070,14 +1079,14 @@ function stepOf(feature) {
  * One risk's row: its letter, which selects it; a number box for a numeric feature and a list
  * for a column of levels; and what can be done to it.
  * @param {RiskId} id @param {RiskFeature[]} features @param {boolean} removable
- * @param {boolean} splice a splice's risk, which has no walk
+ * @param {string} does what selecting the risk does, for its button's title
  */
-function riskRow(id, features, removable, splice) {
+function riskRow(id, features, removable, does) {
   const row = html("tr", { "data-risk-row": id });
   const head = html("th", { scope: "row" });
   const pick = html("button", {
     type: "button", class: "risk-pick", "data-risk-action": "select", "data-risk": id,
-    "aria-pressed": "false", "aria-label": nameOf(id), title: `${nameOf(id)}: ${splice ? "select it, to fill its curve and mark its median and mean" : "fill its curve and walk to it"}`,
+    "aria-pressed": "false", "aria-label": nameOf(id), title: `${nameOf(id)}: ${does}`,
   });
   pick.append(html("i", { class: "risk-swatch", "data-risk": id }), id.toUpperCase());
   head.append(pick);
@@ -1120,8 +1129,13 @@ function riskRow(id, features, removable, splice) {
  */
 function syncRows(nodes, reply, profiles) {
   const ids = profiles.risks.map((risk) => risk.id);
-  const splice = isSpliceRisk(reply);
-  const key = JSON.stringify([reply.features, ids, splice]);
+  // A splice's risk has no walk, and one the page cannot draw has no curve to fill.
+  const does = !isSpliceRisk(reply)
+    ? "fill its curve and walk to it"
+    : reply.kind === "unavailable"
+      ? "select it; this splice's curves are not drawn"
+      : "select it, to fill its curve and mark its median and mean";
+  const key = JSON.stringify([reply.features, ids, does]);
   if (key !== nodes.rowsKey) {
     nodes.rowsKey = key;
     const head = html("tr", {});
@@ -1129,7 +1143,7 @@ function syncRows(nodes, reply, profiles) {
     const thead = html("thead", {});
     thead.append(head);
     const tbody = html("tbody", {});
-    tbody.append(...ids.map((id) => riskRow(id, reply.features, ids.length > 1, splice)));
+    tbody.append(...ids.map((id) => riskRow(id, reply.features, ids.length > 1, does)));
     nodes.rows.replaceChildren(thead, tbody);
   }
   const full = ids.length >= RISK_IDS.length;
