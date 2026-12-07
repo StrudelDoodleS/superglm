@@ -882,3 +882,47 @@ def test_crps_by_threshold_refuses_a_law_whose_crps_is_not_finite() -> None:
     model, X, y, keywords = _exact_fit("GammaLS@1")
     with pytest.raises(ValueError, match="CRPS is not finite on 20 of 20 rows"):
         sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=19, **keywords)
+
+
+def test_a_redraw_equal_to_the_observations_ties_with_them_at_any_blas_threads() -> None:
+    """One supplied redraw is the observed outcomes and 18 are the predictions themselves, whose
+    MCB is zero, so the observed MCB ranks second of 20: ``mcb_p`` is 2/20 under one BLAS thread
+    and under four. Ranking it against the observed MCB formed another way, by other sums or at
+    other BLAS threads, turns the tie into a miss on one side or the other of these seeds."""
+    from threadpoolctl import threadpool_limits
+
+    n = 26_003
+    for seed in (7, 16):
+        rng = np.random.default_rng(seed)
+        x = np.sort(rng.uniform(1.0, 2.0, n))
+        y = x + rng.uniform(0.1, 0.2, n)
+        w = rng.uniform(0.25, 2.0, n)
+        draws = np.tile(x, (19, 1))
+        draws[0] = y
+        for threads in (1, 4):
+            with threadpool_limits(limits=threads, user_api="blas"):
+                chart = sg.mean_reliability(x, None, y, sample_weight=w, replicates=draws)
+            assert chart.mcb_p == 2 / 20, (seed, threads)
+
+
+@pytest.mark.pins_behaviour
+def test_a_callers_sampler_runs_at_the_blas_threads_the_caller_set() -> None:
+    """Pins that the redraws' one-thread BLAS cap covers only the library's own sums: a
+    ``sampler=`` the caller passes runs at the BLAS threads the caller set, here two."""
+    from threadpoolctl import threadpool_info, threadpool_limits
+
+    def blas_threads() -> set[int]:
+        return {pool["num_threads"] for pool in threadpool_info() if pool["user_api"] == "blas"}
+
+    x = np.arange(1.0, 10.0)
+    seen: list[set[int]] = []
+
+    def sample(rng: np.random.Generator) -> np.ndarray:
+        seen.append(blas_threads())
+        return rng.poisson(x).astype(float)
+
+    with threadpool_limits(limits=2, user_api="blas"):
+        outside = blas_threads()
+        sg.mean_reliability(x, None, x, sampler=sample, n_redraws=19, score="poisson")
+    assert outside == {2}
+    assert seen == [{2}] * 19
