@@ -232,6 +232,8 @@ def split_metrics_payload(
             "label": dataset.label,
             "n_obs": dataset.n_obs,
             "source": dataset.source,
+            # A splice's sentence for the counted rows it leaves out (``splice.levels``).
+            **({} if dataset.left_out is None else {"left_out": dataset.left_out}),
         }
         reason = edited.get("error")
         if reason is not None:

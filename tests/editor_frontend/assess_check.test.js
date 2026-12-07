@@ -450,6 +450,11 @@ test("the view is headed by the check's label, with its split and rows beside it
   assert.equal(dom.nodes.legend.hidden, true);
   assert.deepEqual(splitLine(FIXTURE.wrong.check_qq, false), { text: "Validation, 1,000 rows", level: null, note: null });
   assert.deepEqual(splitLine({ ...FIXTURE.calm.check_qq, split: null }, false), { text: "", level: null, note: null });
+  // A splice's split names the counted rows it left out.
+  const leftOut = "300 of these rows are left out: the tail had no rows at group body-only when fitted, so the splice cannot read them.";
+  const split = { ...FIXTURE.wrong.check_qq.split, left_out: leftOut };
+  assert.deepEqual(splitLine({ ...FIXTURE.wrong.check_qq, split }, false),
+    { text: `Validation, 1,000 rows · ${leftOut}`, level: null, note: null });
 });
 
 test("a redraw that writes the same split note keeps its element, and the focus on it", () => {

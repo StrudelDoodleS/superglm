@@ -148,6 +148,10 @@ def splice_rows_reason(model: Any, dataset: Any, fitted: Any = None) -> str | No
             dataset.sample_weight, n_observations=len(frame), contract=contract
         ).input_positions
     except LikelihoodWeightError:
+        left_out = getattr(dataset, "left_out", None)
+        # Every counted row left out as one some piece cannot read (``levels.readable_split``).
+        if left_out is not None and not np.any(np.asarray(dataset.sample_weight) > 0):
+            return left_out
         return COUNTS.format(split=split)
     try:
         amounts = _counted_amounts(splice, dataset, counted)

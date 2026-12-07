@@ -545,8 +545,9 @@
  * @property {boolean} available
  * @property {string|null} reason
  * @property {boolean} compares_edit
- * @property {{name:string, label:string, n_obs:number, rows_id:number}|null} split `rows_id` names
- *   its rows, which another set under the same name and size does not share
+ * @property {{name:string, label:string, n_obs:number, rows_id:number, left_out?:string|null}|null} split
+ *   `rows_id` names its rows, which another set under the same name and size does not share;
+ *   `left_out` is a splice's sentence for the counted rows it left out, which some piece cannot read
  * @property {{edited:CheckBody, original:CheckBody|null}} models
  * @property {number} [model_revision]
  * @property {number|null} [request_sequence]
@@ -789,8 +790,9 @@
  */
 /**
  * A splice's one-risk view as drawn. Every offset is at zero. `layer_check` is observed against
- * expected inside the layer the request named, over the default split; null when no layer was
- * asked.
+ * expected inside the layer the request named, over the default split's rows every piece can
+ * read, `left_out` saying how many it left out; null when no layer was asked. A split it cannot
+ * read has its `reason` and null figures.
  * @typedef {Object} SpliceRiskDrawn
  * @property {"splice"} kind
  * @property {null} reason
@@ -803,8 +805,9 @@
  *   exceedance_link:SpliceExceedanceLink|null}} splice
  * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
  * @property {string|null} amount_unit
- * @property {{split:string, label:string, attachment:number, end:number, observed:number,
- *   expected:number, rows_reaching:number}|null} layer_check
+ * @property {{split:string, label:string, attachment:number, end:number, observed:number|null,
+ *   expected:number|null, rows_reaching:number|null, reason?:string|null,
+ *   left_out?:string|null}|null} layer_check
  */
 /**
  * A splice's one-risk view the page cannot draw: the sentence that says so, with every risk's

@@ -131,26 +131,11 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
 
 
 def _tail_reads(view: SpliceModelView, frame: Any) -> np.ndarray:
-    """Which training rows the tail can read: a row at a level its terms never fitted it cannot,
-    whatever their ``unseen=`` routes, as the panel and Explain leave such levels out."""
-    import pandas as pd
+    """Which training rows the tail can read (``levels.unread``), as the panel and Explain
+    leave out the levels it cannot."""
+    from superglm.editor.splice.levels import unread
 
-    from superglm.distributional.prediction_design import _required_columns
-    from superglm.distributional.terms import _fitted_level_specs, _read_by_all
-    from superglm.editor.splice.risk import _strict
-    from superglm.editor.splice.view import _every_piece_terms
-
-    tail = view.piece_model("tail")
-    terms = _every_piece_terms({"tail": tail})
-    read = np.ones(len(frame), dtype=bool)
-    for column in _required_columns(tail._fitted.compiled_predictors):
-        specs = _fitted_level_specs(terms, column)
-        if not specs or column not in frame.columns:
-            continue
-        codes, labels = pd.factorize(frame.column_array(column))
-        readable = _read_by_all([_strict(spec) for spec in specs], list(labels))
-        read &= (codes < 0) | readable[np.maximum(codes, 0)]
-    return read
+    return ~unread(view._reading.models, frame, pieces=("tail",)).rows
 
 
 def splice_state(view: SpliceModelView) -> dict[str, Any]:

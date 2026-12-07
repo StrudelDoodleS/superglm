@@ -14,7 +14,8 @@ written in, as the in-force splice holds them (``splice_with_edits``); the fitte
 opened splice's. The amount axis spans the 0.001 to 0.999 quantiles of the fitted and the edited
 rows, read from the library's own spliced law at those predictors, in whole decades and at most
 ``MAX_AXIS_DECADES`` wide. A level term draws only the levels every piece fitted rows at; the
-caption names the others, which a piece would read as no level or as another one.
+caption names the others, which a piece would read as no level or as another one. A number some
+piece reads by levels is swept the same way, over its values every piece fitted rows at.
 
 The panel draws a gamma or a mean-parametrised log-normal body on the links the browser reads
 (another body family, or one of those on another link, each says so in its own sentence),
@@ -32,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from superglm._frame import as_eager_frame
+from superglm.distributional.terms import _fitted_level_specs
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import _native_levels
 from superglm.editor.lss.panel import (
@@ -47,8 +49,9 @@ from superglm.editor.lss.panel import (
     fast_path,
     not_drawn_yet,
 )
+from superglm.editor.splice.levels import PIECE_WORDS
 from superglm.editor.splice.risk import LEVELS_NOT_DRAWN, _left_out, _view, splice_facts
-from superglm.editor.splice.view import SpliceModelView, _current, piece_key
+from superglm.editor.splice.view import SpliceModelView, _current, _every_piece_terms, piece_key
 
 BODY_LINK_NOT_DRAWN = (
     "The distribution panel does not draw a body fitted on these links yet; the rest of the "
@@ -65,6 +68,10 @@ LINK_NOT_DRAWN = (
 AMOUNTS_OUT_OF_RANGE = (
     "The distribution panel cannot draw this term: a row's amounts leave the range of float64. "
     "Check the edited curves of the body's CV and the tail's scale."
+)
+VALUES_SWEPT = (
+    "Drawn only at the values of {column} every piece fitted rows at: the {pieces} cannot read "
+    "the values between them."
 )
 #: The tail's links the browser's ``gpdLaw`` reads: a log scale and a bounded-logit shape.
 _TAIL_LINKS = ("log", "bounded_logit")
@@ -106,7 +113,15 @@ def _counted_values(view: SpliceModelView, column: str) -> np.ndarray:
 
 
 def _numeric_sweep(view: SpliceModelView, column: str) -> dict[str, Any]:
-    """``N_ROWS`` ridge rows and ``N_COLUMNS`` fan columns evenly over the column's range."""
+    """``N_ROWS`` ridge rows and ``N_COLUMNS`` fan columns evenly over the column's range; where
+    some piece reads the column by levels, its values every piece fitted rows at instead."""
+    readers = [
+        PIECE_WORDS[piece]
+        for piece, model in view._reading.models.items()
+        if _fitted_level_specs(_every_piece_terms({piece: model}), column)
+    ]
+    if readers:
+        return _value_sweep(view, column, readers)
     values = np.asarray(_counted_values(view, column), dtype=np.float64)
     low, high = float(np.nanmin(values)), float(np.nanmax(values))
     rows = np.linspace(low, high, N_ROWS).tolist()
@@ -116,6 +131,28 @@ def _numeric_sweep(view: SpliceModelView, column: str) -> dict[str, Any]:
         "columns": [{"x": x, "level": None} for x in columns],
         "values": rows + columns,
         "cap_note": None,
+    }
+
+
+def _value_sweep(view: SpliceModelView, column: str, readers: list[str]) -> dict[str, Any]:
+    """At most ``N_ROWS`` of the column's training values every piece reads, evenly by rank,
+    each a ridge row and a fan column: a value between them some piece (``readers``) would
+    read as no level, or as another one. ``cap_note`` says so, and names the values left out."""
+    present = sorted(v for v in pd.unique(_counted_values(view, column)) if pd.notna(v))
+    labels = [f"{float(v):.4g}" for v in present]
+    left_out, unread = _left_out(view, column, labels, present)
+    dropped = set(left_out)
+    kept = [v for i, v in enumerate(present) if i not in dropped]
+    if len(kept) > N_ROWS:
+        kept = [
+            kept[i] for i in sorted(set(np.linspace(0, len(kept) - 1, N_ROWS).round().astype(int)))
+        ]
+    note = VALUES_SWEPT.format(column=column, pieces=" and the ".join(readers))
+    return {
+        "rows": [{"label": f"{float(v):.4g}", "x": float(v), "level": None} for v in kept],
+        "columns": [{"x": float(v), "level": None} for v in kept],
+        "values": kept + kept,
+        "cap_note": " ".join(note for note in (note, unread) if note),
     }
 
 
@@ -320,5 +357,6 @@ __all__ = [
     "LEVELS_NOT_DRAWN",
     "LINK_NOT_DRAWN",
     "TAIL_NOT_DRAWN",
+    "VALUES_SWEPT",
     "panel_payload",
 ]

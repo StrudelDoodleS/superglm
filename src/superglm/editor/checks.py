@@ -2141,7 +2141,8 @@ def check_report_payload(
     """The ``/report`` payload of ``report``: the edited model's body and the fitted one's.
 
     ``split`` is ``None`` for a session with no rows to read, whose bodies are unavailable; its
-    ``rows_id`` names the rows (``EvaluationDataset.rows_id``), which the page's zoom is kept on.
+    ``rows_id`` names the rows (``EvaluationDataset.rows_id``), which the page's zoom is kept on,
+    and ``left_out``, where present, the sentence for the counted rows a splice leaves out.
     A check of ``GRAPH_ARGUMENTS`` names the ``inputs`` it read, so the page files the reply
     under its graph.
     """
@@ -2153,6 +2154,7 @@ def check_report_payload(
             "label": dataset.label,
             "n_obs": dataset.n_obs,
             "rows_id": dataset.rows_id,
+            **({} if dataset.left_out is None else {"left_out": dataset.left_out}),
         }
     )
     named = {} if inputs is None else {"inputs": list(inputs)}

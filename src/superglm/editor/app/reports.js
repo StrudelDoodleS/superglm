@@ -86,7 +86,8 @@ function renderSplitSection(payload) {
   `;
 }
 
-// A split the model cannot score carries its reason instead of metrics.
+// A split the model cannot score carries its reason instead of metrics; a splice's split names
+// the counted rows it left out, which some piece cannot read.
 function renderSplitRow(split, columns, showDelta, labels = {}) {
   const metrics = split.metrics || {};
   const edited = metrics.edited || {};
@@ -100,6 +101,7 @@ function renderSplitRow(split, columns, showDelta, labels = {}) {
       <td>
         <strong>${escapeHTML(split.label || split.name || "")}</strong>
         <span class="report-delta">${escapeHTML(countText(split.n_obs || 0))} rows</span>
+        ${split.left_out ? `<div class="report-note">${escapeHTML(split.left_out)}</div>` : ""}
       </td>
       ${cells}
     </tr>

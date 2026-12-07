@@ -19,12 +19,13 @@ A request may name a layer, from ``attachment`` to ``end``. ``layer_check`` then
 default split (Validation when the session has one, else Train), the observed amount inside the
 layer, ``sum w min(max(y - a, 0), b - a)`` over the rows of positive count, against the expected
 ``sum w E[min(max(Y - a, 0), b - a)]`` from :meth:`Splice.predict_layer` under the splice in
-force, and how many rows reach the layer's start, ``sum w 1(y > a)``.
+force, and how many rows reach the layer's start, ``sum w 1(y > a)``. It reads only the rows
+every piece can read (``levels.readable_split``), and a split it cannot read gives its reason
+in place of the figures while the risks still draw.
 """
 
 from __future__ import annotations
 
-import copy
 import math
 from collections.abc import Mapping
 from numbers import Real
@@ -48,6 +49,7 @@ from superglm.editor.lss.panel import (
 )
 from superglm.editor.lss.risk import MAX_RISKS, _complete
 from superglm.editor.lss.view import lss_key
+from superglm.editor.splice.levels import PIECE_WORDS, Unread, unread
 from superglm.editor.splice.view import (
     LSS_PIECES,
     SpliceModelView,
@@ -94,8 +96,6 @@ _EXCEEDANCE_LINKS = {
 }
 #: The body families the browser draws, by the name it reads them under.
 _BODY_FAMILIES = ("gamma", "lognormal_mean")
-#: The piece names the reasons use.
-_PIECE_WORDS = {"body": "body", "tail": "tail", "exceedance": "chance above the threshold"}
 
 
 def _view(session: Any) -> SpliceModelView:
@@ -146,35 +146,19 @@ def _not_drawn(view: SpliceModelView, facts: Mapping[str, Any]) -> str | None:
         known = family in ("GammaLS", "LogNormalLS")
         return LINKS_NOT_DRAWN.format(piece="body") if known else NOT_DRAWN.format(family=family)
     if [link["kind"] for link in facts["tail_links"]] != ["log", "bounded_logit"]:
-        return LINKS_NOT_DRAWN.format(piece=_PIECE_WORDS["tail"])
+        return LINKS_NOT_DRAWN.format(piece=PIECE_WORDS["tail"])
     if view.method == "split" and facts["exceedance_link"] is None:
-        return LINKS_NOT_DRAWN.format(piece=_PIECE_WORDS["exceedance"])
+        return LINKS_NOT_DRAWN.format(piece=PIECE_WORDS["exceedance"])
     return None
 
 
 # --------------------------------------------------------------------------- the levels
 
 
-def _strict(spec: Any) -> Any:
-    """``spec`` reading a level it never fitted as no level, whatever its ``unseen=`` routes."""
-    if getattr(spec, "unseen", "error") == "error":
-        return spec
-    strict = copy.copy(spec)
-    strict.unseen = "error"
-    return strict
-
-
-def _unread_by(view: SpliceModelView, column: str, values: list[Any]) -> list[set[str]]:
-    """For each raw value of ``column``, the pieces that fitted no level it reads at."""
-    from superglm.distributional.terms import _fitted_level_specs, _read_by_all
-
-    missing: list[set[str]] = [set() for _ in values]
-    for piece, model in view._reading.models.items():
-        specs = _fitted_level_specs(_every_piece_terms({piece: model}), column)
-        readable = _read_by_all([_strict(spec) for spec in specs], values)
-        for i in np.flatnonzero(~readable):
-            missing[i].add(piece)
-    return missing
+def _not_read(met: Unread) -> str:
+    """``LEVELS_NOT_DRAWN`` naming the values ``met`` holds and the pieces that cannot read them."""
+    levels = ", ".join(str(value) for found in met.levels.values() for value in found)
+    return LEVELS_NOT_DRAWN.format(levels=levels, pieces=met.pieces())
 
 
 def _left_out(
@@ -184,15 +168,13 @@ def _left_out(
     no rows at, and ``LEVELS_NOT_DRAWN`` naming them and those pieces; ``None`` when none is. The
     distribution panel and Explain offer only the others: such a piece would read the level as
     no level, or as another one."""
-    missing = _unread_by(view, column, values)
-    left_out = [i for i, pieces in enumerate(missing) if pieces]
+    frame = pd.DataFrame({column: pd.Series(values, dtype=object)})
+    met = unread(view._reading.models, frame)
+    left_out = np.flatnonzero(met.rows).tolist()
     if not left_out:
         return [], None
-    pieces = [_PIECE_WORDS[p] for p in view.pieces if any(p in missing[i] for i in left_out)]
-    note = LEVELS_NOT_DRAWN.format(
-        levels=", ".join(str(labels[i]) for i in left_out), pieces=" and the ".join(pieces)
-    )
-    return left_out, note
+    levels = ", ".join(str(labels[i]) for i in left_out)
+    return left_out, LEVELS_NOT_DRAWN.format(levels=levels, pieces=met.pieces())
 
 
 # --------------------------------------------------------------------------- the risks
@@ -414,7 +396,9 @@ def _layer_ends(layer: Any) -> tuple[float, float]:
 
 def _layer_check(session: Any, splice: Any, layer: Any) -> dict[str, Any] | None:
     """Observed against expected inside the layer over the default split, under ``splice``;
-    None when no layer was asked."""
+    None when no layer was asked. It reads the rows every piece can read, ``left_out`` saying
+    how many it left out; a split it cannot read has its ``reason`` and no figures, and the
+    risks still draw."""
     if layer is None:
         return None
     attachment, end = _layer_ends(layer)
@@ -422,32 +406,41 @@ def _layer_check(session: Any, splice: Any, layer: Any) -> dict[str, Any] | None
     if dataset is None:
         raise EditorValueError(LAYER_NO_ROWS)
     from superglm.distributional.splice import _kept_offset
-    from superglm.editor.splice.validation import splice_rows_reason
+    from superglm.editor.splice.validation import NOT_SCORED, splice_rows_reason
 
-    try:
-        rows = splice._scored_rows(
-            dataset.X, dataset.y, dataset.sample_weight, None, dataset.offset, "Explain's layer"
-        )
-    except ValueError:
-        raise EditorValueError(splice_rows_reason(splice, dataset)) from None
-    frame = as_eager_frame(dataset.X)
-    kept = frame.take_rows(rows.positions)
-    offsets = (
-        None
-        if dataset.offset is None
-        else {
-            key: _kept_offset(frame, key, value, rows.positions)
-            for key, value in dataset.offset.items()
-        }
-    )
-    width = end - attachment
-    expected = splice.predict_layer(kept, attachment, width, offsets=offsets)
-    observed = np.minimum(np.maximum(rows.response - attachment, 0.0), width)
-    return {
+    head = {
         "split": dataset.name,
         "label": dataset.label,
         "attachment": attachment,
         "end": end,
+        "left_out": dataset.left_out,
+    }
+    unavailable = {**head, "observed": None, "expected": None, "rows_reaching": None}
+    reason = splice_rows_reason(splice, dataset)
+    if reason is not None:
+        return {**unavailable, "reason": reason}
+    frame = as_eager_frame(dataset.X)
+    width = end - attachment
+    try:
+        rows = splice._scored_rows(
+            dataset.X, dataset.y, dataset.sample_weight, None, dataset.offset, "Explain's layer"
+        )
+        offsets = (
+            None
+            if dataset.offset is None
+            else {
+                key: _kept_offset(frame, key, value, rows.positions)
+                for key, value in dataset.offset.items()
+            }
+        )
+        kept = frame.take_rows(rows.positions)
+        expected = splice.predict_layer(kept, attachment, width, offsets=offsets)
+    except ValueError:
+        return {**unavailable, "reason": NOT_SCORED.format(label=dataset.label)}
+    observed = np.minimum(np.maximum(rows.response - attachment, 0.0), width)
+    return {
+        **head,
+        "reason": None,
         "observed": float(np.sum(rows.counts * observed)),
         "expected": float(np.sum(rows.counts * expected)),
         "rows_reaching": float(np.sum(rows.counts[rows.response > attachment])),
@@ -491,6 +484,10 @@ def risk_payload(
     asked = reference_row.loc[np.zeros(len(rows), dtype=np.intp)].reset_index(drop=True)
     for column in features:
         asked[column] = [native[column].get(row[column], row[column]) for row in rows]
+    # A number some piece reads by levels is read only at a level that piece fitted.
+    met = unread(view._reading.models, asked)
+    if met.rows.any():
+        raise EditorValueError(_not_read(met))
 
     opened = view.splice
     revised = edited.splice if isinstance(edited, SpliceModelView) else edited
@@ -556,15 +553,10 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
         column: frame.column_kind(column) == "numeric" or _held_as_number(fitted, counted, column)
         for column in columns
     }
-    # A row at a level some piece fitted no rows at is never drawn, and asking for it is refused.
-    unread: list[tuple[np.ndarray, str]] = []
-    for column in (column for column in columns if not numeric[column]):
-        codes, uniques = pd.factorize(arrays[column])
-        left_out, note = _left_out(view, column, [str(u) for u in uniques], list(uniques))
-        if note is not None:
-            unread.append((np.isin(codes, left_out), note))
+    # A row some piece cannot read is never drawn, and asking for it is refused.
+    models = view._reading.models
     if index is None:
-        drawable = complete & ~np.logical_or.reduce([mask for mask, _ in unread], initial=False)
+        drawable = complete & ~unread(models, frame).rows
         index = int(np.random.default_rng().choice(np.flatnonzero(drawable)))
     elif isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(complete):
         raise EditorValueError(
@@ -572,8 +564,8 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
         )
     elif not complete[index]:
         raise EditorValueError(f"Row {index} has a missing value or no count; choose another row.")
-    elif (note := next((note for mask, note in unread if mask[index]), None)) is not None:
-        raise EditorValueError(note)
+    elif (met := unread(models, frame.take_rows(np.array([index])))).rows.any():
+        raise EditorValueError(_not_read(met))
     values = {
         column: float(array[index]) if numeric[column] else str(array[index])
         for column, array in arrays.items()

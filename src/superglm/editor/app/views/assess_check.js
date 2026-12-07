@@ -564,7 +564,9 @@ const levelNote = (body) => (body?.available && typeof body.level_note === "stri
 export function splitLine(payload, fitDrawn) {
   const split = payload?.split;
   if (!payload || !split) return { text: "", level: null, note: null };
-  const text = `${split.label}, ${countText(split.n_obs)} rows`;
+  // A splice names the counted rows it left out, which some piece of it cannot read.
+  const read = `${split.label}, ${countText(split.n_obs)} rows`;
+  const text = split.left_out ? `${read} · ${split.left_out}` : read;
   // Only drawn models count: nothing is drawn when the edit has no answer.
   const drawn = answered(payload);
   if (drawn === null) return { text, level: null, note: null };

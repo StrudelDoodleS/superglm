@@ -959,6 +959,21 @@ test("the line under the table gives observed against expected in the layer the 
   assert.equal(model.splice?.check, layerCheckText(check, layer, null));
 });
 
+test("the layer line names the rows it left out, and a split it cannot read says why in place of its figures", () => {
+  const layer = { attachment: 20000, end: 50000 };
+  const leftOut = "300 of these rows are left out: the tail had no rows at group body-only when fitted, so the splice cannot read them.";
+  const check = { split: "validation", label: "Validation", attachment: 20000, end: 50000, observed: 978739.2, expected: 1123009.4, rows_reaching: 84, reason: null, left_out: leftOut };
+  assert.equal(layerCheckText(check, layer, null),
+    `Validation: observed inside the layer 978,739, expected 1,123,009 (ratio 0.872); 84 rows reach 20,000. ${leftOut}`);
+  const reason = "The Validation split cannot be scored: it has no column 'group', which the body reads. Pass a split that holds it.";
+  const unread = { ...check, observed: null, expected: null, rows_reaching: null, reason, left_out: null };
+  assert.equal(layerCheckText(unread, layer, null), `Validation: ${reason}`);
+  // The risks still draw beside it.
+  const model = riskModel(spliceReply(SPLICES[0], { layer: unread }), LINE, "a", layer);
+  assert.equal(model.splice?.check, `Validation: ${reason}`);
+  assert.ok(model.curves.length > 0);
+});
+
 test("the layer boxes read two numbers, a start of 0 or more and an end above it, and say why anything else is not read", () => {
   assert.deepEqual(parseLayer("", " "), { ok: true, layer: null });
   assert.deepEqual(parseLayer("20,000", "50000"), { ok: true, layer: { attachment: 20000, end: 50000 } });

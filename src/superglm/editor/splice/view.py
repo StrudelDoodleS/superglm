@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -221,6 +221,9 @@ class _SpliceReading:
     feature_order: list[str]
     interaction_specs: Mapping[str, Any]
     reference_row: pd.DataFrame | None = None
+    #: Each split as the computations over its rows read it (``levels.readable_split``), by
+    #: name, with the split it was read from.
+    readable: dict[str, tuple[Any, Any]] = field(default_factory=dict)
 
     @classmethod
     def of(

@@ -342,16 +342,20 @@ const wholeAmount = (v, unit) => `${unit ?? ""}${fmtCount(v)}`;
 
 /**
  * The line under a splice's table: observed against expected inside the layer over the split's
- * rows, and how many rows reach its start; null where the answer is for another layer.
+ * rows, how many rows reach its start and the rows left out, or why the split cannot be read;
+ * null where the answer is for another layer.
  * @param {SpliceRiskResponse["layer_check"]} check @param {LayerEnds | null} layer @param {string | null} unit
  * @returns {string | null}
  */
 export function layerCheckText(check, layer, unit) {
   if (!check || !layer || check.attachment !== layer.attachment || check.end !== layer.end) return null;
-  const ratio = check.expected > 0 ? ` (ratio ${fmtSignificant(check.observed / check.expected, 3)})` : "";
-  const rows = check.rows_reaching === 1 ? "1 row reaches" : `${fmtCount(check.rows_reaching)} rows reach`;
-  return `${check.label}: observed inside the layer ${wholeAmount(check.observed, unit)}, expected ` +
-    `${wholeAmount(check.expected, unit)}${ratio}; ${rows} ${wholeAmount(check.attachment, unit)}.`;
+  const { observed, expected, rows_reaching: reaching } = check;
+  if (observed === null || expected === null || reaching === null) return `${check.label}: ${check.reason ?? ""}`;
+  const ratio = expected > 0 ? ` (ratio ${fmtSignificant(observed / expected, 3)})` : "";
+  const rows = reaching === 1 ? "1 row reaches" : `${fmtCount(reaching)} rows reach`;
+  const left = check.left_out ? ` ${check.left_out}` : "";
+  return `${check.label}: observed inside the layer ${wholeAmount(observed, unit)}, expected ` +
+    `${wholeAmount(expected, unit)}${ratio}; ${rows} ${wholeAmount(check.attachment, unit)}.${left}`;
 }
 
 /**

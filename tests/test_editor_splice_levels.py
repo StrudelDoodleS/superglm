@@ -1,0 +1,258 @@
+"""Values one piece of a splice never fitted, met by every editor route (stage 5b).
+
+A split splice fits its body to the rows up to the threshold and its tail to those above, so a
+level can be the body's alone, and a column the body reads as a number the tail may read by
+levels. Every route a user can reach is driven on such splices, opened and with every piece
+edited: none may answer 5xx or log an error, a refusal is the sentence that names the values,
+and a computation over a split's rows reads the rows every piece can read and names the others.
+Simulated data only; the references are the splice's public ``scores`` and ``predict_layer``
+on the rows every piece fitted.
+"""
+
+from __future__ import annotations
+
+import logging
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+import superglm.editor as ed
+from superglm.editor.checks import CHECK_REPORTS, GRAPH_ARGUMENTS, GRAPH_FACETS
+from superglm.editor.splice.levels import ROWS_LEFT_OUT
+from superglm.editor.splice.panel import VALUES_SWEPT
+from superglm.editor.widget import EditorWidget
+from tests.test_editor_splice_payloads import _client
+
+THRESHOLD = 250.0
+#: The sentence every refusal of a value some piece never fitted starts with.
+NOT_DRAWN = "Not drawn: "
+
+
+def _amounts(rng, n: int, above: np.ndarray) -> np.ndarray:
+    y = np.minimum(rng.gamma(3.0, 25.0, size=n), 220.0)
+    y[above] = THRESHOLD + rng.pareto(5.0, size=above.sum()) * 1000.0
+    return y
+
+
+def _group_rows(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+    """Rows whose ``body-only`` level never goes above the threshold."""
+    rng = np.random.default_rng(seed)
+    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    X = pd.DataFrame({"group": group, "age": rng.uniform(20.0, 70.0, len(group))})
+    return X, _amounts(rng, len(X), (group != "body-only") & (rng.random(len(X)) < 0.3))
+
+
+def _x_rows(seed: int, n: int) -> tuple[pd.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"x": rng.integers(1, 7, n), "age": rng.uniform(20.0, 70.0, n)})
+    return X, _amounts(rng, n, rng.random(n) < 0.3)
+
+
+def _group_case(where: str, unseen: str):
+    """The tail's ``where`` (scale or shape) reads ``group``, one level of which it never saw."""
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    term = sg.cat("group", unseen=unseen)
+    pieces = (
+        (tail.scale(term), tail.shape()) if where == "scale" else (tail.scale(), tail.shape(term))
+    )
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("group"), sg.s("age", k=5)), body.scale()),
+        tail=sg.SuperLSS(tail, *pieces),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
+        threshold=THRESHOLD,
+    )
+    return splice, _group_rows(869), _group_rows(4)
+
+
+def _x_case(unseen: str):
+    """The body reads ``x`` as a spline, the tail and the chance above by its levels 1 to 6;
+    the held-out rows hold a value between them."""
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.s("x", k=5), sg.s("age", k=5)), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(sg.cat("x", unseen=unseen)), tail.shape()),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("x")]),
+        threshold=THRESHOLD,
+    )
+    X, y = _x_rows(276, 900)
+    held_X, held_y = _x_rows(5, 300)
+    held_X["x"] = np.where(held_X.index < 40, 3.5, held_X["x"])
+    return splice, (X, y), (held_X, held_y)
+
+
+CASES = {
+    "scale": lambda: _group_case("scale", "error"),
+    "scale-base": lambda: _group_case("scale", "base"),
+    "shape": lambda: _group_case("shape", "error"),
+    "x": lambda: _x_case("error"),
+    "x-base": lambda: _x_case("base"),
+}
+
+
+def _opened(name: str):
+    splice, train, held = CASES[name]()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit_reml(*train)
+        session = ed.edit(splice, train_data=train, validation_data=held, with_se=False)
+    return splice, train, held, session
+
+
+def _inputs(report: str, columns: list[str]) -> list[str] | None:
+    kind, count, _ = GRAPH_ARGUMENTS.get(GRAPH_FACETS.get(report, report), ("none", 0, 0))
+    if kind == "columns":
+        return columns[:count]
+    if kind == "threshold":
+        return [str(2 * THRESHOLD)]
+    return [] if kind == "split" else None
+
+
+def _requests(session, X: pd.DataFrame) -> list[tuple[str, str, dict | None]]:
+    """Every request a user can make that reads the splice: the state and Summary, each term's
+    panel, Explain at the reference, at each value of each column and between two numbers, with
+    and without a layer, a book row, every report and check the Assess list offers, and the
+    export."""
+    asked: list[tuple[str, str, dict | None]] = [
+        ("GET", "/state", None),
+        *(("POST", "/summary", {"source": source}) for source in ("in_force", "original")),
+        *(("POST", "/distribution", {"feature": key}) for key in session.terms),
+        ("POST", "/risk", {"risks": [{}]}),
+        ("POST", "/risk", {"risks": [{}], "layer": {"attachment": 300.0, "end": 2000.0}}),
+        ("POST", "/risk_row", {}),
+        *(("POST", "/risk_row", {"index": int(i)}) for i in (0, len(X) - 1)),
+        ("GET", "/download_export?format=joblib", None),
+    ]
+    for column in X.columns:
+        values = [v.item() if hasattr(v, "item") else v for v in pd.unique(X[column])[:8]]
+        if X[column].dtype.kind in "if":
+            values.append(float(np.sort(pd.unique(X[column]))[:2].mean()))
+        asked.extend(("POST", "/risk", {"risks": [{column: v}]}) for v in values)
+    reports = {"validation", "cv", "final", "diagnose", *CHECK_REPORTS, *GRAPH_ARGUMENTS}
+    asked.extend(
+        ("POST", "/report", {"report": report, "inputs": _inputs(report, list(X.columns))})
+        for report in sorted(reports | set(GRAPH_FACETS))
+    )
+    return asked
+
+
+def _walk(widget, session, X) -> dict[str, dict]:
+    """Every request of ``_requests``, failing on a 5xx and on a refusal that is not the
+    sentence naming the values; each JSON answer by its request."""
+    client = _client(widget)
+    answers = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for method, path, body in _requests(session, X):
+            answer = client.get(path) if method == "GET" else client.post(path, json=body)
+            asked = f"{method} {path} {body}"
+            assert answer.status_code in (200, 400), (asked, answer.json())
+            if answer.status_code == 400:
+                assert answer.json()["error"].startswith(NOT_DRAWN), (asked, answer.json())
+            answers[asked] = answer.json() if path != "/download_export?format=joblib" else None
+    return answers
+
+
+def _edit_every_piece(session) -> None:
+    """Move the first level or knot of one term in each piece that holds one, as a user drags
+    it; the tail's shape terms are never opened."""
+    for piece in ("body", "exceedance", "tail"):
+        key = next((key for key in session.terms if key.startswith(piece)), None)
+        if key is None:
+            continue
+        session.select_indices(key, np.array([0]))
+        session.shift(key, 0.05)
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_every_route_reads_only_values_every_piece_fitted(name, caplog):
+    """No route answers 5xx or logs an error on a split splice with a value one piece never
+    fitted, opened or with every piece edited; a refusal names the values. Mutation check: on
+    ``fc271caf0`` a layer makes the whole ``/risk`` answer 400 and the export answers 500 at a
+    level the tail never saw (``unseen="error"``), and the body's ``x`` panel and Explain
+    between two values of ``x`` answer 500."""
+    _, (X, _), _, session = _opened(name)
+    widget = EditorWidget(session)
+    try:
+        with caplog.at_level(logging.ERROR):
+            _walk(widget, session, X)
+            _edit_every_piece(session)
+            _walk(widget, session, X)
+    finally:
+        widget.close()
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+def _scored_mean(splice, X, y, which: str = "log") -> float:
+    return float(splice.scores(X, y, which=(which,))[which].mean())
+
+
+@pytest.mark.parametrize("name", ["scale", "scale-base", "shape"])
+def test_a_level_the_tail_never_saw_is_left_out_of_every_split_computation_and_named(name):
+    """Validation, the six checks, Calibration by threshold and the layer line read the rows
+    every piece fitted, as the
+    splice scores them there, and each names the rows it left out. Mutation check: on
+    ``fc271caf0`` under ``unseen="error"`` Validation refuses both splits, every check its
+    split, and a layer makes the whole ``/risk`` answer 400; under ``unseen="base"`` they read
+    the level at the tail's base, and name nothing."""
+    splice, (X, y), (held_X, held_y), session = _opened(name)
+    sentence = ROWS_LEFT_OUT.format(rows="300", pieces="tail", levels="group body-only")
+    widget = EditorWidget(session)
+    try:
+        client = _client(widget)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            report = client.post("/report", json={"report": "validation"}).json()
+            checks = {
+                check: client.post("/report", json={"report": check}).json()
+                for check in (*CHECK_REPORTS, "check_threshold_calibration")
+            }
+            layer = {"attachment": 300.0, "end": 2000.0}
+            risk = client.post("/risk", json={"risks": [{}], "layer": layer}).json()
+    finally:
+        widget.close()
+    for split, (rows, amounts) in zip(report["splits"], ((X, y), (held_X, held_y)), strict=True):
+        keep = rows["group"] != "body-only"
+        expected = _scored_mean(splice, rows[keep], amounts[keep])
+        assert split["metrics"]["edited"]["log_score"] == pytest.approx(expected, rel=1e-10)
+        assert split["left_out"] == sentence, split
+    for check, payload in checks.items():
+        assert payload["available"] is True, (check, payload["reason"])
+        assert payload["split"]["left_out"] == sentence, check
+    keep = held_X["group"] != "body-only"
+    check = risk["layer_check"]
+    expected = splice.predict_layer(held_X[keep], layer["attachment"], 1700.0)
+    assert (check["reason"], check["left_out"]) == (None, sentence)
+    assert check["expected"] == pytest.approx(float(np.sum(expected)), rel=1e-10)
+
+
+@pytest.mark.parametrize("name", ["x", "x-base"])
+def test_a_number_the_tail_reads_by_levels_is_swept_and_scored_at_its_levels(name):
+    """The body's ``x`` panel sweeps the values the tail and the chance above fitted, saying
+    so; Validation reads the held-out rows at those values and names the others. Mutation
+    check: on ``fc271caf0`` the panel sweeps values between them, raising the tail's
+    unseen-level error (500), or under ``unseen="base"`` reading them at its base; Validation
+    refuses the held-out split, or reads its 3.5 rows at the tail's base."""
+    splice, _, (held_X, held_y), session = _opened(name)
+    widget = EditorWidget(session)
+    try:
+        client = _client(widget)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            panel = client.post("/distribution", json={"feature": "body.mean:x"}).json()
+            report = client.post("/report", json={"report": "validation"}).json()
+    finally:
+        widget.close()
+    train, held = report["splits"]
+    pieces = "chance above the threshold and the tail"
+    keep = held_X["x"] != 3.5
+    expected = _scored_mean(splice, held_X[keep], held_y[keep])
+    assert held["metrics"]["edited"]["log_score"] == pytest.approx(expected, rel=1e-10)
+    assert (train.get("left_out"), held.get("left_out")) == (
+        None,
+        ROWS_LEFT_OUT.format(rows="40", pieces=pieces, levels="x 3.5"),
+    )
+    assert [row["x"] for row in panel["rows"]] == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    assert panel["cap_note"] == VALUES_SWEPT.format(column="x", pieces=pieces)
