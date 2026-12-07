@@ -298,7 +298,10 @@ def _shared_window_rows(lower, upper, theta, weight):
             count += 1
         if row >= len(inverse):
             full = np.empty(n, dtype=np.intp)
-            full[first_distinct:row] = inverse[first_distinct:row]
+            # An element loop: a slice copy compiles Numba's shape-mismatch message, seconds
+            # of a cold start.
+            for k in range(first_distinct, row):
+                full[k] = inverse[k]
             inverse = full
         inverse[row] = group
     if count == n:
