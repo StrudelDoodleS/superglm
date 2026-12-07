@@ -35,6 +35,8 @@ import scipy.linalg  # entered before scipy.special, as tests/test_import_compat
 from numpy.typing import NDArray
 from scipy import special
 
+from superglm._parallel import fit_pool
+
 #: Probit edge of the body quadrature: below ``Phi(-8.25) < 1e-16`` of the body's mass.
 _PROBIT_EDGE = 8.25
 #: Equal probit panels over the body's probability range.
@@ -149,11 +151,13 @@ def body_spread(
     width = _PROBIT_EDGE - start
     total = np.zeros(n)
     floor = max(float(r), 0.0)
-    for fraction, share in zip(fractions, shares, strict=True):
-        t = start + width * fraction
-        quantile = family.quantile_from_log_probability(special.log_ndtr(t) + log_norm, params, u)
-        integrand = special.erf(t / np.sqrt(2.0)) * (np.asarray(quantile) - floor)
-        total += share * integrand * np.exp(-0.5 * t * t) / np.sqrt(2.0 * np.pi)
+    with fit_pool():  # one crew of threads for the nodes' pooled quantiles
+        for fraction, share in zip(fractions, shares, strict=True):
+            t = start + width * fraction
+            log_p = special.log_ndtr(t) + log_norm
+            quantile = family.quantile_from_log_probability(log_p, params, u)
+            integrand = special.erf(t / np.sqrt(2.0)) * (np.asarray(quantile) - floor)
+            total += share * integrand * np.exp(-0.5 * t * t) / np.sqrt(2.0 * np.pi)
     return (width * total)[inverse.ravel()]
 
 
@@ -269,12 +273,16 @@ def splice_variance(law: tuple, u: float, *, n_nodes: int = DEFAULT_NODES) -> ND
     family, _, body, tail, q, mass, _ = law
     scale, shape = tail[:, 0], tail[:, 1]
     body_mean = _excess(family, np.zeros(len(q)), u, body)
-    body_variance = _body_moment(family, body, body_mean, u, n_nodes)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         tail_variance = np.where(
             shape < 0.5, scale**2 / ((1.0 - shape) ** 2 * (1.0 - 2.0 * shape)), np.inf
         )
         tail_part = np.where(q > 0.0, q * tail_variance, 0.0)
+    # The body's variance, a quadrature, is read only where the tail leaves the total finite.
+    body_variance = np.zeros(len(q))
+    rows = np.isfinite(tail_part)
+    if np.any(rows):
+        body_variance[rows] = _body_moment(family, body[rows], body_mean[rows], u, n_nodes)
     gap = body_mean - u - scale / (1.0 - shape)
     return mass * body_variance + tail_part + mass * q * gap * gap
 
@@ -287,11 +295,13 @@ def _body_moment(
     log_norm = _log_window(family, 0.0, u, theta)
     fractions, shares = _probit_nodes(n_nodes)
     total = np.zeros(n)
-    for fraction, share in zip(fractions, shares, strict=True):
-        t = np.full(n, -_PROBIT_EDGE + 2.0 * _PROBIT_EDGE * fraction)
-        quantile = family.quantile_from_log_probability(special.log_ndtr(t) + log_norm, theta, u)
-        deviation = np.asarray(quantile) - centre
-        total += share * deviation * deviation * np.exp(-0.5 * t * t) / np.sqrt(2.0 * np.pi)
+    with fit_pool():  # one crew of threads for the nodes' pooled quantiles
+        for fraction, share in zip(fractions, shares, strict=True):
+            t = np.full(n, -_PROBIT_EDGE + 2.0 * _PROBIT_EDGE * fraction)
+            log_p = special.log_ndtr(t) + log_norm
+            quantile = family.quantile_from_log_probability(log_p, theta, u)
+            deviation = np.asarray(quantile) - centre
+            total += share * deviation * deviation * np.exp(-0.5 * t * t) / np.sqrt(2.0 * np.pi)
     return 2.0 * _PROBIT_EDGE * total
 
 

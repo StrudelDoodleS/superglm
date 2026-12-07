@@ -154,6 +154,11 @@ def _validated_response(y: NDArray, observation=None, weights=None) -> NDArray[n
     )
 
 
+# A window call routes its rows in Python for about as long as its kernel takes on a few hundred
+# rows, so its pooled blocks are four times the kernels' usual block.
+_WINDOW_BLOCK_ROWS = 4096
+
+
 @dataclass(frozen=True)
 class GammaLikelihoodPlan:
     """One exact-response Gamma likelihood law and immutable row carriers."""
@@ -672,7 +677,10 @@ class GammaLS(MeanPredictor, ScalePredictor):
         )
 
         def window(lo: NDArray, hi: NDArray, rows: NDArray) -> TailChannels:
-            return gamma_window_jets(lo, hi, values[rows], prior[rows], order=0)[0], None, None
+            jets = gamma_window_jets(
+                lo, hi, values[rows], prior[rows], order=0, block_rows=_WINDOW_BLOCK_ROWS
+            )
+            return jets[0], None, None
 
         return readonly(log_window_values(lower, upper, len(values), window, support_lower=0.0))
 

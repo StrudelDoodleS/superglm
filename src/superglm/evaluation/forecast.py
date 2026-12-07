@@ -1058,10 +1058,13 @@ def _splice_forecast(
         if offsets is None
         else {key: np.asarray(value)[positions] for key, value in offsets.items()}
     )
-    from superglm.distributional.splice import _law_quantile
+    from superglm.distributional.splice import _law_quantile, _log_window
 
     law = splice._law(kept_frame, kept_offsets)
     family, tail_family, body, tail, q, cut, valid = law
+    # The body's mass below the threshold, once: every redraw reads the same law.
+    log_norm = np.full(len(q), np.nan)
+    log_norm[valid] = _log_window(family, 0.0, float(splice.threshold), body[valid])
     infinite = valid & (tail[:, 1] >= 1.0)
     if np.any(infinite):
         first = int(positions[np.flatnonzero(infinite)[0]])
@@ -1078,7 +1081,7 @@ def _splice_forecast(
     def quantile(uniform: NDArray, rows: NDArray) -> NDArray:
         """The quantile of the law read above, never of the splice as later refitted."""
         picked = (family, tail_family, body[rows], tail[rows], q[rows], cut[rows], valid[rows])
-        return _law_quantile(threshold, uniform, picked)
+        return _law_quantile(threshold, uniform, picked, log_norm[rows])
 
     rows_index = np.arange(len(positions), dtype=np.float64)[:, None]
     draw = note = None

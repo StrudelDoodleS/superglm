@@ -34,6 +34,7 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 from scipy import special
 
+from superglm.distributional.kernels._common import blocked_rows
 from superglm.distributional.kernels._curvature_direction import compose_derivatives
 from superglm.distributional.kernels._declared import (
     gamma,
@@ -298,7 +299,10 @@ def _shared_window_rows(lower, upper, theta, weight):
             count += 1
         if row >= len(inverse):
             full = np.empty(n, dtype=np.intp)
-            full[first_distinct:row] = inverse[first_distinct:row]
+            # An element loop: a slice copy compiles Numba's shape-mismatch message, seconds
+            # of a cold start.
+            for k in range(first_distinct, row):
+                full[k] = inverse[k]
             inverse = full
         inverse[row] = group
     if count == n:
@@ -314,13 +318,38 @@ def _evaluate_shared_windows(
     parameters: NDArray,
     *,
     weight: NDArray | None = None,
+    block_rows: int | None = None,
     **options,
 ) -> Jet:
-    """Evaluate one law and derivative order with reuse local to this call."""
+    """Evaluate one law and derivative order with reuse local to this call.
+
+    With ``block_rows``, the windows left to evaluate after reuse run in row blocks on the
+    worker pool (``blocked_rows``); each row's window is its own, so its bits do not change.
+    """
     lo = np.asarray(lower, dtype=np.float64)
     hi = np.asarray(upper, dtype=np.float64)
     theta = np.asarray(parameters, dtype=np.float64)
     data = () if weight is None else (np.asarray(weight, dtype=np.float64),)
+
+    def run(pick) -> Jet:
+        at = np.arange(len(lo))[pick]
+        if block_rows is None or len(at) == 0:
+            return evaluate(lo[pick], hi[pick], theta[pick], *(c[pick] for c in data), **options)
+        parts: dict[int, Jet] = {}
+
+        def block(start: int, stop: int) -> None:
+            rows = at[start:stop]
+            parts[start] = evaluate(
+                lo[rows], hi[rows], theta[rows], *(c[rows] for c in data), **options
+            )
+
+        blocked_rows(block, len(at), block_rows)
+        ordered = [parts[start] for start in sorted(parts)]
+        return tuple(
+            None if jet is None else np.concatenate([part[k] for part in ordered])
+            for k, jet in enumerate(ordered[0])
+        )
+
     if len(lo) > 1:
         count, rows, inverse = _shared_window_rows(
             lo.view(np.uint64),
@@ -332,9 +361,8 @@ def _evaluate_shared_windows(
             jets = evaluate(lo[:1], hi[:1], theta[:1], *(c[:1] for c in data), **options)
             return tuple(np.repeat(jet, len(lo), axis=0) for jet in jets)
         if count > 1:
-            jets = evaluate(lo[rows], hi[rows], theta[rows], *(c[rows] for c in data), **options)
-            return tuple(jet[inverse] for jet in jets)
-    return evaluate(lo, hi, theta, *data, **options)
+            return tuple(jet[inverse] for jet in run(rows))
+    return run(slice(None))
 
 
 def gamma_window_jets(
@@ -345,11 +373,13 @@ def gamma_window_jets(
     *,
     order: int,
     coordinates: str = "natural",
+    block_rows: int | None = None,
 ) -> Jet:
     """``GammaLS``'s window jets: shape ``weight/cv^2``, mean ``mean``.
 
     ``parameters`` are ``(mean, cv)``, or ``(log mean, log cv)`` with
-    ``coordinates="log"``, the predictor scale of its log links.
+    ``coordinates="log"``, the predictor scale of its log links. ``block_rows`` runs the
+    windows left after reuse in row blocks of that size on the worker pool.
     """
     return _evaluate_shared_windows(
         _gamma_window_jets,
@@ -357,6 +387,7 @@ def gamma_window_jets(
         upper,
         parameters,
         weight=weight,
+        block_rows=block_rows,
         order=order,
         coordinates=coordinates,
     )

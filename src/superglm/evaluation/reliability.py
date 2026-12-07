@@ -282,10 +282,12 @@ def _redraw_statistics(
     x_groups: NDArray[np.float64],
     total_weight: float,
     score: BregmanScore,
+    observed: NDArray[np.float64],
     redraws: Callable[[], NDArray[np.float64]],
     count: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Each redraw's staircase at the steps, and its MCB, from group totals ``T = sum w y``.
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
+    """Each redraw's staircase at the steps and its MCB, and the observed outcome's MCB formed
+    the same way, from group totals ``T = sum w y``.
 
     Per row ``L(x, y) - L(rc, y) = phi(rc) - phi(x) - phi'(x)(y - x) + phi'(rc)(y - rc)``, so
     ``MCB sum W = sum_steps [W phi(rc) + phi'(rc) R] - sum_groups [W phi(x) + phi'(x)(T - W x)]``
@@ -294,30 +296,43 @@ def _redraw_statistics(
     ``phi_c(t) = L(c, t)`` and ``phi_c'(t) = phi'(t) - phi'(c)``, so a common location never
     enters the sums; ``phi_c`` is formed per step, not per row.
     """
-    centre = float(np.dot(pooled.group_weight, x_groups)) / total_weight
-    generator_total = float(np.dot(pooled.group_weight, score.loss(centre, x_groups)))
-    slope = score.slope_gap(centre, x_groups)
-    sims = np.empty((count, len(steps.starts)), dtype=np.float64)
-    null_mcb = np.empty(count, dtype=np.float64)
-    for index in range(count):
-        outcome = redraws()
-        totals = pooled.group_totals(outcome)
-        fit = pooled.fit_totals(totals)
-        sims[index] = fit.groups[steps.representative]
-        heights = fit.block_values
-        unexplained = np.add.reduceat(totals - pooled.group_weight * fit.groups, fit.block_starts)
-        with np.errstate(invalid="ignore"):
-            # a step of height 0 has phi_c' = -inf there and nothing unexplained
-            rounding = np.where(
-                unexplained == 0.0, 0.0, score.slope_gap(centre, heights) * unexplained
-            )
-        recalibrated = float(np.dot(fit.block_weight, score.loss(centre, heights)))
-        recalibrated += float(np.sum(rounding))
-        residual = totals - pooled.group_weight * x_groups
-        null_mcb[index] = (
-            recalibrated - generator_total - float(np.dot(slope, residual))
-        ) / total_weight
-    return sims, null_mcb
+    from superglm._blas_threads import pooled_blas_threads
+    from superglm._parallel import fit_pool
+
+    # The redraws are many short pooled sections (a law's quantile each), which share one crew
+    # of threads. The sums run with BLAS at one thread, whose own threads would only contend
+    # with that crew, so every outcome's sums are formed alike at any thread setting and a redraw
+    # equal to the observations ties with them exactly. A caller's sampler keeps its own BLAS.
+    with fit_pool():
+        with pooled_blas_threads():
+            centre = float(np.dot(pooled.group_weight, x_groups)) / total_weight
+            generator_total = float(np.dot(pooled.group_weight, score.loss(centre, x_groups)))
+            slope = score.slope_gap(centre, x_groups)
+
+        def statistics(outcome: NDArray[np.float64]) -> tuple[NDArray[np.float64], float]:
+            with pooled_blas_threads():
+                totals = pooled.group_totals(outcome)
+                fit = pooled.fit_totals(totals)
+                heights = fit.block_values
+                unexplained = np.add.reduceat(
+                    totals - pooled.group_weight * fit.groups, fit.block_starts
+                )
+                with np.errstate(invalid="ignore"):
+                    # a step of height 0 has phi_c' = -inf there and nothing unexplained
+                    rounding = np.where(
+                        unexplained == 0.0, 0.0, score.slope_gap(centre, heights) * unexplained
+                    )
+                recalibrated = float(np.dot(fit.block_weight, score.loss(centre, heights)))
+                recalibrated += float(np.sum(rounding))
+                residual = totals - pooled.group_weight * x_groups
+                mcb = recalibrated - generator_total - float(np.dot(slope, residual))
+            return fit.groups[steps.representative], mcb / total_weight
+
+        sims = np.empty((count, len(steps.starts)), dtype=np.float64)
+        null_mcb = np.empty(count, dtype=np.float64)
+        for index in range(count):
+            sims[index], null_mcb[index] = statistics(redraws())
+        return sims, null_mcb, statistics(observed)[1]
 
 
 # --------------------------------------------------------------------------- #
@@ -483,7 +498,7 @@ def _reliability(
     heights = fit.block_values
     notes: list[str] = []
 
-    sims = null_mcb = None
+    sims = null_mcb = observed_mcb = None
     source: str = "none"
     count = 0
     if replicates is not None:
@@ -492,12 +507,13 @@ def _reliability(
         drawn = _supplied_rows(forecast, replicates)
         count = len(drawn)
         rows_iter = iter(drawn)
-        sims, null_mcb = _redraw_statistics(
+        sims, null_mcb, observed_mcb = _redraw_statistics(
             pooled,
             steps,
             pooled.levels,
             float(np.sum(weight)),
             score,
+            outcome,
             lambda: next(rows_iter),
             count,
         )
@@ -508,8 +524,15 @@ def _reliability(
         rng = np.random.default_rng(seed)
         draw = forecast.sampler
         count = n_redraws
-        sims, null_mcb = _redraw_statistics(
-            pooled, steps, pooled.levels, float(np.sum(weight)), score, lambda: draw(rng), count
+        sims, null_mcb, observed_mcb = _redraw_statistics(
+            pooled,
+            steps,
+            pooled.levels,
+            float(np.sum(weight)),
+            score,
+            outcome,
+            lambda: draw(rng),
+            count,
         )
         source = forecast.sampler_source
     elif forecast.sampler_note is not None:
@@ -522,7 +545,7 @@ def _reliability(
 
     lower = upper = flagged = None
     outside = luck = p_value = None
-    if sims is not None and null_mcb is not None:
+    if sims is not None and null_mcb is not None and observed_mcb is not None:
         from superglm.stats.bands import monte_carlo_level
 
         lower, upper, _ = directional_envelope(sims, alpha, heights)
@@ -531,7 +554,8 @@ def _reliability(
         flagged = (heights < lower) | (heights > upper)
         outside = int(np.count_nonzero(flagged))
         luck = monte_carlo_level(null_mcb, alpha=alpha, larger_is_extreme=True)
-        p_value = float((1 + np.count_nonzero(null_mcb >= parts.mcb)) / (count + 1))
+        # ranked against the observed MCB formed as each redraw's is, so a tie is exact
+        p_value = float((1 + np.count_nonzero(null_mcb >= observed_mcb)) / (count + 1))
 
     pearson = None
     if score.power == 0.0 or np.all(x > 0.0):

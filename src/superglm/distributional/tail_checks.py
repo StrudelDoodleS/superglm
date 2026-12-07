@@ -735,10 +735,15 @@ def splice_mean_excess(
     u = splice.threshold
     literal = _occurrences(rows.counts)
     drawn_law = _taken(rows.law, literal)
+    family, body, valid = rows.law[0], rows.law[2], rows.law[-1]
+    # The body's mass below u, once: every redraw reads the same law.
+    log_norm = np.full(len(valid), np.nan)
+    log_norm[valid] = _log_window(family, 0.0, u, body[valid])
+    drawn_norm = log_norm[literal]
 
     def redraw(rng: np.random.Generator) -> NDArray[np.float64]:
         uniforms = rng.uniform(_UNIFORM_MARGIN, 1.0 - _UNIFORM_MARGIN, len(literal))
-        return _law_quantile(u, uniforms, drawn_law)
+        return _law_quantile(u, uniforms, drawn_law, drawn_norm)
 
     if thresholds is None:
         stream = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
