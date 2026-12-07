@@ -928,3 +928,64 @@ def test_a_callers_sampler_runs_at_the_blas_threads_the_caller_set() -> None:
         sg.mean_reliability(x, None, x, sampler=sample, n_redraws=19, score="poisson")
     assert outside == {2}
     assert seen == [{2}] * 19
+
+
+def _capture_redraw_statistics(monkeypatch) -> list:
+    """Each ``_redraw_statistics`` result of the calls that follow: (staircases, null MCBs,
+    the observed MCB they are ranked against)."""
+    from superglm.evaluation import reliability
+
+    captured = []
+    original = reliability._redraw_statistics
+
+    def spy(*args, **kwargs):
+        captured.append(original(*args, **kwargs))
+        return captured[-1]
+
+    monkeypatch.setattr(reliability, "_redraw_statistics", spy)
+    return captured
+
+
+def test_predictions_eight_decades_apart_rank_the_observed_mcb_above_redraws_with_none(
+    monkeypatch,
+) -> None:
+    """Predictions 1 and 1e8, outcomes 0.1 above each: MCB is 0.01, and 19 redraws equal to the
+    predictions have MCB 0, so the observed MCB ranks first of 20 and ``mcb_p`` is 1/20. The MCB
+    it is ranked by is the reported one: sums of the generator about a common centre lose the
+    0.01 to cancellation at 1e8, to either side of 0 as the platform rounds."""
+    captured = _capture_redraw_statistics(monkeypatch)
+    x = np.array([1.0, 1e8])
+    chart = sg.mean_reliability(
+        x, None, x + 0.1, score="squared_error", replicates=np.tile(x, (19, 1))
+    )
+    assert chart.mcb == pytest.approx(0.01, rel=1e-6)
+    assert captured[0][2] == pytest.approx(chart.mcb, rel=1e-12, abs=0.0)
+    assert np.all(captured[0][1] == 0.0)
+    assert chart.mcb_p == 1 / 20
+
+
+def test_every_redraws_mcb_matches_exact_arithmetic_over_eight_decades(monkeypatch) -> None:
+    """Predictions from 1 to 1e8 and 39 redraws within a few units of them: each redraw's MCB,
+    and the observed one ranked against them, equals its exact rational value from the redraw's
+    isotonic fit to 1e-12 relative."""
+    from fractions import Fraction
+
+    captured = _capture_redraw_statistics(monkeypatch)
+    rng = np.random.default_rng(3)
+    x = np.sort(np.exp(rng.uniform(0.0, np.log(1e8), 300)))
+    y = x + rng.normal(0.0, 2.0, 300)
+    replicates = x + rng.normal(0.0, 2.0, (39, 300))
+    sg.mean_reliability(x, None, y, score="squared_error", replicates=replicates)
+
+    def exact(outcome: np.ndarray) -> float:
+        fitted = isotonic_regression(outcome, weights=np.ones(len(outcome))).x
+        total = sum(
+            (Fraction(c) - Fraction(r)) ** 2 - (Fraction(f) - Fraction(r)) ** 2
+            for c, r, f in zip(x, outcome, fitted, strict=True)
+        )
+        return float(total / len(outcome))
+
+    _, null_mcb, observed_mcb = captured[0]
+    reference = np.array([exact(redraw) for redraw in replicates])
+    np.testing.assert_allclose(null_mcb, reference, rtol=1e-12, atol=0.0)
+    assert observed_mcb == pytest.approx(exact(y), rel=1e-12, abs=0.0)
