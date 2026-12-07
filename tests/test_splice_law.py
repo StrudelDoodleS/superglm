@@ -186,6 +186,41 @@ def test_the_law_answers_as_the_splice_does(case, held):
     assert not isinstance(family, AtomFamily)
 
 
+def test_a_quantile_asked_again_of_one_theta_reads_its_body_window_once(case, held, monkeypatch):
+    """A redraw asks the quantile of one ``theta`` many times: the body's window from 0 to the
+    threshold is read once for it, a ``theta`` changed in place is read again, and each answer is
+    the splice's own quantile of that law, bit for bit."""
+    from superglm.distributional.splice import _law_quantile
+
+    _, splice = case
+    X, _ = held
+    law_of = SplicedFit.of(splice).family
+    theta = SplicedFit.of(splice).predict_eta(X).copy()
+    u = law_of.threshold
+    reads = []
+    window = GammaLS.log_window_probability
+
+    def counted(self, a, b, *args, **kwargs):
+        if np.all(np.asarray(a) == 0.0) and np.all(np.asarray(b) == u):
+            reads.append(1)
+        return window(self, a, b, *args, **kwargs)
+
+    monkeypatch.setattr(GammaLS, "log_window_probability", counted)
+    original = theta.copy()
+    levels = (0.1, 0.5, 0.9, 0.99)
+    answers = [law_of.quantile(p, theta) for p in levels]
+    assert len(reads) == 1
+    theta[:, 0] += 0.01
+    moved = law_of.quantile(0.5, theta)
+    assert len(reads) == 2
+    monkeypatch.setattr(GammaLS, "log_window_probability", window)
+    n = len(theta)
+    for p, answer in zip(levels, answers, strict=True):
+        expected = _law_quantile(u, np.full(n, p), law_of.law(original))
+        np.testing.assert_array_equal(answer, expected)
+    np.testing.assert_array_equal(moved, _law_quantile(u, np.full(n, 0.5), law_of.law(theta)))
+
+
 def test_the_law_against_scipy(case, held):
     """Distribution function, quantile, mean, variance and windows against SciPy's laws: in the
     layer method the body below the threshold is the whole body's, never rescaled."""

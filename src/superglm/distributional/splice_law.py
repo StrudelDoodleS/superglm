@@ -210,6 +210,7 @@ class SplicedLaw:
         self.body = cast(_Body, state.body._require_fitted().family)
         self.tail = cast(GeneralizedParetoLSS, state.tail._require_fitted().family)
         self._width = len(self.body.parameters)
+        self._held_norm: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
         tail_scale, tail_shape = self.tail.parameters
         self.parameters = (
             *(_spec(f"body_{spec.name}", spec, "Body") for spec in self.body.parameters),
@@ -238,7 +239,24 @@ class SplicedLaw:
     def quantile(self, p: ArrayLike, theta: NDArray) -> NDArray:
         """Each row's ``p``-quantile, ``p`` strictly inside ``(0, 1)``."""
         law = self.law(theta)
-        return _law_quantile(self.threshold, _per_row(p, law), law)
+        return _law_quantile(self.threshold, _per_row(p, law), law, self._log_norm(theta, law))
+
+    def _log_norm(self, theta: ArrayLike, law: tuple) -> NDArray[np.float64]:
+        """Each valid row's log body window from 0 to the threshold, NaN elsewhere.
+
+        A redraw asks the quantile of one ``theta`` many times, so this law keeps the last
+        ``theta``'s windows (owner: this law; held until another ``theta`` is asked, compared
+        by value, so a ``theta`` changed in place is read again).
+        """
+        values = np.asarray(theta, dtype=np.float64)
+        held = self._held_norm
+        if held is not None and held[0].shape == values.shape and np.array_equal(held[0], values):
+            return held[1]
+        family, _, body, _, _, _, valid = law
+        log_norm = np.full(len(valid), np.nan)
+        log_norm[valid] = _log_window(family, 0.0, self.threshold, body[valid])
+        self._held_norm = (values.copy(), log_norm)
+        return log_norm
 
     def default_prediction(self, theta: NDArray) -> NDArray:
         """Each row's mean."""
