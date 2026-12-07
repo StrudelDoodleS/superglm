@@ -3041,8 +3041,9 @@ function focusPlusCard() {
 bindGraphPicker(graphPicker, {
   onEvent: (event) => {
     const kind = event.kind ?? store.getState().view.picker.kind;
-    // An Add takes only inputs the model has now.
-    store.update((state) => withPicker(state, event.type === "add"
+    // An Add takes only inputs the model has now, and an input picked with Shift or Ctrl/Cmd
+    // reads their order.
+    store.update((state) => withPicker(state, event.type === "add" || event.type === "set"
       ? { ...event, among: selectCheckInputs(state).map((input) => input.name) } : event));
     if (event.type === "close") focusPlusCard();
     else if (event.type === "pick") focusGraphPicker(graphPicker);

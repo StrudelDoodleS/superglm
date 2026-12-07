@@ -1,0 +1,137 @@
+name: Python wheel readiness
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      python-version:
+        description: CPython minor version to check (defaults to the scheduled target)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-wheel-readiness
+
+env:
+  PYTHON_VERSION: ${{ inputs.python-version || '3.15' }}
+
+jobs:
+  check-needed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+    outputs:
+      needed: ${{ steps.issue.outputs.needed }}
+      issue-marker: ${{ steps.issue.outputs.issue-marker }}
+    steps:
+      - name: Check whether the scheduled alert is still needed
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$PYTHON_VERSION" =~ ^3\.[0-9]+$ ]]; then
+            echo 'Use a CPython minor version such as 3.15.' >&2
+            exit 1
+          fi
+
+          marker="<!-- python-wheel-readiness:$PYTHON_VERSION -->"
+          printf 'issue-marker=%s\n' "$marker" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            existing_bodies=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+              --jq '.[].body // empty')
+            if grep -Fxq -e "$marker" -e "$marker"$'\r' <<< "$existing_bodies"; then
+              echo "The readiness alert for Python $PYTHON_VERSION has already been sent."
+              echo 'needed=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo 'needed=true' >> "$GITHUB_OUTPUT"
+
+  resolve:
+    needs: check-needed
+    if: needs.check-needed.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      lock-url: ${{ steps.candidate.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+      - name: Resolve a candidate with the repository's dependency cooldown
+        run: uv lock --upgrade --no-build --no-cache --python 3.13
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: candidate
+        with:
+          name: python-wheel-candidate-lock
+          path: uv.lock
+          if-no-files-found: error
+
+  install-wheels:
+    needs: resolve
+    name: CPython wheels on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: python-wheel-candidate-lock
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          allow-prereleases: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+      - name: Install third-party dependencies from published wheels
+        shell: bash
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: >-
+          uv sync --locked --python "$PYTHON_PATH" --no-python-downloads
+          --no-build --no-cache --no-install-project --extra dev --extra bench --extra plotting
+
+  notify:
+    needs: [check-needed, resolve, install-wheels]
+    # Manual runs can check another interpreter without filing a readiness issue.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open one readiness issue per Python minor version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_MARKER: ${{ needs.check-needed.outputs.issue-marker }}
+          LOCK_URL: ${{ needs.resolve.outputs.lock-url }}
+        run: |
+          title="Python $PYTHON_VERSION dependency wheels are ready"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file - <<EOF
+          All four CI platforms installed the third-party dependencies for the
+          dev, bench, and plotting extras on CPython $PYTHON_VERSION from wheels.
+
+          - [Workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          - [Candidate lockfile]($LOCK_URL)
+          - Tested repository commit: \`$GITHUB_SHA\`
+
+          Run the full compatibility suite before declaring Python $PYTHON_VERSION support.
+
+          $ISSUE_MARKER
+          EOF

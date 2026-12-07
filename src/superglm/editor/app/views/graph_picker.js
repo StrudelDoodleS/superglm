@@ -9,7 +9,8 @@
 import { GRAPH_ARGUMENTS, graphKey, isAddedCheck } from "../api/contracts.js";
 import { escapeHTML } from "../format.js";
 import {
-  GRAPH_CATALOGUE, GRAPH_GROUPS, graphKind, graphLabel, hiddenDefaults, holdsSingle, pickerAddition, thresholdText,
+  GRAPH_CATALOGUE, GRAPH_GROUPS, graphKind, graphLabel, hiddenDefaults, holdsSingle, pickerAdditions, picksSeveral,
+  thresholdText,
 } from "../state/graph_choice.js";
 
 /** @typedef {import('../api/contracts.js').GraphKind} GraphKind */
@@ -27,11 +28,12 @@ import {
 /**
  * What the choice draws: whether it is open, its rows under their groups, the picked graph's
  * slots column (null in the list): a list of the model's inputs per slot, or for a threshold
- * (`slot` "threshold") a number box with the thresholds suggested; and whether Restore is offered.
+ * (`slot` "threshold") a number box with the thresholds suggested, whether its one list picks
+ * several inputs (`picksSeveral`), and how many graphs Add adds; and whether Restore is offered.
  * @typedef {{open: boolean, groups: {name: string, rows: PickerRow[]}[],
  *   inputs: {kind: GraphKind, slot: 'columns'|'threshold', axes: readonly string[], picked: readonly string[],
- *     options: readonly CheckInput[], suggestions: readonly number[], preview: string, addable: boolean,
- *     reason: string}|null, restore: boolean}} PickerModel
+ *     several: boolean, options: readonly CheckInput[], suggestions: readonly number[], preview: string,
+ *     count: number, addable: boolean, reason: string}|null, restore: boolean}} PickerModel
  */
 
 const NEEDS = Object.freeze({ 1: "Needs an input", 2: "Needs two inputs" });
@@ -64,18 +66,23 @@ export function pickerModel(picker, { choice, offered, inputs, suggestions = [] 
     /** @type {'columns'|'threshold'} */
     const slot = isAddedCheck(picker.kind) && GRAPH_ARGUMENTS[picker.kind].kind === "threshold" ? "threshold" : "columns";
     const among = inputs.map((input) => input.name);
-    const adds = pickerAddition(picker, { type: "add", among });
-    const key = adds ? graphKey(adds.kind, adds.inputs) : null;
-    const taken = key !== null && choice.added.some((graph) => graphKey(graph.kind, graph.inputs) === key);
+    const adds = pickerAdditions(picker, { type: "add", among });
+    // The graphs Add adds: those picked that the choice does not hold already.
+    const held = new Set(choice.added.map((graph) => graphKey(graph.kind, graph.inputs)));
+    const fresh = adds.filter((graph) => !held.has(graphKey(graph.kind, graph.inputs)));
     const gone = picker.picked.find((name) => name !== "" && !among.includes(name));
-    const reason = taken ? "Already added" : adds ? ""
+    const reason = adds.length > 0 && fresh.length === 0 ? "Already added" : adds.length > 0 ? ""
       : slot === "threshold" ? (picker.picked[0] === "" ? "Type a threshold, or pick one" : "The threshold must be a number")
         : gone !== undefined ? `${gone} is no longer in the model. Pick another input.`
           : axes.length === 2 ? "Pick two different inputs" : "Pick an input";
+    // The preview names what Add adds, or, where every pick is added already, what was picked.
+    const named = fresh.length > 0 ? fresh : adds;
+    const preview = named.length > 1 ? `${graphKind(picker.kind).label} · ${named.map((graph) => graph.inputs[0]).join(", ")}`
+      : named.length === 1 ? graphLabel(named[0].kind, named[0].inputs) : "";
     column = {
-      kind: picker.kind, slot, axes, picked: picker.picked, options: inputs,
+      kind: picker.kind, slot, axes, picked: picker.picked, several: picksSeveral(picker.kind), options: inputs,
       suggestions: slot === "threshold" ? suggestions.filter(Number.isFinite).slice(0, 3) : [],
-      preview: adds ? graphLabel(adds.kind, adds.inputs) : "", addable: adds !== null && !taken, reason,
+      preview, count: fresh.length, addable: fresh.length > 0, reason,
     };
   }
   return { open: picker.state !== "closed", groups, inputs: column, restore: hiddenDefaults(choice, offered).length > 0 };
@@ -135,16 +142,18 @@ function inputsMarkup(column) {
   const lists = column.slot === "threshold" ? thresholdMarkup(column) : column.axes.map((axis, slot) => `<div class="graph-input-list" role="group" aria-label="${escapeHTML(axis)}">`
     + `<div class="graph-input-head">${escapeHTML(axis)}</div>`
     + column.options.map((input) => `<button class="graph-input" type="button" data-slot="${slot}" data-input="${escapeHTML(input.name)}"`
-      + ` aria-pressed="${column.picked[slot] === input.name}">${escapeHTML(input.name)}`
+      + ` aria-pressed="${(column.several ? column.picked : [column.picked[slot]]).includes(input.name)}">${escapeHTML(input.name)}`
       + `<span class="graph-input-kind">${input.kind}</span></button>`).join("")
     + "</div>").join("");
   const head = column.slot === "threshold" ? "Threshold" : "Inputs";
   return `<div class="graph-picker-col graph-picker-inputs"><div class="graph-col-head">${head}</div>`
     + `<div class="graph-input-lists">${lists}</div>`
+    + (column.several ? '<div class="graph-input-hint">Shift or Ctrl/Cmd picks several</div>' : "")
     + `<div class="graph-preview">${escapeHTML(column.preview || column.reason)}</div>`
     + '<div class="graph-actions"><button class="graph-action" type="button" data-picker="back">Back</button>'
     + `<button class="graph-action graph-action-primary" type="button" data-picker="add"${column.addable ? "" : ' aria-disabled="true"'}`
-    + `${column.addable ? "" : ` data-popover-title="Add" data-popover-body="${escapeHTML(column.reason)}"`}>Add</button></div></div>`;
+    + `${column.addable ? "" : ` data-popover-title="Add" data-popover-body="${escapeHTML(column.reason)}"`}>`
+    + `${column.count > 1 ? `Add ${column.count} graphs` : "Add"}</button></div></div>`;
 }
 
 /**
@@ -227,8 +236,20 @@ export function focusGraphPicker(root) {
 const STEPS = /** @type {Readonly<Record<string, number>>} */ (Object.freeze({ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }));
 
 /**
+ * What the keys held with a click, Space or Enter ask of an input: Shift a range, Ctrl or Cmd a
+ * toggle, none a plain pick. The panel takes them only for a graph of one input.
+ * @param {MouseEvent|KeyboardEvent} event @returns {{extend?: 'range'|'toggle'}}
+ */
+const extendOf = (event) => (event.shiftKey ? { extend: "range" } : event.ctrlKey || event.metaKey ? { extend: "toggle" } : {});
+
+/** @param {KeyboardEvent} event whether it presses an input of a list with Shift, Ctrl or Cmd held */
+const heldPress = (event) => (event.key === " " || event.key === "Enter") && (event.shiftKey || event.ctrlKey || event.metaKey)
+  && event.target instanceof HTMLElement && event.target.matches(".graph-input-list .graph-input");
+
+/**
  * Wire the choice once: a click on a graph to add picks it (or adds a graph that fills no slot),
- * on an input or a suggested threshold puts it in its slot, and Back, Add, Restore and Close do
+ * on an input or a suggested threshold puts it in its slot, with Shift, Ctrl or Cmd held, or the
+ * same keys with Space or Enter, as `extendOf` says, and Back, Add, Restore and Close do
  * as named; the arrows move between the graphs, or the inputs of one list, and Escape closes. A
  * threshold typed is put in its slot when the box is left, and before Add reads it; Enter adds.
  * @param {HTMLElement} root
@@ -248,7 +269,7 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
       const kind = /** @type {GraphKind} */ (pickKind);
       onEvent(graphKind(kind).arity === 0 ? { type: "add", kind } : { type: "pick", kind });
     } else if (input !== undefined) {
-      onEvent({ type: "set", slot: Number(slot), input });
+      onEvent({ type: "set", slot: Number(slot), input, ...extendOf(event) });
     } else if (picker === "restore") {
       onRestore();
     } else if (picker === "add" || picker === "back" || picker === "close") {
@@ -281,8 +302,22 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
     if (add && root.contains(add) && pending() !== null) event.preventDefault();
   }
 
+  // The input whose Space press was read on its way down: only its release is kept from clicking.
+  /** @type {EventTarget | null} */
+  let readDown = null;
+
   /** @param {KeyboardEvent} event */
   function onKeyDown(event) {
+    // Space or Enter with a key held is read here, with its keys, and the click it would make is
+    // not. A key held long enough to repeat is read once.
+    if (heldPress(event) && event.target instanceof HTMLElement) {
+      event.preventDefault();
+      if (event.repeat) return;
+      readDown = event.key === " " ? event.target : null;
+      const { slot, input } = event.target.dataset;
+      onEvent({ type: "set", slot: Number(slot), input: input ?? "", ...extendOf(event) });
+      return;
+    }
     if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.dataset.threshold !== undefined) {
       event.preventDefault();
       typed();
@@ -309,15 +344,26 @@ export function bindGraphPicker(root, { onEvent, onRestore }) {
     if (next instanceof HTMLElement) next.focus();
   }
 
+  // A button clicks on Space's release, which a press read on its way down must not make; a
+  // plain Space press keeps its click, whatever keys are held when it is let go.
+  /** @param {KeyboardEvent} event */
+  function onKeyUp(event) {
+    if (event.key !== " " || event.target !== readDown) return;
+    readDown = null;
+    event.preventDefault();
+  }
+
   root.addEventListener("click", onClick);
   root.addEventListener("mousedown", onMouseDown);
   root.addEventListener("keydown", onKeyDown);
+  root.addEventListener("keyup", onKeyUp);
   root.addEventListener("change", onChange);
   return Object.freeze({
     destroy() {
       root.removeEventListener("click", onClick);
       root.removeEventListener("mousedown", onMouseDown);
       root.removeEventListener("keydown", onKeyDown);
+      root.removeEventListener("keyup", onKeyUp);
       root.removeEventListener("change", onChange);
     },
   });
