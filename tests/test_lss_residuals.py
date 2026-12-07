@@ -641,3 +641,105 @@ def test_a_far_row_is_drawn_where_it_is_and_a_far_censored_row_from_its_tail(fit
     assert bounded.quantile[3] == pytest.approx(float(expected), rel=1e-12)
     np.testing.assert_array_equal(bounded.quantile[:3], residuals.quantile[:3])
     assert bounded.clipped_rows == 0
+
+
+def _tweedie_survival(y: float, rate: float, jump_scale: float, terms: int = 600) -> mp.mpf:
+    """``P(Y > y)`` of a compound Poisson law with unit-shape gamma jumps, to 50 digits."""
+    with mp.workdps(50):
+        lam, x = mp.mpf(rate), mp.mpf(y) / mp.mpf(jump_scale)
+        return mp.fsum(
+            mp.exp(-lam) * lam**k / mp.factorial(k) * mp.gammainc(k, x, mp.inf, regularized=True)
+            for k in range(1, terms)
+        )
+
+
+def test_a_refused_window_sends_back_its_own_row_alone() -> None:
+    """A TweedieLSS row at mean 1, dispersion 1 and power 1.5 (claim rate 2, unit-shape jumps of
+    scale 0.5) with response 100 scores ``-Phi^-1`` of its survival, about 18.06, against
+    mpmath's series at 50 digits. A second row at response ``1e10``, whose window the family
+    refuses, keeps its probabilities, and the first scores the same beside it.
+
+    Demonstration: at 3205a31ff the one refusal sent both rows back to their probabilities, and
+    the first read 7.09. Mutation check: dropping the window of the whole call on a refusal does
+    the same.
+    """
+    from superglm.distributional.families.tweedie import TweedieLSS
+    from superglm.distributional.residuals import _law_windows, _log_tails, _quantiles
+
+    family = TweedieLSS()
+    survival = _tweedie_survival(100.0, 2.0, 0.5)
+    with mp.workdps(50):
+        expected = mp.findroot(
+            lambda z: mp.log(mp.ncdf(-z)) - mp.log(survival), -special.ndtri(float(survival))
+        )
+
+    def scored(y: np.ndarray) -> np.ndarray:
+        theta = np.tile([1.0, 1.0, 1.5], (len(y), 1))
+        lower, upper = family.cdf_left_limit(y, theta), family.cdf(y, theta)
+        tails = _log_tails(lower, upper, _law_windows(family, y, theta, None))
+        return _quantiles(upper, np.ones(len(y)), tails)[0]
+
+    alone, shared = scored(np.array([100.0])), scored(np.array([100.0, 1e10]))
+    assert alone[0] == pytest.approx(float(expected), rel=1e-9)
+    assert shared[0] == alone[0]
+
+
+def test_an_atom_whose_mass_underflows_is_still_an_atom() -> None:
+    """A TweedieLSS zero at mean 1, dispersion ``2 / 750`` and power 1.5: its claim rate is 750,
+    so ``P(Y = 0) = exp(-750)`` rounds to 0 and both ends of its jump ``[0, P(Y = 0)]`` read 0.
+    Its log tails keep the jump: the lower end is the law's own 0 (nothing lies below zero) and
+    the upper ``log P(Y = 0) = -750``, the closed form ``-rate``, so it is counted as an atom.
+
+    Demonstration: at 3205a31ff both ends read -750 and the row counted as continuous. Mutation
+    check: reading the lower end from the window at ``y`` does the same.
+    """
+    from superglm.distributional.families.tweedie import TweedieLSS
+    from superglm.distributional.residuals import _jumps, _law_windows, _log_tails
+
+    family = TweedieLSS()
+    y, theta = np.zeros(1), np.array([[1.0, 2.0 / 750.0, 1.5]])
+    lower, upper = family.cdf_left_limit(y, theta), family.cdf(y, theta)
+    assert lower[0] == upper[0] == 0.0
+    tails = _log_tails(lower, upper, _law_windows(family, y, theta, None))
+    assert tails[0, 0] == -np.inf and tails[0, 2] == 0.0
+    assert tails[0, 1] == pytest.approx(-750.0, rel=1e-12)
+    assert _jumps(lower, upper, tails)[0]
+
+
+def test_reused_residuals_are_read_from_their_tails_and_legacy_ones_as_before(fit_case) -> None:
+    """Three GaussianLS rows, the first 30 standard deviations up. A reused payload whose first
+    residual is turned to -100, the wrong side of its row's law, is refused: past the clip a
+    residual must lie between the scores of its jump's two ends, both +30 here. A payload made
+    before log tails (``log_tails=None``) with the first row right-censored is read as the base
+    read it: its residuals are ``ndtri`` of its clipped PIT and its atoms the jumps its
+    probabilities show, none here, since both ends of the censored row's interval round to 1.
+
+    Demonstration: at 3205a31ff the turned payload was drawn at -100 and the legacy one refused.
+    Mutation checks: testing only the residual's sign against the clip's accepts the first;
+    counting a legacy payload's atoms from the log tails refuses the second.
+    """
+    from superglm.distributional.checks.qq import qq_payload
+
+    fitted, X, y = fit_case
+    X, y = X.iloc[:3], np.asarray(y[:3], dtype=np.float64).copy()
+    theta = np.asarray(fitted.predict_parameters(X), dtype=np.float64)
+    y[0] = theta[0, 0] + 30.0 * theta[0, 1]
+    residuals = compute_residuals(fitted, X, y)
+    assert residuals.quantile[0] == pytest.approx(30.0, rel=1e-12)
+    turned = residuals.quantile.copy()
+    turned[0] = -100.0
+    with pytest.raises(ValueError, match="same rows and deterministic evaluation"):
+        qq_payload(fitted, replace(residuals, quantile=turned), X=X, n_sim=1)
+
+    censored = ["right", "none", "none"]
+    current = compute_residuals(fitted, X, y, censored=censored)
+    assert current.pit_lower[0] == current.pit_upper[0] == 1.0
+    legacy = replace(
+        current,
+        log_tails=None,
+        quantile=special.ndtri(current.pit),
+        randomised_rows=0,
+        clipped_rows=1,
+    )
+    drawn = qq_payload(fitted, legacy, X=X, n_sim=1)
+    np.testing.assert_array_equal(drawn.observed, np.sort(legacy.quantile))

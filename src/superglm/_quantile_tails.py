@@ -27,8 +27,6 @@ from scipy import special
 
 #: ``log 2**-1074``, the log of the least positive float64, where a tail below it is read.
 LOG_LEAST_TAIL = math.log(2.0**-1074)
-#: The farthest residual a tail float64 holds gives, ``-Phi^-1(2**-1074)`` = 38.47.
-REACH = -float(special.ndtri_exp(LOG_LEAST_TAIL))
 
 
 def drawn_log_tails(
@@ -56,13 +54,19 @@ def normal_scores(log_lower: NDArray, log_upper: NDArray) -> NDArray[np.float64]
     return np.where(lower <= upper, special.ndtri_exp(lower), -special.ndtri_exp(upper))
 
 
-def residual_tails(quantile: NDArray) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Each residual's two tails as a band reads them: ``Phi(z)`` and ``log Phi(-z)``.
+def residual_tails(
+    quantile: NDArray,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Each residual's tails as a band reads them: ``Phi(z)``, ``log Phi(z)`` and
+    ``log Phi(-z)``.
 
-    The upper one is read in logs, so a residual whose ``Phi(z)`` rounds to 1 keeps it. A
-    residual at the floor, ``-38.47``, has its lower tail at the least positive float64, where
-    ``ndtr`` rounds to 0, and reads it there, as its upper tail at ``38.47`` is read.
+    A band reads each side's tail in logs wherever float64 cannot hold it as a probability: a
+    residual whose ``Phi(z)`` rounds to 1 keeps its upper tail, and one below about ``-37.7``,
+    where ``ndtr`` rounds to 0, its lower tail. ``Phi(z)`` is then ``exp(log Phi(z))``, the
+    subnormal float64 rounds the tail to.
     """
     z = np.asarray(quantile, dtype=np.float64)
-    lower = special.ndtr(z)
-    return np.where((lower == 0.0) & (z >= -REACH), 2.0**-1074, lower), special.log_ndtr(-z)
+    lower, log_lower = special.ndtr(z), special.log_ndtr(z)
+    with np.errstate(under="ignore"):
+        pit = np.where(lower == 0.0, np.exp(log_lower), lower)
+    return pit, log_lower, special.log_ndtr(-z)

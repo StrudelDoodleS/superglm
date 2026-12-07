@@ -985,9 +985,9 @@ def _panel_levels(blocks: Iterable[NDArray[np.float64]], *, log: bool) -> float:
     the least."""
     levels = []
     for block in blocks:
-        pit, log_q = residual_tails(block)
+        pit, log_p, log_q = residual_tails(block)
         rank = max(_monte_carlo_rank(len(block), CHECK_ALPHA), 1)
-        levels.append(_order_statistic_levels(pit, resolve=rank, log=log, log_q=log_q))
+        levels.append(_order_statistic_levels(pit, resolve=rank, log=log, log_q=log_q, log_p=log_p))
     return monte_carlo_level(np.min(levels, axis=0), alpha=CHECK_ALPHA)
 
 
@@ -1510,13 +1510,15 @@ class NullReplicates:
     the statistics' logs. ``levels`` then holds float64's rounding of it, zero or a subnormal,
     and the band is drawn at the log. Every other check maps to ``None``.
 
-    ``quantiles`` are each replicate's quantile residuals of the occurrences Q-Q and PIT read,
-    scored as the split's are, a read-only ``(n_draws, occurrences)`` block in the order of the
+    ``transforms`` are each replicate's transforms of the occurrences Q-Q and PIT read,
+    randomised and clipped as the split's are, and ``quantiles`` their quantile residuals,
+    scored as the split's are: read-only ``(n_draws, occurrences)`` blocks in the order of the
     split's residual sample (``_sample_residuals`` at ``CHECK_SEED``), or ``None`` when nothing
-    was simulated. The checks of ``INPUT_CHECKS`` read their levels from them, binned as their
-    own view bins the split. They hold ``8 n_draws`` bytes per occurrence: 1.6 MB at 2,000
-    rows, 79 MB at the sampler's cap of 100,000. ``transforms``, a caller's block of their PITs
-    in their place, is read as ``ndtri(transforms)``.
+    was simulated. The checks of ``INPUT_CHECKS`` read their levels from ``quantiles``, binned as
+    their own view bins the split; a residual past the clip keeps its place there, which its
+    clipped transform does not. Each block holds ``8 n_draws`` bytes per occurrence: 1.6 MB at
+    2,000 rows, 79 MB at the sampler's cap of 100,000. A caller that gives ``transforms`` alone
+    has ``quantiles`` read as ``ndtri(transforms)``.
     """
 
     levels: Mapping[str, float | None]
@@ -1784,8 +1786,8 @@ class _Scores(NamedTuple):
     a ``(replicates, n)`` block; each other check's statistic per replicate, or ``None`` where it
     has none; each replicate's PIT histogram; each actual-over-expected table's
     ``(replicates, cells)`` actual totals by name; the natural logs of the PIT, quantile
-    calibration and residual statistics; and the quantile residuals unsorted, in the sample's
-    order."""
+    calibration and residual statistics; and the quantile residuals and the transforms
+    unsorted, in the sample's order."""
 
     quantiles: NDArray[np.float64]
     statistics: dict[str, NDArray[np.float64] | None]
@@ -1793,6 +1795,7 @@ class _Scores(NamedTuple):
     totals: dict[str, NDArray[np.float64]]
     log_statistics: dict[str, NDArray[np.float64] | None]
     occurrences: NDArray[np.float64] | None = None
+    transforms: NDArray[np.float64] | None = None
 
     def levels(self) -> tuple[dict[str, float | None], dict[str, float], bool]:
         """Each check's level by Barnard's rule at ``CHECK_ALPHA``, Q-Q's read exactly; the
@@ -1802,8 +1805,8 @@ class _Scores(NamedTuple):
         Each level is selected on its own: a check whose replicate statistics give no finite
         level (one undefined, too few replicates) has none, and the others keep theirs.
         """
-        # Each residual's two tails, so one whose PIT rounds to 1 keeps its upper tail.
-        pit, log_q = residual_tails(self.quantiles)
+        # Each residual's tails, so one whose PIT rounds to 1, or to 0, keeps them.
+        pit, log_p, log_q = residual_tails(self.quantiles)
         selections = {
             "check_qq": functools.partial(
                 _monte_carlo_order_statistic_level, pit, alpha=CHECK_ALPHA, log_q=log_q
@@ -1820,7 +1823,12 @@ class _Scores(NamedTuple):
                 )
         in_logs = {
             "check_qq": functools.partial(
-                _monte_carlo_order_statistic_level, pit, alpha=CHECK_ALPHA, log=True, log_q=log_q
+                _monte_carlo_order_statistic_level,
+                pit,
+                alpha=CHECK_ALPHA,
+                log=True,
+                log_q=log_q,
+                log_p=log_p,
             )
         }
         for report, values in self.log_statistics.items():
@@ -1917,7 +1925,7 @@ def _scores(
         "check_calibration": log_calibration,
         "check_residuals": residual,
     }
-    return _Scores(read_quantiles, statistics, pit, by_table, log_statistics, occurrences)
+    return _Scores(read_quantiles, statistics, pit, by_table, log_statistics, occurrences, read)
 
 
 def _cell_statistics(
@@ -2040,6 +2048,7 @@ def null_replicates(
         seed=int(seed),
         note=_UNSIMULATED_ROWS if refused or not split.complete else None,
         log_levels=log_levels,
+        transforms=scores.transforms,
         quantiles=scores.occurrences,
     )
 

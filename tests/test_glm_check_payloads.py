@@ -1084,6 +1084,34 @@ def test_a_qq_reads_the_upper_tail_of_a_residual_whose_pit_rounds_to_one():
     assert (qq["outside"], qq["flagged"]) == (0, False)
 
 
+@pytest.mark.parametrize("log_tail", [-720.0, -740.0])
+def test_a_qq_reads_the_lower_tail_of_a_residual_whose_pit_underflows(log_tail):
+    """One held-out Gaussian row whose lower tail ``Phi(z)`` is ``exp(log_tail)``, read at a
+    given log level ``log_tail - 1``. ``ndtr`` rounds that tail to 0. With one row the order
+    statistic is uniform, so its two-sided tail is ``2 Phi(z)``, above the level: the row lies
+    inside its band's lower edge and stays inside, as its mirror image above the mean does.
+
+    Demonstration: at 3205a31ff the lower tail was read as ``2**-1074``, and the row was flagged
+    while its mirror image was not. Mutation check: reading ``pit`` as ``2**-1074`` where
+    ``ndtr`` rounds to 0, and the lower tail as its log, does the same.
+    """
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"x": rng.normal(size=100)})
+    y = rng.normal(size=100)
+    model = SuperGLM(family="gaussian", features={"x": Numeric()}).fit(X, y)
+    metrics = model.metrics(X, y)
+    mean, sd = metrics._mu[0], math.sqrt(metrics.phi_likelihood)
+    z = -special.ndtri_exp(log_tail)
+    level = log_tail - 1.0
+    assert math.log(2.0) + log_tail > level and special.ndtr(-z) == 0.0
+    for sign in (-1.0, 1.0):
+        rows = checks.glm_residual_rows(model, X.iloc[:1], [mean + sign * z * sd])
+        assert rows.quantile[0] == pytest.approx(sign * z, rel=1e-9)
+        qq = checks.qq_check(rows, local_level=level, log=True).to_json()
+        assert qq["band_lower"][0] < rows.quantile[0] < qq["band_upper"][0]
+        assert (qq["outside"], qq["flagged"]) == (0, False)
+
+
 def test_held_binomial_rows_are_scored_from_the_likelihood_tail():
     """A binomial row at offset 35 with response 0 is past the working clip, and its residual
     reads the likelihood's tail at the unclipped predictor: a draw on ``[0, 1 - p]``, with

@@ -105,3 +105,95 @@ def test_a_far_tweedie_row_reads_the_survival_series():
         expected = mp.findroot(lambda z: mp.log(mp.ncdf(-z)) - mp.log(survival), start)
     assert float(survival) < 1e-20
     assert found == pytest.approx(float(expected), rel=1e-12)
+
+
+def test_a_count_far_above_a_tiny_negative_binomial_mean_reads_its_small_tail():
+    """A count of 1 at size 3 and a held-out mean near ``2.7e-22`` (offset -50 on the log link):
+    ``theta / (mu + theta)`` rounds to 1, so SciPy's ``nbinom.sf`` at it reads 0, yet the row's
+    upper tail at its draw is ``P(K >= 1) (1 - r) + P(K >= 2) r``, about ``mu (1 - r)``. Its
+    reference is the closed form ``P(K >= 1) = 1 - (theta / (mu + theta))^theta`` and ``P(K = 1)
+    = theta (theta / (mu + theta))^theta mu / (mu + theta)``, at 50 digits, and the residual,
+    about 9.79, is ``-Phi^-1`` of it.
+
+    Demonstration: at 3205a31ff both SciPy tails were 0 and the row read the floor, 38.47.
+    Mutation check: reading the tails from ``nbinom.sf`` at ``p = theta / (mu + theta)`` again
+    does the same.
+    """
+    model, X, y = _book(
+        NegativeBinomial(theta=3.0),
+        lambda rng, mean: rng.negative_binomial(3.0, 3.0 / (3.0 + mean)).astype(float),
+    )
+    offset = np.zeros(len(y))
+    offset[0], y[0] = -50.0, 1.0
+    metrics = model.metrics(X, y, offset=offset)
+    found = metrics.residuals("quantile", seed=SEED)[0]
+    r = np.random.default_rng(SEED).random(len(y))[0]
+    with mp.workdps(50):
+        mu, theta = mp.mpf(float(metrics._mu[0])), mp.mpf(3)
+        zero = (theta / (mu + theta)) ** theta
+        at_least_one = 1 - zero
+        at_least_two = at_least_one - theta * zero * mu / (mu + theta)
+        tail = at_least_one * (1 - mp.mpf(float(r))) + at_least_two * mp.mpf(float(r))
+    assert 1e-23 < float(metrics._mu[0]) < 1e-21
+    assert found == pytest.approx(-special.ndtri(float(tail)), rel=1e-12)
+    assert 9.0 < found < 10.5
+
+
+def test_a_held_non_event_reads_its_stored_log_tail():
+    """A binomial row 740 logits up (an offset) with response 0: its draw lies on
+    ``[0, 1 - p]``, so its log lower tail is ``log(1 - p) + log r``, with ``log(1 - p)``
+    SciPy's ``log_expit(-eta)`` at the row's unclipped predictor, about -740, where ``1 - p``
+    is a subnormal float64 keeps three digits of. The residual is ``ndtri_exp`` of it.
+
+    Demonstration: at 3205a31ff the row read ``log(exp(log(1 - p)))``, the subnormal's log, and
+    its residual moved in the fifth digit. Mutation check: patching the non-event chance in as
+    ``exp`` of the stored log tail again does the same.
+    """
+    from superglm.distributions import Binomial
+
+    X = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 20)})
+    model = SuperGLM(family=Binomial(), features={"x": Numeric()})
+    model.fit(X, np.tile([0.0, 1.0], 10))
+    offset = np.zeros(20)
+    offset[0] = 740.0
+    y = np.tile([0.0, 1.0], 10)
+    metrics = model.metrics(X, y, offset=offset)
+    eta = float(special.logit(model.predict(X.iloc[:1])[0])) + 740.0
+    log_non_event = special.log_expit(-eta)
+    r = np.random.default_rng(SEED).random()
+    assert -744.0 < log_non_event + np.log(r) < -738.0
+    expected = special.ndtri_exp(log_non_event + np.log(r))
+    assert metrics.residuals("quantile", seed=SEED)[0] == pytest.approx(expected, rel=1e-12)
+
+
+def test_the_tweedie_survival_reads_its_terms_about_the_poisson_mode(monkeypatch):
+    """One row at a claim rate of 100,000 (jump shape 1, scale 1) and response 100,200, near its
+    median: its survival ``sum P(N = k) Q(k, y)`` is summed from the Poisson mode outward, each
+    direction stopping once the terms left are below ``u`` of the sum, as Dunn and Smyth (2005)
+    sum the density. The incomplete gamma functions it evaluates are counted, and are far fewer
+    than the rate; the sum matches SciPy's terms summed over 8,000 orders about the mode
+    (``k`` from 96,000), outside which the Poisson mass is below ``1e-30``, to ``1e-9``: SciPy's
+    Poisson mass at this rate is a difference of logs near ``1e6``, good to about ``1e-10``.
+
+    Demonstration: at 3205a31ff the series ran from order 1 and evaluated about 102,650 of them.
+    Mutation check: starting the sum at order 1 does the same.
+    """
+    from scipy.special import gammaincc
+
+    from superglm.inference.metrics import _compound_survival
+
+    rate, y = 100_000.0, 100_200.0
+    counted = 0
+    real = special.gammaincc
+
+    def counting(a, x):
+        nonlocal counted
+        counted += np.size(a)
+        return real(a, x)
+
+    k = np.arange(96_000, 104_000)
+    expected = np.sum(stats.poisson.pmf(k, rate) * gammaincc(k, y))
+    monkeypatch.setattr(special, "gammaincc", counting)
+    found = _compound_survival(np.array([y]), np.array([rate]), 1.0, np.ones(1))[0]
+    assert found == pytest.approx(expected, rel=1e-9)
+    assert counted < 20.0 * np.sqrt(rate)

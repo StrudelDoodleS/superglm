@@ -509,20 +509,45 @@ def _compound_survival(y, rate, shape, scale):
     """``P(Y > y)`` of compound Poisson-gamma rows at ``y > 0``: ``sum_{k >= 1} P(N = k)
     Q(k shape, y / scale)``, ``N ~ Poisson(rate)``.
 
-    Every term is nonnegative and at most its Poisson mass, so the mass ``P(N > k)`` not yet
-    summed bounds what is left, and a row stops once that is below ``u`` of its sum, or 0.
+    Summed as Dunn and Smyth (2005, *Statistics and Computing* 15(4)) sum the density's series:
+    from the Poisson mode ``m = max(1, floor(rate))`` outward, both ways at once, each Poisson
+    mass from its neighbour's. Every term is nonnegative. Above ``k`` the terms left are at most
+    ``P(N > k)``; below it at most ``Q(k shape, x) P(N < k)``, ``Q`` growing with its shape.
+    Each Poisson tail is bounded by its first term over one less the masses' ratio beyond it,
+    and each direction stops once its bound is below ``u`` of the sum, or 0: a row near its
+    median reads of order ``sqrt(rate)`` terms, not ``rate``.
     """
-    from scipy.stats import gamma as gamma_dist
+    from scipy import special
     from scipy.stats import poisson
 
-    total = np.zeros(len(y))
-    live = np.arange(len(y))
-    k = 0
-    while live.size:
-        k += 1
-        lam = rate[live]
-        total[live] += poisson.pmf(k, lam) * gamma_dist.sf(y[live], a=k * shape, scale=scale[live])
-        live = live[poisson.sf(k, lam) > UNIT_ROUNDOFF * total[live]]
+    x = y / scale
+    mode = np.maximum(np.floor(rate), 1.0)
+    mass = poisson.pmf(mode, rate)
+    total = mass * special.gammaincc(mode * shape, x)
+    # Each direction's order ``k`` and Poisson mass, starting at the mode.
+    k_up, k_down, mass_up, mass_down = mode.copy(), mode.copy(), mass.copy(), mass.copy()
+    up, down = np.arange(len(y)), np.flatnonzero(mode > 1.0)
+    while up.size or down.size:
+        k_up[up] += 1.0
+        mass_up[up] *= rate[up] / k_up[up]
+        mass_down[down] *= k_down[down] / rate[down]
+        k_down[down] -= 1.0
+        orders = np.r_[k_up[up], k_down[down]]
+        tail = special.gammaincc(orders * shape, np.r_[x[up], x[down]])
+        upper, lower = tail[: up.size], tail[up.size :]
+        total[up] += mass_up[up] * upper
+        total[down] += mass_down[down] * lower
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # P(N > k) <= P(N = k + 1) / (1 - rate / (k + 2)), once k + 2 > rate.
+            ratio = rate[up] / (k_up[up] + 2.0)
+            next_up = mass_up[up] * rate[up] / (k_up[up] + 1.0)
+            left_up = np.where(ratio < 1.0, next_up / (1.0 - ratio), np.inf)
+            # P(N < k) <= P(N = k - 1) / (1 - (k - 1) / rate), and k <= rate.
+            k, lam = k_down[down], rate[down]
+            left_down = lower * mass_down[down] * (k / lam) / (1.0 - (k - 1.0) / lam)
+        # A bound that is NaN (a rate float64 cannot hold) stops its row too.
+        up = up[left_up > UNIT_ROUNDOFF * total[up]]
+        down = down[(k > 1.0) & (left_down > UNIT_ROUNDOFF * total[down])]
     return total
 
 
@@ -1192,11 +1217,11 @@ class ModelMetrics:
             # at the cost of inverting the unit-weight marginal (warned at fit time by
             # PriorWeightLatticeWarning).
             non_event = 1.0 - mu
-            log_event = log(mu)
+            log_event, log_non_event = log(mu), log(non_event)
             if self._held is not None:
                 non_event = self._held.patched(non_event, self._held.complement)
                 log_event = self._held.patched(log_event, self._held.log_p)
-            log_non_event = log(non_event)
+                log_non_event = self._held.patched(log_non_event, self._held.log_q)
             zero = y == 0
             a = np.where(zero, 0.0, non_event)
             b = np.where(zero, non_event, 1.0)
@@ -1250,13 +1275,21 @@ class ModelMetrics:
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
+            # P(K > k) = I_x(k + 1, size) at x = mu / (mu + theta), formed on its own side: at a
+            # mean far below theta, theta / (mu + theta) rounds to 1 and SciPy's sf to 0.
+            x_nb = mu / (mu + theta)
+
+            def nb_survival(k, size, x):
+                with np.errstate(invalid="ignore"):
+                    return np.where(k < 0.0, 1.0, special.betainc(k + 1.0, size, x))
+
             def tails(rows):
-                k, size, chance = count[rows], n_param[rows], p_nb[rows]
+                k, size, x = count[rows], n_param[rows], x_nb[rows]
                 return (
                     log(a[rows]),
                     log(b[rows]),
-                    log(nbinom.sf(k - 1, n=size, p=chance)),
-                    log(nbinom.sf(k, n=size, p=chance)),
+                    log(nb_survival(k - 1, size, x)),
+                    log(nb_survival(k, size, x)),
                 )
 
         elif isinstance(self._family, Gamma):
@@ -1400,13 +1433,20 @@ class ModelMetrics:
                 lam_max = float(np.max(lam_p))
                 k_max = max(int(lam_max + 6 * np.sqrt(max(lam_max, 1))) + 1, 5)
 
-                cdf_vals = p_zero_p.copy()
-                for k in range(1, k_max + 1):
-                    pk = poisson.pmf(k, lam_p)
-                    gk = gamma_dist.cdf(y_p, a=k * alpha_p, scale=scale_p)
-                    cdf_vals += pk * gk
+                # A row above its mean reads its survival alone: the law is skewed right, so
+                # there the survival is the smaller tail, or near half. The others sum the
+                # distribution function's series, and one above its median by it reads its
+                # survival as well.
+                upper_half = y_p > mu[pos_mask]
+                cdf_rows = np.flatnonzero(~upper_half)
+                cdf_vals = np.empty(len(y_p))
+                cdf_vals[cdf_rows] = p_zero_p[cdf_rows]
+                for k in range(1, k_max + 1 if cdf_rows.size else 1):
+                    pk = poisson.pmf(k, lam_p[cdf_rows])
+                    gk = gamma_dist.cdf(y_p[cdf_rows], a=k * alpha_p, scale=scale_p[cdf_rows])
+                    cdf_vals[cdf_rows] += pk * gk
 
-                upper_half = cdf_vals > 0.5
+                upper_half[cdf_rows] = cdf_vals[cdf_rows] > 0.5
                 if np.any(upper_half):
                     s = _compound_survival(
                         y_p[upper_half], lam_p[upper_half], alpha_p, scale_p[upper_half]
@@ -1429,10 +1469,11 @@ class ModelMetrics:
                 summed = survival[rows][positive]
                 read = ~np.isnan(summed)
                 below = u[rows][positive]
-                found[:, positive] = point_tails(
-                    np.where(read, np.log1p(-summed), log(below)),
-                    np.where(read, log(summed), np.log1p(-below)),
-                )
+                with np.errstate(divide="ignore"):
+                    found[:, positive] = point_tails(
+                        np.where(read, np.log1p(-summed), log(below)),
+                        np.where(read, log(summed), np.log1p(-below)),
+                    )
                 return tuple(found)
 
         else:

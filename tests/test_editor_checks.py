@@ -2840,3 +2840,47 @@ def test_a_replicate_level_reads_the_upper_tail_of_a_residual_whose_pit_rounds_t
     assert 0.0 < expected < 1e-16
     assert scores.levels()[0]["check_qq"] == expected
     assert checks._panel_levels([z], log=False) == expected
+
+
+def test_a_replicate_level_reads_the_lower_tail_of_a_residual_whose_pit_underflows():
+    """Ninety-nine replicates of 30 residuals, twenty with their least between -38.4 and -37.7
+    standard deviations, where ``ndtr`` rounds ``Phi(z)`` to 0. Each of those replicates'
+    statistic is its least point's two-sided tail, ``2 (1 - (1 - Phi(z))^30)``, whose log is
+    ``log 60 + log Phi(z)`` to float64, ``log Phi(z)`` SciPy's ``log_ndtr``; every other point and
+    replicate lies far above it. Barnard's level at 99 replicates is the 5th smallest, read in
+    logs, by Q-Q's replicates and by a worm panel alike.
+
+    Demonstration: at 3205a31ff each such tail was read at ``2**-1074``, so the level sat at
+    ``log 60 - 744.44`` wherever the twenty residuals lay. Mutation check: reading ``pit`` as
+    ``2**-1074`` where ``ndtr`` rounds to 0, and the lower tail as its log, does the same.
+    """
+    z = np.sort(np.random.default_rng(8).normal(size=(99, 30)), axis=1)
+    z[:20, 0] = np.linspace(-38.4, -37.7, 20)
+    assert np.all(special.ndtr(z[:20, 0]) == 0.0)
+    expected = np.sort(math.log(60.0) + special.log_ndtr(z[:20, 0]))[4]
+    scores = checks._Scores(
+        quantiles=z,
+        statistics={"check_pit": None, "check_calibration": None, "check_ae": None},
+        counts=np.zeros((99, 20), dtype=np.int64),
+        totals={},
+        log_statistics={"check_pit": None, "check_calibration": None},
+    )
+    assert scores.levels()[1]["check_qq"] == pytest.approx(expected, rel=1e-12)
+    assert checks._panel_levels([z], log=True) == pytest.approx(expected, rel=1e-12)
+
+
+def test_null_replicates_keep_their_transforms_beside_their_residuals(calm):
+    """Five replicates of the calm split: ``transforms`` are each replicate's randomised and
+    clipped PITs, a read-only ``(5, occurrences)`` block as callers had it, beside
+    ``quantiles``, their residuals. Every transform of this well-fitted split lies inside the
+    clip, where the residual is ``ndtri`` of it.
+
+    Demonstration: at 3205a31ff ``transforms`` was ``None``. Mutation check: dropping it from
+    ``null_replicates`` does the same.
+    """
+    replicates = null_replicates(calm.lss, calm.validation, inputs=["x", "g"], n_draws=5)
+    transforms, quantiles = replicates.transforms, replicates.quantiles
+    assert transforms.shape == quantiles.shape == (5, len(calm.validation.y))
+    assert not transforms.flags.writeable and not quantiles.flags.writeable
+    assert np.all((transforms > 1e-12) & (transforms < 1.0 - 1e-12))
+    np.testing.assert_array_equal(quantiles, special.ndtri(transforms))
