@@ -123,6 +123,7 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         },
         "_response_tails.py": {"kernels._common", "kernels._curvature_direction"},
         "_declared_bounds.py": {
+            "kernels._common",
             "kernels._curvature_direction",
             "kernels._declared",
             "kernels._gg_log_tail",
@@ -280,7 +281,6 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         ADAPTERS / "gamma.py": {
             "family",
             "kernels._body_functionals",
-            "kernels._common",
             "families._response_bounds",
             "kernels._declared_bounds",
             "weights",
