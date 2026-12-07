@@ -30,3 +30,19 @@ def log_beta_tail(a: int, b: int, x) -> float:
             if ratio < 1 and term * ratio / (1 - ratio) < total * mp.mpf(10) ** -45:
                 break
         return float(mp.log(total))
+
+
+def lower_edge_z(a: int, b: int, level: float) -> float:
+    """``Phi^-1`` of the ``level / 2`` quantile of ``Beta(a, b)``: an equal local levels band's
+    lower edge on the normal scale. Bisection in ``log x`` on ``log_beta_tail`` below the mean,
+    then Newton on ``log Phi``, at 60 digits."""
+    with mp.workdps(60):
+        log_p = mp.log(mp.mpf(level) / 2)
+        low, high = mp.mpf(-2000), mp.log(mp.mpf(a) / (a + b))
+        for _ in range(120):
+            middle = (low + high) / 2
+            low, high = (
+                (middle, high) if log_beta_tail(a, b, mp.exp(middle)) < log_p else (low, middle)
+            )
+        log_x = (low + high) / 2
+        return float(mp.findroot(lambda t: mp.log(mp.ncdf(t)) - log_x, -mp.sqrt(-2 * log_x)))
