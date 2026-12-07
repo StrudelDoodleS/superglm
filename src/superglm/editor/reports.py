@@ -215,9 +215,9 @@ def split_metrics_payload(
     """Assemble split rows from cached original/current scalar pairs.
 
     A split the edited model cannot score, a SuperLSS's or one with rows a
-    SuperGLM gives no quote (an ``"error"`` in its scalar dictionary), is a row
+    SuperGLM gives no prediction (an ``"error"`` in its scalar dictionary), is a row
     with ``available`` False and the reason as ``error``. Where only the original
-    model has no quote for some rows, the edited scores are shown and the
+    model has no prediction for some rows, the edited scores are shown and the
     original's and the change read None. ``paired`` holds, by split, each
     metric's change with its paired SE (``metrics.paired_metrics``); a split it
     names gains ``metrics.paired``.

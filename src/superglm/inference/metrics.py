@@ -549,7 +549,7 @@ class ModelMetrics:
     the model was fitted on: a discrete fit's own mean belongs to its binned
     design, which ``predict`` does not reproduce.  ``SuperGLM.summary``
     reports the fit's own statistics instead.  One kind of row is not read
-    at ``predict``'s mean: a logit, probit or cloglog binomial row priced
+    at ``predict``'s mean: a logit, probit or cloglog binomial row predicted
     outside the range the solver works in, which is 1e-7 to 1 - 1e-7, or to
     1 - 2e-7 under cloglog.  Where a row of positive weight out there
     contradicts its outcome, on these rows or at the end of the fit, every

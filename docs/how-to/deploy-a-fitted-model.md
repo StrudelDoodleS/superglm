@@ -176,7 +176,7 @@ Two rules a loader must implement, and one it must not assume:
    constant pieces and their factor is `Relativity`. Do **not** put them through
    the formula: `u` on an infinite width is `inf/inf`, which is `NaN`, and the
    zero higher coefficients do not absorb it because `0 * NaN` is `NaN`. You
-   would get `NaN` on exactly the rows that price the extremes of the book. The
+   would get `NaN` on exactly the rows at the extremes of the book. The
    branch costs nothing — `-inf` does not cast to `DECIMAL`, so an unbounded key
    has to be recognised before it can be parsed at all.
 3. **Read the closing bracket.** Rows are `[lower, upper)` — except the last row
@@ -388,7 +388,7 @@ cache.
 A prediction of fewer than 8,192 rows compiles nothing. From 8,192 rows up,
 with covariate values that differ from row to row, the first call compiles two
 small kernels: 0.14 s when Numba's cache holds them and 0.65 s when it does
-not. A function that scores single quotes or small batches never reaches them,
+not. A function that scores single rows or small batches never reaches them,
 and needs nothing from the next section.
 
 ### Ship Numba's cache for large batches
@@ -422,7 +422,7 @@ directory (`superglm-numba-cache-u<your user id>`, made for you alone, mode
 when the process exits. Loading the model works with no setting from you.
 Nothing Numba compiles outlives the process, so the first prediction of 8,192
 rows or more compiles its two kernels (0.65 s), and a function that scores
-single quotes or small batches is not affected. superglm never changes a cache
+single rows or small batches is not affected. superglm never changes a cache
 location you set, and a directory you name has to be one you can write to.
 
 Child processes inherit the setting and share the cache while the process that

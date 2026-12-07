@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
+import pickle
 from types import SimpleNamespace
 
 import numpy as np
@@ -188,7 +190,7 @@ def test_review_frequency_spread_hand_calculated_bins():
     X = pd.DataFrame({"mean": [0.0, 10.0, 20.0, 30.0], "tail": [0.1, 0.2, 0.8, 0.9]})
     counts = np.array([1, 5, 1, 1])
     result = parameter_spread(_spread_stub(), X, threshold=1, n_bins=2, sample_weight=counts)
-    table = result.identically_priced
+    table = result.identically_predicted
     np.testing.assert_array_equal(table["n"], [6, 2])
     # Percentiles of the replicated tails [0.1, 0.2 x 5] and [0.8, 0.9], linear interpolation.
     np.testing.assert_allclose(
@@ -220,7 +222,7 @@ def test_rows_of_one_price_share_a_bin_whatever_their_order(semantics):
     for frame in (X, X.iloc[rows]):
         table = parameter_spread(
             _spread_stub(semantics), frame, threshold=1, n_bins=20
-        ).identically_priced
+        ).identically_predicted
         np.testing.assert_array_equal(table["bin"], [7, 17])
         np.testing.assert_array_equal(table["n"], [100, 25])
         np.testing.assert_array_equal(table["mean"], [10.0, 20.0])
@@ -240,7 +242,7 @@ def test_review_frequency_spread_stable_ties_match_expansion(counts, bins):
     expanded = parameter_spread(
         _spread_stub(), X.iloc[np.repeat(np.arange(3), counts)], threshold=1, n_bins=bins
     )
-    pd.testing.assert_frame_equal(compact.identically_priced, expanded.identically_priced)
+    pd.testing.assert_frame_equal(compact.identically_predicted, expanded.identically_predicted)
 
 
 def test_frequency_spread_bins_by_the_counts():
@@ -252,8 +254,8 @@ def test_frequency_spread_bins_by_the_counts():
     expanded = parameter_spread(
         _spread_stub(), X.iloc[np.repeat(np.arange(3), counts)], threshold=1, n_bins=2
     )
-    table = compact.identically_priced
-    pd.testing.assert_frame_equal(table, expanded.identically_priced)
+    table = compact.identically_predicted
+    pd.testing.assert_frame_equal(table, expanded.identically_predicted)
     np.testing.assert_array_equal(table["n"], [10, 2])
     np.testing.assert_array_equal(table["mean"], [0.0, 15.0])
 
@@ -267,7 +269,7 @@ def test_review_frequency_spread_huge_counts_stay_compact(monkeypatch):
     result = parameter_spread(
         _spread_stub(), X, threshold=1, n_bins=7, sample_weight=np.array([10**12, 10**12 + 3])
     )
-    assert result.identically_priced["n"].sum() == 2 * 10**12 + 3
+    assert result.identically_predicted["n"].sum() == 2 * 10**12 + 3
     assert result.tail_quantile.counts.sum() == 2 * 10**12 + 3
 
 
@@ -286,7 +288,7 @@ def test_frequency_spread_bins_in_linear_space():
     try:
         table = parameter_spread(
             stub, X, threshold=1, n_bins=bins, sample_weight=counts
-        ).identically_priced
+        ).identically_predicted
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -315,7 +317,7 @@ def test_review_spread_zero_rows_and_offsets_at_builder_boundary():
         weights=np.array([1.0, np.nan, 1.0]),
         offsets={"mean": np.array([3.0, np.nan, 4.0])},
     )
-    np.testing.assert_array_equal(result.identically_priced["mean"], [3.0, 24.0])
+    np.testing.assert_array_equal(result.identically_predicted["mean"], [3.0, 24.0])
 
 
 def test_review_portfolio_zero_rows_offsets_and_segments(gamma_case):
@@ -483,7 +485,7 @@ def test_review_prior_spread_keeps_physical_geometry_and_drops_extremes():
     X = pd.DataFrame({"mean": [0.0, 1e200, 10.0, 20.0, 30.0], "tail": [0.1, 1e200, 0.2, 0.8, 0.9]})
     counts = np.array([1.0, 0.0, 5.0, 1.0, 1.0])
     result = parameter_spread(_spread_stub("prior"), X, threshold=1, n_bins=2, sample_weight=counts)
-    table = result.identically_priced
+    table = result.identically_predicted
     np.testing.assert_array_equal(table["n"], [2, 2])
     np.testing.assert_allclose(table["mean"], [50 / 6, 25])
     np.testing.assert_allclose(table[["p_lo", "p_hi"]], [[0.105, 0.195], [0.805, 0.895]])
@@ -1074,17 +1076,74 @@ def test_parameter_spread_histograms_count_every_row(gamma_case) -> None:
     payload = spread.to_json()
     _assert_json_leaves(payload)
     assert set(payload["parameters"]) == {"mean", "scale"}
-    assert len(payload["identically_priced"]["bin"]) == 10
+    assert len(payload["identically_predicted"]["bin"]) == 10
 
 
-def test_identically_priced_bins_are_equal_count_ratios_of_sums(gamma_case) -> None:
+def test_spread_keeps_identically_priced_as_a_deprecated_alias(gamma_case) -> None:
+    """The renamed table still reads under its old name, in code and in payloads."""
+    fitted, X, y = gamma_case
+    spread = parameter_spread(fitted, X, threshold=float(np.quantile(y, 0.9)), n_bins=10)
+
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        alias = spread.identically_priced
+    assert alias is spread.identically_predicted
+
+    payload = spread.to_json()
+    assert payload["identically_priced"] == payload["identically_predicted"]
+
+
+def test_spread_builds_from_the_deprecated_keyword() -> None:
+    """``identically_priced=`` builds and replaces as the new keyword does, with a warning."""
+    old, new = {"bin": [0]}, {"bin": [1]}
+    rest = {"threshold": 10.0, "by": "mean", "n_bins": 1}
+    current = Spread({}, None, 0.99, identically_predicted=old, **rest)
+
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        built = Spread({}, None, 0.99, identically_priced=old, **rest)
+    assert built.identically_predicted is old
+    assert built == current
+
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        replaced = dataclasses.replace(current, identically_priced=new)
+    assert replaced.identically_predicted is new
+    assert replaced == dataclasses.replace(current, identically_predicted=new)
+
+    # The deprecated name, given, is the table, wherever the new one comes from.
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        both = Spread({}, None, 0.99, identically_predicted=old, identically_priced=new, **rest)
+    assert both.identically_predicted is new
+
+
+# pickle.dumps(protocol=4) of ``Spread({}, None, 0.99, identically_priced={"bin": [0],
+# "n": [3]}, threshold=10.0, by="mean", n_bins=1)`` under the class as it stood at
+# f16f470f5, before the rename. Plain Python values, so the bytes load under every
+# supported NumPy and pandas.
+_SPREAD_PICKLED_BEFORE_THE_RENAME = (
+    b"\x80\x04\x95\xe5\x00\x00\x00\x00\x00\x00\x00\x8c superglm.distributional.surfaces"
+    b"\x94\x8c\x06Spread\x94\x93\x94)\x81\x94}\x94(\x8c\nparameters\x94}\x94\x8c\rtail_quantile"
+    b"\x94N\x8c\x06tail_p\x94G?\xef\xae\x14z\xe1G\xae\x8c\x12identically_priced\x94}\x94(\x8c"
+    b"\x03bin\x94]\x94K\x00a\x8c\x01n\x94]\x94K\x03au\x8c\tthreshold\x94G@$\x00\x00\x00\x00"
+    b"\x00\x00\x8c\x02by\x94\x8c\x04mean\x94\x8c\x06n_bins\x94K\x01\x8c\x04kind\x94\x8c\x06"
+    b"spread\x94\x8c\x0eschema_version\x94K\x01ub."
+)
+
+
+def test_a_spread_pickled_before_the_rename_loads() -> None:
+    """A Spread saved under the old field name loads with its table under the new one."""
+    restored = pickle.loads(_SPREAD_PICKLED_BEFORE_THE_RENAME)
+    assert restored.identically_predicted == {"bin": [0], "n": [3]}
+    assert "identically_priced" not in vars(restored)
+    assert restored == Spread({}, None, 0.99, {"bin": [0], "n": [3]}, 10.0, "mean", 1)
+
+
+def test_identically_predicted_bins_are_equal_count_ratios_of_sums(gamma_case) -> None:
     fitted, X, y = gamma_case
     threshold = float(np.quantile(y, 0.9))
     rng = np.random.default_rng(4)
     weights = rng.gamma(2.0, 0.5, len(X))
     spread = parameter_spread(fitted, X, threshold=threshold, n_bins=20, sample_weight=weights)
 
-    table = spread.identically_priced
+    table = spread.identically_predicted
     assert list(table.columns) == [
         "bin",
         "n",
@@ -1401,12 +1460,12 @@ def test_surfaces_pass_the_row_law_and_the_sweep_offsets_through(gamma_case) -> 
     # The prior weight leaves the mean alone, so the prices the table bins by
     # do not move; the tail probability it reports beside them does.
     np.testing.assert_allclose(
-        spread.identically_priced["mean"].to_numpy(),
-        plain.identically_priced["mean"].to_numpy(),
+        spread.identically_predicted["mean"].to_numpy(),
+        plain.identically_predicted["mean"].to_numpy(),
     )
     assert not np.allclose(
-        spread.identically_priced["p_hi"].to_numpy(),
-        plain.identically_priced["p_hi"].to_numpy(),
+        spread.identically_predicted["p_hi"].to_numpy(),
+        plain.identically_predicted["p_hi"].to_numpy(),
     )
 
     # The density fan reads sweep offsets like every other prediction path.

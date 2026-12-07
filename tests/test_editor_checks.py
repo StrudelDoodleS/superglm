@@ -1391,7 +1391,9 @@ def test_rows_without_a_parameter_value_are_named_among_the_split(calm, monkeypa
     )
     body = check_body("check_pit", calm.lss, split, inputs=[])
     assert not body["available"]
-    assert body["reason"].startswith("1 of 4 rows have no quote under this model (row positions 3)")
+    assert body["reason"].startswith(
+        "1 of 4 rows have no prediction under this model (row positions 3)"
+    )
 
 
 def test_the_report_payload_carries_both_bodies(calm):

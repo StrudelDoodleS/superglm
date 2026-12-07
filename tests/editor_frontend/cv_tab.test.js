@@ -832,11 +832,11 @@ function text(markup) {
   return markup.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-test("a fold whose held-out rows have no quote shows why it has no score", () => {
+test("a fold whose held-out rows have no prediction shows why it has no score", () => {
   const payload = cvPayload();
   const [refused] = payload.results[0].folds;
   refused.scores = { deviance: null, gini: null };
-  refused.score_refused = "1 of fold 1's 4 held-out rows have no quote under this model (row positions 33).";
+  refused.score_refused = "1 of fold 1's 4 held-out rows have no prediction under this model (row positions 33).";
   const [first, second] = foldTable(foldTableMarkup(payload));
   for (const header of ["Deviance", "Gini"]) {
     // No number stands in for the refused score; the cell carries the reason.
@@ -853,7 +853,7 @@ test("a result with a refused fold says how many folds its mean and pooled score
   const payload = cvPayload();
   const [refused] = payload.results[0].folds;
   refused.scores = { deviance: null, gini: null };
-  refused.score_refused = "1 of fold 1's 4 held-out rows have no quote under this model (row positions 33).";
+  refused.score_refused = "1 of fold 1's 4 held-out rows have no prediction under this model (row positions 33).";
   payload.results[0].mean = { deviance: 0.3, gini: 0.22 };
   payload.results[0].pooled = { deviance: 0.3 };
   const cards = performanceCards(performanceMarkup(payload));

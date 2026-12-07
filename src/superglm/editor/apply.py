@@ -161,7 +161,7 @@ def apply_edits_to_model_copy_with_data(
     where such a level is one that fit never saw: it keeps its pin and the
     rest of the term is edited.
 
-    Where a scoring row of positive weight has no quote (``predict`` gives it
+    Where a scoring row of positive weight has no prediction (``predict`` gives it
     NaN), the edit stands with unavailable fit statistics and a row-level reason.
     So it does where a binomial row read from the likelihood has a loss past float64
     (``_LOSS_PAST_FLOAT64``); any other edit without a finite deviance is refused.
@@ -214,7 +214,7 @@ def apply_edits_to_model_copy_with_data(
     except NoPredictedMeanError as error:
         reason = (
             f"This model has no fit statistics. {no_quote_message(error)} "
-            "Adjust the curve or undo the edit to restore the quotes."
+            "Adjust the curve or undo the edit to restore the predictions."
         )
     revision = revision.with_edited_statistics(reason=reason, fallback=statistics_fallback)
     if not getattr(edited_model, "_retain_fit_state", True):

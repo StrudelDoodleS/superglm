@@ -1144,9 +1144,9 @@ def _draw_histogram(ax: Axes, histogram: Histogram, title: str, xlabel: str) -> 
 
 
 def plot_spread(payload: Spread, *, fig: Figure | None = None) -> Figure:
-    """Draw the sharpness histograms and the spread among identically priced rows."""
+    """Draw the sharpness histograms and the tail spread within predicted-mean bins."""
     names = list(payload.parameters)
-    table = payload.identically_priced
+    table = payload.identically_predicted
     with matplotlib_context():
         fig, axes = _panel_grid(fig, len(names) + 2, 2)
         for ax, name in zip(axes, names, strict=False):
@@ -1187,7 +1187,9 @@ def plot_spread(payload: Spread, *, fig: Figure | None = None) -> Figure:
                     va="bottom",
                     rotation=90,
                 )
-        ax.set_title(f"identically priced rows: spread of P(Y > {payload.threshold:.3g})")
+        ax.set_title(
+            f"tail spread within predicted-{payload.by} bins: P(Y > {payload.threshold:.3g})"
+        )
         bins = f"{len(table)} score bin" + ("" if len(table) == 1 else "s")
         ax.set_xlabel(f"predicted {payload.by} in {bins}, ties kept together")
         ax.set_ylabel("exceedance probability")

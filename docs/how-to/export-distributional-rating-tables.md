@@ -2,7 +2,7 @@
 
 A fitted {py:class}`~superglm.SuperLSS` can be written out as rating tables, as a
 {py:class}`~superglm.SuperGLM` can (see [Deployment](deploy-a-fitted-model.md)). There is one
-set of tables for each parameter that is a product of factors, so a rater can price the mean and
+set of tables for each parameter that is a product of factors, so a rater can compute the mean and
 the variability of a risk from the same sheet of lookups.
 
 ```python
@@ -27,7 +27,7 @@ for a row and the `rule` says what you hold:
 | negative-binomial `theta` | Overdispersion (1/θ) | 1 / product |
 
 The floor of a log-normal sigma is written as its own cell, `Floor`, on the sheet. Leaving it out
-misprices every row by the floor's share of sigma: with the default floor of 0.01,
+mispredicts every row by the floor's share of sigma: with the default floor of 0.01,
 2% at a sigma of 0.5 and 10% at a sigma of 0.1. The sheet also gives CV = sqrt(exp(σ²) − 1).
 For the negative binomial a higher factor always means more variance:
 variance = mean + mean² × overdispersion, and an offset enters as exp(−offset).

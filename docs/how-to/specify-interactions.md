@@ -141,8 +141,8 @@ factor's main effect gives a rank-deficient model. SuperGLM rejects a
 warning that names the term to drop. A random effect for a different column is
 supported.
 
-Beside an `sz` term, `predict` prices a held level (one with no claims, no
-weight, or whose line separates) at the group term's mean over the levels the
+Beside an `sz` term, `predict` gives a held level (one with no claims, no
+weight, or whose line separates) the group term's mean over the levels the
 data identify, whatever value the fit left it. The group term's
 `relativities()`, `term_inference()`, `reconstruct_feature()` and
 `term_importance()` read a held level there too, and `factor_smooth()` lists
@@ -204,9 +204,9 @@ cannot identify some levels.
 ### Rows the training data do not determine
 
 When neither the training data nor a penalty separate two terms, as with a
-level whose rows all sit at one value of its own slope, `predict` still prices
+level whose rows all sit at one value of its own slope, `predict` still predicts
 every row, and gives one `NonEstimablePredictionWarning` naming the rows that
-tell those terms apart (its `rows` attribute). Their price rests on how the fit
+tell those terms apart (its `rows` attribute). Their prediction rests on how the fit
 split the terms rather than on the data. The test is R's `predict.lm` check
 (`rankdeficient = "warnif"`, tolerance `1e-6` of the row's size). A direction
 a penalty fixes, such as a random effect's level sum under its zero-mean
@@ -217,7 +217,7 @@ can warn too, a training row included.
 The check covers dense fits, including fits with binned splines. A new binned fit
 (`discrete=True` or `Spline(discrete=True)`) checks the exact prediction row
 against the space determined by its fitted bin rows and the penalty. A coarse
-grid can leave an exact quote outside that space, even at a training value.
+grid can leave an exact prediction outside that space, even at a training value.
 These fits are silent:
 
 - a binned model saved before binned fits recorded this diagnostic;
@@ -455,7 +455,7 @@ model = SuperGLM(
 - `"error"` refuses the design with a `SeparationError`, before any fit.
 - `"ignore"` disables the check and every notice of it.
 
-The fit keeps the level: its coefficient, its price in `predict` and its
+The fit keeps the level: its coefficient, its prediction in `predict` and its
 factor in the rating tables are what the fit reached. `summary()` flags its
 row `SEP` (the workbook's Warning cell reads `Separated`, the editor's
 summary `SEP`) and leaves its standard error, z, p-value and interval blank,
@@ -476,7 +476,7 @@ other levels' standard errors; the post-fit warning names this remedy. A
 rating-table block notes the factors `summary()` flags (a factor fixed at 1
 is never one) and the separated levels or cells they move with, and
 `predict` warns once per call that reaches one, a row an `unseen="base"`
-label or a declared level with no rows prices there included.
+label or a declared level with no rows sends there included.
 
 Limits. A level separated only jointly with another term (two factors that
 coincide on the claim-free rows, or a slope by a claim-free category) is not

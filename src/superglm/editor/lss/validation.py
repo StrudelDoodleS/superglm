@@ -215,7 +215,7 @@ def lss_dataset_metrics(model: Any, dataset) -> dict[str, Any]:
 
     Where a weighted row has no value of a parameter (its predictor outside the
     link's declared domain), the split has no scores: the result is
-    ``{"error": reason}``, as a SuperGLM's split with rows that have no quote.
+    ``{"error": reason}``, as a SuperGLM's split with rows that have no prediction.
     """
     return lss_dataset_scores(model, dataset)[0]
 
