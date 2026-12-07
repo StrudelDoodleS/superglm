@@ -473,6 +473,94 @@ def test_a_generalized_gamma_row_without_a_mean_reads_as_an_invalid_prediction(
         np.testing.assert_array_equal(got[[0, 2]], before[name][[0, 2]], err_msg=name)
 
 
+@pytest.mark.parametrize(
+    ("fixture", "lawless"),
+    [
+        ("layer", "not finite"),
+        ("split", "not finite"),
+        ("gg_layer", "no mean"),
+        ("gg_split", "no mean"),
+    ],
+)
+def test_a_book_whose_rows_all_lack_a_law_reads_nan_or_says_so(
+    request, monkeypatch, fixture, lawless
+):
+    """No row's predicted body gives a law: body parameters that are not finite, or a
+    mean-form generalized gamma with ``Q < 0`` and ``scale |Q| >= 1``, which has no mean.
+
+    Every per-row answer is NaN, as on one such row among others, the residuals and
+    scores included. A curve drawn over the row's own range has no NaN to give, so it says
+    the row has no law.
+    """
+    splice = request.getfixturevalue(fixture)
+    u = splice.threshold
+    theta = splice.body_.predict_parameters(ROWS).to_numpy().copy()
+    if lawless == "not finite":
+        theta[:] = np.nan
+    else:
+        theta[:, 1:] = [2.0, -1.0]
+    # Through the instance's dict, so undoing it leaves the shared fixture as it was.
+    monkeypatch.setitem(
+        vars(splice.body_), "predict_parameters", lambda X, **kw: pd.DataFrame(theta[: len(X)])
+    )
+    answers = {
+        "cdf": lambda: splice.predict_cdf(ROWS, 0.5 * u),
+        "survival": lambda: splice.predict_survival(ROWS, 2.0 * u),
+        "quantile": lambda: splice.predict_quantile(ROWS, 0.5),
+        "mean": lambda: splice.predict(ROWS),
+        "pdf": lambda: splice.predict_pdf(ROWS, 0.5 * u),
+        "mean excess below u": lambda: splice.predict_mean_excess(ROWS, 0.5 * u),
+        "mean excess above u": lambda: splice.predict_mean_excess(ROWS, 2.0 * u),
+        "layer": lambda: splice.predict_layer(ROWS, 0.5 * u, u),
+        "curve at amounts": lambda: (
+            splice.distribution_curve(ROWS.iloc[[0]], y=[0.5 * u, 2.0 * u]).values
+        ),
+    }
+    y = [0.5 * u, u, 2.0 * u]
+    answers["quantile residuals"] = lambda: splice.residuals(ROWS, y)
+    answers["pit residuals"] = lambda: splice.residuals(ROWS, y, kind="pit")
+    answers["scores"] = lambda: splice.scores(ROWS, y, thresholds=(u,)).to_numpy()
+    for name, answer in answers.items():
+        assert np.all(np.isnan(answer())), name
+    with pytest.raises(ValueError, match="no valid predicted law .* no range of amounts to draw"):
+        splice.distribution_curve(ROWS.iloc[[0]])
+
+
+@pytest.mark.parametrize("fixture", ["layer", "split"])
+def test_a_row_without_a_law_reads_nan_in_residuals_and_scores_and_the_others_keep_theirs(
+    request, monkeypatch, fixture
+):
+    """Row 1's body parameters are not finite. Its residuals and scores are NaN, the other
+    rows' are what they were, and ``actual_expected``, an aggregate over the rows, says
+    which row has no law.
+    """
+    splice = request.getfixturevalue(fixture)
+    u = splice.threshold
+    y = np.array([0.5 * u, u, 2.0 * u])
+    censored = np.array([False, False, True])
+    answers = {
+        "quantile residuals": lambda: splice.residuals(ROWS, y, censored=censored),
+        "pit residuals": lambda: splice.residuals(ROWS, y, kind="pit", censored=censored),
+        "scores": lambda: splice.scores(ROWS, y, which=("log",), censored=censored).to_numpy()[
+            :, 0
+        ],
+        "crps": lambda: splice.scores(ROWS, y, thresholds=(u,)).to_numpy(),
+    }
+    before = {name: answer() for name, answer in answers.items()}
+    theta = splice.body_.predict_parameters(ROWS).to_numpy().copy()
+    theta[1] = np.nan
+    # Through the instance's dict, so undoing it leaves the shared fixture as it was.
+    monkeypatch.setitem(
+        vars(splice.body_), "predict_parameters", lambda X, **kw: pd.DataFrame(theta[: len(X)])
+    )
+    for name, answer in answers.items():
+        got = answer()
+        assert np.all(np.isnan(got[1])), name
+        np.testing.assert_array_equal(got[[0, 2]], before[name][[0, 2]], err_msg=name)
+    with pytest.raises(ValueError, match=r"actual_expected: rows \[1\] have no valid predicted"):
+        splice.actual_expected(ROWS, y, "x")
+
+
 def test_a_generalized_gamma_body_quantile_whose_gamma_root_is_below_float64_normals(
     gg_split, monkeypatch
 ):

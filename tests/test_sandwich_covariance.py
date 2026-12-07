@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
+import decimal
 import functools
 import math
 import pickle
@@ -1136,6 +1138,35 @@ class TestFitBindingAndRoundTrip:
             with pytest.raises(ValueError, match="different fit"):
                 fits[own].summary(covariance=covs[other])
 
+    @pytest.mark.pins_behaviour
+    @pytest.mark.parametrize(
+        ("universe", "terms", "specification"),
+        [
+            (list("ABC"), "c3b2be22aef3fc46d832f175362beba5", "e8adc2ec3c1a0ad44425167e2b262fbc"),
+            ([1, 2, 3], "bfcb3f35fa4ebb36fa1cccfd8f1bdc7e", "44ab0e2901c7eec996ebe7a728bab35e"),
+        ],
+        ids=["string levels", "integer levels"],
+    )
+    def test_ordinary_categorical_fits_keep_the_digests_of_0_44(
+        self, universe, terms, specification
+    ):
+        """Pins the term and specification digests of covariances saved by superglm 0.44.0.
+
+        A Gaussian fit on string or integer levels with the first as base has the digests
+        0.44.0 and master give it. A covariance saved by 0.44 binds to a model through
+        these digests, so a change to either value refuses every such saved covariance:
+        feeding superglm's own term state (constraint rules, level groupings) by value
+        instead of attribute by attribute, say.
+        """
+        from superglm.inference import sandwich
+
+        X = pd.DataFrame({"x": pd.Series(np.repeat(universe, 4), dtype=object)})
+        y = np.repeat([1.0, 2.0, 3.0], 4) * np.tile([-1.0, 1.0], 6)
+        model = SuperGLM(family="gaussian", features={"x": Categorical(base=universe[0])})
+        model.fit(X, y)
+        assert sandwich._terms_digest(model).hex() == terms
+        assert model.sandwich_covariance().binding.specification_digest.hex() == specification
+
     def test_a_terms_encoding_is_part_of_the_fit(self, monkeypatch):
         """Equal coefficients on the same rows, two encodings: two covariances.
 
@@ -1143,8 +1174,9 @@ class TestFitBindingAndRoundTrip:
         ``B``, ``C`` publish zero coefficients, and the intercept is level ``A``'s or
         ``B``'s mean: HC0 errors ``0.5`` and ``1.0``.  So do ``Numeric`` and
         ``Categorical(base=-1.0)`` on ``x = [-1, -1, 1, 1]``, ``y = [1, -1, 1, -1]``:
-        intercept errors ``0.5`` and ``sqrt(1/2)``.  No reader takes the other's
-        covariance, and a default fit never digests its terms.
+        intercept errors ``0.5`` and ``sqrt(1/2)``.  Levels that are dates, Timestamps,
+        Periods or Decimals hold no attributes, so their own values tell the bases apart.
+        No reader takes the other's covariance, and a default fit never digests its terms.
         """
         from superglm.inference import sandwich
 
@@ -1171,6 +1203,18 @@ class TestFitBindingAndRoundTrip:
                 (0.5, math.sqrt(0.5)),
             ),
         }
+        values = {
+            "date": [datetime.date(2020, 1, day) for day in (1, 2, 3)],
+            "Timestamp": list(pd.date_range("2020-01-01", periods=3)),
+            "Period": list(pd.period_range("2020-01", periods=3, freq="M")),
+            "Decimal": [decimal.Decimal(text) for text in ("1.5", "2.5", "3.5")],
+        }
+        for kind, levels_of_kind in values.items():
+            column = pd.DataFrame({"x": pd.Series(np.repeat(levels_of_kind, 4), dtype=object)})
+            pairs[f"{kind} reference level"] = (
+                [(column, spread, {"x": Categorical(base=base)}) for base in levels_of_kind[:2]],
+                (0.5, 1.0),
+            )
         for (first_rows, second_rows), intercept_se in pairs.values():
             fits = [
                 SuperGLM(family="gaussian", features=features).fit(frame, response)
@@ -1187,6 +1231,48 @@ class TestFitBindingAndRoundTrip:
                     fits[own].summary(covariance=covs[other])
             assert digests
             digests.clear()
+
+    @staticmethod
+    def _timedelta_book():
+        """Levels ``Timedelta(days=1, 2, 3)`` with responses ``+-1``, ``+-2``, ``+-3``:
+        zero coefficients, intercept HC0 error 0.5 at base 1 day and 1.0 at base 2 days.
+        """
+        levels = [pd.Timedelta(days=day) for day in (1, 2, 3)]
+        X = pd.DataFrame({"x": pd.Series(np.repeat(levels, 4), dtype=object)})
+        y = np.repeat([1.0, 2.0, 3.0], 4) * np.tile([-1.0, 1.0], 6)
+        return levels, X, y
+
+    def test_formatted_timedelta_reference_levels_bind_apart(self):
+        """A formatted ``Timedelta`` caches seconds and microseconds in its ``__dict__``,
+        the same for every whole number of days, so ``summary()`` runs before the
+        covariances are taken. Neither fit takes the other's covariance.
+        """
+        levels, X, y = self._timedelta_book()
+        fits = [
+            SuperGLM(family="gaussian", features={"x": Categorical(base=base)}).fit(X, y)
+            for base in levels[:2]
+        ]
+        for fit in fits:
+            fit.summary()
+        covs = [fit.sandwich_covariance() for fit in fits]
+        np.testing.assert_allclose([cov.se[0] for cov in covs], [0.5, 1.0], rtol=1e-12)
+        for own, other in ((0, 1), (1, 0)):
+            with pytest.raises(ValueError, match="different fit"):
+                fits[own].summary(covariance=covs[other])
+
+    def test_a_timedelta_levels_own_covariance_binds_again_and_after_a_reload(self):
+        """The first ``summary`` formats the levels and fills their caches; the fit still
+        takes its own covariance on the next call and after a pickle round trip.
+        """
+        levels, X, y = self._timedelta_book()
+        fit = SuperGLM(family="gaussian", features={"x": Categorical(base=levels[0])}).fit(X, y)
+        cov = fit.sandwich_covariance()
+        for _ in range(2):
+            assert fit.summary(covariance=cov)._coef_rows[0].se == pytest.approx(0.5, rel=1e-12)
+        reloaded, reloaded_cov = pickle.loads(pickle.dumps((fit, cov)))
+        assert reloaded.summary(covariance=reloaded_cov)._coef_rows[0].se == pytest.approx(
+            0.5, rel=1e-12
+        )
 
     def test_a_model_rescored_on_other_rows_replays_no_scores(self):
         """``to_model(X=, y=)`` keeps the fitted design beside the supplied response."""

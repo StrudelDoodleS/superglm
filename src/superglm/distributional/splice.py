@@ -40,7 +40,9 @@ from superglm.distributional.offsets import (
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.response import unvalidated_response, validated_response_array
 from superglm.distributional.row_law import (
+    LAWLESS_ROW,
     LEVELS,
+    NO_LAW_REASON,
     DistributionCurve,
     check_curve_request,
     curve_grid,
@@ -136,6 +138,12 @@ def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDA
         )
         log_survival = family.log_window_probability(a, np.inf, theta)
         return np.minimum(np.exp(np.log(q) + log_survival + log_area), w)
+
+
+def _law_rows(law: tuple, rows: NDArray) -> tuple:
+    """The predicted pieces ``law`` on ``rows`` (a mask or positions) alone."""
+    family, tail_family, *per_row = law
+    return (family, tail_family, *(values[rows] for values in per_row))
 
 
 def _law_quantile(u: float, p: NDArray, law: tuple, log_norm: NDArray | None = None) -> NDArray:
@@ -1435,10 +1443,14 @@ class Splice:
             q, mass = state.exceedance._predict_with_complement(X, offset=offset)
         else:
             # The layer method's q is the body's own survival at u, and its mass F_body(u).
+            # A family reads no parameters on zero rows, so rows without a law are left NaN.
             q, mass = np.full(len(body), np.nan), np.full(len(body), np.nan)
-            u = np.full(int(finite.sum()), self.threshold)
-            q[finite] = np.exp(family.log_window_probability(u, np.inf, body[finite]))
-            mass[finite] = np.exp(family.log_window_probability(np.zeros(len(u)), u, body[finite]))
+            if np.any(finite):
+                u = np.full(int(finite.sum()), self.threshold)
+                q[finite] = np.exp(family.log_window_probability(u, np.inf, body[finite]))
+                mass[finite] = np.exp(
+                    family.log_window_probability(np.zeros(len(u)), u, body[finite])
+                )
         valid = (q >= 0.0) & (q <= 1.0) & finite
         return family, tail_family, body, tail, q, mass, valid
 
@@ -1625,8 +1637,14 @@ class Splice:
         censored: ArrayLike | None,
         offsets: Mapping[str, ArrayLike] | None,
         caller: str,
+        *,
+        lawless: Literal["refuse", "keep"] = "refuse",
     ) -> _ScoredRows:
-        """The rows of positive count, their outcomes, counts, censoring and predicted laws."""
+        """The rows of positive count, their outcomes, counts, censoring and predicted laws.
+
+        A row without a valid predicted law is refused, or with ``lawless="keep"`` kept for
+        a per-row answer to read as NaN.
+        """
         frame = as_eager_frame(X)
         n = len(frame)
         for name, values in (("y", y), ("censored", censored), ("sample_weight", sample_weight)):
@@ -1652,11 +1670,11 @@ class Splice:
             else {key: _kept_offset(frame, key, value, positions) for key, value in offsets.items()}
         )
         law = self._law(kept, kept_offsets)
-        if not np.all(law[-1]):
+        if lawless == "refuse" and not np.all(law[-1]):
             invalid = positions[~law[-1]]
             raise ValueError(
-                f"{caller}: rows {invalid[:5].tolist()} have no valid predicted law (a piece's "
-                "parameters are not finite there); check those rows' inputs and offsets."
+                f"{caller}: rows {invalid[:5].tolist()} have no valid predicted law "
+                f"({NO_LAW_REASON}); check those rows' inputs and offsets."
             )
         return _ScoredRows(n, positions, counts[positions], response, right, law)
 
@@ -1710,7 +1728,8 @@ class Splice:
         Returns
         -------
         DataFrame
-            One column per score, one row per row of ``X``, indexed like ``X``.
+            One column per score, one row per row of ``X``, indexed like ``X``. A row of
+            count zero, or without a valid predicted law, scores NaN.
 
         Raises
         ------
@@ -1746,7 +1765,7 @@ class Splice:
         labels = [f"twcrps_{value:g}" for value in levels]
         if len(set(labels)) != len(labels):
             raise ValueError("thresholds give the same column name twice; pass each once")
-        rows = self._scored_rows(X, y, sample_weight, censored, offsets, "scores")
+        rows = self._scored_rows(X, y, sample_weight, censored, offsets, "scores", lawless="keep")
         if ("crps" in names or levels) and np.any(rows.censored):
             first = int(rows.positions[np.flatnonzero(rows.censored)[0]])
             raise ValueError(
@@ -1756,21 +1775,27 @@ class Splice:
                 "to compare the CRPS on complete claims."
             )
         u = self.threshold
+        # Scored on the rows with a law; the others stay NaN.
+        valid = rows.law[-1]
+        law = _law_rows(rows.law, valid)
+        response, counts = rows.response[valid], rows.counts[valid]
         columns: dict[str, NDArray[np.float64]] = {}
-        if "log" in names:
-            columns["log"] = splice_log_score(
-                rows.law, u, self.method, rows.response, rows.censored
-            )
-        if "crps" in names:
-            columns["crps"] = splice_crps(rows.law, u, rows.response, n_nodes=n_nodes)
-        for label, level in zip(labels, levels, strict=True):
-            columns[label] = splice_crps(
-                rows.law, u, rows.response, threshold=level, n_nodes=n_nodes
-            )
+        # A family reads no parameters on zero rows, so with no row to score every column
+        # stays NaN.
+        if np.any(valid):
+            if "log" in names:
+                columns["log"] = splice_log_score(
+                    law, u, self.method, response, rows.censored[valid]
+                )
+            if "crps" in names:
+                columns["crps"] = splice_crps(law, u, response, n_nodes=n_nodes)
+            for label, level in zip(labels, levels, strict=True):
+                columns[label] = splice_crps(law, u, response, threshold=level, n_nodes=n_nodes)
         table = {}
-        for name, values in columns.items():
+        for name in [*(name for name in ("log", "crps") if name in names), *labels]:
             full = np.full(rows.n_rows, np.nan)
-            full[rows.positions] = rows.counts * values
+            if name in columns:
+                full[rows.positions[valid]] = counts * columns[name]
             table[name] = full
         return pd.DataFrame(table, index=row_index(X, rows.n_rows))
 
@@ -1798,7 +1823,8 @@ class Splice:
         from 0, as a SuperLSS residual is. A censored row's PIT is drawn
         uniformly on ``(F(c), 1)``, the values its loss can take, as
         :meth:`~superglm.SuperLSS.residuals` draws it, and its survival with it. Rows of count
-        zero are left out, as :meth:`~superglm.SuperLSS.residuals` leaves them.
+        zero are left out, as :meth:`~superglm.SuperLSS.residuals` leaves them. A row without
+        a valid predicted law has residual NaN.
 
         Examples
         --------
@@ -1821,7 +1847,9 @@ class Splice:
 
         if kind not in ("quantile", "pit"):
             raise ValueError("kind must be 'quantile' or 'pit'")
-        rows = self._scored_rows(X, y, sample_weight, censored, offsets, "residuals")
+        rows = self._scored_rows(
+            X, y, sample_weight, censored, offsets, "residuals", lawless="keep"
+        )
         pit = _window_probability(self.threshold, rows.response, False, rows.law)
         survival = _window_probability(self.threshold, rows.response, True, rows.law)
         # A censored row's draw on (F(c), 1) is F(c) + S(c) v, so its survival is S(c) (1 - v).
@@ -2052,9 +2080,10 @@ class Splice:
         ValueError
             If ``row`` does not have length 1, ``kind`` is unknown,
             ``n_points < 2`` (when ``y`` is ``None``), ``y`` is not a 1-D
-            strictly increasing finite array of at least two amounts, an
-            ``offsets`` key is unknown or missing, or a piece was refitted
-            outside the splice.
+            strictly increasing finite array of at least two amounts, the
+            row has no valid predicted law (when ``y`` is ``None``; given ``y``
+            its values are ``NaN``), an ``offsets`` key is unknown or missing,
+            or a piece was refitted outside the splice.
         """
         warn_experimental("distribution_curve")
         return self._curve(row, kind, y, n_points, offsets, "distribution_curve")
@@ -2166,6 +2195,11 @@ class Splice:
         family, tail_family, body, tail, q, mass, valid = law
         u = self.threshold
         empty = np.empty(0)
+        if grid is None and not valid[0]:
+            raise ValueError(
+                f"{caller}: {LAWLESS_ROW}, so there is no range of amounts to draw; check "
+                "the row's inputs and offsets."
+            )
         if grid is None:
             p_low, p_high = LEVELS[kind]
             low = family.quantile_from_log_probability(

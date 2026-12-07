@@ -31,6 +31,27 @@ KINDS = ("density", "survival", "mean_excess")
 #: The probabilities whose quantiles bound a default grid, by kind.
 LEVELS = {"density": (1e-3, 0.999), "mean_excess": (1e-3, 0.999), "survival": (0.01, 1 - 1e-6)}
 _PRIOR = WeightContract("prior")
+#: Why a row has no predicted law, as the answers that cannot give it NaN say.
+NO_LAW_REASON = (
+    "a piece's predicted parameters are not finite there, or give a generalized gamma "
+    "body without a mean"
+)
+#: A row without a law, as a refusal or a plot's note names it.
+LAWLESS_ROW = f"the row has no valid predicted law ({NO_LAW_REASON})"
+
+
+def blank_curve_note(values: NDArray) -> str | None:
+    """What a curve with nothing to draw says, or ``None`` when it has a finite value.
+
+    A row without a law reads NaN at every amount; a mean excess that is infinite at
+    every amount reads ``inf``.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    if np.all(np.isnan(values)):
+        return f"{LAWLESS_ROW}; check the row's inputs and offsets"
+    if not np.any(np.isfinite(values)):
+        return "the mean excess is infinite at every amount on the grid"
+    return None
 
 
 @dataclass(frozen=True, eq=False)
