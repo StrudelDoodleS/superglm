@@ -1108,10 +1108,10 @@ def test_spread_builds_from_the_deprecated_keyword() -> None:
     assert replaced.identically_predicted is new
     assert replaced == dataclasses.replace(current, identically_predicted=new)
 
-    with pytest.raises(TypeError, match="identically_predicted alone"):
-        Spread({}, None, 0.99, identically_predicted=old, identically_priced=new, **rest)
-    with pytest.raises(TypeError, match="identically_predicted alone"):
-        Spread({}, None, 0.99, old, 10.0, "mean", 1, identically_priced=new)
+    # The deprecated name, given, is the table, wherever the new one comes from.
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        both = Spread({}, None, 0.99, identically_predicted=old, identically_priced=new, **rest)
+    assert both.identically_predicted is new
 
 
 # pickle.dumps(protocol=4) of ``Spread({}, None, 0.99, identically_priced={"bin": [0],

@@ -16,7 +16,6 @@ import copy
 import dataclasses
 import functools
 import os
-import sys
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -270,16 +269,9 @@ _dataclass_init = Spread.__init__
 
 @functools.wraps(_dataclass_init)
 def _spread_init(self: Spread, *args: Any, identically_priced: Any = _UNSET, **kwargs: Any) -> None:
-    # ``identically_priced=`` is the deprecated keyword for ``identically_predicted``.
-    # dataclasses.replace passes every field, so there the deprecated keyword replaces
-    # the copied table; anywhere else, giving both names is a TypeError.
+    # ``identically_priced=`` is the deprecated keyword for ``identically_predicted``. Given,
+    # it is the table, also beside the copied one dataclasses.replace passes.
     if identically_priced is not _UNSET:
-        both = "identically_predicted" in kwargs
-        if len(args) > 3 or (both and sys._getframe(1).f_globals.get("__name__") != "dataclasses"):
-            raise TypeError(
-                "Spread() got identically_predicted and its deprecated name "
-                "identically_priced; pass identically_predicted alone."
-            )
         _warn_renamed()
         kwargs["identically_predicted"] = identically_priced
     _dataclass_init(self, *args, **kwargs)
