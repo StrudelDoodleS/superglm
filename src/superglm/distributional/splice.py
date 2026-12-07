@@ -137,8 +137,12 @@ def _tail_layer(family: GeneralizedParetoLSS, a: NDArray, w: NDArray, theta: NDA
         return np.minimum(np.exp(np.log(q) + log_survival + log_area), w)
 
 
-def _law_quantile(u: float, p: NDArray, law: tuple) -> NDArray:
-    """Each row's ``p``-quantile of predicted components ``law``, ``p`` inside (0, 1)."""
+def _law_quantile(u: float, p: NDArray, law: tuple, log_norm: NDArray | None = None) -> NDArray:
+    """Each row's ``p``-quantile of predicted components ``law``, ``p`` inside (0, 1).
+
+    ``log_norm``, each row's log body window from 0 to ``u``, is read where a caller already
+    holds it: a redraw asks the same law at new ``p`` many times.
+    """
     family, _, body, tail, q, cut, valid = law
     out = np.full(len(q), np.nan)
     out[valid & (p == cut)] = u
@@ -150,8 +154,8 @@ def _law_quantile(u: float, p: NDArray, law: tuple) -> NDArray:
         near = relative > 0.5
         log_relative[near] = np.log1p((probability[near] - mass[near]) / mass[near])
         params = body[below]
-        log_p = log_relative + _log_window(family, 0.0, u, params)
-        out[below] = family.quantile_from_log_probability(log_p, params, u)
+        norm = _log_window(family, 0.0, u, params) if log_norm is None else log_norm[below]
+        out[below] = family.quantile_from_log_probability(log_relative + norm, params, u)
     above = valid & (p > cut)
     scale, shape = tail[above].T
     remaining = 1.0 - p[above]

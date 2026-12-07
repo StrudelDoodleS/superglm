@@ -280,6 +280,7 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         ADAPTERS / "gamma.py": {
             "family",
             "kernels._body_functionals",
+            "kernels._common",
             "families._response_bounds",
             "kernels._declared_bounds",
             "weights",

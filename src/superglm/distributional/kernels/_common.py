@@ -14,7 +14,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._parallel import pooled_row_blocks
+from superglm._parallel import pool_workers, pooled_row_blocks, section_threads
 
 WeightSemantics = Literal["prior", "frequency"]
 DerivativeOrder = Literal[0, 1, 2]
@@ -133,6 +133,21 @@ def pooled_rows(kernel: Callable[[int, int], tuple[int, int]], n_rows: int) -> t
     return 0, -1
 
 
+def blocked_rows(
+    kernel: Callable[[int, int], object], n_rows: int, block_rows: int = PARALLEL_BLOCK
+) -> None:
+    """Run ``kernel(start, stop)``, which reads and writes each row alone, over the rows: in one
+    call below ``PARALLEL_MIN_ROWS`` rows or where one worker would run them, else in blocks of
+    ``block_rows`` on the worker pool. A row's output never depends on the rows it is read
+    with, so the outputs are the same at any thread setting."""
+    blocks = -(-n_rows // block_rows)
+    if n_rows < PARALLEL_MIN_ROWS or min(pool_workers(blocks, 1 << 12), section_threads()) <= 1:
+        if n_rows:
+            kernel(0, n_rows)
+        return
+    pooled_row_blocks(kernel, n_rows, block_rows)
+
+
 def one_plus_product(a: NDArray, b: NDArray) -> NDArray[np.float64]:
     """``1 + a b`` with one rounding where ``fl(a b)`` lies in ``[-1, -1/2]``, else ``1 + fl(a b)``.
 
@@ -171,6 +186,7 @@ __all__ = [
     "PARALLEL_MIN_ROWS",
     "DerivativeOrder",
     "WeightSemantics",
+    "blocked_rows",
     "float64_vector",
     "one_plus_product",
     "pooled_rows",

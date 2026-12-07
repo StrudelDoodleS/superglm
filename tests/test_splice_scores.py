@@ -543,3 +543,60 @@ def test_severity_by_age_finds_the_missing_factor_the_pure_premium_chart_misses(
         premium, None, cost / exposure, sample_weight=exposure, sampler=redraw, score=1.5
     )
     assert chart.outside == 0
+
+
+def _count_body_windows(model, X, monkeypatch) -> list[int]:
+    """The rows of each read of the body's window from 0 to the threshold, as calls record."""
+    body_type = type(model._law(X.iloc[:1], None)[0])
+    original = body_type.log_window_probability
+    reads: list[int] = []
+
+    def counted(self, lower, upper, theta, *args, **kwargs):
+        if np.all(np.asarray(lower) == 0.0) and np.all(np.asarray(upper) == U):
+            reads.append(len(theta))
+        return original(self, lower, upper, theta, *args, **kwargs)
+
+    monkeypatch.setattr(body_type, "log_window_probability", counted)
+    return reads
+
+
+def test_redraws_read_the_bodys_mass_below_the_threshold_once(grouped_splice, monkeypatch):
+    """A redraw asks one law at new probabilities, so the body's window from 0 to the threshold
+    is read for the rows once, whatever the number of redraws, and the band at any number of
+    workers is the same."""
+    from superglm._parallel import parallel_config
+
+    model, X, y = grouped_splice
+    reads = _count_body_windows(model, X, monkeypatch)
+    sg.mean_reliability(model, X, y, n_redraws=19)
+    few = len(reads)
+    reads.clear()
+    charts = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            charts.append(sg.mean_reliability(model, X, y, n_redraws=39))
+    assert len(reads) == 2 * few
+    assert np.array_equal(charts[0].lower, charts[1].lower)
+    assert np.array_equal(charts[0].upper, charts[1].upper)
+    assert charts[0].mcb_luck == charts[1].mcb_luck
+
+
+def test_a_variance_the_tail_makes_infinite_reads_no_body_quadrature(flat_splice, monkeypatch):
+    """Where the tail has a chance and a shape of 1/2 or more, the variance is infinite whatever
+    the body's, so the body's quantile quadrature reads only the other rows."""
+    model, X, _ = flat_splice
+    family, tail_family, body, tail, q, mass, valid = model._law(X.iloc[:4], None)
+    heavy = tail.copy()
+    heavy[:2, 1] = 0.7
+    assert np.all(q > 0.0)
+    rows: list[int] = []
+    original = type(family).quantile_from_log_probability
+
+    def counted(self, log_p, theta, upper):
+        rows.append(len(theta))
+        return original(self, log_p, theta, upper)
+
+    monkeypatch.setattr(type(family), "quantile_from_log_probability", counted)
+    variance = splice_variance((family, tail_family, body, heavy, q, mass, valid), U)
+    assert np.isinf(variance[:2]).all() and np.isfinite(variance[2:]).all()
+    assert rows and set(rows) == {2}

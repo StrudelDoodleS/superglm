@@ -58,6 +58,7 @@ from superglm.distributional.kernels._body_functionals import (
     quantile_cap,
     window_rows,
 )
+from superglm.distributional.kernels._common import blocked_rows
 from superglm.distributional.kernels._declared_bounds import (
     gamma_cdf,
     gamma_quantile,
@@ -152,6 +153,11 @@ def _validated_response(y: NDArray, observation=None, weights=None) -> NDArray[n
         lower=0.0,
         lower_inclusive=False,
     )
+
+
+# A window call routes its rows in Python for about as long as its kernel takes on a few hundred
+# rows, so its pooled blocks are four times the kernels' usual block.
+_WINDOW_BLOCK_ROWS = 4096
 
 
 @dataclass(frozen=True)
@@ -672,7 +678,17 @@ class GammaLS(MeanPredictor, ScalePredictor):
         )
 
         def window(lo: NDArray, hi: NDArray, rows: NDArray) -> TailChannels:
-            return gamma_window_jets(lo, hi, values[rows], prior[rows], order=0)[0], None, None
+            out = np.empty(len(rows))
+
+            def block(start: int, stop: int) -> None:
+                # Each row's window is its own, so row blocks run side by side.
+                at = rows[start:stop]
+                out[start:stop] = gamma_window_jets(
+                    lo[start:stop], hi[start:stop], values[at], prior[at], order=0
+                )[0]
+
+            blocked_rows(block, len(rows), _WINDOW_BLOCK_ROWS)
+            return out, None, None
 
         return readonly(log_window_values(lower, upper, len(values), window, support_lower=0.0))
 
