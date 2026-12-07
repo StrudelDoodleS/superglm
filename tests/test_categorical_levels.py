@@ -229,9 +229,11 @@ def test_levels_without_an_order_are_refused_plainly_and_fit_once_declared():
         assert model._specs["x"]._base_level == levels[0]
 
 
+@pytest.mark.pins_behaviour
 def test_a_column_that_cannot_be_factorized_keeps_its_own_error():
-    """Lists sort, ``[1] < [2]``, but cannot be hashed, so no level order would help:
-    the build raises pandas' own error, not the advice to pass ``levels=``.
+    """Pins that the unorderable-levels refusal stays narrow: lists sort, ``[1] < [2]``, but
+    cannot be hashed, so no level order would help, and the build raises pandas' own error
+    (as before the refusal existed), not the advice to pass ``levels=``.
     """
     x = np.empty(4, dtype=object)
     x[:] = [[2], [1], [2], [1]]
