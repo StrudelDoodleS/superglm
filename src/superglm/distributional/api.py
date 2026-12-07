@@ -2371,7 +2371,7 @@ class SuperLSS:
         and each requested quantile of the predictive law is reported with a
         posterior band drawn from one shared draw set, so the curves are
         coherent with one another.  ``weights`` here are per swept point, not
-        per training row: they state the exposure the curve is priced at.
+        per training row: they state the exposure the curve is predicted at.
         """
         require_scalar_response(self.family, "risk_curves")
         curves = risk_curves(
@@ -2551,10 +2551,10 @@ class SuperLSS:
         offsets: Mapping[str, NDArray] | None = None,
         **kwargs: Any,
     ) -> Spread:
-        """Return how far the fitted parameters spread, and how far identical prices do.
+        """Return how far the fitted parameters spread, and the tail within predicted-mean bins.
 
         The histograms show the sharpness of each fitted parameter and of the
-        predicted tail quantile over the rows; the identically-priced table
+        predicted tail quantile over the rows; the ``identically_predicted`` table
         bins rows by predicted mean and reports the spread of
         ``P(Y > threshold)`` inside each bin, which is the quantity a
         location-only model has no way to distinguish.  Under prior semantics

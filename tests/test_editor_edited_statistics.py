@@ -54,7 +54,7 @@ def test_unpriced_training_edit_round_trips_and_recovers(tmp_path):
     session.shift("a", -0.31)
 
     rows = (
-        "10 of 30 rows have no quote under this model "
+        "10 of 30 rows have no prediction under this model "
         "(row positions 2, 3, 8, 9, 14, 15, 20, 21, 26, 27)"
     )
     edited = session.to_model()
@@ -111,14 +111,14 @@ def test_default_edit_readers_agree_and_holdout_splits_score_their_own_rows(tmp_
         assert_training_score(0.01)
         validation = widget._metrics("deviance")
         assert validation["dataset"] == "validation"
-        assert "1 of 4 rows have no quote" in validation["error"]
+        assert "1 of 4 rows have no prediction" in validation["error"]
         test_metric = widget._metrics("deviance", dataset="test")
         ratio = test_y * [1.0, 0.25]
         assert test_metric["edited"] == pytest.approx(2 * np.sum(ratio - 1 - np.log(ratio)))
 
         session.shift("a", -0.31)
         payload = widget._summary("in_force")
-        _assert_missing(session.to_model(), payload, "10 of 30 rows have no quote")
+        _assert_missing(session.to_model(), payload, "10 of 30 rows have no prediction")
         assert len(session.history) == 2
         session.undo()
         assert_training_score(0.01)
@@ -207,7 +207,7 @@ def test_every_edited_statistics_move_publishes_the_new_scoring_outcome():
         else:
             revised = edit(previous).to_model(X=CELLS.iloc[[3]], y=CELLS_Y[[3]])
             assert np.isnan(revised.result.deviance)
-            assert "1 of 1 rows have no quote" in revised._fit_state.edited_statistics.reason
+            assert "1 of 1 rows have no prediction" in revised._fit_state.edited_statistics.reason
         assert previous._fit_state.edited_statistics.status == source
         assert revised._fit_state.edited_statistics.status == destination
 

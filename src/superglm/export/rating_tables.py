@@ -584,7 +584,7 @@ def _require_ppform_exportable(
             )
         if getattr(spec, "extrapolation", None) == "extend" and not allow_unbounded_extrapolation:
             raise ValueError(
-                f"Term {name!r} uses extrapolation='extend', so the fitted model prices "
+                f"Term {name!r} uses extrapolation='extend', so the fitted model predicts "
                 "beyond the training range with an unbounded cubic. The block's tail "
                 "rows cannot carry that cubic -- an unbounded interval has no width, so "
                 "the normalised u the coefficients are written against does not exist "

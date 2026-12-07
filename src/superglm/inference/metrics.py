@@ -14,6 +14,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 from scipy.special import gammaln
 
+from superglm._quantile_tails import LOG_LEAST_TAIL, drawn_log_tails, normal_scores
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm._weight_units import (
     dispersion_standard_deviation,
@@ -499,6 +500,57 @@ def _point_mass_pit(y: NDArray, mu: NDArray, rng: np.random.Generator) -> NDArra
     return rng.uniform(lower, upper)
 
 
+#: A GLM quantile residual reads ``Phi^-1`` of its PIT inside ``[_PIT_CLIP, 1 - _PIT_CLIP]``
+#: and its log tails outside it.
+_PIT_CLIP = 1e-10
+
+
+def _compound_survival(y, rate, shape, scale):
+    """``P(Y > y)`` of compound Poisson-gamma rows at ``y > 0``: ``sum_{k >= 1} P(N = k)
+    Q(k shape, y / scale)``, ``N ~ Poisson(rate)``.
+
+    Summed as Dunn and Smyth (2005, *Statistics and Computing* 15(4)) sum the density's series:
+    from the Poisson mode ``m = max(1, floor(rate))`` outward, both ways at once, each Poisson
+    mass from its neighbour's. Every term is nonnegative. Above ``k`` the terms left are at most
+    ``P(N > k)``; below it at most ``Q(k shape, x) P(N < k)``, ``Q`` growing with its shape.
+    Each Poisson tail is bounded by its first term over one less the masses' ratio beyond it,
+    and each direction stops once its bound is below ``u`` of the sum, or 0: a row near its
+    median reads of order ``sqrt(rate)`` terms, not ``rate``.
+    """
+    from scipy import special
+    from scipy.stats import poisson
+
+    x = y / scale
+    mode = np.maximum(np.floor(rate), 1.0)
+    mass = poisson.pmf(mode, rate)
+    total = mass * special.gammaincc(mode * shape, x)
+    # Each direction's order ``k`` and Poisson mass, starting at the mode.
+    k_up, k_down, mass_up, mass_down = mode.copy(), mode.copy(), mass.copy(), mass.copy()
+    up, down = np.arange(len(y)), np.flatnonzero(mode > 1.0)
+    while up.size or down.size:
+        k_up[up] += 1.0
+        mass_up[up] *= rate[up] / k_up[up]
+        mass_down[down] *= k_down[down] / rate[down]
+        k_down[down] -= 1.0
+        orders = np.r_[k_up[up], k_down[down]]
+        tail = special.gammaincc(orders * shape, np.r_[x[up], x[down]])
+        upper, lower = tail[: up.size], tail[up.size :]
+        total[up] += mass_up[up] * upper
+        total[down] += mass_down[down] * lower
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # P(N > k) <= P(N = k + 1) / (1 - rate / (k + 2)), once k + 2 > rate.
+            ratio = rate[up] / (k_up[up] + 2.0)
+            next_up = mass_up[up] * rate[up] / (k_up[up] + 1.0)
+            left_up = np.where(ratio < 1.0, next_up / (1.0 - ratio), np.inf)
+            # P(N < k) <= P(N = k - 1) / (1 - (k - 1) / rate), and k <= rate.
+            k, lam = k_down[down], rate[down]
+            left_down = lower * mass_down[down] * (k / lam) / (1.0 - (k - 1.0) / lam)
+        # A bound that is NaN (a rate float64 cannot hold) stops its row too.
+        up = up[left_up > UNIT_ROUNDOFF * total[up]]
+        down = down[(k > 1.0) & (left_down > UNIT_ROUNDOFF * total[down])]
+    return total
+
+
 def _large_shape_gamma_rows(probability, shape, log_ratio, *, upper=False):
     """Overwrite ``P(a, x)`` (``Q(a, x)`` with ``upper``) where the gamma shape ``a`` is large.
 
@@ -549,7 +601,7 @@ class ModelMetrics:
     the model was fitted on: a discrete fit's own mean belongs to its binned
     design, which ``predict`` does not reproduce.  ``SuperGLM.summary``
     reports the fit's own statistics instead.  One kind of row is not read
-    at ``predict``'s mean: a logit, probit or cloglog binomial row priced
+    at ``predict``'s mean: a logit, probit or cloglog binomial row predicted
     outside the range the solver works in, which is 1e-7 to 1 - 1e-7, or to
     1 - 2e-7 under cloglog.  Where a row of positive weight out there
     contradicts its outcome, on these rows or at the end of the fit, every
@@ -1082,15 +1134,16 @@ class ModelMetrics:
         )
 
     def _quantile_residuals(self, seed: int | None = 42) -> NDArray:
-        """Randomized quantile residuals (Dunn & Smyth 1996).
+        """Randomized quantile residuals (Dunn & Smyth 1996): a discrete family's PIT is jittered
+        on [F(y-1), F(y)]; a continuous one's is the CDF, or the point mass at the mean where
+        ``phi / w`` is zero (``_point_mass_pit``). A prior weight enters the law, a replication
+        weight does not. ``seed=None`` is non-deterministic.
 
-        Discrete families (Poisson, NB2, Binomial) use a jittered uniform on the CDF interval
-        [F(y-1), F(y)]; continuous families use the CDF directly, except at a row with no spread
-        (``phi / w`` zero, an exact fit), whose law is the point mass at its mean
-        (``_point_mass_pit``). A replication weight does not
-        change the family CDF; a prior weight does (through ``phi / w`` or the family's
-        parameters) and stays in the construction. ``seed=None`` is non-deterministic.
+        A PIT in ``[1e-10, 1 - 1e-10]`` reads ``Phi^-1`` of it; past that the row is read from its
+        log tails (``drawn_log_tails``): exactly for the Gaussian, to 38.47 for the others. A
+        point mass keeps the clip, its tails being 0 and 1 in law.
         """
+        from scipy import special
         from scipy.stats import gamma as gamma_dist
         from scipy.stats import nbinom, norm, poisson
 
@@ -1121,19 +1174,40 @@ class ModelMetrics:
         phi = density_scale.phi
         unit_phi = density_scale.solver_phi
 
+        n = len(y)
+        # A continuous row's jump is the point F(y), drawn at r = 1; a discrete row's draw r
+        # places it in its jump. ``tails(rows)`` gives the rows' four log tails, log F(y-),
+        # log F(y), log P(Y >= y) and log P(Y > y), each read on its own side.
+        r = np.ones(n)
+
+        def log(p):
+            with np.errstate(divide="ignore"):
+                return np.log(p)
+
+        def point_tails(lower, upper):
+            return lower, lower, upper, upper
+
         def normal_cdf(residual, root):
             # A row with no spread (root 0) is read by ``_point_mass_pit`` below.
             with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
                 standardized = residual / root
             return norm.cdf(standardized)
 
+        def normal_tails(residual, root):
+            with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+                standardized = residual / root
+            return point_tails(special.log_ndtr(standardized), special.log_ndtr(-standardized))
+
         def no_spread(w_eff):
             # Each row's phi / w is zero: an exact fit's point mass.
             with np.errstate(divide="ignore", invalid="ignore"):
                 return np.divide(phi, w_eff) == 0.0
 
-        # The rows of a continuous family whose law is the point mass at the mean.
+        # The rows of a continuous family whose law is the point mass at the mean, and those
+        # whose gamma shape or weighted count overflowed, whose law float64 cannot hold (SciPy
+        # saturates its tails): both keep the clip.
         point = None
+        saturated = np.zeros(n, dtype=bool)
 
         if isinstance(self._family, Binomial):
             # Binomial is contract-invariant here by necessity. The prior construction
@@ -1143,40 +1217,86 @@ class ModelMetrics:
             # at the cost of inverting the unit-weight marginal (warned at fit time by
             # PriorWeightLatticeWarning).
             non_event = 1.0 - mu
+            log_event, log_non_event = log(mu), log(non_event)
             if self._held is not None:
                 non_event = self._held.patched(non_event, self._held.complement)
-            a = np.where(y == 0, 0.0, non_event)
-            b = np.where(y == 0, non_event, 1.0)
-            u = rng.uniform(a, b)
+                log_event = self._held.patched(log_event, self._held.log_p)
+                log_non_event = self._held.patched(log_non_event, self._held.log_q)
+            zero = y == 0
+            a = np.where(zero, 0.0, non_event)
+            b = np.where(zero, non_event, 1.0)
+            r = rng.uniform(size=n)
+            u = a + (b - a) * r
+
+            def tails(rows):
+                at_zero, below, above = zero[rows], log_non_event[rows], log_event[rows]
+                return (
+                    np.where(at_zero, -np.inf, below),
+                    np.where(at_zero, below, 0.0),
+                    np.where(at_zero, 0.0, above),
+                    np.where(at_zero, above, -np.inf),
+                )
+
         elif isinstance(self._family, Poisson):
             count = np.round(w * y) if prior else np.round(y)
             lam = w * mu if prior else mu
+            saturated = ~np.isfinite(count)
 
-            def poisson_cdf(k):
-                # P(K <= k) = Q(k + 1, lam).
+            def poisson_tail(k, rate, *, above=False):
+                # P(K <= k) = Q(k + 1, rate); P(K > k) = P(k + 1, rate).
                 shape = k + 1.0
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    log_ratio = np.log1p((lam - shape) / shape)
-                return _large_shape_gamma_rows(poisson.cdf(k, lam), shape, log_ratio, upper=True)
+                    log_ratio = np.log1p((rate - shape) / shape)
+                value = poisson.sf(k, rate) if above else poisson.cdf(k, rate)
+                return _large_shape_gamma_rows(value, shape, log_ratio, upper=not above)
 
-            a = poisson_cdf(count - 1)
+            a = poisson_tail(count - 1, lam)
             # F is nondecreasing. Near one, F(k - 1) and F(k) can be a rounding apart, and
             # either side of the shape switch they come from different routines; neither
             # may reverse the interval the draw reads.
-            b = np.maximum(a, poisson_cdf(count))
-            u = rng.uniform(a, b)
+            b = np.maximum(a, poisson_tail(count, lam))
+            r = rng.uniform(size=n)
+            u = a + (b - a) * r
+
+            def tails(rows):
+                k, rate = count[rows], lam[rows]
+                at_or_above = poisson_tail(k - 1, rate, above=True)
+                above = np.minimum(at_or_above, poisson_tail(k, rate, above=True))
+                return log(a[rows]), log(b[rows]), log(at_or_above), log(above)
+
         elif isinstance(self._family, NegativeBinomial):
             theta = self._family.theta
             p_nb = theta / (mu + theta)
             count = np.round(w * y) if prior else np.round(y)
-            n_param = w * theta if prior else theta
+            saturated = ~np.isfinite(count)
+            n_param = np.broadcast_to(w * theta if prior else theta, y.shape)
             a = nbinom.cdf(count - 1, n=n_param, p=p_nb)
             b = nbinom.cdf(count, n=n_param, p=p_nb)
-            u = rng.uniform(a, b)
+            r = rng.uniform(size=n)
+            u = a + (b - a) * r
+
+            # P(K > k) = I_x(k + 1, size) at x = mu / (mu + theta), formed on its own side: at a
+            # mean far below theta, theta / (mu + theta) rounds to 1 and SciPy's sf to 0.
+            x_nb = mu / (mu + theta)
+
+            def nb_survival(k, size, x):
+                with np.errstate(invalid="ignore"):
+                    return np.where(k < 0.0, 1.0, special.betainc(k + 1.0, size, x))
+
+            def tails(rows):
+                k, size, x = count[rows], n_param[rows], x_nb[rows]
+                return (
+                    log(a[rows]),
+                    log(b[rows]),
+                    log(nb_survival(k - 1, size, x)),
+                    log(nb_survival(k, size, x)),
+                )
+
         elif isinstance(self._family, Gamma):
             # log(x / a) at x = a y / mu; -inf where y / mu rounds to zero, where P = 0.
             with np.errstate(divide="ignore"):
                 log_ratio = np.log1p((y - mu) / mu)
+            normal = np.zeros(n, dtype=bool)
             if unit_phi is not None:
                 root = dispersion_standard_deviation(w if prior else np.ones_like(w), density_scale)
                 point = root == 0.0
@@ -1186,23 +1306,46 @@ class ModelMetrics:
                 # correction is far below binary64 rounding, including at mu.
                 u[normal] = normal_cdf((y[normal] - mu[normal]) / mu[normal], root[normal])
                 other = ~normal
+                with np.errstate(divide="ignore", over="ignore"):
+                    shape = (1.0 / root) ** 2
+                    x = y / mu * shape
                 if np.any(other):
-                    shape = (1.0 / root[other]) ** 2
                     u[other] = _large_shape_gamma_rows(
-                        gamma_dist.cdf(y[other] / mu[other] * shape, a=shape),
-                        shape,
+                        gamma_dist.cdf(x[other], a=shape[other]),
+                        shape[other],
                         log_ratio[other],
                     )
             else:
                 point = no_spread(w if prior else np.ones_like(w))
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    shape = np.divide(w if prior else 1.0, phi)
+                    shape = np.broadcast_to(np.divide(w if prior else 1.0, phi), y.shape)
                     scale = mu * phi / (w if prior else 1.0)
+                    x = y / scale
                     u = _large_shape_gamma_rows(
-                        gamma_dist.cdf(y, a=shape, scale=scale),
-                        np.broadcast_to(shape, y.shape),
-                        log_ratio,
+                        gamma_dist.cdf(y, a=shape, scale=scale), shape, log_ratio
                     )
+
+            saturated = ~np.isfinite(shape) & ~normal
+
+            def tails(rows):
+                if unit_phi is not None and np.any(normal[rows]):
+                    found = np.empty((4, len(rows)))
+                    near = normal[rows]
+                    found[:, near] = normal_tails(
+                        (y[rows][near] - mu[rows][near]) / mu[rows][near], root[rows][near]
+                    )
+                    found[:, ~near] = tails(rows[~near]) if np.any(~near) else 0.0
+                    return tuple(found)
+                a_rows, x_rows, ratio = shape[rows], x[rows], log_ratio[rows]
+                return point_tails(
+                    log(_large_shape_gamma_rows(gamma_dist.cdf(x_rows, a=a_rows), a_rows, ratio)),
+                    log(
+                        _large_shape_gamma_rows(
+                            gamma_dist.sf(x_rows, a=a_rows), a_rows, ratio, upper=True
+                        )
+                    ),
+                )
+
         elif isinstance(self._family, Gaussian):
             if unit_phi is not None:
                 sigma = dispersion_standard_deviation(
@@ -1216,11 +1359,15 @@ class ModelMetrics:
                     sigma = np.sqrt(variance)
                     u = norm.cdf(y, loc=mu, scale=sigma)
                 point = sigma == 0.0
+
+            def tails(rows):
+                return normal_tails(y[rows] - mu[rows], sigma[rows])
+
         elif isinstance(self._family, Tweedie):
             # Tweedie p in (1,2): compound Poisson-Gamma.
             # With weights: lambda and scale both depend on w.
             p_tw = self._family.p
-            normal_rows = None
+            normal_rows = np.zeros(n, dtype=bool)
             u = np.empty_like(y)
             if unit_phi is not None:
                 w_eff = w if prior else np.ones_like(w)
@@ -1234,9 +1381,9 @@ class ModelMetrics:
                 normal_rows = log_relative_variance < -512 * np.log(2.0)
                 root = dispersion_standard_deviation(w_eff, density_scale)
                 point = root == 0.0
+                normal_root = root * np.power(mu, p_tw / 2.0)
                 u[normal_rows] = normal_cdf(
-                    y[normal_rows] - mu[normal_rows],
-                    root[normal_rows] * np.power(mu[normal_rows], p_tw / 2.0),
+                    y[normal_rows] - mu[normal_rows], normal_root[normal_rows]
                 )
                 # Evaluate the existing compound parameters in logarithmic
                 # units where no common physical phi/w can be represented.
@@ -1264,16 +1411,17 @@ class ModelMetrics:
             alpha_tw = (2 - p_tw) / (p_tw - 1)  # Gamma shape per claim
 
             # y = 0: jitter in [0, P(Y=0)]
-            zero_mask = (y == 0) & ~point
-            if normal_rows is not None:
-                zero_mask = zero_mask & ~normal_rows
+            zero_mask = (y == 0) & ~point & ~normal_rows
             if np.any(zero_mask):
-                u[zero_mask] = rng.uniform(0.0, p_zero[zero_mask])
+                r[zero_mask] = rng.uniform(size=np.count_nonzero(zero_mask))
+                u[zero_mask] = p_zero[zero_mask] * r[zero_mask]
 
-            # y > 0: F(y) = P(Y=0) + sum_k P(N=k) * Gamma_CDF(y; k*alpha, scale)
-            pos_mask = ~zero_mask & ~point
-            if normal_rows is not None:
-                pos_mask = pos_mask & ~normal_rows
+            # y > 0: F(y) = P(Y=0) + sum_k P(N=k) * Gamma_CDF(y; k*alpha, scale), and above its
+            # median the survival is summed in its own right (``_compound_survival``): there
+            # 1 - F holds no digit of a small tail, and a truncated sum omits the claims that
+            # carry it.
+            survival = np.full(n, np.nan)
+            pos_mask = ~zero_mask & ~point & ~normal_rows
             if np.any(pos_mask):
                 y_p = y[pos_mask]
                 lam_p = lam[pos_mask]
@@ -1285,14 +1433,49 @@ class ModelMetrics:
                 lam_max = float(np.max(lam_p))
                 k_max = max(int(lam_max + 6 * np.sqrt(max(lam_max, 1))) + 1, 5)
 
-                cdf_vals = p_zero_p.copy()
-                for k in range(1, k_max + 1):
-                    pk = poisson.pmf(k, lam_p)
-                    gk = gamma_dist.cdf(y_p, a=k * alpha_p, scale=scale_p)
-                    cdf_vals += pk * gk
+                # A row above its mean reads its survival alone: the law is skewed right, so
+                # there the survival is the smaller tail, or near half. The others sum the
+                # distribution function's series, and one above its median by it reads its
+                # survival as well.
+                upper_half = y_p > mu[pos_mask]
+                cdf_rows = np.flatnonzero(~upper_half)
+                cdf_vals = np.empty(len(y_p))
+                cdf_vals[cdf_rows] = p_zero_p[cdf_rows]
+                for k in range(1, k_max + 1 if cdf_rows.size else 1):
+                    pk = poisson.pmf(k, lam_p[cdf_rows])
+                    gk = gamma_dist.cdf(y_p[cdf_rows], a=k * alpha_p, scale=scale_p[cdf_rows])
+                    cdf_vals[cdf_rows] += pk * gk
 
-                cdf_vals = np.clip(cdf_vals, p_zero_p + 1e-10, 1.0 - 1e-10)
+                upper_half[cdf_rows] = cdf_vals[cdf_rows] > 0.5
+                if np.any(upper_half):
+                    s = _compound_survival(
+                        y_p[upper_half], lam_p[upper_half], alpha_p, scale_p[upper_half]
+                    )
+                    survival[np.flatnonzero(pos_mask)[upper_half]] = s
+                    cdf_vals[upper_half] = 1.0 - s
                 u[pos_mask] = cdf_vals
+
+            def tails(rows):
+                found = np.empty((4, len(rows)))
+                at_zero, near = zero_mask[rows], normal_rows[rows]
+                rate = lam[rows][at_zero]
+                found[0, at_zero], found[1, at_zero] = -np.inf, -rate
+                found[2, at_zero], found[3, at_zero] = 0.0, log(-np.expm1(-rate))
+                if np.any(near):
+                    found[:, near] = normal_tails(
+                        y[rows][near] - mu[rows][near], normal_root[rows][near]
+                    )
+                positive = ~at_zero & ~near
+                summed = survival[rows][positive]
+                read = ~np.isnan(summed)
+                below = u[rows][positive]
+                with np.errstate(divide="ignore"):
+                    found[:, positive] = point_tails(
+                        np.where(read, np.log1p(-summed), log(below)),
+                        np.where(read, log(summed), np.log1p(-below)),
+                    )
+                return tuple(found)
+
         else:
             raise NotImplementedError(
                 f"Quantile residuals not implemented for {type(self._family).__name__}."
@@ -1300,8 +1483,22 @@ class ModelMetrics:
 
         if point is not None and np.any(point):
             u[point] = _point_mass_pit(y[point], mu[point], rng)
-        u = np.clip(u, 1e-10, 1.0 - 1e-10)
-        return np.where(missing, np.nan, norm.ppf(u))
+        clipped = np.clip(u, _PIT_CLIP, 1.0 - _PIT_CLIP)
+        quantile = norm.ppf(clipped)
+        # Past the clip a row is read from its log tails, so a far residual is drawn where it
+        # is; a point mass keeps the clip, its tails being 0 and 1 in law.
+        far = (u != clipped) & ~saturated
+        if point is not None:
+            far &= ~point
+        if np.any(far):
+            rows = np.flatnonzero(far)
+            log_a, log_b, log_sa, log_sb = tails(rows)
+            log_u, log_q = drawn_log_tails(log_a, log_b, log_sa, log_sb, r[rows])
+            # A tail SciPy's probability rounds to zero lies below float64's range, and is read
+            # at its least positive float, the farthest residual float64 holds, 38.47.
+            log_u, log_q = (np.where(np.isneginf(t), LOG_LEAST_TAIL, t) for t in (log_u, log_q))
+            quantile[rows] = normal_scores(log_u, log_q)
+        return np.where(missing, np.nan, quantile)
 
     # ── Influence diagnostics (lazy) ──────────────────────────────
 

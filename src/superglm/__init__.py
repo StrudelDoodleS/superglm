@@ -565,7 +565,7 @@ def warmup() -> None:
     per 600 MB of ``SUPERGLM_MAX_MEMORY``), each saving its kernels to Numba's
     cache, and then loads them into this process; with one worker it compiles
     here. Cost depends on the platform and cache contents.
-    A smaller prediction compiles nothing, so a service of quotes does not need
+    A smaller prediction compiles nothing, so a service scoring single rows does not need
     it. Kernels few fits reach compile on first use
     instead and then join the cache: the third and fourth derivatives a
     ``SuperLSS`` fit needs only at a smoothing-parameter endpoint, a fit's

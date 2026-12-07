@@ -94,6 +94,7 @@ import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
 from scipy import special
 
+from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
 from superglm.offset_input import offset_frame
@@ -1298,17 +1299,17 @@ def _evenly(positions: NDArray[np.intp], budget: int) -> NDArray[np.intp]:
 
 def _normal_band(
     n: int, level: _Level, alpha: float
-) -> tuple[NDArray, NDArray, NDArray, Callable[[NDArray], NDArray]]:
+) -> tuple[NDArray, NDArray, NDArray, Callable[[NDArray, NDArray, NDArray], NDArray]]:
     """The band's edges on the normal scale, the Beta medians, and which of ``n`` sorted ``pit``
-    lie between its edges on the probability scale; edges below twice the least normal float are
-    found in logs and mapped from their logs."""
+    lie between its edges on the probability scale, each upper side read from ``log_q``, the
+    values' ``log(1 - pit)``; edges below twice the least normal float are found in logs and
+    mapped from their logs, and each lower side is then read from ``log_p``, ``log pit``."""
     if level.deep:
         log_lower = _log_band_lower(n, level.log_value)
         lower = special.ndtri_exp(log_lower)
 
-        def held_in_logs(pit: NDArray) -> NDArray:
-            with np.errstate(divide="ignore"):
-                return (np.log(pit) >= log_lower) & (np.log1p(-pit) >= log_lower[::-1])
+        def held_in_logs(pit: NDArray, log_p: NDArray, log_q: NDArray) -> NDArray:
+            return (log_p >= log_lower) & (log_q >= log_lower[::-1])
 
         return lower, -lower[::-1], _frozen(_stored_median(n)), held_in_logs
     band = (
@@ -1316,9 +1317,12 @@ def _normal_band(
         if level.source == "known"
         else band_at_level(n, level.value, alpha=alpha)
     )
+    # The upper edge of rank i is one less the lower edge of rank n + 1 - i.
+    with np.errstate(divide="ignore"):
+        log_mirror = np.log(band.lower[::-1])
 
-    def held(pit: NDArray) -> NDArray:
-        return (pit >= band.lower) & (pit <= band.upper)
+    def held(pit: NDArray, log_p: NDArray, log_q: NDArray) -> NDArray:
+        return (pit >= band.lower) & (log_q >= log_mirror)
 
     # The upper edge of rank i is the negated lower edge of rank n + 1 - i, so an upper edge
     # within u of 1, which reads 1 as a probability, keeps its place on the normal scale.
@@ -1343,22 +1347,28 @@ def qq_check(
     continuous. On the rows the model was fitted on it is conservative. With ``replicates``
     (:func:`glm_null_replicates` of these rows) the local level is Barnard's over the
     replicates' statistics instead, the level a check on held-out rows needs. A given
-    ``local_level`` (with ``log``, its natural log) overrides both.
+    ``local_level`` (with ``log``, its natural log) overrides both. Each residual's tails, its
+    own and each replicate's, are read from the residual, ``log Phi(z)`` and ``log Phi(-z)``, so
+    a residual whose ``pit`` rounds to 1, or to 0, keeps them.
     """
     level_alpha = float(alpha)
     _check_replicates(replicates, rows.n_rows, "quantile")
-    pit = np.sort(rows.pit)
+    # Each residual's tails read from the residual itself: ``pit``, and ``log pit`` and
+    # ``log(1 - pit)``, which keep a tail ``pit`` cannot hold.
     z = np.sort(rows.quantile)
+    pit, log_p, log_q = residual_tails(z)
     n = len(pit)
     if local_level is not None:
         level = _given(local_level, log)
     elif replicates is None:
         level = _known(equal_local_levels_band(n, alpha=level_alpha).local_level)
     else:
-        block = np.sort(replicates.pit, axis=1)
-        value = _monte_carlo_order_statistic_level(block, alpha=level_alpha)
+        block, block_log_p, block_log_q = residual_tails(np.sort(replicates.quantile, axis=1))
+        value = _monte_carlo_order_statistic_level(block, alpha=level_alpha, log_q=block_log_q)
         log_value = (
-            _monte_carlo_order_statistic_level(block, alpha=level_alpha, log=True)
+            _monte_carlo_order_statistic_level(
+                block, alpha=level_alpha, log=True, log_q=block_log_q, log_p=block_log_p
+            )
             if value < _LOG_BELOW
             else math.log(value)
         )
@@ -1366,11 +1376,12 @@ def qq_check(
     lower, upper, median, held = _normal_band(n, level, level_alpha)
     # The edges only screen: a point flags when its own Beta tail, read as a replicate's
     # statistic reads it, is below the level, so a tie with the level never flags.
-    read = np.flatnonzero(~held(pit))
+    read = np.flatnonzero(~held(pit, log_p, log_q))
     if level.deep:
-        below = _log_beta_tail_levels(pit[read], read + 1.0, n) < level.log_value
+        levels = _log_beta_tail_levels(pit[read], read + 1.0, n, log_q[read], log_p[read])
+        below = levels < level.log_value
     else:
-        below = _beta_tail_levels(pit[read], read + 1.0, n) < level.value
+        below = _beta_tail_levels(pit[read], read + 1.0, n, np.exp(log_q[read])) < level.value
     outside = np.zeros(n, dtype=bool)
     outside[read[below]] = True
     tails = np.r_[np.arange(min(_QQ_ENDS, n)), np.arange(max(n - _QQ_ENDS, 0), n)]

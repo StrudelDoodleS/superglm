@@ -1188,7 +1188,7 @@ a range with no rows.
   that stops before its smoothing parameters settle is still eligible when
   its last coefficient solve converged: its standard errors are those of the
   smoothing parameters it reached, as its `ConvergenceWarning` says.
-- **So does a fit that names a level or region it cannot price.** That is a
+- **So does a fit that names a level or region it cannot estimate.** That is a
   factor-smooth level the fit reports as thin, without weight or separated; a
   categorical level, a crossed cell or a level's own slope it reports as
   separated; a coefficient `fit_reml` reports as weakly identified or a

@@ -106,7 +106,7 @@ def test_review_surface_facades_align_call_time_weights_and_offsets(case):
         sample_weight=weights[kept],
         offsets={"location": offset[kept]},
     )
-    pd.testing.assert_frame_equal(full.identically_priced, retained.identically_priced)
+    pd.testing.assert_frame_equal(full.identically_predicted, retained.identically_predicted)
     labels = np.array(["a", "a", "b", None, "b"], dtype=object)
     full_book = model.portfolio(
         X,
@@ -545,7 +545,7 @@ def test_spread_and_portfolio_summarise_a_book(case):
     model, frame, y = case
     spread = model.parameter_spread(frame, threshold=float(np.quantile(y, 0.9)), n_bins=5)
     assert isinstance(spread, Spread)
-    assert len(spread.identically_priced) == 5
+    assert len(spread.identically_predicted) == 5
     book = model.portfolio(frame, n_draws=32, by="g", seed=5)
     assert isinstance(book, Portfolio)
     assert len(book.by_segment) == 3
@@ -694,7 +694,9 @@ def test_a_prior_weight_also_weighs_the_spread_table(weighted_fits):
         frame, threshold=float(np.quantile(y, 0.9)), n_bins=4, sample_weight=weights
     )
     unweighted = model.parameter_spread(frame, threshold=float(np.quantile(y, 0.9)), n_bins=4)
-    assert not np.allclose(spread.identically_priced["mean"], unweighted.identically_priced["mean"])
+    assert not np.allclose(
+        spread.identically_predicted["mean"], unweighted.identically_predicted["mean"]
+    )
 
 
 def test_a_frequency_weight_is_not_a_row_law(case):

@@ -42,10 +42,10 @@ test("an original with no scores shows the edited ones and no change", () => {
   const html = render({
     available: true,
     dataset_label: "Validation",
-    note: "The original model has no quote for some of these rows, so the change against it is not shown.",
+    note: "The original model has no prediction for some of these rows, so the change against it is not shown.",
     metrics: { original: scores(null), edited: scores(3) },
   });
-  assert.match(html, /The original model has no quote/);
+  assert.match(html, /The original model has no prediction/);
   const items = metricItems(html);
   assert.equal(items.length, KEYS.length);
   for (const { direction, drawsArrow, tokens } of items) {

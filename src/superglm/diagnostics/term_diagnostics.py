@@ -454,8 +454,8 @@ def _drop_term_holdout(
     warn_caller(
         f"Without {', '.join(unavailable)} the model has no predicted mean under the "
         f"{type(model._link).__name__} on that many held-out rows of positive weight that "
-        "the full model prices, so those terms' delta_deviance is unavailable (NaN) and "
+        "the full model predicts, so those terms' delta_deviance is unavailable (NaN) and "
         "rows_without_mean counts the rows: without them it would leave out the rows that "
-        "removing the term prices worst."
+        "removing the term predicts worst."
     )
     return table

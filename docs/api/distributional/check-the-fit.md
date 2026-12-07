@@ -160,7 +160,7 @@ pd.DataFrame(
 
 All four regions land
 within 1.3% of parity and every ratio is inside one standard error of one, so
-there is no region the fit is systematically underpricing.
+there is no region the fit is systematically under-predicting.
 
 `scores` gives proper scores per row; the mean log score is the average
 negative log-likelihood on these rows and the CRPS is in the units of the

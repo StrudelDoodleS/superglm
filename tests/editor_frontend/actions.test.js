@@ -1244,17 +1244,17 @@ test("only the accepted in-force summary can announce missing statistics", async
   store.update((state) => commitRemote(state, snapshotOf(4, "fit-b")));
   const second = actions.refreshEvidence("summary", "/summary", {});
   current.resolve({
-    notice: "10 of 30 training rows have no quote",
+    notice: "10 of 30 training rows have no prediction",
     model_revision: 4, in_force: "fit-b", request_sequence: 2
   });
   assert.equal(await second, true);
   older.resolve({
-    notice: "2 of 30 training rows have no quote",
+    notice: "2 of 30 training rows have no prediction",
     model_revision: 3, in_force: "fit-a", request_sequence: 1
   });
   assert.equal(await first, false);
   assert.deepEqual(store.getState().request.recovery, {
-    message: "10 of 30 training rows have no quote", retry: null
+    message: "10 of 30 training rows have no prediction", retry: null
   });
   assert.equal(store.getState().request.mutation.status, "idle");
 });

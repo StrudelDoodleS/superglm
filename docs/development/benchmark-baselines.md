@@ -185,7 +185,7 @@ Values are gated at `VALUE_RTOL = 2**-26 ≈ 1.49e-8` relative, entry by entry:
 - Between the two sits `sqrt(eps)`: the accuracy to which rounding in an objective limits
   where its minimiser can be located (Gill, Murray and Wright, *Practical Optimization*,
   1981, section 8.2.2, written in machine precision, `eps = 2u` here). A move beyond it is
-  a different answer, not rounding, and it is still far below anything priced.
+  a different answer, not rounding, and it is still far below anything a prediction shows.
 
 The floor of each output's scale:
 
@@ -193,7 +193,7 @@ The floor of each output's scale:
   thousandth of the output's largest baseline entry is read against that thousandth,
   because a relative move of a near-zero entry says nothing a user reads.
 - The intercept has a floor of 1 on the link scale. Moving it by `d` moves every linear
-  predictor by `d`, so a log-link price moves by a factor of about `1 + d`.
+  predictor by `d`, so a log-link prediction moves by a factor of about `1 + d`.
 - EDF has a floor of 1 effective parameter.
 - The dispersion, theta and power are relative.
 

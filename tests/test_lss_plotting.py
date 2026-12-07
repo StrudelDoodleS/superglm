@@ -557,7 +557,7 @@ def test_spread_panels_cover_parameters_and_the_priced_alike(case) -> None:
     fig = plot_spread(payload)
     _assert_panels(fig, len(payload.parameters) + 2)
     priced = fig.axes[-1]
-    assert len(priced.texts) == int(np.isfinite(payload.identically_priced["ratio"]).sum())
+    assert len(priced.texts) == int(np.isfinite(payload.identically_predicted["ratio"]).sum())
 
 
 @pytest.mark.parametrize("far", [False, True])
@@ -571,7 +571,7 @@ def test_spread_marks_a_bin_whose_percentiles_coincide(case, far) -> None:
     fitted, frame, y, _ = case
     threshold = float(np.max(y) + 1e3 * np.std(y)) if far else float(np.quantile(y, 0.9))
     payload = parameter_spread(fitted, frame.iloc[np.zeros(20, dtype=int)], threshold=threshold)
-    (row,) = payload.identically_priced.itertuples()
+    (row,) = payload.identically_predicted.itertuples()
     assert row.p_lo == row.p_hi
     ax = plot_spread(payload).axes[-1]
     (points,) = [c for c in ax.collections if isinstance(c, PathCollection)]

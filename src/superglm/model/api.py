@@ -1792,7 +1792,7 @@ class SuperGLM:
 
         The deviance, likelihoods, Pearson statistic and ``residuals()`` are
         computed from the model's predictions on ``X``, the values ``predict``
-        returns, except on a binomial row priced outside the range the solver
+        returns, except on a binomial row predicted outside the range the solver
         works in (the :class:`ModelMetrics` notes say how it is read).
         They do not depend on object identity: equal copies of the
         training data and a saved and reloaded model give the same values as
@@ -2697,7 +2697,7 @@ class SuperGLM:
         NDArray
             Predicted mean on the response scale (inverse-link of eta). A
             binomial model under the logit, probit or cloglog link returns
-            the link's inverse with no floor or cap: a row priced at 1e-16
+            the link's inverse with no floor or cap: a row whose mean is 1e-16
             predicts 1e-16. Float64 ends it: a row within 1e-16 of certainty
             predicts exactly 1.0, and one below about 1e-308 can predict 0.0.
 
@@ -2987,7 +2987,7 @@ class SuperGLM:
         rating-table blocks.
 
         Rows with no predicted mean read NaN in the prediction arrays. Positive-
-        weight rows that the fitted model cannot price are excluded from the
+        weight rows that the fitted model cannot predict are excluded from the
         comparison with a warning; if only the discretized predictor leaves
         rows without a mean, metrics are NaN and
         ``metrics["rows_without_binned_mean"]`` counts those rows.

@@ -363,11 +363,16 @@ def test_densities_read_the_likelihood_scale(family, route):
     if family == "tweedie":
         return  # a Tweedie PIT is randomised on its point mass
     if family == "gamma":
-        u = stats.gamma.cdf(y, a=1.0 / phi_likelihood, scale=mu * phi_likelihood)
+        law = stats.gamma(a=1.0 / phi_likelihood, scale=mu * phi_likelihood)
     else:
-        u = stats.norm.cdf(y, loc=mu, scale=np.sqrt(phi_likelihood))
-    # The library clips the transform to [1e-10, 1 - 1e-10] before inverting it.
+        law = stats.norm(loc=mu, scale=np.sqrt(phi_likelihood))
+    u = law.cdf(y)
+    # Inside [1e-10, 1 - 1e-10] the residual is Phi^-1 of the transform; past it, of the row's
+    # smaller tail, read in logs.
     expected_residuals = stats.norm.ppf(np.clip(u, 1e-10, 1.0 - 1e-10))
+    far = (u < 1e-10) | (u > 1.0 - 1e-10)
+    below, above = special.ndtri_exp(law.logcdf(y)), -special.ndtri_exp(law.logsf(y))
+    expected_residuals[far] = np.where(u < 0.5, below, above)[far]
     np.testing.assert_allclose(
         metrics.residuals("quantile"), expected_residuals, rtol=1e-9, atol=1e-9
     )

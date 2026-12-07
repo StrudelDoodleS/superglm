@@ -32,6 +32,9 @@ from superglm.distributional.offsets import take_prediction_replacements
 from superglm.distributional.posterior import posterior_predictive
 from superglm.distributional.residuals import (
     ResidualSet,
+    _law_windows,
+    _log_tails,
+    _quantiles,
     _residual_rng,
     _sample_residuals,
     _validate_residual_evaluation,
@@ -40,9 +43,6 @@ from superglm.distributional.residuals import (
 #: Pointwise 95 % envelope percentiles per order statistic.
 _LOWER_PERCENTILE = 2.5
 _UPPER_PERCENTILE = 97.5
-#: The simulated transform is clipped as :mod:`superglm.distributional.residuals` clips it.
-_PROBABILITY_FLOOR = 1.0e-12
-_PROBABILITY_CEILING = 1.0 - _PROBABILITY_FLOOR
 #: Simulated ``(draw, row)`` cells transformed in one block.
 _BLOCK_CELLS = 4_000_000
 
@@ -158,16 +158,20 @@ def _simulated_envelope(
             else family.cdf(values, stacked),
             dtype=np.float64,
         )
+        left, drawn, r = transform, transform, np.ones(len(values))
         if isinstance(family, AtomFamily):
             left = np.asarray(
                 family.cdf_left_limit(values, stacked, weights=stacked_weights),
                 dtype=np.float64,
             )
             atoms = left < transform
-            transform = np.where(atoms, atom_rng.uniform(left, transform), transform)
-        block_residuals = special.ndtri(
-            np.clip(transform, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
-        ).reshape(stop - start, width)
+            r = np.where(atoms, atom_rng.uniform(size=len(values)), 1.0)
+            drawn = np.where(atoms, left + (transform - left) * r, transform)
+        # Scored as ``compute_residuals`` scores the rows: past the clip, from the log tails.
+        windows = _law_windows(family, values, stacked, stacked_weights)
+        block_residuals = _quantiles(drawn, r, _log_tails(left, transform, windows))[0].reshape(
+            stop - start, width
+        )
         sorted_draws[start:stop] = np.sort(block_residuals, axis=1)
 
     lower, upper = np.percentile(sorted_draws, [_LOWER_PERCENTILE, _UPPER_PERCENTILE], axis=0)

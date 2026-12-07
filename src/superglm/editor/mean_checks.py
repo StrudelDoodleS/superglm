@@ -338,7 +338,7 @@ class _Split(NamedTuple):
 
 
 def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
-    """``dataset``'s retained rows and ``scored``'s parameters on them; a row without a quote or
+    """``dataset``'s retained rows and ``scored``'s parameters on them; a row without a prediction or
     a finite Mean is refused in the card's words."""
     y = _outcomes(scored, dataset)
     rows = _retained_rows(
