@@ -44,7 +44,7 @@ jobs:
             existing_bodies=$(gh api --paginate \
               "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
               --jq '.[].body // empty')
-            if grep -Fxq -- "$marker" <<< "$existing_bodies"; then
+            if grep -Fxq -e "$marker" -e "$marker"$'\r' <<< "$existing_bodies"; then
               echo "The readiness alert for Python $PYTHON_VERSION has already been sent."
               echo 'needed=false' >> "$GITHUB_OUTPUT"
               exit 0

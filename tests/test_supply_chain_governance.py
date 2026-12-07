@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import tomllib
 from datetime import datetime
@@ -120,6 +121,39 @@ def test_python_wheel_readiness_gates_resolution_on_the_issue_lookup():
     assert gate["outputs"]["needed"] == "${{ steps.issue.outputs.needed }}"
     assert jobs["resolve"]["needs"] == "check-needed"
     assert jobs["resolve"]["if"] == "needs.check-needed.outputs.needed == 'true'"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or shutil.which("bash") is None,
+    reason="the readiness lookup runs in Bash on an Ubuntu runner",
+)
+@pytest.mark.parametrize(
+    ("issue_body", "needed"),
+    [
+        ("Updated issue\n<!-- python-wheel-readiness:3.15 -->\nMore text", "false"),
+        ("Updated issue\r\n<!-- python-wheel-readiness:3.15 -->\r\nMore text", "false"),
+        ("<!-- python-wheel-readiness:3.16 -->\r\nMore text", "true"),
+        ("A quote of <!-- python-wheel-readiness:3.15 --> in prose", "true"),
+    ],
+)
+def test_python_wheel_readiness_matches_full_issue_markers(tmp_path, issue_body, needed):
+    workflow = yaml.safe_load(_read(".github/workflows/python-wheel-readiness.yml"))
+    lookup = workflow["jobs"]["check-needed"]["steps"][0]["run"]
+    output = tmp_path / "github-output"
+    subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", 'gh() { printf "%s\\n" "$ISSUE_BODY"; }\n' + lookup],
+        env={
+            **os.environ,
+            "GITHUB_EVENT_NAME": "schedule",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": "example/superglm",
+            "ISSUE_BODY": issue_body,
+            "PYTHON_VERSION": "3.15",
+        },
+        check=True,
+        timeout=10,
+    )
+    assert f"needed={needed}" in output.read_text(encoding="utf-8").splitlines()
 
 
 def test_security_workflow_collects_core_governance_evidence():
