@@ -1,5 +1,5 @@
-"""The editor's threshold views of a SuperLSS on one split: Calibration by threshold and Edit
-against fit's By threshold mode.
+"""The editor's threshold views of a SuperLSS or a splice on one split: Calibration by threshold
+and Edit against fit's By threshold mode.
 
 * ``check_threshold_calibration``: the model in force's Brier score of "value at most z" at every
   threshold, split into miscalibration, discrimination and uncertainty, with MCB(z) against its
@@ -16,10 +16,11 @@ any other split it is a holdout predictive check (Moran, Blei and Ranganath 2024
 doi:10.1093/jrsssb/qkad105, Algorithm 1), as every Assess band is: redraw ``b`` draws each row
 from its law at the fit's posterior draw ``b`` shifted by the edit
 (:func:`~superglm.editor.mean_checks.replicate_source`), which the library reads through
-``samplers=``. Rows that each stand for several cannot be redrawn one outcome at a time, so they
-keep the model law, as do rows the posterior cannot draw, and the body says which. The line
-holds for the whole curve at once by Barnard's rank over 39 redraws, exact at the 2nd largest
-(Myllymaki et al. 2017, *JRSS B* 79(2)).
+``samplers=``. A row that stands for several draws one outcome per occurrence, all at that
+row's parameters of draw ``b``, as the other Assess replicates draw them. Rows the posterior
+cannot draw keep the model law, and the body says so. The line holds for the whole curve at
+once by Barnard's rank over 39 redraws, exact at the 2nd largest (Myllymaki et al. 2017,
+*JRSS B* 79(2)).
 
 **Cost.** A body reads every row at ``THRESHOLD_POINTS`` thresholds and is asked only when its
 view is opened. No row is left out: the payload is the library's on the split's own rows.
@@ -31,7 +32,7 @@ shown verbatim.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -39,6 +40,7 @@ from numpy.typing import NDArray
 
 from superglm.distributional.checks.scores import _scoring_rows
 from superglm.distributional.kernels._common import UnrepresentableLawError
+from superglm.distributional.posterior import _spliced
 from superglm.distributional.response import response_spec
 from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
 from superglm.editor.checks import (
@@ -52,12 +54,12 @@ from superglm.editor.checks import (
     CHECK_SEED,
     CheckUnavailable,
     _answered,
-    _lss,
+    _law_model,
     _NotSampled,
+    _rows_reason,
     _unavailable,
 )
 from superglm.editor.evaluation import EvaluationDataset
-from superglm.editor.lss.validation import lss_rows_reason
 from superglm.editor.mean_checks import (
     _CARDS,
     _NO_EDIT,
@@ -66,6 +68,7 @@ from superglm.editor.mean_checks import (
     _counted,
     _groups,
     _law_sampler,
+    _library_model,
     _read,
     _scored,
     _segments,
@@ -100,10 +103,6 @@ _NO_MOVE = (
     "The edit moves no prediction on the rows of {split}, so the edit and the fit read the same "
     "at every threshold."
 )
-_SEVERAL = (
-    "The luck line treats the fitted parameters as exact, because these rows each stand for "
-    "several."
-)
 #: The checks' sentences for a held-out split that keeps the known level, said of a luck line.
 _LUCK_NOTES = {
     _UNSAMPLED_FIT: (
@@ -132,12 +131,12 @@ _WHO = {
 
 def _prior(scored: Any, dataset: EvaluationDataset) -> NDArray[np.float64] | None:
     """The split's prior weights as the library's law reads them, ``None`` for unit or frequency
-    weights; ``None`` too for weights the fit refuses, whose sentence ``lss_rows_reason`` gives."""
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    weights; ``None`` too for weights the fit refuses, whose sentence ``lss_rows_reason`` gives.
+    Reads no outcome."""
     contract = scored.fit_state.weight_contract
     try:
         resolved = resolve_likelihood_weights(
-            dataset.sample_weight, n_observations=y.size, contract=contract
+            dataset.sample_weight, n_observations=dataset.n_obs, contract=contract
         )
     except LikelihoodWeightError:
         return None
@@ -149,9 +148,11 @@ def _prior(scored: Any, dataset: EvaluationDataset) -> NDArray[np.float64] | Non
 def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -> str | None:
     """Why ``report`` cannot be read on ``dataset``, in order: the model, its family's
     distribution function under the split's weights, a fit to bounded rows, then the split's
-    rows (``lss_rows_reason``). Reads no distribution function."""
-    lss = _lss(model)
-    if lss is None:
+    rows (``lss_rows_reason``, or a splice's ``splice_rows_reason``). Reads no distribution
+    function. A splice's bounded rows are its own, never its pieces': a split body is fitted to
+    truncated rows, yet the splice reads every row whole."""
+    law = _law_model(model)
+    if law is None:
         return _NOT_LSS
     family, label = scored.family, _CARDS[report]
     if response_spec(family).shape or distribution_function_reason(family, None) is not None:
@@ -162,7 +163,7 @@ def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -
     state = scored.fit_state
     if state.truncated_row_count + state.censored_row_count:
         return _BOUNDED_FIT.format(label=label)
-    return lss_rows_reason(lss, dataset, scored)
+    return _rows_reason(law, dataset, scored)
 
 
 def threshold_mode(model: Any, dataset: EvaluationDataset, *, scored: Any = None) -> dict:
@@ -223,7 +224,7 @@ def _decomposed(
     dataset: EvaluationDataset,
     y: NDArray[np.float64],
     seed: int,
-    sampler: Callable[[np.random.Generator], NDArray[np.float64]] | None,
+    sampler: Callable[[np.random.Generator], Iterator[NDArray[np.float64]]] | None,
 ) -> ThresholdScores:
     return crps_by_threshold(
         scored,
@@ -242,24 +243,25 @@ def _decomposed(
 
 def _sampler(
     scored: Any, dataset: EvaluationDataset, split: _Split, source: ReplicateSource
-) -> Callable[[np.random.Generator], NDArray[np.float64]]:
-    """Redraw ``b`` of ``source`` at the ``b``-th call, on the rows the library's law reads in
-    its order; a draw the family refuses, or one that is not finite, keeps the model law
-    (``_NotSampled``)."""
+) -> Callable[[np.random.Generator], Iterator[NDArray[np.float64]]]:
+    """Redraw ``b`` of ``source`` at the ``b``-th call, one outcome per occurrence of the rows
+    the library's law reads, in its order, in the pieces the law's sampler draws them in; a
+    draw the family refuses, or one that is not finite, keeps the model law (``_NotSampled``)."""
     law = _scoring_rows(
         scored, dataset.X, split.y, sample_weight=dataset.sample_weight, offsets=dataset.offset
     )
     assert np.array_equal(law.positions, split.rows.positions), "redraws read other rows"
-    draw = _counted(source, _law_sampler(scored.family, split.rows))
+    draw = _counted(source, _law_sampler(scored.family, split.rows, each_occurrence=True))
 
-    def sampler(rng: np.random.Generator) -> NDArray[np.float64]:
+    def sampler(rng: np.random.Generator) -> Iterator[NDArray[np.float64]]:
         try:
             outcome = draw(rng)
+            for piece in outcome if isinstance(outcome, Iterator) else (outcome,):
+                if not np.all(np.isfinite(piece)):
+                    raise _NotSampled(_UNSIMULATED_ROWS)
+                yield piece
         except UnrepresentableLawError:
             raise _NotSampled(_UNSIMULATED_ROWS) from None
-        if not np.all(np.isfinite(outcome)):
-            raise _NotSampled(_UNSIMULATED_ROWS)
-        return outcome
 
     return sampler
 
@@ -267,13 +269,10 @@ def _sampler(
 def _luck_line(
     scored: Any, dataset: EvaluationDataset, split: _Split, source: ReplicateSource
 ) -> tuple[ThresholdScores, dict[str, Any]]:
-    """The decomposed scores, their luck line from ``source``'s redraws on held-out rows of one
-    outcome each and from the model's law otherwise, and the level fields that say which."""
-    rows = split.rows
+    """The decomposed scores, their luck line from ``source``'s redraws on held-out rows and
+    from the model's law otherwise, and the level fields that say which."""
     note = source.note
-    if rows.semantics == "frequency" and not np.all(rows.weights == 1.0):
-        note = None if dataset.name == _FIT_ROWS else _SEVERAL
-    elif source.kind == "holdout_predictive":
+    if source.kind == "holdout_predictive":
         try:
             sampler = _sampler(scored, dataset, split, source)
             scores = _decomposed(scored, dataset, split.y, MEAN_OUTCOME_SEED, sampler)
@@ -282,6 +281,12 @@ def _luck_line(
             note = unsampled.note
     known = {"level_source": "known", "n_draws": 0, "level_note": _LUCK_NOTES.get(note, note)}
     return _decomposed(scored, dataset, split.y, CHECK_SEED, None), known
+
+
+def _threshold_mark(scored: Any) -> float | None:
+    """The value both threshold views mark on their axis: a splice's threshold, where its body
+    and its tail join; ``None`` for any other model."""
+    return float(scored.family.threshold) if _spliced(scored) else None
 
 
 def calibration_body(
@@ -319,6 +324,7 @@ def _calibration(
         "above_luck": _above_luck(scores, split.rows, counts=scores.lattice or kind == "count"),
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
         "kind": kind,
+        "threshold_mark": _threshold_mark(scored),
         "unit_label": "per row",
         "notes": _notes(report, scores),
     }
@@ -416,11 +422,11 @@ def _compare(
     # "Split the gap by"'s groups of the rows and the forecast whose weights they read.
     grouped = None
     if by is not None:
-        forecast = Forecast.from_model(scored, dataset.X, split.y, **asked)
+        forecast = Forecast.from_model(_library_model(scored), dataset.X, split.y, **asked)
         grouped = (_groups(dataset, by, forecast), forecast)
     comparison = compare(
-        scored,
-        reference,
+        _library_model(scored),
+        _library_model(reference),
         dataset.X,
         split.y,
         which="crps",
@@ -444,6 +450,7 @@ def _compare(
         "by": segments,
         "largest_count": int(np.max(split.rows.response)) if scores.lattice else None,
         "kind": response_kind(scored.family),
+        "threshold_mark": _threshold_mark(scored),
         "unit_label": "per row",
         "notes": _notes(report, scores),
     }

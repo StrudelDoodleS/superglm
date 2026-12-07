@@ -4,7 +4,10 @@
 // are open as the summary follows the chart, and the marks a search draws.
 // Pure but for three small bindings; summary.js turns the result into markup.
 
-import { escapeHTML } from "../format.js";
+import { escapeHTML, fmtCount } from "../format.js";
+import { shareArrowMarkup, shareInForce, sharePercent, thresholdNumber } from "./threshold_card.js";
+
+/** @typedef {import('../api/contracts.js').SpliceSummaryPayload} SpliceSummaryPayload */
 
 /**
  * The fields of one compact summary row (Python's `_compact_summary_row`)
@@ -407,4 +410,68 @@ export function bindSummarySearch(search, onQuery) {
       search.removeEventListener("keydown", onKeyDown);
     },
   });
+}
+
+/**
+ * Whether a summary answer is a splice's, which the Summary tab draws as the
+ * splice's own view instead of a coefficient table.
+ * @param {unknown} payload
+ * @returns {payload is SpliceSummaryPayload}
+ */
+export function isSpliceSummary(payload) {
+  return typeof payload === "object" && payload !== null && /** @type {{kind?:unknown}} */ (payload).kind === "splice";
+}
+
+/** @param {string} label @param {string} valueHTML */
+function spliceFact(label, valueHTML) {
+  return `<div class="splice-summary-fact"><dt>${escapeHTML(label)}</dt><dd>${valueHTML}</dd></div>`;
+}
+
+/** @param {number|null|undefined} value */
+function shapeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "—";
+}
+
+/**
+ * The Summary tab of a splice session: its header, the threshold, the rows, the
+ * share above the threshold observed and fitted (with the share in force when
+ * an edit moved it), a table of the pieces, and the tail shape with its band.
+ * The share in force follows the threshold card's rule, by `reading`
+ * (state/selectors.js `selectThresholdShare`): a payload held for an earlier
+ * model never gives its share as the one in force.
+ * @param {SpliceSummaryPayload} payload
+ * @param {import('./threshold_card.js').ThresholdShare|null} reading
+ */
+export function spliceSummaryMarkup(payload, reading) {
+  if (payload.available === false) {
+    return `<div class="summary-empty">${escapeHTML(payload.error || "Summary unavailable.")}</div>`;
+  }
+  const unit = payload.unit ? ` ${escapeHTML(payload.unit)}` : "";
+  const fitted = sharePercent(payload.fitted_share);
+  const moved = shareArrowMarkup(shareInForce(fitted, reading));
+  const fittedLabel = payload.share_source === "body" ? "From the body" : "Fitted";
+  const rows = (payload.pieces ?? []).map((piece) => {
+    const terms = Array.isArray(piece.terms) ? piece.terms.join(", ") : String(piece.terms ?? "");
+    return `<tr data-piece="${escapeHTML(piece.piece)}"><td>${escapeHTML(piece.label)}</td>`
+      + `<td class="splice-summary-number">${escapeHTML(fmtCount(piece.rows))}</td>`
+      + `<td>${piece.converged ? "yes" : "no"}</td><td>${escapeHTML(terms)}</td></tr>`;
+  }).join("");
+  const shape = payload.tail_shape;
+  const level = Math.round(100 * (shape?.level ?? 0.95));
+  const varies = shape?.varies?.length ? ` <span class="threshold-muted">varies with ${escapeHTML(shape.varies.join(", "))}</span>` : "";
+  return `<div class="splice-summary">`
+    + `<div class="splice-summary-header">${escapeHTML(payload.header)}</div>`
+    + `<dl class="splice-summary-facts">`
+    + spliceFact("Threshold", `${escapeHTML(thresholdNumber(payload.threshold))}${unit}`)
+    + spliceFact("Rows", escapeHTML(fmtCount(payload.rows)))
+    + spliceFact("Above the threshold", escapeHTML(sharePercent(payload.observed_share)))
+    + spliceFact(fittedLabel, `${escapeHTML(fitted)}${moved}`)
+    + `</dl>`
+    + `<table class="splice-summary-pieces" aria-label="Pieces"><thead><tr><th>Piece</th>`
+    + `<th class="splice-summary-number">Rows</th><th>Converged</th><th>Terms</th></tr></thead>`
+    + `<tbody>${rows}</tbody></table>`
+    + `<dl class="splice-summary-facts">`
+    + spliceFact("Tail shape", `${escapeHTML(shapeNumber(shape?.value))}${varies}`)
+    + spliceFact(`${level}%`, `${escapeHTML(shapeNumber(shape?.lower))} to ${escapeHTML(shapeNumber(shape?.upper))}`)
+    + `</dl></div>`;
 }

@@ -516,3 +516,197 @@
     display: inline-flex;
   }
 }
+
+/* A splice: the threshold card heads the feature list, read-only. */
+.threshold-card {
+  margin: 0 6px 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--font-size-sm);
+}
+
+.feature-list[data-open="false"] .threshold-card {
+  display: none;
+}
+
+.threshold-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.threshold-card-method {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-xs);
+  color: var(--muted);
+}
+
+.threshold-card-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+
+/* The number box shows the value alone; it takes no input in this version. */
+.threshold-box {
+  min-width: 76px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.threshold-unit,
+.threshold-muted {
+  color: var(--muted);
+}
+
+.threshold-card-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.threshold-card-line b {
+  font-variant-numeric: tabular-nums;
+}
+
+.threshold-arrow {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.threshold-arrow[data-updating="true"] {
+  opacity: 0.6;
+}
+
+/* No share for the model in force: the dash is muted, as a missing value is. */
+.threshold-arrow[data-unread="true"] {
+  color: var(--muted);
+}
+
+/* A splice piece's heading, above its parameter groups, with a ruled top. */
+.feature-piece + .feature-piece {
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.feature-piece-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 8px 6px 2px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+
+.feature-piece-name {
+  text-transform: uppercase;
+}
+
+.feature-piece-note {
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+/* The tail shape's row is shown, never selected. */
+.feature-row-locked,
+.feature-row-locked:hover {
+  background: none;
+  cursor: default;
+}
+
+.feature-row-locked .feature-row-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 400;
+}
+
+.feature-row-lock {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+/* A splice's Summary tab: no coefficient table, so no search, filter or level display. */
+[data-inspector-pane="summary"][data-kind="splice"] .summary-search,
+[data-inspector-pane="summary"][data-kind="splice"] .summary-view-row,
+[data-inspector-pane="summary"][data-kind="splice"] .summary-header,
+[data-inspector-pane="summary"][data-kind="splice"] .summary-level-display {
+  display: none;
+}
+
+.splice-summary-header {
+  margin: 2px 0 8px;
+  font-weight: 600;
+}
+
+.splice-summary-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0 0 10px;
+}
+
+.splice-summary-fact {
+  display: contents;
+}
+
+.splice-summary-fact dt {
+  color: var(--muted);
+}
+
+.splice-summary-fact dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.splice-summary-pieces {
+  width: 100%;
+  margin: 0 0 10px;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.splice-summary-pieces th,
+.splice-summary-pieces td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.splice-summary-pieces th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.splice-summary-pieces .splice-summary-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A session that offers no change that refits (a splice's) shows none of the
+   controls that make one: each carries data-refits in the page, and the root
+   carries the session's sentence while those changes are off. */
+:root[data-structural-off] [data-refits] {
+  display: none !important;
+}

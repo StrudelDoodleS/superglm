@@ -10,6 +10,9 @@ import {
   TOOLTIP_SWITCH_WINDOW_MS,
   bindPopovers,
 } from "../../src/superglm/editor/app/views/popover.js";
+import { OPERATION_HELP, SPLICE_HELP_WORDING } from "../../src/superglm/editor/app/views/help_content.js";
+
+const AVERAGE = OPERATION_HELP.average;
 
 function fakeScheduler() {
   /** @type {Map<number, {next:() => void, delay:number}>} */
@@ -182,7 +185,7 @@ class FakeElement {
 }
 
 /** The page's root, its popover, and the popover owner bound to them, its timers fired by hand. */
-function popoverPage() {
+function popoverPage(options = {}) {
   const scheduler = fakeScheduler();
   Object.assign(globalThis, {
     Element: FakeElement, HTMLElement: FakeElement, Node: FakeElement,
@@ -196,10 +199,23 @@ function popoverPage() {
   const body = new FakeElement({ "data-popover-description": "" });
   popover.append(heading, body);
   root.append(popover);
-  const owner = bindPopovers({ root, popover });
+  const owner = bindPopovers({ root, popover, ...options });
   const hover = (anchor) => { root.send(new FakePointerEvent("pointerover", { target: anchor })); scheduler.flush(); };
   return { scheduler, root, popover, body, owner, hover };
 }
+
+test("Average selection's popover weighs by rows on a splice and by exposure on another model", () => {
+  for (const [splice, wanted] of [[false, AVERAGE.body], [true, SPLICE_HELP_WORDING[AVERAGE.body]]]) {
+    const { root, popover, body, hover } = popoverPage({ splice: () => splice });
+    const button = new FakeElement({ "data-op": "average", "data-help-operation": "average" });
+    root.append(button);
+    hover(button);
+    assert.equal(popover.hidden, false);
+    assert.equal(body.textContent, wanted);
+  }
+  assert.match(AVERAGE.body, /exposure-weighted/);
+  assert.doesNotMatch(SPLICE_HELP_WORDING[AVERAGE.body], /exposure/);
+});
 
 const WAITING = "Waiting for the edited model's answer; the comparison is ready once it has loaded.";
 

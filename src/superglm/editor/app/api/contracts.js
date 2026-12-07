@@ -74,10 +74,16 @@
  * @property {string|null} [note] the analyst's note, saved with the exported model
  * @property {"applied"|"waiting"|"edit"} [status]
  * @property {string|null} [predictor] SuperLSS only: the family parameter the step acted in
- * @property {string} [predictor_label] SuperLSS only: the history chip: "Mean", "CV" or "1/θ"
+ * @property {string|null} [predictor_label] SuperLSS and splice only: the history chip: "Mean", "CV" or "1/θ";
+ *   null for a splice's chance above the threshold
  * @property {"average"|"spread"} [predictor_role] SuperLSS only: the chip's colour group; an entry without one is read from the chip text
  * @property {string} [term_label] SuperLSS only: the bare feature name, without its parameter prefix
  * @property {boolean} [display_decreasing] SuperLSS only: the shown curve falls as the recorded effect rises
+ * @property {SplicePiece|null} [piece] splice only: the piece the step acted in; its `predictor` is the
+ *   splice's own ("body.mean"), and `predictor_label` is null for the chance above the threshold;
+ *   null on a Revert, which acts in every piece
+ * @property {string|null} [piece_label] splice only: the piece's name, which the history chip leads
+ *   with; null on a Revert
  */
 /**
  * @typedef {Object} GroupDisplayPayload
@@ -365,12 +371,17 @@
  * @property {string} [x_label]
  * @property {string} [title]
  * @property {string} [parameter]
- * @property {string} [parameter_label]
+ * @property {string|null} [parameter_label] null for a splice's chance above the threshold, whose
+ *   piece has one parameter
  * @property {string} [parameter_role]
  * @property {'widens'|'narrows'|'neither'|null} [parameter_raising] what raising the term's
  *   shown curve does to the response's spread; null where its parameter states nothing
  * @property {string} [term_label]
- * @property {Record<string, string>} [unavailable] SuperLSS terms only: the reason for each term tool that is off
+ * @property {Record<string, string>} [unavailable] SuperLSS and splice terms only: the reason for each term tool that is off
+ * @property {SplicePiece} [piece] splice terms only: the piece the term acts in
+ * @property {string} [piece_label] splice terms only: "Body", "Chance above threshold" or "Tail"
+ * @property {string} [piece_note] splice terms only: "up to the threshold", "above the threshold", or
+ *   for the chance above the threshold "odds" on a logit link and "" on any other
  */
 /**
  * A spline term fitted with its smoothing switched off (/unsmoothed). Its line
@@ -482,6 +493,8 @@
  * @property {number|string} reference
  * @property {string[]|null} levels
  * @property {Record<string, string>} terms
+ * @property {string|null} [note] a splice's column of levels: the sentence naming the levels
+ *   left out of `levels`, those some piece fitted no rows at; null when none is
  */
 /**
  * A risk: a value for each feature it names, a number or a level's label. A feature it leaves
@@ -532,8 +545,9 @@
  * @property {boolean} available
  * @property {string|null} reason
  * @property {boolean} compares_edit
- * @property {{name:string, label:string, n_obs:number, rows_id:number}|null} split `rows_id` names
- *   its rows, which another set under the same name and size does not share
+ * @property {{name:string, label:string, n_obs:number, rows_id:number, left_out?:string|null}|null} split
+ *   `rows_id` names its rows, which another set under the same name and size does not share;
+ *   `left_out` is a splice's sentence for the counted rows it left out, which some piece cannot read
  * @property {{edited:CheckBody, original:CheckBody|null}} models
  * @property {number} [model_revision]
  * @property {number|null} [request_sequence]
@@ -672,9 +686,11 @@
  * where the luck line's redraws came from (`level_source` "known" or "simulated") and how many,
  * the sentence when it fell back, the unit, the outcome's kind, for counts the largest count
  * observed where the body gives it, and the editor's own sentences.
+ * `threshold_mark` is the value the view marks on its threshold axis: a splice's threshold, null
+ * for any other model.
  * @typedef {{scores:ThresholdScoresJSON, level_source?:string, n_draws?:number, level_note?:string|null,
  *   unit_label:string, kind:ResponseKind, largest_count?:number|null, notes:string[],
- *   above_luck?:ThresholdsAboveLuck|null}} ThresholdCalibrationStats
+ *   above_luck?:ThresholdsAboveLuck|null, threshold_mark?:number|null}} ThresholdCalibrationStats
  */
 /**
  * Where Calibration by threshold's MCB is above its luck line: the lowest and highest threshold
@@ -686,10 +702,12 @@
  * Edit against fit's By threshold body: the edit's (`a`) and the fit's (`b`) scores, their CRPS
  * difference overall (edit minus fit, below zero these rows prefer the edit) and by the split's
  * groups, whether the rows are the fitted ones, for counts the largest count observed where the
- * body gives it, and the editor's sentences.
+ * body gives it, the editor's sentences, and the value it marks on its threshold axis
+ * (`threshold_mark`, a splice's threshold).
  * @typedef {{fitted_rows:boolean, scores:ThresholdScoresJSON, largest_count?:number|null,
  *   overall:{mean_diff:number|null, se:number|null, t:number|null, n:number},
- *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[]}} ThresholdCompareStats
+ *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[],
+ *   threshold_mark?:number|null}} ThresholdCompareStats
  */
 /**
  * What Undo and Redo would take next, edits and structural steps alike; null
@@ -702,6 +720,117 @@
  * A SuperLSS family's parameter beside its average: its name, its label, and what raising its
  * shown curve does to the response's spread (null where its family states nothing).
  * @typedef {{parameter: string, label: string, raising: 'widens'|'narrows'|'neither'|null}} SpreadParameter
+ */
+/** @typedef {"body"|"exceedance"|"tail"} SplicePiece a splice's piece */
+/** @typedef {"split"|"layer"} SpliceMethod how a splice's chance above the threshold is fitted */
+/**
+ * The link of a split splice's chance above the threshold, as the browser inverts it: any link
+ * a binomial SuperGLM fits under, the type `exceedanceChance` reads (distribution/splice.js).
+ * @typedef {import("../distribution/splice.js").BinomialLink} SpliceExceedanceLink
+ */
+/**
+ * A splice's tail shape at the threshold, read from the fitted tail, with its band. `varies`
+ * names the columns a declared shape term reads; it is empty when the shape is one value.
+ * @typedef {Object} SpliceTailShape
+ * @property {number|null} value
+ * @property {number|null} lower
+ * @property {number|null} upper
+ * @property {number} level the band's level, 0.95
+ * @property {string[]} varies
+ * @property {string|null} [scope] for a varying shape read over only the rows at levels the
+ *   tail was fitted on, the card's note saying so; null otherwise
+ */
+/**
+ * What a splice session's editor state says of the whole splice (`EditorSnapshot.splice`).
+ * The shares are count-weighted over the training rows: `observed_share` the data's,
+ * `fitted_share` the opened fit's, its chance above the threshold coming from `share_source`.
+ * @typedef {Object} SpliceState
+ * @property {number} threshold
+ * @property {SpliceMethod} method
+ * @property {string|null} unit the amount's unit, shown beside the threshold when set
+ * @property {number} observed_share
+ * @property {number} fitted_share
+ * @property {"exceedance"|"body"} share_source
+ * @property {Array<{piece:SplicePiece, label:string, note:string}>} pieces in order
+ * @property {SpliceTailShape} tail_shape
+ */
+/**
+ * The /summary answer for a splice session. `in_force_share` is the edited splice's share
+ * above the threshold, `fitted_share` the opened fit's; the card and the Summary tab both
+ * read it. `header` is the line the tab heads with ("Splice · Gamma body · split").
+ * @typedef {Object} SpliceSummaryPayload
+ * @property {"splice"} kind
+ * @property {boolean} available
+ * @property {string} [error]
+ * @property {string} header
+ * @property {number} threshold
+ * @property {string|null} unit
+ * @property {number} rows training rows with a positive count
+ * @property {number} observed_share
+ * @property {number} fitted_share
+ * @property {number} in_force_share
+ * @property {"exceedance"|"body"} share_source
+ * @property {Array<{piece:SplicePiece, label:string, rows:number, converged:boolean,
+ *   terms:string}>} pieces
+ * @property {SpliceTailShape} tail_shape
+ * @property {"in_force"|"original"|"refit"} source the model the tab was asked of
+ * @property {number} model_revision
+ * @property {number|null} [request_sequence] the request's sequence, null when it sent none
+ * @property {string} [in_force]
+ */
+/**
+ * A risk's link-scale predictors per splice piece: the body's in its parameters' order, the
+ * tail's scale and shape, and the chance above's, null in the layer method.
+ * @typedef {{body:number[], tail:number[], exceedance:number|null}} SplicePredictors
+ */
+/**
+ * The /risk answer for a splice session: drawn (`kind` "splice"), or not drawn
+ * (`kind` "unavailable", with its `reason`), for a body or links the page has no maths for.
+ * @typedef {SpliceRiskDrawn|SpliceRiskUnavailable} SpliceRiskResponse
+ */
+/**
+ * A splice's one-risk view as drawn. Every offset is at zero. `layer_check` is observed against
+ * expected inside the layer the request named, over the default split's rows every piece can
+ * read, `left_out` saying how many it left out; null when no layer was asked. A split it cannot
+ * read has its `reason` and null figures.
+ * @typedef {Object} SpliceRiskDrawn
+ * @property {"splice"} kind
+ * @property {null} reason
+ * @property {RiskFeature[]} features
+ * @property {{fitted:SplicePredictors, edited:SplicePredictors}} reference
+ * @property {Array<{id?:RiskId, values:RiskValues, pieces:{fitted:SplicePredictors,
+ *   edited:SplicePredictors}}>} risks
+ * @property {{threshold:number, method:SpliceMethod, body_family:"gamma"|"lognormal_mean",
+ *   body_links:DistributionLink[], tail_links:DistributionLink[],
+ *   exceedance_link:SpliceExceedanceLink|null}} splice
+ * @property {{min_log10:number, max_log10:number, clipped_below:boolean}|null} amount_axis
+ * @property {string|null} amount_unit
+ * @property {{split:string, label:string, attachment:number, end:number, observed:number|null,
+ *   expected:number|null, rows_reaching:number|null, reason?:string|null,
+ *   left_out?:string|null}|null} layer_check
+ */
+/**
+ * A splice's one-risk view the page cannot draw: the sentence that says so, with every risk's
+ * predictors and the splice's facts, `body_family` null where the page has no maths for the
+ * body. No axis and no layer check.
+ * @typedef {Omit<SpliceRiskDrawn, "kind"|"reason"|"splice"|"amount_axis"|"layer_check"> & {
+ *   kind: "unavailable", reason: string, amount_axis: null, layer_check: null,
+ *   splice: Omit<SpliceRiskDrawn["splice"], "body_family"> & {
+ *     body_family: SpliceRiskDrawn["splice"]["body_family"]|null}}} SpliceRiskUnavailable
+ */
+/**
+ * The /distribution answer for a splice term: the SuperLSS panel's, with each row's and
+ * column's per-piece predictors in place of `eta`, and `slot` naming the predictor the dragged
+ * term moves, for the drag preview. `sweep` says how the term's column is swept, as a SuperLSS
+ * panel's `kind` does, null where nothing is drawn; `splice` holds the facts each row's law is
+ * built from, as Explain's.
+ * @typedef {Omit<DistributionPanelResponse, "eta"|"family"|"kind"> & {
+ *   kind: "splice"|"unavailable",
+ *   sweep: "numeric"|"levels"|null,
+ *   splice: SpliceRiskResponse["splice"],
+ *   pieces:{fitted:{rows:SplicePredictors[], columns:SplicePredictors[]},
+ *     edited:{rows:SplicePredictors[], columns:SplicePredictors[]}},
+ *   slot:{piece:SplicePiece, index:number}}} SplicePanelResponse
  */
 /**
  * @typedef {Object} EditorSnapshot
@@ -726,7 +855,8 @@
  * @property {number} [results_generation] counts the Run CV and Final fit jobs that ended, done,
  *   failed or cancelled: it moves when a job ends
  * @property {number} [fit_token] changes only when the fitted model in force is replaced
- * @property {Record<string, string>} [unavailable] SuperLSS sessions only: the reason for each session tool that is off
+ * @property {Record<string, string>} [unavailable] SuperLSS and splice sessions only: the reason for each session
+ *   tool that is off; a splice's `structural` says why no change that refits is offered
  * @property {SpreadParameter[]} [spread_parameters] SuperLSS sessions only: the family's parameters
  *   beside its average, whether or not a term shows them
  * @property {GraphKind[]} [checks] the checks the model's family supports, those of inputs
@@ -735,6 +865,8 @@
  * @property {ResponseKind} [response_kind] SuperLSS sessions only: the family's outcome
  * @property {CheckInput[]} [split_columns] the columns of the default split's rows, by kind, which
  *   Edit against fit's "Split the gap by" lists
+ * @property {SpliceState} [splice] splice sessions only: the threshold, the shares above it, the
+ *   pieces and the tail shape
  */
 /**
  * @typedef {Object} StructuralTransitionTiming

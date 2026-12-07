@@ -35,10 +35,13 @@ import { verdictParts } from "./diagnose_tab.js";
 /**
  * What the overview draws: the checks the model offers, or the groups with the graphs shown
  * (state/assess.js `assessGroups`), which then decide; whether to draw the fit beside an edit,
- * whether to colour what left a band (off unless given), and whether a graph's card can be
- * removed (unless given false).
+ * whether to colour what left a band (off unless given), whether a graph's card can be
+ * removed (unless given false), and the session's tools that are off with their sentences
+ * (`EditorSnapshot.unavailable`): on a splice (`splice` true), a card whose report the session
+ * does not offer says so; any other session's cards read their reports, refusals included.
  * @typedef {{offered: readonly CheckReport[], groups?: readonly Readonly<AssessGroup>[], compare: boolean,
- *   highlight?: boolean, removable?: boolean}} OverviewOptions
+ *   highlight?: boolean, removable?: boolean, off?: Readonly<Record<string, string>>,
+ *   splice?: boolean}} OverviewOptions
  */
 /**
  * The "+" card's state: whether it is drawn, and whether the choice it opens is open.
@@ -174,17 +177,38 @@ function cardFace(id, payload) {
   }
 }
 
+/** The session tool behind each report card that a session may not offer. */
+const CARD_TOOLS = Object.freeze({ cv: "cv", final: "final_fit" });
+
+/**
+ * The sentence that says the session does not offer card `id`'s report, or null where it does.
+ * @param {ReportName|GraphKey} id @param {Readonly<Record<string, string>>} off
+ * @returns {string|null}
+ */
+export function cardOff(id, off) {
+  const tool = /** @type {Record<string, string|undefined>} */ (CARD_TOOLS)[id];
+  return tool === undefined ? null : off[tool] ?? null;
+}
+
 /**
  * An entry's card. Final fit reads the cv report, whose `final_fit` says whether one ran; a
  * graph reads its own payload and draws its thumbnail. An added graph not yet asked has no
- * evidence in `evidence`.
+ * evidence in `evidence`. A report the session does not offer gives its sentence, asked of no one.
  * @param {Readonly<AssessEntry>} entry @param {Readonly<Partial<Record<string, EvidenceState>>>} evidence
  * @param {import('../chart/check_plots.js').SceneOptions} options @param {boolean} removable
+ * @param {Readonly<Record<string, string>>} off
  * @returns {CardModel}
  */
-function overviewCard(entry, evidence, options, removable) {
+function overviewCard(entry, evidence, options, removable, off) {
   const { id } = entry;
   const kind = entry.kind ?? null;
+  const offered = cardOff(id, off);
+  if (offered !== null) {
+    return {
+      id, title: entry.label, freshness: "current", marker: "", markerShown: false, thumbnail: "", flagged: false,
+      kind, removable: false, value: MISSING, note: offered,
+    };
+  }
   const held = evidence[id === "final" ? "cv" : id] ?? NOT_ASKED;
   const { status, payload, error } = held;
   const card = {
@@ -348,9 +372,10 @@ export function drawOverview(root, groups, plus = NO_PLUS) {
  */
 export function overviewGroups(evidence, options = NO_CHECKS) {
   const scene = { compare: options.compare, highlight: options.highlight ?? false };
+  const off = options.splice ? options.off ?? {} : {};
   return cardGroups(options).map((group) => ({
     name: group.name,
-    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene, options.removable ?? true)),
+    cards: group.entries.map((entry) => overviewCard(entry, evidence, scene, options.removable ?? true, off)),
   })).filter((group) => group.cards.length > 0);
 }
 

@@ -110,7 +110,9 @@ export function renderContextBar(
   if (ruleNode) renderRuleChip(ruleNode, term);
   const impact = term.impact || {};
   const suffix = note ? ` · ${note}` : "";
-  const exposure = `selected exposure ${fmtPercent(impact.selected_weight_share || 0)}${suffix}`;
+  // A splice's weights are counts of identical rows.
+  const weighed = term.piece ? "selected rows" : "selected exposure";
+  const exposure = `${weighed} ${fmtPercent(impact.selected_weight_share || 0)}${suffix}`;
   const selected = range
     ? `Range ${range.lo} – ${range.hi} · ${selectionSize} of ${term.n_points} points · ${exposure}`
     : `${selectionSize} of ${term.n_points} selected${averageEdit(term, impact)} · ${exposure}`;

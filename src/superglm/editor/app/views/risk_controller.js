@@ -8,6 +8,8 @@ import { createRiskRequest, moveRiskRequest, riskRequestKey } from "../state/ris
 import { RISK_FAILED, RISK_SUPERSEDED } from "./risk_panel.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
+/** @typedef {import('../api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {import('../state/risk.js').RiskLayer} RiskLayer */
 /** @typedef {import('../api/contracts.js').RiskProfiles} RiskProfiles */
 /** @typedef {import('../api/contracts.js').RiskValues} RiskValues */
 /** @typedef {import('../state/risk.js').RiskRequest} RiskRequest */
@@ -19,7 +21,7 @@ import { RISK_FAILED, RISK_SUPERSEDED } from "./risk_panel.js";
  */
 /**
  * @typedef {object} RiskClient
- * @property {(risks: RiskValues[]) => Promise<unknown>} risk
+ * @property {(risks: RiskValues[], layer?: RiskLayer | null) => Promise<unknown>} risk
  * @property {() => Promise<unknown>} riskRow
  */
 
@@ -38,14 +40,25 @@ export function riskFailure(error) {
   return refusal && message ? { message, retry: false } : { message: RISK_FAILED, retry: true };
 }
 
-/** @param {unknown} reply @returns {reply is RiskResponse} */
+/** @param {unknown} reply @returns {reply is RiskResponse | SpliceRiskResponse} */
 function isRiskResponse(reply) {
   return reply !== null && typeof reply === "object" && "risks" in reply &&
     Array.isArray(reply.risks) && "features" in reply && Array.isArray(reply.features);
 }
 
-/** @param {RiskWant} want */
-export const wantKey = (want) => riskRequestKey(want.generation, want.revision, want.profiles);
+/**
+ * The reply with each risk given the letter it was asked under.
+ * @template {RiskResponse | SpliceRiskResponse} R
+ * @param {R} reply @param {RiskProfiles["risks"]} risks @returns {R}
+ */
+function lettered(reply, risks) {
+  /** @type {Array<{id?: string}>} */
+  const answered = reply.risks;
+  return /** @type {R} */ ({ ...reply, risks: answered.map((risk, i) => ({ ...risk, id: risks[i]?.id })) });
+}
+
+/** @param {RiskWant} want @param {RiskLayer | null} [layer] */
+export const wantKey = (want, layer = null) => riskRequestKey(want.generation, want.revision, want.profiles, layer);
 
 /**
  * @param {object} options
@@ -56,6 +69,12 @@ export function createRiskController({ client, draw }) {
   let request = createRiskRequest();
   /** @type {RiskProfiles["risks"]} the risks of the request in `request.key` */
   let asked = [];
+  /** @type {RiskLayer | null} a splice's layer, held for the page: every request asks it */
+  let layer = null;
+  /** @type {RiskLayer | null} the layer of the request in `request.key` */
+  let askedLayer = null;
+  /** @type {RiskWant | null} the view's last want while it is active */
+  let wanted = null;
 
   /** @param {RiskEvent} event @returns {boolean} whether the request moved */
   function move(event) {
@@ -65,18 +84,20 @@ export function createRiskController({ client, draw }) {
     return moved;
   }
 
-  /** @param {string} key @param {RiskProfiles["risks"]} risks */
-  async function ask(key, risks) {
+  /** @param {string} key @param {RiskProfiles["risks"]} risks @param {RiskLayer | null} withLayer */
+  async function ask(key, risks, withLayer) {
     asked = risks;
+    askedLayer = withLayer;
     if (!move({ type: "ask", key })) return;
     draw();
     /** @type {RiskEvent} */
     let outcome;
     try {
-      const reply = await client.risk(risks.map((risk) => risk.values));
+      const values = risks.map((risk) => risk.values);
+      const reply = await (withLayer === null ? client.risk(values) : client.risk(values, withLayer));
       // Each answered risk takes the letter it was asked under, so a curve keeps its colour.
       outcome = isRiskResponse(reply)
-        ? { type: "answer", key, reply: { ...reply, risks: reply.risks.map((risk, i) => ({ ...risk, id: risks[i]?.id })) } }
+        ? { type: "answer", key, reply: lettered(reply, risks) }
         : { type: "fail", key, message: RISK_SUPERSEDED, retry: true };
     } catch (error) {
       outcome = { type: "fail", key, ...riskFailure(error) };
@@ -85,22 +106,38 @@ export function createRiskController({ client, draw }) {
     if (move(outcome)) draw();
   }
 
+  /**
+   * Ask for what the view wants, unless it is what the view last asked.
+   * @param {RiskWant} want
+   */
+  function sync(want) {
+    if (!want.active) {
+      wanted = null;
+      if (move({ type: "close" })) draw();
+      return;
+    }
+    wanted = want;
+    const key = wantKey(want, layer);
+    if (key !== request.key) void ask(key, want.profiles.risks, layer);
+  }
+
+  /**
+   * A splice's layer typed in the view, or null for none: the view asks again with it, once,
+   * since the layer is part of the request's key.
+   * @param {RiskLayer | null} next
+   */
+  function setLayer(next) {
+    layer = next;
+    if (wanted) sync(wanted);
+    else draw();
+  }
+
   return {
-    /**
-     * Ask for what the view wants, unless it is what the view last asked.
-     * @param {RiskWant} want
-     */
-    sync(want) {
-      if (!want.active) {
-        if (move({ type: "close" })) draw();
-        return;
-      }
-      const key = wantKey(want);
-      if (key !== request.key) void ask(key, want.profiles.risks);
-    },
+    sync,
+    setLayer,
     /** Ask again for the request that failed. */
     retry() {
-      if (request.status === "failed" && request.key !== null) void ask(request.key, asked);
+      if (request.status === "failed" && request.key !== null) void ask(request.key, asked, askedLayer);
     },
     /**
      * One row of the training data, drawn at random.
@@ -114,13 +151,18 @@ export function createRiskController({ client, draw }) {
         return null;
       }
     },
-    /** What the view draws now. */
+    /**
+     * What the view draws now, with the layer and the way to change it: the view is drawn from
+     * this, so the layer boxes reach the controller without the page wiring them.
+     */
     view() {
       return {
         reply: request.reply,
         loading: request.status === "loading",
         message: request.status === "failed" ? request.message : null,
         retry: request.status === "failed" && request.retry,
+        layer,
+        onLayer: setLayer,
       };
     },
     /** @returns {RiskRequest} */

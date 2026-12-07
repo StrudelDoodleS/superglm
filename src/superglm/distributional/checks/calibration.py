@@ -692,6 +692,9 @@ def calibration_payload(
     asked_levels = tuple(_validated_probability("level", value) for value in levels)
     asked_grid = tuple(_validated_probability("p", value) for value in quantile_grid)
     asked_thresholds = tuple(float(value) for value in thresholds)
+    if any(np.isnan(value) for value in asked_thresholds):
+        # No row lies above NaN or below it, so its table would count nothing.
+        raise ValueError("calibration thresholds must not be NaN")
 
     require_scalar_response(fitted.family, "calibration")
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)

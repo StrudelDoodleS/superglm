@@ -10,6 +10,7 @@ import {
 } from "../../src/superglm/editor/app/api/contracts.js";
 import * as selectors from "../../src/superglm/editor/app/state/selectors.js";
 import * as storeModule from "../../src/superglm/editor/app/state/store.js";
+import { spliceSnapshot } from "./splice_payloads.js";
 
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').EditorState} EditorState */
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').EvidencePanel} EvidencePanel */
@@ -47,6 +48,7 @@ const {
   selectReportNeedsAsk,
   selectSummaryLevelDisplay,
   selectSnapshot,
+  selectStructuralOff,
   selectWaitingTerms
 } = selectors;
 
@@ -584,6 +586,15 @@ test("visible evidence selectors catch editor panels up after returning from rep
   assert.deepEqual(selectVisibleEvidencePanels(state), ["metrics"]);
 });
 
+test("the overview asks no cv report of a session that offers neither Cross-validation nor Final fit", () => {
+  const splice = patchView(createInitialEditorState(spliceSnapshot("split")), { activeView: "assess" });
+  assert.deepEqual(selectVisibleEvidencePanels(splice), ["validation", "diagnose"]);
+  // One of the two still offered keeps the report its card reads.
+  const { cv: _cv, ...finalOff } = spliceSnapshot("split").unavailable ?? {};
+  const partly = patchView(createInitialEditorState(spliceSnapshot("split", { unavailable: finalOff })), { activeView: "assess" });
+  assert.deepEqual(selectVisibleEvidencePanels(partly), ["validation", "cv", "diagnose"]);
+});
+
 test("selector subscriptions ignore unrelated state changes", () => {
   const store = createEditorStore(createInitialEditorState(snapshot()));
   let calls = 0;
@@ -899,7 +910,9 @@ test("state modules expose only their requested public symbols", () => {
     "selectShownGraphs",
     "selectSnapshot",
     "selectSplitColumns",
+    "selectStructuralOff",
     "selectSummaryLevelDisplay",
+    "selectThresholdShare",
     "selectVisibleEvidencePanels",
     "selectWaitingTerms"
   ]);
@@ -937,6 +950,33 @@ test("an evidence panel whose tool the session does not offer is never requested
   const onlySummary = createInitialEditorState({ ...offered, unavailable: { summary: "No summary here." } });
   assert.deepEqual(selectVisibleEvidencePanels(onlySummary), ["metrics"]);
   assert.deepEqual(selectVisibleEvidencePanels(patchView(state, { activeView: "validation" })), ["validation"]);
+});
+
+test("a splice's Editor view asks for the summary its threshold card reads, whatever the inspector shows", () => {
+  const state = createInitialEditorState(spliceSnapshot("split"));
+  /** @type {Partial<import('../../src/superglm/editor/app/api/contracts.js').EditorViewState>[]} */
+  const views = [{ inspectorOpen: false }, { inspectorOpen: true, inspectorPane: "help" }, { inspectorPane: "summary" }];
+  for (const view of views) {
+    assert.deepEqual(selectVisibleEvidencePanels(patchView(state, view)), ["summary"], JSON.stringify(view));
+  }
+  // A summary a structural change already carried is not asked again; another tab asks for its own.
+  assert.deepEqual(selectVisibleEvidencePanels(state, { summaryCommitted: true }), []);
+  assert.deepEqual(selectVisibleEvidencePanels(patchView(state, { activeView: "validation" })), ["validation"]);
+  // Any other session asks for the summary only while the inspector shows it.
+  const plain = createInitialEditorState(snapshot(4));
+  assert.deepEqual(selectVisibleEvidencePanels(patchView(plain, { inspectorOpen: false })), ["metrics"]);
+  assert.deepEqual(selectVisibleEvidencePanels(patchView(plain, { inspectorPane: "help" })), ["metrics"]);
+});
+
+test("the tools that refit are off exactly while the session gives a structural sentence", () => {
+  assert.equal(
+    selectStructuralOff(createInitialEditorState(spliceSnapshot("split"))),
+    "Changes that refit are not offered for a splice yet.",
+  );
+  assert.equal(selectStructuralOff(createInitialEditorState(snapshot(4))), null);
+  // A SuperLSS session lists its own tools that are off, and refits.
+  const lss = { ...snapshot(4), unavailable: { summary: "No summary here.", metrics: "No metrics here." } };
+  assert.equal(selectStructuralOff(createInitialEditorState(lss)), null);
 });
 
 /**

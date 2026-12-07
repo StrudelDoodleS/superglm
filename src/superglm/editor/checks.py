@@ -1,4 +1,4 @@
-"""The editor's checks of a SuperLSS's predicted distribution on one split.
+"""The editor's checks of a SuperLSS's or a splice's predicted distribution on one split.
 
 Each check reads the split through the library's own builders and holds its
 flag to one band for the whole check, so its chance does not grow with the
@@ -105,7 +105,12 @@ from superglm.distributional.family import (
     VarianceFamily,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
-from superglm.distributional.posterior import PosteriorDraws, posterior_draws, posterior_parameters
+from superglm.distributional.posterior import (
+    PosteriorDraws,
+    _spliced,
+    posterior_draws,
+    posterior_parameters,
+)
 from superglm.distributional.residuals import (
     _PROBABILITY_CEILING,
     _PROBABILITY_FLOOR,
@@ -124,7 +129,9 @@ from superglm.distributional.weights import resolve_likelihood_weights
 from superglm.editor.errors import no_quote_message
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.validation import lss_rows_reason
-from superglm.editor.lss.view import LSSModelView, column_of, is_lss, lss_key
+from superglm.editor.lss.view import LSSModelView, is_lss, lss_key
+from superglm.editor.splice.rows import splice_outcomes, splice_predictors, splice_rows_reason
+from superglm.editor.splice.view import SpliceModelView, is_splice
 from superglm.evaluation._law import distribution_function_reason
 from superglm.features.categorical import Categorical
 from superglm.features.ordered_categorical import OrderedCategorical
@@ -338,17 +345,54 @@ class CheckUnavailable(Exception):  # noqa: N818 - a reason the page shows, not 
         self.reason = reason
 
 
-def _lss(model: Any) -> SuperLSS | None:
-    """The SuperLSS ``model`` is or views; ``None`` for any other model."""
-    if not is_lss(model):
-        return None
-    return model.lss if isinstance(model, LSSModelView) else model
+def _law_model(model: Any) -> Any:
+    """The SuperLSS or Splice ``model`` is or views; ``None`` for any other model."""
+    if is_lss(model):
+        return model.lss if isinstance(model, LSSModelView) else model
+    if is_splice(model):
+        return model.splice if isinstance(model, SpliceModelView) else model
+    return None
+
+
+def _fitted_core(law: Any) -> Any:
+    """The fitted model the checks read of ``law``, a SuperLSS or a Splice: a SuperLSS's own,
+    and a splice's reading as one law over its pieces
+    (:class:`~superglm.distributional.splice_law.SplicedFit`), which is the same object while
+    the splice publishes the same fit."""
+    if isinstance(law, SuperLSS):
+        return law._require_fitted()
+    from superglm.distributional.splice_law import SplicedFit  # loaded with any splice
+
+    return SplicedFit.of(law)
+
+
+def _rows_reason(law: Any, dataset: EvaluationDataset, fitted: Any) -> str | None:
+    """Why ``law`` cannot read ``dataset``'s rows as ``fitted`` reads them; None if it can."""
+    if isinstance(law, SuperLSS):
+        return lss_rows_reason(law, dataset, fitted)
+    return splice_rows_reason(law, dataset, fitted)
+
+
+def _outcomes(fitted: Any, dataset: EvaluationDataset) -> NDArray[np.float64]:
+    """``dataset``'s outcomes as the checks hand them to the library, one per row: a splice
+    reading's as :meth:`~superglm.Splice.scores` reads them, the counted rows' amounts alone
+    (``splice_outcomes``), and any other fitted model's as given."""
+    if _spliced(fitted):
+        return splice_outcomes(fitted, dataset)
+    return np.asarray(dataset.y, dtype=np.float64).ravel()
+
+
+def _predictors(fitted: Any) -> Sequence[Any]:
+    """``fitted``'s compiled predictors; a splice reading's are every piece's, each named as the
+    splice's ``offsets=`` key (``splice_predictors``)."""
+    return splice_predictors(fitted) if _spliced(fitted) else fitted.compiled_predictors
 
 
 def _unsupported(report: str, family: Any) -> str | None:
     """Why ``family`` cannot give ``report``; ``None`` when it can."""
     if report == "check_compare":
-        # Offered for every SuperLSS; its body says why a family without a Mean has no gap.
+        # Offered for every SuperLSS and splice; its body says why a family without a Mean has
+        # no gap.
         return None
     if report in _THRESHOLD_REPORTS:
         if response_spec(family).shape or distribution_function_reason(family, None) is not None:
@@ -379,39 +423,41 @@ def graph_arguments(report: str) -> tuple[str, int, int]:
 
 def offered_checks(model: Any) -> list[str]:
     """The checks ``model``'s family supports: ``CHECK_REPORTS`` in order, then the checks a
-    user adds (``GRAPH_ARGUMENTS``); none for a SuperGLM."""
-    lss = _lss(model)
-    if lss is None:
+    user adds (``GRAPH_ARGUMENTS``); none for a SuperGLM. A splice's family is its whole law."""
+    law = _law_model(model)
+    if law is None:
         return []
+    family = law.family if isinstance(law, SuperLSS) else _fitted_core(law).family
     reports = (*CHECK_REPORTS, *GRAPH_ARGUMENTS)
-    return [report for report in reports if _unsupported(report, lss.family) is None]
+    return [report for report in reports if _unsupported(report, family) is None]
 
 
 def check_inputs(model: Any, terms: Iterable[str]) -> list[str]:
     """The distinct data columns of ``terms`` that read one column each, in term order.
 
-    An interaction reads several columns and is left out.
+    An interaction reads several columns and is left out. A SuperLSS term is keyed
+    ``<parameter>:<column>`` and a splice term ``<predictor>:<column>``, across every piece.
     """
-    lss = _lss(model)
-    if lss is None:
-        single = set(getattr(model, "_feature_order", ()))
+    law = _law_model(model)
+    if law is None:
+        single = {name: name for name in getattr(model, "_feature_order", ())}
     else:
         single = {
-            lss_key(predictor.name, feature)
-            for predictor in lss._require_fitted().compiled_predictors
+            lss_key(predictor.name, feature): feature
+            for predictor in _predictors(_fitted_core(law))
             for feature in predictor.compiled.feature_order
         }
-    return list(dict.fromkeys(column_of(model, term) for term in terms if term in single))
+    return list(dict.fromkeys(single[term] for term in terms if term in single))
 
 
 def check_input_kinds(model: Any, terms: Iterable[str]) -> list[dict[str, str]]:
     """Each of ``check_inputs``, with how the checks bin it: ``"levels"``, one bin per level, for
     an input the fit reads by level, and ``"number"`` for any other. None for a SuperGLM, which
-    no check reads."""
-    lss = _lss(model)
-    if lss is None:
+    no check reads. A splice reads an input by level where any of its pieces does."""
+    law = _law_model(model)
+    if law is None:
         return []
-    levelled = _levelled(lss._require_fitted())
+    levelled = _levelled(_fitted_core(law))
     return [
         {"name": name, "kind": "levels" if name in levelled else "number"}
         for name in check_inputs(model, terms)
@@ -419,10 +465,11 @@ def check_input_kinds(model: Any, terms: Iterable[str]) -> list[dict[str, str]]:
 
 
 def _levelled(fitted: Any) -> frozenset[str]:
-    """The inputs ``fitted`` reads by level: its categorical, ordered and random-effect terms."""
+    """The inputs ``fitted`` reads by level: its categorical, ordered and random-effect terms,
+    in any piece of a splice."""
     return frozenset(
         name
-        for predictor in fitted.compiled_predictors
+        for predictor in _predictors(fitted)
         for name, spec in predictor.compiled.specs.items()
         if isinstance(spec, Categorical | OrderedCategorical | RandomEffect)
     )
@@ -1346,10 +1393,10 @@ def _body(
     fitted: Any,
     drawn: tuple[Any, Any] = (None, None),
 ):
-    lss = _lss(model)
-    if lss is None:
+    law = _law_model(model)
+    if law is None:
         raise CheckUnavailable(_NOT_LSS)
-    fitted = lss._require_fitted() if fitted is None else fitted
+    fitted = _fitted_core(law) if fitted is None else fitted
     if report in _MEAN_REPORTS or report in _THRESHOLD_REPORTS:
         from superglm.editor import mean_checks, threshold_checks  # they import this module
 
@@ -1360,12 +1407,12 @@ def _body(
         )
     reason = (
         _unsupported(report, fitted.family)
-        or lss_rows_reason(lss, dataset, fitted)
+        or _rows_reason(law, dataset, fitted)
         or _graph_reason(report, graph_inputs, inputs)
     )
     if reason is not None:
         raise CheckUnavailable(reason)
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(fitted, dataset)
     # The level is read once the body's own rows are known to be scorable.
     level = functools.partial(_level, report, model, dataset, inputs, replicates, fitted)
     simulated = functools.partial(_replicates_of, model, dataset, inputs, replicates, fitted)
@@ -1584,7 +1631,7 @@ def _split(fitted: Any, dataset: EvaluationDataset) -> _Split:
     fractional weight has no literal occurrence, and a truncated or censored row no law a
     replicate draws, so neither is drawn.
     """
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(fitted, dataset)
     residuals = compute_residuals(
         fitted,
         dataset.X,
@@ -1953,7 +2000,7 @@ def _replicates(
     ``responses``, one row per replicate over the occurrences the replicates draw, stand in for
     simulated ones. ``cancelled`` is asked before each block is drawn (see ``null_replicates``).
     """
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(fitted, dataset)
     split = _split(fitted, dataset)
     tables: list[_AETable] = []
     # Actual over expected reads every occurrence, so its tables are built only when every one
@@ -2022,11 +2069,11 @@ def null_replicates(
     :class:`SimulationCancelled`.
     """
     nothing = NullReplicates(levels={}, n_draws=0, seed=int(seed))
-    lss = _lss(model)
-    if lss is None or dataset.name == _FIT_ROWS:
+    law = _law_model(model)
+    if law is None or dataset.name == _FIT_ROWS:
         return nothing
-    fitted = lss._require_fitted() if fitted is None else fitted
-    if lss_rows_reason(lss, dataset, fitted) is not None:
+    fitted = _fitted_core(law) if fitted is None else fitted
+    if _rows_reason(law, dataset, fitted) is not None:
         return nothing
     family = fitted.family
     if not isinstance(family, DistributionFunctionFamily) or response_spec(family).shape:
@@ -2057,7 +2104,7 @@ def _replicate_responses(
     model: Any, dataset: EvaluationDataset, *, n_draws: int = CHECK_DRAWS, seed: int = CHECK_SEED
 ) -> NDArray[np.float64]:
     """The responses :func:`null_replicates` scores, one row per replicate, for tests to read."""
-    fitted = _lss(model)._require_fitted()
+    fitted = _fitted_core(_law_model(model))
     split = _split(fitted, dataset)
     blocks = _simulated_responses(split, _draws(fitted, n_draws, seed), seed)
     return np.concatenate([responses for _, responses in blocks], axis=1)
@@ -2078,7 +2125,7 @@ def _scored_replicates(
     ``responses``, one row per replicate over the occurrences the replicates draw, are scored
     in place of simulated ones.
     """
-    fitted = _lss(model)._require_fitted()
+    fitted = _fitted_core(_law_model(model))
     return _replicates(fitted, dataset, inputs, n_draws=n_draws, seed=seed, responses=responses)[1]
 
 
@@ -2094,7 +2141,8 @@ def check_report_payload(
     """The ``/report`` payload of ``report``: the edited model's body and the fitted one's.
 
     ``split`` is ``None`` for a session with no rows to read, whose bodies are unavailable; its
-    ``rows_id`` names the rows (``EvaluationDataset.rows_id``), which the page's zoom is kept on.
+    ``rows_id`` names the rows (``EvaluationDataset.rows_id``), which the page's zoom is kept on,
+    and ``left_out``, where present, the sentence for the counted rows a splice leaves out.
     A check of ``GRAPH_ARGUMENTS`` names the ``inputs`` it read, so the page files the reply
     under its graph.
     """
@@ -2106,6 +2154,7 @@ def check_report_payload(
             "label": dataset.label,
             "n_obs": dataset.n_obs,
             "rows_id": dataset.rows_id,
+            **({} if dataset.left_out is None else {"left_out": dataset.left_out}),
         }
     )
     named = {} if inputs is None else {"inputs": list(inputs)}

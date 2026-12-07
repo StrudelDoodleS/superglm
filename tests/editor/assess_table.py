@@ -165,6 +165,70 @@ def mean_cards_session() -> EditorSession:
     return session
 
 
+SPLICE_TRAIN = 24_000
+SPLICE_VALIDATION = 6_000
+
+
+@functools.cache
+def _splice_rows() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """The stage-5 mock-up's generator (``tests._splice_editor_cases.book``) at 30,000 rows: the
+    first 24,000 train, the last 6,000 are held out."""
+    from tests._splice_editor_cases import book
+
+    return book(SPLICE_TRAIN + SPLICE_VALIDATION)
+
+
+def splice_splits():
+    """The splice session's training rows and its held-out rows, each ``(X, y, counts)``."""
+    X, y, counts = _splice_rows()
+    held = slice(SPLICE_TRAIN, None)
+    train = (X.iloc[:SPLICE_TRAIN], y[:SPLICE_TRAIN], counts[:SPLICE_TRAIN])
+    validation = (X.iloc[held].reset_index(drop=True), y[held], counts[held])
+    return train, validation
+
+
+def fit_splice(method: str):
+    """A new gamma-body, generalized Pareto tail splice of ``method`` ("split" or "layer") at a
+    threshold of 10,000, fitted on the mock-up's 24,000 training rows."""
+    from tests._splice_editor_cases import _fit, _splice
+
+    return _fit(_splice(method), *splice_splits()[0])
+
+
+_fitted_splice = functools.cache(fit_splice)
+
+
+def splice_session(method: str = "layer", splice=None) -> EditorSession:
+    """``splice``, by default ``fit_splice(method)`` fitted once and shared, opened with its 6,000
+    held-out rows as validation. A session never changes the splice it opens."""
+    from superglm.editor import edit
+
+    train, validation = splice_splits()
+    splice = _fitted_splice(method) if splice is None else splice
+    return edit(splice, train_data=train, validation_data=validation)
+
+
+@functools.cache
+def fit_gamma_lss():
+    """A gamma SuperLSS on the splice session's training rows (every amount, each row weighted
+    by its count): the mean on a spline of ``age`` and ``group``, the CV on ``group``."""
+    from superglm import GammaLS, SuperLSS, cat, s
+
+    X, y, counts = splice_splits()[0]
+    family = GammaLS()
+    spec = SuperLSS(
+        family, family.mean(s("age", kind="cr", k=8), cat("group")), family.scale(cat("group"))
+    )
+    return spec.fit_reml(X, y, sample_weight=counts)
+
+
+def gamma_lss_session() -> EditorSession:
+    """``fit_gamma_lss()``, fitted once and shared, opened as ``splice_session`` opens a splice:
+    the splice's measurements are read against it."""
+    train, validation = splice_splits()
+    return EditorSession.from_model(fit_gamma_lss(), train_data=train, validation_data=validation)
+
+
 def bundle_session(path: str | Path) -> EditorSession:
     """A saved demo bundle ``{model, train, validation, cv}``, opened as the demo server does."""
     import joblib

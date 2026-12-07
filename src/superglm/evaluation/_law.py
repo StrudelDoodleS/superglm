@@ -156,12 +156,17 @@ def row_law(
 
     ``offset`` is a SuperGLM's prediction offset and ``offsets`` a SuperLSS's or Splice's.
     ``censored`` (SuperLSS and Splice) marks rows known only to exceed ``y``. ``n_nodes`` is
-    the numeric CRPS's quadrature order where a family has no closed form.
+    the numeric CRPS's quadrature order where a family has no closed form. A splice's reading
+    (``splice_law.SplicedFit``, the fitted model a check reads) is read as its splice.
     """
     from superglm.distributional.api import SuperLSS
     from superglm.distributional.model import DenseDistributionalModel
     from superglm.distributional.splice import Splice
+    from superglm.distributional.splice_law import SplicedFit
     from superglm.model.api import SuperGLM
+
+    if isinstance(model, SplicedFit):
+        model = model.splice
 
     if isinstance(model, SuperGLM):
         if offsets is not None or censored is not None:

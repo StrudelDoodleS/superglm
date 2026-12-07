@@ -28,7 +28,8 @@ class EvaluationDataset:
 
     ``rows_id`` names its set of rows: each dataset made takes a new one, and one made again on
     the same rows passes the old one on (``follow_training_rows``), so a split replaced by other
-    rows under its name, the same size included, reads as another.
+    rows under its name, the same size included, reads as another. ``left_out`` is the sentence
+    that says which counted rows a splice's computations leave out (``splice.levels``).
     """
 
     name: str
@@ -38,6 +39,7 @@ class EvaluationDataset:
     sample_weight: Any = None
     offset: Any = None
     source: str = "supplied"
+    left_out: str | None = None
     rows_id: int = field(default_factory=lambda: next(_ROWS_IDS), compare=False, repr=False)
 
     @property
@@ -142,17 +144,29 @@ def evaluation_datasets(session) -> list[EvaluationDataset]:
     for name in ("validation", "test"):
         if name in explicit:
             datasets.append(explicit[name])
-    return datasets
+    return [_as_read(session, dataset) for dataset in datasets]
 
 
 def default_metrics_dataset(session) -> EvaluationDataset | None:
     """Prefer validation metrics, otherwise train/retained fit metrics."""
     explicit = getattr(session, "_evaluation_data", {})
     if "validation" in explicit:
-        return explicit["validation"]
+        return _as_read(session, explicit["validation"])
     for dataset in evaluation_datasets(session):
         return dataset
     return None
+
+
+def _as_read(session, dataset: EvaluationDataset) -> EvaluationDataset:
+    """``dataset`` as the session's model reads its rows: a splice's without the rows some
+    piece cannot read (``splice.levels.readable_split``), any other model's as it is."""
+    from superglm.editor.splice.view import SpliceModelView
+
+    if not isinstance(session.model, SpliceModelView):
+        return dataset
+    from superglm.editor.splice.levels import readable_split
+
+    return readable_split(session.model, dataset)
 
 
 def training_export_dataset(session) -> EvaluationDataset | None:

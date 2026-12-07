@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -84,6 +84,7 @@ from superglm.editor.operations import (
 )
 from superglm.editor.refit import EXPLICIT_PENALTY_ATTRIBUTE, fit_refit_model
 from superglm.editor.shapes import shape_support
+from superglm.editor.splice.view import is_splice
 from superglm.editor.staging import _COLLAPSE_SENTENCES, _range_refusal
 from superglm.editor.terms import (
     held_curve,
@@ -103,20 +104,8 @@ from superglm.solvers.dispersion import model_weight_semantics
 # Re-profiling replaces the model and cannot be undone, so it would drop
 # waiting changes with no way back.
 _PROFILE_WHILE_WAITING = "Refit or undo the waiting changes before re-profiling."
-# A splice is three fitted models joined at a threshold, which the editor does not open yet.
-_SPLICE = (
-    "The editor opens a SuperGLM or a SuperLSS, not yet a Splice. Read a fitted splice in "
-    "Python: its summary(), actual_expected() and residuals(), and "
-    "sg.crps_by_threshold(splice, X, y)."
-)
-
-
-def _refuse_splice(model: Any) -> None:
-    """Refuse a Splice, fitted or not, in its own words (``_SPLICE``), before anything reads it."""
-    from superglm.distributional.splice import Splice
-
-    if isinstance(model, Splice):
-        raise EditorValueError(_SPLICE)
+# A splice opens as its pieces, each in a session of its own, under ``SpliceSession``.
+OPEN_SPLICE = "Open a splice with superglm.editor.edit(splice, train_data=…)."
 
 
 def _edit_span(term: EditableTerm, indices: NDArray[np.intp]) -> dict[str, Any]:
@@ -400,6 +389,9 @@ class EditorSession:
     :meth:`to_model` is called.
     """
 
+    # Only a splice session opens a splice: as its pieces, each in a session of its own.
+    _composes_pieces: ClassVar[bool] = False
+
     def __init__(
         self,
         model,
@@ -414,7 +406,8 @@ class EditorSession:
         cv_data: EvaluationDataset | None = None,
         with_se: bool = True,
     ):
-        _refuse_splice(model)
+        if is_splice(model) and not self._composes_pieces:
+            raise EditorValueError(OPEN_SPLICE)
         # Inside a public method, or following the fit: no second follow starts (``FitFollow``).
         self._acting = False
         # Each New levels copy, by its fit: the fit identity it stands for (``_fit_identity``).
@@ -503,8 +496,30 @@ class EditorSession:
         ``"<parameter>:<term>"``; a bare column name opens that column's term
         in every parameter. ``amount_unit`` names the currency or unit of the
         response.
+
+        A fitted :class:`~superglm.Splice` needs ``train_data``, the rows it
+        was fitted on, with its offsets a dict keyed as its ``offsets=`` takes
+        them. It opens as its pieces, each term keyed ``"<predictor>:<term>"``
+        with the predictor ``body.<parameter>``, ``exceedance`` or
+        ``tail.scale``, under one history (``SpliceSession``).
         """
-        _refuse_splice(model)
+        if is_splice(model):
+            from superglm.editor.splice.session import open_splice
+
+            return open_splice(
+                model,
+                terms,
+                n_points=n_points,
+                centering=centering,
+                with_se=with_se,
+                train_data=train_data,
+                validation_data=validation_data,
+                test_data=test_data,
+                cv_report=cv_report,
+                cv=cv,
+                cv_data=cv_data,
+                amount_unit=amount_unit,
+            )
         if is_lss(model):
             require_scalar_response(model.family, "editor")
             return open_lss(
@@ -1504,7 +1519,11 @@ class EditorSession:
                 return False
             frame, fingerprint = apply.statistics_scoring_data(request)
             dataset = request.dataset
-            if dataset is not None and not is_lss(request.base_model):
+            # The fit-data guard is a SuperGLM's: a SuperLSS or a splice scores its edit on
+            # the training rows of its own fit.
+            if dataset is not None and not (
+                is_lss(request.base_model) or is_splice(request.base_model)
+            ):
                 guard = getattr(model, "_fit_data_guard", None)
                 if (
                     fingerprint is None
@@ -2131,15 +2150,18 @@ class EditorSession:
         self,
         model,
         *,
-        with_se: bool = True,
+        with_se: bool | None = None,
         level_orders: dict[str, list[str]] | None = None,
     ) -> EditorSession:
         """Replace the editable in-force model while retaining the original reference model.
 
         Display level reorders carry over unless ``level_orders`` replaces them.
         Edits and waiting changes do not carry over. A SuperLSS is wrapped in the
-        view of the model in force, over the same rows.
+        view of the model in force, over the same rows. The terms carry standard
+        errors as the session was opened (``with_se``) unless ``with_se`` says.
         """
+        if with_se is None:
+            with_se = self.with_se
         if is_lss(self.model) and not isinstance(model, LSSModelView):
             model = self.model.with_model(model)
         if isinstance(model, LSSModelView):
@@ -2725,7 +2747,8 @@ def edit(
     ``cv`` is a :func:`superglm.cross_validate` result for
     Cross-validation, under the editor's Assess tab, and ``cv_data`` the
     rows its folds index; see :meth:`EditorSession.from_model`, which also
-    describes opening a :class:`~superglm.SuperLSS` model (``amount_unit``).
+    describes opening a :class:`~superglm.SuperLSS` model (``amount_unit``)
+    and a fitted :class:`~superglm.Splice`.
     """
     return EditorSession.from_model(
         model,

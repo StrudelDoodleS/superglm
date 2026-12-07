@@ -12,6 +12,7 @@ from superglm.editor._types import EditableTerm
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.validation import lss_metric_signature
 from superglm.editor.lss.view import is_lss
+from superglm.editor.splice.view import is_splice
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,10 @@ def model_metric_signature(model) -> tuple[Any, ...]:
     """Return the fitted state that can change scalar model metrics."""
     if is_lss(model):
         return lss_metric_signature(model)
+    if is_splice(model):
+        from superglm.editor.splice.validation import splice_metric_signature
+
+        return splice_metric_signature(model)
     family = model._distribution
     link = model._link
     return (

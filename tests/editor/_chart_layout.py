@@ -9,7 +9,7 @@ _CHART_FITS = """() => {
 }"""
 
 
-def wait_for_chart_to_fit(page) -> None:
+def wait_for_chart_to_fit(page, timeout: float | None = None) -> None:
     """Wait until the chart is drawn at its panel's size.
 
     A change that moves the layout, such as a tool whose controls wrap the
@@ -18,4 +18,4 @@ def wait_for_chart_to_fit(page) -> None:
     drag one only after that redraw: until then the chart's drawing and its
     box disagree, which is what this waits out.
     """
-    page.wait_for_function(_CHART_FITS)
+    page.wait_for_function(_CHART_FITS, timeout=timeout)

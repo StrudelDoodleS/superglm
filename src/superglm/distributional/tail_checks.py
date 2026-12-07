@@ -66,6 +66,7 @@ from superglm.distributional._common import json_number
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
 from superglm.distributional.splice import Splice, _law_quantile, _log_survival_and_mean_excess
+from superglm.distributional.splice_law import exceedance_chances, layer_chance, piece_offsets
 from superglm.distributional.splice_scores import _log_window
 from superglm.distributional.surfaces import (
     SCHEMA_VERSION,
@@ -91,11 +92,10 @@ from superglm.evaluation.reliability import directional_envelope
 from superglm.inference.checks import (
     _QQ_ENDS,
     QQ_DISPLAY_POINTS,
-    _coefficient_shifts,
+    _coefficient_deltas,
+    _drawn_columns,
     _evenly,
-    _replicate_mean,
 )
-from superglm.offset_input import offset_frame
 from superglm.stats.bands import (
     _LEAST_ALPHA,
     _LOG_BELOW,
@@ -172,18 +172,6 @@ def _taken(law: tuple, rows: NDArray[np.intp]) -> tuple:
     """The predicted components ``law`` on ``rows``."""
     family, tail_family, *arrays = law
     return (family, tail_family, *(values[rows] for values in arrays))
-
-
-def _piece_offsets(
-    offsets: Mapping[str, ArrayLike] | None, piece: str, positions: NDArray[np.intp]
-) -> dict[str, NDArray] | None:
-    """The array offsets the splice's ``offsets`` give ``piece``, on ``positions``."""
-    found = {
-        key.partition(".")[2]: np.asarray(value)[positions]
-        for key, value in (offsets or {}).items()
-        if key.startswith(f"{piece}.") and not isinstance(value, str)
-    }
-    return found or None
 
 
 # --------------------------------------------------------------------------- #
@@ -859,7 +847,7 @@ def _tail_replicates(
         fitted,
         frame,
         draws,
-        offsets=_piece_offsets(offsets, "tail", positions),
+        offsets=piece_offsets(offsets, "tail", positions),
         name_levels=False,
     )
     drawn = np.concatenate([block for _, block in blocks], axis=1)[:, literal]
@@ -1112,8 +1100,6 @@ def _posterior_chances(
     linear predictor shifted and pushed through its own inverse link as its replicates are
     (:func:`superglm.inference.checks.glm_null_replicates`), in the split method; or the
     body's, whose mass above the threshold is the chance in the layer method."""
-    from superglm.model.base import predict_eta_raw_exact
-
     family = law[0]
     frame = as_eager_frame(as_eager_frame(X).take_rows(positions))
     # A fitted SuperGLM's distribution and link are set at fit (model/base.py), not declared.
@@ -1124,14 +1110,9 @@ def _posterior_chances(
             if "exceedance" in supplied and not isinstance(supplied["exceedance"], str):
                 supplied["exceedance"] = np.asarray(supplied["exceedance"])[positions]
             offset = splice._exceedance_offset(frame, supplied)
-            shifts = _coefficient_shifts(
-                exceedance,
-                offset_frame(exceedance, frame, offset),
-                count,
-                np.random.default_rng(seed),
-            )
-            eta = predict_eta_raw_exact(exceedance, frame, offset)
-            return _replicate_mean(exceedance._distribution, exceedance._link, eta + shifts)
+            selected = _drawn_columns(exceedance)
+            delta = _coefficient_deltas(exceedance, selected, count, np.random.default_rng(seed))
+            return exceedance_chances(exceedance, frame, offset, selected, delta)[0]
         fitted = splice.body_._require_fitted()
         draws = posterior_draws(fitted, count, covariance="fixed", seed=seed)
         chances = np.empty((count, len(positions)))
@@ -1139,15 +1120,13 @@ def _posterior_chances(
             fitted,
             frame,
             draws,
-            offsets=_piece_offsets(offsets, "body", positions),
+            offsets=piece_offsets(offsets, "body", positions),
             name_levels=False,
         )
         for span, theta in blocks:
             width = theta.shape[1]
             flat = theta.reshape(-1, theta.shape[-1])
-            chances[:, span] = np.exp(
-                family.log_window_probability(np.full(len(flat), splice.threshold), np.inf, flat)
-            ).reshape(count, width)
+            chances[:, span] = layer_chance(family, splice.threshold, flat).reshape(count, width)
     except ValueError as refused:
         raise _Unsampled(_UNSAMPLED) from refused
     if not np.all(np.isfinite(chances)):

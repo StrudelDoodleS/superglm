@@ -344,7 +344,9 @@
   color: var(--muted);
 }
 
-.distribution-line-input {
+/* A layer's two boxes look like the line's box but are not it: tests and code find each apart. */
+.distribution-line-input,
+.risk-layer-input {
   width: 112px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -361,7 +363,7 @@
   width: 84px;
 }
 
-.distribution-line-input[aria-invalid="true"] {
+:is(.distribution-line-input, .risk-layer-input)[aria-invalid="true"] {
   border-color: var(--danger);
   box-shadow: inset 0 0 0 1px var(--danger);
 }
@@ -536,6 +538,14 @@
   fill: none;
   stroke: var(--muted);
   stroke-width: 1.4;
+}
+
+/* A splice's threshold, where its body and its tail join, on the ridges and the fan: the
+   dash-dot line the threshold views draw it with (.check-threshold). */
+.dist-threshold-line {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-dasharray: 8 3 2 3;
 }
 
 .fan-halo {
@@ -866,6 +876,38 @@
 .risk-drop {
   stroke: var(--risk);
   stroke-width: 1;
+}
+
+/* A splice's threshold, on both plots, and its layer, shaded on both. */
+.risk-threshold {
+  stroke: var(--muted);
+  stroke-width: 1.25;
+  stroke-dasharray: 5 3;
+}
+
+.risk-layer {
+  fill: var(--text);
+  fill-opacity: 0.06;
+}
+
+.risk-layerbar {
+  gap: 8px;
+  justify-content: flex-start;
+  padding: 6px 0 2px;
+  border-bottom: 0;
+}
+
+.risk-layer-label,
+.risk-layer-note {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.risk-layer-check {
+  margin: 8px 2px 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .risk-table,

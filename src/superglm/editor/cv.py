@@ -68,6 +68,7 @@ from superglm.editor.refit import (
     fit_refit_model,
     holds_searched_smoothing,
 )
+from superglm.editor.splice.view import SpliceModelView, is_splice
 from superglm.editor.terms import resolve_refit_method
 from superglm.features.categorical import Categorical, _codes_against, _grouping_labels
 from superglm.features.factor_smooth import FactorSmooth
@@ -329,6 +330,9 @@ def _fit_in_force(model) -> Any:
     """
     if is_lss(model):
         return model.lss._model
+    if is_splice(model):
+        # A splice publishes a new state when it is refitted; the view reads its fitted core.
+        return model.fit_in_force if isinstance(model, SpliceModelView) else model._state
     return getattr(model, "_result", None)
 
 
@@ -384,7 +388,13 @@ _NEXT_FIT_SERIAL = itertools.count(1)
 
 def _fit_serial(model) -> int:
     """A number for the fit ``model`` holds, the same while that fit lives (see ``_same_fit``)."""
-    fit = model.lss if is_lss(model) else model
+    fit = (
+        model.lss
+        if is_lss(model)
+        else model.splice
+        if isinstance(model, SpliceModelView)
+        else model
+    )
     key = id(fit)
     with _FIT_SERIAL_LOCK:
         found = _FIT_SERIALS.get(key)
@@ -844,9 +854,11 @@ class CVTabView:
 
 
 def _same_fit(model, reference) -> bool:
-    """Whether two models are one fit: a SuperLSS session holds its own view of each."""
+    """Whether two models are one fit: a SuperLSS or splice session holds its own view of each."""
     if is_lss(model):
         return model.lss is reference.lss
+    if isinstance(model, SpliceModelView):
+        return isinstance(reference, SpliceModelView) and model.splice is reference.splice
     return model is reference
 
 

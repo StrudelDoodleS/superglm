@@ -6,7 +6,10 @@ import test from "node:test";
 import {
   hasParameters,
   parameterGroups,
+  pieceGroups,
+  shapeRow,
 } from "../../src/superglm/editor/app/views/feature_groups.js";
+import { layerTerms, spliceBannedWords, spliceState, splitTerms } from "./splice_payloads.js";
 
 const term = (parameter, label, role, bare) => ({
   kind: "spline",
@@ -67,4 +70,62 @@ test("generic wording and a frequency model name their own parameters", () => {
 test("a term without parameter fields in a mixed payload is left out of every group", () => {
   const groups = parameterGroups({ ...LSS_TERMS, stray: { kind: "spline" } });
   assert.equal(groups.flatMap((group) => group.terms).includes("stray"), false);
+});
+
+// A splice's groups as [heading, terms, role, piece] with the locked row's name, if any.
+const pieceView = (groups) => groups.map(([heading, names, role, piece, locked]) => [
+  piece.label, heading, names, role ?? null, locked?.name ?? null,
+]);
+
+test("a split splice groups by piece in the splice's order, then by parameter, whatever the payload order", () => {
+  const groups = pieceGroups(splitTerms(), spliceState("split"));
+  assert.deepEqual(pieceView(groups), [
+    ["Body", "Mean", ["body.mean:age", "body.mean:group"], "average", null],
+    ["Body", "CV", ["body.scale:group"], "spread", null],
+    ["Chance above threshold", "", ["exceedance:age", "exceedance:group", "exceedance:region"], "average", null],
+    ["Tail", "Scale", ["tail.scale:age", "tail.scale:group"], "average", null],
+    ["Tail", "Shape", [], null, "one value"],
+  ]);
+  // Every group of a piece shares one heading, with its note.
+  assert.deepEqual(
+    [...new Map(groups.map(([, , , piece]) => [piece.key, piece])).values()],
+    [
+      { key: "body", label: "Body", note: "up to the threshold" },
+      { key: "exceedance", label: "Chance above threshold", note: "odds" },
+      { key: "tail", label: "Tail", note: "above the threshold" },
+    ],
+  );
+});
+
+test("a layer splice has no Chance above threshold group", () => {
+  const groups = pieceGroups(layerTerms(), spliceState("layer"));
+  assert.deepEqual(pieceView(groups).map(([piece, heading]) => `${piece} › ${heading}`), [
+    "Body › Mean", "Body › CV", "Tail › Scale", "Tail › Shape",
+  ]);
+});
+
+test("the tail's shape is a locked row with its value and band; a shape with inputs names them", () => {
+  const [, , , , locked] = pieceGroups(splitTerms(), spliceState("split")).at(-1);
+  assert.deepEqual(locked, {
+    name: "one value",
+    kind: "95% 0.15 to 0.31",
+    value: "0.22",
+    label: "Tail shape 0.22, 95% 0.15 to 0.31. Locked: the shape is not edited here.",
+  });
+  assert.deepEqual(shapeRow({ value: 0.1849, lower: null, upper: 0.3, level: 0.9, varies: ["age", "group"] }), {
+    name: "varies with age, group",
+    kind: "90% — to 0.30",
+    value: "0.18",
+    label: "Tail shape 0.18 at the threshold, 90% — to 0.30. Locked: the shape is not edited here.",
+  });
+});
+
+test("every heading and locked row a splice's list shows is neutral", () => {
+  for (const method of ["split", "layer"]) {
+    const groups = pieceGroups(method === "split" ? splitTerms() : layerTerms(), spliceState(method));
+    const text = groups.flatMap(([heading, , , piece, locked]) => [
+      heading, piece.label, piece.note, locked?.name ?? "", locked?.kind ?? "", locked?.label ?? "",
+    ]).join(" ");
+    assert.deepEqual(spliceBannedWords(text), [], method);
+  }
 });

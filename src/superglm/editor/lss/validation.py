@@ -8,7 +8,7 @@ alone.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -106,18 +106,27 @@ def lss_rows_reason(model: Any, dataset, fitted: Any = None) -> str | None:
     reason = lss_split_reason(model, dataset)
     if reason is not None:
         return reason
+    fitted = _fitted(model)._require_fitted() if fitted is None else fitted
+    return labels_reason(fitted.compiled_predictors, fitted.fit_state.weight_contract, dataset)
+
+
+def labels_reason(predictors: Iterable[Any], contract: Any, dataset) -> str | None:
+    """Why a term of ``predictors`` that reads its column as labels refuses ``dataset``'s rows;
+    None if none does. Only the rows scoring keeps under the weight ``contract`` are asked, each
+    column by its term's own prediction rule, and the first refusing column, by name, gives the
+    sentence (``lss_rows_reason``). ``predictors`` are compiled predictors, each with
+    ``compiled.specs`` and ``compiled.interaction_specs``."""
     from superglm.editor.cv import MISSING_LEVELS  # cv imports this module
 
-    fitted = _fitted(model)._require_fitted() if fitted is None else fitted
     frame = as_eager_frame(dataset.X)
     # Scoring omits a zero-weight row before it predicts (``_scoring_rows``): only the rows it
     # keeps are asked.
     scored = resolve_likelihood_weights(
-        dataset.sample_weight, n_observations=len(frame), contract=fitted.fit_state.weight_contract
+        dataset.sample_weight, n_observations=len(frame), contract=contract
     ).input_positions
     job = f"The {dataset.label} split"
     readers = sorted(
-        ((column, read) for column, read in _label_readers(fitted) if column in frame.columns),
+        ((column, read) for column, read in _label_readers(predictors) if column in frame.columns),
         key=lambda pair: str(pair[0]),
     )
     for column, read in readers:
@@ -132,10 +141,10 @@ def lss_rows_reason(model: Any, dataset, fitted: Any = None) -> str | None:
     return None
 
 
-def _label_readers(fitted: Any) -> Iterator[tuple[Any, Callable[[NDArray], object]]]:
-    """Each column ``fitted`` reads as labels, with the prediction rule that refuses a label
+def _label_readers(predictors: Iterable[Any]) -> Iterator[tuple[Any, Callable[[NDArray], object]]]:
+    """Each column ``predictors`` read as labels, with the prediction rule that refuses a label
     (a ``ValueError``): a level term's, and a factor smooth's for its groups."""
-    for predictor in fitted.compiled_predictors:
+    for predictor in predictors:
         for name, spec in predictor.compiled.specs.items():
             if isinstance(spec, Categorical):
                 yield name, spec._scored_codes

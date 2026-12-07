@@ -355,7 +355,7 @@ export function toolbarMarkup(payload, state) {
   return `
     <section class="cv-toolbar" data-cv-toolbar>
       <div class="cv-chips">${chips.join("")}</div>
-      <div class="cv-actions">
+      <div class="cv-actions" data-refits>
         ${actionButton("final_fit", "Final fit on all rows", finalEnabled, payload.final_fit.reason || finalFitHelp(payload.final_fit), false)}
         ${actionButton("cv", "Run CV on current model", runEnabled, payload.run_cv.reason || RUN_CV_HELP, true)}
       </div>

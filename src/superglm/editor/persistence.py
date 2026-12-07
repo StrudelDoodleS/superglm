@@ -24,6 +24,7 @@ from superglm.editor.io import (
 )
 from superglm.editor.lss.availability import require_available
 from superglm.editor.lss.view import LSSModelView
+from superglm.editor.splice.view import SpliceModelView, is_splice
 from superglm.model import SuperGLM
 
 if TYPE_CHECKING:
@@ -69,12 +70,35 @@ def _slice_rows(values: Any, indices: np.ndarray):
     return np.asarray(values)[indices]
 
 
+def _complete_rows(values: Any, offsets: dict[str, np.ndarray] | None) -> np.ndarray:
+    """The indices of the rows of ``values`` with no missing value and finite offsets."""
+    import pandas as pd
+
+    frame = as_eager_frame(values)
+    complete = np.ones(len(frame), dtype=bool)
+    for column in frame.columns:
+        complete &= np.asarray(pd.notna(frame.column_array(column)), dtype=bool)
+    for values_ in (offsets or {}).values():
+        complete &= np.isfinite(np.asarray(values_, dtype=np.float64))
+    return np.flatnonzero(complete)
+
+
 def _validate_artifact_contract(model, loaded_model) -> None:
     """Validate cheap fitted-model invariants after a joblib round trip."""
     if isinstance(model, SuperLSS):
         from superglm.editor.lss.persistence import validate_lss_artifact
 
         validate_lss_artifact(model, loaded_model)
+        return
+    if is_splice(model):
+        # A splice answers only while its pieces come from its one fit, which its own reading
+        # checks; its answers are compared row by row below.
+        if type(loaded_model) is not type(model):
+            raise ValueError("artifact validation failed: loaded object has the wrong model type")
+        try:
+            loaded_model._current()
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError("artifact validation failed: loaded splice does not answer") from exc
         return
     try:
         if not isinstance(loaded_model, SuperGLM) or type(loaded_model) is not type(model):
@@ -132,15 +156,14 @@ def serialize_validated_model(
 
     _validate_artifact_contract(model, loaded_model)
 
-    n_rows = 0 if dataset is None else dataset.n_obs
-    if n_rows == 0:
+    if dataset is None or dataset.n_obs == 0:
         return data, ModelArtifactValidation(
             artifact_round_trip=True,
             prediction_rows=0,
             scope="artifact",
         )
 
-    indices = _spread_row_indices(n_rows, max_rows)
+    indices = _spread_row_indices(dataset.n_obs, max_rows)
     try:
         # The rows with no quote are read from the raw predictor, apart from the NaNs checked
         # here: they must be NaN after the round trip as before it, and every other row a
@@ -151,6 +174,20 @@ def serialize_validated_model(
             original_predictions = lss_prediction_rows(model, dataset, max_rows)
             loaded_predictions = lss_prediction_rows(loaded_model, dataset, max_rows)
             no_quote = lss_no_value_rows(model, dataset, max_rows)
+        elif is_splice(model):
+            from superglm.editor.lss.persistence import _spread_rows
+
+            # The rows of positive count with their offsets, as a splice scores them, less any
+            # with a missing value: a piece fitted on some rows only (the tail on those above
+            # the threshold) may read a column missing elsewhere, and prediction refuses it.
+            X_rows, offsets = _spread_rows(dataset, max_rows)
+            complete = _complete_rows(X_rows, offsets)
+            X_rows = _slice_rows(X_rows, complete)
+            offsets = None if offsets is None else {k: v[complete] for k, v in offsets.items()}
+            original_predictions = np.asarray(model.predict(X_rows, offsets=offsets))
+            loaded_predictions = np.asarray(loaded_model.predict(X_rows, offsets=offsets))
+            # The rows a splice cannot answer read NaN, before the round trip as after it.
+            no_quote = np.isnan(original_predictions)
         else:
             from superglm.model.base import _no_mean_rows, predict_eta_raw_exact, predict_priced
 
@@ -232,9 +269,14 @@ def with_editor_history(model, records: list[dict[str, Any]]):
     """A shallow copy of ``model`` carrying the editor's timeline as ``_editor_history``.
 
     The copy shares every fitted attribute and owns only the new one, so the
-    in-force or cached model the editor holds is never changed.
+    in-force or cached model the editor holds is never changed. The editor's view of a
+    SuperLSS or a splice exports the model it views.
     """
-    exported = copy.copy(model.lss if isinstance(model, LSSModelView) else model)
+    if isinstance(model, LSSModelView):
+        model = model.lss
+    elif isinstance(model, SpliceModelView):
+        model = model.splice
+    exported = copy.copy(model)
     exported._editor_history = [dict(record) for record in records]
     return exported
 

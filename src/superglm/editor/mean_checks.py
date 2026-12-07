@@ -1,5 +1,5 @@
-"""The editor's mean cards of a SuperLSS on one split: Mean reliability, Exceedance reliability
-and Edit against fit.
+"""The editor's mean cards of a SuperLSS or a splice on one split: Mean reliability, Exceedance
+reliability and Edit against fit.
 
 * ``check_mean``: the CORP staircase of the outcome on the predicted Mean, its band for the
   whole staircase and its score's three parts (:func:`superglm.mean_reliability`; Gneiting and
@@ -18,7 +18,9 @@ Algorithm 1): ``MEAN_DRAWS`` coefficient sets from the fit's posterior at fixed 
 pushed to the rows, and each row redrawn from its law there. A hand-edited model has no
 posterior of its own: it keeps its fit's covariance, so its replicate ``b`` is the fit's draw
 ``b`` shifted by the edit, ``h(eta_b + delta)`` with ``delta = eta_edited - eta_fit`` on the link
-scale, drawn with the fit's seed so the fit and the edit share their random numbers. Where the
+scale, drawn with the fit's seed so the fit and the edit share their random numbers. A splice's
+edited pieces each draw around their own edit on their fit's covariance, with the fit's seeds, so
+an edited splice's replicates are its own draws, which are the same shift. Where the
 posterior refuses its draws or a draw leaves the family's domain, the band keeps the model law
 and the body says which, as the other checks do.
 
@@ -30,7 +32,7 @@ library note is shown verbatim.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
@@ -46,7 +48,7 @@ from superglm.distributional.family import (
     ResponseWindowFamily,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
-from superglm.distributional.posterior import _frame_designs, posterior_parameters
+from superglm.distributional.posterior import _frame_designs, _spliced, posterior_parameters
 from superglm.distributional.response import response_spec
 from superglm.editor.checks import (
     _FIT_ROWS,
@@ -59,18 +61,21 @@ from superglm.editor.checks import (
     CheckUnavailable,
     _answered,
     _draws,
-    _lss,
+    _fitted_core,
+    _law_model,
     _no_quote,
     _NotSampled,
+    _outcomes,
+    _rows_reason,
     _unavailable,
     _within_support,
 )
 from superglm.editor.evaluation import EvaluationDataset
-from superglm.editor.lss.validation import lss_rows_reason
 from superglm.evaluation._bregman import BregmanScore
 from superglm.evaluation._isotonic import PooledIsotonic
 from superglm.evaluation._tail import counts, exceedance_probability
 from superglm.evaluation.forecast import (
+    _OCCURRENCE_BLOCK,
     Forecast,
     Sampler,
     _direct_sampler,
@@ -335,7 +340,7 @@ class _Split(NamedTuple):
 def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
     """``dataset``'s retained rows and ``scored``'s parameters on them; a row without a prediction or
     a finite Mean is refused in the card's words."""
-    y = np.asarray(dataset.y, dtype=np.float64).ravel()
+    y = _outcomes(scored, dataset)
     rows = _retained_rows(
         scored, dataset.X, y, sample_weight=dataset.sample_weight, offsets=dataset.offset
     )
@@ -365,6 +370,9 @@ def _source(
     """``replicate_source`` on a split already read, of ``count`` replicates."""
     if dataset.name == _FIT_ROWS:
         return _known(split, None, count)
+    if _spliced(scored):
+        # Its stacked parameters take no shift, and its own draws are already the fit's shifted.
+        fit = scored
     try:
         draws = _draws(fit, count, MEAN_SEED)
     except _NotSampled as unsampled:
@@ -384,7 +392,8 @@ def _source(
 def replicate_source(model: Any, fit: Any, dataset: EvaluationDataset) -> ReplicateSource:
     """The replicates of ``model``'s band on ``dataset``, drawn from ``fit``'s posterior.
 
-    ``model`` is the model scored (a SuperLSS, the editor's view of one, or its fitted model);
+    ``model`` is the model scored (a SuperLSS or a splice, the editor's view of one, or its
+    fitted model);
     ``fit`` is the fitted model it was edited from, whose covariance it keeps (``model``'s own
     when ``None``). The rows the model was fitted on, and a held-out split whose posterior
     refuses its draws, keep the model law at ``model``'s parameters; any other split draws a
@@ -398,8 +407,15 @@ def replicate_source(model: Any, fit: Any, dataset: EvaluationDataset) -> Replic
 
 def _scored(model: Any) -> Any:
     """The fitted model ``model`` is, or holds."""
-    lss = _lss(model)
-    return model if lss is None else lss._require_fitted()
+    law = _law_model(model)
+    return model if law is None else _fitted_core(law)
+
+
+def _library_model(scored: Any) -> Any:
+    """``scored`` as the library's readers of a model take it (``Forecast.from_model``,
+    ``compare``): a splice's reading as its splice, whose own answers those are, and any other
+    fitted model as it is."""
+    return scored.splice if _spliced(scored) else scored
 
 
 def _counted(source: ReplicateSource, build: Callable[[NDArray[np.float64]], Sampler]) -> Sampler:
@@ -423,9 +439,10 @@ def _counted(source: ReplicateSource, build: Callable[[NDArray[np.float64]], Sam
 
 def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -> str | None:
     """Why ``report`` cannot be read on ``dataset``: the model, its family, then the split's
-    rows (``lss_rows_reason``, the one refusal every check and Validation give)."""
-    lss = _lss(model)
-    if lss is None:
+    rows (``lss_rows_reason``, or a splice's ``splice_rows_reason``, the one refusal every check
+    and Validation give)."""
+    law = _law_model(model)
+    if law is None:
         return _NOT_LSS
     family = scored.family
     card = _CARDS[report]
@@ -433,7 +450,7 @@ def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -
         return _NO_MEAN.format(card=card)
     if report == "check_exceedance" and not isinstance(family, ResponseWindowFamily):
         return _NO_WINDOW.format(card=card)
-    return lss_rows_reason(lss, dataset, scored)
+    return _rows_reason(law, dataset, scored)
 
 
 def _steps(forecast: Forecast) -> None:
@@ -511,14 +528,20 @@ def _staircase(
     return chart(fallback), fallback
 
 
-def _law_sampler(family: Any, rows: Any) -> Callable[[NDArray[np.float64]], Sampler]:
+def _law_sampler(
+    family: Any, rows: Any, *, each_occurrence: bool = False
+) -> Callable[[NDArray[np.float64]], Callable[[np.random.Generator], Any]]:
     """Each replicate's sampler at its parameters, as the forecast's own law draws: the
-    family's own generator, else each occurrence through the quantile function."""
+    family's own generator, else each occurrence through the quantile function. A row of
+    frequency weight ``m`` draws the mean of its ``m`` occurrences, or with ``each_occurrence``
+    the ``m`` outcomes themselves in turn, all at the row's parameters of that replicate: then
+    the sampler gives them in pieces of ``_OCCURRENCE_BLOCK`` occurrences, each drawn at its
+    rows' parameters as the next piece of the same stream, so nothing holds every occurrence."""
     precision = np.asarray(rows.weights, dtype=np.float64)
     mass = precision if rows.semantics == "frequency" else np.ones(len(precision))
     quantile: list[Any] = []
 
-    def build(theta: NDArray[np.float64]) -> Sampler:
+    def at(theta: NDArray[np.float64], precision: NDArray, mass: NDArray) -> Sampler:
         draw = _direct_sampler(family, theta, precision)
         if draw is not None:
             return draw
@@ -526,7 +549,23 @@ def _law_sampler(family: Any, rows: Any) -> Callable[[NDArray[np.float64]], Samp
             quantile.append(_row_law(family, rows.prior_law)[1])
         return _occurrence_sampler(quantile[0], theta, mass)
 
-    return build
+    if not each_occurrence or np.all(mass == 1.0):
+        return lambda theta: at(theta, precision, mass)
+    # Whole counts: a split of other frequency weights is refused before it is read.
+    ends = np.cumsum(np.rint(mass).astype(np.int64))
+    total = int(ends[-1])
+
+    def pieces(theta: NDArray[np.float64]) -> Callable[[np.random.Generator], Any]:
+        def draw(rng: np.random.Generator) -> Iterator[NDArray[np.float64]]:
+            for start in range(0, total, _OCCURRENCE_BLOCK):
+                stop = min(start + _OCCURRENCE_BLOCK, total)
+                each = np.searchsorted(ends, np.arange(start, stop), side="right")
+                unit = np.ones(stop - start)
+                yield np.asarray(at(theta[each], unit, unit)(rng), dtype=np.float64)
+
+        return draw
+
+    return pieces
 
 
 def _count_dispersion(forecast: Forecast, split: _Split) -> float | None:
@@ -570,7 +609,11 @@ def _mean(model: Any, fit: Any, dataset: EvaluationDataset, scored: Any) -> dict
         raise CheckUnavailable(reason)
     split = _read("check_mean", scored, dataset)
     forecast = Forecast.from_model(
-        scored, dataset.X, split.y, sample_weight=dataset.sample_weight, offsets=dataset.offset
+        _library_model(scored),
+        dataset.X,
+        split.y,
+        sample_weight=dataset.sample_weight,
+        offsets=dataset.offset,
     )
     score = forecast.default_score
     undefined = _score_reason(score, forecast, dataset.label)
@@ -900,7 +943,10 @@ def _compare(
     y = _read("check_compare", scored, dataset).y
     _read("check_compare", reference, dataset)
     asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
-    forecasts = [Forecast.from_model(model, dataset.X, y, **asked) for model in (scored, reference)]
+    forecasts = [
+        Forecast.from_model(_library_model(model), dataset.X, y, **asked)
+        for model in (scored, reference)
+    ]
     score = forecasts[0].default_score
     for forecast in forecasts:
         undefined = _score_reason(score, forecast, dataset.label)

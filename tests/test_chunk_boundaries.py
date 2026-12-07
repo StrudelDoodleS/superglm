@@ -645,6 +645,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/solver/chunks.py::iter_row_chunks": (
         "test_declared_scalar_vertical_slice.py::test_fixed_penalty_independent_objective_chunk_replay_and_offsets"
     ),
+    "distributional/splice_law.py::SplicedFit.posterior_parameters": (
+        "test_splice_law.py::test_draws_do_not_depend_on_chunks_or_held_designs"
+    ),
+    "editor/mean_checks.py::_law_sampler.pieces.draw": (
+        "test_editor_splice_checks.py::test_a_counted_band_reads_the_same_whatever_its_block"
+    ),
     "editor/checks.py::_map_body.largest": (
         "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
     ),

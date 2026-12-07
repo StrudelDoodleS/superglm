@@ -10,6 +10,35 @@ import { UNSMOOTHED_HELP } from "../unsmoothed.js";
  * @property {string} [guide] the check whose Reading guide the entry ends with a link to
  */
 
+const AVERAGE_BY_EXPOSURE =
+  "Set selected relativities to their exposure-weighted mean (or their unweighted mean when exposure is unavailable).";
+const FOLD_CURVES_BY_EXPOSURE =
+  "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its exposure-weighted mean log matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.";
+
+/**
+ * The Help text a splice session words by rows, as its chart readouts do, in place of each
+ * text that speaks of exposure; any other session reads the text as written.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const SPLICE_HELP_WORDING = Object.freeze({
+  [AVERAGE_BY_EXPOSURE]:
+    "Set selected relativities to their mean weighted by the rows at each value, each row counted by its weight.",
+  [FOLD_CURVES_BY_EXPOSURE]:
+    "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its mean log, weighted by rows, matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.",
+});
+
+/** @type {Readonly<Record<string, string>>} */
+const AS_WRITTEN = Object.freeze({});
+
+/**
+ * The wording a session's Help reads, in the drawer and in a hover popover alike: a splice's
+ * (`SPLICE_HELP_WORDING`), or the text as written.
+ * @param {boolean} splice @returns {Readonly<Record<string, string>>}
+ */
+export function helpWording(splice) {
+  return splice ? SPLICE_HELP_WORDING : AS_WRITTEN;
+}
+
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
 export const TOOL_HELP = Object.freeze({
   select: Object.freeze({
@@ -89,8 +118,7 @@ export const OPERATION_HELP = Object.freeze({
   }),
   average: Object.freeze({
     title: "Average selection",
-    body:
-      "Set selected relativities to their exposure-weighted mean (or their unweighted mean when exposure is unavailable).",
+    body: AVERAGE_BY_EXPOSURE,
   }),
   level_right: Object.freeze({
     title: "Level from right",
@@ -339,6 +367,42 @@ export const CONTROL_HELP = Object.freeze({
     body: "A model that fits keeps the whole plot inside, about 19 times in 20. Outside is evidence of a miss; "
       + "it does not say whether the miss matters.",
   }),
+  splice_threshold: Object.freeze({
+    title: "Threshold",
+    body: "A splice joins two laws at this value: the body below it and the tail above it. Above gives the share "
+      + "of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
+      + "Fitted is the chance above it from its own piece (split method); From the body is the body's own mass "
+      + "above it (layer method). An arrow gives the share as edited, and a dash while it cannot be read for the "
+      + "edits in force. The tail shape is read from the fitted tail at the threshold, with its 95% band. The "
+      + "threshold is read-only here.",
+  }),
+  splice_body: Object.freeze({
+    title: "Body",
+    body: "The law of the values up to the threshold. Its Mean and CV terms are edited as in any distributional "
+      + "model. In the split method the body is fitted to the values below the threshold, and an edit to it "
+      + "leaves the chance above the threshold alone. In the layer method the chance above is the body's own "
+      + "mass above the threshold, so a body edit moves it, and the threshold card shows the move.",
+  }),
+  splice_exceedance: Object.freeze({
+    title: "Chance above threshold",
+    body: "The chance that a row's value lies above the threshold, fitted on every row (split method only) as a "
+      + "binomial model. Its curves read as any binomial model's on its link, and the axis names which: on a "
+      + "logit link a relativity of the odds, on a log link a relativity of the chance itself, on an identity "
+      + "link the amount added to the chance, and on any other link the effect on that link's scale. An edit "
+      + "here moves the chance above and nothing else.",
+  }),
+  splice_tail: Object.freeze({
+    title: "Tail",
+    body: "The law of the excess over the threshold, a generalized Pareto. Its Scale terms are edited as any term. "
+      + "Its Shape is shown locked, with its 95% band, and is not edited here.",
+  }),
+  splice_layer: Object.freeze({
+    title: "Layer",
+    body: "A layer runs from a start to an end. A row's value inside it is the part of the value between the two: "
+      + "nothing below the start, at most the end minus the start. Explain gives each risk's expected value "
+      + "inside the layer, and over the split the observed total against the expected one. The boxes take "
+      + "numbers only.",
+  }),
   reading_guide: Object.freeze({
     title: "Reading guide",
     body: "Opens this check's guide beside the plot: what its band means, each shape the plot can take, and what "
@@ -560,12 +624,16 @@ export const HELP_SECTIONS = Object.freeze([
     title: "Cross-validation",
     items: Object.freeze([
       "Pass a cross_validate() result to edit(model, cv=result). Cross-validation shows each fold's scores and, when the result kept its fold models (return_estimators=True), every term's relativities by fold, least stable first.",
-      "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its exposure-weighted mean log matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.",
+      FOLD_CURVES_BY_EXPOSURE,
       "Each fold keeps its colour and its place within a level, fold 1 leftmost. Hover or focus a fold in a chart's legend to pick it out; a fold with no value at a level, one it never saw, leaves a gap there.",
       "Run CV on current model refits the current structure on the same folds and puts your hand edits back on each fold before scoring. It waits while changes wait for Refit, and needs the rows the folds were drawn on: cv_data=, or train data with the same row count.",
       "Final fit on all rows refits the current structure on train and validation rows and puts your hand edits back; a test split, if you supplied one, stays held out. Final fit then says whether the refit converged. Export then offers it as Final fit model.",
       "Both run in the background with a Cancel button, so you can keep working. A pill beside the tabs shows how far a job has got on every tab, and how it ended; click it to open the job's report. While Run CV runs, each fold's scores land on the cards and in the table as it finishes. A job whose model changed while it ran is not kept.",
     ]),
+  }),
+  Object.freeze({
+    title: "A splice",
+    keys: Object.freeze(["splice_threshold", "splice_body", "splice_exceedance", "splice_tail", "splice_layer"]),
   }),
   Object.freeze({
     title: "Exporting",
@@ -579,12 +647,21 @@ export const HELP_SECTIONS = Object.freeze([
 ]);
 
 /**
- * Return the shared help entry described by a popover trigger.
+ * Return the shared help entry described by a popover trigger, its text in `wording`
+ * (`helpWording`); an entry the wording leaves alone is returned as it is.
  *
  * @param {Element} element
+ * @param {Readonly<Record<string, string>>} [wording]
  * @returns {Readonly<HelpEntry> | null}
  */
-export function helpForElement(element) {
+export function helpForElement(element, wording = AS_WRITTEN) {
+  const entry = entryForElement(element);
+  const body = entry === null ? undefined : wording[entry.body];
+  return entry === null || body === undefined ? entry : Object.freeze({ ...entry, body });
+}
+
+/** @param {Element} element @returns {Readonly<HelpEntry> | null} */
+function entryForElement(element) {
   const isHtml = element instanceof HTMLElement;
   const isSvg = typeof SVGElement !== "undefined" && element instanceof SVGElement;
   if (!isHtml && !isSvg) return null;

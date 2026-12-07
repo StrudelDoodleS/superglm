@@ -95,6 +95,16 @@ from superglm.editor.payloads import (
 from superglm.editor.rating_preview import PREVIEW_IMPACT_BINS, RatingPreview
 from superglm.editor.reports import report_metrics, report_payload, split_metrics_payload
 from superglm.editor.server import EditorAppServer, create_editor_app
+from superglm.editor.splice import panel as splice_panel
+from superglm.editor.splice import risk as splice_risk
+from superglm.editor.splice.availability import (
+    SPLICE_UNAVAILABLE,
+    splice_unavailable_evidence,
+)
+from superglm.editor.splice.payloads import splice_notice, splice_state_fields
+from superglm.editor.splice.summary import splice_summary_payload
+from superglm.editor.splice.validation import splice_cv_payload, splice_diagnose_payload
+from superglm.editor.splice.view import is_splice
 from superglm.editor.summaries import offset_label_payload, summary_payload
 from superglm.editor.threshold_checks import THRESHOLD_REPORTS
 from superglm.inference.summary_levels import validate_level_display
@@ -393,7 +403,10 @@ class EditorWidget:
                 },
                 "results_generation": self._results_generation,
             }
-            if is_lss(self.session.model):
+            if is_splice(self.session.model):
+                state.update(splice_state_fields(self.session))
+                state["notice"] = splice_notice(self.session, state["notice"])
+            elif is_lss(self.session.model):
                 state["unavailable"] = session_availability(self.session)
                 state["spread_parameters"] = spread_parameters(self.session.model)
                 state["response_kind"] = response_kind(self.session.model.lss.family)
@@ -630,7 +643,7 @@ class EditorWidget:
     ) -> dict[str, Any]:
         selected_source = "in_force" if source is None or source == "selected" else source
         with self._lock:
-            calm = unavailable_evidence(
+            calm = _unavailable_evidence(
                 self.session.model,
                 "metrics",
                 model_revision=self.session.model_revision,
@@ -830,6 +843,13 @@ class EditorWidget:
         if source in {"edited", "collapse"}:
             source = "in_force"
         source = source if source in {"original", "in_force", "refit"} else "in_force"
+        if is_splice(self.session.model):
+            return self._splice_summary(
+                source,
+                model_revision=model_revision,
+                request_sequence=request_sequence,
+                in_force=in_force,
+            )
         with self._lock:
             calm = unavailable_evidence(
                 self.session.model,
@@ -886,6 +906,41 @@ class EditorWidget:
         payload["in_force"] = in_force_source.token
         return payload
 
+    def _splice_summary(
+        self,
+        source: str,
+        *,
+        model_revision: int | None,
+        request_sequence: int | None,
+        in_force: str | None,
+    ) -> dict[str, Any]:
+        """The Summary tab's splice payload (``kind: "splice"``), which the threshold card reads
+        too: the opened splice's figures and the share above the threshold of the splice in
+        force, or of the opened splice for ``source="original"``."""
+        with self._lock:
+            if not self._asked_is_in_force(model_revision, in_force):
+                return _superseded_payload(model_revision, request_sequence, in_force)
+            asked = InForce.of(self.session)
+            view = self.session.model
+        model = view
+        if source != "original":
+            # The share is the edited splice's; predictions alone give it.
+            model, asked = self._current_model_for_evidence(statistics=False, expected=asked)
+            if model is None:
+                return _superseded_payload(model_revision, request_sequence, asked.token)
+        payload = splice_summary_payload(view, model)
+        with self._lock:
+            if not asked.describes(self.session):
+                return _superseded_payload(model_revision, request_sequence, asked.token)
+            revision = self.session.model_revision
+        return {
+            **payload,
+            "source": source,
+            "model_revision": revision,
+            "request_sequence": request_sequence,
+            "in_force": asked.token,
+        }
+
     def _report(
         self,
         report: str = "validation",
@@ -911,6 +966,8 @@ class EditorWidget:
                 request_sequence=request_sequence,
                 in_force=in_force,
             )
+        if is_splice(asked.model) and report in ("cv", "final", "diagnose"):
+            return self._splice_report(report, revision, request_sequence, asked)
         if report in ("cv", "diagnose"):
             # Each captures what it reads, and the model in force with it, under one hold of
             # the lock; the payload names that model.
@@ -1004,6 +1061,35 @@ class EditorWidget:
         payload["in_force"] = source.token
         return payload
 
+    def _splice_report(
+        self, report: str, revision: int, request_sequence: int | None, asked: InForce
+    ) -> dict[str, Any]:
+        """A splice's Cross-validation and Final fit pages, which say they are not offered yet,
+        and its Smoothing search: each piece's own search."""
+        if report == "diagnose":
+            payload = splice_diagnose_payload(
+                asked.model, model_revision=revision, request_sequence=request_sequence
+            )
+        elif report == "cv":
+            payload = splice_cv_payload(
+                model_revision=revision,
+                request_sequence=request_sequence,
+                has_test_split=self.session._evaluation_data.get("test") is not None,
+            )
+        else:
+            payload = splice_unavailable_evidence(
+                "final_fit",
+                report=report,
+                title="Final Fit Report",
+                model_revision=revision,
+                request_sequence=request_sequence,
+                note=SPLICE_UNAVAILABLE["final_fit"],
+            )
+        with self._lock:
+            if not asked.describes(self.session):
+                return _superseded_payload(revision, request_sequence, asked.token)
+        return {**payload, "in_force": asked.token}
+
     def _check_report(
         self,
         report: str,
@@ -1031,7 +1117,7 @@ class EditorWidget:
             reference_fit = _fit_in_force(reference)
             compares_edit = reference is not self.session.model or bool(asked.edits)
             inputs = tuple(check_inputs(self.session.model, self.session.terms))
-            if not is_lss(asked.model):
+            if not (is_lss(asked.model) or is_splice(asked.model)):
                 # No check reads a SuperGLM: its body says so without a model or a split. It is
                 # built under the lock that captured the revision, so no edit can come between.
                 body = check_body(
@@ -1087,8 +1173,13 @@ class EditorWidget:
         # Keyed on the opened model's captured fit too: a request made after a refit in place
         # names the same edited model, yet compares it with another fit. The fit's identity
         # joins its signature, which two fits with the same arrays and other designs share.
-        fitted = repr(_check_signature(reference_fit)).encode()
-        fitted = hashlib.blake2b(fitted, digest_size=16).hexdigest()
+        try:
+            signature = _check_signature(reference_fit)
+        except ValueError:
+            # A splice refitted outside the editor since this request was asked: its captured
+            # reading refuses, so the request is superseded and the newer state asks again.
+            return _superseded_payload(revision, request_sequence, source.token)
+        fitted = hashlib.blake2b(repr(signature).encode(), digest_size=16).hexdigest()
         fitted = f"{_fit_serial(reference_fit)}-{fitted}"
         # The arguments join the key: two graphs of one check read other inputs or thresholds.
         arguments = _argument_key(report, graph_inputs)
@@ -1248,6 +1339,8 @@ class EditorWidget:
     def _export_bytes(self, format: str, filename: str | None = None) -> ExportResult:
         """Build one validated export from one captured model revision."""
         canonical_format = _normalise_export_format(format)
+        if canonical_format != "joblib":
+            _refuse_for_splice(self.session.model, f"export_{canonical_format}")
         if canonical_format == "structure":
             require_available(self.session.model, "export_structure")
         safe_name = _safe_export_filename(canonical_format, filename)
@@ -1354,6 +1447,7 @@ class EditorWidget:
         """
         from superglm.editor.free_levels import free_level_comparison
 
+        _refuse_for_splice(self.session.model, "free_levels")
         with self._lock:
             token = self._current_fit_token()
             if term not in self._free_levels:
@@ -1369,6 +1463,7 @@ class EditorWidget:
         """
         from superglm.editor.unsmoothed import unsmoothed_job
 
+        _refuse_for_splice(self.session.model, "unsmoothed")
         with self._lock:
             token = self._current_fit_token()
             found = self._unsmoothed.get(term)
@@ -1388,6 +1483,9 @@ class EditorWidget:
 
     def _distribution(self, feature: str) -> dict[str, Any]:
         """The distribution panel's data for ``feature``, the model in force beside the fitted one."""
+        if is_splice(self.session.model):
+            with self._lock:
+                return splice_panel.panel_payload(self.session, feature, edited=None)
         if not is_lss(self.session.model):
             raise EditorValueError(NOT_SUPERLSS)
         model, source = self._current_model_for_evidence()
@@ -1396,19 +1494,26 @@ class EditorWidget:
                 return _superseded_payload(self.session.model_revision, None, source.token)
             return distribution_panel_payload(self.session, feature, edited=model)
 
-    def _risk(self, risks: list[Any]) -> dict[str, Any]:
-        """The one-risk view's data for ``risks``, the model in force beside the fitted one."""
-        if not is_lss(self.session.model):
+    def _risk(self, risks: list[Any], layer: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The one-risk view's data for ``risks``, the model in force beside the fitted one;
+        for a splice, ``layer`` names the layer whose observed and expected it gives."""
+        splice = is_splice(self.session.model)
+        if not splice and not is_lss(self.session.model):
             raise EditorValueError(NOT_SUPERLSS)
-        model, source = self._current_model_for_evidence()
+        # A splice's laws are read from its pieces' predictors alone.
+        model, source = self._current_model_for_evidence(statistics=not splice)
         with self._lock:
             if model is None or not source.describes(self.session):
                 return _superseded_payload(self.session.model_revision, None, source.token)
+            if splice:
+                return splice_risk.risk_payload(self.session, risks, edited=model, layer=layer)
             return risk_payload(self.session, risks, edited=model)
 
     def _risk_row(self, index: int | None = None) -> dict[str, Any]:
         """One training row's feature values, drawn at random when ``index`` is ``None``."""
         with self._lock:
+            if is_splice(self.session.model):
+                return splice_risk.risk_row(self.session, index)
             return risk_row(self.session, index)
 
     def _rating_table(self, term: str) -> dict[str, Any]:
@@ -1417,6 +1522,7 @@ class EditorWidget:
         Built once per model revision, outside the lock like the export, and
         reused while the revision stands.
         """
+        _refuse_for_splice(self.session.model, "rating_table")
         with self._lock:
             if term not in self.session.terms:
                 raise EditorKeyError(f"Unknown editable term: {term!r}")
@@ -1537,6 +1643,7 @@ class EditorWidget:
         *,
         level_display: str = "expanded",
     ) -> dict[str, Any]:
+        _refuse_for_splice(self.session.model, "refit_offset")
         require_available(self.session.model, "refit_offset")
         level_display = validate_level_display(level_display)
         with self._lock:
@@ -1564,6 +1671,7 @@ class EditorWidget:
         progress_callback=None,
         **options: Any,
     ) -> dict[str, Any]:
+        _refuse_for_splice(self.session.model, "profile_distribution")
         level_display = validate_level_display(level_display)
         with self._lock:
             profile_options = dict(options)
@@ -1588,6 +1696,7 @@ class EditorWidget:
         **options: Any,
     ) -> dict[str, Any]:
         """Start a distribution-parameter profile job and return its status payload."""
+        _refuse_for_splice(self.session.model, "profile_distribution")
         require_available(self.session.model, "profile_distribution")
         level_display = validate_level_display(level_display)
         with self._profile_condition:
@@ -1700,6 +1809,7 @@ class EditorWidget:
         starter = self._job_starters.get(kind)
         if starter is None:
             raise EditorValueError("Unknown job kind.")
+        _refuse_for_splice(self.session.model, kind)
         with self._lock:
             work, publish = starter()
         return self._jobs.status(self._jobs.start(kind, work, publish, self._count_job_end))
@@ -1766,12 +1876,16 @@ class EditorWidget:
         with self._lock:
             summary_start = time.perf_counter()
             # A model without a summary (a SuperLSS) answers with the calm payload its route gives.
-            calm = unavailable_evidence(
-                self.session.model,
-                "summary",
-                model_revision=self.session.model_revision,
-                source="in_force",
-                level_display=level_display,
+            calm = (
+                self._splice_transition_summary()
+                if is_splice(self.session.model)
+                else unavailable_evidence(
+                    self.session.model,
+                    "summary",
+                    model_revision=self.session.model_revision,
+                    source="in_force",
+                    level_display=level_display,
+                )
             )
             summary = (
                 calm
@@ -1793,6 +1907,25 @@ class EditorWidget:
                     "server_total_ms": _elapsed_ms(operation_start, state_end),
                 },
             }
+
+    def _splice_transition_summary(self) -> dict[str, Any]:
+        """A splice's Summary payload after Revert, read under the lock. Revert leaves no edit,
+        so the splice in force is the opened one, read without materialising anything."""
+        asked = InForce.of(self.session)
+        view = self.session.model
+        in_force = (
+            view
+            if not asked.edits
+            else model_for_split_scoring(
+                view, self.session.terms, default_metrics_dataset(self.session)
+            )
+        )
+        return {
+            **splice_summary_payload(view, in_force),
+            "source": "in_force",
+            "model_revision": self.session.model_revision,
+            "in_force": asked.token,
+        }
 
     def _structural_step(
         self,
@@ -1843,6 +1976,7 @@ class EditorWidget:
         asks, the change is staged and every waiting change refitted at once:
         one step, which one Undo takes back.
         """
+        _refuse_for_splice(self.session.model, "structural")
         if refit:
             return self._structural_step(
                 staging._REFIT_AT_ONCE.get(operation, operation),
@@ -1870,6 +2004,7 @@ class EditorWidget:
 
     def _refit_pending(self, *, level_display: str = "expanded") -> dict[str, Any]:
         """Refit every waiting change in one fit and return the transition envelope."""
+        _refuse_for_splice(self.session.model, "refit")
         return self._structural_step(
             "refit_pending",
             lambda _target: self.session.refit_pending(),
@@ -1878,6 +2013,7 @@ class EditorWidget:
 
     def _set_unseen(self, term: str, unseen: str) -> dict[str, Any]:
         """Choose where the term's new levels go; nothing is refit."""
+        _refuse_for_splice(self.session.model, "unseen")
         with self._lock:
             self._select_term(term)
             self.session.set_unseen(term, unseen)
@@ -1944,6 +2080,20 @@ class EditorWidget:
         self._offset_refit_labels = []
         self._offset_refit_undo = None
         self._offset_refit_revision = None
+
+
+def _refuse_for_splice(model: Any, tool: str) -> None:
+    """Refuse ``tool`` with its sentence when ``model`` is a splice (``SPLICE_UNAVAILABLE``)."""
+    if is_splice(model):
+        raise EditorValueError(SPLICE_UNAVAILABLE[tool])
+
+
+def _unavailable_evidence(model: Any, tool: str, **fields: Any) -> dict[str, Any] | None:
+    """The calm payload an evidence route answers for a tool a SuperLSS or a splice does not
+    offer, else None."""
+    if is_splice(model):
+        return splice_unavailable_evidence(tool, **fields)
+    return unavailable_evidence(model, tool, **fields)
 
 
 def _superseded_payload(
@@ -2032,6 +2182,11 @@ def _check_signature(fit) -> tuple[Any, ...]:
     edit keeps the fit's covariance; a refit in place may keep the coefficients and move the
     covariance. Two fits can hold the same arrays and read other designs, so a cache entry is
     read only for the fit object it was computed from."""
+    from superglm.distributional.splice_law import SplicedFit
+
+    if isinstance(fit, SplicedFit):
+        # Each piece's fit, revision and coefficients; a hand edit keeps every covariance.
+        return fit.signature()
     coefficients = np.asarray(fit.coefficients, dtype=np.float64)
     covariance = np.ascontiguousarray(fit.inference.covariance, np.float64)
     digest = hashlib.blake2b(covariance.tobytes(), digest_size=16).hexdigest()

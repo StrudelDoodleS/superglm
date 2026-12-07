@@ -82,6 +82,13 @@ test("row counts carry thousands separators, as elsewhere in the editor", () => 
   assert.doesNotMatch(render(big), /678007/);
 });
 
+test("a splice's split names the counted rows it left out under its row count", () => {
+  const leftOut = "300 of these rows are left out: the tail had no rows at group body-only when fitted, so the splice cannot read them.";
+  const html = render({ ...LSS_REPORT, splits: [{ ...LSS_REPORT.splits[0], left_out: leftOut }] });
+  assert.match(html, /200 rows<\/span>\s*<div class="report-note">300 of these rows are left out: the tail had no rows at group body-only/);
+  assert.doesNotMatch(render(LSS_REPORT), /left out/);
+});
+
 test("a lower log score reads as better", () => {
   assert.match(render(LSS_REPORT), /data-direction="better">Δ -0\.05</);
 });

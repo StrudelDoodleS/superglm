@@ -69,6 +69,26 @@ ALLOWED = (
     ),
     ("lss/panel.py", r'^        "lognormal_mean",$', "_FAST_PATHS: the log-normal's browser name"),
     (
+        "splice/summary.py",
+        r'^    "(GammaLS|LogNormalLS|GeneralizedGammaLSS)": "[A-Z][a-z -]+",$',
+        "the Summary header's words for the body family; the package gives no display name",
+    ),
+    (
+        "splice/risk.py",
+        r'^_BODY_FAMILIES = \("gamma", "lognormal_mean"\)$',
+        "the bodies the browser's spliced law draws, by the names it reads them under",
+    ),
+    (
+        "splice/risk.py",
+        r'return \{"kind": "negative_binomial", "theta"',
+        "the chance above's link kind as the browser inverts it: a link, not a family",
+    ),
+    (
+        "splice/risk.py",
+        r'known = family in \("GammaLS", "LogNormalLS"\)$',
+        "a drawable body under links the browser lacks gets the links sentence, not the family's",
+    ),
+    (
         "lss/panel.py",
         r"^from superglm\.distributional\.families\.tweedie import BoundedPowerLink$",
         "a link the package does not export; the panel maps it to the browser's bounded logit",

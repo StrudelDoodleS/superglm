@@ -39,7 +39,9 @@ Barnard's Monte Carlo rank of each redraw's largest scaled excess (Myllymaki et 
 *JRSS B* 79(2)), as the mean reliability band does. ``samplers=`` supplies a model's redraws in
 place of its law's, such as a holdout predictive check's, drawn at the fit's posterior draws
 (Moran, Blei and Ranganath 2024, *JRSS B*, doi:10.1093/jrsssb/qkad105, Algorithm 1): each
-threshold reads a supplied outcome as ``1{y* <= z}``, the event a uniform gives.
+threshold reads a supplied outcome as ``1{y* <= z}``, the event a uniform gives. A row of
+frequency weight ``m`` is supplied ``m`` outcomes, one per occurrence, and each threshold reads
+their count at or below it, as its own law's redraws read a row of ``m``.
 
 **Weights** follow the log score and CRPS: a prior weight is inside each row's law and the row
 counts once; a frequency weight counts that many identical rows (``weight_reading``).
@@ -70,8 +72,9 @@ _END_HALVINGS = 8
 _LATTICE_POINTS = 2048
 #: Model ``i``'s redraws are seeded ``seed + _MODEL_STREAM * i``.
 _MODEL_STREAM = 7919
-#: A redraw drawn by a model's law, or supplied by ``samplers=``.
-Sampler = Callable[[np.random.Generator], NDArray[np.float64]]
+#: A redraw drawn by a model's law, or supplied by ``samplers=``: its outcomes in one array, or
+#: in pieces in their order.
+Sampler = Callable[[np.random.Generator], NDArray[np.float64] | Iterator[NDArray[np.float64]]]
 
 
 class NonFiniteCrpsError(ValueError):
@@ -405,6 +408,65 @@ def _upper_envelope(
     return median + scale * above, live, float(scale)
 
 
+class _Occurrences:
+    """Supplied redraws of rows that stand for several, held as each redraw's count of each
+    row's outcomes in each cell of the thresholds, never as the outcomes themselves.
+
+    An outcome ``y`` lies in cell ``k = #{j: z_j < y}`` and is at or below ``z_j`` exactly when
+    ``k <= j``, so a row's count at or below ``z_j`` is its counts in cells ``0`` to ``j``, and
+    an outcome above every threshold is in no cell read. Each piece of outcomes a sampler gives
+    is reduced to its cells when it arrives (:meth:`add`), so the outcomes in memory are one
+    piece's, and a redraw keeps at most one cell per occurrence and ``len(z)`` per row.
+    """
+
+    def __init__(self, counts: NDArray, z: NDArray[np.float64]) -> None:
+        #: Where each row's occurrences end among a redraw's, in their order.
+        self.ends = np.cumsum(counts.astype(np.int64))
+        self.z = z
+        #: Each redraw's cells, one entry per row and cell that holds an outcome: the cell, the
+        #: row's place in ``(redraws, rows)`` and its count there, each in the least type that
+        #: holds it.
+        self.cells: list[tuple[NDArray, NDArray, NDArray]] = []
+        self.types = (np.min_scalar_type(len(z)), np.min_scalar_type(int(np.max(counts))))
+        self.starts: NDArray[np.intp] | None = None
+
+    def add(self, b: int, pieces: Iterator[NDArray[np.float64]]) -> None:
+        """Redraw ``b``'s outcomes, in ``pieces`` in occurrence order, as its rows' cells."""
+        rows, k = len(self.ends), len(self.z)
+        keys, counts, start = [], [], 0
+        for piece in pieces:
+            stop = start + len(piece)
+            row = np.searchsorted(self.ends, np.arange(start, stop), side="right")
+            cell = np.searchsorted(self.z, piece, side="left")
+            read = cell < k
+            key, count = np.unique(cell[read] * rows + row[read], return_counts=True)
+            keys.append(key)
+            counts.append(count)
+            start = stop
+        # A row whose occurrences two pieces share is counted in each: add them up.
+        key, at = np.unique(np.concatenate(keys), return_inverse=True)
+        count = np.bincount(at, weights=np.concatenate(counts))
+        cell_type, count_type = self.types
+        self.cells.append(
+            ((key // rows).astype(cell_type), b * rows + key % rows, count.astype(count_type))
+        )
+
+    def done(self) -> _Occurrences:
+        """Every redraw's cells in cell order, read a cell at a time by :meth:`cell`."""
+        cell, flat, count = (np.concatenate(part) for part in zip(*self.cells, strict=True))
+        order = np.argsort(cell, kind="stable")
+        self.cells = [(cell[order], flat[order], count[order])]
+        self.starts = np.searchsorted(self.cells[0][0], np.arange(len(self.z) + 1))
+        return self
+
+    def cell(self, j: int) -> tuple[NDArray, NDArray]:
+        """Cell ``j``'s rows, by their place in ``(redraws, rows)``, and their counts there."""
+        assert self.starts is not None
+        _, flat, count = self.cells[0]
+        lo, hi = self.starts[j], self.starts[j + 1]
+        return flat[lo:hi], count[lo:hi]
+
+
 class _Split:
     """One model's CORP split at each threshold, its cell-rule totals and its redraws."""
 
@@ -414,12 +476,13 @@ class _Split:
         redraws: int,
         seed: int,
         inside: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None,
-        outcomes: NDArray[np.float64] | None = None,
+        outcomes: NDArray[np.float64] | _Occurrences | None = None,
     ) -> None:
         from superglm.evaluation._threshold_kernels import native
 
         self.response, self.mass = native(law.response), native(law.mass)
-        #: Supplied redraws, ``(redraws, rows)``, read in place of the law's own.
+        #: Supplied redraws read in place of the law's own: ``(redraws, rows)`` outcomes, or
+        #: their cells (``_Occurrences``) where a row stands for several.
         self.outcomes = outcomes
         #: Outcomes inside a count's step cell (``_inside_steps``), grouped by their cell.
         self.inside = None
@@ -440,6 +503,8 @@ class _Split:
         self.redrawn = outcomes is not None or (bool(redraws) and np.array_equal(whole, law.mass))
         self.rng = np.random.default_rng(seed)
         self.uniforms = self.counts = self.hits = self.next = None
+        if isinstance(outcomes, _Occurrences):
+            self.hits = np.zeros((redraws, len(whole)), dtype=np.int64)
         if outcomes is not None:
             return
         if self.redrawn and np.all(whole == 1.0):
@@ -490,15 +555,29 @@ class _Split:
             self.totals += np.asarray(cell) / total
         self.previous = current
         if self.redrawn:
-            # A supplied redraw's event is its outcome at or below the threshold.
             outcomes = (
                 self._redrawn_counts(forecast)
                 if self.outcomes is None
-                else native(self.outcomes <= z[j], np.bool_)
+                else self._supplied_events(j, float(z[j]))
             )
             self.null.append(
                 _redrawn_mcbs(order, sorted_forecast, sorted_mass, outcomes, side, squares, total)
             )
+
+    def _supplied_events(self, j: int, level: float) -> NDArray:
+        """Each supplied redraw's events at threshold ``j``, ``level``, by rows: an outcome at
+        or below it, or a row's count of its occurrences' outcomes at or below it, as
+        ``_redrawn_counts`` reads a row of several, which adds cell ``j``'s counts to the
+        last threshold's (``_Occurrences``)."""
+        from superglm.evaluation._threshold_kernels import native
+
+        if not isinstance(self.outcomes, _Occurrences):
+            assert self.outcomes is not None
+            return native(self.outcomes <= level, np.bool_)
+        assert self.hits is not None
+        flat, count = self.outcomes.cell(j)
+        self.hits.reshape(-1)[flat] += count
+        return native(self.hits, np.int64)
 
     def _inside_cell(
         self, j: int, forecast: NDArray, recalibrated: NDArray, climate: float
@@ -655,7 +734,7 @@ def _decompose(
     lattice: bool,
     redraws: int,
     seed: int,
-    supplied: list[NDArray | None],
+    supplied: list[NDArray | _Occurrences | None],
 ) -> tuple[list[_Split], NDArray]:
     """Sweep the thresholds once: every model's CORP split, its totals and its redraws, the
     ``supplied`` ones (``_supplied``) in place of its law's."""
@@ -680,9 +759,10 @@ def _supplied(
     decompose: bool,
     redraws: int,
     seed: int,
-) -> list[NDArray | None]:
-    """Each model's ``samplers=`` redraws, ``(redraws, rows)``, or ``None`` where its own law
-    redraws; refused in words before any threshold is read."""
+    z: NDArray[np.float64],
+) -> list[NDArray | _Occurrences | None]:
+    """Each model's ``samplers=`` redraws (``_drawn``), or ``None`` where its own law redraws;
+    refused in words before any threshold is read."""
     names = ("a", "b")[: len(laws)]
     if samplers is None:
         return [None] * len(laws)
@@ -700,38 +780,72 @@ def _supplied(
     return [
         None
         if samplers.get(name) is None
-        else _drawn(name, samplers[name], law, redraws, seed + _MODEL_STREAM * i)
+        else _drawn(name, samplers[name], law, redraws, seed + _MODEL_STREAM * i, z)
         for i, (name, law) in enumerate(zip(names, laws, strict=True))
     ]
 
 
-def _drawn(name: str, sampler: Sampler, law: RowLaw, redraws: int, seed: int) -> NDArray:
+def _drawn(
+    name: str, sampler: Sampler, law: RowLaw, redraws: int, seed: int, z: NDArray[np.float64]
+) -> NDArray | _Occurrences:
     """``redraws`` calls of ``sampler`` with one generator seeded ``seed``, each one outcome for
-    every row the law reads, in its order."""
-    if not np.all(law.mass == 1.0):
+    every occurrence of the rows the law reads, in their order: one per row, and ``m`` in turn
+    for a row of frequency weight ``m``. Rows of one each keep their outcomes, ``(redraws,
+    rows)``; rows of several keep only their cells of the thresholds ``z``
+    (``_Occurrences``), each piece of outcomes a call returns reduced as it arrives."""
+    whole = np.rint(law.mass)
+    if not np.array_equal(whole, law.mass):
         raise ValueError(
-            f"samplers={{'{name}': ...}} draws one outcome per row, and some of model {name}'s "
-            "rows each stand for several (frequency weights other than 1), which one outcome "
-            "cannot redraw; leave samplers out to redraw them from the model's law"
+            f"samplers={{'{name}': ...}} draws one outcome per occurrence, and some of model "
+            f"{name}'s rows hold frequency weights that are not whole counts, which no number of "
+            "outcomes stands for; leave samplers out"
         )
+    size = int(np.sum(whole))
     rng = np.random.default_rng(seed)
-    drawn = np.empty((redraws, len(law.mass)))
+    if size != len(whole):
+        cells = _Occurrences(whole, z)
+        for b in range(redraws):
+            cells.add(b, _pieces(name, sampler(rng), size, b, several=True))
+        return cells.done()
+    drawn = np.empty((redraws, size))
     for b in range(redraws):
-        outcome = np.asarray(sampler(rng), dtype=np.float64)
-        if outcome.shape != (len(law.mass),):
-            raise ValueError(
-                f"samplers['{name}'] returned outcomes of shape {outcome.shape}; it must return "
-                f"one for each of the {len(law.mass)} rows the model reads (rows of weight zero "
-                "are left out), in their order"
-            )
-        unusable = int(np.count_nonzero(~np.isfinite(outcome)))
-        if unusable:
-            raise ValueError(
-                f"samplers['{name}'] returned {unusable} outcomes that are not finite in redraw "
-                f"{b}; every redraw needs a finite outcome on every row"
-            )
-        drawn[b] = outcome
+        start = 0
+        for piece in _pieces(name, sampler(rng), size, b, several=False):
+            drawn[b, start : start + len(piece)] = piece
+            start += len(piece)
     return drawn
+
+
+def _pieces(
+    name: str, outcome: Any, size: int, b: int, *, several: bool
+) -> Iterator[NDArray[np.float64]]:
+    """Call ``b``'s outcomes as float64, an array as one piece or an iterator's pieces in
+    turn; refused in words, once they are read, unless they are one finite outcome for each of
+    the ``size`` occurrences. A piece past the last occurrence is counted, never given."""
+    seen, unusable, odd = 0, 0, None
+    for chunk in outcome if isinstance(outcome, Iterator) else (outcome,):
+        piece = np.asarray(chunk, dtype=np.float64)
+        if piece.ndim != 1:
+            odd = piece.shape
+            break
+        seen += len(piece)
+        if seen <= size:
+            unusable += int(np.count_nonzero(~np.isfinite(piece)))
+            yield piece
+    shape = (seen,) if odd is None else odd
+    if shape != (size,):
+        each = "occurrences of the rows" if several else "rows"
+        weights = "are left out" + (", a row of frequency weight m stands for m" if several else "")
+        raise ValueError(
+            f"samplers['{name}'] returned outcomes of shape {shape}; it must return "
+            f"one for each of the {size} {each} the model reads (rows of weight zero "
+            f"{weights}), in their order"
+        )
+    if unusable:
+        raise ValueError(
+            f"samplers['{name}'] returned {unusable} outcomes that are not finite in redraw "
+            f"{b}; every redraw needs a finite outcome on every row"
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -810,7 +924,12 @@ def crps_by_threshold(
         fit's posterior draws (Moran, Blei and Ranganath 2024). ``sampler(rng)`` is called
         ``n_redraws`` times with one generator seeded from ``seed`` and returns one outcome for
         each row the model reads (rows of weight zero left out), in their order; each threshold
-        reads it as ``outcome <= z``. Needs ``decompose=True`` and rows that each stand for one.
+        reads it as ``outcome <= z``. A row of frequency weight ``m`` takes ``m`` outcomes in
+        turn, one per occurrence, and each threshold reads their count at or below it. The
+        outcomes may come as one array or as an iterator of arrays, pieces of them in their
+        order: rows that stand for several then keep only each row's count between thresholds,
+        so memory holds one piece at a time, however many occurrences the rows stand for.
+        Needs ``decompose=True`` and whole frequency weights.
 
     Returns
     -------
@@ -872,7 +991,6 @@ def crps_by_threshold(
                 "its CRPS; check those rows' predicted law, or leave them out"
             )
     crps = [_weighted_mean(values, first.mass) for values in exact]
-    supplied = _supplied(samplers, laws, decompose, int(n_redraws), int(seed))
     lattice = all(law.lattice for law in laws)
     if thresholds is None:
         z = _default_grid(laws, int(n_points), max(max(crps), 1e-300))
@@ -886,6 +1004,7 @@ def crps_by_threshold(
         # thresholds are read as steps; any other grid by the cell rule. The areas and the
         # split read the same rule.
         lattice = lattice and bool(np.all(z == np.floor(z)))
+    supplied = _supplied(samplers, laws, decompose, int(n_redraws), int(seed), z)
     labels = None if clusters is None else _labels("clusters", clusters, X, first)
     curves, areas, moments = _row_pass(laws, z, labels, lattice)
     names = ("a", "b")[: len(laws)]

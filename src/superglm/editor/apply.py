@@ -14,6 +14,7 @@ from superglm._weight_units import likelihood_scale
 from superglm.editor.display import display_for, is_edited, transform_for_link, unit_tolerance
 from superglm.editor.errors import EditorValueError, no_quote_message
 from superglm.editor.lss.view import is_lss
+from superglm.editor.splice.view import is_splice
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
@@ -167,8 +168,13 @@ def apply_edits_to_model_copy_with_data(
     (``_LOSS_PAST_FLOAT64``); any other edit without a finite deviance is refused.
 
     A SuperLSS is revised from the rows its view holds; ``X``, ``y``,
-    ``sample_weight`` and ``offset`` are not read.
+    ``sample_weight`` and ``offset`` are not read, and so is a splice, each piece from the rows
+    it was fitted on (``splice_with_edits``).
     """
+    if is_splice(model):
+        from superglm.editor.splice.apply import splice_with_edits
+
+        return splice_with_edits(model, terms, statistics=True, keep_pinned=keep_pinned)
     if is_lss(model):
         from superglm.editor.lss.apply import lss_model_with_edits
 
@@ -260,6 +266,10 @@ def model_for_split_scoring(model, terms: dict[str, EditableTerm], dataset=None)
     the predictor reads the rows the working clip holds as that saved model will
     (``_record_clip_rows``), so a draft and its saved edit give one predictor one score.
     """
+    if is_splice(model):
+        from superglm.editor.splice.apply import splice_with_edits
+
+        return splice_with_edits(model, terms, statistics=False)
     if is_lss(model):
         from superglm.editor.lss.apply import lss_model_with_edits
 
@@ -317,7 +327,7 @@ def statistics_scoring_data(request):
     from superglm.model.input_validation import _finite_vector
 
     model, dataset = request.base_model, request.dataset
-    if dataset is None or is_lss(model):
+    if dataset is None or is_lss(model) or is_splice(model):
         return None, ()
     frame = None
     try:

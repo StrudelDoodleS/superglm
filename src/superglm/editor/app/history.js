@@ -419,13 +419,18 @@ export function chipRole(entry) {
 
 /**
  * The parameter a distributional model's step acted in, as a chip before the
- * term name; a SuperGLM step has none.
+ * term name; a SuperGLM step has none. A splice's chip leads with the piece:
+ * "Body · Mean", "Tail · Scale", or the piece alone for the chance above the
+ * threshold, which has one parameter.
  * @param {TimelineEntry} entry
  */
-function parameterChip(entry) {
-  if (typeof entry.predictor_label !== "string" || !entry.predictor_label) return "";
+export function parameterChip(entry) {
+  const parameter = typeof entry.predictor_label === "string" ? entry.predictor_label : "";
+  const piece = typeof entry.piece_label === "string" ? entry.piece_label : "";
+  const text = [piece, parameter].filter(Boolean).join(" · ");
+  if (!text) return "";
   const role = chipRole(entry);
-  return `<span class="parameter-chip" data-role="${role}">${escapeHTML(entry.predictor_label)}</span> `;
+  return `<span class="parameter-chip" data-role="${role}">${escapeHTML(text)}</span> `;
 }
 
 /** @param {unknown} seconds */
