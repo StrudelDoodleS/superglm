@@ -558,3 +558,67 @@ def test_body_functional_inputs_are_checked():
         family.quantile_from_log_probability(-1.0, theta, np.inf)
     with pytest.raises(ValueError, match="window starts and widths must be positive"):
         family.log_window_mean_excess(0.0, 1.0, theta)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("read", ["quantile", "window"])
+def test_gamma_rows_on_the_worker_pool_keep_each_rows_bits(read):
+    """Pins that the gamma quantile from a log probability and the gamma window, run in row
+    blocks on the worker pool from ``PARALLEL_MIN_ROWS`` rows, give each row the bits it has
+    alone: one call on 12,000 rows at four workers and at one equals the same rows read in
+    calls of 3,000, each below the pool's floor. The windows mix open, two-sided and narrow
+    ones, so every route a row can take is read in a block."""
+    from superglm._parallel import parallel_config
+
+    rng = np.random.default_rng(5)
+    n = 12_000
+    theta = np.column_stack((rng.uniform(2.0, 80.0, n), rng.uniform(0.2, 3.0, n)))
+    family = GammaLS()
+    if read == "quantile":
+        log_p = np.log(rng.uniform(1e-12, 1.0, n))
+
+        def call(rows):
+            return family.quantile_from_log_probability(log_p[rows], theta[rows], U)
+    else:
+        kind = rng.integers(0, 4, n)
+        lower = np.where(kind == 0, 0.0, rng.uniform(1.0, 80.0, n))
+        width = np.where(kind == 3, lower * 1e-7, rng.uniform(0.5, 50.0, n))
+        upper = np.where(kind == 1, np.inf, lower + width)
+
+        def call(rows):
+            return family.log_window_probability(lower[rows], upper[rows], theta[rows])
+
+    alone = np.concatenate([call(np.arange(k, k + 3_000)) for k in range(0, n, 3_000)])
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            pooled = call(np.arange(n))
+        assert np.array_equal(pooled.view(np.uint64), alone.view(np.uint64))
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("windows", [1, 2])
+def test_a_gamma_window_the_rows_share_is_evaluated_once_on_the_pool(windows, monkeypatch):
+    """Pins that rows sharing a window are found across the whole batch before any blocks are
+    formed: 120,017 rows with one or two distinct windows, at four workers, evaluate one row per
+    distinct window, and every row reads the bits its window has alone."""
+    from superglm._parallel import parallel_config
+    from superglm.distributional.kernels import _declared_bounds
+
+    original = _declared_bounds._gamma_window_jets
+    evaluated: list[int] = []
+
+    def counted(lower, upper, theta, weight, **options):
+        evaluated.append(len(lower))
+        return original(lower, upper, theta, weight, **options)
+
+    monkeypatch.setattr(_declared_bounds, "_gamma_window_jets", counted)
+    distinct = np.array([(5.1, 0.4), (7.3, 1.2)])[:windows]
+    theta = np.tile(distinct, (-(-120_017 // windows), 1))[:120_017]
+    family = GammaLS()
+    with parallel_config(n_jobs=4):
+        values = family.log_window_probability(0.0, 1.7, theta)
+    assert evaluated == [windows]
+    evaluated.clear()
+    alone = family.log_window_probability(0.0, 1.7, distinct)
+    expected = np.tile(alone, -(-120_017 // windows))[:120_017]
+    assert np.array_equal(values.view(np.uint64), expected.view(np.uint64))

@@ -882,3 +882,139 @@ def test_crps_by_threshold_refuses_a_law_whose_crps_is_not_finite() -> None:
     model, X, y, keywords = _exact_fit("GammaLS@1")
     with pytest.raises(ValueError, match="CRPS is not finite on 20 of 20 rows"):
         sg.crps_by_threshold(model, X, y, decompose=True, n_redraws=19, **keywords)
+
+
+def test_a_redraw_equal_to_the_observations_ties_with_them_at_any_blas_threads() -> None:
+    """One supplied redraw is the observed outcomes and 18 are the predictions themselves, whose
+    MCB is zero, so the observed MCB ranks second of 20: ``mcb_p`` is 2/20 under one BLAS thread
+    and under four. Ranking it against the observed MCB formed another way, by other sums or at
+    other BLAS threads, turns the tie into a miss on one side or the other of these seeds."""
+    from threadpoolctl import threadpool_limits
+
+    n = 26_003
+    for seed in (7, 16):
+        rng = np.random.default_rng(seed)
+        x = np.sort(rng.uniform(1.0, 2.0, n))
+        y = x + rng.uniform(0.1, 0.2, n)
+        w = rng.uniform(0.25, 2.0, n)
+        draws = np.tile(x, (19, 1))
+        draws[0] = y
+        for threads in (1, 4):
+            with threadpool_limits(limits=threads, user_api="blas"):
+                chart = sg.mean_reliability(x, None, y, sample_weight=w, replicates=draws)
+            assert chart.mcb_p == 2 / 20, (seed, threads)
+
+
+@pytest.mark.pins_behaviour
+def test_a_callers_sampler_runs_at_the_blas_threads_the_caller_set() -> None:
+    """Pins that the redraws' one-thread BLAS cap covers only the library's own sums: a
+    ``sampler=`` the caller passes runs at the BLAS threads the caller set, here two."""
+    from threadpoolctl import threadpool_info, threadpool_limits
+
+    def blas_threads() -> set[int]:
+        return {pool["num_threads"] for pool in threadpool_info() if pool["user_api"] == "blas"}
+
+    x = np.arange(1.0, 10.0)
+    seen: list[set[int]] = []
+
+    def sample(rng: np.random.Generator) -> np.ndarray:
+        seen.append(blas_threads())
+        return rng.poisson(x).astype(float)
+
+    with threadpool_limits(limits=2, user_api="blas"):
+        outside = blas_threads()
+        if not outside:
+            pytest.skip("threadpoolctl sees no BLAS pool here (the oldest supported versions)")
+        sg.mean_reliability(x, None, x, sampler=sample, n_redraws=19, score="poisson")
+    assert outside == {2}
+    assert seen == [{2}] * 19
+
+
+def _capture_redraw_statistics(monkeypatch) -> list:
+    """Each ``_redraw_statistics`` result of the calls that follow: (staircases, null MCBs,
+    the observed MCB they are ranked against)."""
+    from superglm.evaluation import reliability
+
+    captured = []
+    original = reliability._redraw_statistics
+
+    def spy(*args, **kwargs):
+        captured.append(original(*args, **kwargs))
+        return captured[-1]
+
+    monkeypatch.setattr(reliability, "_redraw_statistics", spy)
+    return captured
+
+
+def test_predictions_eight_decades_apart_rank_the_observed_mcb_above_redraws_with_none(
+    monkeypatch,
+) -> None:
+    """Predictions 1 and 1e8, outcomes 0.1 above each: MCB is 0.01, and 19 redraws equal to the
+    predictions have MCB 0, so the observed MCB ranks first of 20 and ``mcb_p`` is 1/20. The MCB
+    it is ranked by is the reported one: sums of the generator about a common centre lose the
+    0.01 to cancellation at 1e8, to either side of 0 as the platform rounds."""
+    captured = _capture_redraw_statistics(monkeypatch)
+    x = np.array([1.0, 1e8])
+    chart = sg.mean_reliability(
+        x, None, x + 0.1, score="squared_error", replicates=np.tile(x, (19, 1))
+    )
+    assert chart.mcb == pytest.approx(0.01, rel=1e-6)
+    assert captured[0][2] == pytest.approx(chart.mcb, rel=1e-12, abs=0.0)
+    assert np.all(captured[0][1] == 0.0)
+    assert chart.mcb_p == 1 / 20
+
+
+def test_every_redraws_mcb_matches_exact_arithmetic_over_eight_decades(monkeypatch) -> None:
+    """Predictions from 1 to 1e8 and 39 redraws within a few units of them: each redraw's MCB,
+    and the observed one ranked against them, equals its exact rational value from the redraw's
+    isotonic fit to 1e-12 relative."""
+    from fractions import Fraction
+
+    captured = _capture_redraw_statistics(monkeypatch)
+    rng = np.random.default_rng(3)
+    x = np.sort(np.exp(rng.uniform(0.0, np.log(1e8), 300)))
+    y = x + rng.normal(0.0, 2.0, 300)
+    replicates = x + rng.normal(0.0, 2.0, (39, 300))
+    sg.mean_reliability(x, None, y, score="squared_error", replicates=replicates)
+
+    def exact(outcome: np.ndarray) -> float:
+        fitted = isotonic_regression(outcome, weights=np.ones(len(outcome))).x
+        total = sum(
+            (Fraction(c) - Fraction(r)) ** 2 - (Fraction(f) - Fraction(r)) ** 2
+            for c, r, f in zip(x, outcome, fitted, strict=True)
+        )
+        return float(total / len(outcome))
+
+    _, null_mcb, observed_mcb = captured[0]
+    reference = np.array([exact(redraw) for redraw in replicates])
+    np.testing.assert_allclose(null_mcb, reference, rtol=1e-12, atol=0.0)
+    assert observed_mcb == pytest.approx(exact(y), rel=1e-12, abs=0.0)
+
+
+def test_an_ordinary_book_reads_every_mcb_from_its_centred_totals(monkeypatch) -> None:
+    """Gamma amounts on predictions from 200 to 5,000 and 39 redraws from the law: every MCB's
+    error bound from the centred totals is far inside a millionth of it, and no redraw comes
+    near the observed MCB, so the per-row differences are read once, for the reported MCB."""
+    from superglm.evaluation import reliability
+
+    calls = []
+    original = reliability._mcb
+
+    def counted(*args, **kwargs):
+        calls.append(len(args[0]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reliability, "_mcb", counted)
+    rng = np.random.default_rng(11)
+    mean = np.exp(rng.uniform(np.log(200.0), np.log(5_000.0), 8_000))
+    claims = rng.gamma(2.0, 1.1 * mean / 2.0)
+    chart = sg.mean_reliability(
+        mean,
+        None,
+        claims,
+        score="gamma",
+        sampler=lambda r: r.gamma(2.0, mean / 2.0),
+        n_redraws=39,
+    )
+    assert chart.mcb_p == 1 / 40
+    assert calls == [8_000]

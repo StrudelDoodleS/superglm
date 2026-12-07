@@ -123,6 +123,7 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         },
         "_response_tails.py": {"kernels._common", "kernels._curvature_direction"},
         "_declared_bounds.py": {
+            "kernels._common",
             "kernels._curvature_direction",
             "kernels._declared",
             "kernels._gg_log_tail",
