@@ -422,7 +422,7 @@ SPLICE_THRESHOLD = 3000.0
 SPLICE_ROWS = 1500
 SPLICE_X = [0.1, 0.5, 0.9]
 SPLICE_PROBABILITIES = [
-    1e-12, 1e-9, 1e-6, 1e-3, 0.05, 0.3, 0.5, 0.7, 0.9, 0.95, 0.99, 0.999,
+    1e-12, 1e-9, 1e-6, 1e-3, 0.05, 0.3, 0.5, 0.7, 0.9, 0.95, 0.99, 0.995, 0.999,
     1.0 - 1e-6, 1.0 - 1e-9, 1.0 - 1e-12,
 ]  # fmt: skip
 # Amounts: shares of the threshold u, then the 0.99 and 0.9999 quantiles.

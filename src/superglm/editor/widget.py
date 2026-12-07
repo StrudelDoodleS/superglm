@@ -1497,15 +1497,16 @@ class EditorWidget:
     def _risk(self, risks: list[Any], layer: dict[str, Any] | None = None) -> dict[str, Any]:
         """The one-risk view's data for ``risks``, the model in force beside the fitted one;
         for a splice, ``layer`` names the layer whose observed and expected it gives."""
-        if is_splice(self.session.model):
-            with self._lock:
-                return splice_risk.risk_payload(self.session, risks, edited=None, layer=layer)
-        if not is_lss(self.session.model):
+        splice = is_splice(self.session.model)
+        if not splice and not is_lss(self.session.model):
             raise EditorValueError(NOT_SUPERLSS)
-        model, source = self._current_model_for_evidence()
+        # A splice's laws are read from its pieces' predictors alone.
+        model, source = self._current_model_for_evidence(statistics=not splice)
         with self._lock:
             if model is None or not source.describes(self.session):
                 return _superseded_payload(self.session.model_revision, None, source.token)
+            if splice:
+                return splice_risk.risk_payload(self.session, risks, edited=model, layer=layer)
             return risk_payload(self.session, risks, edited=model)
 
     def _risk_row(self, index: int | None = None) -> dict[str, Any]:

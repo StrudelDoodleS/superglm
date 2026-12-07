@@ -7,6 +7,8 @@
 import { defineMachine } from "./machine.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
+/** @typedef {import('../api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {{attachment: number, end: number}} RiskLayer a splice's layer, 0 <= attachment < end */
 /** @typedef {import('../api/contracts.js').RiskValues} RiskValues */
 /** @typedef {import('../api/contracts.js').RiskProfiles} RiskProfiles */
 /** @typedef {import('../api/contracts.js').RiskId} RiskId */
@@ -15,12 +17,12 @@ import { defineMachine } from "./machine.js";
  * `key` names the request the view last asked: the model, the chart and the risks. `reply` is
  * the last answer, kept while a newer one loads so the plots do not blank, and after a failure
  * so the risks keep their controls. `message` and `retry` belong to `failed` alone.
- * @typedef {{status:RiskStatus, key:string|null, reply:RiskResponse|null, message:string|null,
- *   retry:boolean}} RiskRequest
+ * @typedef {{status:RiskStatus, key:string|null, reply:RiskResponse|SpliceRiskResponse|null,
+ *   message:string|null, retry:boolean}} RiskRequest
  */
 /**
  * @typedef {{type:'ask', key:string}
- *   |{type:'answer', key:string, reply:RiskResponse}
+ *   |{type:'answer', key:string, reply:RiskResponse|SpliceRiskResponse}
  *   |{type:'fail', key:string, message:string, retry:boolean}
  *   |{type:'close'}} RiskEvent
  */
@@ -76,12 +78,14 @@ export function moveRiskRequest(request, event) {
 export const RISK_IDS = /** @type {const} */ (["a", "b", "c", "d", "e", "f", "g", "h"]);
 
 /**
- * The request a view of these risks asks, as one string: a new model, a redrawn chart or a
- * changed risk asks again. Which risk is selected is not part of it.
+ * The request a view of these risks asks, as one string: a new model, a redrawn chart, a
+ * changed risk or a splice's changed layer asks again. Which risk is selected is not part of it.
  * @param {number} generation @param {number} revision @param {RiskProfiles} profiles
+ * @param {RiskLayer | null} [layer]
  */
-export function riskRequestKey(generation, revision, profiles) {
-  return `${generation}:${revision}:${JSON.stringify(profiles.risks)}`;
+export function riskRequestKey(generation, revision, profiles, layer = null) {
+  const key = `${generation}:${revision}:${JSON.stringify(profiles.risks)}`;
+  return layer === null ? key : `${key}:${layer.attachment}:${layer.end}`;
 }
 
 /** @returns {RiskProfiles} risk A at the reference risk, selected */

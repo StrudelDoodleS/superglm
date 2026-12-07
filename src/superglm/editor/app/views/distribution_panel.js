@@ -240,7 +240,8 @@ export function splicedRowLaw(facts, at) {
   const lawAt = (body) => splicedLaw({
     u: facts.threshold,
     method: facts.method,
-    body: { family: facts.body_family, eta: body, links: /** @type {readonly LinkSpec[]} */ (facts.body_links) },
+    // A body the page has no maths for (a null family) makes the panel unavailable, never drawn.
+    body: { family: /** @type {"gamma"|"lognormal_mean"} */ (facts.body_family), eta: body, links: /** @type {readonly LinkSpec[]} */ (facts.body_links) },
     tail: { eta: at.tail, links: /** @type {readonly LinkSpec[]} */ (facts.tail_links) },
     q,
   });

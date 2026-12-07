@@ -160,7 +160,10 @@ test("the splice payloads carry the fields of their contracts", () => {
   const revert = spliceRevert("2b3c4d5");
   assert.deepEqual([revert.piece, revert.piece_label, revert.predictor, revert.predictor_label],
     [null, null, null, null]);
-  // The one-risk view not drawn yet keeps the splice's facts and has no reference or risks.
+  // The one-risk view the page cannot draw keeps every risk's predictors, with no body family
+  // and no axis.
   const risk = spliceRiskUnavailable();
-  assert.deepEqual([risk.kind, risk.reference, risk.risks, risk.amount_axis], ["unavailable", null, [], null]);
+  assert.deepEqual([risk.kind, risk.splice.body_family, risk.amount_axis, risk.layer_check], ["unavailable", null, null, null]);
+  assert.equal(risk.risks.length, 1);
+  assert.deepEqual(risk.reference.fitted.body.length, 3);
 });

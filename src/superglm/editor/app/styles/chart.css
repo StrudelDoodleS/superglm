@@ -876,6 +876,38 @@
   stroke-width: 1;
 }
 
+/* A splice's threshold, on both plots, and its layer, shaded on both. */
+.risk-threshold {
+  stroke: var(--muted);
+  stroke-width: 1.25;
+  stroke-dasharray: 5 3;
+}
+
+.risk-layer {
+  fill: var(--text);
+  fill-opacity: 0.06;
+}
+
+.risk-layerbar {
+  gap: 8px;
+  justify-content: flex-start;
+  padding: 6px 0 2px;
+  border-bottom: 0;
+}
+
+.risk-layer-label,
+.risk-layer-note {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.risk-layer-check {
+  margin: 8px 2px 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
 .risk-table,
 .risk-drivers-table {
   width: 100%;

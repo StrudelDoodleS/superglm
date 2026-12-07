@@ -781,8 +781,8 @@
  * @typedef {{body:number[], tail:number[], exceedance:number|null}} SplicePredictors
  */
 /**
- * The /risk answer for a splice session: drawn (`kind` "splice"), or not drawn yet
- * (`kind` "unavailable", with its `reason`).
+ * The /risk answer for a splice session: drawn (`kind` "splice"), or not drawn
+ * (`kind` "unavailable", with its `reason`), for a body or links the page has no maths for.
  * @typedef {SpliceRiskDrawn|SpliceRiskUnavailable} SpliceRiskResponse
  */
 /**
@@ -805,18 +805,13 @@
  *   expected:number, rows_reaching:number}|null} layer_check
  */
 /**
- * A splice's one-risk view while it is not drawn: the sentence that says so and the splice's
- * facts, with no risks, reference predictors or axis.
- * @typedef {Object} SpliceRiskUnavailable
- * @property {"unavailable"} kind
- * @property {string} reason
- * @property {RiskFeature[]} features
- * @property {null} reference
- * @property {never[]} risks
- * @property {SpliceRiskDrawn["splice"]} splice
- * @property {null} amount_axis
- * @property {string|null} amount_unit
- * @property {null} layer_check
+ * A splice's one-risk view the page cannot draw: the sentence that says so, with every risk's
+ * predictors and the splice's facts, `body_family` null where the page has no maths for the
+ * body. No axis and no layer check.
+ * @typedef {Omit<SpliceRiskDrawn, "kind"|"reason"|"splice"|"amount_axis"|"layer_check"> & {
+ *   kind: "unavailable", reason: string, amount_axis: null, layer_check: null,
+ *   splice: Omit<SpliceRiskDrawn["splice"], "body_family"> & {
+ *     body_family: SpliceRiskDrawn["splice"]["body_family"]|null}}} SpliceRiskUnavailable
  */
 /**
  * The /distribution answer for a splice term: the SuperLSS panel's, with each row's and
