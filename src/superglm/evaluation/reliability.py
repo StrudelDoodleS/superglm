@@ -293,15 +293,13 @@ def _redraw_statistics(
     is rounded. The generator is centred at the weighted mean prediction ``c``,
     ``phi_c(t) = L(c, t)`` and ``phi_c'(t) = phi'(t) - phi'(c)``, so a common location never
     enters the sums; ``phi_c`` is formed per step, not per row.
-
-    The redraws are many short pooled sections (a law's quantile per redraw): they share one
-    crew of threads (``fit_pool``), and BLAS stays at one thread throughout
-    (``pooled_blas_threads``), since its threads only contend with that crew here and each
-    redraw's sums are then the same at every thread setting.
     """
     from superglm._blas_threads import pooled_blas_threads
     from superglm._parallel import fit_pool
 
+    # The redraws are many short pooled sections (a law's quantile each): they share one crew of
+    # threads, and BLAS stays at one thread, whose own threads would only contend with that crew.
+    # Each redraw's sums are then the same at every thread setting.
     with fit_pool(), pooled_blas_threads():
         return _redraw_loop(pooled, steps, x_groups, total_weight, score, redraws, count)
 
