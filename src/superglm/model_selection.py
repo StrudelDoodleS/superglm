@@ -92,7 +92,7 @@ class CrossValidationResult:
         held-out row of weight zero that cannot be predicted reads NaN, as does a
         held-out row with no predicted mean (a SuperLSS's: no value of a parameter).
         Vector means have shape ``(n, K)`` in the family's component order;
-        an unpriced vector row has NaN in all its components.
+        a vector row with no prediction has NaN in all its components.
     estimators : list or None
         Fitted model per fold. ``None`` unless ``return_estimators=True``.
     n_rows : int or None

@@ -379,10 +379,11 @@ book, independently of the original training rows.
 
 ```{admonition} How to read the spread
 :class: note
-Rows are binned by predicted mean, so every row in a bin is predicted alike.
+Rows are binned by predicted mean, so a bin groups rows whose predicted means
+are close.
 Within each bin the table reports the 5th and 95th percentiles of
 `P(Y > threshold)` and their ratio. A ratio of 20 says that among rows a
-mean model predicts identically, one is twenty times likelier to breach the
+mean model predicts almost alike, one is twenty times likelier to breach the
 threshold than another. That number is invisible to a mean model by
 construction: it is the quantity the second predictor exists to see.
 ```
@@ -573,7 +574,7 @@ each modelling question to the chart that answers it — see:
 ## Weights: rates are ratios of sums
 
 Whenever the suite reports the mean of a rate over a group of rows — a decile, a
-bin, a level, a segment, an identically-predicted band, a portfolio segment — it
+bin, a level, a segment, a predicted-mean bin, a portfolio segment — it
 computes
 
 $$\frac{\sum_i w_i y_i}{\sum_i w_i} \quad\text{and}\quad \frac{\sum_i w_i \hat\mu_i}{\sum_i w_i},$$
@@ -710,5 +711,5 @@ mass cannot be certified below its numerical tolerance.
 | The framework itself | GAMLSS | Rigby and Stasinopoulos (2005), *JRSS-C* 54(3) |
 | A Tweedie quantile | Compound Poisson–gamma series summed where its terms live; gamma-initialized, bracketed third-order Householder iteration on `log q`, with bisection whenever a step leaves the bracket or stalls | Dunn and Smyth (2005), *Statistics and Computing* 15(4); Giner and Smyth (2016), *The R Journal* 8(1); Press, Teukolsky, Vetterling and Flannery (2007), *Numerical Recipes*, 3rd ed. §9.4 |
 
-The spread among identically predicted rows (§4) is the one construction on this
+The tail spread within predicted-mean bins (§4) is the one construction on this
 page without a citation: it is ours.

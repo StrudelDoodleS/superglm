@@ -1890,8 +1890,8 @@ non-log scores additionally require a family implementing
 `DistributionFunctionFamily`; methods refuse when that capability is absent.
 Available tools include the six-panel diagnostic, binned checks and calibration
 tables, per-parameter term effects with Wood (2013) tests and a summary table,
-posterior bounds on derived quantities, risk curves, the spread among
-identically predicted rows, portfolio totals, and proper-score comparison between
+posterior bounds on derived quantities, risk curves, the tail spread
+within predicted-mean bins, portfolio totals, and proper-score comparison between
 candidates.
 
 ```python

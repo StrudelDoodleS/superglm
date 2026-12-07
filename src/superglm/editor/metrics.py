@@ -35,7 +35,8 @@ METRIC_LABELS = {
 
 
 ORIGINAL_UNSCORED = (
-    "The original model has no quote for some of these rows, so the change against it is not shown."
+    "The original model has no prediction for some of these rows, so the change against it is not "
+    "shown."
 )
 
 
@@ -50,7 +51,7 @@ def metric_comparison_payload(
 ) -> dict[str, Any]:
     """Assemble one comparison payload from already-computed scalar dictionaries.
 
-    A dictionary holding an ``"error"`` (a split with rows that have no quote) is
+    A dictionary holding an ``"error"`` (a split with rows that have no prediction) is
     not compared. Where it is the edited model's, the payload is unavailable and
     says why; where only the original's, the edited scores are shown, the
     original's read None and the ``note`` says why there is no change.
@@ -300,7 +301,7 @@ def compute_dataset_metrics(model, dataset: EvaluationDataset, *, keep_scores: b
     report, ``predict``'s warnings), as in ``model.metrics``.  The predicted
     values are the same either way.
 
-    Where a SuperGLM gives a weighted row no quote (``predict`` returns NaN for
+    Where a SuperGLM gives a weighted row no prediction (``predict`` returns NaN for
     it), the dataset has no scores: the result is ``{"error": reason}``.
 
     ``keep_scores`` returns ``(metrics, scores)``: with a SuperLSS's per-row scores on a

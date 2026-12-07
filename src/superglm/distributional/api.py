@@ -2551,10 +2551,10 @@ class SuperLSS:
         offsets: Mapping[str, NDArray] | None = None,
         **kwargs: Any,
     ) -> Spread:
-        """Return how far the fitted parameters spread, and how far identical predictions do.
+        """Return how far the fitted parameters spread, and the tail within predicted-mean bins.
 
         The histograms show the sharpness of each fitted parameter and of the
-        predicted tail quantile over the rows; the identically-predicted table
+        predicted tail quantile over the rows; the ``identically_predicted`` table
         bins rows by predicted mean and reports the spread of
         ``P(Y > threshold)`` inside each bin, which is the quantity a
         location-only model has no way to distinguish.  Under prior semantics

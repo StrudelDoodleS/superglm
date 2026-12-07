@@ -173,7 +173,7 @@ def revised_model(
     training rows. Where the revision leaves a retained row with no value of a
     parameter (its predictor outside the link's declared domain), the revision
     stands without retained rows, as a SuperGLM edit scored on rows with no
-    quote stands without fit statistics: a reader that needs the rows is given
+    prediction stands without fit statistics: a reader that needs the rows is given
     them, and a score of that row is refused by name.
     """
     if isinstance(edited_terms, str):

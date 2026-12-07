@@ -39,7 +39,7 @@ set, so the curves are coherent with one another;
 whole conditional density at each point, the picture that shows a shape
 change; it supports continuous families only, and families with atoms refuse.
 {py:meth}`~superglm.SuperLSS.parameter_spread` shows how far the fitted
-parameters spread across rows and, among rows with one predicted mean, how far the
+parameters spread across rows and, among rows whose predicted means are close, how far the
 tail probability does. {py:meth}`~superglm.SuperLSS.portfolio` simulates the
 total over a book of rows, optionally by segment, carrying the dependence the
 shared coefficient draws induce.
@@ -174,8 +174,9 @@ pd.Series(
 In the typical bin the chance of a claim above 5,000 varies by a factor of
 2.8 between the 5th and the 95th percentile row; in the widest bin it varies
 by a factor of 34, from 0.00075 to 0.0252 at those two percentiles, while a
-mean-only model predicts every row in that bin between 1,605 and 1,680. Those
-rows are predicted as one risk and are not one risk.
+mean-only model predicts every row in that bin between 1,605 and 1,680. A bin
+groups rows whose predicted means are that close; to a mean-only model they are
+one risk, and they are not one risk.
 
 `portfolio` simulates every row on its own predictive law and sums the draws,
 so the quantiles are of the book total.

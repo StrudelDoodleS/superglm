@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
+import pickle
 from types import SimpleNamespace
 
 import numpy as np
@@ -1078,7 +1080,7 @@ def test_parameter_spread_histograms_count_every_row(gamma_case) -> None:
 
 
 def test_spread_keeps_identically_priced_as_a_deprecated_alias(gamma_case) -> None:
-    """The renamed table still reads under its old name, in code, payloads and pickles."""
+    """The renamed table still reads under its old name, in code and in payloads."""
     fitted, X, y = gamma_case
     spread = parameter_spread(fitted, X, threshold=float(np.quantile(y, 0.9)), n_bins=10)
 
@@ -1089,12 +1091,49 @@ def test_spread_keeps_identically_priced_as_a_deprecated_alias(gamma_case) -> No
     payload = spread.to_json()
     assert payload["identically_priced"] == payload["identically_predicted"]
 
-    # pickle restores an instance through __setstate__ with its stored __dict__
-    saved = dict(vars(spread))
-    saved["identically_priced"] = saved.pop("identically_predicted")
-    restored = Spread.__new__(Spread)
-    restored.__setstate__(saved)
-    pd.testing.assert_frame_equal(restored.identically_predicted, spread.identically_predicted)
+
+def test_spread_builds_from_the_deprecated_keyword() -> None:
+    """``identically_priced=`` builds and replaces as the new keyword does, with a warning."""
+    old, new = {"bin": [0]}, {"bin": [1]}
+    rest = {"threshold": 10.0, "by": "mean", "n_bins": 1}
+    current = Spread({}, None, 0.99, identically_predicted=old, **rest)
+
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        built = Spread({}, None, 0.99, identically_priced=old, **rest)
+    assert built.identically_predicted is old
+    assert built == current
+
+    with pytest.warns(DeprecationWarning, match="identically_predicted"):
+        replaced = dataclasses.replace(current, identically_priced=new)
+    assert replaced.identically_predicted is new
+    assert replaced == dataclasses.replace(current, identically_predicted=new)
+
+    with pytest.raises(TypeError, match="identically_predicted alone"):
+        Spread({}, None, 0.99, identically_predicted=old, identically_priced=new, **rest)
+    with pytest.raises(TypeError, match="identically_predicted alone"):
+        Spread({}, None, 0.99, old, 10.0, "mean", 1, identically_priced=new)
+
+
+# pickle.dumps(protocol=4) of ``Spread({}, None, 0.99, identically_priced={"bin": [0],
+# "n": [3]}, threshold=10.0, by="mean", n_bins=1)`` under the class as it stood at
+# f16f470f5, before the rename. Plain Python values, so the bytes load under every
+# supported NumPy and pandas.
+_SPREAD_PICKLED_BEFORE_THE_RENAME = (
+    b"\x80\x04\x95\xe5\x00\x00\x00\x00\x00\x00\x00\x8c superglm.distributional.surfaces"
+    b"\x94\x8c\x06Spread\x94\x93\x94)\x81\x94}\x94(\x8c\nparameters\x94}\x94\x8c\rtail_quantile"
+    b"\x94N\x8c\x06tail_p\x94G?\xef\xae\x14z\xe1G\xae\x8c\x12identically_priced\x94}\x94(\x8c"
+    b"\x03bin\x94]\x94K\x00a\x8c\x01n\x94]\x94K\x03au\x8c\tthreshold\x94G@$\x00\x00\x00\x00"
+    b"\x00\x00\x8c\x02by\x94\x8c\x04mean\x94\x8c\x06n_bins\x94K\x01\x8c\x04kind\x94\x8c\x06"
+    b"spread\x94\x8c\x0eschema_version\x94K\x01ub."
+)
+
+
+def test_a_spread_pickled_before_the_rename_loads() -> None:
+    """A Spread saved under the old field name loads with its table under the new one."""
+    restored = pickle.loads(_SPREAD_PICKLED_BEFORE_THE_RENAME)
+    assert restored.identically_predicted == {"bin": [0], "n": [3]}
+    assert "identically_priced" not in vars(restored)
+    assert restored == Spread({}, None, 0.99, {"bin": [0], "n": [3]}, 10.0, "mean", 1)
 
 
 def test_identically_predicted_bins_are_equal_count_ratios_of_sums(gamma_case) -> None:

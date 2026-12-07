@@ -124,7 +124,7 @@ def test_array_conversion_failure_is_not_promoted_to_public_validation(session):
     assert getattr(caught.value, "public_message", None) is None
 
 
-_NO_QUOTE = r"{} of {} rows have no quote under this model \(row positions {}\)"
+_NO_QUOTE = r"{} of {} rows have no prediction under this model \(row positions {}\)"
 
 
 def test_rows_with_no_quote_are_shown_as_such_and_an_edit_past_zero_stands():
@@ -312,7 +312,8 @@ def test_run_cv_keeps_every_usable_fold_and_says_why_one_has_no_score():
     refused, scored = run.result.fold_scores.to_dict("records")
     assert np.isnan(refused["deviance"]) and refused["converged"]
     assert re.match(
-        r"1 of fold 1's 4 held-out rows have no quote .*positions 33\)", refused["score refused"]
+        r"1 of fold 1's 4 held-out rows have no prediction .*positions 33\)",
+        refused["score refused"],
     )
     assert scored["deviance"] == pytest.approx(supplied.fold_scores["deviance"][1], rel=1e-12)
     assert run.result.pooled_scores["deviance"] == pytest.approx(scored["deviance"], rel=1e-12)
@@ -363,7 +364,7 @@ def test_a_superlss_split_or_edit_with_rows_with_no_value_is_shown_as_such():
 
     The validation split holding it is unavailable with the reason, and the training
     split is still scored. An edit that takes training rows past zero stands:
-    ``to_model()`` returns it, and the report says which training rows have no quote.
+    ``to_model()`` returns it, and the report says which training rows have no prediction.
     Mutation: the report raised the library's refusal ("'mean' has no value on 1 of the
     4 rows read"), so no split was shown, and ``to_model()`` raised it too.
     """
@@ -407,7 +408,8 @@ def test_run_cv_keeps_a_superlss_fold_whose_held_out_rows_have_no_value():
     refused, scored = run.result.fold_scores.to_dict("records")
     assert refused["converged"] and np.isnan(refused["nll"]) and np.isfinite(scored["nll"])
     assert re.match(
-        r"1 of fold 1's 4 held-out rows have no quote .*positions 33\)", refused["score refused"]
+        r"1 of fold 1's 4 held-out rows have no prediction .*positions 33\)",
+        refused["score refused"],
     )
 
 

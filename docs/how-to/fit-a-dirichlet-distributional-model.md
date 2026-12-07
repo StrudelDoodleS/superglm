@@ -163,7 +163,7 @@ assert cv.oof_predictions.shape == shares.shape
 
 The Dirichlet CV default is joint NLL only. `fit_mode="fit_reml"` estimates
 smoothing separately inside each fold. OOF columns follow `family.components`.
-Unpriceable zero-weight rows remain NaN as whole rows, without discarding other
+Zero-weight rows with no prediction remain NaN as whole rows, without discarding other
 predictions in that fold. Declared array offsets are sliced automatically;
 CV accepts no separate SuperLSS training offset.
 

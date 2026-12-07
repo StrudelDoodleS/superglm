@@ -217,7 +217,7 @@ can warn too, a training row included.
 The check covers dense fits, including fits with binned splines. A new binned fit
 (`discrete=True` or `Spline(discrete=True)`) checks the exact prediction row
 against the space determined by its fitted bin rows and the penalty. A coarse
-grid can leave an exact quote outside that space, even at a training value.
+grid can leave an exact prediction outside that space, even at a training value.
 These fits are silent:
 
 - a binned model saved before binned fits recorded this diagnostic;

@@ -4,7 +4,7 @@ Built on :mod:`superglm.distributional.posterior`: :func:`risk_curves`
 (centile curves with posterior bands; Rigby and Stasinopoulos 2005, *JRSS C*
 54(3)), :func:`density_fan` (the conditional density along a sweep),
 :func:`parameter_spread` (sharpness, Gneiting, Balabdaoui and Raftery 2007,
-and tail spread among rows with one predicted mean) and :func:`portfolio`
+and tail spread within predicted-mean bins) and :func:`portfolio`
 (simulated total loss). Grouped means are ratios of weighted sums
 (:func:`superglm.distributional.checks._aggregate.grouped_ratio`).
 """
@@ -12,6 +12,12 @@ and tail spread among rows with one predicted mean) and :func:`portfolio`
 from __future__ import annotations
 
 import contextlib
+import copy
+import dataclasses
+import functools
+import os
+import sys
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -23,7 +29,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._utils import bin_rows, score_bins
-from superglm._warn import warn_caller
+from superglm._warn import _PACKAGE_PREFIX
 from superglm.distributional._common import json_number, readonly
 from superglm.distributional.checks._aggregate import _replicated_quantiles, grouped_ratio
 from superglm.distributional.family import (
@@ -67,7 +73,7 @@ SCHEMA_VERSION = 1
 _HISTOGRAM_BINS = 30
 #: Tail probability bounding the response grid of a density fan.
 _DENSITY_TAIL = 0.001
-#: Percentiles reported within a band of one predicted mean.
+#: Percentiles reported within a predicted-mean bin.
 _SPREAD_PERCENTILES = (0.05, 0.95)
 #: A differenced density below this multiple of its own scale is round-off.
 _DENSITY_NEGATIVE_TOLERANCE = 1.0e-9
@@ -197,7 +203,7 @@ class DensityFan:
 
 @dataclass(frozen=True)
 class Spread:
-    """Sharpness of the fitted parameters and spread among identical predictions."""
+    """Sharpness of the fitted parameters and tail spread within predicted-mean bins."""
 
     parameters: Mapping[str, Histogram]
     tail_quantile: Histogram
@@ -212,11 +218,7 @@ class Spread:
     @property
     def identically_priced(self) -> pd.DataFrame:
         """Deprecated name of :attr:`identically_predicted`, the same table."""
-        warn_caller(
-            "Spread.identically_priced is deprecated; read Spread.identically_predicted, "
-            "the same table.",
-            DeprecationWarning,
-        )
+        _warn_renamed()
         return self.identically_predicted
 
     def __setstate__(self, state: dict[str, Any]) -> None:
@@ -242,6 +244,48 @@ class Spread:
             "by": str(self.by),
             "n_bins": int(self.n_bins),
         }
+
+
+_UNSET: Any = object()
+# The warning lands on the user's line, past superglm and a replace() call's own frames.
+# Each module's prefix stops at its stem: under CPython's C warnings module a prefix equal
+# to the whole filename does not match it.
+_RENAME_SKIP = (
+    _PACKAGE_PREFIX,
+    *(os.path.splitext(module.__file__)[0] for module in (dataclasses, copy)),
+)
+
+
+def _warn_renamed() -> None:
+    warnings.warn(
+        "Spread.identically_priced is deprecated; use Spread.identically_predicted, "
+        "the same table.",
+        DeprecationWarning,
+        skip_file_prefixes=_RENAME_SKIP,
+    )
+
+
+_dataclass_init = Spread.__init__
+
+
+@functools.wraps(_dataclass_init)
+def _spread_init(self: Spread, *args: Any, identically_priced: Any = _UNSET, **kwargs: Any) -> None:
+    # ``identically_priced=`` is the deprecated keyword for ``identically_predicted``.
+    # dataclasses.replace passes every field, so there the deprecated keyword replaces
+    # the copied table; anywhere else, giving both names is a TypeError.
+    if identically_priced is not _UNSET:
+        both = "identically_predicted" in kwargs
+        if len(args) > 3 or (both and sys._getframe(1).f_globals.get("__name__") != "dataclasses"):
+            raise TypeError(
+                "Spread() got identically_predicted and its deprecated name "
+                "identically_priced; pass identically_predicted alone."
+            )
+        _warn_renamed()
+        kwargs["identically_predicted"] = identically_priced
+    _dataclass_init(self, *args, **kwargs)
+
+
+Spread.__init__ = _spread_init  # ty: ignore[invalid-assignment]
 
 
 @dataclass(frozen=True)
@@ -606,10 +650,10 @@ def parameter_spread(
     weights: NDArray | None = None,
     offsets: Mapping[str, NDArray] | None = None,
 ) -> Spread:
-    """Sharpness of the fitted parameters and spread among identical predictions.
+    """Sharpness of the fitted parameters and tail spread within predicted-mean bins.
 
     Histograms show the spread of fitted parameters and of the predicted
-    ``tail_p`` quantile. The identically-predicted table bins rows into ``n_bins``
+    ``tail_p`` quantile. The ``identically_predicted`` table bins rows into ``n_bins``
     equal-count bins of the predicted mean and reports the weighted mean prediction
     (a ratio of sums) and the 5th and 95th percentiles of ``P(Y > threshold)``
     with their ratio. Rows of one prediction share a bin, so tied predictions give uneven
