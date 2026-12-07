@@ -23,6 +23,7 @@ from superglm.distributional.offsets import offset_columns, prediction_offsets
 from superglm.distributional.prediction_design import _required_columns
 from superglm.distributional.response import unvalidated_response
 from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
+from superglm.editor.evaluation import _SPLIT_LABELS
 from superglm.editor.lss.validation import _label_readers, labels_reason
 from superglm.editor.splice.view import SpliceModelView
 from superglm.model.input_validation import validate_x_columns
@@ -150,7 +151,7 @@ def splice_rows_reason(model: Any, dataset: Any, fitted: Any = None) -> str | No
         return COUNTS.format(split=split)
     try:
         amounts = _counted_amounts(splice, dataset, counted)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return NOT_NUMBERS.format(split=split)
     with np.errstate(invalid="ignore"):
         refused = int(np.count_nonzero(~(np.isfinite(amounts) & (amounts > 0.0))))
@@ -163,6 +164,21 @@ def splice_rows_reason(model: Any, dataset: Any, fitted: Any = None) -> str | No
         or _offsets_reason(splice, dataset, frame, kept, counted)
         or labels_reason(predictors, contract, dataset)
     )
+
+
+def counts_order_reason(name: str, data: Any) -> str | None:
+    """``ORDER`` for the split tuple ``data`` of the editor's ``{name}_data`` whose counts are
+    labelled in another order than its rows; None otherwise. Asked of the counts as the caller
+    passed them, before the editor reads them as an array and drops their labels."""
+    from superglm.distributional.splice import _aligned  # loaded with any splice
+
+    if not isinstance(data, tuple | list) or len(data) < 3 or data[2] is None:
+        return None
+    try:
+        _aligned(as_eager_frame(data[0]), data[2], "counts")
+    except ValueError:
+        return ORDER.format(split=_SPLIT_LABELS.get(name, name.title()), what="counts")
+    return None
 
 
 def _counted_amounts(splice: Any, dataset: Any, counted: NDArray) -> NDArray[np.float64]:
@@ -194,8 +210,9 @@ def _inputs_reason(
     splice: Any, predictors: Sequence[SplicePredictor], frame: Any, kept: Any, split: str
 ) -> str | None:
     """A column a piece reads that the split lacks, then one it reads as a number whose value
-    on a counted row (``kept``) is not finite, by a fitted SuperGLM's own rule for its columns
-    (``validate_x_columns``). A column read as labels is left to :func:`labels_reason`."""
+    on a counted row (``kept``) is not a finite number: by a fitted SuperGLM's own rule for its
+    columns (``validate_x_columns``), and as a number whatever the column's type, since what a
+    term reads decides it. A column read as labels is left to :func:`labels_reason`."""
     readers: dict[Any, str] = {}
     for predictor in predictors:
         piece = _PIECE_NAMES[predictor.name.partition(".")[0]]
@@ -214,7 +231,10 @@ def _inputs_reason(
             continue
         try:
             validate_x_columns(kept, (column,))
-        except ValueError:
+            numbers = np.asarray(kept.column_array(column), dtype=np.float64)
+        except (TypeError, ValueError, OverflowError):
+            return NOT_FINITE_INPUT.format(split=split, column=column, piece=piece)
+        if not np.all(np.isfinite(numbers)):
             return NOT_FINITE_INPUT.format(split=split, column=column, piece=piece)
     return None
 
@@ -276,6 +296,7 @@ __all__ = [
     "OFFSET",
     "ORDER",
     "SplicePredictor",
+    "counts_order_reason",
     "splice_outcomes",
     "splice_predictors",
     "splice_rows_reason",

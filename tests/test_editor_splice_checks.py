@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import re
+import tracemalloc
 import warnings
 
 import numpy as np
@@ -537,6 +539,38 @@ def test_edit_against_fit_compares_the_edited_splice_with_the_opened_one(kind):
     assert facet["overall"] == crps["overall"]
 
 
+def test_a_counted_band_holds_a_block_of_occurrences_however_many_rows_stand_for(monkeypatch):
+    """Calibration by threshold draws a counted row's occurrences in blocks, each reduced to
+    its rows' counts between thresholds as it is drawn, so memory is a block whatever the
+    counts add up to. Eight held-out rows, at blocks of 4096 occurrences here to keep the book
+    small, standing first for 20,000 and then for 80,000 occurrences: the band is simulated
+    both times, and its tracemalloc peak grows by less than a tenth of what holding the 39
+    redraws of the 60,000 added occurrences takes. Mutation checks: each row's parameters
+    repeated by its count, or every redraw's outcomes held to the last, grows it by more."""
+    monkeypatch.setattr(mean_checks, "_OCCURRENCE_BLOCK", 4096, raising=False)
+    case = layer_case()
+    X, y, _ = _held()
+    X, y = X.iloc[:96], y[:96]
+    peaks = []
+    for each in (2_500, 10_000):
+        counts = np.where(np.arange(96) < 8, float(each), 0.0)
+        rows = (X, y, counts)
+        session = edit(case.splice, train_data=case.train_data, validation_data=rows, with_se=False)
+        dataset = session._evaluation_data["validation"]
+        tracemalloc.start()
+        try:
+            body = check_body("check_threshold_calibration", session.model, dataset, inputs=())
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+        assert (body["available"], body["level_source"], body["n_draws"]) == (
+            True,
+            "simulated",
+            39,
+        )
+    assert peaks[1] - peaks[0] < 39 * 8 * 60_000 / 10
+
+
 @pytest.mark.parametrize("kind", METHODS)
 def test_an_edited_splices_held_out_band_draws_around_its_edit(kind):
     """The mean cards' held-out replicates of an edited splice are the fit's draws moved by the
@@ -671,6 +705,37 @@ def test_held_out_amounts_are_read_as_the_splice_scores_them(kind):
         dataclasses.replace(validation, y=placeholder),
         NOT_NUMBERS.format(split="Validation"),
     )
+    # An integer past float64's range is not a number either, never an OverflowError.
+    placeholder[np.flatnonzero(counts > 0)[0]] = 10**400
+    _refused(
+        session,
+        dataclasses.replace(validation, y=placeholder),
+        NOT_NUMBERS.format(split="Validation"),
+    )
+
+
+@pytest.mark.parametrize("kind", METHODS)
+def test_labelled_counts_are_asked_in_the_rows_order_as_a_split_opens(kind):
+    """Counts labelled in another order than their rows are refused as ``edit`` opens the
+    split that holds them, in the splice's sentence, before the editor reads them as an array
+    and drops their labels; labelled in the rows' order they open as the plain counts do.
+    Mutation check: the order left unasked opens the split and reads its counts by position."""
+    case = CASES[kind]()
+    X, y, counts = _held()
+    labelled = pd.Series(counts, index=X.index)
+    train = (case.X, case.y, pd.Series(case.counts, index=case.X.index).iloc[::-1])
+    for name, split in (
+        ("validation", {"train_data": case.train_data, "validation_data": (X, y, labelled[::-1])}),
+        ("test", {"train_data": case.train_data, "test_data": (X, y, labelled[::-1])}),
+        ("train", {"train_data": train}),
+    ):
+        reason = ORDER.format(split=name.title(), what="counts")
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            edit(case.splice, **split, with_se=False)
+    session = edit(
+        case.splice, train_data=case.train_data, validation_data=(X, y, labelled), with_se=False
+    )
+    _same_pit(session, session._evaluation_data["validation"], _split(kind, "validation"))
 
 
 @pytest.mark.parametrize("kind", METHODS)
@@ -705,6 +770,31 @@ def test_each_input_a_piece_reads_is_asked_on_the_counted_rows(kind):
         piece = "chance above the threshold"
         reason = MISSING_INPUT.format(split="Validation", column="region", piece=piece)
         _refused(session, dataclasses.replace(validation, X=X), reason)
+
+
+@pytest.mark.parametrize("kind", METHODS)
+def test_text_in_a_column_a_piece_reads_as_a_number_is_refused_on_the_counted_rows(kind):
+    """What a piece's term reads decides how a column is read, not the column's type: text in
+    ``age``, which the body reads as a number, on one counted row of a split ``edit`` opens is
+    refused by every check in a sentence that names the column and the piece; on a row of
+    count zero it is never read. Mutation check: deciding by the column's type lets the
+    conversion's error out of every check."""
+    case = CASES[kind]()
+    X, y, counts = _held()
+    counted, uncounted = np.flatnonzero(counts > 0)[0], np.flatnonzero(counts == 0)[0]
+
+    def opened_with_text_at(row):
+        age = X["age"].astype(object)
+        age.iloc[row] = "unknown"
+        rows = (X.assign(age=age), y, counts)
+        session = edit(case.splice, train_data=case.train_data, validation_data=rows, with_se=False)
+        return session, session._evaluation_data["validation"]
+
+    session, validation = opened_with_text_at(counted)
+    reason = NOT_FINITE_INPUT.format(split="Validation", column="age", piece="body")
+    _refused(session, validation, reason)
+    session, validation = opened_with_text_at(uncounted)
+    _same_pit(session, validation, _split(kind, "validation"))
 
 
 def test_an_offset_is_read_on_the_counted_rows():

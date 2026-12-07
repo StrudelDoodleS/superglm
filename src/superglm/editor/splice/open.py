@@ -20,6 +20,7 @@ from superglm._frame import as_eager_frame
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.evaluation import EvaluationDataset, coerce_evaluation_data
 from superglm.editor.lss.view import rows_describe_fit
+from superglm.editor.splice.rows import counts_order_reason
 from superglm.editor.splice.view import (
     LSS_PIECES,
     SpliceModelView,
@@ -365,6 +366,10 @@ def open_splice_pieces(
     the opened parameters (``_OPENED_PARAMETERS``)."""
     state = _refuse_unopenable(splice, train_data, centering, cv, cv_data)
     accepted, _ = splice._offset_keys(state)
+    for name, data in (("train", train_data), ("validation", validation_data), ("test", test_data)):
+        reason = counts_order_reason(name, data)
+        if reason is not None:
+            raise EditorValueError(reason)
     _refuse_offset_form(
         {"train": train_data, "validation": validation_data, "test": test_data}, accepted
     )

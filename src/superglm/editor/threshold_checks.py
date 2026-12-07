@@ -32,7 +32,7 @@ shown verbatim.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -224,7 +224,7 @@ def _decomposed(
     dataset: EvaluationDataset,
     y: NDArray[np.float64],
     seed: int,
-    sampler: Callable[[np.random.Generator], NDArray[np.float64]] | None,
+    sampler: Callable[[np.random.Generator], Iterator[NDArray[np.float64]]] | None,
 ) -> ThresholdScores:
     return crps_by_threshold(
         scored,
@@ -243,24 +243,25 @@ def _decomposed(
 
 def _sampler(
     scored: Any, dataset: EvaluationDataset, split: _Split, source: ReplicateSource
-) -> Callable[[np.random.Generator], NDArray[np.float64]]:
+) -> Callable[[np.random.Generator], Iterator[NDArray[np.float64]]]:
     """Redraw ``b`` of ``source`` at the ``b``-th call, one outcome per occurrence of the rows
-    the library's law reads, in its order; a draw the family refuses, or one that is not
-    finite, keeps the model law (``_NotSampled``)."""
+    the library's law reads, in its order, in the pieces the law's sampler draws them in; a
+    draw the family refuses, or one that is not finite, keeps the model law (``_NotSampled``)."""
     law = _scoring_rows(
         scored, dataset.X, split.y, sample_weight=dataset.sample_weight, offsets=dataset.offset
     )
     assert np.array_equal(law.positions, split.rows.positions), "redraws read other rows"
     draw = _counted(source, _law_sampler(scored.family, split.rows, each_occurrence=True))
 
-    def sampler(rng: np.random.Generator) -> NDArray[np.float64]:
+    def sampler(rng: np.random.Generator) -> Iterator[NDArray[np.float64]]:
         try:
             outcome = draw(rng)
+            for piece in outcome if isinstance(outcome, Iterator) else (outcome,):
+                if not np.all(np.isfinite(piece)):
+                    raise _NotSampled(_UNSIMULATED_ROWS)
+                yield piece
         except UnrepresentableLawError:
             raise _NotSampled(_UNSIMULATED_ROWS) from None
-        if not np.all(np.isfinite(outcome)):
-            raise _NotSampled(_UNSIMULATED_ROWS)
-        return outcome
 
     return sampler
 
