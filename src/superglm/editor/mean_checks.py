@@ -32,7 +32,7 @@ library note is shown verbatim.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
@@ -75,6 +75,7 @@ from superglm.evaluation._bregman import BregmanScore
 from superglm.evaluation._isotonic import PooledIsotonic
 from superglm.evaluation._tail import counts, exceedance_probability
 from superglm.evaluation.forecast import (
+    _OCCURRENCE_BLOCK,
     Forecast,
     Sampler,
     _direct_sampler,
@@ -529,23 +530,18 @@ def _staircase(
 
 def _law_sampler(
     family: Any, rows: Any, *, each_occurrence: bool = False
-) -> Callable[[NDArray[np.float64]], Sampler]:
+) -> Callable[[NDArray[np.float64]], Callable[[np.random.Generator], Any]]:
     """Each replicate's sampler at its parameters, as the forecast's own law draws: the
     family's own generator, else each occurrence through the quantile function. A row of
     frequency weight ``m`` draws the mean of its ``m`` occurrences, or with ``each_occurrence``
-    the ``m`` outcomes themselves in turn, all at the row's parameters of that replicate."""
+    the ``m`` outcomes themselves in turn, all at the row's parameters of that replicate: then
+    the sampler gives them in pieces of ``_OCCURRENCE_BLOCK`` occurrences, each drawn at its
+    rows' parameters as the next piece of the same stream, so nothing holds every occurrence."""
     precision = np.asarray(rows.weights, dtype=np.float64)
     mass = precision if rows.semantics == "frequency" else np.ones(len(precision))
-    repeats = None
-    if each_occurrence and not np.all(mass == 1.0):
-        # Whole counts: a split of other frequency weights is refused before it is read.
-        repeats = np.rint(mass).astype(np.int64)
-        precision = mass = np.ones(int(repeats.sum()))
     quantile: list[Any] = []
 
-    def build(theta: NDArray[np.float64]) -> Sampler:
-        if repeats is not None:
-            theta = np.repeat(theta, repeats, axis=0)
+    def at(theta: NDArray[np.float64], precision: NDArray, mass: NDArray) -> Sampler:
         draw = _direct_sampler(family, theta, precision)
         if draw is not None:
             return draw
@@ -553,7 +549,23 @@ def _law_sampler(
             quantile.append(_row_law(family, rows.prior_law)[1])
         return _occurrence_sampler(quantile[0], theta, mass)
 
-    return build
+    if not each_occurrence or np.all(mass == 1.0):
+        return lambda theta: at(theta, precision, mass)
+    # Whole counts: a split of other frequency weights is refused before it is read.
+    ends = np.cumsum(np.rint(mass).astype(np.int64))
+    total = int(ends[-1])
+
+    def pieces(theta: NDArray[np.float64]) -> Callable[[np.random.Generator], Any]:
+        def draw(rng: np.random.Generator) -> Iterator[NDArray[np.float64]]:
+            for start in range(0, total, _OCCURRENCE_BLOCK):
+                stop = min(start + _OCCURRENCE_BLOCK, total)
+                each = np.searchsorted(ends, np.arange(start, stop), side="right")
+                unit = np.ones(stop - start)
+                yield np.asarray(at(theta[each], unit, unit)(rng), dtype=np.float64)
+
+        return draw
+
+    return pieces
 
 
 def _count_dispersion(forecast: Forecast, split: _Split) -> float | None:

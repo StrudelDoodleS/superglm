@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import tracemalloc
 import warnings
 from pathlib import Path
 
@@ -2202,6 +2203,65 @@ def test_counted_rows_given_back_their_outcomes_lie_on_the_observed_curve(amount
     totals = chart.totals["a"]
     assert (totals["luck_source"], totals["mcb_p"], totals["outside"]) == ("supplied", 1.0, 0)
     np.testing.assert_array_equal(chart.luck_a, chart.mcb_a)
+
+
+def test_counted_rows_supplied_in_pieces_hold_one_piece_at_a_time(amount_glms):
+    """A sampler may give its outcomes in pieces. They read as the same outcomes in one array,
+    to the bit, though pieces end inside rows of three; pieces that do not add up to
+    one outcome per occurrence are refused in the array's words. The observed outcomes given
+    back in pieces, at thresholds that are some of those outcomes, put every redraw on the
+    observed curve: an outcome at a threshold is at or below it. Rows that stand for many keep
+    only their counts between thresholds, never their outcomes: eight rows standing for a
+    million occurrences complete under a tracemalloc peak below one redraw's outcomes held in
+    one array, a 39th of what holding every redraw's takes. Mutation checks: the pieces held
+    whole; a row's counts in two pieces not added up; an outcome at a threshold read above it."""
+    a, rows, _, observed, law = _counted_book(amount_glms)
+    occurrences = int(np.sum(rows["sample_weight"]))
+
+    def pieces(rng, extra=0):
+        # Occurrences 100, 400 and 700 each start a row's second occurrence of three.
+        return iter(np.split(np.resize(law(rng), occurrences + extra), [100, 400, 700]))
+
+    whole = sg.crps_by_threshold(a, **rows, decompose=True, samplers={"a": law})
+    split = sg.crps_by_threshold(a, **rows, decompose=True, samplers={"a": pieces})
+    assert split.totals["a"]["luck_source"] == "supplied"
+    assert split.to_json() == whole.to_json()
+    for extra in (-1, 1):
+        with pytest.raises(
+            ValueError, match=rf"shape \({occurrences + extra},\).*each of the {occurrences} occ"
+        ):
+            sg.crps_by_threshold(
+                a, **rows, decompose=True, samplers={"a": lambda rng, e=extra: pieces(rng, e)}
+            )
+    ties = sg.crps_by_threshold(
+        a, **rows, thresholds=np.unique(observed)[::40], decompose=True,
+        samplers={"a": lambda rng: iter(np.split(observed, [100, 400, 700]))},
+    )  # fmt: skip
+    assert (ties.totals["a"]["mcb_p"], ties.totals["a"]["outside"]) == (1.0, 0)
+    np.testing.assert_array_equal(ties.luck_a, ties.mcb_a)
+
+    _, _, X, y, offset = amount_glms
+    counts = np.full(8, 125_000.0)
+    total = int(counts.sum())
+    ends = np.cumsum(counts).astype(np.int64)
+    scale = 50.0 * np.exp(offset[:8])
+
+    def many(rng):
+        for start in range(0, total, 1 << 16):
+            at = np.arange(start, min(start + (1 << 16), total))
+            yield rng.gamma(2.0, scale[np.searchsorted(ends, at, side="right")])
+
+    tracemalloc.start()
+    try:
+        chart = sg.crps_by_threshold(
+            a, X.iloc[:8], y[:8], offset=offset[:8], sample_weight=counts, decompose=True,
+            samplers={"a": many},
+        )  # fmt: skip
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert chart.totals["a"]["luck_source"] == "supplied" and chart.n_redraws == 39
+    assert peak < 8 * total
 
 
 def test_the_supplied_route_leaves_every_other_field_unchanged(gamma_book):
