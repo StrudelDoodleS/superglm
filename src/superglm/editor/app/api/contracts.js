@@ -493,6 +493,8 @@
  * @property {number|string} reference
  * @property {string[]|null} levels
  * @property {Record<string, string>} terms
+ * @property {string|null} [note] a splice's column of levels: the sentence naming the levels
+ *   left out of `levels`, those some piece fitted no rows at; null when none is
  */
 /**
  * A risk: a value for each feature it names, a number or a level's label. A feature it leaves

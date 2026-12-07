@@ -11,6 +11,10 @@ the chance above's as the browser's ``exceedanceChance`` reads it (``exceedance_
 A splice whose body or links the browser has no maths for is ``unavailable``, with the reason,
 and still carries every risk's predictors.
 
+A column of levels offers only the levels every piece fitted rows at, as the distribution panel
+draws them; its ``note`` names the others (``LEVELS_NOT_DRAWN``), and a risk or a training row at
+one is refused in that sentence, since such a piece would read it as no level or as another one.
+
 A request may name a layer, from ``attachment`` to ``end``. ``layer_check`` then gives, over the
 default split (Validation when the session has one, else Train), the observed amount inside the
 layer, ``sum w min(max(y - a, 0), b - a)`` over the rows of positive count, against the expected
@@ -20,6 +24,7 @@ force, and how many rows reach the layer's start, ``sum w 1(y > a)``.
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping
 from numbers import Real
@@ -71,6 +76,10 @@ LAYER_EMPTY = (
     "A layer ends above where it starts; got {attachment} to {end}. Enter an end above the start."
 )
 LAYER_NO_ROWS = "Observed against expected inside the layer needs rows: this session has no split."
+LEVELS_NOT_DRAWN = (
+    "Not drawn: {levels}. The {pieces} had no rows at these levels when fitted, so the splice "
+    "cannot read them; refit with rows at them in the {pieces} to draw them."
+)
 #: The binomial links a split splice's chance above is fitted under, as the browser names them.
 _EXCEEDANCE_LINKS = {
     "LogitLink": "logit",
@@ -141,6 +150,49 @@ def _not_drawn(view: SpliceModelView, facts: Mapping[str, Any]) -> str | None:
     if view.method == "split" and facts["exceedance_link"] is None:
         return LINKS_NOT_DRAWN.format(piece=_PIECE_WORDS["exceedance"])
     return None
+
+
+# --------------------------------------------------------------------------- the levels
+
+
+def _strict(spec: Any) -> Any:
+    """``spec`` reading a level it never fitted as no level, whatever its ``unseen=`` routes."""
+    if getattr(spec, "unseen", "error") == "error":
+        return spec
+    strict = copy.copy(spec)
+    strict.unseen = "error"
+    return strict
+
+
+def _unread_by(view: SpliceModelView, column: str, values: list[Any]) -> list[set[str]]:
+    """For each raw value of ``column``, the pieces that fitted no level it reads at."""
+    from superglm.distributional.terms import _fitted_level_specs, _read_by_all
+
+    missing: list[set[str]] = [set() for _ in values]
+    for piece, model in view._reading.models.items():
+        specs = _fitted_level_specs(_every_piece_terms({piece: model}), column)
+        readable = _read_by_all([_strict(spec) for spec in specs], values)
+        for i in np.flatnonzero(~readable):
+            missing[i].add(piece)
+    return missing
+
+
+def _left_out(
+    view: SpliceModelView, column: str, labels: list[Any], values: list[Any]
+) -> tuple[list[int], str | None]:
+    """The indices of ``labels`` (whose raw values of ``column`` are ``values``) some piece fitted
+    no rows at, and ``LEVELS_NOT_DRAWN`` naming them and those pieces; ``None`` when none is. The
+    distribution panel and Explain offer only the others: such a piece would read the level as
+    no level, or as another one."""
+    missing = _unread_by(view, column, values)
+    left_out = [i for i, pieces in enumerate(missing) if pieces]
+    if not left_out:
+        return [], None
+    pieces = [_PIECE_WORDS[p] for p in view.pieces if any(p in missing[i] for i in left_out)]
+    note = LEVELS_NOT_DRAWN.format(
+        levels=", ".join(str(labels[i]) for i in left_out), pieces=" and the ".join(pieces)
+    )
+    return left_out, note
 
 
 # --------------------------------------------------------------------------- the risks
@@ -214,22 +266,29 @@ def _terms_reading(view: SpliceModelView, column: str) -> dict[str, str]:
 
 def _describe(
     session: Any, view: SpliceModelView, frame: Any, fitted: Any, reference: Any, column: str
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The column's entry of ``features`` and, for levels, each label's training value; read as
-    ``lss.risk`` reads a SuperLSS's, over the rows of positive count and every piece's terms."""
+) -> tuple[dict[str, Any], dict[str, Any], set[str]]:
+    """The column's entry of ``features``, each label's training value, and the labels some
+    piece fitted no rows at (``_left_out``); read as ``lss.risk`` reads a SuperLSS's, over the
+    rows of positive count and every piece's terms. The entry offers only the levels every piece
+    reads, and its ``note`` names the others."""
     terms = _terms_reading(view, column)
     head = {"column": column, "terms": terms}
     values = frame.column_array(column)
     if frame.column_kind(column) == "numeric" or _held_as_number(fitted, frame, column):
         numbers = _numeric_values(values[~pd.isna(values)])
-        return {
-            **head,
-            "kind": "numeric",
-            "min": float(np.nanmin(numbers)),
-            "max": float(np.nanmax(numbers)),
-            "reference": float(reference),
-            "levels": None,
-        }, {}
+        return (
+            {
+                **head,
+                "kind": "numeric",
+                "min": float(np.nanmin(numbers)),
+                "max": float(np.nanmax(numbers)),
+                "reference": float(reference),
+                "levels": None,
+                "note": None,
+            },
+            {},
+            set(),
+        )
     seen = {str(v): v for v in pd.unique(values) if pd.notna(v)}
     native = {
         **{
@@ -249,14 +308,23 @@ def _describe(
         None,
     )
     ordered = [str(level) for level in pd.factorize(values, sort=True)[1]]
-    return {
-        **head,
-        "kind": "levels",
-        "min": None,
-        "max": None,
-        "reference": str(reference),
-        "levels": [str(level) for level in opened] if opened else ordered,
-    }, native
+    labels = [str(level) for level in opened] if opened else ordered
+    candidates = list(dict.fromkeys([*labels, *native]))
+    left_out, note = _left_out(view, column, candidates, [native.get(c, c) for c in candidates])
+    unread = {candidates[i] for i in left_out}
+    return (
+        {
+            **head,
+            "kind": "levels",
+            "min": None,
+            "max": None,
+            "reference": str(reference),
+            "levels": [label for label in labels if label not in unread],
+            "note": note,
+        },
+        {label: level for label, level in native.items() if label not in unread},
+        unread,
+    )
 
 
 def _pieces_of(splice: Any, frame: pd.DataFrame) -> dict[str, np.ndarray | None]:
@@ -409,8 +477,12 @@ def risk_payload(
         column: _describe(session, view, frame, fitted_terms, reference_row[column].iloc[0], column)
         for column in _feature_columns(view)
     }
-    features = {column: feature for column, (feature, _) in described.items()}
-    native = {column: levels for column, (_, levels) in described.items()}
+    features = {column: feature for column, (feature, _, _) in described.items()}
+    native = {column: levels for column, (_, levels, _) in described.items()}
+    for risk in risks:
+        for column, value in risk.items() if isinstance(risk, Mapping) else ():
+            if column in described and str(value) in described[column][2]:
+                raise EditorValueError(features[column]["note"])
     completed = [_complete(features, native, risk) for risk in risks]
 
     # One frame: the reference risk, then each risk.
@@ -478,26 +550,39 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
     complete = counts > 0
     for array in arrays.values():
         complete &= np.asarray(pd.notna(array))
+    fitted = _every_piece_terms({p: view.piece_model(p) for p in view.pieces})
+    counted = _counted_frame(view)
+    numeric = {
+        column: frame.column_kind(column) == "numeric" or _held_as_number(fitted, counted, column)
+        for column in columns
+    }
+    # A row at a level some piece fitted no rows at is never drawn, and asking for it is refused.
+    unread: list[tuple[np.ndarray, str]] = []
+    for column in (column for column in columns if not numeric[column]):
+        codes, uniques = pd.factorize(arrays[column])
+        left_out, note = _left_out(view, column, [str(u) for u in uniques], list(uniques))
+        if note is not None:
+            unread.append((np.isin(codes, left_out), note))
     if index is None:
-        index = int(np.random.default_rng().choice(np.flatnonzero(complete)))
+        drawable = complete & ~np.logical_or.reduce([mask for mask, _ in unread], initial=False)
+        index = int(np.random.default_rng().choice(np.flatnonzero(drawable)))
     elif isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(complete):
         raise EditorValueError(
             f"Row {index!r} is not a training row; choose 0 to {len(complete) - 1}."
         )
     elif not complete[index]:
         raise EditorValueError(f"Row {index} has a missing value or no count; choose another row.")
-    fitted = _every_piece_terms({p: view.piece_model(p) for p in view.pieces})
-    counted = _counted_frame(view)
+    elif (note := next((note for mask, note in unread if mask[index]), None)) is not None:
+        raise EditorValueError(note)
     values = {
-        column: float(array[index])
-        if frame.column_kind(column) == "numeric" or _held_as_number(fitted, counted, column)
-        else str(array[index])
+        column: float(array[index]) if numeric[column] else str(array[index])
         for column, array in arrays.items()
     }
     return {"values": values, "index": index}
 
 
 __all__ = [
+    "LEVELS_NOT_DRAWN",
     "LINKS_NOT_DRAWN",
     "NOT_DRAWN",
     "exceedance_link_spec",

@@ -12,15 +12,18 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import special
 
+import superglm as sg
 import superglm.editor as ed
 from superglm.editor.errors import EditorValueError
 from superglm.editor.splice import risk as splice_risk
+from superglm.editor.splice.panel import LEVELS_NOT_DRAWN
 from superglm.editor.widget import EditorWidget
 from tests._splice_editor_cases import book, build_case, gg_body_case, layer_case, split_case
 
@@ -241,6 +244,62 @@ def test_the_server_passes_the_layer_and_refuses_a_bad_one_in_its_sentence(widge
     status, answer = post({"risks": [{}], "layer": {"attachment": 50_000, "end": 20_000}})
     assert status == 400
     assert "A layer ends above where it starts" in json.dumps(answer)
+
+
+def _post(widget, path: str, body: dict) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        f"{widget.url}{path}",
+        data=json.dumps(body).encode(),
+        headers={"X-SuperGLM-Editor-Token": widget._token, "Content-Type": "application/json"},
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=120)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.code, json.loads(response.read())
+
+
+@pytest.mark.parametrize("unseen", ["error", "base"])
+def test_explain_offers_only_the_levels_every_piece_fitted_and_names_the_others(unseen, widget_of):
+    """A split splice whose tail saw no row at a body level: ``/risk`` offers the levels every
+    piece fitted and names the left-out one, refuses a risk at it in that sentence, and
+    ``/risk_row`` neither draws nor takes a row at it; no route answers 500. Mutation check: on
+    the unfiltered levels the risk raises the tail's unseen-level error (500) under
+    ``unseen="error"``, and reads the level at the tail's base under ``unseen="base"``."""
+    rng = np.random.default_rng(515)
+    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    X = pd.DataFrame({"group": group})
+    y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
+    above = (group != "body-only") & (rng.random(len(X)) < 0.3)
+    y[above] = 250.0 + rng.pareto(5.0, size=above.sum()) * 1000.0
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(sg.cat("group", unseen=unseen)), tail.shape()),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
+        threshold=250.0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+    widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))
+    sentence = LEVELS_NOT_DRAWN.format(levels="body-only", pieces="tail")
+
+    status, answer = _post(widget, "/risk", {"risks": [{}]})
+    assert status == 200, answer
+    (feature,) = answer["features"]
+    assert feature["levels"] == ["both-1", "both-2"]
+    assert feature["note"] == sentence
+    for risk in ({"group": "both-1"}, {"group": "both-2"}):
+        assert _post(widget, "/risk", {"risks": [risk]})[0] == 200
+    status, answer = _post(widget, "/risk", {"risks": [{"group": "body-only"}]})
+    assert status == 400 and sentence in json.dumps(answer), answer
+    status, answer = _post(widget, "/risk_row", {"index": 0})
+    assert status == 400 and sentence in json.dumps(answer), answer
+    for _ in range(10):
+        status, answer = _post(widget, "/risk_row", {})
+        assert status == 200 and answer["values"]["group"] != "body-only", answer
 
 
 # --------------------------------------------------------------------------- unavailable

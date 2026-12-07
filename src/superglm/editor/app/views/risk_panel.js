@@ -688,6 +688,7 @@ export const sameLayer = (a, b) => (a ?? null) === (b ?? null) ||
  * @property {HTMLElement} noteText
  * @property {HTMLButtonElement} retry
  * @property {HTMLElement} rowsHost
+ * @property {HTMLElement} levelsNote  the levels left out of the lists, and why
  * @property {HTMLTableElement} rows  a row of controls per risk
  * @property {HTMLButtonElement} addButton
  * @property {string} rowsKey  the features and risks the rows were built for
@@ -786,6 +787,7 @@ function mount(root) {
   const addButton = iconButton("add", ADD_LABEL);
   addButton.classList.add("risk-add");
   rowsHost.append(rows, addButton);
+  const levelsNote = html("p", { class: "distribution-hint risk-levels-note", hidden: "" });
 
   const main = html("div", { class: "risk-main" });
   const pane = html("div", { class: "risk-plots-pane" });
@@ -834,11 +836,11 @@ function mount(root) {
   const drivers = html("section", { class: "risk-drivers" });
   side.append(table, source, layerCheck, drivers);
   main.append(pane, side);
-  root.append(rowsHost, note, main);
+  root.append(rowsHost, levelsNote, note, main);
 
   /** @type {RiskNodes} */
   const nodes = {
-    note, noteText, retry, rowsHost, rows, addButton, rowsKey: "", main,
+    note, noteText, retry, rowsHost, levelsNote, rows, addButton, rowsKey: "", main,
     modeButtons: mode.buttons, styleButtons: style.buttons, box, boxPrefix, boxUnit, hint,
     invalid: null, remembered: { amount: null, percentile: null }, current: null,
     plotsHost, plots, table, drivers, driversOf: null, driversTo: null, handlers: null, drag: () => null,
@@ -1447,6 +1449,10 @@ export function renderRiskPanel(root, view, handlers) {
   const reply = view.reply;
   nodes.rowsHost.hidden = !reply;
   if (reply) syncRows(nodes, reply, view.profiles);
+  // A splice's level some piece fitted no rows at is not offered; the sentence says so.
+  const levelNotes = reply ? reply.features.flatMap((feature) => feature.note ?? []) : [];
+  nodes.levelsNote.textContent = levelNotes.join(" ");
+  nodes.levelsNote.hidden = levelNotes.length === 0;
   if (view.message !== null || !reply) {
     // Retry belongs to a failed request alone, never to one still loading.
     showNote(nodes, view.message ?? RISK_LOADING, view.message !== null && view.retry);

@@ -415,11 +415,18 @@ def test_cross_validation_and_settings_offer_refits_on_every_model_but_a_splice(
 
 
 def _help_entries(page) -> dict[str, str]:
-    """The Help drawer's Average selection entry and its Cross-validation item on fold curves."""
+    """The Help drawer's Average selection entry and its Cross-validation item on fold curves,
+    and the popover the Average selection button shows on hover."""
+    page.evaluate(
+        """() => document.querySelector('[data-help-operation="average"]')
+            .dispatchEvent(new PointerEvent('pointerover', {bubbles: true}))"""
+    )
+    page.locator("#uiPopover:not([hidden])").wait_for()
+    popover = page.locator("#uiPopover [data-popover-description]").inner_text()
     page.locator("#helpAction").click()
     pane = page.locator("#helpPane")
     pane.locator(".help-section").first.wait_for()
-    return pane.evaluate(
+    entries = pane.evaluate(
         """(pane) => {
             const terms = [...pane.querySelectorAll('dt')];
             const average = terms.find((dt) => dt.textContent.startsWith('Average selection'));
@@ -427,20 +434,23 @@ def _help_entries(page) -> dict[str, str]:
             return {average: average.nextElementSibling.textContent, folds: folds.textContent};
         }"""
     )
+    return {**entries, "popover": popover}
 
 
 def test_a_splices_help_speaks_of_rows_where_another_models_speaks_of_exposure(
     open_splice, open_lss
 ):
-    """Help's Average selection and Cross-validation entries weigh by rows on a splice, as its
-    chart readouts do, and by exposure on a SuperLSS. Mutation check: the drawer filled without
-    the splice's wording says exposure on a splice."""
+    """Help's Average selection and Cross-validation entries, and the Average selection button's
+    hover popover, weigh by rows on a splice, as its chart readouts do, and by exposure on a
+    SuperLSS. Mutation check: the drawer filled, or the popover bound, without the splice's
+    wording says exposure on a splice."""
     with open_lss() as lss:
         entries = _help_entries(lss.page)
         assert all("exposure-weighted" in text for text in entries.values()), entries
     with open_splice("split") as opened:
         entries = _help_entries(opened.page)
         assert entries["average"].startswith("Set selected relativities to their mean weighted by")
+        assert entries["popover"] == entries["average"], entries
         assert "weighted by rows" in entries["folds"], entries
         assert not any("exposure" in text for text in entries.values()), entries
         assert opened.errors == []
@@ -575,6 +585,49 @@ def test_explain_with_a_typed_layer_shows_its_column_and_its_line(open_splice, m
         assert f"observed inside the layer {observed:,.0f}," in text, text
         assert f"{reaching:,.0f} rows reach 20,000." in text, text
         assert page.locator('#riskPanel [data-mark="layer"]').count() == 2
+        assert opened.errors == []
+
+
+def _body_only_level_session():
+    """A split splice whose tail saw no row at the body's level ``body-only``."""
+    import superglm as sg
+    import superglm.editor as ed
+
+    rng = np.random.default_rng(515)
+    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    X = pd.DataFrame({"group": group})
+    y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
+    above = (group != "body-only") & (rng.random(len(X)) < 0.3)
+    y[above] = 250.0 + rng.pareto(5.0, size=above.sum()) * 1000.0
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(sg.cat("group")), tail.shape()),
+        exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
+        threshold=250.0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+    return ed.edit(splice, train_data=(X, y), with_se=False)
+
+
+def test_explain_offers_only_the_levels_every_piece_fitted_and_says_so(open_splice):
+    """Explain's level list holds the levels every piece fitted rows at, and the sentence under
+    the risks names the one the tail never saw. Mutation check: on the unfiltered levels the list
+    offers ``body-only`` and no sentence is shown."""
+    from superglm.editor.splice.panel import LEVELS_NOT_DRAWN
+
+    with open_splice(session=_body_only_level_session()) as opened:
+        page = opened.page
+        page.locator("#explainTab").click()
+        select = page.locator('#riskPanel select[data-column="group"]').first
+        select.wait_for(timeout=LONG_MS)
+        options = select.locator("option").all_text_contents()
+        note = page.locator("#riskPanel .risk-levels-note")
+        note.wait_for(timeout=LONG_MS)
+        assert options == ["both-1", "both-2"], options
+        assert note.inner_text() == LEVELS_NOT_DRAWN.format(levels="body-only", pieces="tail")
         assert opened.errors == []
 
 

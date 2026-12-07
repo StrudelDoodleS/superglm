@@ -5,13 +5,10 @@ import {
   CONTROL_HELP,
   HELP_SECTIONS,
   OPERATION_HELP,
-  SPLICE_HELP_WORDING,
   STRUCTURE_HELP,
   TOOL_HELP,
+  helpWording,
 } from "./help_content.js";
-
-/** @type {Readonly<Record<string, string>>} */
-const AS_WRITTEN = Object.freeze({});
 
 /**
  * Render the shared editor help catalog into the inspector Help pane. A check's entry ends with
@@ -35,7 +32,7 @@ export function renderHelpDrawer(root, { onGuide, splice = false } = {}) {
  * @param {HTMLElement} root @param {boolean} splice
  */
 export function fillHelpDrawer(root, splice) {
-  const wording = splice ? SPLICE_HELP_WORDING : AS_WRITTEN;
+  const wording = helpWording(splice);
   root.replaceChildren(...HELP_SECTIONS.map((section) => sectionNode(section, wording)));
 }
 

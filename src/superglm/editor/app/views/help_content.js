@@ -27,6 +27,18 @@ export const SPLICE_HELP_WORDING = Object.freeze({
     "The fit curve (and the edited curve, once you edit) is drawn exactly as the Editor tab draws the term, so a term reads the same on both tabs. Each fold's curve is moved by a constant factor so its mean log, weighted by rows, matches the fit's: folds compare on shape, and a fold's gap and correlation do not depend on that level.",
 });
 
+/** @type {Readonly<Record<string, string>>} */
+const AS_WRITTEN = Object.freeze({});
+
+/**
+ * The wording a session's Help reads, in the drawer and in a hover popover alike: a splice's
+ * (`SPLICE_HELP_WORDING`), or the text as written.
+ * @param {boolean} splice @returns {Readonly<Record<string, string>>}
+ */
+export function helpWording(splice) {
+  return splice ? SPLICE_HELP_WORDING : AS_WRITTEN;
+}
+
 /** @type {Readonly<Record<string, Readonly<HelpEntry>>>} */
 export const TOOL_HELP = Object.freeze({
   select: Object.freeze({
@@ -635,12 +647,21 @@ export const HELP_SECTIONS = Object.freeze([
 ]);
 
 /**
- * Return the shared help entry described by a popover trigger.
+ * Return the shared help entry described by a popover trigger, its text in `wording`
+ * (`helpWording`); an entry the wording leaves alone is returned as it is.
  *
  * @param {Element} element
+ * @param {Readonly<Record<string, string>>} [wording]
  * @returns {Readonly<HelpEntry> | null}
  */
-export function helpForElement(element) {
+export function helpForElement(element, wording = AS_WRITTEN) {
+  const entry = entryForElement(element);
+  const body = entry === null ? undefined : wording[entry.body];
+  return entry === null || body === undefined ? entry : Object.freeze({ ...entry, body });
+}
+
+/** @param {Element} element @returns {Readonly<HelpEntry> | null} */
+function entryForElement(element) {
   const isHtml = element instanceof HTMLElement;
   const isSvg = typeof SVGElement !== "undefined" && element instanceof SVGElement;
   if (!isHtml && !isSvg) return null;

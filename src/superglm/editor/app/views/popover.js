@@ -1,7 +1,7 @@
 // @ts-check
 
 import { defineMachine } from "../state/machine.js";
-import { helpForElement } from "./help_content.js";
+import { helpForElement, helpWording } from "./help_content.js";
 
 export const TOOLTIP_SHOW_DELAY_MS = 350;
 // Reaching another target this soon after a tooltip closes shows its tooltip at once.
@@ -106,8 +106,10 @@ export class PopoverDelay {
  * @param {object} options
  * @param {Document | HTMLElement} options.root
  * @param {HTMLElement} options.popover
+ * @param {() => boolean} [options.splice] whether the session is a splice, whose help speaks of
+ *   rows where another session's speaks of exposure (`helpWording`)
  */
-export function bindPopovers({ root, popover }) {
+export function bindPopovers({ root, popover, splice = () => false }) {
   /** @type {PopoverTarget | null} */
   let target = null;
   /** @type {PopoverTarget | null} */
@@ -123,6 +125,8 @@ export function bindPopovers({ root, popover }) {
     }
     return node;
   }
+  /** @param {PopoverTarget} node */
+  const helpOf = (node) => helpForElement(node, helpWording(splice()));
   const titleNode = requirePopoverPart("[data-popover-heading]");
   const bodyNode = requirePopoverPart("[data-popover-description]");
 
@@ -152,7 +156,7 @@ export function bindPopovers({ root, popover }) {
       target = next;
     }
 
-    if (!target || !helpForElement(target)) {
+    if (!target || !helpOf(target)) {
       delay.pointerLeave();
     } else if (delay.visible) {
       return;
@@ -165,7 +169,7 @@ export function bindPopovers({ root, popover }) {
 
   function show() {
     if (!target?.isConnected) return;
-    const help = helpForElement(target);
+    const help = helpOf(target);
     if (!help) return;
 
     titleNode.textContent = help.title;
@@ -278,7 +282,7 @@ export function bindPopovers({ root, popover }) {
   function anchorUpdated() {
     if (!target) return;
     if (drawn(target)) {
-      if (helpForElement(target)) delay.update();
+      if (helpOf(target)) delay.update();
       else syncTarget(false);
       return;
     }

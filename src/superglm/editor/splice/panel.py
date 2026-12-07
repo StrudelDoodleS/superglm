@@ -25,7 +25,6 @@ sentence that says what is not drawn.
 
 from __future__ import annotations
 
-import copy
 import math
 from typing import Any
 
@@ -48,13 +47,8 @@ from superglm.editor.lss.panel import (
     fast_path,
     not_drawn_yet,
 )
-from superglm.editor.splice.risk import _PIECE_WORDS, _view, splice_facts
-from superglm.editor.splice.view import (
-    SpliceModelView,
-    _current,
-    _every_piece_terms,
-    piece_key,
-)
+from superglm.editor.splice.risk import LEVELS_NOT_DRAWN, _left_out, _view, splice_facts
+from superglm.editor.splice.view import SpliceModelView, _current, piece_key
 
 BODY_LINK_NOT_DRAWN = (
     "The distribution panel does not draw a body fitted on these links yet; the rest of the "
@@ -71,10 +65,6 @@ LINK_NOT_DRAWN = (
 AMOUNTS_OUT_OF_RANGE = (
     "The distribution panel cannot draw this term: a row's amounts leave the range of float64. "
     "Check the edited curves of the body's CV and the tail's scale."
-)
-LEVELS_NOT_DRAWN = (
-    "Not drawn: {levels}. The {pieces} had no rows at these levels when fitted, so the splice "
-    "cannot read them; refit with rows at them in the {pieces} to draw them."
 )
 #: The tail's links the browser's ``gpdLaw`` reads: a log scale and a bounded-logit shape.
 _TAIL_LINKS = ("log", "bounded_logit")
@@ -129,28 +119,6 @@ def _numeric_sweep(view: SpliceModelView, column: str) -> dict[str, Any]:
     }
 
 
-def _strict(spec: Any) -> Any:
-    """``spec`` reading a level it never fitted as no level, whatever its ``unseen=`` routes."""
-    if getattr(spec, "unseen", "error") == "error":
-        return spec
-    strict = copy.copy(spec)
-    strict.unseen = "error"
-    return strict
-
-
-def _unread_by(view: SpliceModelView, column: str, values: list[Any]) -> list[set[str]]:
-    """For each raw value of ``column``, the pieces that fitted no level it reads at."""
-    from superglm.distributional.terms import _fitted_level_specs, _read_by_all
-
-    missing: list[set[str]] = [set() for _ in values]
-    for piece, model in view._reading.models.items():
-        specs = _fitted_level_specs(_every_piece_terms({piece: model}), column)
-        readable = _read_by_all([_strict(spec) for spec in specs], values)
-        for i in np.flatnonzero(~readable):
-            missing[i].add(piece)
-    return missing
-
-
 def _level_sweep(view: SpliceModelView, key: str, term: Any) -> dict[str, Any]:
     """The term's ``MAX_LEVELS`` levels with the most weight that every piece reads, in its own
     order; a level is a fan column too. A label reads the training value it is the text of, or a
@@ -161,20 +129,14 @@ def _level_sweep(view: SpliceModelView, key: str, term: Any) -> dict[str, Any]:
         **{str(v): v for v in pd.unique(_counted_values(view, view.column_of(key)))},
     }
     values = [present.get(level, level) for level in term.levels]
-    missing = _unread_by(view, view.column_of(key), values)
-    drawn = [i for i, pieces in enumerate(missing) if not pieces]
+    left_out, unread = _left_out(view, view.column_of(key), term.levels, values)
+    drawn = sorted(set(range(len(values))) - set(left_out))
     kept = sorted(sorted(drawn, key=lambda i: -term.weights[i])[:MAX_LEVELS])
-    left_out = [i for i, pieces in enumerate(missing) if pieces]
-    pieces = [_PIECE_WORDS[p] for p in view.pieces if any(p in missing[i] for i in left_out)]
     notes = [
         f"Showing the {MAX_LEVELS} most common levels of {len(drawn)}."
         if len(drawn) > MAX_LEVELS
         else None,
-        LEVELS_NOT_DRAWN.format(
-            levels=", ".join(str(term.levels[i]) for i in left_out), pieces=" and the ".join(pieces)
-        )
-        if left_out
-        else None,
+        unread,
     ]
     return {
         "rows": [{"label": term.levels[i], "x": None, "level": term.levels[i]} for i in kept],

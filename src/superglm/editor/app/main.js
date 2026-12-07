@@ -438,7 +438,9 @@ const statusNode = document.getElementById("status");
 const uiPopover = document.getElementById("uiPopover");
 if (!uiPopover) throw new Error("Editor popover element is missing");
 // The one owner of the popover: a renderer that writes over anchors tells it (`anchorUpdated`).
-const popovers = bindPopovers({ root: document, popover: uiPopover });
+const popovers = bindPopovers({
+  root: document, popover: uiPopover, splice: () => store.getState().remote.snapshot?.splice !== undefined
+});
 
 let buildProgress = null;
 let buildFrame = null;
