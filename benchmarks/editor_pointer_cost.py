@@ -60,8 +60,9 @@ a gamma SuperLSS on the same rows:
 - a point drag on the chance above the threshold (the split splice's, by ``group``), read
   against the SuperLSS Mean's drag;
 - Explain: a drag of the line across the plots, 120 moves, and a hover across both plots;
-- the distribution panel's preview while a body term's spline is dragged, 120 moves, at
-  1,278 x 1,400 so the chart and the panel's ridges are both on screen;
+- the distribution panel's preview while a body term's spline is dragged, 120 moves, once the
+  panel has drawn its ridges. At 1,278 x 860 the ridges sit below the fold, so their redraw is
+  counted and their paint is not; a taller page never lets the chart settle at its panel's size;
 - hovering across Calibration by threshold, added from "+", 120 moves.
 
 The runs go SuperLSS, splice, SuperLSS again, ``--pairs`` times per CPU rate, so the drift is
@@ -86,9 +87,12 @@ import os
 import statistics
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 HEAD = Path(__file__).resolve().parents[1]
 if str(HEAD) not in sys.path:
@@ -157,7 +161,7 @@ SPLICE_DRAGS = {
         "panel_preview": ("lss", "mean:age"),
     },
 }
-PANEL_VIEWPORT = {"width": 1278, "height": 1400}
+
 # Build the session named on the command line, print the URL and the superglm it imported,
 # serve until stdin closes.
 _SERVE = """
@@ -659,10 +663,10 @@ def measure_drag(page, cdp) -> tuple[float, int]:
     return cost, len(sent)
 
 
-def _api(request) -> bool:
-    """A request to the editor's API, not for one of the page's own files."""
+def _api(request) -> str | None:
+    """The editor API route ``request`` names, None for one of the page's own files."""
     path = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
-    return request.method == "POST" or path == "state"
+    return path if request.method == "POST" or path == "state" else None
 
 
 def open_term_page(browser, url: str, term: str, viewport: dict[str, int] = VIEWPORT):
@@ -676,11 +680,16 @@ def open_term_page(browser, url: str, term: str, viewport: dict[str, int] = VIEW
             "term => document.querySelector('#status')?.dataset.term === term", arg=term
         )
         page.locator("#chart path.edited").first.wait_for()
-    wait_for_chart_to_fit(page)
+    try:
+        wait_for_chart_to_fit(page, timeout=5000)
+    except PlaywrightTimeoutError:
+        # A SuperLSS switched from a categorical term to a spline keeps its drawing 4 px short
+        # of its box, and never fits; the drags read the points' own screen positions.
+        print(f"  the chart for {term} never fitted its box; measured as drawn", file=sys.stderr)
     return page
 
 
-def measure_term_drag(page, cdp, *, panel: bool = False) -> tuple[float, int]:
+def measure_term_drag(page, cdp, *, panel: bool = False) -> tuple[float, list[str]]:
     """ms per move of a held Move-tool drag of the selected term's middle point, and the API
     requests sent during the moves; with ``panel``, once the distribution panel has drawn its
     ridges, which then preview the drag. The drag is cancelled, not released."""
@@ -695,8 +704,8 @@ def measure_term_drag(page, cdp, *, panel: bool = False) -> tuple[float, int]:
     sent = []
 
     def count(request) -> None:
-        if _api(request):
-            sent.append(request.url)
+        if route := _api(request):
+            sent.append(route)
 
     page.mouse.move(x, y)
     page.mouse.down()
@@ -706,10 +715,10 @@ def measure_term_drag(page, cdp, *, panel: bool = False) -> tuple[float, int]:
     page.dispatch_event("#chart", "pointercancel")
     page.mouse.up()
     settle(page)
-    return cost, len(sent)
+    return cost, sent
 
 
-def measure_explain(page, cdp) -> tuple[float, float, int]:
+def measure_explain(page, cdp) -> tuple[float, float, list[str]]:
     """ms per move of a drag of Explain's line across the plots, then of a hover across both
     plots, and the API requests sent during the drag's moves."""
     page.locator("#explainTab").click()
@@ -721,8 +730,8 @@ def measure_explain(page, cdp) -> tuple[float, float, int]:
     sent = []
 
     def count(request) -> None:
-        if _api(request):
-            sent.append(request.url)
+        if route := _api(request):
+            sent.append(route)
 
     page.mouse.move(left, y)
     page.mouse.down()
@@ -734,7 +743,7 @@ def measure_explain(page, cdp) -> tuple[float, float, int]:
     top, bottom = box["y"] + 0.05 * box["height"], box["y"] + 0.95 * box["height"]
     hover = hover_cost(page, cdp, [(left, top), (right, bottom)])
     page.mouse.move(0, 0)
-    return line, hover, len(sent)
+    return line, hover, sent
 
 
 def measure_threshold_hover(page, cdp) -> float:
@@ -754,7 +763,8 @@ def run_splice(browser, urls: dict[str, str], rate: float, side: str) -> dict[st
     out: dict[str, float] = {}
     for key, (session, term) in SPLICE_DRAGS[side].items():
         panel = key == "panel_preview"
-        page = open_term_page(browser, urls[session], term, PANEL_VIEWPORT if panel else VIEWPORT)
+        print(f"{rate:g}x {side}: {key} on {session} {term}", file=sys.stderr, flush=True)
+        page = open_term_page(browser, urls[session], term)
         with throttled(page, rate) as cdp:
             out[key], out[f"{key}_requests"] = measure_term_drag(page, cdp, panel=panel)
     url = urls["layer" if side == "splice" else "lss"]
@@ -789,18 +799,22 @@ def splice_table(results: dict[float, dict[str, list[dict]]], sha: str, pairs: i
                 f"| {gate} | {'yes' if within else 'no'} |"
             )
     sent = {
-        key: sum(
-            run[f"{key}_requests"]
+        key: Counter(
+            route
             for runs in results.values()
             for side in runs.values()
             for run in side
+            for route in run[f"{key}_requests"]
         )
         for key in ("body_drag", "exceedance_drag", "panel_preview", "explain_line")
     }
     lines += [
         "",
-        "API requests sent during the moves, summed over every run: "
-        + ", ".join(f"{key} {count}" for key, count in sent.items())
+        "API requests sent from the press through the moves, by route, over every run: "
+        + "; ".join(
+            f"{key} " + (", ".join(f"/{route} {n}" for route, n in sorted(found.items())) or "none")
+            for key, found in sent.items()
+        )
         + ".",
         "",
         f"Tree {sha}; {pairs} SuperLSS/splice/SuperLSS runs per CPU rate, {MOVES} moves per "

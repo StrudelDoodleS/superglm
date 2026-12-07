@@ -112,6 +112,7 @@ def measure(kind: str) -> dict[str, float | int | None]:
             total = 0.0
             for check in CHECKS:
                 seconds, _n, _body = _send(widget, "/report", {"report": check})
+                out[f"{check}_{ask}_s"] = seconds
                 total += seconds
             out[f"checks_{ask}_s"] = total
     finally:
@@ -133,6 +134,11 @@ ROWS = (
     ("validation_s", "Validation, 6,000 rows", "s"),
     ("checks_first_s", "six checks, 6,000 rows, first ask", "s"),
     ("checks_cached_s", "six checks, cached", "s"),
+    *(
+        (f"{check}_{ask}_s", f"`{check}`, {ask}", "s")
+        for check in CHECKS
+        for ask in ("first", "cached")
+    ),
 )
 
 
