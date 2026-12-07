@@ -376,6 +376,8 @@ def test_no_tool_that_refits_is_shown_on_a_splice(open_splice, open_lss):
                 page.locator(tab).click()
                 page.wait_for_timeout(300)
                 assert _visible_refit_controls(page) == [], (method, tab)
+                # The top bar's Refit is one of them: a splice shows no Refit at all.
+                assert page.locator("#refitPendingAction").is_hidden(), (method, tab)
             assert opened.errors == []
 
 

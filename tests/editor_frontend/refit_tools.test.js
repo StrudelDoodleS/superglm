@@ -50,8 +50,9 @@ function refitControls() {
     .map((tag) => tag.match(/\sid="([^"]+)"/)?.[1] ?? `tool:${tag.match(/\sdata-tool="([^"]+)"/)?.[1]}`);
 }
 
-test("every control of the tool rail and the selection bar that refits carries the mark, and no other", () => {
+test("every control of the top bar, the tool rail and the selection bar that refits carries the mark, and no other", () => {
   assert.deepEqual(refitControls(), [
+    "refitPendingAction",
     "tool:knots",
     "freeLevelsToggle",
     "unsmoothedToggle",
