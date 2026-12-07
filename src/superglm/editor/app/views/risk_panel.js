@@ -811,7 +811,7 @@ function mount(root) {
   const layerBar = html("div", { class: "distribution-bar risk-layerbar", hidden: "" });
   /** @param {"attachment" | "end"} which @param {string} label */
   const layerBox = (which, label) => html("input", {
-    type: "text", class: "distribution-line-input risk-layer-input", inputmode: "decimal", spellcheck: "false",
+    type: "text", class: "risk-layer-input", inputmode: "decimal", spellcheck: "false",
     autocomplete: "off", "data-layer": which, "aria-label": label,
   });
   const layerFrom = layerBox("attachment", "Layer start: an amount, as a number");
