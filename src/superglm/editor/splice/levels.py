@@ -82,7 +82,9 @@ def unread(models: Mapping[str, Any], frame: Any, pieces: Collection[str] | None
                 continue
             codes, labels = pd.factorize(frame.column_array(column))
             read = _read_by_all([_strict(spec) for spec in specs], list(labels))
-            missing |= (codes >= 0) & ~read[np.maximum(codes, 0)]
+            # A missing value (code -1) is the split's own refusal to make, not a level here.
+            present = codes >= 0
+            missing[present] |= ~read[codes[present]]
             for label in labels[~read]:
                 levels.setdefault(column, {}).setdefault(label, set()).add(piece)
         by_piece[piece] = missing

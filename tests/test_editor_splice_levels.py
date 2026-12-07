@@ -185,6 +185,24 @@ def test_every_route_reads_only_values_every_piece_fitted(name, caplog):
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
+def test_a_split_missing_a_level_column_on_every_row_still_opens():
+    """A held-out split whose ``group`` is missing on every row: the editor opens, and the split's
+    missing values are its own check's to refuse, not the level reading's. Mutation check: on
+    ``f26049bda`` the level reading indexed an empty list of labels and raised ``IndexError``,
+    so the state request failed and the editor could not open."""
+    splice, train, (held_X, held_y) = CASES["scale"]()
+    held_X = held_X.assign(group=pd.Series([None] * len(held_X), dtype="object"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit_reml(*train)
+        session = ed.edit(splice, train_data=train, validation_data=(held_X, held_y), with_se=False)
+    widget = EditorWidget(session)
+    try:
+        assert widget._state()["splice"]["threshold"] == THRESHOLD
+    finally:
+        widget.close()
+
+
 def _scored_mean(splice, X, y, which: str = "log") -> float:
     return float(splice.scores(X, y, which=(which,))[which].mean())
 
