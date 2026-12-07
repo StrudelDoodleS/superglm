@@ -301,6 +301,18 @@ def test_a_mean_excess_infinite_everywhere_says_so(engine):
     assert "infinite at every amount" in _texts(_draw("distribution", engine, curve), engine)
 
 
+@pytest.mark.parametrize("kind", ["survival", "mean_excess"])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_row_without_a_law_says_so_at_given_amounts(engine, kind):
+    """A row without a law reads NaN at every amount: the plot says the row has no law,
+    in the sentence the plot with no amounts refuses with, and nothing about infinity."""
+    curve = _curve(kind=kind, values=np.full(6, np.nan))
+    text = _texts(_draw("distribution", engine, curve), engine)
+    assert "the row has no valid predicted law" in text
+    assert "check the row's inputs and offsets" in text
+    assert "infinite" not in text
+
+
 # --------------------------------------------------------------------------- #
 # The mean excess plot
 # --------------------------------------------------------------------------- #

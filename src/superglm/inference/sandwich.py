@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import pickle
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -208,8 +209,9 @@ def _feed_state(digest: Any, value: Any, enclosing: frozenset[int] = frozenset()
 
     Scalars by type and ``repr``; arrays by dtype, shape and bytes; sequences and
     mappings in order; sets by their members' sorted digests (string hashing, which
-    orders a set, varies between processes); any other object by its class and
-    attributes, with a marker for a reference back to an object that encloses it.
+    orders a set, varies between processes); a value object (``_value_bytes``) by its
+    class and its value; any other object by its class and attributes, with a marker
+    for a reference back to an object that encloses it.
     """
     if value is None or isinstance(value, bool | int | float | complex | str | bytes | np.generic):
         digest.update(f"{type(value).__qualname__}:{value!r};".encode())
@@ -234,12 +236,41 @@ def _feed_state(digest: Any, value: Any, enclosing: frozenset[int] = frozenset()
         digest.update(f"<{cls.__module__}.{cls.__qualname__}".encode())
         if id(value) in enclosing:
             digest.update(b"^")
+        elif (state := _value_bytes(value)) is not None:
+            digest.update(state)
         elif not isinstance(value, type):
             inner_enclosing = enclosing | {id(value)}
             for key, attribute in sorted(getattr(value, "__dict__", {}).items()):
                 digest.update(f"{key}=".encode())
                 _feed_state(digest, attribute, inner_enclosing)
         digest.update(b">")
+
+
+def _value_bytes(value: Any) -> bytes | None:
+    """The pickled value of a level value, or ``None`` for any other object.
+
+    A level value has a type outside superglm with its own ``__eq__`` and ``__hash__``
+    (a date, ``Timestamp``, ``Timedelta``, ``Period``, ``Decimal``, calendar offset). Its
+    attributes do not say which value it is (a ``Timedelta`` caches fields once formatted);
+    its pickle at protocol 4 does, the same in every process. One that cannot be pickled is
+    read by identity. superglm's own term state is walked attribute by attribute, as before.
+    Known limits: a label whose pickle maps unequal values to one byte string reads as one
+    level, and a set inside a label pickles in ``PYTHONHASHSEED`` order, so its covariance
+    can be refused after a restart; neither accepts a wrong covariance.
+    """
+    cls = type(value)
+    if (
+        isinstance(value, type)
+        or cls.__module__.partition(".")[0] == "superglm"
+        or cls.__eq__ is object.__eq__
+        or cls.__hash__ is None
+        or cls.__hash__ is object.__hash__
+    ):
+        return None
+    try:
+        return pickle.dumps(value, protocol=4)
+    except (pickle.PicklingError, TypeError, AttributeError):
+        return f"@{id(value)}".encode()
 
 
 def _terms_digest(model: Any) -> bytes:

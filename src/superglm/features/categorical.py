@@ -172,6 +172,25 @@ def _resolve_categorical_labels(
     return resolved
 
 
+def _unorderable(values: NDArray) -> bool:
+    """Whether ``values`` has distinct values that can be listed but not sorted.
+
+    Only then is a failed ``pd.factorize(sort=True)`` a missing order, which ``levels=``
+    supplies; any other failure (an unhashable value, say) is not.
+    """
+    import pandas as pd
+
+    try:
+        distinct = pd.unique(np.asarray(values, dtype=object).ravel())
+    except TypeError:
+        return False
+    try:
+        sorted(distinct)
+    except TypeError:
+        return True
+    return False
+
+
 def _codes_against(values: NDArray, levels: list) -> NDArray:
     """Index *values* into *levels*, coding anything absent as -1.
 
@@ -563,7 +582,16 @@ class Categorical:
         universe = self._working_universe()
         if universe is None:
             # Single-pass O(n) factorize — avoids O(n log n) sort + O(n * levels) loop
-            codes, uniques = pd.factorize(x, sort=True)
+            try:
+                codes, uniques = pd.factorize(x, sort=True)
+            except TypeError as error:
+                if not _unorderable(x):
+                    raise
+                raise ValueError(
+                    f"The column's levels cannot be put in order ({error}), so superglm "
+                    "cannot choose a reference level. Pass levels=[...] to cat() or "
+                    "Categorical() to give their order."
+                ) from error
 
             # pd.factorize encodes NaN/None as -1 in codes. Reject them here
             # so they don't silently corrupt the design matrix.
