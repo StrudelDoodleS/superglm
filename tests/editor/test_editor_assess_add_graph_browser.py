@@ -447,3 +447,31 @@ def test_an_input_graphs_header_shows_every_label_whole(graph_page):
             assert page.locator("#checkPanel .check-header").evaluate(
                 "node => node.scrollWidth <= node.clientWidth"
             ), width
+
+
+_ROWS_SPILLING = """() => [...document.querySelectorAll('#graphPicker .graph-row')]
+  .filter((row) => row.getClientRects().length > 0)
+  .filter((row) => {
+    const box = row.getBoundingClientRect();
+    return [...row.children].some((child) => {
+      const inner = child.getBoundingClientRect();
+      return inner.top < box.top - 0.5 || inner.bottom > box.bottom + 0.5;
+    });
+  })
+  .map((row) => row.dataset.pickKind)"""
+
+
+def test_each_graph_row_holds_its_sketch_and_text_so_a_press_picks_that_row(graph_page):
+    """Each row of the choice is as tall as its sketch and its two lines, at 1,278 px and at
+    900 px, so no row's text lies over the next row's: a press on a row's description picks
+    that row, not the one below."""
+    with graph_page() as page:
+        _open_choice(page)
+        for width in (1278, 900):
+            page.set_viewport_size({"width": width, "height": 860})
+            page.wait_for_function(f"() => window.innerWidth === {width}")
+            assert page.evaluate(_ROWS_SPILLING) == [], width
+        row = page.locator(f'{PICKER} [data-pick-kind="check_residual_map"]')
+        box = row.locator(".graph-line").bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 3, box["y"] + box["height"] / 2)
+        assert row.get_attribute("aria-pressed") == "true"

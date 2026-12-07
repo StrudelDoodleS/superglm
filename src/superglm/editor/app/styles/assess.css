@@ -1080,7 +1080,9 @@
   font-weight: 400;
 }
 
+/* A row is as tall as its sketch and its two lines, not the control height every button takes. */
 .graph-row {
+  height: auto;
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr) auto;
   align-items: center;
