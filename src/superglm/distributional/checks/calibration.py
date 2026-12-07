@@ -25,6 +25,7 @@ weights replicate rows.
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -50,6 +51,7 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedVarianceFamily,
+    ResponseWindowFamily,
     VarianceFamily,
 )
 
@@ -62,6 +64,7 @@ from superglm.distributional.offsets import take_prediction_replacements
 from superglm.distributional.posterior import _predictive_variance
 from superglm.distributional.residuals import (
     ResidualSet,
+    _log_windows,
     _residual_rng,
     _sample_residuals,
     _validate_residual_evaluation,
@@ -424,6 +427,58 @@ def _row_law(family: Any, prior_law: NDArray | None) -> tuple[Any, Any]:
     return weighted_cdf, weighted_quantile
 
 
+def _exceedance(
+    family: Any,
+    cdf: Callable[[NDArray, NDArray], NDArray],
+    threshold: float,
+    theta: NDArray,
+    prior_law: NDArray | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """``P(Y > t)`` per row, the chance of the tail table's event ``y > t``, and the logs of it
+    and of ``P(Y <= t)``.
+
+    A family with a window probability reads them in logs, each row's smaller one from its own
+    window, ``(t, inf]`` or ``(-inf, t]``, and the other from it: one minus a distribution
+    function rounds to zero once the chance falls below float64's spacing at one, ``2**-53``.
+    A row whose window the family refuses, whatever rows share the call (``_log_windows``), and
+    every row of a family without one, read the distribution function ``F(t)``: ``1 - F(t)``
+    and the logs of it and of ``F(t)``.
+    """
+    n_rows = len(theta)
+    t = np.full(n_rows, threshold)
+    log_above = np.full(n_rows, np.nan)
+    log_below = np.full(n_rows, np.nan)
+    if isinstance(family, ResponseWindowFamily):
+        log_above = _log_windows(family, t, np.full(n_rows, np.inf), theta, prior_law)
+        with np.errstate(divide="ignore"):
+            log_below = np.log(-np.expm1(log_above))
+        likely = np.flatnonzero(log_above > -math.log(2.0))
+        if likely.size:
+            law = None if prior_law is None else prior_law[likely]
+            log_below[likely] = _log_windows(
+                family, np.full(likely.size, -np.inf), t[likely], theta[likely], law
+            )
+    with np.errstate(under="ignore"):
+        chance = np.exp(log_above)
+    refused = np.isnan(log_above) | np.isnan(log_below)
+    if np.any(refused):
+        below = np.asarray(cdf(t, theta), dtype=np.float64)[refused]
+        chance[refused] = 1.0 - below
+        with np.errstate(divide="ignore"):
+            log_above[refused], log_below[refused] = np.log(chance[refused]), np.log(below)
+    return chance, log_above, log_below
+
+
+def _log_sums(codes: NDArray[np.intp], logs: NDArray, width: int) -> NDArray[np.float64]:
+    """``log sum exp(logs)`` over each group of ``codes``, ``-inf`` for a group whose every term
+    is zero: each group's terms are scaled by its largest, so none underflows before the sum."""
+    largest = np.full(width, -np.inf)
+    np.maximum.at(largest, codes, logs)
+    shift = np.where(np.isfinite(largest), largest, 0.0)
+    with np.errstate(divide="ignore", under="ignore"):
+        return shift + np.log(np.bincount(codes, np.exp(logs - shift[codes]), minlength=width))
+
+
 def _validated_probability(name: str, value: float) -> float:
     number = float(value)
     if not 0.0 < number < 1.0:
@@ -707,7 +762,11 @@ def calibration_payload(
     reliability: dict[float, ReliabilityCurve] = {}
     replication = sample.rows
     for threshold in asked_thresholds:
-        exceedance = 1.0 - np.asarray(cdf(np.full(n_rows, threshold), theta), dtype=np.float64)
+        exceedance, log_above, log_below = _exceedance(
+            family, cdf, threshold, theta, rows.prior_law
+        )
+        with np.errstate(divide="ignore"):
+            log_variance = np.log(weights) + log_above + log_below
         event = (response > threshold).astype(np.float64)
         clipped = np.clip(exceedance, _LOG_SCORE_FLOOR, 1.0 - _LOG_SCORE_FLOOR)
         score = -(event * np.log(clipped) + (1.0 - event) * np.log1p(-clipped))
@@ -723,13 +782,9 @@ def calibration_payload(
                 weights * score, weights, grouping.codes, n_groups=width
             )
             counts = np.bincount(grouping.codes, minlength=width).astype(np.int64)
-            error = np.sqrt(
-                np.bincount(
-                    grouping.codes,
-                    weights=weights * exceedance * (1.0 - exceedance),
-                    minlength=width,
-                )
-            )
+            # Each row's variance is ``w p q`` from its two tails, summed and rooted in logs,
+            # so an SE float64 holds is not lost to the variance's own underflow.
+            error = np.exp(0.5 * _log_sums(grouping.codes, log_variance, width))
             tails["threshold"].extend([threshold] * width)
             tails["group"].extend(grouping.labels)
             tails["n"].extend(int(value) for value in counts)

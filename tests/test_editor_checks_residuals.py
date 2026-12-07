@@ -813,7 +813,9 @@ def test_the_replicate_blocks_read_every_replicate(calm, monkeypatch):
             mean = grouped["mean"].to_numpy(dtype=np.float64)
             levels.append(np.min(normal_moment_levels(n, mean, sd, skew, log=True)))
         least.append(min(levels))
-    np.testing.assert_allclose(checks._residual_statistics(transforms, panels), least, rtol=1e-9)
+    np.testing.assert_allclose(
+        checks._residual_statistics(special.ndtri(transforms), panels), least, rtol=1e-9
+    )
 
     sizes = (30, 47)
     stream = checks._residual_rng(checks.CHECK_SEED, checks._WORM_STREAM)

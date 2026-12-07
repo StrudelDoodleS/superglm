@@ -625,6 +625,7 @@ def _log_beta_tail_levels(
     i: NDArray[np.float64],
     n: int,
     log_q: NDArray[np.float64] | None = None,
+    log_p: NDArray[np.float64] | None = None,
 ) -> NDArray:
     """The natural log of ``_beta_tail_levels``.
 
@@ -632,17 +633,22 @@ def _log_beta_tail_levels(
     ``u``'s side of the mean ``i / (n + 1)``: ``Beta(i, n + 1 - i)`` is log-concave, so each
     side of its mean has chance at least ``1 / e`` (Grünbaum 1960). With ``log_q``, each
     value's ``log(1 - u)`` given apart, the upper tail is read from it, as
-    ``_beta_tail_levels`` reads ``q``: a value whose ``u`` rounds to 1 keeps a finite log.
+    ``_beta_tail_levels`` reads ``q``: a value whose ``u`` rounds to 1 keeps a finite log. With
+    ``log_p``, each ``log u``, the lower tail is read from it: a ``u`` float64 holds only as a
+    subnormal, or as 0, keeps its log.
     """
     levels = _beta_tail_levels(u, i, n, None if log_q is None else np.exp(log_q))
     u, i = np.broadcast_arrays(np.asarray(u, dtype=np.float64), np.asarray(i, dtype=np.float64))
     given = None if log_q is None else np.broadcast_to(np.asarray(log_q, dtype=np.float64), u.shape)
+    given_p = (
+        None if log_p is None else np.broadcast_to(np.asarray(log_p, dtype=np.float64), u.shape)
+    )
 
     def deep_log(deep: NDArray[np.bool_]) -> NDArray:
         ud, id_ = u[deep], i[deep]
         below = ud <= id_ / (n + 1.0)
         with np.errstate(divide="ignore"):
-            log_u = np.log(ud)
+            log_u = np.log(ud) if given_p is None else given_p[deep]
             log1m_u = np.log1p(-ud) if given is None else given[deep]
         qd = 1.0 - ud if given is None else np.exp(log1m_u)
         side = (
@@ -699,6 +705,7 @@ def _order_statistic_levels(
     resolve: int,
     log: bool = False,
     log_q: NDArray[np.float64] | None = None,
+    log_p: NDArray[np.float64] | None = None,
 ) -> NDArray:
     """Each ``(replicates, n)`` ascending row's level, exact for its ``resolve`` smallest (in
     logs with ``log``, exact below float64's range too). A screen of end points and the
@@ -709,51 +716,60 @@ def _order_statistic_levels(
     with ``log``, those outside the band at ``2 t`` in logs (Newton edges good to ``1e-10``).
     With ``log_q`` (each ``log(1 - u)``), upper tails and edges are read on that side, the upper
     edge of rank ``i`` being one less the lower edge of rank ``n + 1 - i``: a ``u`` that rounds
-    to 1 keeps its tail.
+    to 1 keeps its tail. With ``log_p`` (each ``log u``), lower tails and edges in logs are read
+    from it: a ``u`` float64 holds only as a subnormal, or as 0, keeps its tail.
     """
     count, n = u_sorted.shape
     i = np.arange(1, n + 1, dtype=np.float64)
     side = None if log_q is None else np.asarray(log_q, dtype=np.float64)
+    lower_side = None if log_p is None else np.asarray(log_p, dtype=np.float64)
 
-    def tails(values: NDArray, ranks: NDArray, logs: NDArray | None) -> NDArray:
-        if logs is None:
+    def tails(values: NDArray, ranks: NDArray, logs: NDArray | None, lows: NDArray | None):
+        if logs is None and lows is None:
             return (_log_beta_tail_levels if log else _beta_tail_levels)(values, ranks, n)
         if log:
-            return _log_beta_tail_levels(values, ranks, n, logs)
-        return _beta_tail_levels(values, ranks, n, np.exp(logs))
+            return _log_beta_tail_levels(values, ranks, n, logs, lows)
+        return _beta_tail_levels(values, ranks, n, None if logs is None else np.exp(logs))
 
-    def block_of(start: int) -> tuple[NDArray, NDArray | None]:
-        stop = start + _SCREEN_BLOCK
-        return u_sorted[start:stop], None if side is None else side[start:stop]
+    def part(values: NDArray | None, start: int) -> NDArray | None:
+        return None if values is None else values[start : start + _SCREEN_BLOCK]
+
+    def pick(values: NDArray | None, points: NDArray) -> NDArray | None:
+        return None if values is None else np.take_along_axis(values, points, axis=1)
+
+    def block_of(start: int) -> tuple[NDArray, NDArray | None, NDArray | None]:
+        block = u_sorted[start : start + _SCREEN_BLOCK]
+        return block, part(side, start), part(lower_side, start)
 
     def every_point(start: int) -> NDArray:
-        block, logs = block_of(start)
-        return np.min(tails(block, i, logs), axis=1)
+        block, logs, lows = block_of(start)
+        return np.min(tails(block, i, logs, lows), axis=1)
 
     if n <= 2 + _SCREEN_POINTS:
-        return np.min(tails(u_sorted, i, side), axis=1)
+        return np.min(tails(u_sorted, i, side, lower_side), axis=1)
     mean = i / (n + 1.0)
     sd = np.sqrt(i * (n + 1.0 - i) / ((n + 1.0) ** 2 * (n + 2.0)))
     bounds = np.empty(count)
     for start in range(0, count, _SCREEN_BLOCK):
-        block, logs = block_of(start)
+        block, logs, lows = block_of(start)
         deviation = np.abs(block - mean) / sd
         largest = np.argpartition(-deviation, _SCREEN_POINTS - 1, axis=1)[:, :_SCREEN_POINTS]
         ends = np.broadcast_to([0, n - 1], (len(block), 2))
         points = np.concatenate([ends, largest], axis=1)
         values = np.take_along_axis(block, points, axis=1)
-        picked = None if logs is None else np.take_along_axis(logs, points, axis=1)
-        bounds[start : start + len(block)] = np.min(tails(values, i[points], picked), axis=1)
+        found = tails(values, i[points], pick(logs, points), pick(lows, points))
+        bounds[start : start + len(block)] = np.min(found, axis=1)
     target = float(np.partition(bounds, min(resolve, count) - 1)[min(resolve, count) - 1])
     if not (target > -math.inf if log else target >= _LEAST_NORMAL):
         return np.concatenate([every_point(start) for start in range(0, count, _SCREEN_BLOCK)])
     if log and target < math.log(_LEAST_NORMAL):
         log_lower = _log_band_lower(n, target + math.log(2.0))
 
-        def inside(block: NDArray[np.float64], logs: NDArray | None) -> NDArray[np.bool_]:
+        def inside(block: NDArray, logs: NDArray | None, lows: NDArray | None) -> NDArray:
             with np.errstate(divide="ignore"):
                 upper_side = np.log1p(-block) if logs is None else logs
-                return (np.log(block) >= log_lower) & (upper_side >= log_lower[::-1])
+                lower_tail = np.log(block) if lows is None else lows
+                return (lower_tail >= log_lower) & (upper_side >= log_lower[::-1])
 
     else:
         cut = math.exp(target) if log else target
@@ -767,17 +783,17 @@ def _order_statistic_levels(
             with np.errstate(divide="ignore", invalid="ignore"):
                 log_mirror = np.log(lower[::-1])
 
-        def inside(block: NDArray[np.float64], logs: NDArray | None) -> NDArray[np.bool_]:
+        def inside(block: NDArray, logs: NDArray | None, lows: NDArray | None) -> NDArray:
             upper_side = block <= upper if logs is None else logs >= log_mirror
             return (block >= lower) & upper_side & trusted
 
     levels = np.full(count, np.nextafter(target, np.inf))
     for start in range(0, count, _SCREEN_BLOCK):
-        block, logs = block_of(start)
-        rows, columns = np.nonzero(~inside(block, logs))
+        block, logs, lows = block_of(start)
+        rows, columns = np.nonzero(~inside(block, logs, lows))
         least = np.full(len(block), np.inf)
-        read = None if logs is None else logs[rows, columns]
-        np.minimum.at(least, rows, tails(block[rows, columns], i[columns], read))
+        read = (None if v is None else v[rows, columns] for v in (logs, lows))
+        np.minimum.at(least, rows, tails(block[rows, columns], i[columns], *read))
         exact = least <= target
         levels[start : start + len(block)][exact] = least[exact]
     return levels
@@ -871,16 +887,20 @@ def _monte_carlo_order_statistic_level(
     alpha: float,
     log: bool = False,
     log_q: NDArray[np.float64] | None = None,
+    log_p: NDArray[np.float64] | None = None,
 ) -> float:
     """``monte_carlo_level`` of the equal-local-levels statistics of a ``(replicates, n)`` block,
     each row one replicate's values sorted ascending; with ``log``, of their natural logs; with
-    ``log_q``, each value's ``log(1 - u)``, the upper tails read from it.
+    ``log_q``, each value's ``log(1 - u)``, the upper tails read from it, and with ``log_p``, each
+    ``log u``, the lower tails in logs.
 
     It is exact: ``_order_statistic_levels`` resolves the rank Barnard's rule reads, and each
     row it leaves at a floor stands above every resolved one.
     """
     rank = _monte_carlo_rank(len(u_sorted), alpha)
-    levels = _order_statistic_levels(u_sorted, resolve=max(rank, 1), log=log, log_q=log_q)
+    levels = _order_statistic_levels(
+        u_sorted, resolve=max(rank, 1), log=log, log_q=log_q, log_p=log_p
+    )
     return monte_carlo_level(levels, alpha=alpha)
 
 

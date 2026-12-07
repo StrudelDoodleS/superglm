@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from numpy.typing import NDArray
-from scipy import stats
+from scipy import special, stats
 
 from superglm import Categorical, Spline, SuperLSS
 from superglm._frame import as_eager_frame
@@ -51,6 +51,7 @@ from superglm.distributional.model import (
 from superglm.distributional.residuals import ResidualSet, _sample_residuals, compute_residuals
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.weights import WeightContract
+from tests._beta_tail_oracle import mp
 from tests.bound_predictor_fixtures import model_from_templates
 
 # --------------------------------------------------------------------------- #
@@ -1611,3 +1612,87 @@ def test_reliability_curve_validates_its_inputs() -> None:
         reliability_curve(np.array([0.5]), np.array([1.0]), n_boot=0)
     with pytest.raises(ValueError, match="at least one row"):
         reliability_curve(np.zeros(0), np.zeros(0))
+
+
+@pytest.mark.parametrize("case", ["gaussian_case", "gamma_case"])
+def test_a_tail_table_keeps_a_deep_chance_float64_holds(case, request) -> None:
+    """A threshold far above every row's law: each row's chance of ``y > t`` lies below
+    ``2**-53``, where one minus the distribution function rounds to 0, yet float64 holds it.
+    The expected count is their sum and its standard error ``sqrt(sum p (1 - p))``, each against
+    SciPy's survival function at the row's own law (``loc, scale`` for the Gaussian, shape
+    ``1 / cv^2`` and scale ``mean cv^2`` for the gamma). The strict event ``y > t`` is still
+    counted: none of the rows lies there.
+
+    Demonstration: at f16f470f5 the table read ``1 - F(t)``, and both were 0. Mutation check:
+    reading the chance as ``1 - F(t)`` again gives 0.
+    """
+    fitted, X, y = request.getfixturevalue(case)
+    theta = np.asarray(fitted.predict_parameters(X), dtype=np.float64)
+    if case == "gaussian_case":
+        threshold = float(np.max(theta[:, 0] + 12.0 * theta[:, 1]))
+        chance = stats.norm.sf(threshold, loc=theta[:, 0], scale=theta[:, 1])
+    else:
+        shape, scale = theta[:, 1] ** -2.0, theta[:, 0] * theta[:, 1] ** 2
+        threshold = float(np.max(stats.gamma.isf(1e-20, a=shape, scale=scale)))
+        chance = stats.gamma.sf(threshold, a=shape, scale=scale)
+    assert 0.0 < np.max(chance) < 2.0**-53
+    payload = calibration_payload(fitted, X, y, thresholds=(threshold,), by_parameter_deciles=False)
+    row = payload.tails.iloc[0]
+    assert row["expected"] == pytest.approx(np.sum(chance), rel=1e-10, abs=0)
+    assert row["se"] == pytest.approx(math.sqrt(np.sum(chance * (1.0 - chance))), rel=1e-10, abs=0)
+    assert row["realised"] == 0.0
+
+
+def test_a_tail_table_se_float64_holds_is_read_from_both_tails(gaussian_case) -> None:
+    """Thresholds 40 standard deviations above every GaussianLS row and 12 below every row. The
+    standard error is ``sqrt(sum p q)``, each row's ``p = P(Y > t)`` and ``q = P(Y <= t)``: above,
+    every ``p`` lies below float64's range though the SE, near ``1e-175``, does not; below, every
+    ``q`` is near ``1e-33``, below the spacing of float64 at one. The reference sums
+    ``log p + log q`` in logs from SciPy's ``log_ndtr`` and takes the root there.
+
+    Demonstration: at 3205a31ff both SEs read 0, the variance formed from ``p (1 - p)`` once
+    ``p`` had underflowed, or ``1 - p`` rounded to 0. Mutation check: forming each row's
+    variance as ``p (1 - p)`` again does the same.
+    """
+    fitted, X, y = gaussian_case
+    theta = np.asarray(fitted.predict_parameters(X), dtype=np.float64)
+    for threshold in (
+        float(np.max(theta[:, 0] + 40.0 * theta[:, 1])),
+        float(np.min(theta[:, 0] - 12.0 * theta[:, 1])),
+    ):
+        z = (threshold - theta[:, 0]) / theta[:, 1]
+        logs = special.log_ndtr(z) + special.log_ndtr(-z)
+        expected = math.exp(0.5 * special.logsumexp(logs))
+        payload = calibration_payload(
+            fitted, X, y, thresholds=(threshold,), by_parameter_deciles=False
+        )
+        assert 0.0 < expected < 1e-12
+        assert payload.tails.iloc[0]["se"] == pytest.approx(expected, rel=1e-9, abs=0)
+
+
+def test_a_refused_window_sends_back_its_own_row_alone_in_the_tail_table() -> None:
+    """TweedieLSS at mean 1, dispersion 1 and power 1.5 (claim rate 2, unit-shape jumps of scale
+    0.5): ``P(Y > 100)``, near ``3e-73``, against mpmath's series at 50 digits. A second row at
+    mean ``1e-8``, whose window the family refuses, reads its distribution function, and the
+    first reads the same beside it.
+
+    Demonstration: at 3205a31ff the one refusal sent both rows to ``1 - F(t)``, and the first read
+    ``6.5e-13``. Mutation check: dropping the windows of the whole call on a refusal does the
+    same.
+    """
+    from superglm.distributional.checks.calibration import _exceedance
+    from superglm.distributional.families.tweedie import TweedieLSS
+
+    family = TweedieLSS()
+    with mp.workdps(50):
+        lam, x = mp.mpf(2), mp.mpf(200)
+        survival = mp.fsum(
+            mp.exp(-lam) * lam**k / mp.factorial(k) * mp.gammainc(k, x, mp.inf, regularized=True)
+            for k in range(1, 600)
+        )
+    alone = _exceedance(family, family.cdf, 100.0, np.array([[1.0, 1.0, 1.5]]), None)[0]
+    shared = _exceedance(
+        family, family.cdf, 100.0, np.array([[1.0, 1.0, 1.5], [1e-8, 1.0, 1.5]]), None
+    )[0]
+    assert alone[0] == pytest.approx(float(survival), rel=1e-9)
+    assert shared[0] == alone[0]

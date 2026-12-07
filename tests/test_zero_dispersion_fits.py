@@ -171,7 +171,9 @@ def _spread_book(family: str):
 
 def _tweedie_pit(y, mu, phi, w, p, rng):
     """The compound Poisson-gamma CDF of Dunn and Smyth's series, a zero response at its
-    seeded uniform point of ``[0, P(Y = 0)]``, summed in the residual's own order."""
+    seeded uniform point of ``[0, P(Y = 0)]``, summed in the residual's own order; above its
+    median a row reads one less its survival, ``sum P(N = k) Q(k a, y / scale)`` over 200
+    claims. Also returns which rows read the survival."""
     lam = w * np.power(mu, 2 - p) / ((2 - p) * phi)
     scale = phi * (p - 1) * np.power(mu, p - 1) / w
     p_zero = np.exp(-lam)
@@ -184,28 +186,42 @@ def _tweedie_pit(y, mu, phi, w, p, rng):
         cdf += stats.poisson.pmf(k, lam_p) * stats.gamma.cdf(
             y[~zero], a=k * (2 - p) / (p - 1), scale=scale_p
         )
-    pit[~zero] = np.clip(cdf, p_zero[~zero] + 1e-10, 1.0 - 1e-10)
-    return pit
+    above = cdf > 0.5
+    survival = sum(
+        stats.poisson.pmf(k, lam_p[above])
+        * stats.gamma.sf(y[~zero][above], a=k * (2 - p) / (p - 1), scale=scale_p[above])
+        for k in range(1, 201)
+    )
+    cdf[above] = 1.0 - survival
+    pit[~zero] = cdf
+    upper = np.zeros(len(y), dtype=bool)
+    upper[np.flatnonzero(~zero)[above]] = True
+    return pit, upper
 
 
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("family", list(FAMILIES))
 def test_a_fit_with_spread_keeps_its_residuals_bit_for_bit(family):
     """Pins master's residuals of a prior-weighted fit with spread in every row: SciPy's CDF at
-    ``phi / w`` (the Tweedie series), drawn on the method's own stream, bit for bit."""
+    ``phi / w`` (the Tweedie series), drawn on the method's own stream, bit for bit. A Tweedie
+    row above its median reads its survival in its own right, which the truncated series misses
+    by up to the Poisson mass it leaves out: there the residual is one less a 200-claim survival
+    series', to rounding (master's moved by up to 3.9e-8 on this book)."""
     model, X, y, w = _spread_book(family)
     metrics = model.metrics(X, y, w)
     mu, phi = metrics._mu, metrics.phi_likelihood
     assert phi > 0.0
+    upper = np.zeros(len(y), dtype=bool)
     if family == "gaussian":
         pit = stats.norm.cdf(y, loc=mu, scale=np.sqrt(phi / w))
     elif family == "gamma":
         pit = stats.gamma.cdf(y, a=w / phi, scale=mu * phi / w)
     else:
-        pit = _tweedie_pit(y, mu, phi, w, 1.5, np.random.default_rng(SEED))
-    np.testing.assert_array_equal(
-        metrics.residuals("quantile", seed=SEED), stats.norm.ppf(np.clip(pit, *CLIP))
-    )
+        pit, upper = _tweedie_pit(y, mu, phi, w, 1.5, np.random.default_rng(SEED))
+    found = metrics.residuals("quantile", seed=SEED)
+    expected = stats.norm.ppf(np.clip(pit, *CLIP))
+    np.testing.assert_array_equal(found[~upper], expected[~upper])
+    np.testing.assert_allclose(found[upper], expected[upper], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.pins_behaviour

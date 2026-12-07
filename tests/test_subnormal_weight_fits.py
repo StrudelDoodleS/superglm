@@ -505,12 +505,12 @@ def test_quantile_residuals_keep_finite_row_scales_on_other_weights(family, unit
     response[1::3] = np.nextafter(response[1::3], np.inf)
     response[2::3] = np.nextafter(response[2::3], -np.inf)
     actual = model.metrics(frame, response).residuals("quantile")
-    # At these physical dispersions even one ulp of the mean is far beyond
-    # the existing probability clipping endpoints. At the mean the normal
-    # limit's skewness correction is far below u for Gamma/Tweedie as well.
+    # At these physical dispersions even one ulp of the mean lies so far out that its tail is
+    # below float64's range, so the residual is the farthest float64 holds, -Phi^-1(2**-1074).
+    # At the mean the normal limit's skewness correction is far below u for Gamma/Tweedie.
     expected = np.zeros(len(x))
-    expected[1::3] = norm.ppf(1 - 1e-10)
-    expected[2::3] = norm.ppf(1e-10)
+    expected[1::3] = -norm.ppf(2.0**-1074)
+    expected[2::3] = norm.ppf(2.0**-1074)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-12)
 
 
