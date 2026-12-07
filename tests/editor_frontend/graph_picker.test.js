@@ -73,6 +73,36 @@ test("a graph of inputs lists the model's inputs under Across and Up, with Add o
   assert.deepEqual(neutralCopy(left.inputs.reason), []);
 });
 
+test("a worm plot's inputs say Shift or Ctrl/Cmd picks several; the preview names each graph and Add counts them", () => {
+  const set = (input, extend) => ({ type: "set", slot: 0, input, among: INPUTS, ...(extend ? { extend } : {}) });
+  const worm = [{ type: "open" }, { type: "pick", kind: WORM }].reduce(movePicker, CLOSED_PICKER);
+  const hint = /class="graph-input-hint">Shift or Ctrl\/Cmd picks several</;
+  const empty = pickerModel(worm, context());
+  assert.deepEqual([empty.inputs.several, empty.inputs.count, empty.inputs.reason], [true, 0, "Pick an input"]);
+  assert.match(graphPickerMarkup(empty), hint);
+  const three = [set("age"), set("region", "range")].reduce(movePicker, worm);
+  const model = pickerModel(three, context());
+  assert.deepEqual([model.inputs.preview, model.inputs.count, model.inputs.addable], ["Worm plot · age, power, region", 3, true]);
+  const markup = graphPickerMarkup(model);
+  assert.match(markup, /data-picker="add">Add 3 graphs</);
+  assert.equal((markup.match(/class="graph-input"[^>]*aria-pressed="true"/g) ?? []).length, 3);
+  assert.deepEqual(neutralCopy(markup.replace(/<[^>]+>/g, " ")), []);
+  // One added already is left out of the preview and the count; all of them, and Add waits.
+  const some = pickerModel(three, context(added(DEFAULT_GRAPH_CHOICE, WORM, ["power"])));
+  assert.deepEqual([some.inputs.preview, some.inputs.count], ["Worm plot · age, region", 2]);
+  assert.match(graphPickerMarkup(some), /data-picker="add">Add 2 graphs</);
+  const all = ["age", "power", "region"].reduce((choice, name) => added(choice, WORM, [name]), DEFAULT_GRAPH_CHOICE);
+  assert.deepEqual([pickerModel(three, context(all)).inputs.addable, pickerModel(three, context(all)).inputs.reason], [false, "Already added"]);
+  // One input picked: the one graph's name, and Add.
+  const one = pickerModel(movePicker(three, set("power")), context());
+  assert.deepEqual([one.inputs.preview, one.inputs.count], ["Worm plot · power", 1]);
+  assert.match(graphPickerMarkup(one), /data-picker="add">Add</);
+  // A residual map keeps one input per slot, with no hint.
+  const map = pickerModel(movePicker(worm, { type: "pick", kind: MAP }), context());
+  assert.equal(map.inputs.several, false);
+  assert.doesNotMatch(graphPickerMarkup(map), hint);
+});
+
 test("choosing in one header select the input the other holds swaps the two", () => {
   assert.deepEqual(retargetedInputs(["x", "g"], ["g", "g"]), ["g", "x"]);
   assert.deepEqual(retargetedInputs(["x", "g"], ["x", "x"]), ["g", "x"]);

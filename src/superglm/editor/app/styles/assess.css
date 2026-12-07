@@ -1194,6 +1194,12 @@
   font-weight: 400;
 }
 
+.graph-input-hint {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
 .graph-preview {
   margin-top: 12px;
   padding: 8px 10px;

@@ -475,3 +475,67 @@ def test_each_graph_row_holds_its_sketch_and_text_so_a_press_picks_that_row(grap
         box = row.locator(".graph-line").bounding_box()
         page.mouse.click(box["x"] + box["width"] / 3, box["y"] + box["height"] / 2)
         assert row.get_attribute("aria-pressed") == "true"
+
+
+def _three_inputs_session():
+    """A Gamma fit on ``x``, ``z`` and ``g``: three inputs for a worm plot each."""
+    rng = np.random.default_rng(SEED)
+    n = 600
+    X = pd.DataFrame(
+        {
+            "x": rng.uniform(0.0, 1.0, n),
+            "z": rng.uniform(0.0, 1.0, n),
+            "g": rng.choice(np.array(["A", "B", "C"]), n),
+        }
+    )
+    mean = np.exp(1.0 + 0.5 * X["x"].to_numpy() - 0.3 * X["z"].to_numpy())
+    y = rng.gamma(4.0, mean / 4.0)
+    family = GammaLS()
+    spec = SuperLSS(
+        family,
+        family.mean(s("x", k=6), s("z", k=6), cat("g")),
+        family.scale(cat("g")),
+    )
+    lss = spec.fit(
+        X.iloc[:400], y[:400], lambdas={"mean:x#wiggle": LAMBDA, "mean:z#wiggle": LAMBDA}
+    )
+    return EditorSession.from_model(
+        lss,
+        train_data=(X.iloc[:400], y[:400]),
+        validation_data=(X.iloc[400:].reset_index(drop=True), y[400:]),
+    )
+
+
+def test_shift_click_picks_three_inputs_and_adds_a_worm_plot_for_each(graph_page):
+    """A click on the first input and a Shift-click on the third pick all three; Ctrl with Space
+    on the second lets it go and picks it again. Add then adds a worm plot for each, in list
+    order: three cards and three entries under Residuals."""
+    with graph_page(_three_inputs_session) as page:
+        _open_choice(page)
+        page.locator(f'{PICKER} [data-pick-kind="check_worm"]').click()
+        inputs = page.locator(f"{PICKER} .graph-input")
+        names = inputs.evaluate_all("nodes => nodes.map((node) => node.dataset.input)")
+        assert len(names) == 3
+        hint = page.locator(f"{PICKER} .graph-input-hint")
+        assert hint.inner_text() == "Shift or Ctrl/Cmd picks several"
+        add = page.locator(f'{PICKER} [data-picker="add"]')
+        preview = page.locator(f"{PICKER} .graph-preview")
+        inputs.nth(0).click()
+        inputs.nth(2).click(modifiers=["Shift"])
+        assert add.inner_text() == "Add 3 graphs"
+        assert preview.inner_text() == "Worm plot · " + ", ".join(names)
+        inputs.nth(1).focus()
+        page.keyboard.press("Control+Space")
+        assert add.inner_text() == "Add 2 graphs"
+        assert inputs.nth(1).get_attribute("aria-pressed") == "false"
+        page.keyboard.press("Control+Space")
+        assert add.inner_text() == "Add 3 graphs"
+        add.click()
+        keys = [f"check_worm:{name}" for name in names]
+        for key in keys:
+            page.locator(f'#assessCards [data-card="{key}"][data-freshness="current"]').wait_for()
+        assert [key for key in _card_keys(page) if key.startswith("check_worm")] == keys
+        entries = page.locator(
+            '#assessRows [data-assess-group="residuals"] [data-assess-entry^="check_worm"]'
+        ).evaluate_all("nodes => nodes.map((node) => node.dataset.assessEntry)")
+        assert entries == keys

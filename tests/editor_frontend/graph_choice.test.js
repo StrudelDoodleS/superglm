@@ -212,6 +212,68 @@ test("an Add whose picked input has left the model adds nothing and keeps the in
   assert.deepEqual(after.view.graphChoice.added, []);
 });
 
+const FOUR = ["a", "b", "c", "d"];
+/** A set of `input` in the first slot, the inputs in list order, with `extend` where given. */
+const setOne = (input, extend) => ({ type: "set", slot: 0, input, among: FOUR, ...(extend ? { extend } : {}) });
+
+test("a worm plot picks several inputs: Shift a range from the last click without Shift, Ctrl or Cmd one more or one fewer", () => {
+  const worm = movePicker(movePicker(CLOSED_PICKER, { type: "open" }), { type: "pick", kind: WORM });
+  assert.deepEqual([worm.picked, worm.anchor], [[""], ""]);
+  const b = movePicker(worm, setOne("b"));
+  assert.deepEqual([b.picked, b.anchor], [["b"], "b"]);
+  const bToD = movePicker(b, setOne("d", "range"));
+  assert.deepEqual([bToD.picked, bToD.anchor], [["b", "c", "d"], "b"]);
+  // A second Shift-click ranges from the same anchor, upward too.
+  assert.deepEqual(movePicker(bToD, setOne("a", "range")).picked, ["a", "b"]);
+  // Ctrl or Cmd adds one in list order, or removes one, and moves the anchor to it.
+  const plusA = movePicker(bToD, setOne("a", "toggle"));
+  assert.deepEqual([plusA.picked, plusA.anchor], [["a", "b", "c", "d"], "a"]);
+  const lessC = movePicker(plusA, setOne("c", "toggle"));
+  assert.deepEqual([lessC.picked, lessC.anchor], [["a", "b", "d"], "c"]);
+  assert.deepEqual(movePicker(lessC, setOne("d", "range")).picked, ["c", "d"]);
+  // A plain click picks one alone; the last one let go leaves none, and Add then waits.
+  assert.deepEqual(movePicker(lessC, setOne("b")).picked, ["b"]);
+  const none = movePicker(b, setOne("b", "toggle"));
+  assert.deepEqual(none.picked, [""]);
+  assert.equal(movePicker(none, { type: "add", among: FOUR }), none);
+  // A Shift-click before any click, or from an anchor no longer listed, picks one alone.
+  assert.deepEqual(movePicker(worm, setOne("c", "range")).picked, ["c"]);
+  assert.deepEqual(movePicker(b, { ...setOne("d", "range"), among: ["c", "d"] }).picked, ["d"]);
+  // The one list is the only slot.
+  assert.equal(movePicker(bToD, { type: "set", slot: 1, input: "a" }), bToD);
+  assert.equal(movePicker(bToD, setOne("d", "range")), bToD);
+});
+
+test("Add adds a worm plot per input picked, in list order, as one change, skipping one already added", () => {
+  let state = withGraphChoice(createInitialEditorState(snapshot()), { type: "add", kind: WORM, inputs: ["power"] });
+  for (const event of [{ type: "open" }, { type: "pick", kind: WORM }, { type: "set", slot: 0, input: "region", among: INPUTS },
+    { type: "set", slot: 0, input: "age", extend: "range", among: INPUTS }]) state = withPicker(state, event);
+  assert.deepEqual(state.view.picker.picked, INPUTS);
+  const after = withPicker(state, { type: "add", among: INPUTS });
+  assert.deepEqual(after.view.graphChoice.added.map((graph) => graph.inputs[0]), ["power", "age", "region"]);
+  assert.ok(after.view.graphChoice.added.every((graph) => graph.kind === WORM));
+  assert.equal(after.view.picker.state, "kinds");
+  // Every one added already: Add is refused and the inputs stay open.
+  const again = [{ type: "pick", kind: WORM }, { type: "set", slot: 0, input: "age", among: INPUTS },
+    { type: "set", slot: 0, input: "power", extend: "toggle", among: INPUTS }].reduce(withPicker, after);
+  assert.equal(withPicker(again, { type: "add", among: INPUTS }), again);
+  // One picked input has left the model: nothing is added.
+  assert.equal(withPicker(state, { type: "add", among: ["age", "power"] }), state);
+});
+
+test("a graph of two inputs, and a threshold, take one per slot: Shift, Ctrl and Cmd act as a plain click", () => {
+  const open = movePicker(CLOSED_PICKER, { type: "open" });
+  const map = [{ type: "pick", kind: MAP }, { type: "set", slot: 0, input: "age", among: INPUTS },
+    { type: "set", slot: 1, input: "region", extend: "range", among: INPUTS }].reduce(movePicker, open);
+  assert.deepEqual([map.picked, map.anchor], [["age", "region"], ""]);
+  const toggled = movePicker(map, { type: "set", slot: 0, input: "power", extend: "toggle", among: INPUTS });
+  assert.deepEqual(toggled.picked, ["power", "region"]);
+  assert.deepEqual(movePicker(toggled, { type: "add", among: INPUTS }).state, "kinds");
+  const threshold = [{ type: "pick", kind: "check_exceedance" }, { type: "set", slot: 0, input: "100", extend: "toggle", among: INPUTS },
+    { type: "set", slot: 0, input: "250", extend: "range", among: INPUTS }].reduce(movePicker, open);
+  assert.deepEqual(threshold.picked, ["250"]);
+});
+
 test("removing and adding again gives back the choice; a retarget keeps the graph's place", () => {
   const three = [[MAP, ["age", "power"]], [WORM, ["region"]], [MAP, ["power", "region"]]]
     .reduce((choice, [kind, inputs]) => added(choice, kind, inputs), DEFAULT_GRAPH_CHOICE);
