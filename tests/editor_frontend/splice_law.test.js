@@ -143,6 +143,27 @@ test("a quantile below the smallest float64 is 0, the float nearest it, and one 
   assert.ok(y > 0 && wide.cdf(y - step) <= 1e-3 && wide.cdf(y + step) >= 1e-3, `CV 10.45: ${y}`);
 });
 
+test("bodies of CV 27,000 to 74,000, shape 1e-9 to 2e-10, where the plain gamma quantile need not converge, still give quantiles that invert the cdf below u", () => {
+  const tail = { eta: [Math.log(25), -2], links: FIXTURE.exact.cases[0].parts.tail.links };
+  const gaps = Array.from({ length: 41 }, (_, k) => 10 ** (-9 + k / 10));
+  for (const cv of [26991.1, 37007.2, 43333.0, 74436.8]) {
+    const body = { family: "gamma", eta: [Math.log(1000), Math.log(cv)], links: [{ kind: "log" }, { kind: "log" }] };
+    for (const method of ["split", "layer"]) {
+      const q = method === "split" ? exceedanceChance(-2, { kind: "logit" }) : null;
+      const law = splicedLaw({ u: 10000, method, body, tail, q });
+      const mass = 1 - law.above;
+      for (const p of [0.5, 0.87 * mass, ...gaps.map((gap) => mass * (1 - gap))]) {
+        const y = law.quantile(p);
+        const where = `CV ${cv} ${method} p=${p}: ${y}`;
+        assert.ok(y >= 0 && y <= 10000, where);
+        // A root below the smallest float64 reads 0; any other inverts the cdf.
+        if (y === 0) assert.ok(law.cdf(Number.MIN_VALUE) >= p, where);
+        else assert.ok(Math.abs(law.cdf(y) / p - 1) <= 1e-9, `${where} cdf ${law.cdf(y)}`);
+      }
+    }
+  }
+});
+
 test("a layer a cent or 1e-4 wide ending at u, where the body's ramp is the whole value, and P(u - 0.01 < Y <= u), alone and as a layer's flat part, match the 40-digit law", () => {
   checkExact("narrow");
 });

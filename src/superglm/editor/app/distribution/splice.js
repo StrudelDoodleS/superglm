@@ -481,6 +481,21 @@ const bodyLogMass = (law, y) => law.log10Density(Math.log10(y)) * Math.LN10 - LN
 const bodyLogDensity = (law, y) => bodyLogMass(law, y) - Math.log(y);
 
 /**
+ * A start for `bodyQuantileAtLog`: the body's own quantile at the level, or 0 (start from the
+ * bracket's top) where that quantile does not converge, as the plain gamma one need not at a
+ * shape far below any the plain panel draws. The bracketed solve finds the root either way.
+ * @param {Law} law @param {number} level
+ */
+function seedQuantile(law, level) {
+  try {
+    return law.quantile(Math.min(Math.max(Math.exp(level), PROBABILITY_MIN), 1 - PROBABILITY_MIN));
+  } catch (error) {
+    if (error instanceof RangeError) return 0;
+    throw error;
+  }
+}
+
+/**
  * The body's quantile at ln F = level, at most u (whose own ln F is at least `level`). Newton's
  * method on t = ln y for ln F(e^t) = level, or above the median for ln S(e^t) = ln(1 - e^level),
  * kept inside a bracket that bisection takes over when a step leaves it. Both tails of ln Y are
@@ -496,7 +511,7 @@ function bodyQuantileAtLog(law, level, u) {
   if (logWindow(0, Number.MIN_VALUE) > level) return 0;
   const upper = level > -Math.LN2;
   const target = upper ? Math.log(-Math.expm1(level)) : level;
-  const start = law.quantile(Math.min(Math.max(Math.exp(level), PROBABILITY_MIN), 1 - PROBABILITY_MIN));
+  const start = seedQuantile(law, level);
   let lo = Math.log(Number.MIN_VALUE);
   let hi = Math.log(u);
   let t = start > 0 ? Math.min(Math.max(Math.log(start), lo), hi) : hi;
