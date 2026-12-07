@@ -923,6 +923,8 @@ def test_a_callers_sampler_runs_at_the_blas_threads_the_caller_set() -> None:
 
     with threadpool_limits(limits=2, user_api="blas"):
         outside = blas_threads()
+        if not outside:
+            pytest.skip("threadpoolctl sees no BLAS pool here (the oldest supported versions)")
         sg.mean_reliability(x, None, x, sampler=sample, n_redraws=19, score="poisson")
     assert outside == {2}
     assert seen == [{2}] * 19
