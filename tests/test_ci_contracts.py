@@ -851,6 +851,12 @@ _UNPINNED_THREAD_API_ALLOWLIST = {
     "tests/test_rank_deficient_complete_fit.py::test_dispatch_comes_from_a_live_process_not_build_metadata": (
         "checks a BLAS pool exists"
     ),
+    "tests/test_evaluation_reliability.py::test_a_redraw_equal_to_the_observations_ties_with_them_at_any_blas_threads": (
+        "caps its own pools"
+    ),
+    "tests/test_evaluation_reliability.py::test_a_callers_sampler_runs_at_the_blas_threads_the_caller_set": (
+        "caps its own pools"
+    ),
 }
 _THREAD_POOL_API = {
     "set_num_threads",
