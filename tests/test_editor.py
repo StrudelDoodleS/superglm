@@ -6694,7 +6694,8 @@ def test_editor_chart_points_have_relativity_exposure_tooltips():
 
     assert "pointTooltipLines(term, i)" in chart_js
     assert "Relativity: ${fmt(term.y[i])}" in chart_js
-    assert "Exposure: ${fmtCount(exposure)}" in chart_js
+    # A splice's weights are counts of rows; every other model's are exposure.
+    assert '${term.piece ? "Rows" : "Exposure"}: ${fmtCount(exposure)}' in chart_js
     assert (
         "showPointTooltip(svg, point, pointTooltipLines(view, Number(point.dataset.index)))"
         in chart_js

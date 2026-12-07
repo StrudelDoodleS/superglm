@@ -609,6 +609,8 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "claim_rate": y / exposure,
             "claims": y,
             "col": index % 5,
+            "counts_train": exposure,
+            "counts_val": exposure,
             "column_transformer": ColumnTransformer(
                 [("age", "passthrough", ["age"])],
             ),
@@ -627,6 +629,7 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "mu_holdout": np.ones(n_rows),
             "mu_new": np.ones(n_rows),
             "model_template": model,
+            "splice": superglm.Splice(superglm.GammaLS(), threshold=1.0),
             "near": [np.array([i]) for i in range(n_rows)],
             "np": np,
             "o": np.log(exposure),

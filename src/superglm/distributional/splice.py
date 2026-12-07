@@ -1285,24 +1285,16 @@ class Splice:
         exceedance: SuperGLM | None = None,
         statistics: bool = True,
     ) -> Splice:
-        """A new fitted splice whose given pieces replace this one's; this splice is unchanged.
-
-        For the editor: each piece given is this splice's piece with hand-edited
-        coefficients, of the same family and coefficient layout. The new splice keeps
-        this one's configuration, fit method, smoothing strengths and rows, and records
-        the given pieces' revisions, so refitting one of them refuses as on any splice.
-        ``X``, ``sample_weight`` and ``offsets`` are the training rows, their counts and
-        their array offsets: the fitted share of claims above the threshold in
-        :meth:`summary` is recomputed on them, from the piece that sets the chance above
-        (the exceedance model in the split method, the body in the layer method) on
-        that piece's own rows.
-
-        :meth:`summary` shows the exceedance model's own summary, so by default the
-        exceedance the new splice keeps, given or inherited, must carry fit statistics
-        for its edit (or the reason it has none). ``statistics=False`` builds a splice
-        only to predict and score, which accepts an exceedance edited without them; its
-        summary states why they are missing. A share that rows without a predicted law
-        leave undefined is NaN.
+        """A new fitted splice whose given pieces, this one's with hand-edited coefficients in
+        the same family and layout, replace its own; this splice is unchanged. It keeps the
+        configuration, fit method, smoothing strengths and rows, and records the pieces'
+        revisions, so refitting one refuses as on any splice. The fitted share above the
+        threshold is recomputed on the training rows ``X``, ``sample_weight`` and ``offsets``
+        by the piece that sets the chance above (the exceedance model, or the body in the layer
+        method), on its own rows; NaN where rows without a law leave it undefined.
+        By default the exceedance kept must carry fit statistics for :meth:`summary`;
+        ``statistics=False`` builds a splice only to predict and score, whose summary says why
+        they are missing.
         """
         state = self._current()
         if self.method == "layer" and exceedance is not None:

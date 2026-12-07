@@ -571,6 +571,26 @@ def test_a_counted_band_holds_a_block_of_occurrences_however_many_rows_stand_for
     assert peaks[1] - peaks[0] < 39 * 8 * 60_000 / 10
 
 
+def test_a_counted_band_reads_the_same_whatever_its_block(monkeypatch):
+    """A counted row's occurrences are drawn and reduced block by block. Blocks of 7
+    occurrences, which split every row's occurrences across blocks, give the band and the
+    scores of one block holding them all, bit for bit."""
+    case = layer_case()
+    X, y, _ = _held()
+    X, y = X.iloc[:96], y[:96]
+    counts = np.where(np.arange(96) < 8, 25.0, 0.0)
+    session = edit(
+        case.splice, train_data=case.train_data, validation_data=(X, y, counts), with_se=False
+    )
+    dataset = session._evaluation_data["validation"]
+    bodies = []
+    for block in (10_000, 7):
+        monkeypatch.setattr(mean_checks, "_OCCURRENCE_BLOCK", block)
+        bodies.append(check_body("check_threshold_calibration", session.model, dataset, inputs=()))
+    assert bodies[0]["level_source"] == "simulated"
+    assert bodies[0] == bodies[1]
+
+
 @pytest.mark.parametrize("kind", METHODS)
 def test_an_edited_splices_held_out_band_draws_around_its_edit(kind):
     """The mean cards' held-out replicates of an edited splice are the fit's draws moved by the
