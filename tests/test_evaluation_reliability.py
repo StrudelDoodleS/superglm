@@ -989,3 +989,32 @@ def test_every_redraws_mcb_matches_exact_arithmetic_over_eight_decades(monkeypat
     reference = np.array([exact(redraw) for redraw in replicates])
     np.testing.assert_allclose(null_mcb, reference, rtol=1e-12, atol=0.0)
     assert observed_mcb == pytest.approx(exact(y), rel=1e-12, abs=0.0)
+
+
+def test_an_ordinary_book_reads_every_mcb_from_its_centred_totals(monkeypatch) -> None:
+    """Gamma amounts on predictions from 200 to 5,000 and 39 redraws from the law: every MCB's
+    error bound from the centred totals is far inside a millionth of it, and no redraw comes
+    near the observed MCB, so the per-row differences are read once, for the reported MCB."""
+    from superglm.evaluation import reliability
+
+    calls = []
+    original = reliability._mcb
+
+    def counted(*args, **kwargs):
+        calls.append(len(args[0]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reliability, "_mcb", counted)
+    rng = np.random.default_rng(11)
+    mean = np.exp(rng.uniform(np.log(200.0), np.log(5_000.0), 8_000))
+    claims = rng.gamma(2.0, 1.1 * mean / 2.0)
+    chart = sg.mean_reliability(
+        mean,
+        None,
+        claims,
+        score="gamma",
+        sampler=lambda r: r.gamma(2.0, mean / 2.0),
+        n_redraws=39,
+    )
+    assert chart.mcb_p == 1 / 40
+    assert calls == [8_000]

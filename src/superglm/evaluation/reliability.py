@@ -288,6 +288,17 @@ class _Steps:
         self.representative = np.minimum(np.searchsorted(cumulative, half), ends - 1)
 
 
+#: Where the centred sums' error bound is within this share of their MCB, that MCB stands for the
+#: luck line: a millionth, three orders below the three significant figures any view prints.
+#: Ranks are decided by the bounds themselves (``_redraw_statistics``), never by this share.
+_CENTRED_RTOL = 1e-6
+#: Roundings allowed to each loss and slope gap the centred sums read. A slope gap's log of a
+#: ratio below 1/2 errs by at most ``u (|log a| + |log b|) / log 2``, under 2,048 ``u`` across
+#: float64's range; the other pieces err by a few ``u``.
+_TERM_ROUNDINGS = 2048
+_U = 2.0**-53
+
+
 def _redraw_statistics(
     pooled: PooledIsotonic,
     steps: _Steps,
@@ -298,30 +309,95 @@ def _redraw_statistics(
     redraws: Callable[[], NDArray[np.float64]],
     count: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-    """Each redraw's staircase at the steps and its MCB, and the observed outcome's MCB formed
-    the same way: the weighted mean of the per-row differences ``L(x, y) - L(rc, y)`` that
-    :func:`corp_decomposition` reads, which no common location or wide range cancels."""
+    """Each redraw's staircase at the steps and its MCB, and the observed MCB they are ranked by.
+
+    A filtered evaluation (Shewchuk 1997): each MCB is read from the centred group totals with a
+    forward error bound, and again from the per-row differences :func:`corp_decomposition` reads
+    where that bound cannot decide a redraw's rank against the observed MCB or exceeds
+    ``_CENTRED_RTOL`` of its value; the observed MCB too once any redraw comes that close. A
+    redraw equal to the observations therefore ties with them exactly.
+    """
+    # Per row L(x, y) - L(rc, y) = phi(rc) - phi(x) - phi'(x)(y - x) + phi'(rc)(y - rc), so
+    # MCB sum W = sum_steps [W phi(rc) + phi'(rc) R] - sum_groups [W phi(x) + phi'(x)(T - W x)],
+    # T = sum w y per group and R a step's sum (T - W rc), with the generator centred at the
+    # weighted mean prediction c: phi_c(t) = L(c, t), phi_c'(t) = phi'(t) - phi'(c). Its forward
+    # error is at most gamma_m M / sum W (Higham 2002, section 3.1): M sums the terms' magnitudes
+    # with sum w |y| in place of each T, and m is twice the rows plus _TERM_ROUNDINGS.
     from superglm._blas_threads import pooled_blas_threads
     from superglm._parallel import fit_pool
 
     total = float(np.sum(weight))
+    group_weight, x_groups = pooled.group_weight, pooled.levels
+    rounds = 2 * len(x) + _TERM_ROUNDINGS
+    gamma = rounds * _U / (1.0 - rounds * _U)
 
     # The redraws are many short pooled sections (a law's quantile each), which share one crew
     # of threads. The sums run with BLAS at one thread, whose own threads would only contend
-    # with that crew, so every outcome's sums are formed alike at any thread setting and a redraw
-    # equal to the observations ties with them exactly. A caller's sampler keeps its own BLAS.
-    def statistics(outcome: NDArray[np.float64]) -> tuple[NDArray[np.float64], float]:
+    # with that crew, so every outcome's sums are formed alike at any thread setting. A caller's
+    # sampler keeps its own BLAS.
+    with pooled_blas_threads():
+        centre = float(np.dot(group_weight, x_groups)) / total
+        generator = score.loss(centre, x_groups)
+        generator_total = float(np.dot(group_weight, generator))
+        slope = score.slope_gap(centre, x_groups)
+        fixed_size = float(np.dot(group_weight, np.abs(generator)))
+        slope_size, located = np.abs(slope), group_weight * np.abs(x_groups)
+
+    def centred(outcome: NDArray[np.float64]) -> tuple[PooledFit, float, float]:
+        """The MCB from the centred totals, and its error bound."""
         with pooled_blas_threads():
-            fit = pooled.fit(outcome)
-            mcb = _mcb(x, pooled.rows(fit), outcome, weight, total, score)
-        return fit.groups[steps.representative], mcb
+            totals = pooled.group_totals(outcome)
+            fit = pooled.fit_totals(totals)
+            heights = fit.block_values
+            unexplained = np.add.reduceat(totals - group_weight * fit.groups, fit.block_starts)
+            step_loss = score.loss(centre, heights)
+            with np.errstate(invalid="ignore", over="ignore"):
+                # a step of height 0 has phi_c' = -inf there and nothing unexplained
+                step_slope = score.slope_gap(centre, heights)
+                rounding = np.where(unexplained == 0.0, 0.0, step_slope * unexplained)
+            recalibrated = float(np.dot(fit.block_weight, step_loss))
+            recalibrated += float(np.sum(rounding))
+            residual = totals - group_weight * x_groups
+            mcb = (recalibrated - generator_total - float(np.dot(slope, residual))) / total
+            # sum w |y|: the totals themselves where no outcome is negative
+            spread = totals if outcome.min() >= 0.0 else pooled.group_totals(np.abs(outcome))
+            step_spread = np.add.reduceat(spread, fit.block_starts) + fit.block_weight * np.abs(
+                heights
+            )
+            with np.errstate(invalid="ignore", over="ignore"):
+                moved = np.where(step_spread == 0.0, 0.0, np.abs(step_slope) * step_spread)
+                size = (
+                    float(np.dot(fit.block_weight, np.abs(step_loss)))
+                    + float(np.sum(moved))
+                    + fixed_size
+                    + float(np.dot(slope_size, spread + located))
+                )
+        return fit, mcb, gamma * size / total
+
+    def per_row(outcome: NDArray[np.float64], fit: PooledFit) -> float:
+        with pooled_blas_threads():
+            return _mcb(x, pooled.rows(fit), outcome, weight, total, score)
+
+    def loose(mcb: float, bound: float) -> bool:
+        return not bound <= _CENTRED_RTOL * abs(mcb)
 
     with fit_pool():
+        observed_fit, observed_mcb, observed_bound = centred(observed)
+        observed_per_row = loose(observed_mcb, observed_bound)
         sims = np.empty((count, len(steps.starts)), dtype=np.float64)
         null_mcb = np.empty(count, dtype=np.float64)
         for index in range(count):
-            sims[index], null_mcb[index] = statistics(redraws())
-        return sims, null_mcb, statistics(observed)[1]
+            outcome = redraws()
+            fit, mcb, bound = centred(outcome)
+            sims[index] = fit.groups[steps.representative]
+            near = not abs(mcb - observed_mcb) > bound + observed_bound
+            if near or loose(mcb, bound):
+                mcb = per_row(outcome, fit)
+            observed_per_row |= near
+            null_mcb[index] = mcb
+        if observed_per_row:
+            observed_mcb = per_row(observed, observed_fit)
+        return sims, null_mcb, observed_mcb
 
 
 # --------------------------------------------------------------------------- #
