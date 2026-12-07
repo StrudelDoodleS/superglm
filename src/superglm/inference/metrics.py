@@ -1109,20 +1109,14 @@ class ModelMetrics:
         )
 
     def _quantile_residuals(self, seed: int | None = 42) -> NDArray:
-        """Randomized quantile residuals (Dunn & Smyth 1996).
+        """Randomized quantile residuals (Dunn & Smyth 1996): a discrete family's PIT is jittered
+        on [F(y-1), F(y)]; a continuous one's is the CDF, or the point mass at the mean where
+        ``phi / w`` is zero (``_point_mass_pit``). A prior weight enters the law, a replication
+        weight does not. ``seed=None`` is non-deterministic.
 
-        Discrete families (Poisson, NB2, Binomial) use a jittered uniform on the CDF interval
-        [F(y-1), F(y)]; continuous families use the CDF directly, except at a row with no spread
-        (``phi / w`` zero, an exact fit), whose law is the point mass at its mean
-        (``_point_mass_pit``). A replication weight does not
-        change the family CDF; a prior weight does (through ``phi / w`` or the family's
-        parameters) and stays in the construction. ``seed=None`` is non-deterministic.
-
-        A row whose PIT lies in ``[1e-10, 1 - 1e-10]`` reads ``Phi^-1`` of it. Past that, where
-        ``1 - u`` keeps few digits or none, the row is read from its log tails on each side
-        (``drawn_log_tails``), so a far residual is drawn where it is: exactly for the Gaussian,
-        and to 38.47, where a tail leaves float64's range, for the others. A point mass keeps
-        the clip, its tails being 0 and 1 in law.
+        A PIT in ``[1e-10, 1 - 1e-10]`` reads ``Phi^-1`` of it; past that the row is read from its
+        log tails (``drawn_log_tails``): exactly for the Gaussian, to 38.47 for the others. A
+        point mass keeps the clip, its tails being 0 and 1 in law.
         """
         from scipy import special
         from scipy.stats import gamma as gamma_dist

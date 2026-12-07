@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import scipy.linalg  # noqa: F401  (scipy.special enters it; tests/test_import_compat.py)
 from numpy.typing import NDArray
 from scipy import special
 
