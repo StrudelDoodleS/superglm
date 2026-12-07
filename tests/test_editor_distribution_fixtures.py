@@ -1595,7 +1595,8 @@ def _exact_content(stored: dict | None) -> dict:
 
 def _assert_splice_current(old, new, where: str = "") -> None:
     """Stored fixture equals the regenerated one: a `value` to TOLERANCE * max(1, kappa), a
-    `kappa` to KAPPA_AGREEMENT, every other number to TOLERANCE, everything else exactly."""
+    `kappa` to KAPPA_AGREEMENT * max(1, kappa), every other number to TOLERANCE, everything else
+    exactly."""
     if isinstance(new, dict):
         assert isinstance(old, dict) and old.keys() == new.keys(), where
         scale = max(1.0, new.get("kappa", 1.0))
@@ -1603,7 +1604,11 @@ def _assert_splice_current(old, new, where: str = "") -> None:
             if key == "value":
                 assert old[key] == pytest.approx(value, rel=TOLERANCE * scale, abs=0.0), where
             elif key == "kappa":
-                assert old[key] == pytest.approx(value, rel=KAPPA_AGREEMENT, abs=0.0), where
+                # kappa scales a tolerance only through max(1, kappa), and a central
+                # difference's error is absolute (rounding / step), so it agrees on that scale.
+                assert old[key] == pytest.approx(value, rel=KAPPA_AGREEMENT, abs=KAPPA_AGREEMENT), (
+                    where
+                )
             else:
                 _assert_splice_current(old[key], value, f"{where}/{key}")
     elif isinstance(new, list):
