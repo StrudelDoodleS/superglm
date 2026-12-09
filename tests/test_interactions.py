@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import ConvergenceWarning, interaction, term
+from superglm import ConvergenceWarning, FactorSmooth, interaction, term
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import (
     CategoricalInteraction,
@@ -207,6 +207,18 @@ class TestSplineCategoricalBuild:
             rtol=1e-12,
             atol=1e-12,
         )
+
+    @pytest.mark.parametrize(
+        "pair", [("age", "region"), FactorSmooth("age", group="region")], ids=["by level", "fs"]
+    )
+    def test_an_empty_frame_predicts_no_rows(self, interaction_data, pair):
+        X, y, _ = interaction_data
+        features = {"age": Spline(kind="ps", n_knots=6), "region": Categorical(base="first")}
+        if isinstance(pair, FactorSmooth):
+            del features["region"]
+        model = SuperGLM(family="poisson", features=features, interactions=[pair])
+        model.fit_reml(X, y)
+        assert model.predict(X.iloc[:0]).shape == (0,)
 
 
 class TestSplineCategoricalNaturalBuild:

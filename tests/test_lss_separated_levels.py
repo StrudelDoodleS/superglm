@@ -10,10 +10,22 @@ import pandas as pd
 import pytest
 from scipy.stats import chi2
 
-from superglm import CategoricalInteraction, Constraint, SuperLSS, cat, collapse_levels, s
+from superglm import (
+    CategoricalInteraction,
+    Constraint,
+    Spline,
+    SplineCategorical,
+    SuperLSS,
+    cat,
+    collapse_levels,
+    s,
+    term,
+)
 from superglm.diagnostics.separation import SeparationError, SeparationWarning
 from superglm.distributional import NegativeBinomialLS
 from superglm.terms import interaction
+
+from ._custom_margin_splines import InRangeRaw
 
 
 def _model(term=None, *, smooth=False, intercept=True, family=None, **kwargs):
@@ -545,3 +557,41 @@ def test_legacy_model_without_separation_record_still_scores(two_levels):
         np.testing.assert_array_equal(restored.predict(X), model.predict(X))
     effect = restored.term_inference("mean", "lev", X_train=X, simultaneous=False)
     assert np.isfinite(effect.se).all()
+
+
+@pytest.mark.parametrize(
+    "spline, discrete",
+    [
+        (Spline(kind="ps", k=8), False),
+        (Spline(kind="ps", k=8), True),
+        (Spline(kind="bs", k=8), False),
+        (Spline(kind="ns", k=8), False),
+        (InRangeRaw(n_knots=4), False),
+    ],
+    ids=["ps", "ps-binned", "bs", "ns", "custom"],
+)
+def test_a_held_curve_is_reported_and_scored_without_its_levels_rows(spline, discrete):
+    """The main effect's sweep, the summary and a frame of other levels hold no row of level B."""
+    rng = np.random.default_rng(0)
+    a = rng.uniform(0, 10, 1500)
+    r = rng.choice(["A", "B", "C"], 1500)
+    y = rng.poisson(np.exp(0.8 - 0.02 * (a - 5) ** 2)).astype(float)
+    y[(r == "B") & (a > 6)] = 0.0
+    X = pd.DataFrame({"a": a, "r": r})
+    family = NegativeBinomialLS()
+    mean = (term("a", spline), cat("r", base="A"), interaction(SplineCategorical("a", "r")))
+    model = SuperLSS(family, family.mean(*mean), family.theta(), discrete=discrete)
+    with pytest.warns(SeparationWarning, match="held at its value"):
+        model.fit_reml(X, y)
+
+    curves = model.summary().set_index("term").loc[["a:r[B]", "a:r[C]"]]
+    assert np.isfinite(curves[["edf", "statistic", "rank", "p_value"]].to_numpy(float)).all()
+    assert curves[["estimate", "se"]].isna().all(axis=None)
+    effect = model.term_inference("mean", "a", simultaneous=False)
+    assert np.isfinite(effect.effect).all() and np.isfinite(effect.se).all()
+
+    others = r != "B"
+    link, se = model.predict_link(X, se_fit=True)
+    some_link, some_se = model.predict_link(X[others], se_fit=True)
+    np.testing.assert_allclose(some_link, link[others], rtol=1e-9)
+    np.testing.assert_allclose(some_se, se[others], rtol=1e-9)
