@@ -58,7 +58,10 @@ from superglm.distributional.smoothing.endpoint_direction import (
     finite_difference_curvature_second_direction,
 )
 from superglm.distributional.solver.packing import packed_pairs
-from superglm.distributional.solver.solver import _DenseObservedReuseSession
+from superglm.distributional.solver.solver import (
+    _DenseObservedReuseSession,
+    fit_dense_fixed_lambda,
+)
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Spline
 from tests._laml_legacy import legacy_laml_derivatives
@@ -289,6 +292,59 @@ def test_laml_gradient_matches_richardson_difference(kind, curvature) -> None:
         # The omitted term separates the exact gradient from the FS terms; at
         # this strict EFS stop it remains materially nonzero.
         assert abs(derivatives.fs_gradient[index] - derivatives.gradient[index]) > 1e-4
+
+
+def test_the_gradient_at_a_stale_fit_keeps_the_penalised_score() -> None:
+    """A fit that meets the inner tolerance short of the mode still gets an accurate gradient.
+
+    From the Gamma interior stop every log lambda moves by ``5e-4`` while the coefficients
+    stay at the old mode: the solver's warm start, accepted with no step, as the finish's
+    trial fits are once its steps are small. ``dV/drho_k`` carries the penalised score along
+    the mode's response, ``(S beta - grad l)' beta_k``; kept, it cancels the quadratic
+    form's first-order change with beta, which leaves the log-determinant's first-order
+    change (0.4% of the step's on this fixture) and a second-order remainder. Dropped, the
+    gradient's slope along the step is 1.37 times the exact Hessian's and its error a third
+    of the change the step makes, so Newton steps on the true curvature overshoot. Both
+    bounds are a twentieth.
+    """
+    family, layout, y, plan, lambdas, fit, config, session = _interior_case("gamma", "observed")
+    dense = session.dense_matrices(layout)
+
+    def derivatives_at(at_lambdas, at_fit, want_hessian=False):
+        return laml_derivatives(
+            family,
+            layout,
+            y,
+            plan,
+            lambdas=at_lambdas,
+            fit=at_fit,
+            dense_matrices=dense,
+            want_hessian=want_hessian,
+        )
+
+    base = derivatives_at(lambdas, fit, want_hessian=True)
+    step = np.full(len(base.names), 5.0e-4)
+    moved = dict(lambdas)
+    for k, name in enumerate(base.names):
+        moved[name] = lambdas[name] * math.exp(step[k])
+    stale = fit_dense_fixed_lambda(
+        family,
+        layout,
+        y,
+        plan,
+        layout.penalty_matrix(moved),
+        initial=fit.coefficients,
+        config=replace(config, tolerance=1.0),
+    )
+    assert stale.converged and stale.iterations == 0
+    np.testing.assert_array_equal(stale.coefficients, fit.coefficients)
+    at_stale = derivatives_at(moved, stale).gradient
+    at_mode = derivatives_at(moved, probe_fit(family, layout, y, plan, moved, fit, config)).gradient
+    change = at_mode - base.gradient
+    assert np.max(np.abs(at_stale - at_mode)) <= 0.05 * np.max(np.abs(change))
+    assert base.hessian is not None
+    slope = float(step @ (at_stale - base.gradient)) / float(step @ base.hessian @ step)
+    assert abs(slope - 1.0) <= 0.05, slope
 
 
 @pytest.mark.parametrize("curvature", ["observed", "fisher"])

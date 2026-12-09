@@ -134,7 +134,13 @@ class LamlDerivatives:
     """Gradient and Hessian of the negative LAML in log lambda at one fit.
 
     ``hessian`` and ``hessian_certificate`` are ``None`` for a gradient-only
-    call. ``fs_gradient`` holds the three Fellner–Schall terms alone.
+    call. ``fs_gradient`` holds the three Fellner–Schall terms alone: the
+    partial derivative in log lambda at the fit's coefficients held fixed.
+    ``gradient`` adds the mode's response to lambda through the penalised score
+    and the log-determinant, so it stays accurate at a fit that only meets the
+    inner tolerance (a warm start that needed no step). ``score_term`` is the
+    penalised score's part, ``-s' beta_k``, added last: ``gradient`` less it is
+    the gradient releases up to 0.45.0 formed and stored.
     ``penalty_hessian`` drops the likelihood's third and fourth derivatives
     (exact for a Gaussian identity link); a gradient-only pass judges its stop
     with it. ``evaluations`` counts this call's packed-curvature evaluations.
@@ -146,6 +152,7 @@ class LamlDerivatives:
     gradient_certificate: NDArray[np.float64]
     hessian_certificate: NDArray[np.float64] | None
     fs_gradient: NDArray[np.float64]
+    score_term: NDArray[np.float64]
     penalty_hessian: NDArray[np.float64]
     third_derivative_authority: str
     evaluations: int
@@ -160,6 +167,7 @@ class LamlDerivatives:
         count = len(names)
         gradient = _readonly(self.gradient, name="gradient", shape=(count,))
         fs_gradient = _readonly(self.fs_gradient, name="fs_gradient", shape=(count,))
+        score_term = _readonly(self.score_term, name="score_term", shape=(count,))
         penalty_hessian = _readonly(
             self.penalty_hessian, name="penalty_hessian", shape=(count, count)
         )
@@ -198,6 +206,7 @@ class LamlDerivatives:
         object.__setattr__(self, "names", names)
         object.__setattr__(self, "gradient", gradient)
         object.__setattr__(self, "fs_gradient", fs_gradient)
+        object.__setattr__(self, "score_term", score_term)
         object.__setattr__(self, "penalty_hessian", penalty_hessian)
         object.__setattr__(self, "gradient_certificate", gradient_certificate)
         object.__setattr__(self, "hessian", hessian)
@@ -1393,7 +1402,17 @@ def _gradient_pass(
             tables, coefficient_directions, certificate_leverage, slices, chunk
         )
     fs_gradient = 0.5 * quadratic + 0.5 * trace - 0.5 * ranks
-    gradient = fs_gradient + 0.5 * (third_vector @ coefficient_directions)
+    # g_k = dF/drho_k + (S beta - grad l + v/2)' beta_k. The fit's penalised score
+    # grad l - S beta (``terminal_score``) is zero only at the exact mode; keeping it
+    # cancels the quadratic form's first-order change with beta, so a fit within the
+    # inner tolerance leaves an error of second order there (Ablin, Peyré and Moreau
+    # 2020; Ye et al. 2024, Prop. 3). ``beta_k`` lies in the fitted subspace (the
+    # face's, the retained rank's), so only the score the fit retains enters. Like the
+    # other closed-form terms it adds nothing to the certificate, which bounds the
+    # finite-difference and penalty-geometry errors. It is added last, so the sum
+    # before it is, to the bit, the formula releases up to 0.45.0 stored.
+    score_term = -(fit.terminal_score @ coefficient_directions)
+    gradient = fs_gradient + 0.5 * (third_vector @ coefficient_directions) + score_term
     gradient_certificate *= 0.5
     gradient_certificate += 0.5 * np.asarray(
         [penalty_evaluation.gradient_error[name] for name in names]
@@ -1434,6 +1453,7 @@ def _gradient_pass(
         gradient_certificate=gradient_certificate,
         hessian_certificate=None,
         fs_gradient=fs_gradient,
+        score_term=score_term,
         penalty_hessian=penalty_hessian,
         third_derivative_authority=authority,
         evaluations=evaluations,
@@ -1761,6 +1781,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         gradient_certificate=base.gradient_certificate,
         hessian_certificate=hessian_certificate,
         fs_gradient=base.fs_gradient,
+        score_term=base.score_term,
         penalty_hessian=base.penalty_hessian,
         third_derivative_authority=base.third_derivative_authority,
         evaluations=evaluations,
