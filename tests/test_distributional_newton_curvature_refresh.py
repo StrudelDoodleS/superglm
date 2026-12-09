@@ -174,13 +174,26 @@ class _EndgameEntryError(Exception):
     """Raised in place of the endgame, carrying the call the search made."""
 
 
-def _controlled_endgame(monkeypatch, value, gradient, hessian, certificate, budget):
+def _controlled_endgame(
+    monkeypatch,
+    value,
+    gradient,
+    hessian,
+    certificate,
+    budget,
+    *,
+    penalty_hessian=lambda r: np.eye(r.size),
+    newton_hessian="exact",
+    outer="efs+newton",
+):
     """The endgame from log lambdas ``(0, 0)`` on a controlled objective with exact derivatives.
 
     The entry call is the two-smooth Gaussian search's own. Every trial fit returns the entry fit
-    with ``value`` at the trial's log lambdas; every derivative pass reports ``gradient`` and, when
-    asked, ``hessian`` with a Hessian certificate of ``certificate`` in every entry. Returns the
-    outcome, the iteration records and each ``newton``/``bfgs`` direction's active mask.
+    with ``value`` at the trial's log lambdas; every derivative pass reports ``gradient``, the
+    derivative-free Hessian ``penalty_hessian`` and, when asked, ``hessian`` with a Hessian
+    certificate of ``certificate`` in every entry; the endgame steps on the curvature
+    ``newton_hessian`` names, under the schedule ``outer``. Returns the outcome, the iteration
+    records and each ``newton``/``bfgs`` direction's active mask.
     """
     from superglm.distributional.smoothing import loop
 
@@ -205,7 +218,7 @@ def _controlled_endgame(monkeypatch, value, gradient, hessian, certificate, budg
             result,
             gradient=gradient(rho),
             gradient_certificate=np.zeros(rho.size),
-            penalty_hessian=np.eye(rho.size),
+            penalty_hessian=penalty_hessian(rho),
             hessian=h,
             hessian_certificate=None if h is None else np.full_like(h, certificate),
         )
@@ -240,6 +253,7 @@ def _controlled_endgame(monkeypatch, value, gradient, hessian, certificate, budg
         **{
             **kwargs,
             "state": start,
+            "efs_config": replace(kwargs["efs_config"], newton_hessian=newton_hessian, outer=outer),
             "history": history,
             "coefficient_fits": [state.fit],
             "budget": budget,
@@ -489,4 +503,307 @@ def test_an_interpolation_step_that_freezing_erases_falls_back_to_the_next_direc
     np.testing.assert_allclose(
         np.log(list(after.lambdas_after.values())), [-1.25, -1 / 64], rtol=0, atol=4 * eps
     )
+    assert outcome.kind == "stationary"
+
+
+def _counted(curvature, calls):
+    """``curvature`` that records each call: the endgame asks for it only on an exact pass."""
+    return lambda r: calls.append(r.copy()) or curvature(r)
+
+
+def test_an_indefinite_derivative_free_hessian_takes_the_exact_pass(monkeypatch):
+    """The derivative-free Hessian steps only where its active block is positive definite.
+
+    On ``0.02 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)`` it is ``[[1, 2], [2, 1]]``,
+    indefinite, so the step forms the exact Hessian, the identity, and takes its Newton step
+    ``(-0.02, -0.02)`` to the minimum. Mutation check: stepping on that matrix's
+    absolute-eigenvalue modification instead proposes ``-g / 3``, ``(-0.0067, -0.0067)``,
+    and forms no exact Hessian.
+    """
+    exact_passes = []
+    outcome, steps, events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * (r[0] ** 2 + r[1] ** 2),
+        lambda r: np.array([0.02 + r[0], 0.02 + r[1]]),
+        _counted(lambda r: np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=1,
+        penalty_hessian=lambda r: np.array([[1.0, 2.0], [2.0, 1.0]]),
+        newton_hessian="penalty",
+    )
+    (step,) = steps
+    assert step.step_source == "newton" and step.accepted
+    assert step.hessian_certificate is not None and step.newton_ridge == 0.0
+    np.testing.assert_allclose(list(step.proposed_log_steps.values()), [-0.02, -0.02], rtol=1e-12)
+    assert len(exact_passes) == 1
+    assert outcome.newton_iterations == 1 and outcome.bfgs_iterations == 0
+
+
+def test_a_refused_derivative_free_step_falls_back_to_the_exact_pass(monkeypatch):
+    """A refused step on the derivative-free Hessian is retried from the same point on the exact one.
+
+    On ``0.02 (x + y) + 5000 (x^2 + y^2)`` from ``(0, 0)`` the derivative-free Hessian
+    ``1e-6 I`` is positive definite and its Newton step, capped at ``(-5, -5)``, fails every
+    backtrack (the smallest, ``1/256`` of it, still overshoots the minimum ``2e-6`` away a
+    thousand times over). The same point then forms the exact Hessian ``1e4 I``, whose step
+    ``(-2e-6, -2e-6)`` is accepted, and the search ends stationary. Mutation check: with no
+    fallback the search retries the same refused step until its budget runs out.
+    """
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 5.0e3 * (r[0] ** 2 + r[1] ** 2),
+        lambda r: np.array([0.02 + 1.0e4 * r[0], 0.02 + 1.0e4 * r[1]]),
+        _counted(lambda r: 1.0e4 * np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=4,
+        penalty_hessian=lambda r: 1.0e-6 * np.eye(2),
+        newton_hessian="penalty",
+    )
+    refused, retry = steps
+    assert refused.step_source == "newton" and refused.hessian_certificate is None
+    assert not refused.accepted and refused.backtracks == 8
+    np.testing.assert_allclose(list(refused.proposed_log_steps.values()), [-5.0, -5.0])
+    assert retry.step_source == "newton" and retry.hessian_certificate is not None
+    assert retry.accepted and retry.lambdas_before == refused.lambdas_before
+    np.testing.assert_allclose(list(retry.proposed_log_steps.values()), [-2e-6, -2e-6], rtol=1e-9)
+    assert len(exact_passes) == 1
+    assert outcome.kind == "stationary"
+
+
+def test_an_old_indefinite_verdict_is_refreshed_by_the_exact_pass(monkeypatch):
+    """The positive definite arm of the stop reads the last exact Hessian's verdict, so a finish
+    stepping on the derivative-free Hessian forms the exact one again before it stops.
+
+    On ``2e-4 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)`` the derivative-free Hessian is
+    indefinite at the start, so the first step is the exact Hessian's, ``diag(1, -0.1)`` there:
+    its modified Newton step, accepted at an eighth. From then on the derivative-free Hessian
+    is ``0.9 I``; its steps leave a ninth of the gradient each, and once the gradient is under
+    the bar the old indefinite verdict alone holds the stop. That point forms the exact
+    Hessian, the identity, and the search ends stationary after five steps. Mutation check:
+    without the refresh the verdict never clears and the derivative-free steps run the budget
+    out (``max_iterations``).
+    """
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 2.0e-4 * (r[0] + r[1]) + 0.5 * (r[0] ** 2 + r[1] ** 2),
+        lambda r: np.array([2.0e-4 + r[0], 2.0e-4 + r[1]]),
+        _counted(lambda r: np.diag([1.0, -0.1]) if not r.any() else np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=8,
+        penalty_hessian=lambda r: (
+            np.array([[1.0, 2.0], [2.0, 1.0]]) if not r.any() else 0.9 * np.eye(2)
+        ),
+        newton_hessian="penalty",
+    )
+    assert all(step.accepted and step.step_source == "newton" for step in steps)
+    exact = [step.hessian_certificate is not None for step in steps]
+    assert exact == [True, False, False, False, True]
+    assert steps[0].newton_ridge > 0.0 and steps[-1].newton_ridge == 0.0
+    # The refresh was the stop's: the gradient it stepped from was already under the bar.
+    assert steps[-1].projected_gradient_norm < 1.0e-6 * (1.0 + abs(steps[-1].objective_before))
+    assert len(exact_passes) == 2
+    assert outcome.kind == "stationary"
+
+
+def test_a_derivative_free_step_that_does_not_contract_sends_the_next_step_exact(monkeypatch):
+    """The derivative-free Hessian ``B`` takes the next step only where its last one at least
+    halved the gradient along itself.
+
+    A Newton step ``s`` on ``B`` multiplies the gradient along ``s`` by ``1 - s'y / s'Bs``,
+    ``y`` the gradient's change over the step. On ``0.02 (x + y) + (x^2 + y^2) / 2`` from
+    ``(0, 0)``, ``B = 0.6 I`` against the exact identity: its step ``-g / 0.6`` is accepted
+    whole and leaves ``1 - 1 / 0.6 = -2/3`` of the gradient, outside ``[-1/2, 1/2]``, so the
+    next step forms the exact Hessian and lands on the minimum ``(-0.02, -0.02)``. Mutation
+    checks: without the check the second step is ``B``'s again and overshoots; with the band
+    widened to one it is ``B``'s too.
+    """
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * (r[0] ** 2 + r[1] ** 2),
+        lambda r: np.array([0.02 + r[0], 0.02 + r[1]]),
+        _counted(lambda r: np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=3,
+        penalty_hessian=lambda r: 0.6 * np.eye(2),
+        newton_hessian="penalty",
+    )
+    # A third step on B, of rounding size, follows only because Wood's criterion also
+    # asks the objective's change to fall below its bar.
+    first, second, *_ = steps
+    assert first.step_source == "newton" and first.hessian_certificate is None
+    assert first.accepted and first.backtracks == 0
+    np.testing.assert_allclose(list(first.proposed_log_steps.values()), [-0.02 / 0.6] * 2)
+    assert second.step_source == "newton" and second.hessian_certificate is not None
+    assert second.accepted and second.newton_ridge == 0.0
+    # The log lambdas round-trip through exp: a few roundings of u on values of size 0.03.
+    np.testing.assert_allclose(
+        np.log(list(second.lambdas_after.values())), [-0.02, -0.02], rtol=0, atol=1e-15
+    )
+    assert len(exact_passes) == 1
+    assert outcome.kind == "stationary"
+
+
+def _saddle(scale):
+    """``2e-4 x + 1e-8 y + (x^2 - y^2) / 2`` with the derivative-free Hessian ``scale I``.
+
+    Returns the objective, its gradient, its exact Hessian ``diag(1, -1)`` and ``scale I``.
+    """
+    linear, exact = np.array([2.0e-4, 1.0e-8]), np.diag([1.0, -1.0])
+    return (
+        lambda r: float(linear @ r + 0.5 * r @ exact @ r),
+        lambda r: linear + exact @ r,
+        lambda r: exact,
+        lambda r: scale * np.eye(2),
+    )
+
+
+def test_a_refuted_derivative_free_hessian_waits_for_an_exact_pass(monkeypatch):
+    """A step on ``B`` that failed the contraction test shows ``B`` wrong: until an exact Hessian
+    pass is formed, ``B`` takes no step and the stop's positive definite arm is not judged on it.
+
+    On the saddle ``2e-4 x + 1e-8 y + (x^2 - y^2) / 2`` from ``(0, 0)`` with ``B = 0.13 I`` the
+    step on ``B`` is accepted at a quarter of its length, past the minimum along ``x``, where the
+    gradient's change along it is 7.7 times ``B``'s prediction. An interpolation step back into
+    that minimum leaves a gradient of ``2e-8``, under the bar. The next pass forms the exact
+    Hessian, which is indefinite, and its modified Newton steps descend along ``y`` until the
+    budget runs out, as the exact Hessian's path does. Mutation check: with the refutation held
+    for one pass only, the interpolation step spends it and the search ends ``stationary`` at
+    the saddle, on ``B``'s curvature.
+    """
+    value, gradient, hessian, penalty = _saddle(0.13)
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        value,
+        gradient,
+        _counted(hessian, exact_passes),
+        certificate=0.0,
+        budget=5,
+        penalty_hessian=penalty,
+        newton_hessian="penalty",
+    )
+    on_b, back, *after = steps
+    assert on_b.step_source == "newton" and on_b.hessian_certificate is None
+    assert on_b.accepted and on_b.backtracks == 2
+    assert back.step_source == "interpolation" and back.accepted
+    assert after and all(step.hessian_certificate is not None for step in after)
+    assert all(step.accepted and step.newton_ridge > 0.0 for step in after)
+    assert len(exact_passes) == len(after)
+    assert outcome.kind == "max_iterations"
+
+
+@pytest.mark.pins_behaviour
+def test_a_finish_with_no_exact_pass_judges_its_stop_on_the_derivative_free_hessian(monkeypatch):
+    """Pins the default's stop where no exact Hessian was formed: its curvature is judged on ``B``
+    and on the gradient's change along the steps taken, and is not certified.
+
+    On the saddle above with ``B = I`` one step on ``B`` lands on the minimum along ``x``; the
+    gradient's change along it is what ``B`` predicts, and the gradient left, ``2e-8``, is under
+    the bar. The search ends ``stationary`` with no exact Hessian pass, though the exact Hessian
+    there, ``diag(1, -1)``, is indefinite. Only ``"efs+finish"`` runs such a finish (the next
+    test); a request for the corrected covariance replays the exact Hessian and discloses
+    one that is not positive definite.
+    """
+    value, gradient, hessian, penalty = _saddle(1.0)
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        value,
+        gradient,
+        _counted(hessian, exact_passes),
+        certificate=0.0,
+        budget=5,
+        penalty_hessian=penalty,
+        newton_hessian="penalty",
+    )
+    (step,) = steps
+    assert step.step_source == "newton" and step.hessian_certificate is None and step.accepted
+    assert not exact_passes
+    assert outcome.kind == "stationary" and outcome.derivatives.hessian is None
+
+
+def test_a_derivative_free_step_the_line_search_cut_short_sends_the_next_step_exact(monkeypatch):
+    """A step on ``B`` that the line search cut short barely reduced the gradient along itself,
+    so ``B`` does not take the next one, however well it predicted the short step's change.
+
+    On ``0.02 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)`` with ``B`` the exact identity, a wall at
+    ``x = -1e-3`` cuts the step ``-0.02`` to a 32nd of itself: the gradient's change is exactly
+    ``B``'s, and 97% of the gradient is left. Mutation check: judged on that change alone, ``B``
+    takes the second step too.
+    """
+    exact_passes = []
+    _outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * (r @ r) + (1.0 if r[0] < -1.0e-3 else 0.0),
+        lambda r: 0.02 + r,
+        _counted(lambda r: np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=2,
+        newton_hessian="penalty",
+    )
+    short, after = steps
+    assert short.step_source == "newton" and short.hessian_certificate is None
+    assert short.accepted and short.backtracks == 5
+    assert after.hessian_certificate is not None and len(exact_passes) == 1
+
+
+@pytest.mark.parametrize("outer", ["efs+finish", "efs+newton", "efs+stationary"])
+def test_only_a_finish_the_search_can_set_aside_steps_on_the_derivative_free_hessian(
+    monkeypatch, outer
+):
+    """The endgame may step on ``B`` under ``"efs+finish"``, which sets aside a finish that is not
+    stationary. ``"efs+newton"`` and ``"efs+stationary"`` publish the state their endgame ends at,
+    so it runs on the exact Hessian. Mutation check: a schedule's own config handed on unchanged
+    steps on ``B`` under all three.
+    """
+    from superglm.distributional.smoothing import loop
+
+    from .test_distributional_newton_practical_handoff import _two_smooth_gaussian
+
+    real, named = loop.run_newton_endgame, []
+    monkeypatch.setattr(
+        loop,
+        "run_newton_endgame",
+        lambda *a, **kw: named.append(kw["efs_config"].newton_hessian) or real(*a, **kw),
+    )
+    model, frame, y = _two_smooth_gaussian()
+    model.fit_reml(frame, y, outer=outer)
+    assert set(named) == {"penalty" if outer == "efs+finish" else "exact"}
+
+
+def test_a_derivative_free_step_that_rounds_onto_the_current_point_takes_the_exact_pass(
+    monkeypatch,
+):
+    """A step on ``B`` that rounds back onto the current lambdas is refused there, like any other
+    refused step on ``B``: the exact Hessian is formed at that point.
+
+    On ``0.02 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)`` with ``B = 1e16 I`` the step on ``B``,
+    ``-2e-18`` in each log lambda, leaves both lambdas unchanged, so no trial fit is made. The
+    exact Hessian, the identity, then steps to the minimum ``(-0.02, -0.02)``. There the step on
+    ``B`` rounds away again, the exact Hessian finds no step left, and the search ends
+    stationary, as the exact Hessian's path does. Mutation check: with a collapsed step on ``B``
+    ending the search, it stops ``objective_rejected`` at ``(0, 0)`` with no step taken.
+    """
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * (r[0] ** 2 + r[1] ** 2),
+        lambda r: np.array([0.02 + r[0], 0.02 + r[1]]),
+        _counted(lambda r: np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=5,
+        penalty_hessian=lambda r: 1.0e16 * np.eye(2),
+        newton_hessian="penalty",
+    )
+    (step,) = steps
+    assert step.step_source == "newton" and step.hessian_certificate is not None
+    assert step.accepted and step.newton_ridge == 0.0
+    # The log lambdas round-trip through exp: a few roundings of u on values of size 0.02.
+    np.testing.assert_allclose(
+        np.log(list(step.lambdas_after.values())), [-0.02, -0.02], rtol=0, atol=1e-15
+    )
+    np.testing.assert_allclose(exact_passes, [[0.0, 0.0], [-0.02, -0.02]], rtol=0, atol=1e-15)
     assert outcome.kind == "stationary"

@@ -1,6 +1,9 @@
 """Newton endgame primitives for the smoothing loop.
 
-Damped Newton on the exact LAML gradient and Hessian in log lambda: the step
+Damped Newton on the exact LAML gradient in log lambda, stepping on the Hessian
+terms that need no third or fourth likelihood derivative where they are positive
+definite and the fit keeps more than half its penalty's curvature, and on the exact
+Hessian otherwise: the step
 (Wood, Pya and Säfken 2016 §3.1.2 diagonal preconditioning; an indefinite
 active Hessian replaced by its absolute-eigenvalue modification, Gill, Murray
 and Wright 1981 as Wood 2008 §3.4 applies it; the scalar path's proportional
@@ -476,6 +479,46 @@ class NewtonEndgameOutcome:
     endpoint_components: tuple[str, ...] = ()
 
 
+def _admits_penalty_hessian(fit: DenseSolverResult) -> bool:
+    """Whether ``fit`` keeps more than half its penalty's curvature in every retained direction.
+
+    ``v'Hv > v'Pv / 2``, ``H = D + P`` and ``D`` the data's part, is ``v'(H + D)v > 0``: one
+    Cholesky factor of ``H + D`` on the subspace the Laplace objective takes its log-determinant
+    on, the retained span of the terminal rank (of the face's reduced curvature on a face), in
+    its equilibrated coordinates. Discarded and aliased directions lie outside that span, and
+    rescaling a column rescales its equilibration with it. A matrix that does not scale to
+    finite values is not admitted.
+    """
+    face = fit.coefficient_face
+    rank = fit.terminal_rank if face is None else fit.terminal_reduced_rank
+    if rank is None or rank.rank == 0:
+        return rank is not None
+    curvature = np.asarray(fit.terminal_penalized_curvature, dtype=np.float64) + np.asarray(
+        fit.terminal_data_curvature, dtype=np.float64
+    )
+    if face is not None:
+        curvature = face.reduce_matrix(curvature)
+    scale = np.asarray(rank.column_scale, dtype=np.float64)
+    kept = scale > 0.0
+    scale = scale[kept]
+    with np.errstate(over="ignore", invalid="ignore"):
+        matrix = (curvature[np.ix_(kept, kept)] / scale[:, None]) / scale[None, :]
+    discarded = int(scale.size) - int(rank.rank)
+    if discarded > 0:
+        # The discarded directions in equilibrated coordinates; the aliased columns'
+        # structural directions are zero on the kept rows.
+        null = rank.null_basis()[kept] * scale[:, None]
+        retained = np.linalg.svd(null, full_matrices=True)[0][:, discarded:]
+        matrix = retained.T @ matrix @ retained
+    if not np.all(np.isfinite(matrix)):
+        return False
+    try:
+        np.linalg.cholesky(0.5 * (matrix + matrix.T))
+    except np.linalg.LinAlgError:
+        return False
+    return True
+
+
 class _TrialFitter:
     """Warm-started, face-aware trial fits under the EFS loop's own policies."""
 
@@ -912,14 +955,38 @@ def run_newton_endgame(
     onto the box, freezes flat directions (WPS16 step 4(b) through
     ``freeze_flat_directions``) and tests Wood's compound criterion, judging
     the curvature arms on the secant-updated memory of the last exact Hessian
-    (the Fellner–Schall diagonal before one exists).  Only when it must step
-    does it need a Hessian: the memory's quasi-Newton step when the memory
+    (the penalty-only Hessian before one exists).  Only when it must step
+    does it need a Hessian.  Under ``newton_hessian="penalty"`` the first is
+    the gradient pass's own penalty-only Hessian ``B``, every term of the exact
+    Hessian that needs no third or fourth likelihood derivative (Wood, Pya and
+    Säfken 2016, sec. 3; Wood and Fasiolo 2017, sec. 3), when its active block is
+    positive definite; then the memory's quasi-Newton step when the memory
     holds (it was seeded from a positive definite exact Hessian), else one
     exact Hessian pass reusing the gradient pass's stencils (damped BFGS on
     the terms whose diagonal that Hessian's certificate does not sign), with Armijo
-    backtracking through warm-started fits; a refused quasi-Newton step is
-    retried from the same point with a fresh exact Hessian, and a refused mixed
-    step with the full quasi-Newton step on that Hessian's pass.  ``upper_bounds``
+    backtracking through warm-started fits; a refused step on ``B`` or from the
+    memory is retried from the same point with a fresh exact Hessian, and a refused
+    mixed step with the full quasi-Newton step on that Hessian's pass.  An accepted
+    step on ``B`` that did not at least halve the gradient along itself (measured by
+    the next pass's gradient) shows ``B`` wrong: until an exact Hessian pass is formed,
+    ``B`` takes no step and the stop's positive definite arm is not judged on it.  A
+    finish that formed no exact Hessian judges its stop's curvature on ``B`` and on the
+    gradient's change along the steps it took.
+    ``B`` omits the terms that carry the likelihood's third and fourth derivatives
+    through the mode's response to lambda, which grows without bound as the data's
+    curvature cancels the penalty's along a direction. So ``B`` is admitted only at a
+    fit that keeps more than half its penalty's curvature in every direction the
+    Laplace objective retains (``_admits_penalty_hessian``). At any other fit ``B``
+    takes no step and the stop's positive definite arm is not judged on it; a trial
+    of a step on ``B`` that is such a fit is not accepted, so a shorter step is tried
+    and then the exact path from the same point.  Trials of other steps are not tested.
+    ``newton_hessian="exact"``, which every schedule but ``"efs+finish"`` runs
+    (``loop._endgame_config``), never steps on ``B``; it judges the stop's curvature on
+    the quasi-Newton memory of a trusted exact Hessian, else on ``B`` beside the last
+    exact Hessian's verdict.
+    A step on ``B`` that rounds onto the current lambdas is refused like any other.
+    ``B`` steers steps only: the published Hessian is an exact pass's, or none.
+    ``upper_bounds``
     raises the box for components released beyond the cap.  ``cap_tolerance``
     is the bar for outward pressure at a bound, so a search tighter than
     ``reml_tol`` can keep that bar at ``reml_tol``; ``None`` reads the config's.
@@ -945,6 +1012,7 @@ def run_newton_endgame(
     """
     config = efs_config
     stationary = config.outer == "efs+stationary"
+    penalty_first = config.newton_hessian == "penalty"
     tolerance = config.stationarity_tolerance
     cap_bar = config.tolerance if cap_tolerance is None else float(cap_tolerance)
     released = {} if upper_bounds is None else dict(upper_bounds)
@@ -982,6 +1050,11 @@ def run_newton_endgame(
     # minimum it overshot (``overshoot_minimiser``).
     previous_certificate: NDArray[np.float64] | None = None
     previous_fall = 0.0
+    # Whether the last accepted step was on the derivative-free Hessian.
+    stepped_on_penalty = False
+    # A step on it that failed the contraction test shows it wrong here: until an exact
+    # Hessian pass is formed, it takes no step and judges no stop.
+    penalty_refuted = False
     # Wood's compound criterion judges the objective change of the last accepted
     # step, whoever made it: at the hand-off that is the warm-up's, so a hand-off
     # point already inside the bar ends stationary on its first gradient pass.
@@ -1177,15 +1250,37 @@ def run_newton_endgame(
             inverse_memory = bfgs_update(
                 inverse_memory, rho - previous_rho, gradient - previous_gradient
             )
+        # B takes the next step only where its last one at least halved the gradient along
+        # itself, as a full Newton step on a right Hessian does; otherwise, as after a step
+        # the line search cut short, the next step is exact.
+        contracted = True
+        if (
+            stepped_on_penalty
+            and previous_gradient is not None
+            and previous_rho is not None
+            and previous_gradient.shape == gradient.shape
+        ):
+            moved = rho - previous_rho
+            contracted = abs(float(moved @ gradient)) <= 0.5 * abs(float(moved @ previous_gradient))
+        penalty_refuted = penalty_refuted or not contracted
         # The curvature the gradient-only pass freezes and judges with: the
         # reusable memory's Hessian after a trusted step, else the penalty-only
         # Hessian, which vanishes at a working infinity as the exact one does
         # (the Fellner--Schall diagonal tends to half the penalty rank there).
+        # The memory is the exact Hessian of a nearby point, corrected along every
+        # step since by its secant; its error shrinks with the steps, where the
+        # penalty-only Hessian's, the omitted third and fourth derivatives, does not.
+        # It is also positive definite wherever the exact Hessian was, which the
+        # penalty-only Hessian need not be.
         estimate: NDArray[np.float64] | None = None
         if inverse_memory is not None and memory_reusable:
             estimate = _hessian_from_inverse(inverse_memory)
+        judged_on_penalty = estimate is None
         if estimate is None:
             estimate = derivatives.penalty_hessian
+        # B models the exact Hessian only at a fit that keeps more than half its penalty's
+        # curvature in every direction; at any other it neither steps nor judges the stop.
+        penalty_barred = penalty_first and not _admits_penalty_hessian(current.fit)
         objective = float(current.objective)
         score_scale = 1.0 + abs(objective)
         estimated_mask = np.ones(count, dtype=bool)
@@ -1231,6 +1326,7 @@ def run_newton_endgame(
                 return finish("gradient_unresolved", derivatives, None)
             assert checked_curvature.hessian is not None
             estimate = checked_curvature.hessian
+            judged_on_penalty = penalty_refuted = False
             freeze = classify(estimate)
         frozen = np.asarray(freeze.frozen, dtype=bool)
         # Only outward scores are projected off a bound. Curvature coupled to
@@ -1253,9 +1349,12 @@ def run_newton_endgame(
         active_pairs = np.ix_(active_index, active_index)
         if active_index.size:
             # WPS16 4(c) on what is at hand: the estimate's active block, and the
-            # last exact Hessian's verdict where one has been formed.
-            positive_definite = bool(np.min(np.linalg.eigvalsh(estimate[active_pairs])) > 0.0) and (
-                last_exact_positive_definite is not False
+            # last exact Hessian's verdict where one has been formed. A refuted or barred
+            # derivative-free Hessian gives none: the exact pass judges instead.
+            positive_definite = (
+                bool(np.min(np.linalg.eigvalsh(estimate[active_pairs])) > 0.0)
+                and last_exact_positive_definite is not False
+                and not (judged_on_penalty and (penalty_refuted or penalty_barred))
             )
         else:
             positive_definite = True
@@ -1321,20 +1420,22 @@ def run_newton_endgame(
         if remaining <= 0:
             return finish("max_iterations", derivatives, norm)
 
-        if (
+        refresh = (
             candidate.converged
             and remaining_gain <= tolerance * score_scale
             and last_exact_positive_definite is False
-        ):
+        )
+        if refresh:
             # Accepted BFGS steps can leave the region where the last exact
             # Hessian was indefinite, so refresh it before the next step; the
             # inverse memory stays for the unavailable-Hessian fallback.
             memory_reusable = False
 
-        # The step.  Back into the last step where it overshot; else a quasi-Newton
-        # step from the memory when one holds; else one exact Hessian pass on the
-        # gradient pass's stencils.  A refused interpolation or quasi-Newton step
-        # comes back here for the next of these at this point.
+        # The step.  Back into the last step where it overshot; else the Newton step
+        # on the derivative-free Hessian where it may step; else a quasi-Newton step
+        # from the memory when one holds; else one exact Hessian pass on the gradient
+        # pass's stencils.  A refused interpolation, derivative-free or quasi-Newton
+        # step comes back here for the next of these at this point.
         overshoot = (
             None
             if previous_rho is None or previous_gradient is None or previous_certificate is None
@@ -1346,21 +1447,51 @@ def run_newton_endgame(
                 config.objective_tolerance * score_scale,
             )
         )
-        force_exact = False
+        # A step on B that did not contract is treated as a refused one: the exact path.
+        force_exact = not contracted
         newton_refused = False
         while True:
             hessian_pass: LamlDerivatives | None = None
+            hessian_trusted = False
             active_certificate: float | None = None
             ridge: float | None = None
             # A trusted exact Hessian becomes the memory once its step is accepted: the
             # quasi-Newton retry of a refused modified step would repeat it from |Lambda|.
             seed: NDArray[np.float64] | None = None
             reused = inverse_memory is not None and memory_reusable and not force_exact
+            # The pass's derivative-free Hessian steps when it passes the test an exact
+            # Hessian's step must pass to be unmodified Newton (a Cholesky factor of its
+            # scaled active block) at a fit that admits it. An exact Hessian already formed
+            # here, one an old indefinite verdict asks for, a refusal at this point, or a
+            # refutation since the last exact pass takes the exact path.
+            penalty_step: NDArray[np.float64] | None = None
+            if (
+                penalty_first
+                and overshoot is None
+                and checked_curvature is None
+                and not (refresh or force_exact or penalty_refuted or penalty_barred)
+            ):
+                try:
+                    direction, raised = newton_direction(
+                        gradient,
+                        derivatives.penalty_hessian,
+                        active,
+                        max_log_step=config.max_log_step,
+                    )
+                except np.linalg.LinAlgError:
+                    pass
+                else:
+                    penalty_step = direction if raised == 0.0 else None
             step_source: Literal["newton", "bfgs", "interpolation"]
             if overshoot is not None:
                 assert previous_rho is not None
                 step = (overshoot - 1.0) * (rho - previous_rho)
                 step_source = "interpolation"
+                reused = False
+            elif penalty_step is not None:
+                step = penalty_step
+                ridge = 0.0
+                step_source = "newton"
                 reused = False
             elif reused:
                 assert inverse_memory is not None
@@ -1370,7 +1501,6 @@ def run_newton_endgame(
                 step_source = "bfgs"
                 bfgs_count += 1
             else:
-                hessian_trusted = False
                 hessian: NDArray[np.float64] | None = None
                 certified = np.zeros(count, dtype=bool)
                 try:
@@ -1378,6 +1508,7 @@ def run_newton_endgame(
                 except LamlDerivativeError:
                     hessian_pass = None
                 if hessian_pass is not None:
+                    penalty_refuted = False
                     hessian = hessian_pass.hessian
                     assert hessian is not None and hessian_pass.hessian_certificate is not None
                     if active_index.size:
@@ -1501,6 +1632,8 @@ def run_newton_endgame(
                 fit_indices.append(len(coefficient_fits) - 1)
                 tolerances.append(fitter.tolerance)
                 landing = landed_evidence(trial_lambdas, trial_fit, trial_objective)
+                if penalty_step is not None and not _admits_penalty_hessian(trial_fit):
+                    landing = None  # a trial of a step on B where B is not admitted
                 if landing is not None:
                     accepted_fit = trial_fit
                     accepted_lambdas = proposed_lambdas = trial_lambdas
@@ -1531,6 +1664,10 @@ def run_newton_endgame(
                     current.fit, objective, trial_fit, trial_objective
                 )
                 if candidate <= reference + ARMIJO_CONSTANT * scale * descent + ceiling_slack:
+                    if penalty_step is not None and not _admits_penalty_hessian(trial_fit):
+                        # B steps only to a fit that admits it: a shorter step is tried,
+                        # and when none is admitted the exact path steps from here.
+                        continue
                     accepted_fit = trial_fit
                     accepted_lambdas = trial_lambdas
                     accepted_objective = trial_objective
@@ -1540,6 +1677,11 @@ def run_newton_endgame(
                 # Every trial collapsed onto the current point: nothing to move.
                 newton_count -= 1
                 remaining += 1
+                if penalty_step is not None:
+                    # A step on B that rounds onto this point is refused there: the
+                    # exact Hessian is formed here, as after any refused step on B.
+                    force_exact = True
+                    continue
                 if not stationary and norm < score_bar:
                     return converged_outcome(recorded)
                 return finish("objective_rejected", recorded, norm)
@@ -1593,6 +1735,11 @@ def run_newton_endgame(
             if step_source == "interpolation" and remaining > 0:
                 overshoot = None
                 continue
+            if penalty_step is not None and remaining > 0:
+                # The derivative-free Hessian misjudged this point: form the exact
+                # Hessian here, as after a refused quasi-Newton step.
+                force_exact = True
+                continue
             if reused and remaining > 0:
                 # The memory misjudged this point: form the exact Hessian here
                 # and step again before giving up on the line search.
@@ -1621,6 +1768,7 @@ def run_newton_endgame(
         previous_rho = rho
         previous_gradient = gradient
         previous_certificate = certificate
+        stepped_on_penalty = penalty_step is not None
         previous_objective = objective
         accepted_count += 1
         if landing is not None:

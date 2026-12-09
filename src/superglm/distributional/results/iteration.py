@@ -86,6 +86,15 @@ class DistributionalEFSConfig:
     max_newton_iterations: int | None = None
     derivative_step: float = 1.0e-3  # endpoint_direction.DEFAULT_STEP (pinned by test)
     hessian_certificate_fraction: float = 0.1
+    # The curvature the endgame steps on. ``"penalty"``: the Newton step on the
+    # Hessian terms that need no third or fourth likelihood derivative, which
+    # every gradient pass forms, wherever that matrix is positive definite on
+    # the terms the step moves and the fit keeps more than half its penalty's
+    # curvature in every direction; the exact Hessian pass when it is not, or
+    # when its step is refused. ``"exact"``: never that matrix; the exact
+    # Hessian pass, and the quasi-Newton memory seeded from one, which every
+    # ``outer`` but ``"efs+finish"`` takes whatever this names.
+    newton_hessian: Literal["penalty", "exact"] = "penalty"
     # ``None`` resolves to ``max(1e14, maximum_lambda)``: a cap above 1e14 is
     # itself the conditioning limit rather than a configuration error.
     maximum_lambda_conditioning: float | None = None
@@ -201,6 +210,8 @@ class DistributionalEFSConfig:
             raise ValueError("acceleration must be 'none' or 'multisecant'")
         if self.outer not in ("efs", "efs+finish", "efs+newton", "efs+stationary"):
             raise ValueError("outer must be 'efs', 'efs+finish', 'efs+newton' or 'efs+stationary'")
+        if self.newton_hessian not in ("penalty", "exact"):
+            raise ValueError("newton_hessian must be 'penalty' or 'exact'")
         newton_cap = self.max_newton_iterations
         if newton_cap is not None and (
             isinstance(newton_cap, bool) or not isinstance(newton_cap, int) or newton_cap < 1
@@ -278,7 +289,8 @@ class DistributionalEFSIteration:
     # The Newton endgame's record.  ``stage="newton"`` iterations carry the
     # exact LAML gradient (with its finite-difference certificate) that
     # produced their step, the largest Hessian certificate on the active set
-    # (``None`` on a pass that formed no exact Hessian: a quasi-Newton step
+    # (``None`` on a pass that formed no exact Hessian: a Newton step on the
+    # derivative-free Hessian, a quasi-Newton step
     # from the reused memory, an interpolation step back into a step that
     # overshot, or a bracket step), the
     # projected-gradient norm judged for convergence, and the largest
