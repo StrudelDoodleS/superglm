@@ -1,9 +1,12 @@
 """OrderedCategorical as an interaction parent: build-side enabler."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 
+import superglm as sg
 from superglm import Categorical, SuperGLM
 from superglm.dm_builder import (
     should_discretize_spline_categorical_interaction,
@@ -19,6 +22,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.spline import Spline, _SplineBase
 
 BANDS = ["18-25", "26-35", "36-45", "46-55", "56+"]
+U = np.finfo(np.float64).eps / 2
 
 
 def _frame(n=3000, seed=0):
@@ -250,6 +254,44 @@ def test_oc_interaction_predict_round_trips_training_frame():
     mu_train = model.predict(df)
     assert mu_train.shape == (len(df),)
     assert np.all(np.isfinite(mu_train)) and np.all(mu_train > 0)
+
+
+@pytest.mark.parametrize(
+    "interaction",
+    [TensorInteraction("age_band", "power"), SplineCategorical("age_band", "region")],
+    ids=["tensor", "by level"],
+)
+def test_lss_predict_reads_an_oc_interaction_parent_as_its_fit_did(interaction):
+    """SuperLSS predicts an ordered parent of an interaction on its level scores.
+
+    The training rows reproduce the fitted linear predictor, and new rows
+    predict with standard errors, on both prediction routes (eta and design).
+    """
+    df, _ = _frame(n=1500)
+    rng = np.random.default_rng(3)
+    band = df["age_band"].map(dict(zip(BANDS, [0.4, 0.1, 0.0, 0.1, 0.3])))
+    y = (band + 0.004 * df["power"] + rng.normal(0.0, 0.3, len(df))).to_numpy()
+    family = sg.GaussianLS()
+    location = family.location(
+        sg.term("age_band", _oc()),
+        sg.s("power", kind="ps", n_knots=4),
+        sg.cat("region"),
+        sg.interaction(interaction),
+    )
+    model = sg.SuperLSS(family, location, family.scale())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(df, y)
+
+    fitted_eta = model._require_fitted().result.eta
+    link = model.predict_link(df).to_numpy()
+    tolerance = 64 * len(model.coef_) * U * max(1.0, float(np.abs(fitted_eta).max()))
+    np.testing.assert_allclose(link, fitted_eta, rtol=0.0, atol=tolerance)
+
+    new = df.iloc[:20].assign(power=np.linspace(25.0, 195.0, 20))
+    new_link, new_se = model.predict_link(new, se_fit=True)
+    assert np.all(np.isfinite(new_link.to_numpy()))
+    assert np.all(np.isfinite(new_se.to_numpy())) and np.all(new_se.to_numpy() > 0.0)
 
 
 def test_oc_interaction_predict_rejects_unseen_level():

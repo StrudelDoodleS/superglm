@@ -54,6 +54,7 @@ from superglm.distributional.prediction_design import (
     _score_interaction,
     _term_indices,
     group_level_values,
+    interaction_parent_columns,
     label_columns,
     warn_population_levels,
 )
@@ -361,7 +362,9 @@ def _eta_tasks(
             if group in predictor.compiled.feature_order
             else None
         )
-        left, right = frame.column_array(left_name), frame.column_array(right_name)
+        left, right = interaction_parent_columns(
+            predictor, interaction, frame.column_array(left_name), frame.column_array(right_name)
+        )
         for rows in ranges(interaction):
             levels: list = []
             tasks.append(
