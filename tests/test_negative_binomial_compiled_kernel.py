@@ -6,6 +6,9 @@ compiled operation for operation, so it is held to that loop's bits.
 
 from __future__ import annotations
 
+import itertools
+import math
+
 import numpy as np
 import pytest
 
@@ -104,3 +107,32 @@ def test_series_rows_dispatch_to_the_compiled_core(monkeypatch: pytest.MonkeyPat
     block = compiled._PARALLEL_BLOCK
     whole = [expected] if expected < nb_kernel._PARALLEL_MIN_ROWS else None
     assert calls == (whole or [min(block, expected - start) for start in range(0, expected, block)])
+
+
+@pytest.mark.parametrize("prior", (True, False), ids=("prior", "frequency"))
+def test_a_count_zero_row_in_the_window_is_the_rows_own_direct_channels(prior: bool) -> None:
+    """The closed form's premise and result on the window's corners: ``_row`` serves every
+    count-0 row there, and the closed form is its value to the bit, its mean channels to the
+    bit, and its size channels to the bit where ``_row``'s recurrence route takes them (a ratio
+    past the series' start, or a Poisson limit), else to the series' rounding. Mutation check:
+    any change to the closed form's arithmetic or its Poisson limit."""
+    window = compiled._ZERO_ROW_WINDOW
+    axis = (-window, -60.0, -3.0, -1e-3, 0.0, 2.0, 60.0, window)
+    weights = (math.exp(-window), 1e-3, 1.0, math.exp(window)) if prior else (1.0, 3.0, 2.0**53)
+    scratch = tuple(np.empty(nb_kernel._SERIES_ORDER) for _ in range(3))
+    tables = (nb_kernel._SERIES_EXPONENTS, nb_kernel._SERIES_BERNOULLI)
+    exact = 0
+    for eta_mean, eta_theta, weight in itertools.product(axis, axis, weights):
+        mean, theta = math.exp(eta_mean), math.exp(eta_theta)
+        row = compiled._row(0, mean, theta, weight, prior, 2, *tables, *scratch)
+        closed = compiled._zero_count_row(mean, theta, weight, prior, 2)
+        assert row[0] and closed[0], (eta_mean, eta_theta, weight)
+        direct = row[7:]
+        assert closed[1] == row[1]
+        assert (closed[2], closed[4], closed[5]) == (direct[0], direct[2], direct[3])
+        if mean / theta > nb_kernel._SERIES_RATIO or closed[3] == 0.0:
+            assert (closed[3], closed[6]) == (direct[1], direct[4])
+            exact += 1
+        else:
+            np.testing.assert_allclose((closed[3], closed[6]), (direct[1], direct[4]), rtol=1e-13)
+    assert 0 < exact < len(axis) ** 2 * len(weights)

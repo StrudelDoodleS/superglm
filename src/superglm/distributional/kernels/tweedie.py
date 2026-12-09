@@ -401,6 +401,8 @@ class TweediePredictorRows:
     """
 
     __slots__ = ("_link", "_mode", "_power_rows", "_shared_power", "_weight", "_y")
+    # The parameter-independent carrier's total: the family's carrier is zero on every row.
+    carrier = 0.0
 
     def __init__(self, y, weight, semantics, power_link, shared_power: bool) -> None:
         self._y = _compiled_operand(y)

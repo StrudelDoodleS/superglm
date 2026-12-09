@@ -158,6 +158,82 @@ def test_a_tweedie_positive_row_past_the_normal_range_is_the_natural_routes(
     assert rows.evaluate(0, 0, 1, stack, order) == (False, 0.0)
 
 
+@pytest.mark.parametrize("order", (0, 2))
+@pytest.mark.parametrize(
+    ("count", "eta_mean", "eta_theta", "weight"),
+    [
+        (0.0, 320.0, 0.0, 1.0),
+        (0.0, -320.0, 0.0, 1.0),
+        (2.0, 0.0, -320.0, 1.0),
+        (0.0, 0.0, 0.0, 2.0**-460),
+        (0.0, 320.0, 0.0, 2.0**-100),
+        (0.0, 70.0, 320.0, 2.0**-460),
+        (0.0, 280.0, 348.0, 1.0),
+        (0.0, 0.0, 710.0, 1.0),
+        (1.0, 710.0, 0.0, 1.0),
+        (1.0, float("nan"), 0.0, 1.0),
+        (0.0, 0.0, float("nan"), 1.0),
+        (0.0, 0.0, float("inf"), 1.0),
+        (1.0, float("-inf"), 0.0, 1.0),
+    ],
+    ids=(
+        "mean",
+        "small_mean",
+        "size",
+        "weight",
+        "mean_scaled_into_the_domain",
+        "weight_of_a_poisson_limit",
+        "poisson_surrogate",
+        "size_overflow",
+        "mean_overflow",
+        "nan_mean",
+        "nan_size",
+        "infinite_size",
+        "zero_mean",
+    ),  # fmt: skip
+)
+def test_a_negative_binomial_row_past_its_domain_is_the_natural_routes(
+    count, eta_mean, eta_theta, weight, order
+):
+    """Declined at both orders where the natural route refuses the row: a parameter, weight or
+    Poisson surrogate outside the kernel's domain, or a predictor its link leaves infinite or
+    undefined. Mutation check: drop the size's test from the rows, or a domain test from the
+    count-0 closed form."""
+    rows = edges.nb_kernel.negative_binomial_predictor_rows(
+        np.array([count]), np.array([weight]), "prior", 0.0
+    )
+    stack = np.empty((7, 1))
+    stack[:2, 0] = eta_mean, eta_theta
+    assert rows.evaluate(0, 0, 1, stack, order) == (False, 0.0)
+    route = BY_NAME["negative_binomial_predictor_prior"]
+    columns = tuple(np.array([v]) for v in (count, eta_mean, eta_theta, weight))
+    with np.errstate(all="ignore"):
+        assert not edges.array_rows(route, columns, 2, 3)[1][0]
+
+
+@pytest.mark.parametrize("eta_theta", (-5.0, 0.0, 5.0, 40.0, 400.0))
+def test_a_count_one_row_past_its_poisson_limit_reads_its_own_sizes_mean_curvature(eta_theta):
+    """``-mean (1 + 1/size) / (1 + mean/size)^2`` at the row's own size, and past the domain at
+    the limit itself, ``-mean``. The kernel's surrogate size ``2^60 mean`` reads ``1/size`` there
+    as about ``2^-60/mean``: at ``mean = e^-50`` and ``size = 1``, ``4500 mean`` for ``2 mean``.
+    Mutation check: take the surrogate's mean channels."""
+    mp = pytest.importorskip("mpmath")
+    eta_mean = -50.0
+    rows = edges.nb_kernel.negative_binomial_predictor_rows(
+        np.array([1.0]), np.ones(1), "prior", 0.0
+    )
+    stack = np.empty((7, 1))
+    stack[:2, 0] = eta_mean, eta_theta
+    assert rows.evaluate(0, 0, 1, stack, 2)[0]
+    with mp.workdps(60):
+        mean, size = mp.exp(eta_mean), mp.exp(eta_theta)
+        curvature = mean * (1 + 1 / size) / (1 + mean / size) ** 2
+        score = size * (1 - mean) / (mean + size)
+    assert stack[0, 0] == pytest.approx(float(curvature), rel=1e-14)
+    assert stack[3, 0] == pytest.approx(float(score), rel=1e-14)
+    assert stack[1, 0] == stack[2, 0] == stack[4, 0] == 0.0
+
+
 @pytest.mark.parametrize(
     "eta_power", [37.0, -38.0, 40.0, -40.0, float("inf"), float("-inf"), float("nan")]
 )
@@ -295,6 +371,20 @@ def _off_predictor_rows(original, edge_of):
     return rows
 
 
+def _off_negative_binomial_predictor_rows(original, edge_of):
+    """The row kernel takes its rows through ``stack``, so the off entries are made there."""
+
+    def rows(counts, weights, prior, row_start, first, last, stack, *args):
+        row = row_start + first
+        inside = edge_of(float(counts[row]), *stack[:2, first], weights[row])
+        result = original(counts, weights, prior, row_start, first, last, stack, *args)
+        if inside:
+            stack[:3, first:last] *= MUTATED
+        return result
+
+    return rows
+
+
 def _column(index, test):
     return lambda columns: test(columns[index])
 
@@ -380,6 +470,24 @@ _EDGES = {
             "_tweedie_predictor_rows",
             _off_predictor_rows,
             lambda y, eta_mean, eta_phi, eta_power, w: abs(eta_mean) >= 50.0,
+        ),
+    ),
+    "negative_binomial_predictor_prior": (
+        lambda columns: (columns[0] == 0.0) & (columns[1] <= -50.0),
+        (
+            edges.nb_kernel._compiled,
+            "predictor_rows",
+            _off_negative_binomial_predictor_rows,
+            lambda count, eta_mean, eta_theta, w: count == 0.0 and eta_mean <= -50.0,
+        ),
+    ),
+    "negative_binomial_predictor_frequency": (
+        _column(2, lambda eta_theta: eta_theta >= 50.0),
+        (
+            edges.nb_kernel._compiled,
+            "predictor_rows",
+            _off_negative_binomial_predictor_rows,
+            lambda count, eta_mean, eta_theta, w: eta_theta >= 50.0,
         ),
     ),
 }
