@@ -27,7 +27,10 @@ from superglm.features.interaction import (
     TensorInteraction,
 )
 from superglm.features.numeric import Numeric
-from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.ordered_categorical import (
+    OrderedCategorical,
+    resolve_interaction_parent_of,
+)
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
@@ -139,6 +142,22 @@ def group_level_values(
     spec = predictor.compiled.specs[interaction.group]
     return group_term_level_values(
         lambda labels: _score_feature(spec, labels, coefficients), interaction._levels
+    )
+
+
+def interaction_parent_columns(
+    predictor: CompiledPredictor, interaction: Any, left: NDArray, right: NDArray
+) -> tuple[NDArray, NDArray]:
+    """An interaction's parent columns as its fit read them (``resolve_interaction_parent_of``).
+
+    An ``OrderedCategorical`` parent enters on its level scores; every other
+    column as the frame carries it.
+    """
+    specs = predictor.compiled.specs
+    left_name, right_name = interaction.parent_names
+    return (
+        resolve_interaction_parent_of(interaction, specs.get(left_name), left)[1],
+        resolve_interaction_parent_of(interaction, specs.get(right_name), right)[1],
     )
 
 
@@ -526,7 +545,9 @@ def _predictor_rows(
         interaction = predictor.compiled.interaction_specs[name]
         slope_indices = _term_indices(predictor.compiled.groups, name)
         left_name, right_name = interaction.parent_names
-        left, right = columns[left_name][rows], columns[right_name][rows]
+        left, right = interaction_parent_columns(
+            predictor, interaction, columns[left_name][rows], columns[right_name][rows]
+        )
         levels: list = []
         values = _interaction_rows(
             predictor,
