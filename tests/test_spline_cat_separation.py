@@ -709,6 +709,16 @@ def test_a_held_levels_main_effect_is_its_average_relativity_as_predicted(
     )
 
 
+def test_a_held_level_is_centred_on_every_row_when_the_book_spans_several_blocks(monkeypatch):
+    """The 73 ages of the book span eleven blocks of seven, the last one short."""
+    monkeypatch.setattr("superglm.features.interaction._CENTRING_BLOCK_ROWS", 7)
+    X, y = held_level_book()
+    model = held_level_fit(X, y, "fit")
+    log_ratio = predicted_log_ratio(model, X)
+    row, _ = shown_main_effect(model)
+    assert abs(row.coef - log_ratio.mean()) <= decomposition_tolerance(log_ratio)
+
+
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_a_held_levels_summary_row_is_the_predicted_contrast_and_its_standard_error(method):
     """The summary's ``Area[B]`` is the book-average contrast, with that contrast's standard error.

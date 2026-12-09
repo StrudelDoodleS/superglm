@@ -421,6 +421,9 @@ def _separated_ranges(
 
 # ── SplineCategorical ──────────────────────────────────────────
 
+# Distinct values a held level's centring evaluates at once, so it holds no dense column.
+_CENTRING_BLOCK_ROWS = 8192
+
 
 class SplineCategorical:
     """Varying-coefficient interaction: spline curve per categorical level.
@@ -915,9 +918,13 @@ class SplineCategorical:
         omega = np.asarray(spec._build_penalty(), dtype=np.float64)
         constraint = spec._apply_constraints(None, omega, main_effect=False)[3]
         values, inverse = np.unique(x_spline, return_inverse=True)
-        rows = np.asarray(self._raw_rows(np.clip(values, *clip)), dtype=np.float64)
         counts = np.bincount(np.ravel(inverse), weights=geometry_weight, minlength=values.size)
-        centring = counts @ (rows if constraint is None else rows @ constraint)
+        blocks = (
+            slice(at, at + _CENTRING_BLOCK_ROWS)
+            for at in range(0, values.size, _CENTRING_BLOCK_ROWS)
+        )
+        centring = sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
+        centring = centring if constraint is None else centring @ constraint
         complement = np.linalg.qr(centring.reshape(-1, 1), mode="complete")[0][:, 1:]
         projection = complement if constraint is None else constraint @ complement
         held = replace(
