@@ -460,6 +460,69 @@ def tweedie_predictor_rows(y, weight, semantics, power_link, shared_power):
     return TweediePredictorRows(response, values, semantics, power_link, shared_power)
 
 
+class TweedieThirdRows:
+    """A fit's third derivatives in predictor coordinates, for log mean and dispersion and a
+    certified power: the derivative of the published windowed curvature along each predictor.
+
+    Owner: the gradient pass that asks the family for it; it holds the response and weights,
+    which the kernel checks row by row as it reads them. A block declines with False where any
+    of its rows needs the natural route (``_tweedie_third_predictor_rows``).
+    """
+
+    __slots__ = ("_link", "_mode", "_weight", "_y")
+    # The compiled kernels every block calls (``pooled_for``'s ``kernels``), in a tuple: a
+    # dispatcher held as a class attribute would bind as a method.
+    kernels = (_compiled._tweedie_third_predictor_rows,)
+
+    def __init__(self, y, weight, semantics, power_link) -> None:
+        self._y = _compiled_operand(y)
+        self._weight = _compiled_operand(weight)
+        self._mode = 0 if semantics == "prior" else 1
+        self._link = power_link
+
+    def blocks(self, eta, values) -> Callable[[int, int], bool]:
+        """``evaluate(first, last)`` writing rows ``first..last`` of ``eta`` ``(n, 3)`` into
+        ``values`` ``(3, n, 6)``, each row from its own predictors alone; False where it declines.
+
+        One power serving every row is put through the link once, here.
+        """
+        operand = np.ascontiguousarray(eta, dtype=np.float64).view()
+        operand.flags.writeable = False
+        link = self._link
+        eta_p = operand[:, 2]
+        shared = len(eta_p) > 0 and bool(np.all(eta_p == eta_p[0]))
+
+        def derivatives(column):
+            return (
+                link.inverse(column),
+                link.deriv_inverse(column),
+                link.deriv2_inverse(column),
+                link.deriv3_inverse(column),
+            )
+
+        held = derivatives(eta_p[:1]) if shared else None
+        constants = (min(_DEFAULT_MAX_TERMS, _MAX_SAFE_MODE + 1), _DEFAULT_LOG_CUTOFF, values)
+
+        def evaluate(first: int, last: int) -> bool:
+            power = held if held is not None else derivatives(eta_p[first:last])
+            return _compiled._tweedie_third_predictor_rows(
+                self._y, self._weight, self._mode, operand, first, last,
+                *power, 0 if shared else -1, link.lower, link.upper, *constants,
+            )  # fmt: skip
+
+        return evaluate
+
+
+def tweedie_third_rows(y, weight, semantics, power_link) -> TweedieThirdRows | None:
+    """The fit's third-derivative rows, or None where its weights or power walls need the
+    natural route; rows are checked as the kernel reads them."""
+    if semantics not in ("prior", "frequency") or not (
+        _MIN_POWER <= power_link.lower and power_link.upper <= _MAX_POWER
+    ):
+        return None
+    return TweedieThirdRows(y, weight, semantics, power_link)
+
+
 def tweedie_hessian_direction(
     y: NDArray[np.float64],
     mean: NDArray[np.float64],
@@ -584,8 +647,10 @@ def tweedie_natural_fourth(
 __all__ = [
     "TweedieNumericalRefusal",
     "TweediePointEvaluation",
+    "TweedieThirdRows",
     "initialize_tweedie",
     "evaluate_tweedie_rows",
     "tweedie_hessian_direction",
     "tweedie_natural_fourth",
+    "tweedie_third_rows",
 ]
