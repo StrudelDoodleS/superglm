@@ -940,7 +940,15 @@ class SuperLSS:
             (or once the Fellner--Schall loop stops with a converged
             coefficient fit).
             ``"efs+stationary"`` continues until the projected LAML gradient
-            meets the stationarity tolerance. ``None`` (default) selects
+            meets the stationarity tolerance. ``"efs+finish"`` steps on the
+            LAML Hessian's terms that need no third or fourth likelihood
+            derivative where those are positive definite and the fit keeps more
+            than half its smoothing penalty's curvature, and on the exact Hessian
+            elsewhere; a finish that formed no exact Hessian judges its curvature
+            on those terms and on the gradient's change along its steps, and one
+            that stalls is run again on the exact Hessian. ``"efs+newton"`` and
+            ``"efs+stationary"`` never step on those terms.
+            ``None`` (default) selects
             ``"efs+finish"``, except for families with discontinuous curvature
             (``TwoPieceNormalLSS``, ``TwoPieceLogNormalLSS``), which use
             ``"efs"``.

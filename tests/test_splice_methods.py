@@ -243,13 +243,16 @@ def _frame(n):
     return pd.DataFrame({"x": np.linspace(-1, 1, n)}, index=10 + np.arange(n) // 2)
 
 
-def _check_pins(answers, pins):
+def _check_pins(answers, pins, *, reml=False):
     # The pins are this machine's float64 fit; another BLAS build rounds the fit's
     # solves differently, at about 1e-11 in each parameter. The far-tail survival is
-    # the parameters' power, about 1/shape times more sensitive.
+    # the parameters' power, about 1/shape times more sensitive. A REML search ends
+    # near its optimum rather than at it, where its steps decide (``RTOL_REML``).
     for name, expected in pins.items():
         rtol = 1e-6 if name == "predict_survival_far" else 1e-8
-        np.testing.assert_allclose(answers[name], expected, rtol=rtol, atol=0, err_msg=name)
+        np.testing.assert_allclose(
+            answers[name], expected, rtol=RTOL_REML if reml else rtol, atol=0, err_msg=name
+        )
 
 
 def test_split_answers_equal_split_splice_on_seed_544():
@@ -265,7 +268,10 @@ def test_split_answers_equal_split_splice_on_seed_544():
     _check_pins(_pinned_answers(splice, X.iloc[:3], u), pinned["answers"])
 
 
+@pytest.mark.pins_behaviour
 def test_split_answers_equal_split_splice_with_terms_censoring_and_counts():
+    """Pins a split splice's answers under REML, with terms, censoring and counts, as
+    ``SplitSplice`` gave them, to the distance two REML searches stop apart."""
     pinned = PINS["seed570_lognormal_fit_reml"]
     rng = np.random.default_rng(570)
     n, u = 4000, 100.0
@@ -287,7 +293,7 @@ def test_split_answers_equal_split_splice_with_terms_censoring_and_counts():
         exceedance_terms=[s("x", k=5)],
     )
     _quiet(splice.fit_reml, X, y, count, censored=right)
-    _check_pins(_pinned_answers(splice, X.iloc[[0, 1999, 3999]], u), pinned["answers"])
+    _check_pins(_pinned_answers(splice, X.iloc[[0, 1999, 3999]], u), pinned["answers"], reml=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -326,7 +332,8 @@ def _every_answer(splice, rows, u):
 def test_gamma_and_log_normal_answers_keep_their_values_from_before_the_move(key):
     """Pins every answer of gamma and log-normal splices, in both methods, as they were
     before the splice read its body functionals from the families: on this machine the
-    move left them bit for bit equal."""
+    move left them bit for bit equal. Those of a REML fit are held to the distance two
+    REML searches stop apart."""
     setup, body, method = key.split("/")
     pinned = BODY_PINS[key]
     u = pinned["threshold"]
@@ -358,7 +365,7 @@ def test_gamma_and_log_normal_answers_keep_their_values_from_before_the_move(key
         )
         _quiet(splice.fit_reml, X, np.minimum(y, u + 60), count, censored=right)
         rows = X.iloc[[0, 1999, 3999]]
-    _check_pins(_every_answer(splice, rows, u), pinned["answers"])
+    _check_pins(_every_answer(splice, rows, u), pinned["answers"], reml=setup == "seed570")
 
 
 # --------------------------------------------------------------------------- #

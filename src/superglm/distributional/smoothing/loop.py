@@ -279,10 +279,12 @@ def _endgame_config(config: DistributionalEFSConfig) -> DistributionalEFSConfig:
     """The config the Newton endgame runs on.
 
     ``"efs+finish"`` finishes a plateau on the exact gradient, an order tighter
-    than the plateau's own bar.
+    than the plateau's own bar, and sets aside a finish that is not stationary. The
+    other schedules publish whatever state their endgame ends at, so that endgame
+    takes the exact Hessian's path.
     """
     if not _OUTER_MODES[config.outer].finishes_plateau:
-        return config
+        return replace(config, newton_hessian="exact")
     return replace(config, outer="efs+newton", tolerance=_FINISH_TOLERANCE * config.tolerance)
 
 
@@ -1447,25 +1449,28 @@ class _SmoothingSearch:
     def _endgame_from_here(self, budget: int) -> tuple[NewtonEndgameOutcome, bool]:
         """Run the endgame and take the state it ends at; whether a plateau's finish stalled.
 
-        A finish ``max_iterations`` cut short, below its own budget, did not stall:
-        the limit only stops the search, at the state the finish reached, whatever
+        A finish that stalls after a step on the derivative-free Hessian is run again from
+        where it started on the exact one, so such a step never costs the search its
+        convergence. A finish ``max_iterations`` cut short, below its own budget, did not
+        stall: the limit only stops the search, at the state the finish reached, whatever
         the plateau it started from.
         """
-        entry = self.state
-        entry_fits = list(self.coefficient_fits) if self.mode.finishes_plateau else []
-        entry_iterations = len(self.history)
+        mark = self._mark()
+        entry = mark.state
         outcome = self._endgame_at(entry, budget)
-        cut = outcome.kind == "max_iterations" and budget < self.newton_budget
-        stalled = (
-            self.mode.finishes_plateau
-            and outcome.kind not in ("stationary", "cap_pressure")
-            and not cut
-        )
+        stalled = self._stalled(outcome, budget)
+        if stalled and any(
+            step.accepted and step.step_source == "newton" and step.hessian_certificate is None
+            for step in self.history[mark.history_length :]
+        ):
+            self._rewind(mark)
+            outcome = self._endgame_at(entry, budget, exact=True)
+            stalled = self._stalled(outcome, budget)
         if stalled:
             # The plateau held where the finish started, not where it stalled, so a
             # finish that cannot reach stationarity leaves the search where it was.
-            self.coefficient_fits[:] = entry_fits
-            del self.history[entry_iterations:]
+            self.coefficient_fits[:] = mark.coefficient_fits
+            del self.history[mark.history_length :]
             outcome = replace(outcome, state=entry, derivatives=None)
         self.newton_budget -= outcome.newton_iterations
         self.endpoint_caps.update(outcome.endpoint_components)
@@ -1481,8 +1486,25 @@ class _SmoothingSearch:
         )
         return outcome, stalled
 
-    def _endgame_at(self, entry: EndgameState, budget: int) -> NewtonEndgameOutcome:
-        """The Newton endgame from ``entry``, for at most ``budget`` iterations."""
+    def _stalled(self, outcome: NewtonEndgameOutcome, budget: int) -> bool:
+        """Whether a plateau's finish, given ``budget`` iterations, ended short of stationarity."""
+        cut = outcome.kind == "max_iterations" and budget < self.newton_budget
+        return (
+            self.mode.finishes_plateau
+            and outcome.kind not in ("stationary", "cap_pressure")
+            and not cut
+        )
+
+    def _endgame_at(
+        self, entry: EndgameState, budget: int, *, exact: bool = False
+    ) -> NewtonEndgameOutcome:
+        """The Newton endgame from ``entry``, for at most ``budget`` iterations.
+
+        ``exact`` steps on the exact Hessian whatever the schedule's finish steps on.
+        """
+        config = self._finish_config()
+        if exact:
+            config = replace(config, newton_hessian="exact")
         return run_newton_endgame(
             self.family,
             self.layout,
@@ -1490,7 +1512,7 @@ class _SmoothingSearch:
             self.likelihood_plan,
             state=entry,
             solver_config=self.inner_config,
-            efs_config=self._finish_config(),
+            efs_config=config,
             chunk_size=self.chunk_size,
             phase_recorder=self.phase_recorder,
             reuse_session=self.reuse_session,
