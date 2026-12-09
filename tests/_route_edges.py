@@ -13,8 +13,10 @@ relative to the row's largest entry at that order.  A row where the routes diffe
 its bar is settled against mpmath: the compiled error may be at most ``FACTOR`` times the array
 route's error, or ``BAR`` times the row's conditioning.  The conditioning is ``1`` except where a
 route registers the limit its law cannot evaluate more accurately than: there both routes carry
-rounding of that size, and which is the smaller is a matter of the platform's libm.  Routes with no
-array route to differ from are held against mpmath alone.
+rounding of that size, and which is the smaller is a matter of the platform's libm.  A route that
+registers ``channels`` holds each score and curvature entry to its own scale instead of the row's
+largest entry, so an entry well conditioned beside a cancelling one keeps its own bar.  Routes with
+no array route to differ from are held against mpmath alone.
 
 Reference laws are written here from the published densities, with the oracle modules' loadings.
 Each is differentiated by central differences at four times the working precision, with step
@@ -90,6 +92,9 @@ class Route:
     conditioning: Callable[[tuple], np.ndarray] = lambda columns: np.ones_like(columns[0])
     curvature: Callable[[tuple], np.ndarray] | None = None
     bar: float = BAR
+    # ``(columns, score, Hessian) -> (score scales, Hessian scales)``, per row and entry in the
+    # route's units, each with its conditioning; a true jet's entries may set a row's scales.
+    channels: Callable[[tuple, np.ndarray, np.ndarray], tuple] | None = None
 
 
 def _jet(evaluated) -> Jet:
@@ -931,17 +936,60 @@ def _nb_conditioning(columns: tuple) -> np.ndarray:
     return np.maximum(1.0, columns[0])
 
 
-def _nb_predictor_curvature(prior: bool):
-    """A count's recurrence, as ``_nb_conditioning``; and a positive count's size curvature on
-    the log link sums terms of order one that cancel down to the order of the effective size,
-    so both routes hold it to the unit roundoff of those terms."""
+def _nb_predictor_channels(prior: bool):
+    """Each log-link entry's scale: the magnitude of the terms its formula adds, times the
+    conditioning that entry alone has.
 
-    def conditioning(columns: tuple) -> np.ndarray:
-        count, _, eta_theta, weight = columns
-        size = np.exp(eta_theta) * (weight if prior else 1.0)
-        return np.maximum(1.0, count) * np.where(count > 0.0, np.maximum(1.0, 1.0 / size), 1.0)
+    In effective units (``mu`` and ``theta`` the mean and size times a prior weight, ``m`` a
+    frequency weight, ``T = mu + theta``) the mean score ``m theta/T (c - mu)``, the mean curvature
+    ``m mu theta/T^2 (c + theta)`` and the mixed curvature ``-m mu theta/T^2 (c - mu)`` are closed
+    forms of a few roundings, held to their terms alone. The size score and curvature add the
+    recurrence's ``c`` terms, each at most ``(mu + c - 1)/T`` and cancelling to the size's order
+    where it is far below the mean, and ``theta (r/(1+r) - log1p r)``, ``r = mu/theta``, at the
+    lesser of its two forms' magnitudes, ``r/(1+r) + log1p r`` and the series' ``r^2/(1-r)``: the
+    kernel's own scales, with the recurrence's count, ``_nb_conditioning``, as their conditioning.
 
-    return conditioning
+    A row past the Poisson limit is read at a surrogate size, and held as the natural route's entry
+    holds it: the scores to the row's largest score, the curvatures to the row's largest natural
+    entry (``mu^2 l_mumu``, ``mu theta l_mutheta``, ``theta^2 l_thetatheta``: the true jet's log-link
+    Hessian less its score on the diagonal) plus, on the diagonal, the largest score the chain
+    rule adds there; times ``_nb_conditioning``.
+    """
+
+    def channels(columns: tuple, score: np.ndarray, hessian: np.ndarray) -> tuple:
+        count, eta_mean, eta_theta, weight = columns
+        unit = np.ones_like(weight)
+        scale, mass = (weight, unit) if prior else (unit, weight)
+        terms = _nb_conditioning(columns)
+        with np.errstate(all="ignore"):
+            mean, size = scale * np.exp(eta_mean), scale * np.exp(eta_theta)
+            total = mean + size
+            share_mean, share_size = mean / total, size / total
+            ratio = mean / size
+            series = np.where(ratio < 1.0, ratio * ratio / (1.0 - ratio), np.inf)
+            remainder = size * np.minimum(ratio / (1.0 + ratio) + np.log1p(ratio), series)
+            recurrence = count / total * (mean + np.maximum(count - 1.0, 0.0))
+            scores = mass[:, None] * np.column_stack(
+                (share_size * (count + mean), terms * (recurrence + remainder))
+            )
+            hessians = mass[:, None] * np.column_stack(
+                (
+                    share_mean * share_size * (count + size),
+                    share_mean * share_size * (count + mean),
+                    terms * (recurrence * (2.0 + share_size) + size * share_mean**2 + remainder),
+                )
+            )
+            limit = np.maximum(mean, np.maximum(count - 1.0, 0.0)) < np.finfo(float).eps * size
+            largest_score = terms * np.max(np.abs(score), axis=1)
+            natural = np.column_stack(
+                (hessian[:, 0] - score[:, 0], hessian[:, 1], hessian[:, 2] - score[:, 1])
+            )
+            largest = terms * np.max(np.abs(natural), axis=1)
+        scores[limit] = largest_score[limit, None]
+        hessians[limit] = largest[limit, None] + largest_score[limit, None] * np.array([1, 0, 1])
+        return scores, hessians
+
+    return channels
 
 
 ROUTES = (
@@ -1088,7 +1136,7 @@ ROUTES = (
         _nb_predictor_grid,
         array=_nb_predictor_array("prior"),
         conditioning=_nb_conditioning,
-        curvature=_nb_predictor_curvature(True),
+        channels=_nb_predictor_channels(True),
     ),
     Route(
         "negative_binomial_predictor_frequency",
@@ -1099,7 +1147,7 @@ ROUTES = (
         _frequency(_nb_predictor_grid),
         array=_nb_predictor_array("frequency"),
         conditioning=_nb_conditioning,
-        curvature=_nb_predictor_curvature(False),
+        channels=_nb_predictor_channels(False),
     ),
 )
 
@@ -1133,21 +1181,37 @@ def _relative_gaps(first: tuple, second: tuple, mass: np.ndarray) -> np.ndarray:
 
 
 def route_bars(route: Route, columns: tuple) -> np.ndarray:
-    """The bar of each row at orders 0, 1 and 2."""
+    """The bar of each row at orders 0, 1 and 2; a route's ``channels`` carry their entries'
+    conditioning in their scales, so its bar at orders 1 and 2 is the route's own."""
     conditioning = route.conditioning(columns)
+    if route.channels is not None:
+        own = np.ones_like(conditioning)
+        return route.bar * np.column_stack((conditioning, own, own))
     curvature = conditioning if route.curvature is None else route.curvature(columns)
     return route.bar * np.column_stack((conditioning, conditioning, curvature))
 
 
+def _channel_gaps(route: Route, columns: tuple, first: tuple, second: tuple, bars) -> np.ndarray:
+    """``_relative_gaps`` over the bars, with each score and curvature entry over its own scale,
+    the scales read from ``second``."""
+    scores, hessians = route.channels(columns, second[1], second[2])
+    scales = np.maximum(np.column_stack((scores, hessians)), np.finfo(float).tiny)
+    entries = np.column_stack((first[1] - second[1], first[2] - second[2]))
+    value = np.abs(first[0] - second[0]) / np.maximum(np.abs(second[0]), columns[-1])
+    return np.column_stack((value / bars[:, 0], np.abs(entries) / (scales * route.bar)))
+
+
 @dataclass(frozen=True)
 class Divergence:
-    """One row a route reads worse than the rule allows."""
+    """One row a route reads worse than the rule allows; ``channel`` is the entry, value first,
+    where the route holds each to its own scale."""
 
     route: str
     row: tuple
     compiled_error: float
     array_error: float
     order: int
+    channel: int | None = None
 
 
 def _order_errors(
@@ -1166,6 +1230,22 @@ def _order_errors(
             float(np.max(np.abs(jet[level][index] - truth)) / max(size, np.finfo(float).tiny))
         )
     return tuple(errors)
+
+
+def _channel_errors(jet: tuple, index: int, reference: tuple, mass: float, scales) -> tuple:
+    """``_order_errors``' value error, then each score and curvature entry's error over its scale."""
+    value, score, hessian = reference
+    entries = np.concatenate((jet[1][index], jet[2][index]))
+    truth = np.concatenate((score, hessian))
+    errors = np.abs(entries - truth) / np.maximum(scales, np.finfo(float).tiny)
+    return (abs(float(jet[0][index]) - value) / max(abs(value), mass), *map(float, errors))
+
+
+def _reference_scales(route: Route, row: tuple, reference: tuple) -> np.ndarray:
+    """The route's ``channels`` at one row, read from its reference."""
+    columns = tuple(np.array([value]) for value in row)
+    scores, hessians = route.channels(columns, np.array([reference[1]]), np.array([reference[2]]))
+    return np.concatenate((scores[0], hessians[0]))
 
 
 def _reference_choices(route: Route, row: tuple, units: tuple) -> list:
@@ -1205,7 +1285,11 @@ def sweep(route: Route, columns: tuple, *, max_references: int | None = None, au
     scaled_array = _scaled(array, units)
     bars = route_bars(route, columns)
     with np.errstate(all="ignore"):
-        over = np.max(_relative_gaps(scaled_compiled, scaled_array, columns[-1]) / bars, axis=1)
+        if route.channels is None:
+            gaps = _relative_gaps(scaled_compiled, scaled_array, columns[-1]) / bars
+        else:
+            gaps = _channel_gaps(route, columns, scaled_compiled, scaled_array, bars)
+        over = np.max(gaps, axis=1)
     both = served & answered & compiled.valid & array.valid
     # Routes within the bar of each other cannot fail the rule against any reference.
     settle = served & compiled.valid & (~both | ~(over <= 1.0))
@@ -1227,8 +1311,15 @@ def sweep(route: Route, columns: tuple, *, max_references: int | None = None, au
         unit = tuple(float(u[index]) for u in units)
         best = None
         for reference in _reference_choices(route, row, unit):
-            ours = _order_errors(scaled_compiled, index, reference, row[-1])
-            theirs = _order_errors(scaled_array, index, reference, row[-1])
+            if route.channels is None:
+                ours = _order_errors(scaled_compiled, index, reference, row[-1])
+                theirs = _order_errors(scaled_array, index, reference, row[-1])
+                row_bars = bars[index]
+            else:
+                scales = _reference_scales(route, row, reference)
+                ours = _channel_errors(scaled_compiled, index, reference, row[-1], scales)
+                theirs = _channel_errors(scaled_array, index, reference, row[-1], scales)
+                row_bars = (bars[index][0], *(route.bar for _ in scales))
             levels = [
                 (
                     mine / (FACTOR * (their if math.isfinite(their) else 0.0) + bar),
@@ -1236,15 +1327,16 @@ def sweep(route: Route, columns: tuple, *, max_references: int | None = None, au
                     mine,
                     their,
                 )
-                for level, (mine, their, bar) in enumerate(
-                    zip(ours, theirs, bars[index], strict=True)
-                )
+                for level, (mine, their, bar) in enumerate(zip(ours, theirs, row_bars, strict=True))
             ]
             if best is None or max(levels)[0] < best[0]:
                 best = max(levels)
         tightest = max(tightest, best[0])
-        if best[0] > 1.0:
+        if best[0] > 1.0 and route.channels is None:
             failures.append(Divergence(route.name, row, best[2], best[3], best[1]))
+        elif best[0] > 1.0:
+            order = 0 if best[1] == 0 else 1 if best[1] <= k else 2
+            failures.append(Divergence(route.name, row, best[2], best[3], order, best[1]))
     for index in np.flatnonzero(invalid_disagreement):
         row = tuple(float(c[index]) for c in columns)
         failures.append(Divergence(route.name, row, math.nan, math.nan, -1))

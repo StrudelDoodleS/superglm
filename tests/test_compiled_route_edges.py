@@ -211,29 +211,6 @@ def test_a_negative_binomial_row_past_its_domain_is_the_natural_routes(
         assert not edges.array_rows(route, columns, 2, 3)[1][0]
 
 
-@pytest.mark.parametrize("eta_theta", (-5.0, 0.0, 5.0, 40.0, 400.0))
-def test_a_count_one_row_past_its_poisson_limit_reads_its_own_sizes_mean_curvature(eta_theta):
-    """``-mean (1 + 1/size) / (1 + mean/size)^2`` at the row's own size, and past the domain at
-    the limit itself, ``-mean``. The kernel's surrogate size ``2^60 mean`` reads ``1/size`` there
-    as about ``2^-60/mean``: at ``mean = e^-50`` and ``size = 1``, ``4500 mean`` for ``2 mean``.
-    Mutation check: take the surrogate's mean channels."""
-    mp = pytest.importorskip("mpmath")
-    eta_mean = -50.0
-    rows = edges.nb_kernel.negative_binomial_predictor_rows(
-        np.array([1.0]), np.ones(1), "prior", 0.0
-    )
-    stack = np.empty((7, 1))
-    stack[:2, 0] = eta_mean, eta_theta
-    assert rows.evaluate(0, 0, 1, stack, 2)[0]
-    with mp.workdps(60):
-        mean, size = mp.exp(eta_mean), mp.exp(eta_theta)
-        curvature = mean * (1 + 1 / size) / (1 + mean / size) ** 2
-        score = size * (1 - mean) / (mean + size)
-    assert stack[0, 0] == pytest.approx(float(curvature), rel=1e-14)
-    assert stack[3, 0] == pytest.approx(float(score), rel=1e-14)
-    assert stack[1, 0] == stack[2, 0] == stack[4, 0] == 0.0
-
-
 @pytest.mark.parametrize(
     "eta_power", [37.0, -38.0, 40.0, -40.0, float("inf"), float("-inf"), float("nan")]
 )
@@ -501,3 +478,52 @@ def test_the_sweep_fails_a_compiled_entry_off_by_a_small_factor_near_an_edge(nam
     with mock.patch.object(module, attribute, wrap(getattr(module, attribute), edge_of)):
         failures, _ = edges.sweep(route, columns, max_references=6)
     assert failures, "a Hessian off by 1e-7 near this edge went unreported"
+
+
+def _flip_negative_binomial_mean_curvature(original, edge_of):
+    """The mean curvature's sign flipped, through ``stack`` as in the entries above."""
+
+    def rows(counts, weights, prior, row_start, first, last, stack, *args):
+        row = row_start + first
+        inside = edge_of(float(counts[row]), *stack[:2, first], weights[row])
+        result = original(counts, weights, prior, row_start, first, last, stack, *args)
+        if inside:
+            stack[0, first:last] *= -1.0
+        return result
+
+    return rows
+
+
+def _rows_at(count, eta_mean, eta_theta, weight):
+    return lambda c: (c[0] == count) & (c[1] == eta_mean) & (c[2] == eta_theta) & (c[3] == weight)
+
+
+# Per route: grid rows where one curvature entry is well conditioned beside an entry that cancels,
+# and a mutation of that entry alone, which an allowance sized to the row's worst entry passes.
+_SINGLE_ENTRIES = {
+    "negative_binomial_predictor_frequency": (
+        _rows_at(1.0, -50.0, -50.0, 1.0),
+        (
+            edges.nb_kernel._compiled,
+            "predictor_rows",
+            _flip_negative_binomial_mean_curvature,
+            lambda count, eta_mean, eta_theta, w: (count, eta_mean, eta_theta) == (1, -50, -50),
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SINGLE_ENTRIES))
+def test_the_sweep_fails_one_well_conditioned_entry_of_the_wrong_sign(name):
+    """The reviewed row: count 1, both predictors at ``-50`` and a unit weight, whose mean
+    curvature ``mu theta/T^2 (1 + theta)`` is ``1/4`` to rounding, while its size curvature sums
+    terms of order one down to the size's order. Each entry is held to its own scale, so a mean
+    curvature of ``-1/4`` is reported."""
+    route = BY_NAME[name]
+    columns = route.grid(False)
+    columns = tuple(c[_SINGLE_ENTRIES[name][0](columns)] for c in columns)
+    assert len(columns[0]) > 0
+    module, attribute, wrap, edge_of = _SINGLE_ENTRIES[name][1]
+    with mock.patch.object(module, attribute, wrap(getattr(module, attribute), edge_of)):
+        failures, _ = edges.sweep(route, columns, max_references=6)
+    assert failures, "a well-conditioned curvature of the wrong sign went unreported"

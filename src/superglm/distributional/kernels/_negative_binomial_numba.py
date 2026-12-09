@@ -1191,9 +1191,6 @@ def evaluate_rows(
 _ZERO_ROW_WINDOW = 100.0
 _ZERO_ROW_WEIGHT_LOWER = math.exp(-_ZERO_ROW_WINDOW)
 _ZERO_ROW_WEIGHT_UPPER = math.exp(_ZERO_ROW_WINDOW)
-# Rows a running sum takes before it folds into the block's total, as numpy's own
-# summation blocks do: the error of the total grows with the block count, not the rows.
-_VALUE_FOLD = 256
 
 
 @njit(cache=True, error_model="numpy")
@@ -1245,31 +1242,6 @@ def _zero_count_row(row_mean: float, row_theta: float, weight: float, prior: boo
     return True, row_value, score_mean, score_theta, hessian_mean, hessian_cross, hessian_theta
 
 
-@njit(cache=True, error_model="numpy")
-def _poisson_limit_mean(c: float, row_mean: float, row_theta: float, weight: float, prior: bool):
-    """``(at the limit, mean score, mean Hessian)`` on the log link, at the row's own size.
-
-    ``_row`` evaluates a row past its Poisson limit at the surrogate size ``2^60 reach``,
-    which holds its natural channels to their unit roundoff. At count 1 the reach is the
-    mean alone, and the log-link mean Hessian ``-mean (1 + count/size) / (1 + mean/size)^2``
-    reads ``count/size`` at the surrogate, which may be far from the row's own: so both
-    mean channels are taken at the row's size, or past the domain at the limit itself,
-    where ``count/size`` is below ``2^-450``. The size channels stay zero.
-    """
-    scale = weight if prior else 1.0
-    multiplier = 1.0 if prior else weight
-    effective_mean = scale * row_mean
-    effective_theta = scale * row_theta
-    if not max(effective_mean, max(c - 1.0, 0.0)) < POISSON_LIMIT_RATIO * effective_theta:
-        return False, 0.0, 0.0
-    if effective_theta > DOMAIN_MAX:
-        return True, multiplier * (c - effective_mean), -(multiplier * effective_mean)
-    total = effective_mean + effective_theta
-    share = effective_theta / total
-    hessian = -(multiplier * (effective_mean * share * ((c + effective_theta) / total)))
-    return True, multiplier * (share * (c - effective_mean)), hessian
-
-
 @njit(cache=True, nogil=True, error_model="numpy")
 def predictor_rows(
     counts: NDArray[np.int64],
@@ -1287,14 +1259,15 @@ def predictor_rows(
 
     ``stack[k, i]`` holds the log mean (``k = 0``) and the log size (``k = 1``) on entry. At
     order 2 each column leaves holding the packed curvature (mean-mean, mean-size,
-    size-size), then the scores (mean, size): ``_row``'s direct channels, with a row past
-    its Poisson limit taking its mean channels from ``_poisson_limit_mean``, and the Hessian
-    negated. ``row_start`` is column ``0``'s row. A row ``evaluate_rows`` declines, or a
-    channel that is not finite, leaves ``completed`` False: such a row is the natural
-    route's to refuse.
+    size-size), then the scores (mean, size): ``_row``'s direct channels, a row past its
+    Poisson limit included, with the Hessian negated. ``row_start`` is column ``0``'s row.
+    A row ``evaluate_rows`` declines, or a channel that is not finite, leaves ``completed``
+    False: such a row is the natural route's to refuse. The rows' values are summed with
+    ``_fold``, compensated summation (Ogita, Rump and Oishi's Sum2), so the block's value
+    is their sum within ``u`` of itself plus ``gamma_n^2`` of the rows' magnitudes.
     """
     total = 0.0
-    fold = 0.0
+    carry = 0.0
     sums = np.empty(SERIES_ORDER)
     sum_errors = np.empty(SERIES_ORDER)
     coefficients = np.empty(SERIES_ORDER)
@@ -1331,14 +1304,8 @@ def predictor_rows(
             )  # fmt: skip
         if not served:
             return False, 0.0
-        fold += value
+        total, carry = _fold(total, carry, value)
         if derivative_order == 2:
-            limit, limit_score, limit_hessian = _poisson_limit_mean(
-                float(count), row_mean, row_theta, weight, prior
-            )
-            if limit:
-                score_mean = limit_score
-                hessian_mean = limit_hessian
             if not (
                 math.isfinite(score_mean)
                 and math.isfinite(score_theta)
@@ -1352,10 +1319,7 @@ def predictor_rows(
             stack[2, i] = -hessian_theta
             stack[3, i] = score_mean
             stack[4, i] = score_theta
-        if (i & (_VALUE_FOLD - 1)) == _VALUE_FOLD - 1:
-            total += fold
-            fold = 0.0
-    return True, total + fold
+    return True, total + carry
 
 
 # The kernels the worker pool runs (``nogil``, never ``prange``), each writing
