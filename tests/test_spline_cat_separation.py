@@ -13,13 +13,29 @@ at its value at the level's last nonzero response, in the fit and in
 ``predict()``, naming the term, the level and the range.
 """
 
+import lzma
+import pickle
 import warnings
+from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, SeparationError, SeparationWarning, Spline, SuperGLM
+from superglm import (
+    Categorical,
+    Constraint,
+    ConvergenceWarning,
+    SeparationError,
+    SeparationWarning,
+    Spline,
+    SplineCategorical,
+    SuperGLM,
+)
+from superglm.inference.covariance import covariance_quadratic_form
+
+from . import _custom_margin_splines as custom_margins
 
 U = np.finfo(np.float64).eps / 2
 
@@ -568,3 +584,329 @@ def test_a_counting_program_hit_the_certificate_rules_out_does_not_refuse_the_de
         model.fit(X, y)
     assert [held.tolist() for held in decided] == [[False] * 8]
     assert model.predict(X).shape == (len(X),)
+
+
+# ── A held level's main effect and curve ──────────────────────────────────
+
+SAVED_V045 = Path(__file__).parent / "fixtures" / "saved_v0_45_0"
+
+
+def held_level_book(cut=60.0, n=5000, lower=False):
+    """Level B of Area has no claims from age ``cut`` up (below ``cut`` when ``lower``).
+
+    Ages 18 to 90, a third of them under 30; the truth is
+    ``exp(-0.3 + 0.6 exp(-(age - 18) / 12))`` times 1, 1.10 and 0.9 for A, B
+    and C, Poisson. B's curve is held at its last (or first) claimed age.
+    """
+    rng = np.random.default_rng(20261209)
+    young = rng.uniform(size=n) < 0.35
+    age = np.where(young, rng.integers(18, 30, size=n), rng.integers(30, 91, size=n)).astype(float)
+    area = rng.choice(["A", "B", "C"], size=n, p=[0.5, 0.3, 0.2])
+    eta = -0.3 + 0.6 * np.exp(-(age - 18) / 12.0)
+    eta += np.where(area == "B", np.log(1.10), np.where(area == "C", np.log(0.9), 0.0))
+    y = rng.poisson(np.exp(eta)).astype(float)
+    y[(area == "B") & ((age < cut) if lower else (age >= cut))] = 0.0
+    return pd.DataFrame({"DrivAge": age, "Area": area}), y
+
+
+def held_level_fit(X, y, method="fit_reml", *, spline=None, area=None, **options):
+    """DrivAge, Area with base A, and a DrivAge curve for each other level of Area."""
+    model = SuperGLM(
+        family="poisson",
+        features={
+            "DrivAge": Spline(n_knots=10) if spline is None else spline,
+            "Area": Categorical(base="A") if area is None else area,
+        },
+        interactions=[("DrivAge", "Area")],
+        **options,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        getattr(model, method)(X, y)
+    return model
+
+
+@contextmanager
+def shared_centring():
+    """Fit with a held level's curve centred as an unheld level's is: the same model, other coordinates."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            SplineCategorical, "_centred_as_scored", lambda self, info, *a: info, raising=False
+        )
+        yield
+
+
+def predicted_log_ratio(model, X, level="B", base="A", column="Area"):
+    """Each row's log prediction as ``level`` less its log prediction as ``base``.
+
+    Only the factor and its curves tell the two apart, so this is the level's
+    main effect plus its curve as scored at the row's covariate.
+    """
+    as_level = model.predict(X.assign(**{column: level}))
+    as_base = model.predict(X.assign(**{column: base}))
+    return np.log(as_level) - np.log(as_base)
+
+
+def shown_main_effect(model, name="Area[B]", feature="Area", level="B"):
+    """The level's summary row, and its main effect on the log scale as ``relativities()`` shows it."""
+    row = next(r for r in model.summary()._coef_rows if r.name == name)
+    table = model.relativities()[feature].set_index("level")
+    return row, float(np.log(table.loc[level, "relativity"]))
+
+
+def decomposition_tolerance(log_ratio):
+    """What separates two readings of one prediction on the log scale: rounding, not the fit.
+
+    Each reading sums a few terms, the curve's through its fitted map over the
+    level's basis, and the largest of them past a hold runs to tens on the log
+    scale, so allow 2**12 roundings of the prediction's own size.
+    """
+    return 2.0**12 * U * (1.0 + np.abs(log_ratio).max())
+
+
+@pytest.mark.parametrize("lower", [False, True], ids=["upper", "lower"])
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "discrete, n_bins", [(False, 256), (True, 256), (True, 16)], ids=["exact", "d256", "d16"]
+)
+def test_a_held_levels_main_effect_is_its_average_relativity_as_predicted(
+    lower, method, discrete, n_bins
+):
+    """B's main effect is B's relativity to A as ``predict`` gives it, averaged over the book.
+
+    No row of B reads its curve past the held age, yet the curve was centred
+    over the book on that part, which only the penalty sets. The main effect
+    took the difference: on the upper book under ``fit_reml`` it read 2.9e-4
+    (summary p 0.013) against a curve of 3,828 at age 18, where B's predicted
+    average is 0.443; on the lower book 1.9e-37. Centred on the curve as
+    scored, the main effect is that average, and the curve that
+    ``relativities()`` and ``plot_data()`` show is the rest of the prediction.
+    """
+    X, y = held_level_book(40.0 if lower else 60.0, lower=lower)
+    model = held_level_fit(X, y, method, discrete=discrete, n_bins=n_bins)
+    assert list(model._interaction_specs["DrivAge:Area"]._level_clip) == ["B"]
+
+    log_ratio = predicted_log_ratio(model, X)
+    tol = decomposition_tolerance(log_ratio)
+    row, table = shown_main_effect(model)
+    assert abs(row.coef - log_ratio.mean()) <= tol
+    assert abs(table - row.coef) <= tol
+
+    curve = model.relativities()["DrivAge:Area[B]"]
+    ages = pd.DataFrame({"DrivAge": curve["x"].to_numpy()})
+    np.testing.assert_allclose(
+        np.log(curve["relativity"].to_numpy()) + row.coef,
+        predicted_log_ratio(model, ages),
+        rtol=0,
+        atol=tol,
+    )
+    effect = model.plot_data("DrivAge:Area")["effect"]
+    np.testing.assert_allclose(
+        effect.loc[effect["Area"] == "B", "relativity"].to_numpy(),
+        curve["relativity"].to_numpy(),
+        rtol=tol,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_held_levels_summary_row_is_the_predicted_contrast_and_its_standard_error(method):
+    """The summary's ``Area[B]`` is the book-average contrast, with that contrast's standard error.
+
+    The oracle is the fit with B's curve centred as an unheld level's is (the
+    same model in other coordinates): the contrast ``c' beta``, where ``c`` is
+    B's main-effect indicator plus B's curve rows averaged over the book at
+    their clipped ages, and its standard error ``sqrt(c' V c)`` from that fit's
+    whole coefficient covariance, the main effect's covariance with the curve
+    included. Before, the row read the main effect alone: -8.15 (SE 3.27)
+    against a contrast of -0.81 under ``fit_reml``.
+    """
+    X, y = held_level_book()
+    with shared_centring():
+        old = held_level_fit(X, y, method)
+    spec = old._interaction_specs["DrivAge:Area"]
+    groups = {g.name: g for g in old._groups}
+    contrast = np.zeros(len(old.result.beta))
+    contrast[groups["Area"].start + list(old._specs["Area"]._non_base).index("B")] = 1.0
+    curve = groups["DrivAge:Area[B]"]
+    rows = dict(spec.level_design_rows(X["DrivAge"].to_numpy()))["B"]
+    contrast[curve.start : curve.end] = rows.mean(axis=0)
+    covariance, _ = old._coef_covariance
+
+    new = held_level_fit(X, y, method)
+    row, _ = shown_main_effect(new)
+    # Two fits of one model from different coordinates agree to the solver's
+    # tolerance, not to rounding.
+    assert row.coef == pytest.approx(contrast @ old.result.beta, rel=1e-6)
+    assert row.se == pytest.approx(
+        np.sqrt(covariance_quadratic_form(covariance, contrast)), rel=1e-5
+    )
+
+
+def test_a_cap_on_a_held_level_bounds_its_average_relativity_as_predicted():
+    """A cap on Area bounds B's average relativity as predicted, the number its table shows.
+
+    Before, the cap bound a main effect that had taken the mean of B's curve
+    past the hold, where no row reads it: shown at 0.7, while B predicted at 0.45
+    of A on average. Now it binds on the predicted average itself, so B's predictions
+    rise: at age 45 from 0.909 to 1.006 and at 59 from 0.092 to 0.202, against
+    a truth of 0.868 and 0.831. The owner accepted this change: a cap now
+    bounds a number with a meaning. The data determine that number, so the
+    summary gives its standard error, from the covariance with no cap row
+    held; before, the main effect moved with the unread part of the curve and
+    its error was blank.
+    """
+    X, y = held_level_book()
+    quotes = pd.DataFrame({"DrivAge": [45.0, 59.0], "Area": "B"})
+
+    def capped():
+        return Categorical(base="A", constraint=Constraint.fit.cap(0.7, 1.5))
+
+    with shared_centring():
+        before = held_level_fit(X, y, "fit", area=capped())
+    after = held_level_fit(X, y, "fit", area=capped())
+    assert before.result.converged and after.result.converged
+
+    log_ratio = predicted_log_ratio(after, X)
+    tol = decomposition_tolerance(log_ratio)
+    row, _ = shown_main_effect(after)
+    assert abs(row.coef - log_ratio.mean()) <= tol
+    assert np.log(0.7) - tol <= row.coef <= np.log(1.5) + tol
+    assert np.isfinite(row.se) and row.se > 0.0
+    assert np.exp(predicted_log_ratio(before, X).mean()) < 0.5
+    np.testing.assert_allclose(before.predict(quotes), [0.9091, 0.0920], rtol=2e-3)
+    np.testing.assert_allclose(after.predict(quotes), [1.0060, 0.2021], rtol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "spline, extrapolation", [("WrappedPSpline", "extend"), ("ContinuingPSpline", "clip")]
+)
+def test_a_held_level_on_a_custom_spline_is_centred_on_the_basis_its_curve_reads(
+    spline, extrapolation
+):
+    """A subclass's curves read its ``_raw_basis_matrix``, so the centring reads it too.
+
+    With ``boundary=(30, 85)`` inside the book that basis differs from the
+    policy's basis the main effect reads, past the boundary. Centred on the
+    main effect's evaluator at the clipped ages, ``WrappedPSpline``'s B read a
+    main effect of 0.0517 against a predicted average of 0.447.
+    """
+    X, y = held_level_book()
+    spec = getattr(custom_margins, spline)(
+        n_knots=10, boundary=(30.0, 85.0), extrapolation=extrapolation
+    )
+    model = held_level_fit(X, y, "fit", spline=spec)
+    assert list(model._interaction_specs["DrivAge:Area"]._level_clip) == ["B"]
+    log_ratio = predicted_log_ratio(model, X)
+    row, table = shown_main_effect(model)
+    assert abs(row.coef - log_ratio.mean()) <= decomposition_tolerance(log_ratio)
+
+
+def test_a_level_held_inside_and_past_its_last_response_is_centred_as_scored():
+    """Level C, held between its responses and past the last, is centred as scored, predictions kept.
+
+    The interior hold's continuation is composed on the level's own centring,
+    so the fit is the one with the shared centring, moved by a constant.
+    """
+    X, y, w = interior_gap_design()
+    y = np.where((X["f"] == "C").to_numpy() & (X["x"].to_numpy() > 34.0), 0.0, y)
+    with shared_centring():
+        old, _ = fit(X, y, w, base="A", discrete=True)
+    model, curve = fit(X, y, w, base="A", discrete=True)
+    spec = model._interaction_specs["x:f"]
+    assert spec._level_clip == {"C": (-np.inf, 34.0)}
+    line = next(row for row in curve[0].splitlines() if "level 'C'" in row)
+    assert "held at the smooth interpolation of the curve on either side" in line
+
+    log_ratio = predicted_log_ratio(model, X, level="C", column="f")
+    row, _ = shown_main_effect(model, "f[C]", "f", "C")
+    assert abs(row.coef - log_ratio.mean()) <= decomposition_tolerance(log_ratio)
+    quotes = pd.DataFrame(
+        {
+            "x": np.tile(np.arange(-2.0, 45.0), 3),
+            "f": pd.Categorical(np.repeat(["A", "B", "C"], 47), categories=["A", "B", "C"]),
+        }
+    )
+    np.testing.assert_allclose(model.predict(quotes), old.predict(quotes), rtol=1e-8, atol=0)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "discrete, n_bins", [(False, 256), (True, 256), (True, 16)], ids=["exact", "d256", "d16"]
+)
+def test_centring_a_held_curve_as_scored_moves_no_prediction(method, discrete, n_bins):
+    """Pins that the held curve's centring moves no prediction where nothing bounds B's main effect.
+
+    The two centrings differ by a constant, which B's main effect takes, and the
+    curve's derivative penalty does not see a constant, so both coordinates fit
+    one model: the same predictions on every level, inside the data, past the hold
+    and outside the data, and the same smoothing parameters.
+    """
+    X, y = held_level_book()
+    with shared_centring():
+        old = held_level_fit(X, y, method, discrete=discrete, n_bins=n_bins)
+    new = held_level_fit(X, y, method, discrete=discrete, n_bins=n_bins)
+    ages = np.arange(10.0, 101.0)
+    quotes = pd.DataFrame(
+        {"DrivAge": np.tile(ages, 3), "Area": np.repeat(["A", "B", "C"], ages.size)}
+    )
+    np.testing.assert_allclose(new.predict(quotes), old.predict(quotes), rtol=1e-8, atol=0)
+    if method == "fit_reml":
+        assert new._reml_lambdas.keys() == old._reml_lambdas.keys()
+        for name, value in old._reml_lambdas.items():
+            assert new._reml_lambdas[name] == pytest.approx(value, rel=1e-6)
+
+
+@pytest.mark.pins_behaviour
+def test_a_held_level_model_saved_by_0_45_quotes_and_reports_as_saved():
+    """Pins that a model saved by v0.45.0 with a held level quotes and reports as it did.
+
+    Its curve is scored through the fitted maps saved with it, so its predictions,
+    main effect and curve are those of the release; a refit centres the curve
+    as scored. Written by ``scripts/make_saved_v045_held_level_fixture.py``.
+    """
+    with lzma.open(SAVED_V045 / "held_level.pkl.xz", "rb") as handle:
+        record = pickle.load(handle)
+    model = record["model"]
+    np.testing.assert_allclose(
+        model.predict(record["quotes"]), record["prediction"], rtol=1e-12, atol=0
+    )
+    relativities = model.relativities()
+    pd.testing.assert_frame_equal(relativities["Area"], record["main_effect"], rtol=1e-12)
+    pd.testing.assert_frame_equal(relativities["DrivAge:Area[B]"], record["curve"], rtol=1e-12)
+
+
+@pytest.mark.pins_behaviour
+def test_superlss_keeps_the_released_centring_of_a_held_curve():
+    """Pins that a SuperLSS curve held past its last response keeps the centring every curve has.
+
+    ``SuperGLM`` centres a held curve as scored; SuperLSS changes its
+    decomposition with the correction of its own scan, which counts a
+    right-censored zero as a zero response. Until then its mean's main effect
+    for B is the released one, far below B's average relativity as predicted.
+    The book is Poisson, so the size sits at its Poisson limit and the fit
+    says so; that is beside the point here.
+    """
+    from superglm import SuperLSS, cat, s
+    from superglm.distributional import NegativeBinomialLS
+    from superglm.terms import interaction
+
+    X, y = held_level_book()
+    family = NegativeBinomialLS()
+    model = SuperLSS(
+        family,
+        family.mean(
+            s("DrivAge", n_knots=10),
+            cat("Area", base="A"),
+            interaction(SplineCategorical("DrivAge", "Area")),
+        ),
+        family.theta(),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        model.fit_reml(X, y)
+    effect = model.term_inference("mean", "Area")
+    shown = float(effect.effect[list(effect.levels).index("B")])
+    assert shown < predicted_log_ratio(model, X).mean() - 1.0

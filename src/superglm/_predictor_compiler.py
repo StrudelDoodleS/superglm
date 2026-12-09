@@ -372,6 +372,7 @@ class _Build:
     eigenbasis_turn: bool
     term_coordinates: bool
     intercept: bool = True
+    centre_held_as_scored: bool = False
 
     @property
     def scan_curves(self) -> bool:
@@ -698,6 +699,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
         build.separation_boundaries,
         isinstance(build.specs.get(ispec.cat_name), Categorical),
         spline if isinstance(spline, _SplineBase) else None,
+        build.centre_held_as_scored,
     )
 
 
@@ -941,6 +943,7 @@ def compile_predictor_design(
     eigenbasis_turn: bool = True,
     term_coordinates: bool = False,
     intercept: bool = True,
+    centre_held_as_scored: bool = False,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -958,7 +961,10 @@ def compile_predictor_design(
     ``CompiledPredictorDesign.separation_records``.  ``separation_response``
     lets a spline-by-factor term hold a level's separated curve directions at
     their smooth continuation while it builds, recording ``("curve", name,
-    curves)``.  ``group_pricing`` and ``alias_prune`` are as
+    curves)``; ``centre_held_as_scored=True`` centres a level's curve held past
+    its last response on the curve as scored, so the level's main effect is its
+    average relativity as predicted (``SplineCategorical._centred_as_scored``).
+    SuperLSS keeps the shared centring.  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as
     ``refuse_unsupported_interaction_parents``.  ``eigenbasis_turn=False``
     keeps every raw block in its declared coordinates (``_process_info``).
@@ -1024,6 +1030,7 @@ def compile_predictor_design(
         eigenbasis_turn=eigenbasis_turn,
         term_coordinates=term_coordinates,
         intercept=intercept,
+        centre_held_as_scored=centre_held_as_scored,
     )
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}
