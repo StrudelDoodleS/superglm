@@ -1318,6 +1318,7 @@ def build_design_matrix(
         separation_response=y,
         eigenbasis_turn=eigenbasis_turn,
         term_coordinates=eigenbasis_turn,
+        centre_held_as_scored=True,
     )
     scanned = _scan_separation(
         compiled,

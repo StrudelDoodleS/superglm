@@ -421,6 +421,9 @@ def _separated_ranges(
 
 # ── SplineCategorical ──────────────────────────────────────────
 
+# Distinct values a held level's centring evaluates at once, so it holds no dense column.
+_CENTRING_BLOCK_ROWS = 8192
+
 
 class SplineCategorical:
     """Varying-coefficient interaction: spline curve per categorical level.
@@ -624,7 +627,7 @@ class SplineCategorical:
         self._level_clip = {}
         if separation is None or not separation[2]:
             return groups
-        return self._hold_separated_levels(groups, x_cat, x_spline, separation)
+        return self._hold_separated_levels(groups, x_cat, x_spline, separation, sample_weight)
 
     def build_discrete(
         self,
@@ -687,6 +690,7 @@ class SplineCategorical:
             x_cat,
             x_spline,
             separation,
+            sample_weight,
             binned=(B_unique, np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)),
         )
 
@@ -696,19 +700,20 @@ class SplineCategorical:
         x_cat: NDArray,
         x_spline: NDArray,
         separation: tuple,
+        geometry_weight: NDArray | None,
         binned: tuple[NDArray, NDArray, NDArray] | None = None,
     ) -> list[GroupInfo]:
         """Hold each level's curve where its responses all sit on a boundary.
 
-        ``separation`` is ``(response, prior weights, boundaries, level effect, main curve)``,
-        ``binned`` the discrete path's ``(support basis, bin index, bin values)``. There only the
-        level's penalty bounds its curve (``diagnostics.separation.separated_curve_support``).
-        Beyond the level's anchors (first and last values where responses vary) the curve is held
-        at the anchor value, as ``extrapolation="clip"`` does (``_level_clip``); between anchors the
-        directions only that range sees are held at the minimum-penalty interpolation
-        (``continuation_basis``). Support, ``projection`` and ``penalty_matrix`` carry the change,
-        findings go on ``_separated_curves``, and the base level (the main effect's curve) has its
-        ranges named and reported as approximate, not held.
+        ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
+        centre as scored)``, ``binned`` the discrete path's ``(support basis, bin index, bin
+        values)``. There only the level's penalty bounds its curve
+        (``diagnostics.separation.separated_curve_support``). Beyond the level's anchors (first and
+        last values where responses vary) the curve is held at the anchor value (``_level_clip``)
+        and centred as scored beside the level's main effect when asked (``_centred_as_scored``);
+        between anchors the directions only that range sees are held at the minimum-penalty
+        interpolation (``continuation_basis``). Support, ``projection`` and ``penalty_matrix`` carry
+        the change, findings go on ``_separated_curves``, and the base level's are only named.
         """
         from superglm.diagnostics.separation import (
             SeparatedCurve,
@@ -716,7 +721,7 @@ class SplineCategorical:
             separated_curve_support,
         )
 
-        response, prior_weights, boundaries, level_effect, main_curve = separation
+        response, prior_weights, boundaries, level_effect, main_curve, centre_as_scored = separation
         y = np.asarray(response, dtype=np.float64)
         weights = (
             np.ones(len(y)) if prior_weights is None else np.asarray(prior_weights, np.float64)
@@ -814,6 +819,7 @@ class SplineCategorical:
             low = separated[separated < first] if anchors.size else separated[:0]
             high = separated[separated > last] if anchors.size else separated[:0]
             held = info
+            level_projection = projection
             clip = (-np.inf, np.inf)
             if low.size or high.size:
                 x_rows = x_spline[rows][positive[rows]]
@@ -832,6 +838,9 @@ class SplineCategorical:
                     spline_cat_support_lossless=binned is None,
                 )
                 self._level_clip[level] = clip
+                if centre_as_scored and level_effect:
+                    held = self._centred_as_scored(held, x_spline, clip, geometry_weight)
+                    level_projection = held.projection
             n_held = 0
             if anchors.size and np.any((separated > first) & (separated < last)):
                 inner = _separated_points(
@@ -840,17 +849,17 @@ class SplineCategorical:
                     _support_flags(idx, rows, len(support), rows_by_kind),
                     separated_curve_support,
                 )
-                omega = np.asarray(info.penalty_matrix, dtype=np.float64)
+                omega = np.asarray(held.penalty_matrix, dtype=np.float64)
                 omega_raw = np.asarray(self._spline_spec._build_penalty(), dtype=np.float64)
-                projected_null = _penalty_null_space(omega, info)
+                projected_null = _penalty_null_space(omega, held)
                 basis = (
                     None
                     if inner is None
                     else continuation_basis(
                         np.linalg.qr(scan_map @ inner[1])[0],
                         omega_raw,
-                        _raw_penalty_null(omega_raw, projection, projected_null),
-                        projection,
+                        _raw_penalty_null(omega_raw, level_projection, projected_null),
+                        level_projection,
                         projected_null,
                     )
                 )
@@ -860,7 +869,7 @@ class SplineCategorical:
                         held,
                         n_cols=basis.shape[1],
                         penalty_matrix=basis.T @ omega @ basis,
-                        projection=projection @ basis,
+                        projection=level_projection @ basis,
                     )
                     held.structural_ranks = structural_penalty_ranks(self._spline_spec, held)
             if held is not info:
@@ -888,6 +897,45 @@ class SplineCategorical:
             )
         self._separated_curves = tuple(found)
         return held_groups
+
+    def _centred_as_scored(
+        self,
+        info: GroupInfo,
+        x_spline: NDArray,
+        clip: tuple[float, float],
+        geometry_weight: NDArray | None,
+    ) -> GroupInfo:
+        """``info`` with its level's curve centred on the book as the level scores it past ``clip``.
+
+        The shared projection centres a curve on every row at the row's own value, a held range
+        included, where no row of the level reads it, so only the penalty sets that part and the
+        level's main effect takes its mean. Here each row reads the curve at its value clipped to
+        ``clip``, through the term's own basis (``_raw_rows``), weighted by the geometry weights
+        that centre every curve, within the spline's equality constraints. The two curves differ
+        by a constant, which the level's main effect takes and a derivative penalty does not see.
+        """
+        spec = self._spline_spec
+        omega = np.asarray(spec._build_penalty(), dtype=np.float64)
+        constraint = spec._apply_constraints(None, omega, main_effect=False)[3]
+        values, inverse = np.unique(x_spline, return_inverse=True)
+        counts = np.bincount(np.ravel(inverse), weights=geometry_weight, minlength=values.size)
+        blocks = (
+            slice(at, at + _CENTRING_BLOCK_ROWS)
+            for at in range(0, values.size, _CENTRING_BLOCK_ROWS)
+        )
+        centring = sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
+        centring = centring if constraint is None else centring @ constraint
+        complement = np.linalg.qr(centring.reshape(-1, 1), mode="complete")[0][:, 1:]
+        projection = complement if constraint is None else constraint @ complement
+        held = replace(
+            info,
+            n_cols=projection.shape[1],
+            penalty_matrix=projection.T @ omega @ projection,
+            projection=projection,
+            null_coordinates=None,
+        )
+        held.structural_ranks = structural_penalty_ranks(spec, held)
+        return held
 
     def _raw_rows(self, x: NDArray) -> Any:
         """The spline's raw basis at ``x``: its own basis, policy included, where the curves follow it."""
