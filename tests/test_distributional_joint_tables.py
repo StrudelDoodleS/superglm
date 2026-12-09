@@ -405,8 +405,9 @@ def test_negative_binomial_compiled_rows_read_what_the_natural_route_forms(monke
 
 def test_negative_binomial_rows_leave_to_the_natural_route_what_only_it_checks(monkeypatch):
     """A censored row's law, a link the rows do not evaluate, frequency weights that are not
-    whole and counts past the recurrence's budget: no rows, so the natural route reads or
-    refuses them. Mutation check: drop any one test from the hook or its rows' factory."""
+    whole, counts past the recurrence's budget, and counts and weights that are not non-empty
+    vectors of one length: no rows, so the natural route reads or refuses them. Mutation
+    check: drop any one test from the hook or its rows' factory."""
     family = NegativeBinomialLS()
     y = np.array([0.0, 1.0, 3.0, 0.0])
 
@@ -427,6 +428,16 @@ def test_negative_binomial_rows_leave_to_the_natural_route_what_only_it_checks(m
     assert rows(censored) is None
     fractional = np.array([1.0, 1.5, 1.0, 1.0])
     assert nb_kernels.negative_binomial_predictor_rows(y, fractional, "frequency", 0.0) is None
+    for counts, weights in (
+        (y, np.ones(3)),
+        (np.zeros(0), np.zeros(0)),
+        (y.reshape(2, 2), np.ones((2, 2))),
+    ):
+        assert nb_kernels.negative_binomial_predictor_rows(counts, weights, "prior", 0.0) is None
+        with pytest.raises(ValueError, match="non-empty|same shape|one-dimensional"):
+            nb_kernels.evaluate_negative_binomial_rows(
+                counts, np.ones_like(counts), np.ones_like(counts), weights, "prior"
+            )
     monkeypatch.setattr(nb_kernels, "_MAX_RECURRENCE_CELLS", 3)
     assert rows(exact) is None
 

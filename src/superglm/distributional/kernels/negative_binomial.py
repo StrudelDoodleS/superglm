@@ -792,13 +792,17 @@ def negative_binomial_predictor_rows(
     counts: NDArray, weights: NDArray, semantics: WeightSemantics, carrier: float
 ) -> NegativeBinomialPredictorRows | None:
     """The fit's predictor-coordinate rows, or None where the array route's own checks of
-    its inputs (``_inputs``) must run: counts past the recurrence budget, weights that are
-    not finite and positive, or frequency weights that are not whole.
+    its inputs (``_inputs``) must run: counts and weights that are not non-empty vectors
+    of one length, counts past the recurrence budget, weights that are not finite and
+    positive, or frequency weights that are not whole.
     """
     count_values = np.asarray(counts, dtype=_FLOAT)
     values = np.asarray(weights, dtype=_FLOAT)
     if (
-        semantics not in ("prior", "frequency")
+        count_values.ndim != 1
+        or values.shape != count_values.shape
+        or not count_values.size
+        or semantics not in ("prior", "frequency")
         or not np.all(np.isfinite(count_values))
         or np.any(count_values < 0.0)
         or np.any(count_values != np.floor(count_values))

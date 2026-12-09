@@ -136,3 +136,33 @@ def test_a_count_zero_row_in_the_window_is_the_rows_own_direct_channels(prior: b
         else:
             np.testing.assert_allclose((closed[3], closed[6]), (direct[1], direct[4]), rtol=1e-13)
     assert 0 < exact < len(axis) ** 2 * len(weights)
+
+
+def test_a_blocks_likelihood_is_the_sum_of_its_rows_whatever_they_cancel() -> None:
+    """Two rows of a frequency weight ``2^51`` whose values cancel, ``-2^51 log(1.875)`` and
+    ``2^51 log(5!/2^6)``, around 254 small ones: the block's value is the sum of the values its
+    rows form, within ``u`` of itself and ``gamma_n^2`` of their magnitudes (compensated
+    summation), where a plain running sum leaves the small rows below the large rows' last place.
+    Mutation check: sum the rows with plain adds."""
+    n = 256
+    eta_mean = np.full(n, math.log(0.01))
+    eta_mean[0], eta_mean[-1] = math.log(0.875), 0.0
+    counts = np.zeros(n)
+    counts[-1] = 5.0
+    weights = np.ones(n)
+    weights[[0, -1]] = 2.0**51
+    rows = nb_kernel.negative_binomial_predictor_rows(counts, weights, "frequency", 0.0)
+
+    def block(first: int, last: int) -> float:
+        stack = np.zeros((7, n))
+        stack[0] = eta_mean
+        completed, value = rows.evaluate(0, first, last, stack, 0)
+        assert completed
+        return value
+
+    values = [block(i, i + 1) for i in range(n)]
+    exact = math.fsum(values)
+    gamma = n * 2.0**-53 / (1.0 - n * 2.0**-53)
+    bound = 2.0**-53 * abs(exact) + gamma**2 * math.fsum(map(abs, values))
+    assert abs(exact) < 2.0**-40 * math.fsum(map(abs, values))
+    assert abs(block(0, n) - exact) <= bound
