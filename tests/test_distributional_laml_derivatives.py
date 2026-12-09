@@ -1388,6 +1388,36 @@ def test_a_foreign_links_row_blocks_stay_on_the_calling_thread() -> None:
     assert len(set(threads)) > 1
 
 
+def test_a_section_without_jobs_leaves_the_row_blocks_to_the_lanes() -> None:
+    """A section with no jobs never loads the kernels it names, and the pool runs items alone
+    while a declared kernel is not loaded, so a jobless section declares none: the dense
+    route's leverage terms have no gather jobs. The first two blocks wait for each other,
+    so the blocks complete only where two lanes run at once.
+    Mutation check: declare the section's kernels whether or not it has jobs."""
+    import threading
+    from types import SimpleNamespace
+
+    from superglm._parallel import parallel_config
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.links import IdentityLink, LogLink
+
+    together = threading.Barrier(2)
+    threads: list[int] = []
+
+    def block(index: int) -> None:
+        if index < 2:
+            together.wait(timeout=5)
+        threads.append(threading.get_ident())
+
+    never_loaded = SimpleNamespace(signatures=[])
+    work = derivatives_module._row_work(8, block, lambda: "joined", 1)
+    section = derivatives_module._Section([], 1 << 12, (never_loaded,))
+    with parallel_config(n_jobs=4):
+        value = derivatives_module._beside(GaussianLS(), work, section, (IdentityLink(), LogLink()))
+    assert value == "joined"
+    assert len(threads) == 8 and len(set(threads)) > 1
+
+
 @pytest.mark.pins_behaviour
 def test_a_refusal_at_the_stacking_flag_sends_the_pass_to_differences() -> None:
     """Pins that a refusal a family raises where the pass asks how it takes its axes sends the
