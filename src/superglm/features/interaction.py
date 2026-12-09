@@ -20,7 +20,7 @@ import warnings
 from collections.abc import Hashable, Iterator, Mapping
 from dataclasses import replace
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.random
@@ -28,7 +28,6 @@ import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
-from superglm._group_matrix._group_matrix_bins import discretize_positive_support
 from superglm._warn import quiet_warnings
 from superglm.features import _basis_kernels
 from superglm.features._spline_build import (
@@ -38,8 +37,21 @@ from superglm.features._spline_build import (
 )
 from superglm.features._spline_config import SplineOptionWarning
 from superglm.features._spline_penalties import _gapped_rank, structural_penalty_ranks
+from superglm.features._spline_ranges import constraint_null_space
 from superglm.features._spline_runtime import bin_knots
 from superglm.features._spline_select import _certified_range, _null_mask
+from superglm.features._stretch import (
+    Ends,
+    binned_by_side,
+    checked_stretch,
+    held_taper,
+    margins_on_stretches,
+    no_stretch,
+    stretch_rows,
+    stretch_text,
+    stretch_words,
+    weights_inside,
+)
 from superglm.features.categorical import (
     _UNSEEN_POLICIES,
     _codes_against,
@@ -52,6 +64,7 @@ from superglm.features.categorical import (
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
+    FeatureSpec,
     GroupInfo,
     TensorMarginalInfo,
     TensorRawChannels,
@@ -363,6 +376,19 @@ def _separated_points(support: NDArray, scan_map: NDArray, flags: tuple, scan) -
     return None if result is None else (used[result[0]], result[1])
 
 
+def _outermost_claim(
+    x: NDArray, idx: NDArray, kinds: tuple, flags: tuple, anchor: int, past: slice, pick: Any
+) -> float:
+    """The outermost of a level's claims at the support point ``anchor``: ``pick`` of their values.
+
+    ``kinds`` sorts its rows and ``flags`` its support points (``_support_flags``). A claim
+    is a row whose response is off the boundary that its rows at the points ``past`` the
+    anchor sit on. In a bin, rows without one may lie beyond it.
+    """
+    claim = kinds[2] | (kinds[1] & flags[0][past].any()) | (kinds[0] & flags[1][past].any())
+    return float(pick(x[claim & (idx == anchor)]))
+
+
 def _separated_ranges(
     separated: NDArray,
     flags: tuple,
@@ -372,14 +398,16 @@ def _separated_ranges(
     anchors: tuple[int, int],
     clip: tuple[float, float],
     n_held: int,
+    ends: tuple[float, float] = (-np.inf, np.inf),
 ) -> tuple:
     """A level's held covariate values, as runs of adjacent support points it uses.
 
     ``idx``, ``x`` and ``weights`` are the level's rows and ``anchors`` its first
     and last support points with a response off the boundary.  Past a clipped
-    anchor every point is held at ``clip`` (one run per side); between the anchors
-    each run of separated points is held at the interpolation of its neighbours
-    when ``n_held``.
+    anchor every point is held at ``clip`` (one run per side) and tapered to that
+    side's stretch end in ``ends``, where it is finite; between the anchors each
+    run of separated points is held at the interpolation of its neighbours when
+    ``n_held``.
     """
     from superglm.diagnostics.separation import SeparatedRange
 
@@ -399,10 +427,13 @@ def _separated_ranges(
         in_run = np.isin(idx, points) & (weights > 0.0)
         values = x[in_run]
         on_lower, on_upper = bool(np.any(lower[points])), bool(np.any(upper[points]))
+        end = np.inf
         if np.isfinite(clip[0]) and points[-1] < first:
             held_at: float | None = clip[0]
+            end = ends[0]
         elif np.isfinite(clip[1]) and points[0] > last:
             held_at = clip[1]
+            end = ends[1]
         else:
             held_at = None
         ranges.append(
@@ -414,6 +445,7 @@ def _separated_ranges(
                 boundary="mixed" if on_lower and on_upper else ("zero" if on_lower else "one"),
                 held_at=held_at,
                 interpolated=held_at is None and n_held > 0,
+                tapered_to=float(end) if np.isfinite(end) else None,
             )
         )
     return tuple(ranges)
@@ -431,6 +463,15 @@ class SplineCategorical:
     For each non-base level of the categorical, produces one group of K
     B-spline columns masked by the level indicator. The base level's effect
     is absorbed into the main spline term.
+
+    ``stretch`` puts the interaction on a stretch of the spline parent, outside
+    which it is exactly 1.0: a pair aligned with the two parents, whose first
+    entry is the spline's ``(lo, hi)`` with ``None`` for an open end and whose
+    second is ``None``, as in ``stretch=((None, 30), None)`` for below 30.
+    ``interaction(age.below(30), area)`` declares the same from two terms. On a
+    numeric spline the interaction fades to 1.0 at each end; an ordered term's
+    ends are level labels, and its stretch is the set of levels from one to the
+    other, both included.
     """
 
     # The weights its build learns from (``_predictor_compiler._Build.weight``).
@@ -443,9 +484,23 @@ class SplineCategorical:
     # the default), read the spline's ``_raw_basis_matrix`` as they always have (``_raw_rows``).
     _margins_follow_policy = False
 
-    def __init__(self, spline_name: str, cat_name: str):
+    # Each parent's stretch, None for a parent the interaction covers whole. The class
+    # default is what a term pickled before stretches reads.
+    _stretch: tuple[Ends | None, Ends | None] = (None, None)
+    # On a stretch, the non-base levels with no row of positive weight outside it: the
+    # data do not separate such a level's own effect from its curve on the stretch.
+    _levels_inside_only: tuple = ()
+    # On a stretch, whether the base level has no row of positive weight inside it: the data
+    # do not separate the levels' curves there from the spline's own.
+    _base_outside_only: bool = False
+
+    def __init__(self, spline_name: str, cat_name: str, *, stretch: Any = None):
         self.spline_name = spline_name
         self.cat_name = cat_name
+        self._stretch = checked_stretch(stretch)
+        if self._stretch[1] is not None:
+            what = f"cat({cat_name!r}).{stretch_words(*self._stretch[1])}"
+            raise no_stretch(what, cat_name, "categorical")
 
         self._knots: NDArray = np.array([])
         self._n_basis: int = 0
@@ -486,14 +541,72 @@ class SplineCategorical:
     def parent_names(self) -> tuple[str, str]:
         return (self.spline_name, self.cat_name)
 
+    def stretch_text(self) -> str | None:
+        """Where the interaction applies and where it is 1.0; None without a stretch.
+
+        Once built, with the ends the fit kept (``kept_stretch``).
+        """
+        inside = getattr(getattr(self, "_spline_spec", None), "_stretch_inside", None)
+        text = stretch_text(self.parent_names, self._stretch, (inside, None))
+        if text is None:
+            return None
+        if self._levels_inside_only:
+            levels = ", ".join(repr(level) for level in self._levels_inside_only)
+            one = len(self._levels_inside_only) == 1
+            text += (
+                f". {self.cat_name} {levels} {'has' if one else 'have'} no row outside the "
+                f"stretch, so the data do not determine {'its' if one else 'their'} relativity there"
+            )
+        if self._base_outside_only:
+            text += (
+                f". {self.cat_name} {self._base_level!r}, the base, has no row inside the stretch, "
+                f"so the data do not separate this interaction from the {self.spline_name} curve "
+                "there"
+            )
+        return text + "".join(self._separated_range_texts())
+
+    def _separated_range_texts(self) -> list[str]:
+        """A sentence for each range of the stretch where a level's responses sit on a boundary.
+
+        The first three, then how many more the fit's separation warning names. The base
+        level's ranges are the main effect's, on the whole term, and are not the stretch's.
+        """
+        from superglm.diagnostics.separation import BOUNDARY_WORDS, range_text
+
+        found = [
+            (curve, r)
+            for curve in self._separated_curves
+            if curve.level != self._base_level
+            for r in curve.ranges
+        ]
+        texts = [
+            f". {self.cat_name} {curve.level!r} has {BOUNDARY_WORDS[r.boundary]} on "
+            f"{', where its curve is '.join(range_text(r, curve.covariate))}"
+            for curve, r in found[:3]
+        ]
+        if len(found) > 3:
+            texts.append(f". The fit's separation warning names {len(found) - 3} more")
+        return texts
+
+    def _stretch_margin(self, parent: Any, x: NDArray, weight: NDArray | None) -> Any:
+        """The stretch's margin when the term is built on its parents directly, not by a model."""
+        name = f"Interaction '{self.spline_name}:{self.cat_name}'"
+        parents = ((self.spline_name, parent, x), (self.cat_name, None, x))
+        return margins_on_stretches(self, parents, weight, name=name)[0]
+
     def _resolve_build(
         self,
         x_spline: NDArray,
         x_cat: NDArray,
         parent_specs: dict,
         sample_weight: NDArray | None,
+        margin: Any = None,
     ) -> tuple[Any, NDArray, NDArray]:
-        """Record the parents' resolved state and return the spline spec and both columns."""
+        """Record the parents' resolved state and return the spline spec and both columns.
+
+        ``margin`` is the spline the curves are built from on a stretch
+        (``stretch_margin``), from the model that placed the stretch.
+        """
         from superglm.features.categorical import Categorical
         from superglm.features.spline import _BUILT_IN_SPLINES, _SplineBase
 
@@ -505,21 +618,28 @@ class SplineCategorical:
             raise TypeError(f"Expected Categorical spec for {self.cat_name}")
 
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
-        # Interaction marginals use the cardinal cr basis; store the resolved
-        # spec so transform()/score() rebuild the SAME basis at predict time.
-        spline_spec = _varying_coefficient_spline_spec(
-            spline_spec,
-            x_spline,
-            sample_weight,
-        )
+        # Curves are drawn over the parent's whole range, where a stretch leaves them at 1.0.
+        drawn = spline_spec
+        if self._stretch[0] is not None:
+            if margin is None:
+                margin = self._stretch_margin(spline_spec, x_spline, sample_weight)
+            spline_spec = margin
+        else:
+            # Interaction marginals use the cardinal cr basis; store the resolved
+            # spec so transform()/score() rebuild the SAME basis at predict time.
+            spline_spec = drawn = _varying_coefficient_spline_spec(
+                spline_spec,
+                x_spline,
+                sample_weight,
+            )
 
         self._spline_spec = spline_spec
         self._margins_follow_policy = type(spline_spec) in _BUILT_IN_SPLINES
         self._knots = spline_spec._knots
         self._n_basis = spline_spec._n_basis
         self._degree = spline_spec.degree
-        self._lo = spline_spec._lo
-        self._hi = spline_spec._hi
+        self._lo = drawn._lo
+        self._hi = drawn._hi
         self._non_base = list(cat_spec._non_base)
         self._base_level = cat_spec._base_level
         self._projection = getattr(spline_spec, "_interaction_projection", None)
@@ -531,6 +651,18 @@ class SplineCategorical:
             cat_spec,
             context=self.cat_name,
         )
+        self._levels_inside_only, self._base_outside_only = (), False
+        if spline_spec._stretch_inside is not None:
+            inside = weights_inside(spline_spec, x_spline, None)
+            seen = True if sample_weight is None else np.asarray(sample_weight) > 0.0
+            self._levels_inside_only = tuple(
+                level
+                for level in self._non_base
+                if not np.any(seen & (inside == 0.0) & (x_cat == level))
+            )
+            self._base_outside_only = not np.any(
+                seen & (inside != 0.0) & (x_cat == self._base_level)
+            )
         return spline_spec, x_spline, x_cat
 
     def build(
@@ -542,17 +674,19 @@ class SplineCategorical:
         separation: tuple | None = None,
         *,
         precision_weight: NDArray | None = None,
+        margin: Any = None,
     ) -> list[GroupInfo]:
         """``precision_weight`` is the fit's weight on each row where it is not ``sample_weight``.
 
         ``sample_weight`` places the knots and centres the curves; whether a
         level's rows identify its penalty's null directions is asked of the
-        solver's weights (``_declare_level_penalties``).
+        solver's weights (``_declare_level_penalties``). ``margin`` is a
+        stretch's margin (``_resolve_build``).
         """
         from superglm._group_matrix._group_matrix_support import distinct_values
 
         spline_spec, x_spline, x_cat = self._resolve_build(
-            x_spline, x_cat, parent_specs, sample_weight
+            x_spline, x_cat, parent_specs, sample_weight, margin
         )
 
         # Union of the non-base masks: exactly the rows some emitted block owns.
@@ -597,7 +731,7 @@ class SplineCategorical:
             shared: dict[str, Any] = dict(
                 columns=None,
                 n_cols=n_cols,
-                penalty_matrix=omega,
+                penalty_matrix=None if spline_spec._straight_margin else omega,
                 reparametrize=True,
                 projection=self._projection,
                 spline_cat_mask=mask,
@@ -621,7 +755,11 @@ class SplineCategorical:
             groups,
             level_rows,
             index,
-            sample_weight if precision_weight is None else precision_weight,
+            weights_inside(
+                spline_spec,
+                x_spline,
+                sample_weight if precision_weight is None else precision_weight,
+            ),
         )
         self._separated_curves = ()
         self._level_clip = {}
@@ -639,14 +777,19 @@ class SplineCategorical:
         separation: tuple | None = None,
         *,
         precision_weight: NDArray | None = None,
+        margin: Any = None,
     ) -> list[GroupInfo]:
         """Build spline-by-category groups from compressed spline support."""
         spline_spec, x_spline, x_cat = self._resolve_build(
-            x_spline, x_cat, parent_specs, sample_weight
+            x_spline, x_cat, parent_specs, sample_weight, margin
         )
 
-        support, bin_idx = discretize_positive_support(
-            x_spline, int(n_bins), sample_weight, bin_knots(spline_spec, x_spline, sample_weight)
+        support, bin_idx = binned_by_side(
+            x_spline,
+            int(n_bins),
+            sample_weight,
+            bin_knots(spline_spec, x_spline, sample_weight),
+            spline_spec._stretch_inside,
         )
         B_unique = np.asarray(self._raw_rows(support), dtype=np.float64)
 
@@ -679,7 +822,11 @@ class SplineCategorical:
             groups,
             B_unique,
             bin_idx,
-            sample_weight if precision_weight is None else precision_weight,
+            weights_inside(
+                spline_spec,
+                x_spline,
+                sample_weight if precision_weight is None else precision_weight,
+            ),
         )
         self._separated_curves = ()
         self._level_clip = {}
@@ -707,13 +854,13 @@ class SplineCategorical:
 
         ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
         centre as scored)``, ``binned`` the discrete path's ``(support basis, bin index, bin
-        values)``. There only the level's penalty bounds its curve
-        (``diagnostics.separation.separated_curve_support``). Beyond the level's anchors (first and
-        last values where responses vary) the curve is held at the anchor value (``_level_clip``)
-        and centred as scored beside the level's main effect when asked (``_centred_as_scored``);
-        between anchors the directions only that range sees are held at the minimum-penalty
-        interpolation (``continuation_basis``). Support, ``projection`` and ``penalty_matrix`` carry
-        the change, findings go on ``_separated_curves``, and the base level's are only named.
+        values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
+        Beyond the level's anchors (first and last values where responses vary) the curve is held
+        (``_level_clip``), centred as scored when asked (``_centred_as_scored``); between anchors
+        the directions only that range sees are held (``continuation_basis``). Findings go on
+        ``_separated_curves``; the base level's are only named. A stretch is scanned on the rows
+        inside it and not centred: past an anchor its curve is held and tapered to zero at a
+        faded end (``held_taper``), and a range between anchors is named.
         """
         from superglm.diagnostics.separation import (
             SeparatedCurve,
@@ -736,6 +883,14 @@ class SplineCategorical:
         # joins its curve, so the curve separates in the raw (uncentred)
         # basis; without it, only through the block's centred coefficients.
         scan_map = np.eye(projection.shape[0]) if level_effect else projection
+        stretch = self._spline_spec._stretch_inside
+        level_kinds = rows_by_kind
+        if stretch is not None:
+            # The margin's own equality rows without its ends', on the rows inside the stretch.
+            own_rows = self._spline_spec._constraint_rows()
+            scan_map = constraint_null_space(own_rows) if len(own_rows) else np.eye(self._n_basis)
+            inside = weights_inside(self._spline_spec, x_spline, None) != 0.0
+            level_kinds = tuple(kind & inside for kind in rows_by_kind)
 
         def scan(level):
             rows = np.flatnonzero(x_cat == level)
@@ -746,11 +901,11 @@ class SplineCategorical:
                 idx = np.ravel(idx).astype(np.intp)
                 support = np.asarray(self._raw_rows(values), np.float64)
             else:
-                support, idx = binned[0], binned[1][rows]
-            flags = _support_flags(idx, rows, len(support), rows_by_kind)
+                support, idx, values = binned[0], binned[1][rows], binned[2]
+            flags = _support_flags(idx, rows, len(support), level_kinds)
             result = _separated_points(support, scan_map, flags, separated_curve_support)
             separated = None if result is None else result[0]
-            return rows, support, idx, flags, separated
+            return rows, support, idx, flags, separated, values
 
         def scan_base(level):
             # The base's curve is the main effect's: its raw basis on its own
@@ -807,10 +962,12 @@ class SplineCategorical:
             )
         for level, info in zip(self._non_base, groups, strict=True):
             scanned = scans.get(level)
-            if info.penalty_matrix is None or scanned is None or scanned[4] is None:
+            # A straight margin on a stretch has no penalty, and is held like any other.
+            skipped = info.penalty_matrix is None and stretch is None
+            if skipped or scanned is None or scanned[4] is None:
                 held_groups.append(info)
                 continue
-            rows, support, idx, flags, separated = scanned
+            rows, support, idx, flags, separated, values = scanned
             anchors = np.flatnonzero(flags[2] | (flags[0] & flags[1]))
             unclipped = idx
             first, last = (
@@ -824,11 +981,22 @@ class SplineCategorical:
             if low.size or high.size:
                 x_rows = x_spline[rows][positive[rows]]
                 idx_rows = idx[positive[rows]]
-                clip = (
-                    float(x_rows[idx_rows == first].min()) if low.size else -np.inf,
-                    float(x_rows[idx_rows == last].max()) if high.size else np.inf,
-                )
-                idx = np.clip(idx, first if low.size else 0, last if high.size else len(support))
+                if stretch is None:
+                    clip = (
+                        float(x_rows[idx_rows == first].min()) if low.size else -np.inf,
+                        float(x_rows[idx_rows == last].max()) if high.size else np.inf,
+                    )
+                    bounds = (first if low.size else 0, last if high.size else len(support))
+                    idx = np.clip(idx, *bounds)
+                else:
+                    kinds = tuple(kind[rows][positive[rows]] for kind in level_kinds)
+                    claim = partial(_outermost_claim, x_rows, idx_rows, kinds, flags)
+                    clip = (
+                        claim(first, slice(first), np.min) if low.size else -np.inf,
+                        claim(last, slice(last + 1, None), np.max) if high.size else np.inf,
+                    )
+                    # The fit reads the curve at each support point as prediction does there.
+                    support = self._held_rows(values, clip)
                 held = replace(
                     info,
                     spline_cat_basis=None,
@@ -838,11 +1006,15 @@ class SplineCategorical:
                     spline_cat_support_lossless=binned is None,
                 )
                 self._level_clip[level] = clip
-                if centre_as_scored and level_effect:
+                if centre_as_scored and level_effect and stretch is None:
                     held = self._centred_as_scored(held, x_spline, clip, geometry_weight)
                     level_projection = held.projection
             n_held = 0
-            if anchors.size and np.any((separated > first) & (separated < last)):
+            if (
+                stretch is None
+                and anchors.size
+                and np.any((separated > first) & (separated < last))
+            ):
                 inner = _separated_points(
                     support,
                     scan_map,
@@ -892,6 +1064,7 @@ class SplineCategorical:
                         (first, last),
                         clip,
                         n_held,
+                        (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
                     ),
                 )
             )
@@ -938,10 +1111,25 @@ class SplineCategorical:
         return held
 
     def _raw_rows(self, x: NDArray) -> Any:
-        """The spline's raw basis at ``x``: its own basis, policy included, where the curves follow it."""
+        """The spline's raw basis at ``x``: its own basis, policy included, where the curves follow it.
+
+        On a stretch, exactly zero at every value outside it (``stretch_rows``).
+        """
+        if self._spline_spec._stretch_inside is not None:
+            return stretch_rows(self._spline_spec, x)
         if self._margins_follow_policy:
             return self._spline_spec._basis_matrix(x).toarray()
         return self._spline_spec._raw_basis_matrix(x)
+
+    def _held_rows(self, x: NDArray, clip: tuple[float, float]) -> NDArray:
+        """The raw basis at ``x`` of a level whose curve is held at the values ``clip``.
+
+        Past a held value the level reads the basis there, as its rows did when it was
+        fitted, tapered toward a stretch end (``held_taper``).
+        """
+        rows = self._raw_rows(np.clip(x, *clip))
+        stretch = self._spline_spec._stretch_inside
+        return rows if stretch is None else rows * held_taper(x, clip, stretch)[:, None]
 
     def set_reparametrisation(self, R_inv_dict: dict[Hashable, NDArray] | NDArray) -> None:
         if isinstance(R_inv_dict, dict):
@@ -979,7 +1167,7 @@ class SplineCategorical:
             B_level = B * indicator[:, None]
             mask = indicator > 0.0
             if level in clips and np.any(mask):
-                B_level[mask] = self._raw_rows(np.clip(x_spline[mask], *clips[level]))
+                B_level[mask] = self._held_rows(x_spline[mask], clips[level])
             R_inv = self._R_inv_dict.get(level)
             if R_inv is not None:
                 # R_inv already includes projection (P @ R_inv_local)
@@ -1018,7 +1206,7 @@ class SplineCategorical:
             clip = getattr(self, "_level_clip", {}).get(level)
             # A level held past a separated range reads its curve at the
             # clipped covariate there, as its rows did when it was fitted.
-            rows_basis = B[mask] if clip is None else self._raw_rows(np.clip(x_spline[mask], *clip))
+            rows_basis = B[mask] if clip is None else self._held_rows(x_spline[mask], clip)
             out[mask] = np.asarray(rows_basis @ beta_raw, dtype=np.float64).ravel()
         return out
 
@@ -1061,7 +1249,7 @@ class SplineCategorical:
         clips = getattr(self, "_level_clip", {})
         for level, raw_map, _ in self._level_coefficient_maps():
             clip = clips.get(level)
-            basis = B if clip is None else self._raw_rows(np.clip(x, *clip))
+            basis = B if clip is None else self._held_rows(x, clip)
             rows = basis if raw_map is None else basis @ raw_map
             yield level, np.asarray(rows.toarray() if sp.issparse(rows) else rows, dtype=np.float64)
 
@@ -1080,7 +1268,7 @@ class SplineCategorical:
         out = np.zeros((len(x), len(self._non_base)), dtype=np.float64)
         for j, (level, beta_raw) in enumerate(self._level_raw_coefficients(beta)):
             clip = clips.get(level)
-            basis = B if clip is None else self._raw_rows(np.clip(x, *clip))
+            basis = B if clip is None else self._held_rows(x, clip)
             out[:, j] = np.asarray(basis @ beta_raw, dtype=np.float64).ravel()
         return out
 
@@ -2252,12 +2440,12 @@ def _raw_band(raw: NDArray) -> tuple[NDArray, NDArray]:
     width``, with ``width`` the widest span of non-zeros.  The window is clamped to
     ``offsets <= k - width`` because the kernel indexes it without a bounds check
     (a clamped knot vector puts a lone non-zero in the last column at the upper
-    boundary).
+    boundary).  A row of zeros, a point outside a margin's stretch, spans nothing.
     """
     nonzero = raw != 0.0
     first = np.argmax(nonzero, axis=1)
     last = raw.shape[1] - 1 - np.argmax(nonzero[:, ::-1], axis=1)
-    width = int(np.max(last - first + 1))
+    width = int(np.max(np.where(nonzero.any(axis=1), last - first + 1, 1)))
     offsets = np.minimum(first, raw.shape[1] - width).astype(np.intp)
     return offsets, np.take_along_axis(raw, offsets[:, None] + np.arange(width), axis=1)
 
@@ -2269,7 +2457,8 @@ def _margin_rows(info: TensorMarginalInfo, x: NDArray, *, kernels: bool = True) 
     margin following its spline's extrapolation policy (``TensorMarginalInfo.follows_policy``)
     reads that spline's basis at ``x`` as it is, so past the training range it continues, holds
     or refuses as the spline does. Any other margin reads ``raw_basis_eval`` at ``x`` clamped to
-    the range, as every margin did before.
+    the range, as every margin did before. A margin on a stretch reads its spline so on the
+    values inside the stretch, and is exactly zero at every other (``stretch_rows``).
     """
     x = np.asarray(x, dtype=np.float64)
     if not info.follows_policy:
@@ -2279,6 +2468,9 @@ def _margin_rows(info: TensorMarginalInfo, x: NDArray, *, kernels: bool = True) 
         return np.asarray(info.raw_basis_eval(held), dtype=np.float64)
     evaluator: Any = info.raw_basis_eval  # bound to the spline ``tensor_marginal_info`` read
     spline = evaluator.__self__
+    if info.inside is not None:
+        whole = replace(info, inside=None)
+        return stretch_rows(spline, x, lambda inside: _margin_rows(whole, inside, kernels=kernels))
     if kernels:
         in_range = bool(np.all((x >= info.lo) & (x <= info.hi)))
         return _basis_kernels.dense_basis(spline, x, in_range=in_range)
@@ -2344,11 +2536,28 @@ class TensorInteraction:
         and a wiggly subgroup. This is useful when you want the bilinear null
         space to be selectable/shrinkable separately from the higher-order
         interaction surface.
+    stretch : pair or None
+        Puts the interaction on a stretch of one parent or of both, outside
+        which it is exactly 1.0. A pair aligned with the two parents: each
+        entry is ``None``, for a parent covered whole, or that parent's
+        ``(lo, hi)`` with ``None`` for an open end, as in
+        ``stretch=((None, 30), None)`` for the first parent below 30.
+        ``interaction(age.below(30), power)`` declares the same from two terms.
+        On a numeric spline the interaction fades to 1.0 at each end; an
+        ordered term's ends are level labels, and its stretch is the set of
+        levels from one to the other, both included.
     """
 
     # The weights its build learns from (``_predictor_compiler._Build.weight``).
     # Its margins follow the model geometry.
     _build_weight = "geometry"
+
+    # Each parent's stretch, None for a parent the interaction covers whole. The class
+    # default is what a term pickled before stretches reads.
+    _stretch: tuple[Ends | None, Ends | None] = (None, None)
+    # On stretches of both parents, whether no row of positive weight lies on both at once:
+    # every column of the term is then zero on the rows, and the data do not determine it.
+    _no_row_inside: bool = False
 
     def __init__(
         self,
@@ -2357,11 +2566,19 @@ class TensorInteraction:
         *,
         n_knots: tuple[int, int] | None = None,
         decompose: bool = False,
+        stretch: Any = None,
     ):
         self.feat1_name = feat1_name
         self.feat2_name = feat2_name
         self._n_knots = n_knots
         self._decompose = decompose
+        self._stretch = checked_stretch(stretch)
+        if decompose and self._stretch != (None, None):
+            raise ValueError(
+                f"TensorInteraction({feat1_name!r}, {feat2_name!r}, decompose=True) on a "
+                "stretch: splitting off the bilinear part is not available for an "
+                "interaction on a stretch; pass decompose=False"
+            )
 
         # State set during build()
         self._marginal1: TensorMarginalInfo | None = None
@@ -2373,6 +2590,41 @@ class TensorInteraction:
     @property
     def parent_names(self) -> tuple[str, str]:
         return (self.feat1_name, self.feat2_name)
+
+    def stretch_text(self) -> str | None:
+        """Where the interaction applies and where it is 1.0; None without a stretch.
+
+        Once built, with the ends the fit kept (``kept_stretch``).
+        """
+        inside = [None if m is None else m.inside for m in (self._marginal1, self._marginal2)]
+        text = stretch_text(self.parent_names, self._stretch, (inside[0], inside[1]))
+        if text is not None and self._no_row_inside:
+            text += (
+                ". No row lies on both stretches at once, so the data do not determine this "
+                "interaction"
+            )
+        return text
+
+    def _stretch_margins(
+        self,
+        x1: NDArray,
+        x2: NDArray,
+        parent_specs: dict,
+        weight: NDArray | None,
+        margins: tuple[Any, Any] | None,
+    ) -> tuple[Any, Any] | None:
+        """Each parent's margin on its stretch: the model's, or placed on the rows given here.
+
+        A term built on its parents directly places its own (``margins_on_stretches``).
+        """
+        if margins is not None or self._stretch == (None, None):
+            return margins
+        parents = (
+            (self.feat1_name, parent_specs[self.feat1_name], x1),
+            (self.feat2_name, parent_specs[self.feat2_name], x2),
+        )
+        name = f"Interaction '{self.feat1_name}:{self.feat2_name}'"
+        return margins_on_stretches(self, parents, weight, name=name)
 
     @staticmethod
     def _marginal_from_spec(
@@ -2585,6 +2837,7 @@ class TensorInteraction:
         discrete_n_bins: tuple[int, int] | None = None,
         precision_weight: NDArray | None = None,
         root_coordinates: bool = True,
+        margins: tuple[Any, Any] | None = None,
     ) -> tuple[TensorMarginalInfo, TensorMarginalInfo, tuple | None]:
         """Both margins' ingredients, binned on their own knots when ``discrete_n_bins`` is set.
 
@@ -2593,6 +2846,9 @@ class TensorInteraction:
         ``precision_weight`` is the fit's weight on each row where it is not
         ``geometry_weight``, and ``root_coordinates=False`` keeps both margins'
         formed penalties in the data's coordinates (``_marginal_ingredients``).
+        ``margins`` holds the spline of each margin on a stretch (``_stretch_margins``):
+        it is not centred, its rows are binned on their own side of each stretch
+        end, and the term is drawn over the parent's range.
         """
         from superglm.features.spline import _SplineBase
 
@@ -2610,18 +2866,27 @@ class TensorInteraction:
         nk2 = self._n_knots[1] if self._n_knots is not None else None
 
         # tensor_marginal_ingredients() raises TypeError for CardinalCRSpline
-        margins = []
+        infos = []
         bins = []
+        reached = geometry_weight
         for axis, (spec, x, nk) in enumerate(((spec1, x1, nk1), (spec2, x2, nk2))):
             n_bins = None if discrete_n_bins is None else int(discrete_n_bins[axis])
-            candidate, cardinal = self._marginal_spec(
-                spec, x, nk, geometry_weight=geometry_weight, n_bins=n_bins
-            )
+            if self._stretch[axis] is None:
+                candidate, cardinal = self._marginal_spec(
+                    spec, x, nk, geometry_weight=geometry_weight, n_bins=n_bins
+                )
+            else:
+                candidate, cardinal = cast("tuple[Any, Any]", margins)[axis], False
+                reached = weights_inside(candidate, x, reached)
             support = counts = None
             precision = precision_weight
             if n_bins is not None:
-                support, idx = discretize_positive_support(
-                    x, n_bins, geometry_weight, bin_knots(candidate, x, geometry_weight)
+                support, idx = binned_by_side(
+                    x,
+                    n_bins,
+                    geometry_weight,
+                    bin_knots(candidate, x, geometry_weight),
+                    candidate._stretch_inside,
                 )
                 counts = np.bincount(idx, weights=geometry_weight, minlength=len(support))
                 if precision_weight is not None:
@@ -2638,8 +2903,11 @@ class TensorInteraction:
             )
             if cardinal:
                 _normalize_cardinal_margin(info)
-            margins.append(info)
-        self._marginal1, self._marginal2 = margins
+            if info.inside is not None:
+                info.drawn = (spec._lo, spec._hi)
+            infos.append(info)
+        self._marginal1, self._marginal2 = infos
+        self._no_row_inside = self._stretch != (None, None) and not np.any(reached)
 
         self._p1 = self._marginal1.K_eff
         self._p2 = self._marginal2.K_eff
@@ -2653,6 +2921,7 @@ class TensorInteraction:
         geometry_weight: NDArray | None,
         precision_weight: NDArray | None = None,
         root_coordinates: bool = True,
+        margins: tuple[Any, Any] | None = None,
     ) -> tuple[NDArray, NDArray, NDArray, NDArray, Any, Any]:
         """The centred margin bases on the rows, their penalties, and each margin's ``distinct``."""
         m1, m2, _ = self._prepare_marginal_infos(
@@ -2662,6 +2931,7 @@ class TensorInteraction:
             geometry_weight=geometry_weight,
             precision_weight=precision_weight,
             root_coordinates=root_coordinates,
+            margins=margins,
         )
 
         B1 = np.asarray(m1.basis, dtype=np.float64)
@@ -2862,6 +3132,7 @@ class TensorInteraction:
         on_cells: bool,
         precision_weight: NDArray | None = None,
         intercept: bool = True,
+        margins: tuple[Any, Any] | None = None,
     ) -> GroupInfo | list[GroupInfo]:
         """``build``; ``on_cells`` also finds the row support on the occupied cells.
 
@@ -2872,12 +3143,14 @@ class TensorInteraction:
         centring follow, and whether the predictor has an ``intercept``.
         Margins whose null coordinates' products those rows do not identify
         (``_rows_identify_null_products``) keep the data's coordinates and
-        their formed penalties.
+        their formed penalties. ``margins`` is the model's spline for each
+        margin on a stretch (``_stretch_margins``).
         """
+        margins = self._stretch_margins(x1, x2, parent_specs, sample_weight, margins)
 
         def centred_margins(root_coordinates: bool):
             return self._prepare_centered_marginals(
-                x1, x2, parent_specs, sample_weight, precision_weight, root_coordinates
+                x1, x2, parent_specs, sample_weight, precision_weight, root_coordinates, margins
             )
 
         B1, B2, S1, S2, distinct1, distinct2 = centred_margins(True)
@@ -2916,15 +3189,18 @@ class TensorInteraction:
         *,
         precision_weight: NDArray | None = None,
         intercept: bool = True,
+        margins: tuple[Any, Any] | None = None,
     ) -> DiscreteTensorBuildResult:
         """Build a discretized tensor basis on observed joint support pairs.
 
         Margins whose null coordinates' products the occupied cells do not
         identify beside any ``intercept`` (``_rows_identify_null_products``)
-        keep the data's coordinates and their formed penalties.
+        keep the data's coordinates and their formed penalties. ``margins`` is
+        the model's spline for each margin on a stretch (``_stretch_margins``).
         """
+        margins = self._stretch_margins(x1, x2, parent_specs, sample_weight, margins)
 
-        def margins(root_coordinates: bool):
+        def binned_margins(root_coordinates: bool):
             return self._prepare_marginal_infos(
                 x1,
                 x2,
@@ -2933,9 +3209,10 @@ class TensorInteraction:
                 discrete_n_bins=(int(n_bins[0]), int(n_bins[1])),
                 precision_weight=precision_weight,
                 root_coordinates=root_coordinates,
+                margins=margins,
             )
 
-        m1, m2, bins = margins(True)
+        m1, m2, bins = binned_margins(True)
         if bins is None:  # pragma: no cover - set by discrete_n_bins
             raise RuntimeError("tensor margins were not binned")
         (support1, idx1), (support2, idx2) = bins
@@ -2955,7 +3232,7 @@ class TensorInteraction:
             rows = m1.basis[observed_i1], m2.basis[observed_i2]
             if not _rows_identify_null_products(*rows, (n1, n2), cells, intercept=intercept):
                 unidentified = n1 * n2
-                m1, m2, _ = margins(False)
+                m1, m2, _ = binned_margins(False)
         S1 = _normalize_tensor_penalty(m1.penalty) if m1.normalize_penalty else m1.penalty
         S2 = _normalize_tensor_penalty(m2.penalty) if m2.normalize_penalty else m2.penalty
         B1_unique = np.asarray(m1.basis, dtype=np.float64)
@@ -3073,13 +3350,15 @@ class TensorInteraction:
             beta_orig = beta
 
         m1, m2 = self._marginal1, self._marginal2
+        assert m1 is not None and m2 is not None
 
         # Reshape to the centered marginal coefficient layout.
         C = beta_orig.reshape(self._p1, self._p2)
 
         # Evaluate on grid
-        x1_grid = np.linspace(m1.lo, m1.hi, n_points)
-        x2_grid = np.linspace(m2.lo, m2.hi, n_points)
+        # A margin on a stretch is drawn over its parent's range, where it leaves the term at 1.0.
+        x1_grid = np.linspace(*(m1.drawn or (m1.lo, m1.hi)), n_points)
+        x2_grid = np.linspace(*(m2.drawn or (m2.lo, m2.hi)), n_points)
 
         B1_grid = self._centered_marginal_basis(x1_grid, m1).toarray()
         B2_grid = self._centered_marginal_basis(x2_grid, m2).toarray()
@@ -3094,3 +3373,51 @@ class TensorInteraction:
             "relativity": np.exp(surface),
             "interaction": True,
         }
+
+
+# How each term kind pairs in an interaction. A smoothed ordinal pairs as its
+# spline: ``refuse_unsupported_interaction_parents`` refuses an OrderedCategorical
+# without one.
+_INTERACTION_KINDS = {
+    "spline": "spline",
+    "ordered": "spline",
+    "polynomial": "polynomial",
+    "numeric": "numeric",
+    "categorical": "categorical",
+}
+
+# The interaction class each pair of parent kinds builds. An asymmetric pair is
+# listed in one orientation (spline first, categorical second) and matched
+# either way round.
+_INTERACTION_CLASSES: dict[tuple[str, str], type] = {
+    ("spline", "categorical"): SplineCategorical,
+    ("polynomial", "categorical"): PolynomialCategorical,
+    ("numeric", "categorical"): NumericCategorical,
+    ("categorical", "categorical"): CategoricalInteraction,
+    ("numeric", "numeric"): NumericInteraction,
+    ("polynomial", "polynomial"): PolynomialInteraction,
+    ("spline", "spline"): TensorInteraction,
+}
+
+
+def _spec_kind(spec: FeatureSpec) -> str:
+    """Classify a feature spec into one of the four canonical kinds, else its class name."""
+    kind = _INTERACTION_KINDS.get(getattr(spec, "_term_kind", None))
+    return type(spec).__name__ if kind is None else kind
+
+
+def interaction_class(spec1: FeatureSpec, spec2: FeatureSpec) -> tuple[type, bool]:
+    """The interaction class two parent specs build, and whether the class takes them swapped.
+
+    The ``(left, right)`` tuple of ``interactions=`` and ``interaction(a, b)`` both
+    read this, so a pair of kinds builds one class however it is declared.
+    """
+    kinds = _spec_kind(spec1), _spec_kind(spec2)
+    if kinds in _INTERACTION_CLASSES:
+        return _INTERACTION_CLASSES[kinds], False
+    if kinds[::-1] in _INTERACTION_CLASSES:
+        return _INTERACTION_CLASSES[kinds[::-1]], True
+    raise TypeError(
+        f"Cannot create interaction between {kinds[0]} "
+        f"and {kinds[1]}. Supported: {', '.join('+'.join(k) for k in _INTERACTION_CLASSES)}."
+    )

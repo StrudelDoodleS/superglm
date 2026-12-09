@@ -141,6 +141,7 @@ PUBLIC_API = [
     "SuperLSS",
     "TailQQ",
     "TermInference",
+    "TermStretch",
     "ThresholdScores",
     "ThresholdStabilityResult",
     "Tweedie",

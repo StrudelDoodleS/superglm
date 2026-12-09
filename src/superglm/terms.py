@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import os
+import uuid
 import warnings
+from bisect import bisect_left, bisect_right
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from types import EllipsisType
 from typing import Any, Literal, cast
 
 import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.typing.
 from numpy.typing import ArrayLike
 
 from superglm.features import Categorical, LevelGrouping, Numeric, RandomEffect, Spline
+from superglm.features._stretch import check_stretch_ends, place_stretch, stretch_words
 from superglm.features.constraint import ConstraintRules, ConstraintSpec
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
@@ -23,6 +27,7 @@ from superglm.features.interaction import (
     PolynomialInteraction,
     SplineCategorical,
     TensorInteraction,
+    interaction_class,
 )
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.spline import _SplineBase
@@ -99,6 +104,9 @@ class BoundTerm:
 
     column: Hashable
     _spec: FeatureSpec = field(repr=False)
+    # Which declaration this is. A copy or a pickle of a declaration keeps its key,
+    # so interaction(a, b) can tell a from another term declared on a's column.
+    _key: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         check_column_label(self.column)
@@ -107,11 +115,56 @@ class BoundTerm:
         if not isinstance(self._spec, FeatureSpec):
             raise TypeError("term() requires a FeatureSpec")
         object.__setattr__(self, "_spec", deepcopy(self._spec))
+        object.__setattr__(self, "_key", uuid.uuid4().hex)
 
     @property
     def spec(self) -> FeatureSpec:
         """Return an independent copy of the feature configuration."""
         return deepcopy(self._spec)
+
+    def below(self, x: float | str) -> TermStretch:
+        """The stretch of this term below ``x``, for ``interaction``.
+
+        ``interaction(age.below(30), area)`` is an interaction that applies below
+        30 and is exactly 1.0 from 30 upward. On a spline ``x`` is a value of the
+        column and lies outside the stretch. On an ordered term ``x`` is a level
+        and lies inside it, as in a rule's stretch.
+        """
+        return TermStretch(self, None, x)
+
+    def above(self, x: float | str) -> TermStretch:
+        """The stretch of this term above ``x``, for ``interaction``; see ``below``."""
+        return TermStretch(self, x, None)
+
+    def within(self, a: float | str, b: float | str) -> TermStretch:
+        """The stretch of this term between ``a`` and ``b``, for ``interaction``; see ``below``."""
+        return TermStretch(self, a, b)
+
+
+@dataclass(frozen=True)
+class TermStretch:
+    """A stretch of a declared term, for use inside ``interaction``.
+
+    Create one with a term's ``below``, ``above`` or ``within``. The interaction
+    declared from it applies on the stretch and is exactly 1.0 outside it. ``lo``
+    and ``hi`` are the ends, ``None`` for an open one: values of the column on a
+    spline, levels on an ordered term.
+    """
+
+    term: BoundTerm
+    lo: float | str | None = None
+    hi: float | str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.term, BoundTerm):
+            raise TypeError("A stretch is of a declared term, as in s('age').below(30)")
+        check_stretch_ends(self.lo, self.hi)
+        place_stretch(self.term.column, self.term._spec, self.lo, self.hi, what=self._text)
+
+    @property
+    def _text(self) -> str:
+        """How the stretch reads where it is declared, for messages."""
+        return _stretch_declaration(self.term.column, self.term._spec, self.lo, self.hi)
 
 
 @dataclass(frozen=True)
@@ -126,6 +179,9 @@ class BoundInteraction:
     name: str
     _spec: InteractionSpec = field(repr=False)
     _requires_spline_parents: bool = field(default=False, repr=False)
+    # The keys of the two terms interaction(a, b) was declared from, in the
+    # specification's parent order; None for a declared specification.
+    _parent_keys: tuple[str | None, str | None] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _validate_name(self.name)
@@ -427,24 +483,49 @@ def re(
     )
 
 
-def interaction(spec: InteractionSpec, *, name: str | None = None) -> BoundInteraction:
-    """Use an existing interaction specification inside a predictor.
+def interaction(
+    spec: InteractionSpec | BoundTerm | TermStretch,
+    other: BoundTerm | TermStretch | EllipsisType = ...,
+    *,
+    name: str | None = None,
+) -> BoundInteraction:
+    """Declare an interaction, from two declared terms or from a specification.
 
-    Declare the specification's parent terms in the same predictor. Their
-    order within the specification is preserved, even when the predictor's
-    declarations appear in a different order. A ``FactorSmooth`` needs no
-    parent terms: it reads its variable and group columns itself, as it does
-    under ``interactions=``, so ``interaction(FactorSmooth("age",
-    group="region"))`` can stand alone in a predictor.
+    ``interaction(a, b)`` takes two terms of the same predictor and builds the
+    interaction their kinds pair as, whichever is written first: a spline and a
+    categorical term give a curve per level (``SplineCategorical``), two
+    splines a tensor (``TensorInteraction``), and so on, as a ``(left, right)``
+    pair in ``interactions=`` does. Pass the term objects that are in the
+    predictor's list, so each column is declared once::
+
+        age, area = s("DrivAge"), cat("Area")
+        terms = [age, area, interaction(age, area)]
+
+    Either term may be a stretch of itself, from its ``below``, ``above`` or
+    ``within``: ``interaction(age.below(30), area)`` applies below 30 and is
+    exactly 1.0 from 30 upward. The partner's own relativities are then the
+    ones outside the stretch, and the interaction is the extra inside it. A
+    stretch is of a spline or of an ordered term.
+
+    ``interaction(spec)`` uses an existing specification. Declare its parent
+    terms in the same predictor. Their order within the specification is
+    preserved, even when the predictor's declarations appear in a different
+    order. A ``FactorSmooth`` needs no parent terms: it reads its variable and
+    group columns itself, as it does under ``interactions=``, so
+    ``interaction(FactorSmooth("age", group="region"))`` can stand alone in a
+    predictor.
 
     Parameters
     ----------
-    spec : InteractionSpec
+    spec : InteractionSpec, BoundTerm or TermStretch
         A supported interaction, such as ``SplineCategorical`` or
-        ``FactorSmooth``.
+        ``FactorSmooth``, or the first of two terms.
+    other : BoundTerm or TermStretch, optional
+        The second term, when the first argument is a term.
     name : str, optional
         Name used in model results. By default, use the factor smooth's own
-        name or join a two-parent interaction's column names with ``":"``.
+        name or join the two parents' column names with ``":"``, in the order
+        the interaction's class takes them.
 
     Returns
     -------
@@ -455,6 +536,14 @@ def interaction(spec: InteractionSpec, *, name: str | None = None) -> BoundInter
     --------
     ti : Shorthand for a two-spline interaction-only tensor.
     """
+    if other is not ...:
+        return _interaction_of_terms(spec, other, name)
+    if isinstance(spec, BoundTerm | TermStretch):
+        given = spec._text if isinstance(spec, TermStretch) else _term_text(spec)
+        raise TypeError(
+            f"interaction() got one term, {given}; an interaction needs two, as in "
+            "interaction(a, b)"
+        )
     if name is None and isinstance(spec, FactorSmooth):
         name = spec.name
     if name is None:
@@ -465,6 +554,42 @@ def interaction(spec: InteractionSpec, *, name: str | None = None) -> BoundInter
             check_column_label(parent)
         name = ":".join(map(str, parents))
     return BoundInteraction(name, spec)
+
+
+def _interaction_of_terms(first: object, second: object, name: str | None) -> BoundInteraction:
+    """``interaction(a, b)``: the interaction two declared terms' kinds pair as."""
+    for position, given in enumerate((first, second), start=1):
+        if isinstance(given, _INTERACTION_TYPES):
+            raise TypeError(
+                "interaction(spec) takes one interaction specification and no second "
+                "argument; pass one specification or two terms"
+            )
+        if not isinstance(given, BoundTerm | TermStretch):
+            raise TypeError(
+                "interaction(a, b) takes two declared terms, not column labels or "
+                f"specifications: argument {position} is {given!r}. Declare each column once, "
+                "as in age = s('DrivAge'), and pass the term objects"
+            )
+    given = (first, second)
+    stretches = [(g.lo, g.hi) if isinstance(g, TermStretch) else None for g in given]
+    terms = [g.term if isinstance(g, TermStretch) else cast(BoundTerm, g) for g in given]
+    if terms[0].column == terms[1].column:
+        raise ValueError(
+            "interaction(a, b) needs terms on two different columns; both are on "
+            f"{terms[0].column!r}"
+        )
+    cls, swapped = interaction_class(terms[0]._spec, terms[1]._spec)
+    if swapped:
+        terms.reverse()
+        stretches.reverse()
+    left, right = terms
+    # Without a stretch the specification is the one a (left, right) tuple builds.
+    options = {"stretch": tuple(stretches)} if any(stretches) else {}
+    return BoundInteraction(
+        f"{left.column}:{right.column}" if name is None else name,
+        cls(left.column, right.column, **options),
+        _parent_keys=(left._key, right._key),
+    )
 
 
 def ti(
@@ -572,6 +697,18 @@ def declaration_text(column: Hashable, spec: object) -> str:
     return f"{helper}({column!r})"
 
 
+def _term_text(declared: BoundTerm) -> str:
+    """How a declared main term reads in a terms list, for messages."""
+    return declaration_text(declared.column, declared._spec)
+
+
+def _stretch_declaration(
+    column: Hashable, spec: object, lo: float | str | None, hi: float | str | None
+) -> str:
+    """How a stretch of the term on ``column`` reads where it is declared, for messages."""
+    return f"{declaration_text(column, spec)}.{stretch_words(lo, hi)}"
+
+
 def _ti_parent_message(parent: str, spec: FeatureSpec, parents: tuple[str, str]) -> str:
     """Why ``ti`` refuses ``parent``, and what declares the intended interaction."""
     if isinstance(spec, OrderedCategorical) and spec.basis_kind == "spline":
@@ -608,9 +745,10 @@ def normalize_terms(
     ``term(column, spec)`` for each entry, in the mapping's order. Main terms
     keep their declaration order, and interactions keep theirs.
 
-    Two interactions of one class over the same two columns are refused, or,
-    with ``repeated_pairs="warn"`` (SuperLSS, which always fitted them), kept
-    with a warning that the second is redundant.
+    Two interactions of one class over the same two columns, on the same stretch
+    of them if they have one, are refused. With ``repeated_pairs="warn"``
+    (SuperLSS, which always fitted two on the whole terms) those two are kept,
+    with a warning that the second is redundant; two on one stretch are refused.
     """
     if isinstance(terms, Mapping):
         raise TypeError(
@@ -622,26 +760,40 @@ def normalize_terms(
     features: dict[Hashable, FeatureSpec] = {}
     interactions: dict[str, InteractionSpec] = {}
     spline_parent_interactions: set[str] = set()
-    # One interaction of a class per unordered parent pair: ti("x", "z") and
-    # ti("z", "x") span one column space, as the (left, right) tuple form,
+    # One interaction of a class per unordered parent pair and stretch: ti("x", "z")
+    # and ti("z", "x") span one column space, as the (left, right) tuple form,
     # which keeps the first pair, already assumes.
-    pair_owners: dict[tuple[type, frozenset[str]], str] = {}
+    pair_owners: dict[tuple[type, frozenset], str] = {}
+    # Each main term's declaration key, and the keys interaction(a, b) recorded.
+    keys: dict[Hashable, str | None] = {}
+    parent_keys: dict[str, tuple[str | None, str | None]] = {}
+    # Each interaction's stretch per parent, on the axis its margin is built on.
+    on_axes: dict[str, list[tuple | None]] = {}
     # Copy the complete graph once, retaining aliases within the owned graph.
     for declaration in deepcopy(_expand_mappings(terms)):
         if isinstance(declaration, str):
             name, spec = declaration, Numeric()
         elif isinstance(declaration, BoundTerm):
             name, spec = declaration.column, declaration._spec
+            keys[name] = declaration._key
         elif isinstance(declaration, BoundInteraction):
             if declaration.name in interactions:
-                raise ValueError(f"Duplicate interaction declaration: {declaration.name!r}")
-            pair = (type(declaration._spec), frozenset(declaration._spec.parent_names))
+                raise ValueError(
+                    f"Duplicate interaction declaration: {declaration.name!r}; give one a "
+                    "name, as in interaction(a, b, name=...)"
+                )
+            stretch = getattr(declaration._spec, "_stretch", (None, None))
+            pair = (
+                type(declaration._spec),
+                frozenset(zip(declaration._spec.parent_names, stretch)),
+            )
             if pair in pair_owners:
                 same = (
                     f"Interactions {pair_owners[pair]!r} and {declaration.name!r} are both "
-                    f"{pair[0].__name__} over the same two columns, in either order"
+                    f"{pair[0].__name__} over the same two columns"
+                    f"{' and the same stretch' if any(stretch) else ''}, in either order"
                 )
-                if repeated_pairs != "warn":
+                if repeated_pairs != "warn" or any(stretch):
                     raise ValueError(f"{same}; declare one")
                 warnings.warn(
                     f"{same}, so the second is redundant: it repeats the first's "
@@ -651,9 +803,19 @@ def normalize_terms(
                 )
             pair_owners.setdefault(pair, declaration.name)
             interactions[declaration.name] = declaration._spec
+            if declaration._parent_keys is not None:
+                parent_keys[declaration.name] = declaration._parent_keys
             if declaration._requires_spline_parents:
                 spline_parent_interactions.add(declaration.name)
             continue
+        elif isinstance(declaration, TermStretch):
+            whole = _term_text(declaration.term)
+            words = stretch_words(declaration.lo, declaration.hi)
+            raise TypeError(
+                f"{declaration._text} is a stretch of a term and goes inside "
+                f"interaction(...). Put the whole term, {whole}, in the list and write "
+                f"interaction(<term>.{words}, other)"
+            )
         elif isinstance(declaration, _INTERACTION_TYPES):
             raise TypeError(
                 f"A {type(declaration).__name__} in terms= is declared as interaction(spec)"
@@ -685,13 +847,84 @@ def normalize_terms(
             # rules on those terms (a global spline for basis="sz", no main
             # effect on the group) are the model's, checked where it is built.
             continue
-        for parent in ispec.parent_names:
+        stretch = getattr(ispec, "_stretch", (None, None))
+        for parent, key, ends in zip(
+            ispec.parent_names, parent_keys.get(name, (None, None)), stretch
+        ):
             if parent not in features:
                 raise ValueError(
                     f"Interaction {name!r} requires declared parent {parent!r}; declare it "
                     f"in the same list, as in s({parent!r}) or cat({parent!r})"
                 )
+            if key is not None and keys.get(parent) != key:
+                raise ValueError(
+                    f"Interaction {name!r} was declared from a term on {parent!r} that is not "
+                    "the one in this list. Pass the same object to both, as in "
+                    "age = s('DrivAge'); terms=[age, ..., interaction(age, ...)]"
+                )
+            placed: tuple | None = None
+            if ends is not None:
+                what = _stretch_declaration(parent, features[parent], *ends)
+                placed = place_stretch(
+                    parent, features[parent], *ends, what=f"Interaction {name!r}: {what}"
+                )
+            on_axes.setdefault(name, []).append(placed)
             parent_spec = features[parent]
             if name in spline_parent_interactions and not isinstance(parent_spec, _SplineBase):
                 raise TypeError(_ti_parent_message(parent, parent_spec, ispec.parent_names))
+    _refuse_sibling_stretches(features, interactions, on_axes)
     return NormalizedTerms(features, interactions, tuple(interactions))
+
+
+def _refuse_sibling_stretches(
+    features: dict[Hashable, FeatureSpec],
+    interactions: dict[str, InteractionSpec],
+    on_axes: dict[str, list[tuple | None]],
+) -> None:
+    """Refuse stretches of one pair of columns whose columns repeat one another by construction.
+
+    ``on_axes`` gives each interaction's stretch per parent as ``place_stretch``
+    places it, None for a whole parent. Two interactions of one class whose
+    stretches are placed alike are one declaration, however each was spelled.
+    A stretch of an ordered term holds the constant on its levels, so stretches
+    that hold every level once between them add up to the effect of a partner they
+    cover whole. Any other dependence is left to the fit, which finds its rank.
+    """
+    owners: dict[tuple, str] = {}
+    spans: dict[tuple, list[tuple[int, int, str]]] = {}
+    for name, placed in on_axes.items():
+        if not any(placed):
+            continue
+        ispec = interactions[name]
+        stretches = list(zip(ispec.parent_names, placed))
+        same = (type(ispec), frozenset(stretches))
+        if same in owners:
+            raise ValueError(
+                f"Interactions {owners[same]!r} and {name!r} are on the same stretch of the "
+                "same two columns, spelled two ways; declare one"
+            )
+        owners[same] = name
+        (parent, ends), (partner, whole) = sorted(stretches, key=lambda pair: pair[1] is None)
+        # A tensor's own n_knots gives it another basis of the partner than the partner's own.
+        if whole or ends is None or not ends[2] or getattr(ispec, "_n_knots", None):
+            continue
+        spec = cast(OrderedCategorical, features[parent])
+        levels = sorted(float(spec._level_to_value[level]) for level in spec._smooth_levels)
+        first = 0 if ends[0] is None else bisect_left(levels, ends[0])
+        stop = len(levels) if ends[1] is None else bisect_right(levels, ends[1])
+        if stop - first < len(levels):
+            key = (type(ispec), parent, partner, len(levels))
+            spans.setdefault(key, []).append((first, stop, name))
+    for (_, parent, partner, n_levels), sets in spans.items():
+        # The sets that hold the first k levels once between them, by k.
+        chains: dict[int, list[str]] = {0: []}
+        for first, stop, name in sorted(sets):
+            if first in chains:
+                chains.setdefault(stop, [*chains[first], name])
+        if n_levels in chains:
+            raise ValueError(
+                f"Interactions {', '.join(map(repr, chains[n_levels]))} are on stretches of "
+                f"{parent!r} that together hold every one of its levels, so together they "
+                f"repeat the effect of {partner!r} on its own; leave a level out of them, or "
+                "declare one interaction on the whole term"
+            )

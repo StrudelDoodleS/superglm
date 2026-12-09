@@ -1438,6 +1438,8 @@ class SeparatedRange:
     # says whether the curve directions only it sees are held.
     held_at: float | None = None
     interpolated: bool = False
+    # The end of an interaction's stretch the held value is tapered to (``held_taper``).
+    tapered_to: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1648,27 +1650,38 @@ def continuation_basis(
     return np.linalg.svd(np.vstack(held), full_matrices=True)[2][rank:].T
 
 
+#: What a separated range's responses are, by ``SeparatedRange.boundary``.
+BOUNDARY_WORDS = {
+    "zero": "every response 0",
+    "one": "every response 1",
+    "mixed": "every response 0 or 1",
+}
+
+
+def range_text(r: SeparatedRange, covariate: str) -> tuple[str, str]:
+    """Where a separated range lies and what the fit did with the curve there."""
+    where = f"{r.low:g}" if r.low == r.high else f"{r.low:g} to {r.high:g}"
+    if r.held_at is not None:
+        how = f"held at its value at {covariate} {r.held_at:g}"
+        if r.tapered_to is not None:
+            how += f" and tapered to 1.0 at {covariate} {r.tapered_to:g}"
+    elif r.interpolated:
+        how = "held at the smooth interpolation of the curve on either side"
+    else:
+        how = "left to the smoothing penalty"
+    return f"{covariate} {where}", how
+
+
 def format_curve_separation(findings: list[SeparatedCurve]) -> str:
     """One plain message naming each level, the covariate range and what the fit did there."""
-    words = {
-        "zero": "every response 0",
-        "one": "every response 1",
-        "mixed": "every response 0 or 1",
-    }
     lines = []
     for item in findings[:_MAX_LISTED_LABELS]:
         spans = []
         for r in item.ranges:
-            where = f"{r.low:g}" if r.low == r.high else f"{r.low:g} to {r.high:g}"
-            if r.held_at is not None:
-                how = f"held at its value at {item.covariate} {r.held_at:g}"
-            elif r.interpolated:
-                how = "held at the smooth interpolation of the curve on either side"
-            else:
-                how = "left to the smoothing penalty"
+            where, how = range_text(r, item.covariate)
             spans.append(
-                f"{item.covariate} {where} ({r.n_rows} rows, total weight {r.weight:.4g}, "
-                f"{words[r.boundary]}): {how}"
+                f"{where} ({r.n_rows} rows, total weight {r.weight:.4g}, "
+                f"{BOUNDARY_WORDS[r.boundary]}): {how}"
             )
         note = f" ({item.note})" if item.note else ""
         lines.append(f"  {item.term!r}, level {item.level!r}{note}: " + "; ".join(spans))
@@ -1684,10 +1697,18 @@ def format_curve_separation(findings: list[SeparatedCurve]) -> str:
         "smoothing penalty does, and the rest of the curve can set that penalty weak. The "
         "fit holds the curve over each such range it can, as each line says:"
     )
+    tapered = any(r.tapered_to is not None for item in findings for r in item.ranges)
     tail = (
         "Past the first or last value where a level's responses vary, its curve keeps its "
         "value there, as a spline keeps its value past its training range "
-        "(extrapolation='clip'), in the fit and in predict(). To let the data shape these "
+        "(extrapolation='clip'), in the fit and in predict(). "
+        + (
+            "Up to the end of an interaction's stretch that value is tapered to 1.0 at the end, "
+            "so the interaction does not step there. "
+            if tapered
+            else ""
+        )
+        + "To let the data shape these "
         "ranges, merge the level into a similar one (Categorical(grouping=...)) or drop the "
         "interaction. separation='ignore' leaves the curves free there, as earlier versions "
         "did; separation='error' refuses the design"

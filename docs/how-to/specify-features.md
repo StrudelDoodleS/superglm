@@ -39,9 +39,34 @@ features = {c: Spline(k=10) for c in spline_feats} | {c: Categorical() for c in 
 features["BonusMalus"] = Spline(k=12, knot_strategy="quantile_tempered")
 ```
 
-A list holds interactions next to the main effects. `ti` joins two smooths,
-and `interaction(spec)` takes any other interaction class. A family helper
-takes the dict and interactions together.
+A list holds interactions next to the main effects. Declare each column once
+and pass the two term objects to `sg.interaction(a, b)` to pick the interaction
+class from their kinds, or pass a stretch such as `age.below(30)` to keep the
+interaction on part of a term and 1.0 (0 on the link scale) outside it:
+
+```python
+import superglm as sg
+
+age = sg.s("DrivAge", k=10)
+veh_age = sg.s("VehAge", k=10)
+area = sg.cat("Area")
+
+terms = [
+    age,
+    veh_age,
+    area,
+    sg.interaction(age, veh_age),
+    sg.interaction(age.below(30), area),
+]
+glm = sg.SuperGLM(family="poisson", terms=terms)
+```
+
+See [An interaction on part of a term](specify-interactions.md#an-interaction-on-part-of-a-term)
+for how stretches work in `SuperGLM` and `SuperLSS`.
+
+`ti` also joins two smooths by column name, `interaction(spec)` takes any
+explicit interaction class, and a family helper takes a dict and interactions
+together.
 
 ```python
 from superglm import SplineCategorical, interaction, ti
@@ -102,14 +127,17 @@ severity = SuperLSS(family, family.mean(*terms), family.scale(s("DrivAge", k=8))
   are numbered takes `s(0)` or `{0: Spline()}`. Results show a term by its
   label's text, so two labels that read alike, such as `0` and `"0"`, raise an
   error. Interactions take the same labels.
-- Declare each interaction once per pair of columns. `ti("DrivAge", "VehAge")`
-  and `ti("VehAge", "DrivAge")` are the same term. In `SuperGLM` a second one
-  raises an error; a `SuperLSS` family helper keeps both and warns that the
-  second is redundant.
-- An interaction cannot go in a dict. Put it in the list as `ti(...)` or
-  `interaction(spec)`.
+- Declare each interaction once per two columns (different stretches on the
+  same two columns are allowed with distinct `name=` values).
+  `ti("DrivAge", "VehAge")` and `ti("VehAge", "DrivAge")` are the same term.
+  In `SuperGLM` a second one raises an error; a `SuperLSS` family helper keeps
+  both whole-term declarations with a warning, while refusing the same stretch
+  declared twice.
+- An interaction cannot go in a dict. Put it in the list as `interaction(a, b)`,
+  `ti(...)` or `interaction(spec)`.
 - `ti` takes two `s(...)` terms. For an `OrderedCategorical` with a spline
-  basis, declare the tensor as `interaction(TensorInteraction("band", "DrivAge"))`.
+  basis, declare the tensor with `interaction(band, age)` or
+  `interaction(TensorInteraction("band", "DrivAge"))`.
 - `terms=` replaces `features=` and `interactions=`, so a model takes one or
   the other.
 - `n_knots=`, `degree=` and `categorical_base=` configure only the

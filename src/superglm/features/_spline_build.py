@@ -24,6 +24,7 @@ from superglm.features._spline_multi_penalty import build_multi_m_components
 from superglm.features._spline_penalties import _gapped_rank, structural_penalty_ranks
 from superglm.features._spline_select import build_select
 from superglm.features._spline_subclass_ops import prepare_shape_rules
+from superglm.features._stretch import stretch_rows
 from superglm.features.constraint import postfit_token, rules_of
 from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, TensorMarginalInfo
 
@@ -661,6 +662,8 @@ def tensor_marginal_info(
     follows_policy = type(spec) in _BUILT_IN_SPLINES
 
     def raw_rows(points: NDArray) -> NDArray:
+        if spec._stretch_inside is not None:
+            return stretch_rows(spec, points)
         if follows_policy:
             return spec._basis_matrix(points).toarray()
         return spec._raw_basis_matrix(points)
@@ -687,7 +690,9 @@ def tensor_marginal_info(
         else support_counts @ basis_constrained
     )
     centered_norm = np.linalg.norm(centered_direction)
-    if centered_norm < 1e-12:
+    # A margin on a stretch holds no constant, so nothing in it repeats a main effect
+    # and it is not centred.
+    if centered_norm < 1e-12 or spec._stretch_inside is not None:
         projection_ident = np.eye(basis_constrained.shape[1])
     else:
         centered_direction = centered_direction / centered_norm
@@ -742,6 +747,9 @@ def tensor_marginal_info(
                 else:
                     penalty_nullity = None
             penalty = penalty_root.T @ penalty_root
+    elif spec._straight_margin and root_coordinates:
+        # The penalty is zero, so every coordinate is a null one.
+        penalty_root, penalty_nullity = np.zeros((0, projection.shape[1])), projection.shape[1]
 
     info = TensorMarginalInfo(
         basis=basis,
@@ -758,6 +766,7 @@ def tensor_marginal_info(
         penalty_root=penalty_root,
         penalty_nullity=penalty_nullity,
         follows_policy=follows_policy,
+        inside=spec._stretch_inside,
     )
     if distinct is not None:
         info.distinct = distinct

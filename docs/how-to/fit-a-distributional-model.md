@@ -109,9 +109,13 @@ model = SuperLSS(
 declared in that predictor. It does not add the parent main effects. Both
 parents must be splines; categorical and higher-order tensors are unsupported
 by this shorthand. Its optional `n_knots=(left, right)` and `decompose=` controls
-retain the existing tensor semantics. For other supported explicit interaction
-specifications, use `interaction(spec, name=...)` and declare their parents in
-the same predictor.
+retain the existing tensor semantics. For any supported interaction between two
+declared terms, assign each term once and pass both to
+`interaction(a, b, name=...)`, or pass a stretch such as `age.below(30)` to keep
+the interaction on part of a term (see
+[An interaction on part of a term](specify-interactions.md#an-interaction-on-part-of-a-term)).
+For an explicit interaction specification, use `interaction(spec, name=...)`
+and declare its parents in the same predictor.
 
 Custom families need no helper methods. Bind each canonical parameter explicitly
 with `bind_predictor(family, "parameter_name", *terms, intercept=True, link=None)`;

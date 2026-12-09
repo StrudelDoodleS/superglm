@@ -8,11 +8,11 @@ not enough.
 
 ## Interaction types
 
-Pass a pair of column names as `interactions=[("age", "region")]` and the
-constructor picks one of these from the two parent feature specifications;
-pass one explicitly only when you need its options. The
-[how-to on interactions](../how-to/specify-interactions.md) says which pair
-produces which type.
+Pass two declared terms to `interaction(a, b)`, or a column-name tuple in
+`interactions=[("age", "region")]`, and the constructor picks one of these from
+the two parent feature specifications; pass one explicitly only when you need
+its options. The [how-to on interactions](../how-to/specify-interactions.md)
+says which combination produces which type.
 
 ```{eval-rst}
 .. autosummary::
@@ -32,7 +32,9 @@ produces which type.
 
 The [declaration helpers](distributional/declarations.md) return a
 {py:class}`~superglm.BoundTerm` or {py:class}`~superglm.BoundInteraction`, a
-feature specification attached to a named column; a family's helper method
+feature specification attached to a named column, and a term's `below`, `above`
+and `within` return a {py:class}`~superglm.TermStretch`, the part of the term an
+interaction applies on; a family's helper method
 wraps them in a {py:class}`~superglm.BoundPredictor`, listed with the
 [declarations](distributional/declarations.md), and
 {py:class}`~superglm.Predictor` is the immutable configuration
@@ -44,6 +46,7 @@ wraps them in a {py:class}`~superglm.BoundPredictor`, listed with the
    :nosignatures:
 
    superglm.BoundTerm
+   superglm.TermStretch
    superglm.BoundInteraction
    superglm.Predictor
 ```
