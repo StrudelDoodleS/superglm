@@ -777,17 +777,29 @@ def _no_error(values: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.broadcast_to(np.float64(0.0), values.shape)
 
 
+# What a family raises to refuse its analytic directions, wherever it raises it.
+_REFUSALS = (
+    TypeError,
+    ValueError,
+    FloatingPointError,
+    OverflowError,
+    UnsupportedLikelihoodContractError,
+    LamlDerivativeError,
+)
+
+
 def _compiled_third_rows(
     family: DistributionalFamily, y: NDArray, links: tuple, likelihood_plan: FamilyLikelihoodPlan
 ) -> object | None:
     """The family's compiled third-derivative rows for these links, or None.
 
-    Only a built-in family's own class: a subclass may override the derivatives they compute.
+    Only a built-in family's own class, checked before its hook is read: a subclass may
+    override the derivatives they compute.
     """
-    hook = getattr(family, "predictor_third_rows", None)
-    if hook is None or type(family) not in _BUILTIN_FAMILIES:
+    if type(family) not in _BUILTIN_FAMILIES:
         return None
-    return hook(y, likelihood_plan, links)
+    hook = getattr(family, "predictor_third_rows", None)
+    return None if hook is None else hook(y, likelihood_plan, links)
 
 
 def _compiled_first_derivative(
@@ -795,27 +807,40 @@ def _compiled_first_derivative(
 ) -> _AnalyticFirst | None:
     """Every axis's derivative from the family's compiled rows, or None where a row declines.
 
-    Blocks of ``_THIRD_ROW_BLOCK`` rows are items of ``section``'s pool beside its jobs, so the
-    jobs have run either way. Each block writes only its own rows, and a row's values read that
-    row alone, so the bits do not depend on the workers.
+    Blocks of ``_THIRD_ROW_BLOCK`` rows are items of ``section``'s pool beside its jobs; the
+    jobs run exactly once whatever the rows do. A refusal (``_REFUSALS``) raised while the
+    rows are prepared or a block evaluated declines, as a row does. Each block writes only
+    its own rows, and a row's values read that row alone, so the bits do not depend on the
+    workers.
     """
     n_observations, k_parameters = eta.shape
     values = np.empty(
         (k_parameters, n_observations, k_parameters * (k_parameters + 1) // 2), dtype=np.float64
     )
-    evaluate = rows.blocks(eta, values)
+    try:
+        evaluate = rows.blocks(eta, values)
+    except _REFUSALS:
+        _beside(None, None, section)
+        return None
     declined = [False]
 
     def block(start: int) -> None:
-        if not declined[0] and not evaluate(start, min(start + _THIRD_ROW_BLOCK, n_observations)):
+        if declined[0]:
+            return
+        try:
+            completed = evaluate(start, min(start + _THIRD_ROW_BLOCK, n_observations))
+        except _REFUSALS:
+            completed = False
+        if not completed:
             declined[0] = True
 
     blocks = [partial(block, start) for start in range(0, n_observations, _THIRD_ROW_BLOCK)]
-    # The first block leads, so that it loads its kernel before the crew starts.
+    # The first block leads, so that it loads its kernel before the crew starts. The pool
+    # waits on a declared kernel until an item loads it, so a section's kernels are declared
+    # only where it has jobs to call them.
     items = [*blocks[:1], *section.jobs, *blocks[1:]]
-    pooled_for(
-        _call, items, max(section.job_bytes, 1 << 12), kernels=(*section.kernels, *rows.kernels)
-    )
+    kernels = (*(section.kernels if section.jobs else ()), *rows.kernels)
+    pooled_for(_call, items, max(section.job_bytes, 1 << 12), kernels=kernels)
     if declined[0]:
         return None
     return _AnalyticFirst(
@@ -836,23 +861,24 @@ def _analytic_first_derivative(
 ) -> _AnalyticFirst | None:
     """The family's analytic directional derivative of the observed curvature, if usable.
 
-    A family with compiled third-derivative rows for these links (``predictor_third_rows``)
-    takes them first, on the fit's crew; where a row declines, the route below decides.
-    ``None`` when the family does not implement the protocol, refuses these
-    links (NB2 and GammaLS accept only their log links) or refuses a row on any
-    axis (a two-piece row on its join); the caller then differences.  A family
-    with ``stacked_curvature_directions`` takes the ``K`` axes stacked, so its
-    state is evaluated once per pass rather than once per axis, over blocks of
-    ``STACKED_ROW_CHUNK`` rows so that its ``K``-fold scratch is bounded by the
-    block, not the row count. The blocks run on the fit's crew with ``section``'s
-    jobs (``_beside``); each writes its own rows of the result.
+    A family's compiled third-derivative rows (``predictor_third_rows``) are taken first,
+    on the fit's crew; where they decline, the route below decides. ``None`` when the
+    family does not implement the protocol or refuses these links (NB2 and GammaLS accept
+    only their log links) or a row (a two-piece row on its join); the caller then
+    differences. A family with ``stacked_curvature_directions`` takes the ``K`` axes
+    stacked, so its state is evaluated once per pass rather than once per axis, over
+    blocks of ``STACKED_ROW_CHUNK`` rows, which bound its ``K``-fold scratch. The blocks
+    run on the fit's crew with ``section``'s jobs (``_beside``), each writing its own rows.
     """
     if not isinstance(
         family, (PredictorCurvatureDirectionalFamily, CertifiedCurvatureDirectionalFamily)
     ):
         _beside(family, None, section)
         return None
-    third_rows = _compiled_third_rows(family, y, links, likelihood_plan)
+    try:
+        third_rows = _compiled_third_rows(family, y, links, likelihood_plan)
+    except _REFUSALS:
+        third_rows = None
     if third_rows is not None:
         compiled = _compiled_first_derivative(third_rows, eta, section)
         if compiled is not None:
@@ -895,28 +921,19 @@ def _analytic_first_derivative(
     # What the blocks share beside ``values``: a whole evaluation's axes and state, or the
     # certificate the first block with an error allocates.
     held: dict[str, object] = {}
-    # What a family raises to refuse its analytic directions, wherever it raises it.
-    refusals = (
-        TypeError,
-        ValueError,
-        FloatingPointError,
-        OverflowError,
-        UnsupportedLikelihoodContractError,
-        LamlDerivativeError,
-    )
 
     def refusing(evaluate: Callable[[int], None]) -> Callable[[int], None]:
         def refused(index: int) -> None:
             try:
                 evaluate(index)
-            except refusals as exc:
+            except _REFUSALS as exc:
                 raise _ChunkRefusedError from exc
 
         return refused
 
     try:
         stacked = getattr(family, "stacked_curvature_directions", False) is True
-    except refusals:
+    except _REFUSALS:
         _beside(family, None, section)
         return None
     chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations)

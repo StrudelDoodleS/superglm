@@ -605,6 +605,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/smoothing/derivatives.py::_binned_crosses": (
         "test_distributional_laml_derivatives.py::test_direction_sets_of_one_agree_with_one_set"
     ),
+    "distributional/smoothing/derivatives.py::_compiled_first_derivative": (
+        "test_tweedie_third_rows.py::test_a_tweedie_gradient_pass_takes_the_compiled_rows_in_blocks"
+    ),
     "distributional/smoothing/derivatives.py::_cross_all": (
         "test_distributional_laml_derivatives.py::test_cross_all_matches_the_per_component_assembly"
     ),
