@@ -195,21 +195,33 @@ def test_the_outward_stop_and_the_interior_stop_reach_one_stationary_point(monke
     assert smoothing.objective == pytest.approx(reference.objective, abs=1e-6)
 
 
+@pytest.mark.parametrize(
+    "recorded",
+    [{}, {"step_source": "endpoint"}, {"accepted": False}],
+    ids=["a step", "a landing on a bound", "a refused step"],
+)
 def test_a_finish_that_stalls_on_the_derivative_free_hessian_is_run_again_on_the_exact_one(
-    monkeypatch,
+    monkeypatch, recorded
 ):
     """A step on the derivative-free Hessian never costs the default search its convergence: the
     finish it stalls is run again on the exact Hessian from where it started, and leaves no
-    record. Mutation check: with no second run the search ends on its plateau."""
+    record. A step that also landed a term on its bound is recorded as the landing, and a refused
+    one spent the finish's budget. Mutation checks: with no second run the search ends on its
+    plateau; so do the last two cases where only an accepted ``"newton"`` row asks for it."""
     real_endgame, calls = loop.run_newton_endgame, []
 
     def stall_first(*args, **kwargs):
-        named = kwargs["efs_config"].newton_hessian
-        calls.append((named, kwargs["state"], len(kwargs["history"])))
+        named, rows = kwargs["efs_config"].newton_hessian, kwargs["history"]
+        calls.append((named, kwargs["state"], len(rows)))
         outcome = real_endgame(*args, **kwargs)
-        return (
-            dataclasses.replace(outcome, kind="objective_rejected") if len(calls) == 1 else outcome
+        if len(calls) > 1:
+            return outcome
+        steps = rows[calls[0][2] :]
+        assert steps and all(
+            row.newton_ridge is not None and row.hessian_certificate is None for row in steps
         )
+        rows[calls[0][2] :] = [dataclasses.replace(row, **recorded) for row in steps]
+        return dataclasses.replace(outcome, kind="objective_rejected")
 
     monkeypatch.setattr(loop, "run_newton_endgame", stall_first)
     model, frame, response = _two_smooth_gaussian()
