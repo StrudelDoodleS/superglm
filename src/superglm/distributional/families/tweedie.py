@@ -64,6 +64,7 @@ from superglm.distributional.kernels.tweedie import (
     tweedie_hessian_direction,
     tweedie_natural_fourth,
     tweedie_predictor_rows,
+    tweedie_third_rows,
 )
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
@@ -1116,15 +1117,7 @@ class TweedieLSS(TweediePredictors):
         own, so a link whose walls lie outside the family's keeps the natural route.
         """
         tweedie_plan = _validated_plan(plan, n_observations=scalar_response_row_count(y))
-        if not tweedie_plan.observation.is_complete:
-            return None
-        if (
-            len(links) != 3
-            or type(links[0]) is not LogLink
-            or type(links[1]) is not LogLink
-            or type(links[2]) is not BoundedPowerLink
-            or not (self.power_lower <= links[2].lower and links[2].upper <= self.power_upper)
-        ):
+        if not tweedie_plan.observation.is_complete or not self._compiled_links(links):
             return None
         tweedie_plan = _validated_plan(plan, n_observations=len(y))
         return tweedie_predictor_rows(
@@ -1133,6 +1126,34 @@ class TweedieLSS(TweediePredictors):
             tweedie_plan.weights.provenance.contract.semantics,
             links[2],
             shared_last,
+        )
+
+    def predictor_third_rows(self, y: NDArray, plan: FamilyLikelihoodPlan, links: Sequence[Link]):
+        """Compiled third derivatives in predictor coordinates for a gradient pass, or None where
+        these links or rows need :meth:`predictor_curvature_directional_derivative`.
+
+        The same links as :meth:`predictor_rows`; a bounded, censored or truncated plan keeps
+        the natural route.
+        """
+        tweedie_plan = _validated_plan(plan, n_observations=scalar_response_row_count(y))
+        if not tweedie_plan.observation.is_complete or not self._compiled_links(links):
+            return None
+        return tweedie_third_rows(
+            y,
+            tweedie_plan.weights.values,
+            tweedie_plan.weights.provenance.contract.semantics,
+            links[2],
+        )
+
+    def _compiled_links(self, links: Sequence[Link]) -> bool:
+        """Log mean and dispersion and a bounded power link inside the family's own walls."""
+        return (
+            len(links) == 3
+            and type(links[0]) is LogLink
+            and type(links[1]) is LogLink
+            and type(links[2]) is BoundedPowerLink
+            and self.power_lower <= links[2].lower
+            and links[2].upper <= self.power_upper
         )
 
     def predictor_curvature_directional_derivative(

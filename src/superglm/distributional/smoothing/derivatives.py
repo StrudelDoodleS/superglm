@@ -105,6 +105,9 @@ _FAMILY_SCRATCH = 10
 #: NumPy calls, so past a few lanes the blocks wait on one another rather than run, and
 #: each lane holds a block's scratch.
 _FAMILY_LANES = 4
+#: Rows per task of a family's compiled third-derivative rows. Fixed, so the partition does
+#: not depend on the workers; small, because a positive row's series costs many zero rows.
+_THIRD_ROW_BLOCK = 1 << 12
 #: Rows per task of the gradient pass's row-wise leverage terms (``_row_contractions``).
 _CONTRACTION_ROWS = 1 << 15
 #: Which terminal curvature ``laml_derivatives`` differentiates: always the
@@ -774,6 +777,52 @@ def _no_error(values: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.broadcast_to(np.float64(0.0), values.shape)
 
 
+def _compiled_third_rows(
+    family: DistributionalFamily, y: NDArray, links: tuple, likelihood_plan: FamilyLikelihoodPlan
+) -> object | None:
+    """The family's compiled third-derivative rows for these links, or None.
+
+    Only a built-in family's own class: a subclass may override the derivatives they compute.
+    """
+    hook = getattr(family, "predictor_third_rows", None)
+    if hook is None or type(family) not in _BUILTIN_FAMILIES:
+        return None
+    return hook(y, likelihood_plan, links)
+
+
+def _compiled_first_derivative(
+    rows, eta: NDArray[np.float64], section: _Section
+) -> _AnalyticFirst | None:
+    """Every axis's derivative from the family's compiled rows, or None where a row declines.
+
+    Blocks of ``_THIRD_ROW_BLOCK`` rows are items of ``section``'s pool beside its jobs, so the
+    jobs have run either way. Each block writes only its own rows, and a row's values read that
+    row alone, so the bits do not depend on the workers.
+    """
+    n_observations, k_parameters = eta.shape
+    values = np.empty(
+        (k_parameters, n_observations, k_parameters * (k_parameters + 1) // 2), dtype=np.float64
+    )
+    evaluate = rows.blocks(eta, values)
+    declined = [False]
+
+    def block(start: int) -> None:
+        if not declined[0] and not evaluate(start, min(start + _THIRD_ROW_BLOCK, n_observations)):
+            declined[0] = True
+
+    blocks = [partial(block, start) for start in range(0, n_observations, _THIRD_ROW_BLOCK)]
+    # The first block leads, so that it loads its kernel before the crew starts.
+    items = [*blocks[:1], *section.jobs, *blocks[1:]]
+    pooled_for(
+        _call, items, max(section.job_bytes, 1 << 12), kernels=(*section.kernels, *rows.kernels)
+    )
+    if declined[0]:
+        return None
+    return _AnalyticFirst(
+        axes=tuple((values[q], _no_error(values[q])) for q in range(k_parameters)), stacked=values
+    )
+
+
 def _analytic_first_derivative(
     family: DistributionalFamily,
     y: NDArray,
@@ -787,6 +836,8 @@ def _analytic_first_derivative(
 ) -> _AnalyticFirst | None:
     """The family's analytic directional derivative of the observed curvature, if usable.
 
+    A family with compiled third-derivative rows for these links (``predictor_third_rows``)
+    takes them first, on the fit's crew; where a row declines, the route below decides.
     ``None`` when the family does not implement the protocol, refuses these
     links (NB2 and GammaLS accept only their log links) or refuses a row on any
     axis (a two-piece row on its join); the caller then differences.  A family
@@ -801,6 +852,12 @@ def _analytic_first_derivative(
     ):
         _beside(family, None, section)
         return None
+    third_rows = _compiled_third_rows(family, y, links, likelihood_plan)
+    if third_rows is not None:
+        compiled = _compiled_first_derivative(third_rows, eta, section)
+        if compiled is not None:
+            return compiled
+        section = _NO_SECTION  # its jobs ran beside the rows that declined
     channels = k_parameters * (k_parameters + 1) // 2
 
     def derivative(

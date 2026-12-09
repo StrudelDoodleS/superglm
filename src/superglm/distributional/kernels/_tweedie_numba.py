@@ -1607,6 +1607,298 @@ def _tweedie_hessian_direction_rows(
             result[index, row, 5] = multiplier * (t_mpp * v_m + t_fpp * v_f + t_ppp * v_p)
 
 
+# ---------------------------------------------------------------- third order on the predictors
+#
+# A LAML gradient pass reads each row's third derivatives on its predictors,
+# ``-L[a, b, q]`` along each predictor axis ``q``. In ``m = log mu`` the closed
+# part's mean derivatives are ``f (alpha a + beta c)`` with ``a = y mu^(1-p)``,
+# ``c = mu^(2-p)`` and ``f = exp(-rho)``: a derivative in ``m`` multiplies ``a``
+# by ``1 - p`` and ``c`` by ``2 - p``, one in ``p`` multiplies both by ``-m``, and
+# one in ``rho`` multiplies ``f`` by ``-1``. So the two log links add no chain
+# term, and ``rho = eta_phi - log w`` (prior weights; ``eta_phi`` under frequency
+# weights, which scale the row) is the dispersion predictor itself. The series
+# part is ``_series_third_cumulants``, one walk serving orders one to three. Only
+# the power's link ``p = g(eta_p)`` adds chain terms:
+#   L[a, b, e] = l_abp g',  L[a, e, e] = l_app g'^2 + l_ap g'',
+#   L[e, e, e] = l_ppp g'^3 + 3 l_pp g' g'' + l_p g'''.
+
+# Predictors, weights and positive responses within ``exp(+-this)`` of one keep
+# every product the natural route forms for these rows (its dispersion-scale
+# channels, the cubes of the mean and dispersion, the chain rule's link
+# factors) below ``exp(560)``, and every scale it tests against zero above
+# ``exp(-250)``, so it refuses such a row only where its series walk refuses,
+# and this walk is the same one.
+_THIRD_ROW_WINDOW = 50.0
+_THIRD_ROW_LOW = math.exp(-_THIRD_ROW_WINDOW)
+_THIRD_ROW_HIGH = math.exp(_THIRD_ROW_WINDOW)
+_MAX_EXACT_COUNT = 2.0**53
+
+
+@njit(cache=True)
+def _zero_third_naturals(eta_mu: float, eta_phi: float, weight: float, s: float, inverse_s: float):
+    """A zero row's derivatives in ``(m, rho, p)`` (see :func:`_write_predictor_thirds`).
+
+    ``l = -lam`` with ``lam = w exp(s m - eta_phi) / s`` under either weight
+    semantics; ``t = m - 1/s`` is ``-d log(lam)/dp``.
+    """
+    lam = weight * math.exp(s * eta_mu - eta_phi) * inverse_s
+    m = eta_mu
+    t = m - inverse_s
+    s_lam = s * lam
+    inverse_s2 = inverse_s * inverse_s
+    spread = t * t + inverse_s2
+    return (
+        -s * s * s_lam,
+        s * s_lam,
+        -s_lam,
+        lam,
+        s_lam * (1.0 + s * m),
+        -m * s_lam,
+        t * lam,
+        -m * m * s_lam,
+        lam * spread,
+        lam * (t * t * t + 3.0 * t * inverse_s2 - 2.0 * inverse_s2 * inverse_s),
+        m * s_lam,
+        -t * lam,
+        t * lam,
+        -lam * spread,
+    )
+
+
+@njit(cache=True)
+def _positive_third_naturals(
+    y: float,
+    m: float,
+    rho: float,
+    power: float,
+    max_terms: _Int,
+    log_cutoff: float,
+    coefficients: NDArray[np.float64],
+):
+    """Status, then a positive row's derivatives in ``(m, rho, p)`` (unweighted).
+
+    The canonical scale and series base are refused as ``_positive_row``
+    refuses them, and the series as ``_series_third_cumulants`` walks it.
+    """
+    nan14 = (
+        math.nan, math.nan, math.nan, math.nan, math.nan, math.nan, math.nan,
+        math.nan, math.nan, math.nan, math.nan, math.nan, math.nan, math.nan,
+    )  # fmt: skip
+    log_y = math.log(y)
+    r = power - 1.0
+    s = 2.0 - power
+    inverse_r = 1.0 / r
+    inverse_s = 1.0 / s
+    alpha = s * inverse_r
+    a_term = y * math.exp(-r * m)
+    c_term = math.exp(s * m)
+    f_term = math.exp(-rho)
+    if not (
+        math.isfinite(a_term)
+        and a_term > 0.0
+        and math.isfinite(c_term)
+        and c_term > 0.0
+        and math.isfinite(f_term)
+        and f_term > 0.0
+    ):
+        return KERNEL_CANONICAL_SCALE, nan14
+    r2 = inverse_r * inverse_r
+    r3 = r2 * inverse_r
+    r4 = r2 * r2
+    s2 = inverse_s * inverse_s
+    s3 = s2 * inverse_s
+    s4 = s2 * s2
+    m2 = m * m
+    m3 = m2 * m
+    b_value = f_term * _sum2(-a_term * inverse_r, -c_term * inverse_s)
+    b_p = f_term * _sum2(a_term * (m * inverse_r + r2), c_term * (m * inverse_s - s2))
+    b_pp = f_term * _sum2(
+        a_term * (-m2 * inverse_r - 2.0 * m * r2 - 2.0 * r3),
+        c_term * (-m2 * inverse_s + 2.0 * m * s2 - 2.0 * s3),
+    )
+    b_ppp = f_term * _sum2(
+        a_term * (m3 * inverse_r + 3.0 * m2 * r2 + 6.0 * m * r3 + 6.0 * r4),
+        c_term * (m3 * inverse_s - 3.0 * m2 * s2 + 6.0 * m * s3 - 6.0 * s4),
+    )
+    zeta = alpha * (log_y - math.log(r)) - math.log(s) - rho * inverse_r
+    d_value = math.log(r) - log_y + rho
+    zeta_p = (d_value - s) * r2 + inverse_s
+    zeta_pp = (-2.0 * d_value + 2.0 + s) * r3 + s2
+    zeta_ppp = (6.0 * d_value - 9.0 - 2.0 * s) * r4 + 2.0 * s3
+    if not (
+        math.isfinite(b_value)
+        and math.isfinite(zeta)
+        and math.isfinite(zeta_p)
+        and math.isfinite(zeta_pp)
+        and math.isfinite(zeta_ppp)
+    ):
+        return KERNEL_SERIES_BASE, nan14
+    status, w = _series_third_cumulants(
+        zeta, zeta_p, zeta_pp, zeta_ppp, inverse_r, alpha, max_terms, log_cutoff, coefficients
+    )
+    if status != KERNEL_OK:
+        return status, nan14
+    _, w_p, _, w_rp, w_pp, w_rrr, w_rrp, w_rpp, w_ppp = w
+    l_m = f_term * (a_term - c_term)
+    l_mm = -f_term * (r * a_term + s * c_term)
+    return KERNEL_OK, (
+        f_term * (r * r * a_term - s * s * c_term),
+        -l_mm,
+        l_m,
+        _sum2(-b_value, w_rrr),
+        f_term * _sum2(a_term * (m * r - 1.0), c_term * (1.0 + m * s)),
+        m * l_m,
+        _sum2(b_p, w_rrp),
+        m2 * l_m,
+        _sum2(-b_pp, w_rpp),
+        _sum2(b_ppp, w_ppp),
+        -m * l_m,
+        _sum2(-b_p, w_rp),
+        _sum2(b_p, w_p),
+        _sum2(b_pp, w_pp),
+    )
+
+
+@njit(cache=True)
+def _write_predictor_thirds(
+    naturals, dp: float, ddp: float, dddp: float, multiplier: float, values, row: _Int
+) -> bool:
+    """Row ``row`` of ``values`` from its derivatives in ``(m, rho, p)``; whether all are finite.
+
+    ``naturals`` is ``(l_mmm, l_mmr, l_mrr, l_rrr, l_mmp, l_mrp, l_rrp, l_mpp,
+    l_rpp, l_ppp, l_mp, l_rp, l_p, l_pp)``; ``dp, ddp, dddp`` are the power
+    link's first three derivatives.
+    """
+    l_mmm, l_mmr, l_mrr, l_rrr, l_mmp, l_mrp, l_rrp, l_mpp, l_rpp, l_ppp, l_mp, l_rp, l_p, l_pp = (
+        naturals
+    )
+    dp2 = dp * dp
+    mme = multiplier * (l_mmp * dp)
+    mre = multiplier * (l_mrp * dp)
+    rre = multiplier * (l_rrp * dp)
+    mee = multiplier * (l_mpp * dp2 + l_mp * ddp)
+    ree = multiplier * (l_rpp * dp2 + l_rp * ddp)
+    eee = multiplier * (l_ppp * dp2 * dp + 3.0 * l_pp * dp * ddp + l_p * dddp)
+    mmm = multiplier * l_mmm
+    mmr = multiplier * l_mmr
+    mrr = multiplier * l_mrr
+    rrr = multiplier * l_rrr
+    if not (
+        math.isfinite(mmm)
+        and math.isfinite(mmr)
+        and math.isfinite(mrr)
+        and math.isfinite(rrr)
+        and math.isfinite(mme)
+        and math.isfinite(mre)
+        and math.isfinite(rre)
+        and math.isfinite(mee)
+        and math.isfinite(ree)
+        and math.isfinite(eee)
+    ):
+        return False
+    # Packed pairs (mm, mf, me, ff, fe, ee) of the curvature -L, along each axis.
+    values[0, row, 0] = -mmm
+    values[0, row, 1] = -mmr
+    values[0, row, 2] = -mme
+    values[0, row, 3] = -mrr
+    values[0, row, 4] = -mre
+    values[0, row, 5] = -mee
+    values[1, row, 0] = -mmr
+    values[1, row, 1] = -mrr
+    values[1, row, 2] = -mre
+    values[1, row, 3] = -rrr
+    values[1, row, 4] = -rre
+    values[1, row, 5] = -ree
+    values[2, row, 0] = -mme
+    values[2, row, 1] = -mre
+    values[2, row, 2] = -mee
+    values[2, row, 3] = -rre
+    values[2, row, 4] = -ree
+    values[2, row, 5] = -eee
+    return True
+
+
+@njit(cache=True, nogil=True)
+def _tweedie_third_predictor_rows(
+    y: NDArray[np.float64],
+    weight: NDArray[np.float64],
+    weight_mode: _Int,
+    eta: NDArray[np.float64],
+    first: _Int,
+    last: _Int,
+    power: NDArray[np.float64],
+    power_first: NDArray[np.float64],
+    power_second: NDArray[np.float64],
+    power_third: NDArray[np.float64],
+    power_mask: _Int,
+    power_lower: float,
+    power_upper: float,
+    max_terms: _Int,
+    log_cutoff: float,
+    values: NDArray[np.float64],
+) -> bool:
+    """Rows ``first..last`` of ``eta`` ``(n, 3)`` into ``values`` ``(3, n, 6)``: completed.
+
+    ``values[q, i]`` is row ``i``'s packed predictor curvature (mu-mu, mu-phi,
+    mu-p, phi-phi, phi-p, p-p) differentiated along predictor ``q``.
+    ``power_mask`` is 0 when one power serves every row, else -1, each power
+    array then running from ``first``. A predictor, weight or positive response
+    outside ``exp(+-_THIRD_ROW_WINDOW)``, a power not strictly between its
+    walls, a frequency weight that is not an exact count, a series its walk
+    refuses or a value that is not finite leaves ``completed`` False: such a
+    row is the natural route's.
+    """
+    current = -1
+    s = inverse_s = dp = ddp = dddp = 0.0
+    p = 0.0
+    coefficients = np.empty(10, dtype=np.float64)
+    for i in range(first, last):
+        where = (i - first) & power_mask
+        if where != current:
+            current = where
+            p = power[where]
+            if not (power_lower < p < power_upper):
+                return False
+            s = 2.0 - p
+            inverse_s = 1.0 / s
+            dp = power_first[where]
+            ddp = power_second[where]
+            dddp = power_third[where]
+        eta_mu = eta[i, 0]
+        eta_phi = eta[i, 1]
+        row_weight = weight[i]
+        if not (
+            abs(eta_mu) <= _THIRD_ROW_WINDOW
+            and abs(eta_phi) <= _THIRD_ROW_WINDOW
+            and _THIRD_ROW_LOW <= row_weight <= _THIRD_ROW_HIGH
+        ):
+            return False
+        if weight_mode != 0 and (
+            row_weight != math.floor(row_weight) or row_weight > _MAX_EXACT_COUNT
+        ):
+            return False
+        response = y[i]
+        multiplier = 1.0
+        if response == 0.0:
+            naturals = _zero_third_naturals(eta_mu, eta_phi, row_weight, s, inverse_s)
+        elif _THIRD_ROW_LOW <= response <= _THIRD_ROW_HIGH:
+            rho = eta_phi
+            if weight_mode == 0:
+                rho -= math.log(row_weight)
+            else:
+                multiplier = row_weight
+            status, naturals = _positive_third_naturals(
+                response, eta_mu, rho, p, max_terms, log_cutoff, coefficients
+            )
+            if status != KERNEL_OK:
+                return False
+        else:
+            return False
+        if not _write_predictor_thirds(naturals, dp, ddp, dddp, multiplier, values, i):
+            return False
+    return True
+
+
 # ---------------------------------------------------------------- fourth order
 #
 # Calls the generated closed forms of ``_fourth_generated``. Numba's disk cache
@@ -1944,6 +2236,7 @@ _POOLED_ROW_KERNELS = (
     _evaluate_tweedie_batch_rows,
     _tweedie_predictor_rows,
     _tweedie_hessian_direction_rows,
+    _tweedie_third_predictor_rows,
     _tweedie_fourth_rows,
 )
 
@@ -1953,4 +2246,5 @@ __all__ = [
     "_tweedie_predictor_rows",
     "_tweedie_fourth_rows",
     "_tweedie_hessian_direction_rows",
+    "_tweedie_third_predictor_rows",
 ]
