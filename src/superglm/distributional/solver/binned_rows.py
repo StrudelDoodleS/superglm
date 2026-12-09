@@ -177,6 +177,13 @@ class RowProducts:
         self._width = coefficients.shape[1]
         self.n = n
 
+    @property
+    def gathered(self) -> bool:
+        """Whether every term is a gather, so a row's product adds its own table rows alone and
+        any span of rows holding it gives its bits; a dense term's product is a matrix product
+        over the rows asked for."""
+        return not self._dense
+
     def __call__(self, rows: slice) -> NDArray[np.float64]:
         start, stop, _ = rows.indices(self.n)
         out = np.zeros((stop - start, self._width), dtype=np.float64)

@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import itertools
 import math
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal, cast
 
 import numpy as np
@@ -33,7 +35,7 @@ from numpy.typing import NDArray
 import superglm.distributional.kernels._curvature_direction as curvature_kernels
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._lookup_tables import cross_weights
-from superglm._parallel import pooled_for, resolve_max_memory, section_threads
+from superglm._parallel import parallel_config, pooled_for, resolve_max_memory, section_threads
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
     PredictorMatrix,
@@ -96,6 +98,15 @@ _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], 
 _ROW_CHUNK = 4096
 #: Most bytes of row-chunk addends the Hessian pass holds before reducing them in order.
 _HELD_ADDEND_BYTES = 16 << 20
+#: A family's row block holds its state and intermediates beside its result: up to this
+#: many times the result's bytes, its working set on the crew.
+_FAMILY_SCRATCH = 10
+#: Most of a family's row blocks evaluated at once. Its array code holds the GIL between
+#: NumPy calls, so past a few lanes the blocks wait on one another rather than run, and
+#: each lane holds a block's scratch.
+_FAMILY_LANES = 4
+#: Rows per task of the gradient pass's row-wise leverage terms (``_row_contractions``).
+_CONTRACTION_ROWS = 1 << 15
 #: Which terminal curvature ``laml_derivatives`` differentiates: always the
 #: observed one, or whatever the fit accepted (see the module docstring).
 LamlCurvature = Literal["observed", "terminal"]
@@ -257,12 +268,12 @@ def _first_derivatives(
     stencils: list[_Stencil | None] = []
     evaluations = 0
     for q in range(k_parameters):
-        unit = np.zeros((n_observations, k_parameters), dtype=np.float64)
-        unit[:, q] = 1.0
         stencil: _Stencil | None = None
         if analytic_first is not None:
             values, certificate = analytic_first.axes[q]
         else:
+            unit = np.zeros((n_observations, k_parameters), dtype=np.float64)
+            unit[:, q] = 1.0
             stencil = _stencil(rows, eta, unit, step)
             evaluations += 4
             values, certificate = _first_difference(stencil, step)
@@ -388,8 +399,8 @@ def _binned_crosses(
     first: list[NDArray[np.float64]],
     directions: NDArray[np.float64],
     slices: tuple[slice, ...],
-    beside: Callable[[], object] | None = None,
-    family: DistributionalFamily | None = None,
+    beside: Callable[..., object] | None = None,
+    stacked: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, object]:
     """``X' V_k X`` as ``(m, P, P)``, ``V_k = sum_q (X_q beta_k) D1_q``, all directions per sweep.
 
@@ -398,7 +409,9 @@ def _binned_crosses(
     Where it declines, each direction is one Gram on the group route, sharing one set of pass
     factors. Also returns the predictor directions ``X_q beta_k`` as ``(K, n, m)`` when one
     set holds every direction (else None), for the Hessian pass's row loop, and the value of
-    ``beside()``, ``family``'s evaluation, run beside the first set's section (``_beside``).
+    ``beside(section)``, the family's evaluation, which runs the first set's jobs beside its
+    own (``_beside``), or alone without ``section`` where no set has jobs. ``stacked`` is
+    ``first`` as one C-ordered ``(K, n, c)`` float64 array where the caller holds one.
     """
     width = layout.n_coefficients
     count = directions.shape[1]
@@ -408,7 +421,8 @@ def _binned_crosses(
     batch = max(1, min(count, resolve_max_memory() // 4 // per_direction))
     crosses = np.empty((count, width, width), dtype=np.float64)
     factors = PassFactors()
-    stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
+    if stacked is None:
+        stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
     kept, value, pending = None, None, beside
     for start in range(0, count, batch):
         stop = min(start + batch, count)
@@ -437,7 +451,7 @@ def _binned_crosses(
             if pending is None:
                 pooled_for(_call, jobs, job_bytes, kernels=CROSS_KERNELS)
             else:
-                value, pending = _beside(family, pending, jobs, job_bytes, CROSS_KERNELS), None
+                value, pending = pending(_Section(jobs, job_bytes, CROSS_KERNELS)), None
             block = 0.5 * (out + np.transpose(out, (0, 2, 1)))
         crosses[start:stop] = block
         if stop - start == count:
@@ -451,28 +465,116 @@ def _call(job: Callable[[], object]) -> object:
     return job()
 
 
-def _beside(
-    family: DistributionalFamily | None,
-    work: Callable[[], object],
-    jobs: list,
-    job_bytes: int,
-    kernels: tuple,
-) -> object:
-    """``work()``'s value, ``family``'s evaluation, with the jobs' section run on the fit's crew.
+@dataclass(frozen=True)
+class _Section:
+    """Jobs a pass runs on the fit's crew beside its family's evaluation (``_beside``).
 
-    A built-in family's ``work`` is one more item of the section. Any other family's runs
-    first on the calling thread, as its likelihood chunks do: its callbacks never promised
-    to be thread-safe. The jobs write only their own outputs and ``work`` reads none of
-    them, so neither the order in which the crew takes them nor the route changes a bit.
-    ``kernels`` are the compiled kernels every job calls (``pooled_for``). While one is not
-    loaded the caller runs items alone, so a job leads and loads it; otherwise ``work``
-    leads, and the caller runs it.
+    ``job_bytes`` is one job's working set and ``kernels`` the compiled kernels every
+    job calls (``pooled_for``).
     """
+
+    jobs: list
+    job_bytes: int = 1 << 12
+    kernels: tuple = ()
+
+
+_NO_SECTION = _Section([])
+
+
+class _ChunkRefusedError(Exception):
+    """A row chunk the family refuses, which sends the whole pass to finite differences."""
+
+
+@dataclass(frozen=True)
+class _RowWork:
+    """A family's evaluation over row chunks, as ``lanes`` that take the chunks in order.
+
+    A chunk writes only its own rows of outputs the chunks share, so any lane may take it
+    on any thread; ``join()`` returns the evaluation once every lane has ended.
+    ``chunk_bytes`` is one lane's working set, a chunk's.
+    """
+
+    lanes: list[Callable[[], None]]
+    chunk_bytes: int
+    join: Callable[[], object]
+
+
+def _row_work(
+    count: int, evaluate: Callable[[int], None], finish: Callable[[], object], chunk_bytes: int
+) -> _RowWork:
+    """``evaluate(i)`` for chunks ``0 .. count - 1`` on lanes, decided as the loop over them in order.
+
+    That loop stops at its first chunk that raises: :class:`_ChunkRefusedError` makes the
+    evaluation ``None`` and anything else propagates; without one it is ``finish()``. The
+    lanes claim chunks in order from one counter, keep what a chunk raised, and claim none
+    past a chunk that raised, so every chunk before the first failure in chunk order has
+    run and succeeded, and ``join`` reaches that failure first whichever lane ran which.
+    """
+    outcomes: list[Exception | None] = [None] * count
+    failed = [count]  # the first chunk known to have raised
+    claimed = [0]
+    lock = threading.Lock()
+
+    def lane() -> None:
+        while True:
+            with lock:
+                index = claimed[0]
+                claimed[0] = index + 1
+                if index >= count or index > failed[0]:
+                    return
+            try:
+                evaluate(index)
+            except Exception as exc:  # decided in chunk order by join
+                outcomes[index] = exc
+                with lock:
+                    failed[0] = min(failed[0], index)
+
+    def join() -> object:
+        for outcome in outcomes:
+            if isinstance(outcome, _ChunkRefusedError):
+                return None
+            if outcome is not None:
+                raise outcome
+        return finish()
+
+    return _RowWork([lane] * min(_FAMILY_LANES, count), chunk_bytes, join)
+
+
+def _at_one_level(task: Callable[[], object]) -> object:
+    """``task()`` with every pooled section it starts run on its own thread, one parallelism level."""
+    with parallel_config(n_jobs=1):
+        return task()
+
+
+def _beside(
+    family: DistributionalFamily | None, work: _RowWork | None, section: _Section
+) -> object:
+    """``work``'s evaluation of ``family``'s rows, with ``section``'s jobs run on the fit's crew.
+
+    A built-in family's lanes are items of the jobs' section, each at one parallelism
+    level: a chunk's kernels run their row blocks on its lane's thread rather than start
+    helpers of their own. Any other family's chunks run first on the calling thread, in
+    order, as its likelihood chunks do: its callbacks never promised to be thread-safe. The
+    jobs and the chunks each write only their own outputs and none reads another's, so
+    neither the order in which the crew takes them nor the route changes a bit. While a
+    job's kernel is not loaded the caller runs items alone (``pooled_for``), so a job leads
+    and loads it; otherwise the lanes lead. ``work`` None runs the jobs alone.
+    """
+    jobs, job_bytes, kernels = section.jobs, section.job_bytes, section.kernels
+    if work is None:
+        pooled_for(_call, jobs, job_bytes, kernels=kernels)
+        return None
     if type(family) in _BUILTIN_FAMILIES:
+        lanes = work.lanes
+        if len(lanes) + len(jobs) > 1:
+            lanes = [partial(_at_one_level, lane) for lane in lanes]
         lead = 1 if jobs and not all(kernel.signatures for kernel in kernels) else 0
-        items = [*jobs[:lead], work, *jobs[lead:]]
-        return pooled_for(_call, items, job_bytes, kernels=kernels)[lead]
-    value = work()
+        items = [*jobs[:lead], *lanes, *jobs[lead:]]
+        pooled_for(_call, items, max(job_bytes, work.chunk_bytes), kernels=kernels)
+        return work.join()
+    for lane in work.lanes:
+        lane()
+    value = work.join()
     pooled_for(_call, jobs, job_bytes, kernels=kernels)
     return value
 
@@ -484,16 +586,85 @@ def _absolute_contraction(
     slices: tuple[slice, ...],
     chunk: int,
 ) -> NDArray[np.float64]:
-    """``sum_q |X_q directions|' row_weights[:, q]``; all-zero weights read no row."""
+    """``sum_q |X_q directions|' row_weights[:, q]``; all-zero weights read no row.
+
+    A predictor's span of whole row chunks is a task on the fit's crew, which forms each
+    chunk's sum as one loop over the chunks forms it; the sums join the total in predictor
+    and row order, so the bits do not depend on the workers. A gathered predictor's products
+    are formed once for the span, a row's product reading its own row alone.
+    """
     total = np.zeros(directions.shape[1], dtype=np.float64)
     if not np.any(row_weights):
         return total
-    for q, block in enumerate(slices):
-        products = tables.row_products(q, directions[block])
-        for start in range(0, tables.n, chunk):
-            rows = slice(start, min(start + chunk, tables.n))
-            total += np.abs(products(rows)).T @ row_weights[rows, q]
+    products = [tables.row_products(q, directions[block]) for q, block in enumerate(slices)]
+    span = chunk * max(1, _CONTRACTION_ROWS // chunk)
+    items = [(q, start) for q in range(len(slices)) for start in range(0, tables.n, span)]
+
+    def contract(item: tuple[int, int]) -> list[NDArray[np.float64]]:
+        q, start = item
+        stop = min(start + span, tables.n)
+        formed = products[q](slice(start, stop)) if products[q].gathered else None
+        sums = []
+        for first in range(start, stop, chunk):
+            rows = slice(first, min(first + chunk, stop))
+            local = (
+                products[q](rows)
+                if formed is None
+                else formed[rows.start - start : rows.stop - start]
+            )
+            sums.append(np.abs(local).T @ row_weights[rows, q])
+        return sums
+
+    for sums in pooled_for(contract, items, 16 * span * directions.shape[1]):
+        for part in sums:
+            total += part
     return total
+
+
+def _nonzero(values: NDArray[np.float64]) -> bool:
+    """``np.any(values)``, reading one entry where every entry is one broadcast value."""
+    if values.size and not any(values.strides):
+        return bool(values.flat[0])
+    return bool(np.any(values))
+
+
+def _row_contractions(
+    leverages: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    diagonal: list[int],
+    first: Sequence[NDArray[np.float64]],
+    first_certificate: Sequence[NDArray[np.float64]] | None,
+) -> tuple[NDArray[np.float64], ...]:
+    """Each row's leverage terms, with ``G_i`` the row's packed leverage blocks.
+
+    ``(G_i w, |G_i w|, tr(G_i), <D1_q[i], G_i>_w, <C1_q[i], |G_i|>_w)``, the last zeros
+    without ``first_certificate``. Blocks of ``_CONTRACTION_ROWS`` rows are tasks on the
+    fit's crew, each writing only its rows; a row's terms read that row alone, so the
+    blocks give the bits one expression over every row gives.
+    """
+    n_observations, k_parameters = len(leverages), len(first)
+    weighted = np.empty_like(leverages, dtype=np.float64)
+    absolute = np.empty_like(weighted)
+    trace = np.empty(n_observations, dtype=np.float64)
+    first_leverage = np.empty((n_observations, k_parameters), dtype=np.float64)
+    certificate_leverage = np.zeros((n_observations, k_parameters), dtype=np.float64)
+
+    def block(start: int) -> None:
+        rows = slice(start, min(start + _CONTRACTION_ROWS, n_observations))
+        local = leverages[rows] * weights
+        weighted[rows] = local
+        absolute[rows] = np.abs(local)
+        trace[rows] = np.sum(local[:, diagonal], axis=1)
+        for q in range(k_parameters):
+            first_leverage[rows, q] = np.sum(local * first[q][rows], axis=1)
+            if first_certificate is not None:
+                certificate_leverage[rows, q] = np.sum(
+                    absolute[rows] * first_certificate[q][rows], axis=1
+                )
+
+    starts = list(range(0, n_observations, _CONTRACTION_ROWS))
+    pooled_for(block, starts, 32 * _CONTRACTION_ROWS * leverages.shape[1])
+    return weighted, absolute, trace, first_leverage, certificate_leverage
 
 
 def _leverage_blocks(
@@ -564,10 +735,13 @@ class _AnalyticFirst:
     All axes are evaluated first, so one refused axis sends the whole pass to
     differences. ``state`` is the family's row state at the pass's ``eta``
     (``curvature_direction_state``), which its second directions there read too.
+    ``stacked`` is the array whose planes are the axes' values, where the row blocks
+    wrote them into one writable C-ordered ``(K, n, c)`` array, else None.
     """
 
     axes: tuple[_CertifiedRows, ...]
     state: object | None = None
+    stacked: NDArray[np.float64] | None = None
 
 
 def _no_error(values: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -583,6 +757,8 @@ def _analytic_first_derivative(
     likelihood_plan: FamilyLikelihoodPlan,
     n_observations: int,
     k_parameters: int,
+    *,
+    section: _Section = _NO_SECTION,
 ) -> _AnalyticFirst | None:
     """The family's analytic directional derivative of the observed curvature, if usable.
 
@@ -592,11 +768,13 @@ def _analytic_first_derivative(
     with ``stacked_curvature_directions`` takes the ``K`` axes stacked, so its
     state is evaluated once per pass rather than once per axis, over blocks of
     ``STACKED_ROW_CHUNK`` rows so that its ``K``-fold scratch is bounded by the
-    block, not the row count.
+    block, not the row count. The blocks run on the fit's crew with ``section``'s
+    jobs (``_beside``); each writes its own rows of the result.
     """
     if not isinstance(
         family, (PredictorCurvatureDirectionalFamily, CertifiedCurvatureDirectionalFamily)
     ):
+        _beside(family, None, section)
         return None
     channels = k_parameters * (k_parameters + 1) // 2
 
@@ -632,49 +810,90 @@ def _analytic_first_derivative(
             units[q, :, q] = 1.0
         return units
 
-    state = None
-    try:
-        if getattr(family, "stacked_curvature_directions", False) is True:
-            chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations)
-            if chunk == n_observations:
+    # What the blocks share beside ``values``: a whole evaluation's axes and state, or the
+    # certificate the first block with an error allocates.
+    held: dict[str, object] = {}
+
+    def refusing(evaluate: Callable[[int], None]) -> Callable[[int], None]:
+        def refused(index: int) -> None:
+            try:
+                evaluate(index)
+            except (
+                TypeError,
+                ValueError,
+                FloatingPointError,
+                OverflowError,
+                UnsupportedLikelihoodContractError,
+                LamlDerivativeError,
+            ) as exc:
+                raise _ChunkRefusedError from exc
+
+        return refused
+
+    stacked = getattr(family, "stacked_curvature_directions", False) is True
+    chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations)
+    if not stacked or chunk == n_observations:
+
+        def whole(_index: int) -> None:
+            """Every row at once: one block, or one call per axis."""
+            if stacked:
                 # One block of rows: the family's state at eta serves both passes' directions.
                 state = curvature_direction_state(family, y, eta, links, likelihood_plan)
                 values, certificate = derivative(y, eta, axis_units(chunk), likelihood_plan, state)
-            else:
-                values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
-                certificate = None
-                units = axis_units(chunk)
-                for start in range(0, n_observations, chunk):
-                    stop = min(start + chunk, n_observations)
-                    if stop - start != chunk:
-                        units = axis_units(stop - start)
-                    plan_rows = likelihood_plan.take(np.arange(start, stop, dtype=np.intp))
-                    values[:, start:stop], row_certificate = derivative(
-                        y[start:stop], eta[start:stop], units, plan_rows
-                    )
-                    if np.any(row_certificate):
-                        if certificate is None:
-                            certificate = np.zeros_like(values)
-                        certificate[:, start:stop] = row_certificate
-                if certificate is None:
-                    certificate = _no_error(values)
-            axes = [(values[q], certificate[q]) for q in range(k_parameters)]
-        else:
+                held["axes"] = [(values[q], certificate[q]) for q in range(k_parameters)]
+                held["state"] = state
+                return
             axes = []
             for q in range(k_parameters):
                 unit = np.zeros((n_observations, k_parameters), dtype=np.float64)
                 unit[:, q] = 1.0
                 axes.append(derivative(y, eta, unit, likelihood_plan))
-    except (
-        TypeError,
-        ValueError,
-        FloatingPointError,
-        OverflowError,
-        UnsupportedLikelihoodContractError,
-        LamlDerivativeError,
-    ):
-        return None
-    return _AnalyticFirst(axes=tuple(axes), state=state)
+            held["axes"] = axes
+
+        work = _row_work(
+            1,
+            refusing(whole),
+            lambda: _AnalyticFirst(
+                axes=tuple(cast("list[_CertifiedRows]", held["axes"])), state=held.get("state")
+            ),
+            8 * k_parameters * n_observations * channels * _FAMILY_SCRATCH,
+        )
+        return cast("_AnalyticFirst | None", _beside(family, work, section))
+
+    values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
+    starts = list(range(0, n_observations, chunk))
+    units = axis_units(chunk)
+    lock = threading.Lock()
+
+    def block(index: int) -> None:
+        start = starts[index]
+        stop = min(start + chunk, n_observations)
+        plan_rows = likelihood_plan.take(np.arange(start, stop, dtype=np.intp))
+        values[:, start:stop], row_certificate = derivative(
+            y[start:stop],
+            eta[start:stop],
+            units if stop - start == chunk else axis_units(stop - start),
+            plan_rows,
+        )
+        if np.any(row_certificate):
+            with lock:  # the first block with an error allocates the whole certificate
+                if "certificate" not in held:
+                    held["certificate"] = np.zeros_like(values)
+            cast(NDArray[np.float64], held["certificate"])[:, start:stop] = row_certificate
+
+    def finish() -> _AnalyticFirst:
+        certificate = cast(NDArray[np.float64], held.get("certificate", _no_error(values)))
+        return _AnalyticFirst(
+            axes=tuple((values[q], certificate[q]) for q in range(k_parameters)), stacked=values
+        )
+
+    work = _row_work(
+        len(starts),
+        refusing(block),
+        finish,
+        8 * k_parameters * chunk * channels * _FAMILY_SCRATCH,
+    )
+    return cast("_AnalyticFirst | None", _beside(family, work, section))
 
 
 def _analytic_second_derivatives(
@@ -686,6 +905,7 @@ def _analytic_second_derivatives(
     *,
     step: float,
     state: object | None = None,
+    section: _Section = _NO_SECTION,
 ) -> (
     tuple[
         dict[tuple[int, int], NDArray[np.float64]],
@@ -700,13 +920,16 @@ def _analytic_second_derivatives(
     that its scratch is bounded by the block; ``step`` is the differenced pass's
     step, used as a near-kink certificate's reach. ``state`` is the family's row
     state at ``eta`` from the gradient pass, read where one block holds every row.
-    Returns ``(D2, C2)`` like :func:`_second_derivatives`, or ``None`` (the caller
-    then differences) when the family cannot supply them.
+    The blocks run on the fit's crew with ``section``'s jobs (``_beside``); each
+    writes its own rows of the result. Returns ``(D2, C2)`` like
+    :func:`_second_derivatives`, or ``None`` (the caller then differences) when the
+    family cannot supply them.
     """
     if not isinstance(
         family,
         (PredictorCurvatureSecondDirectionalFamily, CertifiedCurvatureSecondDirectionalFamily),
     ):
+        _beside(family, None, section)
         return None
     n_observations, k_parameters = eta.shape
     pairs = [(q, r) for q in range(k_parameters) for r in range(q, k_parameters)]
@@ -720,15 +943,19 @@ def _analytic_second_derivatives(
     chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations) if stacked else n_observations
     channels = k_parameters * (k_parameters + 1) // 2
     values = np.empty((len(pairs), n_observations, channels), dtype=np.float64)
-    certificate = None
-    for start in range(0, n_observations, chunk):
+    starts = list(range(0, n_observations, chunk))
+    whole = chunk == n_observations
+    held: dict[str, NDArray[np.float64]] = {}
+    lock = threading.Lock()
+
+    def block(index: int) -> None:
+        start = starts[index]
         stop = min(start + chunk, n_observations)
         plan_rows = (
             likelihood_plan
-            if chunk == n_observations
+            if whole
             else likelihood_plan.take(np.arange(start, stop, dtype=np.intp))
         )
-        whole = chunk == n_observations
         try:
             analytic = analytic_curvature_second_direction(
                 family,
@@ -741,32 +968,39 @@ def _analytic_second_derivatives(
                 step=step,
                 state=state if whole else None,
             )
-        except (TypeError, ValueError, FloatingPointError, OverflowError):
-            return None
+        except (TypeError, ValueError, FloatingPointError, OverflowError) as exc:
+            raise _ChunkRefusedError from exc
         if analytic is None:
-            return None
+            raise _ChunkRefusedError
         row_values, row_certificate = analytic
         expected = (len(pairs), stop - start, channels)
         if row_values.shape != expected or not np.all(np.isfinite(row_values)):
-            return None
+            raise _ChunkRefusedError
         values[:, start:stop] = row_values
         if row_certificate is None:
-            continue
+            return
         if (
             row_certificate.shape != expected
             or not np.all(np.isfinite(row_certificate))
             or np.any(row_certificate < 0.0)
         ):
-            return None
-        if certificate is None:
-            certificate = np.zeros_like(values)
-        certificate[:, start:stop] = row_certificate
-    if certificate is None:
-        certificate = _no_error(values)
-    return (
-        {pair: values[index] for index, pair in enumerate(pairs)},
-        {pair: certificate[index] for index, pair in enumerate(pairs)},
+            raise _ChunkRefusedError
+        with lock:  # the first block with a certificate allocates the whole one
+            if "certificate" not in held:
+                held["certificate"] = np.zeros_like(values)
+        held["certificate"][:, start:stop] = row_certificate
+
+    def finish() -> tuple[dict, dict]:
+        certificate = held.get("certificate", _no_error(values))
+        return (
+            {pair: values[index] for index, pair in enumerate(pairs)},
+            {pair: certificate[index] for index, pair in enumerate(pairs)},
+        )
+
+    work = _row_work(
+        len(starts), block, finish, 8 * len(pairs) * chunk * channels * _FAMILY_SCRATCH
     )
+    return cast("tuple[dict, dict] | None", _beside(family, work, section))
 
 
 def _substitute_rows(
@@ -838,6 +1072,9 @@ class _GradientPass:
     stencils: list[_Stencil | None]
     # The family's row state at ``eta`` its first directions read (None without one).
     family_state: object | None
+    # ``first`` as the planes of one C-ordered (K, n, c) array, where the family's row
+    # blocks wrote them there (None otherwise).
+    stacked_first: NDArray[np.float64] | None
     # Whether any first-derivative certificate is nonzero on some row.
     first_certified: bool
     lambda_values: NDArray[np.float64]
@@ -1038,25 +1275,20 @@ def _gradient_pass(
         _substitute_rows(family, y, links, likelihood_plan, source) if substitute else observed_rows
     )
 
-    def family_first() -> _AnalyticFirst | None:
-        # A family's analytic directions differentiate its observed curvature only.
-        if substitute:
-            return None
-        return _analytic_first_derivative(
-            family, y, eta, links, likelihood_plan, n_observations, k_parameters
-        )
-
     # The leverages read nothing of the family's derivatives, so the family's evaluation
     # runs beside the leverage gathers' jobs.
     section = None if tables is None else tables.leverage_jobs(inverse, slices)
-    if section is None:
-        analytic_first, leverages = family_first(), None
-    else:
-        jobs, leverages = section
-        analytic_first = cast(
-            "_AnalyticFirst | None",
-            _beside(family, family_first, jobs, 1 << 12, LEVERAGE_KERNELS),
-        )
+    jobs, leverages = ([], None) if section is None else section
+    beside = _Section(jobs, 1 << 12, LEVERAGE_KERNELS)
+    # A family's analytic directions differentiate its observed curvature only.
+    analytic_first = cast(
+        "_AnalyticFirst | None",
+        _beside(family, None, beside)
+        if substitute
+        else _analytic_first_derivative(
+            family, y, eta, links, likelihood_plan, n_observations, k_parameters, section=beside
+        ),
+    )
     try:
         first, first_certificate, stencils, evaluations = _first_derivatives(
             curvature_rows, eta, step, analytic_first=analytic_first
@@ -1097,29 +1329,27 @@ def _gradient_pass(
     weights = _packed_weights(k_parameters)
     if leverages is None:
         leverages = _leverage_blocks(matrices, slices, inverse)
-    weighted_blocks = leverages * weights
-    absolute_weighted_blocks = np.abs(weighted_blocks)
     diagonal_channels = [
         channel for channel, (left, right) in enumerate(packed_pairs(k_parameters)) if left == right
     ]
-    leverage_trace = np.sum(weighted_blocks[:, diagonal_channels], axis=1)
-    # The third-derivative term of g_k is beta_k . v with v = sum_q X_q' P_q;
-    # its certificate is sum_q sum_i |eta_k[i, q]| N_q[i], N_q = <C1_q, |G|>_w.
-    first_leverage = np.column_stack(
-        [np.sum(weighted_blocks * first[q], axis=1) for q in range(k_parameters)]
-    )
     # A certificate that is zero on every row (a closed form's) contracts to exact zeros
     # wherever the leverages are finite, and non-finite leverages refuse the pass below.
-    first_certified = any(np.any(certificate) for certificate in first_certificate)
-    certificate_leverage = (
-        np.column_stack(
-            [
-                np.sum(absolute_weighted_blocks * first_certificate[q], axis=1)
-                for q in range(k_parameters)
-            ]
-        )
-        if first_certified
-        else np.zeros((n_observations, k_parameters), dtype=np.float64)
+    first_certified = any(_nonzero(certificate) for certificate in first_certificate)
+    # The third-derivative term of g_k is beta_k . v with v = sum_q X_q' P_q, P_q the
+    # first leverage; its certificate is sum_q sum_i |eta_k[i, q]| N_q[i], N_q the
+    # certificate leverage <C1_q, |G|>_w.
+    (
+        weighted_blocks,
+        absolute_weighted_blocks,
+        leverage_trace,
+        first_leverage,
+        certificate_leverage,
+    ) = _row_contractions(
+        leverages,
+        weights,
+        diagonal_channels,
+        first,
+        first_certificate if first_certified else None,
     )
     third_vector = np.zeros(width, dtype=np.float64)
     gradient_certificate = np.zeros(count, dtype=np.float64)
@@ -1213,6 +1443,7 @@ def _gradient_pass(
         first_certificate=first_certificate,
         stencils=stencils,
         family_state=None if analytic_first is None else analytic_first.state,
+        stacked_first=None if analytic_first is None else analytic_first.stacked,
         first_certified=first_certified,
         lambda_values=lambda_values,
         penalty_beta=penalty_beta,
@@ -1240,11 +1471,18 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     """
     p = gradient_pass
 
-    def family_second():
+    def family_second(section: _Section = _NO_SECTION):
         if p.substitute:
-            return None
+            return _beside(p.family, None, section)
         return _analytic_second_derivatives(
-            p.family, p.y, p.eta, p.links, p.likelihood_plan, step=p.step, state=p.family_state
+            p.family,
+            p.y,
+            p.eta,
+            p.links,
+            p.likelihood_plan,
+            step=p.step,
+            state=p.family_state,
+            section=section,
         )
 
     # The family's fourth derivatives and the binned cross-products read nothing of
@@ -1260,7 +1498,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             p.coefficient_directions,
             p.slices,
             family_second,
-            p.family,
+            p.stacked_first,
         )
     if analytic_second is not None:
         second, second_certificate = analytic_second
@@ -1305,7 +1543,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     # A certificate that is zero on every row (a closed form's) adds exact zeros to its
     # sums, so its products are not formed and its sums stay at zero.
     first_certified = p.first_certified
-    second_certified = any(np.any(certificate) for certificate in second_certificate.values())
+    second_certified = any(_nonzero(certificate) for certificate in second_certificate.values())
 
     def chunk_terms(rows: slice, directions: list[NDArray[np.float64]]) -> list:
         """One row chunk's addends of the three sums below, in the order they are added."""
