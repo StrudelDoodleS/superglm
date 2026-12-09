@@ -929,8 +929,8 @@ class SplineCategorical:
         for level in self._non_base:
             indicator = (x_cat == level).astype(np.float64)
             B_level = B * indicator[:, None]
-            if level in clips:
-                mask = indicator > 0.0
+            mask = indicator > 0.0
+            if level in clips and np.any(mask):
                 B_level[mask] = self._raw_rows(np.clip(x_spline[mask], *clips[level]))
             R_inv = self._R_inv_dict.get(level)
             if R_inv is not None:

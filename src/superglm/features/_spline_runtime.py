@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import numpy as np
 import scipy.linalg
+import scipy.sparse as sp
 from numpy.typing import NDArray
 from scipy.interpolate import BSpline as BSpl
 
@@ -46,17 +47,24 @@ def prepare_eval_points(spec: Any, x: NDArray) -> tuple[NDArray, bool]:
     return np.clip(x, spec._lo, spec._hi), False
 
 
+def _bspline_design(spec: Any, x: NDArray, *, extrapolate: bool) -> Any:
+    """The B-spline design at ``x``; at no points, which SciPy refuses, no rows."""
+    if x.size == 0:
+        return sp.csr_array((0, len(spec._knots) - spec.degree - 1), dtype=np.float64)
+    return BSpl.design_matrix(x, spec._knots, spec.degree, extrapolate=extrapolate)
+
+
 def basis_matrix(spec: Any, x: NDArray):
     """Evaluate the raw B-spline basis under the extrapolation policy."""
     x_eval, extrapolate = prepare_eval_points(spec, x)
-    return BSpl.design_matrix(x_eval, spec._knots, spec.degree, extrapolate=extrapolate)
+    return _bspline_design(spec, x_eval, extrapolate=extrapolate)
 
 
 def raw_basis_matrix(spec: Any, x: NDArray) -> NDArray:
     """Evaluate the raw (pre-projection) basis at points clipped to training range."""
     x = np.asarray(x, dtype=np.float64).ravel()
     x_clip = np.clip(x, spec._lo, spec._hi)
-    return BSpl.design_matrix(x_clip, spec._knots, spec.degree, extrapolate=False).toarray()
+    return _bspline_design(spec, x_clip, extrapolate=False).toarray()
 
 
 def basis_value_and_slope_at(spec: Any, x0: float) -> tuple[NDArray, NDArray]:
