@@ -24,7 +24,7 @@ section 5.1).
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -55,10 +55,14 @@ from superglm.solvers.irls_direct._qp import (
     _binding_rows,
     _solve_constrained_qp_with_cold_retry,
 )
+from superglm.types import stack_group_constraints
 
 # Projecting onto the rows is one QP when the curvature is a good model of the likelihood;
 # a few more allow for a step the predictor cap shortened.
 _MAX_PROJECTIONS = 8
+
+# One entry of ``ShapeRows.terms``.
+_Term = tuple[str, str, slice, slice, tuple[tuple[Hashable, slice], ...]]
 
 
 @dataclass(frozen=True)
@@ -66,39 +70,40 @@ class ShapeRows:
     """Every term's fit-time rows as ``A b >= c`` on the stacked coefficients.
 
     ``terms`` lists, per constrained term, its qualified name, the rules as written, its rows
-    ``rows`` in ``A`` and its coefficients ``columns`` in the stack.
+    ``rows`` in ``A``, its coefficients ``columns`` in the stack and ``reached``: for each group
+    its rows also sit on (``.with_interactions``), that group's interaction and its
+    coefficients in the stack.
     """
 
     A: NDArray[np.float64]
     b: NDArray[np.float64]
-    terms: tuple[tuple[str, str, slice, slice], ...]
+    terms: tuple[_Term, ...]
 
 
 def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> ShapeRows | None:
     """The stacked rows of every compiled group that carries fit-time rules, or ``None``."""
     blocks: list[NDArray] = []
     bounds: list[NDArray] = []
-    terms: list[tuple[str, str, slice, slice]] = []
+    terms: list[_Term] = []
     width = layout.n_coefficients
     row = 0
     for state, built in zip(layout.predictors, compiled, strict=True):
         slope_start = state.coefficient_slice.start + int(state.intercept_index is not None)
-        for group in state.groups:
-            if group.constraints is None:
-                continue
-            local = np.asarray(group.constraints.A, dtype=np.float64)
-            block = np.zeros((local.shape[0], width), dtype=np.float64)
-            columns = slice(slope_start + group.start, slope_start + group.end)
-            block[:, columns] = local
-            blocks.append(block)
-            bounds.append(np.asarray(group.constraints.b, dtype=np.float64))
+        # one predictor's groups at its slopes: a row never reaches an intercept
+        block, bound, held = stack_group_constraints(state.groups, width, offset=slope_start)
+        blocks.append(block)
+        bounds.append(np.asarray(bound, dtype=np.float64))
+        placed = {g.name: slice(slope_start + g.start, slope_start + g.end) for g in state.groups}
+        feature = {g.name: g.feature_name for g in state.groups}
+        ruled = ((g, g.constraints) for g in state.groups if g.constraints is not None)
+        for (group, constraints), rows in zip(ruled, held, strict=True):
             rules = rules_of(built.compiled.specs.get(group.feature_name))
             text = rules.describe() if rules else "shape rule"
-            terms.append(
-                (f"{state.name}:{group.name}", text, slice(row, row + local.shape[0]), columns)
-            )
-            row += local.shape[0]
-    if not blocks:
+            at = slice(row + rows.start, row + rows.stop)
+            reached = tuple((feature[name], placed[name]) for name, _ in constraints.linked)
+            terms.append((f"{state.name}:{group.name}", text, at, placed[group.name], reached))
+        row += block.shape[0]
+    if not terms:
         return None
     return ShapeRows(np.vstack(blocks), np.concatenate(bounds), tuple(terms))
 
@@ -186,16 +191,19 @@ def _term_changes(
     after: NDArray,
     binding: NDArray,
 ) -> tuple[ShapeTermRecord, ...]:
-    """Per term: rows, rows binding, and the largest change of its centred effect on the data."""
+    """Per term: rows, rows binding, and the largest change of its centred effect on the data.
+
+    The effect is the term's together with the interactions its rows reach: the rows hold
+    their sum, so a rule can move the sum while the term's own curve stands still.
+    """
     records: list[ShapeTermRecord] = []
     total = float(np.sum(weights))
-    for name, text, row_slice, columns in rows.terms:
+    for name, text, row_slice, columns, reached in rows.terms:
         state = layout.predictor(name.partition(":")[0])
         slope_start = state.coefficient_slice.start + int(state.intercept_index is not None)
+        moved = np.r_[(columns, *(held for _, held in reached))]
         change = np.zeros(state.design.p)
-        change[columns.start - slope_start : columns.stop - slope_start] = (
-            after[columns] - before[columns]
-        )
+        change[moved - slope_start] = after[moved] - before[moved]
         # a fit the rules left alone moved nothing: no row pass for its record
         effect = (
             np.asarray(state.design.matvec(change), dtype=np.float64)
@@ -211,6 +219,7 @@ def _term_changes(
                 n_binding=int(np.count_nonzero(binding[row_slice])),
                 largest_change=float(np.max(np.abs(centred), initial=0.0)),
                 log_scale=isinstance(state.link, LogLink),
+                reached=tuple(dict.fromkeys(interaction for interaction, _ in reached)),
             )
         )
     return tuple(records)

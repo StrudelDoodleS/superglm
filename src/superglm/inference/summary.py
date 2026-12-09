@@ -132,6 +132,13 @@ class _CoefRow:
     # fields at their defaults.
     level_group: str = ""
     is_reference: bool = False
+    # A rule that reaches (``.with_interactions``). On its term's rows: the interactions
+    # it holds with the term, and the rule rows the fit held, counted with those stated
+    # on the interactions. On a row of such an interaction, ``monotone`` is whose rules
+    # hold it and ``monotone_held`` says so: the line is the interaction's, printed once.
+    monotone_reaches: tuple[str, ...] = ()
+    monotone_rows: int | None = None
+    monotone_held: bool = False
 
 
 @dataclass
@@ -211,6 +218,18 @@ def unenforced_rules_tag(rules: Any) -> str:
     return NOT_ENFORCED_ON_PATH + ("; a flat stretch still holds" if flat else "")
 
 
+def unenforced_owners_tag(owners: Any, groups: Any) -> str | None:
+    """The tag for a line naming the rules of ``owners``, ``(term, rules)`` pairs, on a path.
+
+    None when no owner's rules have rows among ``groups``: their bases hold them
+    on every fit.
+    """
+    by_rows = {group.feature_name for group in groups if group.monotone_engine}
+    if by_rows.isdisjoint(name for name, _ in owners):
+        return None
+    return unenforced_rules_tag([rule for _, rules in owners for rule in rules])
+
+
 def _rules_text(row: _CoefRow) -> str:
     """A term's rule line: its rules as written, the engine, and a repair marker.
 
@@ -219,19 +238,37 @@ def _rules_text(row: _CoefRow) -> str:
     says so, or the row reads as a term that simply had no test.
     """
     text = f"mono={row.monotone}"
-    if row.monotone_engine is not None:
-        text += f" ({row.monotone_engine})"
+    if row.monotone_reaches:
+        from superglm.features.constraint import together_with
+
+        text += f" {together_with(row.monotone_reaches)}"
+    rows = None if row.monotone_rows is None else f"{row.monotone_rows} checkpoints"
+    status = ", ".join(part for part in (row.monotone_engine, rows) if part is not None)
+    if status:
+        text += f" ({status})"
     if row.monotone_repaired:
         text += ", repaired (inference withheld)"
     return text
 
 
-def _level_rule_notes(rows: list[_CoefRow]) -> dict[str, str]:
-    """The rule line of each term shown as level rows, which have no spline row to carry it."""
-    notes: dict[str, str] = {}
+def _level_rule_notes(rows: list[_CoefRow], width: int = 0) -> dict[str, list[str]]:
+    """The rule line of each term shown as level rows, which have no spline row to carry it.
+
+    A rule that reaches has one too, on its term and on each interaction it
+    holds, whatever their rows are: naming the terms makes it long, so the text
+    summary wraps it to ``width``.
+    """
+    notes: dict[str, list[str]] = {}
     for row in rows:
-        if row.monotone is not None and not row.is_spline:
-            notes.setdefault(row.group, _rules_text(row))
+        reach = row.monotone_held or bool(row.monotone_reaches)
+        if row.monotone is None or row.group in notes or (row.is_spline and not reach):
+            continue
+        text = _rules_text(row)
+        notes[row.group] = (
+            textwrap.wrap(text, width, subsequent_indent="  ", break_long_words=False)
+            if reach and width
+            else [text]
+        )
     return notes
 
 
@@ -480,7 +517,7 @@ def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
         detail.append(f"{markup.lam}={row.smoothing_lambda:.2g}")
     if row.curve_se_min is not None and not np.isnan(row.curve_se_min):
         detail.append(f"curve SE: {row.curve_se_min:.2f}{markup.dash}{row.curve_se_max:.2f}")
-    if row.monotone is not None:
+    if row.monotone is not None and not (row.monotone_held or row.monotone_reaches):
         detail.append(markup.escape(_rules_text(row)))
     if not has_test:
         return _GroupText(kind, f"[{kind}, {params}, active]", False, "", ", ".join(detail))
@@ -583,7 +620,14 @@ class ModelSummary:
     # ── Backward-compat dict interface ────────────────────────────
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the raw summary dict (backward compatibility)."""
+        """Return the raw summary dict (backward compatibility).
+
+        When any term carries a reaching rule (``.with_interactions``) alongside an
+        interaction it holds, the dict includes ``"rule_reach"`` with ``"terms"`` (each
+        term's ``"rules"``, ``"interactions"``, ``"checkpoints"`` and ``"enforced"``) and
+        ``"interactions"`` (each held interaction mapped to its holding parents and rules).
+        ``"rule_reach"`` is omitted when no rule reaches an interaction or after a hand edit.
+        """
         return self._data
 
     def __contains__(self, key: str) -> bool:
@@ -751,15 +795,14 @@ class ModelSummary:
     def _text_body(self, box: _TextBox) -> list[str]:
         """The coefficient rows, under a separator wherever the group changes."""
         lines: list[str] = []
-        level_rules = _level_rule_notes(self._display_rows)
+        level_rules = _level_rule_notes(self._display_rows, box.W - 2)
         prev_group = None
         for row in self._display_rows:
             if row.group and row.group != prev_group:
                 if prev_group is not None:
                     lines.append(box.row(""))
                 lines.extend((box.group_sep(row.group), box.row("")))
-                if row.group in level_rules:
-                    lines.append(box.row(f"  {level_rules[row.group]}"))
+                lines.extend(box.row(f"  {line}") for line in level_rules.get(row.group, ()))
             prev_group = row.group
             lines.extend(self._text_row(box, row))
         return lines
@@ -861,8 +904,7 @@ class ModelSummary:
         for row in self._display_rows:
             if row.group and row.group != prev_group:
                 parts.append(page.group_separator(row.group))
-                if row.group in level_rules:
-                    parts.append(page.rule_line(level_rules[row.group]))
+                parts.extend(page.rule_line(line) for line in level_rules.get(row.group, ()))
             prev_group = row.group
             parts.extend(self._html_row(page, row))
         return parts

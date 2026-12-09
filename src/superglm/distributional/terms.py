@@ -106,6 +106,7 @@ from superglm.distributional.prediction_design import (
     build_predictor_design,
 )
 from superglm.features.categorical import Categorical
+from superglm.features.constraint import held_with, rule_reach, rules_of, together_with
 from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
 from superglm.links import _is_shifted_log_link
@@ -1374,6 +1375,43 @@ def _join_notes(*notes: str) -> str:
     return "; ".join(note for note in notes if note)
 
 
+def _reach_notes(fitted: Any) -> dict[str, str]:
+    """Each row's note on a rule that reaches (``.with_interactions``), by qualified term.
+
+    A reaching term's row names its rules, the interactions they hold with it
+    and the rule rows the refit held; a row of such an interaction names each
+    parent whose rules hold it. The rules are those of the terms the fit was
+    compiled from, which have lost a rule the fit dropped. A term held only by
+    flat stretches has no rows: its basis and its interactions' hold them. A
+    refit that could not start left the rows unmet, and both rows say so.
+    """
+    shape = getattr(fitted.fit_state, "shape_fit", None)
+    rows = {} if shape is None else {record.term: record.n_rows for record in shape.terms}
+    unmet = shape is not None and shape.unruled
+    notes: dict[str, str] = {}
+    for predictor in fitted.compiled_predictors:
+        compiled = predictor.compiled
+        reach = rule_reach(compiled.specs, compiled.interaction_specs)
+        qualified = {f"{predictor.name}:{g.name}": g.feature_name for g in compiled.groups}
+        ruled = {name for row, name in qualified.items() if row in rows}
+        for row, name in qualified.items():
+            owners = reach.held.get(name, ())
+            if name in reach.reaches:
+                rules = rules_of(compiled.specs[name])
+                owners = ((name, rules),)
+                text = f"{rules.describe()} {together_with(reach.reaches[name])}"
+            elif owners:
+                text = held_with(owners, compiled.interaction_specs[name])
+            else:
+                continue
+            if unmet and not ruled.isdisjoint(owner for owner, _ in owners):
+                text += " (could not be applied)"
+            elif row in rows:
+                text += f" ({rows[row]} checkpoints)"
+            notes[row] = text
+    return notes
+
+
 def summary_table(
     fitted: Any,
     X_train: FrameLike | EagerFrame,
@@ -1399,8 +1437,12 @@ def summary_table(
     ``"negative EDF (...) is not interpretable"`` where a term's EDF is below
     zero. Where ``covariance="corrected"`` could not be formed, every row says
     ``"corrected covariance unavailable: fixed shown"``, because its ``se``,
-    statistic and p-value are then the conditional ones. Notes join with
-    ``"; "``, and a row with none reads ``""``.
+    statistic and p-value are then the conditional ones. A term whose rules
+    reach its interactions (``.with_interactions``) says which, with the rule
+    rows the refit held, as in ``"increasing.with_interactions together with
+    a:r (18 checkpoints)"``, and each row of such an interaction says whose
+    rules hold it, ``"held with a: increasing"``. Notes join with ``"; "``,
+    and a row with none reads ``""``.
 
     After a hand edit, ``estimate`` is the coefficient the model predicts with;
     ``se``, the statistic, the p-value and the notes describe the fit before the
@@ -1437,6 +1479,7 @@ def summary_table(
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     covariance_note = _covariance_note(covariance, resolved)
 
+    reach_notes = _reach_notes(fitted)
     rows: list[dict[str, Any]] = []
     for state in fitted.layout.predictors:
         if state.intercept_index is not None:
@@ -1491,6 +1534,7 @@ def summary_table(
                         else float("nan")
                     ),
                     "note": _join_notes(
+                        reach_notes.get(qualified, ""),
                         outcome.note,
                         _absorption_note(
                             fitted, state.name, term, outcome.edf, fit_beta[term_slice]

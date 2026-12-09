@@ -68,7 +68,9 @@ class ShapeTermRecord:
     ``largest_change`` is the largest change, over the training rows, of the term's effect on
     the linear predictor from the smoothing-selected fit without the rules to the fit with them,
     after removing the constant change the predictor's intercept absorbs. ``log_scale`` says the
-    predictor is on a log scale, so the change is a log relativity.
+    predictor is on a log scale, so the change is a log relativity. ``reached`` names the
+    interactions the rules also hold (``.with_interactions``): the rows, the rows binding and
+    the change are then those of the term together with them.
     """
 
     term: str
@@ -77,6 +79,8 @@ class ShapeTermRecord:
     n_binding: int
     largest_change: float
     log_scale: bool
+    # Absent on a record saved before a rule could reach, which reads the class default.
+    reached: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,22 +186,26 @@ _REASONS = {
 def shape_term_sentence(term: ShapeTermRecord, shape: ShapeFit) -> str:
     """One plain sentence on what a term's shape rules did to its fit."""
     rules = f"The rule {term.rules!r} on {term.term}"
+    curve = shape_term_curve(term)
     if not shape.applied:
-        return f"{rules} did not bind: the fitted curve already obeyed it, so the fit is unchanged."
+        return (
+            f"{rules} did not bind: the fitted {curve} already obeyed it, so the fit is unchanged."
+        )
     if shape.unruled:
         return (
-            f"{rules} could not be applied: the refit found no start that meets it, so the curve is "
-            f"the fit without it, which misses it by up to {shape.max_violation:.1e} of a row's scale."
+            f"{rules} could not be applied: the refit found no start that meets it, so the {curve} "
+            f"is the fit without it, which misses it by up to {shape.max_violation:.1e} of a row's "
+            "scale."
         )
     if term.n_binding == 0:
         return (
-            f"{rules} held the fit in place nowhere: no row of it binds at the fitted curve, "
+            f"{rules} held the fit in place nowhere: no row of it binds at the fitted {curve}, "
             f"so the other terms' rules alone moved it, by at most {_change(term)}."
         )
     moved = _change(term)
     binds = (
-        f"{rules} binds at {term.n_binding} of {term.n_rows} checkpoints along the curve; "
-        f"it moved the curve by at most {moved} from the fit without the rule."
+        f"{rules} binds at {term.n_binding} of {term.n_rows} checkpoints along the {curve}; "
+        f"it moved the {curve} by at most {moved} from the fit without the rule."
     )
     if shape.covariance == "face":
         return (
@@ -212,7 +220,20 @@ def shape_term_sentence(term: ShapeTermRecord, shape: ShapeFit) -> str:
 
 
 def _change(term: ShapeTermRecord) -> str:
-    return _moved(term.largest_change, term.log_scale)
+    return _moved(term.largest_change, term.log_scale) + shape_term_rows(term)
+
+
+def shape_term_rows(term: ShapeTermRecord) -> str:
+    """Where a reaching record's change is measured: rows that need not cover its interactions."""
+    return " on the training rows" if term.reached else ""
+
+
+def shape_term_curve(term: ShapeTermRecord) -> str:
+    """What a term's rules hold and its record measures: its curve, with what they reach."""
+    if not term.reached:
+        return "curve"
+    *first, last = term.reached
+    return "curve together with " + (f"{', '.join(first)} and {last}" if first else last)
 
 
 def shape_disclosures(shape: ShapeFit | None) -> tuple[str, ...]:

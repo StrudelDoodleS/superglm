@@ -1,7 +1,8 @@
 name = "superglm_adaptive_proofs"
 version = "0.1.0"
 defaultTargets = ["Certificate", "ProofTour", "InteractionOperator", "NestedElimination",
-  "WindowCombiner", "GGChangeOfVariables", "TemmeCoefficients", "SeverityPrimitives", "NodeMixture"]
+  "WindowCombiner", "GGChangeOfVariables", "TemmeCoefficients", "SeverityPrimitives", "NodeMixture",
+  "ShapeReach"]
 
 [[require]]
 name = "mathlib"
@@ -34,3 +35,6 @@ name = "SeverityPrimitives"
 
 [[lean_lib]]
 name = "NodeMixture"
+
+[[lean_lib]]
+name = "ShapeReach"

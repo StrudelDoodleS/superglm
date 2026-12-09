@@ -2,8 +2,11 @@
 
 The objects returned by `term_inference` (a `TermInference` for a main
 effect, an `InteractionInference` for an interaction), `random_effects`,
-`factor_smooth` and the spline diagnostics. They are plain data containers; the model
-methods that produce them are documented on the
+`factor_smooth` and the spline diagnostics. When a fit-time shape rule
+reaches interactions (`.with_interactions`), `TermInference.monotone_reaches`
+names the interactions held with the term and `InteractionInference.monotone`
+names the parent rules holding each interaction. They are plain data
+containers; the model methods that produce them are documented on the
 [SuperGLM pages](model.md), and the parts they are built from on the
 [Internals](internals.md) page.
 

@@ -71,6 +71,12 @@ continuous marginal spline family; this release supports `kind="ps"` for both
 factor bases. SZ means “sum to zero”: it is a continuous rating curve for each
 level, not a finite two-way rating table.
 
+If a parent term carries a fit-time shape rule that must hold across its
+interactions (`Constraint.fit.*.with_interactions`), choose `SplineCategorical`,
+`TensorInteraction`, `CategoricalInteraction` or `NumericCategorical`. A
+`FactorSmooth` and a `PolynomialCategorical` are refused for a reaching rule;
+see [A rule that reaches the interactions](constrain-a-smooth.md#a-rule-that-reaches-the-interactions).
+
 ### Fully penalized FS curves
 
 ```python
@@ -495,7 +501,8 @@ with a selection penalty. Penalised terms, and capped levels in `fit` and
 `fit_reml`, are exempt from the check because their optima are finite;
 `fit_path` fits without its caps, so it reports a capped level as separated.
 A crossed cell whose separating directions are all blocked by capped or
-penalised parents (or a selection penalty on the crossed term) is exempt as
+penalised parents (or a selection penalty on the crossed term, or a cap that
+reaches it with `.with_interactions`) is exempt as
 well; a cell that can still separate through unpenalised, uncapped parents or
 its own free cross column is still reported.
 That exemption covers these categorical cells only: the spline-by-factor hold

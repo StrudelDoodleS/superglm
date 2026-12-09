@@ -349,6 +349,7 @@ def summary(
     from superglm.inference.coef_tables import (
         build_basis_detail,
         build_coef_rows,
+        rule_reach_record,
         term_test_bases,
     )
     from superglm.inference.summary import ModelSummary
@@ -606,6 +607,12 @@ def summary(
         )
         cache[key] = summary_obj
         return summary_obj
+
+    reach = rule_reach_record(
+        model._groups, model._specs, model._interaction_specs, rules_enforced=rules_enforced(model)
+    )
+    if reach is not None:
+        data["rule_reach"] = reach
 
     inf = model._fit_inference_info
     if covariance is not None:

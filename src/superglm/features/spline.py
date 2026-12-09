@@ -25,7 +25,7 @@ from superglm.features import (
     _spline_select,
     _spline_subclass_ops,
 )
-from superglm.features.constraint import ConstraintRules
+from superglm.features.constraint import ConstraintRules, reaches_interactions
 from superglm.types import GroupInfo, LambdaPolicy, LinearConstraintSet, TensorMarginalInfo
 
 if TYPE_CHECKING:
@@ -347,12 +347,14 @@ class _SplineBase:
 
         Z spans the null space of C (Wood 2017, section 1.8.1); without rows
         the basis is left as it is. The main effect's rows include its flat
-        stretches (``_flat_rows``), which bind the main-effect curve only:
-        ``main_effect=False`` leaves them out and does not record ``_Z``.
+        stretches (``_flat_rows``). An interaction margin (``main_effect=False``)
+        takes them only when the term's rules reach its interactions, where the
+        stretch is then flat in every slice, and never records ``_Z``.
         """
         C = self._constraint_rows()
-        if main_effect and self._flat_rows is not None and self._flat_rows.shape[0]:
-            C = np.vstack([C, self._flat_rows])
+        flat = self._flat_rows
+        if flat is not None and flat.shape[0] and (main_effect or reaches_interactions(self)):
+            C = np.vstack([C, flat])
         if C.shape[0] == 0:
             return B, omega, self._n_basis, None
         Z = _spline_ranges.constraint_null_space(C)

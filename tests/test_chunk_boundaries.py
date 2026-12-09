@@ -675,7 +675,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "features/factor_smooth.py::FactorSmooth._build_marginal": (
         "test_factor_smooth_feature.py::test_streamed_tsqr_keeps_the_legacy_wiggle_and_puts_null_j_on_degree_j"
     ),
-    "features/interaction.py::SplineCategorical._centred_as_scored": (
+    "features/interaction.py::SplineCategorical._held_row_total": (
         "test_spline_cat_separation.py::"
         "test_a_held_level_is_centred_on_every_row_when_the_book_spans_several_blocks"
     ),

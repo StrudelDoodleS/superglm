@@ -37,6 +37,7 @@ from superglm.features._spline_build import (
     tensor_marginal_info,
 )
 from superglm.features._spline_config import SplineOptionWarning
+from superglm.features._spline_knots import knot_geometry_data
 from superglm.features._spline_penalties import _gapped_rank, structural_penalty_ranks
 from superglm.features._spline_runtime import bin_knots
 from superglm.features._spline_select import _certified_range, _null_mask
@@ -49,10 +50,12 @@ from superglm.features.categorical import (
     _validate_missing_only,
     _warn_unseen_routed,
 )
+from superglm.features.constraint import reaches_interactions
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
     GroupInfo,
+    GroupSlice,
     TensorMarginalInfo,
     TensorRawChannels,
 )
@@ -146,6 +149,7 @@ def interaction_spline_spec(
     geometry_weight: NDArray | None = None,
     *,
     keep_ranges: bool = True,
+    own_basis: bool = False,
 ):
     """The spline spec an INTERACTION marginal is built from.
 
@@ -160,15 +164,18 @@ def interaction_spline_spec(
 
     Returns *spec* unchanged for every other spline type, a subclass of
     ``CubicRegressionSpline`` among them (its basis is its own, so its
-    interactions read it), and for the cr configurations the cardinal basis
-    cannot express.  The returned spec has its
+    interactions read it), for the cr configurations the cardinal basis
+    cannot express, and with ``own_basis``: an interaction with a parent whose
+    rules reach it (``.with_interactions``) builds every margin on its parent's
+    own basis, whose functions are non-negative and sum to one, so a rule held
+    at each coefficient holds between them.  The returned spec has its
     knots already placed on *x*; callers must store it and read the basis back from
     the stored copy, since a predict-time basis rebuilt from the original spec
     would disagree with the fitted design.
     """
     from superglm.features.spline import CubicRegressionSpline
 
-    if type(spec) is not CubicRegressionSpline:
+    if own_basis or type(spec) is not CubicRegressionSpline:
         return spec
 
     # A select=True parent's double-penalty shrinkage lives in its own
@@ -226,6 +233,8 @@ def _varying_coefficient_spline_spec(
     spec,
     x: NDArray,
     geometry_weight: NDArray | None = None,
+    *,
+    own_basis: bool = False,
 ):
     """``interaction_spline_spec`` for a per-level masked block, centered.
 
@@ -239,6 +248,7 @@ def _varying_coefficient_spline_spec(
         spec,
         x,
         geometry_weight=geometry_weight,
+        own_basis=own_basis,
     )
     if resolved is not spec:
         resolved.build_knots_and_penalty(x, geometry_weight)
@@ -421,7 +431,7 @@ def _separated_ranges(
 
 # ── SplineCategorical ──────────────────────────────────────────
 
-# Distinct values a held level's centring evaluates at once, so it holds no dense column.
+# Distinct values a held level's row total evaluates at once, so it holds no dense column.
 _CENTRING_BLOCK_ROWS = 8192
 
 
@@ -463,6 +473,9 @@ class SplineCategorical:
         # level -> (low, high): covariate bounds a level's curve is held at
         # past a separated range (``_hold_separated_levels``).
         self._level_clip: dict = {}
+        # level -> the spline's raw basis averaged over the training rows at
+        # their held values (``_held_basis_means``).
+        self._held_means: dict = {}
 
     def __setstate__(self, state: dict) -> None:
         _restore_parent_policy(state, "_cat", "_non_base", "_base_level")
@@ -505,12 +518,14 @@ class SplineCategorical:
             raise TypeError(f"Expected Categorical spec for {self.cat_name}")
 
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
-        # Interaction marginals use the cardinal cr basis; store the resolved
+        # Interaction marginals use the cardinal cr basis, or the parent's own
+        # where a parent's rules reach the interaction; store the resolved
         # spec so transform()/score() rebuild the SAME basis at predict time.
         spline_spec = _varying_coefficient_spline_spec(
             spline_spec,
             x_spline,
             sample_weight,
+            own_basis=reaches_interactions(spline_spec) or reaches_interactions(cat_spec),
         )
 
         self._spline_spec = spline_spec
@@ -624,10 +639,12 @@ class SplineCategorical:
             sample_weight if precision_weight is None else precision_weight,
         )
         self._separated_curves = ()
-        self._level_clip = {}
+        self._level_clip, self._held_means = {}, {}
         if separation is None or not separation[2]:
             return groups
-        return self._hold_separated_levels(groups, x_cat, x_spline, separation, sample_weight)
+        groups = self._hold_separated_levels(groups, x_cat, x_spline, separation, sample_weight)
+        self._held_means = self._held_basis_means(x_spline, sample_weight)
+        return groups
 
     def build_discrete(
         self,
@@ -682,10 +699,10 @@ class SplineCategorical:
             sample_weight if precision_weight is None else precision_weight,
         )
         self._separated_curves = ()
-        self._level_clip = {}
+        self._level_clip, self._held_means = {}, {}
         if separation is None or not separation[2]:
             return groups
-        return self._hold_separated_levels(
+        groups = self._hold_separated_levels(
             groups,
             x_cat,
             x_spline,
@@ -693,6 +710,8 @@ class SplineCategorical:
             sample_weight,
             binned=(B_unique, np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)),
         )
+        self._held_means = self._held_basis_means(x_spline, sample_weight)
+        return groups
 
     def _hold_separated_levels(
         self,
@@ -917,13 +936,7 @@ class SplineCategorical:
         spec = self._spline_spec
         omega = np.asarray(spec._build_penalty(), dtype=np.float64)
         constraint = spec._apply_constraints(None, omega, main_effect=False)[3]
-        values, inverse = np.unique(x_spline, return_inverse=True)
-        counts = np.bincount(np.ravel(inverse), weights=geometry_weight, minlength=values.size)
-        blocks = (
-            slice(at, at + _CENTRING_BLOCK_ROWS)
-            for at in range(0, values.size, _CENTRING_BLOCK_ROWS)
-        )
-        centring = sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
+        centring = self._held_row_total(x_spline, clip, geometry_weight)
         centring = centring if constraint is None else centring @ constraint
         complement = np.linalg.qr(centring.reshape(-1, 1), mode="complete")[0][:, 1:]
         projection = complement if constraint is None else constraint @ complement
@@ -936,6 +949,87 @@ class SplineCategorical:
         )
         held.structural_ranks = structural_penalty_ranks(spec, held)
         return held
+
+    def _held_basis_means(self, x: NDArray, weight: NDArray | None) -> dict:
+        """Each held level's raw-basis mean over the training rows, read at their held values.
+
+        A cap on the spline that reaches this term measures a level's curve
+        against its own average over the training rows, as it measures the
+        spline's (``_store_training_basis_mean``, over the same rows of
+        positive weight); a held level's curve is read at the held values.
+        Empty without such a cap.
+        """
+        spline = self._spline_spec
+        capped = getattr(spline, "_training_basis_mean", None) is not None
+        if not (self._level_clip and capped and reaches_interactions(spline)):
+            return {}
+        rows = x if weight is None else x[np.asarray(weight, dtype=np.float64) > 0.0]
+        return {
+            level: self._held_row_total(rows, clip) / len(rows)
+            for level, clip in self._level_clip.items()
+        }
+
+    def _held_row_total(
+        self, x: NDArray, clip: tuple[float, float], weight: NDArray | None = None
+    ) -> NDArray:
+        """The raw-basis rows a curve held past ``clip`` reads at ``x``, weighted and summed."""
+        values, inverse = np.unique(x, return_inverse=True)
+        counts = np.bincount(np.ravel(inverse), weights=weight, minlength=values.size)
+        blocks = (
+            slice(at, at + _CENTRING_BLOCK_ROWS)
+            for at in range(0, values.size, _CENTRING_BLOCK_ROWS)
+        )
+        return sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
+
+    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+        """This term's corners for a rule on either parent that reaches it (``_reach.Corners``).
+
+        A slice along the spline at one level is the spline's basis on the main effect's
+        coefficients plus that level's: one corner per level, the base's being the interaction
+        left out. A level's group holds its corner, read where its curve is held (``_level_clip``).
+
+        A cap on the factor compares a level with the base at one value of the spline: the
+        level's own effect plus its curve there, a weighted average of the curve's raw
+        coefficients. That is one corner per coefficient, on a spline basis that is non-negative
+        and sums to one; any other is refused (``_reach.UnreachableError``).
+        """
+        from superglm.features._reach import Corners, Hold, UnreachableError, partner_refusal
+
+        del spec, partner
+        levels: list[Any] = self._non_base
+        if parent == self.cat_name:
+            refusal = partner_refusal(self.spline_name, self._spline_spec)
+            if refusal is not None:
+                raise UnreachableError(refusal)
+            start, stop = self._spline_spec._lo, self._spline_spec._hi
+
+            def coefficient_corners(group: GroupSlice) -> tuple[NDArray, NDArray]:
+                # A curve held inside the range is an average there like any other. Held
+                # outside it, the curve has one value on the range, and every corner is that.
+                lo, hi = self._level_clip.get(group.level, (-np.inf, np.inf))
+                inside = lo <= stop and hi >= start
+                to_gamma = np.zeros((self._n_basis, len(levels), self._n_basis))
+                to_gamma[:, levels.index(group.level)] = (
+                    np.eye(self._n_basis) if inside else self._raw_rows(np.clip([start], lo, hi))
+                )
+                return np.arange(self._n_basis), to_gamma
+
+            return Corners(
+                partner=("spline", self.spline_name, self._degree, self._knots.tobytes()),
+                count=self._n_basis,
+                absent=False,
+                maps=coefficient_corners,
+            )
+        return Corners(
+            partner=("levels", self.cat_name, self._base_level, tuple(levels)),
+            count=1 + len(levels),
+            absent=True,
+            maps=lambda group: (np.array([1 + levels.index(group.level)]), None),
+            held={
+                1 + levels.index(level): Hold(lo, hi, getattr(self, "_held_means", {}).get(level))
+                for level, (lo, hi) in getattr(self, "_level_clip", {}).items()
+            },
+        )
 
     def _raw_rows(self, x: NDArray) -> Any:
         """The spline's raw basis at ``x``: its own basis, policy included, where the curves follow it."""
@@ -1249,6 +1343,20 @@ class PolynomialCategorical:
             groups.append(GroupInfo(columns=P_level, n_cols=self._n_poly_cols))
         return groups
 
+    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+        """Refuse a cap on the factor that reaches this term (``_reach.UnreachableError``).
+
+        A cap needs each level's curve bounded over the polynomial input's
+        range by rows on its coefficients, and none are stated for this basis.
+        """
+        from superglm.features._reach import UnreachableError
+
+        raise UnreachableError(
+            "it is a polynomial per level, and no bounds are supplied for this "
+            f"representation; give {self.poly_name!r} a spline (Spline(kind='cr'), 'ps' or "
+            "'bs') so the interaction is a curve per level, or drop .with_interactions"
+        )
+
     def transform(self, x_poly: NDArray, x_cat: NDArray) -> NDArray:
         x_poly = np.asarray(x_poly, dtype=np.float64).ravel()
         x_cat = _categorical_predict_labels(
@@ -1382,6 +1490,11 @@ class NumericCategorical:
             context=self.cat_name,
         )
 
+        # A cap on the factor that reaches this term is stated at the ends of this range.
+        if reaches_interactions(cat_spec):
+            rows, _ = knot_geometry_data(x_num, sample_weight)
+            self._num_range = (float(rows.min()), float(rows.max()))
+
         cols = []
         for level in self._non_base:
             indicator = (x_cat == level).astype(np.float64)
@@ -1389,6 +1502,25 @@ class NumericCategorical:
 
         columns = np.column_stack(cols)
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
+
+    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+        """This term's corners for a cap on its factor that reaches it (``_reach.Corners``).
+
+        A level's line ``x * beta`` lies between its values at the two ends of
+        the numeric input's training range (the rows of positive weight, kept
+        at the build): one corner per end. The columns are fitted as they are.
+        """
+        from superglm.features._reach import Corners
+
+        ends = np.unique(self._num_range)
+        to_gamma = ends[:, None, None] * np.eye(len(self._non_base))
+        return Corners(
+            partner=("numeric", self.num_name),
+            count=len(ends),
+            absent=False,
+            maps=lambda group: (np.arange(len(ends)), to_gamma),
+            within=self._num_range,
+        )
 
     def transform(self, x_num: NDArray, x_cat: NDArray) -> NDArray:
         x_num = np.asarray(x_num, dtype=np.float64).ravel()
@@ -1687,6 +1819,32 @@ class CategoricalInteraction:
             n_cols=n_pairs,
             cat_codes=codes,
             penalty_width=len(self._all_pairs),
+        )
+
+    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+        """This table's corners for a cap on ``parent`` that reaches it (``_reach.Corners``).
+
+        At one level of the other factor each level of ``parent`` has its own
+        effect plus its cell there: one corner per level of the other factor,
+        its base's being the interaction left out. A cell the fit left out
+        (``_pruned_pairs``) contributes zero and enters no corner. The
+        columns are fitted as they are.
+        """
+        from superglm.features._reach import Corners
+
+        first = parent == self.cat1_name
+        own, other = self._non_base1, self._non_base2
+        name, base = self.cat2_name, self._base2
+        cells = np.array([(own.index(a), other.index(b)) for a, b in self._pairs])
+        if not first:
+            own, other, name, base, cells = other, own, self.cat1_name, self._base1, cells[:, ::-1]
+        to_gamma = np.zeros((len(other), len(own), len(self._pairs)))
+        to_gamma[cells[:, 1], cells[:, 0], np.arange(len(cells))] = 1.0
+        return Corners(
+            partner=("levels", name, base, tuple(other)),
+            count=1 + len(other),
+            absent=True,
+            maps=lambda group: (1 + np.arange(len(other)), to_gamma),
         )
 
     def _pruned_codes(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
@@ -2350,6 +2508,10 @@ class TensorInteraction:
     # Its margins follow the model geometry.
     _build_weight = "geometry"
 
+    # The parents whose flat stretches their rules hold in this tensor too
+    # (``.with_interactions``), decided when the term is built.
+    _flat_margins: tuple[str, ...] = ()
+
     def __init__(
         self,
         feat1_name: str,
@@ -2385,17 +2547,24 @@ class TensorInteraction:
         geometry_weight: NDArray | None = None,
         keep_ranges: bool = True,
         root_coordinates: bool = True,
+        own_basis: bool = False,
     ) -> TensorMarginalInfo:
         """Get marginal ingredients from a parent spec, optionally overriding n_knots.
 
-        ``keep_ranges`` keeps a ranged parent's polynomial ranges in the margin (see
+        ``keep_ranges`` keeps a ranged parent's polynomial ranges in the margin and
+        ``own_basis`` builds it on the parent's own basis (see
         ``interaction_spline_spec``).  The mgcv te()/ti() contract (no select, no
         multi-m) is enforced on the original spec before any cloning.
         ``root_coordinates=False`` keeps the margin's formed penalty in its centred
         basis (``tensor_marginal_info``), which the interaction screen scores.
         """
         candidate, cardinal = TensorInteraction._marginal_spec(
-            spec, x, n_knots_override, geometry_weight=geometry_weight, keep_ranges=keep_ranges
+            spec,
+            x,
+            n_knots_override,
+            geometry_weight=geometry_weight,
+            keep_ranges=keep_ranges,
+            own_basis=own_basis,
         )
         info = TensorInteraction._marginal_ingredients(
             candidate,
@@ -2418,6 +2587,7 @@ class TensorInteraction:
         geometry_weight: NDArray | None = None,
         keep_ranges: bool = True,
         n_bins: int | None = None,
+        own_basis: bool = False,
     ) -> tuple[Any, bool]:
         """The spec a margin is built from, with its knots placed, and whether it is cardinal.
 
@@ -2450,6 +2620,7 @@ class TensorInteraction:
             n_knots_override,
             geometry_weight,
             keep_ranges=keep_ranges,
+            own_basis=own_basis,
         )
         if cardinal is not spec:
             return cardinal, True
@@ -2609,13 +2780,20 @@ class TensorInteraction:
         nk1 = self._n_knots[0] if self._n_knots is not None else None
         nk2 = self._n_knots[1] if self._n_knots is not None else None
 
+        # A parent whose rules reach the tensor puts both margins on their parents' own bases.
+        own_basis = reaches_interactions(spec1) or reaches_interactions(spec2)
+        self._flat_margins = tuple(
+            name
+            for name, spec in ((self.feat1_name, spec1), (self.feat2_name, spec2))
+            if reaches_interactions(spec) and spec._flat_rows is not None and len(spec._flat_rows)
+        )
         # tensor_marginal_ingredients() raises TypeError for CardinalCRSpline
         margins = []
         bins = []
         for axis, (spec, x, nk) in enumerate(((spec1, x1, nk1), (spec2, x2, nk2))):
             n_bins = None if discrete_n_bins is None else int(discrete_n_bins[axis])
             candidate, cardinal = self._marginal_spec(
-                spec, x, nk, geometry_weight=geometry_weight, n_bins=n_bins
+                spec, x, nk, geometry_weight=geometry_weight, n_bins=n_bins, own_basis=own_basis
             )
             support = counts = None
             precision = precision_weight
@@ -2771,7 +2949,9 @@ class TensorInteraction:
         (``_rows_identify_null_products``). A split takes exactly one, so with that one
         unidentified there is no bilinear direction to split off: a decomposed tensor is one
         wiggly subgroup holding every coordinate under both margin penalties, the undecomposed
-        tensor's group. A split of more than one is refused, identified or not.
+        tensor's group. A split of more than one is refused, identified or not. A margin held
+        flat on a stretch (``_flat_margins``) has no line, so its tensor has no bilinear
+        direction either and is that one wiggly subgroup.
         """
         omega = omega_1 + omega_2
         n_cols = omega.shape[0]
@@ -2784,7 +2964,7 @@ class TensorInteraction:
         )
         if self._decompose and unidentified:
             _require_one_tensor_null(unidentified)
-        elif self._decompose:
+        elif self._decompose and not self._flat_margins:
             if nullity is not None:
                 # The joint null space is the product of the marginal null
                 # spaces. A bilinear split removes the first coordinate.
@@ -2976,6 +3156,44 @@ class TensorInteraction:
             idx1=idx1.astype(np.intp),
             idx2=idx2.astype(np.intp),
             raw_channels=_tensor_raw_channels(m1, support1, m2, support2),
+        )
+
+    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+        """This tensor's corners for a rule on ``parent`` that reaches it (``_reach.Corners``).
+
+        With ``C`` the tensor's coefficient matrix on its centred margins and
+        ``P`` their projections, a slice along ``parent`` at a partner value
+        ``z`` is ``parent``'s raw basis on ``sum_j B_j(z) Gamma(j)``, where
+        ``B_j`` is the partner margin's raw basis and ``Gamma(j) = P_own C
+        P_other[j]``: one corner per partner coefficient. That needs
+        ``parent``'s margin on the term's own knots (``spec``) and the
+        ``partner``'s basis non-negative and summing to one; anything else is
+        refused (``_reach.UnreachableError``).
+        """
+        from superglm.features._reach import Corners, UnreachableError, partner_refusal
+
+        first = parent == self.feat1_name
+        m1, m2 = self._marginal1, self._marginal2
+        assert m1 is not None and m2 is not None
+        own, other = (m1, m2) if first else (m2, m1)
+        other_name = self.feat2_name if first else self.feat1_name
+        if own.degree != spec.degree or not np.array_equal(own.knots, spec._knots):
+            raise UnreachableError(
+                f"the interaction gives {parent!r} its own knots, and the rule needs the "
+                f"interaction on the term's knots; drop n_knots for {parent!r} in the "
+                "interaction, or give the term that knot count"
+            )
+        refusal = partner_refusal(other_name, partner)
+        if refusal is not None:
+            raise UnreachableError(refusal)
+        # Coefficient (a, b) of C enters Gamma(j)[i] with weight P_own[i, .] P_other[j, .].
+        weights = np.einsum("ia,jb->jiab" if first else "ja,ib->jiab", m1.projection, m2.projection)
+        to_gamma = weights.reshape(other.projection.shape[0], own.projection.shape[0], -1)
+        return Corners(
+            partner=("spline", other_name, other.degree, other.knots.tobytes()),
+            count=len(to_gamma),
+            absent=False,
+            maps=lambda group: (np.arange(len(to_gamma)), to_gamma),
         )
 
     def set_reparametrisation(self, R_inv: NDArray) -> None:

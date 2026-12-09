@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import local
-from typing import cast
+from typing import Any, cast
 
 # Frames under this directory are superglm's own; a warning skips them to land
 # on the caller's line however deep the call (Python 3.12, skip_file_prefixes).
@@ -25,6 +25,16 @@ def warn_caller(message: str | Warning, category: type[Warning] = UserWarning) -
     warnings.warn(message, category, skip_file_prefixes=(_PACKAGE_PREFIX,))
 
 
+class FeatureBuildError(ValueError):
+    """One feature's own build refused it; ``feature`` names the feature.
+
+    SuperLSS reads it as the mark of a rule its term cannot take, which it drops with a
+    warning. Any other ``ValueError`` of a compile refuses the declaration.
+    """
+
+    feature: Any = None
+
+
 @contextmanager
 def feature_build_messages(name: str) -> Iterator[None]:
     """Name a feature's errors and report its built-in warnings at the build's caller."""
@@ -34,7 +44,9 @@ def feature_build_messages(name: str) -> Iterator[None]:
     try:
         yield
     except ValueError as err:
-        raise ValueError(f"Feature {name!r}: {err}") from err
+        refused = FeatureBuildError(f"Feature {name!r}: {err}")
+        refused.feature = name
+        raise refused from err
     finally:
         _feature_warnings.build = previous
     for message, category in pending:

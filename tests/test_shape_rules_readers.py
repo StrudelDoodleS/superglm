@@ -240,6 +240,14 @@ def test_editor_refusals_with_collections(term, one, many):
         )
 
 
+def test_the_editor_offers_no_post_fit_repair_of_a_rule_that_reaches_interactions():
+    """A repair moves the term's own curve and would leave its interactions as they are."""
+    rule = C.decreasing.with_interactions
+    _, session = _editor_term("age", rule)
+    shrink = _NO_SHRINK_RULES.format(term="age", rules="decreasing.with_interactions")
+    assert _refused(session, "age", {"select": True}) == shrink
+
+
 def test_editor_basis_change_keeps_every_rule():
     X, y, w = _editor_book(n=3000)
     rules = C.decreasing & C.convex.above(50)

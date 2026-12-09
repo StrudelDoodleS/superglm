@@ -24,7 +24,7 @@ from superglm.features._spline_multi_penalty import build_multi_m_components
 from superglm.features._spline_penalties import _gapped_rank, structural_penalty_ranks
 from superglm.features._spline_select import build_select
 from superglm.features._spline_subclass_ops import prepare_shape_rules
-from superglm.features.constraint import postfit_token, rules_of
+from superglm.features.constraint import postfit_token, reaches_interactions, rules_of
 from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, TensorMarginalInfo
 
 
@@ -233,13 +233,14 @@ def _interaction_projection(
     projection: NDArray | None,
     sample_weight: NDArray | None,
 ) -> NDArray | None:
-    """The projection interactions inherit: the main effect's, less its flat stretches.
+    """The projection interactions inherit: the main effect's, less flat stretches that stay in it.
 
     ``projection`` is the main effect's constraint and identifiability
-    projection. Flat stretches bind the main-effect curve only, so with flat
-    rows the interaction projection is rebuilt from the other equality rows.
+    projection. Flat stretches bind the main-effect curve only unless the
+    term's rules reach its interactions, so with flat rows that do not reach
+    the interaction projection is rebuilt from the other equality rows.
     """
-    if spec._flat_rows is None or not spec._flat_rows.shape[0]:
+    if spec._flat_rows is None or not spec._flat_rows.shape[0] or reaches_interactions(spec):
         return projection
     _, _, _, constraint = spec._apply_constraints(None, omega_raw, main_effect=False)
     return build_identifiability_projection_for_spec(spec, x, constraint, sample_weight)

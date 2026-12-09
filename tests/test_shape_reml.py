@@ -491,3 +491,54 @@ def test_rules_discrete_path():
     expected = raw[True].compose(model._dm.group_matrices[index].R_inv)
     assert np.array_equal(model._groups[index].constraints.A, expected.A)
     _assert_u_rules_hold(model)
+
+
+def test_rows_across_groups_leave_with_their_owner_and_are_never_restored_short():
+    """Smoothing is chosen without a row that sits on several groups, and it is not lost after.
+
+    The row rides on the group that owns it, so stripping that group's rules
+    for smoothing selection takes the whole row. Rebuilding rows after the
+    design is re-whitened needs each group's current map; a restore that
+    cannot rebuild a row on its other groups refuses, never installing the
+    owner's part alone.
+    """
+    from superglm import Numeric
+    from superglm.model.reml_setup import restore_qp_constraints, strip_qp_constraints
+    from superglm.types import LinearConstraintSet, stack_group_constraints
+
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 400), "z": rng.normal(size=400)})
+    y = rng.poisson(np.exp(0.5 * frame["x"])).astype(float)
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={
+            "x": Spline(kind="ps", k=8, constraint=Constraint.fit.increasing),
+            "z": Numeric(),
+        },
+    ).fit(frame, y)
+    owner = next(group for group in model._groups if group.name == "x")
+    width = model._groups[-1].end
+    own = owner.constraints
+    owner.constraints = LinearConstraintSet(
+        own.A, own.b, linked=(("z", np.ones((own.n_constraints, 1))),)
+    )
+    assert np.any(stack_group_constraints(model._groups, width)[0][:, -1])
+
+    saved = strip_qp_constraints(model._groups)
+    assert stack_group_constraints(model._groups, width)[0].shape == (0, width)
+    with pytest.raises(RuntimeError, match=r"group\(s\) \['x'\].*rows on other groups"):
+        restore_qp_constraints(model, saved)
+
+
+def test_a_rule_on_a_column_with_one_value_fits_by_reml():
+    """Such a spline is stored on its raw coefficients, so its rows need no map."""
+    frame = pd.DataFrame({"x": np.full(400, 5.0), "z": np.linspace(0.0, 1.0, 400)})
+    y = np.random.default_rng(0).poisson(np.exp(1.0 + np.sin(5.0 * frame["z"]))).astype(float)
+
+    def fitted(constraint):
+        features = {"x": BSplineSmooth(n_knots=4, constraint=constraint), "z": PSpline(n_knots=6)}
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features=features)
+        return model.fit_reml(frame, y).predict(frame)
+
+    np.testing.assert_allclose(fitted(Constraint.fit.increasing), fitted(None), rtol=1e-4)

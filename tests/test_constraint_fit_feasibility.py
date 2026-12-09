@@ -470,7 +470,7 @@ def test_qp_reml_repairs_an_infeasible_unconstrained_mode() -> None:
         ),
         pytest.param(
             "map",
-            "its current solver-coordinate map is unavailable",
+            "restored QP constraint width does not match its current coefficient group",
             id="missing-coordinate-map",
         ),
     ],

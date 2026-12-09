@@ -39,6 +39,7 @@ from superglm.inference._metrics_design import (
 from superglm.inference.coef_tables import (  # noqa: F401
     build_basis_detail,
     build_coef_rows,
+    rule_reach_record,
     term_test_bases,
 )
 from superglm.inference.covariance import (  # noqa: F401
@@ -2519,6 +2520,11 @@ class ModelMetrics:
             ),
         )
         _withhold_repaired_term_inference(rows, repaired)
+        if getattr(self._model, "_editor_inference_stale", False):
+            # A hand edit is held to no rule, so no line says what a rule reaches.
+            for row in rows:
+                if row.monotone_reaches or row.monotone_held:
+                    row.monotone = None
         return rows
 
     def summary(
@@ -2599,6 +2605,16 @@ class ModelMetrics:
                 ),
             },
         }
+        from superglm.model.report_ops import rules_enforced
+
+        reach = rule_reach_record(
+            self._groups,
+            self._model._specs,
+            self._model._interaction_specs,
+            rules_enforced=rules_enforced(self._model),
+        )
+        if reach is not None and not getattr(self._model, "_editor_inference_stale", False):
+            data["rule_reach"] = reach
 
         penalty = fitted_penalty(self._model)
         link_name = type(self._link).__name__

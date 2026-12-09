@@ -1077,6 +1077,7 @@ def _scan_separation(
     ``boundaries`` is the family and link's response-boundary tuple.
     """
     from superglm.features.categorical import Categorical
+    from superglm.features.constraint import rule_reach
     from superglm.model.separated_levels import record_separated_levels
 
     for spec in compiled.specs.values():
@@ -1104,6 +1105,9 @@ def _scan_separation(
             if g.feature_name == name
         )
 
+    # A crossed cell or a level's slope takes one rule, a cap on its factor that
+    # reaches it: each level then stays within the cap of the base level there.
+    capped = rule_reach(compiled.specs, compiled.interaction_specs).held if caps_enforced else {}
     findings = []
     curves = []
     level_curves = []
@@ -1115,10 +1119,11 @@ def _scan_separation(
             # nothing here: it is reported whatever bounds the term.
             curves.extend(record[2])
             continue
-        if record[0] != "inter" and _penalised(term_name):
+        if record[0] != "inter" and (_penalised(term_name) or term_name in capped):
             # A nonzero lambda1 reaches this block: the penalty grows
             # without bound along any recession direction, so the
             # penalised optimum is finite and the term is estimable.
+            # A reaching cap bounds a level's slope as well.
             if record[0] == "level_curve":
                 compiled.interaction_specs[term_name]._separated_ranges = {}
             continue
@@ -1159,7 +1164,7 @@ def _scan_separation(
                     (caps_enforced and spec2_i._constraint_rules)
                     or (set_value and _penalised(p2_i))
                 ),
-                set_value and _penalised(name_i),
+                name_i in capped or (set_value and _penalised(name_i)),
             )
             found = scan_interaction_term(
                 name_i,
@@ -1239,9 +1244,10 @@ def build_design_matrix(
     ``SeparationError``, ``"ignore"`` skips the scan.
     ``selection_penalty`` is the model's lambda1-style penalty object when a
     nonzero lambda1 will reach this fit, else ``None``; terms that penalty
-    targets, and a ``Categorical`` under a fit-time cap, have bounded optima
-    and are exempt from the scan; ``caps_enforced`` is False for a solve that
-    fits without its constraint rows (``fit_path``), where a cap bounds nothing.
+    targets, a ``Categorical`` under a fit-time cap and the crosses that cap
+    reaches have bounded optima and are exempt from the scan; ``caps_enforced``
+    is False for a solve that fits without its constraint rows (``fit_path``),
+    where a cap bounds nothing.
 
     ``group_pricing`` decides the width the selection penalty and df ledger
     price a group at when its spec emits fewer columns than the term spans:

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import math
 import numbers
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from typing import Any, Literal
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from typing import Any, Literal, NamedTuple
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -21,6 +21,7 @@ _FIT_TIME_ONLY = (
     "{what} is fit-time only: write it with Constraint.fit, because Constraint.postfit "
     "repairs one monotone or curvature shape after the fit and cannot combine rules"
 )
+_REACH = ".with_interactions"
 
 
 def _fmt(x: float | str) -> str:
@@ -44,7 +45,10 @@ class ConstraintSpec:
     ``lo`` and ``hi`` bound the stretch of the feature the rule applies to
     (``None`` is unbounded; an end is a number or an ordered-categorical band
     label). ``bounds`` carries the two numbers of a ``cap`` (lo, hi) or a
-    ``max_step`` (up, down). Rules join with ``&`` into :class:`ConstraintRules`.
+    ``max_step`` (up, down). ``interactions`` says the rule holds for the term
+    together with every interaction that contains it, at every value of the
+    other inputs, where a plain rule holds for the term alone. Rules join with
+    ``&`` into :class:`ConstraintRules`.
     """
 
     mode: Literal["fit", "postfit"]
@@ -52,6 +56,17 @@ class ConstraintSpec:
     lo: float | str | None = None
     hi: float | str | None = None
     bounds: tuple[float, float] | None = None
+    interactions: bool = False
+
+    @property
+    def with_interactions(self) -> ConstraintSpec:
+        """The same rule, held for the term together with its interactions."""
+        if self.mode != "fit":
+            raise ValueError(
+                f"{_REACH} is fit-time only: write it with Constraint.fit. Constraint.postfit "
+                "repairs a main-effect curve after the fit and cannot move an interaction"
+            )
+        return replace(self, interactions=True)
 
     @property
     def stretch(self) -> tuple[float | str | None, float | str | None]:
@@ -71,7 +86,7 @@ class ConstraintSpec:
                 f"within({_fmt(lo)}, {_fmt(hi)}) starts and ends at the same point, which "
                 "leaves no stretch; give two different ends"
             )
-        return ConstraintSpec(self.mode, self.kind, lo, hi, self.bounds)
+        return replace(self, lo=lo, hi=hi)
 
     def below(self, x: float | str) -> ConstraintSpec:
         """Apply the rule up to ``x`` only."""
@@ -86,6 +101,10 @@ class ConstraintSpec:
         return self._with_stretch(a, b)
 
     def describe(self) -> str:
+        return self._text() + (_REACH if self.interactions else "")
+
+    def _text(self) -> str:
+        """The rule as written, without its reach."""
         if self.kind in ("cap", "max_step"):
             up, down = self.bounds if self.bounds is not None else (None, None)
             if self.kind == "max_step" and up == down:
@@ -137,12 +156,26 @@ class ConstraintRules:
             return ConstraintRules(self.rules + other.rules)
         return NotImplemented
 
+    @property
+    def with_interactions(self) -> ConstraintRules:
+        """The same rules, each held for the term together with its interactions."""
+        return ConstraintRules(tuple(r.with_interactions for r in self.rules))
+
+    @property
+    def reaches_interactions(self) -> bool:
+        """Whether the rules hold for the term together with its interactions."""
+        return bool(self.rules) and all(r.interactions for r in self.rules)
+
     def describe(self) -> str:
         """Format the combined rules as a human-readable ``&``-joined string."""
         return " & ".join(r.describe() for r in self.rules)
 
     def __repr__(self) -> str:
         return " & ".join(repr(r) for r in self.rules)
+
+    def _alone(self) -> ConstraintRules:
+        """The same rules without their reach."""
+        return ConstraintRules(tuple(replace(r, interactions=False) for r in self.rules))
 
     def _split(self, kinds: frozenset[str]) -> tuple[ConstraintRules, ConstraintRules]:
         """The rules whose kind is in ``kinds``, then the rest."""
@@ -157,10 +190,7 @@ class ConstraintRules:
             return None if x is None else position(x)
 
         resolved = ConstraintRules(
-            tuple(
-                ConstraintSpec(r.mode, r.kind, place(r.lo), place(r.hi), r.bounds)
-                for r in self.rules
-            )
+            tuple(replace(r, lo=place(r.lo), hi=place(r.hi)) for r in self.rules)
         )
         resolved.validate()
         resolved.validate_stretches()
@@ -178,6 +208,12 @@ class ConstraintRules:
         for kind in ("cap", "max_step"):
             if sum(r.kind == kind for r in self.rules) > 1:
                 raise ValueError(f"give at most one {kind} rule per term; merge them into one")
+        if any(r.interactions for r in self.rules) and not self.reaches_interactions:
+            raise ValueError(
+                f"{self.describe()} gives {_REACH} to some of this term's rules and not to "
+                "others; a term's rules reach its interactions together or not at all. Write "
+                f"({self._alone().describe()}){_REACH}, or drop {_REACH}"
+            )
 
     def validate_stretches(self) -> None:
         """Refuse reversed stretches and stretches that overlap, once their ends are placed.
@@ -260,15 +296,15 @@ class _FitKindNamespace(_ConstraintKindNamespace):
 class _ConstraintNamespace:
     """The shape constraints a feature can carry, reached through ``Constraint``.
 
-    ``Constraint.fit`` enforces rules during fitting (splines ``"cr"``, ``"ps"``, ``"bs"`` with
+    ``Constraint.fit`` enforces rules during fitting (``"cr"``, ``"ps"``, ``"bs"`` with
     ``select=False``); ``Constraint.postfit`` repairs after fitting (also ``"cr_cardinal"``;
-    ``"ns"`` takes no constraints). Each offers ``increasing``, ``decreasing``, ``convex`` and
-    ``concave`` (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi)`` and
-    ``max_step(up, down=None)`` (``OrderedCategorical`` only); ``&`` builds
-    :class:`ConstraintRules`, and ``.below``/``.above``/``.within(a, b)`` restrict to a stretch.
+    ``"ns"`` takes none). Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``
+    (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi)`` and
+    ``max_step(up, down=None)`` (ordered terms), ``&`` (:class:`ConstraintRules`), stretches
+    (``.below``/``.above``/``.within``), and ``.with_interactions`` to reach interactions.
 
-    >>> from superglm import Constraint, Spline
-    >>> Spline(kind="ps", k=10, constraint=Constraint.fit.increasing)  # doctest: +SKIP
+    >>> import superglm as sg
+    >>> sg.s("BonusMalus", constraint=sg.Constraint.fit.increasing)  # doctest: +SKIP
     """
 
     fit = _FitKindNamespace()
@@ -290,14 +326,79 @@ def rules_of(spec: Any) -> ConstraintRules:
     return ConstraintRules((ConstraintSpec(mode, kind),))
 
 
+def reaches_interactions(spec: Any) -> bool:
+    """Whether the term ``spec`` builds holds its rules together with its interactions.
+
+    An ordered term keeps a cap or a step limit on itself and hands its inner
+    spline the shape rules only, so the inner spline, which is what an
+    interaction reads, also answers for the term that hosts it.
+    """
+    return rules_of(spec).reaches_interactions or getattr(spec, "_host_reaches", False)
+
+
+class RuleReach(NamedTuple):
+    """What a model's reaching rules hold beyond their own terms.
+
+    ``reaches`` gives, for each term whose rules reach, the interactions that
+    contain it. ``held`` gives, for each such interaction, every parent whose
+    rules hold it, with those rules.
+    """
+
+    reaches: dict[str, tuple[str, ...]]
+    held: dict[str, tuple[tuple[str, ConstraintRules], ...]]
+
+
+def rule_reach(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> RuleReach:
+    """The reach of the rules on ``specs``, the terms a fit was compiled from.
+
+    Those are the rules the fit applied. A declaration can differ from them:
+    SuperLSS drops a cap from a term on a link that adds, and the term's
+    template still carries it.
+    """
+    reaches: dict[str, tuple[str, ...]] = {}
+    held: dict[str, tuple[tuple[str, ConstraintRules], ...]] = {}
+    for name, spec in specs.items():
+        rules = rules_of(spec)
+        if not rules.reaches_interactions:
+            continue
+        for iname, ispec in interaction_specs.items():
+            if name in getattr(ispec, "parent_names", ()):
+                reaches[name] = (*reaches.get(name, ()), iname)
+                held[iname] = (*held.get(iname, ()), (name, rules))
+    return RuleReach(reaches, held)
+
+
+def together_with(interactions: Iterable[str]) -> str:
+    """``together with a:b, a:q and a:r``: the interactions a term's rules also hold."""
+    *first, last = interactions
+    return "together with " + (f"{', '.join(first)} and {last}" if first else last)
+
+
+def held_with(owners: Iterable[tuple[str, ConstraintRules]], interaction: Any = None) -> str:
+    """``held with a: increasing``: whose rules hold an interaction, one clause for each parent.
+
+    ``interaction`` is its spec: a tensor split into a bilinear part and the rest has no
+    bilinear part when a parent's flat stretch reaches it, and the line says why.
+    """
+    clauses = [f"held with {name}: {rules._alone().describe()}" for name, rules in owners]
+    margins = getattr(interaction, "_flat_margins", ())
+    if margins and interaction._decompose:
+        flat = " and ".join(map(str, margins))  # a column's label need not be a string
+        clauses.append(f"no bilinear part: the flat stretch of {flat} leaves no line to form it")
+    return "; ".join(clauses)
+
+
 def postfit_token(rules: ConstraintRules) -> str | None:
     """The ``Constraint.postfit`` token that repairs ``rules`` after the fit, or None.
 
-    A post-fit repair projects one whole-curve monotone or curvature shape. A
-    combination, a stretch, a flat stretch, a cap or a step limit has no post-fit form.
+    A post-fit repair projects one whole-curve monotone or curvature shape of one
+    main effect. A combination, a stretch, a flat stretch, a cap, a step limit or a
+    rule that reaches the term's interactions has no post-fit form.
     """
     only = rules.rules[0] if len(rules) == 1 else None
     if only is None or only.kind not in CONSTRAINT_KINDS or only.stretch != (None, None):
+        return None
+    if only.interactions:  # a repair moves the main effect alone
         return None
     return f"Constraint.postfit.{only.kind}"
 

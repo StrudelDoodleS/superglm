@@ -23,14 +23,17 @@ from superglm import (
     SuperGLM,
     SuperLSS,
     cat,
+    interaction,
     s,
     term,
+    ti,
 )
 from superglm.editor import EditorSession, edit
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.apply import lss_model_with_edits
 from superglm.editor.payloads import session_payload
 from superglm.features._spline_runtime import fit_support
+from superglm.features.interaction import SplineCategorical
 from tests._lss_editor_fixtures import (
     _SEEDS,
     N_ROWS,
@@ -469,6 +472,22 @@ def test_a_theta_term_names_its_rule_on_the_overdispersion_it_draws():
     # 1/θ the chart draws, as every rule reads on the log scale.
     assert payload["theta:power"]["rules"]["text"] == "concave"
     assert np.max(np.diff(np.log(payload["theta:power"]["y"]), 2)) <= _TOL
+
+
+def test_a_rule_read_on_the_overdispersion_keeps_its_reach():
+    from superglm.editor.lss.rules import _on_overdispersion
+
+    C = Constraint.fit
+    assert _on_overdispersion(C.increasing.with_interactions) == "decreasing.with_interactions"
+    assert _on_overdispersion(C.convex.above(3).with_interactions) == (
+        "concave.above(3).with_interactions"
+    )
+    assert _on_overdispersion(C.cap(0.7, 1.5).with_interactions) == (
+        "cap(0.667, 1.43).with_interactions"
+    )
+    assert _on_overdispersion(C.max_step(0.25, 0.2).with_interactions) == (
+        "max_step(0.25, 0.2).with_interactions"
+    )
 
 
 def test_shape_support_counts_the_bins_a_per_column_bin_count_gives():
@@ -917,3 +936,187 @@ def test_a_seeded_solve_that_does_not_certify_is_retried_from_the_current_curve(
         rtol=0.0,
         atol=1e-9,
     )
+
+
+# ── A rule that reaches the term's interactions (``.with_interactions``) ──
+
+_REACH_LEVELS = ("N", "S", "E")
+_REACH_BANDS = tuple(f"B{i}" for i in range(6))
+
+
+def _reach_rows(n=2500):
+    """Rows whose mean and CV rise, but fall at level S from ``a`` = 6 and ``band`` = B3 up."""
+    rng = np.random.default_rng(11)
+    X = pd.DataFrame(
+        {
+            "a": rng.uniform(0.0, 10.0, n),
+            "b": rng.uniform(0.0, 5.0, n),
+            "r": rng.choice(_REACH_LEVELS, n, p=[0.5, 0.3, 0.2]),
+            "band": rng.choice(_REACH_BANDS, n),
+        }
+    )
+    a, at_s = X["a"].to_numpy(), (X["r"] == "S").to_numpy()
+    position = X["band"].map(_REACH_BANDS.index).to_numpy()
+    late = np.maximum(a - 6.0, 0.0)
+    mean = np.exp(0.4 + 0.12 * a - 0.04 * X["b"] * late - 0.35 * at_s * (late - 2.0))
+    mean *= np.exp(0.15 * position - 0.5 * at_s * np.maximum(position - 3, 0))
+    cv = np.exp(-1.2 + 0.09 * a - 0.35 * at_s * late)
+    return X, rng.gamma(1.0 / cv**2, mean * cv**2)
+
+
+@functools.cache
+def _reaching_case() -> FitCase:
+    """Reaching rules on a curve, a factor and an ordered term of the mean, and on the CV's curve,
+    whose interaction also has a plainly capped parent."""
+    C = Constraint.fit
+    X, y = _reach_rows()
+    band = Spline(kind="ps", k=5, constraint=C.increasing.with_interactions)
+    family = GammaLS()
+    model = SuperLSS(
+        family,
+        family.mean(
+            s("a", kind="ps", k=7, constraint=C.increasing.with_interactions),
+            s("b", kind="ps", k=6),
+            cat("r", base="N", constraint=C.cap(0.8, 1.25).with_interactions),
+            term("band", OrderedCategorical(order=list(_REACH_BANDS), base="B0", basis=band)),
+            ti("a", "b"),
+            interaction(SplineCategorical("a", "r")),
+            interaction(SplineCategorical("band", "r")),
+        ),
+        family.scale(
+            s("a", kind="cr", k=7, constraint=C.increasing.with_interactions),
+            cat("r", base="N", constraint=C.cap(0.8, 1.25)),
+            interaction(SplineCategorical("a", "r")),
+        ),
+    ).fit_reml(X, y)
+    return FitCase(model, X, y, None, None)
+
+
+def _parameter(model, parameter, column, values):
+    """The log of a predicted parameter: a row for each of 21 partner values at each level, a
+    column for each of ``values`` of ``column``."""
+    settings = [(b, r) for b in np.linspace(0.0, 5.0, 21) for r in _REACH_LEVELS]
+    grid = pd.DataFrame(
+        {"a": 5.0, "b": b, "r": r, "band": "B2", column: value}
+        for b, r in settings
+        for value in values
+    )
+    shown = np.log(model.predict_parameters(grid)[parameter].to_numpy())
+    return shown.reshape(len(settings), len(values))
+
+
+@pytest.mark.parametrize("key", ["mean:a", "scale:a", "mean:band"])
+def test_an_edit_of_a_reaching_curve_keeps_the_rule_at_every_value_of_its_partners(key):
+    """The edit flattens the curve, which its own rows allow: the interactions then fall along it.
+
+    What is left of it keeps the predicted parameter rising at every partner value, with the
+    interactions where the fit put them.
+    """
+    case = _reaching_case()
+    session = open_case(case)
+    parameter, column = key.split(":")
+    values = _REACH_BANDS if column == "band" else np.linspace(0.0, 10.0, 201)
+    before = session.terms[key].edited_log_effect.copy()
+    assert np.ptp(before) > 0.05
+
+    session.set_values(key, np.arange(before.size), np.zeros(before.size))
+
+    curve = session.terms[key].edited_log_effect
+    # The edit was kept in part: the curve is nearer flat than it was, and not flat.
+    assert 0.05 < np.ptp(curve) < np.ptp(before) - 0.05
+    written = session.to_model()
+    steps = np.diff(_parameter(written, parameter, column, values), axis=1)
+    assert steps.min() > -1e-9
+    # Only the edited term's own coefficients and its parameter's intercept moved.
+    moved = {
+        name
+        for name, value in written.coef_.items()
+        if not np.isclose(value, case.model.coef_[name], rtol=0.0, atol=1e-12)
+    }
+    assert moved and all(
+        name == f"{parameter}:(intercept)" or name.startswith(f"{key}[") for name in moved
+    )
+
+
+def test_a_level_of_a_reaching_cap_is_kept_inside_it_along_its_interactions_curves():
+    """At its own cap, level E's curves would carry the relativity past it: it stops short.
+
+    Level S, whose curves already meet the cap where the fit put it, cannot go further at all.
+    """
+    case = _reaching_case()
+    session = open_case(case)
+    key = "mean:r"
+    term = session.terms[key]
+    at, base = term.levels.index("E"), term.levels.index("N")
+    before = term.edited_log_effect.copy()
+
+    session.set_values(key, [at], [before[base] + _CAP[1]])
+
+    grid = np.linspace(0.0, 10.0, 201)
+    model = session.to_model()
+    for column, values in (("a", grid), ("band", _REACH_BANDS)):
+        shown = _parameter(model, "mean", column, values).reshape(21, 3, len(values))
+        relative = shown - shown[:, :1]
+        assert relative.max() < _CAP[1] + _TOL
+        assert relative.min() > _CAP[0] - _TOL
+    kept = session.terms[key].edited_log_effect
+    assert before[at] - before[base] + 0.05 < kept[at] - kept[base] < _CAP[1] - 0.05
+
+    top = term.levels.index("S")
+    with pytest.raises(EditorValueError, match=r"changed nothing: its rules \(cap\(0\.8, 1\.25\)"):
+        session.set_values(key, [top], [before[base] + _CAP[1]])
+
+
+def test_the_payload_names_what_a_rule_reaches_and_whose_rule_holds_each_interaction():
+    payload = session_payload(open_case(_reaching_case()))
+
+    by_a = {"text": "held with a: increasing", "fit": True, "kept": False, "from": ["a"]}
+    by_both = {
+        "text": "held with a: increasing; held with r: cap(0.8, 1.25)",
+        "fit": True,
+        "kept": False,
+        "from": ["a", "r"],
+    }
+    assert payload["mean:a"]["rules"] == {
+        "text": "increasing.with_interactions",
+        "fit": True,
+        "kept": True,
+        "reaches": {"a:b": by_a, "a:r": by_both},
+    }
+    assert list(payload["mean:r"]["rules"]["reaches"]) == ["a:r", "band:r"]
+    assert payload["mean:r"]["rules"]["reaches"]["a:r"] == by_both
+    assert payload["mean:b"]["rules"] is None
+    assert payload["scale:a"]["rules"]["reaches"] == {"a:r": by_a}
+    assert payload["scale:r"]["rules"] == {"text": "cap(0.8, 1.25)", "fit": True, "kept": True}
+
+
+def test_a_theta_terms_reaching_rule_is_named_on_the_overdispersion_on_its_interaction_too():
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"a": rng.uniform(0.0, 10.0, 800), "r": rng.choice(["N", "S"], 800)})
+    y = rng.negative_binomial(3.0, 0.5, 800).astype(float)
+    family = NegativeBinomialLS()
+    theta = family.theta(
+        s("a", kind="ps", k=6, constraint=Constraint.fit.decreasing.with_interactions),
+        cat("r", base="N"),
+        interaction(SplineCategorical("a", "r")),
+    )
+    model = SuperLSS(family, family.mean(), theta).fit_reml(X, y)
+    rules = session_payload(open_case(FitCase(model, X, y, None, None)))["theta:a"]["rules"]
+    assert rules["text"] == "increasing.with_interactions"
+    assert rules["reaches"]["a:r"]["text"] == "held with a: increasing"
+
+
+def test_rows_that_reach_leave_the_term_one_bound_each():
+    """The interactions' part moves to the bound: a repeated row keeps its largest, and a row on
+    the interactions alone, which no edit of the term can break or mend, is left out."""
+    from superglm.editor.lss.rules import _on_the_term
+    from superglm.types import LinearConstraintSet
+
+    rows = LinearConstraintSet(
+        A=np.array([[1.0, 0.0], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        b=np.zeros(4),
+        linked=(("a:b", np.array([[0.0], [-1.0], [2.0], [-1.0]])),),
+    )
+    A, c = _on_the_term(rows, {"a:b": np.array([0.5])})
+    np.testing.assert_array_equal(A, [[0.0, 1.0], [1.0, 0.0]])
+    np.testing.assert_array_equal(c, [0.5, 0.0])

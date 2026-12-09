@@ -12,7 +12,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._weight_units import coefficient_covariance, standard_errors
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import held_with, rule_reach, rules_of
 from superglm.inference._metrics_design import MetricsDesign, factor_from_gram, weighted_moments
 from superglm.inference._term_covariance import (
     Determinacy,
@@ -42,6 +42,7 @@ from superglm.inference.summary import (
     _BasisDetailRow,
     _CoefRow,
     _compute_coef_stats,
+    unenforced_owners_tag,
     unenforced_rules_tag,
 )
 from superglm.solvers.rank import diagonal_of_square, selected_group_name_set
@@ -417,6 +418,7 @@ class _CoefTable:
         )
         self._group_edf = self.group_edf_map
         self._ordered_done: set[Hashable] = set()
+        self.reach = rule_reach(self.specs, self.interaction_specs)
 
     def rows(self) -> list[_CoefRow]:
         """The intercept row, then each group's rows from its feature class's producer."""
@@ -428,7 +430,9 @@ class _CoefTable:
                 (method for kinds, method in producers if isinstance(spec, kinds)),
                 _CoefTable.default_rows,
             )
-            rows.extend(produce(self, g, spec))
+            produced = produce(self, g, spec)
+            self.mark_reach(g, produced)
+            rows.extend(produced)
         # Not every producer sets ``estimable``; a blank error always means it is False.
         for row in rows:
             if row.se is not None and np.isnan(row.se):
@@ -758,6 +762,31 @@ class _CoefTable:
         if engine is None or self.rules_enforced:
             return engine
         return unenforced_rules_tag(rules_of(spec))
+
+    def mark_reach(self, g: GroupSlice, rows: list[_CoefRow]) -> None:
+        """Say what a reaching rule holds on its term's rule line, and on each interaction it holds.
+
+        The term's line names the interactions and counts the rule rows the fit
+        held, those stated on the interactions included. An interaction's line
+        names each parent whose rules hold it. A path enforces no row, so it
+        counts none and marks both lines; an interaction held only by flat
+        stretches is held by its basis on every fit.
+        """
+        reaches = self.reach.reaches.get(g.feature_name, ())
+        owners = self.reach.held.get(g.feature_name, ())
+        if not reaches and not owners:
+            return
+        if reaches:
+            held = _rule_rows(self.groups, g.feature_name)
+            for row in rows:
+                if row.monotone is not None:
+                    row.monotone_reaches = reaches
+                    row.monotone_rows = held if held and self.rules_enforced else None
+        if owners:
+            text = held_with(owners, self.interaction_specs[g.feature_name])
+            tag = None if self.rules_enforced else unenforced_owners_tag(owners, self.groups)
+            for row in rows:
+                row.monotone, row.monotone_engine, row.monotone_held = text, tag, True
 
     def structured_lambdas(self, group_name: str) -> tuple[tuple[str, float], ...]:
         source = self.reml_lambdas if self.reml_lambdas is not None else self.lambda2
@@ -1262,6 +1291,47 @@ class _CoefTable:
     def default_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         estimable = bool(self.estimable[g.start])
         return [self.coefficient_row(g, 0, g.name, g.name, estimable=estimable)]
+
+
+def _rule_rows(groups: list[GroupSlice], term: Hashable) -> int:
+    """The rule rows on a term's groups, those a reaching rule states on its interactions included."""
+    return sum(
+        group.constraints.n_constraints
+        for group in groups
+        if group.feature_name == term and group.constraints is not None
+    )
+
+
+def rule_reach_record(
+    groups: list[GroupSlice], specs: dict, interaction_specs: dict, *, rules_enforced: bool = True
+) -> dict[str, Any] | None:
+    """What a model's reaching rules hold, for ``ModelSummary.to_dict()``; None when none reaches.
+
+    ``terms`` gives each reaching term its rules as written, the interactions
+    they hold with it, the rule rows the fit held (0 for a flat stretch, which
+    is in the bases) and whether it enforced them, which a path does not.
+    ``interactions`` gives each of those interactions its parents' rules that
+    hold it.
+    """
+    reach = rule_reach(specs, interaction_specs)
+    if not reach.reaches:
+        return None
+    rows = {name: _rule_rows(groups, name) for name in reach.reaches}
+    return {
+        "terms": {
+            name: {
+                "rules": rules_of(specs[name]).describe(),
+                "interactions": list(interactions),
+                "checkpoints": rows[name] if rules_enforced else 0,
+                "enforced": rules_enforced or rows[name] == 0,
+            }
+            for name, interactions in reach.reaches.items()
+        },
+        "interactions": {
+            name: {owner: rules._alone().describe() for owner, rules in owners}
+            for name, owners in reach.held.items()
+        },
+    }
 
 
 def _flag_outsized_errors(rows: list[_CoefRow]) -> None:

@@ -430,18 +430,18 @@ def term_inference(
     # way to learn the curve came out of a projection.
     if repaired and not inference.monotone_repaired:
         inference = dataclasses.replace(inference, monotone_repaired=True)
-    # A path fits the term without the rows its build made; the rule line says so.
-    from superglm.features.constraint import rules_of
-    from superglm.inference.summary import unenforced_rules_tag
+    # A path fits the term without the rows its build made; the rule line says so. An
+    # interaction's line is its parents' rules that reach it, so it takes theirs.
+    from superglm.features.constraint import rule_reach, rules_of
+    from superglm.inference.summary import unenforced_owners_tag
     from superglm.model.report_ops import rules_enforced
 
-    if (
-        not rules_enforced(model)
-        and getattr(inference, "monotone", None)
-        and any(g.feature_name == name and g.monotone_engine for g in model._groups)
-    ):
-        tag = unenforced_rules_tag(rules_of(model._specs[name]))
-        inference = dataclasses.replace(inference, monotone=f"{inference.monotone} ({tag})")
+    if not rules_enforced(model) and getattr(inference, "monotone", None):
+        held = rule_reach(model._specs, model._interaction_specs).held.get(name)
+        owners = held or ((name, rules_of(model._specs.get(name))),)
+        tag = unenforced_owners_tag(owners, model._groups)
+        if tag is not None:
+            inference = dataclasses.replace(inference, monotone=f"{inference.monotone} ({tag})")
     return inference
 
 
