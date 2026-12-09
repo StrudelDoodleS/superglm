@@ -559,19 +559,17 @@ def _beside(
 ) -> object:
     """``work``'s evaluation of ``family``'s rows, with ``section``'s jobs run on the fit's crew.
 
-    A built-in family's lanes, with the package's own ``links``, are items of the jobs'
-    section. Several lanes each run at one parallelism level: a chunk's kernels run their
-    row blocks on its lane's thread rather than start helpers of their own; a single lane
-    (one block holds every row) leaves its kernels their own row blocks. Any other family's
-    chunks, or a built-in family's under a link from outside the package, run first on the
-    calling thread, in order, as such a family's likelihood chunks do: those callbacks never
-    promised to be thread-safe. The jobs and the chunks each write only their own outputs
-    and none reads another's, so neither the order in which the crew takes them nor the
-    route changes a bit. While a job's kernel is not loaded the caller runs items alone
-    (``pooled_for``), so a job leads and loads it; otherwise the lanes lead. ``work`` None
-    runs the jobs alone.
+    A built-in family's lanes, under the package's own ``links``, are items of the jobs'
+    section; several lanes each run at one parallelism level (a chunk's kernels keep their
+    row blocks on its lane's thread), a single lane leaves its kernels their own. Any other
+    family's or link's chunks run first on the calling thread, in order: those callbacks
+    never promised to be thread-safe. Jobs and chunks write only their own outputs, so
+    neither the crew's order nor the route changes a bit. The pool runs items alone while a
+    declared kernel is not loaded (``pooled_for``): a job leads to load it, and a section
+    without jobs declares none. ``work`` None runs the jobs alone.
     """
-    jobs, job_bytes, kernels = section.jobs, section.job_bytes, section.kernels
+    jobs, job_bytes = section.jobs, section.job_bytes
+    kernels = section.kernels if jobs else ()
     if work is None:
         pooled_for(_call, jobs, job_bytes, kernels=kernels)
         return None
