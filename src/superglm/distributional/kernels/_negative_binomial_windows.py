@@ -32,7 +32,7 @@ from superglm.distributional.kernels._severity_primitives import gnorm, psires_0
 
 # Compiled callees' source/constant digest, including the beta fraction. This
 # invalidates Numba's caller cache when an imported numerical helper changes.
-_CALLEE_DIGEST = "31ee28822a67e5e487bec0c7c573383c7c303aacb9a7f0dbbcb987309f60e46d"
+_CALLEE_DIGEST = "317a1d711f9baa7561b3ee096986247a4ec5f74f43a843678e68197f161bfc5d"
 
 _MAX_EXACT_COUNT = 2**53
 _MAX_RECURRENCE_CELLS = 200_000_000
