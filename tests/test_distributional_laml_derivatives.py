@@ -1258,6 +1258,146 @@ def test_a_custom_familys_derivatives_run_on_the_calling_thread(monkeypatch) -> 
     assert set(threads) == {threading.get_ident()}
 
 
+def test_a_built_in_familys_row_blocks_run_on_lanes_of_the_crew_at_one_level(monkeypatch) -> None:
+    """A built-in family's third and fourth derivatives run in row blocks on lanes that are
+    items of the leverage and cross-product sections, each block at one parallelism level: its
+    kernels run their row blocks on the lane's thread rather than start helpers of their own.
+    Mutation check: on the base the family's evaluation was one item, its kernels at the
+    section's four workers."""
+    from superglm._parallel import parallel_config, section_threads
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.kernels import _curvature_direction as curvature_kernels
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(curvature_kernels, "STACKED_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    widths: list[int] = []
+    first, second = (
+        derivatives_module.analytic_curvature_direction,
+        derivatives_module.analytic_curvature_second_direction,
+    )
+
+    def first_block(*args, **kwargs):
+        widths.append(section_threads())
+        return first(*args, **kwargs)
+
+    def second_block(*args, **kwargs):
+        widths.append(section_threads())
+        return second(*args, **kwargs)
+
+    pooled_for, sections = derivatives_module.pooled_for, []
+
+    def counted(fn, items, *args, **kwargs):
+        sections.append([getattr(item, "func", None) for item in items])
+        return pooled_for(fn, items, *args, **kwargs)
+
+    monkeypatch.setattr(derivatives_module, "analytic_curvature_direction", first_block)
+    monkeypatch.setattr(derivatives_module, "analytic_curvature_second_direction", second_block)
+    monkeypatch.setattr(derivatives_module, "pooled_for", counted)
+    matrices = bounded_predictor_matrices(layout)
+    with parallel_config(n_jobs=4):
+        laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    blocks = len(range(0, len(y), 97))
+    assert blocks == 10
+    assert widths == [1] * (2 * blocks)
+    lanes = [section.count(derivatives_module._at_one_level) for section in sections]
+    assert sorted(count for count in lanes if count) == [derivatives_module._FAMILY_LANES] * 2
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("authority", ["analytic", "finite-difference"])
+def test_the_passes_row_blocks_keep_their_bits_at_every_worker_count(
+    authority, monkeypatch
+) -> None:
+    """Pins that the passes' bits depend neither on the workers nor on the row blocks whose
+    rows are independent: the family's blocks (97 rows) and the gradient pass's row
+    contractions (61 rows, a ragged last block) give the bits one block of every row gives,
+    at one worker and four, with the absolute contractions' row chunks (97 rows, the
+    partition of their sums) on the crew too. The differenced pass has nonzero
+    certificates, so their contractions run."""
+    from superglm._parallel import parallel_config
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.kernels import _curvature_direction as curvature_kernels
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    family = _binned_family(family, authority)
+    matrices = bounded_predictor_matrices(layout)
+    with parallel_config(n_jobs=1):
+        whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    monkeypatch.setattr(curvature_kernels, "STACKED_ROW_CHUNK", 97)
+    monkeypatch.setattr(derivatives_module, "_CONTRACTION_ROWS", 61, raising=False)
+    assert len(y) % 61 and len(y) > 61
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            blocked = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+        for name in (*_LAML_RESULTS, "fs_gradient", "penalty_hessian"):
+            np.testing.assert_array_equal(getattr(blocked, name), getattr(whole, name), name)
+    assert bool(np.max(whole.hessian_certificate) > 1e-9) is (authority == "finite-difference")
+
+
+class _UncaughtError(RuntimeError):
+    """An error no derivative pass catches."""
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("order", ["refusal first", "error first"])
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_the_first_failing_row_block_in_row_order_decides_the_family_derivatives(
+    which, order, monkeypatch
+) -> None:
+    """Pins the fallback contract of the family's row blocks on the crew: the evaluation is
+    decided as the loop over the blocks in row order would decide it, whichever lane ran which
+    block. A refused block (a ``ValueError`` here) sends the pass to differences (``None``);
+    any other error propagates; the first of them in row order decides, at one worker or four."""
+    from superglm._parallel import parallel_config
+    from superglm.distributional.families import GeneralizedGammaLSS
+    from superglm.distributional.kernels import _curvature_direction as curvature_kernels
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    family = GeneralizedGammaLSS()
+    y, eta = _stacked_rows(family, 400, np.random.default_rng(7))
+    links = tuple(spec.default_link for spec in family.parameters)
+    weights = resolve_likelihood_weights(None, n_observations=400, contract=WeightContract("prior"))
+    plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+    monkeypatch.setattr(curvature_kernels, "STACKED_ROW_CHUNK", 50)
+    refused, raised = (2, 5) if order == "refusal first" else (5, 2)
+    name = (
+        "analytic_curvature_direction"
+        if which == "first"
+        else "analytic_curvature_second_direction"
+    )
+    original = getattr(derivatives_module, name)
+
+    def failing(family, y_rows, eta_rows, *args, **kwargs):
+        block = (eta_rows.ctypes.data - eta.ctypes.data) // eta.strides[0] // 50
+        if block == refused:
+            raise ValueError("a refused block")
+        if block == raised:
+            raise _UncaughtError("an error no pass catches")
+        return original(family, y_rows, eta_rows, *args, **kwargs)
+
+    monkeypatch.setattr(derivatives_module, name, failing)
+
+    def evaluate():
+        if which == "first":
+            return derivatives_module._analytic_first_derivative(
+                family, y, eta, links, plan, 400, 3
+            )
+        return derivatives_module._analytic_second_derivatives(
+            family, y, eta, links, plan, step=DEFAULT_STEP
+        )
+
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            if order == "refusal first":
+                assert evaluate() is None
+            else:
+                with pytest.raises(_UncaughtError):
+                    evaluate()
+
+
 def test_the_hessian_pass_holds_a_window_of_chunk_addends(monkeypatch) -> None:
     """The crew's row chunks wait for the in-order reduction a window at a time, so the
     addends held stay bounded however many chunks there are, and the windows change no bit.
