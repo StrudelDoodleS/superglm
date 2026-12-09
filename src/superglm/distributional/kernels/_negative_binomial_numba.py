@@ -25,6 +25,9 @@ row of at most ``RECURRENCE_BLOCK`` terms is one block, and its sums are as a pl
 gives them.  The kernel writes only rows it can certify, and answers any other row with
 ``KERNEL_DECLINED``, which the caller meets by running its array route, whose refusals are
 the package's.
+
+``predictor_rows`` serves a fit's passes on the log links: the direct channels ``_row``
+certifies its natural ones against, in their closed form on a count-0 row.
 """
 
 from __future__ import annotations
@@ -74,6 +77,16 @@ def _gamma_bound(operations: float) -> float:
     """``n eps / (1 - n eps)``, the kernel's ``_gamma`` (written in ``eps = 2u``)."""
     scaled = operations * _EPS
     return scaled / (1.0 - scaled)
+
+
+@njit(cache=True)
+def _unit_or_pow(base: float, exponent: float) -> float:
+    """libm ``pow``, skipped at a unit base, where C99 (F.9.4.4) fixes it at 1 for every exponent.
+
+    The series reads a unit base on every row whose reach is its mean, a count-0 or count-1
+    row among them, so this keeps its bits and spares those rows a dozen libm calls.
+    """
+    return 1.0 if base == 1.0 else math.pow(base, exponent)
 
 
 @njit(cache=True)
@@ -155,7 +168,7 @@ def _series_row(
         else:
             offset = 0.0
             offset_error = 0.0
-        mean_term = math.pow(row_mean / scale, exponents[order - 1]) * (
+        mean_term = _unit_or_pow(row_mean / scale, exponents[order - 1]) * (
             ((order - 1.0) / order * row_mean - count) / scale
         )
         sign = -1.0 if order % 2 == 0 else 1.0
@@ -207,7 +220,7 @@ def _series_row(
         / math.pow(row_theta, two)
         * math.pow(offset_ratio, order_value)
         * (next_order_value - series_order * offset_ratio)
-        / math.pow(1.0 - offset_ratio, two)
+        / _unit_or_pow(1.0 - offset_ratio, two)
         + math.pow(mean_ratio, next_order_value) / row_theta / (1.0 - mean_ratio)
         + delta
         / math.pow(row_theta, two)
@@ -796,8 +809,13 @@ def expected_size_information(
 @njit(cache=True)
 def _ratio_remainder_row(ratio: float):
     """``(x/(1+x) - log1p(x), error, scale)`` by the lower-error direct or Horner route."""
+    return _ratio_remainder_from(ratio, math.log1p(ratio))
+
+
+@njit(cache=True)
+def _ratio_remainder_from(ratio: float, logarithm: float):
+    """``_ratio_remainder_row`` given ``logarithm = log1p(ratio)``, which a caller may hold."""
     rational = ratio / (1.0 + ratio) if ratio <= 1.0 else 1.0 - 1.0 / (1.0 + ratio)
-    logarithm = math.log1p(ratio)
     result = rational - logarithm
     scale = abs(rational) + abs(logarithm)
     error = _GAMMA_8 * scale + _SUBNORMAL
@@ -887,6 +905,225 @@ def _returns_to(reconstructed: float, target: float, scale: float, bound: float,
     )
 
 
+@njit(cache=True)
+def _declined():
+    """``_row``'s answer for a row it does not serve."""
+    return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+
+
+@njit(cache=True, error_model="numpy")
+def _row(
+    count: int,
+    row_mean: float,
+    row_theta: float,
+    weight: float,
+    prior: bool,
+    order: int,
+    exponents: NDArray[np.float64],
+    bernoulli: NDArray[np.float64],
+    sums: NDArray[np.float64],
+    sum_errors: NDArray[np.float64],
+    coefficients: NDArray[np.float64],
+):
+    """One row of ``evaluate_rows``: ``(served, value, natural, direct)``.
+
+    ``natural`` is the score (mean, theta) and packed Hessian in natural coordinates, the
+    channels ``evaluate_rows`` writes; ``direct`` the same five on the log links, which the
+    natural ones must return to. Channels are read at orders one and two, Hessians at two.
+    A row is not served where ``evaluate_rows`` declines it; ``sums``, ``sum_errors`` and
+    ``coefficients`` are the series' scratch.
+    """
+    target_hessian_mean = target_hessian_cross = target_hessian_theta = 0.0
+    c = float(count)
+    if not (DOMAIN_MIN <= row_mean <= DOMAIN_MAX and DOMAIN_MIN <= weight <= DOMAIN_MAX):
+        return _declined()
+    scale = weight if prior else 1.0
+    multiplier = 1.0 if prior else weight
+    effective_mean = scale * row_mean
+    if not DOMAIN_MIN <= effective_mean <= DOMAIN_MAX:
+        return _declined()
+    reach = max(effective_mean, max(c - 1.0, 0.0))
+    effective_theta = scale * row_theta
+    poisson = reach < POISSON_LIMIT_RATIO * effective_theta
+    if poisson:
+        effective_theta = min(math.ldexp(reach, POISSON_SURROGATE_EXPONENT), DOMAIN_MAX)
+        if reach >= POISSON_LIMIT_RATIO * effective_theta:
+            return _declined()
+    elif not DOMAIN_MIN <= row_theta <= DOMAIN_MAX:
+        return _declined()
+    if not DOMAIN_MIN <= effective_theta <= DOMAIN_MAX:
+        return _declined()
+    total = effective_mean + effective_theta
+
+    remainder = remainder_error = remainder_scale = 0.0
+    use_score = use_hessian = False
+    series_natural_score = series_natural_hessian = 0.0
+    series_direct_score = series_direct_hessian = 0.0
+    derivatives = False
+    if order >= 1:
+        remainder, remainder_error, remainder_scale = _ratio_remainder_row(
+            effective_mean / effective_theta
+        )
+        if reach / effective_theta <= SERIES_RATIO:
+            (
+                use_score,
+                use_hessian,
+                series_natural_score,
+                series_natural_hessian,
+                series_direct_score,
+                series_direct_hessian,
+            ) = _series_row(
+                count,
+                effective_mean,
+                effective_theta,
+                reach,
+                remainder_error,
+                remainder_scale,
+                order,
+                SERIES_ORDER,
+                exponents,
+                bernoulli,
+                sums,
+                sum_errors,
+                coefficients,
+            )
+        derivatives = not (use_score and (order == 1 or use_hessian))
+    value, natural_score, natural_hessian, direct_score, direct_hessian = _recurrence_row(
+        count, effective_mean, effective_theta, order, derivatives
+    )
+    effective_value = (
+        value
+        + c * math.log(effective_mean)
+        - effective_theta * math.log1p(effective_mean / effective_theta)
+    )
+    row_value = multiplier * effective_value
+    if not math.isfinite(row_value):
+        return _declined()
+    if order == 0:
+        return True, row_value, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+
+    theta_score = series_natural_score if use_score else natural_score + remainder
+    direct_theta_score = (
+        series_direct_score if use_score else direct_score + effective_theta * remainder
+    )
+    term_scale = c / total * ((effective_mean + max(c - 1.0, 0.0)) / effective_theta)
+    direct_theta_score_scale = effective_theta * (term_scale + remainder_scale)
+    difference = c - effective_mean
+    mean_score = (effective_theta / total) * (difference / effective_mean)
+    direct_mean_score = (effective_theta / total) * difference
+    factor = multiplier * scale
+    score_mean = factor * mean_score
+    score_theta = factor * theta_score
+    target_mean = multiplier * direct_mean_score
+    target_theta = multiplier * direct_theta_score
+    mean_score_scale = (effective_theta / total) * (abs(c) + effective_mean)
+    scale_mean = multiplier * mean_score_scale
+    scale_theta = multiplier * direct_theta_score_scale
+    if not (math.isfinite(score_mean) and math.isfinite(score_theta)):
+        return _declined()
+
+    hessian_mean = hessian_cross = hessian_theta = 0.0
+    if order == 2:
+        ratio_mean = effective_mean / total
+        ratio_theta = effective_theta / total
+        hessian_remainder = (ratio_mean) * (effective_mean / effective_theta) / total
+        direct_hessian_remainder = (
+            effective_theta * (effective_mean / total) ** 2 + effective_theta * remainder
+        )
+        theta_hessian = (
+            series_natural_hessian if use_hessian else natural_hessian + hessian_remainder
+        )
+        direct_theta_hessian = (
+            series_direct_hessian if use_hessian else direct_hessian + direct_hessian_remainder
+        )
+        direct_theta_hessian_scale = (
+            effective_theta
+            * term_scale
+            * (1.0 + effective_theta * (1.0 / effective_theta + 1.0 / total))
+            + effective_theta * (effective_mean / total) ** 2
+            + effective_theta * remainder_scale
+        )
+        count_over_mean = c / effective_mean
+        mean_hessian = -(effective_theta / total) * (
+            count_over_mean / effective_mean + (count_over_mean - 1.0) / total
+        )
+        cross_hessian = difference / (total * total)
+        hessian_scale_factor = factor * scale
+        hessian_mean = hessian_scale_factor * mean_hessian
+        hessian_cross = hessian_scale_factor * cross_hessian
+        hessian_theta = hessian_scale_factor * theta_hessian
+        direct_mean_hessian = -(ratio_mean * ratio_theta * (c + effective_theta))
+        direct_cross_hessian = ratio_mean * ratio_theta * difference
+        target_hessian_mean = multiplier * direct_mean_hessian
+        target_hessian_cross = multiplier * direct_cross_hessian
+        target_hessian_theta = multiplier * direct_theta_hessian
+        scale_hessian_mean = multiplier * (abs(direct_mean_hessian) + mean_score_scale)
+        scale_hessian_cross = multiplier * abs(direct_cross_hessian)
+        scale_hessian_theta = multiplier * (direct_theta_hessian_scale + direct_theta_score_scale)
+        if not (
+            math.isfinite(hessian_mean)
+            and math.isfinite(hessian_cross)
+            and math.isfinite(hessian_theta)
+        ):
+            return _declined()
+
+    if poisson:  # a Poisson-limit row has no theta channels
+        score_theta = 0.0
+        target_theta = 0.0
+        if order == 2:
+            hessian_cross = hessian_theta = 0.0
+            target_hessian_cross = target_hessian_theta = 0.0
+
+    # The direct log-link channels the natural channels must return to.
+    reconstructed_mean = score_mean * row_mean
+    reconstructed_theta = score_theta * row_theta
+    bound = _gamma_bound(c + 128.0)
+    floor = 16.0 * _SUBNORMAL
+    if not (
+        _returns_to(reconstructed_mean, target_mean, scale_mean, bound, floor)
+        and _returns_to(reconstructed_theta, target_theta, scale_theta, bound, floor)
+    ):
+        return _declined()
+    if order == 2:
+        reconstructed_hessian_mean = (hessian_mean * row_mean) * row_mean + score_mean * row_mean
+        reconstructed_hessian_cross = (hessian_cross * row_mean) * row_theta
+        reconstructed_hessian_theta = (
+            hessian_theta * row_theta
+        ) * row_theta + score_theta * row_theta
+        bound = _gamma_bound(c + 160.0)
+        floor = 24.0 * _SUBNORMAL
+        if not (
+            _returns_to(
+                reconstructed_hessian_mean,
+                target_hessian_mean,
+                scale_hessian_mean,
+                bound,
+                floor,
+            )
+            and _returns_to(
+                reconstructed_hessian_cross,
+                target_hessian_cross,
+                scale_hessian_cross,
+                bound,
+                floor,
+            )
+            and _returns_to(
+                reconstructed_hessian_theta,
+                target_hessian_theta,
+                scale_hessian_theta,
+                bound,
+                floor,
+            )
+        ):
+            return _declined()
+    return (
+        True, row_value,
+        score_mean, score_theta, hessian_mean, hessian_cross, hessian_theta,
+        target_mean, target_theta,
+        target_hessian_mean, target_hessian_cross, target_hessian_theta,
+    )  # fmt: skip
+
+
 @njit(cache=True, nogil=True, error_model="numpy")
 def evaluate_rows(
     counts: NDArray[np.int64],
@@ -915,197 +1152,19 @@ def evaluate_rows(
     sum_errors = np.empty(SERIES_ORDER)
     coefficients = np.empty(SERIES_ORDER)
     for row in range(start, stop):
-        count = counts[row]
-        c = float(count)
-        row_mean = mean[row]
-        row_theta = theta[row]
-        weight = weights[row]
-        if not (DOMAIN_MIN <= row_mean <= DOMAIN_MAX and DOMAIN_MIN <= weight <= DOMAIN_MAX):
-            return KERNEL_DECLINED, row
-        scale = weight if prior else 1.0
-        multiplier = 1.0 if prior else weight
-        effective_mean = scale * row_mean
-        if not DOMAIN_MIN <= effective_mean <= DOMAIN_MAX:
-            return KERNEL_DECLINED, row
-        reach = max(effective_mean, max(c - 1.0, 0.0))
-        effective_theta = scale * row_theta
-        poisson = reach < POISSON_LIMIT_RATIO * effective_theta
-        if poisson:
-            effective_theta = min(math.ldexp(reach, POISSON_SURROGATE_EXPONENT), DOMAIN_MAX)
-            if reach >= POISSON_LIMIT_RATIO * effective_theta:
-                return KERNEL_DECLINED, row
-        elif not DOMAIN_MIN <= row_theta <= DOMAIN_MAX:
-            return KERNEL_DECLINED, row
-        if not DOMAIN_MIN <= effective_theta <= DOMAIN_MAX:
-            return KERNEL_DECLINED, row
-        total = effective_mean + effective_theta
-
-        remainder = remainder_error = remainder_scale = 0.0
-        use_score = use_hessian = False
-        series_natural_score = series_natural_hessian = 0.0
-        series_direct_score = series_direct_hessian = 0.0
-        derivatives = False
-        if order >= 1:
-            remainder, remainder_error, remainder_scale = _ratio_remainder_row(
-                effective_mean / effective_theta
-            )
-            if reach / effective_theta <= SERIES_RATIO:
-                (
-                    use_score,
-                    use_hessian,
-                    series_natural_score,
-                    series_natural_hessian,
-                    series_direct_score,
-                    series_direct_hessian,
-                ) = _series_row(
-                    count,
-                    effective_mean,
-                    effective_theta,
-                    reach,
-                    remainder_error,
-                    remainder_scale,
-                    order,
-                    SERIES_ORDER,
-                    exponents,
-                    bernoulli,
-                    sums,
-                    sum_errors,
-                    coefficients,
-                )
-            derivatives = not (use_score and (order == 1 or use_hessian))
-        value, natural_score, natural_hessian, direct_score, direct_hessian = _recurrence_row(
-            count, effective_mean, effective_theta, order, derivatives
-        )
-        effective_value = (
-            value
-            + c * math.log(effective_mean)
-            - effective_theta * math.log1p(effective_mean / effective_theta)
-        )
-        row_value = multiplier * effective_value
-        if not math.isfinite(row_value):
+        (
+            served, row_value,
+            score_mean, score_theta, hessian_mean, hessian_cross, hessian_theta,
+            _, _, _, _, _,
+        ) = _row(
+            counts[row], mean[row], theta[row], weights[row], prior, order,
+            exponents, bernoulli, sums, sum_errors, coefficients,
+        )  # fmt: skip
+        if not served:
             return KERNEL_DECLINED, row
         optimizing[row] = row_value
         if order == 0:
             continue
-
-        theta_score = series_natural_score if use_score else natural_score + remainder
-        direct_theta_score = (
-            series_direct_score if use_score else direct_score + effective_theta * remainder
-        )
-        term_scale = c / total * ((effective_mean + max(c - 1.0, 0.0)) / effective_theta)
-        direct_theta_score_scale = effective_theta * (term_scale + remainder_scale)
-        difference = c - effective_mean
-        mean_score = (effective_theta / total) * (difference / effective_mean)
-        direct_mean_score = (effective_theta / total) * difference
-        factor = multiplier * scale
-        score_mean = factor * mean_score
-        score_theta = factor * theta_score
-        target_mean = multiplier * direct_mean_score
-        target_theta = multiplier * direct_theta_score
-        mean_score_scale = (effective_theta / total) * (abs(c) + effective_mean)
-        scale_mean = multiplier * mean_score_scale
-        scale_theta = multiplier * direct_theta_score_scale
-        if not (math.isfinite(score_mean) and math.isfinite(score_theta)):
-            return KERNEL_DECLINED, row
-
-        hessian_mean = hessian_cross = hessian_theta = 0.0
-        if order == 2:
-            ratio_mean = effective_mean / total
-            ratio_theta = effective_theta / total
-            hessian_remainder = (ratio_mean) * (effective_mean / effective_theta) / total
-            direct_hessian_remainder = (
-                effective_theta * (effective_mean / total) ** 2 + effective_theta * remainder
-            )
-            theta_hessian = (
-                series_natural_hessian if use_hessian else natural_hessian + hessian_remainder
-            )
-            direct_theta_hessian = (
-                series_direct_hessian if use_hessian else direct_hessian + direct_hessian_remainder
-            )
-            direct_theta_hessian_scale = (
-                effective_theta
-                * term_scale
-                * (1.0 + effective_theta * (1.0 / effective_theta + 1.0 / total))
-                + effective_theta * (effective_mean / total) ** 2
-                + effective_theta * remainder_scale
-            )
-            count_over_mean = c / effective_mean
-            mean_hessian = -(effective_theta / total) * (
-                count_over_mean / effective_mean + (count_over_mean - 1.0) / total
-            )
-            cross_hessian = difference / (total * total)
-            hessian_scale_factor = factor * scale
-            hessian_mean = hessian_scale_factor * mean_hessian
-            hessian_cross = hessian_scale_factor * cross_hessian
-            hessian_theta = hessian_scale_factor * theta_hessian
-            direct_mean_hessian = -(ratio_mean * ratio_theta * (c + effective_theta))
-            direct_cross_hessian = ratio_mean * ratio_theta * difference
-            target_hessian_mean = multiplier * direct_mean_hessian
-            target_hessian_cross = multiplier * direct_cross_hessian
-            target_hessian_theta = multiplier * direct_theta_hessian
-            scale_hessian_mean = multiplier * (abs(direct_mean_hessian) + mean_score_scale)
-            scale_hessian_cross = multiplier * abs(direct_cross_hessian)
-            scale_hessian_theta = multiplier * (
-                direct_theta_hessian_scale + direct_theta_score_scale
-            )
-            if not (
-                math.isfinite(hessian_mean)
-                and math.isfinite(hessian_cross)
-                and math.isfinite(hessian_theta)
-            ):
-                return KERNEL_DECLINED, row
-
-        if poisson:  # a Poisson-limit row has no theta channels
-            score_theta = 0.0
-            target_theta = 0.0
-            if order == 2:
-                hessian_cross = hessian_theta = 0.0
-                target_hessian_cross = target_hessian_theta = 0.0
-
-        # The direct log-link channels the natural channels must return to.
-        reconstructed_mean = score_mean * row_mean
-        reconstructed_theta = score_theta * row_theta
-        bound = _gamma_bound(c + 128.0)
-        floor = 16.0 * _SUBNORMAL
-        if not (
-            _returns_to(reconstructed_mean, target_mean, scale_mean, bound, floor)
-            and _returns_to(reconstructed_theta, target_theta, scale_theta, bound, floor)
-        ):
-            return KERNEL_DECLINED, row
-        if order == 2:
-            reconstructed_hessian_mean = (
-                hessian_mean * row_mean
-            ) * row_mean + score_mean * row_mean
-            reconstructed_hessian_cross = (hessian_cross * row_mean) * row_theta
-            reconstructed_hessian_theta = (
-                hessian_theta * row_theta
-            ) * row_theta + score_theta * row_theta
-            bound = _gamma_bound(c + 160.0)
-            floor = 24.0 * _SUBNORMAL
-            if not (
-                _returns_to(
-                    reconstructed_hessian_mean,
-                    target_hessian_mean,
-                    scale_hessian_mean,
-                    bound,
-                    floor,
-                )
-                and _returns_to(
-                    reconstructed_hessian_cross,
-                    target_hessian_cross,
-                    scale_hessian_cross,
-                    bound,
-                    floor,
-                )
-                and _returns_to(
-                    reconstructed_hessian_theta,
-                    target_hessian_theta,
-                    scale_hessian_theta,
-                    bound,
-                    floor,
-                )
-            ):
-                return KERNEL_DECLINED, row
         score[row, 0] = score_mean
         score[row, 1] = score_theta
         if order == 2:
@@ -1115,11 +1174,196 @@ def evaluate_rows(
     return KERNEL_OK, np.int64(-1)
 
 
+# ---------------------------------------------------------------- predictor coordinates
+#
+# A fit reads a row's derivatives on its log mean and log size: the direct log-link
+# channels ``_row`` forms beside its natural ones and holds them to, so these rows write
+# those and apply no chain rule. A count-0 row's recurrence is empty, and its direct
+# channels are closed forms in ``r = mean/size`` whose only cancellation, in the size's
+# channels, is ``r/(1+r) - log1p(r)``, which ``_ratio_remainder_row`` evaluates to its bound.
+# The series ``_row`` may take there instead sums the Taylor series of that same difference
+# from coefficients it rounds, so it is no more accurate on such a row.
+
+# A count-0 row whose predictors lie within this of zero, and its weight within ``e^±W``,
+# has every value ``_row`` and the natural route's chain rule form for it between
+# ``e^(-4W) 2^-106`` and ``e^(4W)`` in size, so all are normal and ``_row`` serves it; the
+# closed form is then its direct channels. Any other row takes ``_row`` itself.
+_ZERO_ROW_WINDOW = 100.0
+_ZERO_ROW_WEIGHT_LOWER = math.exp(-_ZERO_ROW_WINDOW)
+_ZERO_ROW_WEIGHT_UPPER = math.exp(_ZERO_ROW_WINDOW)
+# Rows a running sum takes before it folds into the block's total, as numpy's own
+# summation blocks do: the error of the total grows with the block count, not the rows.
+_VALUE_FOLD = 256
+
+
+@njit(cache=True, error_model="numpy")
+def _zero_count_row(row_mean: float, row_theta: float, weight: float, prior: bool, order: int):
+    """A count-0 row: ``(served, value, direct score (mean, size), direct packed Hessian)``.
+
+    ``_row`` at count 0 with its recurrence route's direct channels: its domain tests and
+    Poisson limit, so the same value and the same declines. Channels are read at order two.
+    """
+    if not (DOMAIN_MIN <= row_mean <= DOMAIN_MAX and DOMAIN_MIN <= weight <= DOMAIN_MAX):
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    scale = weight if prior else 1.0
+    multiplier = 1.0 if prior else weight
+    effective_mean = scale * row_mean
+    if not DOMAIN_MIN <= effective_mean <= DOMAIN_MAX:
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    # ``_row``'s reach, ``max(mean, count - 1)``, is the effective mean at count 0.
+    effective_theta = scale * row_theta
+    poisson = effective_mean < POISSON_LIMIT_RATIO * effective_theta
+    if poisson:
+        effective_theta = min(math.ldexp(effective_mean, POISSON_SURROGATE_EXPONENT), DOMAIN_MAX)
+        if effective_mean >= POISSON_LIMIT_RATIO * effective_theta:
+            return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    elif not DOMAIN_MIN <= row_theta <= DOMAIN_MAX:
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    if not DOMAIN_MIN <= effective_theta <= DOMAIN_MAX:
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ratio = effective_mean / effective_theta
+    logarithm = math.log1p(ratio)
+    row_value = multiplier * (0.0 - effective_theta * logarithm)
+    if not math.isfinite(row_value):
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    if order == 0:
+        return True, row_value, 0.0, 0.0, 0.0, 0.0, 0.0
+    remainder = _ratio_remainder_from(ratio, logarithm)[0]
+    total = effective_mean + effective_theta
+    ratio_mean = effective_mean / total
+    ratio_theta = effective_theta / total
+    difference = 0.0 - effective_mean
+    score_mean = multiplier * ((effective_theta / total) * difference)
+    score_theta = multiplier * (effective_theta * remainder)
+    hessian_mean = multiplier * -(ratio_mean * ratio_theta * effective_theta)
+    hessian_cross = multiplier * (ratio_mean * ratio_theta * difference)
+    hessian_theta = multiplier * (
+        effective_theta * (effective_mean / total) ** 2 + effective_theta * remainder
+    )
+    if poisson:  # a Poisson-limit row has no theta channels
+        score_theta = hessian_cross = hessian_theta = 0.0
+    return True, row_value, score_mean, score_theta, hessian_mean, hessian_cross, hessian_theta
+
+
+@njit(cache=True, error_model="numpy")
+def _poisson_limit_mean(c: float, row_mean: float, row_theta: float, weight: float, prior: bool):
+    """``(at the limit, mean score, mean Hessian)`` on the log link, at the row's own size.
+
+    ``_row`` evaluates a row past its Poisson limit at the surrogate size ``2^60 reach``,
+    which holds its natural channels to their unit roundoff. At count 1 the reach is the
+    mean alone, and the log-link mean Hessian ``-mean (1 + count/size) / (1 + mean/size)^2``
+    reads ``count/size`` at the surrogate, which may be far from the row's own: so both
+    mean channels are taken at the row's size, or past the domain at the limit itself,
+    where ``count/size`` is below ``2^-450``. The size channels stay zero.
+    """
+    scale = weight if prior else 1.0
+    multiplier = 1.0 if prior else weight
+    effective_mean = scale * row_mean
+    effective_theta = scale * row_theta
+    if not max(effective_mean, max(c - 1.0, 0.0)) < POISSON_LIMIT_RATIO * effective_theta:
+        return False, 0.0, 0.0
+    if effective_theta > DOMAIN_MAX:
+        return True, multiplier * (c - effective_mean), -(multiplier * effective_mean)
+    total = effective_mean + effective_theta
+    share = effective_theta / total
+    hessian = -(multiplier * (effective_mean * share * ((c + effective_theta) / total)))
+    return True, multiplier * (share * (c - effective_mean)), hessian
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def predictor_rows(
+    counts: NDArray[np.int64],
+    weights: NDArray[np.float64],
+    prior: bool,
+    row_start: int,
+    first: int,
+    last: int,
+    stack: NDArray[np.float64],
+    derivative_order: int,
+    exponents: NDArray[np.float64],
+    bernoulli: NDArray[np.float64],
+) -> tuple[bool, float]:
+    """Rows ``first..last`` of ``stack``: ``(completed, their log-likelihood)``, carrier aside.
+
+    ``stack[k, i]`` holds the log mean (``k = 0``) and the log size (``k = 1``) on entry. At
+    order 2 each column leaves holding the packed curvature (mean-mean, mean-size,
+    size-size), then the scores (mean, size): ``_row``'s direct channels, with a row past
+    its Poisson limit taking its mean channels from ``_poisson_limit_mean``, and the Hessian
+    negated. ``row_start`` is column ``0``'s row. A row ``evaluate_rows`` declines, or a
+    channel that is not finite, leaves ``completed`` False: such a row is the natural
+    route's to refuse.
+    """
+    total = 0.0
+    fold = 0.0
+    sums = np.empty(SERIES_ORDER)
+    sum_errors = np.empty(SERIES_ORDER)
+    coefficients = np.empty(SERIES_ORDER)
+    for i in range(first, last):
+        row = row_start + i
+        eta_mean = stack[0, i]
+        eta_theta = stack[1, i]
+        count = counts[row]
+        weight = weights[row]
+        row_mean = math.exp(eta_mean)
+        row_theta = math.exp(eta_theta)
+        # The natural route refuses a size its link leaves infinite before it reads the row;
+        # ``_row`` would take it as a Poisson limit.
+        if not row_theta < math.inf:
+            return False, 0.0
+        if count == 0 and (
+            derivative_order == 0
+            or (
+                abs(eta_mean) <= _ZERO_ROW_WINDOW
+                and abs(eta_theta) <= _ZERO_ROW_WINDOW
+                and _ZERO_ROW_WEIGHT_LOWER <= weight <= _ZERO_ROW_WEIGHT_UPPER
+            )
+        ):
+            served, value, score_mean, score_theta, hessian_mean, hessian_cross, hessian_theta = (
+                _zero_count_row(row_mean, row_theta, weight, prior, derivative_order)
+            )
+        else:
+            (
+                served, value, _, _, _, _, _,
+                score_mean, score_theta, hessian_mean, hessian_cross, hessian_theta,
+            ) = _row(
+                count, row_mean, row_theta, weight, prior, derivative_order,
+                exponents, bernoulli, sums, sum_errors, coefficients,
+            )  # fmt: skip
+        if not served:
+            return False, 0.0
+        fold += value
+        if derivative_order == 2:
+            limit, limit_score, limit_hessian = _poisson_limit_mean(
+                float(count), row_mean, row_theta, weight, prior
+            )
+            if limit:
+                score_mean = limit_score
+                hessian_mean = limit_hessian
+            if not (
+                math.isfinite(score_mean)
+                and math.isfinite(score_theta)
+                and math.isfinite(hessian_mean)
+                and math.isfinite(hessian_cross)
+                and math.isfinite(hessian_theta)
+            ):
+                return False, 0.0
+            stack[0, i] = -hessian_mean
+            stack[1, i] = -hessian_cross
+            stack[2, i] = -hessian_theta
+            stack[3, i] = score_mean
+            stack[4, i] = score_theta
+        if (i & (_VALUE_FOLD - 1)) == _VALUE_FOLD - 1:
+            total += fold
+            fold = 0.0
+    return True, total + fold
+
+
 # The kernels the worker pool runs (``nogil``, never ``prange``), each writing
 # only its own rows' outputs.
 _POOLED_ROW_KERNELS = (
     theta_series_serial,
     evaluate_rows,
+    predictor_rows,
     _log_third_rows,
     _log_fourth_rows,
     _size_information_rows,
@@ -1131,5 +1375,6 @@ __all__ = [
     "expected_size_information",
     "log_fourth_derivative",
     "log_third_derivatives",
+    "predictor_rows",
     "theta_series_serial",
 ]

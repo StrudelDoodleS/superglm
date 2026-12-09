@@ -33,6 +33,7 @@ from unittest import mock
 import mpmath as mp
 import numpy as np
 
+from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.tweedie import BoundedPowerLink, TweedieLSS
 from superglm.distributional.family import (
     NaturalLikelihoodEvaluation,
@@ -306,6 +307,17 @@ def _nb_law(prior: bool):
             )
 
         return law
+
+    return bound
+
+
+def _nb_predictor_law(prior: bool):
+    """``_nb_law`` on the predictors: log mean and log size."""
+    natural = _nb_law(prior)
+
+    def bound(row):
+        law = natural(row)
+        return lambda eta_mean, eta_theta: law(mp.exp(eta_mean), mp.exp(eta_theta))
 
     return bound
 
@@ -614,6 +626,26 @@ def _nb_grid(large: bool) -> tuple:
     )
 
 
+def _nb_predictor_grid(large: bool) -> tuple:
+    """Count-0 rows out to the closed form's window on both predictors and the weight, other
+    counts across it, and rows either side of the theta series' start and the Poisson limit.
+    """
+    counts = (0.0, 1.0, 2.0, 3.0, 10.0, 257.0) if not large else (0.0, 1.0, 2.0, 3.0, 10.0, 100.0, 256.0, 257.0, 1e3)  # fmt: skip
+    reach = (1.0, 5.0, 20.0, 50.0, 100.0) if not large else (0.5, 1.0, 3.0, 5.0, 10.0, 20.0, 50.0, 90.0, 100.0)  # fmt: skip
+    rim = float(np.nextafter(100.0, 101.0))
+    axis = sorted({0.0, rim, -rim, *reach, *(-value for value in reach)})
+    weight = (math.exp(-100.0), 1e-3, 1.0, 1e3, math.exp(100.0))
+    c, m, t, w = _product(counts, axis, axis, weight)
+    # ``reach/theta`` at the series' start (1/16) and the Poisson limit (2^-52), from both sides,
+    # in effective units. First, at a unit weight, which ``_frequency`` keeps and walks.
+    c2, w2, m2 = _product(counts, (1.0, 1e-3, 1e3), (-30.0, -3.0, 0.0, 3.0))
+    reach = np.maximum(np.exp(m2) * w2, np.maximum(c2 - 1.0, 0.0))
+    ratios = [ratio * nudge for ratio in (1.0 / 16.0, 2.0**-52) for nudge in (0.5, 1.0 - 1e-12, 1.0 + 1e-12, 2.0)]  # fmt: skip
+    t2 = np.concatenate([np.log(reach / (ratio * w2)) for ratio in ratios])
+    c2, m2, w2 = (np.tile(column, len(ratios)) for column in (c2, m2, w2))
+    return tuple(np.concatenate(pair) for pair in ((c2, c), (m2, m), (t2, t), (w2, w)))
+
+
 def _gg_shapes() -> tuple:
     """Through zero and to both extremes, and either side of the shape term's ``k = 30`` switch."""
     switch = math.sqrt(1.0 / 30.0)
@@ -801,6 +833,63 @@ def _tweedie_predictor_conditioning(columns: tuple) -> np.ndarray:
     return np.where(columns[0] == 0.0, 1.0, TWEEDIE_BAR / BAR)
 
 
+def _nb_predictor_call(semantics: str):
+    """The compiled rows one at a time, for each row's value, as a block's kernel call reads them."""
+
+    def call(columns):
+        count, eta_mean, eta_theta, weight = columns
+        rows = nb_kernel.negative_binomial_predictor_rows(count, weight, semantics, 0.0)
+        if rows is None:
+            raise _DeclinedError
+        stack = np.empty((7, len(count)))
+        stack[:2] = eta_mean, eta_theta
+        value = np.empty(len(count))
+        for i in range(len(count)):
+            completed, value[i] = rows.evaluate(0, i, i + 1, stack, 2)
+            if not completed:
+                raise _DeclinedError
+        return SimpleNamespace(
+            log_likelihood=value, score=stack[3:5].T, hessian_packed=-stack[:3].T,
+            valid=np.ones(len(count), dtype=bool),
+        )  # fmt: skip
+
+    return call
+
+
+def _nb_predictor_array(semantics: str):
+    """The family's natural rows through the chain rule: what a chunk reads without compiled rows."""
+
+    def call(columns):
+        count, eta_mean, eta_theta, weight = columns
+        eta = np.column_stack((eta_mean, eta_theta))
+        theta = validated_parameter_matrix(
+            np.exp(eta),
+            n_observations=len(count),
+            parameters=NegativeBinomialLS().parameters,
+            family_name="NegativeBinomialLS",
+        )
+        natural = nb_kernel.evaluate_negative_binomial_rows(
+            count, *theta.T, weight, semantics, derivative_order=2
+        )
+        chained = transform_natural_derivatives(
+            NaturalLikelihoodEvaluation(
+                optimizing_log_likelihood=natural.optimizing_log_likelihood,
+                parameter_independent_carrier=np.zeros(len(count)),
+                score=natural.score,
+                hessian_packed=natural.hessian_packed,
+                valid=natural.valid,
+            ),
+            eta,
+            (LogLink(), LogLink()),
+        )
+        return SimpleNamespace(
+            log_likelihood=chained.optimizing_log_likelihood, score=chained.score_eta,
+            hessian_packed=-chained.curvature_packed, valid=natural.valid,
+        )  # fmt: skip
+
+    return call
+
+
 def _gg_array_location(columns):
     y, mu, sigma, q, m = columns
     return gg_kernel._location_rows(y, mu, sigma, q, m, derivative_order=2)
@@ -840,6 +929,19 @@ def _gg_mean_conditioning(columns: tuple) -> np.ndarray:
 def _nb_conditioning(columns: tuple) -> np.ndarray:
     """A count's recurrence sums that many terms, which the remainder then cancels."""
     return np.maximum(1.0, columns[0])
+
+
+def _nb_predictor_curvature(prior: bool):
+    """A count's recurrence, as ``_nb_conditioning``; and a positive count's size curvature on
+    the log link sums terms of order one that cancel down to the order of the effective size,
+    so both routes hold it to the unit roundoff of those terms."""
+
+    def conditioning(columns: tuple) -> np.ndarray:
+        count, _, eta_theta, weight = columns
+        size = np.exp(eta_theta) * (weight if prior else 1.0)
+        return np.maximum(1.0, count) * np.where(count > 0.0, np.maximum(1.0, 1.0 / size), 1.0)
+
+    return conditioning
 
 
 ROUTES = (
@@ -976,6 +1078,28 @@ ROUTES = (
         array=_tweedie_predictor_array("frequency"),
         bits=lambda row: 192,
         conditioning=_tweedie_predictor_conditioning,
+    ),
+    Route(
+        "negative_binomial_predictor_prior",
+        _nb_predictor_call("prior"),
+        None,
+        lambda c: (_ones(c[1]), _ones(c[2])),
+        _nb_predictor_law(True),
+        _nb_predictor_grid,
+        array=_nb_predictor_array("prior"),
+        conditioning=_nb_conditioning,
+        curvature=_nb_predictor_curvature(True),
+    ),
+    Route(
+        "negative_binomial_predictor_frequency",
+        _nb_predictor_call("frequency"),
+        None,
+        lambda c: (_ones(c[1]), _ones(c[2])),
+        _nb_predictor_law(False),
+        _frequency(_nb_predictor_grid),
+        array=_nb_predictor_array("frequency"),
+        conditioning=_nb_conditioning,
+        curvature=_nb_predictor_curvature(False),
     ),
 )
 

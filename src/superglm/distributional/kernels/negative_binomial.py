@@ -756,6 +756,64 @@ def _compiled_rows(
     )
 
 
+class NegativeBinomialPredictorRows:
+    """A fit's rows in predictor coordinates, for the log mean and the log size.
+
+    Owner: the fit session (``PassFactors``); it holds the validated counts and weights,
+    which no later pass changes, and ``carrier``, the factorial carrier's total, which no
+    parameter moves. :meth:`evaluate` declines a block with ``completed`` False where any
+    row needs the natural route.
+    """
+
+    __slots__ = ("_counts", "_prior", "_weights", "carrier")
+
+    def __init__(self, counts, weights, prior: bool, carrier: float) -> None:
+        self._counts = _compiled_operand(counts, np.int64)
+        self._weights = _compiled_operand(weights, _FLOAT)
+        self._prior = prior
+        self.carrier = carrier
+
+    def evaluate(self, row_start, first, last, stack, derivative_order) -> tuple[bool, float]:
+        """Rows ``first..last``, whose predictors ``stack`` holds; see ``predictor_rows``."""
+        return _compiled.predictor_rows(
+            self._counts, self._weights, self._prior, row_start, first, last, stack,
+            derivative_order, _SERIES_EXPONENTS, _SERIES_BERNOULLI,
+        )  # fmt: skip
+
+
+def _compiled_operand(values, dtype) -> NDArray:
+    """``values`` as the read-only C vector the row kernel compiles one signature for."""
+    view = np.ascontiguousarray(values, dtype=dtype).view()
+    view.flags.writeable = False
+    return view
+
+
+def negative_binomial_predictor_rows(
+    counts: NDArray, weights: NDArray, semantics: WeightSemantics, carrier: float
+) -> NegativeBinomialPredictorRows | None:
+    """The fit's predictor-coordinate rows, or None where the array route's own checks of
+    its inputs (``_inputs``) must run: counts past the recurrence budget, weights that are
+    not finite and positive, or frequency weights that are not whole.
+    """
+    count_values = np.asarray(counts, dtype=_FLOAT)
+    values = np.asarray(weights, dtype=_FLOAT)
+    if (
+        semantics not in ("prior", "frequency")
+        or not np.all(np.isfinite(count_values))
+        or np.any(count_values < 0.0)
+        or np.any(count_values != np.floor(count_values))
+        or np.any(count_values > _MAX_EXACT_INTEGER)
+        or float(np.sum(count_values)) > _MAX_RECURRENCE_CELLS
+        or not np.all(np.isfinite(values) & (values > 0.0))
+    ):
+        return None
+    if semantics == "frequency" and (
+        np.any(values != np.floor(values)) or np.any(values > _MAX_EXACT_INTEGER)
+    ):
+        return None
+    return NegativeBinomialPredictorRows(count_values, values, semantics == "prior", carrier)
+
+
 def evaluate_negative_binomial_rows(
     counts: NDArray,
     mean: NDArray,
@@ -1223,6 +1281,7 @@ __all__ = [
     "NegativeBinomialInitializationError",
     "NegativeBinomialNumericalDomainError",
     "NegativeBinomialPoissonBoundaryError",
+    "NegativeBinomialPredictorRows",
     "NegativeBinomialRowEvaluation",
     "evaluate_negative_binomial_rows",
     "has_resolved_poisson_boundary",
@@ -1232,6 +1291,7 @@ __all__ = [
     "negative_binomial_expected_information",
     "negative_binomial_log_fourth_derivatives",
     "negative_binomial_log_third_derivatives",
+    "negative_binomial_predictor_rows",
     "recurrence_cells",
 ]
 
@@ -1239,9 +1299,10 @@ __all__ = [
 def _warmup_negative_binomial() -> None:
     """Compile the NB2 kernels a SuperLSS fit calls on its way (no rows).
 
-    The theta-series core and the expected size information, which the
+    The theta-series core, the expected size information, which the
     terminal curvature policy falls back to and ``coefficient_curvature=
-    "fisher"`` steps with. The LAML endgame's third- and fourth-derivative
+    "fisher"`` steps with, the row evaluation, and the predictor-coordinate rows
+    a binned fit's passes take. The LAML endgame's third- and fourth-derivative
     kernels compile on first use, as the Tweedie family's do.
     """
     rows = np.zeros(0, dtype=np.int64)
@@ -1258,3 +1319,6 @@ def _warmup_negative_binomial() -> None:
         rows, values, values, values, True, 2, _SERIES_EXPONENTS, _SERIES_BERNOULLI, 0, 0,
         values, np.zeros((0, 2), dtype=_FLOAT), np.zeros((0, 3), dtype=_FLOAT),
     )  # fmt: skip
+    NegativeBinomialPredictorRows(rows, values, True, 0.0).evaluate(
+        0, 0, 0, np.zeros((7, 0), dtype=_FLOAT), 2
+    )

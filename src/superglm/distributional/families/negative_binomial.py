@@ -58,6 +58,7 @@ from superglm.distributional.kernels.negative_binomial import (
     negative_binomial_certified_predictor_curvature_directional,
     negative_binomial_certified_predictor_curvature_second_directional,
     negative_binomial_expected_information,
+    negative_binomial_predictor_rows,
     poisson_limit_row_count,
 )
 from superglm.distributional.kernels.negative_binomial import (
@@ -625,6 +626,28 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
             score=evaluated.score,
             hessian_packed=evaluated.hessian_packed,
             valid=evaluated.valid,
+        )
+
+    def predictor_rows(
+        self, y: NDArray, plan: FamilyLikelihoodPlan, links: Sequence[Link], shared_last: bool
+    ):
+        """Compiled rows in predictor coordinates, or None where these links or rows need
+        ``evaluate_natural``: log links on the mean and the size, and every row observed
+        exactly. ``shared_last`` is not read: the size is a row predictor like the mean.
+        """
+        del shared_last
+        candidate = _typed_plan(plan, scalar_response_row_count(y))
+        if (
+            not candidate.observation.is_complete
+            or len(links) != 2
+            or any(type(link) is not LogLink for link in links)
+        ):
+            return None
+        return negative_binomial_predictor_rows(
+            candidate.exact_count,
+            candidate.weights.values,
+            candidate.weights.provenance.contract.semantics,
+            float(np.sum(candidate.parameter_independent_carrier, dtype=np.float64)),
         )
 
     def predictor_curvature_directional_derivative(

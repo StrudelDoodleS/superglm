@@ -789,7 +789,7 @@ def evaluate_chunked_log_likelihood(
             )
             if total is not None:
                 return ChunkedLikelihoodSums(
-                    optimizing_log_likelihood=total, parameter_independent_carrier=0.0
+                    optimizing_log_likelihood=total, parameter_independent_carrier=compiled.carrier
                 )
     support_predictions = _SupportPredictions()
     take_lock = threading.Lock()
@@ -1167,7 +1167,9 @@ def _compiled_rows(family, layout, y, likelihood_plan, joint, factors):
 
     Owner: the session's ``PassFactors``; lifetime: the session's fit. The rows read the
     response, the weights and the links, each fixed for an entry by its key; no weight,
-    penalty or coefficient of a pass reaches them, so nothing invalidates an entry.
+    penalty or coefficient of a pass reaches them, so nothing invalidates an entry. Their
+    ``evaluate`` gives a block's optimizing likelihood, and ``carrier`` the total of the
+    parameter-independent carrier over every row.
     """
     hook = getattr(family, "predictor_rows", None)
     # A subclass may override the likelihood the hook's rows evaluate.
@@ -1368,6 +1370,7 @@ def assemble_chunked_geometry(
         joint_rows[0] = n_observations
         if _likelihood_sums is not None:
             _likelihood_sums[0] += total
+            _likelihood_sums[1] += compiled.carrier
         return published()
 
     buffered = 0 if per_chunk else block_rows

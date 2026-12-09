@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm.distributional.kernels.negative_binomial as nb_kernels
 import superglm.distributional.kernels.tweedie as tweedie_kernels
 import superglm.distributional.solver.chunks as chunking
 from superglm import SuperLSS, cat, s
@@ -18,15 +19,18 @@ from superglm._group_matrix._group_matrix_core import CategoricalGroupMatrix
 from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.tweedie import BoundedPowerLink, TweedieLSS
-from superglm.distributional.family import COMPLETE_OBSERVATION
+from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.layout import build_stacked_layout
+from superglm.distributional.observation import ResponseBounds
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.solver import _joint_tables
 from superglm.distributional.solver import solver as solver_api
 from superglm.distributional.solver._joint_tables import joint_table_plan, stack_in_range
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
+from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Categorical, Numeric, Spline
 from superglm.links import LogLink
 
@@ -51,10 +55,16 @@ def _frame(n=N, seed=20261106):
     ), rng
 
 
-def _problem(family, offsets=False, power=None):
+def _problem(family, offsets=False, power=None, frequency=False):
     """``power`` gives the last predictor rows that differ: an ``"offset"`` or a ``"term"``."""
     frame, rng = _frame()
     weights = resolved_prior(rng.choice(np.linspace(0.1, 1.0, 10), N))
+    if frequency:
+        weights = resolve_likelihood_weights(
+            rng.integers(1, 6, N).astype(float),
+            n_observations=N,
+            contract=WeightContract(semantics="frequency"),
+        )
     names = [spec.name for spec in family.parameters]
     features = [
         {
@@ -89,6 +99,9 @@ def _problem(family, offsets=False, power=None):
     if isinstance(family, TweedieLSS):
         positive = rng.random(N) < 0.15
         response = np.where(positive, rng.gamma(2.0, 1.5, N), 0.0)
+    elif isinstance(family, NegativeBinomialLS):
+        # Mostly zero counts, as claim counts are; a prior weight's count is ``w y``.
+        response = rng.poisson(0.2, N) / (1.0 if frequency else weights.values)
     else:
         response = rng.gamma(2.0, 1.5, N) + 0.1
     plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
@@ -342,6 +355,117 @@ def test_a_row_the_natural_route_refuses_is_refused_the_same_way():
         _geometry(problem, compiled=False)
     assert type(compiled.value) is type(natural.value)
     assert str(compiled.value) == str(natural.value)
+
+
+def _counted_natural(monkeypatch, family_type):
+    """The orders ``family_type.evaluate_natural`` is asked for, as they are asked."""
+    asked = []
+    natural = family_type.evaluate_natural
+
+    def counted(self, *args, **kwargs):
+        asked.append(kwargs.get("derivative_order"))
+        return natural(self, *args, **kwargs)
+
+    monkeypatch.setattr(family_type, "evaluate_natural", counted)
+    return asked
+
+
+@pytest.mark.parametrize("frequency", (False, True), ids=("prior", "frequency"))
+def test_negative_binomial_compiled_rows_read_what_the_natural_route_forms(monkeypatch, frequency):
+    """Geometry, likelihood and factorial carrier, with offsets on both predictors and means
+    near a claim frequency's, and no row read by the natural route. Mutation checks: report no
+    carrier, or flip the size score's sign, and this fails; without the family's hook every
+    pass asks the natural route for its rows."""
+    family, layout, response, plan, coefficients = _problem(
+        NegativeBinomialLS(), offsets=True, power="offset", frequency=frequency
+    )
+    coefficients = coefficients.copy()
+    coefficients[layout.predictors[0].intercept_index] = -3.0
+    problem = (family, layout, response, plan, coefficients)
+    natural_sums = [0.0, 0.0]
+    natural = _geometry(problem, compiled=False, sums=natural_sums)
+    asked = _counted_natural(monkeypatch, NegativeBinomialLS)
+    factors = PassFactors()
+    assert chunking.compiled_rows_serve(family, layout, response, plan, factors)
+    sums = [0.0, 0.0]
+    compiled = _geometry(problem, factors=factors, sums=sums)
+    value = chunking.evaluate_chunked_log_likelihood(
+        family, layout, response, plan, coefficients, chunk_size="auto", pass_factors=factors
+    )
+    assert not asked
+    _assert_same_geometry(natural, compiled)
+    assert natural_sums[1] < 0.0
+    for optimizing, carrier in (
+        (sums[0], sums[1]),
+        (value.optimizing_log_likelihood, value.parameter_independent_carrier),
+    ):
+        assert optimizing == pytest.approx(natural_sums[0], rel=ROUND)
+        assert carrier == pytest.approx(natural_sums[1], rel=ROUND)
+
+
+def test_negative_binomial_rows_leave_to_the_natural_route_what_only_it_checks(monkeypatch):
+    """A censored row's law, a link the rows do not evaluate, frequency weights that are not
+    whole and counts past the recurrence's budget: no rows, so the natural route reads or
+    refuses them. Mutation check: drop any one test from the hook or its rows' factory."""
+    family = NegativeBinomialLS()
+    y = np.array([0.0, 1.0, 3.0, 0.0])
+
+    def rows(plan, links=(LogLink(), LogLink())):
+        return family.predictor_rows(y, plan, links, True)
+
+    exact = family.bind_likelihood(y, resolved_prior(np.ones(4)), COMPLETE_OBSERVATION)
+    assert rows(exact) is not None
+
+    class Shifted(LogLink):
+        """A log link whose subclass may change what it computes."""
+
+    assert rows(exact, (LogLink(), Shifted())) is None
+    bounds = ResponseBounds.from_arrays(
+        np.full(4, -np.inf), np.full(4, np.inf), np.array([0, 0, 1, 0])
+    )
+    censored = family.bind_likelihood(y, resolved_prior(np.ones(4)), bounded_observation(bounds))
+    assert rows(censored) is None
+    fractional = np.array([1.0, 1.5, 1.0, 1.0])
+    assert nb_kernels.negative_binomial_predictor_rows(y, fractional, "frequency", 0.0) is None
+    monkeypatch.setattr(nb_kernels, "_MAX_RECURRENCE_CELLS", 3)
+    assert rows(exact) is None
+
+
+def test_a_binned_negative_binomial_fit_reads_its_passes_from_the_compiled_rows(monkeypatch):
+    """Every likelihood pass and observed-curvature pass of a fit with offsets on both
+    predictors. Mutation check: without the family's hook every pass asks the natural route."""
+    rng = np.random.default_rng(17)
+    frame = pd.DataFrame({"x": rng.uniform(-1, 1, N), "h": rng.choice(["u", "v"], N)})
+    log_exposure = np.log(rng.uniform(0.2, 1.0, N))
+    y = rng.poisson(0.1 * np.exp(log_exposure + 0.5 * frame["x"].to_numpy()))
+    asked = _counted_natural(monkeypatch, NegativeBinomialLS)
+    passes = [0]
+    read = [0]
+    inside = [0]
+    for name in ("assemble_chunked_geometry", "evaluate_chunked_log_likelihood"):
+        original = getattr(chunking, name)
+
+        def counted(*args, _original=original, **kwargs):
+            observed = kwargs.get("curvature_source", "observed") == "observed"
+            passes[0] += observed and not inside[0]
+            inside[0] += observed
+            before = len(asked)
+            try:
+                return _original(*args, **kwargs)
+            finally:
+                inside[0] -= observed
+                read[0] += observed and not inside[0] and len(asked) > before
+
+        monkeypatch.setattr(chunking, name, counted)
+    family = NegativeBinomialLS()
+    SuperLSS(
+        family,
+        family.mean(s("x", kind="cr", k=8), cat("h"), offset=log_exposure),
+        family.theta(offset=log_exposure),
+        discrete=True,
+    ).fit_reml(frame, y)
+    assert passes[0] > 10
+    assert read[0] == 0
 
 
 @pytest.mark.parametrize("eta_power", (40.0, -40.0), ids=("upper", "lower"))
