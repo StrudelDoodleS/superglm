@@ -299,12 +299,18 @@ def _batch_outputs(n_rows: int, order: int) -> tuple[NDArray, ...]:
 
 
 def _warmup_tweedie() -> None:
-    """Compile the two row kernels; every helper they call compiles with them."""
+    """Compile the three row kernels; every helper they call compiles with them."""
     unit = _compiled_operand(np.ones(1))
     _compiled._tweedie_predictor_rows(
         unit, unit, 0, 0, 0, 1, np.zeros((9, 1)),
         np.array([1.5]), np.ones(1), np.zeros(1),
         0, _MIN_POWER, _MAX_POWER, 2, _DEFAULT_MAX_TERMS, _DEFAULT_LOG_CUTOFF,
+    )  # fmt: skip
+    # A Tweedie fit's gradient pass, which each step of its Newton finish takes, reads these.
+    _compiled._tweedie_third_predictor_rows(
+        unit, unit, 0, _compiled_operand(np.zeros((1, 3))), 0, 1,
+        np.array([1.5]), np.ones(1), np.zeros(1), np.zeros(1),
+        0, _MIN_POWER, _MAX_POWER, _DEFAULT_MAX_TERMS, _DEFAULT_LOG_CUTOFF, np.empty((3, 1, 6)),
     )  # fmt: skip
     arrays = tuple(np.array([value], dtype=np.float64) for value in (1.0, 1.2, 0.7, 1.5, 1.0))
     values, scores, hessians, terms, _ = _batch_outputs(1, 2)

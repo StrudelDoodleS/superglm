@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import itertools
 import math
+import threading
+from functools import partial
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -38,7 +41,7 @@ LOW, HIGH = math.exp(-WINDOW), math.exp(WINDOW)
 WEIGHTS = {"prior": (LOW, 1.0, HIGH), "frequency": (1.0, 7.0, 2.0**52)}
 
 
-def _kernel(columns, semantics, log_cutoff=37.0):
+def _kernel(columns, semantics, log_cutoff=37.0, max_terms=100_000):
     """``(completed, values)`` of the compiled rows over ``columns = (y, eta_mu, eta_phi,
     eta_p, weight)``, in one call with the operands a fit passes."""
     y, eta_mu, eta_phi, eta_p, weight = (np.asarray(c, dtype=np.float64) for c in columns)
@@ -49,7 +52,7 @@ def _kernel(columns, semantics, log_cutoff=37.0):
         tweedie_kernel._compiled_operand(y), tweedie_kernel._compiled_operand(weight),
         0 if semantics == "prior" else 1, eta.reshape(len(y), 3), 0, len(y),
         link.inverse(eta_p), link.deriv_inverse(eta_p), link.deriv2_inverse(eta_p),
-        link.deriv3_inverse(eta_p), -1, link.lower, link.upper, 100_000, log_cutoff, values,
+        link.deriv3_inverse(eta_p), -1, link.lower, link.upper, max_terms, log_cutoff, values,
     )  # fmt: skip
     return completed, values
 
@@ -102,6 +105,8 @@ def _positive_rows(semantics):
 def _check_against_mpmath(rows, semantics, log_cutoff=37.0):
     completed, values = _kernel(tuple(zip(*rows, strict=True)), semantics, log_cutoff)
     assert completed
+    # The buffer starts as NaN, which no comparison below rejects: every entry is written.
+    assert np.all(np.isfinite(values)), np.argwhere(~np.isfinite(values))[:5]
     failures = []
     for index, (y, *eta, weight) in enumerate(rows):
         prior = semantics == "prior"
@@ -195,6 +200,60 @@ def test_a_row_past_the_window_declines(inside, outside):
 def test_a_frequency_weight_that_is_not_a_count_declines():
     assert _kernel(([1.0], [0.0], [0.0], [0.0], [3.0]), "frequency")[0]
     assert not _kernel(([1.0], [0.0], [0.0], [0.0], [2.5]), "frequency")[0]
+
+
+def test_a_response_whose_rows_are_not_the_predictors_declines():
+    """One response more than the predictors' rows, and one fewer (which would read past it):
+    the kernel declines before it reads a row."""
+    operand = tweedie_kernel._compiled_operand
+    for count in (3, 1):
+        values = np.full((3, 2, 6), np.nan)
+        assert not compiled._tweedie_third_predictor_rows(
+            operand(np.ones(count)), operand(np.ones(count)), 0, operand(np.zeros((2, 3))), 0, 2,
+            np.array([1.5]), np.ones(1), np.zeros(1), np.zeros(1), 0, 1.01, 1.99,
+            100_000, 37.0, values,
+        )  # fmt: skip
+        assert np.all(np.isnan(values))
+
+
+def _curvature_completes(row, max_terms):
+    """Whether the compiled curvature rows (order 2) take ``row = (y, eta_mu, eta_phi, eta_p,
+    weight)`` under prior weights."""
+    y, eta_mu, eta_phi, eta_p, weight = row
+    rows = tweedie_kernel.tweedie_predictor_rows([y], [weight], "prior", oracle.LINK, True)
+    stack = np.zeros((9, 1))
+    stack[:3, 0] = eta_mu, eta_phi, eta_p
+    link, column = oracle.LINK, stack[2, :1]
+    completed, _ = compiled._tweedie_predictor_rows(
+        rows._y, rows._weight, 0, 0, 0, 1, stack,
+        link.inverse(column), link.deriv_inverse(column), link.deriv2_inverse(column),
+        0, link.lower, link.upper, 2, max_terms, 37.0,
+    )  # fmt: skip
+    return bool(completed)
+
+
+@pytest.mark.pins_behaviour
+def test_the_rows_take_exactly_the_rows_the_compiled_curvature_takes_at_the_term_cap():
+    """Pins that the third rows and the compiled curvature rows (``_tweedie_predictor_rows``,
+    which publish a binned fit's curvature) walk one window, in ``rho = eta_phi - log w``, and
+    cap it alike. A row whose window holds ``T`` terms is taken by both at ``max_terms = T``
+    and declined by both at ``T - 1``. At the default cap, a row whose window holds exactly
+    100,000 terms is taken by both, and the row whose ``eta_phi`` is ``log(exp(eta_phi))``,
+    one float up, whose window holds 100,001, by neither."""
+    short = (1.0e3, math.log(1.0e3), 0.0, 0.0, 1.0)
+    lowest, highest = oracle.series_window(short[0], short[2], _power(short[3]))
+    terms = highest - lowest + 1
+    for max_terms, taken in ((terms, True), (terms - 1, False)):
+        assert _curvature_completes(short, max_terms) is taken
+        assert bool(_kernel(tuple([v] for v in short), "prior", max_terms=max_terms)[0]) is taken
+    eta_phi = -0.9998333194432849
+    capped = (154505344349428.5, 32.671249802926525, eta_phi, 0.0, 1.0)
+    over = (*capped[:2], math.log(math.exp(eta_phi)), *capped[3:])
+    for row, taken in ((capped, True), (over, False)):
+        lowest, highest = oracle.series_window(row[0], row[2], _power(row[3]))
+        assert highest - lowest + 1 == (100_000 if taken else 100_001)
+        assert _curvature_completes(row, 100_000) is taken
+        assert bool(_kernel(tuple([v] for v in row), "prior")[0]) is taken
 
 
 @pytest.mark.pins_behaviour
@@ -339,3 +398,90 @@ def test_a_link_outside_the_route_keeps_the_natural_route():
     taken, natural = _first(family, y, eta, plan, links), _natural(family, y, eta, plan, links)
     for (values, _), (want, _) in zip(taken.axes, natural.axes, strict=True):
         np.testing.assert_array_equal(values, want)
+
+
+def test_a_family_subclass_is_not_asked_for_compiled_rows():
+    """The class is checked before the hook is read: a subclass's own attribute is never
+    touched, and the pass is the natural route's."""
+
+    class Custom(TweedieLSS):
+        @property
+        def predictor_third_rows(self):
+            raise NotImplementedError("a subclass's hook is not read")
+
+    y, eta, exposure = _book_rows()
+    taken = _first(Custom(), y, eta, _plan(Custom(), y, exposure))
+    natural = _natural(TweedieLSS(), y, eta, _plan(TweedieLSS(), y, exposure))
+    for (values, _), (want, _) in zip(taken.axes, natural.axes, strict=True):
+        np.testing.assert_array_equal(values, want)
+
+
+def test_more_responses_than_predictor_rows_go_to_the_natural_route():
+    """A response one row longer than the fit's predictors: the compiled rows decline, so the
+    natural route decides, and it refuses, so the pass differences (and there fails)."""
+    family = TweedieLSS()
+    y, eta, exposure = _book_rows()
+    longer, weights = np.append(y, 12345.0), np.append(exposure, 1.0)
+    plan = _plan(family, longer, weights)
+    assert _first(family, longer, eta, plan) is None
+    assert _natural(family, longer, eta, plan) is None
+    # A plan bound to the fit's rows: the family's hook refuses the response, a decline too.
+    assert _first(family, longer, eta, _plan(family, y, exposure)) is None
+
+
+@pytest.mark.parametrize("rows", [1, 4100])
+def test_a_refusal_raised_around_the_rows_declines_and_the_jobs_run_once(rows):
+    """``eta_p = 709`` puts the power on its wall and underflows its link derivatives: with
+    underflow raising, preparing the rows (one row, so one shared power) or a later block's
+    powers (a power per row, two blocks) raise ``FloatingPointError``. That is a refusal, so the
+    pass declines as the natural route does, and the section's jobs each run once."""
+    family = TweedieLSS()
+    y, eta = np.zeros(rows), np.zeros((rows, 3))
+    eta[-1, 2] = 709.0
+    plan = _plan(family, y, np.ones(rows))
+    links = tuple(spec.default_link for spec in family.parameters)
+    jobs: list[int] = []
+    section = derivatives_module._Section([partial(jobs.append, i) for i in range(4)])
+    with parallel_config(n_jobs=4), np.errstate(under="raise", invalid="raise"):
+        taken = derivatives_module._analytic_first_derivative(
+            family, y, eta, links, plan, rows, 3, section=section
+        )
+    assert taken is None
+    assert sorted(jobs) == [0, 1, 2, 3]
+
+
+def test_a_section_without_jobs_leaves_the_blocks_to_the_crew(monkeypatch):
+    """The dense route's leverage terms have no gather jobs, so its section's kernel is never
+    loaded; declared to the pool, it kept every block on the calling thread. Each block here
+    waits at a barrier for a second block, so the pass completes only where two threads run
+    blocks at once."""
+    monkeypatch.setattr(derivatives_module, "_THIRD_ROW_BLOCK", 100)
+    family = TweedieLSS()
+    y, eta, exposure = _book_rows(n=800)
+    plan = _plan(family, y, exposure)
+    links = tuple(spec.default_link for spec in family.parameters)
+    rows = family.predictor_third_rows(y, plan, links)
+    assert rows.blocks(eta, np.empty((3, len(y), 6)))(0, 1)  # the kernel is loaded
+    never_loaded = SimpleNamespace(signatures=[])
+    section = derivatives_module._Section([], 1 << 12, (never_loaded,))
+    barrier = threading.Barrier(2, timeout=10)
+    threads = set()
+    blocks = tweedie_kernel.TweedieThirdRows.blocks
+
+    def paired(self, *args):
+        evaluate = blocks(self, *args)
+
+        def run(first, last):
+            threads.add(threading.get_ident())
+            barrier.wait()
+            return evaluate(first, last)
+
+        return run
+
+    monkeypatch.setattr(tweedie_kernel.TweedieThirdRows, "blocks", paired)
+    with parallel_config(n_jobs=4):
+        taken = derivatives_module._analytic_first_derivative(
+            family, y, eta, links, plan, len(y), 3, section=section
+        )
+    assert taken is not None
+    assert len(threads) >= 2

@@ -1842,12 +1842,24 @@ def _tweedie_third_predictor_rows(
     ``values[q, i]`` is row ``i``'s packed predictor curvature (mu-mu, mu-phi,
     mu-p, phi-phi, phi-p, p-p) differentiated along predictor ``q``.
     ``power_mask`` is 0 when one power serves every row, else -1, each power
-    array then running from ``first``. A predictor, weight or positive response
+    array then running from ``first``. A response, weights or output whose row
+    count is not the predictors', a predictor, weight or positive response
     outside ``exp(+-_THIRD_ROW_WINDOW)``, a power not strictly between its
     walls, a frequency weight that is not an exact count, a series its walk
     refuses or a value that is not finite leaves ``completed`` False: such a
     row is the natural route's.
     """
+    rows = eta.shape[0]
+    if not (
+        y.shape[0] == rows
+        and weight.shape[0] == rows
+        and eta.shape[1] == 3
+        and values.shape[0] == 3
+        and values.shape[1] == rows
+        and values.shape[2] == 6
+        and 0 <= first <= last <= rows
+    ):
+        return False
     current = -1
     s = inverse_s = dp = ddp = dddp = 0.0
     p = 0.0
