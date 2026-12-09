@@ -1262,8 +1262,12 @@ def test_a_built_in_familys_row_blocks_run_on_lanes_of_the_crew_at_one_level(mon
     """A built-in family's third and fourth derivatives run in row blocks on lanes that are
     items of the leverage and cross-product sections, each block at one parallelism level: its
     kernels run their row blocks on the lane's thread rather than start helpers of their own.
+    The first two blocks wait for each other, so a dispatcher that runs the lanes one after
+    another fails here rather than passing on its bookkeeping.
     Mutation check: on the base the family's evaluation was one item, its kernels at the
     section's four workers."""
+    import threading
+
     from superglm._parallel import parallel_config, section_threads
     from superglm.distributional._row_design import bounded_predictor_matrices
     from superglm.distributional.kernels import _curvature_direction as curvature_kernels
@@ -1277,8 +1281,15 @@ def test_a_built_in_familys_row_blocks_run_on_lanes_of_the_crew_at_one_level(mon
         derivatives_module.analytic_curvature_second_direction,
     )
 
+    together, entered, entering = threading.Barrier(2), [0], threading.Lock()
+
     def first_block(*args, **kwargs):
         widths.append(section_threads())
+        with entering:
+            entered[0] += 1
+            waits = entered[0] <= 2
+        if waits:
+            together.wait(timeout=20)
         return first(*args, **kwargs)
 
     def second_block(*args, **kwargs):
@@ -1302,6 +1313,132 @@ def test_a_built_in_familys_row_blocks_run_on_lanes_of_the_crew_at_one_level(mon
     assert widths == [1] * (2 * blocks)
     lanes = [section.count(derivatives_module._at_one_level) for section in sections]
     assert sorted(count for count in lanes if count) == [derivatives_module._FAMILY_LANES] * 2
+
+
+@pytest.mark.pins_behaviour
+def test_one_block_beside_jobs_keeps_its_kernels_row_parallelism() -> None:
+    """Pins that a family whose rows fit one block evaluates it at the section's width, beside
+    the leverage and cross-product jobs: its kernels keep their own row blocks, as they had
+    when the evaluation was one item of the section."""
+    from superglm._parallel import parallel_config, section_threads
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    widths: list[int] = []
+    first, second = (
+        derivatives_module.analytic_curvature_direction,
+        derivatives_module.analytic_curvature_second_direction,
+    )
+
+    def first_block(*args, **kwargs):
+        widths.append(section_threads())
+        return first(*args, **kwargs)
+
+    def second_block(*args, **kwargs):
+        widths.append(section_threads())
+        return second(*args, **kwargs)
+
+    matrices = bounded_predictor_matrices(layout)
+    with pytest.MonkeyPatch.context() as patch, parallel_config(n_jobs=4):
+        patch.setattr(derivatives_module, "analytic_curvature_direction", first_block)
+        patch.setattr(derivatives_module, "analytic_curvature_second_direction", second_block)
+        laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert widths == [4, 4]
+
+
+def test_a_foreign_links_row_blocks_stay_on_the_calling_thread() -> None:
+    """A built-in family's row blocks run on the crew only under the package's own links: a
+    link class from outside never promised to be safe on a helper thread, so its blocks run
+    on the calling thread, in order, as a foreign family's do.
+    Mutation check: without the link test the lanes take these blocks on crew threads."""
+    import threading
+    import time
+
+    from superglm._parallel import parallel_config
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+    from superglm.links import IdentityLink, LogLink
+
+    class Foreign(IdentityLink):
+        pass
+
+    def blocks_under(links) -> tuple[object, list[int], list[int]]:
+        order: list[int] = []
+        threads: list[int] = []
+
+        def block(index: int) -> None:
+            time.sleep(0.01)
+            order.append(index)
+            threads.append(threading.get_ident())
+
+        work = derivatives_module._row_work(8, block, lambda: "joined", 1)
+        with parallel_config(n_jobs=4):
+            value = derivatives_module._beside(
+                GaussianLS(), work, derivatives_module._Section([]), links
+            )
+        return value, order, threads
+
+    value, order, threads = blocks_under((IdentityLink(), Foreign()))
+    assert value == "joined"
+    assert order == list(range(8))
+    assert set(threads) == {threading.get_ident()}
+    value, order, threads = blocks_under((IdentityLink(), LogLink()))
+    assert value == "joined"
+    assert sorted(order) == list(range(8))
+    assert len(set(threads)) > 1
+
+
+@pytest.mark.pins_behaviour
+def test_a_refusal_at_the_stacking_flag_sends_the_pass_to_differences() -> None:
+    """Pins that a refusal a family raises where the pass asks how it takes its axes sends the
+    gradient pass to finite differences, as one raised inside its evaluation does."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing.endpoint_direction import FINITE_DIFFERENCE_AUTHORITY
+
+    class Refusing(GaussianLS):
+        @property
+        def stacked_curvature_directions(self):
+            raise ValueError("refused")
+
+    _, layout, y, plan, options = _binned_case("K2-lookup")
+    matrices = bounded_predictor_matrices(layout)
+    result = laml_derivatives(
+        Refusing(), layout, y, plan, dense_matrices=matrices, **{**options, "want_hessian": False}
+    )
+    assert result.third_derivative_authority == FINITE_DIFFERENCE_AUTHORITY
+
+
+def test_the_absolute_contraction_holds_a_window_of_spans(monkeypatch) -> None:
+    """The certificate contraction's row products and held sums stay within the pass's
+    allowance: with the allowance at one direction's doubles a span is one row chunk and the
+    crew takes the spans a window at a time, to the same bits.
+    Mutation check: one section over every span holds every chunk's sum until the pass ends."""
+    from superglm._parallel import parallel_config
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    family = _binned_family(family, "finite-difference")
+    matrices = bounded_predictor_matrices(layout)
+    with parallel_config(n_jobs=4):
+        whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    pooled_for, spans, starts = derivatives_module.pooled_for, [], set()
+
+    def counted(fn, items, *args, **kwargs):
+        if getattr(fn, "__name__", "") == "contract":
+            spans.append(len(items))
+            starts.update(start for _, start in items)
+        return pooled_for(fn, items, *args, **kwargs)
+
+    monkeypatch.setattr(derivatives_module, "pooled_for", counted)
+    monkeypatch.setattr(derivatives_module, "_HELD_ADDEND_BYTES", 8)
+    with parallel_config(n_jobs=4):
+        windowed = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert starts == set(range(0, len(y), 97))
+    assert max(spans) <= 8 < sum(spans)
+    for name in ("gradient", "hessian", "gradient_certificate", "hessian_certificate"):
+        assert getattr(windowed, name).tobytes() == getattr(whole, name).tobytes()
 
 
 @pytest.mark.pins_behaviour
