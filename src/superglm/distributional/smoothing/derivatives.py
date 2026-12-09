@@ -546,27 +546,38 @@ def _at_one_level(task: Callable[[], object]) -> object:
         return task()
 
 
+def _own_links(links: Sequence[object]) -> bool:
+    """Whether every link is one of the package's own classes, safe to call on any thread."""
+    return all(type(link).__module__.partition(".")[0] == "superglm" for link in links)
+
+
 def _beside(
-    family: DistributionalFamily | None, work: _RowWork | None, section: _Section
+    family: DistributionalFamily | None,
+    work: _RowWork | None,
+    section: _Section,
+    links: Sequence[object] = (),
 ) -> object:
     """``work``'s evaluation of ``family``'s rows, with ``section``'s jobs run on the fit's crew.
 
-    A built-in family's lanes are items of the jobs' section, each at one parallelism
-    level: a chunk's kernels run their row blocks on its lane's thread rather than start
-    helpers of their own. Any other family's chunks run first on the calling thread, in
-    order, as its likelihood chunks do: its callbacks never promised to be thread-safe. The
-    jobs and the chunks each write only their own outputs and none reads another's, so
-    neither the order in which the crew takes them nor the route changes a bit. While a
-    job's kernel is not loaded the caller runs items alone (``pooled_for``), so a job leads
-    and loads it; otherwise the lanes lead. ``work`` None runs the jobs alone.
+    A built-in family's lanes, with the package's own ``links``, are items of the jobs'
+    section. Several lanes each run at one parallelism level: a chunk's kernels run their
+    row blocks on its lane's thread rather than start helpers of their own; a single lane
+    (one block holds every row) leaves its kernels their own row blocks. Any other family's
+    chunks, or a built-in family's under a link from outside the package, run first on the
+    calling thread, in order, as such a family's likelihood chunks do: those callbacks never
+    promised to be thread-safe. The jobs and the chunks each write only their own outputs
+    and none reads another's, so neither the order in which the crew takes them nor the
+    route changes a bit. While a job's kernel is not loaded the caller runs items alone
+    (``pooled_for``), so a job leads and loads it; otherwise the lanes lead. ``work`` None
+    runs the jobs alone.
     """
     jobs, job_bytes, kernels = section.jobs, section.job_bytes, section.kernels
     if work is None:
         pooled_for(_call, jobs, job_bytes, kernels=kernels)
         return None
-    if type(family) in _BUILTIN_FAMILIES:
+    if type(family) in _BUILTIN_FAMILIES and _own_links(links):
         lanes = work.lanes
-        if len(lanes) + len(jobs) > 1:
+        if len(lanes) > 1:
             lanes = [partial(_at_one_level, lane) for lane in lanes]
         lead = 1 if jobs and not all(kernel.signatures for kernel in kernels) else 0
         items = [*jobs[:lead], *lanes, *jobs[lead:]]
@@ -591,13 +602,17 @@ def _absolute_contraction(
     A predictor's span of whole row chunks is a task on the fit's crew, which forms each
     chunk's sum as one loop over the chunks forms it; the sums join the total in predictor
     and row order, so the bits do not depend on the workers. A gathered predictor's products
-    are formed once for the span, a row's product reading its own row alone.
+    are formed once for the span, a row's product reading its own row alone. A span's
+    products and the sums a window of spans holds each stay within ``_HELD_ADDEND_BYTES``,
+    however many directions and rows there are.
     """
-    total = np.zeros(directions.shape[1], dtype=np.float64)
+    width = directions.shape[1]
+    total = np.zeros(width, dtype=np.float64)
     if not np.any(row_weights):
         return total
     products = [tables.row_products(q, directions[block]) for q, block in enumerate(slices)]
-    span = chunk * max(1, _CONTRACTION_ROWS // chunk)
+    span_rows = min(_CONTRACTION_ROWS, _HELD_ADDEND_BYTES // (8 * max(1, width)))
+    span = chunk * max(1, span_rows // chunk)
     items = [(q, start) for q in range(len(slices)) for start in range(0, tables.n, span)]
 
     def contract(item: tuple[int, int]) -> list[NDArray[np.float64]]:
@@ -615,9 +630,12 @@ def _absolute_contraction(
             sums.append(np.abs(local).T @ row_weights[rows, q])
         return sums
 
-    for sums in pooled_for(contract, items, 16 * span * directions.shape[1]):
-        for part in sums:
-            total += part
+    held = 8 * max(1, width) * (span // chunk)
+    window = max(2 * section_threads(), _HELD_ADDEND_BYTES // held)
+    for group in itertools.batched(items, window):
+        for sums in pooled_for(contract, list(group), 16 * span * max(1, width)):
+            for part in sums:
+                total += part
     return total
 
 
@@ -813,24 +831,30 @@ def _analytic_first_derivative(
     # What the blocks share beside ``values``: a whole evaluation's axes and state, or the
     # certificate the first block with an error allocates.
     held: dict[str, object] = {}
+    # What a family raises to refuse its analytic directions, wherever it raises it.
+    refusals = (
+        TypeError,
+        ValueError,
+        FloatingPointError,
+        OverflowError,
+        UnsupportedLikelihoodContractError,
+        LamlDerivativeError,
+    )
 
     def refusing(evaluate: Callable[[int], None]) -> Callable[[int], None]:
         def refused(index: int) -> None:
             try:
                 evaluate(index)
-            except (
-                TypeError,
-                ValueError,
-                FloatingPointError,
-                OverflowError,
-                UnsupportedLikelihoodContractError,
-                LamlDerivativeError,
-            ) as exc:
+            except refusals as exc:
                 raise _ChunkRefusedError from exc
 
         return refused
 
-    stacked = getattr(family, "stacked_curvature_directions", False) is True
+    try:
+        stacked = getattr(family, "stacked_curvature_directions", False) is True
+    except refusals:
+        _beside(family, None, section)
+        return None
     chunk = min(curvature_kernels.STACKED_ROW_CHUNK, n_observations)
     if not stacked or chunk == n_observations:
 
@@ -858,7 +882,7 @@ def _analytic_first_derivative(
             ),
             8 * k_parameters * n_observations * channels * _FAMILY_SCRATCH,
         )
-        return cast("_AnalyticFirst | None", _beside(family, work, section))
+        return cast("_AnalyticFirst | None", _beside(family, work, section, links))
 
     values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
     starts = list(range(0, n_observations, chunk))
@@ -893,7 +917,7 @@ def _analytic_first_derivative(
         finish,
         8 * k_parameters * chunk * channels * _FAMILY_SCRATCH,
     )
-    return cast("_AnalyticFirst | None", _beside(family, work, section))
+    return cast("_AnalyticFirst | None", _beside(family, work, section, links))
 
 
 def _analytic_second_derivatives(
@@ -1000,7 +1024,7 @@ def _analytic_second_derivatives(
     work = _row_work(
         len(starts), block, finish, 8 * len(pairs) * chunk * channels * _FAMILY_SCRATCH
     )
-    return cast("tuple[dict, dict] | None", _beside(family, work, section))
+    return cast("tuple[dict, dict] | None", _beside(family, work, section, links))
 
 
 def _substitute_rows(
