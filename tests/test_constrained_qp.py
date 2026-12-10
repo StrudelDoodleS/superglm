@@ -3948,9 +3948,11 @@ class TestNearlyDependentBlockers:
 
         real, calls = constrained_qp._solve_qp, []
 
-        def first_fails(*args, conservative, departed):
+        def first_fails(*args, conservative, departed, dual_method):
             calls.append(conservative)
-            result = real(*args, conservative=conservative, departed=departed)
+            result = real(
+                *args, conservative=conservative, departed=departed, dual_method=dual_method
+            )
             if conservative:
                 return result
             departed.append(True)
@@ -3964,10 +3966,12 @@ class TestNearlyDependentBlockers:
         np.testing.assert_allclose(result.beta, [0.5, 1.0], rtol=1e-12)
         assert result.n_iter > 7
 
-        def first_certifies(*args, conservative, departed):
+        def first_certifies(*args, conservative, departed, dual_method):
             calls.append(conservative)
             departed.append(True)
-            return real(*args, conservative=conservative, departed=departed)
+            return real(
+                *args, conservative=conservative, departed=departed, dual_method=dual_method
+            )
 
         calls.clear()
         monkeypatch.setattr(constrained_qp, "_solve_qp", first_certifies)

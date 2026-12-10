@@ -632,6 +632,7 @@ def _constrained_maximum(
                     gradient,
                     -np.column_stack((np.ones(rows.size), slopes)),
                     eta[rows] - bound,
+                    _dual_method=False,
                 )
             except ValueError:
                 return None

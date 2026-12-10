@@ -218,7 +218,7 @@ def wall_step(
         rows = np.vstack((rows, identity, -identity))
         bounds = np.concatenate((bounds, lower, -np.asarray(upper)))
     try:
-        solved = solve_constrained_qp(hessian, -gradient[free], rows, bounds)
+        solved = solve_constrained_qp(hessian, -gradient[free], rows, bounds, _dual_method=False)
     except ValueError:
         return None
     return solved.beta if solved.converged else None

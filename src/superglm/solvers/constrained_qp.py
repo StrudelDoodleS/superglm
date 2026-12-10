@@ -1529,6 +1529,7 @@ def solve_constrained_qp(
     _trace_run: TraceRun | None = None,
     _structure: _ConstraintStructure | None = None,
     _decomposition: RankDecomposition | None = None,
+    _dual_method: bool = True,
 ) -> QPResult:
     """Solve a convex quadratic subject to A @ beta >= b.
 
@@ -1547,7 +1548,8 @@ def solve_constrained_qp(
 
     Where the rows outnumber the coefficients they move, the dual method
     (_dual_active_set) goes first, and the primal loop, below, follows where
-    it does not reach the certificate.
+    it does not reach the certificate. _dual_method=False leaves it out: the
+    mean-space steps do, whose rows zero always meets.
 
     Each active-set attempt gets max_iter iterations, by default
     max(200, 4 * (number of constraint rows + number of coefficients)), which
@@ -1625,6 +1627,7 @@ def solve_constrained_qp(
         _decomposition,
         conservative=False,
         departed=departed,
+        dual_method=_dual_method,
     )
     if first.converged or not departed:
         return first
@@ -1646,6 +1649,7 @@ def solve_constrained_qp(
         _decomposition,
         conservative=True,
         departed=[],
+        dual_method=False,
     )
     best = plain if plain.converged else first
     return replace(
@@ -1670,6 +1674,7 @@ def _solve_qp(
     *,
     conservative: bool,
     departed: list[bool],
+    dual_method: bool,
 ) -> QPResult:
     """The active-set loop of ``solve_constrained_qp``.
 
@@ -1812,7 +1817,7 @@ def _solve_qp(
     # at one point, where the primal loop takes steps of length zero. The dual method takes
     # none, and needs no start that meets the rows. It holds at zero what the rank rule drops
     # from ``H``: where no row reads that, so does the solve, and elsewhere the loop goes first.
-    many = m > blocks.width.sum() and not conservative
+    many = dual_method and m > blocks.width.sum()
     kept = decomposition.active_columns
     dual = None
     if (
@@ -2244,6 +2249,7 @@ def _solve_qp(
             decomposition,
             conservative=conservative,
             departed=departed,
+            dual_method=dual_method,
         )
         return replace(retry, n_iter=used + retry.n_iter)
     # A point that leaves its rows is no use to a fit; the dual method's meets them.
