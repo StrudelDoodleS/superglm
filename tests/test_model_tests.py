@@ -8,7 +8,7 @@ import pytest
 
 from superglm import Numeric, Spline, SuperGLM
 from superglm._roundoff import UNIT_ROUNDOFF, gamma
-from superglm.distributions import Gamma, NegativeBinomial
+from superglm.distributions import Binomial, Gamma, NegativeBinomial
 from superglm.stats.model_tests import (
     DispersionTestResult,
     ScoreTestZIResult,
@@ -508,6 +508,146 @@ class TestVuongTestNB2PoissonLimit:
         assert unweighted.p_value > 0.05
         assert unweighted.preferred == unit.preferred
         np.testing.assert_allclose(unweighted.statistic, unit.statistic, rtol=1e-6, atol=1e-6)
+
+
+class TestVuongTestLargeCounts:
+    """Issue #845: each row's log-likelihood is a sum of terms of order ``n log n`` that cancel.
+
+    Formed directly they leave ``u n log n`` behind. At 1e15 trials the binomial comparison
+    below read "indistinguishable" where the 50-digit one prefers the first model, and at
+    counts of 1e12 the NB2 one gave a statistic of 8.4 for 2.7.
+    """
+
+    @staticmethod
+    def _statistic(differences):
+        d = np.array([float(value) for value in differences])
+        return np.sqrt(d.size) * d.mean() / d.std(ddof=1)
+
+    @pytest.mark.filterwarnings("ignore::superglm.PriorWeightLatticeWarning")
+    def test_binomial_comparison_at_1e15_trials_a_row(self):
+        mp = pytest.importorskip("mpmath")
+        rng = np.random.default_rng(0)
+        n, trials = 2000, 1e15
+        x = rng.uniform(size=200)
+        train = pd.DataFrame({"x": np.concatenate([x, x])})
+        outcome = np.repeat([0.0, 1.0], 200)
+        # The weighted outcomes put the second model's mean 3.2e-9 above one half.
+        model_a, model_b = (
+            SuperGLM(family=Binomial(), features={"x": Numeric()}, selection_penalty=0.0).fit(
+                train, outcome, sample_weight=1.0 + extra * outcome
+            )
+            for extra in (0.0, 1.28e-8)
+        )
+        X = pd.DataFrame({"x": rng.uniform(size=n)})
+        y = np.rint(trials * (0.5 + rng.normal(size=n) * 0.5 / np.sqrt(trials))) / trials
+        with mp.workdps(50):
+            # The binomial coefficient is the same in both and leaves the difference.
+            reference = self._statistic(
+                trials
+                * (
+                    mp.mpf(share) * mp.log(mp.mpf(a) / mp.mpf(b))
+                    + (1 - mp.mpf(share)) * mp.log((1 - mp.mpf(a)) / (1 - mp.mpf(b)))
+                )
+                for share, a, b in zip(y, model_a.predict(X), model_b.predict(X), strict=True)
+            )
+
+        result = vuong_test(
+            model_a, model_b, X, y, sample_weight=np.full(n, trials), correction="none"
+        )
+
+        assert reference > 4.0
+        assert result.statistic == pytest.approx(reference, rel=1e-4)
+        assert result.preferred == "model_a"
+
+    def test_nb2_against_poisson_at_counts_of_1e12(self):
+        mp = pytest.importorskip("mpmath")
+        from tests._nb2_oracle import log_density
+
+        rng = np.random.default_rng(1)
+        n, theta = 200, 1e13
+        X = pd.DataFrame({"x": rng.uniform(size=n)})
+        mean = 1e12 * np.exp(0.1 * X["x"].to_numpy())
+        y = np.rint(mean + np.sqrt(mean) * rng.normal(size=n))
+        poisson = _fit_poisson_numeric(X, y)
+        nb = SuperGLM(
+            family=NegativeBinomial(theta=theta), features={"x": Numeric()}, selection_penalty=0.0
+        ).fit(X, y)
+        with mp.workdps(50):
+
+            def poisson_log_density(count, location):
+                k, m = mp.mpf(count), mp.mpf(location)
+                return k * mp.log(m) - m - mp.loggamma(k + 1)
+
+            reference = self._statistic(
+                poisson_log_density(k, a) - log_density(k, b, theta)
+                for k, a, b in zip(y, poisson.predict(X), nb.predict(X), strict=True)
+            )
+
+        result = vuong_test(poisson, nb, X, y, correction="none")
+
+        assert result.statistic == pytest.approx(reference, rel=1e-4)
+
+    @pytest.mark.parametrize("trials", [1e9, 1e12, 1e14])
+    def test_prior_weighted_binomial_rows_match_a_50_digit_reference(self, trials):
+        mp = pytest.importorskip("mpmath")
+        from superglm.distributions import prior_weight_log_density
+
+        chance = np.array([0.5, 0.5, 1e-3, 0.9, 1e-12])
+        share = np.array([0.5, 0.5 + 2.0 * np.sqrt(0.25 / trials), 1e-3, 0.9, 0.0])
+        y = np.rint(trials * share) / trials
+        actual = prior_weight_log_density(Binomial(), y, chance, np.full(5, trials), 1.0)
+        with mp.workdps(50):
+            n = mp.mpf(trials)
+            expected = [
+                float(
+                    mp.loggamma(n + 1)
+                    - mp.loggamma(n * mp.mpf(s) + 1)
+                    - mp.loggamma(n - n * mp.mpf(s) + 1)
+                    + n * mp.mpf(s) * mp.log(mp.mpf(p))
+                    + n * (1 - mp.mpf(s)) * mp.log1p(-mp.mpf(p))
+                )
+                for s, p in zip(y, chance, strict=True)
+            ]
+        np.testing.assert_allclose(actual, expected, rtol=1e-8)
+
+    def test_nb2_rows_match_an_80_digit_reference_at_any_count_and_size(self):
+        pytest.importorskip("mpmath")
+        from superglm.distributions import _negative_binomial_log_density as log_density
+        from superglm.distributions import _negative_binomial_log_mass as log_mass
+        from tests._nb2_oracle import log_density as reference
+
+        # Both sides of the gate at count + size = 1e4, then counts, means and sizes past it.
+        # The sizes of the last three are below the count's spacing in float64, below its
+        # reciprocal, and past what float64 holds when added to the mean.
+        rows = [(5e3, 5.1e3, 4.9e3), (5.2e3, 5.1e3, 4.9e3), (3.0, 2.5, 1e6)]
+        rows += [(1e9, 1.0001e9, 1e8), (1e12, 1e12 - 1e6, 1e13), (1e12, 1e12, 1e18)]
+        rows += [(1e14, 1.1e14, 1e-2), (1e25, 1e50, 1e-300), (1.0, 1e308, 1e308)]
+        expected = [reference(*row) for row in rows]
+        k, mean, size = np.array(rows).T
+        for density in (log_density, log_mass):
+            np.testing.assert_allclose(density(k, mean, size), expected, rtol=1e-9)
+
+    def test_unweighted_poisson_and_gamma_rows_match_a_50_digit_reference(self):
+        mp = pytest.importorskip("mpmath")
+        from superglm.stats.model_tests import _per_obs_ll_gamma, _per_obs_ll_poisson
+
+        mean = np.array([1e9, 1e12, 1e14])
+        y = mean + np.array([1.0, -2.0, 0.5]) * np.sqrt(mean)
+        phi = 2.0**-40
+        severity = 1.0 + np.array([1.0, -2.0, 0.5]) * np.sqrt(phi)
+        with mp.workdps(50):
+            poisson, gamma_rows = [], []
+            shape = mp.mpf(2) ** 40
+            for k, m, s in zip(y, mean, severity, strict=True):
+                k, m, s = mp.mpf(k), mp.mpf(m), mp.mpf(s)
+                poisson.append(float(k * mp.log(m) - m - mp.loggamma(k + 1)))
+                gamma_rows.append(
+                    float(shape * mp.log(shape * s) - shape * s - mp.log(s) - mp.loggamma(shape))
+                )
+        np.testing.assert_allclose(_per_obs_ll_poisson(y, mean), poisson, rtol=1e-10)
+        np.testing.assert_allclose(
+            _per_obs_ll_gamma(severity, np.ones(3), phi), gamma_rows, rtol=1e-10
+        )
 
 
 class TestVuongTestUnits:

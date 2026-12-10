@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import scipy.linalg
-from scipy.special import gammaln
 
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm.solvers.dispersion import (
@@ -129,8 +128,10 @@ def _log_likelihood_spread(ll_a: NDArray, ll_b: NDArray, measure: NDArray) -> fl
 
 
 def _per_obs_ll_poisson(y: NDArray, mu: NDArray) -> NDArray:
-    """Per-observation Poisson log-likelihood."""
-    return y * np.log(np.maximum(mu, 1e-300)) - mu - gammaln(y + 1)
+    """Per-observation Poisson log-likelihood, the family's own stable density."""
+    from superglm.distributions import _poisson_log_density
+
+    return _poisson_log_density(y, mu)
 
 
 def _per_obs_ll_nb2(y: NDArray, mu: NDArray, theta: float) -> NDArray:
@@ -147,9 +148,10 @@ def _per_obs_ll_gaussian(y: NDArray, mu: NDArray, phi: float) -> NDArray:
 
 
 def _per_obs_ll_gamma(y: NDArray, mu: NDArray, phi: float) -> NDArray:
-    """Per-observation Gamma log-likelihood."""
-    k = 1.0 / phi
-    return k * np.log(k * y / mu) - k * y / mu - np.log(y) - gammaln(k)
+    """Per-observation Gamma log-likelihood, the family's own stable density."""
+    from superglm.distributions import _gamma_log_density
+
+    return _gamma_log_density(y, mu, 1.0 / phi)
 
 
 def _per_obs_ll_binomial(y: NDArray, mu: NDArray) -> NDArray:
