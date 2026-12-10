@@ -1261,7 +1261,9 @@ def _compiled_one_table_set(rows, joint, joint_tables, tables, constants) -> flo
         def morsel(first: int, last: int, start: int = start) -> float | None:
             joint.fill_predictors(stack, first, last, start, tables, constants)
             completed, value = rows.evaluate(start, first, last, stack, 2)
-            ready = completed and joint_tables.prepare_rows(stack, first, last, joint.n_inputs)
+            ready = completed and joint_tables.prepare_rows(
+                stack, first, last, start, joint.n_inputs
+            )
             return value if ready else None
 
         values = pooled_row_blocks(morsel, count, MORSEL_ROWS)

@@ -476,6 +476,7 @@ def test_layouts_with_uncounted_groups_contract_one_chunk_at_a_time() -> None:
     assert chunking.contraction_block_rows(1_000, row_bytes, 4_000) == 1_000
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("discrete", [True, False], ids=["binned", "exact"])
 @pytest.mark.parametrize("chunks_per_block", [None, 3, 1])
 def test_grouped_geometry_contracts_each_channel_once_per_block(
@@ -483,6 +484,9 @@ def test_grouped_geometry_contracts_each_channel_once_per_block(
     chunks_per_block: int | None,
     discrete: bool,
 ) -> None:
+    """Pins the group routes' work, which a layout without joint tables keeps: each block of
+    chunks contracts every packed channel once, from row views and no chunk designs."""
+    monkeypatch.setattr(chunking, "_joint_plan", lambda *_args: None)
     family, layout, response, weights, _, _, _ = _problem(n=137, discrete=discrete)
     coefficients = np.linspace(-0.2, 0.3, layout.n_coefficients)
     arguments = (family, layout, response, _plan(family, response, weights), coefficients)

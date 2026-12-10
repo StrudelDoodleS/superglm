@@ -633,6 +633,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/solver/_joint_tables.py::JointTables.add_rows": (
         "test_distributional_joint_tables.py::test_one_set_of_tables_reads_what_the_group_routes_form"
     ),
+    "distributional/solver/_joint_tables.py::_FibrePass.sort_rows": (
+        "test_joint_table_terms.py::test_a_tensors_pass_sums_every_block_and_piece"
+    ),
     "distributional/solver/_joint_tables.py::_split_tables": (
         "test_chunk_boundaries_distributional.py::test_joint_tables_hold_each_channel_of_a_column_pair_once"
     ),
