@@ -218,7 +218,7 @@ relativity changes by a factor between `(1 - down) ** (d / per)` and
 `per` is a distance in the input's own units: `per=5` on an age in years is
 five years, and `per=1000` on a weight in grams is a kilogram. It is not a step.
 The limit holds at every point of the curve, so `C.max_step(0.10, per=5)` allows
-1.9% over one year, not 10% in one year and nothing for the next four.
+a rise of 1.9% over one year, not 10% in one year and nothing for the next four.
 
 ```python
 C.max_step(0.03, 0.01, per=1)  # up to 3% up and 1% down
