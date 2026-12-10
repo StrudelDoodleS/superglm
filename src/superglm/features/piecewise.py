@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import scipy.sparse as sp
@@ -402,13 +402,14 @@ class Piecewise(RuledTerm):
     def _segments(self, rule: ConstraintSpec) -> slice:
         """The segments of the line ``rule`` holds on."""
         t = self._knots
-        ends = [float(t[k]) if x is None else x for k, x in zip((0, -1), rule.stretch)]
+        stretch = cast(tuple[Any, Any], rule.stretch)
+        ends = [float(t[k] if x is None else x) for k, x in zip((0, -1), stretch)]
         for end in ends:
             if end not in t:
                 near = _format_values(np.concatenate([t[t < end][-1:], t[t > end][:1]]))
                 raise ValueError(
-                    f"{rule.describe()} needs a knot at {end}, and the nearest are {near}; end "
-                    f"the stretch at a knot, or add {end} to breaks="
+                    f"{rule.describe()} needs a knot at {end:.10g}, and the nearest are {near}; end "
+                    f"the stretch at a knot, or add {end:.10g} to breaks="
                 )
         return slice(*np.searchsorted(t, ends))
 
@@ -439,7 +440,7 @@ class Piecewise(RuledTerm):
         for rule in self._constraint_rules:
             rows = slopes[self._segments(rule)]
             if rule.kind == "cap":
-                rows, (least, most) = values, np.log(rule.bounds)
+                rows, (least, most) = values, np.log(cast(tuple, rule.bounds))
             elif rule.kind == "max_step":
                 least, most = rule._slope
             else:
