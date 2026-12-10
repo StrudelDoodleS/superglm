@@ -1162,9 +1162,9 @@ class SplineCategorical:
         left out. A level's group holds its corner, read where its curve is held (``_level_clip``).
 
         A cap on the factor compares a level with the base at one value of the spline: the
-        level's own effect plus its curve there, a weighted average of the curve's raw
-        coefficients. That is one corner per coefficient, on a spline basis that is non-negative
-        and sums to one; any other is refused (``_reach.UnreachableError``).
+        level's own effect plus its curve there, a weighted average of the curve's coefficients
+        where it moves. That is one corner per coefficient (``spline_partner``), on a basis that
+        is non-negative and sums to one; any other is refused (``_reach.UnreachableError``).
         """
         from superglm.features._reach import (
             Corners,
@@ -1173,6 +1173,7 @@ class SplineCategorical:
             partner_refusal,
             spline_partner,
         )
+        from superglm.features._shape_rule_rows import inside_coefficients
 
         del spec, partner
         levels: list[Any] = self._non_base
@@ -1191,16 +1192,28 @@ class SplineCategorical:
                 held=bool(self._level_clip),
             )
 
+            def held_reads(lo: float, hi: float) -> NDArray:
+                # A held curve takes the values it has where it moves and no other: held
+                # beside the range or at one value, it has one value there.
+                a, b = max(lo, start), min(hi, stop)
+                if a < b:
+                    return inside_coefficients(
+                        self._knots, self._degree, a, b, intervals=intervals
+                    )[0]
+                return self._raw_rows(np.clip([start], lo, hi))
+
+            held = {level: held_reads(*clip) for level, clip in self._level_clip.items()}
+            count = max(map(len, [reads, *held.values()]))
+            fields["count"] = fields["absent"] + count
+
             def coefficient_corners(group: GroupSlice) -> tuple[NDArray, NDArray]:
-                # A curve held inside the range is an average there like any other. Held
-                # outside it, the curve has one value on the range, and every corner is that.
-                lo, hi = self._level_clip.get(group.level, (-np.inf, np.inf))
-                inside = lo <= stop and hi >= start
-                to_gamma = np.zeros((len(reads), len(levels), self._n_basis))
-                to_gamma[:, levels.index(group.level)] = (
-                    reads if inside else self._raw_rows(np.clip([start], lo, hi))
-                )
-                return fields["absent"] + np.arange(len(reads)), to_gamma
+                # A level with fewer corners than another repeats its last.
+                own = held.get(group.level, reads)
+                to_gamma = np.zeros((count, len(levels), self._n_basis))
+                to_gamma[:, levels.index(group.level)] = own[
+                    np.minimum(np.arange(count), len(own) - 1)
+                ]
+                return fields["absent"] + np.arange(count), to_gamma
 
             return Corners(maps=coefficient_corners, **fields)
         return Corners(

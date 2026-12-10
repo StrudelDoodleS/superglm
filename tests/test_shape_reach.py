@@ -720,7 +720,7 @@ def test_reaching_flat_holds_for_a_curve_per_level_and_on_a_path():
 # ── A level whose curve is held past the range its responses vary on ──
 
 
-def _held_level(rule, truth, *, kind="ps", **spline):
+def _held_level(rule, truth, *, kind="ps", owner="a", **spline):
     """Two levels; level B's responses are all zero above 6, so its curve is held from there."""
     rng = np.random.default_rng(0)
     df = pd.DataFrame({"a": rng.uniform(0, 10, 6000), "r": rng.choice(["A", "B"], 6000)})
@@ -728,8 +728,8 @@ def _held_level(rule, truth, *, kind="ps", **spline):
     y = rng.poisson(np.exp(truth(a, is_b))).astype(float)
     y[is_b & (a > 6.0)] = 0.0
     terms = [
-        sg.s("a", kind=kind, k=10, constraint=rule, **spline),
-        sg.cat("r", base="A"),
+        sg.s("a", kind=kind, k=10, constraint=rule if owner == "a" else None, **spline),
+        sg.cat("r", base="A", constraint=rule if owner == "r" else None),
         sg.interaction(SplineCategorical("a", "r")),
     ]
     with pytest.warns(UserWarning, match="level 'B': a .* held at its value at a 5.9"):
@@ -1190,6 +1190,21 @@ def test_a_cap_reaches_a_level_whose_curve_is_held():
     assert _against_base(fitted(False), grid, ("B",), "A").min() < CAP[0] - 0.1
     reach = _against_base(fitted(True), grid, ("B",), "A")
     assert reach.min() >= CAP[0] - 1e-9 and reach.max() <= CAP[1] + 1e-9
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_factors_cap_a_held_level_meets_changes_nothing(kind):
+    """A held level's curve is read up to the value it is held at, and no coefficient past it."""
+
+    def truth(a, is_b):
+        return 0.5 + is_b * (0.6 - 0.14 * a)
+
+    free, df = _held_level(C.cap(1e-9, 1e9).with_interactions, truth, kind=kind, owner="r")
+    grid = pd.DataFrame({"a": np.linspace(0.0, 10.0, 401)})
+    level = np.exp(_against_base(free, grid, ("B",), "A"))
+    cap = C.cap(0.98 * level.min(), 1.02 * level.max()).with_interactions
+    met, _ = _held_level(cap, truth, kind=kind, owner="r")
+    np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
 def _held_outside(owner, rule, only, *, engine="fit", kind="ps"):
