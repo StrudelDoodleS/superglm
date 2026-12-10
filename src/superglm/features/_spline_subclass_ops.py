@@ -82,8 +82,8 @@ def _is_rule_collection(spec: Any) -> bool:
     return kind is not None and mode == "fit" and kind not in CONSTRAINT_KINDS
 
 
-def refuse_max_step(spec: Any) -> None:
-    """Refuse a step limit with no distance on a spline term, which has no levels to step between."""
+def refuse_spline_rules(spec: Any) -> None:
+    """Refuse a step limit with no distance on a spline term, and a cap that could only be flat."""
     for rule in rules_of(spec):
         if rule.kind == "max_step" and rule.per is None:
             up, down = (f"{100 * bound:g}%" for bound in cast(tuple, rule.bounds))
@@ -93,6 +93,11 @@ def refuse_max_step(spec: Any) -> None:
                 "has no levels; give per=, the distance the limit is for, as in "
                 f"{replace(rule, per=1.0).describe()} for {change} per unit of the input, or "
                 "band the feature with OrderedCategorical"
+            )
+        if rule.kind == "cap" and {None, 1.0} == set(cast(tuple, rule.bounds)):
+            raise ValueError(
+                f"{rule.describe()} has a bound at 1.0, and a spline's relativity averages 1.0, "
+                "so the curve could only be flat; move the bound away from 1.0"
             )
 
 
@@ -127,7 +132,7 @@ def _built_rules(spec: Any) -> ConstraintRules:
 
 def _collection_pieces(spec: Any, *, stacklevel: int, feature_name: str | None = None) -> list:
     """The rules the spec's build holds as pieces on its range, refusing ones it cannot fit."""
-    refuse_max_step(spec)
+    refuse_spline_rules(spec)
     pieces = _shape_rule_rows.shape_pieces(
         _built_rules(spec),
         spec._lo,
@@ -533,7 +538,7 @@ def _cap_rows(
         spec._knots,
         spec.degree,
         mean,
-        cap.bounds,
+        cap._log_bounds,
         domain=(lo, hi),
         monotone=monotone or (stretch is not None and stretch[0] == stretch[1]),
         against=None if cap.against is None else (spec._given, spec._given_mean),

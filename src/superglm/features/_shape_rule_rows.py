@@ -596,7 +596,7 @@ def spline_cap_rows(
     knots: NDArray,
     degree: int,
     mean_row: NDArray,
-    bounds: tuple[float, float],
+    log_bounds: NDArray,
     *,
     domain: tuple[float, float],
     monotone: bool,
@@ -612,8 +612,8 @@ def spline_cap_rows(
     :func:`inside_coefficients`, ``log lo <= (r_j - m) @ c <= log hi``, which is
     sufficient. Both are invariant to adding a constant to ``c``, since ``m`` and
     every ``r_j`` sum to one. Each row is scaled by its largest entry; a zero row
-    bounds nothing and is dropped. ``lines`` are the coefficients of more columns on this
-    basis, which go after its own in ``A`` and in ``m``.
+    bounds nothing and is dropped, as is an open side's. ``lines`` are the coefficients of more
+    columns on this basis, which go after its own in ``A`` and in ``m``.
 
     ``against`` is a curve and its mean over the training rows, and the printed curve is
     then held around that curve, centred (:func:`rows_beside`). Those rows keep the log
@@ -633,12 +633,12 @@ def spline_cap_rows(
         values = np.column_stack([values, values @ lines])
     shifted = values - np.asarray(mean_row, dtype=np.float64)[None, :]
     A = np.vstack([shifted, -shifted])
-    log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])
+    log_lo, log_hi = log_bounds
     n = len(shifted)
     b = np.concatenate([np.full(n, log_lo) + given, np.full(n, -log_hi) - given])
     if against is None:
         return scaled_rows(A, b)
-    keep = np.any(A, axis=1)
+    keep = np.any(A, axis=1) & (b > -np.inf)
     return LinearConstraintSet(A=A[keep], b=b[keep])
 
 

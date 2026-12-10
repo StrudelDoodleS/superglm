@@ -235,6 +235,7 @@ def test_a_slope_limit_on_a_spline_of_degree_0_is_refused(rules):
         (lambda: C.cap(1.1, 2.0), "contain 1"),
         (lambda: C.cap(0.0, 2.0), "contain 1"),
         (lambda: C.cap(0.5, 0.5), "lo < hi"),
+        (lambda: C.cap(None, None), "bounds nothing"),
         (lambda: C.max_step(0.1, 1.0), "down"),
         (lambda: C.max_step(0.0), "up"),
         (lambda: C.max_step(1.5), "down"),

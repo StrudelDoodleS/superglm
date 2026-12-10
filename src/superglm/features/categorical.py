@@ -463,19 +463,16 @@ class Categorical(RuledTerm):
 
         Each emitted column's coefficient is that level's log relativity
         against the base, as printed (``reconstruct``), so a cap is the two
-        rows ``log lo <= beta_j <= log hi`` per column. The base and pinned
+        rows ``log lo <= beta_j <= log hi`` per column, less an open side's. The base and pinned
         levels print at 1, which every cap contains. A cap against given
         relativities is around those, and takes no row at a level without one.
         """
         cap = next(rule for rule in self._constraint_rules if rule.kind == "cap")
-        lo, hi = cast(tuple[float, float], cap.bounds)
         capped = self._capped_levels()
-        floor, ceiling = cap_shifts(self, self._non_base)[:, capped]
+        floor, ceiling = cap._log_bounds[:, None] + cap_shifts(self, self._non_base)[:, capped]
         eye = np.eye(len(capped), dtype=np.float64)[capped]
-        return LinearConstraintSet(
-            A=np.vstack([eye, -eye]),
-            b=np.concatenate([np.log(lo) + floor, -(np.log(hi) + ceiling)]),
-        )
+        A, b = np.vstack([eye, -eye]), np.concatenate([floor, -ceiling])
+        return LinearConstraintSet(A=A[b > -np.inf], b=b[b > -np.inf])
 
     def _capped_levels(self) -> NDArray[np.bool_]:
         """Which emitted levels a cap holds: none without one."""

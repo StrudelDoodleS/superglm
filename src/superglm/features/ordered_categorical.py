@@ -982,7 +982,7 @@ class OrderedCategorical:
                 shifts = cap_shifts(self, levels[:base] + levels[base + 1 :])
                 capped = ~np.isnan(shifts[0])
                 D = np.delete(B - B[base], base, axis=0)[capped]
-                least, most = np.log(cast(tuple, rule.bounds))[:, None] + shifts[:, capped]
+                least, most = rule._log_bounds[:, None] + shifts[:, capped]
             else:
                 first = -np.inf if rule.lo is None else float(rule.lo)
                 last = np.inf if rule.hi is None else float(rule.hi)
@@ -995,7 +995,8 @@ class OrderedCategorical:
                     least, most = np.outer(rule._slope, np.diff(own)[inside])
             blocks += [D, -D]
             bounds += [np.full(len(D), least), np.full(len(D), -most)]
-        return np.vstack(blocks), np.concatenate(bounds)
+        A, b = np.vstack(blocks), np.concatenate(bounds)
+        return A[b > -np.inf], b[b > -np.inf]
 
     def shape_axis(self, x: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:
         """The inner basis' numeric axis, and the rows that sit on it.
