@@ -596,6 +596,7 @@ class _TermReport:
                 # No smoothing lambda, never the global lambda2 fallback: the group carries
                 # no penalty matrix, and selection shrinkage is not a smoothing lambda.
                 smoothing_lambda=None,
+                monotone=rules_of(self.spec).describe() or None,
                 alpha=self.alpha,
             ),
             self.centering,

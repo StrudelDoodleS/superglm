@@ -585,6 +585,13 @@ def rule_rows(
     )
 
 
+def scaled_rows(A: NDArray, b: NDArray) -> LinearConstraintSet:
+    """The rows ``A @ c >= b``, each scaled by its largest entry, without those that bound nothing."""
+    scale = np.max(np.abs(A), axis=1)
+    keep = (scale > 0.0) & (b > -np.inf)
+    return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
+
+
 def spline_cap_rows(
     knots: NDArray,
     degree: int,
@@ -629,11 +636,10 @@ def spline_cap_rows(
     log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])
     n = len(shifted)
     b = np.concatenate([np.full(n, log_lo) + given, np.full(n, -log_hi) - given])
-    scale = np.max(np.abs(A), axis=1)
-    keep = scale > 0.0
-    if against is not None:
-        scale = np.ones_like(scale)
-    return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
+    if against is None:
+        return scaled_rows(A, b)
+    keep = np.any(A, axis=1)
+    return LinearConstraintSet(A=A[keep], b=b[keep])
 
 
 __all__ = [

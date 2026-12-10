@@ -1312,7 +1312,8 @@ class _CoefTable:
             test = _GroupTest(None, None, None) if shrunk else self.group_wald_test(g)
         # ``subgroup_type`` names the row for what it is in both renderers, which
         # otherwise label every group-test row "spline".
-        rows.append(self.group_row(g, test, subgroup_type="piecewise", edf=edf))
+        fields = self.rule_fields(spec, g)
+        rows.append(self.group_row(g, test, subgroup_type="piecewise", edf=edf, **fields))
         return rows
 
     def default_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:

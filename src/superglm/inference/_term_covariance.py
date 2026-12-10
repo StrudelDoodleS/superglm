@@ -567,13 +567,9 @@ def _withhold_undetermined_levels(
 def knot_map(spec) -> NDArray:
     """A Piecewise term's knot values as rows over its coefficients.
 
-    ``_raw_basis_matrix`` at the knots is the identity; its retained columns are the
-    identity with a zero row at the base knot, so the base knot's error is 0 without a
-    special case.
+    The base knot's row is zero, so its error is 0 without a special case.
     """
-    return np.asarray(
-        spec._raw_basis_matrix(spec._knots)[:, spec._non_base_indices], dtype=np.float64
-    )
+    return spec._knot_map()
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -923,7 +919,7 @@ def piecewise_knot_covariance(
         return None
     indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
     Cov_g = Cov_active[np.ix_(indices, indices)]
-    M = spec._raw_basis_matrix(spec._knots)[:, spec._non_base_indices]
+    M = knot_map(spec)
     return cast(NDArray, M @ Cov_g @ M.T)
 
 

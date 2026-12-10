@@ -27,9 +27,16 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._warn import warn_feature
-from superglm.features._spline_config import EXTRAPOLATIONS
+from superglm.features._shape_rule_rows import scaled_rows
+from superglm.features._spline_config import EXTRAPOLATIONS, _normalize_constraint
 from superglm.features._spline_knots import weighted_quantile_knots
-from superglm.types import GroupInfo
+from superglm.features.constraint import (
+    _CURVATURE_KINDS,
+    ConstraintRules,
+    ConstraintSpec,
+    RuledTerm,
+)
+from superglm.types import GroupInfo, LinearConstraintSet
 
 # Placement rules for int-mode ``breaks``, kept as a frozenset so a second rule
 # can land without an API change.  Only weighted quantiles are used: the case for
@@ -189,7 +196,7 @@ class StructuralContrastRow:
     column_indices: tuple[int, ...] = ()
 
 
-class Piecewise:
+class Piecewise(RuledTerm):
     """Continuous piecewise-linear feature on stated breakpoints.
 
     Given ``J`` breakpoints the knot vector is ``[lower, *breaks, upper]`` (``J + 2``
@@ -217,6 +224,12 @@ class Piecewise:
         1973; Anderson & Nelson 1975).  Legal only as the ``basis=`` of an
         :class:`OrderedCategorical`, where the export is one row per band; a
         numeric-axis build with any degree != 1 refuses.  Requires stated breaks.
+    constraint : ConstraintSpec or ConstraintRules, optional
+        Fit-time shape rules on the line, such as
+        ``Constraint.fit.increasing.above(60) & Constraint.fit.cap(0.8, 2.0)``:
+        ``increasing``, ``decreasing``, ``convex``, ``concave``, ``flat``, ``cap``
+        and ``max_step(..., per=)``.  A stretch ends at knots, and a cap is
+        measured from the base knot.  The rules hold exactly.
     base : float or {'most_exposed', 'first'}
         Reference knot, mirroring ``Categorical``.  ``'most_exposed'`` picks the
         knot carrying the largest hat-carried mass under the fit weights (the
@@ -273,6 +286,7 @@ class Piecewise:
         upper: float | None = None,
         extrapolation: Literal["clip", "extend", "error"] = "clip",
         degrees: Sequence[int] | None = None,
+        constraint: ConstraintSpec | ConstraintRules | None = None,
     ):
         # Validated here, not in build(): a typo'd mode must fail where it is
         # written.  The message mirrors Spline's for the same parameter.
@@ -300,6 +314,8 @@ class Piecewise:
         self.upper = upper
         self.extrapolation = extrapolation
         self.degrees = _validate_degrees(degrees, breaks)
+        self._constraint_rules = _normalize_constraint(constraint)[0]
+        self._refuse_rules()
         # Set by OrderedCategorical on ITS deep copy when this spec is hosted
         # as an inner basis: the axis is then level positions 0..L-1, where
         # name resolution has happened and per-segment degrees are table-exact.
@@ -354,6 +370,85 @@ class Piecewise:
             ref = float(self._knots[self._base_index])
             return f"{head[:-1]}, {self._knots.size} knots, ref={ref:.10g})"
         return head
+
+    # ── shape rules ──────────────────────────────────────────────────
+
+    def _refuse_rules(self) -> None:
+        """Refuse rules the line cannot hold, whatever its knots."""
+        rules = self._constraint_rules
+        rules.validate_stretches()
+        if self._degrees_active and rules:
+            raise ValueError(f"{rules.describe()} needs straight pieces; drop degrees=")
+        for rule in rules:
+            if rule.mode != "fit":
+                why = "repairs a spline after the fit; a Piecewise term takes Constraint.fit rules"
+            elif rule.interactions:
+                why = "holds for interactions, which a Piecewise term has none of; drop it"
+            elif rule.change_points:
+                why = "ends at a change point, and a Piecewise rule ends at a knot; type the knot"
+            elif rule.against is not None:
+                why = "is against a given curve, which a Piecewise term does not take; use a spline"
+            elif rule.kind == "max_step" and rule.per is None:
+                why = "needs per=, the distance the limit is for, as in max_step(0.1, per=1)"
+            elif rule.kind == "cap" and self.extrapolation == "extend":
+                why = (
+                    "cannot hold on a line that runs on past its end knots; use "
+                    "extrapolation='clip'"
+                )
+            else:
+                continue
+            raise ValueError(f"{rule!r} {why}")
+
+    def _segments(self, rule: ConstraintSpec) -> slice:
+        """The segments of the line ``rule`` holds on."""
+        t = self._knots
+        ends = [float(t[k]) if x is None else x for k, x in zip((0, -1), rule.stretch)]
+        for end in ends:
+            if end not in t:
+                near = _format_values(np.concatenate([t[t < end][-1:], t[t > end][:1]]))
+                raise ValueError(
+                    f"{rule.describe()} needs a knot at {end}, and the nearest are {near}; end "
+                    f"the stretch at a knot, or add {end} to breaks="
+                )
+        return slice(*np.searchsorted(t, ends))
+
+    @property
+    def _knot_column(self) -> NDArray[np.intp]:
+        """The column each knot's value is, -1 at the base.
+
+        The knots of a flat stretch share one, so the line is level there in the basis.
+        """
+        rises = np.ones(self._knots.size, dtype=np.intp)
+        rises[0] = 0
+        for rule in self._constraint_rules:
+            if rule.kind == "flat":
+                rises[1:][self._segments(rule)] = 0
+        level = np.cumsum(rises)
+        base = level[self._base_index]
+        return np.where(level == base, -1, level - (level > base))
+
+    def _knot_map(self) -> NDArray[np.float64]:
+        """Each knot's value as a row over the columns."""
+        return np.equal.outer(self._knot_column, np.arange(self._non_base_indices.size)) * 1.0
+
+    def _build_monotone_constraints_raw(self) -> LinearConstraintSet:
+        """Rows ``A @ beta >= b`` holding the rules, each exact on a straight line."""
+        values = self._knot_map()
+        slopes = np.diff(values, axis=0) / np.diff(self._knots)[:, None]
+        A, b = [values[:0]], [np.zeros(0)]
+        for rule in self._constraint_rules:
+            rows = slopes[self._segments(rule)]
+            if rule.kind == "cap":
+                rows, (least, most) = values, np.log(rule.bounds)
+            elif rule.kind == "max_step":
+                least, most = rule._slope
+            else:
+                rows = np.diff(rows, axis=0) if rule.kind in _CURVATURE_KINDS else rows
+                up = rule.kind in ("increasing", "convex")
+                least, most = (0.0, np.inf) if up else (-np.inf, 0.0)
+            A += [rows, -rows]
+            b += [np.full(len(rows), least), np.full(len(rows), -most)]
+        return scaled_rows(np.vstack(A), np.concatenate(b))
 
     # ── basis ────────────────────────────────────────────────────────
 
@@ -720,7 +815,8 @@ class Piecewise:
 
         self._base_index = r
         self._base_knot = float(t[r])
-        self._non_base_indices = np.array([j for j in range(t.size) if j != r], dtype=np.intp)
+        _, first = np.unique(self._knot_column, return_index=True)
+        self._non_base_indices = first[1:]
 
     def _validate_support(
         self,
@@ -792,7 +888,7 @@ class Piecewise:
             self._validate_segmented_rank(x, weights)
             self._warn_thin_segments(t, seg_weight, tails, feature_name)
             return
-        n_cols = self._non_base_indices.size
+        n_cols = t.size - 1
         if x.size <= _RANK_PROBE_MAX_FACTOR_ROWS:
             # The factor, never the Gram, is the reliable rank object (eigensolver probes on
             # a Gram are not driver-stable near the cutoff), so the SVD on sqrt(W)H stays
@@ -962,10 +1058,14 @@ class Piecewise:
         # Emitted sparse (at most two non-zeros per row) so the builder re-detects the
         # repeated rows; equal x gives bit-identical hat arithmetic.
         columns = self._emit_unique_csr(seg, frac)[inverse]
+        rows = self._build_monotone_constraints_raw() if self._constraint_rules else None
+        ruled = rows is not None and rows.n_constraints > 0
         return GroupInfo(
             columns=columns,
             n_cols=int(columns.shape[1]),
             supports_row_compression=True,
+            constraints=rows if ruled else None,
+            monotone_engine="qp" if ruled else None,
         )
 
     def _emit_unique_csr(
@@ -981,16 +1081,14 @@ class Piecewise:
         stores only the nonzero hat entries.
         """
         n = seg.size
-        r = self._base_index
         row = np.tile(np.arange(n, dtype=np.intp), 2)
-        col = np.concatenate([seg, seg + 1])
+        col = self._knot_column[np.concatenate([seg, seg + 1])]
         data = np.concatenate([1.0 - frac, frac])
-        keep = col != r
+        keep = col >= 0
         row, col, data = row[keep], col[keep], data[keep]
-        col = np.where(col > r, col - 1, col)
         emitted = sp.csr_matrix(
             (data, (row, col)),
-            shape=(n, self._knots.size - 1),
+            shape=(n, self._non_base_indices.size),
             dtype=np.float64,
         )
         emitted.eliminate_zeros()
@@ -1006,7 +1104,7 @@ class Piecewise:
         """
         if self._degrees_active:
             return self._segmented_transform(_finite_x(x))
-        return self._hat_basis(_finite_x(x))[:, self._non_base_indices]
+        return self._hat_basis(_finite_x(x)) @ self._knot_map()
 
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted piecewise contribution directly on new data."""
@@ -1020,8 +1118,7 @@ class Piecewise:
         if self._degrees_active:
             return self._reconstruct_segmented(beta)
         t = self._knots
-        log_rel = np.zeros(t.size, dtype=np.float64)
-        log_rel[self._non_base_indices] = beta
+        log_rel = np.append(beta, 0.0)[self._knot_column]
         # Derived, not fitted: the slopes carry no independent p-value.
         slopes = np.diff(log_rel) / np.diff(t)
         return {

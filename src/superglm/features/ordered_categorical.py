@@ -509,6 +509,11 @@ class OrderedCategorical:
             raise ValueError(
                 f"basis must be a Spline, Piecewise or Polynomial object, or None; got {basis!r}"
             )
+        if isinstance(basis, Piecewise) and basis.constraint_rules:
+            raise ValueError(
+                "a rule on the Piecewise basis= of an ordered term is not supported; give the "
+                "term a Spline basis with the rule, or a Piecewise term on a numeric column"
+            )
         # Deep-copy: `_spline_obj` is the pristine declaration editor/collapse.py
         # rebuilds from when a grouping is undone, so a caller mutating their
         # object afterwards must not change it.
