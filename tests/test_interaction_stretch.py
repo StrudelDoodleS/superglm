@@ -1835,6 +1835,24 @@ def test_a_level_at_one_value_of_a_stretch_fits_as_one_number(band_book, book, o
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_level_held_at_one_value_of_the_whole_term_is_measured(band_book, discrete):
+    """B's curve is centred where it is held, so it is zero, and the fit is that of no curve: B's
+    own relativity is what its claims in B3 say, with a standard error."""
+    others = [band for band in BANDS if band != "B3"]
+    X, y = _at_one_value(band_book, "Band", others, "claim")
+    band, area = _band(kind="ps"), sg.cat("Area", base="A")
+    held = _fit_reml(X, y, [band, area, sg.interaction(band, area)], discrete=discrete)
+    none = _fit_reml(X, y, [band, area], discrete=discrete)
+    assert held.result.effective_df == pytest.approx(none.result.effective_df, abs=1e-3)
+    np.testing.assert_allclose(held.predict(X), none.predict(X), rtol=1e-4)
+    errors = [
+        model.relativities(with_se=True)["Area"]["se_log_relativity"] for model in (held, none)
+    ]
+    assert np.isfinite(errors[0]).all()
+    np.testing.assert_allclose(*errors, rtol=1e-4)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
 @pytest.mark.parametrize("left", ["row", "claim"])
 def test_a_level_at_one_value_has_no_column_its_rows_and_penalty_leave_at_zero(
     band_book, left, discrete
