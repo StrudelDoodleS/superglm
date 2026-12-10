@@ -289,13 +289,14 @@ def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
 
 def test_a_whole_and_a_stretched_interaction_are_ruled_where_they_meet():
     """The seven cubic functions of ``z`` change at 2.5, 5 and 7.5, and the seven on the stretch at
-    1, 2 and 3. Of the 7 by 8 pairs, the stretched interaction left out included, 38 carry weight
-    at one value of ``z``: 6, 8, 8, 8, 6, 1 and 1 from its first function to its last."""
+    1, 2 and 3, where the fade holds the last three at nothing: the stretched interaction left out.
+    Of the 7 by 5 pairs, 25 carry weight at one value of ``z``: 5, 5, 5, 5, 3, 1 and 1 from its
+    first function to its last."""
     declared = _declared("a", "z", C.increasing.with_interactions, beside="whole")
     model = _fit(declared, "fit", _book("a", "z", "rising"))
     owner = next(group for group in model._groups if group.name == "a")
     own = model._specs["a"]._build_monotone_constraints_raw().n_constraints
-    assert owner.constraints.n_constraints == own * (1 + 38)
+    assert owner.constraints.n_constraints == own * (1 + 25)
 
 
 # ── Levels and rows the rule must hold without ────────────────────

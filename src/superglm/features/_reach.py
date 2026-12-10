@@ -153,13 +153,19 @@ def spline_partner(
         # they are zero, and a held curve tapered to the stretch's end has a share of them. They
         # sum to at most one everywhere, so what is missing is the weight of one more corner,
         # the interaction left out: the rule at the corners holds on both sides of each end.
-        lo, hi = inside[:2]
-        corner = np.append(1 + corner, [0, 0])
+        # A fade holds the ``degree`` coefficients at its end at zero: that same corner.
+        lo, hi, levels = inside
+        kept = np.ones(n_basis, dtype=bool)
+        if not levels:
+            kept[:degree] = np.isinf(lo)
+            kept[n_basis - degree :] &= np.isinf(hi)
+        reads = reads[kept]
+        corner = np.append(np.where(kept, np.cumsum(kept), 0), [0, 0])
         start = np.append(np.maximum(start, lo), [-np.inf, hi])
         stop = np.append(np.minimum(stop, hi), [lo, np.inf])
     return reads, dict(
         partner=("spline", column, degree, knots.tobytes(), inside),
-        count=n_basis + (inside is not None),
+        count=len(reads) + (inside is not None),
         absent=inside is not None,
         spans=None if held else Spans(column, corner, start, stop),
     )
