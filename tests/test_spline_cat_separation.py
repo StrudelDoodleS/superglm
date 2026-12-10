@@ -459,7 +459,15 @@ def test_unseen_directions_does_not_form_the_left_factor_of_a_tall_matrix():
 
 def _signed_rows(kind, rng):
     """``D = sign * X`` for a design that overlaps, separates completely or quasi-completely,
-    or overlaps by a margin of ``1e-3`` (near separation)."""
+    overlaps by a margin of ``1e-3`` (near separation), moves ten rows at once by less than
+    the program tolerance and an eleventh, apart from those, by more (slight), or moves two rows
+    by a little more than it among 600 no direction moves (crowd)."""
+    if kind == "slight":
+        # 0 <= u <= 9e-6 t and 0 <= v <= 2e-5 t, one or the other; the tolerance is 1e-5.
+        return np.array([[1.0, 0.0, 0.0]] * 10 + [[0.0, 1.0, 0.0], [-1 / 9e-6, -1 / 2e-5, 1.0]])
+    if kind == "crowd":
+        unmoved = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] * 300
+        return np.array([[0.0, 1.0, 0.0], [1.0, -1 / 2e-5, 0.0], *unmoved])
     n, p = 200, 4
     X = np.column_stack([np.ones(n), rng.normal(size=(n, p - 1))])
     b = rng.normal(size=p)
@@ -480,13 +488,14 @@ def _signed_rows(kind, rng):
     return np.where(y, 1.0, -1.0)[:, None] * X
 
 
-@pytest.mark.parametrize("kind", ["overlap", "complete", "quasi", "near"])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("kind", ["overlap", "complete", "quasi", "near", "slight", "crowd"])
 def test_held_rows_decides_as_one_program_per_row(kind):
-    """Each row is moved exactly when its own program, maximising ``D_j a`` under ``D a >= 0``
-    in the box, clears the program tolerance (Geyer 2009, section 3.12; Konis 2007): overlap and
-    the near-separated design move none, complete separation every row, and quasi-complete
-    separation every row off the hyperplane.  The dual certificate (``_unmoved_rows``) may only
-    skip programs, never change what they would decide."""
+    """Pins what is held, which the cost of the scan must not change: the rows whose own
+    program, maximising ``D_j a`` under ``D a >= 0`` in the box, clears the program tolerance
+    (Geyer 2009, section 3.12; Konis 2007).  Overlap and the near-separated design move none,
+    complete separation every row, quasi-complete separation every row off the hyperplane, and
+    the slight and crowd ones those that others hide in a program for them all."""
     from scipy.optimize import linprog
 
     from superglm.diagnostics.separation import _PROGRAM_TOL, _held_rows
@@ -495,66 +504,95 @@ def test_held_rows_decides_as_one_program_per_row(kind):
     unit = D / np.linalg.norm(D, axis=1, keepdims=True)
     box = [(-1.0, 1.0)] * D.shape[1]
     zero = np.zeros(len(D))
+    rows, at = np.unique(unit, axis=0, return_inverse=True)
     reference = np.array(
-        [-linprog(-row, A_ub=-unit, b_ub=zero, bounds=box).fun > _PROGRAM_TOL for row in unit]
-    )
+        [-linprog(-row, A_ub=-unit, b_ub=zero, bounds=box).fun > _PROGRAM_TOL for row in rows]
+    )[np.ravel(at)]
     expected = {
         "overlap": np.zeros(len(D), bool),
         "near": np.zeros(len(D), bool),
         "complete": np.ones(len(D), bool),
         "quasi": np.arange(len(D)) >= 20,
+        "slight": np.arange(len(D)) == 10,
+        "crowd": np.arange(len(D)) < 2,
     }[kind]
     np.testing.assert_array_equal(reference, expected)
     np.testing.assert_array_equal(_held_rows(D), expected)
 
 
-@pytest.mark.parametrize("design", ["spline", "near"])
-def test_held_rows_settles_data_that_do_not_separate_in_two_programs(design, monkeypatch):
-    """The cost the scan used to have: a level whose rows overlap took one program per row,
-    3,008 for the eight levels of a 3,000-row binomial spline-by-factor fit.  The dual
-    certificate of ``_unmoved_rows`` (Konis 2007, chapter 4: overlap exactly when some
-    ``y > 0`` has ``D' y = 0``) bounds every row's program within the tolerance, so it and the
-    counting program decide every row, on a spline level's 400 rows and on the design that
-    overlaps by only ``1e-3``.  Mutation check: with ``_unmoved_rows`` certifying no row the
-    counts are 401 and 203, and with ``_CERTIFICATE_SPREAD`` at ``1e4`` the near design's is 124.
-    """
+@pytest.fixture
+def program_rows(monkeypatch):
+    """The rows of each linear program solved, in order."""
     import scipy.optimize
 
-    import superglm.diagnostics.separation as separation
-
-    rng = np.random.default_rng(2)
-    if design == "spline":
-        x = np.sort(rng.uniform(size=400))
-        spec = Spline(n_knots=8)
-        spec.build(x)
-        raw = np.asarray(spec._raw_basis_matrix(x), dtype=np.float64)
-        y = rng.uniform(size=400) < 1.0 / (1.0 + np.exp(-2.0 * np.sin(6.0 * x)))
-        D = np.where(y, 1.0, -1.0)[:, None] * raw
-    else:
-        D = _signed_rows("near", np.random.default_rng(11))
-
-    calls = []
+    sizes = []
     real = scipy.optimize.linprog
 
     def counted(*args, **kwargs):
-        calls.append(1)
+        sizes.append(kwargs["A_ub"].shape[0])
         return real(*args, **kwargs)
 
     monkeypatch.setattr(scipy.optimize, "linprog", counted)
-    held = separation._held_rows(D)
-    assert not held.any()
-    assert len(calls) == 2
+    return sizes
 
 
+def test_an_exact_binomial_scan_reads_few_rows(program_rows):
+    """One row to a covariate value: 1,500 values, and a range where level B's responses are all
+    0.  The scan's programs, over both levels, read fewer rows between them than there are
+    values.  It took 455, reading 310,000, when the one program meant to decide every value
+    failed and each value was asked alone."""
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.uniform(size=1500))
+    f = rng.choice(["A", "B"], len(x))
+    y = rng.uniform(size=len(x)) < 1.0 / (1.0 + np.exp(0.4 - np.sin(5.0 * x) - 0.2 * (f == "B")))
+    y[(f == "B") & (x >= 0.6)] = False
+    model = SuperGLM(
+        family="binomial",
+        features={"x": Spline(n_knots=10), "f": Categorical(base="A")},
+        interactions=[("x", "f")],
+        discrete=False,
+    )
+    with pytest.warns(SeparationWarning, match="level 'B': x 0.6"):
+        model.fit(pd.DataFrame({"x": x, "f": f}), y.astype(float))
+    assert program_rows
+    assert sum(program_rows) < len(x)
+
+
+@pytest.mark.parametrize("response", ["varies", "range"])
+def test_a_level_s_programs_read_few_of_its_values(response, program_rows):
+    """The programs over a spline level's 1,600 values read fewer rows than that between them,
+    whether its responses vary throughout or are 0 past a point: few rows bind a program in
+    twelve variables (Clarkson 1995).  They took two programs, or three, on every value.
+    Mutation check: starting each from every value reads 3,200 and more."""
+    from superglm.diagnostics.separation import _held_rows
+
+    n = 1600
+    x = np.linspace(0.0, 1.0, n)
+    spec = Spline(n_knots=8)
+    spec.build(x)
+    raw = np.asarray(spec._raw_basis_matrix(x), dtype=np.float64)
+    y = np.arange(n) % 2 == 0
+    if response == "range":
+        y[x > 0.6] = False
+    held = _held_rows(np.where(y, 1.0, -1.0)[:, None] * raw)
+    if response == "range":
+        assert held.sum() > 0.3 * n
+        assert x[held].min() > 0.6
+    else:
+        assert not held.any()
+    assert program_rows
+    assert sum(program_rows) < n
+
+
+@pytest.mark.pins_behaviour
 def test_a_counting_program_hit_the_certificate_rules_out_does_not_refuse_the_design():
-    """A level whose signed rows have an exactly positive dual null vector cannot separate.
+    """Pins that a level whose signed rows have an exactly positive dual null vector does not
+    separate, and is not refused under ``separation="error"``.
 
     Level B's eight responses alternate along ``x``, two of its values ``2e-7`` apart.  HiGHS's
-    counting program marks rows moved by breaking its constraints by about ``5.6e-9``, under its
-    feasibility tolerance; kept, those hits are refused as separation under
-    ``separation="error"``.  The certificate (``_unmoved_rows``) covers all eight rows, so
-    ``_held_rows`` drops the hits and the design fits.  Mutation check: keeping counting-program
-    hits on certified rows raised ``SeparationError`` naming x 0.37 and 0.952 of level B.
+    program moves rows by breaking its constraints by about ``5.6e-9``, under its feasibility
+    tolerance.  The certificate (``_unmoved_rows``) covers all eight rows, so ``_held_rows``
+    drops the hits.  Mutation check: kept, they are six of the eight.
     """
     import superglm.diagnostics.separation as separation
 
