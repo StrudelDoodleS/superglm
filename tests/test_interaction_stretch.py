@@ -1891,3 +1891,22 @@ def test_a_level_keeps_its_one_number_over_the_stretch(band_book, left):
         model.predict(pd.DataFrame({"Band": BANDS * 2, "Area": ["A"] * 6 + ["B"] * 6}))
     rows = [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")]
     assert rows == ([[7, 8]] if left == "row" else [])
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_level_at_two_values_keeps_every_direction_its_penalty_sees(discrete):
+    """The weakest directions of a third-difference penalty on 100 coefficients are a billionth of
+    its strongest, and a heavy weight still holds them: they are not the curve's to leave out."""
+    own = np.tile([-0.8, -0.6], 40)
+    X = pd.DataFrame({"x": np.r_[np.linspace(-1, 1, 200), own], "g": ["A"] * 200 + ["B"] * 80})
+    y = np.r_[np.zeros(200), np.where(own < -0.7, -1.0, 1.0)]
+    x, g = sg.s("x", kind="ps", k=100, m=3), sg.cat("g", base="A")
+    model = sg.SuperGLM(
+        family="gaussian",
+        selection_penalty=0.0,
+        spline_penalty=1e8,
+        discrete=discrete,
+        terms=[x, g, sg.interaction(x, g)],
+    ).fit(X, y)
+    np.testing.assert_allclose(model.predict(X)[200:], y[200:], atol=1e-6)

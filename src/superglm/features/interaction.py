@@ -28,6 +28,7 @@ import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
+from superglm._roundoff import PENALTY_RANK_CUT
 from superglm._warn import quiet_warnings
 from superglm.features import _basis_kernels
 from superglm.features._spline_build import (
@@ -344,7 +345,7 @@ def _plan_spline_cat_support(
 
 
 def _penalty_null_space(omega: NDArray, info: GroupInfo) -> NDArray:
-    """Orthonormal null space of a level's penalty, sized by its declared structural rank."""
+    """Orthonormal null space of a level's penalty, sized by its structural rank, or as REML's is."""
     if info.null_coordinates is not None:
         return info.null_coordinates.basis
     values, vectors = np.linalg.eigh(omega)
@@ -352,7 +353,7 @@ def _penalty_null_space(omega: NDArray, info: GroupInfo) -> NDArray:
     rank = ranks.get("")
     if rank is None:
         top = max(float(values[-1]), 0.0)
-        rank = int(np.count_nonzero(values > SHARED_RANK_POLICY.factor_rcond * top))
+        rank = int(np.count_nonzero(values > PENALTY_RANK_CUT * top))
     return vectors[:, : omega.shape[0] - int(rank)]
 
 
