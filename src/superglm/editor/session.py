@@ -96,6 +96,7 @@ from superglm.editor.terms import (
     term_weights_from_fit,
 )
 from superglm.editor.unseen import UnseenChoice
+from superglm.features.piecewise import Piecewise
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
 from superglm.model import fit_method
 from superglm.model.fit_state import given_weights
@@ -2591,6 +2592,13 @@ class EditorSession:
         after = np.asarray(after, dtype=np.float64).copy()
         editable = self.terms[term]
         recorded = {**params, **_edit_span(editable, indices)} if span else dict(params)
+        spec = getattr(self.model, "_specs", {}).get(term)
+        if isinstance(spec, Piecewise) and spec.constraint_rules:
+            # The knots of a flat stretch share one value, so an edit of one moves them all.
+            column, edited = spec._knot_column, indices
+            indices = np.flatnonzero(np.isin(column, column[edited]))
+            same = column[indices, None] == column[edited]
+            before, after = editable.edited_log_effect[indices].copy(), same @ after / same.sum(1)
         curve = editable.edited_log_effect.copy()
         curve[indices] = after
         kept = kept_inside_rules(self.model, editable, curve)

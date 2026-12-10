@@ -95,18 +95,27 @@ def test_an_increasing_line_is_the_best_increasing_line():
 
 
 def test_the_knots_of_a_flat_stretch_share_one_value_and_one_error():
-    """In the fit, in its summary, which keeps the base knot in its place, and in an edit."""
+    """In the fit and in its summary, which keeps the base knot in its place."""
     model = _fit(C.flat.below(4), base=8.0)
     term = model.term_inference("x")
     for flat in (term.log_relativity[:3], term.se_log_relativity[:3]):
         assert flat[0] != 0.0
         np.testing.assert_array_equal(flat, flat[0])
     assert re.findall(r"x\[\d+\]", str(model.summary())) == ["x[0]", "x[6]", "x[8]", "x[10]"]
+
+
+@pytest.mark.parametrize("base", [0.0, 8.0], ids=["the base among them", "the base elsewhere"])
+def test_an_edit_of_one_knot_of_a_flat_stretch_moves_them_all(base):
+    model = _fit(C.flat.below(4), base=base)
     session = EditorSession.from_model(model, terms=["x"])
-    session.select_x("x", 0, 4)
+    knots = pd.DataFrame({"x": _KNOTS, "z": 0.5})
+    before = session.edited_offset("x", X=knots)
+    session.select_x("x", 0, 0)
     session.shift("x", 0.2)
-    moved = session.to_model().term_inference("x", with_se=False).log_relativity
-    np.testing.assert_allclose(moved - term.log_relativity, [0.2] * 3 + [0] * 3, atol=1e-12)
+    moved = [0.2] * 3 + [0.0] * 3
+    np.testing.assert_allclose(session.edited_offset("x", X=knots) - before, moved, atol=1e-12)
+    ratio = session.to_model().predict(knots) / model.predict(knots)
+    np.testing.assert_allclose(np.log(ratio), moved, atol=1e-12)
 
 
 def test_every_reader_says_the_rule_as_written():
