@@ -531,6 +531,7 @@ def summary(
     from superglm.inference.summary import shared_cell_row_notes
 
     model_info["shared_cell_rows"] = shared_cell_row_notes(model._interaction_specs)
+    add_change_points(model, data, model_info)
     termination_reason, convergence_note = _terminal_stop(model, res)
     if convergence_note is None and termination_reason == "converged_at_precision":
         convergence_note = (
@@ -676,6 +677,7 @@ def summary(
         alpha=alpha,
         monotone_repairs=shape_repaired_feature_names(model),
         rules_enforced=rules_enforced(model),
+        change_points=getattr(model, "_change_points", None),
         precomputed_R_a=inf["R_a"],
         precomputed_edf=inf["edf"],
         precomputed_edf1=inf["edf1"],
@@ -1020,6 +1022,16 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
         )
 
     return rows
+
+
+def add_change_points(model, data: dict, model_info: dict) -> None:
+    """What the fit found of its change points, to a summary's dictionary and its footer."""
+    from superglm.model.change_point_ops import reports
+
+    found = reports(model)
+    if found:
+        data["change_points"] = [report.to_dict() for report in found]
+        model_info["change_point_notes"] = [" ".join(report.sentences) for report in found]
 
 
 def rules_enforced(model) -> bool:

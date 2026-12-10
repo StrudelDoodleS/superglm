@@ -119,6 +119,8 @@ is free.
 - Stretch ends are values of the feature. On an `OrderedCategorical` they are
   band labels, as described under
   [Ordered categoricals](#ordered-categoricals).
+- When you do not know where a stretch ends, let the fit find it; see
+  [A stretch end the fit finds](#a-stretch-end-the-fit-finds).
 
 ### Flat stretches
 
@@ -349,7 +351,322 @@ model.fit(df, y)
   unconstrained; refit with `fit()` or `fit_reml()` to enforce the rules. The
   summary and `term_inference()` mark those rule lines `not enforced: fit_path`.
   A flat stretch is part of the term's basis, so it still holds on the path and
-  is not named.
+  is not named, unless it ends at a change point.
+- A rule that ends at a [change point](#a-stretch-end-the-fit-finds) does not say
+  that a change exists. The fit puts the point where the data suit it best,
+  which can be an end of the range.
+
+## A stretch end the fit finds
+
+The rules above end a stretch at a number you type. When you do not know the
+number, put `sg.change_point()` there and the fit finds it. Three uses are
+common:
+
+- **A turn.** The prediction falls and then rises: `C.decreasing.below(turn) &
+  C.increasing.above(turn)`.
+- **A bend.** The curve is an S: `C.convex.below(bend) & C.concave.above(bend)`.
+- **A knee.** The prediction rises and then stays level:
+  `C.increasing.below(knee) & C.flat.above(knee)`.
+
+The examples below share a simulated book of 3,000 policies. Run this block
+once; it replaces `df` and `y`. In it the prediction turns at age 45, bends at
+value 25 and stops rising at mileage 15. It rises with density all the way.
+
+```python
+import numpy as np
+import pandas as pd
+
+import superglm as sg
+
+C = sg.Constraint.fit
+
+rng = np.random.default_rng(5)
+n = 3_000
+df = pd.DataFrame(
+    {
+        "age": rng.uniform(18.0, 84.0, n),
+        "value": rng.uniform(5.0, 50.0, n),
+        "mileage": rng.uniform(0.0, 30.0, n),
+        "density": rng.uniform(0.0, 10.0, n),
+    }
+)
+eta = (
+    -1.2
+    + 0.0006 * (df["age"] - 45.0) ** 2
+    + 0.9 / (1.0 + np.exp(-(df["value"] - 25.0) / 4.0))
+    + 0.06 * np.minimum(df["mileage"], 15.0)
+    + 0.05 * df["density"]
+)
+y = rng.poisson(np.exp(eta)).astype(float)
+```
+
+### A turn
+
+```python
+import superglm as sg
+
+turn = sg.change_point()
+rules = C.decreasing.below(turn) & C.increasing.above(turn)
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[
+        sg.s("age", kind="ps", knots=list(range(25, 81, 5)), constraint=rules),
+        sg.s("value"),
+        sg.s("mileage"),
+        sg.s("density"),
+    ],
+)
+model.fit_reml(df, y)
+
+found = model.change_point(turn)
+found.position  # 45.0
+found.about_as_well  # (45.0, 50.0)
+found.to_frame()  # one row for each position searched
+```
+
+`model.summary()` prints the rule with the position in it, and a paragraph
+below the table:
+
+> Change point on age: 45, the position that fits best of the 14 searched,
+> from 18 to 84. Positions that fit about as well (within 3.84): 45, 50.
+> Standard errors take the position as given and do not account for the
+> search.
+
+```{figure} ../images/change-points/turn.png
+:alt: Two panels for a turn on age in a simulated book. Left, the fitted relativity falls to age 45 and rises after it, with a vertical line at 45 and ticks at 45 and 50. Right, how much worse each of the 14 positions fits than the best, with 45 and 50 under the line at 3.84.
+
+Left: the fitted relativity, with a line at the position found and a tick at each
+position that fits about as well. Right: how much worse each position fits than
+the best. The ring marks the one used, and a triangle one that is off the chart.
+```
+
+Read the position and the list together. Here the data put the turn at 45, and
+50 would do nearly as well.
+
+### A bend
+
+```python
+import superglm as sg
+
+bend = sg.change_point()
+rules = C.convex.below(bend) & C.concave.above(bend)
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[
+        sg.s("age"),
+        sg.s("value", kind="ps", knots=list(range(10, 50, 5)), constraint=rules),
+        sg.s("mileage"),
+        sg.s("density"),
+    ],
+)
+model.fit_reml(df, y)
+print(" ".join(model.change_point(bend).sentences))
+```
+
+> Change point on value: 25, the position that fits best of the 10 searched,
+> from 5.012 to 49.99. Positions that fit about as well (within 3.84): 20, 25,
+> 30. Standard errors take the position as given and do not account for the
+> search.
+
+```{figure} ../images/change-points/bend.png
+:alt: Two panels for a bend on value in a simulated book. Left, the fitted relativity is an S whose slope stops growing at 25, with a vertical line there and ticks at 20, 25 and 30. Right, how much worse each of the 10 positions fits than the best, with 20, 25 and 30 under the line at 3.84.
+
+The curve speeds up to 25 and slows down from it. A bend is harder to place than
+a turn, and three of the ten positions fit about as well.
+```
+
+### A knee
+
+```python
+import superglm as sg
+
+knee = sg.change_point()
+rules = C.increasing.below(knee) & C.flat.above(knee)
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[
+        sg.s("age"),
+        sg.s("value"),
+        sg.s("mileage", kind="ps", knots=list(range(3, 30, 3)), constraint=rules),
+        sg.s("density"),
+    ],
+)
+model.fit_reml(df, y)
+print(" ".join(model.change_point(knee).sentences))
+```
+
+> Change point on mileage: 18, of the 10 positions searched, from 3 to 29.98.
+> 18 gives the longest level stretch within 3.84 of the best. The level
+> stretch costs 3.5, against the same curve allowed to keep rising. Positions
+> that fit about as well (within 3.84): 18, 21, 24, 27, 29.98. Standard errors
+> take the position as given and do not account for the search.
+
+```{figure} ../images/change-points/knee.png
+:alt: Two panels for a knee on mileage in a simulated book. Left, the fitted relativity rises to 18 and is level from it, with a vertical line at 18 and ticks at 18, 21, 24, 27 and 30. Right, how much worse each of the 10 positions fits than the best: 18, 21, 24, 27 and 30 are under the line at 3.84, and 18, the lowest of them, is the one used.
+
+The five positions under the line fit about as well. The knee takes the lowest
+of them, which gives the longest level stretch.
+```
+
+A knee is placed differently from a turn, because the best fit cannot place it.
+A curve that is level from 18 is also level from 21, so the best fit leans to
+the latest position whatever the data say. The fit takes the earliest position
+that fits about as well as the best instead. **That cut-off, 3.84, decides where
+the knee lands.** A rule on one side only, such as `C.increasing.below(p)`, is
+placed the same way: the longest rising stretch that fits about as well.
+
+The last position is the highest mileage in the data, where the curve has no
+level stretch at all. So the fit also finds out whether a level stretch suits
+the data. The same rules on `density`, which rises all the way:
+
+> Change point on density: 9.986, of the 10 positions searched, from 1 to
+> 9.986. No level stretch is used: the shortest on offer, above 9, costs 89.3,
+> more than the 3.84 allowed. The curve has this shape without the rules, so
+> they change nothing. Positions that fit about as well (within 3.84): 9.986.
+> Standard errors take the position as given and do not account for the
+> search.
+
+Even the shortest level stretch fits clearly worse, so none is used and density
+keeps its effect.
+
+### Which positions are searched
+
+- **On a spline, its interior knots and the two ends of its range.** Give the
+  term knots at the positions you would accept, with `knots=`. A smooth curve
+  needs some room to bend, so a knee often lands one knot past a sharp corner.
+- **On an `OrderedCategorical`, its levels.** Positions then read as levels:
+  `decreasing.below('C') & increasing.above('C')`.
+- **`sg.change_point(within=(30, 60))` keeps the search inside a range,** both
+  ends included. On an ordered term the ends are levels: `within=("B", "E")`.
+  See [below](#keeping-the-search-inside-a-range) for what it leaves out.
+- **Every position is fitted in full.** With several change points in a model,
+  every combination of positions is. More than 500 combinations is refused.
+- **The term's other rules hold at every position.**
+  `C.max_step(0.02, per=1) & C.decreasing.below(turn) & C.increasing.above(turn)`
+  limits the slope wherever the turn lands.
+- **Every position is compared at the same smoothing.** The fit chooses the
+  smoothing first, without the rules that end at a change point. It chooses a
+  negative binomial theta or a Tweedie power then too.
+- **A tie goes to the lowest position,** and the summary names every position
+  in the tie.
+
+### When the point lands at an end
+
+At an end of the range, the rule on the side with nothing left does nothing. So
+the fit can also tell you that there is no turn, or no knee:
+
+- **A turn at the lowest value** is a curve that only rises, and at the highest
+  one that only falls. The summary says `The data put the change point at the
+  end of the range (18), so the curve rises throughout.`
+- **A bend at an end** is a curve that is only convex or only concave.
+- **A knee at the highest value** is a curve that never becomes level. The
+  summary says `No level stretch is used`, with what the shortest one would
+  cost.
+- **Two change points in one place** leave nothing between them. A curve that
+  falls, is level and then rises can land on one point, where it only turns.
+
+### Keeping the search inside a range
+
+`within=` also keeps the search from the ends of the range, unless it reaches
+them. A knee with `within=(6, 18)` must be level from 18 at the latest, and a
+turn must fall up to 6 and rise from 18, whatever the data say. Use it where you
+know the point lies inside.
+
+`fit_reml()` then chooses the smoothing with the shortest level stretch that
+`within=` allows in place, as it does for a level stretch you type. It cannot do
+that for a turn or a bend. Where the data put one outside `within=`, the
+smoothing can leave the curve no room to turn, and the input little or no
+effect. The fit warns when that may have happened, and the summary says how much
+better the end of the range fits. Widen `within=`, or drop the rules.
+
+### Positions that fit about as well
+
+A position is on the list when its fit is within 3.84 of the best. The number
+compared is the deviance plus the smoothing penalty, divided by the dispersion.
+3.84 is a conventional cut-off, and it carries no promise of how often the list
+holds the true position. The list describes the search. It does not say that a
+change exists.
+
+- **A short list** says the data place the point well.
+- **A list with a gap,** such as 29, 34 and 73, says two parts of the range
+  compete. Plot the term before you use it.
+- **"The data do not locate it"** says every position fits about as well. The
+  position used is then close to arbitrary.
+- **"It is the lowest position searched"** says the point may be outside the
+  range you searched.
+- **"The data put the change point at the end of the range"** says the data do
+  not need the point.
+
+`found.to_frame()` holds the comparison for every position, and
+`found.to_dict()` the same for a chart.
+
+### Standard errors
+
+Standard errors take the position as given. They do not account for the search,
+so do not lean on them near the change point.
+
+A found level stretch and a typed one can report different errors. A typed one
+is built into the term, so the error there counts it as known. Of a found one,
+only the part that every position shares is built in: with `within=(6, 18)`, a
+knee is level from 18 wherever it lands. On the rest, the error is that of the
+fit without the rule, which is wider. With no part shared, as when the end of
+the range is searched, that is the whole stretch. The predictions do not depend
+on which is reported.
+
+`sandwich_covariance()` is not available where a rule binds. A turn or a bend
+nearly always binds, found or typed.
+
+### Refits, folds, copies and saved models
+
+- **Every fit searches again.** So does each cross-validation fold, each clone
+  and each refit in the editor. To keep a position, type it.
+- **Typing the position found can change the model a little.** Typed rules also
+  hold in the fits that choose theta or the power, and a typed level stretch
+  holds while `fit_reml()` chooses the smoothing. A position at an end cannot be
+  typed: write the rule that is left, such as `C.increasing`.
+- **A saved model keeps its positions.** In a new process,
+  `loaded.change_points[0].position` reads the first one.
+- **A repair or an edit after the fit keeps the position.** The summary then
+  says the search ran before the change.
+
+### What it costs
+
+Each position takes one more fit, at smoothing already chosen. One change point
+on a term with 12 knots adds 14 fits. Two on the same term add about 105.
+`within=` cuts the positions, and adds a fit for each end it leaves out.
+Cross-validation multiplies this by the number of folds.
+
+### What is refused
+
+| You wrote | Do this instead |
+|---|---|
+| A change point with fewer than two positions to search | Widen `within=`, give the term more knots, or type the position |
+| More than 500 combinations of positions | Narrow the change points with `within=` |
+| One change point on two inputs | Declare one change point for each |
+| `C.increasing.below(p) & C.increasing.above(p)` | Write `C.increasing` |
+| A change point in a rule with `.with_interactions` | Type the position, or drop `.with_interactions` |
+| A change point at the end of a `max_step`, as in `C.max_step(0.02, per=1).below(p)` | Type the position, or limit the whole curve |
+| A change point in a `SuperLSS` model | Type the position |
+
+`fit_path()` searches for nothing. It warns and leaves out the rules that end at
+a change point.
+
+If no position can be fitted, the model is fitted without those rules. A
+`ShapeConstraintIgnoredWarning` and the summary both say so. A level stretch
+that every position shares stays, and both say that too.
+
+Comparing every position matters: in a least-squares version of the bend the
+comparison has several low points, and a search that stops at the first can
+miss the best (Feng, Chen, Han, Carroll and Samworth, arXiv:2107.07257, Figure
+4). The same paper leaves inference for the position to future work. Finding
+where a curve leaves its baseline level is known as threshold estimation
+(Mallik, Sen, Banerjee and Michailidis, arXiv:1106.1916).
 
 ## A rule that reaches the interactions
 
@@ -972,6 +1289,8 @@ These combinations are intentionally guarded:
 - `Constraint.fit.flat` on a spline of degree 0
 - `polynomial_ranges=` on a term that also has a shape constraint
 - a shape rule other than a cap on a `Categorical`
+- a change point in a `SuperLSS` model, in a rule with `.with_interactions`, or
+  at the end of a `max_step` (see [What is refused](#what-is-refused))
 
 If you need one of these combinations, treat it as unsupported rather than
 assuming it is a valid workflow.

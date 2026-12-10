@@ -33,6 +33,9 @@ constructor builds from a pair of columns are on the
    superglm.LevelGrouping
    superglm.collapse_levels
    superglm.Constraint
+   superglm.change_point
+   superglm.ChangePoint
+   superglm.FoundChangePoint
    superglm.OFFSET
    superglm.offset_smooth
 ```

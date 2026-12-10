@@ -6,7 +6,9 @@ import math
 import numbers
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
+
+from superglm.features.change_point import ChangePoint
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -22,12 +24,21 @@ _FIT_TIME_ONLY = (
     "repairs one monotone or curvature shape after the fit and cannot combine rules"
 )
 _REACH = ".with_interactions"
+# A rule's stretch end as declared: a number, a band label, or a position the fit finds.
+type End = float | str | ChangePoint
 
 
-def _fmt(x: float | str) -> str:
-    if isinstance(x, str):
+def _fmt(x: End) -> str:
+    if not isinstance(x, numbers.Real):  # a level's label or a change point
         return repr(x)
     return str(int(x)) if float(x).is_integer() else repr(float(x))
+
+
+def _refuse_reach_to_change_point(rule: str) -> ValueError:
+    return ValueError(
+        f"{rule}: a rule that reaches the term's interactions cannot end at a change point yet; "
+        f"type the position, or drop {_REACH}"
+    )
 
 
 def _check_end(x: float | str | None) -> None:
@@ -43,19 +54,20 @@ class ConstraintSpec:
     A single shape rule: when it is applied, and what it requires.
 
     ``lo`` and ``hi`` bound the stretch of the feature the rule applies to
-    (``None`` is unbounded; an end is a number or an ordered-categorical band
-    label). ``bounds`` carries the two numbers of a ``cap`` (lo, hi) or a
-    ``max_step`` (up, down), and ``per`` the distance a ``max_step`` is for,
-    ``None`` for one step between levels. ``interactions`` says the rule holds
-    for the term together with every interaction that contains it, at every
-    value of the other inputs, where a plain rule holds for the term alone.
-    Rules join with ``&`` into :class:`ConstraintRules`.
+    (``None`` is unbounded; an end is a number, an ordered-categorical band
+    label, or a :class:`ChangePoint` the fit finds). ``bounds`` carries the two
+    numbers of a ``cap`` (lo, hi) or a ``max_step`` (up, down), and ``per`` the
+    distance a ``max_step`` is for, ``None`` for one step between levels.
+    ``interactions`` says the rule holds for the term together with every
+    interaction that contains it, at every value of the other inputs, where a
+    plain rule holds for the term alone. Rules join with ``&`` into
+    :class:`ConstraintRules`.
     """
 
     mode: Literal["fit", "postfit"]
     kind: Literal["increasing", "decreasing", "convex", "concave", "flat", "cap", "max_step"]
-    lo: float | str | None = None
-    hi: float | str | None = None
+    lo: End | None = None
+    hi: End | None = None
     bounds: tuple[float, float] | None = None
     interactions: bool = False
     per: float | None = None
@@ -68,10 +80,12 @@ class ConstraintSpec:
                 f"{_REACH} is fit-time only: write it with Constraint.fit. Constraint.postfit "
                 "repairs a main-effect curve after the fit and cannot move an interaction"
             )
+        if self.change_points:
+            raise _refuse_reach_to_change_point(self._text())
         return replace(self, interactions=True)
 
     @property
-    def stretch(self) -> tuple[float | str | None, float | str | None]:
+    def stretch(self) -> tuple[End | None, End | None]:
         return (self.lo, self.hi)
 
     @property
@@ -81,31 +95,45 @@ class ConstraintSpec:
         up, down = self.bounds
         return math.log1p(-down) / self.per, math.log1p(up) / self.per
 
-    def _with_stretch(self, lo: float | str | None, hi: float | str | None) -> ConstraintSpec:
+    @property
+    def change_points(self) -> tuple[ChangePoint, ...]:
+        """The change points the rule's stretch ends at."""
+        return tuple(end for end in self.stretch if isinstance(end, ChangePoint))
+
+    def _with_stretch(self, lo: End | None, hi: End | None) -> ConstraintSpec:
         if self.mode != "fit":
             raise ValueError(_FIT_TIME_ONLY.format(what="a stretch"))
         if self.kind not in _STRETCH_KINDS:
             raise ValueError(f"{self.describe()} applies to the whole curve and takes no stretch")
         if self.stretch != (None, None):
             raise ValueError(f"{self.describe()} already has a stretch; give one stretch per rule")
-        _check_end(lo)
-        _check_end(hi)
+        for end in (lo, hi):
+            if not isinstance(end, ChangePoint):
+                _check_end(end)
         if lo is not None and hi is not None and lo == hi:
             raise ValueError(
                 f"within({_fmt(lo)}, {_fmt(hi)}) starts and ends at the same point, which "
                 "leaves no stretch; give two different ends"
             )
-        return replace(self, lo=lo, hi=hi)
+        stretched = replace(self, lo=lo, hi=hi)
+        if self.kind == "max_step" and stretched.change_points:
+            raise ValueError(
+                f"{stretched._text()}: a max_step limit cannot end at a change point yet; type "
+                "the position, or drop the stretch to limit the whole curve"
+            )
+        if self.interactions and stretched.change_points:
+            raise _refuse_reach_to_change_point(stretched._text())
+        return stretched
 
-    def below(self, x: float | str) -> ConstraintSpec:
+    def below(self, x: End) -> ConstraintSpec:
         """Apply the rule up to ``x`` only."""
         return self._with_stretch(None, x)
 
-    def above(self, x: float | str) -> ConstraintSpec:
+    def above(self, x: End) -> ConstraintSpec:
         """Apply the rule from ``x`` upward only."""
         return self._with_stretch(x, None)
 
-    def within(self, a: float | str, b: float | str) -> ConstraintSpec:
+    def within(self, a: End, b: End) -> ConstraintSpec:
         """Apply the rule between ``a`` and ``b`` only."""
         return self._with_stretch(a, b)
 
@@ -178,6 +206,36 @@ class ConstraintRules:
         """Whether the rules hold for the term together with its interactions."""
         return bool(self.rules) and all(r.interactions for r in self.rules)
 
+    @property
+    def change_points(self) -> tuple[ChangePoint, ...]:
+        """The change points the rules end at, in order of first use."""
+        return tuple(dict.fromkeys(point for r in self.rules for point in r.change_points))
+
+    def at(self, positions: Mapping[ChangePoint, End]) -> ConstraintRules:
+        """The rules in the order written, with each change point at its position.
+
+        A rule that ends at one with no position is left out.
+        """
+
+        def place(x: End | None) -> End | None:
+            return positions[x] if isinstance(x, ChangePoint) else x
+
+        return ConstraintRules(
+            tuple(
+                replace(r, lo=place(r.lo), hi=place(r.hi)) if r.change_points else r
+                for r in self.rules
+                if all(point in positions for point in r.change_points)
+            )
+        )
+
+    def placed(
+        self, positions: Mapping[ChangePoint, float | str]
+    ) -> tuple[ConstraintRules, ConstraintRules]:
+        """The rules that end at no change point, then those whose change points are placed."""
+        typed = tuple(r for r in self.rules if not r.change_points)
+        found = tuple(r for r in self.rules if r.change_points)
+        return ConstraintRules(typed), ConstraintRules(found).at(positions)
+
     def describe(self) -> str:
         """Format the combined rules as a human-readable ``&``-joined string."""
         return " & ".join(r.describe() for r in self.rules)
@@ -196,10 +254,10 @@ class ConstraintRules:
         return ConstraintRules(chosen), ConstraintRules(rest)
 
     def _resolve(self, position: Callable[[float | str], float]) -> ConstraintRules:
-        """Replace every stretch end by ``position(end)``, then re-check the rules."""
+        """Replace every typed stretch end by ``position(end)``, then re-check the rules."""
 
-        def place(x: float | str | None) -> float | None:
-            return None if x is None else position(x)
+        def place(x: End | None) -> float | ChangePoint | None:
+            return x if x is None or isinstance(x, ChangePoint) else position(x)
 
         resolved = ConstraintRules(
             tuple(replace(r, lo=place(r.lo), hi=place(r.hi)) for r in self.rules)
@@ -223,6 +281,7 @@ class ConstraintRules:
                 raise ValueError(
                     f"give at most one {kind} rule per term; merge them into one{remedy}"
                 )
+        self._refuse_change_points()
         if any(r.interactions for r in self.rules) and not self.reaches_interactions:
             raise ValueError(
                 f"{self.describe()} gives {_REACH} to some of this term's rules and not to "
@@ -234,11 +293,14 @@ class ConstraintRules:
         """Refuse reversed stretches and stretches that overlap, once their ends are placed.
 
         A stretch whose end is a band label is skipped: an ordered term compares
-        those in level order before it places them.
+        those in level order before it places them. So is one that ends at a
+        change point, which has no position yet.
         """
-        placed = [r for r in self.rules if not isinstance(r.lo, str) and not isinstance(r.hi, str)]
+        unplaced = str | ChangePoint
+        placed = [r for r in self.rules if not any(isinstance(x, unplaced) for x in r.stretch)]
         for r in placed:
-            if r.lo is not None and r.hi is not None and not r.lo < r.hi:
+            lo, hi = cast(tuple[float | None, float | None], r.stretch)
+            if lo is not None and hi is not None and not lo < hi:
                 raise ValueError(
                     f"{r.describe()} needs lo < hi; swap the ends or use a single below/above"
                 )
@@ -247,6 +309,22 @@ class ConstraintRules:
             for i, a in enumerate(members):
                 for b in members[i + 1 :]:
                     self._refuse_overlap(a, b)
+
+    def _refuse_change_points(self) -> None:
+        """Refuse change points no fit can place: on a rule that reaches, or under one shape."""
+        ruled = [r for r in self.rules if r.change_points]
+        if ruled and any(r.interactions for r in self.rules):
+            raise _refuse_reach_to_change_point(ruled[0]._text())
+        for point in self.change_points:
+            above = {r.kind: r for r in ruled if r.lo == point}
+            for below in (r for r in ruled if r.hi == point and r.kind in above):
+                whole = replace(below, hi=above[below.kind].hi)
+                self._validate_one(whole)
+                raise ValueError(
+                    f"{below.describe()} & {above[below.kind].describe()} is the same rule on "
+                    "both sides of the change point, so it asks for the same shape wherever the "
+                    f"point lands; write {whole.describe()} and drop the change point"
+                )
 
     @staticmethod
     def _validate_one(r: ConstraintSpec) -> None:
@@ -260,8 +338,8 @@ class ConstraintRules:
 
     @staticmethod
     def _refuse_overlap(a: ConstraintSpec, b: ConstraintSpec) -> None:
-        start = max(-math.inf if a.lo is None else a.lo, -math.inf if b.lo is None else b.lo)
-        stop = min(math.inf if a.hi is None else a.hi, math.inf if b.hi is None else b.hi)
+        start = max(-math.inf if r.lo is None else cast(float, r.lo) for r in (a, b))
+        stop = min(math.inf if r.hi is None else cast(float, r.hi) for r in (a, b))
         if start < stop:
             raise ValueError(
                 f"{a.describe()} and {b.describe()} both apply on [{_fmt(start)}, {_fmt(stop)}]; "

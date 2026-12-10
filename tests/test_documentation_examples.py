@@ -320,6 +320,25 @@ def _execution_results() -> dict[str, object]:
         "rating_payload": rating_payload,
         "term": term,
         "tweedie_profile": tweedie_profile,
+        "change_point": superglm.FoundChangePoint(
+            point=superglm.change_point(),
+            terms=("age",),
+            rules="decreasing.below(45) & increasing.above(45)",
+            candidates=(40.0, 45.0),
+            state=("converged",) * 2,
+            criterion=(8.0, 0.0),
+            deviance=(108.0, 100.0),
+            dispersion=1.0,
+            scaled=True,
+            left_out=(),
+            combinations=2,
+            position=45.0,
+            chosen_by="best_fit",
+            about_as_well=(45.0,),
+            located=True,
+            figures=4,
+            places=(40.0, 45.0),
+        ),
     }
 
 
@@ -413,6 +432,9 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
     )
     _method_double(monkeypatch, superglm.SuperGLM, "predict", side_effect=predict)
     _method_double(monkeypatch, superglm.SuperGLM, "summary", return_value="model summary")
+    _method_double(
+        monkeypatch, superglm.SuperGLM, "change_point", return_value=results["change_point"]
+    )
     _method_double(monkeypatch, superglm.SuperGLM, "metrics", return_value=metrics)
     _method_double(
         monkeypatch,
@@ -822,6 +844,37 @@ def test_the_large_loss_stories_run_as_written(tmp_path, monkeypatch):
     }
     assert from_models.lambdas_["exceedance.DrivAge"] == 0.5
     assert from_models_api.lambdas_ == from_models.lambdas_
+
+
+def test_the_stretch_end_the_fit_finds_reads_as_the_page_says() -> None:
+    """Each block fits a model whose paragraph is the one quoted under it."""
+    page = _ROOT / "docs" / "how-to" / "constrain-a-smooth.md"
+    heading = "## A stretch end the fit finds"
+    section = page.read_text(encoding="utf-8").split(f"\n{heading}\n")[1]
+    quoted = [
+        " ".join(quote.replace("\n> ", " ").split())
+        for quote in re.findall(r"^> ((?:.+\n> )*.+)$", section, re.MULTILINE)
+    ]
+    namespace: dict = {}
+    found = []
+    for block in _section_blocks(page, heading):
+        exec(compile(block, f"{page.name}#{heading}", "exec"), namespace)
+        if "model" in namespace:
+            found.extend(namespace.pop("model").change_points)
+    turn, _, knee = found
+    assert (turn.position, turn.about_as_well) == (45.0, (45.0, 50.0))
+    assert knee.position == 18.0 and knee.cost == pytest.approx(3.5, abs=0.01)
+
+    point, C = superglm.change_point(), superglm.Constraint.fit
+    rules = C.increasing.below(point) & C.flat.above(point)
+    density = superglm.s("density", kind="ps", knots=list(range(1, 10)), constraint=rules)
+    rising = superglm.SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        terms=[*map(superglm.s, ("age", "value", "mileage")), density],
+    ).fit_reml(namespace["df"], namespace["y"])
+    found.append(rising.change_point(point))
+    assert [" ".join(each.sentences) for each in found] == quoted
 
 
 def test_native_fit_and_profile_examples_configure_features_explicitly() -> None:

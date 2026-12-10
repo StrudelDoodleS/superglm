@@ -2,6 +2,7 @@
 
     uv run python benchmarks/qp_random_search.py --cases 20000 --seed 1
     uv run python benchmarks/qp_random_search.py --cases 5000 --out failures/
+    uv run python benchmarks/qp_random_search.py --cases 5000 --opposite
 
 Run it before the first push of any change to ``solvers/constrained_qp.py``
 and report its counts in the pull request. Each case is
@@ -14,6 +15,12 @@ tight or slack, and a random warm working set. A strictly convex QP's optimum
 is the equality-constrained minimiser of its own active set, so the minimum
 objective over every feasible equality-constrained minimiser (all ``2^m``
 working sets, ``m <= 8``) is the exact optimum, found without the solver.
+
+``--opposite`` gives one or two rows of each case a bound of zero and adds
+their opposites, which is how a level stretch at a found position is held and
+which the solver is told to solve out, and in some cases a coefficient that
+neither the objective nor any row sees, as a level with no claims is. With
+``--as-rows`` the solver is not told.
 
 Each case is counted as one of:
 
@@ -39,7 +46,7 @@ from pathlib import Path
 
 import numpy as np
 
-from superglm.solvers.constrained_qp import solve_constrained_qp
+from superglm.solvers.constrained_qp import _constraint_structure, solve_constrained_qp
 
 U = np.finfo(np.float64).eps / 2
 
@@ -64,6 +71,33 @@ def _case(rng: np.random.Generator) -> dict[str, np.ndarray | list[int]]:
         "b": A @ start - slack,
         "start": start,
         "active": active,
+    }
+
+
+def _with_opposites(rng: np.random.Generator, case: dict) -> dict:
+    """``case`` with one or two rows at zero and their opposites, and maybe an unseen column.
+
+    Two coefficients at least are left free.
+    """
+    H, g, A, start = (case[name].copy() for name in ("H", "g", "A", "start"))
+    seen = len(g)
+    if rng.random() < 0.3:
+        unseen = int(rng.integers(len(g)))
+        H[unseen], H[:, unseen], g[unseen], A[:, unseen] = 0.0, 0.0, 0.0, 0.0
+        seen -= 1
+    level = rng.choice(len(A), max(0, min(int(rng.integers(1, 3)), seen - 2)), replace=False)
+    start = start - np.linalg.pinv(A[level]) @ (A[level] @ start)
+    b = A @ start - (case["A"] @ case["start"] - case["b"])
+    b[level] = 0.0
+    b[np.abs(b) < 1e-14] = 0.0  # a row parallel to one of them
+    return {
+        **case,
+        "H": H,
+        "g": g,
+        "A": np.vstack([A, -A[level]]),
+        "b": np.concatenate([b, np.zeros(len(level))]),
+        "start": start,
+        "equal": [*level.tolist(), *range(len(A), len(A) + len(level))],
     }
 
 
@@ -115,12 +149,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--cases", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--opposite", action="store_true", help="rows with their opposites")
+    parser.add_argument("--as-rows", action="store_true", help="opposites left to the active set")
     parser.add_argument("--out", type=Path, help="directory for wrong or raising cases")
     options = parser.parse_args(argv)
     rng = np.random.default_rng(options.seed)
     counts = dict.fromkeys(("ok", "wrong", "unconverged", "error", "unchecked"), 0)
     for number in range(options.cases):
-        case = _case(rng)
+        case = _with_opposites(rng, _case(rng)) if options.opposite else _case(rng)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -131,6 +167,9 @@ def main(argv: list[str] | None = None) -> int:
                     case["b"],
                     active_set_init=list(case["active"]),
                     beta_start=case["start"].copy(),
+                    _structure=_constraint_structure(case["A"], case["equal"])
+                    if options.opposite and not options.as_rows
+                    else None,
                 )
             verdict = _verdict(case, result)
         except Exception:

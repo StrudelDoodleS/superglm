@@ -288,7 +288,8 @@ def select_structured_group(
         raise ValueError("group_matrices and groups must have the same length.")
 
     for group in groups:
-        if group.constraints is not None:
+        # A term that waits for a change point's position is tagged before it has rows.
+        if group.constraints is not None or group.monotone_engine == "qp":
             return _selection_failure(
                 f"group {group.name!r} has coefficient constraints",
                 mode,

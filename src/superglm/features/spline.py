@@ -149,6 +149,8 @@ class _SplineBase:
     # ``(value, label)`` of each level when the spline is an ordered term's basis,
     # so a message names levels rather than their values; None otherwise.
     _axis_levels: tuple[tuple[float, Any], ...] | None = None
+    # Its term's ``_change_point_rows.always_level``, where the spline cannot tell it.
+    _always_level: ConstraintRules | None = None
     # The default policy (REML estimates the smoothing parameter), for a spline
     # pickled before the field existed.
     _lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None

@@ -2497,6 +2497,7 @@ class ModelMetrics:
             alpha=alpha,
             monotone_repairs=repaired,
             rules_enforced=rules_enforced(self._model),
+            change_points=getattr(self._model, "_change_points", None),
             # A shape repair republishes coefficients from a constrained
             # estimator; the marker and the withholding that go with it belong
             # on every summary surface, not only ``model.summary()``.
@@ -2605,7 +2606,7 @@ class ModelMetrics:
                 ),
             },
         }
-        from superglm.model.report_ops import rules_enforced
+        from superglm.model.report_ops import add_change_points, rules_enforced
 
         reach = rule_reach_record(
             self._groups,
@@ -2642,6 +2643,8 @@ class ModelMetrics:
             "n_iter": self._result.n_iter,
             "standard_error_note": self._standard_error_note(),
         }
+
+        add_change_points(self._model, data, model_info)
 
         # NB theta profile info
         nb_pr = getattr(self._model, "_nb_profile_result", None)

@@ -62,6 +62,10 @@ _SPECTRAL_DIMENSION_SLACK = 512.0
 _STRUCTURAL_NORM_ROUNDING_SLACK = 32.0
 _STRUCTURAL_CONSISTENCY_FLOOR = _STRUCTURAL_NORM_ROUNDING_SLACK * _EPS
 
+# The share of its length that a row moves over the coefficients that meet the rows solved out,
+# at or under which those rows imply it.
+_IMPLIED_TOL = 1e-10
+
 # Row actions past these, or tiny but nonzero, take the scaled path in ``_constraint_actions``.
 _HUGE_ACTION = np.finfo(np.float64).max / 4
 _TINY_ACTION = np.finfo(np.float64).tiny
@@ -922,6 +926,20 @@ def _constraint_blocks(A: NDArray) -> _ConstraintBlocks:
     )
 
 
+class _Equalities(NamedTuple):
+    """The rows that hold ``a @ beta`` at zero, a row and its opposite, and the system without them.
+
+    ``rows`` are those rows and ``rest`` the others. ``free`` is an orthonormal basis of the
+    coefficients that meet them, in which the other rows are ``A``, with ``structure``.
+    """
+
+    rows: list[int]
+    rest: NDArray
+    free: NDArray
+    A: NDArray
+    structure: _ConstraintStructure
+
+
 class _ConstraintStructure(NamedTuple):
     """What a solve reads from ``A`` alone, for a system several solves share.
 
@@ -929,7 +947,8 @@ class _ConstraintStructure(NamedTuple):
     ``scaled_rows`` is each row divided by ``row_max``, or by 1 for a zero row:
     the working subproblem's equality rows. ``unit_rows`` are those rows at
     unit Euclidean norm, zero for a zero row (``_WorkingBasis``), and
-    ``blocks`` is ``_constraint_blocks(A)``.
+    ``blocks`` is ``_constraint_blocks(A)``. ``equalities`` are the rows
+    to solve out, if any.
     """
 
     abs_entries: NDArray
@@ -937,10 +956,17 @@ class _ConstraintStructure(NamedTuple):
     scaled_rows: NDArray
     unit_rows: NDArray
     blocks: _ConstraintBlocks
+    equalities: _Equalities | None = None
 
 
-def _constraint_structure(A: NDArray) -> _ConstraintStructure:
-    """Build ``_ConstraintStructure`` for ``A``, once for every solve on that system."""
+def _constraint_structure(A: NDArray, equal: list[int] | None = None) -> _ConstraintStructure:
+    """Build ``_ConstraintStructure`` for ``A``, once for every solve on that system.
+
+    ``equal`` are rows that come in opposite pairs bounded by zero. An active-set path meets
+    such a pair one row at a time and can circle between its sides; a basis of the
+    coefficients that meet them all solves them out (the null-space method, Nocedal and
+    Wright 2006, section 16.2). A row they imply is zero there, and not its rounding.
+    """
     A = np.asarray(A, dtype=float)
     abs_A = np.abs(A)
     row_max = np.max(abs_A, axis=1, initial=0.0)
@@ -949,7 +975,19 @@ def _constraint_structure(A: NDArray) -> _ConstraintStructure:
     unit_rows = np.divide(
         scaled_rows, norm[:, None], out=np.zeros_like(A), where=norm[:, None] > 0.0
     )
-    return _ConstraintStructure(abs_A, row_max, scaled_rows, unit_rows, _constraint_blocks(A))
+    equalities = None
+    if equal:
+        from superglm.solvers.irls_direct._finalise import _active_face_basis
+
+        rest = np.setdiff1d(np.arange(len(A)), equal)
+        free = _active_face_basis(A[equal])
+        reduced = A[rest] @ free
+        size = np.linalg.norm(A[rest], axis=1)
+        reduced[np.linalg.norm(reduced, axis=1) <= _IMPLIED_TOL * size] = 0.0
+        equalities = _Equalities(equal, rest, free, reduced, _constraint_structure(reduced))
+    return _ConstraintStructure(
+        abs_A, row_max, scaled_rows, unit_rows, _constraint_blocks(A), equalities
+    )
 
 
 def _homogeneous_feasible_start(
@@ -1436,10 +1474,29 @@ def solve_constrained_qp(
     rows. A beta_start that does not meet them is ignored. The optional _trace_run emits blocking decisions
     only when explicitly enabled. _structure is _constraint_structure(A), for a
     caller that solves on one A repeatedly; without it each solve builds it.
+    Its equalities, rows in opposite pairs, are solved out, and are in the
+    active set the result reports.
     _decomposition is likewise decompose_gram of H's symmetric part.
     Result rank metadata describes the shared H decomposition; no ridge is
     added.
     """
+    if _structure is not None and _structure.equalities is not None:
+        equal, rest, free, reduced, structure = _structure.equalities
+        warm = np.isin(rest, [] if active_set_init is None else active_set_init)
+        result = solve_constrained_qp(
+            free.T @ H @ free,
+            free.T @ g,
+            reduced,
+            b[rest],
+            np.flatnonzero(warm).tolist(),
+            max_iter,
+            tol,
+            beta_start=None if beta_start is None else free.T @ beta_start,
+            _trace_run=_trace_run,
+            _structure=structure,
+        )
+        active = [*equal, *rest[result.active_set].tolist()]
+        return replace(result, beta=free @ result.beta, active_set=active)
     if max_iter is None:
         max_iter = _qp_iteration_budget(A)
     departed: list[bool] = []

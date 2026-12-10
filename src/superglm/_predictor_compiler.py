@@ -28,6 +28,7 @@ from superglm.features._spline_runtime import bin_knots
 from superglm.features._spline_select import build_select_group_info
 from superglm.features._stretch import margins_on_stretches, placed_stretch, stretch_text
 from superglm.features.categorical import Categorical
+from superglm.features.constraint import rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
     CategoricalInteraction,
@@ -547,7 +548,10 @@ def _resolve_lambda_policies(spec: Any, infos: list[GroupInfo]) -> None:
 
 
 def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: int):
-    """A QP main effect's shape rows in solver coordinates, rebuilt from its raw rows."""
+    """A QP main effect's shape rows in solver coordinates, rebuilt from its raw rows.
+
+    None for a term whose only rules wait for a change point's position.
+    """
     raw_builder = getattr(spec, "_build_monotone_constraints_raw", None)
     if raw_builder is None:
         raise RuntimeError(
@@ -560,7 +564,8 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
         raise RuntimeError(
             f"QP constraint width for feature {name!r} does not match its solver-coordinate group"
         )
-    return constraints
+    waits = not constraints.n_constraints and rules_of(spec).change_points
+    return None if waits else constraints
 
 
 def _sz_turn(build: _Build, info: GroupInfo, name: str, binned, label: Hashable) -> bool:
