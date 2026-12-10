@@ -16,6 +16,9 @@ those builders' rows, which exist at every degree.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
+
 import numpy as np
 import scipy.linalg
 from numpy.lib.stride_tricks import sliding_window_view
@@ -36,6 +39,8 @@ ShapePiece = tuple[str, float, float]
 _SIGN = {"increasing": 1.0, "decreasing": -1.0, "convex": 1.0, "concave": -1.0}
 _DIRECTION = ("increasing", "decreasing")
 _CURVATURE = ("convex", "concave")
+# A cap's rows read a curve on at least this many knot intervals across its range.
+_CAP_INTERVALS = 32
 
 
 def derivative_value_row(knots: NDArray, degree: int, x: float, order: int) -> NDArray:
@@ -65,8 +70,28 @@ def full_range_rows(
     return rows[1:-1] if natural_ends else rows
 
 
+def clamped_coefficients(
+    curve: Callable[[NDArray], NDArray], knots: NDArray, degree: int, parts: int = 1
+) -> tuple[NDArray, NDArray]:
+    """Rows ``R`` with ``R @ c`` a curve's B-spline coefficients on ``[knots[0], knots[-1]]``.
+
+    ``curve(x) @ c`` is the curve at the points ``x``, a spline of ``degree`` on
+    ``knots``, which run from one end of the stretch to the other. The
+    coefficients are those on that stretch alone: both ends are repeated to full
+    multiplicity, and each interval is cut into ``parts`` equal parts, which
+    brings the coefficients closer to the curve. Also returns that knot vector.
+    """
+    knots = np.asarray(knots, dtype=np.float64)
+    whole = np.unique(knots)
+    cuts = whole[:-1, None] + np.diff(whole)[:, None] * np.arange(1, parts) / parts
+    inner = np.sort(np.concatenate([knots, cuts.ravel()]))
+    t = np.concatenate([np.full(degree, knots[0]), inner, np.full(degree, knots[-1])])
+    greville = sliding_window_view(t[1:-1], degree).mean(axis=1).clip(knots[0], knots[-1])
+    return np.linalg.solve(BSpline.design_matrix(greville, t, degree).toarray(), curve(greville)), t
+
+
 def _refined(
-    knots: NDArray, degree: int, order: int, lo: float, hi: float
+    knots: NDArray, degree: int, order: int, lo: float, hi: float, parts: int = 1
 ) -> tuple[NDArray, NDArray]:
     """The rows of :func:`refined_derivative_rows` and their clamped knot vector."""
     p = degree - order
@@ -77,11 +102,10 @@ def _refined(
         )
     knots = np.asarray(knots, dtype=np.float64)
     t_r = knots[order : len(knots) - order]
-    inner = t_r[(t_r > lo) & (t_r < hi)]
-    t_ref = np.concatenate([np.full(p + 1, lo), inner, np.full(p + 1, hi)])
-    tau = sliding_window_view(t_ref[1:-1], p).mean(axis=1)
-    B_ref = BSpline.design_matrix(tau, t_ref, p).toarray()
-    return np.linalg.solve(B_ref, derivative_design(knots, degree, tau, order)), t_ref
+    stretch = np.concatenate([[lo], t_r[(t_r > lo) & (t_r < hi)], [hi]])
+    return clamped_coefficients(
+        lambda x: derivative_design(knots, degree, x, order), stretch, p, parts
+    )
 
 
 def refined_derivative_rows(
@@ -364,34 +388,49 @@ def shape_rows(
     return LinearConstraintSet(A=A, b=np.zeros(A.shape[0])), E
 
 
+def capped_coefficients(
+    knots: NDArray, degree: int, lo: float, hi: float, *, intervals: int = _CAP_INTERVALS
+) -> NDArray:
+    """Rows ``R`` with ``R @ c`` the coefficients a cap bounds to hold the curve on [lo, hi].
+
+    B-splines are a non-negative partition of unity, so the curve lies between
+    its coefficients. Their knots stop at ``lo`` and ``hi``, so that none stands
+    for the curve outside, and every knot interval is cut into equal parts until
+    there are ``intervals`` of them: the gap between a coefficient and the curve
+    shrinks as O(h^2 |f''|) in their width h (Lyche & Mørken, *Spline Methods*,
+    Lemma 9.17, Thm 9.18).
+    """
+    if degree == 0:  # a step curve takes no value but its coefficients
+        return np.eye(len(knots) - 1)
+    inside = np.count_nonzero((knots > lo) & (knots < hi))
+    return _refined(knots, degree, 0, lo, hi, math.ceil(intervals / (inside + 1)))[0]
+
+
 def spline_cap_rows(
     knots: NDArray,
     degree: int,
     mean_row: NDArray,
     bounds: tuple[float, float],
     *,
-    ends: tuple[float, float] | None,
+    domain: tuple[float, float],
+    monotone: bool,
 ) -> LinearConstraintSet:
     """Rows ``A @ c >= b`` holding the printed curve ``(B(x) - m) @ c`` in ``[log lo, log hi]``.
 
     ``m`` (``mean_row``) is the training basis mean whose product with ``c`` is
-    the shift the printed curve is centred by. With ``ends`` (a curve monotone
-    on the whole range, whose extremes are at its ends) the rows bound the
-    curve at the two ends, which is exact. Otherwise they bound every
-    coefficient, ``log lo <= (e_j - m) @ c <= log hi``: B-splines are a
-    non-negative partition of unity, so the curve is a convex combination of
-    its coefficients and the rows are sufficient, strict by a gap that shrinks
-    as O(h^2 |f''|) (Lyche & Mørken, *Spline Methods*, Lemma 9.17, Thm 9.18).
-    Both are invariant to adding a constant to ``c``, since ``m`` sums to one.
-    Each row is scaled by its largest entry; a zero row bounds nothing and is
-    dropped.
+    the shift the printed curve is centred by. A curve ``monotone`` on the whole
+    of ``domain`` has its extremes at the two ends, and the rows bound it there,
+    which is exact. Otherwise they bound every coefficient of
+    :func:`capped_coefficients`, ``log lo <= (r_j - m) @ c <= log hi``, which is
+    sufficient. Both are invariant to adding a constant to ``c``, since ``m`` and
+    every ``r_j`` sum to one. Each row is scaled by its largest entry; a zero row
+    bounds nothing and is dropped.
     """
     knots = np.asarray(knots, dtype=np.float64)
-    n_basis = len(knots) - degree - 1
-    if ends is None:
-        values = np.eye(n_basis)
+    if monotone:
+        values = derivative_design(knots, degree, np.asarray(domain, dtype=np.float64), 0)
     else:
-        values = derivative_design(knots, degree, np.asarray(ends, dtype=np.float64), 0)
+        values = capped_coefficients(knots, degree, *domain)
     shifted = values - np.asarray(mean_row, dtype=np.float64)[None, :]
     A = np.vstack([shifted, -shifted])
     log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])
@@ -403,6 +442,8 @@ def spline_cap_rows(
 
 __all__ = [
     "ShapePiece",
+    "capped_coefficients",
+    "clamped_coefficients",
     "derivative_value_row",
     "flat_covers_curve",
     "flat_zero_regions",

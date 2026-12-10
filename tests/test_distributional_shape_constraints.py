@@ -473,6 +473,20 @@ def test_the_feasible_start_reaches_the_rules_whatever_the_response_units():
     assert np.min(np.diff(location.to_numpy())) >= -1e-9 * np.abs(location).max()
 
 
+@pytest.mark.parametrize("basis", ["cr", "ps", "bs"])
+def test_a_cap_the_curve_meets_changes_nothing(basis):
+    """A cap the curve already stays inside leaves the fitted parameters as they were, on every kind."""
+    X, y = _data("gamma")
+    free = _model("gamma", basis=basis).fit_reml(X, y)
+    eta = free.predict_link(X)["mean"].to_numpy()
+    relativity = np.exp(eta - eta.mean())
+    cap = Constraint.fit.cap(0.98 * relativity.min(), 1.02 * relativity.max())
+    met = _model("gamma", cap, basis=basis).fit_reml(X, y)
+    pd.testing.assert_frame_equal(
+        met.predict_parameters(X), free.predict_parameters(X), check_exact=False, rtol=1e-6
+    )
+
+
 def test_a_cap_on_a_link_that_adds_is_disclosed_and_dropped_keeping_the_shape():
     """A cap bounds a relativity; on an identity link a term adds, so the cap would bind a sum."""
     from superglm import GaussianLS, LambdaPolicy

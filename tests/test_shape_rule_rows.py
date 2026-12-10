@@ -9,6 +9,7 @@ from scipy.optimize import LinearConstraint, minimize
 
 from superglm import Constraint
 from superglm.features._shape_rule_rows import (
+    capped_coefficients,
     derivative_value_row,
     refined_derivative_rows,
     shape_pieces,
@@ -72,6 +73,30 @@ def test_refined_rows_reproduce_derivative(knots, order, stretch):
     exact = BSpline(knots, c, DEGREE)(x, nu=order)
     refined = BSpline(_refined_knots(knots, order, a, b), R @ c, DEGREE - order)(x)
     np.testing.assert_allclose(refined, exact, rtol=0, atol=1e3 * U * np.max(np.abs(exact)))
+
+
+@pytest.mark.parametrize("knots", [_open_knots(), _clamped_knots()], ids=["open", "clamped"])
+@pytest.mark.parametrize("stretch", [(LO, HI), (25.0, 40.0)])
+def test_capped_coefficients_draw_the_curve_on_knots_that_stop_at_the_stretchs_ends(knots, stretch):
+    """They are the curve's coefficients there, each knot interval cut into enough parts: here, two."""
+    a, b = stretch
+    c = np.random.default_rng(0).normal(size=K)
+    edges = np.concatenate([[a], knots[(knots > a) & (knots < b)], [b]])
+    cut = np.sort(np.concatenate([edges, (edges[1:] + edges[:-1]) / 2]))
+    R = capped_coefficients(knots, DEGREE, a, b, intervals=len(edges))
+    x = np.linspace(a, b, 1000)
+    exact = BSpline(knots, c, DEGREE)(x)
+    drawn = BSpline(np.concatenate([[a] * DEGREE, cut, [b] * DEGREE]), R @ c, DEGREE)(x)
+    np.testing.assert_allclose(drawn, exact, rtol=0, atol=1e3 * U * np.max(np.abs(exact)))
+    np.testing.assert_allclose(R.sum(axis=1), 1.0, rtol=1e3 * U)
+
+
+def test_capped_coefficients_at_an_end_whose_copies_do_not_average_to_it():
+    """Three copies of 0.1 average above 0.1 in floating point, past the last knot: the end is read instead."""
+    assert np.mean([0.1, 0.1, 0.1]) > 0.1
+    knots = np.concatenate([np.zeros(4), [0.03, 0.07], np.full(4, 0.1)])
+    R = capped_coefficients(knots, DEGREE, 0.0, 0.1)
+    np.testing.assert_allclose(R[-1], np.eye(6)[-1], rtol=0, atol=1e3 * U)
 
 
 def test_rows_confine_to_stretch():

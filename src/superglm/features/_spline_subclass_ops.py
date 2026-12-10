@@ -284,5 +284,11 @@ def _cap_rows(spec: Any) -> LinearConstraintSet | None:
     monotone = any(
         rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None) for rule in rules
     )
-    ends = (spec._lo, spec._hi) if monotone else None
-    return _shape_rule_rows.spline_cap_rows(spec._knots, spec.degree, mean, cap.bounds, ends=ends)
+    return _shape_rule_rows.spline_cap_rows(
+        spec._knots,
+        spec.degree,
+        mean,
+        cap.bounds,
+        domain=(spec._lo, spec._hi),
+        monotone=monotone,
+    )
