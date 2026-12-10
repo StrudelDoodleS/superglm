@@ -1,0 +1,132 @@
+"""A band of a rating table that holds no rows reads the fitted curve inside it."""
+
+import re
+
+import numpy as np
+import pandas as pd
+import pytest
+from openpyxl import load_workbook
+
+import superglm as sg
+
+N = 4_000
+
+
+@pytest.fixture(scope="module")
+def book():
+    """Poisson, log link. No age (a whole number) from 41 to 69, and no power from 3 to 7."""
+    rng = np.random.default_rng(892)
+    young = rng.uniform(size=N) < 0.5
+    age = np.where(young, rng.integers(18, 41, N), rng.integers(70, 91, N)).astype(float)
+    low = rng.uniform(size=N) < 0.5
+    power = np.where(low, rng.uniform(0.0, 3.0, N), rng.uniform(7.0, 10.0, N))
+    area = rng.choice(["A", "B"], size=N)
+    eta = -1.0 + 0.02 * (age - 18.0) + 0.1 * power + 0.01 * (age - 40.0) * (area == "B")
+    X = pd.DataFrame({"age": age, "power": power, "area": area})
+    return X, rng.poisson(np.exp(eta)).astype(float)
+
+
+@pytest.mark.parametrize(
+    "term, probe", [(sg.s("age", k=8), 55.0), (sg.term("power", sg.Polynomial(degree=3)), 5.0)]
+)
+@pytest.mark.parametrize("rows_in_the_gap", ["none", "of zero weight"])
+def test_the_impact_table_reads_the_curve_at_the_middle_of_an_empty_band(
+    book, term, probe, rows_in_the_gap
+):
+    X, y = book
+    column = term.column
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[term]).fit_reml(X, y)
+    weight = np.ones(N)
+    if rows_in_the_gap != "none":
+        X = pd.concat([X, X.iloc[:1].assign(**{column: probe})], ignore_index=True)
+        y, weight = np.append(y, 0.0), np.append(weight, 0.0)
+
+    result = model.discretization_impact(X, y, weight, n_bins=12, bin_strategy="uniform")
+    table = result.tables[column]
+    empty = table[table["sample_weight"] == 0.0]
+    assert len(empty) >= 3
+    middle = 0.5 * (empty["bin_from"] + empty["bin_to"]).to_numpy()
+    predicted = model.predict(pd.DataFrame({column: middle}))
+    base = np.exp(model.result.intercept)
+    np.testing.assert_allclose(base * empty["relativity"], predicted, rtol=1e-9)
+    if rows_in_the_gap != "none":
+        band = np.searchsorted(empty["bin_from"], probe, side="right") - 1
+        np.testing.assert_allclose(result.predictions[-1], predicted[band], rtol=1e-9)
+
+
+def _payload_blocks(payload):
+    """Each table of the payload, its rows indexed by what they print in their first column."""
+    blocks = (*payload.main_effects, *payload.interactions)
+    return {block.name: block.table.set_index(block.table.columns[0]) for block in blocks}
+
+
+def _workbook_blocks(path, payload):
+    """The payload's tables as the workbook holds them: a title, and two rows below it a header."""
+    sheet = load_workbook(path, data_only=True)["Rating Tables"]
+    blocks = {}
+    for name, table in _payload_blocks(payload).items():
+        column, row = next(
+            (cell.column, cell.row + 2)
+            for cells in sheet.iter_rows()
+            for cell in cells
+            if cell.value == name
+            and sheet.cell(cell.row + 2, cell.column).value == table.index.name
+        )
+        header, *body = sheet.iter_rows(
+            min_row=row,
+            max_row=row + len(table),
+            min_col=column,
+            max_col=column + table.shape[1],
+            values_only=True,
+        )
+        blocks[name] = pd.DataFrame(body, columns=header).set_index(header[0])
+    return blocks
+
+
+@pytest.mark.parametrize("read", ["payload", "workbook"])
+@pytest.mark.parametrize("stretch", [None, ("below", 30), ("above", 50)], ids=str)
+@pytest.mark.parametrize("continuous_kind", ["binned", "ppform"])
+def test_an_exported_empty_band_is_the_prediction_inside_it(
+    book, tmp_path, continuous_kind, stretch, read
+):
+    X, y = book
+    age, power = sg.s("age", k=8), sg.term("power", sg.Polynomial(degree=3))
+    area = sg.cat("area", base="A")
+    part = age if stretch is None else getattr(age, stretch[0])(stretch[1])
+    model = sg.SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        terms=[age, power, area, sg.interaction(part, area, name="pair")],
+    ).fit_reml(X, y)
+    options = {
+        "n_bins": 12,
+        "impact_bins": (),
+        "bin_strategy": "uniform",
+        "continuous_kind": continuous_kind,
+    }
+    payload = model.rating_table_payload(X, y, **options)
+    if read == "payload":
+        blocks = _payload_blocks(payload)
+    else:
+        path = model.export_rating_tables(tmp_path / "tables.xlsx", X, y, **options)
+        blocks = _workbook_blocks(path, payload)
+
+    at = {"age": 30.0, "power": 2.0, "area": "A"}
+    for column, level in (("age", "A"), ("age", "B"), ("power", "A")):
+        if column == "age" and continuous_kind == "ppform":
+            continue  # the exact curve, which has no bands
+        table = blocks[column]
+        empty = table[table["Weight"] == 0.0]
+        bounds = [re.fullmatch(r"\[(.+), (.+)\)", key).groups() for key in empty.index]
+        lower, upper = np.array(bounds, dtype=float).T
+        inside = 0.5 * (lower + upper)
+        if column == "age" and stretch is not None and stretch[0] == "above":
+            # The bands start at the next whole age past the start, and are read at whole ages.
+            inside = np.maximum(np.floor(inside), lower)
+        factor = empty["Relativity"].to_numpy(dtype=float)
+        if column == "age":
+            factor = factor * blocks["pair"].loc[empty.index, level].to_numpy(dtype=float)
+        frame = pd.DataFrame({**at, "area": level, column: inside})
+        predicted = model.predict(frame)
+        assert len(empty) >= 3
+        np.testing.assert_allclose(factor / factor[0], predicted / predicted[0], rtol=1e-9)
