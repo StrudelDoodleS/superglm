@@ -1,0 +1,137 @@
+"""Programs the dual active-set method of ``solvers/constrained_qp.py`` takes first.
+
+A cap read on finer knots than its spline's gives many more rows than coefficients. The
+reference is the same program as a nonnegative least-squares problem (Lawson and Hanson, *Solving
+Least Squares Problems*, 1974, chapter 23), solved by SciPy.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import scipy.linalg
+import scipy.optimize
+from scipy.interpolate import BSpline
+
+from superglm.solvers import constrained_qp as qp
+
+
+def _cubic(coefficients, points):
+    knots = np.r_[[0.0] * 3, np.linspace(0.0, 1.0, coefficients - 2), [1.0] * 3]
+    return BSpline.design_matrix(np.linspace(0.0, 1.0, points), knots, 3).toarray()
+
+
+def _capped_surface(coefficients, points, cap):
+    """A wavy surface, fitted by least squares, capped at ``points`` values of each input."""
+    rows = np.kron(_cubic(coefficients, points), _cubic(coefficients, points))
+    X = np.kron(_cubic(coefficients, 25), _cubic(coefficients, 25))
+    y = 0.6 * np.sin(np.linspace(0.0, 9.0, len(X)))
+    y += 0.3 * np.random.default_rng(0).normal(size=len(X))
+    H = X.T @ X + 0.05 * np.eye(X.shape[1])
+    return H, X.T @ y, np.vstack([rows, -rows]), np.full(2 * len(rows), -cap)
+
+
+def _reference(H, g, A, b):
+    factor = scipy.linalg.cholesky(H, lower=True)
+    free = scipy.linalg.cho_solve((factor, True), g)
+    rows = scipy.linalg.solve_triangular(factor, A.T, lower=True)
+    E = np.vstack([rows, b - A @ free])
+    f = np.r_[np.zeros(len(g)), 1.0]
+    r = E @ scipy.optimize.nnls(E, f)[0] - f
+    return free + scipy.linalg.solve_triangular(factor, -r[:-1] / r[-1], lower=True, trans="T")
+
+
+@pytest.mark.parametrize("size", [(7, 20, 0.1), (8, 24, 0.1), (8, 24, 0.02)], ids=str)
+def test_many_more_rows_than_coefficients_reach_their_optimum(size):
+    H, g, A, b = _capped_surface(*size)
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    assert result.converged and not result._budget_hits
+    np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
+    assert np.linalg.matrix_rank(A[result.active_set]) == len(result.active_set)
+
+
+def test_a_warm_start_goes_on_from_the_rows_it_is_given():
+    H, g, A, b = _capped_surface(8, 24, 0.1)
+    cold = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    near = qp.solve_constrained_qp(H, 1.001 * g, A, b, cold.active_set, max_iter=200)
+    assert cold.converged and near.converged
+    assert 10 * near.n_iter < cold.n_iter
+    np.testing.assert_allclose(near.beta, _reference(H, 1.001 * g, A, b), rtol=0, atol=1e-9)
+
+
+def test_a_warm_start_from_the_wrong_rows_reaches_the_same_optimum():
+    H, g, A, b = _capped_surface(7, 20, 0.1)
+    opposite = qp.solve_constrained_qp(H, -g, A, b, max_iter=200).active_set
+    result = qp.solve_constrained_qp(H, g, A, b, opposite, max_iter=200)
+    assert result.converged and not result._budget_hits
+    np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
+
+
+def test_a_nearly_flat_fit_meets_its_rows_within_the_certificates_tolerance():
+    """A cap of two rows that nearly agree, on a fit of condition 1e4."""
+    H, g = np.array([[0.857, -0.407], [-0.407, 0.194]]), np.array([-0.395, -3.97])
+    rows = np.array([[0.213, -1.23], [0.213, -1.23], [-0.391, 1.48]])
+    A, b = np.vstack([rows, -rows]), np.array([0.163, 0.166, -0.237, -0.306, -0.246, 0.213])
+    result = qp.solve_constrained_qp(H, g, A, b)
+    assert result.converged
+    # The optimum is the corner where the second row and the third meet their bounds.
+    np.testing.assert_allclose(rows @ result.beta, [0.246, 0.246, -0.213], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("apart", [0.0, 1e-9])
+def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum(apart):
+    """Two columns all but alike, read alike by every row: the fit and the rows know their sum."""
+    H, g, A, b = _capped_surface(7, 20, 0.1)
+    last = np.eye(len(g))[0] + apart * np.random.default_rng(0).normal(size=len(g))
+    twice = np.column_stack([np.eye(len(g)), last])
+    A = np.column_stack([A, A[:, 0]])
+    result = qp.solve_constrained_qp(twice.T @ H @ twice, g @ twice, A, b, None, 200)
+    assert result.converged and not result._budget_hits
+    assert result.rank == len(g) < result.width
+    read = A[:, :-1] @ _reference(H, g, A[:, :-1], b)
+    np.testing.assert_allclose(A @ result.beta, read, rtol=0, atol=1e-7 if apart else 1e-9)
+
+
+def test_a_coefficient_nothing_sees_leaves_the_rest_their_optimum():
+    """Two rising runs, whose rows are fewer than their coefficients, beside one coefficient
+    that neither the fit nor a row reads, as a level with no responses leaves."""
+    rng = np.random.default_rng(0)
+    steps = np.diff(np.eye(12), axis=0)
+    A = scipy.linalg.block_diag(steps, steps)
+    b = np.zeros(len(A))
+    for _ in range(8):
+        X = rng.normal(size=(100, 24))
+        H, g = X.T @ X, X.T @ rng.normal(size=100)
+        unseen = scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0], np.pad(A, ((0, 0), (0, 1)))
+        result = qp.solve_constrained_qp(*unseen, b, max_iter=200)
+        assert result.converged and not result._budget_hits
+        np.testing.assert_allclose(result.beta[:-1], _reference(H, g, A, b), rtol=0, atol=1e-9)
+
+
+def test_a_solve_that_does_not_converge_still_meets_its_rows():
+    """The last coefficient moves every row and not the fit, which the dual method cannot use."""
+    H, g, A, b = _capped_surface(8, 24, 0.02)
+    A = np.column_stack([A, np.repeat([1.0, -1.0], len(A) // 2)])
+    H, g = scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0]
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    assert not result.converged and np.all(A @ result.beta >= b - 1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_a_coefficient_only_the_rows_read_is_not_held_at_zero():
+    """A row may be met through a coefficient the fit does not move. The dual method holds it at
+    zero, so the primal loop finds the optimum, and without it nothing is certified."""
+    H, g = np.diag([1.0, 1.0, 0.0]), np.array([1.0, 1.0, 0.0])
+    A = np.array([[-1.0, 0.0, 1.0]] * 2 + [[0.0, -1.0, 1.0]] * 2 + [[0.0, 0.0, -1.0]])
+    b = np.array([-0.5, -0.6, -0.5, -0.6, -10.0])
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    assert result.converged
+    np.testing.assert_allclose(result.beta[:2], 1.0, rtol=0, atol=1e-9)
+    assert not qp.solve_constrained_qp(H, g, A, b, max_iter=1).converged
+
+
+@pytest.mark.pins_behaviour
+def test_rows_that_no_point_meets_are_reported():
+    """Rows no point meets leave a solve without its certificate, and raise nothing."""
+    H, g, A, b = _capped_surface(7, 20, 0.1)
+    assert not qp.solve_constrained_qp(H, g, A, -b, max_iter=20).converged

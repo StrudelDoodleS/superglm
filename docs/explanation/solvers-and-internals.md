@@ -474,7 +474,15 @@ shape-constrained spline kind (`PSpline`, `BSplineSmooth`,
 (Pya and Wood 2015), which releases up to 0.41.0 used for shape-constrained
 P-splines, is retired; a model saved with it still loads and predicts.
 
-The textbook loop needs a few guards to be safe in floating point:
+A rule can give more constraints than the coefficients they move, as a cap does
+when it reaches an interaction. Many of them then meet at one point, where the
+primal method stalls. It can stall, too, where the data leave a coefficient
+undetermined, as a level with no response does. There superglm first tries the
+dual active-set method (Goldfarb and Idnani, *Mathematical Programming* 27,
+1983): start at the unconstrained solution and add the most violated constraint until none is left,
+dropping a constraint whose multiplier would turn negative.
+
+The primal loop needs a few guards to be safe in floating point:
 
 - **Independent working rows.** In exact arithmetic a row that depends on
   the working rows cannot block a step; rounding can make it appear to. The

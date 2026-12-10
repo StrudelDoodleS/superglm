@@ -1117,6 +1117,11 @@ class SplineCategorical:
                 self._level_clip[level] = clip
                 if centre_as_scored and level_effect and stretch is None:
                     held = self._centred_as_scored(held, x_spline, clip, geometry_weight)
+                    read = support[np.unique(idx)] @ held.projection
+                    if abs(read).max() <= SHARED_RANK_POLICY.factor_rcond * abs(support).max():
+                        # Read at the one value it is centred on, the curve is rounding, which
+                        # whitening would scale up and coefficients grow to fit.
+                        held.spline_cat_basis_unique = np.zeros_like(support)
             n_held = 0
             if (
                 stretch is None

@@ -50,7 +50,9 @@ def _bindings():
     return seen
 
 
-def test_qp_saddle_solves_are_counted_with_the_iterations_and_flagged_as_updates():
+def test_qp_saddle_solves_are_counted_with_the_iterations_and_flagged_as_updates(monkeypatch):
+    # The primal loop's solves, which the dual method would leave none of.
+    monkeypatch.setattr("superglm.solvers.constrained_qp._dual_active_set", lambda *args: None)
     H, g, A, b = _capped_problem()
     with work_ledger() as ledger:
         result = solve_constrained_qp(H, g, A, b, max_iter=200)

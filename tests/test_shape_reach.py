@@ -495,6 +495,46 @@ def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+def _recorded_solves(monkeypatch):
+    """The results of every quadratic program a fit solves from here on."""
+    from superglm.solvers.irls_direct import _qp
+
+    solve, results = _qp.solve_constrained_qp, []
+
+    def recorded(*args, **kwargs):
+        results.append(solve(*args, **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(_qp, "solve_constrained_qp", recorded)
+    return results
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
+    """The cap's rows far outnumber the coefficients, and no step may stop short of its optimum."""
+    solves = _recorded_solves(monkeypatch)
+    df, y, _ = _tensor_data(3000)
+    model = _tensor(kind, C.cap(0.95, 1.05).with_interactions).fit(df, y)
+    assert model.result.converged
+    assert solves and all(result.converged for result in solves)
+    held = _centred_on_training_rows(model, df, B_VALUES)
+    assert held.min() >= np.log(0.95) - 1e-9 and held.max() <= np.log(1.05) + 1e-9
+
+
+def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
+    """Its effect has no finite value, so one coefficient, which no row reads, is dropped."""
+    solves = _recorded_solves(monkeypatch)
+    df, y, _ = _tensor_data(3000)
+    df["r"] = np.where(np.arange(len(df)) < 30, "N", "S")
+    y[:30] = 0.0
+    a = _spline("a", "ps", C.cap(0.95, 1.05).with_interactions, k=8)
+    b = _spline("b", "ps", k=7)
+    terms = [a, b, sg.ti("a", "b"), sg.cat("r", base="S")]
+    _model(terms, "fit_reml").fit_reml(df, y, max_reml_iter=3)
+    assert any(result.rank < result.width for result in solves)
+    assert all(result.converged for result in solves)
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_reaching_direction_rule_every_slice_keeps_changes_nothing(kind):
     """The slices rise least at the end of a spline partner's range, and no slope past it is read."""
@@ -814,6 +854,29 @@ def test_a_cap_reaches_a_held_level_on_what_is_scored():
     held = _centred_on_training_rows(reach, df, [{"r": "A"}, {"r": "B"}])
     assert held.min() >= lo - 1e-9 and held.max() <= hi + 1e-9
     assert held[1].max() > hi - 1e-6
+
+
+def test_a_cap_holds_on_a_held_level_that_nothing_smooths():
+    """Level B's responses sit at one value, so its curve is zero, whatever its coefficients.
+
+    Fitted to the rounding the curve reads them at, they grow until it leaves the cap.
+    """
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"a": rng.integers(0, 41, 4000) / 4.0, "r": rng.choice(["A", "B"], 4000)})
+    a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
+    y = rng.poisson(np.exp(0.5 + is_b * 0.5 * np.sin(a))).astype(float)
+    y[is_b & (a != 5.0)] = 0.0
+    other = sg.cat("r", base="A", constraint=C.cap(0.8, 1.25).with_interactions)
+    owner = sg.s("a", kind="ps", k=8)
+    model = sg.SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        spline_penalty=0.0,
+        terms=[owner, other, sg.interaction(owner, other)],
+    ).fit(df, y, max_iter=12)
+    ratio = np.diff(_slices(model, [{"r": "A"}, {"r": "B"}]), axis=0)
+    assert model.result.converged
+    assert np.abs(ratio).max() <= np.log(1.25) + 1e-9
 
 
 @pytest.mark.parametrize("kind", KINDS)

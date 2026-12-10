@@ -23,7 +23,8 @@ def test_budget_hits_count_exhausted_loops_only(monkeypatch, force_zero_step_in_
 
     run = qp._solve_qp
 
-    def replay(*args, conservative, departed):
+    def replay(*args, conservative, departed, dual_method):
+        switches = dict(conservative=conservative, departed=departed, dual_method=dual_method)
         # Force a regular/conservative replay. A zero direction with a
         # failed certificate breaks on the first iteration of that attempt.
         if not conservative:
@@ -33,10 +34,8 @@ def test_budget_hits_count_exhausted_loops_only(monkeypatch, force_zero_step_in_
                 patch.setattr(
                     qp, "_stationarity_certificate", lambda *a, **k: (False, None, np.zeros(2))
                 )
-                return run(
-                    *args[:4], [0, 1], *args[5:], conservative=conservative, departed=departed
-                )
-        return run(*args, conservative=conservative, departed=departed)
+                return run(*args[:4], [0, 1], *args[5:], **switches)
+        return run(*args, **switches)
 
     monkeypatch.setattr(qp, "_solve_qp", replay)
     system = np.eye(2), -np.ones(2), np.eye(2), np.zeros(2)
@@ -89,6 +88,7 @@ def test_last_small_step_allows_gaussian_fit_to_reach_nonnegative_optimum():
 def _partial_gaussian_fit(monkeypatch, *, persistent=False, max_iter=6):
     from superglm.distributions import Gaussian
     from superglm.links import IdentityLink
+    from superglm.solvers import constrained_qp as qp
     from superglm.solvers.irls_direct import _qp, _search, fit_irls_direct
     from superglm.solvers.irls_state import _IRLSStepDecision
     from superglm.types import GroupSlice, LinearConstraintSet
@@ -130,6 +130,8 @@ def _partial_gaussian_fit(monkeypatch, *, persistent=False, max_iter=6):
             return _IRLSStepDecision(alpha=0.0, step_halvings=1, step_rejected=True)
         return select(**kwargs)
 
+    # Only the primal loop can run out of its budget here.
+    monkeypatch.setattr(qp, "_dual_active_set", lambda *args: None)
     monkeypatch.setattr(_qp, "solve_constrained_qp", force_partial)
     monkeypatch.setattr(_search, "_select_irls_trial", choose_trial)
     result, _ = fit_irls_direct(

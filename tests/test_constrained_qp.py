@@ -299,6 +299,7 @@ class TestRankDeficientHessian:
             np.zeros(1),
             beta_start=np.zeros(3),
             active_set_init=[0],
+            _dual_method=False,
         )
         assert result.converged and list(result.active_set) == [0]
         tolerance = 32 * 2.0**-53 * 2.0
@@ -2825,7 +2826,7 @@ class TestDegenerateVertex:
         self._assert_agrees_with_dual_oracle(H, g, A, b, result)
 
     @pytest.mark.parametrize("problem", ["designed", "captured"])
-    def test_every_blocking_row_raises_the_working_set_rank(self, problem):
+    def test_every_blocking_row_raises_the_working_set_rank(self, problem, monkeypatch):
         """Each row the ratio test adds lies off the span of the rows already working.
 
         Checked on every blocking decision with this test's own SVD. A
@@ -2835,6 +2836,8 @@ class TestDegenerateVertex:
         from both. Mutation: without the dependent-row test the captured
         problem's working set takes a row at rounding distance.
         """
+        # The primal loop's decisions, which the dual method would leave none of.
+        monkeypatch.setattr("superglm.solvers.constrained_qp._dual_active_set", lambda *args: None)
         unit_roundoff = np.finfo(np.float64).eps / 2
         if problem == "designed":
             H, g, A, b = self._degenerate_vertex_problem(seed=113)
@@ -3946,9 +3949,11 @@ class TestNearlyDependentBlockers:
 
         real, calls = constrained_qp._solve_qp, []
 
-        def first_fails(*args, conservative, departed):
+        def first_fails(*args, conservative, departed, dual_method):
             calls.append(conservative)
-            result = real(*args, conservative=conservative, departed=departed)
+            result = real(
+                *args, conservative=conservative, departed=departed, dual_method=dual_method
+            )
             if conservative:
                 return result
             departed.append(True)
@@ -3962,10 +3967,12 @@ class TestNearlyDependentBlockers:
         np.testing.assert_allclose(result.beta, [0.5, 1.0], rtol=1e-12)
         assert result.n_iter > 7
 
-        def first_certifies(*args, conservative, departed):
+        def first_certifies(*args, conservative, departed, dual_method):
             calls.append(conservative)
             departed.append(True)
-            return real(*args, conservative=conservative, departed=departed)
+            return real(
+                *args, conservative=conservative, departed=departed, dual_method=dual_method
+            )
 
         calls.clear()
         monkeypatch.setattr(constrained_qp, "_solve_qp", first_certifies)
