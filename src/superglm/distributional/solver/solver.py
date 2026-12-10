@@ -740,7 +740,12 @@ def _evaluate_fused_trial(
                 pass_factors=context.pass_factors,
                 validated_penalty=True,
             )
-    except chunking._TrialDerivativeError:
+    except (
+        chunking._TrialDerivativeError,
+        FloatingPointError,
+        OverflowError,
+        np.linalg.LinAlgError,
+    ):
         return None
     penalty_value = _half_penalty_quadratic(context.penalty, values, context.penalty_entries)
     optimizing = likelihood.optimizing_log_likelihood - penalty_value

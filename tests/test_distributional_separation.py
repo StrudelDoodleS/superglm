@@ -135,7 +135,7 @@ def test_the_codes_held_until_the_scan_take_a_byte_a_row() -> None:
     assert {k: v.dtype for k, v in mean.compiled.scan_codes.items()} == {"region": np.uint8}
 
 
-def test_arrow_strings_are_coded_where_they_lie_and_the_scan_keeps_no_column() -> None:
+def test_arrow_strings_are_coded_where_they_lie_and_the_scan_keeps_no_column(monkeypatch) -> None:
     """Mutation checks: a string made for each row, and the column kept for a scan that reads the
     build's codes."""
     from superglm._frame import as_eager_frame
@@ -147,9 +147,18 @@ def test_arrow_strings_are_coded_where_they_lie_and_the_scan_keeps_no_column() -
     weights = resolve_likelihood_weights(
         exposure, n_observations=len(y), contract=WeightContract(semantics="prior")
     )
-    built = []
+    built, made = [], []
+    for name in ("__array__", "to_numpy"):
+        original = getattr(pd.arrays.ArrowStringArray, name)
+
+        def counted(self, *args, _original=original, **kwargs):
+            made.append(len(self))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(pd.arrays.ArrowStringArray, name, counted)
     for dtype in (object, pd.StringDtype("pyarrow")):
         rows = as_eager_frame(frame.astype({"region": dtype}))
+        made.clear()
         (mean, *_) = compile_predictors(
             rows,
             weights,
@@ -165,6 +174,7 @@ def test_arrow_strings_are_coded_where_they_lie_and_the_scan_keeps_no_column() -
         built.append((rows, mean.compiled))
     (_, by_object), (rows, by_arrow) = built
     assert "region" not in rows._arrays
+    assert len(y) not in made
     for design in (by_object, by_arrow):
         assert [record[3] for record in design.separation_records] == [None]
     assert by_arrow.specs["region"]._levels == by_object.specs["region"]._levels == list("abcd")

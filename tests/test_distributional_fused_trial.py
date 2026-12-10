@@ -358,6 +358,16 @@ def test_nonfinite_completed_likelihood_sums_refuse_only_the_fused_trial(monkeyp
     assert solver_api._evaluate_fused_trial(context, coefficients, "observed", None) is None
 
 
+def test_a_numerical_failure_of_the_assembly_refuses_only_the_fused_trial(monkeypatch):
+    context, coefficients = _context()
+
+    def overflow(*_args, **_kwargs):
+        raise FloatingPointError("a curvature outside the numerical range")
+
+    monkeypatch.setattr(chunks, "assemble_chunked_geometry", overflow)
+    assert solver_api._evaluate_fused_trial(context, coefficients, "observed", None) is None
+
+
 def _family_problem(family_type):
     _, _, y, old_plan, _ = _problem()
     family = family_type()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import types
 from dataclasses import replace
 
 import numpy as np
@@ -714,6 +715,34 @@ def test_a_shards_rows_reach_its_tables_in_their_order(monkeypatch):
         _geometry(problem)
     assert len(added) == 48
     assert added.index(0) < added.index(next_start)
+
+
+def test_a_stretch_that_finds_no_memory_frees_the_one_that_waits_for_it(monkeypatch):
+    """Mutation check: a stretch's stack made where its failure leaves the next one waiting."""
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    problem = _problem(TweedieLSS())
+    waiting, freed, stacks = threading.Event(), [], []
+
+    class Patient(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            freed.append(super().wait(5.0))
+            return freed[-1]
+
+    def empty(*args, **kwargs):
+        stacks.append(args)
+        if len(stacks) == 1:
+            waiting.wait(5.0)
+            raise MemoryError
+        return np.empty(*args, **kwargs)
+
+    monkeypatch.setattr(
+        chunking, "threading", types.SimpleNamespace(**{**vars(threading), "Event": Patient})
+    )
+    monkeypatch.setattr(chunking, "np", types.SimpleNamespace(**{**vars(np), "empty": empty}))
+    with parallel_config(n_jobs=3), pytest.raises(MemoryError):
+        _geometry(problem)
+    assert freed and all(freed)
 
 
 def test_a_one_set_pass_buffers_what_its_tables_leave(monkeypatch):
@@ -1508,7 +1537,7 @@ def test_predictor_passes_read_what_the_chunks_read():
 
 
 def test_a_step_that_its_tables_bound_is_taken_whole_without_the_rows(monkeypatch):
-    """Mutation checks: a bound that leaves out a term, or an intercept."""
+    """Mutation checks: a bound that leaves out a term, an intercept, or the typical sizes."""
     family, layout, response, plan, step = _problem(TweedieLSS(), offsets=True)
     context = solver_api._validated_context(
         family, layout, response, plan, np.eye(layout.n_coefficients) * 0.1,
@@ -1537,6 +1566,10 @@ def test_a_step_that_its_tables_bound_is_taken_whole_without_the_rows(monkeypatc
     _cut, scale = solver_api._cap_predictor_step(context, None, step, 0.5 * np.max(moved))
     assert passes == [1]
     assert scale == pytest.approx(0.5)
+    # The cap counts a predictor's typical sizes.
+    small = replace(context, score_units=replace(context.score_units, size=0.1))
+    _cut, scale = solver_api._cap_predictor_step(small, None, step, 1.01 * reach)
+    assert scale == pytest.approx(1.01 * reach / (10.0 * np.max(moved)))
 
 
 def test_a_search_reads_its_rows_no_more_than_its_steps_need(monkeypatch):

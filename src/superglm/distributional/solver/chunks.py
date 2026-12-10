@@ -1269,12 +1269,14 @@ def _compiled_geometry(rows, joint, joint_tables, tables, constants) -> float | 
             values[shard, turn] += value
 
     def task(item) -> None:
-        stack = np.empty((joint.stack_rows, min(STACK_BLOCK_ROWS, size)))
-        for shard, turn in item:
-            try:
-                add_stretch(shard, turn, stack)
-            finally:
-                added[shard, turn].set()
+        try:
+            stack = np.empty((joint.stack_rows, min(STACK_BLOCK_ROWS, size)))
+            for at in item:
+                add_stretch(*at, stack)
+                added[at].set()
+        finally:  # after a failure too, or a stretch that waits would wait for ever
+            for at in item:
+                added[at].set()
 
     if joint.n_shards % section_threads():
         # Every shard's first stretch, then its second: one that waits, waits for an item started.
