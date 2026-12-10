@@ -1,0 +1,76 @@
+"""What the editor's chart is told of a term's rules, change points, jumps and kinks."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+from superglm.editor import EditorSession
+from superglm.editor.payloads import session_payload
+from tests._lss_editor_fixtures import FitCase, open_case
+
+C = sg.Constraint.fit
+
+
+def _rows(n=1500):
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame({"x": rng.uniform(0, 10, n), "z": rng.uniform(0, 10, n)})
+    X["band"] = rng.choice(list("ABCDE"), n)
+    mean = np.exp(1 + 0.05 * (X.x - 5) ** 2 + 0.2 * X.z + 0.6 * (X.z >= 4))
+    return X, rng.gamma(4.0, mean / 4.0)
+
+
+def _brackets(payload):
+    marks = payload["marks"]["rules"]
+    assert " & ".join(rule["text"] for rule in marks) == payload["rules"]["text"]
+    return [(rule["label"], rule["lo"], rule["hi"]) for rule in marks]
+
+
+def test_each_rule_is_drawn_on_its_stretch_and_each_point_at_its_place():
+    X, y = _rows()
+    turn, step = sg.change_point(), sg.change_point(within=(3, 5))
+    band = sg.OrderedCategorical(
+        order=list("ABCDE"),
+        basis=sg.Spline(kind="cr", k=4, constraint=C.increasing.within("B", "D")),
+    )
+    x = sg.s("x", k=8, constraint=C.decreasing.below(turn) & C.increasing.above(turn))
+    z = sg.s("z", k=6).jump(at=step).kink(at=7)
+    model = sg.SuperGLM(family="gamma", terms=[x, z, sg.term("band", band)]).fit(X, y)
+    payload = session_payload(EditorSession.from_model(model))
+
+    found = model.change_point(turn)
+    at = pytest.approx(found.shown(found.position))
+    assert _brackets(payload["x"]) == [("decreasing", None, at), ("increasing", at, None)]
+    assert _brackets(payload["band"]) == [("increasing", "B", "D")]
+    assert payload["z"]["marks"]["rules"] == []
+    (search,) = payload["x"]["marks"]["found"]
+    assert search["sentences"] == list(found.sentences)
+
+    kink, jump = payload["z"]["points"]  # those typed, then those found
+    (search,) = payload["z"]["marks"]["found"]
+    assert jump["at"] == search["position"] == model.change_point(step).position
+    assert (kink["at"], kink["title"]) == (7.0, "kink at 7")
+    notes = model.summary()._info["point_notes"]
+    assert [f"z: {point['sentence']}" for point in (kink, jump)] == notes
+    sizes = [point.size for point in model.term_inference("z").points]
+    assert kink["label"] == f"kink {sizes[0]:+.3g} per unit"
+    assert jump["label"] == f"jump ×{np.exp(sizes[1]):.3g}"
+
+
+@pytest.mark.parametrize("lss", [False, True])
+def test_a_term_says_whether_the_fit_holds_its_curve_to_its_rules(lss):
+    X, y = _rows()
+    terms = sg.s("x", k=6, constraint=C.increasing), sg.s("z", k=6, constraint=C.increasing)
+    if lss:
+        y, family = np.round(y), sg.NegativeBinomialLS()
+        theta = family.theta(sg.s("z", k=6, constraint=C.increasing.below(5)))
+        model = sg.SuperLSS(family, family.mean(*terms), theta).fit_reml(X, y)
+        payload = session_payload(open_case(FitCase(model, X, y, None, None)))
+        # The chart draws 1/theta, which falls where theta rises.
+        assert _brackets(payload.pop("theta:z")) == [("decreasing", None, 5.0)]
+    else:
+        model = sg.SuperGLM(family="gamma", terms=list(terms)).fit_reml(X, y)
+        payload = session_payload(EditorSession.from_model(model))
+    # y falls and then rises in x, and rises throughout in z.
+    held = {name.removeprefix("mean:"): term["marks"]["held"] for name, term in payload.items()}
+    assert held == {"x": True, "z": False}

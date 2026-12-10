@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import numpy as np
 import pandas as pd
 import scipy.spatial
@@ -39,7 +41,7 @@ def term_from_inference(ti) -> EditableTerm:
             "degree": ti.spline.degree,
         }
     if ti.points:
-        metadata["points"] = [{"kind": point.kind, "at": point.at} for point in ti.points]
+        metadata["points"] = [asdict(point) for point in ti.points]
     if ti.smooth_curve is not None:
         metadata["smooth_curve"] = {
             "x": np.asarray(ti.smooth_curve.x, dtype=np.float64).tolist(),
