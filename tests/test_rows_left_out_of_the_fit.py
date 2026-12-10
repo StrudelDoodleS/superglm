@@ -221,7 +221,9 @@ def test_a_range_is_left_out_where_chance_leaves_it_empty_less_than_once_in_1000
         assert left_out(model) == (n_empty if n_empty in (43, 86) else 0)
 
 
+@pytest.mark.pins_behaviour
 def test_a_gap_between_responses_stays_in():
+    """Pins that a range with responses on both sides loses no row."""
     X, y, _ = poisson_book(empty=(35, 80))
     model = fitted(declared(), X, y)
     ranges = model._interaction_specs[PAIR]._separated_curves[0].ranges
@@ -258,7 +260,9 @@ def test_the_warning_and_the_summary_say_which_rows():
     assert note in build_summary_export_payload(model).notes
 
 
+@pytest.mark.pins_behaviour
 def test_a_model_saved_by_0_45_left_no_row_out():
+    """Pins that a model saved before rows were left out loads and says none was."""
     path = Path(__file__).parent / "fixtures" / "saved_v0_45_0" / "held_level.pkl.xz"
     with lzma.open(path, "rb") as handle:
         model = pickle.load(handle)["model"]
@@ -277,9 +281,10 @@ def test_dropping_a_term_is_compared_on_the_fitted_rows():
     pd.testing.assert_frame_equal(found, expected, rtol=1e-6)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("family", ["poisson", "tweedie"])
 def test_a_fit_that_left_rows_out_is_read_again_on_every_row(family):
-    """The editor and the screen read the weights given: a Tweedie's cannot be the fit's zeros."""
+    """Pins that the editor and the screen read the weights given: a Tweedie's cannot be 0."""
     from superglm.editor import edit
 
     X, y, out, _ = family_book(family)
@@ -294,7 +299,9 @@ def test_a_fit_that_left_rows_out_is_read_again_on_every_row(family):
     assert len(model.screen_interactions(X, y, candidates=[("DrivAge", "Veh")])) == 1
 
 
+@pytest.mark.pins_behaviour
 def test_metrics_on_the_training_rows_are_the_fits():
+    """Pins that the summary and the metrics of a fit agree, and that other rows are all read."""
     X, y, _ = poisson_book()
     model = fitted(declared(), X, y)
     metrics, rows = model.metrics(X, y), {row.name: row for row in model.summary()._coef_rows}
