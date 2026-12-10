@@ -1569,83 +1569,58 @@ def _unseen_directions(rows: NDArray) -> NDArray:
 _PROGRAM_TOL = 1e-5
 
 
-#: Largest weight ``_unmoved_rows`` gives a row, against the ``1`` every certified row reaches.
-#: The rounding of ``D' y`` at this weight, about ``u 1e8 ~ 1e-8`` per column of unit-length
-#: rows, stays three digits below ``_PROGRAM_TOL``; overlap by a margin of ``1e-5`` or more
-#: needs no wider spread.
-_CERTIFICATE_SPREAD = 1e8
+def _furthest_direction(D: NDArray, rows: NDArray, near: NDArray) -> tuple[NDArray | None, NDArray]:
+    """``a`` in the box ``|a| <= 1`` with ``D a >= 0`` that moves ``rows`` furthest in all, or ``None``.
 
-
-def _unmoved_rows(D: NDArray) -> NDArray:
-    """Rows no direction ``a`` with ``D a >= 0`` and ``|a| <= 1`` moves by more than ``_PROGRAM_TOL``.
-
-    Row ``j`` is held at zero by the whole cone exactly when some ``y >= 0``, ``y_j > 0``, has
-    ``D' y = 0`` (Stiemke's alternative; Konis 2007, chapter 4). One program, maximising
-    ``sum t`` under ``D' y = 0``, ``t <= y``, ``0 <= t <= 1``, ``y <= _CERTIFICATE_SPREAD``,
-    finds a ``y`` for all such rows (unbounded, HiGHS returns weights near ``1e13`` too coarse to
-    certify). It is checked, not trusted: ``y_j D_j a <= (D' y)' a <= |D' y|_1``, so a row counts
-    when ``|D' y|_1 / y_j``, with the rounding of ``D' y`` (Higham 2002, section 3.5), is at most
-    ``_PROGRAM_TOL``. Other rows, and all rows if the program fails, are left to ``_held_rows``.
+    Few of many constraints bind a program in a few variables (Clarkson 1995), so it is solved on
+    the rows ``near`` and again with the rows it breaks most until it breaks none. Also returns
+    ``near`` with those rows, where the next program starts.
     """
-    from scipy import sparse
     from scipy.optimize import linprog
 
-    n_rows, width = D.shape
-    identity = sparse.identity(n_rows, format="csr")
-    program = linprog(
-        np.concatenate([np.zeros(n_rows), -np.ones(n_rows)]),
-        A_ub=sparse.hstack([-identity, identity], format="csr"),
-        b_ub=np.zeros(n_rows),
-        A_eq=sparse.hstack([sparse.csr_matrix(D.T), sparse.csr_matrix((width, n_rows))]),
-        b_eq=np.zeros(width),
-        bounds=[(0.0, _CERTIFICATE_SPREAD)] * n_rows + [(0.0, 1.0)] * n_rows,
-        method="highs",
-    )
-    if program.status != 0:
-        return np.zeros(n_rows, dtype=bool)
-    y = np.maximum(np.asarray(program.x[:n_rows], dtype=np.float64), 0.0)
-    residual = np.abs(D.T @ y) + gamma(n_rows) * (np.abs(D.T) @ y)
-    bound = float(np.sum(residual)) * (1.0 + gamma(width + 2))
-    return (y > 0.0) & (bound <= _PROGRAM_TOL * y)
+    width = D.shape[1]
+    while True:
+        program = linprog(
+            -D[rows].mean(axis=0),
+            A_ub=-D[near],
+            b_ub=np.zeros(len(near)),
+            bounds=[(-1.0, 1.0)] * width,
+            method="highs",
+        )
+        if program.status != 0:
+            return None, near
+        move = D @ program.x
+        move[near] = 0.0
+        broken = np.flatnonzero(move < -_PROGRAM_TOL / 100.0)
+        if not len(broken):
+            return program.x, near
+        near = np.append(near, broken[np.argsort(move[broken])[: 2 * width]])
 
 
 def _held_rows(D: NDArray) -> NDArray:
     """The rows some direction ``a`` moves strictly the right way, ``D a > 0``, with the others unmoved.
 
     These directions form a cone whose moved rows are the complement of the linearity (Geyer
-    2009, section 3.12). One program maximises how many rows a direction moves (``sum t`` under
-    ``D a >= t``, ``0 <= t <= 1``, ``|a| <= 1``); each row it leaves gets its own, maximising
-    ``D_j a`` under ``D a >= 0``, unless ``_unmoved_rows`` certifies it, which also drops a
-    counting hit on it as solver tolerance. Overlapping rows are decided by these two programs.
-    Rows are scaled to unit length and the box keeps the programs bounded (HiGHS fails on free
-    ones once rows differ in scale); they are those the free directions see by more than the
-    rank cut (``separated_curve_support``).
+    2009, section 3.12). The direction in the box ``|a| <= 1`` that moves the rows furthest in
+    all (Konis 2007) holds those it moves, and the rest are asked again without them. When they
+    move by no more than ``_PROGRAM_TOL`` in all, none does; when they do but no one row does,
+    each half is asked. Rows are scaled to unit length, and are those the free directions see by
+    more than the rank cut (``separated_curve_support``).
     """
-    from scipy import sparse
-    from scipy.optimize import linprog
-
     D = D / np.linalg.norm(D, axis=1, keepdims=True)
     n_rows, width = D.shape
-    box = [(-1.0, 1.0)] * width
-    program = linprog(
-        np.concatenate([np.zeros(width), -np.ones(n_rows)]),
-        A_ub=sparse.hstack(
-            [sparse.csr_matrix(-D), sparse.identity(n_rows, format="csr")], format="csr"
-        ),
-        b_ub=np.zeros(n_rows),
-        bounds=box + [(0.0, 1.0)] * n_rows,
-        method="highs",
-    )
-    held = (
-        np.asarray(program.x[width:]) > _PROGRAM_TOL
-        if program.status == 0
-        else np.zeros(n_rows, dtype=bool)
-    )
-    unmoved = _unmoved_rows(D) if n_rows > 1 else np.zeros(n_rows, dtype=bool)
-    held &= ~unmoved
-    for row in np.flatnonzero(~held & ~unmoved):
-        single = linprog(-D[row], A_ub=-D, b_ub=np.zeros(n_rows), bounds=box, method="highs")
-        held[row] = single.status == 0 and -float(single.fun) > _PROGRAM_TOL
+    held = np.zeros(n_rows, dtype=bool)
+    near = np.unique(np.linspace(0, n_rows - 1, 2 * width).astype(int))
+    unasked = [np.arange(n_rows)]
+    while unasked:
+        rows = unasked.pop()
+        direction, near = _furthest_direction(D, rows, near)
+        move = np.zeros(len(rows)) if direction is None else D[rows] @ direction
+        moved = move > _PROGRAM_TOL
+        held[rows[moved]] = True
+        if moved.all() or move.sum() <= _PROGRAM_TOL:
+            continue
+        unasked.extend([rows[~moved]] if moved.any() else np.array_split(rows, 2))
     return held
 
 
