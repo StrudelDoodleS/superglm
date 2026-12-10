@@ -12,6 +12,10 @@ the terminal state of every smoothing component.
 {py:meth}`~superglm.SuperLSS.apply_shape_postfit` repairs the terms whose
 fitted curves break a `Constraint.postfit` rule, as
 {py:meth}`~superglm.SuperGLM.apply_shape_postfit` does.
+{py:meth}`~superglm.SuperLSS.change_point` reads where the fit put the end of a
+rule's stretch that it was left to find ({py:func}`superglm.change_point`), and
+{py:attr}`~superglm.SuperLSS.change_points` lists them all; see [A stretch end
+the fit finds](../../how-to/constrain-a-smooth.md#on-a-distributional-model).
 {py:attr}`~superglm.SuperLSS.predictors` and
 {py:attr}`~superglm.SuperLSS.family` echo the declaration as independent
 copies. The [how-to on fitting a distributional
@@ -36,6 +40,8 @@ syntax.
    ~superglm.SuperLSS.fit_reml
    ~superglm.SuperLSS.diagnose
    ~superglm.SuperLSS.apply_shape_postfit
+   ~superglm.SuperLSS.change_point
+   ~superglm.SuperLSS.change_points
    ~superglm.SuperLSS.predictors
    ~superglm.SuperLSS.family
    superglm.FitDiagnosticReport
