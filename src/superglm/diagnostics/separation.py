@@ -1648,10 +1648,11 @@ def _held_rows(D: NDArray) -> NDArray:
     These directions form a cone whose moved rows are the complement of the linearity (Geyer
     2009, section 3.12). The direction that moves the rows furthest in all (Konis 2007) holds
     those it moves, and the rest are asked again without them. When they move by no more than
-    ``_PROGRAM_TOL`` in all, none is held; when they do but no one row does, each half is asked.
-    A direction that breaks a row by more than its rounding may only be solver tolerance: the
-    held rows moved least are then dropped where ``_unmoved_rows`` certifies them. Rows are scaled
-    to unit length, and are those the free directions see by more than the rank cut.
+    ``_PROGRAM_TOL`` in all, none is held; when they do but no one row does, or the program fails,
+    each half is asked. A direction that breaks a row by more than its rounding may only be
+    solver tolerance: the held rows moved least are then dropped where ``_unmoved_rows``
+    certifies them. Rows are scaled to unit length, and are those the free directions see by
+    more than the rank cut.
     """
     D = D / np.linalg.norm(D, axis=1, keepdims=True)
     n_rows, width = D.shape
@@ -1663,6 +1664,7 @@ def _held_rows(D: NDArray) -> NDArray:
         rows = unasked.pop()
         direction, near = _furthest_direction(D, rows, near)
         if direction is None:
+            unasked.extend(np.array_split(rows, 2) if len(rows) > 1 else [])
             continue
         move = D @ direction
         breaks |= bool(np.any(move < -gamma(width) * (np.abs(D) @ np.abs(direction))))

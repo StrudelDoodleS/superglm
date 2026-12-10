@@ -514,6 +514,20 @@ def test_held_rows_decides_as_one_program_per_row(kind):
     np.testing.assert_array_equal(_held_rows(D), expected)
 
 
+def test_a_program_that_fails_leaves_each_half_of_its_rows_to_another(monkeypatch):
+    """HiGHS can fail the program over all of a level's rows and solve it over fewer."""
+    import superglm.diagnostics.separation as separation
+
+    D = _signed_rows("quasi", np.random.default_rng(11))
+    real = separation._furthest_direction
+
+    def fails_on_every_row(D, rows, near):
+        return (None, near) if len(rows) == len(D) else real(D, rows, near)
+
+    monkeypatch.setattr(separation, "_furthest_direction", fails_on_every_row)
+    np.testing.assert_array_equal(separation._held_rows(D), np.arange(len(D)) >= 20)
+
+
 @pytest.fixture
 def program_rows(monkeypatch):
     """The rows of each linear program solved, in order."""
