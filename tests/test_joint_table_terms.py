@@ -190,14 +190,16 @@ def _assert_same_geometry(got, expected):
 
 
 def _row_passes(monkeypatch):
-    """How many rows reach the tables as a family's compiled rows, and how many as its natural ones."""
+    """How many passes of a model with terms fill the tables from compiled rows, and how many blocks
+    of any model from natural ones."""
     seen = {"compiled": 0, "natural": 0}
     geometry = chunking._compiled_geometry
     add_rows = _joint_tables.JointTables.add_rows
 
     def compiled(rows, joint, *args):
         total = geometry(rows, joint, *args)
-        seen["compiled"] += total is not None
+        # A fit's null model has intercepts alone, whose passes are compiled for any model.
+        seen["compiled"] += total is not None and len(joint.group_columns) > 0
         return total
 
     def natural(self, *args):
@@ -268,8 +270,9 @@ def test_a_rows_curves_take_one_pass(monkeypatch):
 
 @pytest.mark.parametrize("held", ("row", "bin", "factor"))
 def test_a_curve_out_of_range_keeps_the_group_routes(held):
-    """Mutation checks: a curve's rows, bins or factors used as they come."""
-    layout = _problem(GammaLS, CURVES["two_levels"])[1]
+    """A bin past the first curve's is the next curve's level. Mutation checks: a curve's rows,
+    bins or factors used as they come."""
+    layout = _problem(GammaLS, CURVES["in_two_predictors"])[1]
     curve = next(
         group
         for group in layout.predictors[0].design.group_matrices
