@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._roundoff import gamma
+from superglm._roundoff import UNIT_ROUNDOFF, gamma
 from superglm._warn import _PACKAGE_PREFIX, warn_caller
 from superglm.distributions import Gaussian
 
@@ -1520,7 +1520,8 @@ def driven_ranges(
         if link is None:
             share = np.exp(-move)
         else:
-            mu = link.inverse(link.link(np.asarray(level.mean)) + toward * move)
+            mu = link.inverse(link.link(np.array([level.mean])) + toward * move)
+            mu = np.minimum(mu, 1.0 - UNIT_ROUNDOFF)
             share = (mu / (1.0 - mu) * (1.0 - level.mean) / level.mean) ** -toward
         multiple = np.where(toward > 0, 1.0 / share, share)
     runs = np.flatnonzero((toward != 0) & (share < DRIVEN_SHARE))

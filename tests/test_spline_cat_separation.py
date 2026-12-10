@@ -1256,6 +1256,32 @@ def test_a_range_is_driven_past_a_hundredth_of_the_prediction_beside_it(link, to
         np.testing.assert_allclose(r.driven_to, share**-toward, rtol=1e-9)
 
 
+def test_a_range_driven_to_a_mean_of_one_has_a_finite_multiple():
+    from superglm.diagnostics.separation import driven_ranges
+    from superglm.links import LogitLink
+
+    curve = np.array([0.0, 0.0, 40.0, 40.0, 0.0])
+    (found,) = driven_ranges(
+        level_responses([0, 0, 1, 1, 0]), lambda x: curve[x.astype(int)], LogitLink()
+    )
+    assert 1e15 < found.driven_to < np.inf
+
+
+def test_a_range_is_found_under_a_link_that_reads_its_values_one_by_one():
+    from superglm.diagnostics.separation import driven_ranges
+    from superglm.links import LogitLink
+
+    class OneByOne(LogitLink):
+        def link(self, mu):
+            return np.array([np.log(m / (1.0 - m)) for m in mu])
+
+    curve = np.array([0.0, 0.0, -6.0, -6.0, 0.0])
+    (found,) = driven_ranges(
+        level_responses([0, 0, -1, -1, 0]), lambda x: curve[x.astype(int)], OneByOne()
+    )
+    np.testing.assert_allclose(found.driven_to, np.exp(-6.0), rtol=1e-9)
+
+
 # ── an exact binomial with one row to a value ───────────────────────────────
 
 
