@@ -37,10 +37,12 @@ from superglm.distributional.smoothing.authority import (
     _is_sole_cap_outside_face,
     _optional_penalty_face,
 )
+from superglm.distributional.smoothing.derivatives import _endpoint_rows
 from superglm.distributional.smoothing.endpoint_laml import (
     EndpointDirectionEvidence,
     EndpointLaplaceDerivative,
     EndpointLaplaceError,
+    _EndpointRows,
     evaluate_endpoint_laplace_derivative,
     resolve_endpoint_direction,
 )
@@ -55,6 +57,7 @@ from superglm.distributional.smoothing.penalty_face import (
     PenaltyFaceError,
     build_penalty_face,
 )
+from superglm.distributional.solver.binned_rows import BinnedRows
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.solver import _DenseObservedReuseSession
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
@@ -150,28 +153,67 @@ class _EndpointDerivativeMemo:
     endpoint fit and the component: the endpoint face is the fit's own and the
     finite face is that face without the component. A promotion and the
     revalidation of the stop it ends on assess one fit, so the second finds the
-    derivative here and makes no further pass over the rows.
+    derivative here; another component at that fit reads the rows its pass left here.
     Owner: the smoothing loop; lifetime: that loop; assessing another fit empties it.
     A lookup matches only the same fit object, which is held weakly.
     """
 
-    __slots__ = ("_fit", "_taken")
+    __slots__ = ("_fit", "_rows", "_taken")
 
     def __init__(self) -> None:
         self._fit: weakref.ReferenceType[DenseSolverResult] | None = None
+        self._rows: _EndpointRows | None = None
         self._taken: dict[str, EndpointLaplaceDerivative] = {}
 
+    def _at(self, fit: DenseSolverResult) -> None:
+        if self._fit is None or self._fit() is not fit:
+            self._fit, self._rows, self._taken = weakref.ref(fit), None, {}
+
+    def hold(self, fit: DenseSolverResult, rows: _EndpointRows) -> None:
+        """Keep the rows a gradient pass read at ``fit``, for the derivatives there."""
+        self._at(fit)
+        self._rows = rows
+
     def derivative(
-        self, *args, component_name: str, endpoint_fit: DenseSolverResult, **kwargs
+        self,
+        family: DistributionalFamily,
+        layout: StackedLayout,
+        y: NDArray,
+        likelihood_plan: FamilyLikelihoodPlan,
+        *,
+        component_name: str,
+        endpoint_fit: DenseSolverResult,
+        tables: BinnedRows | None = None,
+        **kwargs,
     ) -> EndpointLaplaceDerivative:
-        """``evaluate_endpoint_laplace_derivative`` of these arguments, taken once."""
-        if self._fit is None or self._fit() is not endpoint_fit:
-            self._fit, self._taken = weakref.ref(endpoint_fit), {}
+        """``evaluate_endpoint_laplace_derivative`` of these arguments, taken once.
+
+        ``tables`` is a reader of ``layout``'s bins the caller keeps (``binned_rows``).
+        """
+        self._at(endpoint_fit)
+
+        def rows() -> _EndpointRows:
+            if self._rows is None:
+                self._rows = _endpoint_rows(
+                    family, layout, y, likelihood_plan, fit=endpoint_fit, tables=tables
+                )
+            return self._rows
+
         if component_name not in self._taken:
             self._taken[component_name] = evaluate_endpoint_laplace_derivative(
-                *args, component_name=component_name, endpoint_fit=endpoint_fit, **kwargs
+                layout,
+                component_name=component_name,
+                endpoint_fit=endpoint_fit,
+                rows=rows,
+                **kwargs,
             )
         return self._taken[component_name]
+
+
+def _binned_reader(
+    session: _DenseObservedReuseSession | None, layout: StackedLayout
+) -> BinnedRows | None:
+    return None if session is None else session.binned_reader(layout)
 
 
 def _check_face_direction(
@@ -311,6 +353,7 @@ def _check_face_direction(
                 finite_face=finite_face,
                 endpoint_face=endpoint_face,
                 endpoint_fit=endpoint_fit,
+                tables=_binned_reader(_reuse_session, layout),
             )
         except EndpointLaplaceError:
             return refused("analytic_unavailable", cap_fit, endpoint_fit)
@@ -448,6 +491,7 @@ def _assess_joint_face_directions(
                     finite_face=finite_face,
                     endpoint_face=joint_face,
                     endpoint_fit=endpoint_fit,
+                    tables=_binned_reader(_reuse_session, layout),
                 )
             except EndpointLaplaceError:
                 return refused("joint_analytic_unavailable", endpoint_fit)

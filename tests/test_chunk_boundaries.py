@@ -630,9 +630,6 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/smoothing/endpoint_direction.py::_curvature_packed": (
         "test_distributional_gaussian_preparation.py::test_derived_curvature_dispatch_owns_bounded_children_and_refreshes"
     ),
-    "distributional/smoothing/endpoint_laml.py::_row_certificate_error": (
-        "test_chunk_boundaries_distributional.py::test_endpoint_row_certificate_sums_every_row_chunk"
-    ),
     "distributional/solver/_joint_tables.py::JointTables.add_rows": (
         "test_distributional_joint_tables.py::test_one_set_of_tables_reads_what_the_group_routes_form"
     ),

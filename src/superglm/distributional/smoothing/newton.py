@@ -50,6 +50,7 @@ from superglm.distributional.smoothing.derivatives import (
     laml_derivatives,
     laml_pass_inputs,
 )
+from superglm.distributional.smoothing.endpoint_laml import _EndpointRows
 from superglm.distributional.smoothing.evidence import _fresh_raw_evidence, _FreshRawEvidence
 from superglm.distributional.smoothing.history import compact_coefficient_history
 from superglm.distributional.smoothing.objective import (
@@ -477,6 +478,8 @@ class NewtonEndgameOutcome:
     bfgs_iterations: int
     # Components an accepted endpoint trial of this run put on their upper bounds.
     endpoint_components: tuple[str, ...] = ()
+    # The rows the gradient pass at ``state``'s fit left, where that fit is on a face.
+    endpoint_rows: _EndpointRows | None = None
 
 
 def _admits_penalty_hessian(fit: DenseSolverResult) -> bool:
@@ -1107,6 +1110,7 @@ def run_newton_endgame(
             newton_iterations=newton_count,
             bfgs_iterations=bfgs_count,
             endpoint_components=tuple(landed),
+            endpoint_rows=workspace.endpoint_rows(current.fit),
         )
 
     def upper_lambda(name: str) -> float:
