@@ -104,6 +104,16 @@ def test_rows_beside_a_knot_a_rounding_error_from_the_end(stretch, toward):
     np.testing.assert_allclose(beside, at, atol=1e-6)
 
 
+def test_inside_coefficients_keep_knots_close_to_an_end():
+    """Knots 1e-9 from the end are the curve's own: without them its coefficients bound nothing."""
+    inner = np.r_[np.arange(1, 6) * 1e-9, 0.3, 0.6]
+    knots = np.concatenate([np.zeros(4), inner, np.ones(4)])
+    R, t = inside_coefficients(knots, 3, 0.0, 1.0)
+    c = np.random.default_rng(0).normal(size=len(knots) - 4)
+    x = np.r_[np.linspace(0.0, 6e-9, 25), np.linspace(0.0, 1.0, 25)]
+    np.testing.assert_allclose(BSpline(t, R @ c, 3)(x), BSpline(knots, c, 3)(x), atol=1e-6)
+
+
 def test_inside_coefficients_at_an_end_whose_copies_do_not_average_to_it():
     """Three copies of 0.1 average above 0.1 in floating point, past the last knot: the end is read instead."""
     assert np.mean([0.1, 0.1, 0.1]) > 0.1

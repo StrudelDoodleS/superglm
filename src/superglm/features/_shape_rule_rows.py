@@ -25,7 +25,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 from scipy.interpolate import BSpline
 
-from superglm._roundoff import SQRT_EPS
+from superglm._roundoff import UNIT_ROUNDOFF
 from superglm._warn import warn_feature
 from superglm.features._spline_constraints import (
     build_curvature_difference_constraints,
@@ -93,6 +93,11 @@ def clamped_coefficients(
     return np.linalg.solve(BSpline.design_matrix(greville, t, degree).toarray(), curve(greville)), t
 
 
+def knot_rounding(knots: NDArray) -> float:
+    """How far apart two places on ``knots`` can be by rounding alone: 16 unit roundoffs."""
+    return 16.0 * UNIT_ROUNDOFF * float(np.max(np.abs(knots)))
+
+
 def _refined(
     knots: NDArray, degree: int, order: int, lo: float, hi: float, parts: int = 1
 ) -> tuple[NDArray, NDArray]:
@@ -106,7 +111,7 @@ def _refined(
     knots = np.asarray(knots, dtype=np.float64)
     t_r = knots[order : len(knots) - order]
     # A knot at an end but for rounding is that end: no point lies between the two.
-    beside = SQRT_EPS * (hi - lo)
+    beside = knot_rounding(knots)
     stretch = np.concatenate([[lo], t_r[(t_r > lo + beside) & (t_r < hi - beside)], [hi]])
     return clamped_coefficients(
         lambda x: derivative_design(knots, degree, x, order), stretch, p, parts

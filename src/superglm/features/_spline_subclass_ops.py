@@ -8,7 +8,6 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._roundoff import SQRT_EPS
 from superglm._warn import warn_feature
 from superglm.features import _shape_rule_rows
 from superglm.features.constraint import CONSTRAINT_KINDS, rules_of
@@ -89,7 +88,8 @@ def _at_a_knot(spec: Any, end: float) -> float:
     """
     knot = float(spec._knots[np.argmin(np.abs(spec._knots - end))])
     inside = spec._lo < end < spec._hi
-    return knot if inside and abs(knot - end) <= SQRT_EPS * (spec._hi - spec._lo) else end
+    near = abs(knot - end) <= _shape_rule_rows.knot_rounding(spec._knots)
+    return knot if inside and near else end
 
 
 def _collection_pieces(spec: Any, *, stacklevel: int, feature_name: str | None = None) -> list:
