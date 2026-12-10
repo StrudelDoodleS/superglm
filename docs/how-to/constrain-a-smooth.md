@@ -171,6 +171,18 @@ curve = model.term_inference("power", with_se=False, n_points=200).relativity
 curve.min(), curve.max()  # inside 0.6 and 1.8, to solver tolerance
 ```
 
+`None` leaves a side open. This is a ceiling alone, with no level more than half
+as much again as the base:
+
+```python
+model = SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    features={"region": Categorical(constraint=C.cap(None, 1.5))},
+)
+model.fit(df, y)
+```
+
 - A cap is measured on the printed curve, not on the raw coefficients.
 - For a spline, the printed curve is the native one. Its log relativity
   averages to 0 over the training rows of positive weight, so its geometric
@@ -180,7 +192,11 @@ curve.min(), curve.max()  # inside 0.6 and 1.8, to solver tolerance
   base level, whose relativity is 1.
 - A cap needs a log link and is refused under any other link, because only
   then is the printed relativity a factor.
-- A cap must contain 1: `0 < lo <= 1 <= hi` and `lo < hi`.
+- A cap must contain 1: `0 < lo <= 1 <= hi` and `lo < hi`. A spline refuses
+  `cap(1, None)` and `cap(None, 1)`: its curve averages 1, so it could only be
+  flat. On levels, `cap(1, None)` keeps every level at or above the base.
+- A level with no positive responses has no finite estimate. A floor gives it
+  one; under a ceiling alone, as under no cap, the fit warns of it.
 - A term takes at most one cap.
 - On a spline whose rules make it monotone over the whole range, the cap is
   exact at the ends.
