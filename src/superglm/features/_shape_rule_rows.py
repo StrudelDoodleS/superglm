@@ -388,17 +388,17 @@ def shape_rows(
     return LinearConstraintSet(A=A, b=np.zeros(A.shape[0])), E
 
 
-def capped_coefficients(
-    knots: NDArray, degree: int, lo: float, hi: float, *, intervals: int = _CAP_INTERVALS
+def inside_coefficients(
+    knots: NDArray, degree: int, lo: float, hi: float, *, intervals: int = 1
 ) -> tuple[NDArray, NDArray]:
-    """Rows ``R`` with ``R @ c`` the coefficients a cap bounds to hold the curve on [lo, hi].
+    """Rows ``R`` with ``R @ c`` the curve's coefficients on knots inside [lo, hi], and the knots.
 
-    B-splines are a non-negative partition of unity, so the curve lies between
-    its coefficients. Their knots stop at ``lo`` and ``hi``, so that none stands
-    for the curve outside, and every knot interval is cut into equal parts until
-    there are ``intervals`` of them: the gap between a coefficient and the curve
-    shrinks as O(h^2 |f''|) in their width h (Lyche & Mørken, *Spline Methods*,
-    Lemma 9.17, Thm 9.18). Also returns those knots.
+    B-splines are a non-negative partition of unity, so the curve there lies
+    between its coefficients. The knots stop at ``lo`` and ``hi``, so that none
+    stands for the curve outside, and every interval is cut into equal parts
+    until there are ``intervals`` of them: the gap between a coefficient and the
+    curve shrinks as O(h^2 |f''|) in their width h (Lyche & Mørken, *Spline
+    Methods*, Lemma 9.17, Thm 9.18).
     """
     if degree == 0:  # a step curve takes no value but its coefficients
         return np.eye(len(knots) - 1), knots
@@ -421,7 +421,7 @@ def spline_cap_rows(
     the shift the printed curve is centred by. A curve ``monotone`` on the whole
     of ``domain`` has its extremes at the two ends, and the rows bound it there,
     which is exact. Otherwise they bound every coefficient of
-    :func:`capped_coefficients`, ``log lo <= (r_j - m) @ c <= log hi``, which is
+    :func:`inside_coefficients`, ``log lo <= (r_j - m) @ c <= log hi``, which is
     sufficient. Both are invariant to adding a constant to ``c``, since ``m`` and
     every ``r_j`` sum to one. Each row is scaled by its largest entry; a zero row
     bounds nothing and is dropped.
@@ -430,7 +430,7 @@ def spline_cap_rows(
     if monotone:
         values = derivative_design(knots, degree, np.asarray(domain, dtype=np.float64), 0)
     else:
-        values, _ = capped_coefficients(knots, degree, *domain)
+        values, _ = inside_coefficients(knots, degree, *domain, intervals=_CAP_INTERVALS)
     shifted = values - np.asarray(mean_row, dtype=np.float64)[None, :]
     A = np.vstack([shifted, -shifted])
     log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])
@@ -442,13 +442,13 @@ def spline_cap_rows(
 
 __all__ = [
     "ShapePiece",
-    "capped_coefficients",
     "clamped_coefficients",
     "derivative_value_row",
     "flat_covers_curve",
     "flat_zero_regions",
     "full_range_rows",
     "held_flat_regions",
+    "inside_coefficients",
     "refined_derivative_rows",
     "shape_pieces",
     "shape_rows",

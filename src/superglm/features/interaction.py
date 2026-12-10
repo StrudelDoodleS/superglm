@@ -1154,7 +1154,7 @@ class SplineCategorical:
         )
         return sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int | None) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a rule on either parent that reaches it (``_reach.Corners``).
 
         A slice along the spline at one level is the spline's basis on the main effect's
@@ -1541,7 +1541,7 @@ class PolynomialCategorical:
             groups.append(GroupInfo(columns=P_level, n_cols=self._n_poly_cols))
         return groups
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int | None) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """Refuse a cap on the factor that reaches this term (``_reach.UnreachableError``).
 
         A cap needs each level's curve bounded over the polynomial input's
@@ -1701,7 +1701,7 @@ class NumericCategorical:
         columns = np.column_stack(cols)
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int | None) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a cap on its factor that reaches it (``_reach.Corners``).
 
         A level's line ``x * beta`` lies between its values at the two ends of
@@ -2019,7 +2019,7 @@ class CategoricalInteraction:
             penalty_width=len(self._all_pairs),
         )
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int | None) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This table's corners for a cap on ``parent`` that reaches it (``_reach.Corners``).
 
         At one level of the other factor each level of ``parent`` has its own
@@ -3444,13 +3444,13 @@ class TensorInteraction:
             raw_channels=_tensor_raw_channels(m1, support1, m2, support2),
         )
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int | None) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This tensor's corners for a rule on ``parent`` that reaches it (``_reach.Corners``).
 
         With ``C`` the tensor's coefficient matrix on its centred margins and
         ``P`` their projections, a slice along ``parent`` at a partner value
         ``z`` is ``parent``'s raw basis on ``sum_j B_j(z) Gamma(j)``, where
-        ``B_j`` is the partner margin's raw basis and ``Gamma(j) = P_own C
+        ``B_j`` is the partner margin's basis and ``Gamma(j) = P_own C
         P_other[j]``: one corner per partner coefficient (``spline_partner``).
         That needs ``parent``'s margin on the term's own knots (``spec``) and the
         ``partner``'s basis non-negative and summing to one; anything else is

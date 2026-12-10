@@ -387,11 +387,13 @@ much. A model without `.with_interactions` is unchanged.
 
 Where the partners are categoricals, or numeric inputs with a slope per level,
 the added rows are exact (except where a level's curve is held over a range
-with no claims). Across a spline partner, the rule holds on the safe side, a
-little more tightly than it needs to. A direction rule on a spline can also
-bind slightly before a slice turns, as it does on a main effect. A cap that
-reaches is read on fewer knot intervals than the term's own, at least 12 along
-each input, so it can act a few percent before a slice that bends near it.
+with no claims). Across a spline partner, the rule reads the interaction inside
+the partner's range, or inside the stretch the interaction is on, and holds on
+the safe side, a little more tightly than it needs to. A direction rule on a
+spline can also bind slightly before a slice turns, as it does on a main effect.
+A cap that reaches is read on fewer knot intervals than the term's own, at least
+12 along each input, so it can act a few percent before a slice that bends near
+it.
 
 ### What the summary prints
 

@@ -437,6 +437,17 @@ def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_reaching_direction_rule_every_slice_keeps_changes_nothing(kind):
+    """The slices rise least at the end of a spline partner's range, and no slope past it is read."""
+    df, _ = _frame(6000)
+    y = np.exp(1 + (0.01 + 0.03 * df["b"]) * (df["a"] - 5)).to_numpy()
+    free = _tensor(kind, C.cap(1e-3, 1e3).with_interactions).fit(df, y, tol=1e-10)
+    assert _worst_step(free, B_VALUES) > 2e-4
+    met = _tensor(kind, C.increasing.with_interactions).fit(df, y, tol=1e-10)
+    np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
+
+
 def test_a_reaching_caps_rows_read_fewer_knot_intervals_than_the_terms_own():
     """The rows multiply over the corners, so each input is cut to 12 knot intervals, the term's own to 32."""
     df, y, _ = _tensor_data()
@@ -919,6 +930,23 @@ def test_ordered_step_limit_reaches():
     assert lo < against_base.min() and against_base.max() < hi
     reach = np.diff(steps(C.max_step(0.15).with_interactions), axis=1)
     assert reach.min() >= lo - 1e-9 and reach.max() <= hi + 1e-9
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_reaching_step_limit_every_step_keeps_changes_nothing(kind):
+    """The steps are largest at the end of a spline partner's range, and no step past it is read."""
+    df, position, _ = _band_frame(6000)
+    y = np.exp(1 + 0.02 * df["b"] * (position - 3.0)).to_numpy()
+
+    def fitted(rule):
+        by_tensor = sg.interaction(TensorInteraction("band", "b"))
+        terms = [_ordered(rule, kind), sg.s("b", kind=kind, k=7), by_tensor]
+        return _model(terms).fit(df, y, tol=1e-10)
+
+    free = fitted(C.cap(1e-3, 1e3).with_interactions)
+    largest = np.abs(np.diff(_levels(free, B_VALUES), axis=1)).max()
+    met = fitted(C.max_step(1.02 * np.expm1(largest)).with_interactions)
+    np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
 @pytest.mark.parametrize("kind", ["ps", "cr"])

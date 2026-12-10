@@ -7,12 +7,13 @@ a slice, the term's own basis on the coefficient vector
 
 with ``c`` the term's raw coefficients and ``Gamma_k(v)`` the corner vectors of
 interaction ``k``, linear in that interaction's coefficients. The weights are
-the partner's own basis functions at its value ``z_k`` (or the indicators of
-its levels), non-negative and summing to one, so ``gamma(z)`` is a weighted
-average of the vectors ``c + sum_k Gamma_k(v_k)``, one for each combination of
-corners. A rule row ``a @ gamma >= b`` that holds at every combination
-therefore holds on every slice, and the row theory of the term's own rule then
-gives the rule on that slice. Levels attain their corners, so across a factor
+the partner's B-splines at its value ``z_k``, on knots that stop at the ends of
+its range (or the indicators of its levels), non-negative and summing to one,
+so ``gamma(z)`` is a weighted average of the vectors
+``c + sum_k Gamma_k(v_k)``, one for each combination of corners. A rule row
+``a @ gamma >= b`` that holds at every combination therefore holds on every
+slice, and the row theory of the term's own rule then gives the rule on that
+slice. Levels attain their corners, so across a factor
 the rows are also necessary; across a spline partner they are on the safe side.
 
 An interaction on a stretch of the partner has one more corner, the
@@ -65,7 +66,7 @@ _RULED = frozenset({PSpline, BSplineSmooth, CubicRegressionSpline})
 _PARTNERS = _RULED | {NaturalSpline}
 # A reaching cap's rows read a slice, and a spline partner, on at least this many knot
 # intervals: fewer than the term's own rows, since these multiply over the corners and the
-# solver is slow on many rows that nearly depend on each other.
+# solver is slow on many rows that nearly depend on each other. No other rule's rows are cut.
 _REACH_INTERVALS = 12
 # The derivative a rule is stated on.
 _ORDER = {"increasing": 1, "decreasing": 1, "convex": 2, "concave": 2}
@@ -131,21 +132,17 @@ def spline_partner(
     domain: tuple[float, float],
     inside: tuple[float, float, bool] | None,
     *,
-    intervals: int | None,
+    intervals: int,
     held: bool = False,
 ) -> tuple[NDArray, dict[str, Any]]:
     """Rows reading a spline partner's corners off its raw coefficients, and their ``Corners`` fields.
 
     The margin is a spline on ``knots`` over ``domain``, read on the stretch ``inside`` when
-    there is one. Its corners are its raw coefficients, or with ``intervals`` those of
-    ``capped_coefficients``. ``held`` says some level's curve is read at a held value, whose
-    weights it then keeps at other values of the column.
+    there is one. Its corners are its coefficients on knots that stop at the ends of ``domain``
+    and are cut to ``intervals`` (``inside_coefficients``). ``held`` says some level's curve is
+    read at a held value, whose weights it then keeps at other values of the column.
     """
-    reads = np.eye(len(knots) - degree - 1)
-    if intervals is not None:
-        reads, knots = _shape_rule_rows.capped_coefficients(
-            knots, degree, *domain, intervals=intervals
-        )
+    reads, knots = _shape_rule_rows.inside_coefficients(knots, degree, *domain, intervals=intervals)
     n_basis = len(reads)
     corner = np.arange(n_basis)
     # Past its range a spline reads the range's end.
@@ -301,7 +298,7 @@ class _SplineRows:
 
         A slice monotone on the whole range has its extremes at the two ends.
         Any other is bounded through its coefficients on each stretch between
-        the holds' ends (``capped_coefficients``), where the slice is the
+        the holds' ends (``inside_coefficients``), where the slice is the
         term's basis on the corners that move there plus the held corners'
         constants.
         """
@@ -312,7 +309,7 @@ class _SplineRows:
             cells.append((self._values(ends), reads))
         else:
             for s, e, moves in self._stretches(holds):
-                values, _ = _shape_rule_rows.capped_coefficients(
+                values, _ = _shape_rule_rows.inside_coefficients(
                     self.knots, self.degree, s, e, intervals=_REACH_INTERVALS
                 )
                 reads = [
@@ -418,7 +415,7 @@ def _reached(
     """The corners of every interaction that contains ``name``, refusing what no rows can hold."""
     reached = []
     capped = any(rule.kind == "cap" for rule in rules_of(spec))
-    intervals = _REACH_INTERVALS if capped else None
+    intervals = _REACH_INTERVALS if capped else 1
     for iname, ispec in interaction_specs.items():
         if name not in ispec.parent_names:
             continue
