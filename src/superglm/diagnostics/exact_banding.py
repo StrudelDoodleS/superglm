@@ -83,7 +83,7 @@ class ExactBanding:
 # The certificate accounts for underflow (_underflow_margin), so a caller's
 # np.seterr(under="raise") must not turn the subnormal products it covers into errors.
 @np.errstate(under="ignore")
-def exact_bands(s, w, tol, max_bands: int) -> ExactBanding:
+def exact_bands(s, w, tol, max_bands: int, breaks=()) -> ExactBanding:
     """Band the curve ``s`` (weights ``w``) so each value stays within ``tol``.
 
     Several curves share one banding when ``s`` and ``tol`` are ``(n, m)``:
@@ -106,6 +106,9 @@ def exact_bands(s, w, tol, max_bands: int) -> ExactBanding:
         Largest number of bands allowed.  When the tolerances need more, they
         are all widened by the smallest factor that fits, reported as
         ``tolerance_factor``.
+    breaks : array of int, optional
+        Ascending indices of values a band must start at: no band holds
+        values on both sides of one.  Index 0 starts a band anyway.
 
     Raises
     ------
@@ -128,10 +131,10 @@ def exact_bands(s, w, tol, max_bands: int) -> ExactBanding:
             "exact banding weights span more than a double can average: the smallest "
             "is below 2**-1022 of the largest"
         )
-    starts, factors = _fewest_then_least(s, w, tol)
+    starts, factors = _fewest_then_least(s, w, tol, breaks)
     factor = 1.0
     if len(starts) > max_bands:
-        factor, (starts, factors) = _smallest_fitting_factor(s, w, tol, max_bands)
+        factor, (starts, factors) = _smallest_fitting_factor(s, w, tol, max_bands, breaks)
     normalised = _squared_error(s, w, starts, factors)
     # A Python float product: it overflows to inf silently, under any np.seterr.
     sse = normalised * scale
@@ -186,18 +189,18 @@ def _validated(s, w, tol, max_bands):
     return s, w, tol
 
 
-def _fewest_then_least(s, w, tol, *, count_only: bool = False) -> Any:
+def _fewest_then_least(s, w, tol, breaks=(), *, count_only: bool = False) -> Any:
     """Fewest bands meeting ``tol``, then least weighted squared error at their factors.
 
     ``s`` and ``tol`` are ``(n, m)`` for ``m`` curves sharing the bands, or 1-D for one. Returns
-    each band's start and its factor per curve, or with ``count_only`` just the band count. A
-    band is allowed when every curve's factor meets its tolerances and costs the curves' summed
-    squared errors; the recursion over the last band's start is Bellman's, O(n W m) for windows
-    of W starts. The mean test is not hereditary, so every open start is tested. A band is
-    accepted only when its computed mean (shifted by ``s[j]``) clears the window by more than
-    the rounding error and a double meeting every tolerance can carry as its factor. Its cost
-    ``M2 + W (factor - mean)**2`` keeps ``M2`` by West's (1979) weighted update, whose rounding
-    grows like ``k kappa u`` (Chan, Golub and LeVeque 1983).
+    each band's start and its factor per curve, or with ``count_only`` just the band count. A band
+    is allowed when it spans none of ``breaks`` and every curve's factor meets its tolerances, and
+    costs the curves' summed squared errors; the recursion over the last band's start is Bellman's,
+    O(n W m) for windows of W starts. The mean test is not hereditary, so every open start is
+    tested. A band is accepted only when its computed mean (shifted by ``s[j]``) clears the window
+    by more than the rounding error and a double meeting every tolerance can carry as its factor.
+    Its cost ``M2 + W (factor - mean)**2`` keeps ``M2`` by West's (1979) weighted update, whose
+    rounding grows like ``k kappa u`` (Chan, Golub and LeVeque 1983).
     """
     one_curve = s.ndim == 1
     if one_curve:
@@ -216,8 +219,12 @@ def _fewest_then_least(s, w, tol, *, count_only: bool = False) -> Any:
     weight = np.zeros(n, dtype=np.float64)
     moment = np.zeros((n, curves), dtype=np.float64)
     square = np.zeros((n, curves), dtype=np.float64)
+    first_start = np.zeros(n, dtype=np.intp)
+    breaks = np.asarray(breaks, dtype=np.intp)
+    first_start[breaks] = breaks
     floor = 0
     for j in range(n):
+        floor = max(floor, int(first_start[j]))
         # Rows are starts j - k, reversed so the accumulations run leftwards from j; d is exact
         # within a factor two of s[j] (Sterbenz), otherwise off by at most u |d|.
         d_all = s[floor : j + 1][::-1] - s[j]
@@ -370,12 +377,12 @@ def _widened(tol, factor: float):
         return np.minimum(factor * tol, _TOLERANCE_CEILING)
 
 
-def _fits(s, w, tol, factor: float, max_bands: int) -> bool:
+def _fits(s, w, tol, factor: float, max_bands: int, breaks) -> bool:
     """Whether the fewest bands at ``factor * tol`` are at most ``max_bands``."""
-    return _fewest_then_least(s, w, _widened(tol, factor), count_only=True) <= max_bands
+    return _fewest_then_least(s, w, _widened(tol, factor), breaks, count_only=True) <= max_bands
 
 
-def _smallest_fitting_factor(s, w, tol, max_bands: int):
+def _smallest_fitting_factor(s, w, tol, max_bands: int, breaks=()):
     """Smallest multiplier of ``tol``, to relative 1e-6, whose banding fits ``max_bands``.
 
     Returns the factor and that banding (starts and factors). Widening every tolerance only
@@ -403,14 +410,14 @@ def _smallest_fitting_factor(s, w, tol, max_bands: int):
     does_not_fit, fits = 1.0, upper
     probe = 2.0
     while probe < upper:
-        if _fits(s, w, tol, probe, max_bands):
+        if _fits(s, w, tol, probe, max_bands, breaks):
             fits = probe
             break
         does_not_fit = probe
         # Doubling covers the factors an export meets; squaring bounds the rest.
         probe = probe * probe if probe >= 16.0 else 2.0 * probe
     else:
-        if not _fits(s, w, tol, upper, max_bands):
+        if not _fits(s, w, tol, upper, max_bands, breaks):
             raise ValueError(
                 f"cannot fit {len(s)} values into {max_bands} bands at any tolerance multiplier "
                 "a double can hold: values with zero or vanishingly small tolerance cannot share "
@@ -425,7 +432,7 @@ def _smallest_fitting_factor(s, w, tol, max_bands: int):
         elif middle <= does_not_fit:
             fit = False
         else:
-            fit = _fits(s, w, tol, middle, max_bands)
+            fit = _fits(s, w, tol, middle, max_bands, breaks)
             if fit:
                 fits = middle
             else:
@@ -435,4 +442,4 @@ def _smallest_fitting_factor(s, w, tol, max_bands: int):
         else:
             lower = middle
     # The trials only counted bands; the banding is formed once, at the factor kept.
-    return upper, _fewest_then_least(s, w, _widened(tol, upper))
+    return upper, _fewest_then_least(s, w, _widened(tol, upper), breaks)
