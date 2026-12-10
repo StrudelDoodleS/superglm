@@ -115,6 +115,8 @@ class _SolverContext:
     dense_matrices: tuple[NDArray[np.float64], ...] | None
     coefficient_face: PenaltyFace | None
     score_units: ScoreUnits
+    # Each predictor's typical size, which a step and its score are measured in.
+    predictor_sizes: NDArray[np.float64]
     likelihood_cache: _LikelihoodCache | None = None
     pass_factors: PassFactors | None = None
     # Set only for the reduced fit after a rank-deficient terminal decision:
@@ -181,12 +183,14 @@ class _DenseObservedReuseSession:
         self._response: NDArray[np.float64] | None = None
         self._score_units: tuple[StackedLayout, ResolvedLikelihoodWeights, ScoreUnits] | None = None
 
-    def score_units(self, layout: StackedLayout, matrices, chunk_size, weights) -> ScoreUnits:
+    def score_units(
+        self, layout: StackedLayout, matrices, chunk_size, weights, sizes
+    ) -> ScoreUnits:
         # Both inputs are immutable within a fit. Coefficients and penalties
         # do not enter these scales, so smoothing refits share them.
         held = self._score_units
         if held is None or held[0] is not layout or held[1] is not weights:
-            units = ScoreUnits.from_layout(layout, matrices, chunk_size, weights)
+            units = ScoreUnits.from_layout(layout, matrices, chunk_size, weights, sizes)
             self._score_units = (layout, weights, units)
             return units
         return held[2]
@@ -465,6 +469,7 @@ def _validated_context(
     ):
         raise ValueError("memoised dense matrices do not match the layout")
     penalty_matrix = _readonly(penalty_matrix)
+    sizes = _predictor_sizes(family, layout, response)
     return _SolverContext(
         family=family,
         fisher_family=fisher_family,
@@ -473,13 +478,14 @@ def _validated_context(
         likelihood_plan=root_likelihood_plan,
         score_units=(
             ScoreUnits.from_layout(
-                layout, dense_matrices, resolved_chunk_size, root_likelihood_plan.weights
+                layout, dense_matrices, resolved_chunk_size, root_likelihood_plan.weights, sizes
             )
             if _reuse_session is None
             else _reuse_session.score_units(
-                layout, dense_matrices, resolved_chunk_size, root_likelihood_plan.weights
+                layout, dense_matrices, resolved_chunk_size, root_likelihood_plan.weights, sizes
             )
         ),
+        predictor_sizes=sizes,
         penalty=penalty_matrix,
         links=links,
         coefficient_curvature=coefficient_curvature,
@@ -494,6 +500,32 @@ def _validated_context(
         likelihood_cache=likelihood_cache,
         pass_factors=pass_factors,
     )
+
+
+def _predictor_sizes(
+    family: DistributionalFamily, layout: StackedLayout, response: NDArray
+) -> NDArray[np.float64]:
+    """The typical size of each linear predictor (Dennis and Schnabel 1996, section 7.1).
+
+    One, unless the predictor is in the response's units: a location on the response's own
+    line, which a location of its logarithm is not, under the identity link. That one's is
+    the mean absolute deviation of the response less its offset.
+    """
+    sizes = np.ones(len(layout.predictors))
+    support = getattr(family, "response_support", None)
+    for index, (parameter, state) in enumerate(
+        zip(family.parameters, layout.predictors, strict=True)
+    ):
+        if (
+            parameter.role == "location"
+            and parameter.support == support
+            and type(state.link) is IdentityLink
+        ):
+            # Measured from a row, so that rounding cannot give a constant response a spread.
+            rest = response - state.offset
+            deviation = rest - rest[0]
+            sizes[index] = np.mean(np.abs(deviation - np.mean(deviation))) or 1.0
+    return _readonly(sizes)
 
 
 def _theta_from_eta(context: _SolverContext, eta: NDArray) -> NDArray[np.float64]:
@@ -1194,10 +1226,11 @@ def _cap_predictor_step(
     step: NDArray,
     maximum: float,
 ) -> tuple[NDArray[np.float64], float]:
+    """The step, shortened to move no predictor further than ``maximum`` of its typical sizes."""
     if context.chunk_size is not None:
         maximum_change = chunking.maximum_chunked_predictor_change(
             context.layout,
-            step,
+            step / context.score_units.size,
             chunk_size=context.chunk_size,
             pass_factors=context.pass_factors,
         )
@@ -1212,7 +1245,8 @@ def _cap_predictor_step(
             proposed,
             context.dense_matrices,
         )
-        maximum_change = float(np.max(np.abs(proposed_eta - state.eta), initial=0.0))
+        change = np.abs(proposed_eta - state.eta) / context.predictor_sizes
+        maximum_change = float(np.max(change, initial=0.0))
     scale = 1.0 if maximum_change <= maximum else maximum / maximum_change
     return _readonly(scale * step), float(scale)
 

@@ -84,9 +84,13 @@ class ScoreUnits:
     spread: NDArray[np.float64]
     intercept: NDArray[np.intp]
     observations: float = math.inf
+    # Each coefficient's predictor's typical size; an older saved model reads one.
+    size: NDArray[np.float64] | float = 1.0
 
     @classmethod
-    def from_layout(cls, layout: StackedLayout, dense_matrices, chunk_size, weights) -> ScoreUnits:
+    def from_layout(
+        cls, layout: StackedLayout, dense_matrices, chunk_size, weights, predictor_sizes
+    ) -> ScoreUnits:
         """Representative units of the fixed design, shared within one fit session.
 
         The compiler whitens an SSP spline using its normalized Gram plus penalty.
@@ -129,18 +133,21 @@ class ScoreUnits:
                 # a penalty score along that alias. An all-zero column uses one.
                 scale = np.where(radius > 0.0, radius, np.abs(low))
                 spread[slopes] = np.where(scale > 0.0, scale, 1.0)
-        for values in (centre, spread, intercept):
+        slices = [state.coefficient_slice for state in layout.predictors]
+        size = np.repeat(predictor_sizes, [part.stop - part.start for part in slices])
+        for values in (centre, spread, intercept, size):
             values.setflags(write=False)
-        return cls(centre, spread, intercept, float(provenance.likelihood_count))
+        return cls(centre, spread, intercept, float(provenance.likelihood_count), size)
 
     def scale(self, objective: float) -> float:
         return stop_scale(objective, self.observations)
 
     def gradient(self, score):
         """Chain rule for centred and rescaled coefficients, for vectors or columns."""
+        unit = self.spread / self.size
         if score.ndim == 1:
-            return (score - self.centre * score[self.intercept]) / self.spread
-        return (score - self.centre[:, None] * score[self.intercept]) / self.spread[:, None]
+            return (score - self.centre * score[self.intercept]) / unit
+        return (score - self.centre[:, None] * score[self.intercept]) / unit[:, None]
 
     def face_normals(self, face):
         """An orthonormal basis of the constraints in the standardised coordinates."""
@@ -153,7 +160,7 @@ class ScoreUnits:
             intercept_shift = np.bincount(
                 self.intercept, weights=self.centre * values, minlength=len(values)
             )
-            return np.max(np.abs(self.spread * values + intercept_shift))
+            return np.max(np.abs(self.spread * values + intercept_shift) / self.size)
 
         return float(size(step) / (1.0 + size(coefficients)))
 
