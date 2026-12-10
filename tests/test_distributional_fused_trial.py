@@ -166,8 +166,10 @@ def test_derivative_failure_releases_partial_trial_before_value_retry(monkeypatc
     assert orders == [2, 2] + [0] * 4 + [2] * 4
 
 
+@pytest.mark.pins_behaviour
 def test_derivative_failure_releases_the_contraction_buffer_before_value_retry(monkeypatch):
-    # The buffer is the group routes', which a layout with joint tables does not take.
+    """Pins that a pass whose derivatives fail lets its contraction buffer go before the retry.
+    The buffer is the group routes', which a layout with joint tables does not take."""
     monkeypatch.setattr(chunks, "_joint_plan", lambda *_args: None)
     context, coefficients = _context()
     initial, geometry, config = _run(context, coefficients)
