@@ -23,6 +23,8 @@ from numpy.typing import NDArray
 
 from superglm.distributional.terms import _resolve_term, found_change_points
 from superglm.editor._types import EditableTerm
+from superglm.editor.display import DisplayTransform
+from superglm.editor.knots import _ordered_axis
 from superglm.editor.lss.display import INVERSE_THETA, display_for
 from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
 from superglm.editor.terms import _level_texts
@@ -33,6 +35,7 @@ from superglm.features.constraint import (
     reaches_interactions,
     rules_of,
 )
+from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import TermPoint
 from superglm.model.change_point_ops import reports
 from superglm.types import LinearConstraintSet
@@ -154,7 +157,8 @@ def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
     Each of ``rules`` has its ``text``, as the context bar's, the ``label`` of its bracket,
     which is the text without the stretch, and the stretch's ends, a number or a level and
     None where it is open. ``held`` says whether the fit holds the curve to them anywhere, None
-    where it keeps no record. ``found`` is the search for each change point with a place.
+    where it keeps no record. ``found`` is the search for each change point with a place. A rule
+    on a stretch is left out where the term's levels are not drawn in its order.
     """
     name = term.name
 
@@ -170,6 +174,8 @@ def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
         found = found_change_points(model._fitted)
     else:
         found = reports(model)
+    spec = model._specs.get(name)
+    in_order = not isinstance(spec, OrderedCategorical) or _ordered_axis(spec, term) is not None
     return {
         "rules": [
             {
@@ -180,6 +186,7 @@ def marks_payload(model: Any, term: EditableTerm) -> dict[str, Any]:
             }
             for rule in _fitted_rules(model, name)
             if not rule.change_points  # a path fit searches for none
+            and (in_order or rule.lo is None is rule.hi)
         ],
         "held": _held(model, name),
         "found": [
@@ -203,11 +210,11 @@ def _held(model: Any, name: str) -> bool | None:
     return bool(any(np.any(rows[:, group.sl]) for group in groups))
 
 
-def point_payload(point: TermPoint, log_link: bool) -> dict[str, Any]:
+def point_payload(point: TermPoint, display: DisplayTransform) -> dict[str, Any]:
     """A jump or a kink as the chart draws it: its size in a label and, as the summary has it,
     in a sentence."""
-    if point.kind == "jump" and log_link:
-        size = f"×{np.exp(point.size):.3g}"
+    if point.kind == "jump" and display.kind != "additive":
+        size = f"×{float(display.to_display(point.size)):.3g}"
     else:
         size = f"{point.size:+.3g}" + (" per unit" if point.kind == "kink" else "")
     return {
@@ -215,7 +222,7 @@ def point_payload(point: TermPoint, log_link: bool) -> dict[str, Any]:
         "at": point.at,
         "title": str(point),
         "label": f"{point.kind} {size}",
-        "sentence": point.sentence(log_link),
+        "sentence": point.sentence(display.link == "log"),
     }
 
 

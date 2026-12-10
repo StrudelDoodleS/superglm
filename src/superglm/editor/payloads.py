@@ -110,8 +110,7 @@ def session_payload(
             term_payload["display"] = display.to_payload()
         if "points" in term.metadata:
             term_payload["points"] = [
-                point_payload(TermPoint(**point), display.link == "log")
-                for point in term.metadata["points"]
+                point_payload(TermPoint(**point), display) for point in term.metadata["points"]
             ]
         if lss:
             term_payload.update(lss_term_fields(session.model, name))

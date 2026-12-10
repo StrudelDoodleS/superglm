@@ -57,6 +57,29 @@ def test_each_rule_is_drawn_on_its_stretch_and_each_point_at_its_place():
     assert jump["label"] == f"jump ×{np.exp(sizes[1]):.3g}"
 
 
+def test_a_stretch_is_not_drawn_over_levels_out_of_its_order():
+    """Two of the levels are fitted as one, and the chart draws all in the alphabet's order."""
+    X, y = _rows()
+    rules = C.increasing.within("C", "B") & C.cap(0.5, 2.0)
+    basis = sg.Spline(kind="cr", k=4, constraint=rules)
+    drawn = []
+    for grouping in (None, sg.collapse_levels(X.band, groups={"E+D": ["E", "D"]})):
+        band = sg.OrderedCategorical(order=list("EDCBA"), basis=basis, grouping=grouping)
+        model = sg.SuperGLM(family="gamma", terms=[sg.term("band", band)]).fit(X, y)
+        marks = session_payload(EditorSession.from_model(model))["band"]["marks"]
+        drawn.append([rule["label"] for rule in marks["rules"]])
+    assert drawn == [["increasing", "cap(0.5, 2)"], ["cap(0.5, 2)"]]
+
+
+def test_a_jump_on_log_odds_is_labelled_as_the_odds_it_is_drawn_on():
+    X, y = _rows()
+    terms = [sg.s("z", k=6).jump(at=4)]
+    model = sg.SuperGLM(family="binomial", terms=terms).fit(X, (y > np.median(y)) * 1.0)
+    (jump,) = session_payload(EditorSession.from_model(model))["z"]["points"]
+    (point,) = model.term_inference("z").points
+    assert jump["label"] == f"jump ×{np.exp(point.size):.3g}"
+
+
 @pytest.mark.parametrize("lss", [False, True])
 def test_a_term_says_whether_the_fit_holds_its_curve_to_its_rules(lss):
     X, y = _rows()
