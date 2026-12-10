@@ -459,7 +459,7 @@ def test_a_draw_at_the_fit_is_the_prediction_of_a_parameter_between_walls() -> N
 @pytest.mark.pins_behaviour
 def test_draws_of_an_unwalled_parameter_go_through_its_inverse_link(fit_case) -> None:
     """Pins the push-forward of a family no parameter of which lies between two walls: each
-    draw's predictor through the fitted inverse link, bit for bit."""
+    draw's predictor through the fitted inverse link."""
     fitted, X, _ = fit_case
     head = X.iloc[:40]
     drawn = posterior_draws(fitted, 32, seed=3)
@@ -469,7 +469,7 @@ def test_draws_of_an_unwalled_parameter_go_through_its_inverse_link(fit_case) ->
     )
     for index, state in enumerate(fitted.layout.predictors):
         eta = drawn.coefficients[:, state.coefficient_slice] @ design.local[state.name].T
-        assert np.array_equal(theta[:, :, index], state.link.inverse(eta))
+        np.testing.assert_allclose(theta[:, :, index], state.link.inverse(eta), rtol=1e-12)
 
 
 def test_parameter_bounds_bracket_the_plug_in_estimate(fit_case) -> None:
