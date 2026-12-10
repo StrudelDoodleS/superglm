@@ -528,6 +528,7 @@ class _Refits:
         unit = model._distribution.deviance_unit
         deviance = weighted_row_sum(self.weights, unit, self.y, mu) - fall
         rise = deviance - base.deviance + (beta - base.beta) @ penalty @ (beta + base.beta)
+        base = replace(base, centred_intercept=None, state_center=None)
         result = replace(base, beta=beta, intercept=float(intercept), deviance=float(deviance))
         return Refit("converged", float(rise), Settled(result, active, True))
 

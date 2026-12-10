@@ -629,7 +629,7 @@ holds for it, with these differences:
 - **`sg.change_point(within=(30, 60))` keeps the search inside a range,** both
   ends included. On an ordered term the ends are levels: `within=("B", "E")`.
   See [below](#keeping-the-search-inside-a-range) for what it leaves out.
-- **Every position is fitted in full.** With several change points in a model,
+- **Every position is fitted.** With several change points in a model,
   every combination of positions is. More than 500 combinations is refused.
 - **The term's other rules hold at every position.**
   `C.max_step(0.02, per=1) & C.decreasing.below(turn) & C.increasing.above(turn)`
