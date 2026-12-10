@@ -1262,8 +1262,8 @@ def test_a_tensors_reports_use_its_name_and_the_ends_the_fit_kept(surface_book):
     assert model.term_inference("young and strong").stretch == text
     assert not _surface(model, [30.0, 20.0], [14.0, 11.0], name="young and strong").any()
     assert _surface(model, 20.0, 14.0, name="young and strong")[0] > 0.1
-    with pytest.raises(NotImplementedError, match="'young and strong' cannot be exported"):
-        model.rating_table_payload(X, y)
+    (block,) = model.rating_table_payload(X, y, impact_bins=()).interactions
+    assert block.name == "young and strong" and "11.0" in block.table.columns
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
@@ -1529,8 +1529,8 @@ def test_a_tensor_on_a_set_of_levels(band_book, method):
     assert np.all(drawn["relativity"][:, drawn["x1"] > third] == 1.0)
     assert np.ptp(drawn["relativity"][:, drawn["x1"] <= third]) > 0.05
     assert model.summary().to_dict()["stretches"] == {BAND_SURFACE: LOW_BANDS}
-    with pytest.raises(NotImplementedError, match="'Band:VehPower' cannot be exported"):
-        model.rating_table_payload(X, y)
+    cells = model.rating_table_payload(X, y, impact_bins=()).interactions[0].table.set_index("Band")
+    assert np.all(cells[cells.index.astype(float) > third] == 1.0)
 
 
 def test_a_tensor_on_a_set_of_levels_and_a_stretch_of_a_spline(band_book):
@@ -1790,13 +1790,3 @@ def test_no_claim_at_the_last_levels_of_a_set_is_held_flat(band_book):
     rows = (X["Area"] == "B").to_numpy()
     np.testing.assert_allclose(eta[rows & (X["Band"] == "B3").to_numpy()], own[1], rtol=1e-9)
     assert not eta[rows & (X["Band"] > "B3").to_numpy()].any()
-
-
-# ── Rating tables ─────────────────────────────────────────────────────────────
-
-
-def test_a_rating_table_is_refused_rather_than_applied_outside_the_stretch(book, fitted):
-    """A band across the stretch end would give 30 the relativity read at 29."""
-    X, y = book
-    with pytest.raises(NotImplementedError, match="'DrivAge:Area' cannot be exported: it is on"):
-        fitted().rating_table_payload(X, y)

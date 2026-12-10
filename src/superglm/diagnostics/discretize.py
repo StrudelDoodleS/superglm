@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from inspect import signature
 from typing import TYPE_CHECKING, Any
 
@@ -244,6 +245,57 @@ def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: st
         )
 
 
+def stretch_ends(model, covariate: str) -> tuple[NDArray, NDArray]:
+    """Where the stretches of the interactions banded on ``covariate`` start, and where they stop.
+
+    Each ascending. A start is the last value before its stretch and a stop the first
+    past it: an interaction on a stretch is 1.0 at both (``_stretch.stretch_rows``).
+    """
+    inside = [
+        model._interaction_specs[name]._spline_spec._stretch_inside
+        for name in banding_companions(model).get(covariate, [])
+    ]
+    starts, stops = (
+        np.unique([ends[side] for ends in inside if ends is not None and np.isfinite(ends[side])])
+        for side in (0, 1)
+    )
+    return starts, stops
+
+
+def _stretch_cuts(starts: NDArray, stops: NDArray) -> NDArray:
+    """The values a band must start at for each to lie on one side of every stretch end.
+
+    A band holds its lower edge and not its upper, so one starts at a stop, the first value
+    past a stretch, and at the double after a start, the first value inside one.
+    """
+    return np.union1d(np.nextafter(starts, np.inf), stops)
+
+
+def _edges_at_stretch_ends(edges: NDArray, starts: NDArray, stops: NDArray) -> NDArray:
+    """``edges`` with the edges that keep each band on one side of every stretch end.
+
+    The first band is read for every value below it and the last for every value
+    above. So an end that the bands do not pass gets a band of its own beyond
+    them, for a stretch that still applies at their first or last value.
+    """
+    for start in starts[::-1]:
+        after = np.nextafter(start, np.inf)
+        if after <= edges[0]:
+            edges = np.concatenate([[start, after], edges[1:]])
+    for stop in stops:
+        if stop >= edges[-1]:
+            edges = np.concatenate([edges[:-1], [stop, stop]])
+    cuts = _stretch_cuts(starts, stops)
+    cuts = cuts[(cuts > edges[0]) & (cuts < edges[-1])]
+    return np.append(np.union1d(edges[:-1], cuts), edges[-1]) if cuts.size else edges
+
+
+def _points_inside(edges: NDArray) -> NDArray:
+    """A value in each band: its middle, or its lower edge where no double lies between."""
+    lower, upper = edges[:-1], edges[1:]
+    return np.minimum(0.5 * lower + 0.5 * upper, np.nextafter(upper, lower))
+
+
 def _positive_finite(name: str, value) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float | np.integer | np.floating):
         raise ValueError(f"{name} must be a positive finite number, got {value!r}")
@@ -380,19 +432,20 @@ def _joint_exact_bands(
     geometry_weight: NDArray,
     companions: list[tuple[str, Any, NDArray, Callable[[], NDArray]]],
     *,
+    main_at: Callable[[NDArray], NDArray] | None = None,
     max_bands: int,
     band_se: float,
     band_max_error: float,
 ) -> _ExactBands:
     """Bands of the covariate ``name`` that hold every curve read on them within its limit.
 
-    Each band starts at its smallest value and the last edge is the largest
-    value, the convention the other strategies use, so ``np.digitize`` with the
-    final clip assigns every row.  A single-value last band therefore has equal
-    ``bin_from`` and ``bin_to``.
+    Each band starts at its smallest value and the last edge is the largest value, the convention
+    the other strategies use, so ``np.digitize`` with the final clip assigns every row.  A
+    single-value last band therefore has equal ``bin_from`` and ``bin_to``.  A band also starts
+    at each stretch end (``stretch_ends``), and its edge is the end.
 
-    ``main_rows`` is the main effect's log relativity at each row, or ``None``
-    when the main effect is not binned (an exact piecewise form exports it),
+    ``main_rows`` is the main effect's log relativity at each row and ``main_at`` at any value,
+    ``None`` when the main effect is not binned (an exact piecewise form exports it),
     and ``companions`` are the spline-by-categorical interactions on the
     covariate, as ``(name, spec, coefficients, labels)``, ``labels()`` giving the
     categorical's value at each row (read only to find which level combinations
@@ -444,13 +497,30 @@ def _joint_exact_bands(
                 "(Constraint.fit.*) or use another bin_strategy."
             )
     positive = geometry_weight > 0.0
-    values, inverse = np.unique(x_raw[positive], return_inverse=True)
+    values = np.unique(x_raw[positive])
+    starts, stops = stretch_ends(model, name)
+    segments = _edges_at_stretch_ends(values[[0, -1]], starts, stops)
+    cuts = segments[1:-1]
+    if len(cuts) >= max_bands:
+        raise ValueError(
+            f"bin_strategy='exact' needs at least {len(cuts) + 1} bands on {name!r}, to keep the "
+            "values inside each interaction's stretch and the values outside it in different "
+            f"bands, and n_bins allows {max_bands}. Raise n_bins, and every count in "
+            f"impact_bins, to at least {len(cuts) + 1}, or use another bin_strategy."
+        )
+    # A segment between two ends that holds no row is banded at a value inside it.
+    held = np.digitize(values, segments).clip(1, len(segments) - 1) - 1
+    unseen = np.delete(_points_inside(segments), held) if cuts.size else cuts
+    values = np.union1d(values, unseen)
+    inverse = np.searchsorted(values, x_raw[positive])
     if len(values) > MAX_EXACT_VALUES:
         raise ValueError(
             f"Feature {name!r} has {len(values)} distinct values; bin_strategy='exact' "
             f"supports at most {MAX_EXACT_VALUES}. Round the feature or use another bin_strategy."
         )
     weight = np.bincount(inverse, weights=geometry_weight[positive], minlength=len(values))
+    # It is alone in its band, whose mean no weight moves.
+    weight[np.isin(values, unseen)] = weight[inverse].min()
 
     curves: list[NDArray] = []
     errors: list[NDArray] = []
@@ -462,6 +532,8 @@ def _joint_exact_bands(
     if main_rows is not None:
         main_curve = np.empty(len(values), dtype=np.float64)
         main_curve[inverse] = main_rows[positive]
+        if unseen.size and main_at is not None:
+            main_curve[np.isin(values, unseen)] = main_at(unseen)
         curves.append(main_curve[:, None])
         errors.append(_term_se_at(model, name, values)[:, None])
         columns[name] = np.array([0])
@@ -471,7 +543,9 @@ def _joint_exact_bands(
         name,
         [(companion, ispec) for companion, ispec, _, _ in companions],
         values,
-        with_main=main_curve is not None,
+        # An error that falls to nothing with the curve, toward a stretch end, would ask for a
+        # band per value there. The level's whole relativity is never so certain.
+        with_main=main_curve is not None or cuts.size > 0,
     )
     deviations: dict[str, NDArray] = {}
     for companion, ispec, beta, _ in companions:
@@ -534,10 +608,12 @@ def _joint_exact_bands(
     # the span rather than a zero weight.
     with np.errstate(under="ignore"):
         normalised = weight / weight.max()
+    breaks = np.searchsorted(values, cuts)
     banding = exact_bands(
-        all_curves, normalised if normalised.min() > 0.0 else weight, tol, max_bands
+        all_curves, normalised if normalised.min() > 0.0 else weight, tol, max_bands, breaks
     )
     edges = np.append(values[banding.starts], values[-1])
+    edges[np.searchsorted(banding.starts, breaks)] = cuts
     ends = np.append(banding.starts[1:], len(values))
     # Band minus curve, so the relative error is the band factor's against the curve's.
     gap = np.repeat(banding.factors, ends - banding.starts, axis=0) - all_curves
@@ -611,8 +687,34 @@ def _is_continuous_feature(model: SuperGLM, name: str) -> bool:
 _GRID_RECONSTRUCTION_KEYS = frozenset({"x1", "x2", "relativity"})
 
 
-def reconstruct_interaction(ispec, beta: NDArray, n_points: int) -> dict:
+def stretch_nodes(model, ispec) -> tuple[NDArray, NDArray] | None:
+    """The values each axis of a tensor's grid needs a node at; None without a stretch.
+
+    The grid is read at its nearest node. One at a stretch end, where the surface is 1.0,
+    is nearer every value past the end than any node inside. A set of an ordered term's
+    levels ends in a step, so each level has its own node.
+    """
+    from superglm.features.interaction import TensorInteraction
+
+    if not isinstance(ispec, TensorInteraction) or ispec._stretch == (None, None):
+        return None
+    nodes = []
+    for parent, info in zip(ispec.parent_names, (ispec._marginal1, ispec._marginal2)):
+        lo, hi, levels = info.inside or (-np.inf, np.inf, False)
+        spec = model._specs[parent]
+        ends = (
+            [spec._level_to_value[level] for level in spec._smooth_levels] if levels else [lo, hi]
+        )
+        nodes.append(np.array([end for end in ends if np.isfinite(end)]))
+    return nodes[0], nodes[1]
+
+
+def reconstruct_interaction(
+    ispec, beta: NDArray, n_points: int, nodes: tuple[NDArray, NDArray] | None = None
+) -> dict:
     """Reconstruct an interaction, passing ``n_points`` only if it accepts one.
+
+    ``nodes`` is the term's ``stretch_nodes``, which its grid also samples.
 
     Shared with the rating-table export so both decide whether an interaction
     reconstructs as a grid in the same way. A custom spec whose
@@ -622,6 +724,8 @@ def reconstruct_interaction(ispec, beta: NDArray, n_points: int) -> dict:
     reconstruct = getattr(ispec, "reconstruct", None)
     if reconstruct is None:
         raise TypeError(f"{type(ispec).__name__} has no reconstruct()")
+    if nodes is not None:
+        return reconstruct(beta, n_points=n_points, also_at=nodes)
     try:
         takes_n_points = "n_points" in signature(reconstruct).parameters
     except (TypeError, ValueError):
@@ -787,7 +891,9 @@ def _grid_log_surface(
     return surface
 
 
-def _grid_reconstruction(ispec, beta: NDArray, n_points: int) -> dict | None:
+def _grid_reconstruction(
+    ispec, beta: NDArray, n_points: int, nodes: tuple[NDArray, NDArray] | None = None
+) -> dict | None:
     """The spec's reconstruction if it is a sampled surface, else ``None``.
 
     Classified by the reconstruction CONTRACT rather than by class, because
@@ -809,7 +915,7 @@ def _grid_reconstruction(ispec, beta: NDArray, n_points: int) -> dict | None:
     # and makes the sentence above literally true.
     if type(ispec) in _non_grid_builtin_interactions():
         return None
-    raw = reconstruct_interaction(ispec, beta, n_points)
+    raw = reconstruct_interaction(ispec, beta, n_points, nodes)
     # The exporter's test verbatim -- a key-subset check and nothing else.  An
     # ``isinstance(raw, dict)`` beside it is stricter than what ships: a mapping
     # that is not a ``dict`` (a ``UserDict``, say) is exported as a grid, since
@@ -861,6 +967,7 @@ def spline_categorical_bins(
     geometry_weight: NDArray,
     n_bins: int,
     bin_strategy: str,
+    ends: tuple[NDArray, NDArray],
 ) -> SplineCategoricalBins:
     """Bin a ``SplineCategorical``'s covariate and tabulate every level's curve.
 
@@ -879,9 +986,11 @@ def spline_categorical_bins(
     when it holds no mass), which is a POINT, not an average of the curve over
     the bin: the table is then the model itself at the representative, for
     every level, whether or not the level has rows in that bin.
+
+    ``ends`` is the covariate's ``stretch_ends``, which the bins keep an edge at.
     """
     x = np.asarray(x, dtype=np.float64)
-    edges = _compute_edges(x, geometry_weight, n_bins, bin_strategy)
+    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), *ends)
     n_edge_bins = len(edges) - 1
     index = np.clip(np.digitize(x, edges, right=False), 1, n_edge_bins) - 1
 
@@ -1187,6 +1296,10 @@ def discretization_impact(
         discretized predictions for offset-fitted models.
     n_bins : int, default 100
         Number of bins per feature (or maximum band count under ``"exact"``).
+        Where a spline-by-categorical interaction is on a stretch of the
+        feature, an edge at each stretch end keeps every bin on one side of it;
+        each adds at most one bin to ``n_bins``, but counts towards the maximum
+        under ``"exact"``, which raises ``ValueError`` when it cannot hold them.
     bin_strategy : str, default "exposure_quantile"
         Binning strategy: ``"exposure_quantile"``, ``"uniform"``,
         ``"winsorized"``, or ``"exact"``. ``"exposure_quantile"`` places edges
@@ -1281,8 +1394,9 @@ def discretization_impact(
 
     def _grid_for(name: str) -> dict | None:
         if name not in grids:
+            ispec = model._interaction_specs[name]
             grids[name] = _grid_reconstruction(
-                model._interaction_specs[name], _interaction_beta(name), n_bins
+                ispec, _interaction_beta(name), n_bins, stretch_nodes(model, ispec)
             )
         return grids[name]
 
@@ -1408,6 +1522,7 @@ def discretization_impact(
             base._score_prediction_term_local_exact(term, frame, beta_feature),
             dtype=np.float64,
         ).ravel()
+        main_at = partial(base._score_feature, term["spec"], beta=beta_feature)
 
         # Compute bin edges using the selected strategy
         if bin_strategy == "exact":
@@ -1418,6 +1533,7 @@ def discretization_impact(
                 log_rel_smooth,
                 geometry_weight,
                 _companion_terms(name),
+                main_at=main_at,
                 max_bands=n_bins,
                 band_se=band_se,
                 band_max_error=band_max_error,
@@ -1425,7 +1541,10 @@ def discretization_impact(
             edges, exact_factors = banded.edges, banded.main_factors
             band_diagnostics.update(banded.diagnostics)
         else:
-            edges = _compute_edges(x_raw, geometry_weight, n_bins, bin_strategy)
+            ends = stretch_ends(model, name)
+            edges = _edges_at_stretch_ends(
+                _compute_edges(x_raw, geometry_weight, n_bins, bin_strategy), *ends
+            )
             exact_factors = None
         actual_n_bins = len(edges) - 1
 
@@ -1453,6 +1572,14 @@ def discretization_impact(
                         # near the largest double would overflow weight * value.
                         weights=geometry_mass / geometry_mass.max(),
                     )
+
+        if exact_factors is None:
+            # A bin cut short by a stretch end may hold no row: it carries the curve inside it.
+            cuts = _stretch_cuts(*ends)
+            cut = np.isin(edges[:-1], cuts) | np.isin(edges[1:], cuts)
+            cut[np.unique(bin_idx[geometry_weight > 0.0])] = False
+            if np.any(cut):
+                bin_log_rel[cut] = main_at(_points_inside(edges)[cut])
 
         # Exact bands export the factors they were certified with, one per band,
         # rather than a re-averaged copy that can differ by a rounding.
@@ -1624,7 +1751,13 @@ def discretization_impact(
             levels = [str(level) for level in ispec._non_base]
         else:
             bins = spline_categorical_bins(
-                ispec, beta_term, x_values, geometry_weight, n_bins, bin_strategy
+                ispec,
+                beta_term,
+                x_values,
+                geometry_weight,
+                n_bins,
+                bin_strategy,
+                stretch_ends(model, parent1),
             )
             total_delta += (
                 base._score_interaction(

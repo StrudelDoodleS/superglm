@@ -3413,9 +3413,9 @@ def test_without_a_banded_main_effect_a_combination_holds_the_limit_of_its_devia
     captured = []
     real = exact_banding.exact_bands
 
-    def spy(s, w, tol, max_bands):
+    def spy(s, w, tol, max_bands, breaks):
         captured.append(np.array(tol))
-        return real(s, w, tol, max_bands)
+        return real(s, w, tol, max_bands, breaks)
 
     monkeypatch.setattr(exact_banding, "exact_bands", spy)
     band_se = 0.2
@@ -3473,9 +3473,9 @@ def test_only_the_level_combinations_present_in_the_data_are_banded(monkeypatch)
     shapes = []
     real = exact_banding.exact_bands
 
-    def spy(s, w, tol, max_bands):
+    def spy(s, w, tol, max_bands, breaks):
         shapes.append(np.shape(s)[1])
-        return real(s, w, tol, max_bands)
+        return real(s, w, tol, max_bands, breaks)
 
     monkeypatch.setattr(exact_banding, "exact_bands", spy)
     with warnings.catch_warnings():
@@ -3508,9 +3508,9 @@ def test_the_joint_banding_receives_each_combinations_own_tolerance(monkeypatch)
     captured = []
     real = exact_banding.exact_bands
 
-    def spy(s, w, tol, max_bands):
+    def spy(s, w, tol, max_bands, breaks):
         captured.append(np.array(tol))
-        return real(s, w, tol, max_bands)
+        return real(s, w, tol, max_bands, breaks)
 
     monkeypatch.setattr(exact_banding, "exact_bands", spy)
     band_se, band_max_error = 0.5, 10.0

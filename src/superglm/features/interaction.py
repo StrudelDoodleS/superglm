@@ -3342,7 +3342,10 @@ class TensorInteraction:
 
         return result
 
-    def reconstruct(self, beta: NDArray, n_points: int = 50) -> dict[str, Any]:
+    def reconstruct(
+        self, beta: NDArray, n_points: int = 50, *, also_at: tuple[NDArray, NDArray] | None = None
+    ) -> dict[str, Any]:
+        """The surface on ``n_points`` even values of each axis, and at the values ``also_at`` adds."""
         # Map from SSP space to original space
         if self._R_inv is not None:
             beta_orig = self._R_inv @ beta
@@ -3359,6 +3362,8 @@ class TensorInteraction:
         # A margin on a stretch is drawn over its parent's range, where it leaves the term at 1.0.
         x1_grid = np.linspace(*(m1.drawn or (m1.lo, m1.hi)), n_points)
         x2_grid = np.linspace(*(m2.drawn or (m2.lo, m2.hi)), n_points)
+        if also_at is not None:
+            x1_grid, x2_grid = np.union1d(x1_grid, also_at[0]), np.union1d(x2_grid, also_at[1])
 
         B1_grid = self._centered_marginal_basis(x1_grid, m1).toarray()
         B2_grid = self._centered_marginal_basis(x2_grid, m2).toarray()
