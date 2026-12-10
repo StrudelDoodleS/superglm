@@ -54,6 +54,20 @@ def test_the_impact_table_reads_the_curve_at_the_middle_of_an_empty_band(
         np.testing.assert_allclose(result.predictions[-1], predicted[band], rtol=1e-9)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("strategy", ["uniform", "exposure_quantile", "winsorized"])
+def test_a_band_with_rows_averages_the_curve_over_them(book, strategy):
+    """Pins that a band holding rows is the mean of the curve at them, not the curve at one point."""
+    X, y = book
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[sg.s("age", k=8)])
+    model.fit_reml(X, y)
+    table = model.discretization_impact(X, y, n_bins=12, bin_strategy=strategy).tables["age"]
+    band = np.searchsorted(table["bin_from"], X["age"], side="right") - 1
+    curve = np.log(model.predict(X)) - model.result.intercept
+    mean = pd.Series(curve).groupby(band).mean()
+    np.testing.assert_allclose(table["log_relativity"].iloc[mean.index], mean, rtol=1e-9)
+
+
 def _payload_blocks(payload):
     """Each table of the payload, its rows indexed by what they print in their first column."""
     blocks = (*payload.main_effects, *payload.interactions)
