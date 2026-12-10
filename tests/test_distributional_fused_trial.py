@@ -167,6 +167,8 @@ def test_derivative_failure_releases_partial_trial_before_value_retry(monkeypatc
 
 
 def test_derivative_failure_releases_the_contraction_buffer_before_value_retry(monkeypatch):
+    # The buffer is the group routes', which a layout with joint tables does not take.
+    monkeypatch.setattr(chunks, "_joint_plan", lambda *_args: None)
     context, coefficients = _context()
     initial, geometry, config = _run(context, coefficients)
     original = type(context.family).evaluate_natural
