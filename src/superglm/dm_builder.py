@@ -1091,11 +1091,6 @@ def _scan_separation(
         if record[0] == "level_curve":
             level_curves.append(record[1:])
             continue
-        if record[0] == "cat" and caps_enforced and record[2]._capped_levels().all():
-            # A fit-time cap bounds every level's relativity against the base,
-            # so the capped optimum is finite and no level escapes to infinity.
-            compiled.scan_codes.pop(term_name, None)
-            continue
         if record[0] == "cat":
             _, name_c, spec_c, x_c = record
             found = scan_categorical_term(
@@ -1106,6 +1101,7 @@ def _scan_separation(
                 sample_weight,
                 boundaries,
                 compiled.scan_codes.pop(name_c, None),
+                bounded=spec_c._bounded_levels() if caps_enforced else (),
             )
             findings.extend(found)
             # predict names these levels when it meets them (_predict_eta)

@@ -199,7 +199,7 @@ class REMLLevelHold:
         for i, (group, matrix) in enumerate(
             zip(model._groups, model._dm.group_matrices, strict=True)
         ):
-            if type(matrix) is not CategoricalGroupMatrix or bounded[group.start]:
+            if type(matrix) is not CategoricalGroupMatrix or bounded[group.sl].all():
                 continue
             spec = model._specs.get(group.feature_name)
             cross = model._interaction_specs.get(group.feature_name)

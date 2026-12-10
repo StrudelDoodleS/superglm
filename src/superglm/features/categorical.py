@@ -6,6 +6,7 @@ simultaneously), which is the correct variable selection behavior.
 
 from __future__ import annotations
 
+import itertools
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -493,6 +494,11 @@ class Categorical:
         if not self._constraint_rules:
             return np.zeros(len(self._non_base), dtype=bool)
         return ~np.isnan(cap_shifts(self, self._non_base)[0])
+
+    def _bounded_levels(self) -> list:
+        """The levels a cap keeps finite: those it holds, and the base it holds them to."""
+        held = self._capped_levels()
+        return [self._base_level, *itertools.compress(self._non_base, held)] if held.any() else []
 
     def __repr__(self) -> str:
         n = len(self._levels)

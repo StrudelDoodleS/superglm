@@ -164,7 +164,7 @@ def scan_predictor_separation(
                     codes,
                     # Without an intercept the base is pinned only when nothing else
                     # in the predictor can carry a constant (a numeric column of ones).
-                    include_base=predictor.intercept or n_terms > 1,
+                    bounded=() if predictor.intercept or n_terms > 1 else (spec._base_level,),
                 )
                 findings.extend(found)
                 # An empty record too: it tells a scanned term from one saved before the record.

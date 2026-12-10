@@ -21,7 +21,7 @@ from __future__ import annotations
 import contextlib
 import sys
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -373,12 +373,13 @@ def scan_categorical_term(
     boundaries: tuple[str, ...],
     build_codes: NDArray | None = None,
     *,
-    include_base: bool = True,
+    bounded: Collection = (),
 ) -> list[SeparatedTerm]:
     """Scan one main-effect Categorical term for separated levels.
 
     A level with its own indicator separates along that coordinate. The base
     level needs an intercept that can walk against every non-base indicator.
+    ``bounded`` names the levels that something else keeps finite.
     ``build_codes`` are the term's build codes, when the caller holds them;
     the scan reads them instead of coding the column again.
     """
@@ -386,8 +387,7 @@ def scan_categorical_term(
     findings: list[SeparatedTerm] = []
     for boundary in boundaries:
         flags, n_occupied = _separated_flags(codes, len(levels), y, sample_weight, boundary)
-        if not include_base:
-            flags[levels.index(spec._base_level)] = False
+        flags[[levels.index(level) for level in bounded]] = False
         if flags.any():
             findings.append(
                 SeparatedTerm(

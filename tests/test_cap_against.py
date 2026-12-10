@@ -198,6 +198,18 @@ def test_a_new_level_is_free_and_the_fit_says_so_once():
 # --- the word -----------------------------------------------------------------------------------
 
 
+def test_a_capped_level_with_no_claims_is_held_beside_a_free_one():
+    X, y = _areas(2, EFFECTS)
+    X, y = X.assign(x=np.linspace(0, 1, len(X))), np.where(X["area"] == "C", 0.0, y)
+    cap = C.cap(0.9, 1.1, against={"A": 1.0, "C": 1.1})
+    terms = [sg.cat("area", base="A", constraint=cap), sg.s("x", k=6)]
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms)
+    with pytest.warns(UserWarning, match="no relativity for"), warnings.catch_warnings():
+        warnings.simplefilter("error", SeparationWarning)
+        model.fit_reml(X, y)
+    assert _table(model)["C"] == pytest.approx(0.9 * 1.1)
+
+
 def test_the_rule_keeps_what_it_read_and_not_the_model():
     """This year's ages run past last year's, whose curve is flat there."""
     X, y = _ages(3, lambda a: 0.02 * a, n=500)
