@@ -21,6 +21,7 @@ from superglm._weight_units import likelihood_scale
 from superglm.diagnostics.separation import refuse_published_separation
 from superglm.distributions import Gamma, Gaussian, Tweedie, clip_mu, scale_is_known
 from superglm.links import stabilize_eta
+from superglm.model import change_point_ops
 from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.reml_state import update_reml_r_inv
@@ -398,7 +399,10 @@ def maybe_qp_passthrough_refit(
     direct_solve: str,
     trace_run: TraceRun | None = None,
 ):
-    """Run the constrained post-REML refit for QP passthrough flows when needed."""
+    """Run the constrained post-REML refit for QP passthrough flows when needed.
+
+    A model with change points is searched from it.
+    """
     if not qp_passthrough:
         return pirls_result
 
@@ -425,7 +429,21 @@ def maybe_qp_passthrough_refit(
         weight_semantics=model_weight_semantics(model),
         _published=True,
     )
-    return qp_output[0]
+    return change_point_ops.search(
+        model,
+        qp_output[0],
+        y,
+        sample_weight,
+        offset_arr,
+        lambda2=lambdas,
+        tol=pirls_tol,
+        reml_penalties=reml_penalties,
+        theta_open=True,
+        max_iter=max_pirls_iter,
+        direct_solve=direct_solve,
+        trace_run=trace_run,
+        trace_purpose="reml_qp_final",
+    )
 
 
 def _disclose_thin_levels(profile: dict, factor) -> None:

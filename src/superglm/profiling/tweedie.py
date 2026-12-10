@@ -32,6 +32,7 @@ from superglm.model.base import (
     model_has_lambda1_targets,
     resolve_selection_penalty_for_fit,
 )
+from superglm.model.change_point_ops import always_waits
 from superglm.model.fit_ops import (
     _reject_monotone_fit_conflicts,
     _solve_coefficients,
@@ -251,6 +252,8 @@ class _PowerProfile:
         # Nor does it take the cached-W pre-solve: a changed start would move the
         # selected power.
         clone._in_power_search = True
+        # Nor does it search for a change point: the power is chosen without those rules.
+        clone._change_points_wait = always_waits
         # It is ranked and discarded: it makes no separation statement of its
         # own, and names each design finding within the search's call
         # (``capture_fit_state``, ``disclosure_scope``).

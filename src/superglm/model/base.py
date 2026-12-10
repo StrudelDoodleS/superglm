@@ -26,6 +26,7 @@ from superglm.dm_builder import (
     rebuild_design_matrix_with_lambdas,
     validate_term_name_namespace,
 )
+from superglm.features._change_point_rows import check_combinations
 from superglm.features.interaction import declared_group_names
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.group_matrix import DesignMatrix
@@ -1851,7 +1852,8 @@ def model_build_design_matrix(
     a different one.  ``None`` reads the model's configured intent, which is
     right for every caller that does not sweep lambda1 itself.  ``caps_enforced``
     is False for a solve that ignores fit-time rules (``fit_path``): a capped
-    ``Categorical`` is scanned there like any other.
+    ``Categorical`` is scanned there like any other, and no change point is
+    searched.
     """
     if selection_active is None:
         selection_active = selection_penalty_is_active(model)
@@ -1899,6 +1901,8 @@ def model_build_design_matrix(
         configured_penalty(model), result.groups, declared_group_names(model._interaction_specs)
     )
     model._dm = result.dm
+    if caps_enforced:
+        check_combinations(model._specs)
     # Every fit path funnels through here, so this is the first point the
     # design width is known: wide designs the structured backend can take
     # release the small-p BLAS cap.

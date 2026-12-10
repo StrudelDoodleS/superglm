@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import scipy.spatial
@@ -48,6 +48,9 @@ from superglm.inference.summary import (
 )
 from superglm.solvers.rank import diagonal_of_square, selected_group_name_set
 from superglm.types import GroupSlice
+
+if TYPE_CHECKING:
+    from superglm.features.change_point import Placements
 
 
 def term_test_bases(model) -> dict[str, NDArray]:
@@ -370,6 +373,7 @@ class _CoefTable:
     recorded_likelihood_size: float | None
     selection_shrunk_group_names: set[str] | None
     rules_enforced: bool
+    change_points: Placements | None
     sandwich_covariance: Any | None
     contrast_estimable: Callable[..., bool] | None
     information_underflowed: bool | None
@@ -755,10 +759,17 @@ class _CoefTable:
     def rule_fields(self, spec: Any, g: GroupSlice) -> dict[str, Any]:
         """A spline term's rule line: its rules, the engine, and whether a repair moved it."""
         return {
-            "monotone": rules_of(spec).describe() or None,
+            "monotone": self.rules_text(spec),
             "monotone_engine": self.engine_tag(spec, g.monotone_engine),
             "monotone_repaired": g.feature_name in self.repaired,
         }
+
+    def rules_text(self, spec: Any) -> str | None:
+        """A term's rules as its rule line shows them, or None."""
+        rules = rules_of(spec)
+        if self.change_points is not None:
+            rules = self.change_points.read(rules)
+        return rules.describe() or None
 
     def engine_tag(self, spec: Any, engine: str | None) -> str | None:
         """The engine on a term's rule line, or the mark that a path did not enforce its rules."""
@@ -1026,7 +1037,7 @@ class _CoefTable:
             # The wrapper forwards its basis's rules, and raises on a step-mode pickle, which is
             # safe because ``spec.reconstruct(...)`` and ``spec.basis_kind`` already raised the
             # migration error first.
-            monotone=rules_of(spec).describe() or None,
+            monotone=self.rules_text(spec),
             monotone_engine=self.engine_tag(spec, g.monotone_engine),
             monotone_repaired=g.feature_name in self.repaired,
             **fields,
@@ -1155,7 +1166,7 @@ class _CoefTable:
         """One row per non-base level, with its experience and a separated level blank."""
         edf = self.group_edf().get(g.name, 0.0) if g.name in self.selected else 0.0
         diag = self.level_diag.get(g.name, {})
-        rules = rules_of(spec).describe() or None
+        rules = self.rules_text(spec)
         engine = self.engine_tag(spec, g.monotone_engine if rules else None)
         rows = []
         for i, level in enumerate(spec._non_base):
@@ -1399,6 +1410,7 @@ def build_coef_rows(
     recorded_likelihood_size: float | None = None,
     selection_shrunk_group_names: set[str] | None = None,
     rules_enforced: bool = True,
+    change_points: Placements | None = None,
     sandwich_covariance: Any | None = None,
     contrast_estimable: Callable[[NDArray], bool] | None = None,
     information_underflowed: bool | None = None,
@@ -1421,6 +1433,8 @@ def build_coef_rows(
     rules_enforced : False for a model last fitted by ``fit_path``, which fits every
         term without its constraint rows; the rule line of a term the build
         constrained then says its rules were not enforced.
+    change_points : where the fit put the change points of the terms' rules, or None for a
+        model without one.
     contrast_estimable : whether the decomposition that decided the coefficient mask
         determines a contrast over the fitted coefficients
         (``RankInfo.is_estimable``, which also answers for a term's fitted function); the

@@ -12,6 +12,7 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import scipy.linalg
@@ -31,9 +32,10 @@ from superglm.distributions import (
     scale_is_known,
     weighted_log_likelihood,
 )
+from superglm.features.change_point import Placement, Placements
 from superglm.features.interaction import declared_group_names
 from superglm.links import Link, stabilize_eta
-from superglm.model import path_ops, runtime_canonicalize
+from superglm.model import change_point_ops, path_ops, runtime_canonicalize
 from superglm.model.fit_state import (
     _install_fit_state,
     capture_fit_state,
@@ -81,6 +83,9 @@ from superglm.solvers.mode_score import linear_predictor
 from superglm.solvers.pirls import fit_pirls
 from superglm.solvers.working_rows import pearson_chi2
 from superglm.types import FitStats
+
+if TYPE_CHECKING:
+    from superglm.profiling.nb import ThetaSolve
 
 logger = logging.getLogger(__name__)
 
@@ -1442,6 +1447,40 @@ _NB_JOINT_MAX_REFITS = 15
 _NB_JOINT_RELATIVE_TOL = 1e-3
 
 
+class _ThetaMoves:
+    """Whether the theta alternation refits after the fit whose mean it is asked at.
+
+    A change point's search waits while it does (``_change_points_wait``). The alternation
+    reads ``solve``, that mean's theta: the rules found move the mean it would solve at.
+    """
+
+    def __init__(self) -> None:
+        self.solve: ThetaSolve | None = None
+        self.refits = 0
+
+    def __call__(self, model, y, mu, weights, theta_open: bool) -> bool:
+        from superglm.profiling.nb import _THETA_DEFAULT_BOUNDS, solve_theta
+
+        if not theta_open:
+            return False
+        theta = float(configured_family(model).theta)
+        self.solve = solve_theta(
+            y,
+            mu,
+            weights,
+            theta,
+            weight_semantics=model_weight_semantics(model),
+            bounds=_THETA_DEFAULT_BOUNDS,
+        )
+        refits = self.refits < _NB_JOINT_MAX_REFITS and _theta_moves(self.solve.theta, theta)
+        self.refits += refits
+        return refits
+
+
+def _theta_moves(to: float, theta: float) -> bool:
+    return not abs(to - theta) <= _NB_JOINT_RELATIVE_TOL * max(abs(theta), 1e-12)
+
+
 def _refine_nb_theta_to_reml_fixed_point(
     model,
     X,
@@ -1497,7 +1536,7 @@ def _refine_nb_theta_to_reml_fixed_point(
     exhausted: list[str] = []
     joint_converged = False
     while True:
-        solve = solve_theta(
+        solve = model._change_points_wait.solve or solve_theta(
             y_arr,
             model._fit_mu,
             model._fit_weights,
@@ -1505,7 +1544,7 @@ def _refine_nb_theta_to_reml_fixed_point(
             weight_semantics=weight_semantics,
             bounds=_THETA_DEFAULT_BOUNDS,
         )
-        if abs(solve.theta - theta) <= _NB_JOINT_RELATIVE_TOL * max(abs(theta), 1e-12):
+        if not _theta_moves(solve.theta, theta):
             joint_converged = True
             break
         if refits >= _NB_JOINT_MAX_REFITS:
@@ -1686,16 +1725,24 @@ def _validate_rule_fit_conflicts(model) -> None:
                 )
 
 
+def _await_change_points(model) -> None:
+    """Set where each change point of this fit stands: all waiting, or None without one."""
+    from superglm.features.constraint import rules_of
+
+    points = [point for spec in model._specs.values() for point in rules_of(spec).change_points]
+    model._change_points = Placements(points) if points else None
+
+
 def _warn_fit_time_rules_ignored_on_path(model) -> None:
     """Disclose, once, the fit-time shape rules ``fit_path`` fits unconstrained.
 
     The path sweeps a selection penalty through PIRLS, which takes no constraint
     rows (the constrained QP route ignores ``lambda1``), so every term fits
-    without its shape, cap and step-limit rules, as it always has. A flat stretch
-    is not one of them: it is part of the term's basis and still holds. Reads
-    every main-effect and interaction spec by its rule objects (spline, ordered
-    and categorical terms alike). A post-fit shape applies after the fit and is
-    not named.
+    without its shape, cap and step-limit rules, as it always has, and searches for
+    no change point. A flat stretch that ends at none is part of the term's basis
+    and still holds. Reads every main-effect and interaction spec by its rule
+    objects (spline, ordered and categorical terms alike). A post-fit shape
+    applies after the fit and is not named.
     """
     from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
     from superglm.features.constraint import rule_reach, rules_of, together_with
@@ -1705,8 +1752,9 @@ def _warn_fit_time_rules_ignored_on_path(model) -> None:
     reaches = rule_reach(model._specs, model._interaction_specs).reaches
     for name, spec in itertools.chain(model._specs.items(), model._interaction_specs.items()):
         fit_time = [rule for rule in rules_of(spec) if rule.mode == "fit"]
-        flat = flat or any(rule.kind == "flat" for rule in fit_time)
-        held = [rule.describe() for rule in fit_time if rule.kind != "flat"]
+        in_basis = [rule for rule in fit_time if rule.kind == "flat" and not rule.change_points]
+        flat = flat or bool(in_basis)
+        held = [rule.describe() for rule in fit_time if rule not in in_basis]
         if held:
             reach = f", {together_with(reaches[name])}" if name in reaches else ""
             ignored.append(f"{name!r} ({' & '.join(held)}{reach})")
@@ -1894,6 +1942,7 @@ def _fit_in_workspace(
 
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
+    _await_change_points(model)
     _clear_profile_results(model)
 
     _clear_reml_state(model)
@@ -1930,7 +1979,23 @@ def _fit_in_workspace(
         tol=tol,
         record_diagnostics=record_diagnostics,
         convergence=convergence,
-        separation="error" if published and refuses_on_publication(model) else "record",
+        # With change points, the fit that is published is refused where the call publishes it.
+        separation="error"
+        if published and refuses_on_publication(model) and model._change_points is None
+        else "record",
+    )
+    model._result = change_point_ops.search(
+        model,
+        model._result,
+        y,
+        sample_weight,
+        offset,
+        lambda2=lambda2,
+        tol=tol,
+        max_iter=max_iter,
+        direct_solve=model._direct_solve,
+        record_diagnostics=record_diagnostics,
+        _weight_unit=True,
     )
 
     # Fix phi for known-scale families (Poisson): phi is always 1.0.
@@ -2031,6 +2096,7 @@ def _fit_path_in_workspace(
     """
     _reject_random_effect_selection_fit(model, "fit_path")
     _reject_lambda_policy_fit(model, "fit_path")
+    from superglm.features.constraint import ConstraintRules, rules_of
     from superglm.model.base import (
         compute_lambda_max,
         model_build_design_matrix,
@@ -2039,6 +2105,12 @@ def _fit_path_in_workspace(
 
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
+    _await_change_points(model)
+    for point in model._change_points or ():
+        model._change_points.move(point, Placement("not_searched"))
+    for spec in model._specs.values():
+        if rules_of(spec).change_points:
+            spec._always_level = ConstraintRules(())
     _warn_fit_time_rules_ignored_on_path(model)
     # A path sweeps lambda1 over a positive grid on ONE design, so the design
     # has to be the one a positive lambda1 requires, whatever the model was
@@ -2204,6 +2276,8 @@ def fit_reml(
         # alternation's published fit on freMTPL2 (four interaction pairs)
         # ended 3.7e-4 farther from a certified reference optimum.
         workspace.model._nb_theta_search = True
+        # And a change point is searched for in the last of them.
+        workspace.model._change_points_wait = _ThetaMoves()
     with initial_precision_advisory(
         workspace.model, enabled=not getattr(model, "_discarded_fit", False)
     ) as precision:
@@ -2238,8 +2312,9 @@ def fit_reml(
         )
         _install_deferred_rank_info(workspace.model)
         disclose_held_weak_identification(workspace.model)
-        # The pre-solve flag belongs to the alternation, not the public model.
+        # These belong to the alternation, not the public model.
         workspace.model.__dict__.pop("_nb_theta_search", None)
+        workspace.model.__dict__.pop("_change_points_wait", None)
         if not durable_retain:
             workspace.model._retain_fit_state = False
             _maybe_release_fit_state(workspace.model)
@@ -2343,6 +2418,7 @@ def _fit_reml_in_workspace(
 
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _validate_rule_fit_conflicts(model)
+    _await_change_points(model)
     _maybe_estimate_nb_theta(model, X, y, sample_weight=sample_weight, offset=offset)
     configured_smoothing = configured_lambda2(model)
 

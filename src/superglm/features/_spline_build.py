@@ -159,13 +159,14 @@ def qp_geometry(
     A group with no inequality row has no work for the QP and takes the ordinary
     route: a term whose rules all went into its basis (a flat stretch) holds them
     there, and a constrained group would be refused under a selection penalty and
-    fitted by the direct solver for nothing.
+    fitted by the direct solver for nothing. A term with a change point carries the
+    tag without rows too, because the fit gives it rows once it has a position.
     """
     if engine != "qp":
         return None, None, None
     raw = spec._build_monotone_constraints_raw()
     if raw.A.shape[0] == 0:
-        return None, None, None
+        return (None, "qp", projection) if rules_of(spec).change_points else (None, None, None)
     return (raw if projection is None else raw.compose(projection)), "qp", projection
 
 

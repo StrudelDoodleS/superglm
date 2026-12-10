@@ -4096,3 +4096,61 @@ class TestWarmBasisFactorization:
         assert inserts == []
         assert _WorkingBasis(unit_rows).start(repeated) == expected_repeated
         assert len(inserts) == len(expected_repeated) - 3
+
+
+class TestEqualities:
+    """Rows in opposite pairs bounded by zero are solved out of the working set."""
+
+    @staticmethod
+    def _draw(rng, n: int):
+        factor = rng.normal(size=(n, n))
+        return factor @ factor.T + 0.1 * np.eye(n), rng.normal(size=n)
+
+    @staticmethod
+    def _solve(H, g, A, equal, **start):
+        structure = _constraint_structure(A, equal)
+        return solve_constrained_qp(H, g, A, np.zeros(len(A)), _structure=structure, **start)
+
+    def test_a_level_run_beside_a_coefficient_nothing_sees(self):
+        """Fifteen equal coefficients, and one that neither the objective nor any row reads.
+
+        The least point with the fifteen equal has them all at ``sum(g) / sum(H)``. A path
+        that meets the equalities one side at a time circles in some of these draws.
+        """
+        rng = np.random.default_rng(0)
+        steps = np.diff(np.eye(15), axis=0)
+        rows = np.hstack([np.vstack([steps, -steps]), np.zeros((28, 1))])
+        for _ in range(8):
+            H, g = self._draw(rng, 15)
+            unseen = scipy.linalg.block_diag(H, 0.0), np.append(g, 0.0)
+            result = self._solve(*unseen, rows, list(range(28)))
+            assert result.converged
+            np.testing.assert_allclose(result.beta[:15], g.sum() / H.sum(), rtol=1e-10)
+
+    def test_the_answer_is_the_optimum_and_starts_its_next_solve(self):
+        """Beside inequalities, the last of which the equalities imply.
+
+        The rows it reports active can carry the optimum's multipliers.
+        """
+        rng = np.random.default_rng(1)
+        steps = np.diff(np.eye(8), axis=0)
+        implied = steps[4:].sum(axis=0)
+        bound = []
+        for _ in range(8):
+            H, g = self._draw(rng, 8)
+            A = np.vstack([steps[:4], steps[4:], -steps[4:], implied]) @ rng.normal(size=(8, 8))
+            equal = list(range(4, 10))
+            result = self._solve(H, g, A, equal)
+            assert result.converged
+            assert _is_feasible(A, result.beta, np.zeros(len(A)), 1e-12)
+            active = set(result.active_set)
+            bound.append(len(active - set(equal)))
+            assert active >= set(equal) and 10 not in active
+            _, short = scipy.optimize.nnls(A[result.active_set].T, H @ result.beta - g)
+            assert short <= 1e-9 * np.linalg.norm(g)
+            for start in ({"active_set_init": result.active_set}, {"beta_start": result.beta}):
+                again = self._solve(H, g, A, equal, **start)
+                assert again.converged and again.n_iter < result.n_iter
+                assert set(again.active_set) == active
+                np.testing.assert_allclose(again.beta, result.beta, rtol=1e-9)
+        assert max(bound) > 0

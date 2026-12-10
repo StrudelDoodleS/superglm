@@ -310,6 +310,8 @@ class ModelConfig:
             "_tweedie_profile_result": None,
             "_last_fit_meta": None,
             "_monotone_repairs": {},
+            # Where the fit's change points landed; None without one (``Placements``).
+            "_change_points": None,
             "_prediction_plan": None,
             "_fit_mu": None,
             "_fit_null_mu": None,

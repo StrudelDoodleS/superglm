@@ -51,7 +51,9 @@ def _bspline_design(spec: Any, x: NDArray, *, extrapolate: bool) -> Any:
     """The B-spline design at ``x``; at no points, which SciPy refuses, no rows."""
     if x.size == 0:
         return sp.csr_array((0, len(spec._knots) - spec.degree - 1), dtype=np.float64)
-    return BSpl.design_matrix(x, spec._knots, spec.degree, extrapolate=extrapolate)
+    design = BSpl.design_matrix(x, spec._knots, spec.degree, extrapolate=extrapolate)
+    _basis_kernels.without_rounding(design.data)
+    return design
 
 
 def basis_matrix(spec: Any, x: NDArray):

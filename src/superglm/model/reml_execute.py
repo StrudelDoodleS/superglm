@@ -9,6 +9,7 @@ from typing import Any
 from superglm._weight_units import likelihood_scale
 from superglm.distributions import clip_mu
 from superglm.links import stabilize_eta
+from superglm.model import change_point_ops
 from superglm.model.reml_finalize import profiled_likelihood_scale
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
 from superglm.solvers.clip_rows import on_likelihood_rows
@@ -153,6 +154,17 @@ def run_fixed_monotone_reml(
         separation="record",
         weight_semantics=model_weight_semantics(model),
         _published=True,
+    )
+    result = change_point_ops.search(
+        model,
+        result,
+        y,
+        sample_weight,
+        offset,
+        lambda2=lambdas,
+        tol=pirls_tol,
+        reml_penalties=reml_penalties if reml_penalties else None,
+        max_iter=max_pirls_iter,
     )
     # A violated shape row prevents publication. A feasible mode short of its
     # KKT certificate is installed with its coefficient convergence warning.

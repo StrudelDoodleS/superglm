@@ -48,6 +48,7 @@ _SPLINES_DEPRECATION_MESSAGE = (
 
 if TYPE_CHECKING:
     from superglm.diagnostics.discretize import DiscretizationResult
+    from superglm.features.change_point import ChangePoint, FoundChangePoint
     from superglm.inference._sandwich_core import SandwichCovariance
     from superglm.inference._term_types import InteractionInference, TermInference
     from superglm.inference.factor_smooths import FactorSmoothResult
@@ -1303,6 +1304,38 @@ class SuperGLM:
             return state_ops.group_edf(self)
 
     # ── Diagnostics & summary ─────────────────────────────────────
+
+    def change_point(self, point: ChangePoint) -> FoundChangePoint:
+        """Where the fit put a change point, and how the other positions compare.
+
+        Parameters
+        ----------
+        point : ChangePoint
+            The :func:`~superglm.change_point` a term's rules were given.
+
+        Returns
+        -------
+        FoundChangePoint
+            The position, and one entry per position searched.
+
+        Raises
+        ------
+        KeyError
+            If no term of the model uses ``point``.
+        RuntimeError
+            If the model is not fitted, or was fitted by :meth:`fit_path`,
+            which searches for no change point.
+        """
+        from superglm.model import change_point_ops
+
+        return change_point_ops.find(self, point)
+
+    @property
+    def change_points(self) -> tuple[FoundChangePoint, ...]:
+        """What the fit found for every change point, in order of declaration."""
+        from superglm.model import change_point_ops
+
+        return change_point_ops.reports(self)
 
     def random_effects(
         self,

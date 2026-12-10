@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.plotting.common import (
+    _CHANGE_POINT_COLOR,
     _EXP_EDGE,
     _EXP_EDGE_LW,
     _EXP_FILL,
@@ -38,6 +39,7 @@ from superglm.plotting.common import (
     _make_effect_axes,
     _ordered_level_spacing,
     _style_matplotlib_axis,
+    change_point_marks,
     piecewise_display_term,
 )
 from superglm.plotting.group_display import (
@@ -52,6 +54,27 @@ if TYPE_CHECKING:
 
 
 # ── New TermInference-based plotting ─────────────────────────────
+
+
+def _mark_change_points(ax, ti: TermInference) -> None:
+    """A line at each change point, and a tick on the axis where one fits about as well."""
+    found, near = change_point_marks(ti)
+    line = {"color": _CHANGE_POINT_COLOR, "linewidth": 1.2, "zorder": 2}
+    for x in found:
+        ax.axvline(x, label="Change point", **line)
+    if near:
+        ax.plot(
+            near,
+            np.zeros(len(near)),
+            transform=ax.get_xaxis_transform(),
+            color=_CHANGE_POINT_COLOR,
+            linestyle="None",
+            marker="|",
+            markersize=14,
+            markeredgewidth=1.6,
+            label="Fits about as well",
+            zorder=6,
+        )
 
 
 def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool):
@@ -139,6 +162,7 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
             direction="in",
         )
 
+    _mark_change_points(ax, ti)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -521,6 +545,7 @@ def _plot_ordered_spline_panel(
         if ax_support is not None:
             ax_support.axvline(divider, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR)
 
+    _mark_change_points(ax, ti)
     _set_level_ticks(ax if ax_support is None else ax_support, levels, x_pos)
     # The limits are the union of the marker padding and the curve's extent, so
     # neither clips the other: in ``expanded`` mode a merged end group leaves

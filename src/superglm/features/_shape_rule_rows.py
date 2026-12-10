@@ -17,7 +17,8 @@ those builders' rows, which exist at every degree.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from typing import cast
 
 import numpy as np
 import scipy.linalg
@@ -157,6 +158,7 @@ def _placed(
     feature: str | None,
     warning_feature: str | None,
     stacklevel: int,
+    warn: bool = True,
 ) -> tuple[float, float]:
     """The stretch of ``rule`` inside [lo, hi], as :func:`shape_pieces` places it."""
     where = "" if feature is None else f"feature {feature!r}: "
@@ -165,8 +167,8 @@ def _placed(
             f"{where}{rule.describe()} ends at a band label, which only an ordered categorical "
             "feature can place; give the stretch in the feature's own values"
         )
-    a = lo if rule.lo is None else float(rule.lo)
-    b = hi if rule.hi is None else float(rule.hi)
+    a = lo if rule.lo is None else float(cast(float, rule.lo))
+    b = hi if rule.hi is None else float(cast(float, rule.hi))
     if not (a < hi and b > lo):
         raise ValueError(
             f"{where}{rule.describe()} lies outside the feature's range [{lo:g}, {hi:g}]; "
@@ -174,12 +176,13 @@ def _placed(
         )
     if a < lo or b > hi:
         a, b = max(a, lo), min(b, hi)
-        warn_feature(
-            f"{where}{rule.describe()} reaches past the feature's range [{lo:g}, {hi:g}]; "
-            f"the rule applies on [{a:g}, {b:g}]",
-            warning_feature,
-            stacklevel=stacklevel + 1,
-        )
+        if warn:
+            warn_feature(
+                f"{where}{rule.describe()} reaches past the feature's range [{lo:g}, {hi:g}]; "
+                f"the rule applies on [{a:g}, {b:g}]",
+                warning_feature,
+                stacklevel=stacklevel + 1,
+            )
     return a, b
 
 
@@ -191,6 +194,7 @@ def shape_pieces(
     feature: str | None = None,
     warning_feature: str | None = None,
     stacklevel: int = 1,
+    warn: bool = True,
 ) -> list[ShapePiece]:
     """The direction, curvature and flat rules as numeric pieces on [lo, hi].
 
@@ -201,7 +205,8 @@ def shape_pieces(
     curvature pieces are split around flat pieces, where a flat curve already
     satisfies them. Caps and step limits are not pieces and are skipped.
     ``feature`` names the feature in messages; ``stacklevel`` counts frames
-    above this function for the clipping warning, 1 being its caller.
+    above this function for the clipping warning, 1 being its caller, which
+    ``warn=False`` leaves out.
     """
     if isinstance(rules, ConstraintSpec):
         rules = ConstraintRules((rules,))
@@ -217,6 +222,7 @@ def shape_pieces(
             feature=feature,
             warning_feature=warning_feature,
             stacklevel=stacklevel + 1,
+            warn=warn,
         )
         pieces.append((rule.kind, a, b))
     flats = [(a, b) for kind, a, b in pieces if kind == "flat"]
@@ -344,9 +350,13 @@ def _slope_operator(knots: NDArray, degree: int) -> NDArray:
 
 
 def _flat_rows(
-    knots: NDArray, degree: int, zero: list[tuple[float, float]], natural_ends: bool
+    knots: NDArray,
+    degree: int,
+    zero: list[tuple[float, float]],
+    natural_ends: bool,
+    absorbed: list[tuple[float, float]],
 ) -> NDArray:
-    """Rows holding ``f' = 0`` on the zero regions, less any a natural end implies.
+    """Rows holding ``f' = 0`` on the zero regions, less any a natural end or ``absorbed`` implies.
 
     Each region is a union of whole knot spans, and B-splines are linearly
     independent on every span, so ``f' = 0`` there exactly when every
@@ -355,16 +365,29 @@ def _flat_rows(
     operator, so they are independent however the regions sit. A natural
     spline's ``f''`` at an end of its clamped base interval is a combination of
     the two derivative coefficients there, so a region reaching that end drops
-    the second.
+    the second. ``absorbed`` are the zero regions the basis holds already.
     """
     n_basis = len(knots) - degree - 1
     if not zero:
         return np.zeros((0, n_basis))
     held = _held_at_zero(knots[1:n_basis], knots[degree + 1 : degree + n_basis], zero)
+    known = _held_at_zero(knots[1:n_basis], knots[degree + 1 : degree + n_basis], absorbed)
     if natural_ends:
         held[1] &= not any(s == knots[degree] for s, _ in zero)
         held[-2] &= not any(e == knots[n_basis] for _, e in zero)
-    return _slope_operator(knots, degree)[held]
+        known[:2] = known[:2].any()
+        known[-2:] = known[-2:].any()
+    return _slope_operator(knots, degree)[held & ~known]
+
+
+def refuse_low_degree(kind: str, degree: int, rule: str) -> None:
+    """Refuse a direction or curvature rule on a stretch that a spline's degree cannot state."""
+    order = 1 if kind in _DIRECTION else 2
+    if degree - order < 1:
+        raise ValueError(
+            f"{rule} needs a spline of degree {order + 1} or more, and this term has degree "
+            f"{degree}; raise the degree (degree=3 is a cubic) or give the rule on the whole range"
+        )
 
 
 def shape_rows(
@@ -374,11 +397,15 @@ def shape_rows(
     *,
     domain: tuple[float, float],
     natural_ends: bool,
+    absorbed: Sequence[ShapePiece] = (),
+    whole: Collection[str] = _SIGN.keys(),
 ) -> tuple[LinearConstraintSet, NDArray]:
     """Inequality rows ``A @ c >= 0`` and flat equality rows ``E @ c = 0``.
 
-    A piece on the whole of ``domain`` (the feature's range) takes the rows
-    :func:`full_range_rows` builds. A piece on a stretch takes the refined
+    ``E`` leaves out what the flat pieces ``absorbed``, which the basis holds, hold already.
+
+    A piece on the whole of ``domain`` (the feature's range), of a kind in ``whole``,
+    takes the rows :func:`full_range_rows` builds. A piece on a stretch takes the refined
     rows, which need ``degree - order >= 1``: a direction stretch needs
     degree 2 or more, a curvature stretch degree 3 or more.
 
@@ -425,17 +452,12 @@ def shape_rows(
             if not any(s <= end <= e for s, e in held_zero):
                 blocks.append(sign * derivative_value_row(knots, degree, end, 1)[None, :])
             continue
-        if (a, b) == tuple(domain):
+        if (a, b) == tuple(domain) and kind in whole:
             rows = full_range_rows(knots, degree, kind, domain=domain, natural_ends=natural_ends)
             blocks.append(rows)
             continue
+        refuse_low_degree(kind, degree, f"{kind} on the stretch [{a:g}, {b:g}]")
         order = 1 if kind in _DIRECTION else 2
-        if degree - order < 1:
-            raise ValueError(
-                f"{kind} on the stretch [{a:g}, {b:g}] needs a spline of degree {order + 1} or "
-                f"more, and this term has degree {degree}; raise the degree (degree=3 is a "
-                "cubic) or give the rule on the whole range"
-            )
         rows, t_ref = _refined(knots, degree, order, a, b)
         m, p = rows.shape[0], degree - order
         keep = ~_held_at_zero(t_ref[:m], t_ref[p + 1 :], held_zero)
@@ -449,7 +471,7 @@ def shape_rows(
         blocks.append(sign * rows[keep])
     A = np.vstack(blocks)
     A = A / np.max(np.abs(A), axis=1, keepdims=True) if A.shape[0] else A
-    E = _flat_rows(knots, degree, zero, natural_ends)
+    E = _flat_rows(knots, degree, zero, natural_ends, flat_zero_regions(knots, list(absorbed)))
     return LinearConstraintSet(A=A, b=np.zeros(A.shape[0])), E
 
 
@@ -571,6 +593,7 @@ __all__ = [
     "full_range_rows",
     "held_flat_regions",
     "inside_coefficients",
+    "refuse_low_degree",
     "refined_derivative_rows",
     "rule_rows",
     "shape_pieces",

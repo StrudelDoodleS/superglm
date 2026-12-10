@@ -8,7 +8,7 @@ The solver never sees feature types — only GroupInfo objects.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
@@ -39,11 +39,15 @@ class LinearConstraintSet:
         ``A`` holds the entries on the group that carries the set. Each part
         has shape (n_constraints, that group's size), in that group's solver
         coordinates.
+    n_equal : int
+        How many of the first rows are equalities: pairs of a row and its
+        opposite, bounded by zero.
     """
 
     A: NDArray
     b: NDArray
     linked: tuple[tuple[str, NDArray], ...] = ()
+    n_equal: int = 0
 
     @property
     def n_constraints(self) -> int:
@@ -74,7 +78,7 @@ class LinearConstraintSet:
 
         ``b`` and the parts on other groups, which have their own coordinates, are unchanged.
         """
-        return LinearConstraintSet(A=self.A @ P, b=self.b.copy(), linked=self.linked)
+        return replace(self, A=self.A @ P, b=self.b.copy())
 
 
 # The ``LambdaPolicy.mode`` values.
@@ -220,7 +224,8 @@ class GroupInfo:
     lambda_policies: dict[str, LambdaPolicy] | None = None
     # Monotone constraint metadata (QP engine).
     # constraints are in post-identifiability space after build(); they become
-    # solver-ready only after the DM builder composes with R_inv.
+    # solver-ready only after the DM builder composes with R_inv. "qp" without
+    # rows is a term that waits for a change point's position.
     constraints: LinearConstraintSet | None = None
     monotone_engine: str | None = None
     raw_to_solver_map: NDArray | None = None
@@ -331,6 +336,7 @@ class GroupSlice:
     feature_name: Hashable = _FEATURE_NAME_UNSET  # parent feature name, defaults to name
     subgroup_type: str | None = None  # "linear", "spline", or None
     constraints: LinearConstraintSet | None = None
+    # "qp" without rows is a term that waits for a change point's position.
     monotone_engine: str | None = None
     # The retired SCOP engine's map, on a model 0.41.0 or earlier fitted
     # (``solvers/scop.py``); inference reads its penalty. Nothing sets it now.

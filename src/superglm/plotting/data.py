@@ -170,6 +170,8 @@ def _build_single_main_effect_payload(
             "knot_alpha": ti.spline.knot_alpha,
         }
 
+    if ti.change_points:
+        payload["change_points"] = [found.to_dict() for found in ti.change_points]
     if show_density:
         payload["density"] = _main_effect_density_dataframe(ti, X, sample_weight)
     if show_knots:

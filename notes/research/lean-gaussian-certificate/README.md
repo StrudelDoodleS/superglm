@@ -25,6 +25,9 @@ exact.
 [ShapeSlope.lean](ShapeSlope.lean), also in the default build, takes the rows of a slope limit
 (`max_step(up, down, per=)`) to the change it allows over any distance.
 
+The [change-point note](../2026-12-09-change-point-search.md) adds `ShapeChangePoint`, also in
+the default build: a level stretch held by opposite rows, and zero slope at a turn.
+
 ## Reading a proof
 
 This example is in [ProofTour.lean](ProofTour.lean):

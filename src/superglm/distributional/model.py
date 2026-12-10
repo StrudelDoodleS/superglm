@@ -98,6 +98,7 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.features.constraint import rules_of
 
 
 def _readonly(values: NDArray, missing: NDArray | None = None) -> NDArray[np.float64]:
@@ -1113,6 +1114,20 @@ def _selected_line_prefixes(compiled: Sequence[CompiledPredictor]) -> tuple[str,
     )
 
 
+def _refuse_change_points(predictors: Sequence[Predictor]) -> None:
+    """Refuse a rule that ends at a change point: nothing here searches for its position."""
+    waiting = [
+        f"{predictor.name}:{name}"
+        for predictor in predictors
+        for name, spec in predictor.features.items()
+        if rules_of(spec).change_points
+    ]
+    if waiting:
+        raise NotImplementedError(
+            f"SuperLSS does not search a change point yet ({', '.join(waiting)}); type the position"
+        )
+
+
 def _fit_candidate(
     frame: EagerFrame,
     y: NDArray,
@@ -1139,6 +1154,7 @@ def _fit_candidate(
 ) -> DistributionalFitState:
     if not isinstance(weight_contract, WeightContract):
         raise TypeError("weight_contract must be a WeightContract")
+    _refuse_change_points(predictor_templates)
     separation_policy = validate_separation_policy(separation)
     original_n = len(frame)
     original_y = unvalidated_response(
