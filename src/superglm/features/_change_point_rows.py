@@ -157,7 +157,7 @@ def keeps_typed_rows(spec: Any, positions: Positions) -> bool:
 
 
 def rows_at(
-    specs: Mapping[Hashable, Any],
+    specs: Mapping[Any, Any],
     groups: Sequence[GroupSlice],
     matrices: Sequence[Any],
     positions: Positions,

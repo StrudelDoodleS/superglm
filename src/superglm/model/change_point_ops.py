@@ -152,8 +152,8 @@ class Fits(Protocol):
     def unheld(self, name: Any) -> Fits: ...
     def result(self, refit: Refit) -> Any: ...
     def publish(self, positions: Positions, refit: Refit) -> Any: ...
-    def deviance(self, result: Any) -> float: ...
-    def criterion(self, result: Any) -> float: ...
+    def deviance(self, result: Any, /) -> float: ...
+    def criterion(self, result: Any, /) -> float: ...
     def changes_nothing(self) -> bool: ...
 
 
@@ -383,7 +383,7 @@ class _Refits:
         model._dm, model._groups, moved = on_wider_basis(model._dm, model._groups, name, spec)
         settings = dict(self.settings)
         if settings["reml_penalties"] is not None:
-            matrices = model._dm.group_matrices
+            matrices = list(model._dm.group_matrices)
             penalised = collect_reml_groups(model._groups, matrices)
             settings["reml_penalties"], *_ = build_penalty_context(matrices, penalised)
         base = replace(base, beta=moved(base.beta), centred_intercept=None, state_center=None)
@@ -437,7 +437,8 @@ def on_wider_basis(
     at = next(
         i for i, g in enumerate(groups) if g.feature_name == name and g.monotone_engine == "qp"
     )
-    held, sl = dm.group_matrices[at], groups[at].sl
+    held: Any = dm.group_matrices[at]
+    sl = groups[at].sl
     free = _on_the_basis_of(held, spec)
     wider = free.shape[1] - held.shape[1]
     matrices = [*dm.group_matrices[:at], free, *dm.group_matrices[at + 1 :]]
@@ -585,7 +586,8 @@ def _reports(
 
 
 def _widest(held: Iterable[HeldLevel | None]) -> HeldLevel | None:
-    return max((x for x in held if x is not None), key=lambda x: x.hi - x.lo, default=None)
+    known = [x for x in held if x is not None]
+    return max(known, key=lambda x: x.hi - x.lo) if known else None
 
 
 def _words(
@@ -607,7 +609,7 @@ def _words(
         )
 
     each = {name: words(spec) for name, spec in on.items()}
-    return Wording(*(_each(each, attrgetter(field)) for field in Wording._fields))
+    return Wording._make(_each(each, attrgetter(field)) for field in Wording._fields)
 
 
 def _figures(spec: Any, point: ChangePoint, possible: Combinations) -> int | None:

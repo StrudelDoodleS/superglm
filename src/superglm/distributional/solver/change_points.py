@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -28,7 +28,7 @@ from superglm.distributional.solver.solver import (
     fit_dense_fixed_lambda,
 )
 from superglm.features._change_point_rows import Positions, rows_at, without_always_level
-from superglm.features.change_point import Placements
+from superglm.features.change_point import Measure, Placements
 from superglm.features.constraint import rules_of
 from superglm.model.change_point_ops import on_wider_basis, place
 from superglm.model.reml_setup import collect_reml_groups
@@ -124,7 +124,7 @@ class _Refits:
     settings: dict[str, Any]
     # One of the compared fits' design, so their rows are read once.
     session: _DenseObservedReuseSession = field(default_factory=_DenseObservedReuseSession)
-    measure: Literal["log_likelihood"] = "log_likelihood"
+    measure: Measure = "log_likelihood"
 
     def put(self, positions: Positions) -> None:
         """Give the groups their rows at ``positions``."""
@@ -183,9 +183,8 @@ class _Refits:
         spec = without_always_level(spec)
         dm, groups, moved = on_wider_basis(design.design, design.groups, column, spec)
         matrices = list(dm.group_matrices)
-        components = build_penalty_components(
-            matrices, collect_reml_groups(groups, matrices), certified=True
-        )
+        penalised: list[tuple[int, object]] = [*collect_reml_groups(groups, matrices)]
+        components = build_penalty_components(matrices, penalised, certified=True)
         wide = replace(
             design, design=dm, groups=tuple(groups), specs={**design.specs, column: spec}
         )
