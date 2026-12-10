@@ -1993,7 +1993,9 @@ def build_rating_table_payload(
 
     - ``"binned"`` approximates each spline or polynomial curve by interval
       averages (geometry-weighted under ``"frequency"``, unweighted per
-      positive-weight physical row under ``"prior"``). Measured on a motor book
+      positive-weight physical row under ``"prior"``); a bin that no row of
+      positive weight falls in, which ``bin_strategy="uniform"`` can leave, has
+      the curve's relativity inside it. Measured on a motor book
       with 81 distinct ages at ``n_bins=150``, the worst row was mis-rated by
       60% in sparse tail bins. ``n_bins`` is a BUDGET, not a target: a covariate
       with fewer distinct values than that budget is still binned. Under

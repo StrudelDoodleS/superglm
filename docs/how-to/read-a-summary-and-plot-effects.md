@@ -232,6 +232,10 @@ ones. On a motor book with 81 distinct ages the worst row came out **mis-rated b
 concentrated in the wide intervals the quantile strategy opens in the sparse tails, which is where
 exposure is thinnest and a single large risk absorbs all of it.
 
+A band's relativity averages the curve over the rows in the band. A band that holds no rows, which
+the equal-width bands of `bin_strategy="uniform"` can leave, takes the curve's own relativity inside
+the band.
+
 `continuous_kind="ppform"` declines that approximation and exports the fitted spline as the exact
 piecewise cubic it already is — one row per knot interval, four coefficients:
 
