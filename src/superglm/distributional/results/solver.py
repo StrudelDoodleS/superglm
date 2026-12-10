@@ -321,10 +321,10 @@ class SolverIteration:
 
 def _readonly_finite(values: NDArray, *, name: str) -> NDArray[np.float64]:
     result = np.asarray(values, dtype=np.float64)
+    if is_frozen(result) and result.flags.c_contiguous and np.all(np.isfinite(result)):
+        return result
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
-    if is_frozen(result) and result.flags.c_contiguous:
-        return result
     return np.frombuffer(result.tobytes(order="C"), dtype=result.dtype).reshape(result.shape)
 
 
