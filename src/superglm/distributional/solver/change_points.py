@@ -138,8 +138,8 @@ class _Refits:
         """The fit at ``positions``, without its fitted rows: a search holds many."""
         if self.free is None:
             return Refit("failed")
-        self.put(positions)
         try:
+            self.put(positions)
             rows = shape_rows(self.layout, self.compiled)
             if rows is None:
                 ended = Ended(self.free, None)

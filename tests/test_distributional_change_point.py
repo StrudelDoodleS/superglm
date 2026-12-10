@@ -562,6 +562,15 @@ def test_a_turn_kept_from_the_end_says_so():
         fitted_by(gamma(turn(point), lambda_policy=FIXED(1e8)), X, y)
 
 
+def test_an_end_left_out_that_the_rules_cannot_have_is_not_compared():
+    """``within=`` keeps the turn below 0.4; at the range's end the typed stretch would be empty."""
+    X, y = gamma_book(n=600)
+    point = sg.change_point(within=(0.2, 0.4))
+    rules = C.increasing.below(point) & C.decreasing.within(point, 0.8)
+    found = fitted_by(gamma(rules), X, y, "fit").change_point(point)
+    assert 0.2 <= found.position <= 0.4 and found.better_end.position < 0.2
+
+
 def test_two_change_points_in_two_parameters_are_searched_together():
     X, y = gamma_book(on=("mean", "scale"))
     first, second = sg.change_point(within=(0.2, 0.8)), sg.change_point(within=(0.2, 0.8))
