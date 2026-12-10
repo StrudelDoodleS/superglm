@@ -195,6 +195,52 @@ curve.min(), curve.max()  # inside 0.6 and 1.8, to solver tolerance
   warns that the tails beyond it are not capped. Use `extrapolation="clip"` to
   keep predictions inside the cap.
 
+### A cap against last year's curve
+
+This year's curve may not move more than 10% from last year's. Give the cap last
+year's model as `against=`:
+
+```python
+import superglm as sg
+
+rng = np.random.default_rng(8)
+drivers = pd.DataFrame({"age": rng.uniform(18.0, 80.0, 6_000)})
+young = np.exp(-(drivers["age"] - 18.0) / 10.0)
+y_last = rng.poisson(np.exp(-0.5 + 0.8 * young))
+y_this = rng.poisson(np.exp(-0.5 + 1.3 * young))
+
+last_year = sg.SuperGLM(family="poisson", terms=[sg.s("age")]).fit_reml(drivers, y_last)
+
+rule = C.cap(0.9, 1.1, against=last_year)
+model = sg.SuperGLM(family="poisson", terms=[sg.s("age", constraint=rule)])
+model.fit_reml(drivers, y_this)
+
+now, then = (m.term_inference("age", with_se=False) for m in (model, last_year))
+ratio = now.relativity / then.relativity
+ratio.min(), ratio.max()  # inside 0.9 and 1.1
+```
+
+```{figure} ../images/given-curve/cap.png
+:alt: The relativity of age in a simulated book. A grey band is 10% either side of last year's curve. Without the cap this year's curve leaves the band below age 30; with it, the curve runs along the top of the band there.
+
+The band is 10% either side of last year's curve.
+```
+
+- `against=` takes a fitted `SuperGLM` or `SuperLSS`, whose term of the same name
+  is read, or a table: a dict or a pandas Series from values, bands
+  (`pd.Interval`) or levels to relativities. The model keeps the curve, not last
+  year's model.
+- In a `SuperLSS`, each parameter follows its own curve. A cap on the mean reads
+  a `SuperGLM`, or a `SuperLSS`'s mean; a cap on the scale reads a `SuperLSS`'s
+  scale. Either reads a table.
+- A spline is measured from its average over the rows being fitted, this year's
+  curve and last year's alike. Levels are measured from the base level, and a
+  level with no relativity given is left free, with a warning.
+
+A cap that no curve meets is refused before the fit, with how far the closest one
+misses, and so is a term last year's model does not have. `against=` holds the
+term alone, so `.with_interactions` and a rule on an interaction refuse it.
+
 ### A limit on the slope
 
 `C.max_step(0.02, per=1)` lets the relativity change by at most 2% for each

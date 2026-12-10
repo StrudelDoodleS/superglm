@@ -422,6 +422,8 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
             index=pd.Index(["G0"], name="group"),
         ),
     )
+    # A doubled fit has no curve for ``cap(against=model)`` to read.
+    monkeypatch.setattr("superglm.features.given_curve.given", lambda against: None)
     _method_double(monkeypatch, superglm.SuperLSS, "fit_reml", side_effect=return_model)
     _method_double(monkeypatch, superglm.SuperLSS, "apply_shape_postfit", side_effect=return_model)
     _method_double(
