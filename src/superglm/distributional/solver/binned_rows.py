@@ -1,10 +1,12 @@
 """A binned layout's design rows, gathered from bin tables formed once per pass.
 
 A binned layout's group rows are lookups (Wood, Li, Shaddick and Augustin 2017,
-*JASA* 112:1199): row ``i`` of a support, tensor or spline-by-category level is
-row ``k(i)`` of its table ``S = B R`` (a level reads a zero row off its rows), a
-categorical or random effect reads the one-hot row of its code, and the
-intercept reads ``[1]``; dense groups keep their values. :class:`BinnedRows`
+*JASA* 112:1199): row ``i`` of a support or tensor is row ``k(i)`` of its table
+``S = B R``, a categorical or random effect reads the one-hot row of its code,
+and the intercept reads ``[1]``. A spline's curves over a factor's levels are on
+disjoint rows, so they are one lookup, whose table holds a row for each curve's
+bin and a zero row for the rows of no curve; its cost per row is one curve's.
+A dense group is a lookup in its own values, ``k(i) = i``. :class:`BinnedRows`
 forms each table once, so a pass gathers its row chunks from the tables instead
 of re-forming ``B R`` for every chunk.
 
@@ -12,7 +14,8 @@ A pass that needs only products of the rows reads them without forming a row:
 ``X C`` is a sum of gathers from each term's ``T C``, and the leverage ``x_i' V
 y_i`` is a sum of gathers from each term pair's ``T_t V_tu T_u'``, the scattered
 form of GLAM's ``diag(X S X')`` (Currie, Durban and Eilers, *JRSS-B* 68:259, 2006,
-eq. 2.7), so its cost per row does not depend on the number of columns.
+eq. 2.7), so its cost per row does not depend on the number of columns. A dense
+term's table is as long as the rows, so its part is the row's values times ``X V``.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -36,22 +39,24 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_kernels import _ssp_gram_needs_exact
-from superglm._group_matrix._group_matrix_range import _category_rows
 from superglm._group_matrix._lookup_tables import (
     CROSS_ACCUMULATE,
+    CROSS_BLOCK_ROWS,
     CROSS_DIAGONAL,
+    CROSS_ROWS,
     CROSS_TABLE,
     _cross_group,
     _first_appearance,
     _gather_channels,
+    _gather_sums,
     _joint_cells,
     _row_cell_map,
     _same_partition,
     gather_jobs,
-    gather_sums,
 )
-from superglm._parallel import pooled_for, resolve_max_memory
+from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
 from superglm.distributional.layout import PredictorState, StackedLayout
+from superglm.distributional.solver._joint_tables import curve_columns
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
 
@@ -65,6 +70,8 @@ _GROUPS = (*_SUPPORTS, *_LEVELS, *ONE_HOT_CODE_TYPES, DenseGroupMatrix)
 # Cells the leverage's term-pair tables may hold together; a layout past this
 # (a wide random effect) keeps the row products.
 _LEVERAGE_MAX_CELLS = 1 << 26
+# Rows of every predictor's products a block of :meth:`BinnedRows.direction_rows` forms.
+_PRODUCT_ROWS = 2048
 # The compiled kernel every leverage job and every cross job calls (``pooled_for``'s ``kernels``).
 LEVERAGE_KERNELS = (_gather_channels,)
 CROSS_KERNELS = (_cross_group,)
@@ -87,16 +94,30 @@ def binned_layout(layout: StackedLayout) -> bool:
 
 @dataclass(frozen=True, eq=False)
 class _Term:
-    """One group's rows (``group`` None: the intercept) on its predictor ``columns``.
+    """Groups' rows on their predictor ``columns``: row ``i`` is row ``codes[i]`` of ``table``.
 
-    ``table`` holds the rows the codes read (``S = B R``, a level's with a zero
-    row last); a one-hot term reads its code's column and keeps no table, a
-    dense term reads its values.
+    No ``groups`` is the intercept, whose table has one row. A one-hot term reads its code's
+    column and keeps no table. Consecutive level curves on disjoint rows are one term: its
+    table holds each curve's rows on that curve's columns, after a zero row that the rows of
+    no curve read. A dense group's table is its values, each row its own.
     """
 
     columns: slice
-    group: object
+    groups: tuple
     table: NDArray | None
+    codes: NDArray | None = None
+
+    @property
+    def width(self) -> int:
+        return self.columns.stop - self.columns.start
+
+    @property
+    def one_hot(self) -> bool:
+        return self.table is None
+
+    @property
+    def dense(self) -> bool:
+        return bool(self.groups) and type(self.groups[0]) is DenseGroupMatrix
 
 
 def _terms(state: PredictorState) -> tuple[_Term, ...]:
@@ -104,77 +125,94 @@ def _terms(state: PredictorState) -> tuple[_Term, ...]:
     column = 0
     terms = []
     if state.intercept_index is not None:
-        terms.append(_Term(slice(0, 1), None, np.ones((1, 1))))
+        terms.append(_Term(slice(0, 1), (), np.ones((1, 1))))
         column = 1
-    for group in state.design.group_matrices:
-        width = group.shape[1]
-        table = None
-        if type(group) in (*_SUPPORTS, *_LEVELS):
-            table = group.B_unique @ group.R_inv
-            if type(group) in _LEVELS:
-                table = np.vstack((table, np.zeros((1, width))))
-        if width:
-            terms.append(_Term(slice(column, column + width), group, table))
-        column += width
+    groups: tuple[Any, ...] = state.design.group_matrices
+    curves = curve_columns(groups, state.design.n)
+    if curves is None:
+        raise ValueError(f"a level of predictor {state.name!r} reads a row or bin it does not have")
+
+    def column_of(position: int) -> object:
+        """What the curves of one term share: their index column. Another group is its own."""
+        return id(curves[position][0]) if position in curves else (position,)
+
+    for _, run in itertools.groupby(range(len(groups)), key=column_of):
+        positions = list(run)
+        members = tuple(groups[position] for position in positions)
+        width = sum(group.shape[1] for group in members)
+        columns, column = slice(column, column + width), column + width
+        first = members[0]
+        if not width:
+            continue
+        if type(first) is DenseGroupMatrix:
+            table, codes = np.asarray(first.M, dtype=np.float64), None
+        elif type(first) in ONE_HOT_CODE_TYPES:
+            table, codes = None, first.codes
+        elif type(first) in _SUPPORTS:
+            table, codes = first.B_unique @ first.R_inv, first.bin_idx
+        else:
+            codes, rows, _ = curves[positions[0]]
+            table, at = np.zeros((rows, width)), 0
+            for position, curve in zip(positions, members, strict=True):
+                own = slice(at, at + curve.shape[1])
+                table[curves[position][2], own] = curve.B_unique @ curve.R_inv
+                at = own.stop
+        terms.append(_Term(columns, members, table, codes))
     return tuple(terms)
 
 
 def _codes(term: _Term, start: int, stop: int) -> NDArray[np.intp]:
     """The table rows (one-hot: columns) that rows ``[start, stop)`` read."""
-    group = term.group
-    if group is None:
+    if term.dense:
+        return np.arange(start, stop, dtype=np.intp)
+    if term.codes is None:
         return np.zeros(stop - start, dtype=np.intp)
-    if type(group) in _SUPPORTS:
-        return group.bin_idx[start:stop]
-    if type(group) in ONE_HOT_CODE_TYPES:
-        return group.codes[start:stop]
-    # A level's rows off its level read the table's last, zero row.
-    codes = np.full(stop - start, group.n_bins, dtype=np.intp)
-    located = _category_rows(group, start, stop)
-    if located is None:
-        sub = group.row_subset(np.arange(start, stop, dtype=np.intp))
-        located = sub.row_idx, sub.bin_idx_level
-    codes[located[0]] = located[1]
-    return codes
+    return term.codes[start:stop]
 
 
 def _table_codes(term: _Term, start: int, stop: int) -> NDArray[np.intp]:
     """The rows of the term's lookup table that rows ``[start, stop)`` read."""
     codes = _codes(term, start, stop)
-    if type(term.group) in ONE_HOT_CODE_TYPES:
-        return np.minimum(codes, term.columns.stop - term.columns.start)
-    return codes
+    return np.minimum(codes, term.width) if term.one_hot else codes
 
 
 def _table_rows(term: _Term) -> int:
     """How many rows the term's lookup table has; a categorical's is its identity over a zero row."""
-    if type(term.group) in ONE_HOT_CODE_TYPES:
-        return term.columns.stop - term.columns.start + 1
-    return term.table.shape[0]
+    return term.width + 1 if term.table is None else term.table.shape[0]
 
 
 def _table_times(term: _Term, values: NDArray) -> NDArray[np.float64]:
     """``T values`` for the term's lookup table; a categorical's forms no identity."""
-    if type(term.group) in ONE_HOT_CODE_TYPES:
+    if term.table is None:
         # A categorical's base level reads its code past the last column: a zero row.
         return np.vstack((values, np.zeros((1, values.shape[1]))))
     return term.table @ values
 
 
 class RowProducts:
-    """``X_q[rows] @ coefficients`` as a call on a row slice, each term's product formed once."""
+    """``X_q[rows] @ coefficients`` as a call on a row slice, each term's product formed once.
 
-    __slots__ = ("_dense", "_gathers", "_width", "n")
+    ``terms`` come with their rows of ``index`` (:meth:`BinnedRows._index`), which a compiled
+    gather reads; with no index, each term forms its codes.
+    """
 
-    def __init__(self, terms: tuple[_Term, ...], coefficients: NDArray, n: int) -> None:
-        self._gathers, self._dense = [], []
-        for term in terms:
-            local = coefficients[term.columns]
-            if type(term.group) is DenseGroupMatrix:
-                self._dense.append((term.group.M, local))
-            else:
-                self._gathers.append((term, _table_times(term, local)))
-        self._width = coefficients.shape[1]
+    __slots__ = ("_dense", "_index", "_lookups", "_offsets", "_places", "_values", "n")
+
+    def __init__(
+        self,
+        terms: list[tuple[int, _Term]],
+        coefficients: NDArray,
+        n: int,
+        index: NDArray[np.int32] | None,
+    ) -> None:
+        self._dense = [(t.table, coefficients[t.columns]) for _, t in terms if t.dense]
+        self._lookups = [term for _, term in terms if not term.dense]
+        self._places = np.array([at for at, term in terms if not term.dense], dtype=np.int64)
+        parts = [_table_times(term, coefficients[term.columns]) for term in self._lookups]
+        # The lookups' products, one under another from their offsets.
+        self._offsets = np.cumsum([0] + [len(part) for part in parts], dtype=np.int64)
+        self._values = np.vstack([np.zeros((0, coefficients.shape[1])), *parts])
+        self._index = index
         self.n = n
 
     @property
@@ -186,12 +224,20 @@ class RowProducts:
 
     def __call__(self, rows: slice) -> NDArray[np.float64]:
         start, stop, _ = rows.indices(self.n)
-        out = np.zeros((stop - start, self._width), dtype=np.float64)
-        for term, values in self._gathers:
-            out += values[_table_codes(term, start, stop)]
+        out = np.empty((stop - start, self._values.shape[1]), dtype=np.float64)
+        self.fill(start, stop, out)
+        return out
+
+    def fill(self, start: int, stop: int, out: NDArray[np.float64]) -> None:
+        """Rows ``[start, stop)``'s products into ``out``'s rows."""
+        if self._index is not None:
+            _gather_sums(start, stop, self._index, self._places, self._offsets, self._values, out)
+        else:
+            out[:] = 0.0
+            for term, offset in zip(self._lookups, self._offsets[:-1], strict=True):
+                out += self._values[offset + _table_codes(term, start, stop)]
         for matrix, local in self._dense:
             out += matrix[start:stop] @ local
-        return out
 
 
 class BinnedRows:
@@ -226,12 +272,7 @@ class BinnedRows:
             raise ValueError("BinnedRows needs a binned layout; see binned_rows")
         self._terms = tuple(_terms(state) for state in layout.predictors)
         for state, terms in zip(layout.predictors, self._terms, strict=True):
-            values = (
-                term.group.M if type(term.group) is DenseGroupMatrix else term.table
-                for term in terms
-                if term.table is not None or type(term.group) is DenseGroupMatrix
-            )
-            if not all(np.all(np.isfinite(value)) for value in values):
+            if not all(term.one_hot or np.all(np.isfinite(term.table)) for term in terms):
                 raise ValueError(f"design for predictor {state.name!r} must be finite")
         self._widths = tuple(
             state.coefficient_slice.stop - state.coefficient_slice.start
@@ -254,44 +295,47 @@ class BinnedRows:
             raise ValueError("rows must lie inside the design")
         out = np.zeros((stop - start, self._widths[q]), dtype=np.float64)
         for term in self._terms[q]:
-            if type(term.group) is DenseGroupMatrix:
-                out[:, term.columns] = term.group.M[start:stop]
-            elif type(term.group) in ONE_HOT_CODE_TYPES:
+            if term.dense:
+                out[:, term.columns] = term.table[start:stop]
+            elif term.one_hot:
                 # A categorical's base level reads its code past the last column: a zero row.
                 codes = _codes(term, start, stop)
-                hit = np.flatnonzero(codes < term.columns.stop - term.columns.start)
+                hit = np.flatnonzero(codes < term.width)
                 out[hit, term.columns.start + codes[hit]] = 1.0
             else:
                 out[:, term.columns] = term.table[_codes(term, start, stop)]
         return out
 
-    def row_products(self, q: int, coefficients: NDArray) -> RowProducts:
-        """``X_q[rows] @ coefficients`` for ``coefficients`` of shape ``(P_q, m)``."""
-        return RowProducts(self._terms[q], coefficients, self.n)
+    def row_products(self, q: int, coefficients: NDArray, *, dense: bool = True) -> RowProducts:
+        """``X_q[rows] @ coefficients`` for ``coefficients`` of shape ``(P_q, m)``; ``dense``
+        false leaves the dense terms' columns out."""
+        terms = [
+            (t, term)
+            for t, (p, term) in enumerate(self._flat_terms())
+            if p == q and (dense or not term.dense)
+        ]
+        index = self._index() if self._index_fits() else None
+        return RowProducts(terms, coefficients, self.n, index)
 
     def direction_rows(self, coefficients: NDArray, slices: tuple[slice, ...]) -> NDArray | None:
         """``X_q @ coefficients[slices[q]]`` for every predictor and row, as ``(K, n, m)``.
 
-        Bitwise :meth:`row_products` over every row: one gather of the index per
-        predictor (``gather_sums``), each entry adding the terms' ``T C`` in layout
-        order from zero, in row blocks on the fit's crew. None for a dense term or an
-        index past its budget, where the caller reads :meth:`row_products`.
+        :meth:`row_products` in fixed row blocks on the fit's crew. None for an index past
+        its budget, where the caller reads :meth:`row_products` over the rows it needs.
         """
-        terms = self._flat_terms()
-        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
+        if not self._index_fits():
             return None
-        codes = self._index()
         out = np.empty((len(self._terms), self.n, coefficients.shape[1]), dtype=np.float64)
         for q, block in enumerate(slices):
-            local = coefficients[block]
-            own = [t for t, (p, _) in enumerate(terms) if p == q]
-            if not own:
-                out[q] = 0.0
-                continue
-            parts = [_table_times(terms[t][1], local[terms[t][1].columns]) for t in own]
-            offsets = np.cumsum([0] + [part.shape[0] for part in parts[:-1]], dtype=np.int64)
-            values = np.ascontiguousarray(np.vstack(parts), dtype=np.float64)
-            gather_sums(codes, np.array(own, dtype=np.int64), offsets, values, out[q])
+            products = self.row_products(q, coefficients[block])
+            pooled_row_blocks(
+                lambda start, stop, q=q, products=products: products.fill(
+                    start, stop, out[q, start:stop]
+                ),
+                self.n,
+                _PRODUCT_ROWS,
+                kernels=(_gather_sums,),
+            )
         return out
 
     def _flat_terms(self) -> list[tuple[int, _Term]]:
@@ -314,10 +358,10 @@ class BinnedRows:
 
     def _same_codes(self, terms, sizes, t: int, u: int) -> bool:
         """Whether terms ``t`` and ``u`` read the same table rows on every row, a term with itself."""
-        if t == u:
+        (_, a), (_, b) = terms[t], terms[u]
+        if t == u or (a.dense and b.dense):
             return True
-        one_hot = tuple(type(terms[s][1].group) in ONE_HOT_CODE_TYPES for s in (t, u))
-        if sizes[t] != sizes[u] or one_hot[0] != one_hot[1]:
+        if sizes[t] != sizes[u] or a.one_hot != b.one_hot or a.dense != b.dense:
             return False
         if sizes[t] == 1:
             return True
@@ -332,9 +376,10 @@ class BinnedRows:
         its value. A pair whose terms read the same rows (a term with itself) gathers the
         diagonal of ``T_t V_tu T_u'``; another its whole table while it has no more cells
         than rows; two supports past that dot ``T_x V_xy`` with ``T_y``'s row, Li and Wood
-        (2020)'s accumulation. A dense term, more than ``_LEVERAGE_MAX_CELLS`` cells, or
-        cells and index past a quarter of ``max_memory`` (as ``lookup_plan`` bounds its
-        own) return None, and the caller forms the rows.
+        (2020)'s accumulation. The dense terms' pairs are their rows dotted with the other
+        side's products with ``V``. More than ``_LEVERAGE_MAX_CELLS`` cells, or cells and
+        index past a quarter of ``max_memory`` (as ``lookup_plan`` bounds its own), return
+        None, and the caller forms the rows.
         """
         section = self.leverage_jobs(inverse, slices)
         if section is None:
@@ -352,10 +397,10 @@ class BinnedRows:
         only those, so the caller may run them on the fit's crew beside other work.
         """
         terms = self._flat_terms()
-        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
+        if not self._index_fits():
             return None
         sizes = [_table_rows(term) for _, term in terms]
-        widths = [term.columns.stop - term.columns.start for _, term in terms]
+        widths = [term.width for _, term in terms]
         forms, cells = self._leverage_pairs()
         index_bytes = 4 * len(terms) * self.n
         if cells > _LEVERAGE_MAX_CELLS or 8 * cells + index_bytes > resolve_max_memory() // 4:
@@ -403,6 +448,16 @@ class BinnedRows:
             pairs.append((channels[(q, r)], t, u, offset, second))
             offset += block.size
         out = np.zeros((self.n, len(channels)), dtype=np.float64)
+        lines = self._line_products(inverse, slices)
+
+        def add_lines(start: int, stop: int) -> None:
+            for channel, products, dense in lines:
+                left, at = products(slice(start, stop)), 0
+                for term in dense:
+                    own = left[:, at : at + term.width]
+                    out[start:stop, channel] += np.einsum("ij,ij->i", own, term.table[start:stop])
+                    at += term.width
+
         jobs = gather_jobs(
             self._index(),
             np.array(pairs, dtype=np.int64).reshape(-1, 5),
@@ -411,11 +466,35 @@ class BinnedRows:
             _joined(q_parts),
             _joined(a_parts),
             out,
+            add_lines if lines else None,
         )
         return jobs, out
 
+    def _line_products(
+        self, inverse: NDArray, slices: tuple[slice, ...]
+    ) -> list[tuple[int, RowProducts, list[_Term]]]:
+        """The dense terms' part of the leverages: for each predictor with dense ``terms``, and
+        each predictor ``q``, ``(channel, X_q V, terms)``, the row products that the terms' rows
+        dot. Each pair of terms is in one of them, at its scale."""
+        channels = {pair: index for index, pair in enumerate(packed_pairs(len(self._terms)))}
+        parts = []
+        for r, own in enumerate(self._terms):
+            dense = [term for term in own if term.dense]
+            if not dense:
+                continue
+            columns = np.r_[tuple(_shifted(term.columns, slices[r]) for term in dense)]
+            for q, terms in enumerate(self._terms):
+                local = inverse[slices[q]][:, columns]
+                for term in terms:
+                    if q == r and not term.dense:
+                        local[term.columns] *= 2.0
+                # Two predictors' dense terms pair once, in the later one's products.
+                products = self.row_products(q, local, dense=q <= r)
+                parts.append((channels[(min(q, r), max(q, r))], products, dense))
+        return parts
+
     def _leverage_pairs(self) -> tuple[list[tuple[int, int, str, int, int]], int]:
-        """Each term pair's ``(t, u, form, x, y)`` for :meth:`leverages`, and the cells they hold.
+        """Each pair of lookups' ``(t, u, form, x, y)`` for :meth:`leverages`, and the cells they hold.
 
         Owner: this reader; it reads only the layout's fixed index columns and tables, so
         nothing invalidates it while the reader lives.
@@ -423,24 +502,24 @@ class BinnedRows:
         if self._leverage_plan is None:
             terms = self._flat_terms()
             sizes = [_table_rows(term) for _, term in terms]
-            widths = [term.columns.stop - term.columns.start for _, term in terms]
-            one_hot = [type(term.group) in ONE_HOT_CODE_TYPES for _, term in terms]
+            widths = [term.width for _, term in terms]
+            one_hot = [term.one_hot for _, term in terms]
+            lookups = [t for t, (_, term) in enumerate(terms) if not term.dense]
             forms, cells = [], 0
-            for t in range(len(terms)):
-                for u in range(t, len(terms)):
-                    if self._same_codes(terms, sizes, t, u):
-                        form = "diagonal"
-                    elif sizes[t] * sizes[u] <= self.n or one_hot[t] or one_hot[u]:
-                        form = "table"
-                    else:
-                        form = "dot"
-                    x, y = (t, u) if form != "dot" or widths[u] <= widths[t] else (u, t)
-                    forms.append((t, u, form, x, y))
-                    cells += {
-                        "diagonal": sizes[t],
-                        "table": sizes[t] * sizes[u],
-                        "dot": (sizes[x] + sizes[y]) * widths[y],
-                    }[form]
+            for t, u in itertools.combinations_with_replacement(lookups, 2):
+                if self._same_codes(terms, sizes, t, u):
+                    form = "diagonal"
+                elif sizes[t] * sizes[u] <= self.n or one_hot[t] or one_hot[u]:
+                    form = "table"
+                else:
+                    form = "dot"
+                x, y = (t, u) if form != "dot" or widths[u] <= widths[t] else (u, t)
+                forms.append((t, u, form, x, y))
+                cells += {
+                    "diagonal": sizes[t],
+                    "table": sizes[t] * sizes[u],
+                    "dot": (sizes[x] + sizes[y]) * widths[y],
+                }[form]
             self._leverage_plan = (forms, cells)
         return self._leverage_plan
 
@@ -450,12 +529,13 @@ class BinnedRows:
         ``weights`` is ``(K(K+1)/2, n, J)`` C-order. Each term pair sweeps its index columns
         once for all ``J`` sets, Li and Wood (2020)'s tables with ``J`` entries a cell: the
         1-D table of a pair reading the same rows, a 2-D table while it has no more cells
-        than rows or both sides are one-hot, else the narrower support's rows accumulated
-        by the other side's (their Algorithms 1-3). Each pair is one compiled task on the
-        fit's crew writing its own block, so the bits do not depend on the workers. None for
-        a dense term, weights or tables outside the range the group route reads without its
-        exact arithmetic (``_ssp_gram_needs_exact`` on the weights, tables and the factors
-        ``B``, ``R`` the tables round), or index or scratch past a quarter of ``max_memory``.
+        than rows or both sides are one-hot, else the narrower support's rows, or a dense
+        term's, accumulated by the other side's (their Algorithms 1-3). Each pair is one
+        compiled task on the fit's crew writing its own block, so the bits do not depend on
+        the workers. None for weights or tables outside the range the group route reads
+        without its exact arithmetic (``_ssp_gram_needs_exact`` on the weights, tables and
+        the factors ``B``, ``R`` the tables round; no route reads dense values exactly), or
+        index or scratch past a quarter of ``max_memory``.
         """
         section = self.cross_jobs(weights, slices, width)
         if section is None:
@@ -473,7 +553,7 @@ class BinnedRows:
         mirror, not yet symmetrised; the caller runs the jobs on the fit's crew.
         """
         terms = self._flat_terms()
-        if any(type(term.group) is DenseGroupMatrix for _, term in terms) or not self._index_fits():
+        if not self._index_fits():
             return None
         n_sets = weights.shape[2]
         if self._tables_need_exact() or _ssp_gram_needs_exact(weights.reshape(-1, n_sets)):
@@ -539,11 +619,14 @@ class BinnedRows:
                 head = (form, x, 0, y, 0, 0, sizes[y], channel, own)
             else:
                 channel, cell_of_row, partition_cells = lead
-                start = cell_codes(cell_of_row)
-                head = (
-                    CROSS_DIAGONAL, -1, start, -1, start, len(cell_of_row), 0, channel,
-                    partition_cells,
-                )  # fmt: skip
+                if cell_of_row is None:
+                    head = (CROSS_ROWS, -1, 0, -1, 0, 0, 0, channel, 0)
+                else:
+                    start = cell_codes(cell_of_row)
+                    head = (
+                        CROSS_DIAGONAL, -1, start, -1, start, len(cell_of_row), 0, channel,
+                        partition_cells,
+                    )  # fmt: skip
             rows = []
             for index, reads in group:
                 t, u, form, x, y = pairs[index]
@@ -595,8 +678,10 @@ class BinnedRows:
         if self._exact_tables is None:
             operands = []
             for _, term in self._flat_terms():
-                if term.group is not None and term.table is not None:
-                    operands += [term.table, term.group.B_unique, term.group.R_inv]
+                if term.groups and not (term.one_hot or term.dense):
+                    operands.append(term.table)
+                    for group in term.groups:
+                        operands += [group.B_unique, group.R_inv]
             self._exact_tables = bool(operands) and _ssp_gram_needs_exact(*operands)
         return self._exact_tables
 
@@ -609,13 +694,19 @@ class BinnedRows:
         if self._crosses_plan is None:
             terms = self._flat_terms()
             sizes = [_table_rows(term) for _, term in terms]
-            widths = [term.columns.stop - term.columns.start for _, term in terms]
-            one_hot = [type(term.group) in ONE_HOT_CODE_TYPES for _, term in terms]
+            widths = [term.width for _, term in terms]
+            one_hot = [term.one_hot for _, term in terms]
+            dense = [term.dense for _, term in terms]
             pairs, largest = [], 0
             for t in range(len(terms)):
                 for u in range(t, len(terms)):
                     if self._same_codes(terms, sizes, t, u):
                         form, x, y, cells = CROSS_DIAGONAL, t, u, sizes[t]
+                        if dense[t]:
+                            cells = min(cells, CROSS_BLOCK_ROWS) * widths[t]
+                    elif dense[t] or dense[u]:
+                        form, (x, y) = CROSS_ACCUMULATE, (t, u) if dense[u] else (u, t)
+                        cells = sizes[x] * widths[y]
                     elif sizes[t] * sizes[u] <= self.n or (one_hot[t] and one_hot[u]):
                         form, x, y, cells = CROSS_TABLE, t, u, sizes[t] * sizes[u]
                     else:
@@ -638,6 +729,9 @@ class BinnedRows:
             codes = self._index()
             partitions: list[_Partition] = []
             for t, (_, term) in enumerate(self._flat_terms()):
+                if term.dense:
+                    partitions.append(_Partition(-1, np.zeros(0, np.int64), np.zeros(0, np.int64)))
+                    continue
                 rank, order = _first_appearance(codes[t], _table_rows(term))
                 klass = -1 if len(order) <= 1 else t
                 for s in range(t if klass >= 0 else 0):
@@ -653,16 +747,19 @@ class BinnedRows:
             self._partitions = partitions
         return self._partitions
 
-    def _cross_keys(self) -> list[tuple[int, tuple[int, ...], bool]]:
+    def _cross_keys(self) -> list[tuple[int, tuple[int, ...] | None, bool]]:
         """Each of :meth:`crosses`' pairs' group: its channel, its columns' row-partition classes
-        (``-1``, a column every row reads alike, left out) and whether it accumulates."""
+        (``-1``, a column every row reads alike, left out; None, a dense term's, whose rows are
+        each its own class) and whether it accumulates."""
         terms = self._flat_terms()
         partitions = self._row_partitions()
         channels = {pair: index for index, pair in enumerate(packed_pairs(len(self._terms)))}
         return [
             (
                 channels[(terms[t][0], terms[u][0])],
-                tuple(sorted({partitions[s].klass for s in (x, y)} - {-1})),
+                None
+                if terms[y][1].dense
+                else tuple(sorted({partitions[s].klass for s in (x, y)} - {-1})),
                 form == CROSS_ACCUMULATE,
             )
             for t, u, form, x, y in self._cross_pairs()[0]
@@ -690,6 +787,8 @@ class BinnedRows:
         plan = largest = 0
         for pair, key in zip(pairs, self._cross_keys(), strict=True):
             _channel, classes, accumulates = key
+            if classes is None:
+                continue
             if accumulates:
                 cells = min(self.n, math.prod(len(partitions[c].order) for c in classes))
                 if classes not in partitioned:
@@ -701,13 +800,12 @@ class BinnedRows:
                 plan += 8 * leads[key]
             else:
                 leads[key] = _table_cells(pair, sizes)
-        tables = sum(
-            8 * term.table.size
-            for _, term in terms
-            if type(term.group) not in ONE_HOT_CODE_TYPES and term.table is not None
-        )
+        tables = sum(8 * term.table.size for _, term in terms if not term.one_hot)
         self._cross_bound = (
-            2 * plan + tables + 8 * (9 + 16) * len(pairs) + 16 * sum(sizes),
+            2 * plan
+            + tables
+            + 8 * (9 + 16) * len(pairs)
+            + 16 * sum(len(p.rank) for p in partitions),
             largest,
         )
         return self._cross_bound
@@ -720,8 +818,9 @@ class BinnedRows:
         diagonal or table group's first pair leads; each member reads its table through
         ``cell_map`` (the member's cell of each lead cell, ``-1`` unread; None: as it is), bit
         for bit the table it would form. Accumulating pairs share their partition's cell sums
-        (:meth:`_partition_cells`), each with its codes ``(x, y)`` at every cell. Owner: this
-        reader; it reads only the layout's fixed index columns.
+        (:meth:`_partition_cells`), each with its codes ``(x, y)`` at every cell. A dense
+        term's pair is a group of its own, on the rows themselves. Owner: this reader; it
+        reads only the layout's fixed index columns.
         """
         if self._cross_groups_plan is None:
             pairs, _ = self._cross_pairs()
@@ -737,7 +836,9 @@ class BinnedRows:
             ):
                 channel, classes, _accumulates = key
                 group = leads.get(key)
-                if form == CROSS_ACCUMULATE:
+                if classes is None:
+                    groups.append(((channel, None, 0), [(index, None)]))
+                elif form == CROSS_ACCUMULATE:
                     if classes not in cells:
                         cells[classes] = self._partition_cells(classes)
                     cell_of_row, labels = cells[classes]
@@ -816,8 +917,8 @@ class BinnedRows:
 # diagonal or table pair, the codes ``(x, y)`` at each partition cell for an accumulating one.
 _Reads = NDArray | tuple[NDArray, NDArray] | None
 # ``(lead, [(pair, reads), ...])``; the lead is a pair, or an accumulating group's
-# ``(channel, cell of each row, cells)``.
-_CrossGroup = tuple[int | tuple[int, NDArray, int], list[tuple[int, _Reads]]]
+# ``(channel, cell of each row, cells)``, with no cells where each row is its own.
+_CrossGroup = tuple[int | tuple[int, NDArray | None, int], list[tuple[int, _Reads]]]
 
 
 class _Partition(NamedTuple):
@@ -854,11 +955,10 @@ def _run(job: Callable[[], None]) -> None:
 
 def _cross_operand(term: _Term) -> tuple[NDArray[np.float64], int, int, bool]:
     """A term as the cross-product kernels read it: table, table rows, width, one-hot."""
-    width = term.columns.stop - term.columns.start
-    if type(term.group) in ONE_HOT_CODE_TYPES:
-        return np.zeros((0, 0)), width + 1, width, True
+    if term.table is None:
+        return np.zeros((0, 0)), term.width + 1, term.width, True
     table = np.ascontiguousarray(term.table, dtype=np.float64)
-    return table, table.shape[0], width, False
+    return table, table.shape[0], term.width, False
 
 
 def _joined(parts: list) -> NDArray[np.float64]:
@@ -870,7 +970,7 @@ def _diagonal_table(term_t: _Term, term_u: _Term, local: NDArray) -> NDArray[np.
 
     Two one-hot terms read ``V``'s diagonal (zero at the base level, which reads a zero row).
     """
-    if type(term_t.group) in ONE_HOT_CODE_TYPES:
+    if term_t.one_hot:
         return np.append(np.diagonal(local), 0.0)
     return np.einsum("ij,ij->i", cast(NDArray, term_t.table) @ local, cast(NDArray, term_u.table))
 

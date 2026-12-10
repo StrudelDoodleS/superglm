@@ -524,6 +524,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::_Sweeps.__init__": (
         "test_lookup_table_gram.py::test_sweep_ranges_are_capped_whatever_the_row_count"
     ),
+    "_group_matrix/_lookup_tables.py::_pair_cross": (
+        "test_distributional_binned_rows.py::test_a_diagonal_pair_reads_every_block_of_its_rows"
+    ),
     "_group_matrix/_lookup_tables.py::gather_jobs": (
         "test_distributional_binned_rows.py::test_leverages_equal_the_dense_row_products"
     ),

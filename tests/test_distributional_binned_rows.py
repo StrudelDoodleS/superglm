@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import tracemalloc
 
 import numpy as np
@@ -20,7 +21,8 @@ from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.solver import binned_rows as br
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.features import Categorical, Numeric, RandomEffect, Spline, SplineCategorical
-from superglm.features.interaction import TensorInteraction
+from superglm.features.interaction import NumericCategorical, TensorInteraction
+from superglm.features.polynomial import Polynomial
 from superglm.group_matrix import DesignMatrix
 
 from ._distributional_weights import resolved_prior
@@ -80,6 +82,11 @@ def _layout(k_parameters: int, discrete: bool = True, dense: bool = True):
     layout = build_stacked_layout(compiled)
     matrices = dense_predictor_matrices(layout)
     return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors), rng
+
+
+def _kind(term) -> str:
+    """The name of the group type a term's rows come from; empty for the intercept."""
+    return type(term.groups[0]).__name__ if term.groups else ""
 
 
 def _within(got, reference, width):
@@ -195,24 +202,6 @@ def test_binned_rows_admit_supports_outside_the_fast_gram_route(support):
         assert _within(reader.rows(q, 31, 500), matrix[31:500], matrix.shape[1])
 
 
-@pytest.mark.parametrize(
-    "build",
-    [
-        pytest.param(lambda: _layout(2), id="binned-K2"),
-        pytest.param(lambda: _layout(3), id="binned-K3"),
-        pytest.param(_compressed_layout, id="support-compressed"),
-    ],
-)
-def test_level_rows_without_a_certified_lookup_equal_the_dense_rows(build, monkeypatch):
-    """A level whose row lookup has no certificate reads its rows through ``row_subset``;
-    the event is forced, and rows from an interior start must still match."""
-    layout, matrices, _slices, _rng = build()
-    monkeypatch.setattr(br, "_category_rows", lambda group, start, stop: None)
-    reader = br.binned_rows(layout)
-    for q, matrix in enumerate(matrices):
-        assert _within(reader.rows(q, 31, 500), matrix[31:500], matrix.shape[1])
-
-
 def test_exact_route_layouts_have_no_reader():
     layout = _layout(2, discrete=False)[0]
     assert not br.binned_layout(layout)
@@ -224,22 +213,15 @@ def test_exact_route_layouts_have_no_reader():
 @pytest.mark.parametrize("kind", ["table", "dense"])
 def test_a_non_finite_design_is_refused_as_the_dense_rows_refuse_it(problem, kind, monkeypatch):
     """A non-finite support table or dense column raises the dense rows' ``ValueError``."""
-    from superglm._group_matrix._group_matrix_core import DenseGroupMatrix
-
     original = br._terms
 
     def poisoned(state):
         terms = list(original(state))
         for i, term in enumerate(terms):
-            if kind == "table" and type(term.group).__name__ == "DiscretizedSSPGroupMatrix":
-                table = term.table.copy()
-                table[0, 0] = np.inf
-                terms[i] = br._Term(term.columns, term.group, table)
-                break
-            if kind == "dense" and type(term.group) is DenseGroupMatrix:
-                M = np.array(term.group.M, dtype=np.float64)
-                M[0, 0] = np.nan
-                terms[i] = br._Term(term.columns, DenseGroupMatrix(M), None)
+            if term.dense if kind == "dense" else _kind(term) == "DiscretizedSSPGroupMatrix":
+                table = np.array(term.table, dtype=np.float64)
+                table[0, 0] = np.nan if kind == "dense" else np.inf
+                terms[i] = dataclasses.replace(term, table=table)
                 break
         return tuple(terms)
 
@@ -361,11 +343,8 @@ def test_leverages_equal_the_dense_row_products(case, monkeypatch):
     assert _within(got, reference, layout.n_coefficients)
 
 
-def test_a_dense_term_or_too_many_table_bytes_keep_the_row_products(monkeypatch):
+def test_too_many_table_bytes_keep_the_row_products(monkeypatch):
     layout, _matrices, slices, rng = _layout(2)
-    inverse = _inverse(layout, rng)
-    assert br.binned_rows(layout).leverages(inverse, slices) is None
-    layout, _matrices, slices, rng = _layout(2, dense=False)
     inverse = _inverse(layout, rng)
     reader = br.binned_rows(layout)
     assert reader.leverages(inverse, slices) is not None
@@ -439,9 +418,9 @@ def test_leverages_read_shared_rows_on_the_diagonal_and_dot_wide_support_pairs(m
     seen = {}
     gather = br.gather_jobs
 
-    def spy(codes, pairs, flat, dot_pairs, left, right, out):
+    def spy(codes, pairs, flat, dot_pairs, left, right, out, beside):
         seen["pairs"], seen["dots"] = pairs.copy(), dot_pairs.copy()
-        return gather(codes, pairs, flat, dot_pairs, left, right, out)
+        return gather(codes, pairs, flat, dot_pairs, left, right, out, beside)
 
     monkeypatch.setattr(br, "gather_jobs", spy)
     reader = br.binned_rows(layout)
@@ -451,11 +430,7 @@ def test_leverages_read_shared_rows_on_the_diagonal_and_dot_wide_support_pairs(m
     sizes = [br._table_rows(term) for _, term in terms]
     diagonal = {(int(t), int(u)) for _, t, u, _, second in seen["pairs"] if second == 0}
     assert {(t, t) for t in range(len(terms))} <= diagonal
-    splines = [
-        t
-        for t, (_, term) in enumerate(terms)
-        if type(term.group).__name__ == "DiscretizedSSPGroupMatrix"
-    ]
+    splines = [t for t, (_, term) in enumerate(terms) if _kind(term) == "DiscretizedSSPGroupMatrix"]
     assert any(t != u and {t, u} <= set(splines) for t, u in diagonal)
     for _, x, y, *_ in seen["dots"]:
         assert sizes[x] * sizes[y] > reader.n
@@ -510,13 +485,10 @@ def test_crosses_equal_the_group_route_for_every_set(case):
     np.testing.assert_array_equal(got, np.transpose(got, (0, 2, 1)))
 
 
-def test_crosses_decline_a_dense_term_exact_arithmetic_and_a_small_budget():
-    """The group route keeps a dense term, weights it must sum exactly
-    (``_ssp_gram_needs_exact``) and scratch past a quarter of ``max_memory``."""
+def test_crosses_decline_exact_arithmetic_and_a_small_budget():
+    """The group route keeps weights it must sum exactly (``_ssp_gram_needs_exact``) and
+    scratch past a quarter of ``max_memory``."""
     layout, _matrices, slices, rng = _layout(2)
-    weights = _set_weights(layout, rng)
-    assert br.binned_rows(layout).crosses(weights, slices, layout.n_coefficients) is None
-    layout, _matrices, slices, rng = _layout(2, dense=False)
     reader = br.binned_rows(layout)
     weights = _set_weights(layout, rng)
     assert reader.crosses(weights, slices, layout.n_coefficients) is not None
@@ -559,7 +531,7 @@ def test_crosses_keep_their_bits_at_every_worker_count():
 def test_direction_rows_are_the_row_products_of_every_row(case, monkeypatch):
     """One gather per predictor adds the terms' ``T C`` in the order the row products add them,
     so it gives their bits, in row blocks at any worker count."""
-    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    monkeypatch.setattr(br, "_PRODUCT_ROWS", 64)
     if case == "compressed":
         layout, _matrices, slices, rng = _compressed_layout(dense=False)
     else:
@@ -574,13 +546,6 @@ def test_direction_rows_are_the_row_products_of_every_row(case, monkeypatch):
     for q, block in enumerate(slices):
         reference = reader.row_products(q, coefficients[block])(slice(0, reader.n))
         np.testing.assert_array_equal(serial[q], reference)
-    dense_layout = _layout(2)
-    assert (
-        br.binned_rows(dense_layout[0]).direction_rows(
-            coefficients[: dense_layout[0].n_coefficients], dense_layout[2]
-        )
-        is None
-    )
 
 
 def test_crosses_read_the_range_of_the_factors_their_tables_round():
@@ -607,7 +572,7 @@ def test_crosses_read_the_range_of_the_factors_their_tables_round():
     column = next(
         slices[0].start + term.columns.start
         for _, term in reader._flat_terms()
-        if term.group is group
+        if term.groups == (group,)
     )
     assert grouped_curvature(layout, weights[:, :, 0])[column, column] == N
     assert reader.crosses(weights, slices, layout.n_coefficients) is None
@@ -615,14 +580,14 @@ def test_crosses_read_the_range_of_the_factors_their_tables_round():
 
 @pytest.mark.parametrize("reader_pass", ["leverages", "crosses"])
 def test_an_index_past_the_budget_is_declined_before_it_is_formed(reader_pass):
-    """The ``(terms, n)`` index of the 12-term, 640-row fixture takes 30,720 bytes; under a
+    """The ``(terms, n)`` index of the 10-term, 640-row fixture takes 25,600 bytes; under a
     16 KiB budget (a 4,096-byte quarter) both passes decline before forming it, so memory
     pressure reaches the row-wise fallback without that allocation. Mutation check: comparing
     two equal-sized supports' codes before the budget check forms and keeps the index."""
     layout, _matrices, slices, rng = _layout(2, dense=False)
     reader = br.binned_rows(layout)
     index_bytes = 4 * len(reader._flat_terms()) * reader.n
-    assert index_bytes == 30_720
+    assert index_bytes == 25_600
     inputs = {
         "leverages": (_inverse(layout, rng), slices),
         "crosses": (_set_weights(layout, rng), slices, layout.n_coefficients),
@@ -885,7 +850,7 @@ def _kept_bytes(value, seen=None) -> int:
     return 0
 
 
-@pytest.mark.parametrize("case", ["K2", "relabelled"])
+@pytest.mark.parametrize("case", ["K2", "relabelled", "lines"])
 def test_the_cross_plan_is_charged_against_max_memory_before_it_is_formed(case):
     """Owner: the fit's session, through its reader, for the fit. The cross plan (partition
     cells, codes at each cell, cell maps, their packing) grows with the rows and the
@@ -896,8 +861,10 @@ def test_the_cross_plan_is_charged_against_max_memory_before_it_is_formed(case):
     and keeps the plan."""
     if case == "K2":
         layout, _matrices, slices, rng = _layout(2, dense=False)
-    else:
+    elif case == "relabelled":
         layout, _matrices, slices, rng = _relabelled_layout()
+    else:
+        layout, _matrices, slices, rng = _term_layout(*TERMS["curves_and_lines"][:2])
     weights = _set_weights(layout, rng)
     fresh = br.binned_rows(layout)
     index = 4 * len(fresh._flat_terms()) * fresh.n
@@ -933,6 +900,303 @@ def test_a_fit_session_keeps_one_reader_per_layout():
     assert session.binned_reader(_layout(2, discrete=False)[0]) is None
 
 
+# Curves per level and straight lines, each read as a lookup.
+
+
+def _term_layout(*predictors, n=1200, levels=12):
+    """A binned GaussianLS layout whose predictors are ``(features, interactions)``.
+
+    ``j`` has a level of its own on some of the rows where ``h`` is at its base, so a curve per
+    level of ``h`` and one per level of ``j`` are on disjoint rows.
+    """
+    rng = np.random.default_rng(71)
+    h = rng.choice(list("pq"), n)
+    frame = as_eager_frame(
+        pd.DataFrame(
+            {
+                "x": rng.choice(np.linspace(-1, 1, 25), n),
+                "z": rng.choice(np.linspace(0, 3, 31), n),
+                "g": rng.choice(list("abcd"), n),
+                "h": h,
+                "j": np.where((h == "p") & (rng.random(n) < 0.6), "s", "r"),
+                "l": rng.choice([f"l{i:02}" for i in range(levels)], n),
+                "few": rng.choice(np.arange(6.0), n),
+                "u": rng.normal(size=n),
+                "v": rng.uniform(-2, 2, n),
+            }
+        )
+    )
+    family = GaussianLS()
+    layout = build_stacked_layout(
+        compile_predictors(
+            frame,
+            resolved_prior(np.ones(n)),
+            family.parameters,
+            [
+                Predictor(spec.name, features, interaction_specs=interactions)
+                for spec, (features, interactions) in zip(
+                    family.parameters, predictors, strict=True
+                )
+            ],
+            model_discrete=True,
+            n_bins_config=24,
+        )
+    )
+    matrices = dense_predictor_matrices(layout)
+    return layout, matrices, tuple(state.coefficient_slice for state in layout.predictors), rng
+
+
+def _x(knots=6):
+    return Spline(kind="cr", n_knots=knots)
+
+
+def _by(*pairs):
+    """A curve of each pair's spline for each level of its categorical past the first."""
+    return {f"{x}:{g}": SplineCategorical(x, g) for x, g in pairs}
+
+
+def _cats(*names):
+    return {name: Categorical(base="first") for name in names}
+
+
+# Each case's two predictors, and how many terms the reader holds for each: the intercept, each
+# feature, and the curves of each interaction.
+TERMS = {
+    "curves_of_two_levels": (
+        ({"x": _x(), **_cats("h")}, _by(("x", "h"))),
+        ({"x": _x(4)}, {}),
+        (4, 2),
+    ),
+    "curves_of_many_levels": (
+        ({"x": _x(), "z": _x(5), **_cats("l")}, _by(("x", "l"))),
+        (_cats("h"), {}),
+        (5, 2),
+    ),
+    "two_curve_interactions": (
+        ({"x": _x(), "z": _x(5), **_cats("g", "l")}, _by(("x", "l"), ("z", "g"))),
+        ({"z": _x(4)}, {}),
+        (7, 2),
+    ),
+    "two_on_one_categorical": (
+        ({"x": _x(), "z": _x(5), **_cats("g")}, _by(("x", "g"), ("z", "g"))),
+        ({}, {}),
+        (6, 1),
+    ),
+    "curves_in_two_predictors": (
+        ({"x": _x(), **_cats("g")}, _by(("x", "g"))),
+        ({"x": _x(4), "z": _x(4), **_cats("g", "l")}, _by(("x", "g"), ("z", "l"))),
+        (4, 7),
+    ),
+    # One curve each, on disjoint rows: one term side by side, and two terms that read one index
+    # column with another term between them.
+    "interactions_on_disjoint_rows": (
+        ({"x": _x(), "z": _x(5), **_cats("h", "j")}, _by(("x", "h"), ("z", "j"))),
+        (
+            {"x": _x(4), "z": _x(4), **_cats("h", "j")},
+            {
+                **_by(("x", "h")),
+                "x:z": TensorInteraction("x", "z", n_knots=(4, 4)),
+                **_by(("z", "j")),
+            },
+        ),
+        (6, 8),
+    ),
+    "a_line_of_few_values": (
+        ({"x": _x(), "few": Numeric(), **_cats("g")}, {}),
+        ({"z": _x(4)}, {}),
+        (4, 2),
+    ),
+    "a_line_of_distinct_values": (
+        ({"x": _x(), "u": Numeric(), **_cats("g")}, {}),
+        ({"z": _x(4)}, {}),
+        (4, 2),
+    ),
+    "several_lines": (
+        ({"u": Numeric(), "v": Polynomial(degree=3), "x": _x(), "few": Numeric()}, {}),
+        ({"few": Numeric(), "x": _x(4), "v": Numeric()}, {}),
+        (5, 4),
+    ),
+    "a_line_alone": (({"x": _x()}, {}), ({"u": Numeric()}, {}), (2, 2)),
+    "a_line_for_each_level": (
+        ({"x": _x(), "u": Numeric(), **_cats("g")}, {"u:g": NumericCategorical("u", "g")}),
+        ({"x": _x(4)}, {}),
+        (5, 2),
+    ),
+    "curves_and_lines": (
+        (
+            {"u": Numeric(), "x": _x(), "few": Numeric(), "z": _x(5), **_cats("g", "l")},
+            _by(("x", "g"), ("z", "l")),
+        ),
+        ({"x": _x(4), "u": Numeric(), **_cats("g")}, _by(("x", "g"))),
+        (9, 5),
+    ),
+}
+
+
+def _crosses_match_the_dense_rows(matrices, slices, got, weights):
+    """Each entry of ``X' W_j X`` within ``2 (n + 16 p) u`` of ``|X|' |W_j| |X|`` of the dense rows'."""
+    width = sum(matrix.shape[1] for matrix in matrices)
+    reference = np.zeros_like(got)
+    for channel, (left, right) in enumerate(br.packed_pairs(len(matrices))):
+        for j in range(weights.shape[2]):
+            block = (matrices[left] * weights[channel, :, j, None]).T @ matrices[right]
+            reference[j, slices[left], slices[right]] = block
+            reference[j, slices[right], slices[left]] = block.T
+    bound = 2 * (weights.shape[1] + 16 * width) * U * _absolute_grams(matrices, slices, weights)
+    return bool(np.all(np.abs(got - reference) <= bound))
+
+
+@pytest.mark.parametrize("case", TERMS)
+def test_curves_and_lines_read_what_the_dense_rows_give(case, monkeypatch):
+    """An interaction's curves are one term; the leverages, the direction rows and the
+    cross-products of curves and lines equal the dense rows'. Mutation checks:
+    rows no curve owns reading a curve's bin, a curve's table on another's rows or columns, a
+    line's pair at the wrong scale or twice, and a line left out of the row products or read
+    from another block's rows all fail here."""
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    monkeypatch.setattr(br, "_PRODUCT_ROWS", 97)
+    location, scale, terms = TERMS[case]
+    layout, matrices, slices, rng = _term_layout(location, scale)
+    reader = br.binned_rows(layout)
+    assert tuple(len(predictor) for predictor in reader._terms) == terms
+    width = layout.n_coefficients
+    for q, matrix in enumerate(matrices):
+        assert _within(reader.rows(q, 31, 500), matrix[31:500], width)
+
+    inverse = _inverse(layout, rng)
+    leverages = reader.leverages(inverse, slices)
+    assert _within(leverages, _dense_leverages(matrices, slices, inverse), width)
+
+    weights = _set_weights(layout, rng)
+    crosses = reader.crosses(weights, slices, width)
+    assert _crosses_match_the_dense_rows(matrices, slices, crosses, weights)
+    np.testing.assert_array_equal(crosses, np.transpose(crosses, (0, 2, 1)))
+
+    coefficients = rng.normal(size=(width, 4))
+    rows = reader.direction_rows(coefficients, slices)
+    for q, matrix in enumerate(matrices):
+        assert _within(rows[q], matrix @ coefficients[slices[q]], width)
+        products = reader.row_products(q, coefficients[slices[q]])
+        assert _within(products(slice(31, 500)), rows[q, 31:500], width)
+
+
+def test_a_diagonal_pair_reads_every_block_of_its_rows():
+    """Two lines' cross-products on rows past one block, the last block ragged: the kernel's
+    product of their rows in blocks is the whole product. Mutation check: the first block alone."""
+    n = 2 * lookup_tables.CROSS_BLOCK_ROWS + 37
+    rng = np.random.default_rng(3)
+    left, right, weights = (rng.normal(size=(n, k)) for k in (2, 3, 4))
+    out = np.zeros((4, 5, 5))
+    lookup_tables._pair_cross(
+        br.CROSS_DIAGONAL, np.zeros(0, np.int32), np.zeros(0, np.int32), weights, left, right,
+        n, n, 2, 3, False, False, True, out, 0, 2, False, weights,
+    )  # fmt: skip
+    expected = np.einsum("rj,ra,rb->jab", weights, left, right)
+    scale = np.einsum("rj,ra,rb->jab", abs(weights), abs(left), abs(right))
+    assert np.all(np.abs(out[:, :2, 2:] - expected) <= 2 * (n + 16) * U * scale)
+
+
+def test_an_interactions_term_pairs_do_not_grow_with_its_levels():
+    """Work count: the leverages gather one entry a row for each term pair, and the cross-products
+    sweep the rows once for each, so an interaction of 12 levels costs the rows no more than one
+    of 2. A term for each curve gives 11 times the pairs of its own."""
+    counts = []
+    for levels in (2, 12):
+        layout, _matrices, slices, rng = _term_layout(
+            ({"x": _x(), "z": _x(5), **_cats("l")}, _by(("x", "l"))),
+            ({"x": _x(4)}, {}),
+            levels=levels,
+        )
+        reader = br.binned_rows(layout)
+        jobs, _out, _bytes = reader.cross_jobs(
+            _set_weights(layout, rng), slices, layout.n_coefficients
+        )
+        counts.append((len(reader._leverage_pairs()[0]), len(reader._cross_pairs()[0]), len(jobs)))
+    assert counts[0] == counts[1]
+    assert counts[0][0] == 7 * 8 // 2
+
+
+def test_lines_past_the_memory_bound_keep_the_row_products():
+    """A line's leverages hold no table, however many rows there are; its cross-products hold a
+    copy of its values and, for a pair of lines, a block of their rows. Past a quarter of
+    ``max_memory`` every pass declines. Mutation checks: a term pair's table as long as the
+    rows, and a pair of lines whose block is not charged."""
+    cells = []
+    for n in (5_000, 20_000):
+        layout, _matrices, slices, rng = _term_layout(*TERMS["several_lines"][:2], n=n)
+        reader = br.binned_rows(layout)
+        cells.append(reader._leverage_pairs()[1])
+    assert cells[0] == cells[1] < reader.n
+    widest = max(term.width for _, term in reader._flat_terms() if term.dense)
+    assert reader._cross_pairs()[1] == widest * br.CROSS_BLOCK_ROWS
+
+    inverse, weights = _inverse(layout, rng), _set_weights(layout, rng)
+    passes = {
+        "leverages": (inverse, slices),
+        "crosses": (weights, slices, layout.n_coefficients),
+        "direction_rows": (inverse, slices),
+    }
+    assert all(getattr(reader, name)(*inputs) is not None for name, inputs in passes.items())
+    with parallel_config(max_memory=1 << 20):
+        assert all(getattr(reader, name)(*inputs) is None for name, inputs in passes.items())
+
+
+@pytest.mark.parametrize("case", ("curves_and_lines", "several_lines"))
+def test_curves_and_lines_keep_their_bits_at_every_worker_count(case, monkeypatch):
+    """Rows gather in blocks, and term pairs sum, whatever the workers: one and four give the
+    same bits."""
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    monkeypatch.setattr(br, "_PRODUCT_ROWS", 64)
+    layout, _matrices, slices, rng = _term_layout(*TERMS[case][:2])
+    inverse, weights = _inverse(layout, rng), _set_weights(layout, rng)
+    coefficients = rng.normal(size=(layout.n_coefficients, 4))
+    reader = br.binned_rows(layout)
+    found = []
+    for workers in (1, 4):
+        with parallel_config(n_jobs=workers):
+            found.append(
+                (
+                    reader.leverages(inverse, slices),
+                    reader.crosses(weights, slices, layout.n_coefficients),
+                    reader.direction_rows(coefficients, slices),
+                )
+            )
+    for serial, pooled in zip(*found, strict=True):
+        np.testing.assert_array_equal(serial, pooled)
+
+
+@pytest.mark.parametrize("workers", (1, 4))
+def test_a_lines_leverages_read_the_same_runs_of_rows_whatever_the_workers(workers, monkeypatch):
+    """A matrix product's bits can depend on the rows it is formed with, so a line's runs of rows
+    are the same at any worker count. Mutation check: a job's rows that split a run."""
+    monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
+    runs = []
+    with parallel_config(n_jobs=workers):
+        jobs = lookup_tables.gather_jobs(
+            np.zeros((1, 300), np.int32), np.zeros((0, 5), np.int64), np.zeros(1),
+            np.zeros((0, 6), np.int64), np.zeros(1), np.zeros(1), np.zeros((300, 1)),
+            lambda start, stop: runs.append((start, stop)),
+        )  # fmt: skip
+    for job in jobs:
+        job()
+    assert len(jobs) == min(workers, 3)
+    assert sorted(runs) == [(0, 64), (64, 128), (128, 192), (192, 256), (256, 300)]
+
+
+@pytest.mark.parametrize("held", ("row", "bin"))
+def test_a_curve_out_of_range_is_refused(held):
+    """A bin past one curve's is the next curve's row of the term's table. Mutation check: a
+    curve's rows and bins used as they come."""
+    layout, _matrices, _slices, _rng = _term_layout(*TERMS["curves_in_two_predictors"][:2])
+    curve = next(g for g in layout.predictors[0].design.group_matrices if type(g) in br._LEVELS)
+    name, past = {"row": ("row_idx", 1200), "bin": ("bin_idx_level", curve.n_bins)}[held]
+    moved = getattr(curve, name).copy()
+    moved[-1] = past
+    setattr(curve, name, moved)
+    with pytest.raises(ValueError, match="reads a row or bin it does not have"):
+        br.binned_rows(layout)
+
+
 # Mutation checks: the comparison fails against a deliberately broken reader.
 
 
@@ -942,7 +1206,7 @@ def test_mutation_leverage_reading_each_pair_at_its_table_once_fails(monkeypatch
     inverse = _inverse(layout, rng)
     original = br.gather_jobs
 
-    def halved(codes, pairs, flat, dot_pairs, left, right, out):
+    def halved(codes, pairs, flat, dot_pairs, left, right, out, beside):
         one_read = pairs[pairs[:, 1] != pairs[:, 2]]
         extra = np.zeros_like(out)
         jobs = original(codes, pairs, flat, dot_pairs, left, right, out)
@@ -961,8 +1225,8 @@ def test_mutation_off_level_rows_reading_a_bin_fail(problem, monkeypatch):
 
     def level_rows_read_bin_zero(term, start, stop):
         result = original(term, start, stop)
-        if type(term.group).__name__ == "DiscretizedSplineCategoricalGroupMatrix":
-            result = np.where(result == term.group.n_bins, 0, result)
+        if _kind(term) == "DiscretizedSplineCategoricalGroupMatrix":
+            result = np.where(result == 0, 1, result)
         return result
 
     monkeypatch.setattr(br, "_codes", level_rows_read_bin_zero)
@@ -976,9 +1240,8 @@ def test_mutation_base_level_reading_the_first_column_fails(problem, monkeypatch
 
     def base_reads_level_zero(term, start, stop):
         result = original(term, start, stop)
-        if type(term.group).__name__ == "CategoricalGroupMatrix":
-            width = term.columns.stop - term.columns.start
-            result = np.where(result >= width, 0, result)
+        if _kind(term) == "CategoricalGroupMatrix":
+            result = np.where(result >= term.width, 0, result)
         return result
 
     monkeypatch.setattr(br, "_codes", base_reads_level_zero)
