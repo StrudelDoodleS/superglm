@@ -24,6 +24,7 @@ import superglm.solvers.rank as rank
 from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, re, s
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._group_matrix_algebra import PassFactors
+from superglm._group_matrix._group_matrix_core import RandomEffectGroupMatrix
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.solver import DenseSolverConfig
@@ -202,9 +203,11 @@ def test_a_start_is_the_one_full_matrices_give(monkeypatch):
     original = initialization._initial_coefficients
 
     def kept(context):
+        before = Arrow.conversions
         found = original(context)
         if len(found) > LEVELS:
             starts.append((type(context.penalty), found))
+            assert Arrow.conversions == before
         return found
 
     monkeypatch.setattr(initialization, "_initial_coefficients", kept)
@@ -219,15 +222,22 @@ def test_a_start_is_the_one_full_matrices_give(monkeypatch):
 
 @pytest.mark.filterwarnings("ignore::UserWarning")
 def test_a_calibrated_start_is_the_one_full_matrices_give(monkeypatch):
-    """A Gamma mean's effect starts at its best informed level. Kills another of its levels' numbers."""
+    """A Gamma mean's effect starts at its best informed level. Kills another of its levels'
+    numbers, and forming the levels' Gram for it."""
     frame, y = _book()
-    starts = []
+    starts, formed = [], []
+    original = RandomEffectGroupMatrix.gram
+    monkeypatch.setattr(
+        RandomEffectGroupMatrix, "gram", lambda *args: formed.append(1) or original(*args)
+    )
     for threshold in (LEVELS + 1, LEVELS):
         monkeypatch.setattr(chunks, "LARGE_EFFECT_LEVELS", threshold)
+        formed.clear()
         family = GammaLS()
         model = SuperLSS(family, family.mean(s("x", k=8), re("g")), family.scale(), discrete=True)
         model.fit_reml(frame, y + 0.5, max_reml_iter=1)
         starts.append(dict(model._model.smoothing.history[0].lambdas_before))
+    assert not formed
     assert 1.0 < starts[0]["mean:g#wiggle"] < 1e4
     assert starts[1] == pytest.approx(starts[0], rel=1e-9)
 
@@ -675,6 +685,7 @@ def test_a_stationary_fit_is_proved_as_on_the_full_matrix(size):
     full = matrix.toarray()
     direction = np.random.default_rng(2).normal(size=len(full))
     score = direction * math.sqrt(size * 1e-8 / (direction @ np.linalg.solve(full, direction)))
+    before = Arrow.conversions
     answers = [
         solver_results._newton_decrement_is_certified(
             config=DenseSolverConfig(),
@@ -687,6 +698,7 @@ def test_a_stationary_fit_is_proved_as_on_the_full_matrix(size):
         for kept in (matrix, full)
     ]
     assert answers == [size < 1.0] * 2
+    assert Arrow.conversions == before
 
 
 def test_an_arrow_reads_as_its_array():
@@ -792,7 +804,9 @@ def test_a_round_reads_an_arrow_s_inverse_by_blocks():
             "x", slice(0, 3), np.diag([1.0, 2.0, 0.5]) + 0.1, 3.0, 1.0, LambdaPolicy.estimate()
         ),
     )
+    before = Arrow.conversions
     found = wood_fasiolo_update(components, beta, decompose_arrow(matrix).pseudo_inverse())
+    assert Arrow.conversions == before
     expected = wood_fasiolo_update(components, beta, 0.5 * (inverse + inverse.T))
     for name in ("trace_terms", "quadratic_forms", "raw_log_steps"):
         for key, value in getattr(expected, name).items():
