@@ -574,6 +574,34 @@ def test_stationary_handoff_never_forms_a_hessian(monkeypatch) -> None:
     assert all(it.stage == "efs" for it in handed.history)
 
 
+def test_the_strict_schedule_publishes_the_exact_hessian_of_its_stop(monkeypatch) -> None:
+    """An ordinary fit under ``"efs+stationary"`` takes its stop on the quasi-Newton memory and
+    then forms one exact Hessian there, positive definite, which it publishes. The unfixed
+    search ended on the gradient pass and published none."""
+    calls = _derivative_pass_spy(monkeypatch)
+    strict = _fit_smoothing("gaussian", outer="efs+stationary")
+    assert strict.convergence_reason == "stationary"
+    stepped = [it for it in strict.history if it.hessian_certificate is not None]
+    assert calls[-1] is True and sum(calls) == len(stepped) + 1
+    assert strict.smoothing_hessian is not None
+    assert np.min(np.linalg.eigvalsh(strict.smoothing_hessian)) > 0.0
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("outer", "passes"),
+    [("efs+finish", [False] * 4), ("efs+newton", [False, True, False])],
+)
+def test_the_other_schedules_form_no_hessian_to_stop(monkeypatch, outer, passes) -> None:
+    """Pins the derivative passes of the default schedule and of ``"efs+newton"`` on the same
+    ordinary fit: gradient passes, with one exact Hessian for ``"efs+newton"``'s first step."""
+    calls = _derivative_pass_spy(monkeypatch)
+    practical = outer == "efs+finish"
+    result = _fit_smoothing("gaussian", outer=outer, practical_convergence=practical)
+    assert result.convergence_reason == "stationary"
+    assert calls == passes
+
+
 @pytest.mark.parametrize("failed_gradient_pass", [1, 2])
 @pytest.mark.parametrize("efs_budget", [3, 250])
 @pytest.mark.parametrize("newton_budget", [1, 4])

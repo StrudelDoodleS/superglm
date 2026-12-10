@@ -940,7 +940,9 @@ class SuperLSS:
             (or once the Fellner--Schall loop stops with a converged
             coefficient fit).
             ``"efs+stationary"`` continues until the projected LAML gradient
-            meets the stationarity tolerance. ``"efs+finish"`` steps on the
+            meets the stationarity tolerance and the exact LAML Hessian there
+            is positive definite on the terms still free to move.
+            ``"efs+finish"`` steps on the
             LAML Hessian's terms that need no third or fourth likelihood
             derivative where those are positive definite and the fit keeps more
             than half its smoothing penalty's curvature, and on the exact Hessian

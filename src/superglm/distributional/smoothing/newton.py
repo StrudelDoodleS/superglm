@@ -727,6 +727,12 @@ def newton_iteration_record(
     )
 
 
+def _positive_definite_on(hessian: NDArray[np.float64], terms: NDArray[np.bool_]) -> bool:
+    """Whether the block of ``hessian`` on ``terms`` is positive definite; true of no terms."""
+    block = hessian[np.ix_(terms, terms)]
+    return block.size == 0 or bool(np.min(np.linalg.eigvalsh(block)) > 0.0)
+
+
 def _positive_definite_inverse(hessian: NDArray[np.float64]) -> NDArray[np.float64]:
     """Modified-Newton inverse: negative and tiny eigenvalues floored in magnitude."""
     _values, vectors, adjusted = _absolute_eigen(hessian)
@@ -983,7 +989,8 @@ def run_newton_endgame(
     ``newton_hessian="exact"``, which every schedule but ``"efs+finish"`` runs
     (``loop._endgame_config``), never steps on ``B``; it judges the stop's curvature on
     the quasi-Newton memory of a trusted exact Hessian, else on ``B`` beside the last
-    exact Hessian's verdict.
+    exact Hessian's verdict. ``"efs+stationary"`` then forms the exact Hessian at that
+    stop, and steps on from it where it is not positive definite on the active terms.
     A step on ``B`` that rounds onto the current lambdas is refused like any other.
     ``B`` steers steps only: the published Hessian is an exact pass's, or none.
     ``upper_bounds``
@@ -1352,7 +1359,7 @@ def run_newton_endgame(
             # last exact Hessian's verdict where one has been formed. A refuted or barred
             # derivative-free Hessian gives none: the exact pass judges instead.
             positive_definite = (
-                bool(np.min(np.linalg.eigvalsh(estimate[active_pairs])) > 0.0)
+                _positive_definite_on(estimate, active)
                 and last_exact_positive_definite is not False
                 and not (judged_on_penalty and (penalty_refuted or penalty_barred))
             )
@@ -1400,7 +1407,23 @@ def run_newton_endgame(
         if candidate.converged and viable_curvature and remaining_gain <= tolerance * score_scale:
             if land_at_convergence(checked_curvature or derivatives):
                 continue
-            return converged_outcome(checked_curvature or derivatives)
+            if stationary:
+                # The strict schedule's stop stands on the exact Hessian at this point.
+                if checked_curvature is None:
+                    try:
+                        checked_curvature = derivative_pass(True, workspace)
+                    except LamlDerivativeError:
+                        return finish("gradient_unresolved", derivatives, norm)
+                exact = checked_curvature.hessian
+                assert exact is not None
+                viable_curvature = _positive_definite_on(exact, active)
+                if viable_curvature and not _positive_definite_on(exact, ~frozen):
+                    # It curves downward along a free term whose slope has no sign to step on.
+                    return finish("gradient_unresolved", checked_curvature, norm)
+            if viable_curvature:
+                return converged_outcome(checked_curvature or derivatives)
+            # The step from here is the exact Hessian's, not the memory's it refuted.
+            memory_reusable = False
         if bool(np.any(blocking)):
             # Within its certificate the gradient cannot be told from zero: the
             # endgame can make no certified progress on such a component.
