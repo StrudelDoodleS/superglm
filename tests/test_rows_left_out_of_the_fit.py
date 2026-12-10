@@ -313,3 +313,14 @@ def test_metrics_on_the_training_rows_are_the_fits():
     mean = model.predict(other)
     everywhere = 2.0 * np.sum(special.xlogy(y, y / mean) - (y - mean))
     assert model.metrics(other, y).deviance == pytest.approx(everywhere, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_cap_holds_on_the_printed_curve(discrete):
+    """Pins that a cap and the curve it is on are measured from the average of the same rows."""
+    X, y, _ = poisson_book()
+    age = sg.Spline(n_knots=8, constraint=sg.Constraint.fit.cap(0.9, 1.1))
+    model = fitted(declared(age, discrete=discrete), X, y)
+    printed = model.relativities()["DrivAge"]["relativity"]
+    assert printed.min() >= 0.9 - 1e-9 and printed.max() <= 1.1 + 1e-9
