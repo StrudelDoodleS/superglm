@@ -7,13 +7,13 @@ from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
-from numpy.typing import DTypeLike, NDArray
+from numpy.typing import NDArray
 
 # The bytes from which NumPy asks Linux to back an array by huge pages.
 _HUGE_PAGE_BYTES = 1 << 22
 
 
-def row_array(*shape: int, dtype: DTypeLike = np.float64) -> NDArray[Any]:
+def row_array(*shape: int, dtype: type | np.dtype = np.float64) -> NDArray[Any]:
     """An uninitialised C-ordered array, as long as the rows, for its owner to fill.
 
     NumPy asks Linux to back an array of 4 MB or more by huge pages, and where memory is
