@@ -1272,17 +1272,19 @@ class SplineCategorical:
 
         A cap on the spline that reaches this term measures a level's curve
         against its own average over the training rows, as it measures the
-        spline's (``_store_training_basis_mean``, over the same rows of
-        positive weight); a held level's curve is read at the held values.
+        spline's (``_store_training_basis_mean``, each row counted as there);
+        a held level's curve is read at the held values.
         Empty without such a cap.
         """
         spline = self._spline_spec
         capped = getattr(spline, "_training_basis_mean", None) is not None
         if not (self._level_clip and capped and reaches_interactions(spline)):
             return {}
-        rows = x if weight is None else x[np.asarray(weight, dtype=np.float64) > 0.0]
+        if weight is not None and not spline._weighted_centre:
+            x, weight = x[np.asarray(weight, dtype=np.float64) > 0.0], None
+        count = len(x) if weight is None else np.sum(weight)
         return {
-            level: self._held_row_total(rows, clip) / len(rows)
+            level: self._held_row_total(x, clip, weight) / count
             for level, clip in self._level_clip.items()
         }
 

@@ -168,6 +168,21 @@ def test_an_edit_of_a_spread_curve_keeps_its_convex_rule():
     assert _convex(_model_curve(session.to_model(), "age", "scale", fine), fine)
 
 
+def test_the_editor_draws_a_capped_curve_inside_its_cap_under_counts():
+    """The curve it opens with is centred on the counts, and so is the cap the fit held it to."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"x": np.round(rng.uniform(0.0, 10.0, 600), 2)})
+    y = rng.gamma(4.0, np.exp(1.0 + np.sin(X["x"])) / 4.0)
+    counts = np.where(X["x"] > 5.0, 9.0, 1.0)
+    family = GammaLS()
+    x = s("x", kind="cr", k=8, constraint=Constraint.fit.cap(0.8, 1.25))
+    model = SuperLSS(family, family.mean(x), family.scale(), weight_semantics="frequency")
+    model.fit_reml(X, y, sample_weight=counts)
+    drawn = open_case(FitCase(model, X, y, counts, None)).terms["mean:x"].edited_log_effect
+    assert drawn.min() >= _CAP[0] - _TOL and drawn.max() <= _CAP[1] + _TOL
+    assert np.ptp(drawn) > 0.9 * (_CAP[1] - _CAP[0])
+
+
 def test_a_level_set_past_its_cap_is_kept_at_the_cap():
     session = open_case(ruled_case())
     term = session.terms["scale:region"]

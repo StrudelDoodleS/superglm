@@ -758,6 +758,7 @@ def compile_predictors(
                     ranged_margins=True,
                     term_coordinates=True,
                     intercept=predictor.intercept,
+                    weighted_centre=True,
                 )
                 break
             except FeatureBuildError as exc:

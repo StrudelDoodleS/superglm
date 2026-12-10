@@ -170,33 +170,36 @@ def qp_geometry(
     return (raw if projection is None else raw.compose(projection)), "qp", projection
 
 
-def training_basis_mean(spec: Any, x: NDArray) -> NDArray:
-    """The unweighted mean of the raw basis over the training rows ``x``.
+def training_basis_mean(spec: Any, x: NDArray, weight: NDArray | None = None) -> NDArray:
+    """The mean of the raw basis over the training rows ``x``, each counted ``weight`` times.
 
-    ``m @ c`` is the shift ``model/runtime_canonicalize.py`` removes from the
-    fitted term to print it when ``x`` holds the stored training rows of
-    positive weight: the mean of ``spec.transform`` over them, each distinct
-    value counted by its rows. Evaluated once per distinct value.
+    ``m @ c`` is the average of the curve ``c`` that its printed values leave
+    out. Evaluated once per distinct value.
     """
-    support, counts = np.unique(np.asarray(x, dtype=np.float64).ravel(), return_counts=True)
+    support, index = np.unique(np.asarray(x, dtype=np.float64).ravel(), return_inverse=True)
+    counts = np.bincount(index, weights=weight).astype(np.float64)
     basis = spec._basis_matrix(support)
-    total = np.asarray(basis.T @ counts.astype(np.float64), dtype=np.float64).ravel()
+    total = np.asarray(basis.T @ counts, dtype=np.float64).ravel()
     return total / float(counts.sum())
 
 
 def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | None) -> None:
     """Store the basis mean a fit-time cap is stated against, or clear it without one.
 
-    The mean is over the rows of positive ``sample_weight``, as the printed
-    curve's centre is (``runtime_canonicalize._centring_rows``). Every later
-    rebuild of the cap rows (the REML restore, the design compiler) reads it
-    from the spec, so they are the build's rows.
+    The mean is the one the printed curve is centred by: each row counted
+    ``sample_weight`` times where the spec says so (``_weighted_centre``), else
+    the rows of positive weight once each (``runtime_canonicalize._centring_rows``).
+    Every later rebuild of the cap rows (the REML restore, the design compiler)
+    reads it from the spec, so they are the build's rows.
     """
     capped = _uses_fit_time_shape_constraints(spec) and any(
         rule.kind == "cap" for rule in rules_of(spec)
     )
     if not capped:
         spec._training_basis_mean = None
+        return
+    if spec._weighted_centre:
+        spec._training_basis_mean = training_basis_mean(spec, x, sample_weight)
         return
     if sample_weight is not None:
         x = np.asarray(x)[np.asarray(sample_weight, dtype=np.float64).ravel() > 0.0]

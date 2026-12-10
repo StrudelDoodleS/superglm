@@ -20,10 +20,13 @@ from superglm import (
     GammaLS,
     GaussianLS,
     NegativeBinomialLS,
+    OrderedCategorical,
+    Spline,
     SuperLSS,
     TweedieLSS,
     cat,
     s,
+    term,
 )
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
@@ -487,6 +490,89 @@ def test_a_cap_the_curve_meets_changes_nothing(basis):
     pd.testing.assert_frame_equal(
         met.predict_parameters(X), free.predict_parameters(X), check_exact=False, rtol=1e-6
     )
+
+
+def _counted_rows(n: int = 900):
+    """Rows with counts that lean on one end of ``x``, and the same rows written out."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": np.round(rng.uniform(0, 10, n), 2), "z": rng.uniform(0, 1, n)})
+    X["band"] = [f"B{int(x // 2)}" for x in X["x"]]
+    counts = np.where(X["x"] > 5.0, 9, 1)
+    counts[:5] = 0
+    cv = np.exp(-2.0 + 0.2 * X["x"])
+    y = rng.gamma(cv**-2.0, np.exp(1.0 + 0.15 * X["x"]) * cv**2.0)
+    rows = X.index.repeat(counts)
+    return X, y, counts.astype(float), X.loc[rows].reset_index(drop=True), y[rows]
+
+
+def _capped(ruled, parameter, **kw):
+    family = GammaLS()
+    terms = {"mean": [s("z", k=5)], "scale": [s("z", k=5)], parameter: [ruled]}
+    return SuperLSS(family, family.mean(*terms["mean"]), family.scale(*terms["scale"]), **kw)
+
+
+@pytest.mark.parametrize(
+    ("parameter", "discrete", "reml"),
+    [("mean", False, True), ("mean", True, False), ("scale", False, False), ("scale", True, True)],
+)
+def test_a_cap_holds_on_the_curve_printed_under_counts(parameter, discrete, reml):
+    """A row with a count is that many rows, in the average a cap and the printed curve leave out."""
+    X, y, counts, written_out, y_out = _counted_rows()
+    capped = s("x", kind="cr", k=8, constraint=Constraint.fit.cap(0.8, 1.25))
+
+    def fitted(X, y, weight=None):
+        model = _capped(capped, parameter, weight_semantics="frequency", discrete=discrete)
+        if reml:
+            return model.fit_reml(X, y, sample_weight=weight)
+        other = "scale" if parameter == "mean" else "mean"
+        lambdas = {f"{parameter}:x#wiggle": 1.0, f"{other}:z#wiggle": 1.0}
+        return model.fit(X, y, sample_weight=weight, lambdas=lambdas)
+
+    model, rows = fitted(X, y, counts), fitted(written_out, y_out)
+    saved = pickle.loads(pickle.dumps(model))
+    table = next(
+        t for t in saved.rating_table_payload(X, counts).parameters if t.parameter == parameter
+    )
+    segments = next(block for block in table.main_effects if block.name == "x").table
+    printed = [
+        model.term_inference(parameter, "x").multiplier,
+        saved.term_inference(parameter, "x", X_train=X).multiplier,
+        segments["Relativity"].to_numpy(),
+    ]
+    for curve in printed:
+        assert curve.min() >= 0.8 - 1e-9 and curve.max() <= 1.25 + 1e-9
+
+    pd.testing.assert_frame_equal(
+        model.predict_parameters(X), rows.predict_parameters(X), check_exact=False, rtol=1e-6
+    )
+    (said,), (meant,) = (_state(m).shape_fit.terms for m in (model, rows))
+    assert said.n_binding > 0, "the cap must bind for this to test anything"
+    assert said.largest_change == pytest.approx(meant.largest_change, rel=1e-6)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("kind", ["cat", "ordered"])
+def test_a_cap_on_levels_holds_under_counts(kind):
+    """Pins that levels are read against their base, whatever the counts: a cap on them held."""
+    X, y, counts, *_ = _counted_rows()
+    cap = Constraint.fit.cap(0.8, 1.25)
+    levels = sorted(X["band"].unique())
+    basis = Spline(kind="cr", k=4, constraint=cap)
+    ordered = term("band", OrderedCategorical(order=levels, base="B2", basis=basis))
+    band = cat("band", base="B2", constraint=cap) if kind == "cat" else ordered
+    model = _capped(band, "mean", weight_semantics="frequency")
+    printed = model.fit_reml(X, y, sample_weight=counts).term_inference("mean", "band").multiplier
+    assert printed.min() >= 0.8 - 1e-9 and printed.max() <= 1.25 + 1e-9
+    assert printed.max() > 1.2
+
+
+@pytest.mark.pins_behaviour
+def test_a_cap_is_centred_on_the_rows_under_prior_weights():
+    """Pins that a prior weight, which says how precise a row is, leaves the cap's average alone."""
+    X, y, weight, *_ = _counted_rows()
+    model = _capped(s("x", kind="cr", k=8, constraint=Constraint.fit.cap(0.8, 1.25)), "mean")
+    printed = model.fit_reml(X, y, sample_weight=weight).term_inference("mean", "x").multiplier
+    assert printed.min() >= 0.8 - 1e-9 and 1.2 < printed.max() <= 1.25 + 1e-9
 
 
 def test_a_cap_on_a_link_that_adds_is_disclosed_and_dropped_keeping_the_shape():

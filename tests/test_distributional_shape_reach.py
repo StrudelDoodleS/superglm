@@ -353,6 +353,70 @@ def test_a_capped_factor_on_the_mean_stays_inside_its_cap_along_its_levels_curve
     assert reaching.min() >= lo - 1e-9 and reaching.max() <= hi + 1e-9
 
 
+@pytest.mark.parametrize(("other", "parameter"), [("by", "mean"), ("ti", "scale")])
+def test_a_reaching_cap_holds_on_every_slice_under_counts(other, parameter):
+    """Each slice stays inside the cap of its own average over the rows, a count being that many."""
+    df, rng = _frame(1500)
+    counts = np.where(df["a"] > 5.0, 9.0, 1.0)
+    slope = np.where(df["r"] == "S", 0.3, 0.1) if other == "by" else 0.05 * df["b"]
+    spread = np.exp(-1.5 + slope * (df["a"] - 5.0))
+    mean = np.exp(1.0 + slope * df["a"])
+    y = rng.gamma(1.0 / spread, mean * spread)
+
+    family = sg.GammaLS()
+    a = sg.s("a", kind="cr", k=7, constraint=C.cap(0.8, 1.25).with_interactions)
+    if other == "by":
+        terms = [a, sg.cat("r", base="N"), sg.interaction(SplineCategorical("a", "r"))]
+        at = BY_LEVEL
+    else:
+        terms = [a, sg.s("b", kind="cr", k=5), sg.ti("a", "b")]
+        at = [{"b": b} for b in (0.0, 1.5, 3.0, 5.0)]
+    predictors = {"mean": [], "scale": [], parameter: terms}
+    model = sg.SuperLSS(
+        family,
+        family.mean(*predictors["mean"]),
+        family.scale(*predictors["scale"]),
+        weight_semantics="frequency",
+    ).fit_reml(df, y, sample_weight=counts)
+
+    averages = [
+        np.average(np.log(model.predict_parameters(df.assign(**held))[parameter]), weights=counts)
+        for held in at
+    ]
+    slices = np.exp(_along(model, parameter, at) - np.array(averages)[:, None])
+    assert slices.min() >= 0.8 - 1e-9 and 1.2 < slices.max() <= 1.25 + 1e-9
+
+
+def test_a_reaching_cap_under_counts_reads_a_held_level_as_the_rows_written_out_do():
+    """Level B has no claims above 6, where its curve is held: its average counts each row too."""
+    rng = np.random.default_rng(0)
+    n = 2000
+    df = pd.DataFrame({"a": np.round(rng.uniform(0, 10, n), 2), "r": rng.choice(["A", "B"], n)})
+    a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
+    mean = np.exp(0.5 + is_b * (0.6 - 0.14 * a))
+    y = rng.negative_binomial(4.0, 4.0 / (4.0 + mean)).astype(float)
+    y[is_b & (a > 6.0)] = 0.0
+    counts = np.where(a > 5.0, 4, 1)
+
+    def fitted(df, y, weight=None):
+        family = sg.NegativeBinomialLS()
+        a = sg.s("a", kind="ps", k=8, constraint=C.cap(0.5, 1.2).with_interactions)
+        by_level = sg.interaction(SplineCategorical("a", "r"))
+        mean = family.mean(a, sg.cat("r", base="A"), by_level)
+        model = sg.SuperLSS(family, mean, family.theta(), weight_semantics="frequency")
+        with pytest.warns(UserWarning, match="level 'B': a .* held at its value"):
+            return model.fit_reml(df, y, sample_weight=weight)
+
+    model = fitted(df, y, counts.astype(float))
+    rows = df.index.repeat(counts)
+    written_out = fitted(df.loc[rows].reset_index(drop=True), y[rows])
+    np.testing.assert_allclose(model.predict(df), written_out.predict(df), rtol=1e-6)
+    held = df.assign(r="B")
+    average = np.average(np.log(model.predict(held)), weights=counts)
+    curve = np.exp(_along(model, "mean", [{"r": "B"}]) - average)
+    assert curve.min() >= 0.5 - 1e-9 and 1.2 - 1e-6 < curve.max() <= 1.2 + 1e-9
+
+
 # ── What the refit says of a rule it could not apply, and of one already met ──
 
 
