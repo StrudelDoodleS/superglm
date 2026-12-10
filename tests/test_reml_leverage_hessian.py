@@ -460,8 +460,9 @@ def test_a_pooled_jobs_charge_covers_its_traced_peak(monkeypatch, orders):
     charge below a job's peak lets the pass overrun the budget.  A wide dense
     group makes a job's dense values the larger part of what it holds: the
     test traces each job alone (``tracemalloc``, which counts numpy's arrays)
-    and compares its peak with the charge, then checks the pooled pass keeps
-    the serial bits.  Blocks and pieces are scaled down together: three
+    and compares the charge with the least of three peaks, the job's own when
+    another thread allocates (``_traced_memory``), then checks the pooled pass
+    keeps the serial bits.  Blocks and pieces are scaled down together: three
     blocks of five pieces. Four difference penalties on the wide group
     (``Spline(kind="ps", m=(1, 2, 3, 4))``) must share their product workspace
     so three such jobs fit an 18 MiB pool budget. The old batched products
@@ -487,10 +488,13 @@ def test_a_pooled_jobs_charge_covers_its_traced_peak(monkeypatch, orders):
     def traced_map(fn, items, item_bytes):
         charged.append(item_bytes)
         for item in items:
-            tracemalloc.reset_peak()
-            held = tracemalloc.get_traced_memory()[0]
-            part = fn(item)
-            peaks.append(tracemalloc.get_traced_memory()[1] - held)
+            runs = []
+            for _ in range(3):
+                tracemalloc.reset_peak()
+                held = tracemalloc.get_traced_memory()[0]
+                part = fn(item)
+                runs.append(tracemalloc.get_traced_memory()[1] - held)
+            peaks.append(min(runs))
             yield part
 
     # The first pass also compiles or loads the kernel; trace a later one.
