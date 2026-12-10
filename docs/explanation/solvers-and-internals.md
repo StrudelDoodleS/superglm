@@ -1256,8 +1256,8 @@ So the design build scans for it before the solver runs
   are asked again without them, until none moves. Each program has one variable
   per basis column and one constraint per distinct row, so only a few rows bind
   it: it is solved on a sample of them, and again with the rows it breaks, until
-  it breaks none (Clarkson 1995). On one level with 24,000 distinct values that
-  took three programs.
+  it breaks none (Clarkson 1995). Two levels of 12,000 distinct values each
+  took five programs between them.
 
 What the fit does with a separated level (`separation="warn"`, `"error"` or
 `"ignore"`) is described in
