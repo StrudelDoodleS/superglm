@@ -2254,8 +2254,9 @@ class SuperLSS:
 
         The columns are the term's effective degrees of freedom, its smoothing
         parameter where it has exactly one, the Wood (2013) statistic with its
-        rank and p-value, and the estimate and standard error where the term
-        holds a single coefficient.  It reads the training frame the same way
+        rank and p-value, the estimate and standard error where the term holds
+        a single coefficient, and a ``note`` where the row needs one, such as
+        the stretch an interaction is on.  It reads the training frame the same way
         :meth:`term_test` does, so a restored model needs ``X_train=``.
         """
         table = summary_table(

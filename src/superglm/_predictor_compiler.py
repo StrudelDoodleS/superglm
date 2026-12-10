@@ -25,6 +25,7 @@ from superglm.features._spline_build import finish_penalties, qp_geometry, shape
 from superglm.features._spline_penalties import structural_penalty_ranks
 from superglm.features._spline_runtime import bin_knots
 from superglm.features._spline_select import build_select_group_info
+from superglm.features._stretch import margins_on_stretches, placed_stretch, stretch_text
 from superglm.features.categorical import Categorical
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
@@ -688,6 +689,50 @@ def _plan_interactions(
     return binned_routes, tensor_ids, build_row_bytes
 
 
+# One parent's stretch on its margin's axis: ``(lo, hi, levels)``, an open end None.
+type _Placed = tuple[float | None, float | None, bool]
+
+
+def _place_stretches(
+    build: _Build, interaction_specs: Mapping[str, Any], interaction_order: Sequence[str]
+) -> dict[str, tuple[_Placed | None, ...]]:
+    """Each interaction's stretch on its margins' axes, with the ends its rows keep.
+
+    Placed from the declared parents, before an ordered term is resolved to its
+    spline and its labels are gone, and on this thread, where the warning for a
+    dropped end reaches the caller (``kept_stretch``). Two interactions of one
+    class over one pair of columns whose stretches come out the same are one
+    declaration, and are refused.
+    """
+    placed: dict[str, tuple[_Placed | None, ...]] = {}
+    owners: dict[tuple, str] = {}
+    for iname in interaction_order:
+        ispec = interaction_specs[iname]
+        stretch = getattr(ispec, "_stretch", (None, None))
+        if not any(stretch):
+            continue
+        name = f"Interaction {iname!r}"
+        ends: list[_Placed | None] = []
+        for parent, declared in zip(ispec.parent_names, stretch):
+            if declared is None:
+                ends.append(None)
+                continue
+            spec = build.specs[parent]
+            _, x = resolve_interaction_parent_of(ispec, spec, build.X.column_array(parent))
+            ends.append(placed_stretch(parent, spec, x, build.weight(ispec), declared, name=name))
+        key = (type(ispec), frozenset(zip(ispec.parent_names, ends)))
+        if key in owners:
+            raise ValueError(
+                f"Interactions {owners[key]!r} and {iname!r} are both "
+                f"{stretch_text(ispec.parent_names, stretch, (ends[0], ends[1]))} once the ends "
+                "nothing lies beyond are dropped, so the second repeats the first's columns; "
+                "declare one"
+            )
+        owners[key] = iname
+        placed[iname] = tuple(ends)
+    return placed
+
+
 def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     """What a spline-by-factor build needs to hold its levels' separated curves, or None."""
     if not (build.scan_curves and isinstance(ispec, SplineCategorical)):
@@ -704,13 +749,14 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
 
 
 def _exact_interaction_build(
-    build: _Build, ispec: Any, x1: NDArray, x2: NDArray, parent_specs: dict, weight
+    build: _Build, ispec: Any, x1: NDArray, x2: NDArray, parent_specs: dict, weight, margins
 ):
     """An interaction's GroupInfos built on its rows.
 
     A built-in build asks the solver's weights whether its rows identify a
     penalty's null directions (``_rows_identify``); any other build() keeps
-    its own, and its product is scanned.
+    its own, and its product is scanned. ``margins`` holds each parent's
+    margin on a stretch (``margins_on_stretches``).
     """
     kwargs: dict[str, Any] = {"sample_weight": weight}
     if getattr(ispec, "accepts_alias_prune_flag", False):
@@ -728,10 +774,13 @@ def _exact_interaction_build(
             on_cells=True,
             precision_weight=build.sample_weight,
             intercept=build.intercept,
+            margins=margins,
             **kwargs,
         )
     if build_method is _SPLINE_BY_LEVEL_BUILD:
-        return ispec.build(x1, x2, parent_specs, precision_weight=build.sample_weight, **kwargs)
+        return ispec.build(
+            x1, x2, parent_specs, precision_weight=build.sample_weight, margin=margins[0], **kwargs
+        )
     return ispec.build(x1, x2, parent_specs, **kwargs)
 
 
@@ -805,9 +854,17 @@ def _built_separation_records(
 
 
 def _build_interaction(
-    build: _Build, iname: str, ispec: Any, routes: tuple[bool, bool, bool], tensor_id: int
+    build: _Build,
+    iname: str,
+    ispec: Any,
+    routes: tuple[bool, bool, bool],
+    tensor_id: int,
+    placed: tuple[_Placed | None, ...] | None,
 ) -> _BuiltInteraction:
-    """One interaction's groups: its spec's build and each group matrix (no shared state)."""
+    """One interaction's groups: its spec's build and each group matrix (no shared state).
+
+    ``placed`` is the interaction's stretch on its margins' axes (``_place_stretches``).
+    """
     from superglm.dm_builder import resolve_discrete_n_bins
 
     specs, sample_weight, n_bins_config = build.specs, build.sample_weight, build.n_bins_config
@@ -823,6 +880,11 @@ def _build_interaction(
     else:
         parent_specs = {**specs, p1: spec1, p2: spec2}
     tensor, by_level, factor_smooth = routes
+    margins = (None, None)
+    if placed is not None:
+        parents = ((p1, spec1, x1), (p2, spec2, x2))
+        name = f"Interaction {iname!r}"
+        margins = margins_on_stretches(ispec, parents, weight, name=name, placed=placed)
     binned = None
     if factor_smooth:
         n_bins = resolve_discrete_n_bins(p1, ispec, n_bins_config)
@@ -840,6 +902,7 @@ def _build_interaction(
             sample_weight=weight,
             precision_weight=sample_weight,
             intercept=build.intercept,
+            margins=margins,
         )
         result = tensor_build.infos
         exposure_agg = np.bincount(
@@ -861,9 +924,10 @@ def _build_interaction(
             sample_weight=weight,
             separation=_curve_separation(build, ispec),
             precision_weight=sample_weight,
+            margin=margins[0],
         )
     else:
-        result = _exact_interaction_build(build, ispec, x1, x2, parent_specs, weight)
+        result = _exact_interaction_build(build, ispec, x1, x2, parent_specs, weight, margins)
     records.extend(_built_separation_records(build, iname, ispec, x1, x2))
     blocks = _interaction_blocks(build, iname, ispec, result, binned)
     return _BuiltInteraction(ispec, result, blocks, records)
@@ -1063,9 +1127,13 @@ def compile_predictor_design(
         ranged_margins,
     )
 
+    placed = _place_stretches(build, interaction_specs, interaction_order)
+
     def build_interaction(iname: str) -> _BuiltInteraction:
         ispec = interaction_specs[iname]
-        return _build_interaction(build, iname, ispec, routes[iname], tensor_ids.get(iname, -1))
+        return _build_interaction(
+            build, iname, ispec, routes[iname], tensor_ids.get(iname, -1), placed.get(iname)
+        )
 
     # Interactions read their parents' learned state and write only their
     # own, so they build on the pool (``_parallel.pooled_map``); the design

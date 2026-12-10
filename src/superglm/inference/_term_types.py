@@ -263,6 +263,9 @@ class InteractionInference:
     # where the fit stopped, not estimates.  None when no cell is.
     separated: NDArray[np.bool_] | None = None
 
+    # Where an interaction on a stretch applies and where it is 1.0; None on whole terms.
+    stretch: str | None = None
+
 
 __all__ = [
     "_MAX_LOG_REL",
