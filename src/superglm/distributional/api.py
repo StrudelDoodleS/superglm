@@ -119,6 +119,7 @@ from superglm.distributional.terms import (
     _compiled_spec,
     _prepare_term_effect,
     _term_effect_from_covariance,
+    found_change_points,
     repair_covering,
     repaired_terms,
     summary_table,
@@ -130,6 +131,8 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.features.change_point import ChangePoint, FoundChangePoint
+from superglm.features.constraint import rules_of
 from superglm.links import Link, resolve_link
 from superglm.reml.identified import (
     SmoothingIdentificationWarning,
@@ -2246,6 +2249,42 @@ class SuperLSS:
         self._warn_if_hand_edited(term=f"{parameter}:{term}")
         return test
 
+    def change_point(self, point: ChangePoint) -> FoundChangePoint:
+        """Where the fit put a change point, and how the other positions compare.
+
+        Parameters
+        ----------
+        point : ChangePoint
+            The :func:`~superglm.change_point` a term's rules were given.
+
+        Returns
+        -------
+        FoundChangePoint
+            The position, and one entry per position searched. Its terms carry
+            their parameter's name, as in ``"mean:x"``.
+
+        Raises
+        ------
+        KeyError
+            If no term of the model uses ``point``.
+        RuntimeError
+            If the model is not fitted.
+        """
+        declared = (
+            rules_of(spec).change_points
+            for predictor in self._predictors
+            for spec in predictor.features.values()
+        )
+        if not any(point in points for points in declared):
+            raise KeyError("this change point is not in the model's terms")
+        self._require_fitted()
+        return next(found for found in self.change_points if found.point == point)
+
+    @property
+    def change_points(self) -> tuple[FoundChangePoint, ...]:
+        """What the fit found for every change point, in order of declaration."""
+        return () if self._model is None else found_change_points(self._model)
+
     def summary(
         self,
         *,
@@ -2258,7 +2297,8 @@ class SuperLSS:
         parameter where it has exactly one, the Wood (2013) statistic with its
         rank and p-value, the estimate and standard error where the term holds
         a single coefficient, and a ``note`` where the row needs one, such as
-        the stretch an interaction is on.  It reads the training frame the same way
+        the stretch an interaction is on or where a change point landed.  It
+        reads the training frame the same way
         :meth:`term_test` does, so a restored model needs ``X_train=``.
         """
         table = summary_table(

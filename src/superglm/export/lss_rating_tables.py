@@ -38,6 +38,7 @@ from superglm.distributional.terms import (
     _prepare_term_effect,
     _reference_design,
     _term_kind,
+    found_change_points,
 )
 from superglm.export.rating_tables import (
     InteractionTableBlock,
@@ -483,7 +484,8 @@ def build_lss_rating_table_payload(
             )
     if not tables:
         raise ValueError(" ".join(omitted.values()))
-    notes = (_WEIGHT_NOTE, *_family_notes(family, model), *_postfit_notes(fitted))
+    found = (" ".join(point.sentences) for point in found_change_points(fitted))
+    notes = (_WEIGHT_NOTE, *_family_notes(family, model), *_postfit_notes(fitted), *found)
     return LSSRatingTablePayload(parameters=tuple(tables), omitted=omitted, notes=notes)
 
 

@@ -80,7 +80,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -107,6 +107,7 @@ from superglm.distributional.prediction_design import (
 )
 from superglm.features._stretch import stretch_texts
 from superglm.features.categorical import Categorical
+from superglm.features.change_point import FoundChangePoint
 from superglm.features.constraint import held_with, rule_reach, rules_of, together_with
 from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
@@ -162,6 +163,9 @@ class ParameterTermEffect:
 
     ``separated`` marks levels whose contrasts have no finite estimate. Their
     fitted effects are shown with blank standard errors and intervals.
+
+    ``change_points`` is what the fit found for each change point the term's
+    rules end at.
     """
 
     parameter: str
@@ -185,6 +189,7 @@ class ParameterTermEffect:
     alpha: float
     schema_version: int = field(default=_SCHEMA_VERSION)
     separated: tuple[bool, ...] | None = None
+    change_points: tuple[FoundChangePoint, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -217,6 +222,8 @@ class ParameterTermEffect:
         }
         if self.separated is not None:
             payload["separated"] = list(self.separated)
+        if self.change_points:
+            payload["change_points"] = [found.to_dict() for found in self.change_points]
         return payload
 
 
@@ -1099,6 +1106,11 @@ def _term_effect_from_covariance(
         covariance_kind=covariance_kind,
         alpha=prepared.alpha,
         separated=None if separated is None else tuple(map(bool, separated)),
+        change_points=tuple(
+            found
+            for found in found_change_points(fitted)
+            if f"{prepared.parameter}:{prepared.term}" in found.terms
+        ),
     )
 
 
@@ -1393,6 +1405,33 @@ def _join_notes(*notes: str) -> str:
     return "; ".join(note for note in notes if note)
 
 
+def found_change_points(fitted: Any) -> tuple[FoundChangePoint, ...]:
+    """What the fit found for every change point its terms' rules end at."""
+    state = fitted.fit_state
+    if state.change_points is None:
+        return ()
+    if state.hand_edit is None:
+        return state.change_points.reports
+    return tuple(replace(found, edited_after_fit=True) for found in state.change_points.reports)
+
+
+def _change_point_notes(fitted: Any) -> dict[str, str]:
+    """Each row's rules as the fit placed them, and its change points' paragraphs."""
+    found = found_change_points(fitted)
+    notes: dict[str, str] = {}
+    for predictor in fitted.compiled_predictors if found else ():
+        for group in predictor.compiled.groups:
+            on = f"{predictor.name}:{group.feature_name}"
+            said = [" ".join(point.sentences) for point in found if on in point.terms]
+            if said and group.monotone_engine == "qp":
+                declared = rules_of(predictor.compiled.specs[group.feature_name])
+                rules = fitted.fit_state.change_points.read(declared).describe()
+                notes[f"{predictor.name}:{group.name}"] = " ".join(
+                    [f"{rules}."] * bool(rules) + said
+                )
+    return notes
+
+
 def _reach_notes(fitted: Any) -> dict[str, str]:
     """Each row's note on a rule that reaches (``.with_interactions``), by qualified term.
 
@@ -1462,8 +1501,10 @@ def summary_table(
     reach its interactions (``.with_interactions``) says which, with the rule
     rows the refit held, as in ``"increasing.with_interactions together with
     a:r (18 checkpoints)"``, and each row of such an interaction says whose
-    rules hold it, ``"held with a: increasing"``. Notes join with ``"; "``,
-    and a row with none reads ``""``.
+    rules hold it, ``"held with a: increasing"``. A term whose rules end at a
+    change point says where the fit put it: its rules there, then
+    ``FoundChangePoint.sentences``. Notes join with ``"; "``, and a row with
+    none reads ``""``.
 
     After a hand edit, ``estimate`` is the coefficient the model predicts with;
     ``se``, the statistic, the p-value and the notes describe the fit before the
@@ -1501,6 +1542,7 @@ def summary_table(
     covariance_note = _covariance_note(covariance, resolved)
 
     reach_notes = _reach_notes(fitted)
+    change_point_notes = _change_point_notes(fitted)
     rows: list[dict[str, Any]] = []
     for state in fitted.layout.predictors:
         if state.intercept_index is not None:
@@ -1563,6 +1605,7 @@ def summary_table(
                         convergence_note,
                         covariance_note,
                         _negative_edf_note(outcome.edf, fitted.inference.reconciliation_tolerance),
+                        change_point_notes.get(qualified, ""),
                     ),
                 }
             )

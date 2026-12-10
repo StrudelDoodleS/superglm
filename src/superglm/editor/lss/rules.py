@@ -57,8 +57,18 @@ def term_rows(view: LSSModelView, key: str) -> TermRows | None:
     return view._term_rows[key]
 
 
+def _fitted_rules(model: Any, name: str) -> ConstraintRules:
+    """The rules of term ``name`` as its fit holds them, each change point where it landed."""
+    rules = rules_of(model._specs[name])
+    if isinstance(model, LSSModelView):
+        placements = model._fitted.fit_state.change_points
+    else:
+        placements = getattr(model, "_change_points", None)
+    return rules if placements is None else placements.read(rules)
+
+
 def _read_rows(view: LSSModelView, key: str) -> TermRows | None:
-    rules = rules_of(view._specs[key])
+    rules = _fitted_rules(view, key)
     if not rules or any(rule.mode != "fit" for rule in rules):
         return None
     parameter, label = split_key(key)
@@ -119,7 +129,7 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
     with the term, by its name in the predictor, and that interaction's own such payload,
     whose ``from`` names every term whose rules hold it. The editor edits no interaction.
     """
-    rules = rules_of(model._specs[name])
+    rules = _fitted_rules(model, name)
     if not rules:
         return None
     payload: dict[str, Any] = {

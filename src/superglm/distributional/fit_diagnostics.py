@@ -37,6 +37,7 @@ from superglm.distributional.results.shape import (
 from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.timing import FitPhaseSnapshot
+from superglm.features.change_point import FoundChangePoint
 from superglm.features.constraint import rule_reach, rules_of, together_with
 from superglm.features.spline import CubicRegressionSpline
 from superglm.reml.identified import smoothing_identification_note
@@ -100,6 +101,7 @@ class _LSSDiagnosticContext:
     shape_fit: ShapeFit | None
     # ``(term, flat rules, interactions)`` for each term whose flat stretches reach.
     flat_reaches: tuple[tuple[str, str, tuple[str, ...]], ...]
+    change_points: tuple[FoundChangePoint, ...]
     # Each ``Constraint.postfit`` rule's state, read on the curve the model predicts with.
     postfit: tuple[PostfitStatus, ...]
     null_converged: bool
@@ -110,6 +112,7 @@ class _LSSDiagnosticContext:
     @classmethod
     def from_model(cls, model: DenseDistributionalModel) -> _LSSDiagnosticContext:
         from superglm.distributional.shape_repair import postfit_status
+        from superglm.distributional.terms import found_change_points
 
         if not isinstance(model, DenseDistributionalModel):
             raise TypeError("model must be a DenseDistributionalModel")
@@ -142,6 +145,7 @@ class _LSSDiagnosticContext:
                 ).reaches.items()
                 if (flat := rules_of(built.compiled.specs[name])._split(frozenset({"flat"}))[0])
             ),
+            change_points=found_change_points(model),
             postfit=postfit_status(model),
             null_converged=state.null_model.converged,
             null_convergence_reason=str(state.null_model.convergence_reason),
@@ -1975,6 +1979,50 @@ def _analyze_shape_rules(context: _LSSDiagnosticContext) -> tuple[DiagnosticFind
     return tuple(findings)
 
 
+def _above(rise: float | None) -> str:
+    return "no fit" if rise is None else f"{rise:.3g}"
+
+
+def _analyze_change_points(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
+    """Where the fit put each change point, as its summary says."""
+    findings = []
+    for i, found in enumerate(context.change_points):
+        lost = found.position is None
+        compared = zip(found.candidates, found.criterion, strict=True)
+        findings.append(
+            _finding(
+                "shape.change_point",
+                _term_subject(found.terms[0]),
+                identifier=f"shape.change_point:{i}:term:{found.terms[0]}",
+                priority=3,
+                severity="warning" if lost else "info",
+                headline=" ".join(found.sentences),
+                observed="Above the best fit, at each position searched: "
+                + ", ".join(f"{found.shown(x)}: {_above(rise)}" for x, rise in compared),
+                interpretation=(
+                    "The fit leaves out the rules that end at the change point."
+                    if lost
+                    else "The fit at every position was compared on minus twice its penalised "
+                    "log-likelihood, at the smoothing chosen without the rules that end there."
+                ),
+                evidence=_evidence_set(
+                    "fit_result",
+                    ("combinations_fitted", found.combinations),
+                    ("positions_about_as_well", len(found.about_as_well)),
+                ),
+                action_kind="compare_positions",
+                action_question=(
+                    "Relax the rules, or type a position, and compare the fit."
+                    if lost
+                    else "Type another position that fits about as well, and compare the "
+                    "predictions and held-out accuracy."
+                ),
+                action_metrics=("predictions", "held-out score"),
+            )
+        )
+    return tuple(findings)
+
+
 def _term_subject(term: str) -> DiagnosticSubject:
     predictor, _, name = term.partition(":")
     return DiagnosticSubject(
@@ -2091,6 +2139,7 @@ _ANALYZERS = (
     _analyze_numerics,
     _analyze_smoothing_identification,
     _analyze_shape_rules,
+    _analyze_change_points,
     _analyze_flat_reach,
     _analyze_shape_repairs,
 )
