@@ -875,7 +875,7 @@ def _recurrence_row(count: int, mean: float, theta: float, order: int, derivativ
                 if order == 2:
                     block_hessian += -score_term * (inverse_offset + inverse_total)
                     block_direct_hessian += direct_term * (
-                        1.0 - theta * inverse_offset - theta * inverse_total
+                        offset * inverse_offset - theta * inverse_total
                     )
         value, value_carry = _fold(value, value_carry, block_value)
         if derivatives:

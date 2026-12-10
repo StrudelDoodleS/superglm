@@ -636,9 +636,7 @@ def _recurrences(
         if derivative_order == 1:
             continue
         hessian_terms = -score_terms * (inverse_offset + inverse_total)
-        direct_hessian_terms = direct_terms * (
-            1.0 - row_theta * inverse_offset - row_theta * inverse_total
-        )
+        direct_hessian_terms = direct_terms * (offsets * inverse_offset - row_theta * inverse_total)
         natural[selected, 1] += np.sum(hessian_terms, axis=1)
         direct[selected, 1] += np.sum(direct_hessian_terms, axis=1)
     return value, natural, direct
