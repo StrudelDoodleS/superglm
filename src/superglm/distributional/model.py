@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import groupby
 from types import MappingProxyType
@@ -63,6 +63,7 @@ from superglm.distributional.predictor import (
     Predictor,
     compile_predictors,
     resolve_predictor_links,
+    rows_left_out,
     terms_of,
 )
 from superglm.distributional.response import (
@@ -86,6 +87,7 @@ from superglm.distributional.separation import (
     record_factor_smooth_levels,
     scan_censored_separation,
     scan_predictor_separation,
+    scanned_response,
     validate_separation_policy,
 )
 from superglm.distributional.smoothing.loop import fit_distributional_efs
@@ -98,6 +100,7 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     WeightContract,
     resolve_likelihood_weights,
+    without_rows,
 )
 from superglm.features._change_point_rows import check_combinations
 from superglm.features.change_point import Placements
@@ -1177,8 +1180,6 @@ def _fit_candidate(
         contract=weight_contract,
     )
     positions = resolved_weights.input_positions
-    if _input_positions is not None:
-        _input_positions.append(positions)
     retained_frame = as_eager_frame(frame.take_rows(positions))
     retained_y = np.array(original_y[positions], copy=True)
     retained_offsets = (
@@ -1240,6 +1241,7 @@ def _fit_candidate(
     certificate_problem = legacy_identifier_problem(likelihood_plan)
     if certificate_problem is not None:
         raise UnsupportedLikelihoodContractError(certificate_problem)
+    bound_rows = plan_observation(likelihood_plan).bounds
     with measure_phase(phase_recorder, "predictor_compilation"):
         templates = _clone_predictor_templates(predictor_templates)
         # The scalar scanner reads each Categorical's level universe, so scan the
@@ -1261,10 +1263,9 @@ def _fit_candidate(
             model_discrete=discrete,
             n_bins_config=n_bins,
             separation_boundaries=separation_boundaries,
-            separation_response=retained_y,
+            separation_response=scanned_response(retained_y, bound_rows),
         )
     placements = _awaited_change_points(compiled)
-    bound_rows = plan_observation(likelihood_plan).bounds
     separation_findings = []
     if separation_boundaries is not None:
         findings = scan_predictor_separation(
@@ -1291,6 +1292,23 @@ def _fit_candidate(
             stacklevel=4,
             formatter=format_censored_separation_message,
         )
+    given_weights, left_out = resolved_weights.values, rows_left_out(compiled)
+    if left_out.size:
+        # Out for every parameter, as a row of weight 0 is; the scans above read them.
+        kept = np.delete(np.arange(len(positions)), left_out)
+        compiled = tuple(
+            replace(
+                p,
+                compiled=replace(p.compiled, design=p.compiled.design.row_subset(kept)),
+                offset=p.offset[kept],
+            )
+            for p in compiled
+        )
+        resolved_weights = without_rows(resolved_weights, left_out)
+        retained_y = retained_y[kept]
+        likelihood_plan = bind(retained_y, resolved_weights, observation.take(kept))
+    if _input_positions is not None:
+        _input_positions.append(resolved_weights.input_positions)
     if len(family.parameters) == len(templates):
         # Recorded under every policy, as SuperGLM records them: "ignore"
         # silences the warning, never the prediction rule.
@@ -1418,7 +1436,7 @@ def _fit_candidate(
             rule_free_covariance=rule_free_covariance,
             change_points=placements,
         )
-    disclose_predictor_separation(separation_findings, compiled, resolved_weights.values)
+    disclose_predictor_separation(separation_findings, compiled, given_weights)
     disclose_driven_curves(compiled, layout, result.coefficients)
     return candidate
 

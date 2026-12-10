@@ -24,6 +24,7 @@ from superglm._weight_units import (
     solver_dispersion,
     unit_log_likelihood,
 )
+from superglm.diagnostics.separation import left_out_notes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import (
     EvaluationDesign,
@@ -52,7 +53,7 @@ from superglm.inference.covariance import (  # noqa: F401
     covariance_slope_view,
 )
 from superglm.inference.summary import ModelSummary, _CoefRow
-from superglm.model.fit_state import fitted_lambda2, fitted_penalty
+from superglm.model.fit_state import fitted_lambda2, fitted_penalty, given_weights
 from superglm.model.retired_state import retained_linear_state
 from superglm.model.state_ops import (
     _grouped_active_state,
@@ -661,7 +662,7 @@ class ModelMetrics:
                         y,
                         sample_weight,
                         offset,
-                        fit_weights=getattr(model, "_fit_weights", None),
+                        fit_weights=given_weights(model),
                         fit_offset=getattr(model, "_fit_offset", None),
                         own_frame=self._X is fit_X,
                     )
@@ -678,6 +679,14 @@ class ModelMetrics:
             sample_weight, n, family=self._family, weight_semantics=self._weight_semantics
         )
         self._offset = np.zeros(n) if offset is None else np.asarray(offset, dtype=np.float64)
+        fitted, guard = (getattr(model, at, None) for at in ("_fit_weights", "_fit_geometry_guard"))
+        if left_out_notes(model._interaction_specs) and np.shape(fitted) == (n,):
+            kept, own = np.where(fitted == 0.0, 0.0, self._weights), self._X is fit_X
+            if guard and guard.matches_training(
+                self._X, self._y, kept, self._offset, own_frame=own
+            ):
+                # On the training rows, as the summary: without those the fit left out.
+                self._weights = kept
         fit_offset = getattr(model, "_fit_offset", None)
         fit_offset_array = np.zeros(n) if fit_offset is None else np.asarray(fit_offset)
         self._uses_fit_design = bool(

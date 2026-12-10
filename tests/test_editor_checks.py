@@ -999,9 +999,10 @@ def test_a_capped_split_scores_the_sample_it_reads_across_blocks(name, request, 
     )
 
 
+@pytest.mark.pins_behaviour
 def test_a_capped_split_holds_the_transforms_of_its_sample_alone(calm, monkeypatch):
-    """40,000 held-out rows read through a cap of 1,000: the replicates keep a ``(99, 1000)``
-    block of transforms, not one for every row.
+    """Pins the memory of 40,000 held-out rows read through a cap of 1,000: the replicates
+    keep a ``(99, 1000)`` block of transforms, not one for every row.
 
     A ``(99, 40000)`` block alone is 32 MB; the envelope allows the split's own arrays and one
     simulated block's temporaries, about 30 MB measured. Mutation check: keeping every row's
@@ -1013,6 +1014,8 @@ def test_a_capped_split_holds_the_transforms_of_its_sample_alone(calm, monkeypat
     rng = np.random.default_rng(SEED + 1)
     X, mean, cv = _rows(40_000, rng)
     split = _validation(X, rng.gamma(1.0 / cv**2, mean * cv**2))
+    # The first replicates compile their kernels, and the trace would count the compiler.
+    null_replicates(calm.lss, split, inputs=["x", "g"])
     tracemalloc.start()
     try:
         replicates = null_replicates(calm.lss, split, inputs=["x", "g"])

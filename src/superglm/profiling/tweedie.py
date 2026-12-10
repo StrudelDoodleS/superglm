@@ -174,7 +174,9 @@ class _PowerProfile:
         """Mean NLL at a fitted mean and its candidate record; ``tol`` is the fit's
         own, None for a search candidate's."""
         mu, pirls_converged, reml = fitted
-        solved = profile_phi_at(self.y, mu, self.w, p, grouping=self.grouping)
+        # The fit's weights are 0 on the rows it left out.
+        weights = self.clone.__dict__.get("_profile_design_cache", {}).get("sample_weight", self.w)
+        solved = profile_phi_at(self.y, mu, weights, p, grouping=self.grouping)
         # A fit's tolerance certifies its objective to tol (1 + |objective|): the
         # REML objective, or for a fit without one the likelihood itself, n nll.
         if reml is None:

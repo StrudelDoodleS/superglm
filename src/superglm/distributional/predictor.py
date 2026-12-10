@@ -33,7 +33,7 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm.links import Link, _is_shifted_log_link, resolve_link
+from superglm.links import Link, _is_shifted_log_link, is_multiplicative, resolve_link
 from superglm.offset_input import predictor_offset_features
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.terms import check_column_label, check_column_texts
@@ -430,6 +430,12 @@ class PredictorExecutionPlan:
         return result
 
 
+def rows_left_out(compiled: Sequence[CompiledPredictor]) -> NDArray[np.intp]:
+    """The rows any predictor's scan leaves out of the fit, by their place among those scanned."""
+    found = [rows for predictor in compiled for rows in predictor.compiled.left_out]
+    return np.unique(np.concatenate([np.empty(0, dtype=np.intp), *found]))
+
+
 @dataclass(frozen=True)
 class CompiledPredictor:
     """One locally indexed compiled predictor before global layout embedding."""
@@ -729,6 +735,9 @@ def compile_predictors(
         n_observations,
     )
 
+    # A row's exposure is in the mean's offset, whichever parameter's responses may stop by chance.
+    mean, exposed = parameter_tuple[0], predictor_tuple[0]
+    log_link = is_multiplicative(resolve_predictor_link(mean, exposed))
     built: list[CompiledPredictor] = []
     # The mean x scale curvature pairs groups of two predictors, so their
     # tensors are numbered apart (``compile_predictor_design``).
@@ -758,6 +767,7 @@ def compile_predictors(
                     lambda2=lambda2,
                     separation_boundaries=boundary_tuple[parameter_index],
                     separation_response=separation_response,
+                    separation_offset=resolved_offsets[mean.name] if log_link else None,
                     first_tensor_id=first_tensor_id,
                     # SuperLSS fitted an interaction on a ranged parent before declared
                     # interactions met the pair refusals, and keeps fitting it.

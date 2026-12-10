@@ -15,6 +15,7 @@ from superglm.diagnostics.convergence import (
     search_nonconvergence_message,
     stop_report,
 )
+from superglm.diagnostics.separation import left_out_notes
 from superglm.distributions import scale_is_known
 from superglm.features._stretch import stretch_texts
 from superglm.inference._term_helpers import (
@@ -531,6 +532,8 @@ def summary(
     from superglm.inference.summary import shared_cell_row_notes
 
     model_info["shared_cell_rows"] = shared_cell_row_notes(model._interaction_specs)
+    left_out = left_out_notes(model._interaction_specs)
+    model_info["left_out_rows"] = [f"{name}: {note}." for name, note in left_out.items()]
     add_change_points(model, data, model_info)
     termination_reason, convergence_note = _terminal_stop(model, res)
     if convergence_note is None and termination_reason == "converged_at_precision":

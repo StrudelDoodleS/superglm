@@ -800,21 +800,18 @@ def test_a_held_levels_summary_row_is_the_predicted_contrast_and_its_standard_er
 def test_a_cap_on_a_held_level_bounds_its_average_relativity_as_predicted():
     """A cap on Area bounds B's average relativity as predicted, the number its table shows.
 
-    Before, the cap bound a main effect that had taken the mean of B's curve
-    past the hold, where no row reads it: shown at 0.7, while B predicted at 0.45
-    of A on average. Now it binds on the predicted average itself, so B's predictions
-    rise: at age 45 from 0.909 to 1.006 and at 59 from 0.092 to 0.202, against
-    a truth of 0.868 and 0.831. The owner accepted this change: a cap now
-    bounds a number with a meaning. The data determine that number, so the
-    summary gives its standard error, from the covariance with no cap row
-    held; before, the main effect moved with the unread part of the curve and
-    its error was blank.
+    With the centring every unheld curve has, the cap binds a main effect that has
+    taken the mean of B's curve past the hold, where no row reads it: shown at 1.0,
+    while B predicts at 1.07 of A on average. It binds on the predicted average
+    itself, so B's predictions fall. The owner accepted this: a cap bounds a
+    number with a meaning. The data determine that number, so the summary gives
+    its standard error, from the covariance with no cap row held.
     """
     X, y = held_level_book()
     quotes = pd.DataFrame({"DrivAge": [45.0, 59.0], "Area": "B"})
 
     def capped():
-        return Categorical(base="A", constraint=Constraint.fit.cap(0.7, 1.5))
+        return Categorical(base="A", constraint=Constraint.fit.cap(0.7, 1.0))
 
     with shared_centring():
         before = held_level_fit(X, y, "fit", area=capped())
@@ -825,11 +822,11 @@ def test_a_cap_on_a_held_level_bounds_its_average_relativity_as_predicted():
     tol = decomposition_tolerance(log_ratio)
     row, _ = shown_main_effect(after)
     assert abs(row.coef - log_ratio.mean()) <= tol
-    assert np.log(0.7) - tol <= row.coef <= np.log(1.5) + tol
+    assert abs(row.coef) <= tol
     assert np.isfinite(row.se) and row.se > 0.0
-    assert np.exp(predicted_log_ratio(before, X).mean()) < 0.5
-    np.testing.assert_allclose(before.predict(quotes), [0.9091, 0.0920], rtol=2e-3)
-    np.testing.assert_allclose(after.predict(quotes), [1.0060, 0.2021], rtol=2e-3)
+    assert np.exp(predicted_log_ratio(before, X).mean()) > 1.05
+    np.testing.assert_allclose(before.predict(quotes), [0.9028, 0.8376], rtol=2e-3)
+    np.testing.assert_allclose(after.predict(quotes), [0.8964, 0.7280], rtol=2e-3)
 
 
 @pytest.mark.parametrize(
@@ -931,16 +928,13 @@ def test_a_held_level_model_saved_by_0_45_quotes_and_reports_as_saved():
     pd.testing.assert_frame_equal(relativities["DrivAge:Area[B]"], record["curve"], rtol=1e-12)
 
 
-@pytest.mark.pins_behaviour
-def test_superlss_keeps_the_released_centring_of_a_held_curve():
-    """Pins that a SuperLSS curve held past its last response keeps the centring every curve has.
+def test_superlss_keeps_the_centring_every_curve_has_for_a_held_one():
+    """B's main effect is near its average relativity as predicted, and is not centred on it.
 
-    ``SuperGLM`` centres a held curve as scored; SuperLSS changes its
-    decomposition with the correction of its own scan, which counts a
-    right-censored zero as a zero response. Until then its mean's main effect
-    for B is the released one, far below B's average relativity as predicted.
-    The book is Poisson, so the size sits at its Poisson limit and the fit
-    says so; that is beside the point here.
+    ``SuperGLM`` centres a held curve as scored, which makes the two equal. In SuperLSS
+    they were 8 apart while the rows past B's last response, which the fit now leaves
+    out, pulled its curve down. The book is Poisson, so the size sits at its Poisson
+    limit and the fit says so; that is beside the point here.
     """
     from superglm import SuperLSS, cat, s
     from superglm.distributional import NegativeBinomialLS
@@ -962,8 +956,9 @@ def test_superlss_keeps_the_released_centring_of_a_held_curve():
         warnings.simplefilter("ignore", ConvergenceWarning)
         model.fit_reml(X, y)
     effect = model.term_inference("mean", "Area")
-    shown = float(effect.effect[list(effect.levels).index("B")])
-    assert shown < predicted_log_ratio(model, X).mean() - 1.0
+    at = list(effect.levels).index("B")
+    apart = abs(effect.effect[at] - predicted_log_ratio(model, X).mean())
+    assert 1e-3 < apart < effect.se[at]
 
 
 # ── ranges the fit drives to almost nothing, though the scan does not hold them ──

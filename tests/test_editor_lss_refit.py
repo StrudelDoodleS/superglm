@@ -754,17 +754,17 @@ def test_switching_shrinkage_off_is_refused_when_the_fit_fixed_every_strength():
 
 
 def test_the_state_reads_the_training_weights_once_per_model(monkeypatch):
-    import superglm.editor.lss.availability as availability
+    from superglm.distributional import fit_state
 
     session = open_case(weighted_case())
     calls = []
-    resolve = availability.resolve_likelihood_weights
+    resolve = fit_state.resolve_likelihood_weights
 
     def counted(*args, **kwargs):
         calls.append(1)
         return resolve(*args, **kwargs)
 
-    monkeypatch.setattr(availability, "resolve_likelihood_weights", counted)
+    monkeypatch.setattr(fit_state, "resolve_likelihood_weights", counted)
     widget = session.widget()
     try:
         widget._state()

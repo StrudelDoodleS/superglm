@@ -760,11 +760,13 @@ def test_no_claim_up_to_a_faded_end_is_held_and_tapered_in_each_parameter(count_
     """B has no claim on 26 to 29 under below(30). In the mean and in theta its curve keeps
     its value at 25, the last age with a claim, tapered to exactly 1.0 at 30 with no step."""
     X, _ = count_book
+    read = ~((X["Area"] == "B") & X["DrivAge"].between(26, 29)).to_numpy()
     model, (message,) = _without_claims(count_book, (26, 29), in_theta=True)
     held = [row for row in message.splitlines() if "level 'B'" in row]
     assert len(held) == 2 and all(
         row.endswith(
-            "every response 0): held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30"
+            "every response 0): held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30, "
+            "its rows left out of the fit"
         )
         for row in held
     )
@@ -775,16 +777,16 @@ def test_no_claim_up_to_a_faded_end_is_held_and_tapered_in_each_parameter(count_
         curve = _own(model, parameter, PAIR, _new(DrivAge=ages, Area="B"))
         # One basis row scaled by the taper: a few roundings of a sum of a few O(1) terms.
         np.testing.assert_allclose(curve, _taper(ages, 25.0, 30.0) * at_claim, rtol=0, atol=1e-12)
-        assert abs(at_claim) > 0.05
+        # B's theta is A's, so once its claim-free rows have left its curve there is zero.
+        assert parameter == "theta" or abs(at_claim) > 0.05
         assert not _own(model, parameter, PAIR, _new(DrivAge=OUTSIDE, Area="B")).any()
         # The fit read the same curve on its own rows.
-        np.testing.assert_allclose(
-            _training(model, parameter, PAIR), _own(model, parameter, PAIR, X), rtol=0, atol=1e-9
-        )
+        own = _own(model, parameter, PAIR, X[read])
+        np.testing.assert_allclose(_training(model, parameter, PAIR), own, rtol=0, atol=1e-9)
         note = _notes(model, parameter)[f"{PAIR}[B]"]
         assert note.startswith(f"{YOUNG}. Area 'B' has every response 0 on DrivAge 26 to 29")
-        assert note.endswith("held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30")
-    _agrees_with_the_fit(model, X)
+        assert note.endswith("tapered to 1.0 at DrivAge 30, its rows left out of the fit")
+    _agrees_with_the_fit(model, X[read])
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
@@ -793,7 +795,9 @@ def test_no_claim_from_an_open_end_is_held_flat(count_book, discrete):
     keeps its value at 22 there, as a whole-term interaction's does in SuperLSS."""
     model, (message,) = _without_claims(count_book, (18, 21), discrete=discrete)
     line = next(row for row in message.splitlines() if "level 'B'" in row)
-    assert line.endswith("every response 0): held at its value at DrivAge 22")
+    assert line.endswith(
+        "every response 0): held at its value at DrivAge 22, its rows left out of the fit"
+    )
     assert "tapered" not in message
     at_claim = _own(model, "mean", PAIR, _new(DrivAge=[22.0], Area="B"))[0]
     flat = _own(model, "mean", PAIR, _new(DrivAge=[10.0, 18.0, 19.5, 21.0], Area="B"))
@@ -828,16 +832,18 @@ def test_a_level_at_one_value_fits_as_one_number(count_book, case, discrete):
     keep = (X["Area"] != "C").to_numpy() & ~(out & (case == "row"))
     y = np.where(out, 0.0, y)[keep]
     X = X.assign(loading=(held & (X["Area"] == "B")).astype(float))[keep]
+    read = ~out[keep]  # a fit leaves B's claim-free rows out: more than chance explains
     area, column = sg.cat("Area", base="A"), sg.term("loading", sg.Numeric())
     family = sg.NegativeBinomialLS()
 
-    def fit(*loading):
+    def fit(X, y, *loading):
         mean = family.mean(term, area, *loading)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SeparationWarning)
             return sg.SuperLSS(family, mean, family.theta(), discrete=discrete).fit_reml(X, y)
 
-    curve, number = fit(sg.interaction(of_term, area)), fit(*([] if case == "whole" else [column]))
+    curve = fit(X, y, sg.interaction(of_term, area))
+    number = fit(X[read], y[read], *([] if case == "whole" else [column]))
     edf = number.result_.total_effective_df
     assert curve.result_.total_effective_df == pytest.approx(edf, abs=1e-3)
     np.testing.assert_allclose(curve.predict(X), number.predict(X), rtol=1e-4)

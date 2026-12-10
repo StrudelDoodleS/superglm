@@ -92,6 +92,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
+from superglm.diagnostics.separation import left_out_notes
 from superglm.distributional._common import json_floats, json_number
 from superglm.distributional.posterior import (
     CovarianceKind,
@@ -1555,6 +1556,11 @@ def summary_table(
 
     reach_notes = _reach_notes(fitted)
     change_point_notes = _change_point_notes(fitted)
+    left_out = {
+        f"{predictor.name}:{term}": note
+        for predictor in fitted.compiled_predictors
+        for term, note in left_out_notes(predictor.compiled.interaction_specs).items()
+    }
     rows: list[dict[str, Any]] = []
     for state in fitted.layout.predictors:
         if state.intercept_index is not None:
@@ -1611,6 +1617,7 @@ def summary_table(
                     "note": _join_notes(
                         reach_notes.get(qualified, ""),
                         outcome.note,
+                        left_out.get(qualified, ""),
                         _absorption_note(
                             fitted, state.name, term, outcome.edf, fit_beta[term_slice]
                         ),

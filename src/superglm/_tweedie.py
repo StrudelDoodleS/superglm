@@ -544,7 +544,8 @@ def _density_arrays(y, mu, phi, p, weights):
         raise ValueError("y must be finite and non-negative")
     if not (np.all(np.isfinite(mu)) and np.all(mu > 0.0)):
         raise ValueError("mu must be finite and strictly positive")
-    if not (np.all(np.isfinite(weights)) and np.all(weights > 0.0)):
+    # A zero response's density at weight 0 is 1.
+    if not (np.all(np.isfinite(weights)) and np.all(weights >= 0.0) and np.all(weights[y > 0.0])):
         raise ValueError("weights must be finite and strictly positive")
     if not (math.isfinite(phi) and phi > 0.0):
         raise ValueError("phi must be finite and strictly positive")
@@ -584,7 +585,7 @@ def _scaled_deviance(y, mu, p, weights, phi) -> NDArray:
         log_deviance[overflowed] = _log_unit_deviance(
             y[extreme][overflowed], mu[extreme][overflowed], p
         )
-        with np.errstate(over="ignore"):
+        with np.errstate(over="ignore", divide="ignore"):
             scaled[extreme] = np.exp(
                 log_deviance + np.log(weights[extreme]) - math.log(2.0) - math.log(phi)
             )

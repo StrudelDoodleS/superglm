@@ -101,9 +101,12 @@ def _centring_rows(model) -> NDArray[np.bool_] | None:
 
     A row of weight zero carries no likelihood: the fit's knots, bins and
     centring constraint leave it out (``dm_builder.knot_geometry_weight``), and
-    so does the printed centre, which each row of positive weight enters once.
+    so does the printed centre, which each row of positive weight enters once. A
+    row the fit left out of itself is in all of them.
     """
-    weights = model._fit_weights
+    from superglm.model.fit_state import given_weights
+
+    weights = given_weights(model)
     if weights is None:
         return None
     positive = np.asarray(weights, dtype=np.float64).ravel() > 0.0

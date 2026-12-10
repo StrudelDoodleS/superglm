@@ -19,7 +19,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.distributional.offsets import sources_of, sum_offset_sources
-from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
+from superglm.distributional.predictor import rows_left_out
+from superglm.distributional.weights import LikelihoodWeightError
 from superglm.editor.errors import EditorValueError
 from superglm.editor.evaluation import EvaluationDataset, coerce_dataset
 from superglm.editor.lss.view import LSSModelView, fit_keeps_its_rows, is_lss, rows_describe_fit
@@ -135,7 +136,10 @@ def refit_reason(model: Any, sample_weight: Any, offsets: Any, y: Any = None) ->
         them = "it" if len(missing) == 1 else "them"
         return OFFSETS_NOT_GIVEN.format(names=names, them=them, first=missing[0])
     provenance = state.weight_provenance
-    if sample_weight is None and not (provenance.all_unit and provenance.dropped_count == 0):
+    n_left_out = len(rows_left_out(state.compiled_predictors))
+    if sample_weight is None and not (
+        provenance.all_unit and provenance.dropped_count == n_left_out
+    ):
         return WEIGHTS_NOT_GIVEN
     if y is not None and _weights_differ(state, sample_weight, np.asarray(y).size):
         return WEIGHTS_DIFFER
@@ -243,9 +247,7 @@ def _weights_differ(state: Any, sample_weight: Any, n_rows: int) -> bool:
     bits. The summary cannot see weights moved to other rows.
     """
     try:
-        resolved = resolve_likelihood_weights(
-            sample_weight, n_observations=n_rows, contract=state.weight_contract
-        )
+        resolved = state.resolved_weights(sample_weight, n_rows)
     except LikelihoodWeightError:
         # Weights the fit's contract refuses are not the weights it was fitted with.
         return True

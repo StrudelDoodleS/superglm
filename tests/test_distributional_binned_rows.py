@@ -774,9 +774,10 @@ def _crosses_match_the_group_route(layout, matrices, slices, got, weights):
     )
 
 
+@pytest.mark.pins_behaviour
 def test_two_partitions_join_in_scratch_proportional_to_their_rows():
-    """Two 2,048-bin supports on 4,096 rows, ``z`` being ``x`` with its last two rows swapped:
-    their pair accumulates, and its two partitions make 2,050 joint cells. Numbering them
+    """Pins the memory of a join: two 2,048-bin supports on 4,096 rows, ``z`` being ``x`` with
+    its last two rows swapped. Their pair accumulates, and its two partitions make 2,050 joint cells. Numbering them
     takes scratch proportional to the rows and codes read, never the supports' product, so
     the crosses keep within an 8 MiB ``max_memory`` (its quarter bounds the jobs' scratch)
     and equal the group route. Cells are numbered by first appearance, as a dictionary does.
@@ -795,6 +796,8 @@ def test_two_partitions_join_in_scratch_proportional_to_their_rows():
     weights = _set_weights(layout, np.random.default_rng(5))
     budget = 8 << 20
     with parallel_config(max_memory=budget):
+        # The first crosses compile their kernels, and the trace would count the compiler.
+        _crosses(br.binned_rows(layout), weights, slices, layout.n_coefficients)
         tracemalloc.start()
         try:
             got = _crosses(reader, weights, slices, layout.n_coefficients)

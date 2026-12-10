@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from superglm._roundoff import gamma
+from superglm.diagnostics.separation import left_out_notes
 from superglm.model import fit_method
 from superglm.solvers.dispersion import model_weight_semantics
 
@@ -59,6 +60,15 @@ def configured_penalty(model):
 def configured_lambda2(model):
     """Return model-owned smoothing configuration for a new attempt."""
     return model._lambda2_config
+
+
+def given_weights(model):
+    """The weights the fit was given: its own are 0 on the rows it left out."""
+    weights = getattr(model, "_fit_weights", None)
+    if weights is None or not left_out_notes(model._interaction_specs):
+        return weights
+    given = model._fit_sample_weight_ref
+    return np.ones(len(weights)) if given is None else given
 
 
 def fitted_lambda2(model):

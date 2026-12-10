@@ -23,6 +23,7 @@ from superglm.model import fit_method
 from superglm.model.fit_state import (
     FittedStateRevision,
     canonical_intercept_shift,
+    given_weights,
     move_public_intercept,
     publish_revised_coefficients,
 )
@@ -1839,7 +1840,7 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         y_ref,
         sample_weight,
         offset,
-        fit_weights=getattr(model, "_fit_weights", None),
+        fit_weights=given_weights(model),
         fit_offset=getattr(model, "_fit_offset", None),
         own_frame=X is getattr(model, "_fit_X_ref", None),
     ):
@@ -1875,10 +1876,7 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
     work_model._monotone_repairs = dict(getattr(model, "_monotone_repairs", {}))
     revision_beta = np.array(work_model.result.beta, dtype=np.float64)
 
-    scoring_weight = (
-        sample_weight if sample_weight is not None else getattr(work_model, "_fit_weights", None)
-    )
-    scoring_weights_arr = np.asarray(scoring_weight, dtype=np.float64)
+    scoring_weights_arr = np.asarray(work_model._fit_weights, dtype=np.float64)
     from superglm._weight_units import solver_weights
 
     scoring_weights_arr = solver_weights(scoring_weights_arr, work_model._solver_result)
@@ -1984,7 +1982,7 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
         work_model,
         X=X,
         y=y_ref,
-        sample_weight=scoring_weight,
+        sample_weight=work_model._fit_weights,
         offset=scoring_offset,
         # The rows are the fitted ones, verified above. A binned fit's statistics are its
         # bins', as unrepaired; an exact fit's are read through its predictions.
