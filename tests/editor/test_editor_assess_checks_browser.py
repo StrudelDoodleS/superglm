@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -256,8 +257,8 @@ def test_the_overview_draws_a_thumbnail_and_the_payloads_number_for_each_check(c
 @pytest.mark.parametrize(
     ("build", "expected"),
     [
-        # The wrong family leaves the Q-Q, PIT and quantile bands.
-        (_wrong_session, {"check_qq", "check_pit", "check_calibration"}),
+        # The wrong family leaves the Q-Q, PIT and quantile bands, and one of A/E's intervals.
+        (_wrong_session, {"check_qq", "check_pit", "check_calibration", "check_ae"}),
         # The wrong Mean leaves two of A/E's intervals, and nothing else.
         (_wrong_mean_session, {"check_ae"}),
         # The calm fit stays inside every band, A/E's intervals included.
@@ -295,6 +296,22 @@ def test_a_flagged_check_has_an_orange_dot_on_its_card_and_in_the_list(
                     "node => getComputedStyle(node).backgroundColor"
                 )
                 assert dot == orange
+
+
+def test_the_groups_outside_their_interval_are_listed_under_the_plot(checks_page):
+    with checks_page(_wrong_mean_session) as page:
+        _open_check(page, "check_ae")
+        notes = page.locator("#checkNotes")
+        notes.wait_for(state="visible")
+        assert re.sub(r"\s+", " ", notes.inner_text()) == (
+            "2 groups outside their interval g · a 0.83 g · b 1.18"
+        )
+        panel, frame, box = (
+            page.locator(name).bounding_box()
+            for name in ("#checkPanel", "#checkFrame", "#checkNotes")
+        )
+        assert box["y"] >= frame["y"] + frame["height"]
+        assert box["y"] + box["height"] <= panel["y"] + panel["height"]
 
 
 def test_a_row_the_arrows_reached_keeps_the_tab_stop_when_a_flag_lands(checks_page):

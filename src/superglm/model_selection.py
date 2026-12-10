@@ -817,6 +817,13 @@ def search_iteration_column(fit_mode: str) -> str | None:
 
 def fold_adapter(model) -> _GLMFolds | LSSFolds:
     """What ``cross_validate`` and the editor's Run CV read of ``model``'s folds."""
+    from superglm.distributional.splice import Splice
+
+    if isinstance(model, Splice):
+        raise TypeError(
+            "cross_validate does not support a Splice yet. Fit the splice on some of the rows "
+            "and score it on the others with splice.scores(X, y)."
+        )
     return LSSFolds(model) if isinstance(model, SuperLSS) else _GLMFolds(model)
 
 

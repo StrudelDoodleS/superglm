@@ -23,6 +23,7 @@ from tests.editor._chart_layout import wait_for_chart_to_fit
 from tests.editor.assess_table import (
     fit_splice,
     gamma_lss_session,
+    open_report,
     poisson_cv_session,
     splice_session,
     splice_splits,
@@ -487,6 +488,21 @@ def test_the_assess_overview_asks_one_report_per_offered_card(open_splice, metho
         assert "A final fit is not offered for a splice yet." in text
         assert "Validation, 6,000 rows" in text
         assert opened.errors == []
+
+
+def test_the_smoothing_search_keeps_each_fits_name_clear_of_its_result(open_splice):
+    """A splice's longest fit name, "Chance above threshold", ends before its result starts.
+    Mutation check: a fit column of a fixed 112 px runs the name into "Converged"."""
+    with open_splice("split") as opened:
+        open_report(opened.page, "diagnose")
+        opened.page.locator(".diagnose-fits tbody tr").first.wait_for()
+        rows = opened.page.locator(".diagnose-fits tbody tr").evaluate_all(
+            """(rows) => rows.map((row) => [row.querySelector(".diagnose-fit").innerText.trim(),
+              row.querySelector(".diagnose-fit").getBoundingClientRect().right,
+              row.querySelector(".diagnose-icon").getBoundingClientRect().left])"""
+        )
+        assert "Chance above threshold" in [name for name, _, _ in rows]
+        assert all(right <= left for _, right, left in rows), rows
 
 
 def test_calibration_by_threshold_marks_the_splice_threshold(open_splice):

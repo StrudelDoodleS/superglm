@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { INITIAL_COMPARE_VIEW, moveCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
+import { fmt } from "../../src/superglm/editor/app/format.js";
 import {
   MAIN_WINDOW_ONLY, bindMeanControls, checkNotesMarkup, cornerItems, meanControls, meanControlsMarkup, renderMeanControls,
   thresholdOptionsMarkup,
 } from "../../src/superglm/editor/app/views/mean_view.js";
+import { CHECK_FIXTURE } from "./check_evidence.js";
 import { graphPayload } from "./graph_payloads.js";
 import { exceedanceBody, meanBody } from "./mean_payloads.js";
 import { neutralCopy } from "./neutral_copy.js";
@@ -199,4 +201,26 @@ test("under Edit against fit: the score line with heavy tails greyed, the reason
     assert.deepEqual(neutralCopy(text(markup)), []);
     assert.doesNotMatch(markup, /outside|orange/);
   }
+});
+
+test("Actual over expected names the groups outside their interval, folded where they are many", () => {
+  const notes = (payload) => checkNotesMarkup("check_ae", payload, INITIAL_COMPARE_VIEW);
+  assert.equal(notes(CHECK_FIXTURE.calm.check_ae), "");
+  assert.equal(notes(null), "");
+  const wrong = structuredClone(CHECK_FIXTURE.wrong_mean.check_ae);
+  assert.equal(text(notes(wrong)), "2 groups outside their interval g · a 0.83 g · b 1.18");
+  assert.deepEqual(neutralCopy(text(notes(wrong))), []);
+  // A group read out by its number is named by it; a name is text, never markup.
+  const [band, , g] = wrong.models.edited.tables;
+  Object.assign(g, { levels: ["<b>", "b", "c"], lower: [0.6, 0.9, null], upper: [0.9, 1.2, null] });
+  band.upper[9] = 0.99;
+  const named = notes(wrong);
+  assert.equal(text(named), `2 groups outside their interval Predicted Mean · band 10 ${fmt(band.ratio[9])} g · &lt;b&gt; 0.83`);
+  assert.ok(!named.includes("<details"));
+  g.lower[0] = 0;
+  g.upper[0] = 1.5;
+  assert.match(text(notes(wrong)), /^1 group outside its interval /);
+  // Past six they are one line until it is opened.
+  band.upper = band.upper.map(() => 0.99);
+  assert.match(notes(wrong), /^<details class="check-fold"><summary>10 groups outside their interval<\/summary><dl/);
 });

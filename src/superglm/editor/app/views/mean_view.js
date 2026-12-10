@@ -17,11 +17,13 @@
  * against fit gives the difference under each score, the reason a mode is left out, and the
  * split's table, and in By threshold the CRPS difference, the split's CRPS table and each
  * curve's area. Calibration by threshold gives its totals: MCB against its luck line, DSC, UNC
- * and the CRPS they make. None of it is ever orange.
+ * and the CRPS they make. Actual over expected names its groups outside their interval. None of
+ * it is ever orange.
  */
 
 import { COMPARE_LEVELS, hasQuantileMode } from "../state/compare_view.js";
 import { thresholdText } from "../state/graph_choice.js";
+import { aeOutsideGroups } from "../chart/check_plots.js";
 import { DEFAULT_READING, calibrationAxis, countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
 import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
 
@@ -33,6 +35,7 @@ import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
 /** @typedef {import('../api/contracts.js').GapSegment} GapSegment */
 /** @typedef {import('../api/contracts.js').ThresholdCalibrationStats} ThresholdCalibrationStats */
 /** @typedef {import('../api/contracts.js').ThresholdCompareStats} ThresholdCompareStats */
+/** @typedef {import('../chart/check_plots.js').AEStats} AEStats */
 /** @typedef {import('../state/compare_view.js').CompareView} CompareView */
 /** @typedef {import('../chart/threshold_plots.js').ThresholdReading} ThresholdReading */
 /**
@@ -404,13 +407,32 @@ export function thresholdNotesMarkup(body) {
     + (tail ? `<p class="check-note">${escapeHTML(tail)}</p>` : "");
 }
 
+// More groups outside their interval than this are folded under their count.
+const OUTSIDE_SHOWN = 6;
+
 /**
- * The lines under a plot drawn large, for the mean cards and the threshold views, then the body's
- * own sentences; empty for the other checks, or before the body is in.
+ * Actual over expected's line under the chart: the groups outside their interval, each its input,
+ * its name and its ratio, folded where they are many; empty where there are none.
+ * @param {AEStats} stats @returns {string}
+ */
+export function outsideNotesMarkup(stats) {
+  const groups = aeOutsideGroups(stats);
+  if (groups.length === 0) return "";
+  const head = groups.length === 1 ? "1 group outside its interval" : `${groups.length.toLocaleString("en")} groups outside their interval`;
+  const items = groups.map(({ input, group, ratio }) => `<div><dt>${escapeHTML(`${input} · ${group}`)}</dt><dd>${escapeHTML(fmt(ratio))}</dd></div>`);
+  const list = `<dl class="check-corner check-outside-list">${items.join("")}</dl>`;
+  return groups.length > OUTSIDE_SHOWN ? `<details class="check-fold"><summary>${head}</summary>${list}</details>`
+    : `<p class="check-note">${head}</p>${list}`;
+}
+
+/**
+ * The lines under a plot drawn large, for the mean cards, the threshold views and actual over
+ * expected, then the body's own sentences; empty for the other checks, or before the body is in.
  * @param {string} kind @param {CheckPayload|null} payload @param {CompareView} view @returns {string}
  */
 export function checkNotesMarkup(kind, payload, view) {
   const body = answered(payload);
+  if (body && kind === "check_ae") return outsideNotesMarkup(/** @type {AEStats} */ (/** @type {unknown} */ (body)));
   const kinds = ["check_mean", "check_exceedance", "check_compare", "check_threshold_calibration", "check_compare_threshold"];
   if (!body || !kinds.includes(kind)) return "";
   // The body's own sentences, which the editor writes, follow what the view draws.

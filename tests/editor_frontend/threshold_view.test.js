@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { CHECK_REPORTS, facetKey, graphKey } from "../../src/superglm/editor/app/api/contracts.js";
+import { CHECK_UNANSWERED } from "../../src/superglm/editor/app/state/assess.js";
 import { withCompareView } from "../../src/superglm/editor/app/state/compare_view.js";
 import { withGraphChoice } from "../../src/superglm/editor/app/state/graph_choice.js";
 import { drawnKey } from "../../src/superglm/editor/app/state/selectors.js";
@@ -36,7 +37,7 @@ const barsIn = (scene, role) => (scene.layers.find((layer) => layer.role === rol
 test("Calibration by threshold's face: not read until opened, then where it is above the luck line, the rows there, and its total", () => {
   for (const status of ["idle", "updating", "stale"]) assert.deepEqual(checkFace(KIND, null, status), { ...NOT_READ_FACE, flagged: false }, status);
   assert.equal(NOT_READ_FACE.value, "Not read yet · open it to compute");
-  assert.equal(checkFace(KIND, null, "error").note, "Check unavailable.");
+  assert.equal(checkFace(KIND, null, "error").note, CHECK_UNANSWERED);
   const wrong = calibrationBody("wrong");
   const face = checkFace(KIND, thresholdPayload(KIND, wrong), "current");
   // Where MCB is above its luck line and the share of rows in that range, not a count of

@@ -26,9 +26,12 @@
 .diagnose-fits[data-plain="true"] {
   max-width: 560px;
 }
-/* The verdict takes what the numbers leave. */
+/* The fit's name takes its text's width, and the verdict what the numbers leave. */
+.report-table.diagnose-fits {
+  table-layout: auto;
+}
 .diagnose-fits th:first-child {
-  width: 112px;
+  width: 1px;
 }
 .diagnose-fits th.diagnose-search {
   width: 20%;

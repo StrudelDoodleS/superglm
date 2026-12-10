@@ -24,7 +24,7 @@ import { renderMetricGrid } from "./metrics.js";
 import { renderReport } from "./reports.js";
 import { shapeButtonState, shapeRangeForSelection } from "./shapes.js";
 import { createEditorActions } from "./state/actions.js";
-import { assessEntry, assessGroups, guideView, openableView, overviewReports, tabOf } from "./state/assess.js";
+import { CHECK_UNANSWERED, assessEntry, assessGroups, guideView, openableView, overviewReports, tabOf } from "./state/assess.js";
 import {
   canAddGraph, graphViewGone, holdsGraph, loadGraphChoice, saveGraphChoice, withGraphChoice, withPicker
 } from "./state/graph_choice.js";
@@ -1562,7 +1562,7 @@ function renderCheckPanel() {
       loading: "Loading check...",
       updating: "Updating check...",
       stale: "Check may be stale.",
-      error: "Check unavailable."
+      error: CHECK_UNANSWERED
     });
   }
   readingGuide.sync();

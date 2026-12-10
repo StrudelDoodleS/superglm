@@ -820,7 +820,8 @@ optional graphs (**Exceedance reliability**, **Calibration by threshold**, **Edi
 Overview cards show these states:
 
 - While a report or check loads: "Loading report..." or "Loading check...".
-- When a first request fails: "Report unavailable." or "Check unavailable.".
+- When a first request fails: "Report unavailable.", or for a check, why: "This check could not be
+  loaded: the editor's server did not answer. Retry to load it again." when the server has gone.
 - When a card keeps a number from an earlier result: "Earlier result", with "Update failed. …" when
   an update failed.
 - For **Calibration by threshold**, which is computed only when you open it: "Not read yet · open it
@@ -859,7 +860,9 @@ The default checks inspect a SuperLSS model's predicted distribution on one spli
 - **PIT histogram** places each observed value at its predicted cumulative probability across 20
   bars; a well-fitting model gives flat bars.
 - **Actual over expected** compares observed totals with predicted totals across bands of the
-  predicted Mean and groups of each input, with variance-based intervals around 1.
+  predicted Mean and groups of each input. Each group's interval comes from the predicted
+  distribution's variance, and a group whose interval leaves out 1 is listed under the plot. A group
+  of few rows can land far above 1 by chance, so its interval reaches further down than up.
 - **Mean reliability** plots the average observed outcome against the predicted Mean as a rising
   staircase; see [Mean reliability](#mean-reliability) below.
 - **Quantile calibration** plots the share of rows above each of 11 predicted quantiles against the

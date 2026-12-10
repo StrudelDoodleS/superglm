@@ -33,6 +33,7 @@ from superglm import (
     bind_predictor,
     cat,
     collapse_levels,
+    re,
     s,
     term,
     ti,
@@ -348,14 +349,17 @@ def test_the_ae_body_sums_to_the_split_and_reads_its_interval_from_the_gamma_law
 
 
 @pytest.mark.parametrize(
-    ("name", "sides"), [("calm", set()), ("wrong", set()), ("wrong_mean", {-1, 1})]
+    ("name", "sides"), [("calm", set()), ("wrong", {-1}), ("wrong_mean", {-1, 1})]
 )
 def test_the_ae_flag_counts_the_intervals_that_exclude_one(name, sides, request):
-    """``outside`` counts the intervals ratio -/+ z se that leave out 1, on either side, at the
-    split's simulated ``z``.
+    """``outside`` counts the intervals that leave out 1, on either side: those of the groups
+    whose score on SciPy's gamma is above the split's simulated ``z``. Each interval reaches
+    below its ratio as far as the gamma's ``z`` quantile lies above 1, and above it as far as
+    the other quantile lies below 1.
 
-    WRONG_MEAN's group b lies above its interval and group a below, so A/E flags; CALM's and
-    WRONG's right Mean leaves none out. Mutation check: a count of one side alone fails.
+    WRONG_MEAN's group b lies above its interval and group a below, so A/E flags; CALM leaves
+    none out, and WRONG one, where its Mean's curve follows a few of its large amounts.
+    Mutation check: a count of one side alone fails.
     """
     case = request.getfixturevalue(name)
     body = check_body("check_ae", case.lss, case.validation, inputs=["x", "g"])
@@ -366,12 +370,129 @@ def test_the_ae_flag_counts_the_intervals_that_exclude_one(name, sides, request)
         for ratio, se, lower, upper in zip(
             table["ratio"], table["ratio_se"], table["lower"], table["upper"], strict=True
         ):
-            assert lower == pytest.approx(ratio - z * se) and upper == pytest.approx(ratio + z * se)
-            if abs(ratio - 1.0) > z * se:
+            low, high = (
+                _gamma_ratio(se).ppf(special.ndtr(-z)),
+                _gamma_ratio(se).isf(special.ndtr(-z)),
+            )
+            assert lower == pytest.approx(max(0.0, ratio - (high - 1.0)), rel=1e-9)
+            assert upper == pytest.approx(ratio + (1.0 - low), rel=1e-9)
+            if _ae_scores(ratio, se) > z:
                 found.append(1 if ratio > 1.0 else -1)
     assert set(found) == sides
     assert body["outside"] == len(found) and body["flagged"] == bool(found)
     assert body["cells"] == sum(len(t["ratio_se"]) for t in body["tables"])
+
+
+#: One group of 400 rows, and 60 groups of two.
+_TINY_GROUPS = np.repeat(["big", *(f"t{i:02d}" for i in range(60))], [400] + [2] * 60)
+
+
+def _planted_miss(family, predictors, draw, size) -> tuple[SuperLSS, EvaluationDataset]:
+    """A fit to ``draw``'s outcomes over ``_TINY_GROUPS``, and as many held out, the big
+    group's scaled until their total is ``size`` times its predicted one."""
+    rng = np.random.default_rng(SEED)
+    X = pd.DataFrame({"g": _TINY_GROUPS})
+    lss = SuperLSS(family, *predictors).fit(X, draw(rng), lambdas={"mean:g#wiggle": 1e3})
+    y, big = draw(rng), _TINY_GROUPS == "big"
+    y[big] *= size * lss.predict(X)[big].sum() / y[big].sum()
+    return lss, _validation(X, y)
+
+
+def _groups_outside(body: dict[str, Any], name: str) -> list[str]:
+    (table,) = [table for table in body["tables"] if table["covariate"] == name]
+    edges = zip(table["levels"], table["lower"], table["upper"], strict=True)
+    return [level for level, lower, upper in edges if lower > 1.0 or upper < 1.0]
+
+
+def test_a_big_group_that_misses_is_flagged_beside_many_tiny_ones():
+    """A group of 400 gamma outcomes whose total is 22% below its predicted one, beside 60
+    groups of two, whose ratios are very skewed: it is the one group outside its interval, and
+    no interval reaches below zero. Mutation check: scoring each group by ``|ratio - 1| /
+    ratio_se`` lets the groups of two set ``z`` at 6.0, where the 400 rows score 4.4."""
+    family = GammaLS()
+    lss, held = _planted_miss(
+        family,
+        (family.mean(re("g")), family.scale()),
+        lambda rng: rng.gamma(1.0, 100.0, len(_TINY_GROUPS)),
+        0.78,
+    )
+    body = check_body("check_ae", lss, held, inputs=["g"])
+    assert body["level_source"] == "simulated" and _groups_outside(body, "g") == ["big"]
+    assert all(lower >= 0.0 for table in body["tables"] for lower in table["lower"])
+
+
+def test_groups_with_no_outcome_at_all_leave_a_big_groups_miss_flagged():
+    """Tweedie outcomes, about three in four of them zero: every replicate has a group of two
+    whose total is zero, whose lower tail on the gamma is far past any other's. Read at the
+    chance of that zero, it sets no ``z``: the group of 400 at half its predicted total is the
+    one group outside its interval. Mutation check: without that floor ``z`` is 21, and nothing
+    is outside."""
+    family = TweedieLSS()
+
+    def draw(rng):
+        count = rng.poisson(0.3, len(_TINY_GROUPS))
+        return np.where(count > 0, rng.gamma(np.maximum(count, 1), 100.0), 0.0)
+
+    predictors = (family.mu(re("g")), family.phi(), family.p())
+    lss, held = _planted_miss(family, predictors, draw, 0.5)
+    replicates = checks._scored_replicates(lss, held, inputs=["g"])
+    assert np.all(np.any(replicates.totals["g"] == 0.0, axis=1))
+    body = check_body("check_ae", lss, held, inputs=["g"])
+    assert body["level_source"] == "simulated" and _groups_outside(body, "g") == ["big"]
+
+
+@pytest.mark.parametrize("log_zero", [-np.inf, -3.0, np.nan], ids=["no-zero", "zero", "normal"])
+@pytest.mark.parametrize("z", [0.5, 2.0, 5.0, 45.0])
+def test_an_ae_interval_leaves_out_one_exactly_where_its_score_is_above_z(z, log_zero):
+    """Groups of every spread, from a gamma of shape 0.0025 to one of 1e16, at a ratio of zero
+    and just inside and past each edge: the interval leaves out 1 exactly where the score is
+    above ``z``, holds its own ratio, and goes below zero only where the ratio is read as a
+    normal, as a total that may be negative is. A group with no spread, or none finite, has
+    none. Mutation check: edges taken from the normal fail at every spread above 0.01."""
+    se = np.array([20.0, 4.0, 1.0, 0.3, 0.1, 1e-2, 1e-4, 1e-6, 1e-8, 0.0, np.nan, np.inf])
+    read = np.isfinite(se) & (se > 0.0)
+    zero = np.full(se.shape, log_zero)
+    lower, upper = checks._ae_interval(np.ones(se.shape), se, zero, z)
+    # At a ratio of 1 the interval's reach each side is the other edge's distance from 1.
+    edges = np.where(read, 2.0 - upper, 1.0), np.where(read, 2.0 - lower, 1.0)
+    steps = [1.0 + (edge - 1.0) * by for edge in edges for by in (0.9, 1.1)]
+    for ratio in (np.zeros(se.shape), np.ones(se.shape), *(np.maximum(r, 0.0) for r in steps)):
+        lower, upper = checks._ae_interval(ratio, se, zero, z)
+        scores = checks._ae_scores(ratio[read], se[read], zero[read])
+        assert np.all(np.isfinite(scores))
+        outside = (lower > 1.0) | (upper < 1.0)
+        np.testing.assert_array_equal(outside[read], scores > z)
+        assert np.all((lower <= ratio)[read] & (ratio <= upper)[read])
+        assert np.isnan(log_zero) or np.all(lower[read] >= 0.0)
+        assert np.all(np.isnan(lower[~read])) and np.all(np.isnan(upper[~read]))
+
+
+def test_an_ae_interval_of_little_spread_is_the_normals():
+    """As a group's ``ratio_se`` falls its interval becomes ``ratio -/+ z ratio_se``: the
+    gamma's skewness, ``2 ratio_se``, moves each edge by a share of at most about ``z ratio_se /
+    3`` of its reach. Mutation check: a gamma of shape ``1 / ratio_se`` fails."""
+    se = np.array([1e-3, 1e-4, 1e-6, 1e-9])
+    ratio, z = 1.0 + np.array([6.0, -6.0, 2.0, 0.0]) * se, 4.0
+    lower, upper = checks._ae_interval(ratio, se, np.full(4, -np.inf), z)
+    for reach in (ratio - lower, upper - ratio):
+        assert np.all(np.abs(reach / (z * se) - 1.0) <= 0.5 * z * se + 1e-6)
+    assert [*((lower > 1.0) | (upper < 1.0))] == [True, True, False, False]
+
+
+@pytest.mark.pins_behaviour
+def test_an_ae_interval_of_outcomes_that_can_be_negative_is_symmetric():
+    """Pins ``ratio -/+ z ratio_se`` for a Gaussian's groups, whose totals can be negative and
+    are not skewed."""
+    family = GaussianLS()
+    rng = np.random.default_rng(SEED)
+    X = pd.DataFrame({"x": np.zeros(80)})
+    lss = SuperLSS(family, family.location(), family.scale()).fit(X, rng.normal(1.0, 2.0, 80))
+    body = check_body("check_ae", lss, _validation(X, rng.normal(1.0, 2.0, 80)), inputs=[])
+    (table,) = body["tables"]
+    assert body["z"] * table["ratio_se"][0] > 0.0
+    reach = body["z"] * table["ratio_se"][0]
+    assert table["lower"][0] == pytest.approx(table["ratio"][0] - reach, rel=1e-12)
+    assert table["upper"][0] == pytest.approx(table["ratio"][0] + reach, rel=1e-12)
 
 
 def test_a_wrong_family_is_flagged_on_distribution_and_calibration(wrong):
@@ -1432,12 +1553,24 @@ def test_a_payload_without_rows_names_no_split(poisson_glm):
     assert payload["split"] is None and payload["reason"] == body["reason"]
 
 
+def _gamma_ratio(se):
+    """SciPy's gamma of mean 1 and variance ``se^2``, the law a group's ratio is read on."""
+    return stats.gamma(np.asarray(se) ** -2.0, scale=np.asarray(se) ** 2.0)
+
+
+def _ae_scores(ratio, se):
+    """Each group's score: the normal score of the gamma's upper tail above 1, else of its
+    lower. A law with a mass at zero floors the lower tail, which no group here reaches."""
+    law = _gamma_ratio(se)
+    return -special.ndtri_exp(np.where(ratio > 1.0, law.logsf(ratio), law.logcdf(ratio)))
+
+
 def _ae_statistic(body: dict[str, Any]) -> float:
-    """The largest ``|ratio - 1| / ratio_se`` over every cell of every table of an A/E body."""
+    """The largest score over every cell of every table of an A/E body."""
     ratio = np.concatenate([np.asarray(t["ratio"], dtype=np.float64) for t in body["tables"]])
     se = np.concatenate([np.asarray(t["ratio_se"], dtype=np.float64) for t in body["tables"]])
     cells = np.isfinite(se) & (se > 0)
-    return float(np.max(np.abs(ratio[cells] - 1.0) / se[cells]))
+    return float(np.max(_ae_scores(ratio[cells], se[cells])))
 
 
 def _statistics(bodies: dict[str, dict[str, Any]]) -> dict[str, float]:
@@ -1470,7 +1603,7 @@ def _replicate_statistics(scored: Any) -> dict[str, np.ndarray]:
 
 
 def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
-    """Barnard's rule at 99 replicates: the 5th smallest level, or the 5th largest ``|z|``.
+    """Barnard's rule at 99 replicates: the 5th smallest level, or the 5th largest score.
 
     The replicates keep each check's level alone, one float, and it is the statistic of the
     replicate at that rank: for Q-Q, read here from every point's Beta tail. Mutation check: a
@@ -1511,9 +1644,10 @@ def test_a_held_out_split_reads_each_level_from_99_replicates(calm):
     ae = bodies["check_ae"]
     assert ae["z"] == replicates.levels["check_ae"] == np.sort(statistics["check_ae"])[-5]
     for table in ae["tables"]:
-        ratio, se = np.asarray(table["ratio"]), np.asarray(table["ratio_se"])
-        np.testing.assert_array_equal(table["lower"], ratio - ae["z"] * se)
-        np.testing.assert_array_equal(table["upper"], ratio + ae["z"] * se)
+        ratio, law = np.asarray(table["ratio"]), _gamma_ratio(table["ratio_se"])
+        tail = special.ndtr(-ae["z"])
+        np.testing.assert_allclose(table["lower"], ratio + 1.0 - law.isf(tail), rtol=1e-9)
+        np.testing.assert_allclose(table["upper"], ratio + 1.0 - law.ppf(tail), rtol=1e-9)
 
 
 def test_a_supplied_training_split_keeps_the_known_parameter_bands(calm):

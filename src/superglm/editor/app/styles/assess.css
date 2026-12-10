@@ -1378,6 +1378,24 @@
   color: var(--muted);
 }
 
+/* Actual over expected's groups outside their interval. A long list scrolls in its own box, so
+   opening it leaves the plot its room. */
+.check-outside-list {
+  margin-top: 4px;
+  max-height: 88px;
+  overflow: auto;
+}
+
+.check-outside-list dt {
+  overflow-wrap: anywhere;
+}
+
+.check-fold > summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 .check-split-table {
   margin-top: 8px;
   border-collapse: collapse;

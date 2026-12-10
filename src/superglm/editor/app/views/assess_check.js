@@ -10,7 +10,7 @@ import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../
 import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtFigures } from "../format.js";
 import { calibrationAxis, thresholdText } from "../chart/threshold_plots.js";
 import { countText } from "../reports.js";
-import { assessEntry } from "../state/assess.js";
+import { CHECK_UNANSWERED, assessEntry } from "../state/assess.js";
 import { CONTROL_HELP } from "./help_content.js";
 import { defineMachine } from "../state/machine.js";
 
@@ -293,14 +293,14 @@ function answeredFace(report, payload, body) {
 
 /**
  * A check's card face: what left its band, one figure, and whether to flag it. A check with no
- * answer for this model says why, and one not yet answered that it is loading or failed, or for
- * a graph asked on open, that it is not read yet.
+ * answer for this model says why, and one not yet answered that it is loading, or what its
+ * request failed with, or for a graph asked on open, that it is not read yet.
  * @param {GraphKind} report @param {CheckPayload|null} payload @param {EvidenceStatus} status
- * @returns {CheckFace}
+ * @param {string|null} [error] @returns {CheckFace}
  */
-export function checkFace(report, payload, status) {
+export function checkFace(report, payload, status, error = null) {
   if (payload === null) {
-    if (status === "error") return { value: MISSING, note: "Check unavailable.", flagged: false };
+    if (status === "error") return { value: MISSING, note: error || CHECK_UNANSWERED, flagged: false };
     return { ...(asksOnOpen(report) ? NOT_READ_FACE : { value: MISSING, note: "Loading check..." }), flagged: false };
   }
   // With no edit there is nothing to compare, whatever else the answer says.
@@ -360,7 +360,7 @@ export function onOpenStatus(kind, evidence, lastMs, responseKind) {
     };
   }
   if (status === "error" || (status === "stale" && error)) {
-    return { text: error || "Check unavailable.", busy: false, update: false, retry: true };
+    return { text: error || CHECK_UNANSWERED, busy: false, update: false, retry: true };
   }
   if (status === "stale" && evidence.payload === null) {
     return { text: "Interrupted before it finished.", busy: false, update: true, retry: false };

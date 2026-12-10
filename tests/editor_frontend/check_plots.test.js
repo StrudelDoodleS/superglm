@@ -353,8 +353,8 @@ test("each readout says what its point is, in the stated form", () => {
   assert.equal(first("check_qq")[0].text, "Rank 1 of 200 · expected -2.7 · observed -2.91 · band -4.63 to -1.76");
   assert.equal(first("check_pit")[0].text, "0 to 0.05 · 10 values · band 2 to 20");
   const ae = first("check_ae").map((m) => m.text);
-  assert.ok(ae.includes("predicted Mean band 1 · 1.05 · interval 0.715 to 1.39 · 20 rows"), ae.join("\n"));
-  assert.ok(ae.includes("g a · 1.15 · interval 0.94 to 1.35 · 53 rows"), ae.join("\n"));
+  assert.ok(ae.includes("predicted Mean band 1 · 1.05 · interval 0.676 to 1.36 · 20 rows"), ae.join("\n"));
+  assert.ok(ae.includes("g a · 1.15 · interval 0.925 to 1.34 · 53 rows"), ae.join("\n"));
   assert.equal(first("check_calibration")[0].text, "Quantile 1% · exceeded by 99% · band 96.5% to 100%");
 });
 
