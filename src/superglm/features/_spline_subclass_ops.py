@@ -80,29 +80,43 @@ def refuse_max_step(spec: Any) -> None:
             )
 
 
+def _at_a_knot(spec: Any, end: float) -> float:
+    """A stretch's ``end``, or the interior knot it is at but for rounding.
+
+    Evenly placed knots often miss a round number by a rounding error, and a flat stretch
+    covers every knot span it meets.
+    """
+    knot = float(spec._knots[np.argmin(np.abs(spec._knots - end))])
+    inside = spec._lo < end < spec._hi
+    near = abs(knot - end) <= _shape_rule_rows.knot_rounding(spec._knots)
+    return knot if inside and near else end
+
+
 def _collection_pieces(spec: Any, *, stacklevel: int, feature_name: str | None = None) -> list:
     """The spec's rules as pieces on its range, refusing rules a spline cannot fit."""
     refuse_max_step(spec)
-    return _shape_rule_rows.shape_pieces(
+    pieces = _shape_rule_rows.shape_pieces(
         rules_of(spec),
         spec._lo,
         spec._hi,
         stacklevel=stacklevel + 1,
         warning_feature=feature_name,
     )
+    return [(kind, _at_a_knot(spec, a), _at_a_knot(spec, b)) for kind, a, b in pieces]
 
 
 def _collection_limits(
     spec: Any, *, stacklevel: int, feature_name: str | None = None
 ) -> list[_shape_rule_rows.SlopeLimit]:
     """The spec's slope limits (``max_step`` given ``per=``), placed on its range."""
-    return _shape_rule_rows.slope_limits(
+    limits = _shape_rule_rows.slope_limits(
         rules_of(spec),
         spec._lo,
         spec._hi,
         stacklevel=stacklevel + 1,
         warning_feature=feature_name,
     )
+    return [(_at_a_knot(spec, a), _at_a_knot(spec, b), *slope) for a, b, *slope in limits]
 
 
 def placed_rules(spec: Any) -> tuple[list, list[_shape_rule_rows.SlopeLimit]]:
@@ -332,5 +346,11 @@ def _cap_rows(spec: Any) -> LinearConstraintSet | None:
     monotone = any(
         rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None) for rule in rules
     )
-    ends = (spec._lo, spec._hi) if monotone else None
-    return _shape_rule_rows.spline_cap_rows(spec._knots, spec.degree, mean, cap.bounds, ends=ends)
+    return _shape_rule_rows.spline_cap_rows(
+        spec._knots,
+        spec.degree,
+        mean,
+        cap.bounds,
+        domain=(spec._lo, spec._hi),
+        monotone=monotone,
+    )
