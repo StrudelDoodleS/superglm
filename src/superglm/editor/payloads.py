@@ -26,7 +26,7 @@ from superglm.editor.lss.display import lss_history_fields
 from superglm.editor.lss.rules import rule_payload
 from superglm.editor.shapes import shape_payload, waiting_ranges
 from superglm.editor.splice.view import is_splice
-from superglm.editor.terms import term_from_inference
+from superglm.editor.terms import grid_edges, term_from_inference
 from superglm.editor.unseen import unseen_payload
 from superglm.editor.unsmoothed import unsmoothed_available
 from superglm.features.categorical import Categorical
@@ -106,6 +106,8 @@ def session_payload(
         if not lss and display.kind != "relativity":
             # A relativity is what a term without ``display`` shows.
             term_payload["display"] = display.to_payload()
+        if "points" in term.metadata:
+            term_payload["points"] = term.metadata["points"]
         if lss:
             term_payload.update(lss_term_fields(session.model, name))
             term_payload = lss_availability(term_payload)
@@ -573,6 +575,11 @@ def _exposure_payload(term, x_values: list[float], weights: list[float]) -> dict
             "y": [float(v) for v in w],
             "label": "exposure",
         }
+    if "points" in term.metadata:
+        # The grid is finer at a jump or a kink, so the exposure is read on an even one.
+        edges, even = grid_edges(term.x), np.linspace(term.x[0], term.x[-1], w.size)
+        w = np.diff(np.interp(grid_edges(even), edges, np.append(0.0, np.cumsum(w))))
+        x_values = even.tolist()
     return {
         "kind": "density",
         "x": [float(v) for v in x_values],

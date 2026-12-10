@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, as_eager_frame
+from superglm.features.points import points_of
 from superglm.solvers.mode_score import two_sum
 from superglm.solvers.pirls import PIRLSResult
 
@@ -196,12 +197,9 @@ def _replace_group_column_means(
     column_means: NDArray[np.float64],
 ) -> list[dict[str, Any]]:
     """Return group metadata with the exact runtime column means substituted in."""
-    if len(groups) != 1:
-        raise ValueError("Public runtime mean substitution currently requires a single group")
-
-    group_state = dict(groups[0])
-    group_state["column_means"] = np.asarray(column_means, dtype=np.float64)
-    return [group_state]
+    widths = [len(group["column_means"]) for group in groups]
+    parts = np.split(np.asarray(column_means, dtype=np.float64), np.cumsum(widths)[:-1])
+    return [{**group, "column_means": part} for group, part in zip(groups, parts, strict=True)]
 
 
 def _term_shift_from_groups(
@@ -253,6 +251,9 @@ def _materialize_public_term(
         return True
 
     _apply_r_inv_centering(spec, column_means)
+    if points_of(spec):
+        means = groups[1]["column_means"]
+        spec._point_means = means if spec._point_means is None else spec._point_means + means
     return True
 
 
@@ -263,7 +264,8 @@ def _can_materialize_public_term(
     groups: list[dict[str, Any]],
 ) -> bool:
     """Whether this term can be canonicalized directly in the public model."""
-    if term_kind != "feature" or len(groups) != 1:
+    # A spline has one group, and another for its points.
+    if term_kind != "feature" or len(groups) != 1 + bool(points_of(spec)):
         return False
 
     if getattr(spec, "_scop_Sigma", None) is not None:

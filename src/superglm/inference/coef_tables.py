@@ -13,7 +13,8 @@ from numpy.typing import NDArray
 
 from superglm._weight_units import coefficient_covariance, standard_errors
 from superglm.features._stretch import stretch_texts
-from superglm.features.constraint import held_with, rule_reach, rules_of
+from superglm.features.constraint import declared_rules, held_with, rule_reach, rules_of
+from superglm.features.points import points_of
 from superglm.inference._metrics_design import MetricsDesign, factor_from_gram, weighted_moments
 from superglm.inference._term_covariance import (
     Determinacy,
@@ -766,7 +767,7 @@ class _CoefTable:
 
     def rules_text(self, spec: Any) -> str | None:
         """A term's rules as its rule line shows them, or None."""
-        rules = rules_of(spec)
+        rules = declared_rules(spec)
         if self.change_points is not None:
             rules = self.change_points.read(rules)
         return rules.describe() or None
@@ -1147,7 +1148,19 @@ class _CoefTable:
         return rows
 
     def spline_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
-        """A spline group's Wood test row (a legacy ``linear`` subgroup's is a Wald test)."""
+        """A spline group's Wood test row (a legacy ``linear`` subgroup's is a Wald test).
+
+        Its points are a coefficient each, so the spline's row tests the curve without them.
+        One whose place the fit found has no test: the place was chosen on the data.
+        """
+        if g.subgroup_type == "points":
+            name = str(g.feature_name)
+            return [
+                self.coefficient_row(
+                    g, i, f"{name}[{point}]", name, point=point, withheld=point.found is not None
+                )
+                for i, point in enumerate(points_of(spec))
+            ]
         fields = {
             **self.spline_fields(g.name, spec),
             **self.rule_fields(spec, g),

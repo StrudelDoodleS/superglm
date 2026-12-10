@@ -327,6 +327,82 @@ OrderedCategorical(
 The editor's shape icons write these ranges for you; see
 [Editing a Fitted Model](../tutorials/edit-a-model-in-the-browser.md).
 
+### A jump or a kink
+
+A spline is smooth, so it draws a step or a corner as a bend. Where the input
+has one, say so on the term:
+
+- `sg.s("age").jump(at=25)` lets the prediction move in one step at 25. A value
+  of exactly 25 is above the step.
+- `sg.s("age").kink(at=65)` lets the slope change at once at 65.
+
+To have the fit find the place, give it `sg.change_point()`. Here the kink is
+typed and the jump is found, in a simulated book:
+
+```python
+import numpy as np
+import pandas as pd
+
+import superglm as sg
+
+rng = np.random.default_rng(7)
+df = pd.DataFrame({"age": rng.integers(18, 86, 60_000).astype(float)})
+eta = -0.8 + 0.15 * np.sin(df["age"] / 9) - 0.4 * (df["age"] >= 25)
+eta += 0.04 * np.maximum(df["age"] - 65, 0)
+y = rng.poisson(np.exp(eta)).astype(float)
+
+step = sg.change_point(within=(20, 35))
+age = sg.s("age").jump(at=step).kink(at=65)
+
+model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[age])
+model.fit_reml(df, y)
+print(model.summary())
+```
+
+```{figure} ../images/points/jump_and_kink.png
+:alt: The fitted relativity of age in a simulated book, as two curves over the observed average at each age. The spline alone slides down across the early twenties and bends up around 65. With the jump and the kink, the curve drops in one step at 25 and turns a corner at 65.
+
+The spline alone spreads the step over the ages beside it.
+```
+
+The summary has a row and a sentence for each:
+
+```text
+  Term                  coef    std err        z    P>|z|    [0.025    0.975]
+  age              [spline, 11 params, chi2(6.4)=156.7, p=<0.001]
+  age[kink at 65]     0.0283     0.0125    2.258    0.024     0.004     0.053
+  age[jump at 25]    -0.4072     0.0516      ---      ---       ---       ---
+
+age: At 65, the slope of the log relativity rises by 0.0283 per unit.
+age: At 25, the relativity just above the jump is 0.665 times that just below it; 25
+itself is above.
+Change point on age: 25, the position that fits best of the 16 searched, from 20 to
+35. Positions that fit about as well (within 7.35): 25. Standard errors take the
+position as given and do not account for the search.
+```
+
+- **The coefficient** is on the scale of the linear predictor: how far the curve
+  moves at a jump, or how much its slope changes at a kink. The sentence gives a
+  jump as a relativity.
+- **A typed place has a test and an interval. A found one has neither.** The fit
+  put it where the data step most, so a test there would find a step too easily.
+  The error takes the place as given and does not count the search.
+- `model.term_inference("age").points` holds the same numbers.
+
+What else to know:
+
+- A term takes several, each at its own place.
+- A shape rule that runs across a jump holds for it too: `increasing` lets it go
+  up only. To leave the jump free, write the rule on each side, as in
+  `C.increasing.below(25) & C.increasing.above(25)`.
+- An interaction reads the curve without its jumps and kinks.
+- In a rating table, a band starts at each place. In the editor, dragging the
+  curve keeps their size.
+- `SuperLSS` does not take one yet.
+
+[A jump or a kink the fit finds](constrain-a-smooth.md#a-jump-or-a-kink-the-fit-finds)
+says which places are tried, and what that costs.
+
 ## Monotone Splines
 
 If monotonicity is part of the model specification, prefer solver-backed
@@ -390,38 +466,8 @@ On the numeric axis a `Piecewise` is deliberately degree-1 only: the exported
 knot rows *are* the model under linear interpolation, so the workbook alone
 reproduces every prediction exactly. Any higher degree would break that
 workbook-alone contract, so a numeric-axis `degrees=` other than all-1 refuses
-loudly. Higher-degree shapes on a numeric axis belong to `Spline`, or to the
-composition below.
-
-### The hinge composition (curvature plus a stated corner)
-
-To combine a smooth body with a stated corner at `c` — the cap-then-flat and
-curve-then-straight shapes banded factors keep wanting — compose two terms on
-transformed columns instead of reaching for a segmented numeric basis:
-
-```python
-X = X.assign(
-    age_body=X["age"].clip(upper=60),
-    age_tail=X["age"].clip(lower=60),
-)
-model = SuperGLM(
-    family="poisson",
-    selection_penalty=0.0,
-    features={
-        "age_body": Spline(kind="cr", n_knots=6),   # smooth below the corner
-        "age_tail": Piecewise(breaks=[70]),         # kinked line above it
-    },
-)
-```
-
-Value continuity at `c` is structural (both terms are flat past their own
-range), the kink at `c` is an estimated, testable contrast, and the penalties
-stay block-separate. The device is the additive hinge basis of MARS —
-reflected pairs of one-sided truncated power functions (Friedman 1991,
-"Multivariate Adaptive Regression Splines", *Ann. Statist.* 19(1):1–67) —
-with the knot stated rather than searched. A C¹ seam between the blocks would
-need a cross-block constraint and is out of scope; if the join must be smooth,
-use one `Spline` with stated knots instead.
+loudly. Higher-degree shapes on a numeric axis belong to `Spline`, which can
+carry [a jump or a kink](#a-jump-or-a-kink) as well.
 
 ## Categorical
 

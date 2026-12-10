@@ -60,6 +60,7 @@ from superglm.diagnostics.convergence import (
 from superglm.diagnostics.separation import refuses_on_publication
 from superglm.distributions import resolve_distribution, scale_is_known
 from superglm.features.interaction import declared_group_names
+from superglm.features.points import finds_points
 from superglm.links import resolve_link
 from superglm.model import fit_method, runtime_canonicalize
 from superglm.model.fit_ops import (
@@ -281,6 +282,12 @@ def _refuse_unsupported_terms(model) -> None:
                 f"fit_ncv does not support {kind.__name__} terms ({', '.join(names)}); "
                 "choose this model's smoothing with fit_reml."
             )
+    finds = [repr(name) for name, spec in model._specs.items() if finds_points(spec)]
+    if finds:
+        raise ValueError(
+            f"fit_ncv does not find the place of a jump or a kink ({', '.join(finds)}); "
+            "type the place, or choose this model's smoothing with fit_reml."
+        )
 
 
 def _refuse_constrained_terms(model) -> None:

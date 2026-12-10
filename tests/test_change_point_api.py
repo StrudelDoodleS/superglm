@@ -78,7 +78,7 @@ def test_two_equal_ends_leave_nothing_to_search():
     [
         (
             lambda t: C.increasing.below(t) & C.cap(0.5, 2) & C.increasing.above(t),
-            r"^increasing\.below\(change_point\(\)\) & increasing\.above\(change_point\(\)\) is "
+            r"^feature 'x': increasing\.below\(change_point\(\)\) & increasing\.above\(change_point\(\)\) is "
             r"the same rule on both sides of the change point, so it asks for the same shape "
             r"wherever the point lands; write increasing and drop the change point$",
         ),
@@ -89,9 +89,11 @@ def test_two_equal_ends_leave_nothing_to_search():
         (lambda t: C.flat.below(t) & C.flat.above(t), "a flat rule needs a stretch"),
     ],
 )
-def test_the_same_rule_on_both_sides_is_refused(rules, match):
+def test_the_same_rule_on_both_sides_is_refused_at_the_fit(rules, match):
+    x = np.linspace(0, 100, 200)
+    term = sg.s("x", constraint=rules(sg.change_point()))
     with pytest.raises(ValueError, match=match):
-        sg.s("x", constraint=rules(sg.change_point()))
+        sg.SuperGLM(family="poisson", terms=[term]).fit(pd.DataFrame({"x": x}), x)
 
 
 def test_a_post_fit_rule_takes_no_change_point():

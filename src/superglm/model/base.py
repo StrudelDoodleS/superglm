@@ -29,6 +29,7 @@ from superglm.dm_builder import (
 from superglm.features._change_point_rows import check_combinations
 from superglm.features.interaction import declared_group_names
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
+from superglm.features.points import support, to_find
 from superglm.group_matrix import DesignMatrix
 from superglm.links import (
     Link,
@@ -1902,6 +1903,9 @@ def model_build_design_matrix(
     )
     model._dm = result.dm
     if caps_enforced:
+        for name, spec in model._specs.items():
+            if to_find(spec):
+                spec._support = support(spec, frame.column_array(name), result.sample_weight)
         check_combinations(model._specs)
     # Every fit path funnels through here, so this is the first point the
     # design width is known: wide designs the structured backend can take

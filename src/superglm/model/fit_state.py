@@ -346,6 +346,9 @@ class ModelConfig:
             "_distribution_fitted": None,
             "_resolved_penalty": None,
         }
+        for spec in work_model._specs.values():
+            if getattr(spec, "_found", None) is not None:
+                spec._found = None
         work_model._config = type(self).capture(work_model)
         return work_model
 

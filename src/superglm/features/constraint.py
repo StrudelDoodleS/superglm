@@ -352,20 +352,10 @@ class ConstraintRules:
                     self._refuse_overlap(a, b)
 
     def _refuse_change_points(self) -> None:
-        """Refuse change points no fit can place: on a rule that reaches, or under one shape."""
+        """Refuse a change point on a rule that reaches, which no fit can place."""
         ruled = [r for r in self.rules if r.change_points]
         if ruled and any(r.interactions for r in self.rules):
             raise _refuse_reach_to_change_point(ruled[0]._text())
-        for point in self.change_points:
-            above = {r.kind: r for r in ruled if r.lo == point}
-            for below in (r for r in ruled if r.hi == point and r.kind in above):
-                whole = replace(below, hi=above[below.kind].hi)
-                self._validate_one(whole)
-                raise ValueError(
-                    f"{below.describe()} & {above[below.kind].describe()} is the same rule on "
-                    "both sides of the change point, so it asks for the same shape wherever the "
-                    f"point lands; write {whole.describe()} and drop the change point"
-                )
 
     @staticmethod
     def _validate_one(r: ConstraintSpec) -> None:
@@ -487,7 +477,13 @@ Constraint = _ConstraintNamespace()
 
 
 def rules_of(spec: Any) -> ConstraintRules:
-    """The rules a spline spec carries, reading current fields then the legacy ones."""
+    """The rules a spline spec carries: those declared, or where its fit typed their ends, those."""
+    found = getattr(spec, "_found", None)
+    return declared_rules(spec) if found is None else found.rules
+
+
+def declared_rules(spec: Any) -> ConstraintRules:
+    """The rules a spline spec was given, reading current fields then the legacy ones."""
     rules = getattr(spec, "constraint_rules", None)
     if rules:  # a spec saved before collections holds the empty class default
         return rules

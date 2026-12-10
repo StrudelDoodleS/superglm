@@ -7,6 +7,7 @@ SuperLSS are in ``distributional/solver/change_points.py``.
 from __future__ import annotations
 
 import copy
+import itertools
 import logging
 import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -26,13 +27,16 @@ from superglm.features._change_point_rows import (
     Combinations,
     Nesting,
     Positions,
+    _binding,
     _span,
     always_level,
     candidates,
     change_point_rows,
+    change_points_of,
     combinations,
     joined,
     keeps_typed_rows,
+    kinds_at,
     nesting,
     rows_at,
     searched,
@@ -51,8 +55,10 @@ from superglm.features._spline_ranges import constraint_null_space
 from superglm.features._spline_subclass_ops import _shown_and_held
 from superglm.features.change_point import (
     CUTOFF,
+    JUMP_CUTOFF,
     BetterEnd,
     ChangePoint,
+    Found,
     FoundChangePoint,
     HeldLevel,
     Measure,
@@ -62,8 +68,10 @@ from superglm.features.change_point import (
 )
 from superglm.features.constraint import ConstraintRules, _fmt, rules_of
 from superglm.features.ordered_categorical import OrderedCategorical
-from superglm.group_matrix import DesignMatrix
+from superglm.features.points import columns, to_find, with_places
+from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.links import stabilize_eta
+from superglm.model.fit_state import configured_lambda2
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.solvers import change_point_search
@@ -100,25 +108,27 @@ def search(
     *,
     tol: float,
     theta_open: bool = False,
+    X: Any = None,
     **solver,
 ) -> PIRLSResult:
     """The fit to publish: the one at the change points found, or ``base``.
 
     ``base`` is the fit without the rules that end at change points, whose groups hold every
     other row; the groups are left with the rows of the fit returned. ``base`` is returned when
-    the model declares no change point, when a later fit of the same call will search
-    (``_change_points_wait``, told whether theta may still move), and when no position could be
-    fitted. ``solver`` holds what ``base`` was solved with: its penalties, budget and backend.
+    the model declares no change point or has its places (``find_points``), when a later fit of
+    the same call will search (``_change_points_wait``, told whether theta may still move), and
+    when no position could be fitted. ``solver`` holds what ``base`` was solved with: its
+    penalties, budget and backend. ``X`` has the columns of the jumps and kinks to find.
     """
     placements = getattr(model, "_change_points", None)
-    if placements is None:
+    if placements is None or placements.reports:
         return base
     base_mu = _mean(model, base, offset)
     waits = getattr(model, "_change_points_wait", None)
     if waits is not None and waits(model, y, base_mu, sample_weight, theta_open):
         return base
 
-    refits = _Refits(model, base, base_mu, y, sample_weight, offset, tol=tol, **solver)
+    refits = _Refits(model, base, base_mu, y, sample_weight, offset, tol=tol, X=X, **solver)
     smoothed = {
         model._groups[penalty.group_index].feature_name
         for penalty in refits.settings["reml_penalties"] or ()
@@ -136,6 +146,33 @@ def search(
         refits.put({})
         return base
     return result
+
+
+def find_points(model, first, X, y) -> None:
+    """Type the places of a model's jumps and kinks, found from ``first``, its fit without them.
+
+    Every other change point is found with them, at that fit's smoothing.
+    """
+    del first._change_points_wait
+    search(
+        first,
+        first._solver_pirls_result(),
+        np.asarray(y, dtype=np.float64),
+        first._fit_weights,
+        first._fit_offset,
+        X=X,
+        tol=first._tol,
+        max_iter=first._max_iter,
+        lambda2=getattr(first, "_reml_lambdas", None) or configured_lambda2(first),
+        reml_penalties=getattr(first, "_reml_penalties", None),
+        direct_solve=first._direct_solve,
+    )
+    model._change_points = first._change_points
+    reports = {report.point: report for report in first._change_points.reports}
+    if at := first._change_points.positions:
+        for name, spec in first._specs.items():
+            if change_points_of(spec):
+                model._specs[name]._found = Found(reports, _binding(spec, rules_of(spec).at(at)))
 
 
 class Fits(Protocol):
@@ -160,30 +197,34 @@ class Fits(Protocol):
 class _Sought(NamedTuple):
     """The change points of a model's built terms, and the positions a fit tries them at.
 
-    ``on`` holds the terms each is on, by name, and ``side`` where its stronger rule is.
+    ``on`` holds the terms each is on, by name, ``kinds`` what their curves have there, and
+    ``side`` where its stronger rule is; one that moves a column takes the best fit.
     ``placed`` is keyed by each position's place among its change point's, lowest first.
     """
 
     terms: dict[Any, Any]
     on: dict[ChangePoint, dict[Any, Any]]
+    kinds: dict[ChangePoint, set[str]]
     side: dict[ChangePoint, Nesting]
     possible: dict[Any, Combinations]
     placed: dict[Combination, dict[ChangePoint, Any]]
 
 
 def _sought(specs: Mapping[Any, Any]) -> _Sought:
-    terms = {name: spec for name, spec in specs.items() if rules_of(spec).change_points}
+    terms = {name: spec for name, spec in specs.items() if change_points_of(spec)}
     tried = searched(terms)
     on = {
-        point: {n: spec for n, spec in terms.items() if point in rules_of(spec).change_points}
+        point: {n: spec for n, spec in terms.items() if point in change_points_of(spec)}
         for point in tried
     }
+    kinds = {p: {kind for spec in x.values() for kind in kinds_at(spec, p)} for p, x in on.items()}
     possible = {name: combinations(spec, tried) for name, spec in terms.items()}
     return _Sought(
         terms,
         on,
+        kinds,
         {
-            point: nesting([rules_of(x) for x in specs.values()], point)
+            point: "free" if kinds[point] else nesting([rules_of(x) for x in specs.values()], point)
             for point, specs in on.items()
         },
         possible,
@@ -255,7 +296,7 @@ def place(
         )
         better_ends = {
             point: None
-            if outcome.chosen is None or sought.side[point] != "free"
+            if outcome.chosen is None or sought.side[point] != "free" or sought.kinds[point]
             else left_out_end(i, outcome.chosen, scale if outcome.scaled else 1.0)
             for i, point in enumerate(sought.on)
         }
@@ -279,6 +320,7 @@ def place(
         fits=fits,
         # a fit that is held level at every position is under some of the rules already
         changes_nothing=not any(held.values())
+        and not any(sought.kinds.values())
         and all(keeps_typed_rows(spec, positions) for spec in terms.values())
         and refits.changes_nothing(),
     )
@@ -320,9 +362,11 @@ class _Refits:
         tol: float,
         lambda2,
         reml_penalties=None,
+        X: Any = None,
         **solver,
     ) -> None:
         self.settings = {"tol": tol, "lambda2": lambda2, "reml_penalties": reml_penalties, **solver}
+        self.settings["X"] = self.X = X
         self.model, self.base, self.base_mu = model, base, base_mu
         self.y, self.weights, self.offset = y, sample_weight, offset
         dm, groups = model._dm, model._groups
@@ -357,11 +401,11 @@ class _Refits:
 
     def at(self, positions: Positions) -> Refit:
         """The fit at ``positions``: its coefficients, and what it takes to publish it."""
-        end = Settled()
+        end, fits = Settled(), self.with_points(positions)
         try:
-            self.put(positions)
-            result, *_ = self.solve(
-                **_start(self.base),
+            fits.put(positions)
+            result, *_ = fits.solve(
+                **_start(fits.base),
                 compute_rank_info=False,
                 _compute_fit_statistics=False,
                 _compute_reml_geometry=False,
@@ -370,10 +414,31 @@ class _Refits:
         except ValueError as why:  # LinAlgError is one
             logger.info("no fit with change points at %s: %s", list(positions.values()), why)
             return Refit("failed")
-        rise = self.rise(result)
+        rise = fits.rise(result)
         if result.termination_reason in _FAILED or not math.isfinite(rise):
             return Refit("failed")
         return Refit("converged" if result.converged else "not_converged", rise, end)
+
+    def with_points(self, positions: Positions) -> _Refits:
+        """These fits with a column for every jump and kink that ``positions`` places."""
+        model, base, dm = copy.copy(self.model), self.base, self.model._dm
+        matrices, p = list(dm.group_matrices), dm.p
+        groups = [replace(group) for group in model._groups]
+        for name, spec in model._specs.items():
+            if n := len(to_find(spec)):
+                found = columns(with_places(spec, positions), self.X.column_array(name))[:, -n:]
+                block = GroupSlice(f"{name}:found", p, p + n, penalized=False)
+                groups.append(replace(block, feature_name=name, subgroup_type="found"))
+                matrices.append(DenseGroupMatrix(found))
+                p += n
+        if p == dm.p:
+            return self
+        model._dm, model._groups = DesignMatrix(matrices, dm.n, p), groups
+        beta = np.pad(base.beta, (0, p - dm.p))
+        base = replace(base, beta=beta, centred_intercept=None, state_center=None)
+        return _Refits(
+            model, base, self.base_mu, self.y, self.weights, self.offset, **self.settings
+        )
 
     def unheld(self, name: Any) -> _Refits:
         """These fits with the curve of ``name`` level only where a rule holds it at a position."""
@@ -393,7 +458,12 @@ class _Refits:
         return refit.fit.result
 
     def publish(self, positions: Positions, refit: Refit) -> PIRLSResult:
-        """The fit that ended at ``refit``, with every statistic and no further iteration."""
+        """The fit that ended at ``refit``, with every statistic and no further iteration.
+
+        One with a jump or a kink to find is fitted again (``find_points``), and needs none.
+        """
+        if any(map(to_find, self.model._specs.values())):
+            return refit.fit.result
         self.put(positions)
         result, *_ = self.solve(**_start(refit.fit.result), _settled=refit.fit)
         return result
@@ -419,7 +489,8 @@ class _Refits:
         return result.deviance
 
     def criterion(self, result: PIRLSResult) -> float:
-        return float(result.deviance + result.beta @ self.penalty @ result.beta)
+        curve = result.beta[: len(self.penalty)]  # past it, a jump or a kink, with no penalty
+        return float(result.deviance + curve @ self.penalty @ curve)
 
     def changes_nothing(self) -> bool:
         """Whether the base fit meets the rows the groups hold."""
@@ -508,9 +579,11 @@ def _reports(
 
         def rules(spec: Any, positions: Positions | None, point: ChangePoint = point) -> str:
             ends = ConstraintRules(tuple(r for r in rules_of(spec) if point in r.change_points))
-            if positions is None:
-                return ends.describe()
-            return _rounded(ends.at(positions).describe(), positions, figures)
+            text = ends.describe()
+            if positions is not None:
+                text = _rounded(ends.at(positions).describe(), positions, figures)
+            here = (f"a {kind}" for kind in kinds_at(spec, point))
+            return " & ".join(filter(None, [text, *here]))
 
         # One combination per position: those that hold every other change point where it was
         # found, or with nothing found, any.
@@ -549,13 +622,15 @@ def _reports(
             if found is None
             else None,
             measure=refits.measure,
+            cutoff=JUMP_CUTOFF if "jump" in sought.kinds[point] else CUTOFF,
         )
         if found is not None and outcome.chosen is not None and reference is not None:
             side, cost = sought.side[point], outcome.costs.get(i)
             nested = side != "free"
             no_stretch = nested and (cost is None or cost.at != outcome.chosen)
             every = candidates(spec)
-            about_as_well = [x for x, c in zip(at, searched) if c in outcome.about_as_well]
+            near = (outcome.excess.get(c, math.inf) <= report.cutoff for c in searched)
+            about_as_well = list(itertools.compress(at, near))
             tied = [x for x, c in zip(at, searched) if c in outcome.tied]
             ever = sorted({c[i] for c in placed})
             report = replace(
@@ -630,7 +705,7 @@ def _rounded(text: str, positions: Positions, figures: Mapping[ChangePoint, int 
 
 def _outside(spec: Any, point: ChangePoint) -> tuple[tuple, tuple]:
     """The positions of the term that ``within=`` leaves out, below it and above it."""
-    inside, every = candidates(spec, point), candidates(spec)
+    inside, every = candidates(spec, point), candidates(spec, point, whole=True)
     first, last = every.index(inside[0]), every.index(inside[-1])
     return every[:first], every[last + 1 :]
 
@@ -665,13 +740,16 @@ def _warn_nothing_fitted(terms: Mapping[Any, Any]) -> None:
 
     for name, spec in terms.items():
         rules = ConstraintRules(tuple(r for r in rules_of(spec) if r.change_points))
-        which = "change point" if len(rules.change_points) == 1 else "change points"
-        shared = [_shared_level(spec, point) for point in rules.change_points]
+        points = change_points_of(spec)
+        which = "change point" if len(points) == 1 else "change points"
+        kinds = (f"its {kind}" for point in points for kind in kinds_at(spec, point))
+        out = _joined(filter(None, [rules.describe(), *kinds]))
+        shared = [_shared_level(spec, point) for point in points]
         level = " and ".join(dict.fromkeys(wide.held for wide in shared if wide is not None))
         kept = f", but holds the curve level on {level}, as every position does" if level else ""
         warn_caller(
             f"no position of the {which} on {name!r} could be fitted, so this fit leaves out "
-            f"{rules.describe()}{kept}; relax the rules, or type a position",
+            f"{out}{kept}; relax the rules, or type a position",
             ShapeConstraintIgnoredWarning,
         )
 
@@ -709,9 +787,9 @@ def reports(model) -> tuple[FoundChangePoint, ...]:
 
 def find(model, point: ChangePoint) -> FoundChangePoint:
     """What ``model``'s fit found for ``point`` (``SuperGLM.change_point``)."""
-    if not any(point in rules_of(spec).change_points for spec in model._specs.values()):
-        raise KeyError("this change point is not in the model's terms")
     placements = getattr(model, "_change_points", None)
+    if point not in (placements or [p for s in model._specs.values() for p in change_points_of(s)]):
+        raise KeyError("this change point is not in the model's terms")
     if placements is None:
         raise RuntimeError("fit the model first")
     if placements[point].status == "not_searched":

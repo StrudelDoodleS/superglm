@@ -11,6 +11,7 @@ from superglm.features._change_point_rows import change_point_rows
 from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features.constraint import rules_of
+from superglm.features.points import of_term
 from superglm.group_matrix import (
     DiscretizedSplineCategoricalGroupMatrix,
     DiscretizedSSPGroupMatrix,
@@ -259,6 +260,7 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
         # are the current ones.
         current_map = getattr(dm.group_matrices[group_index], "R_inv", None)
         raw_constraints = change_point_rows(spec, positions).rows if finds else raw_builder()
+        raw_constraints = of_term(raw_constraints, group.feature_name)
         current_constraints = (
             raw_constraints if current_map is None else raw_constraints.compose(current_map)
         )

@@ -44,6 +44,7 @@ from superglm.features.ordered_categorical import (
     resolve_interaction_parent_of,
 )
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
+from superglm.features.points import of_term, points_block, points_of
 from superglm.features.spline import _BUILT_IN_SPLINES, _SPLINE_BUILD, _SplineBase
 from superglm.group_matrix import (
     DesignMatrix,
@@ -428,7 +429,7 @@ class _MainEffect:
     """One main effect as it compiles: its inputs, then its build's output.
 
     ``n_bins`` is set for a spline that bins at fit time; ``scan`` says the
-    separation scan reads its levels.
+    separation scan reads its levels; ``points`` is a spline's jumps and kinks.
     """
 
     name: str
@@ -438,6 +439,7 @@ class _MainEffect:
     n_bins: int | None
     scan: bool
     built: Any = None
+    points: GroupInfo | None = None
 
 
 def _main_effect(build: _Build, name: str) -> _MainEffect:
@@ -570,7 +572,7 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
             f"cannot build QP constraints for feature {name!r}: "
             "its raw constraint geometry is unavailable"
         )
-    raw_constraints = raw_builder()
+    raw_constraints = of_term(raw_builder(), name)
     constraints = raw_constraints if r_inv is None else raw_constraints.compose(r_inv)
     if constraints.n_params != n_cols:
         raise RuntimeError(
@@ -616,6 +618,8 @@ def _place_main_effect(
         # and the GroupSlices exist for the penalty exemption.
         assembly.separation_records.append(("cat", name, spec, term.x_col))
     _resolve_lambda_policies(spec, infos)
+    if term.points is not None:
+        infos = [*infos, term.points]
 
     r_inv_parts: list[NDArray] = []
     for info in infos:
@@ -624,7 +628,8 @@ def _place_main_effect(
             group_name=_group_name(name, info),
             sample_weight=build.sample_weight,
             lambda2=build.lambda2,
-            binned=binned,
+            # A point need not be a bin's edge, so its column is read from the rows.
+            binned=None if info is term.points else binned,
             eigenbasis_turn=build.eigenbasis_turn,
             term_coordinates=build.term_coordinates
             and all(_sz_turn(build, info, name, binned, label) for label in sz_labels),
@@ -1152,6 +1157,8 @@ def compile_predictor_design(
                 _exact_build(build, assembly, term) if term.n_bins is None else _spline_knots(term)
             )
             say_free_levels(term.spec)
+            if points_of(term.spec):
+                term.points = points_block(term.spec, term.x_col, sample_weight)
         _place_main_effect(build, assembly, term, sz_groups.get(name, ()))
 
     # Resolve pending interactions from constructor

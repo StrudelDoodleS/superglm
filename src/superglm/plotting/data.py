@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 import numpy as np
@@ -172,6 +173,8 @@ def _build_single_main_effect_payload(
 
     if ti.change_points:
         payload["change_points"] = [found.to_dict() for found in ti.change_points]
+    if ti.points:
+        payload["points"] = [asdict(point) for point in ti.points]
     if show_density:
         payload["density"] = _main_effect_density_dataframe(ti, X, sample_weight)
     if show_knots:
@@ -278,9 +281,10 @@ def _main_effect_basis_dataframe(model, ti: TermInference) -> pd.DataFrame | Non
     if basis.shape[1] == 0:
         return None
 
+    from superglm.inference._term_helpers import spline_groups
     from superglm.model.report_ops import feature_groups
 
-    groups = feature_groups(model, ti.name)
+    groups = spline_groups(feature_groups(model, ti.name))
     beta_combined = np.concatenate([model.result.beta[g.sl] for g in groups])
     R_inv = getattr(spec, "_R_inv", None)
     beta_orig = R_inv @ beta_combined if R_inv is not None else beta_combined

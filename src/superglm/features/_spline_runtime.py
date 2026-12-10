@@ -19,6 +19,7 @@ from superglm.features._spline_ranges import (
     merged_interior_knots,
     validate_ranges,
 )
+from superglm.features.points import columns, curve_grid, points_of
 
 _SPLINE_SCORE_CHUNK_SIZE = 8192
 _SPLINE_SCORE_SAMPLE_SIZE = 4096
@@ -281,6 +282,11 @@ def transform(spec: Any, x: NDArray) -> NDArray:
         return x_sigma[:, null_dim:] - getattr(spec, "_scop_col_means")
     if spec._R_inv is not None:
         basis = basis @ spec._R_inv
+    if points_of(spec):
+        beside = columns(spec, x)
+        if spec._point_means is not None:
+            beside = beside - spec._point_means
+        basis = np.column_stack([basis, beside])
     return basis
 
 
@@ -311,13 +317,14 @@ def score(spec: Any, x: NDArray, beta: NDArray) -> NDArray:
 
 def reconstruct(spec: Any, beta: NDArray, n_points: int = 200) -> dict[str, Any]:
     """Reconstruct a spline curve on a regular grid."""
-    x_grid = np.linspace(spec._lo, spec._hi, n_points)
+    x_grid = curve_grid(spec, n_points)
     log_rels = transform(spec, x_grid) @ beta
     scop_sigma = getattr(spec, "_scop_Sigma", None)
     if scop_sigma is not None:
         beta_orig = beta
     else:
-        beta_orig = spec._R_inv @ beta if spec._R_inv is not None else beta
+        curve = beta[: len(beta) - len(points_of(spec))]
+        beta_orig = spec._R_inv @ curve if spec._R_inv is not None else curve
     return {
         "x": x_grid,
         "log_relativity": log_rels,

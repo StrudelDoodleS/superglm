@@ -1,9 +1,10 @@
 """Where a term's change points may be placed, and its rows once they are.
 
 A change point's position is a knot of the term's spline or an end of its
-range, or a level of an ordered term. A rule whose stretch a position leaves
-empty binds nothing: a turn at an end of the range is a curve that only rises
-or only falls. A combination gives every change point of a term its position.
+range, or a level of an ordered term; a jump's is a value of the column. A rule
+whose stretch a position leaves empty binds nothing: a turn at an end of the
+range is a curve that only rises or only falls. A combination gives every change
+point of a term its position.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.features.ordered_categorical import _LEVEL_RULE_KINDS, OrderedCategorical
+from superglm.features.points import jump_places, of_term, points_of, to_find, with_places
 from superglm.types import GroupSlice, LinearConstraintSet
 
 # The most combinations of positions one fit refits.
@@ -66,13 +68,24 @@ def _takes_an_end(term: OrderedCategorical, level: Any) -> bool:
     return True
 
 
-def candidates(spec: Any, point: ChangePoint | None = None) -> tuple:
-    """The positions of a built term that ``point`` may take, or a point may, lowest first.
+def change_points_of(spec: Any) -> tuple[ChangePoint, ...]:
+    """The change points a term's rules end at, then those of its jumps and kinks to find."""
+    return tuple(dict.fromkeys((*rules_of(spec).change_points, *to_find(spec))))
+
+
+def kinds_at(spec: Any, point: ChangePoint | None) -> tuple[str, ...]:
+    """Whether a term's curve has a jump, or a kink, at ``point``."""
+    return tuple(p.kind for p in getattr(spec, "_points", ()) if p.at == point)
+
+
+def candidates(spec: Any, point: ChangePoint | None = None, *, whole: bool = False) -> tuple:
+    """The positions of a built term that ``point`` may take, or a rule's may, lowest first.
 
     The ends of a spline's range and its interior knots, or the levels of an ordered
-    term that a stretch may end at, inside ``within=``.
+    term that a stretch may end at, inside ``within=`` unless ``whole``. A kink takes no
+    end, and a jump has ``points.jump_places``.
     """
-    within = None if point is None else point.within
+    within = None if point is None or whole else point.within
     if isinstance(spec, OrderedCategorical):
         levels = [level for level in _levels(spec) if _takes_an_end(spec, level)]
         if within is None:
@@ -84,7 +97,13 @@ def candidates(spec: Any, point: ChangePoint | None = None) -> tuple:
             )
         return tuple(level for level in levels if lo <= spec._level_to_value[level] <= hi)
     inside = spec._knots[(spec._knots > spec._lo) & (spec._knots < spec._hi)]
-    knots = np.unique([spec._lo, *inside, spec._hi])
+    kinds = kinds_at(spec, point)
+    if "jump" in kinds:
+        knots = jump_places(spec)
+        if point in rules_of(spec).change_points:
+            knots = knots[knots < spec._hi]  # where a rule above would hold nowhere
+    else:
+        knots = np.unique(inside if kinds else [spec._lo, *inside, spec._hi])
     if within is not None:
         if not all(isinstance(end, numbers.Real) for end in within):
             raise ValueError(
@@ -121,11 +140,11 @@ def holds_throughout(spec: Any, point: ChangePoint, positions: Positions) -> lis
 
 
 def _on_the_curve(spec: Any, positions: Positions) -> tuple[Any, ConstraintRules]:
-    """A term's spline, and its rules placed at ``positions`` on that spline's axis."""
+    """A term's spline, its points and its rules placed at ``positions`` on that spline's axis."""
     typed, found = rules_of(spec).placed(positions)
     placed = typed & _binding(spec, found)
     if not isinstance(spec, OrderedCategorical):
-        return spec, placed
+        return with_places(spec, positions), placed
     shape = placed._split(_LEVEL_RULE_KINDS)[1]
     spec._refuse_stretches_in_levels(shape)
     return spec._basis_spline, shape._resolve(spec._stretch_end_value)
@@ -139,7 +158,7 @@ def change_point_rows(spec: Any, positions: Positions) -> PlacedRows:
     """
     curve, placed = _on_the_curve(spec, positions)
     rows, widened = _spline_subclass_ops.placed_rule_rows(curve, placed)
-    if curve is not spec and spec._level_rules:
+    if isinstance(spec, OrderedCategorical) and spec._level_rules:
         level = spec._level_rows()
         rows = replace(rows, A=np.vstack([rows.A, level.A]), b=np.concatenate([rows.b, level.b]))
     return PlacedRows(rows, widened)
@@ -165,14 +184,16 @@ def rows_at(
     """The rows of every group whose term has a change point, in solver coordinates.
 
     Keyed by the group's place in ``groups``; None where no row is left. The
-    other groups keep the rows they have.
+    other groups keep the rows they have. ``groups`` hold a block for the points found.
     """
     placed: dict[int, LinearConstraintSet | None] = {}
+    n_found = {g.feature_name: g.size for g in groups if g.subgroup_type == "found"}
     for at, group in enumerate(groups):
         spec = specs.get(group.feature_name)
-        if group.monotone_engine != "qp" or not rules_of(spec).change_points:
+        if group.monotone_engine != "qp" or not change_points_of(spec):
             continue
-        rows = change_point_rows(spec, positions).rows
+        rows, name = change_point_rows(spec, positions).rows, group.feature_name
+        rows = of_term(rows, name, n_found.get(name, 0))
         current = getattr(matrices[at], "R_inv", None)
         if current is not None:
             rows = rows.compose(current)
@@ -267,7 +288,7 @@ def searched(terms: Mapping[Any, Any]) -> dict[ChangePoint, tuple]:
     """
     found: dict[ChangePoint, tuple] = {}
     for spec in terms.values():
-        for point in rules_of(spec).change_points:
+        for point in change_points_of(spec):
             own = candidates(spec, point)
             found[point] = _in_common(found[point], own) if point in found else own
     return found
@@ -301,11 +322,11 @@ def combinations(spec: Any, tried: Mapping[ChangePoint, tuple] | None = None) ->
     ``tried`` are the positions to try, all of the term's own when left out. Each combination
     is built a change point at a time, and one the term's rules refuse is left out as it
     stands, with the message. One whose only fault is two change points the wrong way round, or one
-    at an end of the range, where the rules have no room for it, is in neither list. Once
-    there are more than ``MAX_COMBINATIONS`` the rest are not built.
+    at an end of the range, where the rules have no room for it, or two points of a curve in one
+    place, is in neither list. Once there are more than ``MAX_COMBINATIONS`` the rest are not built.
     """
     rules = rules_of(spec)
-    points = rules.change_points
+    points = change_points_of(spec)
     every = candidates(spec)
     ordered = isinstance(spec, OrderedCategorical)
     on_axis = rules_of(spec._basis_spline) if ordered else rules
@@ -318,6 +339,9 @@ def combinations(spec: Any, tried: Mapping[ChangePoint, tuple] | None = None) ->
         positions = begun.pop()
         at = {p: spec._level_to_value[x] if ordered else x for p, x in positions.items()}
         if _ends_cross(on_axis, at):
+            continue
+        taken = [p.at for p in points_of(with_places(spec, positions))]
+        if len(set(taken)) < len(taken):
             continue
         try:
             _spline_subclass_ops.placed_pieces(*_on_the_curve(spec, positions))
@@ -353,6 +377,23 @@ def _refuse_low_degree(spec: Any) -> None:
             _shape_rule_rows.refuse_low_degree(rule.kind, degree, rule.describe())
 
 
+def _refuse_the_same_rule(spec: Any) -> None:
+    """Refuse one rule on both sides of a change point, unless a jump or a kink there is free of it."""
+    rules = [rule for rule in rules_of(spec) if rule.change_points]
+    points = getattr(spec, "_points", ())
+    for below, above in itertools.permutations(rules, 2):
+        free = [p.at for p in points if p.kind == "jump" or below.kind in _CURVATURE_KINDS]
+        found = isinstance(below.hi, ChangePoint) and below.hi not in free
+        if found and below.hi == above.lo and below.kind == above.kind:
+            whole = replace(below, hi=above.hi)
+            ConstraintRules._validate_one(whole)
+            raise ValueError(
+                f"{below.describe()} & {above.describe()} is the same rule on both sides of the "
+                "change point, so it asks for the same shape wherever the point lands; write "
+                f"{whole.describe()} and drop the change point"
+            )
+
+
 def _refuse_different_knots(point: ChangePoint, specs: Mapping[Any, Any], name: Any) -> None:
     """Refuse a ``point`` of two terms with no position in common but the ends of the range."""
     (owner, theirs), spec = next(iter(specs.items())), specs[name]
@@ -369,7 +410,7 @@ def _refuse_different_knots(point: ChangePoint, specs: Mapping[Any, Any], name: 
 def _refuse_few_positions(spec: Any, found: Combinations, placeable: list[dict]) -> None:
     """Refuse a change point of a term that has fewer than two positions in ``placeable``."""
     ordered = isinstance(spec, OrderedCategorical)
-    for point in rules_of(spec).change_points:
+    for point in change_points_of(spec):
         left = list(dict.fromkeys(positions[point] for positions in placeable))
         if len(left) > 1:
             continue
@@ -391,10 +432,10 @@ def check_combinations(
 
     ``inputs`` names the input of every term, where that is not its own name.
     """
-    terms = {name: spec for name, spec in specs.items() if rules_of(spec).change_points}
+    terms = {name: spec for name, spec in specs.items() if change_points_of(spec)}
     owners: dict[ChangePoint, dict[Any, Any]] = {}
     for name, spec in terms.items():
-        for point in rules_of(spec).change_points:
+        for point in change_points_of(spec):
             on = owners.setdefault(point, {})
             on[name] = spec
             first = next(iter(on))
@@ -406,7 +447,8 @@ def check_combinations(
     for name, spec in terms.items():
         with _naming(name):
             _refuse_low_degree(spec)
-            for point in rules_of(spec).change_points:
+            _refuse_the_same_rule(spec)
+            for point in change_points_of(spec):
                 _refuse_different_knots(point, owners[point], name)
     tried = searched(terms)
     found = {name: combinations(spec, tried) for name, spec in terms.items()}
@@ -518,10 +560,12 @@ __all__ = [
     "always_level",
     "candidates",
     "change_point_rows",
+    "change_points_of",
     "check_combinations",
     "combinations",
     "holds_throughout",
     "keeps_typed_rows",
+    "kinds_at",
     "nesting",
     "rows_at",
     "stretch",

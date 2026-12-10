@@ -128,6 +128,16 @@ def extract_ppform(
     inside = (x_grid >= knots[0]) & (x_grid <= knots[-1])
     x_fit, f_fit = x_grid[inside], f_grid[inside]
 
+    # The curve less its jumps and kinks is the spline.
+    points = getattr(ti, "points", ())
+    for point in points:
+        if point.kind == "jump" and point.at >= knots[-1]:
+            raise PpformNotExactError(
+                f"Term {name!r} jumps at its highest value, which no piece of a polynomial "
+                "holds on its own; export it by bands"
+            )
+        f_fit = f_fit - point.effect(x_fit)
+
     basis = BSpline.design_matrix(x_fit, knots, degree, extrapolate=False).toarray()
     coef, _residuals, rank, _singular = np.linalg.lstsq(basis, f_fit, rcond=None)
     if rank != basis.shape[1]:
@@ -153,7 +163,10 @@ def extract_ppform(
             "block cannot be exported as ppform."
         )
 
-    pp = PPoly.from_spline(BSpline(knots, coef, degree), extrapolate=False)
+    spline = BSpline(knots, coef, degree)
+    for point in points:
+        spline = spline.insert_knot(point.at)
+    pp = PPoly.from_spline(spline, extrapolate=False)
     # ``from_spline`` keeps degenerate zero-width pieces at the clamped ends.
     keep = np.diff(pp.x) > 0
     breaks = np.concatenate([pp.x[:-1][keep], [pp.x[-1]]])
@@ -170,6 +183,10 @@ def extract_ppform(
     padded[:, : ascending.shape[1]] = ascending
     powers = np.arange(_N_COEFFICIENTS)
     coefficients = padded * widths[:, None] ** powers[None, :]
+    for point in points:
+        coefficients[:, 0] += point.effect(breaks[:-1])
+        if point.kind == "kink":
+            coefficients[:, 1] += point.size * widths * (breaks[:-1] >= point.at)
 
     return PpformSegments(
         breaks=breaks,

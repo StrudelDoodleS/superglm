@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import textwrap
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from html import escape as html_escape
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
+
+from superglm.features.points import Point, TermPoint
 
 if TYPE_CHECKING:
     from superglm.inference.summary_levels import SummaryLevelDisplay
@@ -141,6 +143,8 @@ class _CoefRow:
     monotone_reaches: tuple[str, ...] = ()
     monotone_rows: int | None = None
     monotone_held: bool = False
+    # The jump or kink of a spline term that the row is for.
+    point: Point | None = None
 
 
 @dataclass
@@ -607,6 +611,15 @@ class ModelSummary:
         self._data = data
         self._info = model_info
         self._coef_rows = coef_rows
+        points = [
+            (row.group, TermPoint(**vars(row.point), size=cast(float, row.coef), se=row.se))
+            for row in coef_rows
+            if row.point is not None
+        ]
+        if points:
+            data["points"] = [{"term": term, **asdict(point)} for term, point in points]
+            log_link = model_info["link"] == "Log"
+            model_info["point_notes"] = [f"{term}: {p.sentence(log_link)}" for term, p in points]
         self._display_rows = (
             list(level_presentation.rows) if level_presentation is not None else list(coef_rows)
         )
@@ -632,7 +645,9 @@ class ModelSummary:
         ``"rule_reach"`` is omitted when no rule reaches an interaction or after a hand edit.
 
         When the fit searched for change points, the dict includes ``"change_points"``, one
-        :meth:`~superglm.FoundChangePoint.to_dict` for each.
+        :meth:`~superglm.FoundChangePoint.to_dict` for each. With a jump or a kink in a term,
+        ``"points"`` has the ``"term"``, ``"kind"``, ``"at"``, ``"size"`` and ``"se"`` of each,
+        and ``"found"``, the place as it prints, where the fit found it.
         """
         return self._data
 
@@ -754,6 +769,7 @@ class ModelSummary:
             if note:
                 notes.append(("warning", note))
         notes.extend(("editor", note) for note in _editor_notes(info))
+        notes.extend(("change_point", note) for note in info.get("point_notes") or ())
         notes.extend(("change_point", note) for note in info.get("change_point_notes") or ())
         notes.extend(("shared_cell", note) for note in info.get("shared_cell_rows") or ())
         notes.extend(("warning", note) for note in info.get("left_out_rows") or ())

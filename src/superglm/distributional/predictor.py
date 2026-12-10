@@ -754,6 +754,12 @@ def compile_predictors(
         # RandomEffect(nested_in=) is a statement about the training rows,
         # checked where they are first bound.
         validate_declared_nesting(predictor.features, X.column_array)
+        for name, spec in predictor.features.items():
+            if getattr(spec, "_points", ()):
+                raise NotImplementedError(
+                    f"SuperLSS does not fit a jump or a kink yet ({predictor.name}:{name}); "
+                    "use SuperGLM, or leave it out"
+                )
         while True:
             try:
                 compiled = compile_predictor_design(

@@ -403,3 +403,39 @@ export function roundTicks(min, max, n) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return [min || 0];
   return niceTicks(min, max, Math.max(n - 1, 1));
 }
+
+/**
+ * Where a curve over ascending `x` starts: at its first value, and again at each jump, so
+ * that nothing joins the two sides of one.
+ * @param {number[]} x @param {Array<{kind:string, at:number}>} [points]
+ */
+function curveStarts(x, points = []) {
+  const jumps = points.filter(({ kind }) => kind === "jump").map(({ at }) => x.findIndex((v) => v >= at));
+  return [0, ...jumps.filter((start) => start > 0).sort((a, b) => a - b)];
+}
+
+/**
+ * A curve's path.
+ * @param {number[]} x @param {number[]} y @param {(v:number) => number} sx @param {(v:number) => number} sy
+ * @param {Array<{kind:string, at:number}>} [points] the term's jumps and kinks
+ */
+export function curveString(x, y, sx, sy, points) {
+  const starts = new Set(curveStarts(x, points));
+  return x.map((v, i) => `${starts.has(i) ? "M" : "L"} ${sx(v).toFixed(2)} ${sy(y[i]).toFixed(2)}`).join(" ");
+}
+
+/**
+ * A band's path: along its top and back along its bottom, for each side of a jump.
+ * @param {number[]} x @param {number[]} lower @param {number[]} upper
+ * @param {(v:number) => number} sx @param {(v:number) => number} sy
+ * @param {Array<{kind:string, at:number}>} [points] the term's jumps and kinks
+ */
+export function bandString(x, lower, upper, sx, sy, points) {
+  return curveStarts(x, points).map((start, i, starts) => {
+    /** @param {number[]} values */
+    const side = (values) => values.slice(start, starts[i + 1]);
+    const top = curveString(side(x), side(upper), sx, sy);
+    const bottom = curveString(side(x).reverse(), side(lower).reverse(), sx, sy);
+    return `${top} ${bottom.replace("M", "L")} Z`;
+  }).join(" ");
+}

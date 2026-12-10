@@ -921,7 +921,7 @@ class Piecewise:
                     "one row per band and the table is exact at any degree. On a "
                     "numeric axis the exported workbook is exact under linear "
                     "interpolation only at degree 1; for smooth curvature use "
-                    "Spline, or the hinge composition documented in the guide."
+                    "Spline, whose .kink(at=...) adds a corner."
                 )
         x = _finite_x(x)
         weights = _conforming_weights(sample_weight, x.size)

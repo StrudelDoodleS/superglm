@@ -32,7 +32,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from superglm.features._spline_ranges import PolynomialRange
+    from superglm.features.change_point import Found
     from superglm.features.given_curve import GivenCurve
+    from superglm.features.points import Point
 
 
 # A natural spline (``cr``, the default, or ``ns``) has no range to place its
@@ -159,6 +161,13 @@ class _SplineBase:
     _axis_levels: tuple[tuple[float, Any], ...] | None = None
     # Its term's ``_change_point_rows.always_level``, where the spline cannot tell it.
     _always_level: ConstraintRules | None = None
+    # The jumps and kinks in the curve, and the training means of their columns,
+    # which centre them as ``_R_inv`` centres the curve's. The column's values and how many
+    # rows have each, while there is a place to find, and the places found.
+    _points: tuple[Point, ...] = ()
+    _point_means: NDArray | None = None
+    _support: tuple[NDArray, NDArray] | None = None
+    _found: Found | None = None
     # The default policy (REML estimates the smoothing parameter), for a spline
     # pickled before the field existed.
     _lambda_policy: LambdaPolicy | dict[str, LambdaPolicy] | None = None
@@ -536,8 +545,12 @@ class _SplineBase:
         return _spline_runtime.score(self, x, beta)
 
     def set_reparametrisation(self, R_inv: NDArray) -> None:
-        """Store the inverse reparametrisation matrix mapping back to raw basis coefficients."""
+        """Store the inverse reparametrisation matrix mapping back to raw basis coefficients.
+
+        The map comes uncentred, so the term's points are uncentred with it.
+        """
         self._R_inv = R_inv
+        self.__dict__.pop("_point_means", None)
 
     def reconstruct(self, beta: NDArray, n_points: int = 200) -> dict[str, Any]:
         """Evaluate the fitted smooth curve and relativities on an evenly spaced grid."""

@@ -584,6 +584,25 @@ the data. The same rules on `density`, which rises all the way:
 Even the shortest level stretch fits clearly worse, so none is used and density
 keeps its effect.
 
+### A jump or a kink the fit finds
+
+[A jump or a kink](specify-features.md#a-jump-or-a-kink) of a `SuperGLM` spline
+takes a change point too, as in `sg.s("age").jump(at=sg.change_point())`. What
+follows holds for it, with these differences:
+
+- **A jump is tried at every value of the column but the lowest.** A column of
+  more than 256 values is cut into 256 bins, and the lowest value in each is
+  tried.
+- **A kink is tried at the spline's interior knots.** The spline follows a gentle
+  corner by itself, so expect `the data do not locate it` unless the corner is
+  sharp.
+- **`within=` makes the search quicker,** as each place takes a fit. A jump on an
+  age column of 82 values adds 82 fits; `within=(20, 35)` leaves 16.
+- **A jump that fits about as well is within 7.35 of the best,** and a kink within
+  3.84. Both are conventional cut-offs.
+- **The place is found at the smoothing of the fit without it.** The model is then
+  fitted as if you had typed the place.
+
 ### Which positions are searched
 
 - **On a spline, its interior knots and the two ends of its range.** Give the
@@ -742,6 +761,7 @@ This page holds for a `SuperLSS` model too, with these differences:
 | More than 500 combinations of positions | Narrow the change points with `within=` |
 | One change point on two inputs | Declare one change point for each |
 | `C.increasing.below(p) & C.increasing.above(p)` | Write `C.increasing` |
+| A jump or a kink to find, with `fit_ncv()` or a selection penalty | Type the place |
 | A change point in a rule with `.with_interactions` | Type the position, or drop `.with_interactions` |
 | A change point at the end of a `max_step`, as in `C.max_step(0.02, per=1).below(p)` | Type the position, or limit the whole curve |
 | One change point on two `SuperLSS` parameters whose terms share no knot inside the range | Give both terms the same knots, or declare a change point for each |

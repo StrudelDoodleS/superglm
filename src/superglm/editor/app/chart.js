@@ -22,6 +22,8 @@ import {
   chartSize,
   categoricalTickIndices,
   axisSpan,
+  bandString,
+  curveString,
   paddedYRange,
   planCategoricalAxis,
   roundTicks,
@@ -271,7 +273,7 @@ export function drawChart(term, selection, context) {
     if (view.levels) {
       errorBars(scene, x, view.ci_lower_y, view.ci_upper_y, sx, sy);
     } else {
-      band(scene, x, view.ci_lower_y, view.ci_upper_y, sx, sy, "ci", scaleKey);
+      band(scene, x, view.ci_lower_y, view.ci_upper_y, sx, sy, "ci", scaleKey, term.points);
     }
   }
   if (visualMode === "handles" && showsRelativity(term) && context.showContrib && context.showContrib()) {
@@ -292,7 +294,7 @@ export function drawChart(term, selection, context) {
       sx, sy, yMin, yMax, intervals: context.showCi(), fmtY
     });
   }
-  if (!buildActive) drawTermLines(scene, { x, y, original, previous, spline, sx, sy, scaleKey });
+  if (!buildActive) drawTermLines(scene, { x, y, original, previous, spline, sx, sy, scaleKey, points: term.points });
   if (unsmoothed && unsmoothedLine) drawUnsmoothed(scene, unsmoothed, unsmoothedLine, sx, sy);
   const displaySelected = displaySelection(view, selection);
   const selectedBounds = selectionBounds(x, y, displaySelected, sx, sy, margin, innerW, innerH);
@@ -896,18 +898,18 @@ function drawControlHandles(svg, term, sx, sy, margin, innerH) {
 
 // An ordered spline draws its curves on the level-axis grid and leaves its
 // special levels as lone dots; every other term joins its points.
-function drawTermLines(svg, { x, y, original, previous, spline, sx, sy, scaleKey }) {
+function drawTermLines(svg, { x, y, original, previous, spline, sx, sy, scaleKey, points }) {
   const join = (values) => (spline ? levelPolyline(x, values, spline.levelIndices) : { x, y: values });
   const originalLine = spline && spline.originalY
     ? { x: spline.x, y: spline.originalY }
     : join(original);
-  stablePath(svg, originalLine.x, originalLine.y, sx, sy, "original", scaleKey);
+  stablePath(svg, originalLine.x, originalLine.y, sx, sy, "original", scaleKey, points);
   if (previous) {
     const previousLine = join(previous);
-    stablePath(svg, previousLine.x, previousLine.y, sx, sy, "previous-edit", scaleKey);
+    stablePath(svg, previousLine.x, previousLine.y, sx, sy, "previous-edit", scaleKey, points);
   }
   const editedLine = spline && spline.y ? { x: spline.x, y: spline.y } : join(y);
-  path(svg, editedLine.x, editedLine.y, sx, sy, "edited");
+  path(svg, editedLine.x, editedLine.y, sx, sy, "edited", points);
 }
 
 // Basis rows are sampled at contributionX(term): the ordered spline's grid,
@@ -1447,12 +1449,8 @@ function exposureAxis(svg, x, yBase, maxH, maxWeight) {
   }
 }
 
-function curveString(x, y, sx, sy) {
-  return x.map((v, i) => `${i === 0 ? "M" : "L"} ${sx(v).toFixed(2)} ${sy(y[i]).toFixed(2)}`).join(" ");
-}
-
-function path(svg, x, y, sx, sy, cls) {
-  const node = el("path", { d: curveString(x, y, sx, sy), class: cls });
+function path(svg, x, y, sx, sy, cls, points) {
+  const node = el("path", { d: curveString(x, y, sx, sy, points), class: cls });
   svg.appendChild(node);
   return node;
 }
@@ -1471,20 +1469,13 @@ function stableString(series, x, scaleKey, build) {
   return d;
 }
 
-function stablePath(svg, x, y, sx, sy, cls, scaleKey) {
-  const d = stableString(y, x, scaleKey, () => curveString(x, y, sx, sy));
+function stablePath(svg, x, y, sx, sy, cls, scaleKey, points) {
+  const d = stableString(y, x, scaleKey, () => curveString(x, y, sx, sy, points));
   svg.appendChild(el("path", { d, class: cls }));
 }
 
-function band(svg, x, lower, upper, sx, sy, cls, scaleKey) {
-  const d = stableString(lower, x, scaleKey, () => {
-    const top = curveString(x, upper, sx, sy);
-    const bottom = x.slice().reverse().map((v, revI) => {
-      const i = x.length - 1 - revI;
-      return `L ${sx(v).toFixed(2)} ${sy(lower[i]).toFixed(2)}`;
-    }).join(" ");
-    return `${top} ${bottom} Z`;
-  });
+function band(svg, x, lower, upper, sx, sy, cls, scaleKey, points) {
+  const d = stableString(lower, x, scaleKey, () => bandString(x, lower, upper, sx, sy, points));
   svg.appendChild(el("path", { d, class: cls }));
 }
 

@@ -17,8 +17,9 @@ if TYPE_CHECKING:
     from superglm.features.constraint import ConstraintRules
 
 #: The most a position's criterion may exceed the best's, in units of the dispersion, to be
-#: listed as fitting about as well.
-CUTOFF = 3.84
+#: listed as fitting about as well: where a rule ends or a curve has a kink (Hansen, J. Bus.
+#: Econ. Stat. 35(2), 2017), and where it jumps (Hansen, Econometrica 68(3), 2000).
+CUTOFF, JUMP_CUTOFF = 3.84, 7.35
 
 
 def _end(x: Any) -> Any:
@@ -35,9 +36,10 @@ class ChangePoint:
     """
     A position the fit finds, made by :func:`~superglm.change_point`.
 
-    It goes where a rule's stretch ends. Rules of one term that hold the same
-    object share one position. It equals its own copies and nothing else, and
-    carries no fitted value: the fitted model holds the position.
+    It goes where a rule's stretch ends, or where a curve has a jump or a kink.
+    Those of one term that hold the same object share one position. It equals its
+    own copies and nothing else, and carries no fitted value: the fitted model
+    holds the position.
     """
 
     within: tuple[Any, Any] | None = field(default=None, compare=False)
@@ -67,11 +69,13 @@ class ChangePoint:
 
 def change_point(within: tuple[Any, Any] | None = None) -> ChangePoint:
     """
-    A position the fit finds, for the end of a shape rule's stretch.
+    A position the fit finds, for the end of a shape rule's stretch, a jump or a kink.
 
     The fit tries the term's interior knots and the two ends of its range, or an
     ordered term's levels, and keeps the one it chooses;
-    ``model.change_point(turn)`` reads it.
+    ``model.change_point(turn)`` reads it. A kink is tried at the interior knots and a
+    jump at the column's values, less the lowest; above 256 values, at the lowest of each
+    of 256 bins.
 
     Parameters
     ----------
@@ -211,7 +215,8 @@ class FoundChangePoint:
     position : float or str or None
         Where it landed; ``None`` when no position could be fitted.
     rules : str
-        The rules that end at it, at that position; as declared without one.
+        The rules that end at it, at that position; as declared without one. Then
+        ``"a jump"`` or ``"a kink"`` where the curve has one at it.
     chosen_by : {"best_fit", "longest_stretch"} or None
         Why that position. Where the rule on one side implies the rule on the
         other, the best fit cannot place the point, and the longest stretch of
@@ -229,7 +234,8 @@ class FoundChangePoint:
         Each one's deviance, or minus twice its log-likelihood (``measure``);
         ``None`` for a fit that failed.
     cutoff : float
-        The most ``criterion`` may be for a position to fit about as well.
+        The most ``criterion`` may be for a position to fit about as well: 7.35 for
+        a jump, and 3.84 for a kink or the end of a rule.
     about_as_well : tuple
         The candidates within it.
     reference : Reference or None
@@ -438,6 +444,13 @@ def _json(x: Any) -> Any:
     if not math.isfinite(x):
         return None
     return int(x) if isinstance(x, numbers.Integral) else float(x)
+
+
+class Found(NamedTuple):
+    """What a fit found of its change points, and a term's rules with each at its position."""
+
+    reports: Mapping[ChangePoint, FoundChangePoint]
+    rules: ConstraintRules
 
 
 class Placements:

@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
+from itertools import pairwise
 from typing import Any, NamedTuple, cast
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 
 from superglm._warn import warn_feature
 from superglm.features import _shape_rule_rows
-from superglm.features.constraint import CONSTRAINT_KINDS, ConstraintRules, rules_of
+from superglm.features.constraint import (
+    _CURVATURE_KINDS,
+    _DIRECTION_KINDS,
+    CONSTRAINT_KINDS,
+    ConstraintRules,
+    rules_of,
+)
+from superglm.features.points import columns, points_of, refuse_rules, runs_across
 from superglm.types import LinearConstraintSet
 
 
@@ -54,6 +64,12 @@ def has_natural_ends(spec: Any) -> bool:
     if isinstance(spec, NaturalSpline):
         return spec.degree >= 3
     return isinstance(spec, CubicRegressionSpline) and any(spec._free_ends())
+
+
+# The least and the most slope a direction rule leaves a curve.
+_SLOPES = {"increasing": (0.0, math.inf), "decreasing": (-math.inf, 0.0)}
+# The rules that say which way a point inside their stretch may go.
+_DECIDES = {"jump": _DIRECTION_KINDS, "kink": _CURVATURE_KINDS}
 
 
 def _is_rule_collection(spec: Any) -> bool:
@@ -195,6 +211,8 @@ def _widened_flats(spec: Any, pieces: list, rules: ConstraintRules) -> list[Wide
     regions = _shape_rule_rows.held_flat_regions(
         spec._knots, spec.degree, pieces, natural_ends=has_natural_ends(spec)
     )
+    # A level stretch that ends at a kink ends there, however far the spline's own runs on.
+    exact = (spec._lo, spec._hi, *(p.at for p in points_of(spec) if p.kind == "kink"))
     widened = []
     for s, e in regions:
         inside = [z for z in zero if s <= z[0] and z[1] <= e]
@@ -208,7 +226,7 @@ def _widened_flats(spec: Any, pieces: list, rules: ConstraintRules) -> list[Wide
         missing = [
             repr(label[end]) if end in label else _fmt_end(end)
             for end in ends
-            if end not in (spec._lo, spec._hi) and not np.any(spec._knots == end)
+            if end not in exact and not np.any(spec._knots == end)
         ]
         if not missing and not extended and len(inside) == 1:
             continue
@@ -318,6 +336,7 @@ def prepare_shape_rules(spec: Any, *, stacklevel: int = 1, feature_name: str | N
     spec._shape_pieces = None
     spec._slope_limits = None
     spec._flat_rows = None
+    refuse_rules(spec, _built_rules(spec))
     if not _is_rule_collection(spec):
         return
     pieces = _collection_pieces(spec, stacklevel=stacklevel + 1, feature_name=feature_name)
@@ -337,6 +356,63 @@ def prepare_shape_rules(spec: Any, *, stacklevel: int = 1, feature_name: str | N
     spec._flat_rows = flat_rows
 
 
+def _rows_with_points(
+    spec: Any, rules: ConstraintRules, pieces: list, limits: list
+) -> LinearConstraintSet:
+    """The inequality rows of placed ``rules`` on a spline's whole curve, its points included.
+
+    Between two points a point's column is a line, whose spline coefficients are its values at
+    the Greville abscissae, so there a row of the spline's reads the whole curve through them.
+    Entries on the points are linked under their block's own name (``points.of_term``).
+    """
+    knots, degree, points = spec._knots, spec.degree, points_of(spec)
+    natural, width = has_natural_ends(spec), len(knots) - degree - 1
+    greville = sliding_window_view(knots[1:-1], degree).mean(axis=1)
+    level = _shape_rule_rows.held_flat_regions(knots, degree, pieces, natural_ends=natural)
+    on_point = np.eye(width + len(points))[width:]
+    # A point has no curvature beside it, so the spline's own is the curve's.
+    curved = [piece for piece in pieces if piece[0] not in _SLOPES]
+    bent, _ = _shape_rule_rows.shape_rows(
+        knots, degree, curved, domain=(spec._lo, spec._hi), natural_ends=natural
+    )
+    signs = [
+        _shape_rule_rows._SIGN[rule.kind] * row
+        for point, row in zip(points, on_point, strict=True)
+        for rule in rules
+        if rule.kind in _DECIDES[point.kind] and runs_across(rule, point)
+    ]
+    A = [np.pad(bent.A, ((0, 0), (0, len(points)))), *signs]
+    b = [bent.b, np.zeros(len(signs))]
+    sloped = [*limits, *((*piece, *_SLOPES[kind]) for kind, *piece in pieces if kind in _SLOPES)]
+    inside = [_at_a_knot(spec, at) for at in (p.at for p in points) if spec._lo < at < spec._hi]
+    caps = []
+    for s, e in pairwise(sorted([spec._lo, *inside, spec._hi])):
+        x = s + (e - s) * np.array([0.25, 0.75])
+        values = columns(spec, x)
+        slopes = np.diff(values, axis=0)[0] / np.diff(x)
+        lines = values[0] + np.outer(greville - x[0], slopes)
+        here = [(max(a, s), min(z, e), *most) for a, z, *most in sloped if max(a, s) < min(z, e)]
+        rows = _shape_rule_rows.slope_rows(knots, degree, here, held_zero=level)
+        A.append(np.column_stack([rows.A, rows.A @ lines]))
+        b.append(rows.b)
+        # Where the spline is held level its rows are left out, and the slope is the points'.
+        held = [bounds for a, z, *bounds in here if any(u <= z and a <= v for u, v in level)]
+        if held and slopes.any():
+            least, most = max(low for low, _ in held), min(high for _, high in held)
+            A += [slopes @ on_point, -slopes @ on_point]
+            b.append(np.array([least, -most]))
+        caps.append(_cap_rows(spec, (s, e), lines))
+    if any(point.at == spec._hi for point in points):  # a jump, on that one value
+        top = np.tile(columns(spec, np.array([spec._hi])), (width, 1))
+        caps.append(_cap_rows(spec, (spec._hi, spec._hi), top))
+    for cap in (each for each in caps if each is not None):
+        A.append(cap.A)
+        b.append(cap.b)
+    rows, bound = np.vstack(A), np.concatenate(b)
+    rows, bound = rows[np.isfinite(bound)], bound[np.isfinite(bound)]
+    return LinearConstraintSet(rows[:, :width], bound, linked=(("points", rows[:, width:]),))
+
+
 def build_shape_constraints_raw(spec: Any) -> LinearConstraintSet:
     """Build fit-time shape constraints on raw spline coefficients.
 
@@ -344,6 +420,8 @@ def build_shape_constraints_raw(spec: Any) -> LinearConstraintSet:
     uses the pieces ``prepare_shape_rules`` resolved at the build; its flat
     rows are equalities the main effect absorbs, not rows here.
     """
+    if points_of(spec):
+        return _rows_with_points(spec, _built_rules(spec), *placed_rules(spec))
     kind = spec.constraint_kind
     if kind in CONSTRAINT_KINDS:
         rows = _shape_rule_rows.full_range_rows(
@@ -373,6 +451,7 @@ def build_shape_constraints_raw(spec: Any) -> LinearConstraintSet:
 
 def placed_pieces(spec: Any, rules: ConstraintRules) -> list:
     """Placed ``rules`` as pieces on a built spline, refused as typed ones are, without a warning."""
+    refuse_rules(spec, rules)
     pieces = _at_knots(spec, _shape_rule_rows.shape_pieces(rules, spec._lo, spec._hi, warn=False))
     _refuse_flat_over_curve(spec, pieces, rules)
     return pieces
@@ -403,28 +482,36 @@ def placed_rule_rows(
         whole=whole,
     )
     flat = flat / np.max(np.abs(flat), axis=1, keepdims=True) if flat.shape[0] else flat
-    held = _shape_rule_rows.held_flat_regions(
-        spec._knots, spec.degree, pieces, natural_ends=natural
-    )
-    slope = _shape_rule_rows.slope_rows(
-        spec._knots, spec.degree, spec._slope_limits or (), held_zero=held
-    )
-    cap = _cap_rows(spec)
+    if points_of(spec):
+        sets = [_rows_with_points(spec, rules, pieces, spec._slope_limits or [])]
+    else:
+        held = _shape_rule_rows.held_flat_regions(
+            spec._knots, spec.degree, pieces, natural_ends=natural
+        )
+        slope = _shape_rule_rows.slope_rows(
+            spec._knots, spec.degree, spec._slope_limits or (), held_zero=held
+        )
+        sets = [rows for rows in (shape, slope, _cap_rows(spec)) if rows is not None]
     n_equal = 2 * flat.shape[0]
-    A, b = [flat, -flat, shape.A, slope.A], [np.zeros(n_equal), shape.b, slope.b]
-    if cap is not None:
-        A.append(cap.A)
-        b.append(cap.b)
+    rows = LinearConstraintSet(
+        np.vstack([flat, -flat, *(each.A for each in sets)]),
+        np.concatenate([np.zeros(n_equal), *(each.b for each in sets)]),
+        linked=tuple((name, np.pad(p, ((n_equal, 0), (0, 0)))) for name, p in sets[0].linked),
+        n_equal=n_equal,
+    )
     typed = set(_typed_rules(spec))
     widened = [w for w in _widened_flats(spec, pieces, rules) if not typed.issuperset(w.rules)]
-    return LinearConstraintSet(np.vstack(A), np.concatenate(b), n_equal=n_equal), widened
+    return rows, widened
 
 
-def _cap_rows(spec: Any) -> LinearConstraintSet | None:
+def _cap_rows(
+    spec: Any, stretch: tuple[float, float] | None = None, lines: NDArray | None = None
+) -> LinearConstraintSet | None:
     """The rows of the spec's cap on its printed curve, or ``None`` without a cap.
 
     The curve is monotone on its whole range when a direction rule covers it,
-    and its cap is then stated at the two ends.
+    and its cap is then stated at the two ends. ``stretch`` states it there alone, with
+    ``lines``, the spline coefficients of its points' columns there.
     """
     rules = rules_of(spec)
     cap = next((rule for rule in rules if rule.kind == "cap"), None)
@@ -439,12 +526,16 @@ def _cap_rows(spec: Any) -> LinearConstraintSet | None:
     monotone = any(
         rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None) for rule in rules
     )
+    lo, hi = stretch or (spec._lo, spec._hi)
+    if cap.against is not None and hi < spec._hi:
+        hi = np.nextafter(hi, lo)  # the value at a point is the next stretch's
     return _shape_rule_rows.spline_cap_rows(
         spec._knots,
         spec.degree,
         mean,
         cap.bounds,
-        domain=(spec._lo, spec._hi),
-        monotone=monotone,
+        domain=(lo, hi),
+        monotone=monotone or (stretch is not None and stretch[0] == stretch[1]),
         against=None if cap.against is None else (spec._given, spec._given_mean),
+        lines=lines,
     )

@@ -37,6 +37,7 @@ from superglm.plotting.common import (
     _level_positions_with_specials,
     _ordered_level_spacing,
     change_point_marks,
+    parted_at_jumps,
     piecewise_display_term,
 )
 from superglm.plotting.group_display import (
@@ -958,7 +959,15 @@ def _add_continuous_term_traces(
     """Add fitted effect + CI bands.  Traces use response Y; link variants stored."""
     import plotly.graph_objects as go
 
-    x = ti.x
+    ti = parted_at_jumps(ti)
+    x = np.asarray(ti.x)
+    cuts = np.flatnonzero(np.isnan(x))
+
+    def outline(upper: NDArray, lower: NDArray) -> NDArray:
+        """A band's outline, along its top and back along its bottom, for each side of a jump."""
+        sides = zip(np.split(upper, cuts), np.split(lower, cuts), strict=True)
+        return np.concatenate([edge for top, bottom in sides for edge in (top, bottom[::-1])])
+
     y_resp = np.asarray(ti.relativity)
     y_link = np.asarray(ti.log_relativity)
 
@@ -1001,8 +1010,8 @@ def _add_continuous_term_traces(
         if ci_style == "band":
             fig.add_trace(
                 go.Scatter(
-                    x=np.concatenate([x, x[::-1]]),
-                    y=np.concatenate([ci_hi_resp_sim, ci_lo_resp_sim[::-1]]),
+                    x=outline(x, x),
+                    y=outline(ci_hi_resp_sim, ci_lo_resp_sim),
                     fill="toself",
                     fillcolor=_hex_to_rgba(_SIM_FILL, _SIM_ALPHA),
                     line=dict(width=0),
@@ -1015,9 +1024,7 @@ def _add_continuous_term_traces(
                 col=1,
             )
             entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
-            link_variants.append(
-                _LinkVariant(y=np.concatenate([_l_sim_hi, _l_sim_lo[::-1]]).tolist())
-            )
+            link_variants.append(_LinkVariant(y=outline(_l_sim_hi, _l_sim_lo).tolist()))
 
         # Edge lines
         first_edge = True
@@ -1058,8 +1065,8 @@ def _add_continuous_term_traces(
         if ci_style == "band":
             fig.add_trace(
                 go.Scatter(
-                    x=np.concatenate([x, x[::-1]]),
-                    y=np.concatenate([ci_hi_resp_pw, ci_lo_resp_pw[::-1]]),
+                    x=outline(x, x),
+                    y=outline(ci_hi_resp_pw, ci_lo_resp_pw),
                     fill="toself",
                     fillcolor=_hex_to_rgba(_PW_FILL, _PW_ALPHA),
                     line=dict(width=0),
@@ -1072,9 +1079,7 @@ def _add_continuous_term_traces(
                 col=1,
             )
             entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
-            link_variants.append(
-                _LinkVariant(y=np.concatenate([_l_pw_hi, _l_pw_lo[::-1]]).tolist())
-            )
+            link_variants.append(_LinkVariant(y=outline(_l_pw_hi, _l_pw_lo).tolist()))
 
         # Edge lines
         first_edge = True
@@ -1707,9 +1712,10 @@ def _add_spline_diagnostic_traces(
     if basis.shape[1] == 0:
         return
 
+    from superglm.inference._term_helpers import spline_groups
     from superglm.model.report_ops import feature_groups
 
-    groups = feature_groups(model, ti.name)
+    groups = spline_groups(feature_groups(model, ti.name))
     beta_combined = np.concatenate([model.result.beta[g.sl] for g in groups])
     R_inv = getattr(spec, "_R_inv", None)
     beta_orig = R_inv @ beta_combined if R_inv is not None else beta_combined

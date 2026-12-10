@@ -38,6 +38,8 @@ def term_from_inference(ti) -> EditableTerm:
             "n_basis": ti.spline.n_basis,
             "degree": ti.spline.degree,
         }
+    if ti.points:
+        metadata["points"] = [{"kind": point.kind, "at": point.at} for point in ti.points]
     if ti.smooth_curve is not None:
         metadata["smooth_curve"] = {
             "x": np.asarray(ti.smooth_curve.x, dtype=np.float64).tolist(),

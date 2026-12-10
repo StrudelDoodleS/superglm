@@ -26,6 +26,7 @@ from superglm.features._spline_select import build_select
 from superglm.features._spline_subclass_ops import prepare_shape_rules
 from superglm.features._stretch import stretch_rows
 from superglm.features.constraint import postfit_token, reaches_interactions, rules_of
+from superglm.features.points import columns, points_of
 from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, TensorMarginalInfo
 
 
@@ -202,6 +203,9 @@ def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | N
         x = np.asarray(x)[np.asarray(sample_weight, dtype=np.float64).ravel() > 0.0]
         sample_weight = None
     spec._training_basis_mean = training_basis_mean(spec, x, sample_weight)
+    if points_of(spec):
+        means = np.average(columns(spec, x), axis=0, weights=sample_weight)
+        spec._training_basis_mean = np.append(spec._training_basis_mean, means)
     if spec._given is not None:
         given = spec._given(np.asarray(x, dtype=np.float64))
         spec._given_mean = float(np.average(given, weights=sample_weight))

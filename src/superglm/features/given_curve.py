@@ -14,6 +14,7 @@ from scipy.optimize import linprog
 
 from superglm._warn import warn_feature
 from superglm.features.constraint import rules_of
+from superglm.features.points import points_of
 from superglm.links import _is_shifted_log_link
 from superglm.types import LinearConstraintSet
 
@@ -25,16 +26,20 @@ _MISS = 1e-6
 class GivenCurve:
     """A log relativity that is a polynomial between neighbours in ``ends``, and on past both.
 
-    ``pieces`` has a column of Chebyshev coefficients for each. ``closed_right`` says that
-    the value at an end is the piece's below it, as in a band ``(25, 30]``.
+    ``pieces`` has a column of Chebyshev coefficients for each. ``steps`` says that they need
+    not meet, and ``closed_right`` that the value at an end is the piece's below it, as in a
+    band ``(25, 30]``.
     """
 
     ends: NDArray
     pieces: NDArray
+    steps: bool = False
     closed_right: bool = False
 
     @classmethod
-    def read(cls, curve: Any, cuts: Any, degree: int, closed_right: bool = False) -> GivenCurve:
+    def read(
+        cls, curve: Any, cuts: Any, degree: int, steps: bool = False, closed_right: bool = False
+    ) -> GivenCurve:
         """``curve``, a polynomial of ``degree`` between neighbours in ``cuts`` and beyond them."""
         cuts = np.unique(np.asarray(cuts, dtype=np.float64))
         beyond = np.ptp(cuts) or 1.0
@@ -42,7 +47,7 @@ class GivenCurve:
         u = chebpts1(degree + 1)
         x = (ends[:-1] + ends[1:] + np.outer(u, np.diff(ends))) / 2
         values = np.asarray(curve(x.ravel())).reshape(x.shape)
-        return cls(ends, np.linalg.solve(chebvander(u, degree), values), closed_right)
+        return cls(ends, np.linalg.solve(chebvander(u, degree), values), steps, closed_right)
 
     @property
     def cuts(self) -> NDArray:
@@ -122,8 +127,12 @@ def _spline_curve(spec: Any, beta: NDArray) -> GivenCurve:
     """A fitted spline as it predicts; flat past a range it refuses to predict past."""
     ends = spec.fitted_boundary
     held = ends if spec.extrapolation == "error" else (-np.inf, np.inf)
+    places = [point.at for point in points_of(spec)]
     return GivenCurve.read(
-        lambda x: spec.score(np.clip(x, *held), beta), [*ends, *spec.fitted_knots], spec.degree
+        lambda x: spec.score(np.clip(x, *held), beta),
+        [*ends, *spec.fitted_knots, *places],
+        spec.degree,
+        steps=any(point.kind == "jump" for point in points_of(spec)),
     )
 
 
@@ -161,7 +170,7 @@ def _from_table(table: pd.Series) -> Given:
     if bands:
         at = index.left[1:]
         curves[None] = GivenCurve.read(
-            lambda x: logs[np.searchsorted(at, x)], at, 0, index.closed == "right"
+            lambda x: logs[np.searchsorted(at, x)], at, 0, True, index.closed == "right"
         )
     elif pd.api.types.is_numeric_dtype(index):
         curves[None] = GivenCurve.read(lambda x: np.interp(x, index, logs), index, 1)
@@ -242,7 +251,8 @@ def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> N
 
     Without ``against=`` the zero curve meets every rule, so there is nothing to ask.
     """
-    if rules_of(spec).against and (miss := closest_miss(rows.A, rows.b)):
+    whole = np.hstack([rows.A, *(part for _, part in rows.linked)])
+    if rules_of(spec).against and (miss := closest_miss(whole, rows.b)):
         raise ValueError(
             f"Feature {name!r}: nothing meets {rules_of(spec).describe()}. The closest misses by "
             f"{100 * np.expm1(miss):.2g}%; widen the cap, or drop a rule"
