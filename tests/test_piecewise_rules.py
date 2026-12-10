@@ -39,14 +39,18 @@ def _fit(rule, method="fit", **options):
     return model
 
 
+def _fit_lss(rule, **options):
+    family = GammaLS()
+    line = sg.term("x", _line(rule, **options))
+    model = SuperLSS(family, family.mean(line, sg.s("z", k=5)), family.scale())
+    return model.fit_reml(*_rows())
+
+
 def _log_curve(rule, method, **options):
     """The fitted line over ``_GRID``, against its value at the base knot."""
     frame = pd.DataFrame({"x": np.append(_GRID, 4.0), "z": 0.5})
     if method == "superlss":
-        family = GammaLS()
-        line = sg.term("x", _line(rule, **options))
-        model = SuperLSS(family, family.mean(line, sg.s("z", k=5)), family.scale())
-        log = model.fit_reml(*_rows()).predict_link(frame)["mean"].to_numpy()
+        log = _fit_lss(rule, **options).predict_link(frame)["mean"].to_numpy()
     else:
         log = np.log(_fit(rule, method, **options).predict(frame))
     return log[:-1] - log[-1]
@@ -104,18 +108,39 @@ def test_the_knots_of_a_flat_stretch_share_one_value_and_one_error():
     assert re.findall(r"x\[\d+\]", str(model.summary())) == ["x[0]", "x[6]", "x[8]", "x[10]"]
 
 
+@pytest.mark.parametrize("drag", [False, True])
 @pytest.mark.parametrize("base", [0.0, 8.0], ids=["the base among them", "the base elsewhere"])
-def test_an_edit_of_one_knot_of_a_flat_stretch_moves_them_all(base):
+def test_an_edit_of_one_knot_of_a_flat_stretch_moves_them_all(base, drag):
     model = _fit(C.flat.below(4), base=base)
     session = EditorSession.from_model(model, terms=["x"])
     knots = pd.DataFrame({"x": _KNOTS, "z": 0.5})
     before = session.edited_offset("x", X=knots)
-    session.select_x("x", 0, 0)
-    session.shift("x", 0.2)
+    if drag:
+        session.move_control_point("x", 0, session.control_points("x")["log_effect"][0] + 0.2)
+    else:
+        session.select_x("x", 0, 0).shift("x", 0.2)
     moved = [0.2] * 3 + [0.0] * 3
     np.testing.assert_allclose(session.edited_offset("x", X=knots) - before, moved, atol=1e-12)
     ratio = session.to_model().predict(knots) / model.predict(knots)
     np.testing.assert_allclose(np.log(ratio), moved, atol=1e-12)
+
+
+def test_an_edit_of_a_superlss_line_keeps_its_flat_stretch():
+    model = _fit_lss(C.flat.below(4))
+    session = EditorSession.from_model(model, train_data=_rows())
+    edited = session.select_x("mean:x", 6, 8).shift("mean:x", 0.2).to_model()
+    mean = edited.predict_link(pd.DataFrame({"x": [0.0, 2.0, 4.0, 8.0], "z": 0.5}))["mean"]
+    assert np.ptp(mean[:3]) < 1e-12 and abs(mean[3] - mean[2]) > 0.05
+
+
+def test_knots_inside_a_flat_stretch_need_no_values_of_their_own():
+    """Without the rule, the line has more knots than the column has values."""
+    x = np.random.default_rng(0).choice([0.0, 2.0, 4.0, 6.0, 8.0], 500)
+    line = Piecewise([1, 3, 5, 7], lower=0, upper=8, base=0, constraint=C.flat.below(3))
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features={"x": line})
+    model.fit(pd.DataFrame({"x": x}), np.random.default_rng(1).poisson(1 + x))
+    low = model.predict(pd.DataFrame({"x": [0.0, 1.0, 3.0]}))
+    np.testing.assert_allclose(low, low[0], rtol=1e-12)
 
 
 def test_every_reader_says_the_rule_as_written():

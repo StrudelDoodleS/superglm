@@ -892,12 +892,14 @@ class Piecewise(RuledTerm):
             self._validate_segmented_rank(x, weights)
             self._warn_thin_segments(t, seg_weight, tails, feature_name)
             return
-        n_cols = t.size - 1
+        # A flat stretch's knots are one column, at the base too.
+        merge = np.equal.outer(self._knot_column, np.unique(self._knot_column)).astype(np.float64)
+        n_cols = merge.shape[1] - 1
         if x.size <= _RANK_PROBE_MAX_FACTOR_ROWS:
             # The factor, never the Gram, is the reliable rank object (eigensolver probes on
             # a Gram are not driver-stable near the cutoff), so the SVD on sqrt(W)H stays
             # authoritative while its dense factor is affordable.
-            H = self._hat_values(x)
+            H = self._hat_values(x) @ merge
             scaled = np.sqrt(weights)[:, None] * H
             rank = int(np.linalg.matrix_rank(scaled))
         else:
@@ -905,7 +907,7 @@ class Piecewise(RuledTerm):
             # this arm uses a generous relative tolerance and only catches EXACT deficiency
             # (an empty or single-point segment), whose null eigenvalue is round-off orders
             # below the cut under any LAPACK driver; rules 8/9/11 catch graded deficiency.
-            gram = self._weighted_gram(seg, frac, weights)
+            gram = merge.T @ self._weighted_gram(seg, frac, weights) @ merge
             eigenvalues = np.linalg.eigvalsh(gram)
             cutoff = _GRAM_PROBE_RELATIVE_TOL * max(float(eigenvalues[-1]), 0.0)
             rank = int(np.count_nonzero(eigenvalues > cutoff))
