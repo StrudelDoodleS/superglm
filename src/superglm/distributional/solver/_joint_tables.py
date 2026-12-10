@@ -1329,8 +1329,8 @@ class JointTables:
             self._shard_products[shard] += stack[:, first:last] @ rows.T
 
     def add_by_table(self, stack, first, last, row_start) -> None:
-        """Columns ``first..last``, prepared, into the one set of tables: a task per table, one
-        for the totals and one that holds the rows of a fibre pass."""
+        """Columns ``first..last``, prepared, into the one set of tables: a task per table and one
+        for the totals. A fibre pass's rows are held after them, as a full block takes the pool."""
         plan = self.plan
         flat, totals = self._shards[0], self._shard_totals[0]
         n_tables = len(plan.tables)
@@ -1340,14 +1340,13 @@ class JointTables:
                 _add_totals(totals, stack, first, last)
                 self._add_products(0, stack, first, last, row_start)
                 return
-            if at > n_tables:
-                self._hold_rows(stack, first, last, row_start)
-                return
             _add_tables(
                 flat, *plan.table_layout, plan.index, stack, first, last, row_start, at, at + 1
             )
 
-        pooled_for(task, list(range(n_tables + 1 + bool(plan.fibres))), 1 << 12)
+        pooled_for(task, list(range(n_tables + 1)), 1 << 12)
+        if plan.fibres:
+            self._hold_rows(stack, first, last, row_start)
 
     def _hold_rows(self, stack, first, last, row_start) -> None:
         """Columns ``first..last`` of ``stack`` for the fibre passes, which take a block once full."""
