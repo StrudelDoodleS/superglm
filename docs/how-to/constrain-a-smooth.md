@@ -392,8 +392,8 @@ the partner's range, or inside the stretch the interaction is on, and holds on
 the safe side, a little more tightly than it needs to. A direction rule on a
 spline can also bind slightly before a slice turns, as it does on a main effect.
 A cap that reaches is read on fewer knot intervals than the term's own, at least
-12 along each input, so it can act a few percent before a slice that bends near
-it.
+12 along each input, and a step limit that reaches on at least 12 along a spline
+partner, so it can act a few percent before a slice that bends near it.
 
 ### What the summary prints
 

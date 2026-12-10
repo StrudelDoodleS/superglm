@@ -243,6 +243,25 @@ def test_a_rule_every_slice_keeps_changes_nothing_beside_a_stretch(ruled, rule, 
     np.testing.assert_allclose(fitted(kept).predict(df), free.predict(df), rtol=1e-6)
 
 
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+def test_a_step_limit_every_step_keeps_changes_nothing_beside_a_stretch(kind):
+    """The steps are largest in the middle of the stretch, where the rule is read by a curve that
+    lies above them: closer, the more knot intervals it is read on."""
+    df, _ = _frame()
+    middle = np.where(df["z"] < 3.9, np.sin(np.pi * df["z"] / 3.9) ** 2, 0.0)
+    x = (df["band"].map(SCORES) - 5.0) / 5.0
+    y = np.exp(4.0 + (0.1 + 0.25 * middle) * x).to_numpy()
+
+    def fitted(rule):
+        terms = _declared("band", "z", rule.with_interactions, kind=kind)
+        return _fit(terms, "fit", (df, y, None))
+
+    free = fitted(C.cap(1e-3, 1e3))
+    steepest = np.exp(np.diff(_slices(free, "band", "z"), axis=1).max())
+    kept = fitted(C.max_step(1.02 * steepest - 1.0, 0.5))
+    np.testing.assert_allclose(kept.predict(df), free.predict(df), rtol=1e-6)
+
+
 @pytest.mark.parametrize("engine", ["fit", "binned reml", "superlss"])
 @pytest.mark.parametrize(
     "case", [("a", "z", "rising"), ("a", "band", "rising"), ("r", "z", "cap")], ids=":".join
