@@ -27,7 +27,7 @@ from superglm.solvers.rank import (
     RankDecomposition,
     RankPolicy,
     _decompose_gram,
-    _symmetric_part,
+    _validated_symmetric,
     decompose_gram,
 )
 
@@ -96,6 +96,47 @@ class _CurvatureAnalysis:
     spectrum: dict | None = None
 
 
+# A matrix no wider is as cheap to decompose.
+_LANCZOS_WIDTH = 200
+
+
+@dataclass(frozen=True)
+class _Inverse:
+    """A full-rank decomposition's inverse, as the operator ARPACK multiplies by."""
+
+    decomposition: RankDecomposition
+    shape: tuple[int, int]
+    dtype = np.dtype(np.float64)
+
+    def matvec(self, vector: NDArray) -> NDArray[np.float64]:
+        return self.decomposition.solve(np.ravel(vector))
+
+
+def _smallest_eigenvalue(matrix: NDArray, decomposition: RankDecomposition | None) -> float:
+    """``lambda_min`` of a symmetric ``matrix``, read off its Cholesky factor where it has one.
+
+    The largest eigenvalue of the inverse, by Lanczos on the factor's solves to machine
+    precision: about twenty solves instead of a tridiagonal reduction.
+    """
+    width = len(matrix)
+    if (
+        decomposition is not None
+        and decomposition.cholesky_factor is not None
+        and decomposition.equilibrated_solution_basis is None
+        and decomposition.rank == width > _LANCZOS_WIDTH
+    ):
+        from scipy.sparse.linalg import ArpackError, aslinearoperator, eigsh
+
+        inverse = aslinearoperator(_Inverse(decomposition, (width, width)))
+        start = np.random.default_rng(0).standard_normal(width)
+        try:
+            largest = eigsh(inverse, k=1, which="LA", v0=start, return_eigenvectors=False)
+            return 1.0 / float(largest[0])
+        except ArpackError:
+            pass
+    return float(np.linalg.eigvalsh(matrix)[0])
+
+
 def _analyze_curvature(
     matrix: NDArray,
     *,
@@ -111,19 +152,15 @@ def _analyze_curvature(
     if not np.all(np.isfinite(values)):
         raise CurvaturePolicyError(f"{label} curvature contains non-finite values")
 
-    symmetric = np.array(_symmetric_part(values), dtype=np.float64, copy=True)
+    symmetric = _validated_symmetric(values)
+    if symmetric is values and values.flags.writeable:
+        symmetric = values.copy()
     symmetric.setflags(write=False)
-    try:
-        eigenvalues = np.linalg.eigvalsh(symmetric)
-    except np.linalg.LinAlgError as exc:
-        raise CurvaturePolicyError(f"{label} curvature eigendecomposition failed") from exc
-    minimum_eigenvalue = float(eigenvalues[0])
-
     materially_indefinite = False
     spectrum: dict = {}
     try:
         # decompose_gram's own computation, keeping the eigenpairs it forms.
-        decomposition = _decompose_gram(symmetric, policy=policy, spectrum=spectrum)
+        decomposition = _decompose_gram(symmetric, policy=policy, spectrum=spectrum, validated=True)
         if decomposition is None:  # pragma: no cover - omit_uncertifiable is off
             raise RuntimeError("gram decomposition omitted its subspace without being asked to")
     except ValueError as exc:
@@ -144,6 +181,12 @@ def _analyze_curvature(
                 f"{label} indefinite-curvature diagnostics failed: {fallback_exc}"
             ) from fallback_exc
 
+    try:
+        minimum_eigenvalue = _smallest_eigenvalue(
+            symmetric, None if materially_indefinite else decomposition
+        )
+    except np.linalg.LinAlgError as exc:
+        raise CurvaturePolicyError(f"{label} curvature eigendecomposition failed") from exc
     raw_condition = decomposition.pre_truncation_condition
     condition_estimate = float(raw_condition) if np.isfinite(raw_condition) else None
     return _CurvatureAnalysis(

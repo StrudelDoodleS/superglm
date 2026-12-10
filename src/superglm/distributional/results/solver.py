@@ -322,6 +322,11 @@ def _readonly_finite(values: NDArray, *, name: str) -> NDArray[np.float64]:
     result = np.asarray(values, dtype=np.float64)
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
+    base = result.base
+    while isinstance(base, np.ndarray):
+        base = base.base
+    if isinstance(base, bytes):
+        return result  # published already: nothing can write to its memory
     return np.frombuffer(result.tobytes(order="C"), dtype=result.dtype).reshape(result.shape)
 
 
@@ -641,7 +646,11 @@ def _validate_resolution_limited_stationarity(
 
 @dataclass(frozen=True)
 class DenseSolverResult:
-    """Defensive publication of one accepted dense fixed-lambda fit."""
+    """Defensive publication of one accepted dense fixed-lambda fit.
+
+    A past fit of a smoothing search has ``None`` for the rows and the coefficient-square
+    matrices the search has released (``smoothing.history.compact_coefficient_history``).
+    """
 
     config: DenseSolverConfig
     family_likelihood_plan_identifier: str
@@ -687,22 +696,13 @@ class DenseSolverResult:
         object.__setattr__(self, "eta", eta)
         object.__setattr__(self, "theta", theta)
         object.__setattr__(self, "row_shape", self.row_shape if eta is None else eta.shape)
-        object.__setattr__(self, "penalty", _readonly_finite(self.penalty, name="penalty"))
         object.__setattr__(
             self, "terminal_score", _readonly_finite(self.terminal_score, name="terminal_score")
         )
-        object.__setattr__(
-            self,
-            "terminal_data_curvature",
-            _readonly_finite(self.terminal_data_curvature, name="terminal_data_curvature"),
-        )
-        object.__setattr__(
-            self,
-            "terminal_penalized_curvature",
-            _readonly_finite(
-                self.terminal_penalized_curvature, name="terminal_penalized_curvature"
-            ),
-        )
+        for name in ("penalty", "terminal_data_curvature", "terminal_penalized_curvature"):
+            matrix = getattr(self, name)
+            if matrix is not None:
+                object.__setattr__(self, name, _readonly_finite(matrix, name=name))
         object.__setattr__(self, "history", tuple(self.history))
         object.__setattr__(
             self,
@@ -734,15 +734,19 @@ class DenseSolverResult:
         return -self.penalized_optimizing_log_likelihood
 
     def solve_terminal(self, rhs: NDArray) -> NDArray[np.float64]:
-        """Solve terminal curvature in the fitted coefficient subspace."""
+        """Solve terminal curvature in the fitted subspace, for ``rhs`` or each of its columns."""
         values = np.asarray(rhs, dtype=np.float64)
-        if values.shape != self.coefficients.shape or not np.all(np.isfinite(values)):
+        if (
+            values.ndim not in (1, 2)
+            or values.shape[0] != self.coefficients.size
+            or not np.all(np.isfinite(values))
+        ):
             raise ValueError("rhs must match the full coefficient space")
         if self.coefficient_face is None:
             return self.terminal_rank.solve(values)
         assert self.terminal_reduced_rank is not None
-        reduced = self.coefficient_face.reduce_vector(values)
-        return self.coefficient_face.lift_vector(self.terminal_reduced_rank.solve(reduced))
+        basis = self.coefficient_face.null_basis
+        return basis @ self.terminal_reduced_rank.solve(basis.T @ values)
 
     def terminal_pseudo_inverse(self) -> NDArray[np.float64]:
         """Return covariance on the fitted face, lifted to full coordinates."""

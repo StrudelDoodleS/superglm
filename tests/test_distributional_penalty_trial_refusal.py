@@ -94,14 +94,16 @@ def test_unresolved_first_trial_backtracks_to_a_valid_fit(monkeypatch):
     recorded = result.coefficient_fits[1]
     assert recorded.eta is None and recorded.theta is None
     assert recorded.row_shape == rejected[0].eta.shape
-    for name in ("coefficients", "penalty", "terminal_score", "terminal_penalized_curvature"):
+    for name in ("coefficients", "terminal_score"):
         np.testing.assert_array_equal(getattr(recorded, name), getattr(rejected[0], name))
+    for name in ("penalty", "terminal_data_curvature", "terminal_penalized_curvature"):
+        assert getattr(recorded, name) is None and getattr(rejected[0], name) is not None
     assert (
         recorded.penalized_optimizing_log_likelihood
         == rejected[0].penalized_optimizing_log_likelihood
     )
     assert recorded.history == rejected[0].history
-    assert recorded.terminal_rank is rejected[0].terminal_rank
+    assert recorded.terminal_rank.rank == rejected[0].terminal_rank.rank
     assert recorded.terminal_curvature == rejected[0].terminal_curvature
     # Compact only the history reference; the still-live trial stays usable.
     assert rejected[0].eta is rejected_rows[0][0]

@@ -1248,11 +1248,11 @@ def _shared_levels(left: _Side, right: _Side) -> slice:
 
 
 def _level_contract(left: _Side, right: _Side, sums: NDArray) -> NDArray:
-    """``S_a' diag(sums) S_b`` for two groups on one column, both supports or both one-hot."""
+    """``S_a' diag(sums) S_b`` for two groups on one column: its diagonal where both are one-hot."""
     shared = _shared_levels(left, right)
     sums = sums[shared]
     if left.support is None:
-        return np.diag(sums[: left.width])
+        return sums[: left.width]
     a, b = (
         side.support[shared.start - side.levels.start : shared.stop - side.levels.start]
         for side in (left, right)
@@ -1484,6 +1484,12 @@ class JointTables:
 
         def add_block(block: _Block | _FibreBlock, value: NDArray) -> None:
             k, other = block.channel_pair
+            if value.ndim == 1:
+                rows, columns = (np.r_[side.columns] for side in (block.left, block.right))
+                curvature[rows, columns] += value
+                if block.left is not block.right:
+                    curvature[columns, rows] += value
+                return
             if k == other and block.left is block.right:
                 # One triangle, so symmetry is bit-for-bit exact.
                 value = np.triu(value) + np.triu(value, k=1).T

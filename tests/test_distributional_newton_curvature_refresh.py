@@ -248,7 +248,12 @@ def _controlled_endgame(
         lambda self, lambdas, **kw: (kw["reuse_source"], value(np.log(list(lambdas.values())))),
     )
     monkeypatch.setattr(newton, "_fresh_raw_evidence", lambda *a, **kw: state.evidence)
-    start = replace(state, lambdas=dict.fromkeys(state.lambdas, 1.0), objective=value(np.zeros(2)))
+    start = replace(
+        state,
+        lambdas=dict.fromkeys(state.lambdas, 1.0),
+        objective=value(np.zeros(2)),
+        terminal_fit_index=0,
+    )
     history = []
     if handed_off:
         history.append(

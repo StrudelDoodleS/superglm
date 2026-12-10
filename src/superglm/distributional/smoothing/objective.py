@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import cast
 
@@ -381,21 +381,24 @@ def _component_states(
     lambdas: Mapping[str, float],
     *,
     evaluation: _PenaltyLogdetEvaluation | None = None,
+    held: Sequence[EFSComponentState] = (),
 ) -> tuple[EFSComponentState, ...]:
+    """Every component's state at ``lambdas``.
+
+    ``held`` are states of the same layout at other smoothing parameters, whose
+    validated penalties these take.
+    """
     if evaluation is None:
         evaluation = _compute_penalty_logdet_evaluation(dict(lambdas), list(layout.penalties))
     effective_ranks = evaluation.gradient
+    by_name = {state.name: state for state in held}
     states: list[EFSComponentState] = []
     for component in layout.penalties:
-        # ``EFSComponentState`` demands a dense (width, width) block, but a
-        # PenaltyComponent stores a compact representation whose expansion
-        # depends on ``penalty_kind``: ``identity`` carries no array at all,
-        # ``repeated`` a single diagonal block, ``sum_to_zero`` a raw-level
-        # block needing the contrast.  Reading ``omega_ssp``/``omega_raw``
-        # directly gets three of the four kinds wrong, so delegate to the one
-        # expander that owns that algebra rather than restating it here.
-        penalty = penalty_component_dense_matrix(component)
         rank = float(effective_ranks[component.name])
+        lambda_value = lambdas[component.name]
+        if component.name in by_name:
+            states.append(by_name[component.name].at(rank=rank, lambda_value=lambda_value))
+            continue
         policy = component.lambda_policy
         if policy is None:
             policy = LambdaPolicy.estimate()
@@ -403,9 +406,16 @@ def _component_states(
             EFSComponentState(
                 name=component.name,
                 coefficient_slice=component.group_sl,
-                penalty=penalty,
+                # ``EFSComponentState`` demands a dense (width, width) block, but a
+                # PenaltyComponent stores a compact representation whose expansion
+                # depends on ``penalty_kind``: ``identity`` carries no array at all,
+                # ``repeated`` a single diagonal block, ``sum_to_zero`` a raw-level
+                # block needing the contrast.  Reading ``omega_ssp``/``omega_raw``
+                # directly gets three of the four kinds wrong, so delegate to the one
+                # expander that owns that algebra rather than restating it here.
+                penalty=penalty_component_dense_matrix(component),
                 rank=rank,
-                lambda_value=lambdas[component.name],
+                lambda_value=lambda_value,
                 policy=policy,
             )
         )
@@ -467,7 +477,7 @@ def _stable_isolated_gfs_update(
         block = component.coefficient_slice
         if reduced is not None and np.any(reduced.dropped[block]):
             continue
-        trace_scale = float(np.sum(np.abs(inverse[block, block]) * np.abs(component.penalty.T)))
+        trace_scale = component.absolute_inverse_trace(inverse[block, block])
         trace_error = (2 * len(component.penalty) + 4) * epsilon
         trace_bound = trace_error * trace_scale / (1.0 - trace_error)
         saturation_bound = component.lambda_value * trace_bound / component.rank

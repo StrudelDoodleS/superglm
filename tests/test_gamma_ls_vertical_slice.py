@@ -1046,6 +1046,7 @@ def _fit_gamma_cross_family_route(
         "objective_tolerance": _COMPLETE_FIT_TOLERANCE,
         # The cross-family receipts describe the Fellner--Schall route.
         "outer": "efs",
+        "retain_history_rows": True,
     }
     if acceleration is not None:
         config_options["acceleration"] = acceleration

@@ -108,6 +108,7 @@ def _fit_public_gamma_joint_face(
         outer="efs",
         # the starts sit on this absolute cap, whatever the data's information unit
         max_lambda=maximum_lambda,
+        retain_history_rows=True,
     )
 
 

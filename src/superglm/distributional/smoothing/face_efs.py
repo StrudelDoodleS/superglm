@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -35,8 +35,9 @@ def projected_component_states(
     lambdas: Mapping[str, float],
     face: PenaltyFace,
     evaluation: _PenaltyLogdetEvaluation | None = None,
+    held: Sequence[EFSComponentState] = (),
 ) -> tuple[EFSComponentState, ...]:
-    """Build finite-component EFS states using ranks on the face."""
+    """Build finite-component EFS states using ranks on the face, on ``held``'s penalties."""
     if evaluation is None:
         evaluation = _projected_finite_penalty_evaluation(layout=layout, lambdas=lambdas, face=face)
     components = tuple(
@@ -44,21 +45,29 @@ def projected_component_states(
     )
     if not components:
         return ()
-    return tuple(
-        EFSComponentState(
-            name=component.name,
-            coefficient_slice=component.group_sl,
-            penalty=penalty_component_dense_matrix(component),
-            rank=_bounded_effective_rank(
-                evaluation.gradient[component.name],
-                width=component.group_sl.stop - component.group_sl.start,
-                problem_width=face.reduced_width,
-            ),
-            lambda_value=float(lambdas[component.name]),
-            policy=component.lambda_policy or LambdaPolicy.estimate(),
+    by_name = {state.name: state for state in held}
+    states = []
+    for component in components:
+        rank = _bounded_effective_rank(
+            evaluation.gradient[component.name],
+            width=component.group_sl.stop - component.group_sl.start,
+            problem_width=face.reduced_width,
         )
-        for component in components
-    )
+        lambda_value = float(lambdas[component.name])
+        if component.name in by_name:
+            states.append(by_name[component.name].at(rank=rank, lambda_value=lambda_value))
+            continue
+        states.append(
+            EFSComponentState(
+                name=component.name,
+                coefficient_slice=component.group_sl,
+                penalty=penalty_component_dense_matrix(component),
+                rank=rank,
+                lambda_value=lambda_value,
+                policy=component.lambda_policy or LambdaPolicy.estimate(),
+            )
+        )
+    return tuple(states)
 
 
 __all__ = ["projected_component_states"]

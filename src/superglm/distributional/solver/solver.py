@@ -40,6 +40,7 @@ from superglm.distributional.results.solver import (
     SolverIteration,
     _newton_decrement_is_certified,
     _newton_step_is_within_evaluation_error,
+    _readonly_finite,
     _score_within_rounding_floor,
     _validate_resolution_limited_stationarity,
 )
@@ -83,6 +84,7 @@ from superglm.solvers.rank import (
     RankDecomposition,
     _eigensolver_relative_bar,
     decompose_gram,
+    require_semidefinite_gram,
     try_decompose_verified_spd_gram,
 )
 
@@ -325,7 +327,7 @@ class _DenseObservedReuseSession:
                 owner=owner,
                 coefficients=_readonly(result.coefficients),
                 score_data=_readonly(score_data),
-                data_curvature=_readonly(result.terminal_data_curvature),
+                data_curvature=result.terminal_data_curvature,
                 formation=formation,
             )
 
@@ -347,7 +349,10 @@ class _DenseObservedReuseSession:
 
 @dataclass(frozen=True)
 class _ChunkObservedReuseRecord:
-    """Fit-owned aggregates; the source's row predictions are weakly referenced."""
+    """Fit-owned aggregates; the source's row predictions are weakly referenced.
+
+    ``data_curvature`` is the source's own published matrix.
+    """
 
     source: weakref.ReferenceType[DenseSolverResult]
     owner: _DenseObservedReuseOwner
@@ -439,11 +444,13 @@ def _validated_context(
     )
     penalty_matrix = validated_dense_penalty(penalty, layout.n_coefficients)
     try:
-        decompose_gram(penalty_matrix)
+        require_semidefinite_gram(penalty_matrix)
     except ValueError as exc:
         raise ValueError(
             "penalty must be positive semidefinite under the shared rank policy"
         ) from exc
+    # Published as the fit's result will hold it.
+    penalty_matrix = _readonly_finite(penalty_matrix, name="penalty")
     links = tuple(state.link for state in layout.predictors)
     resolved_chunk_size = chunking._resolve_fitting_chunk_size(
         family, layout, root_likelihood_plan, chunk_size
@@ -468,7 +475,6 @@ def _validated_context(
         matrix.shape[0] != n_observations for matrix in dense_matrices
     ):
         raise ValueError("memoised dense matrices do not match the layout")
-    penalty_matrix = _readonly(penalty_matrix)
     sizes = _predictor_sizes(family, layout, response)
     return _SolverContext(
         family=family,
@@ -717,6 +723,7 @@ def _evaluate_fused_trial(
                 curvature_source=source,
                 likelihood_cache=context.likelihood_cache,
                 pass_factors=context.pass_factors,
+                validated_penalty=True,
             )
     except chunking._TrialDerivativeError:
         return None
@@ -813,6 +820,7 @@ def _geometry(
             curvature_source=source,
             likelihood_cache=context.likelihood_cache,
             pass_factors=context.pass_factors,
+            validated_penalty=True,
         )
     if state.derivatives is None:
         raise RuntimeError("dense accepted state is missing derivative geometry")
@@ -1180,9 +1188,15 @@ def _solve_direction(
         for attempt in range(config.max_levenberg_attempts)
     )
     for shift in shifts:
-        system = matrix if shift == 0.0 else matrix + shift * np.diag(diagonal_scale)
+        system = matrix
+        if shift != 0.0:
+            system = matrix.copy()
+            system[np.diag_indices_from(system)] += shift * diagonal_scale
         try:
-            decomposition = decompose_gram(system, residual_tol=config.residual_tolerance)
+            # Every system here is an assembled curvature's, symmetric to the bit.
+            decomposition = decompose_gram(
+                system, residual_tol=config.residual_tolerance, validated=True
+            )
             step = decomposition.solve(score)
         except (ValueError, np.linalg.LinAlgError):
             continue
@@ -1647,13 +1661,18 @@ def _reuse_observed_initial_result(
     penalty_value = _half_penalty_quadratic(context.penalty, coefficients, context.penalty_entries)
     penalized_optimizing = float(optimizing - penalty_value)
     penalized_reported = float(source.log_likelihood - penalty_value)
-    score_penalized = score_data - context.penalty @ coefficients
-    penalized_curvature = data_curvature + context.penalty
+    geometry = DenseJointGeometry.taking(
+        score_data=score_data,
+        score_penalized=score_data - context.penalty @ coefficients,
+        data_curvature=data_curvature,
+        penalty=context.penalty,
+        formation=formation,
+    )
     if not (
         np.isfinite(penalized_optimizing)
         and np.isfinite(penalized_reported)
-        and np.all(np.isfinite(score_penalized))
-        and np.all(np.isfinite(penalized_curvature))
+        and np.all(np.isfinite(geometry.score_penalized))
+        and np.all(np.isfinite(geometry.penalized_curvature))
     ):
         return None
 
@@ -1668,14 +1687,6 @@ def _reuse_observed_initial_result(
         log_likelihood=source.log_likelihood,
         penalized_optimizing_log_likelihood=penalized_optimizing,
         penalized_log_likelihood=penalized_reported,
-    )
-    geometry = DenseJointGeometry(
-        score_data=_readonly(score_data),
-        score_penalized=_readonly(score_penalized),
-        data_curvature=_readonly(data_curvature),
-        penalty=context.penalty,
-        penalized_curvature=_readonly(penalized_curvature),
-        formation=formation,
     )
     return state, geometry
 
