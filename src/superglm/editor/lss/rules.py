@@ -175,8 +175,8 @@ def _on_overdispersion(rule: ConstraintSpec) -> str:
     direction swaps, and so does a curvature, as it reads on the log scale the
     rule holds on; a cap's bounds invert and swap, and a step's largest rise and
     fall trade places, each inverted: adjacent θ ratios in [1 - down, 1 + up] are
-    1/θ ratios in [1/(1 + up), 1/(1 - down)]. A rule's reach reads the same on
-    either curve.
+    1/θ ratios in [1/(1 + up), 1/(1 - down)]. A step's distance and stretch, and
+    a rule's reach, read the same on either curve.
     """
     reach = ".with_interactions" if rule.interactions else ""
     if rule.kind in _MIRRORED:
@@ -187,7 +187,8 @@ def _on_overdispersion(rule: ConstraintSpec) -> str:
     if rule.kind == "max_step" and rule.bounds is not None:
         up, down = rule.bounds
         rise, fall = down / (1.0 - down), up / (1.0 + up)
-        return f"max_step({rise:.3g}, {fall:.3g}){reach}"
+        per, stretch = rule._per_text(), rule._stretch_text()
+        return f"max_step({rise:.3g}, {fall:.3g}{per}){stretch}{reach}"
     return rule.describe()
 
 

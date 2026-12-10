@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import html
 import pickle
+import re
 import warnings
 from pathlib import Path
 
@@ -20,8 +21,10 @@ import pandas as pd
 import pytest
 
 from superglm import Categorical, Constraint, OrderedCategorical, Spline, SuperGLM
+from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
 from superglm.editor import EditorSession
 from superglm.editor.errors import EditorValueError
+from superglm.editor.payloads import session_payload
 from superglm.export._ppform import extract_ppform
 from superglm.export.rating_tables import build_rating_table_payload
 from superglm.features._spline_config import SCOPRetiredWarning
@@ -151,6 +154,40 @@ def test_summary_shows_the_rules_of_an_ordered_term(rules):
     basis = Spline(kind="ps", k=5, constraint=rules)
     model, _, _ = _fit({"band": OrderedCategorical(order=_BANDS, basis=basis)})
     _rule_lines(model, "band", rules.describe())
+
+
+def test_every_reader_says_a_slope_limit_as_it_was_written():
+    """Its distance and stretch are on the summary, the inference, the path's warning and the editor."""
+    rules = C.increasing & C.max_step(0.03, 0.01, per=5).below(60)
+    text = "increasing & max_step(0.03, 0.01, per=5).below(60)"
+    features = {"x": Spline(kind="ps", k=7, constraint=rules)}
+    model, X, y = _fit(features)
+    _rule_lines(model, "x", text)
+    assert _x_row(model, X, y).monotone == text
+    session = EditorSession.from_model(model, train_data=(X, y, None))
+    assert session_payload(session)["x"]["rules"]["text"] == text
+    path = SuperGLM(family="poisson", features=features)
+    with pytest.warns(ShapeConstraintIgnoredWarning, match=re.escape(f"'x' ({text})")):
+        path.fit_path(X, y, n_lambda=3)
+    line = path.term_inference("x", with_se=False).monotone
+    assert line == f"{text} (not enforced: fit_path)"
+
+
+def test_a_slope_limit_is_refused_where_every_fit_time_rule_is():
+    limit = C.max_step(0.03, per=5)
+    X, y = _rows(400)
+    with pytest.raises(
+        NotImplementedError, match=r"select=False.*cannot take max_step\(0\.03, per=5\)"
+    ):
+        _fit({"x": Spline(kind="ps", k=7, select=True, constraint=limit)})
+    for kind, told in (("ns", "kind='ns'"), ("cr_cardinal", r"max_step\(0\.03, per=5\)")):
+        with pytest.raises(NotImplementedError, match=told):
+            _fit({"x": Spline(kind=kind, k=7, constraint=limit)})
+    features = {"x": Spline(kind="ps", k=7, constraint=limit)}
+    with pytest.raises(ValueError, match="log link"):
+        SuperGLM(family="gaussian", selection_penalty=0.0, features=features).fit(X, y)
+    with pytest.raises((ValueError, NotImplementedError), match="selection_penalty"):
+        SuperGLM(family="poisson", selection_penalty=0.1, features=features).fit(X, y)
 
 
 def test_summary_shows_the_cap_of_a_categorical():
