@@ -92,6 +92,26 @@ def _collection_pieces(spec: Any, *, stacklevel: int, feature_name: str | None =
     )
 
 
+def _collection_limits(
+    spec: Any, *, stacklevel: int, feature_name: str | None = None
+) -> list[_shape_rule_rows.SlopeLimit]:
+    """The spec's slope limits (``max_step`` given ``per=``), placed on its range."""
+    return _shape_rule_rows.slope_limits(
+        rules_of(spec),
+        spec._lo,
+        spec._hi,
+        stacklevel=stacklevel + 1,
+        warning_feature=feature_name,
+    )
+
+
+def placed_rules(spec: Any) -> tuple[list, list[_shape_rule_rows.SlopeLimit]]:
+    """The spec's shape pieces and slope limits: those its build resolved, or resolved now."""
+    if spec._shape_pieces is not None:
+        return spec._shape_pieces, spec._slope_limits or []
+    return _collection_pieces(spec, stacklevel=2), _collection_limits(spec, stacklevel=2)
+
+
 def _fmt_end(x: float) -> str:
     return f"{x:.6g}"
 
@@ -205,23 +225,48 @@ def _refuse_flat_over_curve(spec: Any, pieces: list) -> None:
     )
 
 
+def _warn_extended_limits(
+    spec: Any, limits: list, *, stacklevel: int, feature_name: str | None
+) -> None:
+    """Warn once when a slope limit reaches an end the curve runs on past and it does not hold.
+
+    A clipped curve is flat past its range and one with natural ends is a straight
+    line there, so the limit carries on; any other extended curve runs on as its end
+    polynomial, whose slope keeps changing.
+    """
+    if spec.extrapolation != "extend" or has_natural_ends(spec):
+        return
+    if any(limit.lo == spec._lo or limit.hi == spec._hi for limit in limits):
+        rules = " & ".join(rule.describe() for rule in rules_of(spec) if rule.per is not None)
+        warn_feature(
+            f"{rules} holds inside the fitted range [{spec._lo:g}, {spec._hi:g}]; with "
+            "extrapolation='extend' the curve runs on past it and the limit is not held there. "
+            "Use extrapolation='clip' to keep it",
+            feature_name,
+            stacklevel=stacklevel + 1,
+        )
+
+
 def prepare_shape_rules(spec: Any, *, stacklevel: int = 1, feature_name: str | None = None) -> None:
     """Resolve the spec's rule collection on its placed knots, once per build.
 
-    Stores the pieces (``_shape_pieces``) the inequality rows are built from and
-    the flat equality rows (``_flat_rows``) the main effect absorbs, so every
-    later rebuild of the rows (the REML restore, the design compiler) reads the
-    same pieces without warning again. Refusals and warnings are raised here,
-    at the build. ``stacklevel`` counts frames above this function, 1 being its
-    caller.
+    Stores the pieces (``_shape_pieces``) and slope limits (``_slope_limits``)
+    the inequality rows are built from, and the flat equality rows
+    (``_flat_rows``) the main effect absorbs, so every later rebuild of the rows
+    (the REML restore, the design compiler) reads them without warning again.
+    Refusals and warnings are raised here, at the build. ``stacklevel`` counts
+    frames above this function, 1 being its caller.
     """
     spec._shape_pieces = None
+    spec._slope_limits = None
     spec._flat_rows = None
     if not _is_rule_collection(spec):
         return
     pieces = _collection_pieces(spec, stacklevel=stacklevel + 1, feature_name=feature_name)
+    limits = _collection_limits(spec, stacklevel=stacklevel + 1, feature_name=feature_name)
     _refuse_flat_over_curve(spec, pieces)
     _warn_widened_flats(spec, pieces, stacklevel=stacklevel + 1, feature_name=feature_name)
+    _warn_extended_limits(spec, limits, stacklevel=stacklevel + 1, feature_name=feature_name)
     _, flat_rows = _shape_rule_rows.shape_rows(
         spec._knots,
         spec.degree,
@@ -230,6 +275,7 @@ def prepare_shape_rules(spec: Any, *, stacklevel: int = 1, feature_name: str | N
         natural_ends=has_natural_ends(spec),
     )
     spec._shape_pieces = pieces
+    spec._slope_limits = limits
     spec._flat_rows = flat_rows
 
 
@@ -252,13 +298,12 @@ def build_shape_constraints_raw(spec: Any) -> LinearConstraintSet:
         return LinearConstraintSet(A=rows, b=np.zeros(rows.shape[0]))
     if not _is_rule_collection(spec):
         raise ValueError(f"Unsupported fit-time shape kind: {kind!r}")
-    pieces = spec._shape_pieces
-    if pieces is None:
-        pieces = _collection_pieces(spec, stacklevel=1)
-    rows, _ = _shape_rule_rows.shape_rows(
+    pieces, limits = placed_rules(spec)
+    rows = _shape_rule_rows.rule_rows(
         spec._knots,
         spec.degree,
         pieces,
+        limits,
         domain=(spec._lo, spec._hi),
         natural_ends=has_natural_ends(spec),
     )
