@@ -422,3 +422,136 @@ def test_numeric_stretch_ends_are_ordered_and_overlap_checked_where_they_are_pla
         spec = Spline(kind="ps", k=8, constraint=rules)
         with pytest.raises(ValueError, match=rf"^Feature 'x': .*{match}"):
             SuperGLM(family="poisson", selection_penalty=0.0, features={"x": spec}).fit(X, y)
+
+
+def test_with_interactions_reads_as_written():
+    """``.with_interactions`` is on every rule word and on a set joined with ``&``."""
+    reach = C.increasing.with_interactions
+    assert reach.interactions and not C.increasing.interactions
+    assert reach != C.increasing
+    assert reach.describe() == "increasing.with_interactions"
+    assert repr(reach) == "Constraint.fit.increasing.with_interactions"
+    assert C.cap(0.8, 1.25).with_interactions.describe() == "cap(0.8, 1.25).with_interactions"
+    assert C.max_step(0.15).with_interactions.describe() == "max_step(0.15).with_interactions"
+    both = (C.increasing & C.concave).with_interactions
+    assert both == C.increasing.with_interactions & C.concave.with_interactions
+    assert both.describe() == "increasing.with_interactions & concave.with_interactions"
+    assert both.reaches_interactions
+    assert not (C.increasing & C.concave).reaches_interactions
+    assert not ConstraintRules(()).reaches_interactions
+
+
+def test_with_interactions_commutes_with_a_stretch():
+    before = C.increasing.below(30).with_interactions
+    assert before == C.increasing.with_interactions.below(30)
+    assert before.describe() == "increasing.below(30).with_interactions"
+    flat = C.flat.with_interactions.within(4, 6)
+    assert flat.describe() == "flat.within(4, 6).with_interactions"
+    placed = ConstraintRules((C.increasing.above("B3").with_interactions,))._resolve(lambda _: 3.0)
+    assert placed.rules == (C.increasing.above(3).with_interactions,)
+
+
+def test_reach_is_one_choice_per_term():
+    """A term's rules reach together or not at all, and the refusal gives the fix."""
+    with pytest.raises(
+        ValueError,
+        match=r"^increasing\.with_interactions & concave gives \.with_interactions to some of "
+        r"this term's rules and not to others; a term's rules reach its interactions together "
+        r"or not at all\. Write \(increasing & concave\)\.with_interactions, or drop "
+        r"\.with_interactions$",
+    ):
+        Spline(kind="ps", k=8, constraint=C.increasing.with_interactions & C.concave)
+    fixed = Spline(kind="ps", k=8, constraint=(C.increasing & C.concave).with_interactions)
+    assert rules_of(fixed).reaches_interactions
+
+
+def test_with_interactions_is_fit_time_only():
+    with pytest.raises(ValueError, match=r"^\.with_interactions is fit-time only"):
+        _ = Constraint.postfit.increasing.with_interactions
+
+
+def test_reach_survives_level_names():
+    """An ordered term's reach is read on its inner spline, where an interaction reads it.
+
+    The shape rules move onto the inner spline with their stretch ends placed;
+    a cap or a step limit stays on the term, so the inner spline answers for it.
+    """
+    from superglm import OrderedCategorical
+    from superglm.features.constraint import reaches_interactions
+
+    bands = [f"B{i}" for i in range(8)]
+    column = np.array(bands, dtype=object).repeat(20)
+
+    def built(rule):
+        spec = OrderedCategorical(order=bands, basis=Spline(kind="ps", k=5, constraint=rule))
+        spec.build(column)
+        return spec
+
+    stretched = built(C.increasing.below("B3").with_interactions)
+    assert rules_of(stretched._basis_spline).reaches_interactions
+    capped = built(C.cap(0.5, 2).with_interactions)
+    assert not rules_of(capped._basis_spline)
+    assert reaches_interactions(capped._basis_spline)
+    assert reaches_interactions(capped)
+    whole = built(C.increasing.with_interactions)
+    assert reaches_interactions(whole._basis_spline)
+    assert not reaches_interactions(built(C.cap(0.5, 2))._basis_spline)
+    assert not reaches_interactions(built(C.increasing.below("B3"))._basis_spline)
+
+
+def test_reach_survives_copy_pickle_and_rebuild():
+    """Cloning, saving and rebuilding a term keep the word; a rule saved before it does not reach."""
+    import copy
+
+    from superglm import Categorical
+    from superglm.features.rebuild import rebased_spline
+
+    rule = C.increasing.above(3).with_interactions
+    spec = Spline(kind="ps", k=8, constraint=rule)
+    copies = [
+        copy.deepcopy(spec),
+        pickle.loads(pickle.dumps(spec)),
+        rebased_spline(spec, kind="bs", select=False),
+    ]
+    assert [rules_of(c).rules for c in copies] == [(rule,)] * 3
+    cap = C.cap(0.8, 1.25).with_interactions
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={"x": spec, "r": Categorical(constraint=cap)},
+    )
+    clone = model.clone_unfitted()
+    assert rules_of(clone._specs["x"]).rules == (rule,)
+    assert rules_of(clone._specs["r"]).rules == (cap,)
+    assert pickle.loads(pickle.dumps(cap)) == cap
+    saved = pickle.loads(_TWO_FIELD_PICKLE)
+    assert saved.interactions is False and saved == C.increasing
+
+
+def test_no_post_fit_repair_is_offered_for_a_reaching_rule():
+    """A post-fit repair moves one main effect, so no message offers it for a reaching rule."""
+    from superglm.features._spline_config import fit_time_select_message
+    from superglm.features.constraint import postfit_token
+
+    reach = ConstraintRules((C.increasing.with_interactions,))
+    assert postfit_token(reach) is None
+    assert "Constraint.postfit.increasing" not in fit_time_select_message(reach)
+    assert "increasing.with_interactions" in fit_time_select_message(reach)
+
+
+@pytest.mark.pins_behaviour
+def test_plain_rule_text_is_unchanged():
+    """Pins that a rule without ``.with_interactions`` prints and suggests as it did.
+
+    Summaries, warnings and refusals name a rule by ``describe()``, so a
+    changed plain text would change existing reports.
+    """
+    from superglm.features._spline_config import fit_time_select_message
+    from superglm.features.constraint import postfit_token
+
+    assert C.increasing.describe() == "increasing"
+    assert repr(C.increasing.below(30)) == "Constraint.fit.increasing.below(30)"
+    assert (C.increasing & C.cap(0.6, 1.8)).describe() == "increasing & cap(0.6, 1.8)"
+    plain = ConstraintRules((C.increasing,))
+    assert postfit_token(plain) == "Constraint.postfit.increasing"
+    assert fit_time_select_message(plain).endswith("or Constraint.postfit.increasing.")

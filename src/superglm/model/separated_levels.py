@@ -567,6 +567,7 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         response_boundaries,
     )
     from superglm.features.categorical import Categorical
+    from superglm.features.constraint import rule_reach
     from superglm.features.interaction import CategoricalInteraction
     from superglm.model.fit_state import fitted_penalty
     from superglm.penalties.base import selection_shrunk_group_names
@@ -601,6 +602,8 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
             flags |= _separated_flags(codes, len(labels), response, weights, boundary)[0]
         if flags.any():
             levels[name] = frozenset(labels[i] for i in np.flatnonzero(flags))
+    # a cap that reaches a cross bounds its cells
+    capped = rule_reach(model._specs, model._interaction_specs).held if caps_enforced else {}
     cells, occupied, bounded = {}, {}, {}
     for name, spec in model._interaction_specs.items():
         if not isinstance(spec, CategoricalInteraction):
@@ -613,7 +616,7 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         b = (
             bool((caps_enforced and spec1._constraint_rules) or penalised(p1)),
             bool((caps_enforced and spec2._constraint_rules) or penalised(p2)),
-            penalised(name),
+            name in capped or penalised(name),
         )
         bounded[name] = b
         (codes1, labels1), (codes2, labels2) = parents

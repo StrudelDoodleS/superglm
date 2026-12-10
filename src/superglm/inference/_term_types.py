@@ -72,6 +72,10 @@ class TermInference:
     Holds the fitted curve (or levels/slope), uncertainty measures, and
     metadata for a single model term.  Returned by
     ``SuperGLM.term_inference()``.
+
+    When the term carries a reaching shape rule (``.with_interactions``),
+    ``monotone_reaches`` names the interactions held with it; it is empty
+    for a rule that holds the term alone.
     """
 
     # Identity
@@ -159,6 +163,11 @@ class TermInference:
     covariance_n_units: float | None = None
     covariance_n_clusters: int | None = None
 
+    # The interactions the term's rules hold with it (``.with_interactions``); each of
+    # those reports its side in ``InteractionInference.monotone``. Empty for a rule that
+    # holds the term alone.
+    monotone_reaches: tuple[str, ...] = ()
+
     # Piecewise only, on a fit that leaves a knot value open: the knot covariance before it
     # was blanked and the fit's rule over data alone, which the display between knots reads
     # (a ``KnotCombinations``).  None otherwise, and on a result saved before it was kept.
@@ -229,6 +238,11 @@ class InteractionInference:
     ``pair_relativity`` and ``pair_log_relativity`` hold every estimated non-base cell keyed
     by its ``(level1, level2)`` tuple, in ``pairs`` order. A base cell is absent from both,
     and its relativity is 1.
+
+    When a parent's reaching shape rule (``.with_interactions``) holds the interaction,
+    ``monotone`` names each parent and rule (for example ``"held with a: increasing"``),
+    ending with ``"(not enforced: fit_path)"`` when a path fit did not enforce the rows;
+    it is ``None`` when no rule holds the interaction.
     """
 
     name: str
@@ -263,6 +277,10 @@ class InteractionInference:
     # where the fit stopped, not estimates.  None when no cell is.
     separated: NDArray[np.bool_] | None = None
 
+    # Whose rules hold the interaction, e.g. "held with a: increasing", when a parent's
+    # rules reach it (``.with_interactions``); None otherwise. After fit_path() it ends
+    # "(not enforced: fit_path)" for rules a path does not enforce.
+    monotone: str | None = None
     # Where an interaction on a stretch applies and where it is 1.0; None on whole terms.
     stretch: str | None = None
 

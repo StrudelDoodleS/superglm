@@ -519,3 +519,74 @@ def test_the_rows_reported_as_binding_are_the_rows_the_face_holds():
     assert record.applied and record.converged
     assert record.n_binding > 0 and record.binds
     assert "did not bind" not in model.diagnose().render(detail="full")
+
+
+def _two_ruled_predictors():
+    """A gamma fit with ``x`` and ``z`` in both predictors and a rule on each predictor's ``x``."""
+    rng = np.random.default_rng(7)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 400), "z": rng.uniform(0.0, 1.0, 400)})
+    y = rng.gamma(6.0, np.exp(0.4 + 0.1 * X["x"].to_numpy()) / 6.0)
+    family = GammaLS()
+    model = SuperLSS(
+        family,
+        family.mean(s("x", kind="ps", k=7, constraint=INCREASING), s("z", kind="ps", k=5)),
+        family.scale(
+            s("x", kind="ps", k=6, constraint=Constraint.fit.decreasing), s("z", kind="ps", k=5)
+        ),
+    ).fit_reml(X, y)
+    return _state(model)
+
+
+@pytest.mark.pins_behaviour
+def test_each_ruled_term_keeps_its_own_block_of_stacked_rows():
+    """Pins the stacked rows of terms whose rules stay inside them, two predictors deep.
+
+    Each ruled group has one block of rows, in predictor then group order, at
+    its own slope columns of the stacked coefficient vector and zero elsewhere.
+    """
+    state = _two_ruled_predictors()
+    layout = state.layout
+    blocks, bounds = [], []
+    for predictor in layout.predictors:
+        slopes = predictor.coefficient_slice.start + int(predictor.intercept_index is not None)
+        for group in predictor.groups:
+            if group.constraints is not None:
+                block = np.zeros((group.constraints.n_constraints, layout.n_coefficients))
+                block[:, slopes + group.start : slopes + group.end] = group.constraints.A
+                blocks.append(block)
+                bounds.append(group.constraints.b)
+    rows = shape_rows(layout, state.compiled_predictors)
+    assert len(blocks) == 2
+    np.testing.assert_array_equal(rows.A, np.vstack(blocks))
+    np.testing.assert_array_equal(rows.b, np.concatenate(bounds))
+    assert [(term[0], term[2].stop - term[2].start) for term in rows.terms] == [
+        ("mean:x", blocks[0].shape[0]),
+        ("scale:x", blocks[1].shape[0]),
+    ]
+
+
+def test_a_row_across_two_terms_stays_inside_its_own_predictor():
+    """A row of the mean's ``x`` that also sits on the mean's ``z`` is stacked on those two.
+
+    The scale has terms of the same names; a row names a group of its own
+    predictor, and never reaches an intercept.
+    """
+    from superglm.types import LinearConstraintSet
+
+    state = _two_ruled_predictors()
+    layout = state.layout
+    mean, scale = layout.predictors
+    owner, other = mean.groups
+    own = owner.constraints
+    part = np.arange(1.0, 1.0 + own.n_constraints * other.size).reshape(own.n_constraints, -1)
+    owner.constraints = LinearConstraintSet(own.A, own.b, linked=((other.name, part),))
+    rows = shape_rows(layout, state.compiled_predictors)
+    held = rows.A[: own.n_constraints]
+    slopes = mean.coefficient_slice.start + 1
+    np.testing.assert_array_equal(held[:, slopes + owner.start : slopes + owner.end], own.A)
+    np.testing.assert_array_equal(held[:, slopes + other.start : slopes + other.end], part)
+    assert not np.any(held[:, scale.coefficient_slice])
+    assert not np.any(rows.A[:, [mean.intercept_index, scale.intercept_index]])
+    assert np.count_nonzero(rows.A[own.n_constraints :]) == np.count_nonzero(
+        scale.groups[0].constraints.A
+    )

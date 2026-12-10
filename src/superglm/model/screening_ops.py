@@ -57,6 +57,7 @@ from superglm.features.categorical import (
     _codes_against,
     _resolve_categorical_labels,
 )
+from superglm.features.constraint import reaches_interactions
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -707,7 +708,7 @@ def screen_interactions(
         phi_hat = max(phi_hat, float(np.finfo(np.float64).tiny))
 
     support_cache: dict[tuple[str, bool], dict] = {}
-    marginal_cache: dict[tuple[str, bool], tuple[np.ndarray, np.ndarray]] = {}
+    marginal_cache: dict[tuple[str, bool, bool], tuple[np.ndarray, np.ndarray]] = {}
     level_cache: dict[str, tuple[np.ndarray, int]] = {}
     contrast_cache: dict[str, np.ndarray] = {}
     geometry_weight = knot_geometry_weight(weights, model_weight_semantics(model))
@@ -754,14 +755,15 @@ def screen_interactions(
             support["refit_n"] = np.unique(_margin_source(name)[1]).size
         return support["refit_n"]
 
-    def _one_marginal(name, binned):
+    def _one_marginal(name, binned, own_basis):
         """Build (menu, penalty) for a single feature; each side independently.
 
         Built from the margin's effective spec on the compact support (``support=``/
         ``counts=``), so a million-row feature with few distinct values never
-        materializes an (n, K) basis.
+        materializes an (n, K) basis.  ``own_basis`` is the pair's choice of margin
+        (``_pair_on_own_bases``): a feature in a pair of each kind has one of each.
         """
-        key = (name, binned)
+        key = (name, binned, own_basis)
         if key not in marginal_cache:
             s = _support(name, binned)
             m = TensorInteraction._marginal_from_spec(
@@ -773,6 +775,7 @@ def screen_interactions(
                 geometry_weight=geometry_weight,
                 # The ladder's high edge reads the formed penalty's null residue.
                 root_coordinates=False,
+                own_basis=own_basis,
             )
             S = _normalize_tensor_penalty(m.penalty) if m.normalize_penalty else m.penalty
             basis = m.basis
@@ -801,17 +804,25 @@ def screen_interactions(
         s = _support(name, binned)
         return s["codes"], s["n"]
 
-    def _margin(name, binned):
+    def _margin(name, binned, own_basis=False):
         """(codes, support size, menu, penalty) for one margin.
 
-        ``binned`` applies to spline margins only.  A categorical margin's penalty is
-        None: its contrast block is unpenalized.
+        ``binned`` and ``own_basis`` apply to spline margins only.  A categorical
+        margin's penalty is None: its contrast block is unpenalized.
         """
         codes, n = _margin_support(name, binned)
         if margin_kinds[name] == "categorical":
             return codes, n, _contrast_of(name), None
-        menu, S = _one_marginal(name, binned)
+        menu, S = _one_marginal(name, binned, own_basis)
         return codes, n, menu, S
+
+    def _pair_on_own_bases(feat_a, feat_b):
+        """Whether the pair's refit builds its margins on its parents' own bases.
+
+        It does when either parent's rules reach its interactions
+        (``interaction_spline_spec``), and the probe spans what the refit builds.
+        """
+        return any(reaches_interactions(model._specs[name]) for name in (feat_a, feat_b))
 
     def _pair_penalty(S_a, S_b, k_a, k_b):
         """A factor of the pair's block penalty, or None when it has none.
@@ -986,6 +997,7 @@ def screen_interactions(
                 left, right = right, left
             k_l = _marginal_width_estimate(_margin_spec(left))
             k_r = _marginal_width_estimate(_margin_spec(right))
+            own_basis = _pair_on_own_bases(left, right)
             bin_flag = {left: False, right: False}
             margins = None
             structured = False
@@ -1047,7 +1059,7 @@ def screen_interactions(
                     else _within_budget(n_l, n_r, k_l, k_r)
                 )
                 if fits:
-                    _, _, menu_l, S_l = _margin(left, bin_flag[left])
+                    _, _, menu_l, S_l = _margin(left, bin_flag[left], own_basis)
                     if structured:
                         # The contrast menu is one-hot, so the kernel takes the
                         # rows it indicates rather than the menu itself — the
@@ -1094,7 +1106,7 @@ def screen_interactions(
                             margins = ((menu_l, S_l), (level_rows, None))
                             break
                     else:
-                        _, _, menu_r, S_r = _margin(right, bin_flag[right])
+                        _, _, menu_r, S_r = _margin(right, bin_flag[right], own_basis)
                         if (menu_l.shape[1], menu_r.shape[1]) != (k_l, k_r):
                             # Re-run the gates with the built menus' dimensions.
                             k_l, k_r = menu_l.shape[1], menu_r.shape[1]

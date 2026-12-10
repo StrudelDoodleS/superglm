@@ -7,8 +7,8 @@ import warnings
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from superglm.features._reach import attach_reaching_rows
 from superglm.group_matrix import (
-    CategoricalGroupMatrix,
     DiscretizedSplineCategoricalGroupMatrix,
     DiscretizedSSPGroupMatrix,
     FactorSmoothGroupMatrix,
@@ -208,9 +208,9 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     reparameterization. The saved matrix is therefore composed with the old
     ``R_inv`` and cannot be installed unchanged after the design is rebuilt.
     Rebuild spline constraints from their raw coefficient rows and compose
-    them with the current group matrix instead; a categorical's one-hot
-    block has no ``R_inv``, is in raw coordinates and takes the raw rows
-    unchanged.
+    them with the current group matrix instead; a block with no ``R_inv`` (a
+    categorical's one-hot block, a spline on a column with one value) is in raw
+    coordinates and takes the raw rows unchanged.
     """
     groups = model._groups
     dm = getattr(model, "_dm", None)
@@ -244,15 +244,9 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
                 f"cannot restore QP constraints for group {group.name!r}: "
                 "its raw constraint geometry is unavailable"
             )
-        # A categorical's one-hot block has no SSP map: its columns are the raw
-        # coefficients, so its raw rows are the current ones.
-        group_matrix = dm.group_matrices[group_index]
-        current_map = getattr(group_matrix, "R_inv", None)
-        if current_map is None and not isinstance(group_matrix, CategoricalGroupMatrix):
-            raise RuntimeError(
-                f"cannot restore QP constraints for group {group.name!r}: "
-                "its current solver-coordinate map is unavailable"
-            )
+        # A block with no map is fitted on its raw coefficients, so its raw rows
+        # are the current ones.
+        current_map = getattr(dm.group_matrices[group_index], "R_inv", None)
         raw_constraints = raw_builder()
         current_constraints = (
             raw_constraints if current_map is None else raw_constraints.compose(current_map)
@@ -262,3 +256,22 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
                 "restored QP constraint width does not match its current coefficient group"
             )
         group.constraints = current_constraints
+    if dm is None or not saved_state:
+        return
+    # A rule that reaches its term's interactions has rows on their groups as
+    # well, rebuilt on every group's current map. A row is restored on every
+    # group it sat on or not at all, never as its owner's part alone.
+    attach_reaching_rows(
+        model._specs, model._interaction_specs, groups, dm.group_matrices, warn=False
+    )
+    short = [
+        groups[index].name
+        for index, _, rows in saved_state
+        if {name for name, _ in getattr(rows, "linked", ())}
+        - {name for name, _ in groups[index].constraints.linked}
+    ]
+    if short:
+        raise RuntimeError(
+            f"cannot restore QP constraints for group(s) {short}: their rows on other groups "
+            "were not rebuilt in the current solver coordinates"
+        )

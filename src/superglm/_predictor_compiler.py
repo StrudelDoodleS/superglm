@@ -21,6 +21,7 @@ from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller
+from superglm.features._reach import attach_reaching_rows
 from superglm.features._spline_build import finish_penalties, qp_geometry, shape_engine
 from superglm.features._spline_penalties import structural_penalty_ranks
 from superglm.features._spline_runtime import bin_knots
@@ -934,13 +935,23 @@ def _build_interaction(
 
 
 def _disclose_unidentified_bilinear(build: _Build, iname: str, term: _BuiltInteraction) -> None:
-    """Warn that a decomposed tensor's rows left its bilinear group out (``_build_group_infos``)."""
+    """Warn that a decomposed tensor has no bilinear group, and why (``_build_group_infos``)."""
     spec = term.spec
     if not (isinstance(spec, TensorInteraction) and spec._decompose):
         return
     if any(info.subgroup_name == "bilinear" for info in term.result):
         return
     bilinear, wiggly = f"{iname}:bilinear", f"{iname}:wiggly"
+    if spec._flat_margins:
+        flat = " and ".join(repr(name) for name in spec._flat_margins)
+        warn_caller(
+            f"Interaction {iname!r} (decompose=True) has no {bilinear!r} group: the flat stretch "
+            f"of {flat} is held in this interaction too (.with_interactions), which leaves that "
+            f"margin no line to form the bilinear product with. {wiggly!r} holds the whole "
+            f"term under both margins' penalties, and {bilinear!r} stays a known name that "
+            "selects nothing."
+        )
+        return
     held = (
         "constant on the training rows up to rounding, which the intercept already carries"
         if build.intercept
@@ -1151,6 +1162,7 @@ def compile_predictor_design(
         # BLAS scope; closing it restores the BLAS policy and stops the pool.
         built.close()
 
+    attach_reaching_rows(specs, interaction_specs, assembly.groups, assembly.matrices)
     validate_term_name_namespace(specs, interaction_specs)
     validate_fitted_group_names(assembly.groups)
     compiled = CompiledPredictorDesign(

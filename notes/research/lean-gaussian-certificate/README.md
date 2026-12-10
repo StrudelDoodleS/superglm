@@ -17,6 +17,11 @@ also in the default build: `WindowCombiner`, `GGChangeOfVariables`,
 `TemmeCoefficients`, `SeverityPrimitives` and `NodeMixture`. They cover the real-valued
 formulas behind the bounded-row derivatives.
 
+The [proofs for shape rules that reach interactions](../2026-12-09-shape-rules-reaching-interactions.md)
+add `ShapeReach`, also in the default build: why the rows a fit builds for
+`.with_interactions` hold a term's rule together with its interactions, and where they are
+exact.
+
 ## Reading a proof
 
 This example is in [ProofTour.lean](ProofTour.lean):

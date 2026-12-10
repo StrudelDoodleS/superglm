@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import held_with, rule_reach, rules_of
 from superglm.inference._term_covariance import (
     as_determinacy,
     feature_se_from_cov,
@@ -697,18 +697,23 @@ def term_inference(
             f"and an interaction. Use the feature or interaction spec "
             f"directly to disambiguate."
         )
+    reach = rule_reach(specs, interaction_specs)
     if name in interaction_specs:
-        return _interaction_inference(
+        report = _interaction_inference(
             name,
             result=result,
             groups=groups,
             interaction_specs=interaction_specs,
             specs=specs,
         )
+        owners = reach.held.get(name)
+        if owners is None:
+            return report
+        return replace(report, monotone=held_with(owners, interaction_specs[name]))
     spec = specs.get(name)
     if spec is None:
         raise KeyError(f"Feature not found: {name}")
-    return _TermReport(
+    report = _TermReport(
         name=name,
         spec=spec,
         result=result,
@@ -728,6 +733,8 @@ def term_inference(
         centering=centering,
         determines=as_determinacy(determines, len(result.beta)),
     ).inference()
+    reaches = reach.reaches.get(name)
+    return report if reaches is None else replace(report, monotone_reaches=reaches)
 
 
 __all__ = [

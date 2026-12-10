@@ -6,7 +6,7 @@ import numpy as np
 
 from superglm._family_link import pair_of
 from superglm.diagnostics.separation import response_boundaries
-from superglm.features.constraint import rules_of
+from superglm.features.constraint import rule_reach, rules_of
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 from superglm.model.separated_levels import separated_labels
@@ -96,17 +96,18 @@ def _set_rows(dm, described):
 
 
 def _bounded_columns(model) -> np.ndarray:
-    """``(p,)`` bool: the columns of a term with a fit-time rule.
+    """``(p,)`` bool: the columns of a term with a fit-time rule, or that such a rule reaches.
 
     A cap or shape bounds every direction through such a column, so the constrained
     fit has a finite optimum along it: no direction of recession, nothing to hold.
     """
     mask = np.zeros(model._dm.p, dtype=bool)
+    reached = rule_reach(model._specs, model._interaction_specs).held
     for group in model._groups:
         spec = model._specs.get(
             group.feature_name, model._interaction_specs.get(group.feature_name)
         )
-        if any(rule.mode == "fit" for rule in rules_of(spec)):
+        if group.feature_name in reached or any(rule.mode == "fit" for rule in rules_of(spec)):
             mask[group.start : group.end] = True
     return mask
 
@@ -193,10 +194,11 @@ class REMLLevelHold:
     def for_model(cls, model, weights, offset, anchors, *, y=None, penalties=None):
         blocks = {}
         separated_columns = []
+        bounded = _bounded_columns(model)
         for i, (group, matrix) in enumerate(
             zip(model._groups, model._dm.group_matrices, strict=True)
         ):
-            if type(matrix) is not CategoricalGroupMatrix:
+            if type(matrix) is not CategoricalGroupMatrix or bounded[group.start]:
                 continue
             spec = model._specs.get(group.feature_name)
             cross = model._interaction_specs.get(group.feature_name)

@@ -788,9 +788,10 @@ class OrderedCategorical:
         self._refuse_level_rules()
         level, shape = rules_of(self)._split(_LEVEL_RULE_KINDS)
         self._level_rules = level
+        inner = cast(Any, self._basis_spline)  # ty: the constraint fields are set per instance
+        inner._host_reaches = rules_of(self).reaches_interactions
         if not level and all(rule.stretch == (None, None) for rule in shape):
             return
-        inner = cast(Any, self._basis_spline)  # ty: the constraint fields are set per instance
         if level and inner.select:
             raise NotImplementedError(fit_time_select_message(rules_of(self)))
         self._refuse_stretches_in_levels(shape)
@@ -910,18 +911,33 @@ class OrderedCategorical:
     def _level_rows(self) -> LinearConstraintSet:
         """Rows ``A @ c >= b`` holding the cap and step limit at the levels.
 
+        The rows of ``_level_differences``, scaled by their largest entry, with
+        zero rows dropped.
+        """
+        A, b = self._level_differences()
+        scale = np.max(np.abs(A), axis=1)
+        keep = scale > 0.0
+        return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
+
+    def _level_differences(
+        self, held: tuple[float, float] | None = None
+    ) -> tuple[NDArray, NDArray]:
+        """The cap and step limit as rows ``D @ c >= b`` on the curve's differences between levels.
+
         ``B(l) @ c`` is the curve the term predicts at level ``l`` (the inner raw
         basis under its extrapolation policy, since a level absent from training
         can sit outside the inner range). A cap is ``log lo <= (B(l) - B(base)) @ c
         <= log hi`` at every other level, and a step limit bounds ``(B(l_{j+1}) -
-        B(l_j)) @ c`` by ``log(1 - down)`` and ``log(1 + up)``. Rows are scaled by
-        their largest entry, and zero rows are dropped. Under
+        B(l_j)) @ c`` by ``log(1 - down)`` and ``log(1 + up)``. Under
         ``extrapolation="error"`` an out-of-range level is read clipped: it cannot
-        be predicted.
+        be predicted. ``held`` reads every level at its value held to that range,
+        as a curve on this axis that is held past a range is scored there.
         """
         inner = cast(Any, self._basis_spline)  # ty: the knots are set per instance at the build
         levels = sorted(self._smooth_levels, key=self._level_to_value.__getitem__)
         values = np.array([self._level_to_value[level] for level in levels], dtype=np.float64)
+        if held is not None:
+            values = np.clip(values, *held)
         if inner.extrapolation == "error":
             values = np.clip(values, inner._lo, inner._hi)
         B = inner._basis_matrix(values)
@@ -939,11 +955,7 @@ class OrderedCategorical:
                 lo, hi = 1.0 - down, 1.0 + up
             blocks += [D, -D]
             bounds += [np.full(len(D), np.log(lo)), np.full(len(D), -np.log(hi))]
-        A = np.vstack(blocks)
-        b = np.concatenate(bounds)
-        scale = np.max(np.abs(A), axis=1)
-        keep = scale > 0.0
-        return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
+        return np.vstack(blocks), np.concatenate(bounds)
 
     def shape_axis(self, x: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:
         """The inner basis' numeric axis, and the rows that sit on it.

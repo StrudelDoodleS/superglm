@@ -5,13 +5,16 @@ coefficients (``GroupSlice.constraints``), which the fit enforces
 (``distributional/solver/shape.py``). The editor keeps a hand edit of such a term inside the same
 rows (``lss.apply.kept_inside_rules``), so a curve the editor shows, and the model it writes, meet
 every rule the fit met. A flat stretch is part of the term's basis rather than a row, and holds on
-any curve the basis draws.
+any curve the basis draws. A rule that reaches the term's interactions (``.with_interactions``) has
+rows on their coefficients too, which the editor leaves where they are: what remains is rows on the
+term's own, each with the bound the interactions leave it.
 
 A SuperGLM term's rules are only named: its hand edits are not held to them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,8 +23,14 @@ from numpy.typing import NDArray
 
 from superglm.distributional.terms import _resolve_term
 from superglm.editor.lss.display import INVERSE_THETA, display_for
-from superglm.editor.lss.view import LSSModelView, split_key
-from superglm.features.constraint import ConstraintSpec, rules_of
+from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
+from superglm.features.constraint import (
+    ConstraintRules,
+    ConstraintSpec,
+    reaches_interactions,
+    rules_of,
+)
+from superglm.types import LinearConstraintSet
 
 
 @dataclass(frozen=True)
@@ -56,20 +65,43 @@ def _read_rows(view: LSSModelView, key: str) -> TermRows | None:
     _qualified, state, term_slice = _resolve_term(view._fitted, parameter, label)
     width = term_slice.stop - term_slice.start
     slope_start = state.coefficient_slice.start + int(state.intercept_index is not None)
+    slopes = np.asarray(view._fitted.coefficients, dtype=np.float64)[slope_start:]
+    fitted = {group.name: slopes[group.sl] for group in state.groups}
     blocks: list[NDArray[np.float64]] = []
     bounds: list[NDArray[np.float64]] = []
     for group in state.groups:
         start = slope_start + group.start - term_slice.start
         if group.constraints is None or not 0 <= start < width:
             continue
-        local = np.asarray(group.constraints.A, dtype=np.float64)
+        local, bound = _on_the_term(group.constraints, fitted)
         block = np.zeros((local.shape[0], width), dtype=np.float64)
         block[:, start : start + local.shape[1]] = local
         blocks.append(block)
-        bounds.append(np.asarray(group.constraints.b, dtype=np.float64))
+        bounds.append(bound)
     A = np.vstack(blocks) if blocks else np.zeros((0, width), dtype=np.float64)
     c = np.concatenate(bounds) if bounds else np.zeros(0, dtype=np.float64)
     return TermRows(rules.describe(), A, c)
+
+
+def _on_the_term(
+    rows: LinearConstraintSet, fitted: Mapping[str, NDArray[np.float64]]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """``A`` and ``c`` of ``rows`` on their term's coefficients, the interactions' held at ``fitted``.
+
+    A rule that reaches states the term's rows once for each combination of its
+    interactions' corners, so one row of ``A`` comes back with many bounds: the
+    largest implies the rest. A row on the interactions alone holds whatever
+    the term's coefficients are.
+    """
+    A, c = np.asarray(rows.A, dtype=np.float64), np.asarray(rows.b, dtype=np.float64)
+    if not rows.linked:
+        return A, c
+    c = c - sum(part @ fitted[name] for name, part in rows.linked)
+    distinct, which = np.unique(A, axis=0, return_inverse=True)
+    largest = np.full(len(distinct), -np.inf)
+    np.maximum.at(largest, which.ravel(), c)
+    on_term = np.any(distinct != 0.0, axis=1)
+    return distinct[on_term], largest[on_term]
 
 
 def holds_rules(model: Any, name: str) -> bool:
@@ -83,14 +115,49 @@ def rule_payload(model: Any, name: str) -> dict[str, Any] | None:
     ``fit`` says the fit enforces them, rather than repairing the curve after it;
     ``kept`` that hand edits are kept inside them, which a SuperLSS term's are.
     ``text`` names them on the curve drawn: on a theta term, the overdispersion 1/θ.
+    Rules that reach (``.with_interactions``) add ``reaches``: each interaction they hold
+    with the term, by its name in the predictor, and that interaction's own such payload,
+    whose ``from`` names every term whose rules hold it. The editor edits no interaction.
     """
     rules = rules_of(model._specs[name])
     if not rules:
         return None
-    fit = all(rule.mode == "fit" for rule in rules)
-    drawn = display_for(model, name) is INVERSE_THETA
-    text = " & ".join(_on_overdispersion(rule) for rule in rules) if drawn else rules.describe()
-    return {"text": text, "fit": fit, "kept": holds_rules(model, name)}
+    payload: dict[str, Any] = {
+        "text": _drawn_text(model, name, rules),
+        "fit": all(rule.mode == "fit" for rule in rules),
+        "kept": holds_rules(model, name),
+    }
+    reached = interaction_users(model, name) if reaches_interactions(model._specs[name]) else []
+    if reached:
+        payload["reaches"] = {column_of(model, key): _held_payload(model, key) for key in reached}
+    return payload
+
+
+def _held_payload(model: Any, interaction: str) -> dict[str, Any]:
+    """The rules that hold ``interaction``: its parents', those that reach it."""
+    owners = [
+        name
+        for name, spec in model._specs.items()
+        if reaches_interactions(spec) and interaction in interaction_users(model, name)
+    ]
+    clauses = [
+        f"held with {column_of(model, name)}: "
+        + _drawn_text(model, name, rules_of(model._specs[name])._alone())
+        for name in owners
+    ]
+    return {
+        "text": "; ".join(clauses),
+        "fit": True,
+        "kept": False,
+        "from": [column_of(model, name) for name in owners],
+    }
+
+
+def _drawn_text(model: Any, name: str, rules: ConstraintRules) -> str:
+    """``rules`` as they read on the curve term ``name`` draws."""
+    if display_for(model, name) is not INVERSE_THETA:
+        return rules.describe()
+    return " & ".join(_on_overdispersion(rule) for rule in rules)
 
 
 _MIRRORED = {
@@ -108,17 +175,19 @@ def _on_overdispersion(rule: ConstraintSpec) -> str:
     direction swaps, and so does a curvature, as it reads on the log scale the
     rule holds on; a cap's bounds invert and swap, and a step's largest rise and
     fall trade places, each inverted: adjacent θ ratios in [1 - down, 1 + up] are
-    1/θ ratios in [1/(1 + up), 1/(1 - down)].
+    1/θ ratios in [1/(1 + up), 1/(1 - down)]. A rule's reach reads the same on
+    either curve.
     """
+    reach = ".with_interactions" if rule.interactions else ""
     if rule.kind in _MIRRORED:
         return rule.describe().replace(rule.kind, _MIRRORED[rule.kind], 1)
     if rule.kind == "cap" and rule.bounds is not None:
         lo, hi = rule.bounds
-        return f"cap({1.0 / hi:.3g}, {1.0 / lo:.3g})"
+        return f"cap({1.0 / hi:.3g}, {1.0 / lo:.3g}){reach}"
     if rule.kind == "max_step" and rule.bounds is not None:
         up, down = rule.bounds
         rise, fall = down / (1.0 - down), up / (1.0 + up)
-        return f"max_step({rise:.3g}, {fall:.3g})"
+        return f"max_step({rise:.3g}, {fall:.3g}){reach}"
     return rule.describe()
 
 

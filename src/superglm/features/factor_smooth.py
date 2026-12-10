@@ -598,6 +598,20 @@ class FactorSmooth:
         """The numeric marginal and grouping columns read by this interaction."""
         return (self.variable, self.group)
 
+    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+        """Refuse a rule on either column that reaches this term (``_reach.UnreachableError``).
+
+        Its curves are drawn on a basis of their own, so the rows of a rule on
+        the variable's term or of a cap on the group's are not stated on them.
+        """
+        from superglm.features._reach import UnreachableError
+
+        raise UnreachableError(
+            "it is a factor smooth, which draws its curves on its own basis and is fitted "
+            f"without rule rows; declare a curve per level (SplineCategorical({self.variable!r}, "
+            f"{self.group!r})) for the rule to reach, or drop .with_interactions"
+        )
+
     @staticmethod
     def _validate_numeric(values: NDArray) -> NDArray[np.float64]:
         try:

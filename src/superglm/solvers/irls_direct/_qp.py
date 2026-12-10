@@ -30,6 +30,7 @@ from superglm.solvers.irls_direct._step import _IRLSDirectStep, _note_svd_fallba
 from superglm.solvers.irls_state import (
     _state_is_finite,
 )
+from superglm.types import stack_group_constraints
 
 if TYPE_CHECKING:
     from superglm.distributions import Distribution
@@ -150,19 +151,10 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
     finalise = _finalise_centred
 
     def __init__(self, groups: list[GroupSlice], p: int, family: Distribution, link: Link) -> None:
-        A_blocks: list[np.ndarray] = []
-        b_blocks: list[np.ndarray] = []
-        for g in groups:
-            if g.constraints is not None:
-                A_model = np.zeros((g.constraints.n_constraints, p))
-                A_model[:, g.sl] = g.constraints.A
-                A_blocks.append(A_model)
-                b_blocks.append(g.constraints.b)
-        self.A_all = A_all = np.vstack(A_blocks)
-        self.b_all = np.concatenate(b_blocks)
+        self.A_all, self.b_all, _ = stack_group_constraints(groups, p)
         # The system is fixed for the whole fit, so what every QP solve reads
         # from it alone is built once; the feasibility tests read ``|A_all|``.
-        self.qp_structure = _constraint_structure(A_all)
+        self.qp_structure = _constraint_structure(self.A_all)
         self.abs_A_all = self.qp_structure.abs_entries
         self.active_set: list[int] | None = None
         self.committed_active_set: list[int] | None = None

@@ -7,7 +7,7 @@ The solver never sees feature types — only GroupInfo objects.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
@@ -33,10 +33,17 @@ class LinearConstraintSet:
         Constraint matrix, shape (n_constraints, n_params).
     b : NDArray
         Right-hand side, shape (n_constraints,).
+    linked : tuple of (group name, NDArray)
+        The rows' entries on other groups' columns, for rows that sit on more
+        than one group: ``A @ theta + sum(part @ theta_of(name)) >= b``, where
+        ``A`` holds the entries on the group that carries the set. Each part
+        has shape (n_constraints, that group's size), in that group's solver
+        coordinates.
     """
 
     A: NDArray
     b: NDArray
+    linked: tuple[tuple[str, NDArray], ...] = ()
 
     @property
     def n_constraints(self) -> int:
@@ -46,13 +53,28 @@ class LinearConstraintSet:
     def n_params(self) -> int:
         return self.A.shape[1]
 
-    def is_feasible(self, theta: NDArray, tol: float = -1e-10) -> bool:
-        """Check whether theta satisfies all constraints (A @ theta >= b)."""
-        return bool(np.all(self.A @ theta - self.b >= tol))
+    def is_feasible(
+        self, theta: NDArray, tol: float = -1e-10, linked: Mapping[str, NDArray] | None = None
+    ) -> bool:
+        """Check whether theta satisfies all constraints (A @ theta >= b).
+
+        ``linked`` gives the coefficients of each other group the rows sit on, by name.
+        """
+        slack = self.A @ theta - self.b
+        for name, part in self.linked:
+            if linked is None or name not in linked:
+                raise ValueError(
+                    f"these rows also sit on group {name!r}; pass its coefficients in linked="
+                )
+            slack = slack + part @ linked[name]
+        return bool(np.all(slack >= tol))
 
     def compose(self, P: NDArray) -> LinearConstraintSet:
-        """Map constraints through a projection: A_new = A @ P, b unchanged."""
-        return LinearConstraintSet(A=self.A @ P, b=self.b.copy())
+        """Map the carrying group's columns through a projection: A_new = A @ P.
+
+        ``b`` and the parts on other groups, which have their own coordinates, are unchanged.
+        """
+        return LinearConstraintSet(A=self.A @ P, b=self.b.copy(), linked=self.linked)
 
 
 # The ``LambdaPolicy.mode`` values.
@@ -349,6 +371,42 @@ class GroupSlice:
     @property
     def sl(self) -> slice:
         return slice(self.start, self.end)
+
+
+def stack_group_constraints(
+    groups: Sequence[GroupSlice], width: int, *, offset: int = 0
+) -> tuple[NDArray, NDArray, list[slice]]:
+    """Every group's rows ``A @ beta >= b`` on a coefficient vector of ``width`` columns.
+
+    A group's columns start at ``offset + group.start``. Each constrained group's
+    rows follow the previous one's, in group order; a row's entries on another
+    group (``LinearConstraintSet.linked``) land at that group's columns. Returns
+    ``(A, b, rows)``, ``rows`` holding each constrained group's rows of ``A``.
+    """
+    columns = {g.name: slice(offset + g.start, offset + g.end) for g in groups}
+    ruled = [(g, rows) for g in groups if (rows := g.constraints) is not None]
+    stops = np.cumsum([rows.n_constraints for _, rows in ruled], dtype=np.intp).tolist()
+    held = [slice(start, stop) for start, stop in zip([0, *stops], stops, strict=False)]
+    A = np.zeros((stops[-1] if stops else 0, width))
+    for (group, rows), at in zip(ruled, held, strict=True):
+        A[at, offset + group.start : offset + group.end] = rows.A
+        for name, part in rows.linked:
+            # A part is placed whole or refused: never broadcast, never dropped.
+            placed = columns.get(name)
+            if placed is None:
+                raise ValueError(
+                    f"rows of group {group.name!r} also sit on group {name!r}, which is not "
+                    "among the groups stacked"
+                )
+            fits = (rows.n_constraints, placed.stop - placed.start)
+            if part.shape != fits:
+                raise ValueError(
+                    f"rows of group {group.name!r} have a part of shape {part.shape} on group "
+                    f"{name!r}, which takes {fits[0]} rows on {fits[1]} columns"
+                )
+            A[at, placed] = part
+    b = np.concatenate([rows.b for _, rows in ruled]) if ruled else np.zeros(0)
+    return A, b, held
 
 
 # ── Penalty components for multi-penalty REML ─────────────────

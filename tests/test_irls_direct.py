@@ -3632,3 +3632,163 @@ class TestREMLDirect:
         )
         stagnated = m._reml_result.terminal_refit_termination == "score_stagnated"
         assert stagnated == (floor_verdicts[-1] > 1.0)
+
+
+# ── Rows across groups ─────────────────────────────────────────
+def _orthonormal_pair(n: int = 200, seed: int = 0):
+    """Two centred, orthonormal columns and a response whose least-squares slopes are both negative."""
+    rng = np.random.default_rng(seed)
+    q, _ = np.linalg.qr(np.column_stack([np.ones(n), rng.normal(size=(n, 2))]))
+    columns = q[:, 1:]
+    y = 1.0 + columns @ np.array([-3.0, -1.0]) + 0.1 * rng.normal(size=n)
+    return columns, y
+
+
+@pytest.mark.parametrize("owner", [0, 1])
+def test_qp_honours_a_row_across_two_groups(owner):
+    """``beta_1 + beta_2 >= 0`` carried by either group holds both, where the free fit breaks it.
+
+    With orthonormal columns the constrained least-squares fit is the Euclidean
+    projection of the free one onto the row: ``((b_1 - b_2)/2, (b_2 - b_1)/2)``.
+    """
+    from superglm.distributions import Gaussian
+    from superglm.links import IdentityLink
+    from superglm.solvers.irls_direct import fit_irls_direct
+
+    columns, y = _orthonormal_pair()
+    free = columns.T @ y
+    assert free.sum() < -1.0
+    names = ["g1", "g2"]
+    one = np.ones((1, 1))
+    rows = LinearConstraintSet(one, np.zeros(1), linked=((names[1 - owner], one),))
+    groups = [GroupSlice(name, i, i + 1) for i, name in enumerate(names)]
+    groups[owner].constraints = rows
+    result, _ = fit_irls_direct(
+        DesignMatrix(
+            [DenseGroupMatrix(columns[:, [0]]), DenseGroupMatrix(columns[:, [1]])], 200, 2
+        ),
+        y,
+        np.ones(200),
+        Gaussian(),
+        IdentityLink(),
+        groups,
+        lambda2=0.0,
+        weight_semantics="frequency",
+    )
+    half = (free[0] - free[1]) / 2.0
+    np.testing.assert_allclose(result.beta, [half, -half], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.rank_info.face_rows @ result.beta, 0.0, atol=1e-12)
+    assert np.count_nonzero(result.rank_info.face_rows) == 2
+
+
+def _per_group_stack(groups, p):
+    """The constraint system as one block per constrained group, each at its own columns."""
+    blocks, bounds = [], []
+    for g in groups:
+        if g.constraints is not None:
+            block = np.zeros((g.constraints.n_constraints, p))
+            block[:, g.sl] = g.constraints.A
+            blocks.append(block)
+            bounds.append(g.constraints.b)
+    return np.vstack(blocks), np.concatenate(bounds)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_constrained_fits_hand_the_qp_the_per_group_stack(monkeypatch, method):
+    """Pins the constraint system an existing constrained fit hands its QP.
+
+    A model whose rows each stay inside one group (a monotone spline, a capped
+    categorical, a free term between them) solves under ``A beta >= b`` with one
+    block per constrained group at that group's columns, in group order. The QP
+    is a function of that system, so equal arrays are an equal fit.
+    """
+    import superglm.solvers.irls_direct._qp as irls_qp
+    from superglm import Constraint, Numeric
+
+    build = irls_qp._IRLSDirectQPStep.__init__
+    seen = []
+
+    def recording(self, groups, p, family, link):
+        build(self, groups, p, family, link)
+        seen.append((self.A_all, self.b_all, *_per_group_stack(groups, p)))
+
+    monkeypatch.setattr(irls_qp._IRLSDirectQPStep, "__init__", recording)
+    rng = np.random.default_rng(11)
+    n = 600
+    X = pd.DataFrame(
+        {"x": rng.uniform(0, 10, n), "z": rng.normal(size=n), "r": rng.choice(list("NSE"), n)}
+    )
+    y = rng.poisson(np.exp(-0.5 + 0.05 * X["x"] + 0.4 * (X["r"] == "S"))).astype(float)
+    C = Constraint.fit
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={
+            "x": Spline(kind="ps", k=8, constraint=C.increasing),
+            "z": Numeric(),
+            "r": Categorical(constraint=C.cap(0.9, 1.1)),
+        },
+    )
+    getattr(model, method)(X, y)
+    assert seen
+    for A_all, b_all, A_groups, b_groups in seen:
+        assert A_all.dtype == A_groups.dtype and b_all.dtype == b_groups.dtype
+        np.testing.assert_array_equal(A_all, A_groups)
+        np.testing.assert_array_equal(b_all, b_groups)
+        assert np.any(A_all[:, -2:]) and not np.any(A_all[:, model._groups[1].sl])
+
+
+@pytest.mark.parametrize("owner", ["u", "v"])
+def test_a_binding_row_across_two_terms_reports_closed_form_edf_and_standard_errors(
+    monkeypatch, owner
+):
+    """EDF and standard errors under a binding row across two terms, against a closed form.
+
+    Two centred orthonormal columns, an intercept and the row ``beta_u + beta_v
+    >= 0``, which binds. The fit keeps one slope direction, ``(1, -1)``: its
+    influence on the coefficients is ``[[1/2, -1/2], [-1/2, 1/2]]``, so each
+    term has half a degree of freedom and the model two with the intercept.
+    The covariance is the rule-free one, ``phi I``, with ``phi`` the residual
+    sum of squares over ``n - 2``.
+
+    Mutation: with the row embedded at its owner's column only, the owner's
+    coefficient is held at zero, and the terms report 0 and 1.
+    """
+    import superglm.model.base as model_base
+    from superglm import Numeric
+
+    columns, y = _orthonormal_pair()
+    other = "v" if owner == "u" else "u"
+    build = model_base.model_build_design_matrix
+
+    def build_with_the_row(model, *args, **kwargs):
+        built = build(model, *args, **kwargs)
+        group = next(g for g in model._groups if g.name == owner)
+        one = np.ones((1, 1))
+        group.constraints = LinearConstraintSet(one, np.zeros(1), linked=((other, one),))
+        group.monotone_engine = "qp"
+        return built
+
+    monkeypatch.setattr(model_base, "model_build_design_matrix", build_with_the_row)
+    X = pd.DataFrame(columns, columns=["u", "v"])
+    model = SuperGLM(
+        family="gaussian", selection_penalty=0.0, features={"u": Numeric(), "v": Numeric()}
+    ).fit(X, y)
+
+    free = columns.T @ y
+    half = (free[0] - free[1]) / 2.0
+    residual = y - y.mean() - half * (columns[:, 0] - columns[:, 1])
+    phi = residual @ residual / (len(y) - 2)
+    tight = {"rtol": 1e-9, "atol": 1e-12}
+    np.testing.assert_allclose(model.result.beta, [half, -half], **tight)
+    np.testing.assert_allclose(model.predict(X), y - residual, **tight)
+    np.testing.assert_allclose(model.result.effective_df, 2.0, **tight)
+    np.testing.assert_allclose(model.result.phi, phi, **tight)
+    for name in ("u", "v"):
+        term = model.term_inference(name)
+        np.testing.assert_allclose(term.edf, 0.5, **tight)
+        np.testing.assert_allclose(term.se_log_relativity, np.sqrt(phi), **tight)
+    covariance, _ = model._coef_covariance
+    np.testing.assert_allclose(covariance, phi * np.eye(2), rtol=1e-9, atol=1e-9 * phi)
+    np.testing.assert_allclose(np.sqrt(np.ones(2) @ covariance @ np.ones(2)), np.sqrt(2.0 * phi))

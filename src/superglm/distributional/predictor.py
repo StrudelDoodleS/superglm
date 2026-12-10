@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._predictor_compiler import CompiledPredictorDesign, compile_predictor_design
+from superglm._warn import FeatureBuildError
 from superglm.distributional.family import ParameterSpec
 from superglm.distributional.offsets import normalize_offset, shape_fit_offsets, sum_offset_sources
 from superglm.distributional.weights import ResolvedLikelihoodWeights
@@ -107,14 +108,27 @@ def _relativity_rules_on_log_links_only(
         rules = rules_of(spec)
         dropped = tuple(r for r in rules if r.mode == "fit" and r.kind in _RELATIVITY_RULES)
         if dropped:
+            kept = ConstraintRules(tuple(r for r in rules if r not in dropped))
+            # A term's rules reach together, so the dropped rule's interactions lose it too.
+            if not rules.reaches_interactions:
+                left = "the term keeps its other rules"
+            elif kept.rules:
+                left = (
+                    "it is held neither on the term nor on its interactions, and the term's "
+                    "other rules still reach them"
+                )
+            else:
+                left = (
+                    "it is held neither on the term nor on its interactions, which are fitted "
+                    "as if it were not written"
+                )
             warnings.warn(
                 f"SuperLSS ignores {ConstraintRules(dropped).describe()} on "
                 f"{predictor.name}:{name}: a cap or a step limit bounds a relativity, which a term "
-                f"on this link adds to rather than multiplies; the term keeps its other rules",
+                f"on this link adds to rather than multiplies; {left}",
                 ShapeConstraintIgnoredWarning,
                 stacklevel=4,
             )
-            kept = ConstraintRules(tuple(r for r in rules if r not in dropped))
             spec = copy.deepcopy(spec)
             bases = (
                 (spec._spline_obj, spec._spline)
@@ -733,24 +747,27 @@ def compile_predictors(
                     intercept=predictor.intercept,
                 )
                 break
-            except ValueError as exc:
+            except FeatureBuildError as exc:
                 # SuperLSS accepted every shape rule before it enforced any (it fitted the
-                # term unconstrained), so a rule the rule validation refuses is disclosed and
-                # dropped, never refused: that fit worked on every earlier release.
+                # term unconstrained), so a rule its own term's build refuses is disclosed and
+                # dropped, never refused: that fit worked on every earlier release. A rule
+                # refused anywhere else, one that cannot reach an interaction, is refused.
                 refused = next(
                     (
                         (name, rules)
                         for name, rules, mode in _constrained_features(predictor)
-                        if mode == "fit" and str(exc).startswith(f"Feature {name!r}: ")
+                        if mode == "fit" and name == exc.feature
                     ),
                     None,
                 )
                 if refused is None:
                     raise
+                reaches = rules_of(predictor.features[refused[0]]).reaches_interactions
                 warnings.warn(
                     f"SuperLSS ignores shape constraints: {predictor.name}:{refused[0]} asked "
                     f"for {refused[1]} (fit), which cannot be applied as written ({exc}), so "
-                    "the smooth is fitted unconstrained",
+                    "the smooth is fitted unconstrained"
+                    + (", and its interactions as if the rule were not written" if reaches else ""),
                     ShapeConstraintIgnoredWarning,
                     stacklevel=3,
                 )

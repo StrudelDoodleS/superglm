@@ -270,8 +270,10 @@ model.fit(df, y)
 
 ### What the rules do not do
 
-- Rules bind the main-effect curve only. In an interaction, the main effect
-  times the interaction effect can go past a cap.
+- A plain rule binds the main-effect curve only. In an interaction, the main
+  effect times the interaction effect can move the wrong way or go past a cap.
+  Add `.with_interactions` to hold the rule across the term's interactions too;
+  see [A rule that reaches the interactions](#a-rule-that-reaches-the-interactions).
 - Smoothing is chosen without the rules, then the model is refit with them.
   See [REML Semantics](#reml-semantics).
 - A rule does not narrow the intervals. A term whose rule binds keeps the
@@ -288,6 +290,191 @@ model.fit(df, y)
   summary and `term_inference()` mark those rule lines `not enforced: fit_path`.
   A flat stretch is part of the term's basis, so it still holds on the path and
   is not named.
+
+## A rule that reaches the interactions
+
+A plain rule binds the main-effect curve only. Suppose `BonusMalus` must rise
+in every area and at every driver age, and the model also has interactions
+between `BonusMalus` and `Area` and between `BonusMalus` and `DrivAge`. With
+`Constraint.fit.increasing`, the main effect of `BonusMalus` rises, while an
+interaction can still let one area's curve fall.
+
+Add `.with_interactions` to hold the rule on the term and all of its
+interactions together:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+bonus = sg.s("BonusMalus", constraint=C.increasing.with_interactions)
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[
+        bonus,
+        sg.s("DrivAge"),
+        sg.cat("Area"),
+        sg.ti("BonusMalus", "DrivAge"),
+        sg.interaction(sg.SplineCategorical("BonusMalus", "Area")),
+    ],
+)
+model.fit_reml(df, y)
+```
+
+To combine two rules, wrap them in parentheses before `.with_interactions`:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+bonus = sg.s("BonusMalus", constraint=(C.increasing & C.concave).with_interactions)
+
+model = sg.SuperGLM(
+    family="poisson",
+    selection_penalty=0.0,
+    terms=[
+        bonus,
+        sg.cat("Area"),
+        sg.interaction(sg.SplineCategorical("BonusMalus", "Area")),
+    ],
+)
+model.fit_reml(df, y)
+```
+
+Every rule on a term reaches its interactions together or not at all; writing
+`C.increasing.with_interactions & C.concave` is refused. `.with_interactions`
+works on every `Constraint.fit` rule (direction, curvature, flat stretches,
+caps, step limits and rules on a stretch) and is fit-time only;
+`Constraint.postfit` refuses it. A reaching rule on a term with no interaction
+fits as the plain rule does.
+
+### What it promises
+
+Holding every other input and any offset fixed, the prediction keeps the rule
+as this term moves, on the linear-predictor scale, at every value of each
+partner and at every level, inside the ranges the model was fitted on. The
+term's own curve keeps the rule too. The guarantee covers the term and all of
+its interactions together; no single interaction is forced to keep the rule on
+its own.
+
+- For a cap, holding the partners fixed keeps every point of the term inside
+  the cap relative to its usual reference (the base level for a categorical or
+  ordered categorical, the training average for a spline). With
+  `C.cap(0.8, 1.25).with_interactions` on `Area`, every area stays between 0.8
+  and 1.25 times the base area at every value of the other inputs.
+- For `max_step` on an ordered categorical, adjacent levels stay within the
+  step limit at every value of the partners.
+- A reaching flat stretch is flat in every slice, because it sits in the
+  interaction bases as well as the term's basis.
+- The guarantee covers the fitted ranges only. With `extrapolation="extend"` on
+  the ruled term or a spline partner, the fit warns that the rule is not held
+  past the fitted range; use `extrapolation="clip"` to stay inside it. Under
+  clipping, a direction rule continues into the flat tail while a curvature
+  rule stops at the fitted range. For a capped categorical with a numeric slope
+  per level, the cap holds on the numeric input's training range and the fit
+  warns that each level's line continues past it.
+
+### What changes in the fit
+
+Adding `.with_interactions` draws the term's interactions on the term's own
+basis and knots, and switches a spline partner to a non-negative basis too. For
+a default `cr` spline, that changes the interaction's knots and penalty, so the
+fit can change even where the rule does not bind, and there is no bound on how
+much. A model without `.with_interactions` is unchanged.
+
+Where the partners are categoricals, or numeric inputs with a slope per level,
+the added rows are exact (except where a level's curve is held over a range
+with no claims). Across a spline partner, the rule holds on the safe side, a
+little more tightly than it needs to. A direction rule on a spline can also
+bind slightly before a slice turns, as it does on a main effect.
+
+### What the summary prints
+
+In `SuperGLM`, `summary()` prints a reaching rule above its term and marks each
+interaction it holds:
+
+```text
+  mono=increasing.with_interactions together with BonusMalus:DrivAge and
+    BonusMalus:Area (qp, 741 checkpoints)
+...
+  mono=held with BonusMalus: increasing
+```
+
+When two parents hold the same interaction, both appear separated by a
+semicolon, as in `mono=held with BonusMalus: increasing; held with Area:
+cap(0.8, 1.25)`.
+
+Checkpoints are the inequality rows the fit held: the term's own rows together
+with the same rule at every combination of its partners. They multiply across
+partners, while a flat stretch has none because it sits in the basis.
+
+After `fit_path()`, both lines end with `(not enforced: fit_path)`, or
+`(not enforced: fit_path; a flat stretch still holds)` for a mix of a flat
+stretch and other rules; a reach that is only a flat stretch holds on the path
+too and carries no mark. A split tensor (`decompose=True`) under a reaching
+flat stretch also prints `no bilinear part: the flat stretch of <term> leaves
+no line to form it`. The same reach details appear in
+`summary().to_dict()["rule_reach"]`, `term_inference(name).monotone_reaches` on
+the term, and `term_inference(interaction_name).monotone` on each held
+interaction.
+
+### Limits and refusals
+
+The fit refuses combinations that its rows cannot guarantee, raising a
+`ValueError` that says what to change:
+
+- **A term crossed with itself.** Moving the term moves both margins at once,
+  while the rows hold one margin with the other fixed. Drop the interaction, or
+  drop `.with_interactions`.
+- **A factor smooth (`FactorSmooth`).** A factor smooth draws its curves on its
+  own basis without rule rows. Declare a curve per level (`SplineCategorical`)
+  for the rule to reach, or drop `.with_interactions`.
+- **A polynomial per level (`PolynomialCategorical`).** No bounds are supplied
+  for this representation. Give the numeric parent a spline
+  (`Spline(kind="cr")`, `"ps"` or `"bs"`) so the interaction is a curve per
+  level, or drop `.with_interactions`.
+- **The term's own knots set in the interaction.** A tensor that sets `n_knots`
+  for the ruled term does not share the term's knots. Drop `n_knots` for that
+  term in the interaction, or give the term that knot count.
+- **A `cr_cardinal` partner.** Its basis functions can go negative, so rows at
+  its coefficients do not hold the rule between knots. Give the partner
+  `kind="cr"`, `"ps"` or `"bs"`, or drop `.with_interactions`.
+- **A custom spline class on the ruled term or a partner.** Only the package's
+  own spline classes are known to share one basis and non-negative weights. Use
+  `Spline(kind="cr")`, `"ps"` or `"bs"`, or drop `.with_interactions`.
+- **An interaction limited to a stretch of the ruled term.** Drop the stretch
+  from the interaction, or drop `.with_interactions`. (A rule on a stretch of
+  the term, such as `C.increasing.above(40).with_interactions`, does reach its
+  interactions. An interaction limited to a stretch of the other term, such as
+  `sg.interaction(bonus, age.below(30))`, is not refused: the rule holds inside
+  the stretch, and outside it, where that interaction adds nothing.)
+
+If the ruled column also feeds the model's offset, the rule holds with the
+offset fixed, not across changes to the offset.
+
+### Reaching interactions in `SuperLSS`
+
+In `SuperLSS`, `.with_interactions` holds inside the parameter predictor where
+the term is declared, without affecting a term of the same name on another
+parameter.
+
+- A cap or a step limit needs a log link on that parameter. On a link that adds
+  rather than multiplies, `SuperLSS` drops the cap or step limit with
+  `ShapeConstraintIgnoredWarning`, from both the term and its interactions,
+  while any other rules on that term still reach them.
+- A rule the term itself cannot take as written is dropped from the term and
+  its interactions with `ShapeConstraintIgnoredWarning`. An interaction the
+  rule cannot reach is refused with `ValueError`, as in `SuperGLM`.
+- The `SuperLSS` summary prints the same reaching text in the `note` column
+  (without `qp`), ending with `(could not be applied)` on both the term and its
+  interactions if the constrained refit could not start. `diagnose()` reports
+  the binding checkpoints and the largest change along the curve together with
+  its interactions, and notes a reaching flat stretch too.
+- In the model editor, hand edits of a `SuperLSS` term stay inside its reaching
+  rules with the interactions left where the fit put them; an edit the rules
+  leave no room for is refused with a message. `SuperGLM` hand edits are not
+  held to any rule.
 
 ## Rules On A Distributional Model
 

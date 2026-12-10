@@ -1698,16 +1698,18 @@ def _warn_fit_time_rules_ignored_on_path(model) -> None:
     not named.
     """
     from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
-    from superglm.features.constraint import rules_of
+    from superglm.features.constraint import rule_reach, rules_of, together_with
 
     ignored = []
     flat = False
+    reaches = rule_reach(model._specs, model._interaction_specs).reaches
     for name, spec in itertools.chain(model._specs.items(), model._interaction_specs.items()):
         fit_time = [rule for rule in rules_of(spec) if rule.mode == "fit"]
         flat = flat or any(rule.kind == "flat" for rule in fit_time)
         held = [rule.describe() for rule in fit_time if rule.kind != "flat"]
         if held:
-            ignored.append(f"{name!r} ({' & '.join(held)})")
+            reach = f", {together_with(reaches[name])}" if name in reaches else ""
+            ignored.append(f"{name!r} ({' & '.join(held)}{reach})")
     if ignored:
         warnings.warn(
             f"fit_path() ignores the fit-time shape rules on {', '.join(ignored)} and fits "

@@ -30,11 +30,14 @@ from superglm.distributional.results.shape import (
     ShapeFit,
     ShapeRepairRecord,
     shape_repair_sentence,
+    shape_term_curve,
+    shape_term_rows,
     shape_term_sentence,
 )
 from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.timing import FitPhaseSnapshot
+from superglm.features.constraint import rule_reach, rules_of, together_with
 from superglm.features.spline import CubicRegressionSpline
 from superglm.reml.identified import smoothing_identification_note
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
@@ -95,6 +98,8 @@ class _LSSDiagnosticContext:
     smoothing: DistributionalEFSResult | None
     exact_face_components: tuple[str, ...]
     shape_fit: ShapeFit | None
+    # ``(term, flat rules, interactions)`` for each term whose flat stretches reach.
+    flat_reaches: tuple[tuple[str, str, tuple[str, ...]], ...]
     # Each ``Constraint.postfit`` rule's state, read on the curve the model predicts with.
     postfit: tuple[PostfitStatus, ...]
     null_converged: bool
@@ -129,6 +134,14 @@ class _LSSDiagnosticContext:
             smoothing=state.smoothing,
             exact_face_components=state.exact_face_components,
             shape_fit=state.shape_fit,
+            flat_reaches=tuple(
+                (f"{built.name}:{name}", flat.describe(), reached)
+                for built in state.compiled_predictors
+                for name, reached in rule_reach(
+                    built.compiled.specs, built.compiled.interaction_specs
+                ).reaches.items()
+                if (flat := rules_of(built.compiled.specs[name])._split(frozenset({"flat"}))[0])
+            ),
             postfit=postfit_status(model),
             null_converged=state.null_model.converged,
             null_convergence_reason=str(state.null_model.convergence_reason),
@@ -1866,6 +1879,46 @@ def _analyze_smoothing_identification(
     )
 
 
+def _analyze_flat_reach(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
+    """One sentence per term whose flat stretches reach and whose rules have no rows.
+
+    The bases of the term and of its interactions hold a flat stretch, so no
+    refit records it.
+    """
+    shape = context.shape_fit
+    recorded = set() if shape is None else {term.term for term in shape.terms}
+    findings = []
+    for term, rules, reached in context.flat_reaches:
+        if term in recorded:
+            continue
+        findings.append(
+            _finding(
+                "shape.rule",
+                _term_subject(term),
+                priority=3,
+                severity="info",
+                headline=(
+                    f"The rule {rules!r} on {term} is part of the term's basis and of its "
+                    f"interactions': the curve {together_with(reached)} is flat there at every "
+                    "value of the other inputs."
+                ),
+                observed="No rule rows: a flat stretch is part of each basis.",
+                interpretation=(
+                    "The fit is the best fit among curves that are flat on the stretch, in the "
+                    "term and in its interactions; nothing was refitted."
+                ),
+                evidence=_evidence_set("fit_result", ("rule_rows", 0)),
+                action_kind="compare_unconstrained_fit",
+                action_question=(
+                    "Refit without the rule and compare the curve, the standard errors and "
+                    "held-out accuracy."
+                ),
+                action_metrics=("fitted curve", "standard errors", "held-out score"),
+            )
+        )
+    return tuple(findings)
+
+
 def _analyze_shape_rules(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
     """One plain sentence per term that carried a ``Constraint.fit`` rule: what the rule did."""
     shape = context.shape_fit
@@ -1890,8 +1943,9 @@ def _analyze_shape_rules(context: _LSSDiagnosticContext) -> tuple[DiagnosticFind
                 severity="info" if shape.converged else "warning",
                 headline=sentence,
                 observed=(
-                    f"{term.n_binding} of {term.n_rows} rows bind; the curve moved by at most "
-                    f"{term.largest_change:.3g} on the linear-predictor scale."
+                    f"{term.n_binding} of {term.n_rows} rows bind; the "
+                    f"{shape_term_curve(term)} moved by at most "
+                    f"{term.largest_change:.3g} on the linear-predictor scale{shape_term_rows(term)}."
                 ),
                 interpretation=(
                     "The coefficients are the fit without the rule, so the curve may break it; "
@@ -2037,6 +2091,7 @@ _ANALYZERS = (
     _analyze_numerics,
     _analyze_smoothing_identification,
     _analyze_shape_rules,
+    _analyze_flat_reach,
     _analyze_shape_repairs,
 )
 
