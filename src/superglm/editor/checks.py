@@ -714,6 +714,9 @@ def _log_zero(fitted, rows, theta) -> NDArray[np.float64]:
     without a mass there, and NaN on every row where a ratio is not read as a gamma: some
     outcome can be negative, so a total can be, or the rows' law cannot be read at zero."""
     family = fitted.family
+    support = getattr(family, "response_support", None)
+    if support is not None and (support.lower is None or support.lower < 0.0):
+        return np.full(len(theta), np.nan)
     zero = np.zeros(len(theta))
     try:
         cdf, _ = _row_law(family, rows.prior_law)

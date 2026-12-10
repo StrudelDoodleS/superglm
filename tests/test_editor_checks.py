@@ -480,14 +480,15 @@ def test_an_ae_interval_of_little_spread_is_the_normals():
 
 
 @pytest.mark.pins_behaviour
-def test_an_ae_interval_of_outcomes_that_can_be_negative_is_symmetric():
+@pytest.mark.parametrize("mean", [1.0, 100.0])
+def test_an_ae_interval_of_outcomes_that_can_be_negative_is_symmetric(mean):
     """Pins ``ratio -/+ z ratio_se`` for a Gaussian's groups, whose totals can be negative and
-    are not skewed."""
+    are not skewed, also where the chance of a negative outcome underflows to zero."""
     family = GaussianLS()
     rng = np.random.default_rng(SEED)
     X = pd.DataFrame({"x": np.zeros(80)})
-    lss = SuperLSS(family, family.location(), family.scale()).fit(X, rng.normal(1.0, 2.0, 80))
-    body = check_body("check_ae", lss, _validation(X, rng.normal(1.0, 2.0, 80)), inputs=[])
+    lss = SuperLSS(family, family.location(), family.scale()).fit(X, rng.normal(mean, 2.0, 80))
+    body = check_body("check_ae", lss, _validation(X, rng.normal(mean, 2.0, 80)), inputs=[])
     (table,) = body["tables"]
     assert body["z"] * table["ratio_se"][0] > 0.0
     reach = body["z"] * table["ratio_se"][0]
