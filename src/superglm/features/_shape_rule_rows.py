@@ -400,8 +400,8 @@ def inside_coefficients(
     curve shrinks as O(h^2 |f''|) in their width h (Lyche & Mørken, *Spline
     Methods*, Lemma 9.17, Thm 9.18).
     """
-    if degree == 0:  # a step curve takes no value but its coefficients
-        return np.eye(len(knots) - 1), knots
+    if degree == 0 or lo == hi:  # a step curve takes only its coefficients' values; no range
+        return np.eye(len(knots) - degree - 1), knots
     inside = np.count_nonzero((knots > lo) & (knots < hi))
     return _refined(knots, degree, 0, lo, hi, math.ceil(intervals / (inside + 1)))
 

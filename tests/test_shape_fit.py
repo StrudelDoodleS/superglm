@@ -456,6 +456,14 @@ def test_a_binding_cap_comes_close_to_its_bounds(kind):
     np.testing.assert_allclose([held[0], held[-1], np.max(held)], [0.8, 0.8, 1.15], rtol=0.01)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("kind", ["ps", "bs"])
+def test_a_capped_column_of_one_value_fits(kind):
+    """A column can hold one value in a cross-validation fold: its curve adds nothing there."""
+    X, y = pd.DataFrame({"x": np.ones(100)}), np.tile([1.0, 2.0], 50)
+    np.testing.assert_allclose(_cap_fit(X, y, C.cap(0.8, 1.2), kind=kind).predict(X), 1.5)
+
+
 def test_cap_keeps_book_balanced():
     X, y = _rising_to_three()
     model = _cap_fit(X, y, C.cap(0.6, 1.8))
