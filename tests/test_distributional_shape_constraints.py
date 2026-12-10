@@ -22,6 +22,7 @@ from superglm import (
     NegativeBinomialLS,
     SuperLSS,
     TweedieLSS,
+    cat,
     s,
 )
 from superglm.distributional.family import COMPLETE_OBSERVATION
@@ -658,4 +659,25 @@ def test_a_row_across_two_terms_stays_inside_its_own_predictor():
     assert not np.any(rows.A[:, [mean.intercept_index, scale.intercept_index]])
     assert np.count_nonzero(rows.A[own.n_constraints :]) == np.count_nonzero(
         scale.groups[0].constraints.A
+    )
+
+
+def test_a_rule_fit_settles_beside_a_level_with_no_claims():
+    """The level's coefficient runs to minus infinity, and the rest are those of a fit without it."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"x": rng.uniform(size=4000), "g": rng.choice(list("ABCD"), 4000)})
+    mean = np.where(X["g"] == "D", 0.0, np.exp(-1.0 + np.sin(4.0 * X["x"])))
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
+    seen = X["g"].to_numpy() != "D"
+
+    def fitted(X, y):
+        family = NegativeBinomialLS()
+        x = s("x", k=10, constraint=Constraint.fit.increasing)
+        model = SuperLSS(family, family.mean(x, cat("g", base="first")), family.theta())
+        return model.fit(X, y, lambdas={"mean:x#wiggle": 3.0})
+
+    whole, rest = fitted(X, y), fitted(X[seen], y[seen])
+    assert whole.result_.converged and whole._model.fit_state.shape_fit.binds
+    np.testing.assert_allclose(
+        whole.predict_parameters(X[seen]), rest.predict_parameters(X[seen]), rtol=1e-5
     )

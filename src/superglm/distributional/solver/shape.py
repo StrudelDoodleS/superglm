@@ -392,6 +392,7 @@ def refit_with_shape_rules(
         return record(unconstrained, applied=True, converged=False, reason="no_feasible_start")
 
     iterations = backtracks = 0
+    change = np.inf
     converged, reason = False, "max_iterations"
     last_active: list[int] = [] if active is None else list(active)
     tolerance = solver_config.tolerance
@@ -404,7 +405,13 @@ def refit_with_shape_rules(
         active = step.active_set
         last_active = list(active)
         step_relative = context.score_units.step_relative(direction, beta)
-        if step.converged and step_relative <= tolerance:
+        # The score that the binding rows leave: the model's curvature times its step.
+        left = np.asarray(geometry.penalized_curvature, dtype=np.float64) @ direction
+        score_relative = _solver._optimization_score_relative(
+            context, left, state.penalized_optimizing_log_likelihood
+        )
+        settled = change <= tolerance and score_relative <= tolerance
+        if step.converged and (step_relative <= tolerance or settled):
             converged, reason = True, "kkt"
             break
         capped, _ = _solver._cap_predictor_step(
@@ -437,7 +444,9 @@ def refit_with_shape_rules(
         if accepted is None:
             converged, reason = False, "line_search_failed"
             break
+        before = state.penalized_optimizing_log_likelihood
         beta, state = accepted
+        change = abs(state.penalized_optimizing_log_likelihood - before) / (1.0 + abs(before))
         geometry = measure(state)
 
     # The fit is refined on the face of the rows that bind, which its degrees of freedom hold.
