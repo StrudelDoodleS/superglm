@@ -321,13 +321,16 @@ def test_public_discrete_tensor_and_categorical_interaction_parity() -> None:
     _assert_parity(*models, frame, offsets)
 
 
+@pytest.mark.pins_behaviour
 def test_chunked_discrete_curvature_pools_its_gram_blocks_bitwise(monkeypatch) -> None:
-    """A row block's Gram blocks, every channel's, run on one pool and fit the serial bits.
+    """Pins the group routes' pool, which a layout without joint tables keeps: a row block's Gram
+    blocks, every channel's, run on one pool and fit the serial bits.
 
     Pooled on up to four workers, the fit's coefficients, covariance,
     log-likelihood and EDF are the one-worker fit's to the bit: each block is
     formed by the serial kernels and each channel is added in its serial order.
     """
+    monkeypatch.setattr(chunking, "_joint_plan", lambda *_args: None)
     monkeypatch.setattr(chunking, "AUTO_CHUNK_MEMORY_BYTES", 8192)
     monkeypatch.setattr(chunking, "AUTO_STREAM_MAX_ROWS", 1)
     # Every block its own unit, and no task's overhead serial, so a chunk this

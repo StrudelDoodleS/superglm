@@ -7,12 +7,13 @@ a slice, the term's own basis on the coefficient vector
 
 with ``c`` the term's raw coefficients and ``Gamma_k(v)`` the corner vectors of
 interaction ``k``, linear in that interaction's coefficients. The weights are
-the partner's own basis functions at its value ``z_k`` (or the indicators of
-its levels), non-negative and summing to one, so ``gamma(z)`` is a weighted
-average of the vectors ``c + sum_k Gamma_k(v_k)``, one for each combination of
-corners. A rule row ``a @ gamma >= b`` that holds at every combination
-therefore holds on every slice, and the row theory of the term's own rule then
-gives the rule on that slice. Levels attain their corners, so across a factor
+the partner's B-splines at its value ``z_k``, on knots that stop at the ends of
+its range (or the indicators of its levels), non-negative and summing to one,
+so ``gamma(z)`` is a weighted average of the vectors
+``c + sum_k Gamma_k(v_k)``, one for each combination of corners. A rule row
+``a @ gamma >= b`` that holds at every combination therefore holds on every
+slice, and the row theory of the term's own rule then gives the rule on that
+slice. Levels attain their corners, so across a factor
 the rows are also necessary; across a spline partner they are on the safe side.
 
 An interaction on a stretch of the partner has one more corner, the
@@ -63,6 +64,10 @@ from superglm.types import GroupSlice, LinearConstraintSet
 # margins on one basis, with non-negative functions that sum to one.
 _RULED = frozenset({PSpline, BSplineSmooth, CubicRegressionSpline})
 _PARTNERS = _RULED | {NaturalSpline}
+# A reaching cap's rows read a slice, and a cap's or a step limit's read a spline partner, on
+# at least this many knot intervals: fewer than the term's own rows, since these multiply over
+# the corners and the solver is slow on many rows that nearly depend on each other.
+_REACH_INTERVALS = 12
 # The derivative a rule is stated on.
 _ORDER = {"increasing": 1, "decreasing": 1, "convex": 2, "concave": 2}
 
@@ -127,15 +132,18 @@ def spline_partner(
     domain: tuple[float, float],
     inside: tuple[float, float, bool] | None,
     *,
+    intervals: int,
     held: bool = False,
-) -> dict[str, Any]:
-    """The ``Corners`` fields of a spline partner: a corner for each of its raw coefficients.
+) -> tuple[NDArray, dict[str, Any]]:
+    """Rows reading a spline partner's corners off its raw coefficients, and their ``Corners`` fields.
 
     The margin is a spline on ``knots`` over ``domain``, read on the stretch ``inside`` when
-    there is one. ``held`` says some level's curve is read at a held value, whose weights it
-    then keeps at other values of the column.
+    there is one. Its corners are its coefficients on knots that stop at the ends of ``domain``
+    and are cut to ``intervals`` (``inside_coefficients``). ``held`` says some level's curve is
+    read at a held value, whose weights it then keeps at other values of the column.
     """
-    n_basis = len(knots) - degree - 1
+    reads, knots = _shape_rule_rows.inside_coefficients(knots, degree, *domain, intervals=intervals)
+    n_basis = len(reads)
     corner = np.arange(n_basis)
     # Past its range a spline reads the range's end.
     start = np.where(knots[:n_basis] <= domain[0], -np.inf, knots[:n_basis])
@@ -145,13 +153,19 @@ def spline_partner(
         # they are zero, and a held curve tapered to the stretch's end has a share of them. They
         # sum to at most one everywhere, so what is missing is the weight of one more corner,
         # the interaction left out: the rule at the corners holds on both sides of each end.
-        lo, hi = inside[:2]
-        corner = np.append(1 + corner, [0, 0])
+        # A fade holds the ``degree`` coefficients at its end at zero: that same corner.
+        lo, hi, levels = inside
+        kept = np.ones(n_basis, dtype=bool)
+        if not levels:
+            kept[:degree] = np.isinf(lo)
+            kept[n_basis - degree :] &= np.isinf(hi)
+        reads = reads[kept]
+        corner = np.append(np.where(kept, np.cumsum(kept), 0), [0, 0])
         start = np.append(np.maximum(start, lo), [-np.inf, hi])
         stop = np.append(np.minimum(stop, hi), [lo, np.inf])
-    return dict(
+    return reads, dict(
         partner=("spline", column, degree, knots.tobytes(), inside),
-        count=n_basis + (inside is not None),
+        count=len(reads) + (inside is not None),
         absent=inside is not None,
         spans=None if held else Spans(column, corner, start, stop),
     )
@@ -183,11 +197,12 @@ def _curve(spec: Any) -> Any:
 class _SplineRows:
     """A spline term's rule rows, on a slice whose interaction curves may be held.
 
-    Without a hold the rows are the term's own (``raw``), stated at
-    ``c + sum Gamma``. A held corner's curve is ``B(clip(x)) @ Gamma``: it
-    moves with the term on ``[lo, hi]`` only and is constant beyond, so the
-    slice is the term's basis on ``c`` plus the corners that move where they
-    move, and constants. ``slice_rows`` states the rules on that curve.
+    Without a hold the rows (``raw``) are the term's own, a cap's read on fewer
+    knot intervals, stated at ``c + sum Gamma``. A held corner's curve is
+    ``B(clip(x)) @ Gamma``: it moves with the term on ``[lo, hi]`` only and is
+    constant beyond, so the slice is the term's basis on ``c`` plus the corners
+    that move where they move, and constants. ``slice_rows`` states the rules
+    on that curve.
     """
 
     def __init__(self, spec: Any, raw: LinearConstraintSet | None = None) -> None:
@@ -210,6 +225,9 @@ class _SplineRows:
             rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None)
             for rule in rules
         )
+        if self.cap is not None:
+            own, _, bound = self.slice_rows([], [])
+            self.raw = LinearConstraintSet(A=own, b=bound)
 
     def _values(self, x: Any) -> NDArray:
         """The term's raw basis at the points ``x``, one row a point.
@@ -289,10 +307,10 @@ class _SplineRows:
         """The cap on a slice with held corners, as ``slice_rows`` blocks.
 
         A slice monotone on the whole range has its extremes at the two ends.
-        Any other is bounded coefficient by coefficient on each stretch between
-        the holds' ends, where the slice is the term's basis on the corners
-        that move there plus the held corners' constants: a B-spline curve
-        lies between the coefficients active on a stretch.
+        Any other is bounded through its coefficients on each stretch between
+        the holds' ends (``inside_coefficients``), where the slice is the
+        term's basis on the corners that move there plus the held corners'
+        constants.
         """
         cells: list[tuple[NDArray, list[NDArray]]] = []
         if self.monotone:
@@ -301,8 +319,9 @@ class _SplineRows:
             cells.append((self._values(ends), reads))
         else:
             for s, e, moves in self._stretches(holds):
-                active = (self.knots[: self.n_basis] < e) & (self.knots[self.degree + 1 :] > s)
-                values = np.eye(self.n_basis)[active]
+                values, _ = _shape_rule_rows.inside_coefficients(
+                    self.knots, self.degree, s, e, intervals=_REACH_INTERVALS
+                )
                 reads = [
                     values
                     if move
@@ -405,6 +424,8 @@ def _reached(
 ) -> list[tuple[str, Corners]]:
     """The corners of every interaction that contains ``name``, refusing what no rows can hold."""
     reached = []
+    bounded = any(rule.kind in ("cap", "max_step") for rule in rules_of(spec))
+    intervals = _REACH_INTERVALS if bounded else 1
     for iname, ispec in interaction_specs.items():
         if name not in ispec.parent_names:
             continue
@@ -439,9 +460,8 @@ def _reached(
             )
         partner = specs.get(other)
         try:
-            reached.append(
-                (iname, build(name, _curve(spec), None if partner is None else _curve(partner)))
-            )
+            at = None if partner is None else _curve(partner)
+            reached.append((iname, build(name, _curve(spec), at, intervals)))
         except UnreachableError as why:
             raise _refuse(name, spec, iname, str(why)) from None
         within = reached[-1][1].within

@@ -31,7 +31,7 @@ from superglm.distributional.solver import solver as solver_api
 from superglm.distributional.solver._joint_tables import joint_table_plan, stack_in_range
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
-from superglm.features import Categorical, Numeric, Spline
+from superglm.features import Categorical, Spline
 from superglm.links import LogLink
 
 from ._distributional_weights import resolved_prior
@@ -752,17 +752,22 @@ def test_channels_past_float64s_plain_range_keep_the_group_routes(monkeypatch):
         assert stack_in_range(stack, 3)
 
 
+@pytest.mark.pins_behaviour
 def test_a_design_without_one_index_per_group_keeps_its_group_routes():
-    frame, rng = _frame(400)
+    """Pins the decline of a group the row passes cannot read: an unbinned spline of many
+    distinct values has no index to a support, and is no dense block."""
+    x = np.random.default_rng(3).normal(size=400)
+    frame = as_eager_frame(pd.DataFrame({"x": x, "g": np.where(x > 0, "a", "b")}))
     family = GaussianLS(scale_floor=0.02)
     weights = resolved_prior(np.ones(400))
+    spline = Spline(kind="cr", n_knots=5, discrete=False)
     layout = build_stacked_layout(
         compile_predictors(
             frame,
             weights,
             family.parameters,
-            (Predictor("location", {"x": Numeric(), "g": Categorical()}), Predictor("scale", {})),
-            model_discrete=True,
+            (Predictor("location", {"x": spline, "g": Categorical()}), Predictor("scale", {})),
+            model_discrete=False,
             n_bins_config=20,
         )
     )
@@ -1259,8 +1264,9 @@ def test_a_link_with_walls_past_the_familys_keeps_the_natural_route():
     assert rows(1.3, 1.6 + 1e-10) is None
 
 
+@pytest.mark.pins_behaviour
 def test_the_first_trial_owns_its_geometry_only_where_compiled_rows_serve():
-    """An unbinned Tweedie fit, and one whose weights the rows do not take, keep their value pass.
+    """Pins that an unbinned Tweedie spline, and weights the rows do not take, keep their value pass.
     Mutation check: read whether the hook exists, not whether its rows serve this fit."""
 
     def eligible(problem):
@@ -1278,14 +1284,14 @@ def test_the_first_trial_owns_its_geometry_only_where_compiled_rows_serve():
     weights[::7] = 1e-50
     past = family.bind_likelihood(response, resolved_prior(weights), COMPLETE_OBSERVATION)
     assert not eligible((family, layout, response, past, coefficients))
-    frame, rng = _frame()
+    frame = as_eager_frame(pd.DataFrame({"x": np.random.default_rng(3).normal(size=N)}))
     unbinned = build_stacked_layout(
         compile_predictors(
             frame,
             resolved_prior(np.ones(N)),
             family.parameters,
             tuple(
-                Predictor(spec.name, {"x": Numeric()} if index == 0 else {})
+                Predictor(spec.name, {"x": Spline(kind="cr", n_knots=5)} if index == 0 else {})
                 for index, spec in enumerate(family.parameters)
             ),
             model_discrete=False,

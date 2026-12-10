@@ -1293,7 +1293,7 @@ class SplineCategorical:
         )
         return sum(counts[at] @ self._raw_rows(np.clip(values[at], *clip)) for at in blocks)
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a rule on either parent that reaches it (``_reach.Corners``).
 
         A slice along the spline at one level is the spline's basis on the main effect's
@@ -1301,9 +1301,9 @@ class SplineCategorical:
         left out. A level's group holds its corner, read where its curve is held (``_level_clip``).
 
         A cap on the factor compares a level with the base at one value of the spline: the
-        level's own effect plus its curve there, a weighted average of the curve's raw
-        coefficients. That is one corner per coefficient, on a spline basis that is non-negative
-        and sums to one; any other is refused (``_reach.UnreachableError``).
+        level's own effect plus its curve there, a weighted average of the curve's coefficients
+        where it moves. That is one corner per coefficient (``spline_partner``), on a basis that
+        is non-negative and sums to one; any other is refused (``_reach.UnreachableError``).
         """
         from superglm.features._reach import (
             Corners,
@@ -1312,6 +1312,7 @@ class SplineCategorical:
             partner_refusal,
             spline_partner,
         )
+        from superglm.features._shape_rule_rows import inside_coefficients
 
         del spec, partner
         levels: list[Any] = self._non_base
@@ -1320,25 +1321,38 @@ class SplineCategorical:
             if refusal is not None:
                 raise UnreachableError(refusal)
             start, stop = self._spline_spec._lo, self._spline_spec._hi
-            fields = spline_partner(
+            reads, fields = spline_partner(
                 self.spline_name,
                 self._knots,
                 self._degree,
                 (start, stop),
                 self._spline_spec._stretch_inside,
+                intervals=intervals,
                 held=bool(self._level_clip),
             )
 
+            def held_reads(lo: float, hi: float) -> NDArray:
+                # A held curve takes the values it has where it moves and no other: held
+                # beside the range or at one value, it has one value there.
+                a, b = max(lo, start), min(hi, stop)
+                if a < b:
+                    return inside_coefficients(
+                        self._knots, self._degree, a, b, intervals=intervals
+                    )[0]
+                return self._raw_rows(np.clip([start], lo, hi))
+
+            held = {level: held_reads(*clip) for level, clip in self._level_clip.items()}
+            count = max(map(len, [reads, *held.values()]))
+            fields["count"] = fields["absent"] + count
+
             def coefficient_corners(group: GroupSlice) -> tuple[NDArray, NDArray]:
-                # A curve held inside the range is an average there like any other. Held
-                # outside it, the curve has one value on the range, and every corner is that.
-                lo, hi = self._level_clip.get(group.level, (-np.inf, np.inf))
-                inside = lo <= stop and hi >= start
-                to_gamma = np.zeros((self._n_basis, len(levels), self._n_basis))
-                to_gamma[:, levels.index(group.level)] = (
-                    np.eye(self._n_basis) if inside else self._raw_rows(np.clip([start], lo, hi))
-                )
-                return fields["absent"] + np.arange(self._n_basis), to_gamma
+                # A level with fewer corners than another repeats its last.
+                own = held.get(group.level, reads)
+                to_gamma = np.zeros((count, len(levels), self._n_basis))
+                to_gamma[:, levels.index(group.level)] = own[
+                    np.minimum(np.arange(count), len(own) - 1)
+                ]
+                return fields["absent"] + np.arange(count), to_gamma
 
             return Corners(maps=coefficient_corners, **fields)
         return Corners(
@@ -1691,7 +1705,7 @@ class PolynomialCategorical:
             groups.append(GroupInfo(columns=P_level, n_cols=self._n_poly_cols))
         return groups
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """Refuse a cap on the factor that reaches this term (``_reach.UnreachableError``).
 
         A cap needs each level's curve bounded over the polynomial input's
@@ -1851,7 +1865,7 @@ class NumericCategorical:
         columns = np.column_stack(cols)
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a cap on its factor that reaches it (``_reach.Corners``).
 
         A level's line ``x * beta`` lies between its values at the two ends of
@@ -2169,7 +2183,7 @@ class CategoricalInteraction:
             penalty_width=len(self._all_pairs),
         )
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This table's corners for a cap on ``parent`` that reaches it (``_reach.Corners``).
 
         At one level of the other factor each level of ``parent`` has its own
@@ -3620,13 +3634,13 @@ class TensorInteraction:
             raw_channels=_tensor_raw_channels(m1, support1, m2, support2),
         )
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This tensor's corners for a rule on ``parent`` that reaches it (``_reach.Corners``).
 
         With ``C`` the tensor's coefficient matrix on its centred margins and
         ``P`` their projections, a slice along ``parent`` at a partner value
         ``z`` is ``parent``'s raw basis on ``sum_j B_j(z) Gamma(j)``, where
-        ``B_j`` is the partner margin's raw basis and ``Gamma(j) = P_own C
+        ``B_j`` is the partner margin's basis and ``Gamma(j) = P_own C
         P_other[j]``: one corner per partner coefficient (``spline_partner``).
         That needs ``parent``'s margin on the term's own knots (``spec``) and the
         ``partner``'s basis non-negative and summing to one; anything else is
@@ -3653,12 +3667,18 @@ class TensorInteraction:
         refusal = partner_refusal(other_name, partner)
         if refusal is not None:
             raise UnreachableError(refusal)
-        # Coefficient (a, b) of C enters Gamma(j)[i] with weight P_own[i, .] P_other[j, .].
-        weights = np.einsum("ia,jb->jiab" if first else "ja,ib->jiab", m1.projection, m2.projection)
-        to_gamma = weights.reshape(other.projection.shape[0], own.projection.shape[0], -1)
-        fields = spline_partner(
-            other_name, other.knots, other.degree, (other.lo, other.hi), other.inside
+        reads, fields = spline_partner(
+            other_name,
+            other.knots,
+            other.degree,
+            (other.lo, other.hi),
+            other.inside,
+            intervals=intervals,
         )
+        # Coefficient (a, b) of C enters Gamma(j)[i] with weight P_own[i, .] P_other[j, .].
+        pair = (own.projection, reads @ other.projection)
+        weights = np.einsum("ia,jb->jiab" if first else "ib,ja->jiab", *pair)
+        to_gamma = weights.reshape(len(reads), own.projection.shape[0], -1)
         return Corners(
             maps=lambda group: (fields["absent"] + np.arange(len(to_gamma)), to_gamma), **fields
         )

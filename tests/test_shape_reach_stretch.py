@@ -102,16 +102,16 @@ def _fade(z, start=3.0, end=4.0):
     return (1.0 - s) ** 2 * (1.0 + 2.0 * s)
 
 
-def _declared(ruled, partner, rule, *, stretch=None, beside="factor"):
+def _declared(ruled, partner, rule, *, stretch=None, beside="factor", kind="ps"):
     """The ruled term, its interaction on a stretch of ``partner``, and one more ``beside`` it.
 
     That is one with a whole factor, or with the whole of ``partner``.
     """
     on = {ruled: rule}
-    basis = sg.Spline(kind="ps", k=5, constraint=on.get("band"))
+    basis = sg.Spline(kind=kind, k=5, constraint=on.get("band"))
     terms = {
-        "a": sg.s("a", kind="ps", k=7, constraint=on.get("a")),
-        "z": sg.s("z", kind="ps", k=7),
+        "a": sg.s("a", kind=kind, k=7, constraint=on.get("a")),
+        "z": sg.s("z", kind=kind, k=7),
         "band": sg.term("band", sg.OrderedCategorical(values=SCORES, base="B3", basis=basis)),
         "r": sg.cat("r", base="N", constraint=on.get("r")),
         "q": sg.cat("q", base="u"),
@@ -166,10 +166,24 @@ def _settings(ruled, partner, along=None):
     return [{partner: value, column: level} for value in along for level in levels]
 
 
+def _slices(model, ruled, partner, along=None):
+    """The log prediction along the ruled column: one row for each setting of the others."""
+    values = {"a": GRID, "band": BANDS, "r": list("NSE")}[ruled]
+    return _lines(model, ruled, values, _settings(ruled, partner, along))
+
+
+def _centred(lines, ruled, df):
+    """Slices less what a cap measures them against."""
+    if ruled == "a":  # the curve's average over the training rows
+        centre = np.bincount(np.round(df["a"] * 10).astype(int), minlength=101) / len(df)
+    else:  # the base level
+        centre = np.eye(len(BANDS))[2] if ruled == "band" else np.eye(3)[0]
+    return lines - (lines @ centre)[:, None]
+
+
 def _breach(model, ruled, partner, rule, df, *, along=None):
     """How far the prediction breaks ``rule`` at its worst: zero or less where it keeps it."""
-    values = {"a": GRID, "band": BANDS, "r": list("NSE")}[ruled]
-    lines = _lines(model, ruled, values, _settings(ruled, partner, along))
+    lines = _slices(model, ruled, partner, along)
     if rule == "rising":
         return -np.diff(lines, axis=1).min()
     if rule == "convex":
@@ -179,11 +193,7 @@ def _breach(model, ruled, partner, rule, df, *, along=None):
     if rule in ("step", "slope"):
         step = np.diff(lines, axis=1) / (1.0 if rule == "step" else np.diff(GRID))
         return max(step.max() - np.log(1.1), np.log(0.9) - step.min())
-    if ruled == "a":  # measured against the curve's average over the training rows
-        centre = np.bincount(np.round(df["a"] * 10).astype(int), minlength=101) / len(df)
-    else:  # against the base level
-        centre = np.array([value == {"band": "B3", "r": "N"}[ruled] for value in values]) * 1.0
-    held = lines - (lines @ centre)[:, None]
+    held = _centred(lines, ruled, df)
     return max(held.max() - np.log(CAP[1]), np.log(CAP[0]) - held.min())
 
 
@@ -204,6 +214,57 @@ def test_a_rule_holds_inside_and_outside_the_other_terms_stretch(case, engine):
     assert _breach(reach, *case, book[0]) <= 1e-9
 
 
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+@pytest.mark.parametrize(
+    "ruled, rule", [("a", "rising"), ("a", "cap"), ("band", "cap"), ("r", "cap")]
+)
+def test_a_rule_every_slice_keeps_changes_nothing_beside_a_stretch(ruled, rule, kind):
+    """The interaction is largest at the lowest ``z``, where the slices come closest to the rule,
+    and fades to nothing at 4: the rule reads it at no lower ``z`` and at nothing past 4."""
+    df, _ = _frame()
+    fade = (np.maximum(4.0 - df["z"], 0.0) / 4.0) ** 3
+    x = {
+        "a": (df["a"] - 5.0) / 5.0,
+        "band": (df["band"].map(SCORES) - 5.0) / 5.0,
+        "r": df["r"] == "S",
+    }
+    size = 0.3 - 0.25 * fade if rule == "rising" else 0.1 + 0.25 * fade
+    y = np.exp(4.0 + size * x[ruled]).to_numpy()
+
+    def fitted(rule):
+        terms = _declared(ruled, "z", rule.with_interactions, kind=kind)
+        return _fit(terms, "fit", (df, y, None))
+
+    free = fitted(C.cap(1e-3, 1e3))
+    slices = _slices(free, ruled, "z")
+    if rule == "rising":
+        assert np.diff(slices, axis=1).min() > 5e-4
+        kept = C.increasing
+    else:
+        relativity = np.exp(_centred(slices, ruled, df))
+        kept = C.cap(0.98 * relativity.min(), 1.02 * relativity.max())
+    np.testing.assert_allclose(fitted(kept).predict(df), free.predict(df), rtol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+def test_a_step_limit_every_step_keeps_changes_nothing_beside_a_stretch(kind):
+    """The steps are largest in the middle of the stretch, where the rule is read by a curve that
+    lies above them: closer, the more knot intervals it is read on."""
+    df, _ = _frame()
+    middle = np.where(df["z"] < 3.9, np.sin(np.pi * df["z"] / 3.9) ** 2, 0.0)
+    x = (df["band"].map(SCORES) - 5.0) / 5.0
+    y = np.exp(4.0 + (0.1 + 0.25 * middle) * x).to_numpy()
+
+    def fitted(rule):
+        terms = _declared("band", "z", rule.with_interactions, kind=kind)
+        return _fit(terms, "fit", (df, y, None))
+
+    free = fitted(C.cap(1e-3, 1e3))
+    steepest = np.exp(np.diff(_slices(free, "band", "z"), axis=1).max())
+    kept = fitted(C.max_step(1.02 * steepest - 1.0, 0.5))
+    np.testing.assert_allclose(kept.predict(df), free.predict(df), rtol=1e-6)
+
+
 @pytest.mark.parametrize("engine", ["fit", "binned reml", "superlss"])
 @pytest.mark.parametrize(
     "case", [("a", "z", "rising"), ("a", "band", "rising"), ("r", "z", "cap")], ids=":".join
@@ -216,6 +277,17 @@ def test_a_rule_holds_on_a_whole_term_interaction_and_a_stretched_one_together(c
     assert _breach(plain, *case, book[0]) > 1e-3
     declared = _declared(ruled, partner, RULES[rule]().with_interactions, beside="whole")
     assert _breach(_fit(declared, engine, book), *case, book[0]) <= 1e-9
+
+
+@pytest.mark.pins_behaviour
+def test_a_cap_on_three_interactions_holds_under_superlss():
+    """The cap has thousands of rows here, and the solve that starts from the curve without them
+    does not finish; the one that starts from no effect at all, which meets every cap, does."""
+    book = _book("a", "z", "cap")
+    owner, other, *rest = _declared("a", "z", C.cap(*CAP).with_interactions)
+    model = _fit([owner, other, *rest, sg.interaction(other, owner)], "superlss", book)
+    assert model.result_.converged
+    assert _breach(model, "a", "z", "cap", book[0]) <= 1e-9
 
 
 @pytest.mark.parametrize("ruled", ["a", "r"])
@@ -250,13 +322,14 @@ def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
 
 def test_a_whole_and_a_stretched_interaction_are_ruled_where_they_meet():
     """The seven cubic functions of ``z`` change at 2.5, 5 and 7.5, and the seven on the stretch at
-    1, 2 and 3. Of the 7 by 8 pairs, the stretched interaction left out included, 38 carry weight
-    at one value of ``z``: 6, 8, 8, 8, 6, 1 and 1 from its first function to its last."""
+    1, 2 and 3, where the fade holds the last three at nothing: the stretched interaction left out.
+    Of the 7 by 5 pairs, 25 carry weight at one value of ``z``: 5, 5, 5, 5, 3, 1 and 1 from its
+    first function to its last."""
     declared = _declared("a", "z", C.increasing.with_interactions, beside="whole")
     model = _fit(declared, "fit", _book("a", "z", "rising"))
     owner = next(group for group in model._groups if group.name == "a")
     own = model._specs["a"]._build_monotone_constraints_raw().n_constraints
-    assert owner.constraints.n_constraints == own * (1 + 38)
+    assert owner.constraints.n_constraints == own * (1 + 25)
 
 
 # ── Levels and rows the rule must hold without ────────────────────

@@ -598,7 +598,7 @@ class FactorSmooth:
         """The numeric marginal and grouping columns read by this interaction."""
         return (self.variable, self.group)
 
-    def _reach_corners(self, parent: str, spec: Any, partner: Any) -> Any:
+    def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """Refuse a rule on either column that reaches this term (``_reach.UnreachableError``).
 
         Its curves are drawn on a basis of their own, so the rows of a rule on

@@ -425,6 +425,45 @@ def test_cap_binds_printed_curve(kind):
     assert np.max(_printed(_cap_fit(X, y, None, kind=kind))) > 2.5
 
 
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("kind", ["ps", "bs", "cr"])
+def test_a_cap_the_curve_meets_changes_nothing(kind, method, discrete):
+    """A cap the curve already stays inside leaves its predictions as they were, on every kind.
+
+    The curve runs from one end of the range to the other, where a ``ps`` or ``bs`` basis has
+    coefficients that stand for no value of the curve.
+    """
+    rng = np.random.default_rng(4)
+    x = rng.uniform(0.0, 10.0, 20_000)
+    X, y = pd.DataFrame({"x": x}), rng.poisson(np.exp(-1.5 + 0.55 * np.cos(np.pi * x / 10.0)))
+    fit = functools.partial(_cap_fit, X, y, kind=kind, method=method, discrete=discrete)
+    free = fit(None)
+    printed = _printed(free)
+    met = fit(C.cap(0.99 * np.min(printed), 1.01 * np.max(printed)))
+    np.testing.assert_allclose(met.predict(X), free.predict(X), rtol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["ps", "bs", "cr"])
+def test_a_binding_cap_comes_close_to_its_bounds(kind):
+    """A cap that cuts a curve's two low ends and its peak between them is nearly reached at all three."""
+    rng = np.random.default_rng(4)
+    x = rng.uniform(0.0, 10.0, 20_000)
+    X, y = pd.DataFrame({"x": x}), rng.poisson(np.exp(0.6 * np.sin(np.pi * x / 10.0)))
+    free, held = (_printed(_cap_fit(X, y, rule, kind=kind)) for rule in (None, C.cap(0.8, 1.15)))
+    assert max(free[0], free[-1]) < 0.75 and np.max(free) > 1.2
+    _assert_inside(held, 0.8, 1.15)
+    np.testing.assert_allclose([held[0], held[-1], np.max(held)], [0.8, 0.8, 1.15], rtol=0.01)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("kind", ["ps", "bs"])
+def test_a_capped_column_of_one_value_fits(kind):
+    """A column can hold one value in a cross-validation fold: its curve adds nothing there."""
+    X, y = pd.DataFrame({"x": np.ones(100)}), np.tile([1.0, 2.0], 50)
+    np.testing.assert_allclose(_cap_fit(X, y, C.cap(0.8, 1.2), kind=kind).predict(X), 1.5)
+
+
 def test_cap_keeps_book_balanced():
     X, y = _rising_to_three()
     model = _cap_fit(X, y, C.cap(0.6, 1.8))
@@ -445,7 +484,8 @@ def test_cap_with_monotone_uses_endpoint_rows():
     spec, monotone = rows(C.increasing & C.cap(0.6, 1.8))
     assert np.count_nonzero(monotone.b) == 4  # f(lo) and f(hi), each bounded twice
     spec, alone = rows(C.cap(0.6, 1.8))
-    assert alone.A.shape[0] == np.count_nonzero(alone.b) == 2 * spec._n_basis
+    # Seven knot intervals cut in five, the fewest parts that make 32: each coefficient bounded twice.
+    assert alone.A.shape[0] == np.count_nonzero(alone.b) == 2 * (5 * 7 + spec.degree)
     # Endpoint rows are exact for a monotone curve: the printed curve meets the cap.
     model = _cap_fit(X, y, C.increasing & C.cap(0.6, 1.8))
     printed = _printed(model)
@@ -533,6 +573,32 @@ def test_whole_range_combination_on_a_low_degree_spline(degree, combined, single
         assert np.min(sign * _native_curve(model, "x", grid, order)) >= -tol
     if degree == 1:
         _assert_inside(_printed(model), 0.5, 2.5)
+
+
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+@pytest.mark.parametrize(
+    "rule",
+    [
+        C.increasing.above(7),
+        C.decreasing.within(4, 7),
+        C.flat.above(7),
+        C.flat.below(7),
+        C.max_step(0.02, per=1).above(7),
+    ],
+    ids=lambda rule: rule.describe(),
+)
+def test_a_rule_that_ends_a_rounding_error_from_a_knot_ends_at_it(rule, kind):
+    """Evenly placed knots miss a round number by one: the curve is as with the knot there."""
+    X, y = _rising_to_three()
+
+    def curve(knot):
+        spline = Spline(kind=kind, knots=[2, 4, knot, 8.5], constraint=rule)
+        features = {"x": spline}
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features=features)
+        return model.fit(X, y).predict(X)
+
+    for knot in (np.nextafter(7.0, 0.0), np.nextafter(7.0, 10.0)):
+        np.testing.assert_allclose(curve(knot), curve(7.0), rtol=1e-6)
 
 
 def test_stretch_on_a_degree_one_spline_is_refused():

@@ -10,6 +10,7 @@ from scipy.optimize import LinearConstraint, minimize
 from superglm import Constraint
 from superglm.features._shape_rule_rows import (
     derivative_value_row,
+    inside_coefficients,
     refined_derivative_rows,
     shape_pieces,
     shape_rows,
@@ -72,6 +73,53 @@ def test_refined_rows_reproduce_derivative(knots, order, stretch):
     exact = BSpline(knots, c, DEGREE)(x, nu=order)
     refined = BSpline(_refined_knots(knots, order, a, b), R @ c, DEGREE - order)(x)
     np.testing.assert_allclose(refined, exact, rtol=0, atol=1e3 * U * np.max(np.abs(exact)))
+
+
+@pytest.mark.parametrize("knots", [_open_knots(), _clamped_knots()], ids=["open", "clamped"])
+@pytest.mark.parametrize("stretch", [(LO, HI), (25.0, 40.0)])
+def test_inside_coefficients_draw_the_curve_on_knots_that_stop_at_the_stretchs_ends(knots, stretch):
+    """They are the curve's coefficients there, each knot interval cut into enough parts: here, two."""
+    a, b = stretch
+    c = np.random.default_rng(0).normal(size=K)
+    edges = np.concatenate([[a], knots[(knots > a) & (knots < b)], [b]])
+    cut = np.sort(np.concatenate([edges, (edges[1:] + edges[:-1]) / 2]))
+    R, _ = inside_coefficients(knots, DEGREE, a, b, intervals=len(edges))
+    x = np.linspace(a, b, 1000)
+    exact = BSpline(knots, c, DEGREE)(x)
+    drawn = BSpline(np.concatenate([[a] * DEGREE, cut, [b] * DEGREE]), R @ c, DEGREE)(x)
+    np.testing.assert_allclose(drawn, exact, rtol=0, atol=1e3 * U * np.max(np.abs(exact)))
+    np.testing.assert_allclose(R.sum(axis=1), 1.0, rtol=1e3 * U)
+
+
+@pytest.mark.parametrize("toward", [-np.inf, np.inf])
+@pytest.mark.parametrize("stretch", [(0.0, 7.0), (7.0, 10.0)])
+def test_rows_beside_a_knot_a_rounding_error_from_the_end(stretch, toward):
+    """Such as where a level's curve is held at a value one rounding error from a knot."""
+    inner = np.array([2.0, 4.0, 7.0, 8.5])
+    near = np.where(inner == 7.0, np.nextafter(7.0, toward), inner)
+    at, beside = (
+        refined_derivative_rows(np.concatenate([np.zeros(4), k, np.full(4, 10.0)]), 3, 1, *stretch)
+        for k in (inner, near)
+    )
+    np.testing.assert_allclose(beside, at, atol=1e-6)
+
+
+def test_inside_coefficients_keep_knots_close_to_an_end():
+    """Knots 1e-9 from the end are the curve's own: without them its coefficients bound nothing."""
+    inner = np.r_[np.arange(1, 6) * 1e-9, 0.3, 0.6]
+    knots = np.concatenate([np.zeros(4), inner, np.ones(4)])
+    R, t = inside_coefficients(knots, 3, 0.0, 1.0)
+    c = np.random.default_rng(0).normal(size=len(knots) - 4)
+    x = np.r_[np.linspace(0.0, 6e-9, 25), np.linspace(0.0, 1.0, 25)]
+    np.testing.assert_allclose(BSpline(t, R @ c, 3)(x), BSpline(knots, c, 3)(x), atol=1e-6)
+
+
+def test_inside_coefficients_at_an_end_whose_copies_do_not_average_to_it():
+    """Three copies of 0.1 average above 0.1 in floating point, past the last knot: the end is read instead."""
+    assert np.mean([0.1, 0.1, 0.1]) > 0.1
+    knots = np.concatenate([np.zeros(4), [0.03, 0.07], np.full(4, 0.1)])
+    R, _ = inside_coefficients(knots, DEGREE, 0.0, 0.1)
+    np.testing.assert_allclose(R[-1], np.eye(6)[-1], rtol=0, atol=1e3 * U)
 
 
 def test_rows_confine_to_stretch():

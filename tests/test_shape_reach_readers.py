@@ -96,9 +96,10 @@ def two_owners():
 # Seven rows hold ``a`` increasing on its eight coefficients. ``a:b`` is read at ``b``'s seven
 # coefficients and ``a:r`` at the base level and its two others, so the rows are stated on the
 # term alone and at 7 x 3 combinations. ``r``'s cap is two rows for each of its two levels,
-# stated on the factor alone and at each of ``a``'s eight coefficients.
+# stated on the factor alone and along ``a``'s curve at 18 coefficients: those on its five knot
+# intervals inside the range, each cut in three, the fewest parts that make 12.
 _ON_A = "increasing.with_interactions together with a:b and a:r (qp, 154 checkpoints)"
-_ON_R = "cap(0.8, 1.25).with_interactions together with a:r (qp, 36 checkpoints)"
+_ON_R = "cap(0.8, 1.25).with_interactions together with a:r (qp, 76 checkpoints)"
 _HELD_AB = "held with a: increasing"
 _HELD_AR = "held with a: increasing; held with r: cap(0.8, 1.25)"
 
@@ -126,7 +127,7 @@ def test_a_reaching_rules_line_stays_inside_the_summarys_box(two_owners):
 def test_the_checkpoints_printed_are_the_rows_the_fit_held(two_owners):
     model, _, _ = two_owners
     rows = {g.feature_name: g.constraints for g in model._groups if g.constraints is not None}
-    assert {name: held.n_constraints for name, held in rows.items()} == {"a": 154, "r": 36}
+    assert {name: held.n_constraints for name, held in rows.items()} == {"a": 154, "r": 76}
     assert [name for name, _ in rows["a"].linked] == ["a:b", "a:r[E]", "a:r[S]"]
 
 
@@ -143,7 +144,7 @@ def test_the_summary_dictionary_carries_the_reach(two_owners):
             "r": {
                 "rules": "cap(0.8, 1.25).with_interactions",
                 "interactions": ["a:r"],
-                "checkpoints": 36,
+                "checkpoints": 76,
                 "enforced": True,
             },
         },
@@ -401,7 +402,7 @@ def test_an_ordered_term_and_interactions_shown_as_level_rows_read_the_same_way(
     assert _rule_lines(model.summary()) == [
         "mono=increasing.with_interactions together with band:r (qp, 12 checkpoints)",
         "mono=cap(0.8, 1.25).with_interactions together with band:r, r:q and x:r "
-        "(qp, 84 checkpoints)",
+        "(qp, 244 checkpoints)",
         "mono=held with band: increasing; held with r: cap(0.8, 1.25)",
         "mono=held with r: cap(0.8, 1.25)",
         "mono=held with r: cap(0.8, 1.25)",
@@ -482,7 +483,7 @@ def test_the_superlss_summary_states_the_reach_on_each_parameters_rows(two_param
     assert notes["mean", "a"] == (
         "increasing.with_interactions together with a:b and a:r (154 checkpoints)"
     )
-    assert "cap(0.8, 1.25).with_interactions together with a:r (36 checkpoints)" in (
+    assert "cap(0.8, 1.25).with_interactions together with a:r (76 checkpoints)" in (
         notes["mean", "r"].split("; ")
     )
     assert notes["mean", "a:b"] == _HELD_AB
@@ -491,7 +492,7 @@ def test_the_superlss_summary_states_the_reach_on_each_parameters_rows(two_param
     assert notes["scale", "a:r[E]"] == notes["scale", "a:r[S]"] == _HELD_AB
     assert notes["mean", "b"] == notes["scale", "r"] == notes["scale", "(intercept)"] == ""
     counted = {t.term: t.n_rows for t in model._model.fit_state.shape_fit.terms}
-    assert counted == {"mean:a": 154, "mean:r": 36, "scale:a": 18}
+    assert counted == {"mean:a": 154, "mean:r": 76, "scale:a": 18}
 
 
 def test_a_superlss_reach_that_is_only_a_flat_stretch_is_stated():
