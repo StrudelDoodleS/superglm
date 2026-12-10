@@ -11,6 +11,7 @@ import numpy as np
 
 from superglm._frame import as_eager_frame
 from superglm.editor.lss.view import parameter_offsets
+from superglm.model.fit_state import given_weights
 
 _SPLIT_LABELS = {
     "train": "Train",
@@ -220,7 +221,7 @@ def _retained_fit_dataset(model) -> EvaluationDataset | None:
         label="Train",
         X=X,
         y=y,
-        sample_weight=getattr(model, "_fit_weights", None),
+        sample_weight=given_weights(model),
         offset=getattr(model, "_fit_offset", None),
         source="retained_fit_data",
     )

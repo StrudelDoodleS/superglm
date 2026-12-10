@@ -918,16 +918,17 @@ def test_a_cap_a_held_levels_slice_meets_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+@pytest.mark.pins_behaviour
 def test_a_curvature_rule_holds_across_the_bend_where_a_level_is_held():
-    """Where a level's curve stops moving the slice's slope steps, and the rule decides which way.
+    """Pins that a rule on the slope holds where a level's curve stops moving.
 
-    The level's zero responses pull its held value down, so its curve dives
-    into the hold and the slice's slope steps up there: a bend a concave rule
-    refuses. Rows on the curve as if it ran on never see that bend.
+    The level falls relative to the base up to its hold and keeps its ratio from
+    there, so the slice's slope steps up: a bend a concave rule refuses. Rows
+    on the curve as if it ran on never see that bend.
     """
 
     def truth(a, is_b):
-        return 0.8 - 0.02 * (a - 5) ** 2 + 0.0 * is_b
+        return 0.8 - 0.02 * (a - 5) ** 2 - 0.15 * is_b * a
 
     def worst_bend(model, df):
         inside = {"lo": df["a"].min(), "hi": df["a"].max(), "n": 801}
@@ -1176,8 +1177,9 @@ def test_ordered_cap_reaches(kind):
     assert reach.min() >= lo - 1e-9 and reach.max() <= hi + 1e-9
 
 
+@pytest.mark.pins_behaviour
 def test_an_ordered_cap_reaches_a_held_level_as_it_is_scored():
-    """A level held past its range is capped on the bands it is scored at.
+    """Pins that a level held past its range is capped on the bands it is scored at.
 
     Level T's responses are all zero above band B5, so its curve stays at its
     B5 value for the bands above while the term's own curve keeps falling:
@@ -1187,7 +1189,7 @@ def test_an_ordered_cap_reaches_a_held_level_as_it_is_scored():
     rng = np.random.default_rng(0)
     df = pd.DataFrame({"band": rng.choice(BANDS, 12000), "r": rng.choice(["A", "T"], 12000)})
     position, is_t = df["band"].map(POSITION).to_numpy(), (df["r"] == "T").to_numpy()
-    y = rng.poisson(np.exp(0.5 + (0.05 * is_t - 0.03) * (position - 3.0))).astype(float)
+    y = rng.poisson(np.exp(0.5 - (0.1 * is_t + 0.03) * (position - 3.0))).astype(float)
     y[is_t & (position > 6.0)] = 0.0
     lo, hi = np.log(0.8), np.log(1.25)
 
@@ -1373,12 +1375,13 @@ def test_a_factors_reaching_cap_every_level_meets_changes_nothing(kind):
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
+@pytest.mark.pins_behaviour
 def test_a_cap_reaches_a_level_whose_curve_is_held():
-    """A level's curve held past a separated range is read at a value inside the range: still capped."""
+    """Pins that a level's curve held past a separated range, read at a value inside it, is capped."""
     rng = np.random.default_rng(0)
     df = pd.DataFrame({"a": rng.uniform(0, 10, 6000), "r": rng.choice(["A", "B"], 6000)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
-    y = rng.poisson(np.exp(0.5 + is_b * (0.6 - 0.14 * a))).astype(float)
+    y = rng.poisson(np.exp(0.5 + is_b * (0.6 - 0.2 * a))).astype(float)
     y[is_b & (a > 6.0)] = 0.0
     grid = pd.DataFrame({"a": np.linspace(0.0, 10.0, 401)})
 
@@ -1415,16 +1418,19 @@ def _held_outside(owner, rule, only, *, engine="fit", kind="ps"):
     """``a`` runs past its declared range [0, 10], and level B has claims only on the rows ``only``.
 
     B's curve is held where its claims stop. With ``extrapolation="extend"`` it
-    is read there, so the whole of [0, 10] can read it at one point outside.
+    is read there, so the whole of [0, 10] can read it at one point outside. The
+    claim-free rows leave a SuperGLM fit, and B's value is held far from its average
+    all the same: it has many claims next to [0, 10] and few further out.
     """
     rng = np.random.default_rng(0)
     grid = np.linspace(-6, 16, 89)
     df = pd.DataFrame({"a": rng.choice(grid, 4000), "r": rng.choice(["A", "B"], 4000)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
     mean = np.exp(0.5 - 0.05 * (a - 5) - is_b * 0.2 * (a - 5))
-    y = rng.poisson(mean * rng.gamma(2.0, 0.5, 4000)).astype(float)
+    far = is_b & (np.abs(a - 5) > 8) & (engine != "superlss")
+    y = rng.poisson(np.where(far, 0.02, 1.0) * mean * rng.gamma(2.0, 0.5, 4000)).astype(float)
     y[is_b & ~only(a)] = 0.0
-    y[is_b & only(a)] += 1.0
+    y[is_b & only(a) & ~far] += 1.0 if engine == "superlss" else 4.0
     terms = [
         sg.s(
             "a",

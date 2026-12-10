@@ -46,7 +46,7 @@ from superglm.group_matrix import (
     SplineCategoricalGroupMatrix,
     SupportCompressedSplineCategoricalGroupMatrix,
 )
-from superglm.links import Link, resolve_link
+from superglm.links import Link, is_multiplicative, resolve_link
 from superglm.solvers._structured.selection import carry_nesting_cache
 from superglm.solvers.dispersion import PRIOR_WEIGHTS, validate_weight_semantics
 from superglm.types import (
@@ -1149,8 +1149,6 @@ def _scan_separation(
             cross_spec._occupied_cells_at_fit = found[0].occupied if found else None
             cross_spec._bounded_groups_at_fit = bounded
     compiled.scan_codes.clear()
-    from superglm.links import is_multiplicative
-
     levels = SeparatedLevels(
         findings=findings,
         specs={**compiled.specs, **compiled.interaction_specs},
@@ -1286,7 +1284,11 @@ def build_design_matrix(
         eigenbasis_turn=eigenbasis_turn,
         term_coordinates=eigenbasis_turn,
         centre_held_as_scored=True,
+        separation_offset=offset if is_multiplicative(link) else None,
     )
+    if compiled.left_out:
+        sample_weight = np.array(sample_weight, dtype=np.float64)
+        sample_weight[np.concatenate(compiled.left_out)] = 0.0
     scanned = _scan_separation(
         compiled,
         X,

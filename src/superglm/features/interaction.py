@@ -517,6 +517,26 @@ def _separated_ranges(
     return tuple(ranges)
 
 
+# A held range that chance leaves with no response less often than this has its rows left out of
+# the fit. Each end of each level is a test, so 1 in 20 would leave rows out of many models.
+_CHANCE = 0.001
+
+
+def _left_out(r: Any, x: NDArray, y: NDArray, exposure: NDArray) -> NDArray[np.bool_]:
+    """Which of a level's rows the fit leaves out: those past its last response, for a held ``r``.
+
+    They would pull the curve down at the values before it. Spread over the rows by exposure,
+    the level's ``k`` responses would all miss a share ``s`` of it with probability
+    ``(1 - s)^k``: where that explains the range, its rows stay in.
+    """
+    if r.held_at is None or r.boundary == "mixed":
+        return np.zeros(len(x), dtype=bool)
+    responses = x[y != (1.0 if r.boundary == "one" else 0.0)]
+    past = x > responses.max() if r.held_at < r.low else x < responses.min()
+    chance = (1.0 - np.sum(exposure[past]) / np.sum(exposure)) ** len(responses)
+    return past & (chance < _CHANCE)
+
+
 # ── SplineCategorical ──────────────────────────────────────────
 
 # Distinct values a held level's row total evaluates at once, so it holds no dense column.
@@ -629,6 +649,8 @@ class SplineCategorical:
         self._cat_levels: list = []
         self._cat_unseen: str = "error"
         self._separated_curves: tuple = ()
+        # The rows this build leaves out of the fit, until the build reads them.
+        self._left_out: list[NDArray] = []
         # level -> (low, high): covariate bounds a level's curve is held at
         # past a separated range (``_hold_separated_levels``).
         self._level_clip: dict = {}
@@ -979,14 +1001,14 @@ class SplineCategorical:
         """Hold each level's curve where its responses all sit on a boundary.
 
         ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
-        centre as scored)``, ``binned`` the discrete path's ``(support basis, bin index, bin
-        values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
+        centre as scored, offset)``, ``binned`` the discrete path's ``(support basis, bin index,
+        bin values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
         Beyond the level's anchors (first and last values where responses vary) the curve is held
         (``_level_clip``), centred as scored when asked (``_centred_as_scored``); between anchors
         the directions only that range sees are held (``continuation_basis``). Findings go on
-        ``_separated_curves``; the base level's are only named. A stretch is scanned on the rows
-        inside it and not centred: past an anchor its curve is held and tapered to zero at a
-        faded end (``held_taper``), and a range between anchors is named.
+        ``_separated_curves`` (the base level's are only named), and the rows to leave out of the fit
+        on ``_left_out``. A stretch is scanned on the rows inside it and not centred: past an
+        anchor its curve is held and tapered to zero at a faded end (``held_taper``).
         """
         from superglm.diagnostics.separation import (
             SeparatedCurve,
@@ -994,7 +1016,8 @@ class SplineCategorical:
             separated_curve_support,
         )
 
-        response, prior_weights, boundaries, level_effect, main_curve, centre_as_scored = separation
+        response, prior_weights, boundaries, level_effect, main_curve = separation[:5]
+        centre_as_scored, offset = separation[5:]
         y = np.asarray(response, dtype=np.float64)
         weights = (
             np.ones(len(y)) if prior_weights is None else np.asarray(prior_weights, np.float64)
@@ -1017,6 +1040,9 @@ class SplineCategorical:
             scan_map = constraint_null_space(own_rows) if len(own_rows) else np.eye(self._n_basis)
             inside = weights_inside(self._spline_spec, x_spline, None) != 0.0
             level_kinds = tuple(kind & inside for kind in rows_by_kind)
+        fitted = np.any(level_kinds, axis=0)
+        # Only the shares matter: scaled to the largest, no offset overflows.
+        exposure = weights if offset is None else weights * np.exp(offset - np.max(offset))
 
         def scan(level):
             rows = np.flatnonzero(x_cat == level)
@@ -1066,6 +1092,7 @@ class SplineCategorical:
         }
         held_groups: list[GroupInfo] = []
         found: list[SeparatedCurve] = []
+        self._left_out = []
         term = f"{self.spline_name}:{self.cat_name}"
         if base in scans and scans[base][4] is not None:
             rows, support, idx, flags, separated, _ = scans[base]
@@ -1181,24 +1208,26 @@ class SplineCategorical:
                 mass = np.bincount(idx, weights=weights[rows], minlength=len(support))
                 _declare_curve(self, level, held, support[mass > 0.0], mass[mass > 0.0])
             held_groups.append(held)
-            found.append(
-                SeparatedCurve(
-                    term=term,
-                    covariate=str(self.spline_name),
-                    level=level,
-                    ranges=_separated_ranges(
-                        separated,
-                        flags,
-                        unclipped,
-                        x_spline[rows],
-                        weights[rows],
-                        (first, last),
-                        clip,
-                        n_held,
-                        (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
-                    ),
-                )
+            ranges = _separated_ranges(
+                separated,
+                flags,
+                unclipped,
+                x_spline[rows],
+                weights[rows],
+                (first, last),
+                clip,
+                n_held,
+                (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
             )
+            if centre_as_scored:
+                own = rows[fitted[rows]]
+                x, responses, shares = x_spline[own], y[own], exposure[own]
+                left_out = [own[_left_out(r, x, responses, shares)] for r in ranges]
+                ranges = tuple(
+                    replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
+                )
+                self._left_out += left_out
+            found.append(SeparatedCurve(term, str(self.spline_name), level, ranges))
         self._separated_curves = tuple(found)
         return held_groups
 

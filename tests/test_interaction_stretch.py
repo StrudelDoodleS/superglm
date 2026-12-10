@@ -846,8 +846,8 @@ def test_no_claim_up_to_a_faded_end_is_held_and_tapered(book, kind, discrete, me
     model, (message,) = _without_claims(book, (26, 29), kind=kind, discrete=discrete, method=method)
     line = next(row for row in message.splitlines() if "level 'B'" in row)
     assert line.endswith(
-        "DrivAge 26 to 29 (665 rows, total weight 665, every response 0): "
-        "held at its value at DrivAge 25 and tapered to 1.0 at DrivAge 30"
+        "DrivAge 26 to 29 (665 rows, total weight 665, every response 0): held at its value "
+        "at DrivAge 25 and tapered to 1.0 at DrivAge 30, its rows left out of the fit"
     )
     assert "tapered to 1.0 at the end" in message.splitlines()[-1]
     at_claim = _own(model, [25.0], "B")[0]
@@ -888,7 +888,7 @@ def test_no_claim_from_an_open_end_is_held_flat(book, discrete):
     line = next(row for row in message.splitlines() if "level 'B'" in row)
     assert line.endswith(
         "DrivAge 18 to 21 (684 rows, total weight 684, every response 0): "
-        "held at its value at DrivAge 22"
+        "held at its value at DrivAge 22, its rows left out of the fit"
     )
     assert "tapered" not in message
     at_claim = _own(model, [22.0], "B")[0]
@@ -1700,7 +1700,7 @@ def test_a_basis_that_selects_cannot_carry_a_set_of_levels(band_book):
 @pytest.mark.parametrize("left", ["row", "claim"])
 def test_a_set_of_two_levels_where_one_says_nothing_of_an_area(band_book, left, method, smoothing):
     """B has no row, or no claim, in B2. Two levels carry a straight line with no penalty, and
-    B's is fitted on its rows in B1: the fit finds its rank, and gives B its own claims."""
+    B's is fitted on its rows in B1 alone: the fit finds its rank, and gives B its own claims."""
     X, y = band_book
     X, y, empty = X.iloc[:3000], y[:3000].copy(), (X["Area"] == "B") & (X["Band"] == "B2")
     empty = empty.to_numpy()[:3000]
@@ -1716,7 +1716,7 @@ def test_a_set_of_two_levels_where_one_says_nothing_of_an_area(band_book, left, 
     assert not any(BAND_PAIR in name for name in model._reml_lambdas or {})
     if left == "claim":
         np.testing.assert_allclose(*_band_own(model, ["B1", "B2"], "B"), rtol=1e-9)
-    low = ((X["Area"] == "B") & X["Band"].isin(["B1", "B2"])).to_numpy()
+    low = ((X["Area"] == "B") & (X["Band"] == "B1")).to_numpy()
     np.testing.assert_allclose(model.predict(X[low]).sum(), y[low].sum(), rtol=1e-4)
 
 
@@ -1800,6 +1800,11 @@ def _at_one_value(book, column, others, left):
     return X[keep].reset_index(drop=True), np.where(out, 0.0, y)[keep]
 
 
+def _read(X, column, others):
+    """The rows of ``_at_one_value`` a fit reads: B's claim-free ranges are longer than chance."""
+    return ~((X["Area"] == "B") & X[column].isin(others)).to_numpy()
+
+
 def _fit_reml(X, y, terms, **options):
     model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms, **options)
     with warnings.catch_warnings():
@@ -1816,10 +1821,13 @@ def test_a_level_at_one_value_of_a_stretch_fits_as_one_number(band_book, book, o
     at that value, is seen by nothing: counted or not by its rounding, it put 1 on EDF."""
     if on == "bands":
         X, y = _at_one_value(band_book, "Band", ["B2", "B3"], left)
+        read = _read(X, "Band", ["B2", "B3"])
         term = _band(kind="ps")
         stretch, held = term.below("B3"), X["Band"].isin(["B1", "B2", "B3"])
     else:
-        X, y = _at_one_value(book, "DrivAge", set(range(18, 30)) - {25}, left)
+        others = set(range(18, 30)) - {25}
+        X, y = _at_one_value(book, "DrivAge", others, left)
+        read = _read(X, "DrivAge", others)
         term = sg.s("DrivAge", kind="ps", k=10, degree=1, m=3)
         ages = X["DrivAge"].to_numpy()
         stretch = term.below(30)
@@ -1828,7 +1836,7 @@ def test_a_level_at_one_value_of_a_stretch_fits_as_one_number(band_book, book, o
     area = sg.cat("Area", base="A")
     curve = _fit_reml(X, y, [term, area, sg.interaction(stretch, area)], discrete=discrete)
     column = sg.term("loading", sg.Numeric())
-    number = _fit_reml(X, y, [term, area, column], discrete=discrete)
+    number = _fit_reml(X[read], y[read], [term, area, column], discrete=discrete)
     assert curve.reml_diagnostics()["converged"]
     assert curve.result.effective_df == pytest.approx(number.result.effective_df, abs=1e-3)
     np.testing.assert_allclose(curve.predict(X), number.predict(X), rtol=1e-4)
@@ -1840,9 +1848,10 @@ def test_a_level_held_at_one_value_of_the_whole_term_is_measured(band_book, disc
     own relativity is what its claims in B3 say, with a standard error."""
     others = [band for band in BANDS if band != "B3"]
     X, y = _at_one_value(band_book, "Band", others, "claim")
+    read = _read(X, "Band", others)
     band, area = _band(kind="ps"), sg.cat("Area", base="A")
     held = _fit_reml(X, y, [band, area, sg.interaction(band, area)], discrete=discrete)
-    none = _fit_reml(X, y, [band, area], discrete=discrete)
+    none = _fit_reml(X[read], y[read], [band, area], discrete=discrete)
     assert held.result.effective_df == pytest.approx(none.result.effective_df, abs=1e-3)
     np.testing.assert_allclose(held.predict(X), none.predict(X), rtol=1e-4)
     errors = [

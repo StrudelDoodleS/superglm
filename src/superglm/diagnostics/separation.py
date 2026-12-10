@@ -1445,6 +1445,8 @@ class SeparatedRange:
     driven_to: float | None = None
     beside: float | None = None
     odds: bool = False
+    # Whether the fit leaves the range's rows out (``features.interaction._left_out``).
+    left_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -1796,17 +1798,31 @@ def range_text(r: SeparatedRange, covariate: str) -> tuple[str, str]:
     return f"{covariate} {where}", how
 
 
+def _span(r: SeparatedRange, covariate: str) -> str:
+    """A separated range, its rows and what the fit did there."""
+    where, how = range_text(r, covariate)
+    return (
+        f"{where} ({r.n_rows} rows, total weight {r.weight:.4g}, "
+        f"{BOUNDARY_WORDS[r.boundary]}): {how}" + ", its rows left out of the fit" * r.left_out
+    )
+
+
+def left_out_notes(interaction_specs: dict[str, Any]) -> dict[str, str]:
+    """The ranges of each ``term[level]`` whose rows a fit left out."""
+    notes = {}
+    for name, spec in interaction_specs.items():
+        for curve in getattr(spec, "_separated_curves", ()):
+            spans = [_span(r, curve.covariate) for r in curve.ranges if r.left_out]
+            if spans:
+                notes[f"{name}[{curve.level}]"] = "; ".join(spans)
+    return notes
+
+
 def _curve_lines(findings: Sequence[SeparatedCurve]) -> list[str]:
     """One line for each level: its ranges, their rows and what the fit did there."""
     lines = []
     for item in findings[:_MAX_LISTED_LABELS]:
-        spans = []
-        for r in item.ranges:
-            where, how = range_text(r, item.covariate)
-            spans.append(
-                f"{where} ({r.n_rows} rows, total weight {r.weight:.4g}, "
-                f"{BOUNDARY_WORDS[r.boundary]}): {how}"
-            )
+        spans = [_span(r, item.covariate) for r in item.ranges]
         note = f" ({item.note})" if item.note else ""
         lines.append(f"  {item.term!r}, level {item.level!r}{note}: " + "; ".join(spans))
     if len(findings) > _MAX_LISTED_LABELS:

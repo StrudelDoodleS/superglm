@@ -820,7 +820,7 @@ def prepare_tweedie_reml_scale_data(
     y = np.asarray(y, dtype=np.float64)
     sample_weight = np.asarray(sample_weight, dtype=np.float64)
     frequency = weight_semantics == FREQUENCY_WEIGHTS
-    if not frequency and np.any(sample_weight <= 0.0):
+    if not frequency and np.any(sample_weight[y > 0.0] <= 0.0):
         raise ValueError("Tweedie scale profiling requires strictly positive prior weights")
     rows = TweedieRows.profile(y, sample_weight, float(power), frequency=frequency)
     if rows.log_y.size == 0:

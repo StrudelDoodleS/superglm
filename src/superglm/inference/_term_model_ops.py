@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
-from superglm._frame import FrameLike
+from superglm._frame import FrameLike, as_eager_frame
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
 from superglm.inference._term_covariance import as_determinacy, feature_se_from_cov
 from superglm.inference._term_helpers import _VALID_CENTERING
@@ -263,7 +263,6 @@ def _drop1_reduced_frame(model, X: FrameLike) -> FrameLike:
     The model's own offset column (``OFFSET``) is not the caller's: the reduced
     fit builds it from ``offset=``, as every fit does.
     """
-    from superglm._frame import as_eager_frame
     from superglm.offset_input import OFFSET
 
     frame = as_eager_frame(X)
@@ -326,6 +325,16 @@ def drop1(
     edf_full = model._result.effective_df
     n = len(y)
     from superglm._weight_units import solver_dispersion
+    from superglm.diagnostics.separation import left_out_notes
+
+    if left_out_notes(model._interaction_specs) and np.shape(model._fit_weights) == (n,):
+        # Every comparison is on the rows the model was fitted on.
+        fitted = np.flatnonzero(model._fit_weights)
+        X, n = as_eager_frame(X).take_rows(fitted), len(fitted)
+        y, sample_weight, offset = (
+            None if values is None else np.asarray(values)[fitted]
+            for values in (y, sample_weight, offset)
+        )
 
     phi = solver_dispersion(model._result)
     exponent = model._result.weight_exponent

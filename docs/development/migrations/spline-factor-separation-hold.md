@@ -42,6 +42,25 @@ every response 0): held at its value at VehAge 22`. The solver's own separation
 warning now names the term whose contribution drove the rows, where it used to
 name the term with the largest coefficient.
 
+## After 0.45.0: the rows of a held range leave the fit
+
+The rows past a level's last response stayed in the fit and pulled the curve
+down at the values just before them, the held value included. They are now left
+out, and the warning and `summary()` name them. The fit's statistics are then
+those of the other rows. On a simulated book where level B responds at 1.10
+times level A's rate, with B's responses from age 60 on removed:
+
+| B's predicted rate | 0.45.0 | Now | Simulated |
+|---|---|---|---|
+| At 58 | 0.179 | 0.813 | 0.833 |
+| At 59, the last age with a response | 0.054 | 0.813 | 0.831 |
+
+The rows stay in where chance explains that they hold no response. Suppose a
+level's `k` responses fell on its rows in proportion to their exposure (weight,
+times `exp(offset)` under a log link), and a share `s` of it lies past the last
+one. All `k` would miss it with probability `(1 - s)^k`, and the rows leave where
+that is below 1 in 1,000: at a share of 29% for 20 responses, 6.7% for 100.
+
 ## Who is affected
 
 - **Spline-by-factor terms where a level's responses are all zero over a

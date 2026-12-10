@@ -185,6 +185,12 @@ class CompiledPredictorDesign:
     # field so ``dataclasses.replace`` carries them.
     scan_codes: dict[str, NDArray] = field(default_factory=dict, repr=False, compare=False)
 
+    @property
+    def left_out(self) -> list[NDArray[np.intp]]:
+        """The rows past a level's last response that the fit leaves out, by range."""
+        curves = [record for record in self.separation_records if record[0] == "curve"]
+        return [rows for record in curves for ranges in record[3:] for rows in ranges]
+
     def __getstate__(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if k != "scan_codes"}
 
@@ -378,6 +384,7 @@ class _Build:
     intercept: bool = True
     centre_held_as_scored: bool = False
     weighted_centre: bool = False
+    separation_offset: NDArray | None = None
 
     @property
     def scan_curves(self) -> bool:
@@ -755,6 +762,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
         isinstance(build.specs.get(ispec.cat_name), Categorical),
         spline if isinstance(spline, _SplineBase) else None,
         build.centre_held_as_scored,
+        build.separation_offset,
     )
 
 
@@ -841,7 +849,8 @@ def _built_separation_records(
     by-factor term finds the level ranges whose slope separates.
     """
     if isinstance(ispec, SplineCategorical) and ispec._separated_curves:
-        return [("curve", iname, ispec._separated_curves)]
+        left_out, ispec._left_out = ispec._left_out, []
+        return [("curve", iname, ispec._separated_curves, left_out)]
     if not isinstance(ispec, NumericCategorical | PolynomialCategorical):
         return []
     from superglm.diagnostics.separation import separated_level_ranges
@@ -1029,6 +1038,7 @@ def compile_predictor_design(
     intercept: bool = True,
     centre_held_as_scored: bool = False,
     weighted_centre: bool = False,
+    separation_offset: NDArray | None = None,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1046,9 +1056,10 @@ def compile_predictor_design(
     ``CompiledPredictorDesign.separation_records``.  ``separation_response``
     lets a spline-by-factor term hold a level's separated curve directions at
     their smooth continuation while it builds, recording ``("curve", name,
-    curves)``; ``centre_held_as_scored=True`` centres a level's curve held past
-    its last response on the curve as scored, so the level's main effect is its
-    average relativity as predicted (``SplineCategorical._centred_as_scored``).
+    curves, rows left out of the fit)``, where ``separation_offset``, a log link's,
+    is part of a row's exposure; ``centre_held_as_scored=True`` centres a level's
+    curve held past its last response on the curve as scored, so the level's main effect
+    is its average relativity as predicted (``SplineCategorical._centred_as_scored``).
     SuperLSS keeps the shared centring.  ``weighted_centre=True`` says a spline's
     curve is printed as it is fitted, centred on ``geometry_weight``, which its cap
     is then stated on; scalar SuperGLM centres it on each row of positive weight
@@ -1120,6 +1131,7 @@ def compile_predictor_design(
         intercept=intercept,
         centre_held_as_scored=centre_held_as_scored,
         weighted_centre=weighted_centre,
+        separation_offset=separation_offset,
     )
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}

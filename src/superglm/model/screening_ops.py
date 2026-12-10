@@ -66,6 +66,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
+from superglm.model.fit_state import given_weights
 from superglm.offset_input import offset_frame
 from superglm.screening import (
     numeric_cat_factor,
@@ -478,7 +479,7 @@ def screen_interactions(
         # mispair rows and inheriting them would pin X/y to the training data.
         # Non-unitness is read from the stored array, not the _fit_used_weights stamp,
         # because the editor may rewrite _fit_weights without touching the stamp.
-        stored_weights = getattr(model, "_fit_weights", None)
+        stored_weights = given_weights(model)
         if stored_weights is not None:
             if np.any(np.asarray(stored_weights) != 1.0):
                 sample_weight = stored_weights

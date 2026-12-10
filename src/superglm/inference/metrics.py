@@ -24,6 +24,7 @@ from superglm._weight_units import (
     solver_dispersion,
     unit_log_likelihood,
 )
+from superglm.diagnostics.separation import left_out_notes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import (
     EvaluationDesign,
@@ -677,6 +678,11 @@ class ModelMetrics:
         self._weights = contract_weights(
             sample_weight, n, family=self._family, weight_semantics=self._weight_semantics
         )
+        fitted = getattr(model, "_fit_weights", None)
+        if left_out_notes(model._interaction_specs) and np.array_equal(self._y, model._fit_y_ref):
+            if np.array_equal(np.where(fitted == 0.0, 0.0, self._weights), fitted):
+                # On the training rows, as the summary: without those the fit left out.
+                self._weights = np.array(fitted, dtype=np.float64)
         self._offset = np.zeros(n) if offset is None else np.asarray(offset, dtype=np.float64)
         fit_offset = getattr(model, "_fit_offset", None)
         fit_offset_array = np.zeros(n) if fit_offset is None else np.asarray(fit_offset)
