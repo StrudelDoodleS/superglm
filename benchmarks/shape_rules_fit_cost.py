@@ -10,12 +10,14 @@ the rules.
     B  A, with ``& concave`` on one of them, a cap on another, and a stretched U
        (``decreasing.below(x) & increasing.above(x)``) on a fourth term
     C  B, with a cap on a fifth spline term and on a sixth, categorical, term
+    S  A, with a slope limit (``max_step(0.02, per=1)``) on a fourth term and
+       beside the rule on a third
 
-``--configs A`` imports and runs on a master checkout: B and C are built only
+``--configs A`` imports and runs on a master checkout: B, C and S are built only
 when selected.  Threads are not pinned here; pin them on the command line.
 
     uv run python benchmarks/shape_rules_fit_cost.py --rows 20000
-    uv run python benchmarks/shape_rules_fit_cost.py --configs A,B,C --data-dir DIR
+    uv run python benchmarks/shape_rules_fit_cost.py --configs A,B,C,S --data-dir DIR
 
 Metric sources: wall seconds is ``time.perf_counter`` around the fit call only;
 ``irls_iterations`` is the smoothing stage's count (the REML profile's
@@ -103,6 +105,9 @@ def rules(config):
     if config == "C":
         out["VehPower"] = fit.cap(0.6, 1.6)
         out["Region"] = fit.cap(0.7, 1.4)
+    if config == "S":
+        out["DrivAge"] = fit.max_step(0.02, per=1)
+        out["VehAge"] = fit.decreasing & fit.max_step(0.02, per=1)
     return out
 
 
@@ -217,15 +222,15 @@ def commit():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--configs", default="A,B,C", help="comma-separated subset of A,B,C")
+    parser.add_argument("--configs", default="A,B,C", help="comma-separated subset of A,B,C,S")
     parser.add_argument("--rows", type=int, default=None, help="total rows used (default: all)")
     parser.add_argument("--data-dir", default=None, help="folder with the freMTPL2 parquet files")
     parser.add_argument("--method", default="fit_reml", choices=("fit_reml", "fit"))
     parser.add_argument("--discrete", action="store_true", help="discretised covariates")
     args = parser.parse_args(argv)
     configs = [c.strip().upper() for c in args.configs.split(",") if c.strip()]
-    if not set(configs) <= {"A", "B", "C"}:
-        parser.error("--configs takes a comma-separated subset of A,B,C")
+    if not set(configs) <= {"A", "B", "C", "S"}:
+        parser.error("--configs takes a comma-separated subset of A,B,C,S")
     data_dir = fremtpl2_data.find_data_dir(args.data_dir)
     train, test = load_split(data_dir, args.rows)
     for config in configs:
