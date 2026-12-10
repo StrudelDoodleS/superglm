@@ -1168,6 +1168,25 @@ def test_predictors_that_cancel_sum_as_the_row_route_and_prediction_do():
     )
 
 
+def test_a_data_value_one_rounding_from_a_knot_keeps_the_fit_on_the_tables():
+    """A column in tenths with a knot at 0.3: ``3 * 0.1`` is just past it, where a B-spline value
+    of about 1e-49 sent the whole fit to exact arithmetic."""
+    frame = as_eager_frame(pd.DataFrame({"x": np.tile(np.arange(11) * 0.1, 8)}))
+    family = GaussianLS(scale_floor=0.0)
+    spline = Spline(kind="cr", knots=[0.3, 0.6], boundary=(0.0, 1.0), discrete=True)
+    layout = build_stacked_layout(
+        compile_predictors(
+            frame,
+            resolved_prior(np.ones(88)),
+            family.parameters,
+            (Predictor("location", {"x": spline}), Predictor("scale", {})),
+            model_discrete=True,
+            n_bins_config=20,
+        )
+    )
+    assert chunking._joint_plan(layout, PassFactors()) is not None
+
+
 def test_a_spline_predictor_multiplies_its_factors_as_the_row_route_and_prediction_do(monkeypatch):
     """``B @ (R_inv @ beta)`` and ``(B @ R_inv) @ beta`` differ when large slopes cancel against an
     offset, so the association decides the published mean and whether the objective read it.
