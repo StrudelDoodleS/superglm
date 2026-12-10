@@ -836,6 +836,25 @@ def test_a_reaching_slope_limit_holds_where_a_level_is_held(kind):
         assert ratio.max() <= 1.05 * (1 + 1e-9)
 
 
+def test_a_held_levels_slope_rows_stop_where_its_curve_does():
+    """Past the hold the level's curve is constant, so no row there is on its coefficients.
+
+    Where the rest of the slice still moves by other interactions at that level
+    (``alone`` false), the rows past the hold are on the rest alone.
+    """
+    from superglm.features._reach import Hold, _SplineRows
+
+    rule = C.max_step(0.05, per=1).with_interactions
+    spec = sg.Spline(kind="ps", knots=[2.0, 4.0, 6.0, 8.0], boundary=(0.0, 10.0), constraint=rule)
+    spec.build(np.linspace(0.0, 10.0, 400))
+    past = spec._knots[: spec._n_basis] >= 6.0
+    for alone in (True, False):
+        own, (held,), bound = _SplineRows(spec).slice_rows([Hold(-np.inf, 6.0, None)], [alone])
+        assert np.all(held[:, past] == 0.0) and np.any(held[:, ~past] != 0.0)
+        assert np.any(own[:, past] != 0.0) == (not alone)
+        assert np.all(bound < 0.0)
+
+
 # ── Ordered levels ────────────────────────────────────────────────
 
 BANDS = [f"B{i}" for i in range(8)]

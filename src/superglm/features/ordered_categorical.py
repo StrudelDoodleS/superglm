@@ -940,18 +940,16 @@ class OrderedCategorical:
     def _level_differences(
         self, held: tuple[float, float] | None = None
     ) -> tuple[NDArray, NDArray]:
-        """The cap and step limit as rows ``D @ c >= b`` on the curve's differences between levels.
+        """The cap and step limits as rows ``D @ c >= b`` on the curve's differences between levels.
 
-        ``B(l) @ c`` is the curve the term predicts at level ``l`` (the inner raw
-        basis under its extrapolation policy, since a level absent from training
-        can sit outside the inner range). A cap is ``log lo <= (B(l) - B(base)) @ c
-        <= log hi`` at every other level, and a step limit bounds ``(B(l_{j+1}) -
-        B(l_j)) @ c`` by ``log(1 - down)`` and ``log(1 + up)``, or, given ``per=``,
-        by those times the distance between the two levels' values over ``per``. A
-        step limit on a stretch takes the steps with both levels in it. Under
-        ``extrapolation="error"`` an out-of-range level is read clipped: it cannot
-        be predicted. ``held`` reads every level at its value held to that range,
-        as a curve on this axis that is held past a range is scored there.
+        ``B(l) @ c`` is the curve predicted at level ``l``: the inner basis under its
+        extrapolation policy, since a level absent from training can sit outside the
+        inner range (under ``"error"``, where it cannot be predicted, read clipped). A
+        cap is ``log lo <= (B(l) - B(base)) @ c <= log hi`` at every other level. A step
+        limit bounds ``(B(l_{j+1}) - B(l_j)) @ c``, both levels in its stretch, by
+        ``log(1 - down)`` and ``log(1 + up)``, times their distance over ``per`` if given.
+        ``held`` reads every level at its value held to that range, as a curve on this
+        axis that is held past a range is scored there.
         """
         inner = cast(Any, self._basis_spline)  # ty: the knots are set per instance at the build
         levels = sorted(self._smooth_levels, key=self._level_to_value.__getitem__)
