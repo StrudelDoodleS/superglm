@@ -14,6 +14,7 @@ from superglm.distributional.predictor import CompiledPredictor
 from superglm.group_matrix import DesignMatrix
 from superglm.links import Link
 from superglm.reml.penalty_algebra import _rebind_penalty_context, penalty_component_dense_matrix
+from superglm.solvers._structured.arrow import ArrowSum, Matrix, add_block
 from superglm.types import GroupSlice, PenaltyComponent
 
 
@@ -115,8 +116,12 @@ class StackedLayout:
                 return state
         raise KeyError(f"unknown predictor {name!r}")
 
-    def penalty_matrix(self, lambdas: Mapping[str, float]) -> NDArray[np.float64]:
-        """Embed weighted component penalties without cross-predictor terms."""
+    def penalty_matrix(self, lambdas: Mapping[str, float], levels: slice | None = None) -> Matrix:
+        """Embed weighted component penalties without cross-predictor terms.
+
+        ``levels`` are the coefficients of a random effect that the result keeps as an
+        :class:`Arrow`'s, whose one penalty is the identity.
+        """
         expected = set(self.penalty_names)
         unknown = set(lambdas) - expected
         missing = expected - set(lambdas)
@@ -125,7 +130,11 @@ class StackedLayout:
         if missing:
             raise ValueError(f"missing penalty lambda names: {sorted(missing)}")
 
-        result = np.zeros((self.n_coefficients, self.n_coefficients), dtype=np.float64)
+        result: Matrix = (
+            np.zeros((self.n_coefficients, self.n_coefficients), dtype=np.float64)
+            if levels is None
+            else ArrowSum(self.n_coefficients, levels)
+        )
         for component in self.penalties:
             lam = float(lambdas[component.name])
             if not np.isfinite(lam) or lam < 0.0:
@@ -135,12 +144,15 @@ class StackedLayout:
             # (the ``identity`` kind needs no matrix at all), so a component that
             # reaches here without one is malformed and must fail loudly rather than
             # be lifted from ``omega_raw`` against a matrix looked up by index.
-            omega = penalty_component_dense_matrix(component)
             width = component.group_sl.stop - component.group_sl.start
+            if levels is not None and component.group_sl == levels:
+                add_block(result, levels, levels, np.full(width, lam))
+                continue
+            omega = penalty_component_dense_matrix(component)
             if omega.shape != (width, width):
                 raise ValueError(f"penalty {component.name!r} does not match its global slice")
-            result[component.group_sl, component.group_sl] += lam * omega
-        return result
+            add_block(result, component.group_sl, component.group_sl, lam * omega)
+        return result.arrow() if isinstance(result, ArrowSum) else result
 
 
 def _penalty_suffix(component: PenaltyComponent, group: GroupSlice) -> str:

@@ -22,6 +22,7 @@ from numpy.typing import NDArray
 
 from superglm.distributional.family import CurvatureKind
 from superglm.distributional.telemetry import AcceptedCurvatureKind, CurvatureTelemetry
+from superglm.solvers._structured.arrow import Arrow, Matrix, decompose_arrow
 from superglm.solvers.rank import (
     SHARED_RANK_POLICY,
     RankDecomposition,
@@ -67,7 +68,7 @@ class CurvaturePolicyState:
 class CurvatureDecision:
     """Accepted curvature or an explicit request for one tighter inner solve."""
 
-    matrix: NDArray[np.float64] | None
+    matrix: Matrix | None
     decomposition: RankDecomposition | None
     telemetry: CurvatureTelemetry
     retry_required: bool
@@ -88,7 +89,7 @@ class CurvatureDecision:
 
 @dataclass(frozen=True)
 class _CurvatureAnalysis:
-    matrix: NDArray[np.float64]
+    matrix: Matrix
     decomposition: RankDecomposition
     materially_indefinite: bool
     minimum_eigenvalue: float
@@ -112,7 +113,7 @@ class _Inverse:
         return self.decomposition.solve(np.ravel(vector))
 
 
-def _smallest_eigenvalue(matrix: NDArray, decomposition: RankDecomposition | None) -> float:
+def _smallest_eigenvalue(matrix: Matrix, decomposition: RankDecomposition | None) -> float:
     """``lambda_min`` of a symmetric ``matrix``, read off its Cholesky factor where it has one.
 
     The largest eigenvalue of the inverse, by Lanczos on the factor's solves to machine
@@ -138,11 +139,19 @@ def _smallest_eigenvalue(matrix: NDArray, decomposition: RankDecomposition | Non
 
 
 def _analyze_curvature(
-    matrix: NDArray,
+    matrix: Matrix,
     *,
     label: str,
     policy: RankPolicy,
 ) -> _CurvatureAnalysis:
+    if isinstance(matrix, Arrow) and (rank := decompose_arrow(matrix)) is not None:
+        return _CurvatureAnalysis(
+            matrix=matrix,
+            decomposition=rank,
+            materially_indefinite=False,
+            minimum_eigenvalue=_smallest_eigenvalue(matrix, rank),
+            condition_estimate=float(rank.pre_truncation_condition),
+        )
     try:
         values = np.asarray(matrix, dtype=np.float64)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -223,9 +232,9 @@ def _telemetry(
 
 def resolve_curvature(
     requested_source: CurvatureKind,
-    requested_matrix: NDArray,
+    requested_matrix: Matrix,
     *,
-    fisher_matrix: NDArray | None = None,
+    fisher_matrix: Matrix | None = None,
     semidefinite_fallback: Callable[[], NDArray] | None = None,
     state: CurvaturePolicyState | None = None,
     policy: RankPolicy = SHARED_RANK_POLICY,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -119,6 +120,7 @@ def prepare_distributional_initialization(
     chunk_size: ChunkSize | None,
     reuse_session: _DenseObservedReuseSession,
     phase_recorder: FitPhaseRecorder | None,
+    levels: slice | None = None,
 ) -> tuple[dict[str, float], NDArray | None, tuple[tuple[str, float], ...]]:
     """Resolve overrides, then calibrate missing starts at admitted coefficients.
 
@@ -131,7 +133,8 @@ def prepare_distributional_initialization(
     predictor at the starting coefficients, one row at a time. Families without
     expected information have none, and every component then keeps the unit
     box. Estimated starts are clipped to their component's box, and the
-    starting coefficients that pass computes are returned for the first fit.
+    starting coefficients that pass computes are returned for the first fit. ``levels`` are
+    the search's (``chunks.large_effect``).
     """
     if config.initial_lambda is not None:
         resolved = initialize_distributional_lambdas(layout, supplied, config)
@@ -178,7 +181,7 @@ def prepare_distributional_initialization(
         layout,
         y,
         likelihood_plan,
-        layout.penalty_matrix(unit_starts),
+        layout.penalty_matrix(unit_starts, levels),
         coefficient_curvature=solver_config.coefficient_curvature,
         chunk_size=chunk_size,
         coefficient_face=None,
@@ -221,6 +224,14 @@ def prepare_distributional_initialization(
             if component.name in estimated and config.relative_box:
                 resolved[component.name] = float(np.clip(resolved[component.name], *bounds))
             if not calibrate or component.name not in automatic:
+                continue
+            if levels is not None and component.penalty_kind == "identity":
+                # A level's rows are its own, so its information is their sum: the Gram is
+                # diagonal, and its largest entry is the calibration's eigenvalue.
+                effect = state.design.group_matrices[component.group_index]
+                largest = float(np.max(effect.rmatvec(weights)))
+                if math.isfinite(largest) and largest > 0.0:
+                    resolved[component.name] = float(np.clip(largest, *bounds))
                 continue
             if component.group_index not in grams:
                 grams[component.group_index] = state.design.group_matrices[

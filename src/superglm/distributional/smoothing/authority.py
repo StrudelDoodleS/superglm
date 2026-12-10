@@ -49,11 +49,13 @@ def _fit_fixed_state(
     chunk_size: ChunkSize | None,
     phase_recorder: FitPhaseRecorder | None,
     score_only: bool = False,
+    levels: slice | None = None,
     _reuse_session: _DenseObservedReuseSession | None = None,
     _reuse_source: DenseSolverResult | None = None,
 ) -> DenseSolverResult:
+    """The fit at ``lambdas``, on an arrow of ``levels`` (``chunks.large_effect``) where there are any."""
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
-        penalty = layout.penalty_matrix(_penalty_lambdas(lambdas, face))
+        penalty = layout.penalty_matrix(_penalty_lambdas(lambdas, face), levels)
     fit_solver = _fit_dense_fixed_lambda_score_only if score_only else fit_dense_fixed_lambda
     # The session's memoised dense predictor matrices serve every dense fit;
     # result reuse still needs an ordinary, face-free fit with a source.

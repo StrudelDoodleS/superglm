@@ -27,6 +27,7 @@ from superglm.reml.penalty_algebra import (
     _PenaltyLogdetEvaluation,
     penalty_component_dense_matrix,
 )
+from superglm.solvers._structured.arrow import Arrow, Matrix, row_counts, same_matrix
 from superglm.solvers.rank import RankDecomposition, _eigensolver_relative_bar
 from superglm.types import LambdaPolicy
 
@@ -51,8 +52,8 @@ def joint_laplace_objective(
         raise TypeError("layout must be a StackedLayout")
     if not isinstance(lambdas, Mapping):
         raise TypeError("lambdas must be a mapping")
-    expected_penalty = layout.penalty_matrix(lambdas)
-    if not np.array_equal(result.penalty, expected_penalty):
+    levels = result.penalty.levels if isinstance(result.penalty, Arrow) else None
+    if not same_matrix(result.penalty, layout.penalty_matrix(lambdas, levels)):
         raise ValueError("result penalty does not match layout and lambdas")
     penalty_evaluation = _compute_penalty_logdet_evaluation(
         dict(lambdas),
@@ -294,11 +295,16 @@ def laplace_objective_rounding(result: DenseSolverResult) -> float:
     rank = result.terminal_rank if face is None else result.terminal_reduced_rank
     assert rank is not None
     coefficients = np.abs(np.asarray(result.coefficients, dtype=np.float64))
-    penalty = np.abs(np.asarray(result.penalty, dtype=np.float64))
-    retained = penalty if face is None else np.abs(face.reduce_matrix(result.penalty))
-    roundings = int(np.count_nonzero(penalty, axis=1).max(initial=0)) + 2
-    quadratic = float(coefficients @ penalty @ coefficients)
-    log_determinant = float(np.sum(np.abs(rank.pseudo_inverse()) * retained))
+    penalty = abs(result.penalty)
+    roundings = int(row_counts(penalty).max(initial=0)) + 2
+    inverse: Matrix = rank.pseudo_inverse()
+    if isinstance(penalty, Arrow):
+        quadratic = float(coefficients @ (penalty @ coefficients))
+        log_determinant = inverse.overlap(penalty)
+    else:
+        quadratic = float(coefficients @ penalty @ coefficients)
+        retained = penalty if face is None else np.abs(face.reduce_matrix(result.penalty))
+        log_determinant = float(np.sum(np.abs(inverse) * retained))
     return 0.5 * float(gamma(roundings)) * (quadratic + log_determinant)
 
 
@@ -402,6 +408,17 @@ def _component_states(
         policy = component.lambda_policy
         if policy is None:
             policy = LambdaPolicy.estimate()
+        if component.penalty_kind == "identity":
+            states.append(
+                EFSComponentState.identity(
+                    component.name,
+                    component.group_sl,
+                    rank=rank,
+                    lambda_value=lambda_value,
+                    policy=policy,
+                )
+            )
+            continue
         states.append(
             EFSComponentState(
                 name=component.name,
@@ -477,8 +494,8 @@ def _stable_isolated_gfs_update(
         block = component.coefficient_slice
         if reduced is not None and np.any(reduced.dropped[block]):
             continue
-        trace_scale = component.absolute_inverse_trace(inverse[block, block])
-        trace_error = (2 * len(component.penalty) + 4) * epsilon
+        trace_scale = component.absolute_inverse_trace(inverse)
+        trace_error = (2 * (block.stop - block.start) + 4) * epsilon
         trace_bound = trace_error * trace_scale / (1.0 - trace_error)
         saturation_bound = component.lambda_value * trace_bound / component.rank
         if saturation + saturation_bound < 1.0 - math.sqrt(epsilon):

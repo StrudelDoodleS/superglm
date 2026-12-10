@@ -82,6 +82,17 @@ from superglm.distributional.weights import (
 from superglm.links import IdentityLink, Link, LogLink
 from superglm.reml._compensated import _dot2_quadratic_form, _native_operand
 from superglm.reml._compensated import _nonzero_entries as _penalty_entries
+from superglm.solvers._structured.arrow import (
+    Arrow,
+    ArrowRank,
+    Matrix,
+    decompose_arrow,
+    is_finite,
+    largest_column_norm,
+    proved_indefinite,
+    raised,
+    row_maxima,
+)
 from superglm.solvers.rank import (
     RankDecomposition,
     _eigensolver_relative_bar,
@@ -111,7 +122,7 @@ class _SolverContext:
     layout: StackedLayout
     response: NDArray[np.float64]
     likelihood_plan: FamilyLikelihoodPlan
-    penalty: NDArray[np.float64]
+    penalty: Matrix
     links: tuple[Link, ...]
     coefficient_curvature: CoefficientCurvature
     chunk_size: int | None
@@ -135,7 +146,9 @@ class _SolverContext:
     score_normals: NDArray[np.float64] | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "penalty_entries", _penalty_entries(self.penalty))
+        penalty = self.penalty
+        entries = penalty.entries() if isinstance(penalty, Arrow) else _penalty_entries(penalty)
+        object.__setattr__(self, "penalty_entries", entries)
         subspace = _subspace(self)
         normals = None if subspace is None else self.score_units.face_normals(subspace)
         object.__setattr__(self, "score_normals", normals)
@@ -345,6 +358,18 @@ class _DenseObservedReuseSession:
                 formation=formation,
             )
 
+    def hand_over(self, result: DenseSolverResult) -> DenseSolverResult:
+        """``result`` with full matrices (``DenseSolverResult.dense``), remembered as it was."""
+        full = result.dense()
+        record = self._chunk_results.get(id(result))
+        if full is not result and record is not None:
+            self._chunk_results[id(full)] = replace(
+                record,
+                source=self._source_reference(full, chunked=True),
+                data_curvature=full.terminal_data_curvature,
+            )
+        return full
+
     def _source_reference(
         self, result: DenseSolverResult, *, chunked: bool
     ) -> weakref.ReferenceType[DenseSolverResult]:
@@ -372,7 +397,7 @@ class _ChunkObservedReuseRecord:
     owner: _DenseObservedReuseOwner
     coefficients: NDArray[np.float64]
     score_data: NDArray[np.float64]
-    data_curvature: NDArray[np.float64]
+    data_curvature: Matrix
     # The source assembly's formation statistics: the data curvature is reused.
     formation: CurvatureFormation | None = None
 
@@ -458,15 +483,18 @@ def _validated_context(
         )
     else:
         response = _reuse_session.validated_response(family, likelihood_plan, y, n_observations)
-    penalty_matrix = validated_dense_penalty(penalty, layout.n_coefficients)
-    try:
-        require_semidefinite_gram(penalty_matrix)
-    except ValueError as exc:
-        raise ValueError(
-            "penalty must be positive semidefinite under the shared rank policy"
-        ) from exc
-    # Published as the fit's result will hold it.
-    penalty_matrix = _readonly_finite(penalty_matrix, name="penalty")
+    if isinstance(penalty, Arrow):
+        penalty_matrix = penalty  # the layout's own
+    else:
+        penalty_matrix = validated_dense_penalty(penalty, layout.n_coefficients)
+        try:
+            require_semidefinite_gram(penalty_matrix)
+        except ValueError as exc:
+            raise ValueError(
+                "penalty must be positive semidefinite under the shared rank policy"
+            ) from exc
+        # Published as the fit's result will hold it.
+        penalty_matrix = _readonly_finite(penalty_matrix, name="penalty")
     links = tuple(state.link for state in layout.predictors)
     resolved_chunk_size = chunking._resolve_fitting_chunk_size(
         family, layout, likelihood_plan, chunk_size
@@ -783,6 +811,16 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
     )
     coefficients = np.zeros(context.layout.n_coefficients, dtype=np.float64)
     weights = context.likelihood_plan.weights.values
+    if isinstance(context.penalty, Arrow):
+        targets = [
+            np.asarray(link.link(initialized.theta[:, k]), dtype=np.float64) - state.offset
+            for k, (state, link) in enumerate(zip(context.layout.predictors, context.links))
+        ]
+        system = chunking.joint_least_squares(
+            context.layout, weights, targets, context.penalty, context.pass_factors
+        )
+        if system is not None and (rank := decompose_arrow(system.penalized_curvature)) is not None:
+            return _readonly(rank.solve(system.score_data))
     if context.chunk_size is not None:
         for parameter_index, (state, link) in enumerate(
             zip(context.layout.predictors, context.links, strict=True)
@@ -917,7 +955,7 @@ def _half_penalty_quadratic(
     the Newton decrement (``_score_within_rounding_floor``).
     """
     values = _native_operand(coefficients)
-    matrix = np.asarray(penalty, dtype=np.float64)
+    matrix = penalty if isinstance(penalty, Arrow) else np.asarray(penalty, dtype=np.float64)
     if values.ndim != 1 or matrix.shape != (values.size, values.size):
         # The kernel indexes the coefficients without bounds checks, so a pair
         # that does not conform takes the plain form, which raises numpy's own
@@ -1125,10 +1163,10 @@ def _refined_geometry(
 
 def _policy_curvature(
     context: _SolverContext,
-    matrix: NDArray,
-) -> NDArray[np.float64]:
+    matrix: Matrix,
+) -> Matrix:
     if context.coefficient_face is None:
-        return np.asarray(matrix, dtype=np.float64)
+        return matrix
     return context.coefficient_face.reduce_matrix(matrix)
 
 
@@ -1156,22 +1194,33 @@ def _solve_residual(
     relative = residual / max(1.0, score_norm)
     if relative <= tolerance or decomposition.rank_truncated or not np.isfinite(relative):
         return relative
-    curvature_norm = float(np.max(np.linalg.norm(system, axis=0), initial=0.0))
-    scale = curvature_norm * float(np.linalg.norm(step)) + score_norm
+    scale = largest_column_norm(system) * float(np.linalg.norm(step)) + score_norm
     return residual / scale if scale > 0.0 else relative
 
 
+def _decomposed(system: Matrix, config: DenseSolverConfig) -> RankDecomposition:
+    """The step's decomposition: an arrow's own, or the full matrix's where that does not decide."""
+    if isinstance(system, Arrow):
+        rank = decompose_arrow(system, residual_tol=config.residual_tolerance)
+        if rank is not None:
+            return rank
+        if proved_indefinite(system):
+            raise ValueError("matrix is materially indefinite")
+        system = system.toarray()
+    # Every system here is an assembled curvature's, symmetric to the bit.
+    return decompose_gram(system, residual_tol=config.residual_tolerance, validated=True)
+
+
 def _solve_direction(
-    matrix: NDArray,
+    matrix: Matrix,
     score: NDArray,
     config: DenseSolverConfig,
 ) -> _Direction:
-    matrix = np.asarray(matrix, dtype=np.float64)
     score = np.asarray(score, dtype=np.float64)
-    if not np.all(np.isfinite(matrix)) or not np.all(np.isfinite(score)):
+    if not is_finite(matrix) or not np.all(np.isfinite(score)):
         raise DenseSolverError("coefficient system contains non-finite values")
-    row_scale = np.max(np.abs(matrix), axis=1, initial=0.0)
-    diagonal_scale = np.maximum(np.abs(np.diag(matrix)), np.finfo(np.float64).eps * row_scale)
+    row_scale = row_maxima(matrix)
+    diagonal_scale = np.maximum(np.abs(matrix.diagonal()), np.finfo(np.float64).eps * row_scale)
     positive_scale = diagonal_scale[diagonal_scale > 0.0]
     if positive_scale.size == 0:
         raise DenseSolverError("coefficient curvature has no positive numerical scale")
@@ -1209,15 +1258,9 @@ def _solve_direction(
         for attempt in range(config.max_levenberg_attempts)
     )
     for shift in shifts:
-        system = matrix
-        if shift != 0.0:
-            system = matrix.copy()
-            system[np.diag_indices_from(system)] += shift * diagonal_scale
+        system = matrix if shift == 0.0 else raised(matrix, shift * diagonal_scale)
         try:
-            # Every system here is an assembled curvature's, symmetric to the bit.
-            decomposition = decompose_gram(
-                system, residual_tol=config.residual_tolerance, validated=True
-            )
+            decomposition = _decomposed(system, config)
             step = decomposition.solve(score)
         except (ValueError, np.linalg.LinAlgError):
             continue
@@ -1681,6 +1724,8 @@ def _reuse_observed_initial_result(
         score_data = record.score_data
         data_curvature = record.data_curvature
         formation = record.formation
+    if isinstance(data_curvature, Arrow) != isinstance(context.penalty, Arrow):
+        return None
 
     penalty_value = _half_penalty_quadratic(context.penalty, coefficients, context.penalty_entries)
     penalized_optimizing = float(optimizing - penalty_value)
@@ -1696,7 +1741,7 @@ def _reuse_observed_initial_result(
         np.isfinite(penalized_optimizing)
         and np.isfinite(penalized_reported)
         and np.all(np.isfinite(geometry.score_penalized))
-        and np.all(np.isfinite(geometry.penalized_curvature))
+        and is_finite(geometry.penalized_curvature)
     ):
         return None
 
@@ -1795,6 +1840,11 @@ def _certified_terminal_curvature(
 
 # The size of R's lm.fit default QR tolerance, used here on centred columns.
 _DESIGN_DEPENDENCY_TOLERANCE = 1e-7
+
+
+def _beside(decomposition: RankDecomposition, matrix: Matrix) -> Matrix:
+    """``matrix`` as a result holds it: an arrow only beside an arrow's rank."""
+    return matrix if isinstance(decomposition, ArrowRank) else np.asarray(matrix, dtype=np.float64)
 
 
 def _drops_design_aliases(layout: StackedLayout, null: NDArray) -> bool:
@@ -2424,13 +2474,9 @@ def _fit_dense_fixed_lambda_core(
             decomposition = curvature.decomposition
             if decomposition is None:  # the certificate keeps an accepted decomposition
                 raise RuntimeError("terminal rank certificate lost the accepted decomposition")
-            terminal_data_curvature = np.asarray(
-                accepted_geometry.data_curvature,
-                dtype=np.float64,
-            )
-            terminal_penalized_curvature = np.asarray(
-                accepted_geometry.penalized_curvature,
-                dtype=np.float64,
+            terminal_data_curvature = _beside(decomposition, accepted_geometry.data_curvature)
+            terminal_penalized_curvature = _beside(
+                decomposition, accepted_geometry.penalized_curvature
             )
             if decomposition.rank < decomposition.width:
                 null = decomposition.null_basis()
@@ -2556,7 +2602,7 @@ def _fit_dense_fixed_lambda_core(
             coefficients=state.coefficients,
             eta=terminal_eta,
             theta=terminal_theta,
-            penalty=context.penalty,
+            penalty=_beside(decomposition, context.penalty),
             initial_penalized_optimizing_log_likelihood=initial_optimizing_objective,
             initial_penalized_log_likelihood=initial_reported_objective,
             optimizing_log_likelihood=state.optimizing_log_likelihood,

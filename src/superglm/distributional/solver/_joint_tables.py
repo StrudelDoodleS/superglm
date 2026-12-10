@@ -97,6 +97,7 @@ from superglm._row_arrays import row_array
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
+from superglm.solvers._structured.arrow import ArrowSum, add_block
 
 _SUPPORTS = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
 _LEVELS = (CategoricalGroupMatrix, RandomEffectGroupMatrix)
@@ -1526,26 +1527,16 @@ class JointTables:
             return _cells_contract(block.right, block.left, sums, block.in_cells).T
         return _cells_contract(block.left, block.right, sums, block.in_cells)
 
-    def contract_tasks(self, score: NDArray, curvature: NDArray) -> list[BlockTask]:
+    def contract_tasks(self, score: NDArray, curvature: NDArray | ArrowSum) -> list[BlockTask]:
         """One task per block, adding it and its transpose into ``curvature``, and then the score."""
         plan = self.plan
         tasks: list[BlockTask] = []
 
-        def add_block(block: _Block | _FibreBlock, value: NDArray) -> None:
-            k, other = block.channel_pair
-            if value.ndim == 1:
-                rows, columns = (np.r_[side.columns] for side in (block.left, block.right))
-                curvature[rows, columns] += value
-                if block.left is not block.right:
-                    curvature[columns, rows] += value
-                return
-            if k == other and block.left is block.right:
+        def add(block: _Block | _FibreBlock, value: NDArray) -> None:
+            if block.left is block.right and value.ndim == 2:
                 # One triangle, so symmetry is bit-for-bit exact.
                 value = np.triu(value) + np.triu(value, k=1).T
-                curvature[block.left.columns, block.left.columns] += value
-                return
-            curvature[block.left.columns, block.right.columns] += value
-            curvature[block.right.columns, block.left.columns] += value.T
+            add_block(curvature, block.left.columns, block.right.columns, value)
 
         for block in plan.blocks:
 
@@ -1561,7 +1552,7 @@ class JointTables:
             cost = block.left.width * block.right.width * cells
 
             def place(value, block=block):
-                add_block(block, value)
+                add(block, value)
 
             tasks.append(BlockTask(len(tasks), float(cost), 8 * cost, run, place))
 
@@ -1601,7 +1592,7 @@ class JointTables:
         """A stack row's total, weighted by a dense column if one is given."""
         return self._totals[row] if dense_column is None else self._products[row, dense_column]
 
-    def _add_linear(self, score: NDArray, curvature: NDArray) -> None:
+    def _add_linear(self, score: NDArray, curvature: NDArray | ArrowSum) -> None:
         """The score, and every block of an intercept or a dense column: sums and totals only."""
         plan = self.plan
         n_channels = plan.n_channels
@@ -1616,14 +1607,12 @@ class JointTables:
                     row = plan.weighted(channel, dense_column)
                     for side in plan.sides[beside]:
                         values = _side_sums(side, self._sums(side.column, row))
-                        curvature[at, side.columns] += values
-                        curvature[side.columns, at] += values
+                        add_block(curvature, slice(at, at + 1), side.columns, values[None, :])
             for at, dense_column in plan.linear[k]:
                 row = plan.weighted(channel, dense_column)
                 for to, other_column in plan.linear[other]:
                     # Each pair of one predictor's columns once, so symmetry is bit-for-bit exact.
                     if k == other and to < at:
                         continue
-                    curvature[at, to] += self._total(row, other_column)
-                    if at != to:
-                        curvature[to, at] += self._total(row, other_column)
+                    total = np.full((1, 1), self._total(row, other_column))
+                    add_block(curvature, slice(at, at + 1), slice(to, to + 1), total)

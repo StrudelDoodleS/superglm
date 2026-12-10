@@ -2228,36 +2228,44 @@ def _shifted_cholesky_clears(equilibrated: NDArray, floor: float) -> bool:
     Corollary 2.4: if floating-point Cholesky of ``A~`` runs to completion,
     where ``A~`` agrees with ``A`` off the diagonal and ``a~_ii <= a_ii - c``
     with ``c >= ||Delta(A)||_2``, then ``A`` is positive definite, in any
-    order of evaluation and under underflow.  His bound I (section 3, from
-    Theorem 2.3) is ``||Delta(A)||_2 <= gamma_(n+1) / (1 - gamma_(n+1)) tr(A)
-    + n M eta``, ``M = 3 (2n + max a_ii)``, ``eta = 2**-1074``; his ``eps``
-    is the unit roundoff ``u``.  ``Delta`` grows with the diagonal, so for
-    ``A = equilibrated - floor I`` the matrix's own trace and diagonal bound
-    it, and a completed factor proves ``lambda_min(equilibrated) > floor``.
-    The lowered diagonal is rounded down by his Lemma 2.5, ``fl(d - phi
-    |d|)`` with ``phi = u (1 + 2u)``.
+    order of evaluation and under underflow. :func:`_lowered_diagonal` is
+    that diagonal.
     """
-    width = equilibrated.shape[0]
+    reduced = _lowered_diagonal(np.diag(equilibrated), floor)
+    if reduced is None:
+        return False
+    lowered = np.array(equilibrated, dtype=np.float64, copy=True)
+    np.fill_diagonal(lowered, reduced)
+    try:
+        scipy.linalg.cholesky(lowered, lower=True, check_finite=False)
+    except (np.linalg.LinAlgError, ValueError):
+        return False
+    return True
+
+
+def _lowered_diagonal(diagonal: NDArray, floor: float) -> NDArray | None:
+    """The diagonal whose completed Cholesky proves ``lambda_min > floor``; None for no such proof.
+
+    Rump's bound I (2006, section 3, from Theorem 2.3) is ``||Delta(A)||_2 <= gamma_(n+1) /
+    (1 - gamma_(n+1)) tr(A) + n M eta``, ``M = 3 (2n + max a_ii)``, ``eta = 2**-1074``; his
+    ``eps`` is the unit roundoff ``u``.  ``Delta`` grows with the diagonal, so for ``A =
+    equilibrated - floor I`` the matrix's own trace and diagonal bound it. The lowered diagonal
+    is rounded down by his Lemma 2.5, ``fl(d - phi |d|)`` with ``phi = u (1 + 2u)``.
+    """
+    width = len(diagonal)
     rounding = _gamma_up(width + 1)
     if not (rounding < 1.0 and math.isfinite(floor) and floor >= 0.0):
-        return False
-    diagonal = np.diag(equilibrated)
+        return None
     if np.any(diagonal <= 0.0):
-        return False
+        return None
     ratio = _up(rounding / _down(1.0 - rounding))
     trace = _up(math.fsum(diagonal))
     largest = float(np.max(diagonal))
     underflow = _up(_up(width * _up(3.0 * _up(2.0 * width + largest))) * _ETA)
     allowance = _up(_up(ratio * trace) + underflow)
     shift = _up(floor + allowance)
-    lowered = np.array(equilibrated, dtype=np.float64, copy=True)
     reduced = diagonal - shift
-    np.fill_diagonal(lowered, reduced - _U * (1.0 + 2.0 * _U) * np.abs(reduced))
-    try:
-        scipy.linalg.cholesky(lowered, lower=True, check_finite=False)
-    except (np.linalg.LinAlgError, ValueError):
-        return False
-    return True
+    return reduced - _U * (1.0 + 2.0 * _U) * np.abs(reduced)
 
 
 def _negative_tolerance(eigenvalues: NDArray) -> float:
@@ -2291,6 +2299,12 @@ def _smallest_eigenvalue_bound(factor: NDArray, floor: float) -> float:
     return 1.0 / float(np.linalg.norm(inverse, ord="fro")) ** 2
 
 
+def _indefinite_lift(norm_one: float, width: int) -> float:
+    """The ``c`` of :func:`_cholesky_proves_indefinite` for a matrix of 1-norm ``norm_one``."""
+    tolerance = max(100.0 * _EPS, _eigensolver_relative_bar(width)) * max(norm_one, 1.0)
+    return 2.0 * (tolerance + 2.0 * width * _gamma_up(width + 1))
+
+
 def _cholesky_proves_indefinite(equilibrated: NDArray) -> bool:
     """Whether a Cholesky that breaks down proves the refused negative eigenvalue is there.
 
@@ -2300,9 +2314,7 @@ def _cholesky_proves_indefinite(equilibrated: NDArray) -> bool:
     ``c`` is twice the refusal's tolerance and that allowance together.
     """
     width = equilibrated.shape[0]
-    largest = max(float(np.linalg.norm(equilibrated, ord=1)), 1.0)
-    tolerance = max(100.0 * _EPS, _eigensolver_relative_bar(width)) * largest
-    lift = 2.0 * (tolerance + 2.0 * width * _gamma_up(width + 1))
+    lift = _indefinite_lift(float(np.linalg.norm(equilibrated, ord=1)), width)
     if not lift < 1.0:
         return False
     # Symmetric, so the transpose is the same matrix in the order LAPACK factors in place.
@@ -2318,17 +2330,33 @@ def _certified_full_rank(
     formation_bound: float,
     policy: RankPolicy,
 ) -> RankDecomposition | None:
-    """``shortcut``, certified against its matrix's formation, or ``None`` where that is unproved.
+    """``shortcut``, certified against its matrix's formation, or ``None`` where that is unproved."""
+    return _certified_past_formation(
+        shortcut,
+        float(np.linalg.norm(equilibrated, ord=1)),
+        lambda floor: _shifted_cholesky_clears(equilibrated, floor),
+        formation_bound,
+        policy,
+    )
+
+
+def _certified_past_formation(
+    shortcut: RankDecomposition,
+    matrix_norm: float,
+    clears: Callable[[float], bool],
+    formation_bound: float,
+    policy: RankPolicy,
+) -> RankDecomposition | None:
+    """``shortcut``, certified where ``clears(floor)`` proves the smallest eigenvalue past a floor.
 
     The shortcut clears the cut for the matrix as formed; the exact one is up to ``e_mat``
     away, so only what Rump's shifted Cholesky proves past both is certified.
     """
-    width = equilibrated.shape[0]
-    matrix_norm = float(np.linalg.norm(equilibrated, ord=1))
+    width = shortcut.rank
     error = _formed_matrix_error(matrix_norm, width, formation_bound)
     cut = max(policy.certification_band * policy.gram_rcond, _eigensolver_relative_bar(width))
     floor = _up(_up(cut * matrix_norm) + error)
-    if not _shifted_cholesky_clears(equilibrated, floor):
+    if not clears(floor):
         return None
     return replace(
         shortcut,

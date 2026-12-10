@@ -24,6 +24,7 @@ from superglm.distributional.solver._formation import CurvatureFormation, dense_
 from superglm.distributional.solver._joint_tables import JointTablePlan, JointTables
 from superglm.distributional.solver._ordinary_packing import PredictorPanel
 from superglm.distributional.solver.packing import packed_pairs
+from superglm.solvers._structured.arrow import Arrow, ArrowSum, Matrix, add_block
 from superglm.solvers.rank import _symmetric_part
 
 # A dense Gram's row block. Fixed, so the partition and its rounding do not depend
@@ -45,6 +46,7 @@ def _readonly(values: NDArray) -> NDArray[np.float64]:
 class DenseJointGeometry:
     """Score and data/penalized curvature in the global coefficient layout.
 
+    The three matrices are arrays, or arrows (:class:`Arrow`) where the penalty is one.
     ``formation`` holds the data curvature's formation statistics when the
     assembly recorded them, for the terminal rank certificate. A dense assembly
     defers them as a callable that :meth:`formed` runs on first use, so only
@@ -53,9 +55,9 @@ class DenseJointGeometry:
 
     score_data: NDArray[np.float64]
     score_penalized: NDArray[np.float64]
-    data_curvature: NDArray[np.float64]
-    penalty: NDArray[np.float64]
-    penalized_curvature: NDArray[np.float64]
+    data_curvature: Matrix
+    penalty: Matrix
+    penalized_curvature: Matrix
     formation: CurvatureFormation | Callable[[], CurvatureFormation] | None = field(
         default=None, compare=False, repr=False
     )
@@ -66,8 +68,8 @@ class DenseJointGeometry:
         *,
         score_data: NDArray[np.float64],
         score_penalized: NDArray[np.float64],
-        data_curvature: NDArray[np.float64],
-        penalty: NDArray[np.float64],
+        data_curvature: Matrix,
+        penalty: Matrix,
         formation: CurvatureFormation | Callable[[], CurvatureFormation] | None = None,
     ) -> DenseJointGeometry:
         """A geometry that takes over its assembly's own arrays, neither copied nor checked again.
@@ -83,7 +85,8 @@ class DenseJointGeometry:
             ("penalty", penalty),
             ("penalized_curvature", data_curvature + penalty),
         ):
-            values.setflags(write=False)
+            if isinstance(values, np.ndarray):
+                values.setflags(write=False)
             object.__setattr__(geometry, name, values)
         object.__setattr__(geometry, "formation", formation)
         return geometry
@@ -489,7 +492,7 @@ class GroupedGeometryAccumulator:
         self,
         layout: StackedLayout,
         *,
-        penalty: NDArray,
+        penalty: Matrix,
         coefficients: NDArray,
         tables: PassTables | None = None,
         panels: tuple[PredictorPanel | None, ...] | None = None,
@@ -508,9 +511,11 @@ class GroupedGeometryAccumulator:
         self._pairs = packed_pairs(len(reference_plans))
         self._expected_widths = tuple(plan.width for plan in reference_plans)
         self._score = np.zeros(layout.n_coefficients, dtype=np.float64)
-        self._curvature = np.zeros(
-            (layout.n_coefficients, layout.n_coefficients),
-            dtype=np.float64,
+        # Kept as the penalty is.
+        self._curvature: Matrix = (
+            ArrowSum(layout.n_coefficients, self._penalty.levels)
+            if isinstance(self._penalty, Arrow)
+            else np.zeros((layout.n_coefficients, layout.n_coefficients), dtype=np.float64)
         )
         self._channel_chunks = np.zeros(len(self._pairs), dtype=np.intp)
         self._score_chunks = 0
@@ -738,9 +743,9 @@ class GroupedGeometryAccumulator:
         left_index, right_index = self._pairs[channel_index]
         left_state = self._layout.predictors[left_index]
         right_state = self._layout.predictors[right_index]
-        self._curvature[left_state.coefficient_slice, right_state.coefficient_slice] += block
-        if left_index != right_index:
-            self._curvature[right_state.coefficient_slice, left_state.coefficient_slice] += block.T
+        add_block(
+            self._curvature, left_state.coefficient_slice, right_state.coefficient_slice, block
+        )
         self._channel_chunks[channel_index] += 1
 
     def release_tables(self) -> None:
@@ -792,7 +797,9 @@ class GroupedGeometryAccumulator:
             curvature = np.empty_like(self._curvature)
             curvature[np.ix_(self._order, self._order)] = self._curvature
             self._score, self._curvature = score, curvature
-        if not np.array_equal(self._curvature, self._curvature.T):
+        if isinstance(self._curvature, ArrowSum):
+            self._curvature = self._curvature.arrow()
+        elif not np.array_equal(self._curvature, self._curvature.T):
             raise RuntimeError("grouped data curvature lost exact symmetry")
 
         return DenseJointGeometry.taking(

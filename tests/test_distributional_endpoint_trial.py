@@ -311,6 +311,7 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     search.aitken = "available"
     search.endgame_stationary = False
     search.newton_budget = 1
+    search.levels = None
 
     rank = SimpleNamespace(width=1, rank=1, parameter_null_basis=None)
     fit = SimpleNamespace(terminal_curvature=None, terminal_rank=rank)
