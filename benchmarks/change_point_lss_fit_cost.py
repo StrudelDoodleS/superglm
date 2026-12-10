@@ -9,7 +9,7 @@ of ``theta`` takes the knots of the mean's.
     uv run python benchmarks/change_point_lss_fit_cost.py --case turn --arm found --discrete
 
 One process runs one arm, so its peak memory is its own. Threads are not pinned here; pin them on
-the command line. ``wall_s`` is around the fit call, after an untimed fit of 3,000 rows that
+the command line. ``wall_s`` is around the fit call, after an untimed fit of 60,000 rows that
 compiles. ``search_s`` is the part of it spent in the search, ``fits`` the refits the search made,
 and ``fit_iterations`` their steps before each was refined on the rows that bind.
 """
@@ -92,7 +92,7 @@ def run(case, arm, positions, train, test, on, discrete):
     ruled = train[scalar.RULED[case]]
     span = (ruled.min(), ruled.max()) if arm == "typed" else ()
     to_find = [sg.change_point() for _ in ends]
-    warm = train.iloc[: shapes.WARMUP_ROWS]
+    warm = train.iloc[: books.CASES["lss_nb"]["warmup"]["rows"]]
     counts = [frame["ClaimNb"].to_numpy(np.float64) for frame in (warm, train, test)]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
