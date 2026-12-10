@@ -28,6 +28,7 @@ import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
+from superglm._roundoff import PENALTY_RANK_CUT
 from superglm._warn import quiet_warnings
 from superglm.features import _basis_kernels
 from superglm.features._spline_build import (
@@ -344,7 +345,7 @@ def _plan_spline_cat_support(
 
 
 def _penalty_null_space(omega: NDArray, info: GroupInfo) -> NDArray:
-    """Orthonormal null space of a level's penalty, sized by its declared structural rank."""
+    """Orthonormal null space of a level's penalty, sized by its structural rank, or as REML's is."""
     if info.null_coordinates is not None:
         return info.null_coordinates.basis
     values, vectors = np.linalg.eigh(omega)
@@ -352,7 +353,7 @@ def _penalty_null_space(omega: NDArray, info: GroupInfo) -> NDArray:
     rank = ranks.get("")
     if rank is None:
         top = max(float(values[-1]), 0.0)
-        rank = int(np.count_nonzero(values > SHARED_RANK_POLICY.factor_rcond * top))
+        rank = int(np.count_nonzero(values > PENALTY_RANK_CUT * top))
     return vectors[:, : omega.shape[0] - int(rank)]
 
 
@@ -503,6 +504,10 @@ class SplineCategorical:
     # On a stretch, whether the base level has no row of positive weight inside it: the data
     # do not separate the levels' curves there from the spline's own.
     _base_outside_only: bool = False
+
+    # level -> raw directions of its curve that its fitted rows and the penalty do not see
+    # (``_declare_curve``).
+    _unseen: Mapping = {}
 
     def __init__(self, spline_name: str, cat_name: str, *, stretch: Any = None):
         self.spline_name = spline_name
@@ -766,7 +771,7 @@ class SplineCategorical:
                     )
                 )
         _declare_level_penalties(
-            spline_spec,
+            self,
             groups,
             level_rows,
             index,
@@ -835,7 +840,7 @@ class SplineCategorical:
                 )
             )
         _declare_level_penalties(
-            spline_spec,
+            self,
             groups,
             B_unique,
             bin_idx,
@@ -995,7 +1000,6 @@ class SplineCategorical:
             low = separated[separated < first] if anchors.size else separated[:0]
             high = separated[separated > last] if anchors.size else separated[:0]
             held = info
-            level_projection = projection
             clip = (-np.inf, np.inf)
             if low.size or high.size:
                 x_rows = x_spline[rows][positive[rows]]
@@ -1027,7 +1031,6 @@ class SplineCategorical:
                 self._level_clip[level] = clip
                 if centre_as_scored and level_effect and stretch is None:
                     held = self._centred_as_scored(held, x_spline, clip, geometry_weight)
-                    level_projection = held.projection
             n_held = 0
             if (
                 stretch is None
@@ -1043,6 +1046,7 @@ class SplineCategorical:
                 omega = np.asarray(held.penalty_matrix, dtype=np.float64)
                 omega_raw = np.asarray(self._spline_spec._build_penalty(), dtype=np.float64)
                 projected_null = _penalty_null_space(omega, held)
+                level_projection = projection if held.projection is None else held.projection
                 basis = (
                     None
                     if inner is None
@@ -1065,9 +1069,7 @@ class SplineCategorical:
                     held.structural_ranks = structural_penalty_ranks(self._spline_spec, held)
             if held is not info:
                 mass = np.bincount(idx, weights=weights[rows], minlength=len(support))
-                held.null_coordinates = declared_null_coordinates(
-                    self._spline_spec, held, support[mass > 0.0], mass[mass > 0.0]
-                )
+                _declare_curve(self, level, held, support[mass > 0.0], mass[mass > 0.0])
             held_groups.append(held)
             found.append(
                 SeparatedCurve(
@@ -1291,6 +1293,18 @@ class SplineCategorical:
             context=self.cat_name,
         )
         return self._score_resolved(x_spline, x_cat, beta)
+
+    def unseen_rows(self, x_spline: NDArray, x_cat: NDArray, tolerance: float) -> NDArray:
+        """Rows whose curve reads a direction ``_unseen`` past ``tolerance`` of the basis row."""
+        x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
+        level_of = self.level_index(x_cat)
+        found = np.zeros(len(x_spline), dtype=bool)
+        for level, unseen in self._unseen.items():
+            mask = level_of == self._non_base.index(level)
+            rows = self._held_rows(x_spline[mask], self._level_clip.get(level, (-np.inf, np.inf)))
+            size = np.linalg.norm(rows, axis=1)
+            found[mask] = np.linalg.norm(rows @ unseen, axis=1) > tolerance * size
+        return found
 
     def _score_resolved(
         self,
@@ -2499,7 +2513,7 @@ def _row_kron_dense(B1: NDArray, B2: NDArray) -> NDArray:
     return np.einsum("ij,ik->ijk", B1, B2).reshape(B1.shape[0], B1.shape[1] * B2.shape[1])
 
 
-def _declare_level_penalties(spec, groups, rows, index, weights):
+def _declare_level_penalties(term, groups, rows, index, weights):
     """The levels share the parent's penalty but identify its null directions on their own rows.
 
     ``rows[index]`` is the raw basis the fit reads on each observation, with
@@ -2508,8 +2522,9 @@ def _declare_level_penalties(spec, groups, rows, index, weights):
     positive weight reach: its curve is centred on the whole column, so one
     value leaves its null direction a constant only the row count would miss.
     """
-    ranks = structural_penalty_ranks(spec, groups[0]) if groups else None
-    for info in groups:
+    ranks = structural_penalty_ranks(term._spline_spec, groups[0]) if groups else None
+    term._unseen = {}
+    for level, info in zip(term._non_base, groups, strict=True):
         info.structural_ranks = ranks
         mask = info.spline_cat_mask
         reached, position = np.unique(index[mask], return_inverse=True)
@@ -2519,9 +2534,34 @@ def _declare_level_penalties(spec, groups, rows, index, weights):
             minlength=reached.size,
         )
         seen = mass > 0
-        info.null_coordinates = declared_null_coordinates(
-            spec, info, rows[reached[seen]], mass[seen]
-        )
+        _declare_curve(term, level, info, rows[reached[seen]], mass[seen])
+
+
+def _declare_curve(term, level, info: GroupInfo, rows: Any, weights: NDArray) -> None:
+    """Declare ``level``'s curve's null directions (``declared_null_coordinates``), or drop some.
+
+    ``rows`` are the raw basis rows the level reads with positive ``weights``. A direction that
+    they and the penalty both leave at zero has only rounding in its column, which whitening
+    would scale up until a fit counted it. It leaves the block, and the curve is the flattest
+    (raw coefficients' differences) of those that differ by it. ``term._unseen`` keeps it.
+    """
+    info.null_coordinates = declared_null_coordinates(term._spline_spec, info, rows, weights)
+    if info.null_coordinates is not None or not weights.size:
+        return
+    omega = np.zeros((info.n_cols,) * 2) if info.penalty_matrix is None else info.penalty_matrix
+    projection = np.eye(info.n_cols) if info.projection is None else info.projection
+    null = _penalty_null_space(omega, info)
+    sizes, turn = np.linalg.svd(np.linalg.qr(rows @ (projection @ null), mode="r"))[1:]
+    seen = int(np.count_nonzero(sizes > SHARED_RANK_POLICY.factor_rcond * abs(rows).max()))
+    unseen = projection @ (null @ turn[seen:].T)
+    if not 0 < unseen.shape[1] < info.n_cols:
+        return
+    term._unseen[level] = unseen
+    slopes = np.diff(unseen, axis=0).T @ np.diff(projection, axis=0)
+    basis = np.linalg.svd(slopes)[2][unseen.shape[1] :].T
+    info.n_cols, info.projection = basis.shape[1], projection @ basis
+    if info.penalty_matrix is not None:
+        info.penalty_matrix = basis.T @ omega @ basis
 
 
 def _normalize_cardinal_margin(info: TensorMarginalInfo) -> None:

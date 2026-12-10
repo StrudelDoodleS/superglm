@@ -808,3 +808,36 @@ def test_separation_ignored_leaves_the_curve_free_on_a_stretch(count_book):
     spec = _spec(model, "mean", PAIR)
     assert messages == [] and spec._level_clip == {} and spec.stretch_text() == YOUNG
     assert not _own(model, "mean", PAIR, _new(DrivAge=OUTSIDE, Area="B")).any()
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+@pytest.mark.parametrize("case", ["row", "claim", "whole"])
+def test_a_level_at_one_value_fits_as_one_number(count_book, case, discrete):
+    """B's rows, or its claims, are all at one value of the stretch. One number is all of its
+    curve there is to fit, and the fit is that of a column holding it. On the whole term the
+    curve is centred where it is held, so it is zero and the fit is that of no curve."""
+    X, y = count_book
+    if case == "whole":
+        term, others = sg.s("DrivAge", kind="ps", k=8, m=3), X["DrivAge"] != 25.0
+        of_term, held = term, pd.Series(False, index=X.index)
+    else:
+        term = sg.term("Band", sg.OrderedCategorical(order=BANDS, basis=Spline(kind="ps", k=5)))
+        others, held = X["Band"].isin(["B2", "B3"]), X["Band"].isin(["B1", "B2", "B3"])
+        of_term = term.below("B3")
+    out = ((X["Area"] == "B") & others).to_numpy()
+    keep = (X["Area"] != "C").to_numpy() & ~(out & (case == "row"))
+    y = np.where(out, 0.0, y)[keep]
+    X = X.assign(loading=(held & (X["Area"] == "B")).astype(float))[keep]
+    area, column = sg.cat("Area", base="A"), sg.term("loading", sg.Numeric())
+    family = sg.NegativeBinomialLS()
+
+    def fit(*loading):
+        mean = family.mean(term, area, *loading)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SeparationWarning)
+            return sg.SuperLSS(family, mean, family.theta(), discrete=discrete).fit_reml(X, y)
+
+    curve, number = fit(sg.interaction(of_term, area)), fit(*([] if case == "whole" else [column]))
+    edf = number.result_.total_effective_df
+    assert curve.result_.total_effective_df == pytest.approx(edf, abs=1e-3)
+    np.testing.assert_allclose(curve.predict(X), number.predict(X), rtol=1e-4)
