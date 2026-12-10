@@ -304,7 +304,7 @@
 .rule:is([data-kind="convex"], [data-kind="concave"]) { --rule: var(--fold-2); --rule-edge: var(--fold-edge-2); }
 .rule[data-kind="flat"] { --rule: var(--fold-3); --rule-edge: var(--fold-edge-3); }
 .rule:is([data-kind="cap"], [data-kind="max_step"]) { --rule: var(--fold-0); --rule-edge: var(--fold-edge-0); }
-.place { --rule: var(--map-p3); --rule-edge: var(--map-p-edge); }
+.place { --rule-edge: var(--map-p-edge); }
 .rule-bracket,
 .place { cursor: help; }
 :is(.rule-bracket, .place-foot):focus { outline: none; }
@@ -324,12 +324,12 @@
 .place-mark { fill: var(--map-p-edge); stroke: var(--surface); stroke-width: 1.2; }
 .place-search { display: none; pointer-events: none; }
 .place:is(:hover, :has(:focus-visible)) .place-search { display: inline; }
-.place-search-box { fill: var(--surface); stroke: var(--map-p-edge); }
+.place-search-box { fill: var(--surface); fill-opacity: 0.88; stroke: var(--map-p-edge); }
 .place-search-title { fill: var(--muted); font-size: var(--font-size-xs); }
 .place-search-line { fill: none; stroke: var(--map-p3); }
 .place-search-cutoff { stroke: var(--muted); stroke-dasharray: 2 3; }
-.place-search-dots { fill: none; stroke: var(--map-p3); stroke-width: 4; stroke-linecap: round; }
-.place-search-dots:is(.is-near, .is-here) { stroke: var(--map-p-edge); }
+.place-search-dots { stroke: var(--map-p-edge); stroke-width: 4; stroke-linecap: round; }
+.place-search-dots.is-far { stroke: var(--map-p3); }
 .place-search-dots.is-here { stroke-width: 8; }
 
 /* The basis a knot change reshapes, in a band along the bottom of the plot,

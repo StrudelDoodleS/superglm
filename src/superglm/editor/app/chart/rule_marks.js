@@ -18,14 +18,6 @@ import { el, line, measureLabel, text } from "./svg.js";
 /** @typedef {{left:number, right:number, top:number, bottom:number}} Plot the plot's edges, in px */
 /** @typedef {(v:number) => number} Scale */
 /** @typedef {{rule:RuleMark, span:Span, row:number}} Bracket */
-/**
- * @typedef {object} Place
- * @property {number|string} at
- * @property {string} title
- * @property {string} label the size of a jump or a kink; empty for a rule's end
- * @property {string} body
- * @property {FoundMark|undefined} found the search for it, where the fit found it
- */
 
 /** The height of one row of brackets. */
 export const BRACKET_ROW = 22;
@@ -33,7 +25,7 @@ const TAG_HEIGHT = 16;
 const TAG_PADDING = 7;
 const DIAMOND = 7;
 const HIT = 11;
-const SEARCH = { width: 144, height: 68, inset: 8, title: 24, lift: 14 };
+const SEARCH = { width: 144, height: 58, inset: 8, title: 22, lift: 14 };
 
 /**
  * Where a rule's end or a place is on the axis drawn: an x value, or a level's slot, which for a
@@ -126,8 +118,9 @@ function ruleKind(label) {
 }
 
 /**
- * The places of a term: its jumps and kinks, then the other change points its fit found.
- * @param {TermPayload} term @returns {Place[]}
+ * The places of a term: its jumps and kinks, with their size for a label, then the other change
+ * points its fit found. One the fit found has the search for it.
+ * @param {TermPayload} term
  */
 export function termPlaces(term) {
   const found = term.marks?.found ?? [];
@@ -271,7 +264,7 @@ export function drawPlaces(scene, term, view, sx, plot) {
       class: "rule-hit", x: x - HIT, y: plot.bottom - HIT, width: 2 * HIT, height: 2 * HIT
     }));
     foot.appendChild(el("path", {
-      class: "place-mark",
+      class: "place-mark", "data-popover-middle": "",
       d: `M ${x} ${plot.bottom - DIAMOND} l ${DIAMOND} ${DIAMOND} l ${-DIAMOND} ${DIAMOND} l ${-DIAMOND} ${-DIAMOND} Z`
     }));
   });
@@ -301,10 +294,10 @@ function drawSearch(place, found, px, x, plot) {
     class: "place-search-line", points: dots.map((dot) => `${dot.x},${y(dot.depth)}`).join(" ")
   }));
   // One path for each kind of dot: a search can try hundreds of positions, and every redraw draws them.
-  for (const kind of ["", "is-near", "is-here"]) {
-    const kinds = dots.filter((dot) =>
-      kind === (dot.position === found.position ? "is-here" : dot.about_as_well ? "is-near" : ""));
-    const d = kinds.map((dot) => `M ${dot.x} ${y(dot.depth)} h 0`).join(" ");
-    group.appendChild(el("path", { class: `place-search-dots ${kind}`, d }));
+  const kindOf = (/** @type {FoundMark["positions"][0]} */ { position, about_as_well }) =>
+    position === found.position ? "is-here" : about_as_well ? "is-near" : "is-far";
+  for (const kind of ["is-far", "is-near", "is-here"]) {
+    const d = dots.filter((dot) => kindOf(dot) === kind).map((dot) => `M ${dot.x} ${y(dot.depth)} h 0`);
+    group.appendChild(el("path", { class: `place-search-dots ${kind}`, d: d.join(" ") }));
   }
 }
