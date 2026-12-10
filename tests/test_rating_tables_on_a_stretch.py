@@ -158,7 +158,7 @@ def test_a_stretch_adds_its_ends_to_the_bands_and_moves_none(book, fitted, n_bin
     whole, part = (
         _edges(_block(_payload(fitted(s), book, **options), "DrivAge")) for s in (None, WITHIN)
     )
-    added = [np.nextafter(25.0, np.inf), 70.0]
+    added = [26.0, 70.0]  # the first whole age above 25, and the first past the stretch
     np.testing.assert_array_equal(part, np.union1d(whole, added))
 
 
@@ -170,7 +170,7 @@ def test_the_bands_carry_every_end_of_several_stretches(book, fitted, strategy):
     payload = _payload(model, book, n_bins=12, bin_strategy=strategy)
     blocks = [_block(payload, name) for name in ("DrivAge", *stretches)]
     assert len({tuple(block.table.iloc[:, 0]) for block in blocks}) == 1
-    assert {30.0, np.nextafter(25.0, np.inf), 70.0} <= set(_edges(blocks[0]))
+    assert {30.0, 26.0, 70.0} <= set(_edges(blocks[0]))
     for block, stretch in zip(blocks[2:], stretches[1:]):
         assert np.all(_read(block, LOOKED_UP[_outside(stretch, LOOKED_UP)], "B") == 1.0)
     # The sheet's measured change is the change these tables make.
@@ -198,6 +198,20 @@ def test_a_frame_that_stops_short_of_an_end_still_has_its_edge(
     np.testing.assert_allclose(_product(payload, model, frame), model.predict(frame), rtol=1e-10)
 
 
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_a_column_that_is_not_whole_numbers_has_its_edge_just_past_the_start(book, strategy):
+    """The start itself reads 1.0 and the next number inside does not share its band."""
+    X, y = book
+    X = X.assign(DrivAge=X["DrivAge"] + np.where(X["DrivAge"] == 40.0, 0.5, 0.0))
+    age, area = sg.s("DrivAge", k=10), sg.cat("Area", base="A")
+    terms = [age, area, sg.interaction(age.above(70), area)]
+    model = sg.SuperGLM(family="poisson", terms=terms).fit(X, y)
+    block = _block(_payload(model, (X, y), n_bins=9, bin_strategy=strategy), PAIR)
+    start = next(edge for edge in _edges(block) if edge > 70.0)
+    assert start - 70.0 < 1e-12
+    assert np.all(_read(block, [69.9, 70.0], "B") == 1.0) and _read(block, [start], "B") != 1.0
+
+
 def test_an_end_on_the_first_or_last_value_of_the_book(book, fitted):
     for stretch, end in ((("below", 90), 90.0), (("above", 18), 18.0)):
         for strategy in STRATEGIES:
@@ -217,7 +231,7 @@ def test_a_budget_that_cannot_hold_the_edges_is_refused(book, fitted):
     with pytest.warns(UserWarning, match="the limit was widened"):
         payload = _payload(model, book, n_bins=3, bin_strategy="exact")
     edges = _edges(_block(payload, "DrivAge"))
-    assert edges.tolist() == [18.0, np.nextafter(25.0, np.inf), 70.0, 90.0]
+    assert edges.tolist() == [18.0, 26.0, 70.0, 90.0]
 
 
 def test_exact_bands_start_at_each_break():

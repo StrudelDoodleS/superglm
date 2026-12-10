@@ -1586,14 +1586,15 @@ def _spline_categorical_block(
                 "are read from the training frame; pass frame=."
             )
         _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
+        x = frame.column_array(parent1, dtype=np.float64)
         bins = spline_categorical_bins(
             ispec,
             _interaction_beta(model, name),
-            frame.column_array(parent1, dtype=np.float64),
+            x,
             geometry_weight,
             n_bins,
             bin_strategy,
-            stretch_ends(model, parent1),
+            stretch_ends(model, parent1, x),
         )
         keys = _interval_keys(bins.edges[:-1], bins.edges[1:])
         log_deviation = bins.log_deviation
@@ -2066,7 +2067,8 @@ def build_rating_table_payload(
     interactions', have an edge at each end of every stretch of it: at most one
     band more than ``n_bins`` for each end, or within ``n_bins`` under
     ``"exact"``, which raises ``ValueError`` when ``n_bins`` is too few. The end a
-    stretch is above lies outside it, so the edge there is the next double. A
+    stretch is above lies outside it, so the edge there is the next whole number
+    where the covariate holds nothing else, and otherwise the next double. A
     ``"grid"`` block has a node at each end.
 
     All approximated blocks (binned main effects, sampled grids, binned

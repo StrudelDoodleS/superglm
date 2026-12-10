@@ -395,9 +395,10 @@ Area B's own relativity is 1.078. At 28 in area B the three relativities are
 1.115 × 1.078 × 1.226 = 1.474, and at 30 they are 1.042 × 1.078 × 1.000 = 1.123.
 
 - **A stretch that starts at a value.** `age.above(70)` leaves 70 itself outside,
-  and a band includes its lower edge, so the band inside starts at the next
-  number after 70: the table prints `[67.0, 70.00000000000001)` and then
-  `[70.00000000000001, 79.0)`.
+  and a band includes its lower edge. Where every age is a whole number, the band
+  inside starts at 71: the table prints `[67.0, 71.0)` and then `[71.0, 79.0)`.
+  Otherwise it starts at the next number after 70, which prints as
+  `70.00000000000001`.
 - **How many bands.** An edge adds at most one band to `n_bins`. With
   `bin_strategy="exact"`, `n_bins` stays the most bands there can be, the bands
   are chosen again with the edge in place, and the export stops with a

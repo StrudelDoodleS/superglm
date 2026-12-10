@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from inspect import signature
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -245,55 +245,61 @@ def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: st
         )
 
 
-def stretch_ends(model, covariate: str) -> tuple[NDArray, NDArray]:
-    """Where the stretches of the interactions banded on ``covariate`` start, and where they stop.
+class StretchEnds(NamedTuple):
+    """Where the stretches of the interactions banded on a covariate start and stop, ascending.
 
-    Each ascending. A start is the last value before its stretch and a stop the first
-    past it: an interaction on a stretch is 1.0 at both (``_stretch.stretch_rows``).
+    An interaction on a stretch is 1.0 at ``before`` and at ``past`` (``_stretch.stretch_rows``).
+    """
+
+    before: NDArray  # the last value before each stretch that has a start
+    inside: NDArray  # the first value inside it
+    past: NDArray  # the first value past each stretch that has a stop
+    whole: bool  # whether a stretch starts and every value of the covariate is a whole number
+
+
+def stretch_ends(model, covariate: str, x: NDArray) -> StretchEnds:
+    """The stretch ends that the bands of ``covariate``, whose values are ``x``, keep an edge at.
+
+    The first value inside a stretch is the next whole number where every value is one, so
+    that a table of ages reads ``[71, 79)``, and otherwise the next double.
     """
     inside = [
         model._interaction_specs[name]._spline_spec._stretch_inside
         for name in banding_companions(model).get(covariate, [])
     ]
-    starts, stops = (
+    before, past = (
         np.unique([ends[side] for ends in inside if ends is not None and np.isfinite(ends[side])])
         for side in (0, 1)
     )
-    return starts, stops
+    whole = bool(before.size and np.all(x == np.floor(x)))
+    step = np.spacing(np.maximum(np.abs(before), 1.0))
+    return StretchEnds(before, np.floor(before) + 1.0 if whole else before + step, past, whole)
 
 
-def _stretch_cuts(starts: NDArray, stops: NDArray) -> NDArray:
-    """The values a band must start at for each to lie on one side of every stretch end.
-
-    A band holds its lower edge and not its upper, so one starts at a stop, the first value
-    past a stretch, and at the double after a start, the first value inside one.
-    """
-    return np.union1d(np.nextafter(starts, np.inf), stops)
-
-
-def _edges_at_stretch_ends(edges: NDArray, starts: NDArray, stops: NDArray) -> NDArray:
+def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
     """``edges`` with the edges that keep each band on one side of every stretch end.
 
-    The first band is read for every value below it and the last for every value
-    above. So an end that the bands do not pass gets a band of its own beyond
-    them, for a stretch that still applies at their first or last value.
+    A band holds its lower edge and not its upper, so one starts at the first value inside
+    a stretch and at the first past it. The first band is read for every value below it and
+    the last for every value above: an end that the bands do not pass gets a band of its own
+    beyond them, for a stretch that still applies at their first or last value.
     """
-    for start in starts[::-1]:
-        after = np.nextafter(start, np.inf)
-        if after <= edges[0]:
-            edges = np.concatenate([[start, after], edges[1:]])
-    for stop in stops:
-        if stop >= edges[-1]:
-            edges = np.concatenate([edges[:-1], [stop, stop]])
-    cuts = _stretch_cuts(starts, stops)
+    for before, inside in zip(ends.before[::-1], ends.inside[::-1], strict=True):
+        if inside <= edges[0]:
+            edges = np.concatenate([[before, inside], edges[1:]])
+    for past in ends.past:
+        if past >= edges[-1]:
+            edges = np.concatenate([edges[:-1], [past, past]])
+    cuts = np.union1d(ends.inside, ends.past)
     cuts = cuts[(cuts > edges[0]) & (cuts < edges[-1])]
     return np.append(np.union1d(edges[:-1], cuts), edges[-1]) if cuts.size else edges
 
 
-def _points_inside(edges: NDArray) -> NDArray:
-    """A value in each band: its middle, or its lower edge where no double lies between."""
+def _points_inside(edges: NDArray, whole: bool) -> NDArray:
+    """A value in each band: its middle, a whole number in a band of ``whole`` numbers."""
     lower, upper = edges[:-1], edges[1:]
-    return np.minimum(0.5 * lower + 0.5 * upper, np.nextafter(upper, lower))
+    middle = np.minimum(0.5 * lower + 0.5 * upper, np.nextafter(upper, lower))
+    return np.maximum(np.floor(middle), lower) if whole else middle
 
 
 def _positive_finite(name: str, value) -> float:
@@ -498,8 +504,8 @@ def _joint_exact_bands(
             )
     positive = geometry_weight > 0.0
     values = np.unique(x_raw[positive])
-    starts, stops = stretch_ends(model, name)
-    segments = _edges_at_stretch_ends(values[[0, -1]], starts, stops)
+    forced = stretch_ends(model, name, x_raw)
+    segments = _edges_at_stretch_ends(values[[0, -1]], forced)
     cuts = segments[1:-1]
     if len(cuts) >= max_bands:
         raise ValueError(
@@ -510,7 +516,7 @@ def _joint_exact_bands(
         )
     # A segment between two ends that holds no row is banded at a value inside it.
     held = np.digitize(values, segments).clip(1, len(segments) - 1) - 1
-    unseen = np.delete(_points_inside(segments), held) if cuts.size else cuts
+    unseen = np.delete(_points_inside(segments, forced.whole), held) if cuts.size else cuts
     values = np.union1d(values, unseen)
     inverse = np.searchsorted(values, x_raw[positive])
     if len(values) > MAX_EXACT_VALUES:
@@ -967,7 +973,7 @@ def spline_categorical_bins(
     geometry_weight: NDArray,
     n_bins: int,
     bin_strategy: str,
-    ends: tuple[NDArray, NDArray],
+    ends: StretchEnds,
 ) -> SplineCategoricalBins:
     """Bin a ``SplineCategorical``'s covariate and tabulate every level's curve.
 
@@ -990,7 +996,7 @@ def spline_categorical_bins(
     ``ends`` is the covariate's ``stretch_ends``, which the bins keep an edge at.
     """
     x = np.asarray(x, dtype=np.float64)
-    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), *ends)
+    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
     n_edge_bins = len(edges) - 1
     index = np.clip(np.digitize(x, edges, right=False), 1, n_edge_bins) - 1
 
@@ -1000,9 +1006,9 @@ def spline_categorical_bins(
     scaled = geometry_weight / peak if peak > 0.0 else geometry_weight
     mass = np.bincount(index, weights=scaled, minlength=n_edge_bins)
     moment = np.bincount(index, weights=scaled * x, minlength=n_edge_bins)
-    midpoint = 0.5 * (edges[:-1] + edges[1:])
+    middle = _points_inside(edges, ends.whole)
     with np.errstate(invalid="ignore", divide="ignore"):
-        mean = np.where(mass > 0.0, moment / mass, midpoint)
+        mean = np.where(mass > 0.0, moment / mass, middle)
     representatives = np.clip(mean, edges[:-1], edges[1:])
 
     return SplineCategoricalBins(
@@ -1541,9 +1547,9 @@ def discretization_impact(
             edges, exact_factors = banded.edges, banded.main_factors
             band_diagnostics.update(banded.diagnostics)
         else:
-            ends = stretch_ends(model, name)
+            ends = stretch_ends(model, name, x_raw)
             edges = _edges_at_stretch_ends(
-                _compute_edges(x_raw, geometry_weight, n_bins, bin_strategy), *ends
+                _compute_edges(x_raw, geometry_weight, n_bins, bin_strategy), ends
             )
             exact_factors = None
         actual_n_bins = len(edges) - 1
@@ -1575,11 +1581,11 @@ def discretization_impact(
 
         if exact_factors is None:
             # A bin cut short by a stretch end may hold no row: it carries the curve inside it.
-            cuts = _stretch_cuts(*ends)
+            cuts = np.union1d(ends.inside, ends.past)
             cut = np.isin(edges[:-1], cuts) | np.isin(edges[1:], cuts)
             cut[np.unique(bin_idx[geometry_weight > 0.0])] = False
             if np.any(cut):
-                bin_log_rel[cut] = main_at(_points_inside(edges)[cut])
+                bin_log_rel[cut] = main_at(_points_inside(edges, ends.whole)[cut])
 
         # Exact bands export the factors they were certified with, one per band,
         # rather than a re-averaged copy that can differ by a rounding.
@@ -1757,7 +1763,7 @@ def discretization_impact(
                 geometry_weight,
                 n_bins,
                 bin_strategy,
-                stretch_ends(model, parent1),
+                stretch_ends(model, parent1, x_values),
             )
             total_delta += (
                 base._score_interaction(
