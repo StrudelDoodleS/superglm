@@ -13,6 +13,7 @@ from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.solver import chunks, fit_dense_fixed_lambda
+from superglm.distributional.solver._joint_tables import joint_table_plan
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Numeric, Spline
 from superglm.group_matrix import DesignMatrix
@@ -122,6 +123,7 @@ def test_discrete_chunked_fit_never_allocates_full_design_and_bounds_curvature_c
     n = len(response)
     n_channels = len(family.parameters) * (len(family.parameters) + 1) // 2
     assert layout.n_coefficients not in {len(family.parameters), n_channels}
+    joint = joint_table_plan(layout, chunks.AUTO_CONTRACTION_MEMORY_BYTES)
     forbidden = {
         (n, layout.n_coefficients),
         (n, n_channels),
@@ -152,4 +154,6 @@ def test_discrete_chunked_fit_never_allocates_full_design_and_bounds_curvature_c
     assert result.theta.shape == result.eta.shape
     assert forbidden.isdisjoint(observed)
     assert any(shape[0] == 19 for shape in observed if shape)
-    assert (n_channels, 38) in observed
+    # The joint tables' row stack: the channels, and what the tables derive from them.
+    assert joint.stack_rows > n_channels
+    assert (joint.stack_rows, 38) in observed

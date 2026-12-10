@@ -28,6 +28,12 @@ from ._traced_memory import own_traced_peak
 from .test_distributional_fused_trial import _literal_design
 
 
+@pytest.fixture(autouse=True)
+def _group_routes(monkeypatch):
+    """This module's layouts have joint tables; its tests are of the group routes without them."""
+    monkeypatch.setattr(chunks, "_joint_plan", lambda *_args: None)
+
+
 def _problem():
     n = 29
     x = np.linspace(-1.1, 0.8, n)

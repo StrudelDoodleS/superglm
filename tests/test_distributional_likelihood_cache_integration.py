@@ -129,7 +129,10 @@ def test_complete_fit_reuses_one_cache_and_matches_uncached_fit(monkeypatch):
     assert "likelihood_cache" not in {field.name for field in fields(fitted)}
 
 
+@pytest.mark.pins_behaviour
 def test_a_fit_projects_each_support_once_across_its_assemblies(monkeypatch):
+    """Pins the group routes' projections, which a layout without joint tables reads."""
+    monkeypatch.setattr("superglm.distributional.solver.chunks._joint_plan", lambda *_args: None)
     problem = _support_problem(False)
     family, layout, response, plan, initial = problem
     original = algebra.PassFactors.projection

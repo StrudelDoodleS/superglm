@@ -155,15 +155,19 @@ def test_chunked_reuse_refuses_changed_provenance(change, monkeypatch):
     assert evaluations > 0
 
 
+@pytest.mark.pins_behaviour
 def test_chunked_reuse_refuses_an_in_place_offset_change_at_fixed_point(monkeypatch):
+    """Pins that the reuse reads the offset's values again. A joint-table plan holds the offsets
+    that were not zero when it was made, so this one starts away from zero."""
     family, layout, y, plan, _, config = _problem()
+    layout.predictors[0].offset.setflags(write=True)
+    layout.predictors[0].offset[:] = 0.25
     config = replace(config, tolerance=1e20)
     problem = (family, layout, y, plan, np.eye(layout.n_coefficients) * 100.0, config)
     session = solver._DenseObservedReuseSession()
     first = _fit(problem, session=session, initial=np.zeros(layout.n_coefficients))
     assert first.converged
     # An offset change moves eta, which the reuse recomputes bitwise and refuses.
-    layout.predictors[0].offset.setflags(write=True)
     layout.predictors[0].offset[0] += 0.5
     evaluations = 0
     original = GaussianLS.evaluate_natural
