@@ -18,6 +18,10 @@ their readers ask of an array: products, slices, the diagonal. A reader that ask
 else has the full array formed (``np.asarray``), which ``conversions`` counts. The functions at the
 end serve an array and an arrow alike.
 
+What a fit publishes is an array to whoever reads it. A class :func:`reads_in_full` the fields that
+may hold an arrow, whose array is formed at the first read; :func:`kept` is the arrow itself, for
+a reader that asks for a solve, a diagonal, a block or a quadratic form.
+
 A decomposition is the shared rank policy's full-rank Cholesky shortcut (``rank.decompose_gram``), and
 a refusal its proof that a matrix is indefinite: each of their tests is a fact of the matrix that
 the order of elimination does not change. Anywhere else the caller decides on the full matrix.
@@ -25,14 +29,17 @@ the order of elimination does not change. Anywhere else the caller decides on th
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import scipy.linalg
+import scipy.sparse
 from numpy.typing import NDArray
 
 from superglm.solvers._structured.operators import SymmetricBlockOperator
@@ -52,7 +59,66 @@ from superglm.solvers.rank import (
 type Matrix = Any
 
 
-class _Blocks:
+_FORMING = threading.RLock()
+
+
+class _Kept:
+    """Something kept by its blocks: ``full`` is what they stand for, formed when first read.
+
+    One thread forms it, once, and a pickle or a copy holds the blocks alone.
+    """
+
+    def _form(self) -> Any:
+        raise NotImplementedError
+
+    @property
+    def full(self) -> Any:
+        with _FORMING:
+            held = vars(self)
+            if "_full" not in held:
+                held["_full"] = self._form()
+            return held["_full"]
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {name: value for name, value in vars(self).items() if name != "_full"}
+
+
+class _FieldInFull:
+    """A field that reads in full where what it holds is kept by its blocks."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __get__(self, instance: Any, owner: type | None = None) -> Any:
+        if instance is None:
+            return self
+        held = kept(instance, self._name)
+        return held.full if isinstance(held, _Kept) else held
+
+    def __set__(self, instance: Any, value: Any) -> None:
+        vars(instance)[self._name] = value
+
+
+def reads_in_full[C: type](*names: str) -> Callable[[C], C]:
+    """A class whose fields ``names`` read in full, whether they hold arrays or the blocks of them."""
+
+    def decorate(cls: C) -> C:
+        for name in names:
+            setattr(cls, name, _FieldInFull(name))
+        return cls
+
+    return decorate
+
+
+def kept(owner: Any, name: str) -> Any:
+    """What ``owner`` holds in a field: for one that reads in full, perhaps its blocks."""
+    try:
+        return vars(owner)[name]
+    except KeyError:
+        raise AttributeError(name) from None
+
+
+class _Blocks(_Kept):
     """Reading a matrix kept as border, strip and levels (``A``, ``C``, ``d``) as an array is read."""
 
     A: NDArray
@@ -62,7 +128,7 @@ class _Blocks:
     structured_indices: NDArray
     shape: tuple[int, int]
     ndim = 2
-    # Arrays formed of levels by levels, of any arrow or inverse: a fit's should be its hand-over's.
+    # Arrays formed of levels by levels, of any arrow or inverse: a fit that keeps one forms none.
     conversions = 0
 
     def _level_block(self, rows: NDArray, columns: NDArray) -> NDArray:
@@ -84,12 +150,13 @@ class _Blocks:
         return values
 
     def __getitem__(self, key: tuple[slice | NDArray, slice | NDArray]) -> NDArray:
-        """The entries at two slices or lists of coefficients, as an array."""
+        """The entries at two slices or lists (``np.ix_``) of coefficients, as an array."""
         levels = np.zeros(len(self), dtype=bool)
         levels[self.structured_indices] = True
         # Each coefficient's position among the levels, or among the others.
         place = np.where(levels, np.cumsum(levels), np.cumsum(~levels)) - 1
-        (row_is, row_at), (column_is, column_at) = ((levels[part], place[part]) for part in key)
+        parts = (part if isinstance(part, slice) else np.ravel(part) for part in key)
+        (row_is, row_at), (column_is, column_at) = ((levels[part], place[part]) for part in parts)
         _Blocks.conversions += bool(row_is.any() and column_is.any())
         block = np.empty((len(row_at), len(column_at)))
         block[np.ix_(~row_is, ~column_is)] = self.A[np.ix_(row_at[~row_is], column_at[~column_is])]
@@ -100,6 +167,9 @@ class _Blocks:
 
     def toarray(self) -> NDArray:
         return self[:, :]
+
+    def _form(self) -> NDArray:
+        return _read_only(self.toarray())
 
     def __array__(self, dtype=None, copy=None) -> NDArray:
         return self.toarray() if dtype is None else self.toarray().astype(dtype, copy=False)
@@ -287,6 +357,47 @@ class ArrowInverse(_Blocks):
         crossed = self.spread.T @ self.spread
         return float(np.sum(self.pivots * (self.pivots + 2.0 * rows)) + np.sum(crossed * crossed))
 
+    def principal(self, columns: slice) -> Matrix:
+        """The block of a run of coefficients: an inverse's again where the levels are in it."""
+        within = (self.small_indices >= columns.start) & (self.small_indices < columns.stop)
+        levels = self.levels
+        if not columns.start <= levels.start <= levels.stop <= columns.stop:
+            return self[columns, columns]
+        return replace(
+            self,
+            A=self.A[np.ix_(within, within)],
+            C=self.C[:, within],
+            small_indices=self.small_indices[within] - columns.start,
+            structured_indices=self.structured_indices - columns.start,
+        )
+
+    def quadratic_forms(self, rows: NDArray) -> NDArray:
+        """``x' M x`` of each row ``x``, read at the levels it has: one, of a factor's row."""
+        small, large = rows[:, self.small_indices], rows[:, self.levels]
+        at, level = np.divmod(np.flatnonzero(large != 0.0), len(self.d))
+        large = scipy.sparse.csr_array((large[at, level], (at, level)), shape=large.shape)
+        spread = large @ self.spread
+        beside = np.einsum("ij,ij->i", small @ self.A + 2.0 * (large @ self.C), small)
+        return beside + large.power(2) @ self.pivots + np.einsum("ij,ij->i", spread, spread)
+
+    def definite_form(self, values: NDArray, tolerance: float) -> float | None:
+        """``values' B^-1 values`` for the levels' block ``B = diag(p) + U U'``.
+
+        None unless every eigenvalue of ``B`` is past ``tolerance`` of the largest: they are
+        at least ``min p``, and at most ``max p`` more than the largest of ``U U'`` (Weyl).
+        The form is ``min_z sum((values - U z)^2 / p) + z'z``, a sum of squares.
+        """
+        crossed = self.spread.T @ self.spread
+        largest = np.max(self.pivots) + np.max(np.linalg.eigvalsh(crossed), initial=0.0)
+        if len(self.A) or not np.min(self.pivots) > tolerance * largest:
+            return None
+        scaled = self.spread / self.pivots[:, None]
+        nearest = scipy.linalg.solve(
+            np.eye(len(crossed)) + scaled.T @ self.spread, scaled.T @ values, assume_a="pos"
+        )
+        beside = values - self.spread @ nearest
+        return float(np.sum(beside * beside / self.pivots) + nearest @ nearest)
+
     def overlap(self, other: Arrow) -> float:
         """``sum |inverse| |other|`` over the arrow's entries, the only ones ``other`` has."""
         border, strip, levels = (
@@ -294,6 +405,36 @@ class ArrowInverse(_Blocks):
             for mine, theirs in ((self.A, other.A), (self.C, other.C), (self.d, other.d))
         )
         return border + 2.0 * strip + levels
+
+
+@dataclass(frozen=True, eq=False)
+class ArrowProduct(_Kept):
+    """An arrow's inverse times another arrow of the same levels."""
+
+    inverse: ArrowInverse
+    matrix: Arrow
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return self.matrix.shape
+
+    def diagonal(self) -> NDArray:
+        ours, theirs = self.inverse, self.matrix
+        entries = theirs._with(ours.A * theirs.A, ours.C * theirs.C, ours.d * theirs.d)
+        return entries.column_totals()
+
+    def trace(self) -> float:
+        return float(np.sum(self.diagonal()))
+
+    def square_trace(self, columns: slice) -> float:
+        """``tr((M M)_JJ)`` for this ``M`` at the coefficients ``columns``, ``J``."""
+        every = slice(None)
+        down = self.inverse @ self.matrix[every, columns]
+        across = self.matrix @ self.inverse[every, columns]
+        return float(np.sum(down * across))
+
+    def _form(self) -> NDArray:
+        return _read_only(self.inverse @ self.matrix.toarray())
 
 
 @dataclass(frozen=True, eq=False)
@@ -358,12 +499,15 @@ class _Factor:
         )
 
 
-class ArrowRank(RankDecomposition):
+class ArrowRank(RankDecomposition, _Kept):
     """An arrow's full-rank decomposition, ``cholesky_factor`` its :class:`_Factor`."""
 
     cholesky_factor: Any
 
-    def solve(self, rhs: NDArray) -> NDArray:
+    def solve(self, rhs: Matrix) -> Any:
+        """``M^-1 rhs``, an :class:`ArrowProduct` for an arrow."""
+        if isinstance(rhs, Arrow):
+            return ArrowProduct(self.pseudo_inverse(), rhs)
         rhs = np.asarray(rhs, dtype=np.float64)
         if rhs.ndim not in (1, 2) or rhs.shape[0] != self.width:
             raise ValueError("rhs width does not match decomposition")
@@ -423,9 +567,25 @@ class ArrowRank(RankDecomposition):
         held["cholesky_factor"] = None
         return RankDecomposition(**held)
 
-    def dense(self, matrix: NDArray) -> RankDecomposition:
+    def condition_estimate(self) -> float:
+        """``rank.decompose_gram``'s estimate of the condition number: Hager and Higham's.
+
+        The inverse's 1-norm, by solves (Higham, ACM Trans. Math. Softw. 14(4), 1988).
+        """
+        from scipy.sparse.linalg import aslinearoperator, onenormest
+
+        factor = self.cholesky_factor
+        inverse = SimpleNamespace(
+            shape=factor.matrix.shape, dtype=np.float64, matvec=factor.solve, rmatvec=factor.solve
+        )
+        norm = float(np.max(abs(factor.matrix).column_totals()))
+        return float(np.sqrt(norm * onenormest(aslinearoperator(inverse), t=1)))
+
+    def _form(self) -> RankDecomposition:
         """The decomposition of the same matrix as a full array, with this one's certificate."""
-        return replace(decompose_gram(matrix, validated=True), grey_subspace=self.grey_subspace)
+        matrix = self.cholesky_factor.matrix.scaled(1.0 / self.column_scale)
+        rank = decompose_gram(matrix.toarray(), validated=True)
+        return replace(rank, grey_subspace=self.grey_subspace)
 
 
 def _equilibrated(matrix: Arrow) -> tuple[NDArray, Arrow, float]:
@@ -502,14 +662,21 @@ def is_positive_definite(matrix: Arrow) -> bool:
 # Questions asked of an array or of an arrow.
 
 
+def levels_of(matrix: Matrix) -> slice | None:
+    """The levels of an arrow; None for an array."""
+    return matrix.levels if isinstance(matrix, Arrow) else None
+
+
 def is_finite(matrix: Matrix) -> bool:
+    if isinstance(matrix, ArrowProduct):
+        return is_finite(matrix.inverse) and is_finite(matrix.matrix)
     parts = (matrix.A, matrix.C, matrix.d) if isinstance(matrix, _Blocks) else (matrix,)
     return all(bool(np.all(np.isfinite(part))) for part in parts)
 
 
 def same_matrix(left: Matrix, right: Matrix) -> bool:
     """Whether two matrices, kept the same way, are equal to the bit."""
-    if isinstance(left, Arrow) and isinstance(right, Arrow):
+    if isinstance(left, _Blocks) and isinstance(right, _Blocks):
         return left.levels == right.levels and all(
             np.array_equal(getattr(left, part), getattr(right, part)) for part in "ACd"
         )
@@ -566,6 +733,41 @@ def frobenius_norm(matrix: Matrix) -> float:
     return float(np.linalg.norm(matrix, ord="fro"))
 
 
+def principal_block(matrix: Matrix, columns: slice) -> Matrix:
+    """The block of a run of coefficients, its rows contiguous."""
+    if isinstance(matrix, ArrowInverse):
+        return matrix.principal(columns)
+    return np.ascontiguousarray(matrix[columns, columns])
+
+
+def quadratic_forms(matrix: Matrix, rows: NDArray) -> NDArray:
+    """``x' M x`` of each row ``x``."""
+    if isinstance(matrix, ArrowInverse):
+        return matrix.quadratic_forms(rows)
+    return np.einsum("ij,ij->i", rows @ matrix, rows)
+
+
+def retained_form(matrix: Matrix, values: NDArray, tolerance: float) -> tuple[float, int]:
+    """``values' M^+ values`` and the rank of ``M^+``: the eigenvalues past ``tolerance`` of the largest."""
+    if isinstance(matrix, ArrowInverse):
+        form = matrix.definite_form(values, tolerance)
+        if form is not None:
+            return form, len(values)
+        matrix = matrix.toarray()
+    eigenvalues, vectors = np.linalg.eigh(0.5 * (matrix + matrix.T))
+    cutoff = tolerance * max(float(np.max(eigenvalues, initial=0.0)), 0.0)
+    keep = eigenvalues > cutoff
+    projected = vectors[:, keep].T @ values
+    return float(np.sum(projected**2 / eigenvalues[keep])), int(np.count_nonzero(keep))
+
+
+def square_trace(matrix: Matrix, columns: slice) -> float:
+    """``tr((M M)_JJ)`` at the coefficients ``columns``, ``J``."""
+    if isinstance(matrix, ArrowProduct):
+        return matrix.square_trace(columns)
+    return float(np.einsum("ij,ji->", matrix[columns, :], matrix[:, columns]))
+
+
 def largest_column_norm(matrix: Matrix) -> float:
     if isinstance(matrix, Arrow):
         squares = matrix._with(matrix.A**2, matrix.C**2, matrix.d**2)
@@ -576,6 +778,7 @@ def largest_column_norm(matrix: Matrix) -> float:
 __all__ = [
     "Arrow",
     "ArrowInverse",
+    "ArrowProduct",
     "ArrowRank",
     "ArrowSum",
     "Matrix",
@@ -584,11 +787,18 @@ __all__ = [
     "frobenius_norm",
     "is_finite",
     "is_positive_definite",
+    "kept",
     "largest_column_norm",
+    "levels_of",
+    "principal_block",
     "proved_indefinite",
+    "quadratic_forms",
     "raised",
+    "reads_in_full",
+    "retained_form",
     "row_counts",
     "row_maxima",
     "same_matrix",
     "scaled",
+    "square_trace",
 ]

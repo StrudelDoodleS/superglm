@@ -64,6 +64,7 @@ from superglm.reml.multi_penalty import (
 )
 from superglm.reml.penalty_algebra import penalty_component_dense_matrix
 from superglm.reml.penalty_support import PenaltyNumericalError
+from superglm.solvers._structured.arrow import Matrix, kept, principal_block, quadratic_forms
 
 CovarianceKind = Literal["fixed", "corrected"]
 #: A quantity is a name, a name with one argument, or a callable on ``theta``.
@@ -442,9 +443,10 @@ def _replayed_smoothing_hessian(
             "smoothing derivative replay did not preserve the ordered smoothing names"
         )
     face = terminal.coefficient_face
+    rank = kept(terminal, "terminal_rank")
     expected_provenance = (
-        terminal.terminal_rank.method,
-        int(terminal.terminal_rank.rank),
+        rank.method,
+        int(rank.rank),
         terminal.terminal_curvature.actual_source,
         () if face is None else tuple(face.component_names),
     )
@@ -575,14 +577,14 @@ def posterior_covariance(fitted: Any, *, kind: CovarianceKind = "fixed") -> NDAr
     throughout (Wood, Pya and Saefken 2016 §3.3.1; Wood and Fasiolo 2017 §3),
     disclosed with a ``ConvergenceWarning``.
     """
-    return _resolved_posterior_covariance(fitted, kind)[0]
+    return np.array(_resolved_posterior_covariance(fitted, kind)[0], dtype=np.float64)
 
 
 def _resolved_posterior_covariance(
     fitted: Any, kind: CovarianceKind
-) -> tuple[NDArray[np.float64], CovarianceKind]:
-    """Return the covariance with the kind it is, which a fallback makes ``"fixed"``."""
-    covariance = np.array(fitted.inference.covariance, dtype=np.float64, copy=True)
+) -> tuple[Matrix, CovarianceKind]:
+    """Return the covariance as the fit keeps it and its kind, which a fallback makes ``"fixed"``."""
+    covariance = kept(fitted.inference, "covariance")
     if kind == "fixed":
         return covariance, "fixed"
     if kind != "corrected":
@@ -638,9 +640,7 @@ def _resolved_posterior_covariance(
     return _posterior_symmetric_matrix(corrected), "corrected"
 
 
-def _conditional_covariance(
-    covariance: NDArray[np.float64], cause: str
-) -> tuple[NDArray[np.float64], CovarianceKind]:
+def _conditional_covariance(covariance: Matrix, cause: str) -> tuple[Matrix, CovarianceKind]:
     """Disclose why no correction was formed and return the conditional covariance."""
     warnings.warn(
         lss_corrected_covariance_unavailable_message(cause),
@@ -651,7 +651,7 @@ def _conditional_covariance(
 
 
 def _smoothing_corrected_covariance(
-    fitted: Any, smoothing: Any, covariance: NDArray[np.float64]
+    fitted: Any, smoothing: Any, covariance: Matrix
 ) -> tuple[NDArray[np.float64] | None, str | None, str | None]:
     """Form ``V + J V_rho J'``; ``None`` when no smoothing parameter was estimated."""
     names, rho_hessian, open_stop = _correction_inputs(fitted, smoothing)
@@ -687,7 +687,7 @@ def _smoothing_corrected_covariance(
         correction_root = linalg.solve_triangular(
             factor, scaled_jacobian, lower=True, check_finite=False
         ).T
-        corrected = _add_covariance_correction(covariance, correction_root)
+        corrected = _add_covariance_correction(np.asarray(covariance), correction_root)
         if not np.all(np.isfinite(corrected)):
             raise ValueError("the corrected posterior covariance is nonfinite")
     except (ValueError, np.linalg.LinAlgError) as exc:
@@ -1343,24 +1343,21 @@ def link_standard_errors(
     ordinary number) is taken again from its row scaled by a power of two, which is exact:
     ``sqrt(x' V x) = 2^e sqrt(y' V y)`` with ``y = 2^-e x``.
     """
-    matrix = posterior_covariance(fitted, kind=covariance)
+    matrix = _resolved_posterior_covariance(fitted, covariance)[0]
     layout = fitted.layout
     frame = as_eager_frame(X)
-    blocks = [
-        np.ascontiguousarray(matrix[state.coefficient_slice, state.coefficient_slice])
-        for state in layout.predictors
-    ]
+    blocks = [principal_block(matrix, state.coefficient_slice) for state in layout.predictors]
     errors = np.empty((len(frame), len(blocks)), dtype=np.float64)
 
     def standard_errors(rows: slice, local: dict[str, NDArray]) -> None:
         for index, state in enumerate(layout.predictors):
             design = local[state.name]
-            variance = np.einsum("ij,ij->i", design @ blocks[index], design)
+            variance = quadratic_forms(blocks[index], design)
             root = np.sqrt(np.maximum(variance, 0.0))
             # one comparison of the extremes: the rows out of range are the rare case
             if not (variance.min() >= _NORMAL_MIN and variance.max() <= _FLOAT_MAX):
                 outside = ~((variance >= _NORMAL_MIN) & (variance <= _FLOAT_MAX))
-                root[outside] = _scaled_roots(design[outside], blocks[index])
+                root[outside] = _scaled_roots(design[outside], np.asarray(blocks[index]))
             errors[rows, index] = root
 
     map_design_blocks(

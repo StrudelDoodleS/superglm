@@ -27,7 +27,7 @@ from superglm.reml.penalty_algebra import (
     _PenaltyLogdetEvaluation,
     penalty_component_dense_matrix,
 )
-from superglm.solvers._structured.arrow import Arrow, Matrix, row_counts, same_matrix
+from superglm.solvers._structured.arrow import Arrow, Matrix, levels_of, row_counts, same_matrix
 from superglm.solvers.rank import RankDecomposition, _eigensolver_relative_bar
 from superglm.types import LambdaPolicy
 
@@ -52,8 +52,7 @@ def joint_laplace_objective(
         raise TypeError("layout must be a StackedLayout")
     if not isinstance(lambdas, Mapping):
         raise TypeError("lambdas must be a mapping")
-    levels = result.penalty.levels if isinstance(result.penalty, Arrow) else None
-    if not same_matrix(result.penalty, layout.penalty_matrix(lambdas, levels)):
+    if not same_matrix(result.penalty, layout.penalty_matrix(lambdas, levels_of(result.penalty))):
         raise ValueError("result penalty does not match layout and lambdas")
     penalty_evaluation = _compute_penalty_logdet_evaluation(
         dict(lambdas),

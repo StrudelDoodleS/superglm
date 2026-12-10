@@ -696,10 +696,11 @@ class _SmoothingSearch:
         return self._adopt(self._evidence_at(self.state.lambdas, self.state.fit, memo))
 
     def _hand_over(self) -> None:
-        """The accepted fit takes full matrices, and so does every fit after it.
+        """The accepted fit reads in full, and every fit after it keeps full matrices.
 
-        The caps' assessment and the result read a fit in more ways than a round or the
-        finish does. The past fits keep no matrices (``compact_coefficient_history``).
+        The caps' assessment reads a fit in more ways than a round or the finish does, and
+        what a result publishes is arrays. The past fits keep no matrices
+        (``compact_coefficient_history``).
         """
         if self.levels is None:
             return

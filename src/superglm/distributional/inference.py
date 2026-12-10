@@ -14,11 +14,36 @@ from superglm.distributional._common import frozen_float_mapping, readonly_finit
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.telemetry import AcceptedCurvatureKind, CurvatureTelemetry
+from superglm.solvers._structured.arrow import (
+    ArrowInverse,
+    ArrowProduct,
+    Matrix,
+    is_finite,
+    kept,
+    reads_in_full,
+)
 
 
+def _owned(matrix: Matrix, *, name: str) -> Matrix:
+    """A read-only copy of an array; an arrow's blocks are theirs already."""
+    if isinstance(matrix, ArrowInverse | ArrowProduct):
+        return matrix
+    return readonly_finite(matrix, name=name)
+
+
+def _is_symmetric(covariance: NDArray) -> bool:
+    largest = max(1.0, float(np.linalg.norm(covariance, ord=np.inf)))
+    tolerance = 64.0 * np.finfo(float).eps * largest
+    return np.allclose(covariance, covariance.T, rtol=0.0, atol=tolerance)
+
+
+@reads_in_full("covariance", "influence")
 @dataclass(frozen=True)
 class JointInference:
-    """Immutable full-coordinate covariance and qualified EDF attribution."""
+    """Immutable full-coordinate covariance and qualified EDF attribution.
+
+    The covariance and the influence of a fit kept as an arrow are formed when first read.
+    """
 
     covariance: NDArray[np.float64]
     influence: NDArray[np.float64]
@@ -37,27 +62,19 @@ class JointInference:
     predictor_reconciliation_error: float
 
     def __post_init__(self) -> None:
-        covariance = readonly_finite(self.covariance, name="covariance")
-        influence = readonly_finite(self.influence, name="influence")
+        covariance = _owned(kept(self, "covariance"), name="covariance")
+        influence = _owned(kept(self, "influence"), name="influence")
         coefficient_edf = readonly_finite(self.coefficient_edf, name="coefficient_edf")
         if covariance.ndim != 2 or covariance.shape[0] != covariance.shape[1]:
             raise ValueError("covariance must be square")
         width = covariance.shape[0]
         if influence.shape != (width, width) or coefficient_edf.shape != (width,):
             raise ValueError("influence and coefficient EDF must match covariance width")
-        symmetry_tolerance = (
-            64.0
-            * np.finfo(float).eps
-            * max(
-                1.0,
-                float(np.linalg.norm(covariance, ord=np.inf)),
-            )
-        )
-        if not np.allclose(covariance, covariance.T, rtol=0.0, atol=symmetry_tolerance):
+        if isinstance(covariance, np.ndarray) and not _is_symmetric(covariance):
             raise ValueError("covariance must be symmetric")
         if not np.allclose(
             coefficient_edf,
-            np.diag(influence),
+            influence.diagonal(),
             rtol=0.0,
             atol=64.0 * np.finfo(float).eps,
         ):
@@ -74,7 +91,7 @@ class JointInference:
         if not math.isfinite(total_edf):
             raise ValueError("total_edf must be finite")
         trace_tolerance = 64.0 * np.finfo(float).eps * max(1.0, abs(total_edf))
-        if abs(total_edf - float(np.trace(influence))) > trace_tolerance:
+        if abs(total_edf - float(influence.trace())) > trace_tolerance:
             raise ValueError("total_edf must equal the influence trace")
 
         if not isinstance(self.curvature_telemetry, CurvatureTelemetry):
@@ -207,7 +224,7 @@ def _attributed_edf(
     return predictor_edf, intercept_edf, term_edf
 
 
-def _influence(result: DenseSolverResult) -> NDArray[np.float64]:
+def _influence(result: DenseSolverResult) -> Matrix:
     """``F = G^+ D`` for the matrix the terminal decomposition inverts.
 
     Where the terminal rank was decided from the rows (``row_decided``), the decomposition
@@ -218,9 +235,9 @@ def _influence(result: DenseSolverResult) -> NDArray[np.float64]:
     the matrix decomposed. Every other fit takes ``G^+ D``.
     """
     face = result.coefficient_face
-    decomposition = result.terminal_rank if face is None else result.terminal_reduced_rank
+    decomposition = kept(result, "terminal_rank") if face is None else result.terminal_reduced_rank
     if decomposition is None or not decomposition.row_decided:
-        return result.solve_terminal(result.terminal_data_curvature)
+        return result.solve_terminal(kept(result, "terminal_data_curvature"))
     # G^+ G_rep = W diag(1/r) W' E diag(r) E' = W E', since W' E = I for the
     # solution basis W; formed directly, a solve would divide by small r again.
     solution = np.asarray(decomposition.solution_basis, dtype=np.float64)
@@ -257,7 +274,8 @@ def compute_joint_inference(
     width = layout.n_coefficients
     if width <= 0 or result.coefficients.shape != (width,):
         raise ValueError("result coefficients must match a non-empty global layout")
-    if result.terminal_rank.width != width:
+    terminal_rank = kept(result, "terminal_rank")
+    if terminal_rank.width != width:
         raise ValueError("terminal rank decomposition does not match the global layout")
 
     covariance = result.terminal_pseudo_inverse()
@@ -267,10 +285,10 @@ def compute_joint_inference(
             raise ValueError("rule_free_covariance must match the global layout")
         covariance = 0.5 * (covariance + covariance.T)
     influence = _influence(result)
-    if not np.all(np.isfinite(covariance)) or not np.all(np.isfinite(influence)):
+    diagonal = influence.diagonal().copy()
+    if not is_finite(covariance) or not is_finite(influence):
         raise ValueError("terminal rank solve produced non-finite inference state")
-    diagonal = np.diag(influence).copy()
-    total_edf = float(np.trace(influence))
+    total_edf = float(influence.trace())
     predictor_edf, intercept_edf, term_edf = _attributed_edf(layout, diagonal)
 
     scale = max(1.0, abs(total_edf), float(np.sum(np.abs(diagonal), dtype=np.float64)))
@@ -285,7 +303,7 @@ def compute_joint_inference(
     predictor_total = float(sum(predictor_edf.values()))
     source = result.terminal_curvature.actual_source
     rank = (
-        result.terminal_rank.rank
+        terminal_rank.rank
         if result.terminal_reduced_rank is None
         else result.terminal_reduced_rank.rank
     )

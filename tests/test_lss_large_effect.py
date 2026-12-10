@@ -3,10 +3,12 @@
 Its block of the curvature is diagonal, so the search, its rounds and its Newton finish, keeps
 the matrix as an arrow (``superglm.solvers._structured.arrow``) instead of a full array. The fit
 must not change: the same rounds, steps, stop and answers, the same rank decisions on hard
-matrices, and no full array before the result takes the search's last fit.
+matrices. It forms no full array: one that is read afterwards is formed then.
 """
 
 import math
+import pickle
+import threading
 import warnings
 from dataclasses import replace
 from types import SimpleNamespace
@@ -21,31 +23,41 @@ import superglm.distributional.solver.certificate as certificate
 import superglm.distributional.solver.chunks as chunks
 import superglm.distributional.solver.curvature as curvature
 import superglm.solvers.rank as rank
-from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, re, s
+from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, TweedieLSS, re, s, ti
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._group_matrix_core import RandomEffectGroupMatrix
 from superglm.distributional.layout import build_stacked_layout
+from superglm.distributional.model import fit_dense_distributional
+from superglm.distributional.posterior import link_standard_errors, posterior_draws
 from superglm.distributional.predictor import Predictor, compile_predictors
+from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing import initialization, loop, newton
 from superglm.distributional.smoothing.derivatives import laml_derivatives, laml_pass_inputs
 from superglm.distributional.solver.assembly import GroupedGeometryAccumulator
 from superglm.distributional.solver.binned_rows import BinnedRows
-from superglm.features import RandomEffect
+from superglm.distributional.terms import summary_table
+from superglm.distributional.weights import WeightContract
+from superglm.features import RandomEffect, Spline
 from superglm.reml.efs_update import EFSComponentState, wood_fasiolo_update
 from superglm.solvers._structured.arrow import (
     Arrow,
+    ArrowInverse,
     ArrowRank,
     ArrowSum,
     _Factor,
     decompose_arrow,
     frobenius_norm,
     largest_column_norm,
+    principal_block,
     proved_indefinite,
+    quadratic_forms,
     raised,
+    retained_form,
     row_counts,
     row_maxima,
+    square_trace,
 )
 from superglm.types import LambdaPolicy
 
@@ -166,7 +178,7 @@ def test_what_leaves_the_search_is_what_full_matrices_leave(both):
     left, right = (model._model.fit_state.solver_result for model in (full, arrow))
     for name in ("penalty", "terminal_data_curvature", "terminal_penalized_curvature"):
         value = getattr(right, name)
-        assert type(value) is np.ndarray
+        assert type(value) is np.ndarray and not value.flags.writeable
         np.testing.assert_allclose(value, getattr(left, name), rtol=1e-9, atol=1e-9)
     for fit in arrow._model.smoothing.coefficient_fits:
         assert type(fit.terminal_rank) is rank.RankDecomposition
@@ -178,11 +190,11 @@ def test_what_leaves_the_search_is_what_full_matrices_leave(both):
         assert other == pytest.approx(one, rel=1e-9)
 
 
-def test_the_search_forms_no_full_array(both):
-    """None in the rounds or the finish, whatever their number; the last fit's three at the result.
+def test_a_fit_forms_no_full_array(both):
+    """None in the rounds, the finish or the result, whatever their number.
 
-    Kills a reader of the search that asks an arrow for an array, a finish on full matrices and
-    a fit handed over twice.
+    Kills a reader of the search or of its result that asks an arrow for an array, a finish on
+    full matrices and a fit handed over twice.
     """
     (_full, arrow), ((_, kept, _), (before, handed, after)) = both
     smoothing = arrow._model.smoothing
@@ -190,8 +202,119 @@ def test_the_search_forms_no_full_array(both):
     assert all(levels is None for levels, _formed, _rows in kept)
     ((levels, at_the_end, rows),) = handed
     assert levels is not None and rows == len(smoothing.history)
-    assert at_the_end == before
-    assert after == before + 3
+    assert before == at_the_end == after
+
+
+class _OneParameter(_UnitGaussian):
+    """A model of one parameter, which no public family has."""
+
+    def to_config(self):
+        return {"family": "UnitGaussian"}
+
+    def fit_reml(self, frame, y, *, max_reml_iter):
+        self._model = fit_dense_distributional(
+            frame,
+            y,
+            family=_OneParameter(),
+            predictors=[Predictor("mean", {"x": Spline(kind="cr", k=8), "g": RandomEffect()})],
+            weight_contract=WeightContract("prior"),
+            efs_config=DistributionalEFSConfig(max_iterations=max_reml_iter),
+            discrete=True,
+            chunk_size="auto",
+        )
+
+
+def _placed(case):
+    curve, effect = s("x", k=8), re("g")
+    if case == "one parameter":
+        return _OneParameter()
+    if case == "three parameters":
+        family = TweedieLSS()
+        return SuperLSS(family, family.mu(curve, effect), family.phi(), family.p(), discrete=True)
+    if case == "surface":
+        return _model(mean=[curve, s("noise", k=5), effect, ti("x", "noise", n_knots=(2, 2))])
+    return _model(
+        mean={"first": [effect, curve], "second parameter": [curve]}.get(case, [curve, effect]),
+        theta=[s("x", k=5), effect] if case == "second parameter" else None,
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["one parameter", "first", "last", "second parameter", "three parameters", "surface"]
+)
+def test_a_fit_is_read_as_full_matrices_are(case):
+    """Its EDF, standard errors and tests from the arrow, and the array that is read in full.
+
+    Kills a block of the inverse left out of a row's standard error, the strip's share out of an
+    EDF, a predictor's block taken at another's coefficients, and a reader that forms an array.
+    """
+    models, (_, (before, _handed, after)) = _both_ways(lambda: _placed(case), max_reml_iter=4)
+    full, arrow = (model._model for model in models)
+    left, right = full.inference, arrow.inference
+    assert isinstance(vars(right)["covariance"], ArrowInverse)
+    np.testing.assert_allclose(right.coefficient_edf, left.coefficient_edf, atol=1e-9)
+    assert dict(right.term_edf) == pytest.approx(dict(left.term_edf), abs=1e-9)
+    frame, _y = _book()
+    one, other = (link_standard_errors(fitted, frame[:300]) for fitted in (full, arrow))
+    np.testing.assert_allclose(other, one, rtol=1e-9)
+    one, other = (summary_table(fitted, frame) for fitted in (full, arrow))
+    numbers = one.select_dtypes("number").columns
+    np.testing.assert_allclose(other[numbers], one[numbers], rtol=1e-6, atol=1e-9)
+    assert Arrow.conversions == after == before
+    for name in ("covariance", "influence"):
+        value = getattr(right, name)
+        assert type(value) is np.ndarray and not value.flags.writeable
+        np.testing.assert_allclose(value, getattr(left, name), rtol=1e-7, atol=1e-9)
+        assert getattr(right, name) is value
+    assert arrow.covariance is arrow.fitted_result.covariance is right.covariance
+    assert Arrow.conversions == before + 2
+    one, other = (posterior_draws(fitted, 3).coefficients for fitted in (full, arrow))
+    np.testing.assert_allclose(other, one, rtol=1e-6)
+
+
+def test_two_threads_form_an_array_once(both, monkeypatch):
+    """Kills a first read that does not wait for another thread's."""
+    _, arrow = both[0]
+    fitted = pickle.loads(pickle.dumps(arrow))
+    entered, proceed, read = threading.Event(), threading.Event(), []
+    original = ArrowInverse.toarray
+
+    def slowly(self):
+        entered.set()
+        proceed.wait(5)
+        return original(self)
+
+    monkeypatch.setattr(ArrowInverse, "toarray", slowly)
+    threads = [threading.Thread(target=lambda: read.append(fitted.covariance_)) for _ in range(2)]
+    before = Arrow.conversions
+    threads[0].start()
+    entered.wait(5)
+    threads[1].start()
+    threads[1].join(0.2)
+    proceed.set()
+    for thread in threads:
+        thread.join()
+    assert read[0] is read[1] and Arrow.conversions == before + 1
+
+
+def test_a_saved_fit_holds_its_arrow(both):
+    """Saved before an array is read and after. Kills an array in a pickle, or formed for one."""
+    _, arrow = both[0]
+    fresh = pickle.loads(pickle.dumps(arrow))
+    before = Arrow.conversions
+    unread = pickle.dumps(fresh)
+    result = fresh._model.result
+    arrays = [fresh.covariance_, result.penalty, result.terminal_penalized_curvature]
+    read = pickle.dumps(fresh)
+    assert Arrow.conversions == before + len(arrays)
+    assert abs(len(read) - len(unread)) < arrays[0].nbytes // 10
+    frame, _y = _book()
+    for blob in (unread, read):
+        restored = pickle.loads(blob)
+        one, other = (model.predict_link(frame[:50], se_fit=True)[1] for model in (arrow, restored))
+        np.testing.assert_array_equal(one, other)
+        np.testing.assert_array_equal(restored.covariance_, arrow.covariance_)
+        assert restored.summary(X_train=frame).equals(arrow.summary(X_train=frame))
 
 
 def test_a_start_is_the_one_full_matrices_give(monkeypatch):
@@ -307,7 +430,12 @@ def test_a_finish_differentiates_as_on_full_matrices(case, formed, monkeypatch):
         monkeypatch.setattr(BinnedRows, "leverage_jobs", lambda *_args: None)
     (family, layout, y, plan), state = caught["args"], caught["state"]
     assert isinstance(state.fit.terminal_rank, ArrowRank)
-    full = state.fit.dense()
+    matrices = ("penalty", "terminal_data_curvature", "terminal_penalized_curvature")
+    full = replace(
+        state.fit,
+        terminal_rank=state.fit.terminal_rank.full,
+        **{name: np.asarray(getattr(state.fit, name)) for name in matrices},
+    )
     before, passes = Arrow.conversions, []
     inputs = [laml_pass_inputs(layout, state.lambdas, fit) for fit in (state.fit, full)]
     for fit, read in zip((state.fit, full), inputs, strict=True):
@@ -358,8 +486,8 @@ def test_a_step_is_admitted_as_on_full_matrices(share):
 def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
     """An early finish that stalls on both Hessians, the rounds after it and a second finish.
 
-    The one array before the result is the exact Hessian's inverse. Kills full matrices kept, or
-    formed again, once a finish is rewound.
+    The one array is the exact Hessian's inverse. Kills full matrices kept, or formed, once a
+    finish is rewound.
     """
     real, finishes = loop.run_newton_endgame, []
 
@@ -380,7 +508,7 @@ def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
     assert len(finishes[1]) == 3 and min(finishes[1]) > 0 and finishes[0] == finishes[1]
     ((levels, at_the_end, rows),) = handed
     assert levels is not None and rows == len(b.history)
-    assert (at_the_end, after) == (before + 1, before + 4)
+    assert at_the_end == after == before + 1
 
 
 def test_a_pressed_cap_is_assessed_on_full_matrices(monkeypatch):
@@ -405,7 +533,7 @@ def test_a_pressed_cap_is_assessed_on_full_matrices(monkeypatch):
     (levels, at_the_cap, rows), *later = handed
     assert levels is not None and at_the_cap == before and rows < len(b.history)
     assert later and all(again is None for again, _formed, _rows in later)
-    assert after == before + 3
+    assert before < after <= before + 4
 
 
 def test_a_plain_search_s_slope_reads_the_arrow(monkeypatch):
@@ -421,7 +549,7 @@ def test_a_plain_search_s_slope_reads_the_arrow(monkeypatch):
     (full, arrow), (_, (before, _handed, after)) = _both_ways(outer="efs")
     _assert_the_same_search(full, arrow)
     (_, one), (formed, other) = slopes
-    assert formed == before and after == before + 3
+    assert formed == after == before
     assert other.gradient == pytest.approx(dict(one.gradient), rel=1e-6)
     assert other.certificate == pytest.approx(dict(one.certificate), rel=1e-6)
 
@@ -641,8 +769,48 @@ def test_a_factor_gives_the_full_matrix_s_numbers():
     )
     overlap = np.sum(np.abs(inverse) * np.abs(full))
     assert found.pseudo_inverse().overlap(abs(matrix)) == pytest.approx(overlap, rel=1e-11)
-    full_rank = found.dense(full)
-    assert type(full_rank) is rank.RankDecomposition and full_rank.log_pdet == reference.log_pdet
+    assert found.condition_estimate() == pytest.approx(reference.pre_truncation_condition, rel=1e-9)
+    full_rank = found.full
+    assert type(full_rank) is rank.RankDecomposition and found.full is full_rank
+    assert full_rank.log_pdet == pytest.approx(reference.log_pdet, rel=1e-13)
+
+
+def test_an_inverse_answers_as_its_array():
+    """Kills a level's own part, its strip or two levels' block left out of a row's form, and a
+    Wald form that keeps an eigenvalue the full block drops."""
+    matrix, data = _arrow(), _arrow(level_penalty=0.0)
+    found = decompose_arrow(matrix)
+    inverse = found.pseudo_inverse()
+    full, influence = inverse.full, np.linalg.solve(matrix.toarray(), data.toarray())
+    rng = np.random.default_rng(4)
+    rows = rng.normal(size=(40, len(full)))
+    rows[:, matrix.levels] = np.eye(COUNT)[rng.integers(COUNT, size=40)]
+    rows[0, matrix.levels] = rng.normal(size=COUNT)  # a row of several levels
+    for columns in (
+        slice(0, len(full)), slice(0, FIRST + COUNT), slice(FIRST, len(full)), slice(0, FIRST)
+    ):  # fmt: skip
+        block, expected = principal_block(inverse, columns), full[columns, columns]
+        np.testing.assert_array_equal(np.asarray(block), expected)
+        np.testing.assert_allclose(
+            quadratic_forms(block, rows[:, columns]),
+            quadratic_forms(expected, rows[:, columns]),
+            rtol=1e-12,
+        )
+    product = found.solve(data)
+    np.testing.assert_allclose(product.full, influence, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(product.diagonal(), np.diag(influence), rtol=1e-11)
+    assert product.trace() == pytest.approx(np.trace(influence), rel=1e-12)
+    others = slice(FIRST + COUNT, None)
+    assert square_trace(product, others) == pytest.approx(square_trace(influence, others), rel=1e-9)
+    levels = principal_block(inverse, matrix.levels)
+    eigenvalues = np.linalg.eigvalsh(np.asarray(levels))
+    values = rng.normal(size=COUNT)
+    cut = 1.01 * eigenvalues[1] / eigenvalues[-1]
+    for tolerance, left in ((1e-9, COUNT), (cut, COUNT - 2)):
+        form, held = retained_form(levels, values, tolerance)
+        expected, reference = retained_form(np.asarray(levels), values, tolerance)
+        assert held == reference == left
+        assert form == pytest.approx(expected, rel=1e-10)
 
 
 @pytest.mark.parametrize("times_the_smallest", [0.5, 0.99, 1.01, 2.0, 1e6])

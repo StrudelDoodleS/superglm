@@ -354,19 +354,16 @@ class _DenseObservedReuseSession:
                 owner=owner,
                 coefficients=_readonly(result.coefficients),
                 score_data=_readonly(score_data),
-                data_curvature=result.terminal_data_curvature,
                 formation=formation,
             )
 
     def hand_over(self, result: DenseSolverResult) -> DenseSolverResult:
-        """``result`` with full matrices (``DenseSolverResult.dense``), remembered as it was."""
+        """``result``, read in full (``DenseSolverResult.dense``), remembered as it was."""
         full = result.dense()
         record = self._chunk_results.get(id(result))
         if full is not result and record is not None:
             self._chunk_results[id(full)] = replace(
-                record,
-                source=self._source_reference(full, chunked=True),
-                data_curvature=full.terminal_data_curvature,
+                record, source=self._source_reference(full, chunked=True)
             )
         return full
 
@@ -388,18 +385,20 @@ class _DenseObservedReuseSession:
 
 @dataclass(frozen=True)
 class _ChunkObservedReuseRecord:
-    """Fit-owned aggregates; the source's row predictions are weakly referenced.
-
-    ``data_curvature`` is the source's own published matrix.
-    """
+    """Fit-owned aggregates; the source, its matrix and its row predictions, is weakly referenced."""
 
     source: weakref.ReferenceType[DenseSolverResult]
     owner: _DenseObservedReuseOwner
     coefficients: NDArray[np.float64]
     score_data: NDArray[np.float64]
-    data_curvature: Matrix
     # The source assembly's formation statistics: the data curvature is reused.
     formation: CurvatureFormation | None = None
+
+    @property
+    def data_curvature(self) -> Matrix:
+        source = self.source()
+        assert source is not None  # its collection evicts this record
+        return source.terminal_data_curvature
 
 
 @dataclass(frozen=True)

@@ -41,6 +41,7 @@ from superglm.features.change_point import FoundChangePoint
 from superglm.features.constraint import rule_reach, rules_of, together_with
 from superglm.features.spline import CubicRegressionSpline
 from superglm.reml.identified import smoothing_identification_note
+from superglm.solvers._structured.arrow import kept
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import PenaltyComponent
 
@@ -1725,7 +1726,7 @@ def _analyze_curvature(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindin
 def _analyze_numerics(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
     fit = context.terminal_fit
     if fit.coefficient_face is None:
-        rank = fit.terminal_rank.rank
+        rank = kept(fit, "terminal_rank").rank
         width = context.layout.n_coefficients
         coordinate_space = "full"
     else:

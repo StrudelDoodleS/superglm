@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -24,11 +25,14 @@ from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.solvers._structured.arrow import (
     Arrow,
+    ArrowInverse,
     ArrowRank,
     Matrix,
     decompose_arrow,
     frobenius_norm,
     is_finite,
+    kept,
+    reads_in_full,
     row_counts,
     scaled,
 )
@@ -329,7 +333,7 @@ class SolverIteration:
 
 
 def _readonly_finite(values: Matrix, *, name: str) -> Matrix:
-    if isinstance(values, Arrow):
+    if isinstance(values, Arrow | ArrowInverse):
         if not is_finite(values):
             raise ValueError(f"{name} must contain only finite values")
         return values
@@ -675,8 +679,8 @@ class DenseSolverResult:
     """Defensive publication of one accepted dense fixed-lambda fit.
 
     Inside a smoothing search its matrices are arrows (:class:`Arrow`) where the search keeps them
-    (``solver.chunks.large_effect``); :meth:`dense` is the fit with full matrices, which is what
-    leaves the search.
+    (``solver.chunks.large_effect``); :meth:`dense` is the fit that leaves the search, whose
+    matrices read in full.
     A past fit of a smoothing search has ``None`` for the rows and the coefficient-square
     matrices the search has released (``smoothing.history.compact_coefficient_history``).
     """
@@ -757,22 +761,16 @@ class DenseSolverResult:
         )
 
     def dense(self) -> DenseSolverResult:
-        """This fit with full matrices: itself where it has them."""
-        rank = self.terminal_rank
+        """This fit with its matrices and rank in full, formed when first read."""
+        rank = kept(self, "terminal_rank")
         if not isinstance(rank, ArrowRank):
             return self
-        curvature = np.asarray(self.terminal_penalized_curvature)
-        rank = rank.dense(curvature)
-        return replace(
-            self,
-            penalty=np.asarray(self.penalty),
-            terminal_data_curvature=np.asarray(self.terminal_data_curvature),
-            terminal_penalized_curvature=curvature,
-            terminal_rank=rank,
-            terminal_curvature=replace(
-                self.terminal_curvature, condition_estimate=rank.pre_truncation_condition
-            ),
+        full = object.__new__(_FitReadInFull)
+        vars(full).update(vars(self))
+        vars(full)["terminal_curvature"] = replace(
+            self.terminal_curvature, condition_estimate=rank.condition_estimate()
         )
+        return full
 
     @property
     def objective(self) -> float:
@@ -780,30 +778,37 @@ class DenseSolverResult:
         assert self.penalized_optimizing_log_likelihood is not None
         return -self.penalized_optimizing_log_likelihood
 
-    def solve_terminal(self, rhs: NDArray) -> NDArray[np.float64]:
+    def solve_terminal(self, rhs: Matrix) -> Any:
         """Solve terminal curvature in the fitted subspace, for ``rhs`` or each of its columns."""
-        values = np.asarray(rhs, dtype=np.float64)
+        values = rhs if isinstance(rhs, Arrow) else np.asarray(rhs, dtype=np.float64)
         if (
             values.ndim not in (1, 2)
             or values.shape[0] != self.coefficients.size
-            or not np.all(np.isfinite(values))
+            or not is_finite(values)
         ):
             raise ValueError("rhs must match the full coefficient space")
         if self.coefficient_face is None:
-            return self.terminal_rank.solve(values)
+            return kept(self, "terminal_rank").solve(values)
         assert self.terminal_reduced_rank is not None
         basis = self.coefficient_face.null_basis
         return basis @ self.terminal_reduced_rank.solve(basis.T @ values)
 
-    def terminal_pseudo_inverse(self) -> NDArray[np.float64]:
+    def terminal_pseudo_inverse(self) -> Matrix:
         """Return covariance on the fitted face, lifted to full coordinates."""
         if self.coefficient_face is None:
-            return self.terminal_rank.pseudo_inverse()
+            return kept(self, "terminal_rank").pseudo_inverse()
         assert self.terminal_reduced_rank is not None
         reduced = self.terminal_reduced_rank.pseudo_inverse()
         basis = self.coefficient_face.null_basis
         inverse = basis @ reduced @ basis.T
         return 0.5 * (inverse + inverse.T)
+
+
+@reads_in_full(
+    "penalty", "terminal_data_curvature", "terminal_penalized_curvature", "terminal_rank"
+)
+class _FitReadInFull(DenseSolverResult):
+    """A fit that left its search on arrows: the same fit, read in full."""
 
 
 # A v0.41.0 model pickles its smoothing result's assessment context and its

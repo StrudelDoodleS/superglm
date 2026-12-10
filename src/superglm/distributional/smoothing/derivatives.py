@@ -102,7 +102,7 @@ from superglm.reml.penalty_algebra import (
     _compute_penalty_logdet_evaluation,
     _PenaltyLogdetEvaluation,
 )
-from superglm.solvers._structured.arrow import ArrowInverse, Matrix
+from superglm.solvers._structured.arrow import ArrowInverse, Matrix, kept
 
 _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
@@ -1758,9 +1758,10 @@ def _gradient_pass(
             )
     penalty_hessian = 0.5 * (penalty_hessian + penalty_hessian.T)
 
+    rank = kept(fit, "terminal_rank")
     provenance: tuple[object, ...] = (
-        fit.terminal_rank.method,
-        int(fit.terminal_rank.rank),
+        rank.method,
+        int(rank.rank),
         fit.terminal_curvature.actual_source,
         () if face is None else tuple(face.component_names),
     )

@@ -121,6 +121,13 @@ from superglm.features.interaction import declared_group_names
 from superglm.features.numeric import _numeric_values
 from superglm.features.points import Point, TermPoint, points_of, with_points_on
 from superglm.links import _is_shifted_log_link
+from superglm.solvers._structured.arrow import (
+    Matrix,
+    kept,
+    principal_block,
+    retained_form,
+    square_trace,
+)
 from superglm.stats.wood_pvalue import term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
 
@@ -886,14 +893,12 @@ def _alternative_edf(fitted: Any, term_slice: slice, edf: float) -> float:
     2.4, so the sentence quoted in the module docstring translates directly:
     ``2 tr F_jj - tr(F_j. F_.j)`` restricted to the term's coefficients.
     """
-    influence = np.asarray(fitted.inference.influence, dtype=np.float64)
-    squared = float(np.einsum("ij,ji->", influence[term_slice, :], influence[:, term_slice]))
-    return 2.0 * float(edf) - squared
+    return 2.0 * float(edf) - square_trace(kept(fitted.inference, "influence"), term_slice)
 
 
 def _block_wald(
     beta: NDArray[np.float64],
-    block: NDArray[np.float64],
+    block: Matrix,
     tolerance: float,
 ) -> tuple[float, float, float]:
     """Chi-square Wald test of a level block against zero.
@@ -905,14 +910,9 @@ def _block_wald(
     """
     from scipy import stats
 
-    values, vectors = np.linalg.eigh(0.5 * (block + block.T))
-    cutoff = tolerance * max(float(np.max(values, initial=0.0)), 0.0)
-    keep = values > cutoff
-    rank = int(np.count_nonzero(keep))
+    statistic, rank = retained_form(block, beta, tolerance)
     if rank == 0:
         return 0.0, 0.0, 1.0
-    projected = vectors[:, keep].T @ beta
-    statistic = float(np.sum(projected**2 / values[keep]))
     return statistic, float(rank), float(stats.chi2.sf(statistic, rank))
 
 
@@ -1068,7 +1068,7 @@ def _prepare_term_effect(
 def _term_effect_from_covariance(
     fitted: Any,
     prepared: _PreparedTermEffect,
-    matrix: NDArray[np.float64],
+    matrix: Matrix,
     covariance_kind: CovarianceKind,
 ) -> ParameterTermEffect:
     """Evaluate one fully prepared term effect from a resolved covariance.
@@ -1284,7 +1284,7 @@ def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
 
 def _term_test_from_covariance(
     prepared: _PreparedTermTest,
-    matrix: NDArray[np.float64],
+    matrix: Matrix,
     note: str = "",
 ) -> TermTest:
     """Evaluate one fully prepared term test from a resolved covariance."""
@@ -1303,7 +1303,7 @@ def _term_test_from_covariance(
             edf=prepared.edf,
             note=_join_notes(REPAIRED_NOTE if prepared.withheld else "", note),
         )
-    block = matrix[prepared.term_slice, prepared.term_slice]
+    block = principal_block(matrix, prepared.term_slice)
     if prepared.level_term:
         beta = prepared.beta
         if identified is not None:
@@ -1338,14 +1338,14 @@ def _term_test_from_covariance(
 def _intercept_row(
     state: Any,
     beta: NDArray[np.float64],
-    matrix: NDArray[np.float64],
+    variances: NDArray[np.float64],
     intercept_edf: Mapping[str, float],
 ) -> dict[str, Any]:
     from scipy import stats
 
     index = state.intercept_index
     estimate = float(beta[index])
-    se = math.sqrt(max(float(matrix[index, index]), 0.0))
+    se = math.sqrt(max(float(variances[index]), 0.0))
     statistic = (estimate / se) ** 2 if se > 0.0 else float("nan")
     return {
         "parameter": state.name,
@@ -1629,7 +1629,7 @@ def summary_table(
             row = _intercept_row(
                 state,
                 fit_beta,
-                matrix,
+                matrix.diagonal(),
                 fitted.inference.intercept_edf,
             )
             row["estimate"] = float(beta[state.intercept_index])
@@ -1669,7 +1669,7 @@ def summary_table(
                     "p_value": outcome.p_value,
                     "estimate": float(beta[term_slice][0]) if single else float("nan"),
                     "se": (
-                        math.sqrt(max(float(matrix[term_slice, term_slice][0, 0]), 0.0))
+                        math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
                         if single and not prepared.withheld and not prepared.separation_note
                         else float("nan")
                     ),
