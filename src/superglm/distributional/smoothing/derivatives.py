@@ -68,6 +68,8 @@ from superglm.distributional.smoothing.endpoint_direction import (
 )
 from superglm.distributional.smoothing.endpoint_laml import (
     EndpointLaplaceError,
+    _AxisRows,
+    _DirectionRows,
     _EndpointRows,
     _projected_finite_penalty_evaluation,
 )
@@ -1188,7 +1190,7 @@ class _RowPass:
     def endpoint_rows(self) -> _EndpointRows:
         """What an endpoint derivative at this fit reads of the pass."""
         certificate = self.certificate_leverage if self.first_certified else None
-        return _EndpointRows(self.authority, self.first_leverage, certificate)
+        return _AxisRows(self.first_leverage, certificate)
 
 
 @dataclass
@@ -1327,7 +1329,25 @@ class LamlDerivativeWorkspace:
         return held.endpoint_rows()
 
 
-def _row_pass(
+@dataclass(frozen=True)
+class _RowReading:
+    """A fit's rows as first read: their leverages, and the family's own third derivatives."""
+
+    layout: StackedLayout
+    tables: BinnedRows | None
+    eta: NDArray[np.float64]
+    links: tuple
+    matrices: tuple[PredictorMatrix, ...]
+    slices: tuple[slice, ...]
+    inverse: NDArray[np.float64]
+    rows: _PackedRows
+    substitute: bool
+    leverages: NDArray[np.float64]
+    # None where the family has none at these links and rows.
+    analytic: _AnalyticFirst | None
+
+
+def _read_rows(
     family: DistributionalFamily,
     layout: StackedLayout,
     y: NDArray,
@@ -1336,14 +1356,12 @@ def _row_pass(
     fit: DenseSolverResult,
     inverse: NDArray[np.float64],
     dense_matrices: Sequence[PredictorMatrix],
-    step: float,
     tables: BinnedRows | None,
     differenced: tuple[type[Exception], ...] = _REFUSALS,
-) -> _RowPass:
-    """The third derivatives of ``fit``'s rows, contracted with the leverages of ``inverse``.
+) -> _RowReading:
+    """``fit``'s rows with the leverages of ``inverse``.
 
-    ``differenced``: the errors of the family's own directions that send the pass to
-    differences instead.
+    ``differenced``: the errors of the family's own directions that leave it without any.
     """
     source = fit.terminal_curvature.actual_source
     substitute = source != "observed"
@@ -1395,9 +1413,30 @@ def _row_pass(
             differenced=differenced,
         ),
     )
+    if leverages is None:
+        leverages = _leverage_blocks(matrices, slices, inverse)
+    return _RowReading(
+        layout=layout,
+        tables=tables,
+        eta=eta,
+        links=links,
+        matrices=matrices,
+        slices=slices,
+        inverse=inverse,
+        rows=curvature_rows,
+        substitute=substitute,
+        leverages=leverages,
+        analytic=analytic_first,
+    )
+
+
+def _row_pass(reading: _RowReading, step: float) -> _RowPass:
+    """``reading``'s third derivatives, differenced where the family has none, contracted."""
+    analytic_first, eta = reading.analytic, reading.eta
+    k_parameters = eta.shape[1]
     try:
         first, first_certificate, stencils, evaluations = _first_derivatives(
-            curvature_rows, eta, step, analytic_first=analytic_first
+            reading.rows, eta, step, analytic_first=analytic_first
         )
     except (ValueError, FloatingPointError, OverflowError) as exc:
         raise LamlDerivativeError("the row curvature could not be differentiated") from exc
@@ -1406,8 +1445,6 @@ def _row_pass(
     )
 
     weights = _packed_weights(k_parameters)
-    if leverages is None:
-        leverages = _leverage_blocks(matrices, slices, inverse)
     diagonal_channels = [
         channel for channel, (left, right) in enumerate(packed_pairs(k_parameters)) if left == right
     ]
@@ -1421,22 +1458,22 @@ def _row_pass(
         first_leverage,
         certificate_leverage,
     ) = _row_contractions(
-        leverages,
+        reading.leverages,
         weights,
         diagonal_channels,
         first,
         first_certificate if first_certified else None,
     )
     return _RowPass(
-        layout=layout,
-        tables=tables,
+        layout=reading.layout,
+        tables=reading.tables,
         eta=eta,
-        links=links,
-        matrices=matrices,
-        slices=slices,
-        inverse=inverse,
-        rows=curvature_rows,
-        substitute=substitute,
+        links=reading.links,
+        matrices=reading.matrices,
+        slices=reading.slices,
+        inverse=reading.inverse,
+        rows=reading.rows,
+        substitute=reading.substitute,
         authority=authority,
         evaluations=evaluations,
         first=first,
@@ -1465,12 +1502,13 @@ def _endpoint_rows(
 ) -> _EndpointRows:
     """The rows every endpoint derivative at the face fit ``fit`` reads, from one pass over them.
 
-    Links or rows the family's own directions refuse are differenced, as in the gradient
-    pass; their failing any other way refuses the endpoint, as any error of the pass does.
+    A family without its own derivative along every predictor, at these links and rows,
+    takes each component's direction instead: that direction may leave alone the predictor
+    of a row the family refuses to move. Any error refuses the endpoint.
     """
     chunk = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
     try:
-        return _row_pass(
+        reading = _read_rows(
             family,
             layout,
             y,
@@ -1478,10 +1516,13 @@ def _endpoint_rows(
             fit=fit,
             inverse=np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64),
             dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
-            step=DEFAULT_STEP,
             tables=tables,
             differenced=(UnsupportedLikelihoodContractError,),
-        ).endpoint_rows()
+        )
+        if reading.analytic is not None:
+            return _row_pass(reading, DEFAULT_STEP).endpoint_rows()
+        weighted = reading.leverages * _packed_weights(reading.eta.shape[1])
+        return _DirectionRows(family, y, reading.eta, reading.links, likelihood_plan, weighted)
     except _REFUSALS as exc:
         raise EndpointLaplaceError(
             "family could not evaluate the endpoint curvature direction"
@@ -1552,7 +1593,7 @@ def _gradient_pass(
         if inputs is not None
         else np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64)
     )
-    rows_pass = _row_pass(
+    reading = _read_rows(
         family,
         layout,
         y,
@@ -1560,9 +1601,9 @@ def _gradient_pass(
         fit=fit,
         inverse=inverse,
         dense_matrices=dense_matrices,
-        step=step,
         tables=tables,
     )
+    rows_pass = _row_pass(reading, step)
 
     count = len(estimated)
     lambda_values = np.array([component.lambda_value for component in estimated])

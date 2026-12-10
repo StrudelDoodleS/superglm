@@ -82,10 +82,24 @@ class _Unresolved(_Certified):
     bound = 1.0  # wider than the derivative
 
 
+class _Together(_Certified):
+    """One that refuses to move a row's predictors one at a time."""
+
+    def certified_predictor_curvature_directional_derivative(
+        self, y, eta, eta_direction, links, plan
+    ):
+        if not np.all(eta_direction):
+            raise UnsupportedLikelihoodContractError("the predictors move together")
+        return super().certified_predictor_curvature_directional_derivative(
+            y, eta, eta_direction, links, plan
+        )
+
+
 FAMILIES = {
     "closed form": GaussianLS,
     "series": NegativeBinomialLS,
     "certified": _Certified,
+    "together": _Together,
     "unresolved": _Unresolved,
     "differenced": _Differenced,
 }
@@ -226,41 +240,67 @@ def _assembled(case, fit, component):
             )
             weight = 1.0 if left == right else 2.0
             error += 0.5 * weight * float(certificate[:, channel] @ np.abs(leverage))
+    terms = -float(score @ score), float(np.trace(schur)), float(np.trace(drifted))
+    magnitude = max(sum(map(abs, terms)), np.sum(np.abs(schur)), np.sum(np.abs(drifted)))
+    operations = max(len(fit.eta), width)
     return SimpleNamespace(
-        derivative=0.5 * (-float(score @ score) + np.trace(schur) + np.trace(drifted)),
-        drift=float(np.trace(drifted)),
+        derivative=0.5 * sum(terms),
+        drift=terms[2],
         error=error,
+        rounding=65536.0 * operations * np.finfo(np.float64).eps * magnitude,
     )
 
 
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("names", ["x", "xw"], ids=["one component", "joint face"])
 @pytest.mark.parametrize("layout", ["binned", "dense term", "rows"])
-@pytest.mark.parametrize("kind", ["closed form", "series", "certified", "differenced"])
+@pytest.mark.parametrize("kind", ["closed form", "series", "certified", "together", "differenced"])
 def test_the_row_pass_gives_the_assembled_derivative(kind, layout, names) -> None:
     """Pins the endpoint derivative, its certified error, its authority and its decision at the
-    assembled form's: for closed-form, series, certified and differenced families, with an
+    assembled form's: for closed-form, series, certified and differenced families (and a
+    certified one differentiated along the direction alone), with an
     offset, on binned rows (with and without a dense term) and on design rows, for one
     component and for each of two on a joint face, the other the face already on. The
     certificate is contracted with each row's ``|G_i|``, so rows of mixed sign cancel none of
-    it. Differenced derivatives agree within the two certificates. Mutation checks: the
-    off-diagonal channel weighted once, the unconstrained inverse's leverages, the
-    certificate dropped, contracted with ``G_i``, or read for the other predictor."""
+    it, and the rounding allowance above it is no wider. Mutation checks: the off-diagonal
+    channel weighted once, the unconstrained inverse's leverages, the certificate dropped,
+    contracted with ``G_i``, or read for the other predictor, the allowance read from the sum
+    of the absolute rows."""
     case = _case(kind, layout)
     lambdas, fit = _face_fit(case, tuple(getattr(case, name) for name in names))
     for component in fit.coefficient_face.component_names:
         got = _derivative(case, lambdas, fit, component)
         want = _assembled(case, fit, component)
-        if kind == "differenced":
-            assert got.authority_identifier == FINITE_DIFFERENCE_AUTHORITY
-            assert abs(got.derivative - want.derivative) <= got.numerical_error + want.error
-        else:
-            assert got.authority_identifier == ANALYTIC_DIRECTION_AUTHORITY
-            assert got.curvature_drift_term == pytest.approx(want.drift, rel=1e-9)
-            assert got.derivative == pytest.approx(want.derivative, rel=1e-9)
-            # Above the certified error is only the rounding allowance, 5.8e-9 of the terms.
-            assert want.error <= got.numerical_error < 1.01 * want.error + 1e-4
+        assert got.authority_identifier == (
+            FINITE_DIFFERENCE_AUTHORITY if kind == "differenced" else ANALYTIC_DIRECTION_AUTHORITY
+        )
+        assert got.curvature_drift_term == pytest.approx(want.drift, rel=1e-9)
+        assert got.derivative == pytest.approx(want.derivative, rel=1e-9)
+        # The error along the predictors is no smaller than along their sum, and a stencil's is
+        # the size of the rounding of what it differences.
+        assert want.error <= got.numerical_error <= 1.01 * (want.error + want.rounding)
         assert got.decision == ("endpoint" if want.derivative > 0.0 else "finite")
+
+
+@pytest.mark.pins_behaviour
+def test_a_differenced_family_is_moved_along_the_direction_alone(monkeypatch) -> None:
+    """Pins that a family without derivatives of its own is differenced along the component's
+    direction: a predictor the direction leaves alone stays where the family may refuse to
+    have it moved (a two-piece row on its join, a scale at its bound). Mutation check:
+    differenced along each predictor, the rows' moves are not parallel."""
+    case = _case("differenced", "binned")
+    lambdas, fit = _face_fit(case, (case.x,))
+    moves, evaluate = [], type(case.family).evaluate_natural
+
+    def evaluating(self, y, theta, plan, derivative_order):
+        moves.append(np.log(theta) - fit.eta)
+        return evaluate(self, y, theta, plan, derivative_order=derivative_order)
+
+    monkeypatch.setattr(type(case.family), "evaluate_natural", evaluating)
+    _derivative(case, lambdas, fit, case.x)
+    assert len(moves) == 4  # one five-point stencil, its centre not needed
+    for move in moves[1:]:
+        assert np.max(np.abs(moves[0][:, 0] * move[:, 1] - moves[0][:, 1] * move[:, 0])) < 1e-12
 
 
 @pytest.mark.pins_behaviour
@@ -403,7 +443,6 @@ def test_a_gradient_pass_leaves_the_rows_an_endpoint_derivative_reads(kind) -> N
         assert held is None
         return
     own = derivatives._endpoint_rows(case.family, case.layout, case.y, case.plan, fit=fit)
-    assert held.authority_identifier == own.authority_identifier
     np.testing.assert_array_equal(held.leverage, own.leverage)
     assert (held.certificate is None) is (own.certificate is None) is (kind == "closed form")
     if own.certificate is not None:

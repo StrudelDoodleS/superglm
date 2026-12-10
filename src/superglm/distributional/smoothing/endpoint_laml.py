@@ -9,14 +9,24 @@ from numbers import Integral, Real
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.distributional.family import (
+    DistributionalFamily,
+    FamilyLikelihoodPlan,
+)
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.endpoint_evidence import (
+    ANALYTIC_DIRECTION_AUTHORITY,
     DIRECTION_AUTHORITIES,
+    FINITE_DIFFERENCE_DIRECTION_AUTHORITY,
     EndpointDirectionDecision,
     EndpointDirectionEvidence,
 )
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverResult
+from superglm.distributional.smoothing.endpoint_direction import (
+    analytic_curvature_direction,
+    finite_difference_curvature_direction,
+)
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.smoothing.penalty_geometry import (
     EndpointLaplaceError,
@@ -330,19 +340,93 @@ def _predictor_direction(
 
 
 @dataclass(frozen=True)
-class _EndpointRows:
-    """A face fit's rows as the endpoint derivatives there read them (``derivatives._endpoint_rows``).
+class _EndpointDrift:
+    """Along one predictor direction, each row's part of the log-determinant's change.
+
+    ``certificate`` bounds each part's error (None: zero on every row).
+    """
+
+    authority_identifier: str
+    rows: NDArray[np.float64]
+    certificate: NDArray[np.float64] | None
+
+
+@dataclass(frozen=True)
+class _AxisRows:
+    """A face fit's rows, differentiated by the family along every predictor.
 
     With ``G_i = X_i Q X_i'`` row ``i``'s leverage block, ``Q`` the fit's inverse penalised
     curvature, ``D1_q`` the derivative of the packed row curvature along predictor ``q``, known
     to within ``C1_q``, and ``w`` two on an off-diagonal packed channel: ``leverage[i, q]`` is
     ``<D1_q[i], G_i>_w`` and ``certificate[i, q]`` is ``<C1_q[i], |G_i|>_w`` (None: zero on
-    every row). Neither reads the component, so one serves every component of the face.
+    every row).
     """
 
-    authority_identifier: str
     leverage: NDArray[np.float64]
     certificate: NDArray[np.float64] | None
+
+    def along(self, eta_direction: NDArray[np.float64]) -> _EndpointDrift:
+        """The rows' derivatives along the predictors, combined."""
+        certificate = self.certificate
+        return _EndpointDrift(
+            ANALYTIC_DIRECTION_AUTHORITY,
+            eta_direction * self.leverage,
+            None if certificate is None else np.abs(eta_direction) * certificate,
+        )
+
+
+@dataclass(frozen=True)
+class _DirectionRows:
+    """A face fit's rows, for a family without its own derivative along every predictor.
+
+    ``weighted_blocks`` holds each row's ``G_i w`` (:class:`_AxisRows`).
+    """
+
+    family: DistributionalFamily
+    y: NDArray
+    eta: NDArray[np.float64]
+    links: tuple
+    likelihood_plan: FamilyLikelihoodPlan
+    weighted_blocks: NDArray[np.float64]
+
+    def along(self, eta_direction: NDArray[np.float64]) -> _EndpointDrift:
+        """The rows' derivative along the direction, the family's own or differenced."""
+        arguments = (
+            self.family,
+            self.y,
+            self.eta,
+            eta_direction,
+            self.links,
+            self.likelihood_plan,
+        )
+        try:
+            analytic = analytic_curvature_direction(*arguments)
+            if analytic is not None:
+                authority, (values, certificate) = ANALYTIC_DIRECTION_AUTHORITY, analytic
+            else:
+                numeric = finite_difference_curvature_direction(*arguments)
+                authority = FINITE_DIFFERENCE_DIRECTION_AUTHORITY
+                values, certificate = numeric.values, numeric.certificate
+        except (TypeError, ValueError, FloatingPointError, OverflowError) as exc:
+            raise EndpointLaplaceError(
+                "family could not evaluate the endpoint curvature direction"
+            ) from exc
+        blocks = self.weighted_blocks
+        if values.shape != blocks.shape or (
+            certificate is not None
+            and (certificate.shape != blocks.shape or np.any(certificate < 0.0))
+        ):
+            raise EndpointLaplaceError("family returned an invalid endpoint curvature direction")
+        return _EndpointDrift(
+            authority,
+            blocks * values,
+            None if certificate is None else np.abs(blocks) * certificate,
+        )
+
+
+#: What every endpoint derivative at one face fit reads of its rows (``derivatives._endpoint_rows``).
+#: Neither kind reads the component, so one serves every component of the face.
+_EndpointRows = _AxisRows | _DirectionRows
 
 
 def evaluate_endpoint_laplace_derivative(
@@ -408,28 +492,27 @@ def evaluate_endpoint_laplace_derivative(
     profiled_cross = retained_inverse @ (cross_curvature @ selected_score)
     coefficient_direction = selected_basis @ selected_score - retained_basis @ profiled_cross
     eta_direction = _predictor_direction(layout, coefficient_direction)
-    pass_rows = rows()
-    # tr(R^-1 B' (sum_i X_i' D_i X_i) B) = sum_i <D_i, G_i>_w, the rows' curvature moving by
-    # D_i = sum_q (X_q d)[i] D1_q[i] along d, the coefficient direction.
-    drift_rows = eta_direction * pass_rows.leverage
-    absolute_drift = float(np.sum(np.abs(drift_rows), dtype=np.float64))
+    # tr(R^-1 B' (sum_i X_i' D_i X_i) B) = sum_i <D_i, G_i>_w, D_i the change of row i's
+    # curvature along the coefficient direction.
+    drift = rows().along(eta_direction)
+    curvature_drift_term = float(np.sum(drift.rows, dtype=np.float64))
     # Half the drift term's error: each row's is contracted before the rows are summed, so
     # rows of mixed sign cancel none of it.
     certificate_error = (
         0.0
-        if pass_rows.certificate is None
-        else 0.5 * float(np.sum(np.abs(eta_direction) * pass_rows.certificate, dtype=np.float64))
+        if drift.certificate is None
+        else 0.5 * float(np.sum(drift.certificate, dtype=np.float64))
     )
-    if not np.isfinite(absolute_drift) or not np.isfinite(certificate_error):
+    if not np.isfinite(curvature_drift_term) or not np.isfinite(certificate_error):
         raise EndpointLaplaceError("family returned an invalid endpoint curvature direction")
 
     profile_score_term = -float(selected_score @ selected_score)
     schur = selected_curvature - cross_curvature.T @ retained_inverse @ cross_curvature
     curvature_schur_term = float(np.trace(schur))
-    curvature_drift_term = float(np.sum(drift_rows, dtype=np.float64))
     derivative = 0.5 * (profile_score_term + curvature_schur_term + curvature_drift_term)
-    magnitude = (
-        abs(profile_score_term) + float(np.sum(np.abs(schur), dtype=np.float64)) + absolute_drift
+    magnitude = max(
+        abs(profile_score_term) + abs(curvature_schur_term) + abs(curvature_drift_term),
+        float(np.sum(np.abs(schur), dtype=np.float64)),
     )
     operations = max(eta.shape[0], layout.n_coefficients, selected_rank, 1)
     error_scale = 65536.0 * operations * np.finfo(np.float64).eps * magnitude
@@ -450,7 +533,7 @@ def evaluate_endpoint_laplace_derivative(
     else:
         decision = "unresolved"
     return EndpointLaplaceDerivative(
-        authority_identifier=pass_rows.authority_identifier,
+        authority_identifier=drift.authority_identifier,
         decision=decision,
         derivative=derivative,
         profile_score_term=profile_score_term,
