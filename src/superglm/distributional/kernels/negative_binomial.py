@@ -10,6 +10,7 @@ counts stay small.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -757,13 +758,17 @@ def _compiled_rows(
 class NegativeBinomialPredictorRows:
     """A fit's rows in predictor coordinates, for the log mean and the log size.
 
-    Owner: the fit session (``PassFactors``); it holds the validated counts and weights,
-    which no later pass changes, and ``carrier``, the factorial carrier's total, which no
-    parameter moves. :meth:`evaluate` declines a block with ``completed`` False where any
-    row needs the natural route.
+    Owner: the fit session (``PassFactors``), or the gradient pass for its third
+    derivatives; it holds the validated counts and weights, which no later pass changes, and
+    ``carrier``, the factorial carrier's total, which no parameter moves. :meth:`evaluate`
+    and the blocks of :meth:`blocks` decline with False where any row needs the natural route.
     """
 
     __slots__ = ("_counts", "_prior", "_weights", "carrier")
+    # The compiled kernels every block of a gradient pass calls, and the (axis, channel) of
+    # the one third derivative its rows hold to a bound: the size's, thrice.
+    kernels = (_compiled.third_predictor_rows,)
+    certified = (1, 2)
 
     def __init__(self, counts, weights, prior: bool, carrier: float) -> None:
         self._counts = _compiled_operand(counts, np.int64)
@@ -778,9 +783,24 @@ class NegativeBinomialPredictorRows:
             derivative_order, _SERIES_EXPONENTS, _SERIES_BERNOULLI,
         )  # fmt: skip
 
+    def blocks(self, eta, values, error) -> Callable[[int, int], bool]:
+        """``evaluate(first, last)`` writing rows ``first..last`` of ``eta`` ``(n, 2)``: their
+        third derivatives into ``values`` ``(2, n, 3)`` and the ``certified`` entry's error
+        bounds into ``error`` ``(n,)``; False where it declines. See ``third_predictor_rows``.
+        """
+        operand = _compiled_operand(eta, _FLOAT)
+
+        def evaluate(first: int, last: int) -> bool:
+            return _compiled.third_predictor_rows(
+                self._counts, self._weights, self._prior, operand, first, last,
+                _SERIES_EXPONENTS, _SERIES_BERNOULLI, values, error,
+            )  # fmt: skip
+
+        return evaluate
+
 
 def _compiled_operand(values, dtype) -> NDArray:
-    """``values`` as the read-only C vector the row kernel compiles one signature for."""
+    """``values`` as the read-only C array the row kernels compile one signature for."""
     view = np.ascontiguousarray(values, dtype=dtype).view()
     view.flags.writeable = False
     return view
@@ -1304,8 +1324,8 @@ def _warmup_negative_binomial() -> None:
     The theta-series core, the expected size information, which the
     terminal curvature policy falls back to and ``coefficient_curvature=
     "fisher"`` steps with, the row evaluation, and the predictor-coordinate rows
-    a binned fit's passes take. The LAML endgame's third- and fourth-derivative
-    kernels compile on first use, as the Tweedie family's do.
+    a binned fit's passes and its Newton finish's gradient passes take. The
+    fourth-derivative kernels compile on first use, as the Tweedie family's do.
     """
     rows = np.zeros(0, dtype=np.int64)
     values = np.zeros(0, dtype=_FLOAT)
@@ -1321,6 +1341,8 @@ def _warmup_negative_binomial() -> None:
         rows, values, values, values, True, 2, _SERIES_EXPONENTS, _SERIES_BERNOULLI, 0, 0,
         values, np.zeros((0, 2), dtype=_FLOAT), np.zeros((0, 3), dtype=_FLOAT),
     )  # fmt: skip
-    NegativeBinomialPredictorRows(rows, values, True, 0.0).evaluate(
-        0, 0, 0, np.zeros((7, 0), dtype=_FLOAT), 2
-    )
+    predictor_rows = NegativeBinomialPredictorRows(rows, values, True, 0.0)
+    predictor_rows.evaluate(0, 0, 0, np.zeros((7, 0), dtype=_FLOAT), 2)
+    predictor_rows.blocks(
+        np.zeros((0, 2), dtype=_FLOAT), np.zeros((2, 0, 3), dtype=_FLOAT), np.zeros(0, dtype=_FLOAT)
+    )(0, 0)

@@ -1278,11 +1278,15 @@ _FIRST_USE: dict[str, str] = {
     # Gram backend and beside numerics only): which fits reach each kernel,
     # its compile time on top of warmup(), and its load from a filled cache.
     **dict.fromkeys(
-        (_TWEEDIE + "_tweedie_third_row", _TWEEDIE + "_tweedie_hessian_direction_rows"),
-        "the natural route's Tweedie third derivatives: a gradient pass takes the compiled "
-        "third rows, which warmup() compiles, and reaches these only where those decline (a "
-        "row outside their window, links other than the family's own, a bounded, censored or "
-        "truncated plan); none of the first fits here does",
+        (
+            _TWEEDIE + "_tweedie_third_row",
+            _TWEEDIE + "_tweedie_hessian_direction_rows",
+            _NB + "_log_third_rows",
+        ),
+        "the natural route's Tweedie and negative binomial third derivatives: a gradient pass "
+        "takes the compiled third rows, which warmup() compiles, and reaches these only where "
+        "those decline (a row outside their window, links other than the family's own, a "
+        "bounded, censored or truncated plan); none of the first fits here does",
     ),
     **dict.fromkeys(
         [
@@ -1300,23 +1304,11 @@ _FIRST_USE: dict[str, str] = {
                     "_series_cumulants",
                 )
             ),
-            *(
-                _NB + name
-                for name in (
-                    "_log_third_rows",
-                    "_log_fourth_rows",
-                    "_log_third_row",
-                    "_log_fourth_row",
-                    "_tail_moment_one",
-                    "_tail_moment_two",
-                    "_tail_moment_three",
-                )
-            ),
+            *(_NB + name for name in ("_log_fourth_rows", "_log_fourth_row", "_tail_moment_three")),
             "superglm.distributional.kernels.gamma._small_shape_jdd_series",
         ],
         "a SuperLSS Newton finish's exact fourth derivatives (an exact Hessian pass: Tweedie, "
-        "negative binomial, gamma below shape 1/4) and the negative binomial's third (each "
-        "gradient pass of its finish); none of the first fits here reaches them",
+        "negative binomial, gamma below shape 1/4); none of the first fits here reaches them",
     ),
     **dict.fromkeys(
         (

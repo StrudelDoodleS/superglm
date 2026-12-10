@@ -815,14 +815,21 @@ def _compiled_first_derivative(
     jobs run exactly once whatever the rows do. A refusal (``_REFUSALS``) raised while the
     rows are prepared or a block evaluated declines, as a row does. Each block writes only
     its own rows, and a row's values read that row alone, so the bits do not depend on the
-    workers.
+    workers. The one entry a row holds to an error bound, ``rows.certified``'s (axis,
+    channel), writes its certificate there.
     """
     n_observations, k_parameters = eta.shape
-    values = np.empty(
-        (k_parameters, n_observations, k_parameters * (k_parameters + 1) // 2), dtype=np.float64
-    )
+    channels = k_parameters * (k_parameters + 1) // 2
+    values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
+    certificates = [_no_error(values[q]) for q in range(k_parameters)]
+    error = None
+    if rows.certified is not None:
+        # One plane a channel, so the planes no block writes stay untouched zero pages.
+        axis, channel = rows.certified
+        planes = np.zeros((channels, n_observations), dtype=np.float64)
+        certificates[axis], error = planes.T, planes[channel]
     try:
-        evaluate = rows.blocks(eta, values)
+        evaluate = rows.blocks(eta, values, error)
     except _REFUSALS:
         _beside(None, None, section)
         return None
@@ -848,7 +855,7 @@ def _compiled_first_derivative(
     if declined[0]:
         return None
     return _AnalyticFirst(
-        axes=tuple((values[q], _no_error(values[q])) for q in range(k_parameters)), stacked=values
+        axes=tuple((values[q], certificates[q]) for q in range(k_parameters)), stacked=values
     )
 
 

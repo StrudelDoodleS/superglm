@@ -479,6 +479,7 @@ class TweedieThirdRows:
     # The compiled kernels every block calls (``pooled_for``'s ``kernels``), in a tuple: a
     # dispatcher held as a class attribute would bind as a method.
     kernels = (_compiled._tweedie_third_predictor_rows,)
+    certified = None  # no entry carries an error bound
 
     def __init__(self, y, weight, semantics, power_link) -> None:
         self._y = _compiled_operand(y)
@@ -486,11 +487,12 @@ class TweedieThirdRows:
         self._mode = 0 if semantics == "prior" else 1
         self._link = power_link
 
-    def blocks(self, eta, values) -> Callable[[int, int], bool]:
+    def blocks(self, eta, values, error=None) -> Callable[[int, int], bool]:
         """``evaluate(first, last)`` writing rows ``first..last`` of ``eta`` ``(n, 3)`` into
         ``values`` ``(3, n, 6)``, each row from its own predictors alone; False where it declines.
 
-        One power serving every row is put through the link once, here.
+        One power serving every row is put through the link once, here. ``error`` is not
+        written (``certified``).
         """
         operand = np.ascontiguousarray(eta, dtype=np.float64).view()
         operand.flags.writeable = False

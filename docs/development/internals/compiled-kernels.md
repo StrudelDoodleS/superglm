@@ -348,9 +348,9 @@ skipped and the kernel compiles again later. This save routine is adapted
 from Numba's own and carries Numba's BSD licence notice in the source.
 
 A few kernels are left to compile on first use, because few fits reach them:
-the third and fourth derivatives a SuperLSS fit needs only at a
-smoothing-parameter endpoint, a fit's diagnostics, and some rarely run
-fallbacks.
+the fourth derivatives of a SuperLSS fit's smoothing search, the third where
+a Tweedie or negative binomial fit's compiled rows decline, a fit's
+diagnostics, and some rarely run fallbacks.
 
 ## Adding a kernel
 
