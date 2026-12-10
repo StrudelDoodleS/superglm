@@ -621,7 +621,8 @@ def test_a_factor_gives_the_full_matrix_s_numbers():
     inverse = np.linalg.inv(full)
     np.testing.assert_allclose(np.asarray(found.pseudo_inverse()), inverse, rtol=1e-9, atol=1e-13)
     np.testing.assert_allclose(found.pseudo_inverse().diagonal(), np.diag(inverse), rtol=1e-11)
-    np.testing.assert_allclose(found.pseudo_inverse() @ rhs[:, 0], inverse @ rhs[:, 0], rtol=1e-9)
+    for values in (rhs, rhs[:, 0]):
+        np.testing.assert_allclose(found.pseudo_inverse() @ values, inverse @ values, rtol=1e-9)
     squares = np.sum(inverse[matrix.levels, matrix.levels] ** 2)
     assert found.pseudo_inverse().level_squares() == pytest.approx(squares, rel=1e-11)
     others = np.array([0, FIRST + COUNT, FIRST + COUNT + 1])

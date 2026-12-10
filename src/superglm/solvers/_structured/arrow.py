@@ -276,7 +276,8 @@ class ArrowInverse(_Blocks):
         small, large = values[self.small_indices], values[self.structured_indices]
         product = np.empty(values.shape)
         product[self.small_indices] = self.A @ small + self.C.T @ large
-        own = self.pivots * large + self.spread @ (self.spread.T @ large)
+        pivots = self.pivots.reshape((-1,) + (1,) * (values.ndim - 1))
+        own = pivots * large + self.spread @ (self.spread.T @ large)
         product[self.structured_indices] = self.C @ small + own
         return product
 
