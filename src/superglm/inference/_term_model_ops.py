@@ -327,7 +327,13 @@ def drop1(
     from superglm._weight_units import solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
 
-    if left_out_notes(model._interaction_specs) and np.shape(model._fit_weights) == (n,):
+    left_out = bool(left_out_notes(model._interaction_specs))
+    if left_out and model._fit_weights is None:
+        raise ValueError(
+            "drop1() compares fits on the rows this one read, some of the training rows, and "
+            "retain_fit_state=False released which; refit with retain_fit_state=True"
+        )
+    if left_out and np.shape(model._fit_weights) == (n,):
         # Every comparison is on the rows the model was fitted on.
         fitted = np.flatnonzero(model._fit_weights)
         X, n = as_eager_frame(X).take_rows(fitted), len(fitted)

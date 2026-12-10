@@ -98,6 +98,7 @@ from superglm.editor.terms import (
 from superglm.editor.unseen import UnseenChoice
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
 from superglm.model import fit_method
+from superglm.model.fit_state import given_weights
 from superglm.model_selection import CrossValidationResult
 from superglm.solvers.dispersion import model_weight_semantics
 
@@ -1533,13 +1534,13 @@ class EditorSession:
                         dataset.y,
                         dataset.sample_weight,
                         dataset.offset,
-                        fit_weights=model._fit_weights,
+                        fit_weights=given_weights(model),
                         fit_offset=model._fit_offset,
                         own_frame=dataset.X is model._fit_X_ref,
                     )
                 ):
                     return False
-                if dataset.sample_weight is None and not np.all(model._fit_weights == 1.0):
+                if dataset.sample_weight is None and not np.all(given_weights(model) == 1.0):
                     return False
                 if dataset.offset is None and model._fit_offset is not None:
                     return False

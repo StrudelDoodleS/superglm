@@ -22,7 +22,7 @@ from superglm.inference._term_model_ops import (
 from superglm.inference._term_ops import (
     term_inference as _term_inference,
 )
-from superglm.model.fit_state import fitted_lambda2, fitted_penalty
+from superglm.model.fit_state import fitted_lambda2, fitted_penalty, given_weights
 
 _EDITOR_STALE_INFERENCE_MESSAGE = (
     "Editor coefficient edits make fitted standard errors and confidence "
@@ -177,7 +177,7 @@ def metrics(model, X, y, sample_weight=None, offset=None):
             y,
             sample_weight,
             offset,
-            fit_weights=getattr(model, "_fit_weights", None),
+            fit_weights=given_weights(model),
             fit_offset=getattr(model, "_fit_offset", None),
             own_frame=True,
         )

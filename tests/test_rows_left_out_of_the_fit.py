@@ -282,6 +282,26 @@ def test_dropping_a_term_is_compared_on_the_fitted_rows():
     pd.testing.assert_frame_equal(found, expected, rtol=1e-6)
 
 
+def test_a_fit_that_released_its_rows_refuses_to_drop_a_term():
+    X, y, _ = poisson_book()
+    model = fitted(declared(retain_fit_state=False), X, y)
+    with pytest.raises(ValueError, match="refit with retain_fit_state=True"):
+        model.drop1(X, y)
+
+
+@pytest.mark.pins_behaviour
+def test_a_repair_after_the_fit_takes_the_weights_it_was_given():
+    """Pins that a repair reads the fit's own weights as the same, whichever rows it left out."""
+    X, y, _ = poisson_book()
+    weight = np.ones(len(X))
+    age = sg.Spline(n_knots=10, constraint=sg.Constraint.postfit.decreasing)
+    repaired = []
+    for given in (None, weight):
+        model = fitted(declared(age), X, y, sample_weight=weight)
+        repaired.append(model.apply_shape_postfit(X, sample_weight=given).predict(X))
+    np.testing.assert_allclose(*repaired)
+
+
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("family", ["poisson", "tweedie"])
 def test_a_fit_that_left_rows_out_is_read_again_on_every_row(family):

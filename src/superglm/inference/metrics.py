@@ -53,7 +53,7 @@ from superglm.inference.covariance import (  # noqa: F401
     covariance_slope_view,
 )
 from superglm.inference.summary import ModelSummary, _CoefRow
-from superglm.model.fit_state import fitted_lambda2, fitted_penalty
+from superglm.model.fit_state import fitted_lambda2, fitted_penalty, given_weights
 from superglm.model.retired_state import retained_linear_state
 from superglm.model.state_ops import (
     _grouped_active_state,
@@ -662,7 +662,7 @@ class ModelMetrics:
                         y,
                         sample_weight,
                         offset,
-                        fit_weights=getattr(model, "_fit_weights", None),
+                        fit_weights=given_weights(model),
                         fit_offset=getattr(model, "_fit_offset", None),
                         own_frame=self._X is fit_X,
                     )
