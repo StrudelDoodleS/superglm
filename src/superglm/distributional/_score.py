@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -68,11 +69,21 @@ def _group_limits(group, chunk_size, weights, with_intercept):
     return low, high
 
 
+def stop_scale(objective: float, observations: float) -> float:
+    """What a stop compares a slope of ``objective``, or a gain in it, with.
+
+    Its own size (Dennis and Schnabel's section 7.2), up to two an observation. The rest of a
+    larger one is a constant, such as the factorials a count family leaves out.
+    """
+    return 1.0 + min(abs(objective), 2.0 * observations)
+
+
 @dataclass(frozen=True, eq=False)
 class ScoreUnits:
     centre: NDArray[np.float64]
     spread: NDArray[np.float64]
     intercept: NDArray[np.intp]
+    observations: float = math.inf
 
     @classmethod
     def from_layout(cls, layout: StackedLayout, dense_matrices, chunk_size, weights) -> ScoreUnits:
@@ -120,7 +131,10 @@ class ScoreUnits:
                 spread[slopes] = np.where(scale > 0.0, scale, 1.0)
         for values in (centre, spread, intercept):
             values.setflags(write=False)
-        return cls(centre, spread, intercept)
+        return cls(centre, spread, intercept, float(provenance.likelihood_count))
+
+    def scale(self, objective: float) -> float:
+        return stop_scale(objective, self.observations)
 
     def gradient(self, score):
         """Chain rule for centred and rescaled coefficients, for vectors or columns."""
@@ -158,4 +172,4 @@ class ScoreUnits:
             if normals is None:
                 normals = self.face_normals(face)
             scaled -= normals @ (normals.T @ scaled)
-        return float(np.max(np.abs(scaled), initial=0.0) / (1.0 + abs(objective)))
+        return float(np.max(np.abs(scaled), initial=0.0) / self.scale(objective))

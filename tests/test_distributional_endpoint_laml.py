@@ -1321,7 +1321,7 @@ def test_private_score_only_solver_continues_past_ordinary_objective_step_stop()
     assert ordinary.iterations == 15
     np.testing.assert_array_equal(ordinary.coefficients, np.array([4.75]))
     assert ordinary.history[0].objective_relative_change == pytest.approx(
-        31.0 / 288.0,
+        31.0 / 96.0,
         rel=0.0,
         abs=16.0 * epsilon,
     )

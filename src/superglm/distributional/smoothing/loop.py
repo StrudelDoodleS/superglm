@@ -475,7 +475,9 @@ class _SmoothingSearch:
         self.y = y
         self.likelihood_plan = likelihood_plan
         self.inner_config = inner_config
-        self.outer_config = outer_config
+        self.outer_config = replace(
+            outer_config, observations=float(likelihood_plan.weights.likelihood_count)
+        )
         self.chunk_size = chunk_size
         self.phase_recorder = phase_recorder
         self.reuse_session = _DenseObservedReuseSession()

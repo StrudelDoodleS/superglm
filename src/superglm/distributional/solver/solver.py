@@ -1480,7 +1480,7 @@ def _run_iterations(
             )
         objective_relative_change = abs(
             accepted.penalized_optimizing_log_likelihood - state.penalized_optimizing_log_likelihood
-        ) / (1.0 + abs(state.penalized_optimizing_log_likelihood))
+        ) / context.score_units.scale(state.penalized_optimizing_log_likelihood)
         accepted_step = accepted.coefficients - state.coefficients
         step_relative = context.score_units.step_relative(accepted_step, accepted.coefficients)
         accepted_score_relative = _optimization_score_relative(
@@ -1948,7 +1948,7 @@ def _terminal_step_improves_objective(
     face = context.coefficient_face
     retained_score = score if face is None else face.reduce_vector(score)
     objective = state.penalized_optimizing_log_likelihood
-    limit = max(config.tolerance * (1 + abs(objective)), abs(np.spacing(objective)))
+    limit = max(config.tolerance * context.score_units.scale(objective), abs(np.spacing(objective)))
 
     def improves(candidate: NDArray) -> bool:
         if not np.all(np.isfinite(candidate)):
