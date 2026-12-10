@@ -1604,7 +1604,9 @@ stop:
    line search fails, the full BFGS step is tried from the same point. The search stops at a stationary point of the box-constrained
    problem: the largest projected gradient component below
    `reml_tol * (1 + |LAML|)`, the objective change below the same bar, and the
-   estimated remaining quadratic improvement below the same bar.
+   estimated remaining quadratic improvement below the same bar. Under
+   `outer="efs+stationary"` it also forms the exact Hessian there, and goes on
+   if that is not positive definite on the terms still free to move.
 
 `outer="efs"` runs the warm-up alone until its own stop. That stop asks for
 the fixed-point residual below `reml_tol` without scaling it by the objective,
@@ -1742,7 +1744,8 @@ fit with a term on an exact face is therefore never certified, whatever its
 endpoint evidence: read `exact_face_components_` beside the flag. When the Newton
 endgame computes the exact Hessian of the LAML in log λ, it publishes that
 matrix as `smoothing_hessian`, with its certificate, for smoothing-parameter
-uncertainty. A stationary fit can stop before that Hessian pass. If it retained
+uncertainty. A stationary fit can stop before that Hessian pass; under
+`outer="efs+stationary"`, only when no term is still free to move. If it retained
 the authenticated training rows, corrected-covariance inference can replay the
 Hessian once without mutating or republishing fit state; a compact fit without
 a published Hessian gets the fixed covariance and a `ConvergenceWarning` saying

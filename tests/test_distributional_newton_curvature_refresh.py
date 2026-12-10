@@ -185,6 +185,7 @@ def _controlled_endgame(
     penalty_hessian=lambda r: np.eye(r.size),
     newton_hessian="exact",
     outer="efs+newton",
+    handed_off=False,
 ):
     """The endgame from log lambdas ``(0, 0)`` on a controlled objective with exact derivatives.
 
@@ -192,8 +193,9 @@ def _controlled_endgame(
     with ``value`` at the trial's log lambdas; every derivative pass reports ``gradient``, the
     derivative-free Hessian ``penalty_hessian`` and, when asked, ``hessian`` with a Hessian
     certificate of ``certificate`` in every entry; the endgame steps on the curvature
-    ``newton_hessian`` names, under the schedule ``outer``. Returns the outcome, the iteration
-    records and each ``newton``/``bfgs`` direction's active mask.
+    ``newton_hessian`` names, under the schedule ``outer``. ``handed_off`` starts it behind the
+    warm-up's last round, at no objective change, so the start may itself be a stop. Returns the
+    outcome, the iteration records and each ``newton``/``bfgs`` direction's active mask.
     """
     from superglm.distributional.smoothing import loop
 
@@ -248,6 +250,15 @@ def _controlled_endgame(
     monkeypatch.setattr(newton, "_fresh_raw_evidence", lambda *a, **kw: state.evidence)
     start = replace(state, lambdas=dict.fromkeys(state.lambdas, 1.0), objective=value(np.zeros(2)))
     history = []
+    if handed_off:
+        history.append(
+            replace(
+                kwargs["history"][-1],
+                lambdas_after=dict(start.lambdas),
+                objective_before=start.objective,
+                objective_after=start.objective,
+            )
+        )
     outcome = newton.run_newton_endgame(
         *args,
         **{
@@ -509,6 +520,78 @@ def test_an_interpolation_step_that_freezing_erases_falls_back_to_the_next_direc
 def _counted(curvature, calls):
     """``curvature`` that records each call: the endgame asks for it only on an exact pass."""
     return lambda r: calls.append(r.copy()) or curvature(r)
+
+
+def _saddle_under_a_small_slope(monkeypatch, outer, budget):
+    """The endgame handed off at a saddle of ``100 + x^2/2 - z^2/2 + z^4/4``, ``z = y + 3e-8``.
+
+    At the start ``(0, 0)`` the gradient is ``(0, -3e-8)``, under the stop's bar, and the exact
+    Hessian ``diag(1, -1)``; the derivative-free one is the identity everywhere. The minima are
+    at ``x = 0``, ``z = 1`` and ``z = -1``. Returns the outcome, the records and the log lambdas
+    of every exact Hessian pass.
+    """
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 100.0 + r[0] ** 2 / 2 + (r[1] + 3e-8) ** 2 * ((r[1] + 3e-8) ** 2 / 4 - 0.5),
+        lambda r: np.array([r[0], (r[1] + 3e-8) * ((r[1] + 3e-8) ** 2 - 1.0)]),
+        _counted(lambda r: np.diag([1.0, 3.0 * (r[1] + 3e-8) ** 2 - 1.0]), exact_passes),
+        certificate=0.0,
+        budget=budget,
+        outer=outer,
+        handed_off=True,
+    )
+    return outcome, steps, exact_passes
+
+
+def test_the_strict_stop_stands_on_an_exact_hessian_formed_there(monkeypatch):
+    """``"efs+stationary"`` publishes ``stationary`` only where the exact Hessian, formed at the
+    stop itself, is positive definite on the active terms: handed off at a saddle whose slope
+    is under the bar, it steps off along the negative curvature to the minimum, and publishes
+    that Hessian. The unfixed endgame stopped at the saddle and formed none."""
+    outcome, steps, exact_passes = _saddle_under_a_small_slope(monkeypatch, "efs+stationary", 100)
+    assert outcome.kind == "stationary"
+    assert steps and steps[0].newton_ridge > 0.0
+    rho = np.log(list(outcome.state.lambdas.values()))
+    np.testing.assert_allclose(rho, [0.0, 1.0], atol=1e-6)
+    np.testing.assert_array_equal(exact_passes[-1], rho)
+    np.testing.assert_allclose(outcome.derivatives.hessian, np.diag([1.0, 2.0]), rtol=1e-5)
+
+
+def test_the_strict_search_that_runs_out_on_a_saddle_says_so(monkeypatch):
+    """One step from the saddle is not off it: at the iteration limit the search has run out,
+    and says so. The unfixed endgame called the saddle ``stationary``."""
+    outcome, steps, exact_passes = _saddle_under_a_small_slope(monkeypatch, "efs+stationary", 1)
+    assert outcome.kind == "max_iterations"
+    assert len(steps) == 1 and steps[0].accepted
+    assert len(exact_passes) == 1  # at the hand-off, whose step is taken on it
+
+
+def test_the_strict_stop_reads_the_terms_whose_slope_has_no_sign(monkeypatch):
+    """A free term with no slope to sign takes no step, but the exact Hessian still curves
+    downward along it, so the strict search does not call the point ``stationary``. The unfixed
+    endgame did."""
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 100.0 + 3e-8 * r[0] + r[0] ** 2 / 2 - r[1] ** 2 / 2 + r[1] ** 4 / 4,
+        lambda r: np.array([3e-8 + r[0], r[1] ** 3 - r[1]]),
+        lambda r: np.diag([1.0, 3.0 * r[1] ** 2 - 1.0]),
+        certificate=0.0,
+        budget=100,
+        outer="efs+stationary",
+        handed_off=True,
+    )
+    assert outcome.kind == "gradient_unresolved"
+    np.testing.assert_allclose(outcome.derivatives.hessian, np.diag([1.0, -1.0]))
+
+
+@pytest.mark.pins_behaviour
+def test_the_other_schedules_stop_at_a_hand_off_on_the_curvature_at_hand(monkeypatch):
+    """Pins that only the strict schedule forms the stop's Hessian: ``"efs+newton"`` still ends
+    at that hand-off, judged on the derivative-free Hessian, with no step and no exact pass."""
+    outcome, steps, exact_passes = _saddle_under_a_small_slope(monkeypatch, "efs+newton", 100)
+    assert outcome.kind == "stationary"
+    assert not steps and not exact_passes
 
 
 def test_an_indefinite_derivative_free_hessian_takes_the_exact_pass(monkeypatch):
