@@ -1576,8 +1576,8 @@ _PROGRAM_TOL = 1e-5
 _CERTIFICATE_SPREAD = 1e8
 
 
-#: Rows ``_unmoved_rows`` is asked about at once, a covariate's usual bins and more: its program's
-#: cost grows faster than its rows.
+#: Rows ``_held_rows`` asks ``_unmoved_rows`` about: more than a covariate's bins, and few enough
+#: that its program, whose cost grows faster than its rows, is a small part of a fit.
 _CERTIFIED_ROWS = 512
 
 

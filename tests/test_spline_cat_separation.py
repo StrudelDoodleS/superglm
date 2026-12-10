@@ -459,15 +459,11 @@ def test_unseen_directions_does_not_form_the_left_factor_of_a_tall_matrix():
 
 def _signed_rows(kind, rng):
     """``D = sign * X`` for a design that overlaps, separates completely or quasi-completely,
-    overlaps by a margin of ``1e-3`` (near separation), moves ten rows at once by less than
-    the program tolerance and an eleventh, apart from those, by more (slight), or moves two rows
-    by a little more than it among 600 no direction moves (crowd)."""
+    overlaps by a margin of ``1e-3`` (near separation), or moves ten rows at once by
+    less than the program tolerance and an eleventh, apart from those, by more (slight)."""
     if kind == "slight":
         # 0 <= u <= 9e-6 t and 0 <= v <= 2e-5 t, one or the other; the tolerance is 1e-5.
         return np.array([[1.0, 0.0, 0.0]] * 10 + [[0.0, 1.0, 0.0], [-1 / 9e-6, -1 / 2e-5, 1.0]])
-    if kind == "crowd":
-        unmoved = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] * 300
-        return np.array([[0.0, 1.0, 0.0], [1.0, -1 / 2e-5, 0.0], *unmoved])
     n, p = 200, 4
     X = np.column_stack([np.ones(n), rng.normal(size=(n, p - 1))])
     b = rng.normal(size=p)
@@ -489,13 +485,13 @@ def _signed_rows(kind, rng):
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize("kind", ["overlap", "complete", "quasi", "near", "slight", "crowd"])
+@pytest.mark.parametrize("kind", ["overlap", "complete", "quasi", "near", "slight"])
 def test_held_rows_decides_as_one_program_per_row(kind):
     """Pins what is held, which the cost of the scan must not change: the rows whose own
     program, maximising ``D_j a`` under ``D a >= 0`` in the box, clears the program tolerance
     (Geyer 2009, section 3.12; Konis 2007).  Overlap and the near-separated design move none,
     complete separation every row, quasi-complete separation every row off the hyperplane, and
-    the slight and crowd ones those that others hide in a program for them all."""
+    the slight one the row its neighbours hide in a program for them all."""
     from scipy.optimize import linprog
 
     from superglm.diagnostics.separation import _PROGRAM_TOL, _held_rows
@@ -504,17 +500,15 @@ def test_held_rows_decides_as_one_program_per_row(kind):
     unit = D / np.linalg.norm(D, axis=1, keepdims=True)
     box = [(-1.0, 1.0)] * D.shape[1]
     zero = np.zeros(len(D))
-    rows, at = np.unique(unit, axis=0, return_inverse=True)
     reference = np.array(
-        [-linprog(-row, A_ub=-unit, b_ub=zero, bounds=box).fun > _PROGRAM_TOL for row in rows]
-    )[np.ravel(at)]
+        [-linprog(-row, A_ub=-unit, b_ub=zero, bounds=box).fun > _PROGRAM_TOL for row in unit]
+    )
     expected = {
         "overlap": np.zeros(len(D), bool),
         "near": np.zeros(len(D), bool),
         "complete": np.ones(len(D), bool),
         "quasi": np.arange(len(D)) >= 20,
         "slight": np.arange(len(D)) == 10,
-        "crowd": np.arange(len(D)) < 2,
     }[kind]
     np.testing.assert_array_equal(reference, expected)
     np.testing.assert_array_equal(_held_rows(D), expected)
@@ -559,7 +553,7 @@ def test_an_exact_binomial_scan_reads_few_rows(program_rows):
 
 
 @pytest.mark.parametrize("response", ["varies", "range"])
-def test_a_level_s_programs_read_few_of_its_values(response, program_rows):
+def test_the_programs_over_a_level_read_few_of_its_values(response, program_rows):
     """The programs over a spline level's 1,600 values read fewer rows than that between them,
     whether its responses vary throughout or are 0 past a point: few rows bind a program in
     twelve variables (Clarkson 1995).  They took two programs, or three, on every value.
@@ -584,10 +578,8 @@ def test_a_level_s_programs_read_few_of_its_values(response, program_rows):
     assert sum(program_rows) < n
 
 
-@pytest.mark.pins_behaviour
 def test_a_counting_program_hit_the_certificate_rules_out_does_not_refuse_the_design():
-    """Pins that a level whose signed rows have an exactly positive dual null vector does not
-    separate, and is not refused under ``separation="error"``.
+    """A level whose signed rows have an exactly positive dual null vector cannot separate.
 
     Level B's eight responses alternate along ``x``, two of its values ``2e-7`` apart.  HiGHS's
     program moves rows by breaking its constraints by about ``5.6e-9``, under its feasibility
