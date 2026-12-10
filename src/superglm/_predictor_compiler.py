@@ -377,6 +377,7 @@ class _Build:
     term_coordinates: bool
     intercept: bool = True
     centre_held_as_scored: bool = False
+    weighted_centre: bool = False
 
     @property
     def scan_curves(self) -> bool:
@@ -440,6 +441,8 @@ def _main_effect(build: _Build, name: str) -> _MainEffect:
     # OrderedCategorical's inner basis, a hosted Piecewise).
     if isinstance(spec, OrderedCategorical):
         spec._inner_geometry_physical_rows = build.physical_rows
+    if isinstance(spec, _SplineBase):
+        spec._weighted_centre = build.weighted_centre
     x_col = build.X.column_array(name)
     scan = bool(build.separation_boundaries) and isinstance(spec, Categorical)
     _adopt_level_universe(build, name, spec)
@@ -1025,6 +1028,7 @@ def compile_predictor_design(
     term_coordinates: bool = False,
     intercept: bool = True,
     centre_held_as_scored: bool = False,
+    weighted_centre: bool = False,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1045,7 +1049,10 @@ def compile_predictor_design(
     curves)``; ``centre_held_as_scored=True`` centres a level's curve held past
     its last response on the curve as scored, so the level's main effect is its
     average relativity as predicted (``SplineCategorical._centred_as_scored``).
-    SuperLSS keeps the shared centring.  ``group_pricing`` and ``alias_prune`` are as
+    SuperLSS keeps the shared centring.  ``weighted_centre=True`` says a spline's
+    curve is printed as it is fitted, centred on ``geometry_weight``, which its cap
+    is then stated on; scalar SuperGLM centres it on each row of positive weight
+    once (``runtime_canonicalize``).  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as
     ``refuse_unsupported_interaction_parents``.  ``eigenbasis_turn=False``
     keeps every raw block in its declared coordinates (``_process_info``).
@@ -1112,6 +1119,7 @@ def compile_predictor_design(
         term_coordinates=term_coordinates,
         intercept=intercept,
         centre_held_as_scored=centre_held_as_scored,
+        weighted_centre=weighted_centre,
     )
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}
