@@ -152,6 +152,20 @@ def _qp_step(
             result = _solve_constrained_qp_with_cold_retry(
                 system, shifted, A, rhs, active, structure=structure, max_iter=200
             )
+            # The QP starts from the unconstrained point moved onto the rows, which need not reach
+            # them; where zero meets every row, that start does.
+            if not result.converged and np.all(rhs <= 0.0):
+                retry = _solve_constrained_qp_with_cold_retry(
+                    system,
+                    shifted,
+                    A,
+                    rhs,
+                    None,
+                    structure=structure,
+                    max_iter=200,
+                    beta_start=np.zeros(A.shape[1]),
+                )
+                result = retry if retry.converged else result
         except (ValueError, np.linalg.LinAlgError):
             continue
         if np.all(np.isfinite(result.beta)):
