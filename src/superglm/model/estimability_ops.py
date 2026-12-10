@@ -47,6 +47,9 @@ The design with its intercept, ``[1, X]``, has null vectors ``[-c' n; n]`` for
 each such ``n`` (``c`` the record's weighted column centre), so a scoring row
 ``[1, x]`` reads ``(x - c)' n``.
 
+A direction of a level's curve that its rows and its penalty both leave unseen is in no
+record: the fit's design leaves it out.  ``unseen_curve_rows`` names the rows that read it.
+
 **The scale.**  The record decided its rank on columns equilibrated by
 ``D = column_scale`` (the norms of the centred weighted columns); the
 intercept's column has norm ``sqrt(sum W)``.  The test is read in that scale,
@@ -555,12 +558,28 @@ def held_direction_rows(model, frame, plan, random_effects: str) -> NDArray | No
     return np.any(np.abs(moved) > PREDICTION_TOLERANCE * size, axis=1)
 
 
+def unseen_curve_rows(frame, plan) -> NDArray | None:
+    """Which predicted rows read a part of their level's curve its training rows never saw, or
+    ``None`` where every level saw all of its curve (``SplineCategorical._unseen``)."""
+    from superglm.features.categorical import unseen_routing_quiet
+    from superglm.model.base import _term_columns
+
+    found = None
+    with unseen_routing_quiet():
+        for term in plan["interactions"]:
+            if getattr(term["spec"], "_unseen", None):
+                rows = term["spec"].unseen_rows(*_term_columns(term, frame), PREDICTION_TOLERANCE)
+                found = rows if found is None else found | rows
+    return found
+
+
 def disclose_non_estimable(model, frame, random_effects: str) -> None:
     """Warn once, naming the predicted rows off the determined space.
 
     Nothing when the fit has no tested direction, inside
     ``non_estimable_warning_quiet``, or when every row is on the space.  A
-    row a held separated set's direction moves is off it (``held_direction_rows``).
+    row a held separated set's direction moves is off it (``held_direction_rows``),
+    and so is one on a part of a level's curve the fit left out (``unseen_curve_rows``).
     """
     if _QUIET.get():
         return
@@ -569,10 +588,13 @@ def disclose_non_estimable(model, frame, random_effects: str) -> None:
     plan = _prediction_plan(model)
     shares = prediction_shares(model, frame, plan, random_effects)
     held = held_direction_rows(model, frame, plan, random_effects)
-    if shares is None and held is None:
+    unseen = unseen_curve_rows(frame, plan)
+    if shares is None and held is None and unseen is None:
         return
     off = np.zeros(len(frame), dtype=bool) if shares is None else shares > PREDICTION_TOLERANCE
-    rows = np.flatnonzero(off if held is None else off | held)
+    for found in (held, unseen):
+        off = off if found is None else off | found
+    rows = np.flatnonzero(off)
     if rows.size == 0:
         return
     from superglm._warn import warn_caller
