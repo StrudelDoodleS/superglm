@@ -88,6 +88,7 @@ from superglm.distributional.separation import (
     validate_separation_policy,
 )
 from superglm.distributional.smoothing.loop import fit_distributional_efs
+from superglm.distributional.solver import change_points
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.shape import refit_with_shape_rules, shape_rows
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
@@ -98,6 +99,8 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.features._change_point_rows import check_combinations
+from superglm.features.change_point import Placements
 from superglm.features.constraint import rules_of
 
 
@@ -1114,18 +1117,20 @@ def _selected_line_prefixes(compiled: Sequence[CompiledPredictor]) -> tuple[str,
     )
 
 
-def _refuse_change_points(predictors: Sequence[Predictor]) -> None:
-    """Refuse a rule that ends at a change point: nothing here searches for its position."""
-    waiting = [
-        f"{predictor.name}:{name}"
-        for predictor in predictors
-        for name, spec in predictor.features.items()
-        if rules_of(spec).change_points
-    ]
-    if waiting:
-        raise NotImplementedError(
-            f"SuperLSS does not search a change point yet ({', '.join(waiting)}); type the position"
-        )
+def _awaited_change_points(compiled: Sequence[CompiledPredictor]) -> Placements | None:
+    """Where each change point of the compiled terms stands, all waiting, or None without one.
+
+    Refuses those that no fit can place.
+    """
+    terms = change_points.terms_of(compiled)
+    points = [point for _, _, spec in terms.values() for point in rules_of(spec).change_points]
+    if not points:
+        return None
+    check_combinations(
+        {name: spec for name, (_, _, spec) in terms.items()},
+        {name: column for name, (_, column, _) in terms.items()},
+    )
+    return Placements(points)
 
 
 def _fit_candidate(
@@ -1154,7 +1159,6 @@ def _fit_candidate(
 ) -> DistributionalFitState:
     if not isinstance(weight_contract, WeightContract):
         raise TypeError("weight_contract must be a WeightContract")
-    _refuse_change_points(predictor_templates)
     separation_policy = validate_separation_policy(separation)
     original_n = len(frame)
     original_y = unvalidated_response(
@@ -1259,6 +1263,7 @@ def _fit_candidate(
             separation_boundaries=separation_boundaries,
             separation_response=retained_y,
         )
+    placements = _awaited_change_points(compiled)
     bound_rows = plan_observation(likelihood_plan).bounds
     separation_findings = []
     if separation_boundaries is not None:
@@ -1357,9 +1362,9 @@ def _fit_candidate(
         result = smoothing.terminal_fit
     shape_fit = None
     rule_free_covariance = None
+    rule_free = result
     shape = shape_rows(layout, compiled)
     if shape is not None:
-        rule_free = result
         # Smoothing was chosen without the rules; refit the coefficients under them.
         result, shape_fit = refit_with_shape_rules(
             family,
@@ -1373,10 +1378,24 @@ def _fit_candidate(
             chunk_size=chunk_size,
             phase_recorder=phase_recorder,
         )
-        if result is not rule_free and isinstance(result.coefficient_face, ShapeFace):
-            # The rows that bind are estimated, so the fit reports the covariance it had
-            # before the rules, not the one conditional on those rows.
-            rule_free_covariance = rule_free.terminal_pseudo_inverse()
+    if placements is not None:
+        result, shape_fit = change_points.search(
+            placements,
+            layout,
+            compiled,
+            ordered_lambdas,
+            rule_free,
+            change_points.Ended(result, shape_fit),
+            smoothed=smoothing is not None,
+            data=(family, retained_y, likelihood_plan),
+            config=config,
+            chunk_size=chunk_size,
+            phase_recorder=phase_recorder,
+        )
+    if result is not rule_free and isinstance(result.coefficient_face, ShapeFace):
+        # The rows that bind are estimated, so the fit reports the covariance it had
+        # before the rules, not the one conditional on those rows.
+        rule_free_covariance = rule_free.terminal_pseudo_inverse()
     with measure_phase(phase_recorder, "inference_edf"):
         candidate = prepare_distributional_fit_state(
             family,
@@ -1395,6 +1414,7 @@ def _fit_candidate(
             requested_chunk_size=chunk_size,
             shape_fit=shape_fit,
             rule_free_covariance=rule_free_covariance,
+            change_points=placements,
         )
     disclose_predictor_separation(separation_findings, compiled, resolved_weights.values)
     disclose_driven_curves(compiled, layout, result.coefficients)

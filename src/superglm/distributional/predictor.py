@@ -162,7 +162,11 @@ def _warn_unapplied_fit_rules(
     A rule reaches the fit as rows on its group (``GroupSlice.constraints``), or, for a
     flat stretch, inside the basis. A feature with neither is fitted unconstrained.
     """
-    with_rows = {group.feature_name for group in compiled.groups if group.constraints is not None}
+    with_rows = {
+        group.feature_name
+        for group in compiled.groups
+        if group.constraints is not None or group.monotone_engine == "qp"
+    }
     for feature, rules, mode in _constrained_features(predictor):
         spec_rules = rules_of(predictor.features[feature])
         if mode != "fit" or feature in with_rows:
@@ -760,7 +764,7 @@ def compile_predictors(
                     ),
                     None,
                 )
-                if refused is None:
+                if refused is None or rules_of(predictor.features[refused[0]]).change_points:
                     raise
                 reaches = rules_of(predictor.features[refused[0]]).reaches_interactions
                 warnings.warn(

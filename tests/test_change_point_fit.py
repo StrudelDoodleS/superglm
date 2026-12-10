@@ -15,9 +15,7 @@ import pandas as pd
 import pytest
 
 import superglm as sg
-from superglm.distributional.model import fit_dense_distributional
-from superglm.distributional.predictor import Predictor, ShapeConstraintIgnoredWarning
-from superglm.distributional.weights import WeightContract
+from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
 from superglm.features import change_point as declarations
 from superglm.model import change_point_ops, fit_ops
 from superglm.reml.penalty_algebra import build_penalty_matrix
@@ -1511,29 +1509,6 @@ def knee_after_fall(p):
 
 
 # What searches nothing.
-
-
-@pytest.mark.parametrize("entry", ["SuperLSS", "fit_dense_distributional"])
-def test_superlss_refuses_a_change_point(entry):
-    X, y, _ = turn_book(n=300)
-    rules = turn(sg.change_point())
-    family = sg.GaussianLS()
-    with pytest.raises(NotImplementedError) as refused:
-        if entry == "SuperLSS":
-            ruled = family.location(sg.s("x", kind="ps", n_knots=6, constraint=rules))
-            sg.SuperLSS(family, ruled, family.scale()).fit(X, y)
-        else:
-            spec = sg.Spline(kind="ps", n_knots=6, constraint=rules)
-            fit_dense_distributional(
-                X,
-                y,
-                family=family,
-                predictors=(Predictor("location", {"x": spec}), Predictor("scale", {})),
-                weight_contract=WeightContract("prior"),
-            )
-    assert str(refused.value) == (
-        "SuperLSS does not search a change point yet (location:x); type the position"
-    )
 
 
 @pytest.mark.parametrize("discrete", [False, True])
