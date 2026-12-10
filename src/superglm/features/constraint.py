@@ -15,8 +15,10 @@ from superglm.features.change_point import ChangePoint
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
 CONSTRAINT_KINDS = ("increasing", "decreasing", "convex", "concave")
-# Every rule a fit-time combination may hold: the four shapes plus flat, cap and max_step.
-RULE_KINDS = CONSTRAINT_KINDS + ("flat", "cap", "max_step")
+# The rules that relate an interaction's two inputs, which a term has no form of.
+DIFFERENCES_KINDS = ("increasing_differences", "decreasing_differences")
+# Every rule a fit-time combination may hold.
+RULE_KINDS = CONSTRAINT_KINDS + ("flat", "cap", "max_step") + DIFFERENCES_KINDS
 
 _DIRECTION_KINDS = ("increasing", "decreasing")
 _CURVATURE_KINDS = ("convex", "concave")
@@ -30,8 +32,8 @@ _REACH = ".with_interactions"
 type End = float | str | ChangePoint
 
 
-def _fmt(x: End) -> str:
-    if not isinstance(x, numbers.Real):  # a level's label or a change point
+def _fmt(x: End | None) -> str:
+    if not isinstance(x, numbers.Real):  # an open side, a level's label or a change point
         return repr(x)
     return str(int(x)) if float(x).is_integer() else repr(float(x))
 
@@ -65,7 +67,7 @@ class ConstraintSpec:
     ``lo`` and ``hi`` bound the stretch of the feature the rule applies to
     (``None`` is unbounded; an end is a number, an ordered-categorical band
     label, or a :class:`ChangePoint` the fit finds). ``bounds`` carries the two
-    numbers of a ``cap`` (lo, hi) or a ``max_step`` (up, down), and ``per`` the
+    numbers of a ``cap`` (lo, hi; ``None`` is open) or a ``max_step`` (up, down), and ``per`` the
     distance a ``max_step`` is for, ``None`` for one step between levels.
     ``interactions`` says the rule holds for the term together with every
     interaction that contains it, at every value of the other inputs, where a
@@ -74,10 +76,20 @@ class ConstraintSpec:
     """
 
     mode: Literal["fit", "postfit"]
-    kind: Literal["increasing", "decreasing", "convex", "concave", "flat", "cap", "max_step"]
+    kind: Literal[
+        "increasing",
+        "decreasing",
+        "convex",
+        "concave",
+        "flat",
+        "cap",
+        "max_step",
+        "increasing_differences",
+        "decreasing_differences",
+    ]
     lo: End | None = None
     hi: End | None = None
-    bounds: tuple[float, float] | None = None
+    bounds: tuple[Any, Any] | None = None
     interactions: bool = False
     per: float | None = None
 
@@ -112,6 +124,11 @@ class ConstraintSpec:
     def _with_stretch(self, lo: End | None, hi: End | None) -> ConstraintSpec:
         if self.mode != "fit":
             raise ValueError(_FIT_TIME_ONLY.format(what="a stretch"))
+        if self.kind in DIFFERENCES_KINDS:
+            raise ValueError(
+                f"{self.kind} relates two inputs and takes no stretch; put the interaction on one, "
+                "as in interaction(age.below(30), other, constraint=...)"
+            )
         if self.kind not in _STRETCH_KINDS:
             raise ValueError(f"{self.describe()} applies to the whole curve and takes no stretch")
         if self.stretch != (None, None):
@@ -338,6 +355,12 @@ class ConstraintRules:
 
     @staticmethod
     def _validate_one(r: ConstraintSpec) -> None:
+        if r.kind in DIFFERENCES_KINDS or (r.kind == "cap" and None in (r.bounds or ())):
+            raise ValueError(
+                f"{r.describe()} is a rule for an interaction, not for one term: "
+                f"interaction(a, b, constraint=Constraint.fit.{r._text()})"
+                + ("; on a term, give a cap both sides" if r.kind == "cap" else "")
+            )
         if r.mode != "fit" and (r.kind not in CONSTRAINT_KINDS or r.stretch != (None, None)):
             raise ValueError(_FIT_TIME_ONLY.format(what=r.describe()))
         if r.kind == "flat" and r.stretch == (None, None):
@@ -357,15 +380,16 @@ class ConstraintRules:
             )
 
 
-def _cap(lo: float, hi: float) -> ConstraintSpec:
-    if not lo < hi:
+def _cap(lo: float | None, hi: float | None) -> ConstraintSpec:
+    if lo is not None and hi is not None and not lo < hi:
         raise ValueError(f"a cap needs lo < hi, got cap({_fmt(lo)}, {_fmt(hi)})")
-    if not (0 < lo <= 1 <= hi) or not math.isfinite(hi):
+    if not ((lo is None or 0 < lo <= 1) and (hi is None or 1 <= hi < math.inf)):
         raise ValueError(
             f"a cap must contain 1 and stay positive (0 < lo <= 1 <= hi), got "
             f"cap({_fmt(lo)}, {_fmt(hi)}); relativities are measured against the base level at 1"
         )
-    return ConstraintSpec("fit", "cap", bounds=(float(lo), float(hi)))
+    low, high = (None if side is None else float(side) for side in (lo, hi))
+    return ConstraintSpec("fit", "cap", bounds=(low, high))
 
 
 def _max_step(up: float, down: float | None = None, *, per: float | None = None) -> ConstraintSpec:
@@ -412,6 +436,8 @@ class _FitKindNamespace(_ConstraintKindNamespace):
         self.flat = ConstraintSpec(mode="fit", kind="flat")
         self.cap = _cap
         self.max_step = _max_step
+        self.increasing_differences = ConstraintSpec(mode="fit", kind="increasing_differences")
+        self.decreasing_differences = ConstraintSpec(mode="fit", kind="decreasing_differences")
 
 
 class _ConstraintNamespace:
@@ -421,8 +447,8 @@ class _ConstraintNamespace:
     ``select=False``); ``Constraint.postfit`` repairs after fitting (also ``"cr_cardinal"``;
     ``"ns"`` takes none). Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``
     (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi)``,
-    ``max_step(up, down=None, per=None)``, ``&`` (:class:`ConstraintRules`), stretches
-    (``.below``/``.above``/``.within``), and ``.with_interactions`` to reach interactions.
+    ``max_step(up, down=None, per=None)``, ``increasing_differences`` and its opposite
+    (interactions), ``&`` (:class:`ConstraintRules`), stretches and ``.with_interactions``.
 
     >>> import superglm as sg
     >>> sg.s("BonusMalus", constraint=sg.Constraint.fit.increasing)  # doctest: +SKIP

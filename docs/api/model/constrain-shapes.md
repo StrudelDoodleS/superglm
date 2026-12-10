@@ -2,7 +2,9 @@
 
 Constraints declared with `Constraint.fit` are enforced during fitting and
 need none of this; add `.with_interactions` to hold a fit-time rule for the
-term together with every interaction that contains it. `Constraint.fit` offers
+term together with every interaction that contains it, or give an interaction
+[a rule of its own](../../how-to/specify-interactions.md#a-rule-on-an-interaction).
+`Constraint.fit` offers
 `increasing`, `decreasing`, `convex`, `concave`, `flat`, `cap(lo, hi)` and
 `max_step(up, down, per=)`, which limits how fast the relativity changes over a
 distance `per` in the input's units, or, without `per=`, from one ordered level

@@ -1,0 +1,242 @@
+"""Rules on an interaction (``constraint=``): what it takes, and the rows that hold them in a fit.
+
+Read each input through numbers that are non-negative and sum to one (a spline's
+B-splines, a factor's levels) and the interaction's log table at ``(x, z)`` is
+
+    f(x, z) = sum_ij phi_i(x) psi_j(z) Theta_ij,
+
+a weighted average of a small grid ``Theta`` that is linear in its coefficients. A cap on
+``Theta`` is a cap on ``f``, and where the second differences of ``Theta`` across both
+inputs are all of one sign, so are those of ``f`` (Wu and Zhang, *Ann. Statist.* 40(3),
+2012, section 2.2). Along levels those rows are the rule itself; along a spline they are on
+the safe side. No main effect depends on both inputs, so a second difference of ``f`` is
+one of the predictor.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from typing import Any, NamedTuple, cast
+
+import numpy as np
+from numpy.typing import NDArray
+
+from superglm._roundoff import SQRT_EPS
+from superglm.features._reach import _REACH_INTERVALS, _solver_map
+from superglm.features._shape_rule_rows import clamped_coefficients, knot_rounding
+from superglm.features._stretch import _inside
+from superglm.features.constraint import (
+    DIFFERENCES_KINDS,
+    ConstraintRules,
+    ConstraintSpec,
+    rules_of,
+)
+from superglm.types import GroupSlice, LinearConstraintSet
+
+# No effect meets every row of a difference, and of a bound at 1.0, and a solver standing where
+# many rows meet may not find its way off. Relaxing each bound by this much gives it room there,
+# as Gill, Murray, Saunders and Wright (1989) do, and by less than a reader of the table sees.
+_CLEARANCE = 1e-11
+
+
+def interaction_rules(
+    constraint: ConstraintSpec | ConstraintRules,
+    parents: tuple[Hashable, Hashable],
+    stretches: Mapping[Any, Any],
+) -> ConstraintRules:
+    """The rules an interaction of ``parents`` stores, refusing the ones it cannot keep.
+
+    ``stretches`` gives the stretch of each parent that is a curve, None where it is whole.
+    """
+    rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
+    on = f"interaction '{parents[0]}:{parents[1]}'"
+    for rule in rules:
+        whole = rule.stretch == (None, None) and rule.per is None and not rule.interactions
+        if not whole or rule.kind not in (*DIFFERENCES_KINDS, "cap", "max_step"):
+            raise ValueError(
+                f"{rule!r} is on {on}, which takes increasing_differences, "
+                "decreasing_differences, cap(lo, hi) or max_step(up, down) and nothing after "
+                "them. To hold a rule along one input, on a term together with its "
+                "interactions, write it on that term with .with_interactions"
+            )
+        for parent, stretch in stretches.items():
+            if stretch is None and rule.kind == "cap" and 1.0 in (rule.bounds or ()):
+                raise ValueError(
+                    f"{rule.describe()} on {on} has a bound at 1.0, and the interaction averages "
+                    f"1.0 along {parent!r}, so it could only be 1.0 everywhere. Put {parent!r} on "
+                    "a stretch, as in interaction(age.below(30), other, constraint=...), which "
+                    "makes the interaction 1.0 outside it, or move the bound away from 1.0"
+                )
+            if stretch is not None and None not in stretch and rule.kind in DIFFERENCES_KINDS:
+                raise ValueError(
+                    f"{rule.describe()} on {on}: the interaction is 1.0 at both ends of the "
+                    f"stretch of {parent!r}, so it could only be 1.0 throughout. Leave one end "
+                    "open, or drop the rule"
+                )
+    return rules
+
+
+def rules_text(ispec: Any, specs: Mapping[Any, Any]) -> str:
+    """An interaction's rules as written, and which of a factor's two levels is over the other."""
+    rules = rules_of(ispec)
+    text = rules.describe()
+    if any(rule.kind in DIFFERENCES_KINDS for rule in rules):
+        parents = [specs[name] for name in ispec.parent_names]
+        factors = [spec._levels for spec in parents if spec._term_kind == "categorical"]
+        text = ", ".join([text, *(f"{second} over {first}" for first, second in factors)])
+    return text
+
+
+def rules_outcome(rows: int, binding: int, change: float | None, log_scale: bool) -> str:
+    """What an interaction's own rules did to the fit, as a summary says it.
+
+    ``change`` is the most they moved the linear predictor from the fit without them, None
+    where there is no such fit.
+    """
+    if not binding:
+        return f"not needed: none of {rows} checkpoints binds"
+    text = f"held: {binding} of {rows} checkpoints bind"
+    if change is None:
+        return text
+    # A cell with no response runs off without its rule, and by how far is no estimate.
+    if log_scale and change > np.log(11.0):
+        return f"{text}, moved it by more than 1,000%"
+    moved = f"{100.0 * np.expm1(change):.1f}%" if log_scale else f"{change:.3g}"
+    return f"{text}, moved it by at most {moved}"
+
+
+class Side(NamedTuple):
+    """One input of an interaction: rows on the basis the interaction reads it through."""
+
+    values: NDArray  # the numbers the table averages along this input, which a cap bounds
+    rises: NDArray | None  # each such number less the one before it; None: the input has no order
+    to_basis: NDArray  # the interaction's own coefficients along the input to that basis
+    levels: bool = False  # an ordered term, whose rises are its steps from level to level
+
+
+def spline_coefficients(spline: Any, lo: float, hi: float, intervals: int = 1) -> NDArray:
+    """Rows on ``spline``'s raw basis: its curve's B-spline coefficients on knots inside [lo, hi].
+
+    Each interval is cut until there are ``intervals``.
+    """
+    beside = knot_rounding(spline._knots)
+    inner = spline._knots[(spline._knots > lo + beside) & (spline._knots < hi - beside)]
+    parts = math.ceil(intervals / (inner.size + 1))
+    ends = np.concatenate([[lo], inner, [hi]])
+    return clamped_coefficients(spline._raw_basis_matrix, ends, spline.degree, parts)[0]
+
+
+def spline_side(
+    spec: Any,
+    spline: Any,
+    to_basis: NDArray,
+    coefficients: Callable[[int], NDArray],
+    scored: Callable[[NDArray], NDArray],
+) -> Side:
+    """The side of a term read through ``spline``: its curve, or an ordered term's levels.
+
+    ``coefficients(intervals)`` reads the curve's B-spline coefficients and ``scored(x)`` its
+    values. Past a stretch's end the table is 1.0, so the step to it is among the rises.
+    """
+    if spec._term_kind == "ordered":
+        values = level_rows(spec, spline, scored)
+        return Side(values, np.diff(values, axis=0), to_basis, levels=True)
+    stretch = spline._stretch_inside
+    ends = (0, 0) if stretch is None else tuple(map(int, np.isfinite(stretch[:2])))
+    rises = np.diff(np.pad(coefficients(1), (ends, (0, 0))), axis=0)
+    return Side(coefficients(_REACH_INTERVALS), rises, to_basis)
+
+
+def level_rows(spec: Any, spline: Any, scored: Callable[[NDArray], NDArray]) -> NDArray:
+    """Rows reading a curve over an ordered term at each of its levels in order, as scored there.
+
+    A level outside the stretch reads nothing; one past the training range, the range's end.
+    """
+    at = np.sort([float(spec._level_to_value[level]) for level in spec._smooth_levels])
+    rows, stretch = scored(np.clip(at, spline._lo, spline._hi)), spline._stretch_inside
+    return rows if stretch is None else rows * _inside(at, *stretch)[:, None]
+
+
+def level_side(levels: Sequence[Hashable], level: Hashable) -> Side:
+    """A categorical's side of the table of one of its ``levels``, the base's being 1.0.
+
+    Two levels are in the order they are listed in, whichever is the base.
+    """
+    rises = np.array([[1.0 if level == levels[1] else -1.0]]) if len(levels) == 2 else None
+    return Side(np.eye(1), rises, np.eye(1))
+
+
+def attach_interaction_rows(
+    specs: Mapping[str, Any],
+    interaction_specs: Mapping[str, Any],
+    groups: Sequence[GroupSlice],
+    matrices: Sequence[Any],
+) -> None:
+    """State each interaction's own rules as rows on its groups, in current solver coordinates."""
+    for group, matrix in zip(groups, matrices, strict=True):
+        ispec: Any = interaction_specs.get(group.feature_name)
+        rules = rules_of(ispec)
+        if not rules:
+            continue
+        sides = ispec._rule_sides(group.level, specs)
+        _refuse_unordered(group.feature_name, rules, ispec.parent_names, sides)
+        rows = _table_rows(rules, sides, _solver_map(matrix))
+        if rows.n_constraints:
+            group.monotone_engine, group.constraints = "qp", rows
+
+
+def _refuse_unordered(
+    name: Hashable, rules: ConstraintRules, parents: Sequence[Hashable], sides: Sequence[Side]
+) -> None:
+    """Refuse a rule that needs an order the interaction's inputs do not have."""
+    for rule in rules:
+        if rule.kind == "max_step" and not any(side.levels for side in sides):
+            raise ValueError(
+                f"Interaction {name!r}: {rule.describe()} limits the step between adjacent levels "
+                "of an ordered term, and neither input is one. Declare one with "
+                "OrderedCategorical, or use cap"
+            )
+        for parent, side in zip(parents, sides, strict=True):
+            if rule.kind in DIFFERENCES_KINDS and side.rises is None:
+                raise ValueError(
+                    f"Interaction {name!r}: {rule.describe()} needs an order on both inputs, and "
+                    f"{parent!r} is a categorical without exactly two levels. Declare it as an "
+                    "ordered term (OrderedCategorical), group it to two levels, or drop the rule"
+                )
+
+
+def _table_rows(
+    rules: ConstraintRules, sides: Sequence[Side], onto: NDArray | None
+) -> LinearConstraintSet:
+    """The rows that hold ``rules`` on one table of two ``sides``.
+
+    ``onto`` takes solver coefficients to the interaction's own. A row the basis already holds
+    at zero, as at a stretch's end, is rounding and is dropped.
+    """
+    first, second = sides
+    # Along the first input, along the second, and the least their product may be.
+    blocks: list[tuple[Any, Any, float]] = []
+    for rule in rules:
+        if rule.kind in DIFFERENCES_KINDS:
+            sign = 1.0 if rule.kind == "increasing_differences" else -1.0
+            blocks.append((sign * cast(NDArray, first.rises), second.rises, 0.0))
+            continue
+        low, high = cast(Any, rule.bounds)
+        tables: list[tuple[Any, Any]] = [(first.values, second.values)]
+        if rule.kind == "max_step":
+            low, high = 1.0 - high, 1.0 + low
+            steps = (first.rises, second.values), (first.values, second.rises)
+            tables = [pair for side, pair in zip(sides, steps, strict=True) if side.levels]
+        for along, across in tables:
+            if low is not None:
+                blocks.append((along, across, np.log(low)))
+            if high is not None:
+                blocks.append((-along, across, -np.log(high)))
+    A = np.vstack([np.kron(a @ first.to_basis, c @ second.to_basis) for a, c, _ in blocks])
+    b = np.repeat([least for *_, least in blocks], [len(a) * len(c) for a, c, _ in blocks])
+    A = A if onto is None else A @ onto
+    scale = np.max(np.abs(A), axis=1)
+    keep = scale > SQRT_EPS * np.max(scale, initial=0.0)
+    A, b, scale = A[keep], b[keep], scale[keep]
+    return LinearConstraintSet(A / scale[:, None], np.minimum(b, -_CLEARANCE) / scale)

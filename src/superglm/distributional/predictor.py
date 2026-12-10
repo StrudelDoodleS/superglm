@@ -103,6 +103,12 @@ def _relativity_rules_on_log_links_only(
     """
     if parameter is None or _is_shifted_log_link(resolve_predictor_link(parameter, predictor)):
         return predictor
+    for name, ispec in predictor.interaction_specs.items():
+        if any(rule.kind in _RELATIVITY_RULES for rule in rules_of(ispec)):
+            raise ValueError(
+                f"Interaction {name!r}: {rules_of(ispec).describe()} bounds a relativity, which "
+                f"needs a log link. Drop the rule, or give {predictor.name} a log link"
+            )
     features = {}
     for name, spec in predictor.features.items():
         rules = rules_of(spec)

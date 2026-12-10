@@ -336,6 +336,8 @@ model.fit(df, y)
   effect times the interaction effect can move the wrong way or go past a cap.
   Add `.with_interactions` to hold the rule across the term's interactions too;
   see [A rule that reaches the interactions](#a-rule-that-reaches-the-interactions).
+  To hold the interaction's own effect, whatever the main effects do, give the
+  interaction [a rule of its own](specify-interactions.md#a-rule-on-an-interaction).
 - Smoothing is chosen without the rules, then the model is refit with them.
   See [REML Semantics](#reml-semantics).
 - A rule does not narrow the intervals. A term whose rule binds keeps the

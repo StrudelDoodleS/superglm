@@ -16,7 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._warn import quiet_warnings, warn_feature
-from superglm.features.constraint import ConstraintRules, ConstraintSpec
+from superglm.features.constraint import DIFFERENCES_KINDS, ConstraintRules, ConstraintSpec
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # The named unseen policies; any other `unseen=` text names a group.
@@ -312,7 +312,7 @@ def _categorical_rules(constraint: ConstraintSpec | ConstraintRules | None) -> C
             f"Categorical constraint must be None or a cap such as Constraint.fit.cap(0.7, 1.5), "
             f"got {constraint!r}"
         )
-    shape = next((rule for rule in rules if rule.kind != "cap"), None)
+    shape = next((rule for rule in rules if rule.kind not in ("cap", *DIFFERENCES_KINDS)), None)
     if shape is not None:
         raise ValueError(
             f"Categorical takes only a cap, but got {shape.describe()}, a shape rule that "

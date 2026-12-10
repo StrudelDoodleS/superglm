@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from superglm.features._change_point_rows import change_point_rows
+from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features.constraint import rules_of
 from superglm.group_matrix import (
@@ -241,6 +242,8 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
                 )
             continue
 
+        if group.feature_name in model._interaction_specs:
+            continue  # its own rules, rebuilt with the reaching ones below
         if spec is None:
             raise RuntimeError(
                 f"cannot restore QP constraints for group {group.name!r}: "
@@ -273,6 +276,7 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     attach_reaching_rows(
         model._specs, model._interaction_specs, groups, dm.group_matrices, warn=False
     )
+    attach_interaction_rows(model._specs, model._interaction_specs, groups, dm.group_matrices)
     short = [
         groups[index].name
         for index, _, rows in saved_state

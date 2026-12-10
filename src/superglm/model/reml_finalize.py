@@ -20,6 +20,7 @@ from superglm._warn import warn_caller
 from superglm._weight_units import likelihood_scale
 from superglm.diagnostics.separation import refuse_published_separation
 from superglm.distributions import Gamma, Gaussian, Tweedie, clip_mu, scale_is_known
+from superglm.features.constraint import rules_of
 from superglm.links import stabilize_eta
 from superglm.model import change_point_ops
 from superglm.model.base import rebuild_dm_with_lambdas
@@ -444,6 +445,24 @@ def maybe_qp_passthrough_refit(
         trace_run=trace_run,
         trace_purpose="reml_qp_final",
     )
+
+
+def _interaction_rule_changes(model, change, sample_weight) -> dict[str, float]:
+    """How far each interaction's own rules moved it over the training rows, less its mean.
+
+    ``change`` is that of the coefficients, from the fit without the rules.
+    """
+    changes = {}
+    for name, ispec in model._interaction_specs.items():
+        if rules_of(ispec):
+            own = np.zeros_like(change)
+            for group in model._groups:
+                if group.feature_name == name:
+                    own[group.sl] = change[group.sl]
+            effect = model._dm.matvec(own)
+            effect -= np.average(effect, weights=sample_weight)
+            changes[name] = float(np.max(np.abs(effect)))
+    return changes
 
 
 def _disclose_thin_levels(profile: dict, factor) -> None:
@@ -871,6 +890,9 @@ def finalize_reml_fit(
         raise ObservedModeNotConvergedError(
             "terminal constrained REML refit ended at an infeasible coefficient mode"
         )
+    moved = final_pirls.beta - solver_result.beta
+    if qp_passthrough and (changes := _interaction_rule_changes(model, moved, sample_weight)):
+        profile["interaction_rule_changes"] = changes
     structured_terminal = not qp_passthrough and isinstance(
         final_factor,
         (

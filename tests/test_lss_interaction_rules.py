@@ -1,0 +1,92 @@
+"""Rules on an interaction of a SuperLSS parameter."""
+
+import pickle
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+from superglm.distributional.solver import shape
+
+C = sg.Constraint.fit
+XS, ZS = np.linspace(0, 10, 61), np.linspace(1, 5, 61)
+TOL = 1e-9
+
+
+@pytest.fixture(scope="module")
+def book():
+    """Positive responses whose mean, and whose CV, bend across x and z and from one sex to the other."""
+    rng = np.random.default_rng(8)
+    n = 4_000
+    df = pd.DataFrame(
+        {"x": rng.uniform(0, 10, n), "z": rng.uniform(1, 5, n), "s": rng.choice(["F", "M"], n)}
+    )
+    bend = 0.3 * np.sin(df.x) * np.cos(1.5 * df.z) + 0.4 * (df.s == "M") * np.sin(df.x)
+    shape_ = np.exp(1.4 - 2 * bend)
+    return df, rng.gamma(shape_, np.exp(bend) / shape_)
+
+
+def _model(parameter, rule, cap, *, x_rule=None, **options):
+    """Two interactions of one parameter of a gamma, each under its own rule."""
+    x, z = sg.s("x", k=8, constraint=x_rule), sg.s("z", k=7)
+    s = sg.cat("s", base="F")
+    crossed = [sg.interaction(x, z, constraint=rule), sg.interaction(x, s, constraint=cap)]
+    family = sg.GammaLS()
+    terms = {"mean": [x], "scale": [x], parameter: [x, z, s, *crossed]}
+    return sg.SuperLSS(
+        family, family.mean(*terms["mean"]), family.scale(*terms["scale"]), **options
+    )
+
+
+@pytest.mark.parametrize("parameter, discrete", [("mean", False), ("scale", True)])
+def test_a_rule_holds_on_a_parameter(book, parameter, discrete):
+    df, y = book
+
+    def read(rule, cap):
+        model = _model(parameter, rule, cap, discrete=discrete).fit_reml(df, y)
+        x, z = (axis.ravel() for axis in np.meshgrid(XS, ZS, indexing="ij"))
+        eta = [
+            np.log(model.predict_parameters(pd.DataFrame({"x": x, "z": z, "s": sex}))[parameter])
+            for sex in "FM"
+        ]
+        surface, gap = np.asarray(eta[0]).reshape(61, 61), np.subtract(*map(np.asarray, eta))
+        return np.diff(np.diff(surface, axis=0), axis=1), np.ptp(gap)
+
+    mixed, gap = read(None, None)
+    assert mixed.min() < -1e-3 and gap > 0.3
+    mixed, gap = read(C.increasing_differences, C.cap(0.95, 1.05))
+    assert mixed.min() >= -TOL and mixed.max() > 3e-4
+    assert 0.09 < gap <= np.log(1.05 / 0.95) + TOL
+
+
+def test_the_summary_says_what_each_rule_did(book):
+    df, y = book
+    loose = C.cap(0.01, 100)
+    reach = C.increasing.with_interactions
+    model = _model("mean", loose, C.decreasing_differences, x_rule=reach).fit_reml(df, y)
+    notes = model.summary().set_index(["parameter", "term"])["note"]
+    (surface,) = {text for (_, term), text in notes.items() if term.startswith("x:z")}
+    assert surface.startswith("cap(0.01, 100) (not needed: none of ")
+    assert surface.endswith(" checkpoints binds); held with x: increasing")
+    curve = notes["mean", "x:s[M]"]
+    record = {each.term: each for each in model._model.fit_state.shape_fit.terms}["mean:x:s[M]"]
+    assert curve == (
+        f"decreasing_differences, M over F (held: {record.n_binding} of {record.n_rows} "
+        f"checkpoints bind, moved it by at most {100 * np.expm1(record.largest_change):.1f}%); "
+        "held with x: increasing"
+    )
+    reloaded = pickle.loads(pickle.dumps(model)).summary(X_train=df)
+    assert reloaded["note"].tolist() == model.summary()["note"].tolist()
+
+
+def test_a_rule_the_refit_could_not_apply_says_so(book, monkeypatch):
+    df, y = book
+    monkeypatch.setattr(shape, "_MAX_PROJECTIONS", 0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _model("mean", None, C.increasing_differences).fit_reml(df, y)
+    assert any("could not apply the shape rules on mean:x:s[M]" in str(w.message) for w in caught)
+    note = model.summary().set_index("term")["note"]["x:s[M]"]
+    assert note.startswith("increasing_differences, M over F (could not be applied)")

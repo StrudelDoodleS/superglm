@@ -105,6 +105,7 @@ from superglm.distributional.prediction_design import (
     build_feature_rows,
     build_predictor_design,
 )
+from superglm.features._interaction_rules import rules_outcome
 from superglm.features._stretch import stretch_texts
 from superglm.features.categorical import Categorical
 from superglm.features.change_point import FoundChangePoint
@@ -1433,17 +1434,17 @@ def _change_point_notes(fitted: Any) -> dict[str, str]:
 
 
 def _reach_notes(fitted: Any) -> dict[str, str]:
-    """Each row's note on a rule that reaches (``.with_interactions``), by qualified term.
+    """Each row's note on an interaction's rules or a reaching rule, by qualified term.
 
     A reaching term's row names its rules, the interactions they hold with it
     and the rule rows the refit held; a row of such an interaction names each
-    parent whose rules hold it. The rules are those of the terms the fit was
+    parent whose rules hold it, after its own. The rules are those of the terms the fit was
     compiled from, which have lost a rule the fit dropped. A term held only by
     flat stretches has no rows: its basis and its interactions' hold them. A
     refit that could not start left the rows unmet, and both rows say so.
     """
     shape = getattr(fitted.fit_state, "shape_fit", None)
-    rows = {} if shape is None else {record.term: record.n_rows for record in shape.terms}
+    rows = {} if shape is None else {record.term: record for record in shape.terms}
     unmet = shape is not None and shape.unruled
     notes: dict[str, str] = {}
     for predictor in fitted.compiled_predictors:
@@ -1453,6 +1454,13 @@ def _reach_notes(fitted: Any) -> dict[str, str]:
         ruled = {name for row, name in qualified.items() if row in rows}
         for row, name in qualified.items():
             owners = reach.held.get(name, ())
+            own = ""
+            if name in compiled.interaction_specs and row in rows:
+                held = rows[row]
+                outcome = rules_outcome(
+                    held.n_rows, held.n_binding, held.largest_change, held.log_scale
+                )
+                own = f"{held.rules} ({'could not be applied' if unmet else outcome})"
             if name in reach.reaches:
                 rules = rules_of(compiled.specs[name])
                 owners = ((name, rules),)
@@ -1460,12 +1468,14 @@ def _reach_notes(fitted: Any) -> dict[str, str]:
             elif owners:
                 text = held_with(owners, compiled.interaction_specs[name])
             else:
+                if own:
+                    notes[row] = own
                 continue
             if unmet and not ruled.isdisjoint(owner for owner, _ in owners):
                 text += " (could not be applied)"
-            elif row in rows:
-                text += f" ({rows[row]} checkpoints)"
-            notes[row] = text
+            elif row in rows and not own:
+                text += f" ({rows[row].n_rows} checkpoints)"
+            notes[row] = _join_notes(own, text)
     return notes
 
 
@@ -1501,7 +1511,9 @@ def summary_table(
     reach its interactions (``.with_interactions``) says which, with the rule
     rows the refit held, as in ``"increasing.with_interactions together with
     a:r (18 checkpoints)"``, and each row of such an interaction says whose
-    rules hold it, ``"held with a: increasing"``. A term whose rules end at a
+    rules hold it, ``"held with a: increasing"``. A row of an interaction with
+    rules of its own says what they did, as in ``"cap(0.8, 1.25) (held: 3 of 72
+    checkpoints bind, moved it by at most 4.1%)"``. A term whose rules end at a
     change point says where the fit put it: its rules there, then
     ``FoundChangePoint.sentences``. Notes join with ``"; "``, and a row with
     none reads ``""``.

@@ -311,7 +311,7 @@ it is 1.0:
 | `SuperGLM` | `summary()` | one line under the interaction's header |
 | `SuperGLM` | `summary().to_dict()["stretches"]` | dict mapping interaction name to that line (absent without a stretch) |
 | `SuperGLM` | `term_inference(name).stretch` | the same text |
-| `SuperLSS` | `summary()`, `note` column | the same text on each of the interaction's rows, first, before any other note |
+| `SuperLSS` | `summary()`, `note` column | the same text on each of the interaction's rows, after any rule that holds it and before any other note |
 | `SuperLSS` | `term_test(parameter, term).note` and `.to_json()["note"]` | the same text |
 
 The printed text always says `1.0`, whatever the link. Outside the stretch
@@ -458,6 +458,161 @@ Area B's own relativity is 1.078. At 28 in area B the three relativities are
 - **`SuperLSS.term_inference`.** As with whole-term interactions,
   `SuperLSS.term_inference` does not accept an interaction (report it as a
   surface instead).
+
+## A rule on an interaction
+
+Let a car's power and its driver's age interact on `freMTPL2`. For a driver of
+18, the model predicts 51% more claims from a car of power 10 than from one of
+power 5. At 50 it predicts 13% more, and at 80 it is back up to 25% more. That
+last rise may be real or may be noise. If it is not one you would put in front
+of a reviewer, give the interaction a rule with `constraint=`, and the fit holds
+it:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+age = sg.s("DrivAge", k=8)
+power = sg.s("VehPower", k=6)
+region = sg.cat("Region", base="R24")
+
+model = sg.SuperGLM(
+    family="poisson",
+    terms=[
+        age,
+        power,
+        region,
+        sg.interaction(power, age, constraint=C.decreasing_differences),
+        sg.interaction(age, region, constraint=C.cap(0.8, 1.25)),
+    ],
+)
+model.fit_reml(df, y)
+```
+
+There are four rules, which join with `&`:
+
+| Rule | What it says | It needs |
+|---|---|---|
+| `C.decreasing_differences` | The ratio between two values of one input only falls along the other | An order on both inputs: a spline, an ordered term, or a factor of two levels |
+| `C.increasing_differences` | The ratio only rises | The same |
+| `C.cap(lo, hi)` | No cell of the interaction is below `lo` or above `hi`; `None` leaves a side open | A log link |
+| `C.max_step(up, down)` | No step of the interaction between neighbouring bands is more than `up` up or `down` down | A log link, and an ordered term |
+
+A rule goes on an interaction of splines, ordered terms and factors, on the
+whole of them or on a stretch, and on any parameter of a `SuperLSS` model. For a
+number or a polynomial, use a spline. The interaction classes take it as well:
+`SplineCategorical("DrivAge", "Region", constraint=C.cap(0.8, 1.25))`.
+
+The numbers below are for claim frequency on all 678,007 rows of `freMTPL2`,
+from `docs/scripts/interaction_rules_figures.py`.
+
+### The gap only narrows, or only widens
+
+```python
+sg.interaction(power, age, constraint=C.decreasing_differences)
+```
+
+Take the prediction at a higher `VehPower` and divide it by the prediction at a
+lower one, with everything else the same. That ratio never rises as `DrivAge`
+rises. Power 10 over power 5 was 1.51 at 18, 1.13 at 50 and 1.25 at 80. With the
+rule it is 1.54, 1.15 and 1.13, and the deviance goes from 162,171 to 162,186.
+
+```{figure} ../images/interaction-rules/decreasing_differences.png
+:name: fig-interaction-decreasing-differences
+:alt: Predicted claims at power 10 over power 5 by driver's age on freMTPL2. Without the rule the ratio falls from 1.51 at 18 to 1.13 at 50 and climbs back to 1.32 at 85. With decreasing_differences it falls from 1.54 to 1.13 and stays there.
+
+Predicted claims for a car of power 10 over one of power 5, with everything else the same.
+```
+
+```python
+density = sg.s("LogDensity", k=8)
+sg.interaction(power, density, constraint=C.increasing_differences)
+```
+
+Under `increasing_differences` the ratio never falls. It was 1.18 where 10 people
+live to the square kilometre, 1.26 where 1,000 do and 1.17 in the densest towns.
+With the rule it is 1.15, 1.24 and 1.24.
+
+```{figure} ../images/interaction-rules/increasing_differences.png
+:name: fig-interaction-increasing-differences
+:alt: Predicted claims at power 10 over power 5 by population density on freMTPL2. Without the rule the ratio falls, rises to 1.26 at 1,000 people per square kilometre and falls again to 1.17. With increasing_differences it rises from 1.15 to 1.24 and stays there.
+
+The same ratio by population density.
+```
+
+- Where the higher value has the *lower* prediction the ratio is below 1.0, and
+  `decreasing_differences` makes the gap grow.
+- A factor's two levels are in the order they are listed, alphabetical unless
+  `levels=` says otherwise. The summary says which is over which, as `M over F`.
+- On a link other than the log, the rule is on the difference between the linear
+  predictors.
+
+### A cap on the interaction
+
+```python
+sg.interaction(age, region, constraint=C.cap(0.8, 1.25))
+```
+
+Corsica (`R94`) has 242 rows of drivers of 25 or under. Without a rule, the
+interaction multiplies a Corsican driver's prediction by 1.75 at 18 and by 0.77
+at 40. With the cap it multiplies by 1.25 and by 0.83, and no region's curve
+leaves the bounds at any age. The deviance goes from 162,176 to 162,179.
+
+```{figure} ../images/interaction-rules/cap.png
+:name: fig-interaction-cap
+:alt: The relativity of the age by region interaction for Corsica, by driver's age. Without the rule it runs from 1.75 at 18 down to 0.77 at 40 and up to 1.36 at 64. With a cap of 0.8 to 1.25 it stays between 0.82 and 1.25.
+
+The interaction's own relativity in Corsica, by the driver's age. The dashed lines are the cap.
+```
+
+A cap bounds the interaction's own relativities. The main effects multiply on
+top, so it does not cap a prediction.
+
+A bound of exactly 1.0, as in `C.cap(1, None)`, says the interaction only ever
+loads. It needs a value where the interaction *is* 1.0. Along a whole spline or
+ordered term it only averages 1.0, so put the term on a stretch:
+
+```python
+sg.interaction(age.below(30), area, constraint=C.cap(1, None))
+```
+
+### A step limit on the interaction
+
+```python
+bands = ["18-20", "21-25", "26-30", "31-40", "41-50", "51-60", "61-70", "71+"]
+age_band = sg.term("AgeBand", sg.OrderedCategorical(order=bands, basis=sg.Spline(k=7)))
+sg.interaction(age_band, region, constraint=C.max_step(0.1))
+```
+
+With age in eight bands, Corsica's prediction against region `R24`'s drops by
+31% from 21-25 to 26-30. With `max_step(0.1)` no step between neighbouring bands
+is more than 10% up or down. The deviance goes from 162,325 to 162,333. Like a
+cap, it is about the interaction: the main effect of the bands steps on top.
+
+### What the summary says of a rule
+
+`summary()` has one line for it under the interaction's heading. `SuperLSS` says
+the same in the `note` column, level by level and without `qp`:
+
+```text
+  mono=cap(0.8, 1.25) (qp, held: 8 of 714 checkpoints bind, moved it by at most 40.2%)
+```
+
+| It says | It means |
+|---|---|
+| `held: 8 of 714 checkpoints bind` | The fit keeps the rule, and it changed the fit. Checkpoints are the inequalities the fit held |
+| `moved it by at most 40.2%` | The most the rule changed the interaction on a training row, from the fit without it at the same smoothing, leaving out the change common to all rows. `SuperGLM.fit` makes no such fit and leaves this out |
+| `not needed: none of 714 checkpoints binds` | The interaction keeps the rule on its own |
+| `not met`, or `could not be applied` in `SuperLSS` | The coefficients shown break the rule; the fit also says that it did not converge |
+| `not enforced: fit_path` | A path fits without the rule |
+
+- The smoothing is chosen without the rule, and the standard errors are those of
+  the fit without it, as for every fit-time rule.
+- Along a spline the rule holds everywhere inside the range the model was fitted
+  on, and can act a few percent before it must where the curve bends. Between
+  factors and ordered terms it is exact.
+- A level or a cell with no response is still reported as separated. See
+  [Separated cells](#separated-cells-exposure-without-response).
 
 ## Choosing a factor-varying curve
 

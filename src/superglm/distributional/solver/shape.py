@@ -41,6 +41,7 @@ from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.solver import chunks as chunking
 from superglm.distributional.solver import solver as _solver
 from superglm.distributional.timing import FitPhaseRecorder
+from superglm.features._interaction_rules import rules_text
 from superglm.features.constraint import rules_of
 from superglm.links import LogLink
 from superglm.solvers.constrained_qp import (
@@ -110,7 +111,8 @@ def shape_rows(layout: StackedLayout, compiled: Sequence[CompiledPredictor]) -> 
         ruled = ((g, g.constraints) for g in state.groups if g.constraints is not None)
         for (group, constraints), rows in zip(ruled, held, strict=True):
             rules = rules_of(built.compiled.specs.get(group.feature_name))
-            text = rules.describe() if rules else "shape rule"
+            ispec = built.compiled.interaction_specs.get(group.feature_name)
+            text = rules.describe() or rules_text(ispec, built.compiled.specs) or "shape rule"
             at = slice(row + rows.start, row + rows.stop)
             reached = tuple((feature[name], placed[name]) for name, _ in constraints.linked)
             terms.append((f"{state.name}:{group.name}", text, at, placed[group.name], reached))

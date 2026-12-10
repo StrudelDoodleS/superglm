@@ -41,7 +41,7 @@ from superglm.profiling._reporting import (
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY, selected_group_name_set
 from superglm.terms import TermResults
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, stack_group_constraints
 
 
 def _scale_info(res) -> dict:
@@ -696,6 +696,7 @@ def summary(
         intercept_centre=intercept_centre,
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
+    mark_interaction_rules(model, coef_rows)
     from superglm._weight_units import standard_errors
 
     se_dict: dict[str, np.ndarray] = {}
@@ -1037,6 +1038,40 @@ def add_change_points(model, data: dict, model_info: dict) -> None:
 def rules_enforced(model) -> bool:
     """False for a model last fitted by ``fit_path``, which fits every term without its rows."""
     return fit_method.traits_of(model).enforces_caps
+
+
+def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
+    """Put each interaction's own rules, and what they did to the fit, on its rows."""
+    from superglm.features._interaction_rules import rules_outcome, rules_text
+    from superglm.features.constraint import rules_of
+    from superglm.inference.summary import NOT_ENFORCED_ON_PATH
+    from superglm.links import is_multiplicative
+
+    beta = np.asarray(model.result.beta, dtype=np.float64)
+    changes = (getattr(model, "_reml_profile", None) or {}).get("interaction_rule_changes", {})
+    for name, ispec in model._interaction_specs.items():
+        if not rules_of(ispec):
+            continue
+        groups = [group for group in model._groups if group.feature_name == name]
+        A, b, _ = stack_group_constraints(groups, beta.size)
+        slack = A @ beta - b
+        rounding = 1e-9 * np.max(np.abs(A) @ np.abs(beta), initial=abs(model.result.intercept))
+        if not rules_enforced(model):
+            status = NOT_ENFORCED_ON_PATH
+        elif np.any(slack < -rounding):
+            status = "qp, not met"
+        else:
+            binding = int(np.count_nonzero(slack <= rounding))
+            log_scale = is_multiplicative(model._link)
+            status = f"qp, {rules_outcome(len(b), binding, changes.get(name), log_scale)}"
+        text = rules_text(ispec, model._specs)
+        for row in rows:
+            if row.group != name:
+                continue
+            if row.monotone is None:
+                row.monotone, row.monotone_engine, row.monotone_held = text, status, True
+            else:  # a parent's rule that reaches it, with that line's own mark to come
+                row.monotone = f"{text} ({status}); {row.monotone}"
 
 
 def shape_repaired_feature_names(model) -> dict:

@@ -13,8 +13,9 @@ so ``gamma(z)`` is a weighted average of the vectors
 ``c + sum_k Gamma_k(v_k)``, one for each combination of corners. A rule row
 ``a @ gamma >= b`` that holds at every combination therefore holds on every
 slice, and the row theory of the term's own rule then gives the rule on that
-slice. Levels attain their corners, so across a factor
-the rows are also necessary; across a spline partner they are on the safe side.
+slice. Levels attain their corners, so across a factor, or an ordered term read
+at its levels (``ordered_partner``), the rows are also necessary; across a spline
+partner they are on the safe side.
 
 An interaction on a stretch of the partner has one more corner, the
 interaction left out (``spline_partner``).
@@ -169,6 +170,11 @@ def spline_partner(
         absent=inside is not None,
         spans=None if held else Spans(column, corner, start, stop),
     )
+
+
+def ordered_partner(column: Hashable, levels: int) -> dict[str, Any]:
+    """The ``Corners`` fields of an ordered partner: a corner for each level, which weighs alone."""
+    return dict(partner=("ordered", column), count=levels, absent=False)
 
 
 def partner_refusal(name: str, spec: Any) -> str | None:
@@ -460,8 +466,7 @@ def _reached(
             )
         partner = specs.get(other)
         try:
-            at = None if partner is None else _curve(partner)
-            reached.append((iname, build(name, _curve(spec), at, intervals)))
+            reached.append((iname, build(name, _curve(spec), partner, intervals)))
         except UnreachableError as why:
             raise _refuse(name, spec, iname, str(why)) from None
         within = reached[-1][1].within
@@ -697,6 +702,7 @@ __all__ = [
     "Hold",
     "UnreachableError",
     "attach_reaching_rows",
+    "ordered_partner",
     "partner_refusal",
     "spline_partner",
 ]
