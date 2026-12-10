@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import special
 
 import superglm as sg
 from superglm import SeparationWarning, SuperGLM, families
@@ -300,3 +301,8 @@ def test_metrics_on_the_training_rows_are_the_fits():
     errors = [rows[f"Area[{level}]"].se for level in ("B", "C")]
     np.testing.assert_allclose(metrics.coefficient_se_raw["Area"], errors, rtol=1e-8)
     assert metrics.deviance == pytest.approx(model.result.deviance, rel=1e-8)
+    # The same responses on other rows are not the training rows, so every one counts.
+    other = X.assign(DrivAge=X["DrivAge"].to_numpy()[::-1])
+    mean = model.predict(other)
+    everywhere = 2.0 * np.sum(special.xlogy(y, y / mean) - (y - mean))
+    assert model.metrics(other, y).deviance == pytest.approx(everywhere, rel=1e-8)

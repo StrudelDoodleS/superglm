@@ -367,7 +367,7 @@ def drop1(
         # fit's deviance reads it: a binomial row past the solver's clip at the
         # clipped mean, or from the likelihood where the fit holds one (``score_rows``).
         mu, held = fitted._fit_mu, None
-        if mu is None:
+        if mu is None or len(mu) != n:
             mu, held = score_rows(
                 fitted, frame, offset, y, diagnostic_weights, fitted.predict(frame, offset=offset)
             )
