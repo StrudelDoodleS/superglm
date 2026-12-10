@@ -650,7 +650,7 @@ One-sided censored data can have no finite optimum. A small optimization
 residual does not establish that an effect is identified: read separation
 warnings as well as `result_.coefficient_converged`, summary notes and
 `diagnose()`. The separation scan runs for families that declare the relevant
-recession; NB and Tweedie do not currently provide that family-specific scan.
+recession, NB and Tweedie among them.
 If a coefficient fit stops early, its accepted iterate and convergence
 disclosure are returned. Numerical range/work refusals during trial evaluation
 are distinct from impossible observed events and from successful convergence.

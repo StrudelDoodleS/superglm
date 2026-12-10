@@ -464,16 +464,17 @@ def _separated_ranges(
     anchors: tuple[int, int],
     clip: tuple[float, float],
     n_held: int,
+    edges: tuple[str, str, str],
     ends: tuple[float, float] = (-np.inf, np.inf),
 ) -> tuple:
     """A level's held covariate values, as runs of adjacent support points it uses.
 
     ``idx``, ``x`` and ``weights`` are the level's rows and ``anchors`` its first
-    and last support points with a response off the boundary.  Past a clipped
-    anchor every point is held at ``clip`` (one run per side) and tapered to that
-    side's stretch end in ``ends``, where it is finite; between the anchors each
-    run of separated points is held at the interpolation of its neighbours when
-    ``n_held``.
+    and last support points with a response off the boundary; ``edges`` names the
+    lower boundary, the upper and both.  Past a clipped anchor every point is held
+    at ``clip`` (one run per side) and tapered to that side's stretch end in
+    ``ends``, where it is finite; between the anchors each run of separated points
+    is held at the interpolation of its neighbours when ``n_held``.
     """
     from superglm.diagnostics.separation import SeparatedRange
 
@@ -508,7 +509,7 @@ def _separated_ranges(
                 high=float(values.max()),
                 n_rows=int(in_run.sum()),
                 weight=float(weights[in_run].sum()),
-                boundary="mixed" if on_lower and on_upper else ("zero" if on_lower else "one"),
+                boundary=edges[2 if on_lower and on_upper else int(on_upper)],
                 held_at=held_at,
                 interpolated=held_at is None and n_held > 0,
                 tapered_to=float(end) if np.isfinite(end) else None,
@@ -529,9 +530,11 @@ def _left_out(r: Any, x: NDArray, y: NDArray, exposure: NDArray) -> NDArray[np.b
     the level's ``k`` responses would all miss a share ``s`` of it with probability
     ``(1 - s)^k``: where that explains the range, its rows stay in.
     """
-    if r.held_at is None or r.boundary == "mixed":
+    from superglm.diagnostics.separation import UPPER_BOUNDARIES
+
+    if r.held_at is None or r.boundary.startswith("mixed"):
         return np.zeros(len(x), dtype=bool)
-    responses = x[y != (1.0 if r.boundary == "one" else 0.0)]
+    responses = x[y != UPPER_BOUNDARIES.get(r.boundary, 0.0)]
     past = x > responses.max() if r.held_at < r.low else x < responses.min()
     chance = (1.0 - np.sum(exposure[past]) / np.sum(exposure)) ** len(responses)
     return past & (chance < _CHANCE)
@@ -1011,6 +1014,7 @@ class SplineCategorical:
         anchor its curve is held and tapered to zero at a faded end (``held_taper``).
         """
         from superglm.diagnostics.separation import (
+            UPPER_BOUNDARIES,
             SeparatedCurve,
             continuation_basis,
             separated_curve_support,
@@ -1025,7 +1029,9 @@ class SplineCategorical:
         positive = weights > 0.0
         none = np.zeros(len(y), dtype=bool)
         lower_rows = positive & (y <= 0.0) if "zero" in boundaries else none
-        upper_rows = positive & (y >= 1.0) if "one" in boundaries else none
+        upper = "right-censored" if "right-censored" in boundaries else "one"
+        edges = ("zero", upper, "mixed" if upper == "one" else "mixed censored")
+        upper_rows = positive & (y >= UPPER_BOUNDARIES[upper]) if upper in boundaries else none
         rows_by_kind = (lower_rows, upper_rows, positive & ~lower_rows & ~upper_rows)
         projection = np.eye(self._n_basis) if self._projection is None else self._projection
         # With the factor's main effect in the model the level's own constant
@@ -1110,6 +1116,7 @@ class SplineCategorical:
                         (len(support), -1),
                         (-np.inf, np.inf),
                         0,
+                        edges,
                     ),
                     note=(
                         "the factor's base, whose curve is the main effect's: found on the "
@@ -1217,6 +1224,7 @@ class SplineCategorical:
                 (first, last),
                 clip,
                 n_held,
+                edges,
                 (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
             )
             own = rows[fitted[rows]]

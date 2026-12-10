@@ -80,6 +80,7 @@ from superglm.distributional.results.solver import DenseSolverConfig, DenseSolve
 from superglm.distributional.separation import (
     apply_separation_policy,
     censored_recession,
+    curve_scan,
     disclose_driven_curves,
     disclose_predictor_separation,
     format_censored_separation_message,
@@ -1246,14 +1247,14 @@ def _fit_candidate(
         templates = _clone_predictor_templates(predictor_templates)
         # The scalar scanner reads each Categorical's level universe, so scan the
         # compiled terms before fitting; compile_predictors reports count mismatches.
-        separation_boundaries = (
-            predictor_response_boundaries(
-                family,
-                resolve_predictor_links(family.parameters, templates),
-            )
-            if separation_policy != "ignore" and len(family.parameters) == len(templates)
-            else None
-        )
+        scanned = scanned_response(retained_y, bound_rows)
+        separation_boundaries, curves_read = None, (None, scanned)
+        if separation_policy != "ignore" and len(family.parameters) == len(templates):
+            links = resolve_predictor_links(family.parameters, templates)
+            separation_boundaries = predictor_response_boundaries(family, links)
+            curves_read = separation_boundaries, scanned
+            if bound_rows is not None:
+                curves_read = curve_scan(family, bound_rows, links, *curves_read)
         compiled = compile_predictors(
             retained_frame,
             resolved_weights,
@@ -1262,8 +1263,8 @@ def _fit_candidate(
             offsets=retained_offsets,
             model_discrete=discrete,
             n_bins_config=n_bins,
-            separation_boundaries=separation_boundaries,
-            separation_response=scanned_response(retained_y, bound_rows),
+            separation_boundaries=curves_read[0],
+            separation_response=curves_read[1],
         )
     placements = _awaited_change_points(compiled)
     separation_findings = []
@@ -1286,7 +1287,7 @@ def _fit_candidate(
                 retained_frame,
                 bound_rows,
                 resolved_weights.values,
-                recession=censored_recession(family, bound_rows, compiled),
+                recession=censored_recession(family, bound_rows, [p.link for p in compiled]),
             ),
             separation_policy,
             stacklevel=4,

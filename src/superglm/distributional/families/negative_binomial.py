@@ -25,6 +25,7 @@ from superglm.distributional.families._predictors import (
     ThetaPredictor,
 )
 from superglm.distributional.families._response_bounds import (
+    ResponseBounds,
     bind_observation,
     bounded_channels,
     refuse_bounded,
@@ -333,6 +334,10 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
             ("zero",) if isinstance(mean_link, LogLink) else (),
             ("zero",) if isinstance(theta_link, LogLink) else (),
         )
+
+    def censored_recession(self, bounds: ResponseBounds) -> NDArray[np.bool_]:
+        """Every censored row's likelihood is monotone in the mean, and in nothing else."""
+        return np.column_stack((bounds.side != 0, np.zeros(bounds.n_rows, dtype=bool)))
 
     def bind_likelihood(
         self,

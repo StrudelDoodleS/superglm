@@ -60,6 +60,7 @@ from superglm.links import (
     PowerLink,
     ProbitLink,
     SqrtLink,
+    is_multiplicative,
     resolve_link,
 )
 
@@ -113,6 +114,26 @@ def scanned_response(y: NDArray, bounds: ResponseBounds | None) -> NDArray[np.fl
     return response
 
 
+def curve_scan(
+    family: DistributionalFamily,
+    bounds: ResponseBounds,
+    links: Sequence[Link],
+    boundaries: Sequence[tuple[str, ...]],
+    response: NDArray,
+) -> tuple[Sequence[tuple[str, ...]], NDArray]:
+    """``boundaries`` and ``response`` as the scan for ranges of a level's curve reads them.
+
+    A right-censored row reads as infinite: a boundary of each predictor that every such row
+    bounds from below only (``censored_recession``).
+    """
+    right = bounds.side == RIGHT_CENSORED
+    if not right.any():
+        return boundaries, response
+    above = censored_recession(family, bounds, links)[right].all(axis=0)
+    read = [(*at, "right-censored") if up else at for at, up in zip(boundaries, above, strict=True)]
+    return read, np.where(right, np.inf, response)
+
+
 def scan_predictor_separation(
     compiled: Sequence[CompiledPredictor],
     y: NDArray,
@@ -142,8 +163,6 @@ def scan_predictor_separation(
     from superglm.model.separated_levels import record_separated_levels
 
     for predictor, predictor_boundaries in zip(compiled_tuple, boundary_tuple, strict=True):
-        if not predictor_boundaries:
-            continue
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for record in predictor.compiled.separation_records:
             if record[0] == "curve":
@@ -204,6 +223,11 @@ def disclose_driven_curves(
     """Warn of the spline-by-factor ranges a fit drove to almost nothing, with their parameter."""
     found = []
     for predictor, state in zip(compiled, layout.predictors, strict=True):
+        if not is_multiplicative(predictor.link):
+            # Only there is a curve's move a multiple of the prediction.
+            for spec in predictor.compiled.interaction_specs.values():
+                vars(spec).pop("_responses", None)
+            continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
         # Responses of 0 send a dispersion to infinity, and a mean or a size to 0.
         curves = driven_curves(
@@ -390,9 +414,9 @@ def _ends_only_at_infinity(link: Link) -> tuple[bool, bool]:
 
 
 def censored_recession(
-    family: DistributionalFamily, bounds: ResponseBounds, compiled: Sequence[CompiledPredictor]
+    family: DistributionalFamily, bounds: ResponseBounds, links: Sequence[Link]
 ) -> NDArray[np.bool_]:
-    """One flag per row and predictor; all false without a declaration.
+    """One flag per row and predictor, of link ``links``; all false without a declaration.
 
     A flag that is monotone in its parameter holds under a link that maps the
     line strictly monotonically onto an open interval: the level's likelihood
@@ -409,8 +433,7 @@ def censored_recession(
     scale, can stop short of the limit, so those flags are read only on the
     parameter's default link class.
     """
-    compiled_tuple = tuple(compiled)
-    shape = (bounds.n_rows, len(compiled_tuple))
+    shape = (bounds.n_rows, len(links))
     if not isinstance(family, CensoredSeparationFamily):
         return np.zeros(shape, dtype=bool)
     flags = np.asarray(family.censored_recession(bounds))
@@ -426,14 +449,13 @@ def censored_recession(
     method = getattr(type(family), "censored_recession", None)
     built_in = str(getattr(method, "__module__", "")).startswith("superglm.")
     readable = np.zeros(shape, dtype=bool)
-    for column, predictor in enumerate(compiled_tuple):
-        parameter = parameters[predictor.parameter_index]
-        if type(predictor.link) is _default_link_class(parameter) or (
-            parameter.name not in sensitive and type(predictor.link) in _OPEN_MONOTONE_LINKS
+    for column, (parameter, link) in enumerate(zip(parameters, links, strict=True)):
+        if type(link) is _default_link_class(parameter) or (
+            parameter.name not in sensitive and type(link) in _OPEN_MONOTONE_LINKS
         ):
             readable[:, column] = True
         elif built_in and parameter.name not in sensitive:
-            lower, upper = _ends_only_at_infinity(predictor.link)
+            lower, upper = _ends_only_at_infinity(link)
             readable[:, column] = ((bounds.side == RIGHT_CENSORED) & upper) | (
                 (bounds.side == LEFT_CENSORED) & lower
             )
@@ -539,6 +561,7 @@ __all__ = [
     "SeparationPolicy",
     "apply_separation_policy",
     "censored_recession",
+    "curve_scan",
     "format_censored_separation_message",
     "predictor_response_boundaries",
     "record_factor_smooth_levels",
