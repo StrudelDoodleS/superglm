@@ -123,8 +123,9 @@ def test_a_level_stretch_with_a_corner():
     assert slope[GRID[1:] < 60.005][-1] == pytest.approx(0.04, rel=0.2)
 
 
-def test_a_level_stretch_from_a_found_place_ends_below_a_kink():
-    rules = C.flat.within(sg.change_point(within=(20, 35)), 40)
+@pytest.mark.parametrize("end", [40, sg.change_point(within=(40, 50))], ids=["typed", "found"])
+def test_a_level_stretch_from_a_found_place_ends_below_a_kink(end):
+    rules = C.flat.within(sg.change_point(within=(20, 35)), end)
     age = sg.s("age", constraint=rules).kink(at=60)
     _, eta = fitted(age, lambda x: 0.04 * np.maximum(x - 60, 0) - 1)
     assert np.abs(np.diff(eta)[(GRID[1:] > 35) & (GRID[1:] < 40)]).max() < 1e-9

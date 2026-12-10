@@ -148,7 +148,9 @@ def _opens_down(spec: Any, point: Point) -> bool:
         lo, hi = rule.stretch
         if not isinstance(lo, ChangePoint):
             return lo is not None and lo >= point.at
-        return hi is None or isinstance(hi, ChangePoint) or hi > point.at
+        if isinstance(hi, ChangePoint):
+            hi = hi.within and hi.within[1]
+        return hi is None or hi > point.at
 
     return any(above(rule) for rule in rules_of(spec) if rule.kind == "flat")
 
