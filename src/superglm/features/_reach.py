@@ -64,9 +64,9 @@ from superglm.types import GroupSlice, LinearConstraintSet
 # margins on one basis, with non-negative functions that sum to one.
 _RULED = frozenset({PSpline, BSplineSmooth, CubicRegressionSpline})
 _PARTNERS = _RULED | {NaturalSpline}
-# A reaching cap's rows read a slice, and a spline partner, on at least this many knot
-# intervals: fewer than the term's own rows, since these multiply over the corners and the
-# solver is slow on many rows that nearly depend on each other. No other rule's rows are cut.
+# A reaching cap's rows read a slice, and a cap's or a step limit's read a spline partner, on
+# at least this many knot intervals: fewer than the term's own rows, since these multiply over
+# the corners and the solver is slow on many rows that nearly depend on each other.
 _REACH_INTERVALS = 12
 # The derivative a rule is stated on.
 _ORDER = {"increasing": 1, "decreasing": 1, "convex": 2, "concave": 2}
@@ -420,8 +420,8 @@ def _reached(
 ) -> list[tuple[str, Corners]]:
     """The corners of every interaction that contains ``name``, refusing what no rows can hold."""
     reached = []
-    capped = any(rule.kind == "cap" for rule in rules_of(spec))
-    intervals = _REACH_INTERVALS if capped else 1
+    bounded = any(rule.kind in ("cap", "max_step") for rule in rules_of(spec))
+    intervals = _REACH_INTERVALS if bounded else 1
     for iname, ispec in interaction_specs.items():
         if name not in ispec.parent_names:
             continue

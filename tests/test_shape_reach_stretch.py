@@ -257,6 +257,17 @@ def test_a_rule_holds_on_a_whole_term_interaction_and_a_stretched_one_together(c
     assert _breach(_fit(declared, engine, book), *case, book[0]) <= 1e-9
 
 
+@pytest.mark.pins_behaviour
+def test_a_cap_on_three_interactions_holds_under_superlss():
+    """The cap has thousands of rows here, and the solve that starts from the curve without them
+    does not finish; the one that starts from no effect at all, which meets every cap, does."""
+    book = _book("a", "z", "cap")
+    owner, other, *rest = _declared("a", "z", C.cap(*CAP).with_interactions)
+    model = _fit([owner, other, *rest, sg.interaction(other, owner)], "superlss", book)
+    assert model.result_.converged
+    assert _breach(model, "a", "z", "cap", book[0]) <= 1e-9
+
+
 @pytest.mark.parametrize("ruled", ["a", "r"])
 def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
     """Below 3 and above 7 each take most of the room the rule leaves, and no prediction reads
