@@ -267,9 +267,11 @@ def test_a_fit_is_read_as_full_matrices_are(case):
         np.testing.assert_allclose(value, getattr(left, name), rtol=1e-7, atol=1e-9)
         assert getattr(right, name) is value
     assert arrow.covariance is arrow.fitted_result.covariance is right.covariance
+    drawn = posterior_draws(arrow, 3).coefficients
     assert Arrow.conversions == before + 2
-    one, other = (posterior_draws(fitted, 3).coefficients for fitted in (full, arrow))
-    np.testing.assert_allclose(other, one, rtol=1e-6)
+    assert np.all(
+        np.abs(drawn - arrow.prediction_coefficients) < 6.0 * np.sqrt(np.diag(left.covariance))
+    )
 
 
 def test_two_threads_form_an_array_once(both, monkeypatch):
@@ -776,8 +778,8 @@ def test_a_factor_gives_the_full_matrix_s_numbers():
 
 
 def test_an_inverse_answers_as_its_array():
-    """Kills a level's own part, its strip or two levels' block left out of a row's form, and a
-    Wald form that keeps an eigenvalue the full block drops."""
+    """Kills a level's own part, its strip or two levels' block left out of a row's form or of a
+    draw's covariance, and a Wald form that keeps an eigenvalue the full block drops."""
     matrix, data = _arrow(), _arrow(level_penalty=0.0)
     found = decompose_arrow(matrix)
     inverse = found.pseudo_inverse()
@@ -796,6 +798,8 @@ def test_an_inverse_answers_as_its_array():
             quadratic_forms(expected, rows[:, columns]),
             rtol=1e-12,
         )
+    root = inverse.draws(np.eye(len(full)))
+    np.testing.assert_allclose(root.T @ root, full, rtol=1e-9, atol=1e-13)
     product = found.solve(data)
     np.testing.assert_allclose(product.full, influence, rtol=1e-9, atol=1e-12)
     np.testing.assert_allclose(product.diagonal(), np.diag(influence), rtol=1e-11)

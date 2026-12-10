@@ -64,7 +64,13 @@ from superglm.reml.multi_penalty import (
 )
 from superglm.reml.penalty_algebra import penalty_component_dense_matrix
 from superglm.reml.penalty_support import PenaltyNumericalError
-from superglm.solvers._structured.arrow import Matrix, kept, principal_block, quadratic_forms
+from superglm.solvers._structured.arrow import (
+    ArrowInverse,
+    Matrix,
+    kept,
+    principal_block,
+    quadratic_forms,
+)
 
 CovarianceKind = Literal["fixed", "corrected"]
 #: A quantity is a name, a name with one argument, or a callable on ``theta``.
@@ -777,7 +783,7 @@ def _posterior_covariance_factor(matrix: NDArray) -> NDArray:
 
 def _posterior_draws_from_covariance(
     fitted: Any,
-    matrix: NDArray,
+    matrix: Matrix,
     count: int,
     *,
     covariance: CovarianceKind = "fixed",
@@ -788,17 +794,17 @@ def _posterior_draws_from_covariance(
     The draws are centred on the coefficients the model predicts with, so a
     hand-edited model's draws, bounds and predictions describe the same curve.
     """
-    resolved = np.asarray(matrix, dtype=np.float64)
     beta = np.asarray(fitted.prediction_coefficients, dtype=np.float64)
-    if resolved.shape != (len(beta), len(beta)):
+    if matrix.shape != (len(beta), len(beta)):
         raise ValueError("the posterior covariance does not match the fitted coefficients")
 
-    factor = _posterior_covariance_factor(resolved)
-
-    rng = np.random.default_rng(seed)
-    normals = rng.standard_normal((count, len(beta)))
+    normals = np.random.default_rng(seed).standard_normal((count, len(beta)))
+    if isinstance(matrix, ArrowInverse):
+        moves = matrix.draws(normals)
+    else:
+        moves = normals @ _posterior_covariance_factor(np.asarray(matrix, dtype=np.float64)).T
     return PosteriorDraws(
-        coefficients=beta + normals @ factor.T,
+        coefficients=beta + moves,
         covariance_kind=covariance,
         seed=int(seed),
         coefficient_names=tuple(fitted.layout.coefficient_names),
@@ -857,7 +863,9 @@ def posterior_draws(
     on every platform: to rounding where ``V`` is definite, and to about
     ``sqrt(u ||G||)`` of each coefficient's standard deviation along a null
     direction, whose eigenvalue LAPACK builds may round to either side of zero.
-    ``G`` is ``V`` scaled to unit-order variances by powers of two.
+    ``G`` is ``V`` scaled to unit-order variances by powers of two. A fit with a
+    many-level random effect draws its other coefficients first, then each level
+    given them.
 
     A splice's reading (``splice_law.SplicedFit``) draws one independent draw per piece.
     """

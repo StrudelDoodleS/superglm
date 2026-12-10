@@ -380,6 +380,19 @@ class ArrowInverse(_Blocks):
         beside = np.einsum("ij,ij->i", small @ self.A + 2.0 * (large @ self.C), small)
         return beside + large.power(2) @ self.pivots + np.einsum("ij,ij->i", spread, spread)
 
+    def draws(self, normals: NDArray) -> NDArray:
+        """A draw of ``N(0, M)`` from each row of standard normals.
+
+        The others' from their own block ``A = R R'``, then each level's given theirs, whose
+        covariance is ``diag(pivots)``.
+        """
+        small, large = normals[:, self.small_indices], normals[:, self.levels]
+        root = scipy.linalg.cholesky(self.A[::-1, ::-1], lower=True)[::-1, ::-1]
+        drawn = np.empty(normals.shape)
+        drawn[:, self.small_indices] = small @ root.T
+        drawn[:, self.levels] = large * np.sqrt(self.pivots) - small @ self.spread.T
+        return drawn
+
     def definite_form(self, values: NDArray, tolerance: float) -> float | None:
         """``values' B^-1 values`` for the levels' block ``B = diag(p) + U U'``.
 
