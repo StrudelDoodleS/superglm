@@ -95,7 +95,8 @@ def release_capped_separation_records(model) -> None:
     from superglm.model.separated_levels import record_separated_levels
 
     for spec in (model.__dict__.get("_specs") or {}).values():
-        if getattr(spec, "_separated_levels_at_fit", ()) and spec._capped_levels().all():
+        separated = getattr(spec, "_separated_levels_at_fit", ())
+        if separated and set(separated) <= set(spec._bounded_levels()):
             record_separated_levels(spec)
 
 

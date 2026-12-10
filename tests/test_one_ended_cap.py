@@ -79,6 +79,28 @@ def test_at_most_ten_percent_above_last_years():
     assert ratio["B"] == pytest.approx(1.1) and ratio["C"] < 0.8
 
 
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "empty, rule, warned",
+    [("E", CEILING, True), ("E", FLOOR, False), ("A", FLOOR, True), ("A", CEILING, False)],
+)
+def test_only_a_floor_stops_a_level_with_no_responses(empty, rule, warned, method):
+    """The other way round for the base, A: the other levels' ceiling is what keeps it up."""
+    model, table, said = _levels(rule, empty=f"area == '{empty}'", method=method)
+    assert said == warned
+    assert rule is FLOOR or table.max() <= 1.1 * (1 + 1e-9)
+    saved = pickle.loads(pickle.dumps(model)).term_inference("area")
+    assert (saved.separated is not None) == warned
+    if method == "fit_reml" and rule is CEILING:
+        assert bool(model.result.held_level_columns) == warned
+
+
+@pytest.mark.parametrize("rule, warned", [(CEILING, True), (FLOOR, False)])
+def test_only_a_floor_that_reaches_stops_a_cell_with_no_responses(rule, warned):
+    cell = "area == 'C' & band == 'D'"
+    assert _levels(rule.with_interactions, cell, crossed=True)[2] == warned
+
+
 def test_the_two_sides_change_places_on_the_overdispersion():
     assert _on_overdispersion(C.cap(0.8, None)) == "cap(None, 1.25)"
     assert _on_overdispersion(C.cap(None, 1.25)) == "cap(0.8, None)"

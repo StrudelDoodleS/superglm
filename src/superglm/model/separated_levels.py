@@ -606,8 +606,9 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         flags[[labels.index(level) for level in held]] = False
         if flags.any():
             levels[name] = frozenset(labels[i] for i in np.flatnonzero(flags))
-    # a cap that reaches a cross bounds its cells
-    capped = rule_reach(model._specs, model._interaction_specs).held if caps_enforced else {}
+    # a cap's floor that reaches a cross bounds its cells
+    reach = rule_reach(model._specs, model._interaction_specs)
+    capped = reach.held_from_below if caps_enforced else set()
     cells, occupied, bounded = {}, {}, {}
     for name, spec in model._interaction_specs.items():
         if not isinstance(spec, CategoricalInteraction):
@@ -618,8 +619,8 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         p1, p2 = spec.parent_names
         spec1, spec2 = model._specs[p1], model._specs[p2]
         b = (
-            bool((caps_enforced and spec1._capped_levels().all()) or penalised(p1)),
-            bool((caps_enforced and spec2._capped_levels().all()) or penalised(p2)),
+            bool((caps_enforced and spec1._floored_levels().all()) or penalised(p1)),
+            bool((caps_enforced and spec2._floored_levels().all()) or penalised(p2)),
             name in capped or penalised(name),
         )
         bounded[name] = b

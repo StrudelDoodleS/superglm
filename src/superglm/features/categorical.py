@@ -480,10 +480,15 @@ class Categorical(RuledTerm):
             return np.zeros(len(self._non_base), dtype=bool)
         return ~np.isnan(cap_shifts(self, self._non_base)[0])
 
+    def _floored_levels(self) -> NDArray[np.bool_]:
+        """Which emitted levels a cap stops running to zero: those it holds, if it has a floor."""
+        return self._capped_levels() & self._constraint_rules.hold_from_below
+
     def _bounded_levels(self) -> list:
-        """The levels a cap keeps finite: those it holds, and the base it holds them to."""
-        held = self._capped_levels()
-        return [self._base_level, *itertools.compress(self._non_base, held)] if held.any() else []
+        """The levels a cap stops running to zero: the base too, if a ceiling holds others to it."""
+        bounded = list(itertools.compress(self._non_base, self._floored_levels()))
+        ceiling = any(cast(tuple, rule.bounds)[1] is not None for rule in self._constraint_rules)
+        return [self._base_level, *bounded] if ceiling and self._capped_levels().any() else bounded
 
     def __repr__(self) -> str:
         n = len(self._levels)

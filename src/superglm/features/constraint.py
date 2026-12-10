@@ -260,6 +260,11 @@ class ConstraintRules:
         """Whether a cap among the rules is against a given curve."""
         return any(rule.against is not None for rule in self.rules)
 
+    @property
+    def hold_from_below(self) -> bool:
+        """Whether a rule stops the term's relativities running to zero: a ceiling alone does not."""
+        return any(r.kind != "cap" or cast(tuple, r.bounds)[0] is not None for r in self.rules)
+
     def at(self, positions: Mapping[ChangePoint, End]) -> ConstraintRules:
         """The rules in the order written, with each change point at its position.
 
@@ -548,6 +553,15 @@ class RuleReach(NamedTuple):
 
     reaches: dict[str, tuple[str, ...]]
     held: dict[str, tuple[tuple[str, ConstraintRules], ...]]
+
+    @property
+    def held_from_below(self) -> set[str]:
+        """The interactions whose relativities a reaching rule stops running to zero."""
+        return {
+            name
+            for name, owners in self.held.items()
+            if any(rules.hold_from_below for _, rules in owners)
+        }
 
 
 def rule_reach(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> RuleReach:
