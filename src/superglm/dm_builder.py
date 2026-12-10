@@ -1091,7 +1091,7 @@ def _scan_separation(
         if record[0] == "level_curve":
             level_curves.append(record[1:])
             continue
-        if record[0] == "cat" and caps_enforced and record[2]._constraint_rules:
+        if record[0] == "cat" and caps_enforced and record[2]._capped_levels().all():
             # A fit-time cap bounds every level's relativity against the base,
             # so the capped optimum is finite and no level escapes to infinity.
             compiled.scan_codes.pop(term_name, None)
@@ -1118,11 +1118,11 @@ def _scan_separation(
             set_value = getattr(selection_penalty, "lambda1", None) != "auto"
             bounded = (
                 bool(
-                    (caps_enforced and spec1_i._constraint_rules)
+                    (caps_enforced and spec1_i._capped_levels().all())
                     or (set_value and _penalised(p1_i))
                 ),
                 bool(
-                    (caps_enforced and spec2_i._constraint_rules)
+                    (caps_enforced and spec2_i._capped_levels().all())
                     or (set_value and _penalised(p2_i))
                 ),
                 name_i in capped or (set_value and _penalised(name_i)),

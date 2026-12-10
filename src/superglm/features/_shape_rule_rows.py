@@ -34,6 +34,7 @@ from superglm.features._spline_constraints import (
 )
 from superglm.features._spline_ranges import derivative_design
 from superglm.features.constraint import ConstraintRules, ConstraintSpec, names_level
+from superglm.features.given_curve import GivenCurve
 from superglm.types import LinearConstraintSet
 
 ShapePiece = tuple[str, float, float]
@@ -493,6 +494,41 @@ def inside_coefficients(
     return _refined(knots, degree, 0, lo, hi, math.ceil(intervals / (inside + 1)))
 
 
+def rows_beside(
+    knots: NDArray, degree: int, lo: float, hi: float, curve: GivenCurve
+) -> tuple[NDArray, NDArray]:
+    """Rows ``R`` and numbers ``g``: on [lo, hi] the spline less ``curve`` is inside ``R @ c - g``.
+
+    Between neighbouring cuts of the two, each is a polynomial, and so is their difference,
+    which lies between its Bernstein coefficients there. The cuts are refined as
+    :func:`inside_coefficients` refines knots. A curve that steps is read at ``lo`` and ``hi``
+    as well, where its value can be that of a band that ends there.
+    """
+    if degree == 0:
+        raise ValueError("a cap against a given curve needs a spline of degree 1 or more")
+    beside = knot_rounding(knots)
+    cuts = np.unique(np.concatenate([knots, curve.cuts]))
+    cuts = cuts[(cuts > lo + beside) & (cuts < hi - beside)]
+    ends = np.concatenate([[lo], cuts[np.diff(cuts, prepend=-np.inf) > beside], [hi]])
+    widths = np.diff(ends)[:, None]
+    parts = math.ceil(_CAP_INTERVALS / len(widths))
+    edges = np.append(ends[:-1, None] + widths * np.arange(parts) / parts, hi)
+
+    def read(x: NDArray) -> NDArray:
+        return np.column_stack([derivative_design(knots, degree, x, 0), curve(x)])
+
+    q = max(degree, curve.degree)
+    u = (np.arange(q + 1) + 0.5) / (q + 1)
+    bernstein = BSpline.design_matrix(u, np.repeat([0.0, 1.0], q + 1), q).toarray()
+    inside = read((edges[:-1, None] + np.diff(edges)[:, None] * u).ravel())
+    rows = np.linalg.solve(bernstein, inside.reshape(-1, q + 1, inside.shape[1]))
+    if curve.degree:  # a piece starts where the one before it ended
+        rows = np.vstack([rows[0, :1], *rows[:, 1:]])
+    else:
+        rows = np.vstack([*rows, read(np.array([lo, hi]))])
+    return rows[:, :-1], rows[:, -1]
+
+
 def slope_rows(
     knots: NDArray,
     degree: int,
@@ -557,6 +593,7 @@ def spline_cap_rows(
     *,
     domain: tuple[float, float],
     monotone: bool,
+    against: tuple[GivenCurve, float] | None = None,
 ) -> LinearConstraintSet:
     """Rows ``A @ c >= b`` holding the printed curve ``(B(x) - m) @ c`` in ``[log lo, log hi]``.
 
@@ -568,18 +605,30 @@ def spline_cap_rows(
     sufficient. Both are invariant to adding a constant to ``c``, since ``m`` and
     every ``r_j`` sum to one. Each row is scaled by its largest entry; a zero row
     bounds nothing and is dropped.
+
+    ``against`` is a curve and its mean over the training rows, and the printed curve is
+    then held around that curve, centred (:func:`rows_beside`). Those rows keep the log
+    scale, on which a refusal says by how much they miss (``given_curve.refuse_unmeetable``).
     """
     knots = np.asarray(knots, dtype=np.float64)
-    if monotone:
+    given = 0.0
+    if against is not None:
+        curve, average = against
+        values, given = rows_beside(knots, degree, *domain, curve)
+        given = given - average
+    elif monotone:
         values = derivative_design(knots, degree, np.asarray(domain, dtype=np.float64), 0)
     else:
         values, _ = inside_coefficients(knots, degree, *domain, intervals=_CAP_INTERVALS)
     shifted = values - np.asarray(mean_row, dtype=np.float64)[None, :]
     A = np.vstack([shifted, -shifted])
     log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])
-    b = np.concatenate([np.full(len(shifted), log_lo), np.full(len(shifted), -log_hi)])
+    n = len(shifted)
+    b = np.concatenate([np.full(n, log_lo) + given, np.full(n, -log_hi) - given])
     scale = np.max(np.abs(A), axis=1)
     keep = scale > 0.0
+    if against is not None:
+        scale = np.ones_like(scale)
     return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
 
 
@@ -595,6 +644,7 @@ __all__ = [
     "inside_coefficients",
     "refuse_low_degree",
     "refined_derivative_rows",
+    "rows_beside",
     "rule_rows",
     "shape_pieces",
     "shape_rows",

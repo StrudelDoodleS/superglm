@@ -96,7 +96,7 @@ def _set_rows(dm, described):
 
 
 def _bounded_columns(model) -> np.ndarray:
-    """``(p,)`` bool: the columns of a term with a fit-time rule, or that such a rule reaches.
+    """``(p,)`` bool: the columns a fit-time rule holds, on its own term or one it reaches.
 
     A cap or shape bounds every direction through such a column, so the constrained
     fit has a finite optimum along it: no direction of recession, nothing to hold.
@@ -108,7 +108,8 @@ def _bounded_columns(model) -> np.ndarray:
             group.feature_name, model._interaction_specs.get(group.feature_name)
         )
         if group.feature_name in reached or any(rule.mode == "fit" for rule in rules_of(spec)):
-            mask[group.start : group.end] = True
+            levels = getattr(spec, "_capped_levels", None)
+            mask[group.start : group.end] = True if levels is None else levels()
     return mask
 
 

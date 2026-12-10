@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from superglm._warn import quiet_warnings, warn_feature
 from superglm.features.constraint import DIFFERENCES_KINDS, ConstraintRules, ConstraintSpec
+from superglm.features.given_curve import cap_shifts
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # The named unseen policies; any other `unseen=` text names a group.
@@ -381,6 +382,8 @@ class Categorical:
     _separated_levels_at_fit: tuple = ()
     # The fit-time cap, if any; a spec pickled before caps existed has none.
     _constraint_rules: ConstraintRules = ConstraintRules(())
+    # The log relativities its cap is against, read at each fit (``given_curve.read_given``).
+    _given: dict | None = None
 
     def __init__(
         self,
@@ -472,16 +475,24 @@ class Categorical:
         Each emitted column's coefficient is that level's log relativity
         against the base, as printed (``reconstruct``), so a cap is the two
         rows ``log lo <= beta_j <= log hi`` per column. The base and pinned
-        levels print at 1, which every cap contains.
+        levels print at 1, which every cap contains. A cap against given
+        relativities is around those, and takes no row at a level without one.
         """
-        n = len(self._non_base)
         cap = next(rule for rule in self._constraint_rules if rule.kind == "cap")
         lo, hi = cast(tuple[float, float], cap.bounds)
-        eye = np.eye(n, dtype=np.float64)
+        capped = self._capped_levels()
+        floor, ceiling = cap_shifts(self, self._non_base)[:, capped]
+        eye = np.eye(len(capped), dtype=np.float64)[capped]
         return LinearConstraintSet(
             A=np.vstack([eye, -eye]),
-            b=np.concatenate([np.full(n, np.log(lo)), np.full(n, -np.log(hi))]),
+            b=np.concatenate([np.log(lo) + floor, -(np.log(hi) + ceiling)]),
         )
+
+    def _capped_levels(self) -> NDArray[np.bool_]:
+        """Which emitted levels a cap holds: none without one."""
+        if not self._constraint_rules:
+            return np.zeros(len(self._non_base), dtype=bool)
+        return ~np.isnan(cap_shifts(self, self._non_base)[0])
 
     def __repr__(self) -> str:
         n = len(self._levels)

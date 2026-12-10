@@ -24,7 +24,7 @@ section 5.1).
 from __future__ import annotations
 
 import time
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -43,6 +43,7 @@ from superglm.distributional.solver import solver as _solver
 from superglm.distributional.timing import FitPhaseRecorder
 from superglm.features._interaction_rules import rules_text
 from superglm.features.constraint import rules_of
+from superglm.features.given_curve import closest_miss
 from superglm.links import LogLink
 from superglm.solvers.constrained_qp import (
     QPResult,
@@ -287,6 +288,7 @@ def refit_with_shape_rules(
     unconstrained: DenseSolverResult,
     rows: ShapeRows,
     *,
+    lambdas: Mapping[str, float],
     config: DenseSolverConfig | None = None,
     chunk_size: chunking.ChunkSize | None = None,
     phase_recorder: FitPhaseRecorder | None = None,
@@ -298,7 +300,8 @@ def refit_with_shape_rules(
     meets every row. Otherwise returns the fit on the face of the rows that bind, certified by
     the solver's face fit, so its degrees of freedom treat those rows as fixed.
     A refit that does not converge, or finds no feasible point, is returned and disclosed
-    (``converged`` False with the reason), never refused. Refits of one design share a
+    (``converged`` False with the reason), never refused. Where the smoothing fixed a term to a
+    face on which nothing meets the rows, ``lambdas`` are its finite strengths off it. Refits of one design share a
     ``session``.
     """
     started = time.perf_counter()
@@ -350,6 +353,10 @@ def refit_with_shape_rules(
 
     if _is_feasible(A, beta0, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
+
+    # Zero is on every face, and meets every row but a cap's against a given curve.
+    if base is not None and np.any(b > 0.0) and closest_miss(A @ base.null_basis, b):
+        base, penalty = None, layout.penalty_matrix(lambdas)
 
     session = _solver._DenseObservedReuseSession() if session is None else session
     memoised = (

@@ -144,6 +144,7 @@ class _Refits:
                     self.free.penalty,
                     self.free,
                     rows,
+                    lambdas=self.lambdas,
                     session=self.session,
                     **self.settings,
                 )

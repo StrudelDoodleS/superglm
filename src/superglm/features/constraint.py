@@ -6,11 +6,14 @@ import math
 import numbers
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 import numpy as np
 
 from superglm.features.change_point import ChangePoint
+
+if TYPE_CHECKING:
+    from superglm.features.given_curve import Given
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -69,6 +72,7 @@ class ConstraintSpec:
     label, or a :class:`ChangePoint` the fit finds). ``bounds`` carries the two
     numbers of a ``cap`` (lo, hi; ``None`` is open) or a ``max_step`` (up, down), and ``per`` the
     distance a ``max_step`` is for, ``None`` for one step between levels.
+    ``against`` is what a ``cap`` is measured from in place of 1.
     ``interactions`` says the rule holds for the term together with every
     interaction that contains it, at every value of the other inputs, where a
     plain rule holds for the term alone. Rules join with ``&`` into
@@ -92,6 +96,7 @@ class ConstraintSpec:
     bounds: tuple[Any, Any] | None = None
     interactions: bool = False
     per: float | None = None
+    against: Given | None = None
 
     @property
     def with_interactions(self) -> ConstraintSpec:
@@ -103,6 +108,10 @@ class ConstraintSpec:
             )
         if self.change_points:
             raise _refuse_reach_to_change_point(self._text())
+        if self.against is not None:
+            raise ValueError(
+                f"{self._text()}: a cap against a given curve holds the term alone; drop {_REACH}"
+            )
         return replace(self, interactions=True)
 
     @property
@@ -172,7 +181,10 @@ class ConstraintSpec:
             return self.kind + self._stretch_text()
         up, down = self.bounds if self.bounds is not None else (None, None)
         both = _fmt(up) if self.kind == "max_step" and up == down else f"{_fmt(up)}, {_fmt(down)}"
-        return f"{self.kind}({both}{self._per_text()}){self._stretch_text()}"
+        return f"{self.kind}({both}{self._per_text()}{self._against_text()}){self._stretch_text()}"
+
+    def _against_text(self) -> str:
+        return "" if self.against is None else f", against={self.against.label}"
 
     def _per_text(self) -> str:
         return "" if self.per is None else f", per={_fmt(self.per)}"
@@ -236,6 +248,11 @@ class ConstraintRules:
     def change_points(self) -> tuple[ChangePoint, ...]:
         """The change points the rules end at, in order of first use."""
         return tuple(dict.fromkeys(point for r in self.rules for point in r.change_points))
+
+    @property
+    def against(self) -> bool:
+        """Whether a cap among the rules is against a given curve."""
+        return any(rule.against is not None for rule in self.rules)
 
     def at(self, positions: Mapping[ChangePoint, End]) -> ConstraintRules:
         """The rules in the order written, with each change point at its position.
@@ -380,7 +397,14 @@ class ConstraintRules:
             )
 
 
-def _cap(lo: float | None, hi: float | None) -> ConstraintSpec:
+def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> ConstraintSpec:
+    """Keep the relativity between ``lo`` and ``hi``, or those many times ``against``.
+
+    ``against`` is a fitted ``SuperGLM`` or ``SuperLSS``, whose term of the same name is
+    read, or a table (a dict or a pandas Series) from the input's values, bands or levels
+    to relativities. Both curves are measured from the same reference on the rows fitted:
+    the average of a spline, the base level of a factor.
+    """
     if lo is not None and hi is not None and not lo < hi:
         raise ValueError(f"a cap needs lo < hi, got cap({_fmt(lo)}, {_fmt(hi)})")
     if not ((lo is None or 0 < lo <= 1) and (hi is None or 1 <= hi < math.inf)):
@@ -389,7 +413,11 @@ def _cap(lo: float | None, hi: float | None) -> ConstraintSpec:
             f"cap({_fmt(lo)}, {_fmt(hi)}); relativities are measured against the base level at 1"
         )
     low, high = (None if side is None else float(side) for side in (lo, hi))
-    return ConstraintSpec("fit", "cap", bounds=(low, high))
+    if against is not None:
+        from superglm.features.given_curve import given
+
+        against = given(against)
+    return ConstraintSpec("fit", "cap", bounds=(low, high), against=against)
 
 
 def _max_step(up: float, down: float | None = None, *, per: float | None = None) -> ConstraintSpec:
@@ -446,7 +474,7 @@ class _ConstraintNamespace:
     ``Constraint.fit`` enforces rules during fitting (``"cr"``, ``"ps"``, ``"bs"`` with
     ``select=False``); ``Constraint.postfit`` repairs after fitting (also ``"cr_cardinal"``;
     ``"ns"`` takes none). Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``
-    (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi)``,
+    (:class:`ConstraintSpec`). ``Constraint.fit`` adds ``flat``, ``cap(lo, hi, against=None)``,
     ``max_step(up, down=None, per=None)``, ``increasing_differences`` and its opposite
     (interactions), ``&`` (:class:`ConstraintRules`), stretches and ``.with_interactions``.
 

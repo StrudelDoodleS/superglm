@@ -198,12 +198,13 @@ def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | N
     if not capped:
         spec._training_basis_mean = None
         return
-    if spec._weighted_centre:
-        spec._training_basis_mean = training_basis_mean(spec, x, sample_weight)
-        return
-    if sample_weight is not None:
+    if sample_weight is not None and not spec._weighted_centre:
         x = np.asarray(x)[np.asarray(sample_weight, dtype=np.float64).ravel() > 0.0]
-    spec._training_basis_mean = training_basis_mean(spec, x)
+        sample_weight = None
+    spec._training_basis_mean = training_basis_mean(spec, x, sample_weight)
+    if spec._given is not None:
+        given = spec._given(np.asarray(x, dtype=np.float64))
+        spec._given_mean = float(np.average(given, weights=sample_weight))
 
 
 def _is_unpenalised(omega: NDArray) -> bool:

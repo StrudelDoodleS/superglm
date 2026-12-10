@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from superglm.features._spline_ranges import PolynomialRange
+    from superglm.features.given_curve import GivenCurve
 
 
 # A natural spline (``cr``, the default, or ``ns``) has no range to place its
@@ -149,6 +150,10 @@ class _SplineBase:
     # Whether the printed curve is centred on the build's weights, as SuperLSS prints
     # it, rather than on each row of positive weight once, as SuperGLM does.
     _weighted_centre: bool = False
+    # The curve its cap is against, read at each fit (``given_curve.read_given``), and that
+    # curve's mean over the same rows.
+    _given: GivenCurve | None = None
+    _given_mean: float = 0.0
     # ``(value, label)`` of each level when the spline is an ordered term's basis,
     # so a message names levels rather than their values; None otherwise.
     _axis_levels: tuple[tuple[float, Any], ...] | None = None

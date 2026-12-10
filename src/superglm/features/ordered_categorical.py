@@ -34,6 +34,7 @@ from superglm.features.constraint import (
     ConstraintRules,
     rules_of,
 )
+from superglm.features.given_curve import cap_shifts
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.types import GroupInfo, LinearConstraintSet
@@ -373,6 +374,8 @@ class OrderedCategorical:
 
     # What the term is.
     _term_kind = "ordered"
+    # The log relativities its cap is against, read at each fit (``given_curve.read_given``).
+    _given: dict | None = None
 
     @property
     def _build_weight(self) -> str:
@@ -940,6 +943,8 @@ class OrderedCategorical:
         A, b = self._level_differences()
         scale = np.max(np.abs(A), axis=1)
         keep = scale > 0.0
+        if self._given is not None:
+            scale = np.ones_like(scale)
         return LinearConstraintSet(A=A[keep] / scale[keep, None], b=b[keep] / scale[keep])
 
     def _level_differences(
@@ -969,8 +974,10 @@ class OrderedCategorical:
         for rule in self._level_rules:
             if rule.kind == "cap":
                 base = levels.index(self._base_level)
-                D = np.delete(B - B[base], base, axis=0)
-                least, most = (np.log(bound) for bound in cast(tuple, rule.bounds))
+                shifts = cap_shifts(self, levels[:base] + levels[base + 1 :])
+                capped = ~np.isnan(shifts[0])
+                D = np.delete(B - B[base], base, axis=0)[capped]
+                least, most = np.log(cast(tuple, rule.bounds))[:, None] + shifts[:, capped]
             else:
                 first = -np.inf if rule.lo is None else float(rule.lo)
                 last = np.inf if rule.hi is None else float(rule.hi)

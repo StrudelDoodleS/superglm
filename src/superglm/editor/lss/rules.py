@@ -193,7 +193,7 @@ def _on_overdispersion(rule: ConstraintSpec) -> str:
         return rule.describe().replace(rule.kind, _MIRRORED[rule.kind], 1)
     if rule.kind == "cap" and rule.bounds is not None:
         lo, hi = rule.bounds
-        return f"cap({1.0 / hi:.3g}, {1.0 / lo:.3g}){reach}"
+        return f"cap({1.0 / hi:.3g}, {1.0 / lo:.3g}{rule._against_text()}){reach}"
     if rule.kind == "max_step" and rule.bounds is not None:
         up, down = rule.bounds
         rise, fall = down / (1.0 - down), up / (1.0 + up)

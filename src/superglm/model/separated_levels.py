@@ -597,7 +597,7 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
 
     levels = {}
     for name, (codes, labels) in coded.items():
-        if (caps_enforced and model._specs[name]._constraint_rules) or penalised(name):
+        if (caps_enforced and model._specs[name]._capped_levels().all()) or penalised(name):
             continue
         flags = np.zeros(len(labels), dtype=bool)
         for boundary in boundaries:
@@ -616,8 +616,8 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         p1, p2 = spec.parent_names
         spec1, spec2 = model._specs[p1], model._specs[p2]
         b = (
-            bool((caps_enforced and spec1._constraint_rules) or penalised(p1)),
-            bool((caps_enforced and spec2._constraint_rules) or penalised(p2)),
+            bool((caps_enforced and spec1._capped_levels().all()) or penalised(p1)),
+            bool((caps_enforced and spec2._capped_levels().all()) or penalised(p2)),
             name in capped or penalised(name),
         )
         bounded[name] = b

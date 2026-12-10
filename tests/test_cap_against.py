@@ -1,0 +1,354 @@
+"""A cap against a given curve: ``C.cap(0.9, 1.1, against=last_years_model)``."""
+
+import copy
+import functools
+import pickle
+import re
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+from superglm.diagnostics.separation import SeparationWarning
+from superglm.editor import edit
+from superglm.editor.lss.rules import _on_overdispersion
+from superglm.editor.payloads import session_payload
+
+C = sg.Constraint.fit
+EPS = 1e-9
+
+
+def _ages(seed, log_relativity, n=4000):
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"age": rng.uniform(17, 90, n)})
+    return X, rng.poisson(np.exp(log_relativity(X["age"].to_numpy()) - 0.5)).astype(float)
+
+
+@functools.cache
+def _this_year():
+    return _ages(2, lambda a: 1.25 * np.exp(-(a - 17) / 9) + 0.1 * np.sin(a / 6))
+
+
+@functools.cache
+def _last_year():
+    X, y = _ages(1, lambda a: 0.9 * np.exp(-(a - 17) / 12) + 0.5 / (1 + np.exp(-(a - 72) / 5)))
+    return sg.SuperGLM(family="poisson", terms=[sg.s("age", k=14)]).fit_reml(X, y)
+
+
+def _fit(constraint, *, kind="cr", method="fit", discrete=False, data=None):
+    X, y = data or _this_year()
+    term = sg.s("age", kind=kind, k=12, constraint=constraint)
+    return getattr(sg.SuperGLM(family="poisson", terms=[term], discrete=discrete), method)(X, y)
+
+
+def _over(new, given, X, at=None):
+    """The fitted relativity over the given one, each from its own average on ``X``."""
+    at = np.linspace(X["age"].min(), X["age"].max(), 4001) if at is None else at
+    here, rows = (pd.DataFrame({"age": ages}) for ages in (np.asarray(at), X["age"]))
+    logs = [np.log(read(here)) - np.mean(np.log(read(rows))) for read in (new.predict, given)]
+    return np.exp(logs[0] - logs[1])
+
+
+def _inside(ratio, lo, hi):
+    assert ratio.min() >= lo * (1 - EPS) and ratio.max() <= hi * (1 + EPS)
+
+
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+@pytest.mark.parametrize("method, discrete", [("fit", False), ("fit_reml", False), ("fit_reml", 1)])
+def test_a_spline_stays_within_ten_percent_of_last_years(kind, method, discrete):
+    X, old = _this_year()[0], _last_year()
+    free = _over(_fit(None, kind=kind, method=method, discrete=bool(discrete)), old.predict, X)
+    assert free.min() < 0.89 and free.max() > 1.2
+    cap = C.cap(0.9, 1.1, against=old)
+    model = _fit(cap, kind=kind, method=method, discrete=bool(discrete))
+    held = _over(model, old.predict, X)
+    assert model.result.converged
+    _inside(held, 0.9, 1.1)
+    assert held.min() < 0.91 and held.max() > 1.09
+
+
+def test_the_printed_relativity_is_held_from_the_average_of_the_rows_that_count():
+    X, y = _this_year()
+    weight = (X["age"].to_numpy() < 60).astype(float)
+    term = sg.s("age", k=12, constraint=C.cap(0.9, 1.1, against=_last_year()))
+    model = sg.SuperGLM(family="poisson", terms=[term]).fit(X, y, sample_weight=weight)
+    printed = model.term_inference("age", with_se=False)
+    last = np.log(_last_year().predict(pd.DataFrame({"age": printed.x})))
+    centre = np.log(_last_year().predict(X))[weight > 0].mean()
+    ratio = printed.relativity / np.exp(last - centre)
+    _inside(ratio, 0.9, 1.1)
+
+
+def test_a_table_of_bands_is_held_on_both_sides_of_a_step_and_at_the_first_age():
+    """Ages are whole, so the band up to 17 holds the youngest alone."""
+    edges, values = [0, 17, 30, 60, 100], np.array([1.5, 1.3, 1.15, 1.05])
+    bands = pd.Series(values, index=pd.IntervalIndex.from_breaks(edges))
+    X = np.floor(_this_year()[0])
+    y = np.random.default_rng(5).poisson(0.6, len(X)).astype(float)
+    model = _fit(C.cap(0.8, 1.25, against=bands), data=(X, y))
+    given = lambda rows: values[np.searchsorted(edges[1:-1], rows["age"])]  # noqa: E731
+    ratio = _over(model, given, X, [17, 17.001, 30, 30.001, 60, 60.001, 89])
+    assert np.min(ratio) == pytest.approx(0.8)
+    assert np.max(ratio) <= 1.25
+
+
+def test_a_table_of_numbers_is_joined_on_the_log_scale():
+    at, values = [17, 30, 60, 90], np.array([2.0, 1.2, 1.0, 1.3])
+    X = _this_year()[0]
+    model = _fit(C.cap(0.85, 1.15, against=dict(zip(at, values, strict=True))))
+    ratio = _over(model, lambda rows: np.exp(np.interp(rows["age"], at, np.log(values))), X)
+    _inside(ratio, 0.85, 1.15)
+    assert ratio.max() > 1.1
+
+
+def test_it_joins_with_a_turn_the_fit_finds():
+    turn = sg.change_point()
+    rules = C.decreasing.below(turn) & C.increasing.above(turn)
+    model = _fit(rules & C.cap(0.9, 1.1, against=_last_year()), method="fit_reml")
+    X = _this_year()[0]
+    ratio = _over(model, _last_year().predict, X)
+    _inside(ratio, 0.9, 1.1)
+    at = np.linspace(X["age"].min(), X["age"].max(), 2001)
+    slope = np.diff(np.log(model.predict(pd.DataFrame({"age": at}))))
+    found = model.change_point(turn).position
+    assert slope[at[1:] <= found].max() <= EPS and slope[at[:-1] >= found].min() >= -EPS
+
+
+def test_what_no_curve_meets_is_refused_and_says_by_how_much():
+    step = lambda r: pd.Series([1, r], index=pd.IntervalIndex.from_breaks([0, 40, 100]))  # noqa: E731
+    # The widest step a curve can follow is 1.1 / 0.9.
+    assert _fit(C.cap(0.9, 1.1, against=step(1.22))).result.converged
+    for method in ("fit", "fit_reml"):
+        with pytest.raises(ValueError, match=r"nothing meets cap\(0.9, 1.1, against=table\)"
+                           r"\. The closest misses by 5.1%"):  # fmt: skip
+            _fit(C.cap(0.9, 1.1, against=step(1.35)), method=method)
+    with pytest.raises(ValueError, match="nothing meets increasing & cap"):
+        _fit(C.increasing & C.cap(0.9, 1.1, against=_last_year()))
+
+
+# --- levels -------------------------------------------------------------------------------------
+
+EFFECTS = {"A": 0.0, "B": 0.1, "C": 0.6, "D": -0.4, "E": -0.3}
+
+
+def _areas(seed, effects, n=8000):
+    rng = np.random.default_rng(seed)
+    area = rng.choice(list(effects), n).astype(object)
+    eta = -0.5 + pd.Series(area).map(effects).to_numpy()
+    return pd.DataFrame({"area": area}), rng.poisson(np.exp(eta)).astype(float)
+
+
+def _levels(constraint, base="A", data=None, **kwargs):
+    term = sg.cat("area", base=base, constraint=constraint, **kwargs)
+    return sg.SuperGLM(family="poisson", terms=[term]).fit(*(data or _areas(2, EFFECTS)))
+
+
+def _ordered(constraint, base="A", data=None):
+    spline = sg.Spline(kind="cr", n_knots=3, constraint=constraint)
+    features = {"area": sg.OrderedCategorical(order=list("ABCDE"), basis=spline, base=base)}
+    return sg.SuperGLM(family="poisson", features=features).fit(*(data or _areas(2, EFFECTS)))
+
+
+def _table(model):
+    return model.relativities()["area"].set_index("level")["relativity"]
+
+
+@functools.cache
+def _last_years_areas():
+    return _areas(1, EFFECTS | {"B": 0.5, "C": 0.2, "E": 0.1})
+
+
+@pytest.mark.parametrize("fit", [_levels, _ordered])
+def test_every_level_stays_near_last_years_whichever_base_it_had(fit):
+    old = fit(None, base="C", data=_last_years_areas())
+    for base in "AB":
+        new = _table(fit(C.cap(0.95, 1.05, against=old), base=base))
+        ratio = (new / new[base]) / (_table(old) / _table(old)[base])
+        assert ratio.min() == pytest.approx(0.95) and ratio.max() == pytest.approx(1.05)
+
+
+def test_a_group_of_levels_stays_near_each_of_them():
+    old = {"A": 1.0, "B": 1.3, "C": 0.9, "D": 0.7, "E": 0.7}
+    grouping = sg.collapse_levels(_areas(2, EFFECTS)[0]["area"], groups={"BC": ["B", "C"]})
+    fitted = _table(_levels(C.cap(0.8, 1.25, against=old), grouping=grouping))
+    assert fitted["BC"] == pytest.approx(0.9 * 1.25)
+
+
+def test_a_new_level_is_free_and_the_fit_says_so_once():
+    """A new level with no claims is unbounded, so it is still reported as separated."""
+    X, y = _areas(2, EFFECTS)
+    X.loc[:60, "area"], y[:61] = "F", 0.0
+    old = _levels(None, data=_last_years_areas())
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        model = _levels(C.cap(0.95, 1.05, against=old), data=(X, y))
+    free = [
+        w for w in said if "has no relativity for ['F'], which it leaves free" in str(w.message)
+    ]
+    assert len(free) == 1 and any(w.category is SeparationWarning for w in said)
+    assert np.isnan(pickle.loads(pickle.dumps(model)).term_inference("area").se_log_relativity[-1])
+    assert _table(model)["B"] == pytest.approx(0.95 * _table(old)["B"])
+    # What the claims did not determine is not held on to next year.
+    with pytest.warns(UserWarning, match=r"no relativity for \['F'\]"):
+        _levels(C.cap(0.95, 1.05, against=model), data=(X, y))
+
+
+# --- the word -----------------------------------------------------------------------------------
+
+
+def test_the_rule_keeps_what_it_read_and_not_the_model():
+    """This year's ages run past last year's, whose curve is flat there."""
+    X, y = _ages(3, lambda a: 0.02 * a, n=500)
+    X, y = X[X["age"].between(25, 70)], y[X["age"].between(25, 70)]
+    old = sg.SuperGLM(family="poisson", terms=[sg.s("age", k=8)]).fit(X, y)
+    rule = C.cap(0.9, 1.1, against=old)
+    assert repr(copy.deepcopy(rule)) == "Constraint.fit.cap(0.9, 1.1, against=SuperGLM)"
+    assert len(pickle.dumps(rule)) < 10_000 < len(pickle.dumps(old))
+    saved = pickle.loads(pickle.dumps(_fit(rule, data=(X, y))))
+    assert "cap(0.9, 1.1, against=SuperGLM)" in str(saved.summary())
+    ratio = _over(saved.fit(*_this_year()), old.predict, _this_year()[0])
+    _inside(ratio, 0.9, 1.1)
+
+
+def test_a_superlss_is_read_as_its_mean():
+    X, y = _ages(3, lambda a: np.sin(a / 9))
+    family = sg.GammaLS()
+    old = sg.SuperLSS(family, family.mean(sg.s("age", k=10)), family.scale()).fit_reml(X, y + 0.5)
+    ratio = _over(_fit(C.cap(0.9, 1.1, against=old)), old.predict, _this_year()[0])
+    _inside(ratio, 0.9, 1.1)
+
+
+# --- SuperLSS -----------------------------------------------------------------------------------
+
+
+def _claims(seed, shift):
+    """Gamma rows whose mean and CV turn with age in opposite ways, and their counts."""
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"age": rng.uniform(17, 90, 4000), "area": rng.choice(list("ABC"), 4000)})
+    wave = np.sin((X["age"] + shift) / 12)
+    cv = np.exp(-0.7 - 0.5 * wave)
+    mean = np.exp(1 + 0.4 * wave + X["area"].map({"A": 0.0, "B": shift / 20, "C": 0.3}))
+    return X, rng.gamma(cv**-2, mean * cv**2), np.where(X["age"] > 60, 3.0, 1.0)
+
+
+def _lss(cap=None, *, method="fit_reml", shift=8, **kwargs):
+    X, y, count = _claims(int(shift), shift)
+    family = sg.GammaLS()
+    age = sg.s("age", k=10, constraint=cap)
+    mean = family.mean(age, sg.cat("area", base="A", constraint=cap))
+    model = sg.SuperLSS(family, mean, family.scale(age), weight_semantics="frequency", **kwargs)
+    if method == "fit_reml":
+        return model.fit_reml(X, y, sample_weight=count)
+    return model.fit(
+        X, y, sample_weight=count, lambdas={"mean:age#wiggle": 1, "scale:age#wiggle": 1}
+    )
+
+
+@functools.cache
+def _last_years_lss():
+    return _lss(shift=0)
+
+
+def _lss_over(new, parameter):
+    """A parameter over last year's, each from its average over the rows as they count."""
+    X, _, count = _claims(8, 8)
+    at = np.linspace(X["age"].min(), X["age"].max(), 2001)
+    rows = pd.DataFrame({"age": np.append(at, X["age"]), "area": "A"})
+    new, old = (m.predict_link(rows)[parameter].to_numpy() for m in (new, _last_years_lss()))
+    gap = new - old
+    return np.exp(gap[:2001] - np.average(gap[2001:], weights=count))
+
+
+@pytest.mark.parametrize(
+    "method, discrete", [("fit_reml", False), ("fit_reml", True), ("fit", False)]
+)
+def test_superlss_holds_each_parameter_to_its_own_curve(method, discrete):
+    old = _last_years_lss()
+    model = _lss(C.cap(0.9, 1.1, against=old), method=method, discrete=discrete)
+    assert model.result_.converged
+    for parameter in ("mean", "scale"):
+        held = _lss_over(model, parameter)
+        _inside(held, 0.9, 1.1)
+        assert held.min() < 0.91 and held.max() > 1.09
+    area = [each.term_inference("mean", "area").multiplier for each in (model, old)]
+    assert (area[0] / area[1]).max() == pytest.approx(1.1)
+
+
+def test_superlss_holds_the_cap_where_the_smoothing_chose_a_straight_line():
+    """Four responses at each age, whose average is a line: no curve in them, whatever the rounding."""
+    X = pd.DataFrame({"age": np.repeat(np.linspace(17, 90, 400), 4)})
+    y = np.exp(0.01 * X["age"].to_numpy()) * np.tile([1.6, 0.4, 1.3, 0.7], 400)
+    at = np.linspace(17, 90, 25)
+    table = np.exp(0.35 * np.sin(at / 9))
+    family, cap = sg.GammaLS(), C.cap(0.9, 1.1, against=dict(zip(at, table, strict=True)))
+    free, model = (
+        sg.SuperLSS(family, family.mean(sg.s("age", k=12, constraint=rule)), family.scale())
+        for rule in (None, cap)
+    )
+    line = free.fit_reml(X, y).predict_link(pd.DataFrame({"age": at}))["mean"]
+    assert np.ptp(np.diff(line)) < 1e-9
+    assert model.fit_reml(X, y).result_.converged
+    ratio = _over(model, lambda rows: np.exp(np.interp(rows["age"], at, np.log(table))), X)
+    _inside(ratio, 0.9, 1.1)
+
+
+def test_superlss_names_the_rule_and_the_editor_keeps_to_it():
+    cap = C.cap(0.9, 1.1, against=_last_years_lss())
+    model = _lss(cap)
+    text = "cap(0.9, 1.1, against=SuperLSS)"
+    assert f"The rule '{text}' on scale:age binds" in model.diagnose().render(detail="full")
+    session = edit(model, train_data=(*_claims(8, 8), None))
+    assert session_payload(session)["mean:age"]["rules"]["text"] == text
+    curve = session.terms["mean:age"].edited_log_effect
+    session.set_values("mean:age", np.arange(5), curve[:5] + 1.0)
+    _inside(_lss_over(session.to_model(), "mean"), 0.9, 1.1)
+    # Last year's curve turns over with the rule where the overdispersion, 1/theta, is drawn.
+    assert _on_overdispersion(cap) == "cap(0.909, 1.11, against=SuperLSS)"
+
+
+def test_superlss_refuses_rather_than_drops_the_cap():
+    """A rule its own term's build refuses is otherwise dropped in SuperLSS."""
+    X, y, _ = _claims(8, 8)
+    family = sg.GammaLS()
+    step = pd.Series([1, 1.35], index=pd.IntervalIndex.from_breaks([0, 40, 100]))
+    old = sg.SuperGLM(family="gamma", link="log", terms=[sg.s("age")]).fit(X, y)
+    cap = lambda against: sg.s("age", constraint=C.cap(0.9, 1.1, against=against))  # noqa: E731
+    area = sg.cat("area", base="A", constraint=C.cap(0.9, 1.1, against={"B": 1, "C": 1}))
+    for message, mean, scale in [
+        (r"nothing meets cap\(0.9, 1.1, against=table\)\. The closest misses", cap(step), None),
+        ("no curve for this term on the scale", None, cap(old)),
+        ("relativity for the base level, 'A'", area, None),
+    ]:
+        terms = (family.mean(*[mean] * bool(mean)), family.scale(*[scale] * bool(scale)))
+        with pytest.raises(ValueError, match=message):
+            sg.SuperLSS(family, *terms).fit_reml(X, y)
+    normal = sg.GaussianLS()
+    with pytest.raises(ValueError, match="needs a log link. Drop the cap"):
+        sg.SuperLSS(normal, normal.location(cap(step)), normal.scale()).fit_reml(X, y)
+
+
+def test_what_against_refuses():
+    rule = C.cap(0.9, 1.1, against={"B": 1.1, "C": 1.2})
+    by_area = sg.SuperGLM(family="gaussian", terms=[sg.cat("area")]).fit(*_areas(2, EFFECTS))
+    gaps = pd.Series([1, 2], index=pd.IntervalIndex.from_tuples([(0, 1), (2, 3)]))
+    for error, message, write in [
+        (TypeError, "got 'last year'", lambda: C.cap(0.9, 1.1, against="last year")),
+        (ValueError, "two or more", lambda: C.cap(0.9, 1.1, against={})),
+        (ValueError, "above 0", lambda: C.cap(0.9, 1.1, against={1: 1.0, 2: 0.0})),
+        (ValueError, "that meet", lambda: C.cap(0.9, 1.1, against=gaps)),
+        (RuntimeError, "Not fitted", lambda: C.cap(0.9, 1.1, against=sg.SuperGLM())),
+        (ValueError, "drop .with_interactions", lambda: rule.with_interactions),
+        (
+            ValueError,
+            "nothing after",
+            lambda: sg.interaction(sg.s("a"), sg.cat("b"), constraint=rule),
+        ),
+        (ValueError, "has no curve for this term", lambda: _fit(rule)),
+        (ValueError, "needs a relativity for the base level, 'A'", lambda: _levels(rule)),
+        # A model on a link that adds publishes no relativities.
+        (ValueError, "by level", lambda: _levels(C.cap(0.9, 1.1, against=by_area))),
+    ]:
+        with pytest.raises(error, match=re.escape(message)):
+            write()
