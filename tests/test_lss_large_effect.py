@@ -27,6 +27,7 @@ from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, TweedieL
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._group_matrix_core import RandomEffectGroupMatrix
+from superglm._row_arrays import is_frozen
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.posterior import link_standard_errors, posterior_draws
@@ -178,7 +179,7 @@ def test_what_leaves_the_search_is_what_full_matrices_leave(both):
     left, right = (model._model.fit_state.solver_result for model in (full, arrow))
     for name in ("penalty", "terminal_data_curvature", "terminal_penalized_curvature"):
         value = getattr(right, name)
-        assert type(value) is np.ndarray and not value.flags.writeable
+        assert type(value) is np.ndarray and is_frozen(value)
         np.testing.assert_allclose(value, getattr(left, name), rtol=1e-9, atol=1e-9)
     for fit in arrow._model.smoothing.coefficient_fits:
         assert type(fit.terminal_rank) is rank.RankDecomposition
@@ -263,7 +264,7 @@ def test_a_fit_is_read_as_full_matrices_are(case):
     assert Arrow.conversions == after == before
     for name in ("covariance", "influence"):
         value = getattr(right, name)
-        assert type(value) is np.ndarray and not value.flags.writeable
+        assert type(value) is np.ndarray and is_frozen(value)
         np.testing.assert_allclose(value, getattr(left, name), rtol=1e-7, atol=1e-9)
         assert getattr(right, name) is value
     assert arrow.covariance is arrow.fitted_result.covariance is right.covariance

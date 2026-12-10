@@ -42,6 +42,7 @@ import scipy.linalg
 import scipy.sparse
 from numpy.typing import NDArray
 
+from superglm._row_arrays import frozen
 from superglm.solvers._structured.operators import SymmetricBlockOperator
 from superglm.solvers.rank import (
     SHARED_RANK_POLICY,
@@ -169,7 +170,7 @@ class _Blocks(_Kept):
         return self[:, :]
 
     def _form(self) -> NDArray:
-        return _read_only(self.toarray())
+        return frozen(self.toarray())
 
     def __array__(self, dtype=None, copy=None) -> NDArray:
         return self.toarray() if dtype is None else self.toarray().astype(dtype, copy=False)
@@ -447,7 +448,7 @@ class ArrowProduct(_Kept):
         return float(np.sum(down * across))
 
     def _form(self) -> NDArray:
-        return _read_only(self.inverse @ self.matrix.toarray())
+        return frozen(self.inverse @ self.matrix.toarray())
 
 
 @dataclass(frozen=True, eq=False)

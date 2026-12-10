@@ -338,14 +338,9 @@ def _readonly_finite(values: Matrix, *, name: str) -> Matrix:
             raise ValueError(f"{name} must contain only finite values")
         return values
     result = np.asarray(values, dtype=np.float64)
-    if is_frozen(result) and result.flags.c_contiguous and np.all(np.isfinite(result)):
-        return result
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
-    base = result.base
-    while isinstance(base, np.ndarray):
-        base = base.base
-    if isinstance(base, bytes):
+    if is_frozen(result) and result.flags.c_contiguous:
         return result  # published already: nothing can write to its memory
     return np.frombuffer(result.tobytes(order="C"), dtype=result.dtype).reshape(result.shape)
 
