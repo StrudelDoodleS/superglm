@@ -524,6 +524,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "_group_matrix/_lookup_tables.py::_Sweeps.__init__": (
         "test_lookup_table_gram.py::test_sweep_ranges_are_capped_whatever_the_row_count"
     ),
+    "_group_matrix/_lookup_tables.py::_cross_job": (
+        "test_distributional_binned_rows.py::test_a_cross_job_reads_every_block_of_its_rows"
+    ),
     "_group_matrix/_lookup_tables.py::_pair_cross": (
         "test_distributional_binned_rows.py::test_a_diagonal_pair_reads_every_block_of_its_rows"
     ),
@@ -622,6 +625,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
         "test_distributional_laml_derivatives.py::test_binned_layout_derivatives_equal_the_dense_row_chunks",
     ),
     "distributional/smoothing/derivatives.py::_row_contractions": (
+        "test_distributional_laml_derivatives.py::test_the_passes_row_blocks_keep_their_bits_at_every_worker_count"
+    ),
+    "distributional/smoothing/derivatives.py::_second_contractions": (
         "test_distributional_laml_derivatives.py::test_the_passes_row_blocks_keep_their_bits_at_every_worker_count"
     ),
     "distributional/smoothing/derivatives.py::_leverage_blocks": (

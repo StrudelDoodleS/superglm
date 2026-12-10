@@ -588,6 +588,7 @@ def pooled_for(
     *,
     max_workers: int | None = None,
     kernels: tuple = (),
+    long_items: bool = False,
 ) -> list:
     """``[fn(item), ...]`` in item order, the calling thread working beside its helpers.
 
@@ -596,7 +597,8 @@ def pooled_for(
     at the fit's width.  For sections of many short tasks, where :func:`pooled_map` spends more waking
     workers and collecting futures than a task runs.  The caller and its helpers
     claim items in order from one counter, and only about half as many helpers as
-    items are woken.  Each item's result goes to its own slot, so the list is the
+    items are woken, or a thread an item for ``long_items``, which each run far longer
+    than waking one takes.  Each item's result goes to its own slot, so the list is the
     same at any worker count.  Same parallelism level, memory budget and
     nested-section rule as :func:`pooled_map`, but each helper runs all its items in
     one copy of the caller's context, so ``fn`` must not set a ``ContextVar``.  The
@@ -625,7 +627,7 @@ def pooled_for(
         fit_threads = _fit_threads.get()
         if getattr(_on_pool_thread, "inside", False):
             fit_threads = None
-        helpers = min(workers - 1, (count + 1) // 2)
+        helpers = min(workers - 1, count - 1 if long_items else (count + 1) // 2)
         if fit_threads is None:
             crew = _Crew(helpers, started=helpers)
         else:
