@@ -1224,6 +1224,9 @@ def test_a_base_range_needs_every_level_with_a_response_on_it_to_make_up_for_it(
     assert _made_up_by_all({"B": [r], "C": []}, {"B": seen, "C": unseen}) == [r]
     assert _made_up_by_all({"B": [r], "C": []}, {"B": seen, "C": seen}) == []
     assert _made_up_by_all({"B": [r]}, {"B": unseen}) == []
+    # With one binary response to a value, no value has both.
+    either = level_responses([1, -1, 1, -1, 1])
+    assert _made_up_by_all({"B": [r]}, {"B": either}) == [r]
 
 
 @pytest.mark.parametrize(
@@ -1265,6 +1268,15 @@ def test_a_range_driven_to_a_mean_of_one_has_a_finite_multiple():
         level_responses([0, 0, 1, 1, 0]), lambda x: curve[x.astype(int)], LogitLink()
     )
     assert 1e15 < found.driven_to < np.inf
+
+
+def test_a_range_of_a_few_of_many_values_is_found():
+    from superglm.diagnostics.separation import driven_ranges
+
+    side, curve = np.zeros(1024, dtype=int), np.zeros(1024)
+    side[7], curve[6:9] = -1, [-1.5, -7.0, -1.5]
+    (found,) = driven_ranges(level_responses(side), lambda x: curve[x.astype(int)])
+    assert (found.low, found.high) == (7.0, 7.0)
 
 
 def test_a_range_is_found_under_a_link_that_reads_its_values_one_by_one():

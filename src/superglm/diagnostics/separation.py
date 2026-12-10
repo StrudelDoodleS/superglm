@@ -1472,9 +1472,10 @@ class LevelResponses(NamedTuple):
     side: NDArray  # -1 where every response is on the lower boundary, 1 on the upper, else 0
     mean: float
 
-    def varies_between(self, low: float, high: float) -> bool:
-        """Whether a value from ``low`` to ``high`` has a response off the boundary, or both."""
-        return bool(np.any((self.side == 0) & (self.value >= low) & (self.value <= high)))
+    def off_boundary_of(self, r: SeparatedRange) -> bool:
+        """Whether a value on the range has a response off the range's boundary."""
+        edge = 1 if r.boundary == "one" else -1
+        return bool(np.any((self.side != edge) & (self.value >= r.low) & (self.value <= r.high)))
 
 
 #: The share of the prediction beside a range that counts as almost nothing on it. SPSS's
@@ -1485,7 +1486,7 @@ DRIVEN_SHARE = 0.01
 
 #: Values a curve is read at first, on a covariate with more: one that moves less than half as
 #: far as it must over these is read no further.
-_FIRST_VALUES = 256
+_FIRST_VALUES = 4096
 
 
 def driven_ranges(

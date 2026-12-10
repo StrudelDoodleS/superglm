@@ -516,7 +516,7 @@ _CENTRING_BLOCK_ROWS = 8192
 
 
 def _made_up_by_all(moves: dict, responses: dict) -> list:
-    """The base's ranges where every level whose responses vary there, one at least, makes up for it.
+    """The base's ranges that one level or more, and all with a response off them, make up for.
 
     ``moves`` holds, by level, the base's ranges where that level's curve moves against the
     main effect's, and ``responses`` each level's ``LevelResponses``.
@@ -524,8 +524,8 @@ def _made_up_by_all(moves: dict, responses: dict) -> list:
     lows = {level: {r.low for r in ranges} for level, ranges in moves.items()}
     made_up = []
     for r in {r.low: r for ranges in moves.values() for r in ranges}.values():
-        varying = [level for level, held in responses.items() if held.varies_between(r.low, r.high)]
-        if varying and all(r.low in lows[level] for level in varying):
+        off = [level for level, held in responses.items() if held.off_boundary_of(r)]
+        if off and all(r.low in lows[level] for level in off):
             made_up.append(r)
     return made_up
 
