@@ -180,11 +180,13 @@ curve.min(), curve.max()  # inside 0.6 and 1.8, to solver tolerance
 - A term takes at most one cap.
 - On a spline whose rules make it monotone over the whole range, the cap is
   exact at the ends.
-- On a curve that is not monotone, the cap holds everywhere, but the curve may
-  stop slightly short of it. There the cap bounds the coefficients, which is
-  sufficient but not necessary, so the fit can differ from the best capped
-  curve even when it reaches both ends of the cap: by up to 1.7% in rate for
-  a cap of 0.8 to 2.0 on 21,000 freMTPL2 policies.
+- On a curve that is not monotone, the cap holds everywhere, and a cap the curve
+  already stays inside changes nothing. The one exception is a curve that bends
+  close to the cap, where the cap can act up to about 1% early: it bounds the
+  curve's spline coefficients, read on at least 32 knot intervals inside the
+  range, and those sit slightly outside the curve where it bends. The fit can
+  differ from the best capped curve for the same reason: by up to 0.3% in rate
+  for a cap of 0.8 to 2.0 on 21,000 freMTPL2 policies.
 - A cap holds on the training range. With `extrapolation="extend"` the fit
   warns that the tails beyond it are not capped. Use `extrapolation="clip"` to
   keep predictions inside the cap.
@@ -387,7 +389,9 @@ Where the partners are categoricals, or numeric inputs with a slope per level,
 the added rows are exact (except where a level's curve is held over a range
 with no claims). Across a spline partner, the rule holds on the safe side, a
 little more tightly than it needs to. A direction rule on a spline can also
-bind slightly before a slice turns, as it does on a main effect.
+bind slightly before a slice turns, as it does on a main effect. A cap that
+reaches is read on fewer knot intervals than the term's own, at least 12 along
+each input, so it can act a few percent before a slice that bends near it.
 
 ### What the summary prints
 
