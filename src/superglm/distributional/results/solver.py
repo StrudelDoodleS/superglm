@@ -257,6 +257,7 @@ class DenseSolverConfig:
     max_backtracks: int = 30
     backtrack_factor: float = 0.5
     armijo_constant: float = 1.0e-4
+    # In each predictor's typical size, one unless it is in the response's units.
     max_predictor_step: float = 3.0
     residual_tolerance: float = 1.0e-7
     initial_levenberg_shift: float = 1.0e-10

@@ -94,6 +94,10 @@ predictors to 5.1e-11 on all 900 rows, their standard errors to 2.7e-10, the
 objectives to 9.1e-12 and the unsaturated lambdas to 7.8e-12 in log, with every
 convergence reason and iteration count the same. The covariance trace and
 Frobenius norm stay: the rotation is orthogonal, and they reproduced to 3.5e-11.
+
+Re-recorded ``gaussian:fixed`` alone on 2026-12-10, when a location's score came to be
+read in the response's spread (#923). Its predictors moved by 7.4e-8, which the fit's
+own tolerance allows.
 """
 
 from __future__ import annotations

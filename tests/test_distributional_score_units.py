@@ -41,7 +41,8 @@ def test_a_backtracked_gain_precludes_convergence_far_from_the_mle(discrete):
     family = GaussianLS(scale_floor=0)
     model = SuperLSS(family, family.location("x"), family.scale(), discrete=discrete)
     model.fit(X, y)
-    close = np.allclose(model.predict(X), mu, rtol=1e-7, atol=0)
+    # In standard deviations of the response about its mean, which are 1e10 here.
+    close = np.allclose(model.predict(X), mu, rtol=0, atol=1e-6 * 1e10)
     assert close or not model.result_.converged
 
 
@@ -140,8 +141,12 @@ def test_a_stiff_discarded_contrast_cannot_hide_the_gain_along_a_soft_one(
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["dense", "chunked"])
+@pytest.mark.pins_behaviour
 def test_a_discarded_subspace_check_out_of_memory_keeps_the_fit(monkeypatch, discrete):
-    """The optional trial's row pass cannot allocate: the fit returns what it had accepted."""
+    """Pin the accepted fit where the optional trial's row pass cannot allocate.
+
+    The loose tolerance stops the fit before the gain the trial would find.
+    """
     z = np.tile([-1.0, -1.0, 1.0, 1.0], 16)
     v = np.repeat([-1.0, 1.0], 32)
     X = pd.DataFrame({"x": 1e10 * (3e7 + z), "v": 1e10 * (1e12 + v)})
@@ -153,7 +158,7 @@ def test_a_discarded_subspace_check_out_of_memory_keeps_the_fit(monkeypatch, dis
         model = SuperLSS(family, family.location("x", "v"), family.scale(), discrete=discrete)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ConvergenceWarning)
-            return model.fit(X, y).predict(X)
+            return model.fit(X, y, inner_tol=0.9).predict(X)
 
     accepted = fitted()
     refused = []
@@ -429,14 +434,16 @@ def test_gaussian_fit_reaches_the_centred_mle_or_discloses_the_stop(
 @pytest.mark.parametrize("space", ["full", "face", "retained"])
 @pytest.mark.parametrize("intercept", [True, False])
 @pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.pins_behaviour
 def test_same_direction_has_the_same_score_in_different_units(
     space, intercept, chunked, monkeypatch
 ):
-    """A nonzero intercept score must be removed from the shifted slope's score."""
+    """Pin that a nonzero intercept score is removed from the shifted slope's score."""
     # Both extrema lie in the last partial seven-row chunk.
     z = np.zeros(32)
     z[-2:] = [-1.0, 1.0]
-    y = np.arange(len(z), dtype=float)
+    # A location is read in the response's mean absolute deviation, which is one here.
+    y = np.tile([-1.0, 1.0], len(z) // 2)
     weights = resolved_prior(np.ones(len(z)))
     family = GaussianLS()
     plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
