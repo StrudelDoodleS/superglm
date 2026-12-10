@@ -422,6 +422,32 @@ def test_spline_cap_reaches(with_direction):
     assert held.min() >= lo - 1e-9 and held.max() <= hi + 1e-9
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
+    """A cap the slices already stay inside leaves the predictions as they were, across a spline partner.
+
+    The control's cap is too wide for any row to bind; it draws the interaction on the same
+    basis, which the word moves on ``cr``.
+    """
+    df, y, _ = _tensor_data()
+    free = _tensor(kind, C.cap(1e-3, 1e3).with_interactions).fit(df, y, tol=1e-10)
+    slices = np.exp(_centred_on_training_rows(free, df, B_VALUES))
+    cap = C.cap(0.98 * slices.min(), 1.02 * slices.max()).with_interactions
+    met = _tensor(kind, cap).fit(df, y, tol=1e-10)
+    np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
+
+
+def test_a_reaching_caps_rows_read_fewer_knot_intervals_than_the_terms_own():
+    """The rows multiply over the corners, so each input is cut to 12 knot intervals, the term's own to 32."""
+    df, y, _ = _tensor_data()
+    model = _tensor("ps", C.cap(0.8, 1.3).with_interactions).fit(df, y)
+    owner = next(group for group in model._groups if group.name == "a")
+    # ``a`` has five knot intervals and ``b`` four; a cubic has three coefficients more than intervals.
+    own, slices, corners = 2 * (5 * 7 + 3), 2 * (5 * 3 + 3), 4 * 3 + 3
+    assert model._specs["a"]._build_monotone_constraints_raw().n_constraints == own
+    assert owner.constraints.n_constraints == own + slices * corners
+
+
 def test_reach_holds_with_weights():
     """Exposure weights, some of them zero, change no part of the promise.
 
@@ -719,6 +745,20 @@ def test_a_cap_reaches_a_held_level_on_what_is_scored():
     held = _centred_on_training_rows(reach, df, [{"r": "A"}, {"r": "B"}])
     assert held.min() >= lo - 1e-9 and held.max() <= hi + 1e-9
     assert held[1].max() > hi - 1e-6
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_cap_a_held_levels_slice_meets_changes_nothing(kind):
+    """A held level's curve stops inside the range, and the cap reads no coefficient past where it stops."""
+
+    def truth(a, is_b):
+        return 0.5 + is_b * (0.6 - 0.14 * a)
+
+    free, df = _held_level(C.cap(1e-3, 1e3).with_interactions, truth, kind=kind)
+    slices = np.exp(_centred_on_training_rows(free, df, [{"r": "A"}, {"r": "B"}]))
+    cap = C.cap(0.98 * slices.min(), 1.02 * slices.max()).with_interactions
+    met, _ = _held_level(cap, truth, kind=kind)
+    np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
 def test_a_curvature_rule_holds_across_the_bend_where_a_level_is_held():
@@ -1088,6 +1128,17 @@ def test_cap_reaches_a_slope_per_level(span):
     if span[0] < 0.0 < span[1]:
         # Each end of the range holds a level: S at the top end, E at the bottom end.
         assert reach[0, -1] > CAP[1] - 1e-6 and reach[1, 0] > CAP[1] - 1e-6
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_factors_reaching_cap_every_level_meets_changes_nothing(kind):
+    """A capped factor's levels are read along a spline partner inside its range alone."""
+    df, y, _ = _capped_data()
+    free = _capped(C.cap(1e-3, 1e3).with_interactions, kind).fit(df, y)
+    levels = np.exp(_against_base(free, _everywhere()))
+    cap = C.cap(min(1.0, 0.98 * levels.min()), 1.02 * levels.max()).with_interactions
+    met = _capped(cap, kind).fit(df, y)
+    np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
 def test_a_cap_reaches_a_level_whose_curve_is_held():

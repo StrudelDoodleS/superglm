@@ -390,7 +390,7 @@ def shape_rows(
 
 def capped_coefficients(
     knots: NDArray, degree: int, lo: float, hi: float, *, intervals: int = _CAP_INTERVALS
-) -> NDArray:
+) -> tuple[NDArray, NDArray]:
     """Rows ``R`` with ``R @ c`` the coefficients a cap bounds to hold the curve on [lo, hi].
 
     B-splines are a non-negative partition of unity, so the curve lies between
@@ -398,12 +398,12 @@ def capped_coefficients(
     for the curve outside, and every knot interval is cut into equal parts until
     there are ``intervals`` of them: the gap between a coefficient and the curve
     shrinks as O(h^2 |f''|) in their width h (Lyche & Mørken, *Spline Methods*,
-    Lemma 9.17, Thm 9.18).
+    Lemma 9.17, Thm 9.18). Also returns those knots.
     """
     if degree == 0:  # a step curve takes no value but its coefficients
-        return np.eye(len(knots) - 1)
+        return np.eye(len(knots) - 1), knots
     inside = np.count_nonzero((knots > lo) & (knots < hi))
-    return _refined(knots, degree, 0, lo, hi, math.ceil(intervals / (inside + 1)))[0]
+    return _refined(knots, degree, 0, lo, hi, math.ceil(intervals / (inside + 1)))
 
 
 def spline_cap_rows(
@@ -430,7 +430,7 @@ def spline_cap_rows(
     if monotone:
         values = derivative_design(knots, degree, np.asarray(domain, dtype=np.float64), 0)
     else:
-        values = capped_coefficients(knots, degree, *domain)
+        values, _ = capped_coefficients(knots, degree, *domain)
     shifted = values - np.asarray(mean_row, dtype=np.float64)[None, :]
     A = np.vstack([shifted, -shifted])
     log_lo, log_hi = np.log(bounds[0]), np.log(bounds[1])
