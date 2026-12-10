@@ -8,6 +8,8 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 from scipy.interpolate import BSpline as BSpl
 
+from superglm.features._basis_kernels import without_rounding
+
 
 def basis_value_and_slope_at(
     x0: float,
@@ -63,7 +65,9 @@ def linear_tail_basis_matrix(
 
     rows = np.zeros((len(x), n_basis))
     if np.any(mid_mask):
-        rows[mid_mask] = BSpl.design_matrix(x[mid_mask], knots, degree, extrapolate=False).toarray()
+        rows[mid_mask] = without_rounding(
+            BSpl.design_matrix(x[mid_mask], knots, degree, extrapolate=False).toarray()
+        )
 
     if np.any(lo_mask):
         rows[lo_mask] = basis_lo + (x[lo_mask, None] - lo) * slope_lo

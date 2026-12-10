@@ -1223,6 +1223,30 @@ def test_a_non_finite_covariate_is_refused_by_every_route_as_scipy_refuses_it(
         BSpline.design_matrix(np.array([bad]), knots, 1, extrapolate=True)
 
 
+@pytest.mark.parametrize("rows", _ROUTE_ROWS, ids=["python rows", "scipy rows", "kernel rows"])
+@pytest.mark.parametrize("extrapolation", ["clip", "extend"])
+def test_a_spline_value_that_is_only_rounding_is_zero_on_every_route(rows, extrapolation):
+    """``3 * 0.1`` is one rounding past a knot at 0.3, where a cubic B-spline that starts at the
+    knot is about 1e-49.
+
+    Mutation checks: without the drop in ``_bspline_rows``, ``bspline_dense_python``,
+    ``_bspline_design`` or ``linear_tail_basis_matrix``, one of the cases fails.
+    """
+    spec = CubicRegressionSpline(knots=[0.3, 0.6], boundary=(0.0, 1.0), extrapolation=extrapolation)
+    spec.build(np.linspace(0.0, 1.0, 50))
+    x = np.full(rows, 3 * 0.1)
+    reference = BSpline.design_matrix(x, spec._knots, 3, extrapolate=True).toarray()
+    assert 0.0 < np.min(np.abs(reference[reference != 0.0])) < 1e-45
+    for values in (
+        _basis_kernels.dense_basis(spec, x),
+        _basis_kernels.dense_basis(spec, x, in_range=True),
+        spec._basis_matrix(x).toarray(),
+        spec._raw_basis_matrix(x),
+    ):
+        assert np.min(np.abs(values[values != 0.0])) > 1e-10
+        _assert_rows_agree_to_rounding(values, reference, 3)
+
+
 @pytest.mark.parametrize("rows", [1, 5, 17, 100, 8192, 9000])
 def test_error_extrapolation_gives_one_answer_at_every_call_size(rows):
     """A point admitted by the error policy prices at its endpoint on every prediction route."""

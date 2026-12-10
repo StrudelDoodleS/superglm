@@ -44,6 +44,10 @@ KERNEL_MIN_ROWS = 8192
 #: against about 25 for the SciPy sparse construction of any size. A whole prediction costs the
 #: same either way at 16 rows and more with the loop beyond.
 SCALAR_MAX_ROWS = 16
+#: A B-spline value smaller than this is dropped: it is what rounding leaves of a zero where a
+#: point meets a knot. A row sums to one, so it adds nothing, but the fast moment kernels read
+#: no smaller value (``_ssp_gram_needs_exact``) and one would send the whole fit to slow ones.
+SMALLEST_VALUE = 2.0**-128
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -92,7 +96,7 @@ def _bspline_rows(x, knots, degree, n_basis, out):
         for k in range(n_basis):
             out[i, k] = 0.0
         for k in range(degree + 1):
-            out[i, span - degree + k] = h[k]
+            out[i, span - degree + k] = 0.0 if abs(h[k]) < SMALLEST_VALUE else h[k]
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -128,6 +132,12 @@ def _cardinal_rows(x, knots, widths, second_derivative_map, out):
 _POOLED_ROW_KERNELS = (_bspline_rows, _cardinal_rows)
 
 
+def without_rounding(values: NDArray) -> NDArray:
+    """``values``, B-spline values, with those that are only rounding set to zero in place."""
+    values[np.abs(values) < SMALLEST_VALUE] = 0.0
+    return values
+
+
 def bspline_dense_python(x: NDArray, knots: NDArray, degree: int) -> NDArray[np.float64]:
     """``bspline_dense`` for a few rows, in Python: the kernel's operations in its order."""
     n_basis = len(knots) - degree - 1
@@ -153,7 +163,7 @@ def bspline_dense_python(x: NDArray, knots: NDArray, degree: int) -> NDArray[np.
                 h[n - 1] = h[n - 1] + step * (xb - xi)
                 h[n] = step * (xi - xa)
         out[i, span - degree : span + 1] = h
-    return out
+    return without_rounding(out)
 
 
 def cardinal_dense_python(x: NDArray, knots: NDArray, second_derivative_map: NDArray) -> NDArray:
