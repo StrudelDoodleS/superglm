@@ -404,12 +404,13 @@ def refit_with_shape_rules(
         active = step.active_set
         last_active = list(active)
         step_relative = context.score_units.step_relative(direction, beta)
-        # Where a level has no response its coefficient has no end to run to, and the step stays
-        # large: what it can still add to the log-likelihood does not.
-        gain = float(np.asarray(geometry.score_penalized, dtype=np.float64) @ direction)
-        if step.converged and (step_relative <= tolerance or abs(gain) <= tolerance):
+        if step.converged and step_relative <= tolerance:
             converged, reason = True, "kkt"
             break
+        # A step that can add nothing to the log-likelihood is the last, however long it is: the
+        # coefficient of a level with no response has no end to run to.
+        gain = float(np.asarray(geometry.score_penalized, dtype=np.float64) @ direction)
+        last = step.converged and abs(gain) <= tolerance
         capped, _ = _solver._cap_predictor_step(
             context, state, direction, solver_config.max_predictor_step
         )
@@ -437,11 +438,12 @@ def refit_with_shape_rules(
                 break
             alpha *= solver_config.backtrack_factor
             backtracks += 1
-        if accepted is None:
-            converged, reason = False, "line_search_failed"
+        if accepted is not None:
+            beta, state = accepted
+            geometry = measure(state)
+        if last or accepted is None:
+            converged, reason = (True, "kkt") if last else (False, "line_search_failed")
             break
-        beta, state = accepted
-        geometry = measure(state)
 
     # The fit is refined on the face of the rows that bind, which its degrees of freedom hold.
     # The other rows must still hold there: a refinement that crosses one steps back to where it
