@@ -108,7 +108,7 @@ export function ruleHelp({ label }, { marks, display }) {
   const asks = isAdditive(display) ? RULE_HELP[kind].replace(", on the log scale", "") : RULE_HELP[kind];
   // A level stretch is level everywhere.
   if (held === null || kind === "flat") return asks;
-  if (!held) return `${asks} The curve does so without being held.`;
+  if (!held) return `${asks} The curve keeps to the rule without being held.`;
   return `${asks} ${rules.length > 1 ? "This term's rules hold" : "The rule holds"} the curve in places.`;
 }
 

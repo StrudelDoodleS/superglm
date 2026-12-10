@@ -63,7 +63,7 @@ test("a rule's popover says what it asks, and whether the fit holds the curve to
   const says = (one, held, others = [], display = undefined) =>
     ruleHelp(one, { marks: marks([one, ...others], held), display });
   assert.equal(says(up, null), "The fit keeps the curve from falling here.");
-  assert.match(says(up, false), /here\. The curve does so without being held\.$/);
+  assert.match(says(up, false), /here\. The curve keeps to the rule without being held\.$/);
   assert.match(says(up, true), /The rule holds the curve in places\.$/);
   assert.match(says(up, true, [rule("flat", 1, 2)]), /This term's rules hold the curve in places\.$/);
   assert.equal(says(rule("flat", 1, 2), true), "The fit keeps the curve level here.");
