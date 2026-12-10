@@ -1302,8 +1302,9 @@ def _add_direction_forms(
     A block of rows is one GEMM for each ``s``, with ``sum_q weights[p] eta[q]`` on its left.
     """
     predictors, n_sets = eta.shape[0], eta.shape[2]
-    values = np.empty((predictors, CROSS_BLOCK_ROWS, n_sets))
-    summed = np.empty((CROSS_BLOCK_ROWS, n_sets))
+    most = min(CROSS_BLOCK_ROWS, stop - start)
+    values = np.empty((predictors, most, n_sets))
+    summed = np.empty((most, n_sets))
     for first in range(start, stop, CROSS_BLOCK_ROWS):
         rows = min(first + CROSS_BLOCK_ROWS, stop) - first
         for q in range(predictors):
@@ -1683,7 +1684,7 @@ def _cross_job(
     for g in range(heads.shape[0]):
         starts[g + 1] = starts[g] + heads[g, 8]
     sums = np.zeros((starts[-1], eta.shape[2]))
-    block = np.empty((CROSS_BLOCK_ROWS, eta.shape[2]))
+    block = np.empty((min(CROSS_BLOCK_ROWS, eta.shape[1]), eta.shape[2]))
     for start in range(0, eta.shape[1], CROSS_BLOCK_ROWS):
         stop = min(start + CROSS_BLOCK_ROWS, eta.shape[1])
         weights = block[: stop - start]

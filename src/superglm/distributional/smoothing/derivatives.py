@@ -449,7 +449,8 @@ def _binned_crosses(
         weights = np.zeros((n_channels, n_observations), dtype=np.float64)
         for q, derivative in enumerate(first):
             rows = tables.row_products(q, directions[slices[q], k : k + 1])
-            weights += derivative.T * rows(slice(0, n_observations))[:, 0]
+            with np.errstate(over="ignore", invalid="ignore"):
+                weights += derivative.T * rows(slice(0, n_observations))[:, 0]
         if not np.all(np.isfinite(weights)):
             raise LamlDerivativeError("a row weight of the Hessian's crossproduct is not finite")
         return grouped_curvature(layout, weights, factors=factors)

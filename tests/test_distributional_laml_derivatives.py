@@ -1722,6 +1722,33 @@ def test_declined_cross_products_are_one_gram_for_each_direction(declined, monke
     np.testing.assert_allclose(grams, swept, rtol=0.0, atol=1e-10 * np.max(np.abs(swept)))
 
 
+@pytest.mark.pins_behaviour
+def test_a_row_weight_that_overflows_is_refused_without_a_warning() -> None:
+    """Pins the refusal the search falls back on: where a row weight of the crossproduct
+    overflows, the pass raises its own error, and NumPy warns of nothing on the way."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing.derivatives import (
+        LamlDerivativeWorkspace,
+        _binned_crosses,
+    )
+
+    family, layout, y, plan, options = _binned_case("K2-lookup")
+    workspace = LamlDerivativeWorkspace()
+    matrices = bounded_predictor_matrices(layout)
+    laml_derivatives(
+        family, layout, y, plan, want_hessian=False, reuse=workspace, dense_matrices=matrices,
+        **options,
+    )  # fmt: skip
+    p = workspace._pass
+    first = [np.array(derivative) for derivative in p.first]
+    first[0][-1] = np.finfo(np.float64).max
+    directions = np.full_like(p.coefficient_directions, 1e3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(LamlDerivativeError, match="row weight"):
+            _binned_crosses(layout, p.tables, first, directions, p.slices)
+
+
 @pytest.mark.parametrize("absolute", [False, True])
 @pytest.mark.parametrize("k_parameters", [1, 2, 3])
 def test_direction_forms_sum_every_row_and_pair(k_parameters, absolute) -> None:
