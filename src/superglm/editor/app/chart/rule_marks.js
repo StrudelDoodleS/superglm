@@ -198,11 +198,13 @@ function guide(parent, { top, bottom }, x) {
  * @param {Bracket[]} brackets @param {Scale} sx @param {Plot} plot
  */
 export function drawRules(scene, term, view, brackets, sx, plot) {
+  // A layer of its own: a bracket a pan takes out of view leaves the curves' nodes in place.
+  const layer = scene.appendChild(el("g", { class: "rule-layer" }));
   const inView = (/** @type {number} */ x) => Math.min(Math.max(x, plot.left), plot.right);
   for (const { rule, span, row } of brackets) {
     const [x0, x1] = span.map((x) => inView(sx(x)));
     if (x1 <= x0) continue;
-    const group = scene.appendChild(el("g", { class: "rule", "data-kind": ruleKind(rule.label) }));
+    const group = layer.appendChild(el("g", { class: "rule", "data-kind": ruleKind(rule.label) }));
     const bracket = group.appendChild(el("g", {
       class: "rule-bracket", tabindex: 0, "data-popover-title": rule.text,
       "data-popover-body": ruleHelp(rule, term)
@@ -229,7 +231,7 @@ export function drawRules(scene, term, view, brackets, sx, plot) {
   for (const { found } of termPlaces(term)) {
     for (const run of nearRuns(found?.positions ?? [])) {
       const [x0, x1] = run.map((p, i) => inView(positionPx(term, view, sx, p) + (i ? 3 : -3)));
-      scene.appendChild(el("rect", {
+      layer.appendChild(el("rect", {
         class: "place-band", x: x0, y: plot.top, width: x1 - x0, height: plot.bottom - plot.top
       }));
     }
@@ -255,9 +257,10 @@ export function drawPlaces(scene, term, view, sx, plot) {
       const half = labelWidth(place.label) / 2;
       return { ...place, half, middle: Math.min(Math.max(place.x, plot.left + half), plot.right - half) };
     });
+  const layer = scene.appendChild(el("g", { class: "place-layer" }));
   const rows = spanRows(shown.map(({ middle, half }) => [middle - half, middle + half]));
   shown.forEach(({ x, middle, title, label, body, found }, i) => {
-    const group = scene.appendChild(el("g", { class: "place" }));
+    const group = layer.appendChild(el("g", { class: "place" }));
     const help = { "data-popover-title": title, "data-popover-body": body };
     guide(group, plot, x);
     // The tag and the diamond each hold their popover beside them.
