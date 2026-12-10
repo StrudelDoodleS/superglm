@@ -18,6 +18,7 @@ import pytest
 import superglm as sg
 from superglm.distributional.predictor import ShapeConstraintIgnoredWarning
 from superglm.editor import EditorSession
+from superglm.editor.lss.rules import rule_payload
 from superglm.features._change_point_rows import nesting
 from superglm.features._change_point_text import figures_apart, wording
 from superglm.features.change_point import BetterEnd, HeldLevel, Wording
@@ -755,6 +756,7 @@ def test_the_editor_opens_edits_and_refits_a_found_position():
     found = fitted.change_point(point)
     session = EditorSession.from_model(fitted)
     assert session.terms["x"].metadata["monotone"] == found.rules
+    assert rule_payload(session.model, "x")["text"] == found.rules
     session.select_x("z", -1.0, 1.0)
     session.shift("z", 0.35)
     edited = session.to_model()

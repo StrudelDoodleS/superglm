@@ -682,9 +682,8 @@ This page holds for a `SuperLSS` model too, with these differences:
   log-likelihood.
 - **Standard errors are those of the fit without the rules.** A level stretch
   you type is in that fit too.
-- **A rule that ends at a change point is never dropped.** Where `SuperLSS`
-  would warn and fit a term without a typed rule it cannot hold, it refuses the
-  model.
+- **A rule its term cannot hold is refused.** Where `SuperLSS` would warn and
+  fit the term without a typed rule, it refuses one that ends at a change point.
 
 ### What is refused
 

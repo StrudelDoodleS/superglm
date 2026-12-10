@@ -263,6 +263,14 @@ def test_a_shared_change_point_is_tried_at_the_knots_both_terms_have():
     assert found.candidates == alone.change_point(own).candidates and len(found.candidates) == 10
 
 
+def test_a_shared_change_point_counts_once_towards_the_most_a_fit_searches():
+    X, y = gamma_book(on=("mean", "scale"), n=600)
+    point = sg.change_point()
+    many = spline(turn(point), n_knots=24)
+    found = two_terms(many, many).fit_reml(X, y).change_point(point)
+    assert found.combinations == len(found.candidates) == 26
+
+
 def test_a_shared_change_point_between_terms_with_different_knots_is_refused():
     X, y = gamma_book()
     point = sg.change_point()
@@ -416,20 +424,21 @@ def outcomes(monkeypatch, change):
     monkeypatch.setattr(change_points, "refit_with_shape_rules", changed)
 
 
-def test_a_position_whose_refit_found_no_start_never_wins(monkeypatch):
-    """Its likelihood is that of the fit without the rules, the highest of all."""
+@pytest.mark.parametrize("ended", [{"unruled": True}, {"max_violation": 1e-3}])
+def test_a_position_whose_refit_is_outside_its_rules_never_wins(monkeypatch, ended):
+    """Its likelihood is near that of the fit without the rules, the highest of all."""
     X, y = gamma_book()
     point = sg.change_point()
     before = fitted_by(gamma(turn(point)), X, y, "fit").change_point(point)
     lost = []
 
-    def unruled(result, record):
-        if not lost and record.penalized_log_likelihood < -before.criterion[-1]:
+    def outside(result, record):
+        if not lost:
             lost.append(record)
-            return result, replace(record, unruled=True, converged=False)
+            return result, replace(record, converged=False, **ended)
         return result, record
 
-    outcomes(monkeypatch, unruled)
+    outcomes(monkeypatch, outside)
     again = fitted_by(gamma(turn(point)), X, y, "fit").change_point(point)
     assert again.state[0] == "failed" and again.criterion[0] is None
     assert again.position == before.position
