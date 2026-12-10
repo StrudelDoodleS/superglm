@@ -20,7 +20,7 @@ from superglm.features._spline_knots import knot_geometry_data
 from superglm.features._spline_ranges import derivative_design
 from superglm.features._spline_subclass_ops import has_natural_ends
 from superglm.features.change_point import ChangePoint
-from superglm.features.constraint import _check_end, _fmt
+from superglm.features.constraint import _check_end, _fmt, names_level
 
 type Ends = tuple[float | str | None, float | str | None]
 
@@ -137,7 +137,7 @@ def place_stretch(
             )
         order = "its first level before its second in level order"
     elif kind == "spline":
-        label = next((end for end in (lo, hi) if isinstance(end, str)), None)
+        label = next(filter(names_level, (lo, hi)), None)
         if label is not None:
             raise ValueError(
                 f"{what} ends at {label!r}, a band label, and {column!r} is a numeric spline; "
@@ -168,7 +168,7 @@ def _stretch_line(
     else:
         where, outside = f"within {low} to {high}", "outside it"
     if levels is None:
-        levels = isinstance(lo, str) or isinstance(hi, str)
+        levels = names_level(lo) or names_level(hi)
     if levels:
         outside = "for every other level"
     return f"on {parent} {where}: 1.0 {outside}"
