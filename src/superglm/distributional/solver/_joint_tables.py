@@ -20,6 +20,12 @@ one derived row ``c x`` per channel and dense column, which a level table holds 
 holds a channel, and the totals gain the rows' products with the dense columns. These are
 the aggregates of a continuous feature in Schleich et al. (sec. 1.1), and nothing is binned.
 
+A level curve (one level of a spline by a categorical) reads its support on the level's
+rows and is zero elsewhere. Curves on disjoint rows share one index column: a row's level
+is its curve's bin, past the bins of the curves before it, and the first where no curve
+has the row. So a curve covers a slice of its column's levels, and a row adds once to a
+table however many levels the categorical has.
+
 Rows reach the tables in shards. A worker takes one shard and runs its rows
 through every table, so a row stays in that worker's cache from its channels to
 its last table; one task per table would stream every channel from memory once
@@ -65,7 +71,9 @@ from superglm._group_matrix._group_matrix_core import (
     RandomEffectGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_discretized import (
+    DiscretizedSplineCategoricalGroupMatrix,
     DiscretizedSSPGroupMatrix,
+    SupportCompressedSplineCategoricalGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_kernels import _native, _ssp_gram_needs_exact
@@ -76,6 +84,7 @@ from superglm.group_matrix import DesignMatrix
 
 _SUPPORTS = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
 _LEVELS = (CategoricalGroupMatrix, RandomEffectGroupMatrix)
+_CURVES = (DiscretizedSplineCategoricalGroupMatrix, SupportCompressedSplineCategoricalGroupMatrix)
 # Rows a table shard aims to hold: enough shards for the workers to balance positive rows.
 _SHARD_ROWS = 2**15
 # Rows one shard task holds in its row stack at a time.
@@ -342,15 +351,21 @@ class _Side:
     categorical's one-hot levels, whose matrix is the identity without its sink level.
     ``factors`` are the group's own two arrays. A predictor multiplies them as every other
     route does, ``B_unique @ (R_inv @ beta)``, since the other association can cancel apart.
-    ``group`` is the group's position in its predictor's design.
+    ``group`` is the group's position in its predictor's design, and ``levels`` the column's
+    levels that it covers: all of them, or a level curve's own.
     """
 
     column: int
+    levels: slice
     support: NDArray[np.float64] | None
     width: int
     columns: slice
     factors: tuple[NDArray[np.float64], NDArray[np.float64]] | None
     group: int
+
+    @property
+    def n_levels(self) -> int:
+        return self.levels.stop - self.levels.start
 
 
 @dataclass(frozen=True)
@@ -396,11 +411,11 @@ def _plain_float(array) -> bool:
 
 def _rows_are_cheaper(left: _Side, right: _Side, levels: list[int], n: int) -> bool:
     """Whether a row-by-row product beats two supports' table, by ``_cross_gram``'s estimate."""
-    n_i, n_j = levels[left.column], levels[right.column]
-    if n_i * n_j > _MAX_DISC_DISC_HIST_CELLS:
+    if levels[left.column] * levels[right.column] > _MAX_DISC_DISC_HIST_CELLS:
         return True
     if left.support is None or right.support is None:
         return False
+    n_i, n_j = len(left.support), len(right.support)
     p_i, p_j = left.width, right.width
     hist_work = n_i * n_j * (1 + p_i) + n_j * p_i * p_j
     row_work = 128_000 + n * (512 + p_i + p_j + p_i * p_j)
@@ -427,6 +442,7 @@ class JointTablePlan:
         "derived",
         "derived_rows",
         "diagonal",
+        "fills",
         "group_columns",
         "group_owners",
         "index",
@@ -474,11 +490,18 @@ class JointTablePlan:
             + tuple((term.coefficient, term.row) for term in row if isinstance(term, _DenseColumn))
             for intercept, row in zip(self.intercepts, terms, strict=True)
         )
+        # The tables that a row's predictors add up, in the design's order: a term's own, or one
+        # for a predictor's curves on one column, as a row is on one of them.
+        fills: dict = {}
+        for position, (k, term) in enumerate(self.terms):
+            curve = isinstance(term, _Side) and term.levels.start
+            fills.setdefault((k, term.column) if curve else position, []).append((k, term))
+        self.fills = tuple(fills.values())
         self.group_columns = np.array(
-            [~t.row if isinstance(t, _DenseColumn) else t.column for _k, t in self.terms],
+            [~t.row if isinstance(t, _DenseColumn) else t.column for (_k, t), *_ in self.fills],
             dtype=np.intp,
         )
-        self.group_owners = np.array([k for k, _term in self.terms], dtype=np.intp)
+        self.group_owners = np.array([k for (k, _term), *_ in self.fills], dtype=np.intp)
         self.offsets = tuple(
             (k, state.offset) for k, state in enumerate(layout.predictors) if np.any(state.offset)
         )
@@ -520,6 +543,9 @@ class JointTablePlan:
             for i, left in enumerate(sides[k]):
                 for j, right in enumerate(sides[other]):
                     if k == other and j < i:
+                        continue
+                    if left.column == right.column and left.levels != right.levels:
+                        # Two curves on disjoint rows: their block is zero.
                         continue
                     key = (
                         (left.column, None)
@@ -608,17 +634,18 @@ class JointTablePlan:
 
     def predictor_tables(self, coefficients: NDArray) -> tuple[NDArray, NDArray]:
         """``(tables, constants)``: each group's value per level and each predictor's intercept."""
-        tables = np.zeros((len(self.terms), max(self.levels, default=1)))
-        for position, (_k, side) in enumerate(self.terms):
-            if isinstance(side, _DenseColumn):
-                tables[position, 0] = coefficients[side.coefficient]
-                continue
-            beta = coefficients[side.columns]
-            if side.factors is None:
-                tables[position, : side.width] = beta
-            else:
-                basis, transform = side.factors
-                tables[position, : basis.shape[0]] = basis @ (transform @ beta)
+        tables = np.zeros((len(self.fills), max(self.levels, default=1)))
+        for table, terms in zip(tables, self.fills, strict=True):
+            for _k, side in terms:
+                if isinstance(side, _DenseColumn):
+                    table[0] = coefficients[side.coefficient]
+                    continue
+                beta = coefficients[side.columns]
+                if side.factors is None:
+                    table[: side.width] = beta
+                else:
+                    basis, transform = side.factors
+                    table[side.levels] += basis @ (transform @ beta)
         constants = np.array(
             [0.0 if at is None else coefficients[at] for at in self.intercepts], dtype=np.float64
         )
@@ -645,6 +672,39 @@ class JointTablePlan:
         """Whether the last predictor takes one value on every row: an intercept, no offset."""
         last = len(self.sides) - 1
         return all(k != last for k, _term in (*self.terms, *self.offsets))
+
+
+def _curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice]] | None:
+    """``{position: (index column, its levels, the curve's own)}`` for the level curves of a design.
+
+    A curve joins the column of the curve before it if no row is on both. None for a row or a
+    bin out of its range.
+    """
+    columns: list[tuple[NDArray, dict[int, slice]]] = []
+    used = 0
+    for position, group in enumerate(groups):
+        if type(group) not in _CURVES:
+            continue
+        rows, bins = group.row_idx, group.bin_idx_level
+        if not (_inside(rows, n) and _inside(bins, group.n_bins)):
+            return None
+        if not columns or np.any(columns[-1][0][rows]):
+            columns.append((np.zeros(n, dtype=np.intp), {}))
+            used = 1
+        index, curves = columns[-1]
+        index[rows] = used + bins
+        curves[position] = slice(used, used + int(group.n_bins))
+        used += int(group.n_bins)
+    return {
+        position: (index, max(levels.stop for levels in curves.values()), own)
+        for index, curves in columns
+        for position, own in curves.items()
+    }
+
+
+def _inside(index: NDArray, count: int) -> bool:
+    """Whether every entry of ``index`` is one of ``count`` items' positions."""
+    return not index.size or (0 <= index.min() and index.max() < count)
 
 
 def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | None:
@@ -678,6 +738,9 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
         design = state.design
         if type(design) is not DesignMatrix or design.n != n:
             return None
+        curves = _curve_columns(design.group_matrices, n)
+        if curves is None:
+            return None
         cursor = state.coefficient_slice.start + int(state.intercept_index is not None)
         row: list[_Side | _DenseColumn] = []
         for position, group in enumerate(design.group_matrices):
@@ -695,25 +758,30 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
                     dense.append(values[:, at])
                 cursor += width
                 continue
-            if kind in _SUPPORTS:
+            if kind in _SUPPORTS or kind in _CURVES:
                 factors = (group.B_unique, group.R_inv)
                 if not all(_plain_float(factor) for factor in factors) or _ssp_gram_needs_exact(
                     *factors
                 ):
                     return None
-                index, count, support = group.bin_idx, int(group.n_bins), factors[0] @ factors[1]
+                support = factors[0] @ factors[1]
+                if kind in _CURVES:
+                    index, count, covered = curves[position]
+                else:
+                    index, count = group.bin_idx, int(group.n_bins)
+                    covered = slice(0, count)
             elif kind in _LEVELS:
                 factors = None
                 index, count, support = group.codes, int(group.n_levels) + 1, None
+                covered = slice(0, count)
             else:
                 return None
             # The row passes index their tables without bounds checks.
-            if index.size and not (0 <= index.min() and index.max() < count):
+            if not _inside(index, count):
                 return None
             column = column_of(index, count, support is None)
-            row.append(
-                _Side(column, support, width, slice(cursor, cursor + width), factors, position)
-            )
+            columns = slice(cursor, cursor + width)
+            row.append(_Side(column, covered, support, width, columns, factors, position))
             cursor += width
         terms.append(tuple(row))
     if max(levels, default=0) > 1 << 16:
@@ -739,6 +807,7 @@ def stack_in_range(stack: NDArray[np.float64], rows: int) -> bool:
 
 def _contract(left: _Side, right: _Side, table: NDArray) -> NDArray:
     """``S_a' table S_b``, in the association with the fewer multiply-adds; a one-hot side slices."""
+    table = table[left.levels, right.levels]
     if left.support is None:
         kept = table[: left.width]
         return kept[:, : right.width] if right.support is None else kept @ right.support
@@ -753,14 +822,16 @@ def _contract(left: _Side, right: _Side, table: NDArray) -> NDArray:
 
 
 def _level_contract(left: _Side, right: _Side, sums: NDArray) -> NDArray:
-    """``S_a' diag(sums) S_b`` for two groups on one index column, both supports or both one-hot."""
+    """``S_a' diag(sums) S_b`` for two groups on one column's levels, both supports or both one-hot."""
+    sums = sums[left.levels]
     if left.support is None:
         return np.diag(sums[: left.width])
     return np.dot(left.support.T, right.support * sums[:, None])
 
 
 def _side_sums(side: _Side, sums: NDArray) -> NDArray:
-    """``X_side' values`` from the values' sums over the side's levels."""
+    """``X_side' values`` from the values' sums over the levels of the side's column."""
+    sums = sums[side.levels]
     return sums[: side.width] if side.support is None else side.support.T @ sums
 
 
@@ -901,7 +972,10 @@ class JointTables:
                 def run(_cache, _profile, block=block):
                     return _contract(block.left, block.right, self._pair_table(block))
 
-            cost = block.left.width * block.right.width * plan.tables[block.table].cells
+            cells = block.left.n_levels
+            if plan.tables[block.table].right is not None:
+                cells *= block.right.n_levels
+            cost = block.left.width * block.right.width * cells
 
             def place(value, block=block):
                 add_block(block, value)
@@ -923,7 +997,7 @@ class JointTables:
         plan = self.plan
         for k, row in enumerate(plan.sides):
             for side in row:
-                sums = self._sums(side.column, plan.n_inputs + k)
+                sums = self._sums(side.column, plan.n_inputs + k)[side.levels]
                 yield k, side.group, sums if side.support is not None else sums[: side.width]
         dense = [(k, term) for k, term in plan.terms if isinstance(term, _DenseColumn)]
         for (k, group), columns in itertools.groupby(dense, lambda held: (held[0], held[1].group)):

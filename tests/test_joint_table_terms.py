@@ -7,10 +7,13 @@ import pandas as pd
 import pytest
 
 import superglm.distributional.solver.chunks as chunking
-from superglm import SuperLSS, cat, s
+from superglm import SuperLSS, cat, interaction, re, s, term, ti
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._group_matrix_core import DenseGroupMatrix
+from superglm._group_matrix._group_matrix_discretized import (
+    DiscretizedSplineCategoricalGroupMatrix,
+)
 from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
@@ -21,7 +24,17 @@ from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.solver import _joint_tables
 from superglm.distributional.solver._joint_tables import joint_table_plan
-from superglm.features import Categorical, Numeric, RandomEffect, Spline
+from superglm.features import (
+    Categorical,
+    Constraint,
+    FactorSmooth,
+    Numeric,
+    OrderedCategorical,
+    RandomEffect,
+    Spline,
+    SplineCategorical,
+)
+from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 
 from ._distributional_weights import resolved_prior
@@ -42,6 +55,7 @@ def _frame(n=N):
                 "x": rng.choice(np.linspace(-1, 1, 25), n),
                 "z": rng.choice(np.linspace(0, 3, 31), n),
                 "g": rng.choice(["a", "b", "c", "d"], n),
+                "h": rng.choice(["p", "q"], n),
                 "r": rng.choice([f"r{level}" for level in range(9)], n),
                 "u": rng.normal(size=n),
                 "v": rng.uniform(-2, 2, n),
@@ -54,7 +68,12 @@ def _spline(knots):
     return Spline(kind="cr", n_knots=knots, discrete=True)
 
 
-# Each case's first two predictors, as (features, interactions).
+def _curves(features, *pairs):
+    """``features`` and a curve of each pair's first feature per level of its second."""
+    return features, {f"{x}:{g}": SplineCategorical(x, g) for x, g in pairs}
+
+
+# Each case's leading predictors: their features, and their interactions after them.
 DENSE = {
     "beside_every_group": (
         {
@@ -77,23 +96,56 @@ DENSE = {
 }
 
 
-def _problem(make, features, *, offsets=False):
+CURVES = {
+    "two_levels": (
+        _curves({"x": _spline(8), "z": _spline(6), "h": Categorical()}, ("x", "h")),
+        {"x": _spline(5), "h": Categorical()},
+    ),
+    "many_levels": (
+        _curves(
+            {"x": _spline(5), "z": _spline(6), "r": Categorical(), "h": RandomEffect()}, ("x", "r")
+        ),
+        {},
+    ),
+    # The second predictor's curves are on the first's column, and its others are on their own.
+    "in_two_predictors": (
+        _curves({"x": _spline(8), "g": Categorical()}, ("x", "g")),
+        _curves(
+            {"x": _spline(5), "z": _spline(4), "g": Categorical(), "h": Categorical()},
+            ("x", "g"),
+            ("z", "h"),
+        ),
+    ),
+    "two_by_one_categorical": (
+        _curves({"x": _spline(5), "z": _spline(4), "g": Categorical()}, ("x", "g"), ("z", "g")),
+        {"z": _spline(5)},
+    ),
+    "beside_dense_columns": (
+        _curves({"u": Numeric(), "x": _spline(8), "g": Categorical()}, ("x", "g")),
+        {"x": _spline(5), "u": Numeric(), "v": Polynomial(degree=2)},
+    ),
+}
+
+
+def _problem(make, case, *, offsets=False, discrete=True):
     """``(family, layout, response, plan, coefficients)``, weights and all."""
     family = make()
     frame, rng = _frame()
     weights = resolved_prior(rng.choice(np.linspace(0.1, 1.0, 10), N))
     names = [spec.name for spec in family.parameters]
+    predictors = []
+    for at, name in enumerate(names):
+        terms = case[at] if at < len(case) else {}
+        features, interactions = terms if isinstance(terms, tuple) else (terms, {})
+        predictors.append(Predictor(name, features, interaction_specs=interactions))
     layout = build_stacked_layout(
         compile_predictors(
             frame,
             weights,
             family.parameters,
-            tuple(
-                Predictor(name, features[at] if at < len(features) else {})
-                for at, name in enumerate(names)
-            ),
+            tuple(predictors),
             offsets={names[0]: 0.05 * rng.normal(size=N)} if offsets else None,
-            model_discrete=True,
+            model_discrete=discrete,
             n_bins_config=20,
         )
     )
@@ -178,14 +230,78 @@ def test_a_dense_column_reads_what_the_group_routes_form(monkeypatch, make, case
     _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
 
 
+@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
+@pytest.mark.parametrize("case", CURVES)
+def test_a_curve_per_level_reads_what_the_group_routes_form(monkeypatch, make, case):
+    """Curves of two levels and of many, in one predictor and in two, with rows at the base level
+    that no curve has. Mutation checks: a curve that reads its whole column, or another's slice of
+    it, base-level rows that share a level with a curve, curves that overlap on one column, and a
+    block of two curves on disjoint rows all fail here."""
+    problem = _problem(make, CURVES[case], offsets=case == "two_levels")
+    _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
+
+
+def test_an_unbinned_curve_per_level_reads_what_the_group_routes_form(monkeypatch):
+    """An exact spline's distinct rows, held as a support: the column counts them and not bins."""
+    features = {"x": Spline(kind="cr", n_knots=8), "g": Categorical()}
+    problem = _problem(TweedieLSS, (_curves(features, ("x", "g")),), discrete=False)
+    kinds = {type(group).__name__ for group in problem[1].predictors[0].design.group_matrices}
+    assert "SupportCompressedSplineCategoricalGroupMatrix" in kinds
+    _check_geometry(problem, monkeypatch, compiled=True)
+
+
+def test_a_rows_curves_take_one_pass(monkeypatch):
+    """A row adds once to a table and reads one, however many levels an interaction has, and two of
+    its curves have no block. Mutation checks: an index column or a predictor's table per curve,
+    and a block for every pair of sides."""
+    layout = _problem(GammaLS, CURVES["many_levels"])[1]
+    plan = joint_table_plan(layout, BUDGET)
+    # The spline's bins, the other spline's, the nine-level and the two-level factor, the curves.
+    assert len(plan.index) == 5
+    # One table for each term of the mean, whose interaction is eight curves.
+    assert len(plan.group_columns) == 5 and len(plan.sides[0]) == 12
+    curves = plan.sides[0][4:]
+    assert [(b.left, b.right) for b in plan.blocks if b.left in curves and b.right in curves] == [
+        (curve, curve) for curve in curves
+    ]
+
+
+@pytest.mark.parametrize("held", ("row", "bin", "factor"))
+def test_a_curve_out_of_range_keeps_the_group_routes(held):
+    """Mutation checks: a curve's rows, bins or factors used as they come."""
+    layout = _problem(GammaLS, CURVES["two_levels"])[1]
+    curve = next(
+        group
+        for group in layout.predictors[0].design.group_matrices
+        if type(group) is DiscretizedSplineCategoricalGroupMatrix
+    )
+    assert joint_table_plan(layout, BUDGET) is not None
+    if held == "factor":
+        curve.R_inv = curve.R_inv * 2.0**200
+    else:
+        name, past = {"row": ("row_idx", N), "bin": ("bin_idx_level", curve.n_bins)}[held]
+        moved = getattr(curve, name).copy()
+        moved[-1] = past
+        setattr(curve, name, moved)
+    assert joint_table_plan(layout, BUDGET) is None
+
+
+BLOCKS = {
+    "dense": DENSE["in_two_predictors"],
+    "curves": CURVES["in_two_predictors"],
+    "both": CURVES["beside_dense_columns"],
+}
+
+
+@pytest.mark.parametrize("case", BLOCKS)
 @pytest.mark.parametrize("shard_rows", (257, None), ids=("shards", "one_set"))
 @pytest.mark.parametrize("make", (TweedieLSS, GammaLS), ids=("compiled", "natural"))
-def test_the_blocks_rows_read_their_own_dense_values(monkeypatch, make, shard_rows):
+def test_a_blocks_rows_read_their_own_values(monkeypatch, make, shard_rows, case):
     """Stack blocks, shards, morsels and buffers that start past the first row, at one worker and
     at four with the same bits. Mutation checks: dense values read from row 0 of a block, of a
     shard or of a buffer, a shard's products left out of the merge, and a buffer's products left
     out of its tasks."""
-    problem = _problem(make, DENSE["in_two_predictors"])
+    problem = _problem(make, BLOCKS[case])
     expected = _geometry(problem, monkeypatch, joint=False)
     monkeypatch.setattr(chunking, "STACK_BLOCK_ROWS", 31)
     monkeypatch.setattr(chunking, "MORSEL_ROWS", 31)
@@ -205,10 +321,16 @@ def test_the_blocks_rows_read_their_own_dense_values(monkeypatch, make, shard_ro
 
 
 @pytest.mark.parametrize("make", COMPILED, ids=NAMES[:2])
-def test_a_dense_predictor_reads_what_the_row_route_reads(monkeypatch, make):
+@pytest.mark.parametrize(
+    "case",
+    (DENSE["beside_every_group"], CURVES["two_by_one_categorical"]),
+    ids=("dense", "curves"),
+)
+def test_a_predictor_pass_reads_what_the_row_route_reads(monkeypatch, make, case):
     """The likelihood, the predictor change and the published predictors, the groups summed in the
-    design's order. Mutation check: the dense columns summed after the tables."""
-    problem = _problem(make, DENSE["beside_every_group"], offsets=True)
+    design's order. Mutation checks: the dense columns summed after the tables, and a table that
+    holds only the last of its curves."""
+    problem = _problem(make, case, offsets=True)
     family, layout, response, plan, coefficients = problem
     held, rows = {"pass_factors": PassFactors()}, {}
 
@@ -333,3 +455,100 @@ def test_a_fit_with_a_straight_line_reads_the_same_numbers_through_the_tables(mo
         )
 
     _assert_same_fit(monkeypatch, build, frame, y)
+
+
+def test_a_fit_with_a_curve_per_level_reads_the_same_numbers_through_the_tables(monkeypatch):
+    """As above. Mutation check: a curve's score or curvature left out of the tables."""
+    rng = np.random.default_rng(8)
+    frame = pd.DataFrame(
+        {"x": rng.uniform(-1, 1, N), "g": rng.choice(["a", "b", "c"], N), "u": rng.normal(size=N)}
+    )
+    bend = np.where(frame["g"] == "b", -1.0, np.where(frame["g"] == "c", 0.5, 1.0))
+    mean = 0.4 * np.exp(0.6 * bend * np.sin(3 * frame["x"]) + 0.2 * frame["u"])
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean.to_numpy())).astype(float)
+
+    def build():
+        family = NegativeBinomialLS()
+        x, g = s("x", kind="cr", k=7), cat("g")
+        return SuperLSS(
+            family, family.mean(x, g, "u", interaction(x, g)), family.theta(), discrete=True
+        )
+
+    _assert_same_fit(monkeypatch, build, frame, y)
+
+
+BANDS = [f"b{band}" for band in range(8)]
+_A, _B = s("a", k=8), s("b", k=6)
+_C, _D = cat("c"), cat("d")
+_U, _V = term("u", Numeric()), term("v", Numeric())
+_P = term("v", Polynomial(degree=2))
+_O = term("o", OrderedCategorical(order=BANDS, basis=Spline(kind="cr", n_knots=3)))
+# Every kind of term a predictor takes, and whether a binned fit with it keeps the compiled rows.
+TERMS = {
+    "spline": (True, [s("a", kind="cr", k=8)]),
+    "p_spline": (True, [s("a", kind="ps", k=8)]),
+    "b_spline": (True, [s("a", kind="bs", k=8)]),
+    "natural_spline": (True, [s("a", kind="ns", k=8)]),
+    "cardinal_spline": (True, [s("a", kind="cr_cardinal", k=8)]),
+    "unpenalised_spline": (True, [s("a", k=8, penalty="none")]),
+    "selected_spline": (True, [s("a", k=8, select=True)]),
+    "two_penalty_spline": (True, [s("a", kind="ps", k=10, m=(1, 2))]),
+    "monotone_spline": (True, [s("a", kind="ps", k=8, constraint=Constraint.fit.increasing)]),
+    "categorical": (True, [_C]),
+    "random_effect": (True, [re("c")]),
+    "ordered_categorical": (True, [_O]),
+    "ordered_values": (True, [term("o", OrderedCategorical(values=dict(zip(BANDS, range(8)))))]),
+    "numeric": (True, ["u"]),
+    "polynomial": (True, [_P]),
+    "piecewise": (True, [term("a", Piecewise(breaks=[30.0, 50.0]))]),
+    "curve_per_level": (True, [_A, _C, interaction(_A, _C)]),
+    "ordered_curve_per_level": (True, [_O, _C, interaction(_O, _C)]),
+    "curve_per_level_on_a_stretch": (True, [_A, _C, interaction(_A.below(30.0), _C)]),
+    "levels_by_levels": (True, [_C, _D, interaction(_C, _D)]),
+    "line_per_level": (True, [_U, _C, interaction(_U, _C)]),
+    "polynomial_per_level": (True, [_P, _C, interaction(_P, _C)]),
+    "line_by_line": (True, [_U, _V, interaction(_U, _V)]),
+    # An unbinned spline of many values has no index to a support, and a factor smooth has two.
+    "unbinned_spline": (False, [s("u", k=8, discrete=False)]),
+    "factor_smooth": (False, [interaction(FactorSmooth("a", group="c"))]),
+    # Tensors are not served yet.
+    "tensor": (False, [_A, _B, ti("a", "b")]),
+    "decomposed_tensor": (False, [_A, _B, ti("a", "b", decompose=True)]),
+    "spline_by_spline": (False, [_A, _B, interaction(_A, _B)]),
+    "spline_by_spline_on_a_stretch": (False, [_A, _B, interaction(_A.below(30.0), _B)]),
+}
+
+
+class _AskedError(Exception):
+    """Ends a fit once it has asked for its compiled rows."""
+
+
+@pytest.mark.parametrize("kind", TERMS)
+def test_which_terms_keep_a_fit_on_the_compiled_rows(monkeypatch, kind):
+    """A term that leaves them takes its whole fit to the group routes, several times slower.
+    Mutation check: a group type dropped from those the joint tables take."""
+    served, terms = TERMS[kind]
+    rng = np.random.default_rng(1)
+    n = 2000
+    frame = pd.DataFrame(
+        {
+            "a": rng.integers(18, 90, n).astype(float),
+            "b": rng.integers(0, 40, n).astype(float),
+            "u": rng.normal(size=n),
+            "v": rng.normal(size=n),
+            "c": rng.choice(list("pqrs"), n),
+            "d": rng.choice(list("xyz"), n),
+            "o": rng.choice(BANDS, n),
+        }
+    )
+    compiled_rows = chunking._compiled_rows
+
+    def asked(*args):
+        raise _AskedError(compiled_rows(*args) is not None)
+
+    monkeypatch.setattr(chunking, "_compiled_rows", asked)
+    family = NegativeBinomialLS()
+    model = SuperLSS(family, family.mean(*terms), family.theta(), discrete=True)
+    with pytest.raises(_AskedError) as asking:
+        model.fit_reml(frame, rng.poisson(0.5, n).astype(float))
+    assert asking.value.args == (served,)
