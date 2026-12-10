@@ -306,6 +306,25 @@ def test_rows_past_the_poisson_limit_evaluate_as_that_limit(
     np.testing.assert_array_equal(farther.hessian_packed, result.hessian_packed)
 
 
+def test_a_first_recurrence_term_leaves_no_residue_in_the_size_curvature():
+    """Count 1 at mean 1 and log size -43: the size curvature is ``42 e^-43``, 8.9e-18, and the
+    recurrence's one term adds ``-size/total`` to it exactly. The unfixed compiled rows wrote
+    that as ``1 - size (1/size) - size/total``, whose residue read ``-1.0e-16``."""
+    theta = math.exp(-43.0)
+    expected = _decimal_count_oracle(1, 1.0, theta, 1.0, "prior")[4][2]
+    rows = nb_kernel.negative_binomial_predictor_rows(np.ones(1), np.ones(1), "prior", 0.0)
+    stack = np.zeros((7, 1))
+    stack[:2, 0] = 0.0, -43.0
+    assert rows.evaluate(0, 0, 1, stack, 2)[0]
+    np.testing.assert_allclose(-stack[2, 0], expected, rtol=1e-12)
+    # The array rows read the same term as the target their natural channels must return to.
+    one = np.ones(1)
+    _, _, direct = nb_kernel._recurrences(
+        one.astype(np.int64), one, np.array([theta]), 2, np.array([True])
+    )
+    np.testing.assert_allclose(direct[0, 1], -theta, rtol=1e-12)
+
+
 @pytest.mark.parametrize("count", [0, 1, 7])
 def test_poisson_limit_drops_the_theta_columns_of_every_kernel(count):
     mean, theta, weight = 0.0020498669992843285, 1.0e30, np.ones(1)
