@@ -39,6 +39,7 @@ from superglm._parallel import parallel_config, pooled_for, resolve_max_memory, 
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
     PredictorMatrix,
+    bounded_predictor_matrices,
     matrix_row_chunk,
 )
 from superglm.distributional.family import (
@@ -67,6 +68,9 @@ from superglm.distributional.smoothing.endpoint_direction import (
 )
 from superglm.distributional.smoothing.endpoint_laml import (
     EndpointLaplaceError,
+    _AxisRows,
+    _DirectionRows,
+    _EndpointRows,
     _projected_finite_penalty_evaluation,
 )
 from superglm.distributional.smoothing.face_efs import projected_component_states
@@ -858,17 +862,19 @@ def _analytic_first_derivative(
     k_parameters: int,
     *,
     section: _Section = _NO_SECTION,
+    differenced: tuple[type[Exception], ...] = _REFUSALS,
 ) -> _AnalyticFirst | None:
     """The family's analytic directional derivative of the observed curvature, if usable.
 
     A family's compiled third-derivative rows (``predictor_third_rows``) are taken first,
     on the fit's crew; where they decline, the route below decides. ``None`` when the
     family does not implement the protocol or refuses these links (NB2 and GammaLS accept
-    only their log links) or a row (a two-piece row on its join); the caller then
-    differences. A family with ``stacked_curvature_directions`` takes the ``K`` axes
-    stacked, so its state is evaluated once per pass rather than once per axis, over
-    blocks of ``STACKED_ROW_CHUNK`` rows, which bound its ``K``-fold scratch. The blocks
-    run on the fit's crew with ``section``'s jobs (``_beside``), each writing its own rows.
+    only their log links) or a row (a two-piece row on its join) with one of
+    ``differenced``; the caller then differences, and any other error propagates. A family
+    with ``stacked_curvature_directions`` takes the ``K`` axes stacked, so its state is
+    evaluated once per pass rather than once per axis, over blocks of ``STACKED_ROW_CHUNK``
+    rows, which bound its ``K``-fold scratch. The blocks run on the fit's crew with
+    ``section``'s jobs (``_beside``), each writing its own rows.
     """
     if not isinstance(
         family, (PredictorCurvatureDirectionalFamily, CertifiedCurvatureDirectionalFamily)
@@ -926,7 +932,7 @@ def _analytic_first_derivative(
         def refused(index: int) -> None:
             try:
                 evaluate(index)
-            except _REFUSALS as exc:
+            except differenced as exc:
                 raise _ChunkRefusedError from exc
 
         return refused
@@ -1141,37 +1147,29 @@ def _substitute_rows(
 
 
 @dataclass
-class _GradientPass:
-    """Everything one gradient pass computed, for a Hessian pass at the same fit.
+class _RowPass:
+    """One pass over a fit's rows: its third derivatives, contracted with the row leverages.
 
     With ``G_i`` the row leverage blocks and ``w`` the packed weights:
-    ``weighted_blocks`` is ``G_i w``, ``third_vector`` is ``sum_q X_q' P_q``
-    (``P_q[i] = <D1_q[i], G_i>_w``), ``certificate_leverage[:, q]`` is
-    ``<C1_q[i], |G_i|>_w`` and ``leverage_trace[i]`` is ``tr(G_i)``.
+    ``weighted_blocks`` is ``G_i w``, ``first_leverage[:, q]`` is ``P_q[i] = <D1_q[i], G_i>_w``,
+    ``certificate_leverage[:, q]`` is ``<C1_q[i], |G_i|>_w`` and ``leverage_trace[i]`` is
+    ``tr(G_i)``. Along a coefficient direction ``d`` the curvature's log-determinant changes
+    by ``sum_i sum_q (X_q d)[i] P_q[i]``, to within the same sum of ``|X_q d|`` and the
+    certificate leverage.
     """
 
-    family: DistributionalFamily
-    likelihood_plan: FamilyLikelihoodPlan
-    fit: DenseSolverResult
-    y: NDArray
-    links: tuple
-    lambdas: dict[str, float]
-    step: float
-    source_matrices: tuple[object, ...]
     layout: StackedLayout
     tables: BinnedRows | None
-    estimated: tuple[EFSComponentState, ...]
-    rank_hessian: dict[tuple[str, str], float]
-    penalty_hessian_error: NDArray[np.float64]
+    eta: NDArray[np.float64]
+    links: tuple
+    matrices: tuple[PredictorMatrix, ...]
+    slices: tuple[slice, ...]
+    inverse: NDArray[np.float64]
     rows: _PackedRows
     # The rows are a substitute curvature, which no family derivative describes.
     substitute: bool
-    eta: NDArray[np.float64]
-    matrices: tuple[PredictorMatrix, ...]
-    slices: tuple[slice, ...]
-    width: int
-    beta: NDArray[np.float64]
-    inverse: NDArray[np.float64]
+    authority: str
+    evaluations: int
     first: list[NDArray[np.float64]]
     first_certificate: list[NDArray[np.float64]]
     stencils: list[_Stencil | None]
@@ -1182,18 +1180,45 @@ class _GradientPass:
     stacked_first: NDArray[np.float64] | None
     # Whether any first-derivative certificate is nonzero on some row.
     first_certified: bool
+    weights: NDArray[np.float64]
+    weighted_blocks: NDArray[np.float64]
+    absolute_weighted_blocks: NDArray[np.float64]
+    leverage_trace: NDArray[np.float64]
+    first_leverage: NDArray[np.float64]
+    certificate_leverage: NDArray[np.float64]
+
+    def endpoint_rows(self) -> _EndpointRows:
+        """What an endpoint derivative at this fit reads of the pass."""
+        certificate = self.certificate_leverage if self.first_certified else None
+        return _AxisRows(self.first_leverage, certificate)
+
+
+@dataclass
+class _GradientPass(_RowPass):
+    """Everything one gradient pass computed, for a Hessian pass at the same fit.
+
+    ``third_vector`` is ``sum_q X_q' P_q``, the row pass's first leverages in coefficients.
+    """
+
+    family: DistributionalFamily
+    likelihood_plan: FamilyLikelihoodPlan
+    fit: DenseSolverResult
+    y: NDArray
+    lambdas: dict[str, float]
+    step: float
+    source_matrices: tuple[object, ...]
+    estimated: tuple[EFSComponentState, ...]
+    rank_hessian: dict[tuple[str, str], float]
+    penalty_hessian_error: NDArray[np.float64]
+    width: int
+    beta: NDArray[np.float64]
     lambda_values: NDArray[np.float64]
     penalty_beta: list[NDArray[np.float64]]
     quadratic: NDArray[np.float64]
     trace: NDArray[np.float64]
     beta_k: list[NDArray[np.float64]]
     coefficient_directions: NDArray[np.float64]
-    weights: NDArray[np.float64]
-    weighted_blocks: NDArray[np.float64]
-    absolute_weighted_blocks: NDArray[np.float64]
     third_vector: NDArray[np.float64]
-    certificate_leverage: NDArray[np.float64]
-    leverage_trace: NDArray[np.float64]
     result: LamlDerivatives
 
     def matches(
@@ -1287,6 +1312,222 @@ class LamlDerivativeWorkspace:
     def clear(self) -> None:
         self._pass = None
 
+    def endpoint_rows(self, fit: DenseSolverResult) -> _EndpointRows | None:
+        """The held pass's rows at ``fit``, for the endpoint derivatives of the face it is on.
+
+        None where :func:`_endpoint_rows` would not form the same: another fit, or a pass
+        that differenced its rows, which a family's failed directions also send it to.
+        """
+        held = self._pass
+        if (
+            held is None
+            or held.fit is not fit
+            or fit.coefficient_face is None
+            or held.authority != ANALYTIC_DIRECTION_AUTHORITY
+        ):
+            return None
+        return held.endpoint_rows()
+
+
+@dataclass(frozen=True)
+class _RowReading:
+    """A fit's rows as first read: their leverages, and the family's own third derivatives."""
+
+    layout: StackedLayout
+    tables: BinnedRows | None
+    eta: NDArray[np.float64]
+    links: tuple
+    matrices: tuple[PredictorMatrix, ...]
+    slices: tuple[slice, ...]
+    inverse: NDArray[np.float64]
+    rows: _PackedRows
+    substitute: bool
+    leverages: NDArray[np.float64]
+    # None where the family has none at these links and rows.
+    analytic: _AnalyticFirst | None
+
+
+def _read_rows(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    *,
+    fit: DenseSolverResult,
+    inverse: NDArray[np.float64],
+    dense_matrices: Sequence[PredictorMatrix],
+    tables: BinnedRows | None,
+    differenced: tuple[type[Exception], ...] = _REFUSALS,
+) -> _RowReading:
+    """``fit``'s rows with the leverages of ``inverse``.
+
+    ``differenced``: the errors of the family's own directions that leave it without any.
+    """
+    source = fit.terminal_curvature.actual_source
+    substitute = source != "observed"
+    eta = np.asarray(fit.eta, dtype=np.float64)
+    n_observations, k_parameters = eta.shape
+    if tables is None or tables.layout is not layout:
+        tables = binned_rows(layout)
+    matrices = _validated_matrices(layout, dense_matrices, n_observations, read=tables is None)
+    if tables is not None:
+        # Chunk by the fit's own row budget, as its bounded matrices and the
+        # corrected-covariance replay do, so memory stays bounded and every caller
+        # at this fit sums in the same order.
+        chunk_size = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
+        matrices = tuple(
+            _TableRows(
+                tables, q, state.coefficient_slice.stop - state.coefficient_slice.start, chunk_size
+            )
+            for q, state in enumerate(layout.predictors)
+        )
+    slices = tuple(state.coefficient_slice for state in layout.predictors)
+    links = tuple(state.link for state in layout.predictors)
+
+    def observed_rows(values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return _curvature_packed(family, y, values, links, likelihood_plan)
+
+    curvature_rows = (
+        _substitute_rows(family, y, links, likelihood_plan, source) if substitute else observed_rows
+    )
+
+    # The leverages read nothing of the family's derivatives, so the family's evaluation
+    # runs beside the leverage gathers' jobs.
+    section = None if tables is None else tables.leverage_jobs(inverse, slices)
+    jobs, leverages = ([], None) if section is None else section
+    beside = _Section(jobs, 1 << 12, LEVERAGE_KERNELS)
+    # A family's analytic directions differentiate its observed curvature only.
+    analytic_first = cast(
+        "_AnalyticFirst | None",
+        _beside(family, None, beside)
+        if substitute
+        else _analytic_first_derivative(
+            family,
+            y,
+            eta,
+            links,
+            likelihood_plan,
+            n_observations,
+            k_parameters,
+            section=beside,
+            differenced=differenced,
+        ),
+    )
+    if leverages is None:
+        leverages = _leverage_blocks(matrices, slices, inverse)
+    return _RowReading(
+        layout=layout,
+        tables=tables,
+        eta=eta,
+        links=links,
+        matrices=matrices,
+        slices=slices,
+        inverse=inverse,
+        rows=curvature_rows,
+        substitute=substitute,
+        leverages=leverages,
+        analytic=analytic_first,
+    )
+
+
+def _row_pass(reading: _RowReading, step: float) -> _RowPass:
+    """``reading``'s third derivatives, differenced where the family has none, contracted."""
+    analytic_first, eta = reading.analytic, reading.eta
+    k_parameters = eta.shape[1]
+    try:
+        first, first_certificate, stencils, evaluations = _first_derivatives(
+            reading.rows, eta, step, analytic_first=analytic_first
+        )
+    except (ValueError, FloatingPointError, OverflowError) as exc:
+        raise LamlDerivativeError("the row curvature could not be differentiated") from exc
+    authority = (
+        ANALYTIC_DIRECTION_AUTHORITY if analytic_first is not None else FINITE_DIFFERENCE_AUTHORITY
+    )
+
+    weights = _packed_weights(k_parameters)
+    diagonal_channels = [
+        channel for channel, (left, right) in enumerate(packed_pairs(k_parameters)) if left == right
+    ]
+    # A certificate that is zero on every row (a closed form's) contracts to exact zeros
+    # wherever the leverages are finite, and the callers refuse non-finite ones.
+    first_certified = any(_nonzero(certificate) for certificate in first_certificate)
+    (
+        weighted_blocks,
+        absolute_weighted_blocks,
+        leverage_trace,
+        first_leverage,
+        certificate_leverage,
+    ) = _row_contractions(
+        reading.leverages,
+        weights,
+        diagonal_channels,
+        first,
+        first_certificate if first_certified else None,
+    )
+    return _RowPass(
+        layout=reading.layout,
+        tables=reading.tables,
+        eta=eta,
+        links=reading.links,
+        matrices=reading.matrices,
+        slices=reading.slices,
+        inverse=reading.inverse,
+        rows=reading.rows,
+        substitute=reading.substitute,
+        authority=authority,
+        evaluations=evaluations,
+        first=first,
+        first_certificate=first_certificate,
+        stencils=stencils,
+        family_state=None if analytic_first is None else analytic_first.state,
+        stacked_first=None if analytic_first is None else analytic_first.stacked,
+        first_certified=first_certified,
+        weights=weights,
+        weighted_blocks=weighted_blocks,
+        absolute_weighted_blocks=absolute_weighted_blocks,
+        leverage_trace=leverage_trace,
+        first_leverage=first_leverage,
+        certificate_leverage=certificate_leverage,
+    )
+
+
+def _endpoint_rows(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    *,
+    fit: DenseSolverResult,
+    tables: BinnedRows | None = None,
+) -> _EndpointRows:
+    """The rows every endpoint derivative at the face fit ``fit`` reads, from one pass over them.
+
+    A family without its own derivative along every predictor, at these links and rows,
+    takes each component's direction instead: that direction may leave alone the predictor
+    of a row the family refuses to move. Any error refuses the endpoint.
+    """
+    chunk = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
+    try:
+        reading = _read_rows(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            fit=fit,
+            inverse=np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64),
+            dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
+            tables=tables,
+            differenced=(UnsupportedLikelihoodContractError,),
+        )
+        if reading.analytic is not None:
+            return _row_pass(reading, DEFAULT_STEP).endpoint_rows()
+        weighted = reading.leverages * _packed_weights(reading.eta.shape[1])
+        return _DirectionRows(family, y, reading.eta, reading.links, likelihood_plan, weighted)
+    except _REFUSALS as exc:
+        raise EndpointLaplaceError(
+            "family could not evaluate the endpoint curvature direction"
+        ) from exc
+
 
 def _gradient_pass(
     family: DistributionalFamily,
@@ -1303,8 +1544,6 @@ def _gradient_pass(
 ) -> _GradientPass:
     from superglm.reml.penalty_support import PenaltyNumericalError
 
-    source = fit.terminal_curvature.actual_source
-    substitute = source != "observed"
     face = fit.coefficient_face
     if inputs is not None and not inputs.serves(layout, fit, lambdas):
         inputs = None
@@ -1345,24 +1584,6 @@ def _gradient_pass(
         ]
     )
 
-    eta = np.asarray(fit.eta, dtype=np.float64)
-    n_observations, k_parameters = eta.shape
-    if tables is None or tables.layout is not layout:
-        tables = binned_rows(layout)
-    matrices = _validated_matrices(layout, dense_matrices, n_observations, read=tables is None)
-    if tables is not None:
-        # Chunk by the fit's own row budget, as its bounded matrices and the
-        # corrected-covariance replay do, so memory stays bounded and every caller
-        # at this fit sums in the same order.
-        chunk_size = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
-        matrices = tuple(
-            _TableRows(
-                tables, q, state.coefficient_slice.stop - state.coefficient_slice.start, chunk_size
-            )
-            for q, state in enumerate(layout.predictors)
-        )
-    slices = tuple(state.coefficient_slice for state in layout.predictors)
-    links = tuple(state.link for state in layout.predictors)
     width = layout.n_coefficients
     beta = np.asarray(fit.coefficients, dtype=np.float64)
     if beta.shape != (width,):
@@ -1372,37 +1593,17 @@ def _gradient_pass(
         if inputs is not None
         else np.asarray(fit.terminal_pseudo_inverse(), dtype=np.float64)
     )
-
-    def observed_rows(values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return _curvature_packed(family, y, values, links, likelihood_plan)
-
-    curvature_rows = (
-        _substitute_rows(family, y, links, likelihood_plan, source) if substitute else observed_rows
+    reading = _read_rows(
+        family,
+        layout,
+        y,
+        likelihood_plan,
+        fit=fit,
+        inverse=inverse,
+        dense_matrices=dense_matrices,
+        tables=tables,
     )
-
-    # The leverages read nothing of the family's derivatives, so the family's evaluation
-    # runs beside the leverage gathers' jobs.
-    section = None if tables is None else tables.leverage_jobs(inverse, slices)
-    jobs, leverages = ([], None) if section is None else section
-    beside = _Section(jobs, 1 << 12, LEVERAGE_KERNELS)
-    # A family's analytic directions differentiate its observed curvature only.
-    analytic_first = cast(
-        "_AnalyticFirst | None",
-        _beside(family, None, beside)
-        if substitute
-        else _analytic_first_derivative(
-            family, y, eta, links, likelihood_plan, n_observations, k_parameters, section=beside
-        ),
-    )
-    try:
-        first, first_certificate, stencils, evaluations = _first_derivatives(
-            curvature_rows, eta, step, analytic_first=analytic_first
-        )
-    except (ValueError, FloatingPointError, OverflowError) as exc:
-        raise LamlDerivativeError("the row curvature could not be differentiated") from exc
-    authority = (
-        ANALYTIC_DIRECTION_AUTHORITY if analytic_first is not None else FINITE_DIFFERENCE_AUTHORITY
-    )
+    rows_pass = _row_pass(reading, step)
 
     count = len(estimated)
     lambda_values = np.array([component.lambda_value for component in estimated])
@@ -1431,31 +1632,15 @@ def _gradient_pass(
     )
     beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(count)]
     coefficient_directions = np.column_stack(beta_k)
-    weights = _packed_weights(k_parameters)
-    if leverages is None:
-        leverages = _leverage_blocks(matrices, slices, inverse)
-    diagonal_channels = [
-        channel for channel, (left, right) in enumerate(packed_pairs(k_parameters)) if left == right
-    ]
-    # A certificate that is zero on every row (a closed form's) contracts to exact zeros
-    # wherever the leverages are finite, and non-finite leverages refuse the pass below.
-    first_certified = any(_nonzero(certificate) for certificate in first_certificate)
     # The third-derivative term of g_k is beta_k . v with v = sum_q X_q' P_q, P_q the
     # first leverage; its certificate is sum_q sum_i |eta_k[i, q]| N_q[i], N_q the
     # certificate leverage <C1_q, |G|>_w.
-    (
-        weighted_blocks,
-        absolute_weighted_blocks,
-        leverage_trace,
-        first_leverage,
-        certificate_leverage,
-    ) = _row_contractions(
-        leverages,
-        weights,
-        diagonal_channels,
-        first,
-        first_certificate if first_certified else None,
+    matrices, slices, tables = rows_pass.matrices, rows_pass.slices, rows_pass.tables
+    first_leverage, certificate_leverage = (
+        rows_pass.first_leverage,
+        rows_pass.certificate_leverage,
     )
+    n_observations, k_parameters = first_leverage.shape
     third_vector = np.zeros(width, dtype=np.float64)
     gradient_certificate = np.zeros(count, dtype=np.float64)
     chunk = matrix_row_chunk(matrices, _ROW_CHUNK)
@@ -1517,7 +1702,7 @@ def _gradient_pass(
     provenance: tuple[object, ...] = (
         fit.terminal_rank.method,
         int(fit.terminal_rank.rank),
-        source,
+        fit.terminal_curvature.actual_source,
         () if face is None else tuple(face.component_names),
     )
     result = LamlDerivatives(
@@ -1529,50 +1714,31 @@ def _gradient_pass(
         fs_gradient=fs_gradient,
         score_term=score_term,
         penalty_hessian=penalty_hessian,
-        third_derivative_authority=authority,
-        evaluations=evaluations,
+        third_derivative_authority=rows_pass.authority,
+        evaluations=rows_pass.evaluations,
         provenance=provenance,
     )
     return _GradientPass(
+        **vars(rows_pass),
         family=family,
         likelihood_plan=likelihood_plan,
         fit=fit,
         y=y,
-        links=links,
         lambdas=dict(lambdas),
         step=step,
         source_matrices=tuple(dense_matrices),
-        layout=layout,
-        tables=tables,
         estimated=estimated,
         rank_hessian=rank_hessian,
         penalty_hessian_error=penalty_hessian_error,
-        rows=curvature_rows,
-        substitute=substitute,
-        eta=eta,
-        matrices=matrices,
-        slices=slices,
         width=width,
         beta=beta,
-        inverse=inverse,
-        first=first,
-        first_certificate=first_certificate,
-        stencils=stencils,
-        family_state=None if analytic_first is None else analytic_first.state,
-        stacked_first=None if analytic_first is None else analytic_first.stacked,
-        first_certified=first_certified,
         lambda_values=lambda_values,
         penalty_beta=penalty_beta,
         quadratic=quadratic,
         trace=trace,
         beta_k=beta_k,
         coefficient_directions=coefficient_directions,
-        weights=weights,
-        weighted_blocks=weighted_blocks,
-        absolute_weighted_blocks=absolute_weighted_blocks,
         third_vector=third_vector,
-        certificate_leverage=certificate_leverage,
-        leverage_trace=leverage_trace,
         result=result,
     )
 

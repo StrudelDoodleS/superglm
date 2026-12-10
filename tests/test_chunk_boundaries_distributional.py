@@ -20,7 +20,6 @@ import pytest
 from superglm import GeneralizedParetoLSS, TweedieLSS
 from superglm._frame import as_eager_frame
 from superglm.distributional import residuals as residuals_module
-from superglm.distributional._row_design import bounded_predictor_matrices
 from superglm.distributional.checks import qq
 from superglm.distributional.families import gaussian
 from superglm.distributional.families.gaussian import GaussianLS
@@ -30,7 +29,6 @@ from superglm.distributional.kernels import negative_binomial as nb_kernel
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.distributional.residuals import compute_residuals
-from superglm.distributional.smoothing import endpoint_laml
 from superglm.distributional.solver._joint_tables import _MAX_TABLE_CHANNELS, joint_table_plan
 from superglm.distributional.solver._likelihood_cache import build_likelihood_cache
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
@@ -312,32 +310,6 @@ def test_negative_binomial_recurrence_sums_every_term_past_its_block(route, monk
         expected = math.fsum([*terms, *tail])
         magnitude = math.fsum(np.abs(terms)) + abs(tail[0]) + abs(tail[1])
         assert abs(got[row] - expected) <= _gamma(int(count) + 8) * magnitude, int(count)
-
-
-def test_endpoint_row_certificate_sums_every_row_chunk(monkeypatch) -> None:
-    """Row chunks of seven over 50 (ragged last) give the one-chunk drift-certificate bound.
-
-    The bound is a sum of nonnegative row terms inflated for the rounding of one chunk, so
-    the chunks move it by that inflation and a reordered sum, both below 1e-12 relative;
-    a dropped or repeated chunk moves it by a whole chunk's share.
-    """
-    n = 50
-    layout = _discrete_layout(n)
-    p = layout.n_coefficients
-    rng = np.random.default_rng(375)
-    certificate = rng.uniform(0.5, 2.0, size=(n, 3))
-    basis = np.linalg.qr(rng.normal(size=(p, p - 2)))[0]
-    root = rng.normal(size=(p - 2, p - 2))
-    inverse = root @ root.T + (p - 2) * np.eye(p - 2)
-    monkeypatch.setattr(
-        endpoint_laml,
-        "bounded_predictor_matrices",
-        lambda layout: bounded_predictor_matrices(layout, chunk_size=7),
-    )
-    blocked = endpoint_laml._row_certificate_error(layout, certificate, basis, inverse)
-    monkeypatch.undo()
-    whole = endpoint_laml._row_certificate_error(layout, certificate, basis, inverse)
-    assert blocked == pytest.approx(whole, rel=1e-10)
 
 
 def test_likelihood_cache_compares_every_index_block_before_reusing_a_child() -> None:

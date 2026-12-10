@@ -367,10 +367,9 @@ def test_a_face_promoted_at_the_stop_is_revalidated_on_the_derivative_taken_ther
 
     Under ``"efs"`` the plateau ``x`` earned promotes ``z``'s face and goes straight
     to the strict stop, which revalidates the face at the promotion's own fit. An
-    endpoint derivative costs three passes over the rows (a design product for each
-    predictor and one curvature assembly), and the revalidation publishes the one
-    the promotion took. Mutation check: without the search's memo the same fit and
-    component are evaluated twice.
+    endpoint derivative costs a pass over the rows, and the revalidation publishes
+    the one the promotion took. Mutation check: without the search's memo the same
+    fit and component are evaluated twice.
     """
     from superglm.distributional.smoothing import faces
 

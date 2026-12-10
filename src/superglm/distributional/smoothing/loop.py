@@ -1474,7 +1474,11 @@ class _SmoothingSearch:
             # finish that cannot reach stationarity leaves the search where it was.
             self.coefficient_fits[:] = mark.coefficient_fits
             del self.history[mark.history_length :]
-            outcome = replace(outcome, state=entry, derivatives=None)
+            outcome = replace(outcome, state=entry, derivatives=None, endpoint_rows=None)
+        if outcome.endpoint_rows is not None:
+            # Handed to the face's recheck, whose memo owns them from here.
+            self.endpoint_derivatives.hold(outcome.state.fit, outcome.endpoint_rows)
+            outcome = replace(outcome, endpoint_rows=None)
         self.newton_budget -= outcome.newton_iterations
         self.endpoint_caps.update(outcome.endpoint_components)
         self.endgame_outcome = outcome
