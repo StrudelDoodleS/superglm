@@ -101,6 +101,23 @@ def test_only_a_floor_that_reaches_stops_a_cell_with_no_responses(rule, warned):
     assert _levels(rule.with_interactions, cell, crossed=True)[2] == warned
 
 
+def test_a_ceiling_that_does_not_bind_leaves_a_cross_with_empty_cells_as_it_was():
+    rng = np.random.default_rng(2)
+    X = pd.MultiIndex.from_product([list("ABCDE"), list("PQRST"), range(40)]).to_frame(index=False)
+    X = X.set_axis(["a", "b", "x"], axis=1).assign(x=rng.uniform(18, 85, 1000))
+    y = rng.poisson(0.1 * np.exp(0.7 * np.sin(X["x"] / 11)))
+    assert X[["a", "b"]][y > 0].drop_duplicates().shape[0] == 22  # of 25 cells
+    fits = []
+    for rule in (None, C.cap(None, 100).with_interactions):
+        a, b = sg.cat("a", base="A", constraint=rule), sg.cat("b", base="P")
+        terms = [sg.s("x", k=8), a, b, sg.interaction(a, b)]
+        with pytest.warns(SeparationWarning):
+            model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit_reml(X, y)
+        assert model.result.converged
+        fits.append(model.predict(X)[y > 0])
+    np.testing.assert_allclose(*fits, rtol=1e-2)
+
+
 def test_the_two_sides_change_places_on_the_overdispersion():
     assert _on_overdispersion(C.cap(0.8, None)) == "cap(None, 1.25)"
     assert _on_overdispersion(C.cap(None, 1.25)) == "cap(0.8, None)"

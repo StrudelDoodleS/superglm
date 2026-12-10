@@ -100,7 +100,7 @@ def _bounded_columns(model) -> np.ndarray:
 
     A cap or shape bounds every direction through such a column, so the constrained
     fit has a finite optimum along it: no direction of recession, nothing to hold. A
-    level recorded as separated is one its cap has no floor for.
+    level or cell recorded as separated is one its cap has no floor for.
     """
     mask = np.zeros(model._dm.p, dtype=bool)
     reached = rule_reach(model._specs, model._interaction_specs).held
@@ -110,9 +110,11 @@ def _bounded_columns(model) -> np.ndarray:
         )
         if group.feature_name in reached or any(rule.mode == "fit" for rule in rules_of(spec)):
             levels = getattr(spec, "_capped_levels", None)
+            # a level's columns, or a cross's: None where they are neither's
+            own = getattr(spec, "_non_base", None) or getattr(spec, "_pairs", None)
             loose = separated_labels(spec)
-            mask[group.start : group.end] = (
-                True if levels is None else levels() & [own not in loose for own in spec._non_base]
+            mask[group.start : group.end] = (True if levels is None else levels()) & (
+                True if own is None else np.array([label not in loose for label in own])
             )
     return mask
 
