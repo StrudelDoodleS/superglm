@@ -78,6 +78,7 @@ from superglm.distributional.results.solver import DenseSolverConfig, DenseSolve
 from superglm.distributional.separation import (
     apply_separation_policy,
     censored_recession,
+    disclose_driven_curves,
     disclose_predictor_separation,
     format_censored_separation_message,
     predictor_response_boundaries,
@@ -1396,6 +1397,7 @@ def _fit_candidate(
             rule_free_covariance=rule_free_covariance,
         )
     disclose_predictor_separation(separation_findings, compiled, resolved_weights.values)
+    disclose_driven_curves(compiled, layout, result.coefficients)
     return candidate
 
 

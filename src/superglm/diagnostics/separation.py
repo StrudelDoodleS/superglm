@@ -21,16 +21,16 @@ from __future__ import annotations
 import contextlib
 import sys
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._roundoff import gamma
+from superglm._roundoff import UNIT_ROUNDOFF, gamma
 from superglm._warn import _PACKAGE_PREFIX, warn_caller
 from superglm.distributions import Gaussian
 
@@ -1036,11 +1036,11 @@ def emit_separation_findings(found: SeparatedLevels, mode: str) -> None:
     warn_separation(message, stacklevel=3)
 
 
-def emit_curve_separation(curves: list, mode: str) -> None:
+def emit_curve_separation(curves: list, mode: str, *, parameter_effects: bool = False) -> None:
     """Warn, or refuse, for spline-by-factor curves held over a separated range."""
     if not curves or mode == "ignore":
         return
-    message = format_curve_separation(curves)
+    message = format_curve_separation(curves, parameter_effects=parameter_effects)
     if mode == "error" and any(curve.refusable for curve in curves):
         raise SeparationError(message, levels=True)
     warn_separation(message, stacklevel=3)
@@ -1440,6 +1440,11 @@ class SeparatedRange:
     interpolated: bool = False
     # The end of an interaction's stretch the held value is tapered to (``held_taper``).
     tapered_to: float | None = None
+    # Where the fit took the curve to the boundary (``driven_ranges``): the prediction there as
+    # a multiple of the one at ``beside``, or the odds of a binomial's.
+    driven_to: float | None = None
+    beside: float | None = None
+    odds: bool = False
 
 
 @dataclass(frozen=True)
@@ -1454,6 +1459,87 @@ class SeparatedCurve:
     # Whether ``separation="error"`` refuses on this finding; a factor base's
     # range, found on the main effect alone, is reported only.
     refusable: bool = True
+
+
+class LevelResponses(NamedTuple):
+    """What a level's rows hold at each covariate value, or bin, they use, in order."""
+
+    value: NDArray  # where the level's curve is read
+    low: NDArray  # the rows' least and greatest covariate value
+    high: NDArray
+    rows: NDArray
+    weight: NDArray
+    side: NDArray  # -1 where every response is on the lower boundary, 1 on the upper, else 0
+    mean: float
+
+    def off_boundary_of(self, r: SeparatedRange) -> bool:
+        """Whether a value on the range has a response off the range's boundary."""
+        edge = 1 if r.boundary == "one" else -1
+        return bool(np.any((self.side != edge) & (self.value >= r.low) & (self.value <= r.high)))
+
+
+#: The share of the prediction beside a range that counts as almost nothing on it. SPSS's
+#: separation check reads a row fitted within 0.01 of its boundary as perfectly predicted
+#: (Rusch, Sablica and Hornik 2026, section 4.2); a count's mean has no such unit, so the
+#: share is of the level's own prediction.
+DRIVEN_SHARE = 0.01
+
+#: Values a curve is read at first, on a covariate with more: one that moves less than half as
+#: far as it must over these is read no further.
+_FIRST_VALUES = 4096
+
+
+def driven_ranges(
+    level: LevelResponses,
+    read: Callable[[NDArray], NDArray],
+    link: Any | None = None,
+    *,
+    rises: bool = False,
+) -> list[SeparatedRange]:
+    """The ranges of responses on one boundary that a level's fitted curve follows there.
+
+    ``read`` gives the curve at covariate values. A range is returned when somewhere on it the
+    prediction is under ``DRIVEN_SHARE`` of the lower of the two beside it: ``exp`` of the
+    curve's move under a log link, or its reciprocal for a parameter that ``rises`` on responses
+    of 0. A binomial's, of which ``link`` is the link, is read on its odds at the level's mean
+    response, and their reciprocal where every response is 1.
+    """
+    side = -level.side if rises else level.side
+    starts = np.flatnonzero(np.diff(side, prepend=2))
+    if len(starts) < 2:
+        return []
+    first = read(level.value[:: 1 + len(level.value) // _FIRST_VALUES])
+    if link is None and 2.0 * np.ptp(first) < -np.log(DRIVEN_SHARE):
+        return []
+    curve = read(level.value)
+    stops = np.append(starts[1:], len(side)) - 1
+    toward = side[starts]
+    left = np.append(-np.inf, toward[1:] * curve[starts[1:] - 1])
+    right = np.append(toward[:-1] * curve[starts[1:]], -np.inf)
+    move = np.maximum.reduceat(side * curve, starts) - np.maximum(left, right)
+    with np.errstate(over="ignore", divide="ignore"):
+        if link is None:
+            share = np.exp(-move)
+        else:
+            mu = link.inverse(link.link(np.array([level.mean])) + toward * move)
+            mu = np.minimum(mu, 1.0 - UNIT_ROUNDOFF)
+            share = (mu / (1.0 - mu) * (1.0 - level.mean) / level.mean) ** -toward
+        multiple = np.where(toward > 0, 1.0 / share, share)
+    runs = np.flatnonzero((toward != 0) & (share < DRIVEN_SHARE))
+    nearest = np.where(left >= right, starts - 1, stops + 1)
+    return [
+        SeparatedRange(
+            low=float(level.low[starts[run]]),
+            high=float(level.high[stops[run]]),
+            n_rows=int(level.rows[starts[run] : stops[run] + 1].sum()),
+            weight=float(level.weight[starts[run] : stops[run] + 1].sum()),
+            boundary="one" if level.side[starts[run]] > 0 else "zero",
+            driven_to=float(multiple[run]),
+            beside=float(level.value[nearest[run]]),
+            odds=link is not None,
+        )
+        for run in runs
+    ]
 
 
 def _unseen_directions(rows: NDArray) -> NDArray:
@@ -1665,6 +1751,12 @@ def range_text(r: SeparatedRange, covariate: str) -> tuple[str, str]:
         how = f"held at its value at {covariate} {r.held_at:g}"
         if r.tapered_to is not None:
             how += f" and tapered to 1.0 at {covariate} {r.tapered_to:g}"
+    elif r.driven_to is not None:
+        times = "of" if r.driven_to < 1.0 else "times"
+        value = (
+            f"odds {r.driven_to:.2g} {times} those" if r.odds else f"{r.driven_to:.2g} of its value"
+        )
+        how = f"driven to {value} at {covariate} {r.beside:g}"
     elif r.interpolated:
         how = "held at the smooth interpolation of the curve on either side"
     else:
@@ -1672,8 +1764,8 @@ def range_text(r: SeparatedRange, covariate: str) -> tuple[str, str]:
     return f"{covariate} {where}", how
 
 
-def format_curve_separation(findings: list[SeparatedCurve]) -> str:
-    """One plain message naming each level, the covariate range and what the fit did there."""
+def _curve_lines(findings: Sequence[SeparatedCurve]) -> list[str]:
+    """One line for each level: its ranges, their rows and what the fit did there."""
     lines = []
     for item in findings[:_MAX_LISTED_LABELS]:
         spans = []
@@ -1687,17 +1779,72 @@ def format_curve_separation(findings: list[SeparatedCurve]) -> str:
         lines.append(f"  {item.term!r}, level {item.level!r}{note}: " + "; ".join(spans))
     if len(findings) > _MAX_LISTED_LABELS:
         lines.append(f"  ... and {len(findings) - _MAX_LISTED_LABELS} more levels")
+    return lines
+
+
+def _boundary_text(findings: Sequence[SeparatedCurve]) -> str:
     upper = any(r.boundary != "zero" for item in findings for r in item.ranges)
-    edge = "0 (or 1)" if upper else "0"
+    return "0 (or 1)" if upper else "0"
+
+
+def format_driven_curves(
+    findings: Sequence[SeparatedCurve], *, parameter_effects: bool = False
+) -> str:
+    """One plain message naming each level, the range and how far the fit drove its curve.
+
+    ``parameter_effects``: the curves are SuperLSS parameters'.
+    """
+    edge = _boundary_text(findings)
+    what = "A parameter" if parameter_effects else "Predictions"
+    to = "an extreme" if parameter_effects else f"almost {edge}"
+    above = "" if edge == "0" and not parameter_effects else f" or above {1.0 / DRIVEN_SHARE:g}"
+    head = (
+        f"{what} driven to {to} in a spline-by-factor term: {len(findings)} level(s) have a "
+        f"range of the covariate where every response is {edge} and the fitted curve goes below "
+        f"{DRIVEN_SHARE:g}{above} times its value beside the range:"
+    )
+    tail = (
+        "The rows beside such a range hold the curve on it only weakly, through the spline they "
+        "share, so the smoothing and not the data sets how far it goes: do not read it as an "
+        "estimate. To keep the curve from following the range, merge the level into a similar "
+        "one (Categorical(grouping=...)) or drop the interaction. separation='ignore' silences "
+        "this."
+    )
+    return "\n".join([head, *_curve_lines(findings), tail])
+
+
+def format_curve_separation(
+    findings: list[SeparatedCurve], *, parameter_effects: bool = False
+) -> str:
+    """One plain message naming each level, the covariate range and what the fit did there.
+
+    ``parameter_effects``: the curves are SuperLSS parameters', of a fit that refuses none.
+    """
+    edge = _boundary_text(findings)
+    limit = (
+        "The data there bound the parameter from one side only"
+        if parameter_effects
+        else f"The data there show the mean is near {edge} but not how near (its "
+        f"maximum-likelihood value is {edge} itself)"
+    )
     head = (
         f"Separation in a spline-by-factor term: {len(findings)} level(s) have a range of the "
-        f"covariate where every response is {edge}. The data there show the mean is near "
-        f"{edge} but not how near (its maximum-likelihood value is {edge} itself), so nothing "
+        f"covariate where every response is {edge}. {limit}, so nothing "
         "in the data stops the level's curve heading to that limit on those rows; only its "
         "smoothing penalty does, and the rest of the curve can set that penalty weak. The "
         "fit holds the curve over each such range it can, as each line says:"
     )
     tapered = any(r.tapered_to is not None for item in findings for r in item.ranges)
+    refuses = (
+        ""
+        if any(item.refusable for item in findings)
+        else ", except on a factor base's range, which it names and does not refuse"
+    )
+    earlier = (
+        ""
+        if parameter_effects
+        else f", as earlier versions did; separation='error' refuses the design{refuses}"
+    )
     tail = (
         "Past the first or last value where a level's responses vary, its curve keeps its "
         "value there, as a spline keeps its value past its training range "
@@ -1710,12 +1857,6 @@ def format_curve_separation(findings: list[SeparatedCurve]) -> str:
         )
         + "To let the data shape these "
         "ranges, merge the level into a similar one (Categorical(grouping=...)) or drop the "
-        "interaction. separation='ignore' leaves the curves free there, as earlier versions "
-        "did; separation='error' refuses the design"
-        + (
-            "."
-            if any(item.refusable for item in findings)
-            else ", except on a factor base's range, which it names and does not refuse."
-        )
+        f"interaction. separation='ignore' leaves the curves free there{earlier}."
     )
-    return "\n".join([head, *lines, tail])
+    return "\n".join([head, *_curve_lines(findings), tail])

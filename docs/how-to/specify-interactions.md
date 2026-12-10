@@ -436,9 +436,7 @@ Area B's own relativity is 1.078. At 28 in area B the three relativities are
   `dispersion`, under log links, and to no other parameter. Two claim-free
   cases on a stretch emit no warning today: a level with no claims anywhere
   outside the stretch (in either engine), and a stretched interaction in
-  Tweedie's `power` alone (which has no hold). An exact binomial fit with one
-  row per distinct value names a claim-free range and leaves the curve there to
-  the smoothing penalty; the binned fit holds it. `separation="ignore"` leaves
+  Tweedie's `power` alone (which has no hold). `separation="ignore"` leaves
   these curves free in both engines; `separation="error"` refuses the design in
   `SuperGLM` only (in `SuperLSS` it warns and fits).
 - **Which kinds of term take no stretch.** Only splines of kind `cr`, `ps` or
@@ -954,8 +952,8 @@ small, and the curve then falls toward a zero mean on those rows.
 
 The build finds such ranges, with or without `discrete=True` and at any
 `n_bins`, and holds the curve there. Below, a response "off the boundary" is a
-nonzero one; for a binomial response it is one strictly between 0 and 1, since
-a range where every response is 1 is held the same way.
+nonzero one. A range where every response of a binomial is 1 is held the same
+way, and off the boundary is then a response other than 1.
 
 - Before the first and past the last covariate value where the level has a
   response off the boundary, the curve keeps its value at that point, in the
@@ -978,6 +976,35 @@ leaves these curves free, as earlier versions did, and `separation="error"`
 refuses the design in `SuperGLM` (in `SuperLSS` it warns and fits). To let the
 data shape these ranges, merge the level into a similar one or drop the
 interaction.
+
+#### A range the build does not hold
+
+A range can pass that search and its predictions still fall to almost nothing.
+The curve's spline spreads each response over the values near it, so responses
+just outside a range hold the curve inside it a little: enough for the range
+not to count as one nothing holds, too little to keep the prediction up. Once
+the model is fitted, each range where a level's responses are all 0 is read
+again, and a `SeparationWarning` names one where the level's curve goes below a
+hundredth of its value beside the range:
+
+```text
+Predictions driven to almost 0 in a spline-by-factor term: 1 level(s) have a range of the covariate where every response is 0 and the fitted curve goes below 0.01 times its value beside the range:
+  'DrivAge:Area', level 'B': DrivAge 80 to 90 (412 rows, total weight 412, every response 0): driven to 8.7e-05 of its value at DrivAge 79
+```
+
+The predictions are named, not changed: this curve is not held, and
+`separation="error"` does not refuse it. The value beside the range is the
+lower of the two at the nearest values with a response. A binomial's is read on
+its odds. Comparing with the level's own value leaves out a level that is low
+everywhere, and the hundredth leaves out a range that is only thin, where the
+smoothing keeps the curve up. The base level is named where every other level
+with a response on the range has a curve that rises to make up for the fall.
+A range held at "the smooth interpolation" of its two sides is named again
+here when that interpolation itself goes below a hundredth.
+
+In `SuperLSS` each line starts with its parameter, as in
+`'theta:DrivAge:Area'`, and a Tweedie's dispersion is named where it rises past
+a hundred times its value, the way responses of 0 send it.
 
 ## Hierarchical make/model/trim data
 

@@ -23,12 +23,14 @@ from superglm.diagnostics.separation import (
     SeparatedLevels,
     SeparatedLine,
     SeparationWarning,
+    format_driven_curves,
     format_separated_levels,
     held_lines,
     lines_example,
     take_held_levels,
 )
-from superglm.distributions import scale_is_known
+from superglm.distributions import Binomial, scale_is_known
+from superglm.links import LogLink
 from superglm.model import fit_method
 
 
@@ -920,7 +922,29 @@ def disclose_held_levels(model) -> None:
         warn_caller(message, SeparationWarning)
 
 
+def disclose_driven_curves(model) -> set[str]:
+    """Warn of the spline-by-factor ranges the fit ``model`` is about to publish drove to 0 or 1.
+
+    Read from its fitted curves (``SplineCategorical._name_driven_ranges``), which the
+    build's scan (``emit_curve_separation``) cannot see. Returns the groups of those curves.
+    """
+    from superglm.features.interaction import driven_curves
+
+    odds = isinstance(model._distribution, Binomial) and not isinstance(model._link, LogLink)
+    found = driven_curves(
+        model._interaction_specs,
+        model._groups,
+        model._result.beta,
+        link=model._link if odds else None,
+    )
+    if found:
+        warn_caller(format_driven_curves(found), SeparationWarning)
+    driven = {(curve.term, curve.level) for curve in found}
+    return {g.name for g in model._groups if (g.feature_name, g.level) in driven}
+
+
 __all__ = [
+    "disclose_driven_curves",
     "disclose_held_levels",
     "level_flags",
     "marked_cells",

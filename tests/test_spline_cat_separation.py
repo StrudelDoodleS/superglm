@@ -920,3 +920,426 @@ def test_superlss_keeps_the_released_centring_of_a_held_curve():
     effect = model.term_inference("mean", "Area")
     shown = float(effect.effect[list(effect.levels).index("B")])
     assert shown < predicted_log_ratio(model, X).mean() - 1.0
+
+
+# ── ranges the fit drives to almost nothing, though the scan does not hold them ──
+
+
+def emptied_book(low, high, levels="B", n=6000):
+    """``held_level_book`` with no response for ``levels`` at ages ``low`` to ``high``."""
+    X, y = held_level_book(cut=200.0, n=n)
+    y[X["Area"].isin(list(levels)) & X["DrivAge"].between(low, high)] = 0.0
+    return X, y
+
+
+def separation_warnings(fit, *args):
+    """What ``fit`` returns, and the text of each ``SeparationWarning`` it raises."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fitted = fit(*args)
+    return fitted, [str(w.message) for w in caught if issubclass(w.category, SeparationWarning)]
+
+
+def by_area_fit(X, y, method="fit_reml", **options):
+    """A DrivAge curve for each level of Area, and the warnings its fit raises."""
+    model = SuperGLM(
+        family=options.pop("family", "poisson"),
+        features={"DrivAge": Spline(n_knots=10), "Area": Categorical(base="A")},
+        interactions=[("DrivAge", "Area")],
+        **options,
+    )
+    return separation_warnings(getattr(model, method), X, y)
+
+
+def named_ranges(model):
+    """The separated ranges the model reports, as (level, range) pairs."""
+    report = model.diagnostics()["_model"]["convergence"]["separation"]["ranges"]
+    return [
+        (curve["level"], r) for curve in report.get("DrivAge:Area", []) for r in curve["ranges"]
+    ]
+
+
+def level_lines(message):
+    return [line.strip() for line in message.splitlines() if line.startswith("  '")]
+
+
+@pytest.mark.parametrize("ages", [(80, 90), (35, 60), (18, 25)], ids=["upper", "inner", "lower"])
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_a_range_the_fit_drives_to_almost_nothing_is_named_once(ages, method, discrete):
+    """The level, the range, its rows and how far B's prediction falls there against A's."""
+    X, y = emptied_book(*ages)
+    model, messages = by_area_fit(X, y, method, discrete=discrete)
+    (message,) = messages
+    assert message.startswith("Predictions driven to almost 0 in a spline-by-factor term")
+    (line,) = level_lines(message)
+    n_rows = int(((X["Area"] == "B") & X["DrivAge"].between(*ages)).sum())
+    assert line.startswith(
+        f"'DrivAge:Area', level 'B': DrivAge {ages[0]} to {ages[1]} ({n_rows} rows, total weight "
+    )
+    ((level, found),) = named_ranges(model)
+    assert (level, found["low"], found["high"], found["n_rows"]) == ("B", *ages, n_rows)
+
+    at = np.arange(ages[0] - 1, ages[1] + 2, dtype=float)
+    at = at[(at >= 18) & (at <= 90)]
+    rates = [
+        model.predict(pd.DataFrame({"DrivAge": at, "Area": [area] * len(at)})) for area in "BA"
+    ]
+    against_base = rates[0] / rates[1]
+    inside = (at >= ages[0]) & (at <= ages[1])
+    expected = against_base[inside].min() / against_base[~inside].min()
+    assert found["beside"] == at[~inside][np.argmin(against_base[~inside])]
+    assert expected < 0.01
+    np.testing.assert_allclose(found["driven_to"], expected, rtol=1e-6)
+    assert f"driven to {expected:.2g} of its value at DrivAge {found['beside']:g}" in line
+
+
+@pytest.mark.parametrize("separation, warned", [("error", 1), ("ignore", 0)])
+def test_a_driven_range_is_never_refused_and_can_be_silenced(separation, warned):
+    """``"error"`` refuses a design that separates; this one does not, so its fit is returned."""
+    model, messages = by_area_fit(*emptied_book(80, 90), separation=separation)
+    assert model.result.converged
+    assert len(messages) == warned == len(named_ranges(model))
+
+
+def test_a_driven_range_at_the_links_guard_is_named_once():
+    """B's predictor reaches the log link's guard, which the solver would report on its own."""
+    model, (message,) = by_area_fit(*emptied_book(33, 60, n=12000))
+    assert model.result.separation_groups == ("DrivAge:Area[B]",)
+    (line,) = level_lines(message)
+    assert "level 'B': DrivAge 33 to 60" in line
+
+
+def test_a_driven_range_of_a_covariate_with_many_values_is_named():
+    """A curve is read at some of a covariate's values first, and then at all of them."""
+    X, y = held_level_book(cut=200.0)
+    X["DrivAge"] += np.random.default_rng(2).uniform(size=len(X))
+    y[(X["Area"] == "B") & (X["DrivAge"] >= 82.0)] = 0.0
+    model, (message,) = by_area_fit(X, y, "fit")
+    b = X.loc[(X["Area"] == "B"), "DrivAge"]
+    assert b.nunique() > 256
+    ((level, found),) = named_ranges(model)
+    last = X.loc[(X["Area"] == "B") & (y > 0), "DrivAge"].max()
+    past = b[b > last]
+    assert (found["low"], found["high"], found["n_rows"]) == (past.min(), past.max(), len(past))
+    assert found["beside"] == last
+    rates = [model.predict(pd.DataFrame({"DrivAge": [last, *past], "Area": area})) for area in "BA"]
+    against_base = rates[0] / rates[1]
+    np.testing.assert_allclose(
+        found["driven_to"], against_base[1:].min() / against_base[0], rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize("levels", ["A", "AC"], ids=["base", "base-and-another"])
+def test_a_base_level_the_fit_drives_to_almost_nothing_is_named(levels):
+    """A's curve is the main effect's: B's rises over the range A falls on, and C's does not
+    where C has no response on it either."""
+    X, y = emptied_book(80, 90, levels)
+    model, (message,) = by_area_fit(X, y)
+    (line,) = level_lines(message)
+    assert "level 'A' (the factor's base, whose curve every level shares): DrivAge 80 to 90" in line
+    grid = pd.DataFrame({"DrivAge": [79.0, 90.0] * 2, "Area": ["A", "A", "B", "B"]})
+    near, far, near_b, far_b = model.predict(grid)
+    assert (far / near) / (far_b / near_b) < 0.01
+
+
+@pytest.mark.pins_behaviour
+def test_a_base_level_the_scan_names_is_not_named_again():
+    """Pins that a base's range the build names, as held by nothing, gets that one warning,
+    though the fit's curve falls to almost nothing on it."""
+    model, (message,) = by_area_fit(*emptied_book(60, 90, "A"))
+    assert "left to the smoothing penalty" in message
+    grid = pd.DataFrame({"DrivAge": [59.0, 90.0], "Area": ["A", "A"]})
+    near, far = model.predict(grid)
+    assert far / near < 1e-6
+
+
+@pytest.mark.pins_behaviour
+def test_a_base_level_is_not_named_where_no_other_level_has_a_response():
+    """Pins that no level is named as driven where every level's prediction falls with the main
+    effect's: none is driven apart from the others."""
+    X, y = held_level_book(cut=200.0)
+    y[X["DrivAge"] >= 80] = 0.0
+    _, messages = by_area_fit(X, y)
+    assert not any("driven" in message for message in messages)
+
+
+def test_a_range_held_at_an_interpolation_that_falls_to_nothing_is_named_as_driven():
+    """Held between the curve's two sides, B's prediction on 30 to 75 is still almost nothing."""
+    X, y = emptied_book(30, 75)
+    model, messages = by_area_fit(X, y, "fit")
+    assert [m.split(" in a ")[0] for m in messages] == [
+        "Separation",
+        "Predictions driven to almost 0",
+    ]
+    assert "held at the smooth interpolation" in messages[0]
+    assert "level 'B': DrivAge 30 to 75" in level_lines(messages[1])[0]
+    at = pd.DataFrame({"DrivAge": np.arange(30.0, 76.0), "Area": "B"})
+    assert model.predict(at).min() < 1e-6
+
+
+def ordinary_books():
+    """Books whose levels have values without a response, none of them driven to almost nothing."""
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        for n, rate, rates in [
+            (3000, 0.08, (1.0, 1.1, 0.9)),  # sparse: runs of values without a response
+            (12000, 0.02, (1.0, 1.1, 0.9)),
+            (12000, 0.4, (1.0, 0.01, 0.9)),  # B really is low
+            (3000, 0.7, (1.0, 1.1, 0.02)),
+        ]:
+            age = rng.integers(18, 91, size=n).astype(float)
+            area = rng.choice(3, size=n, p=[0.5, 0.45, 0.05])
+            y = rng.poisson(rate * np.asarray(rates)[area]).astype(float)
+            yield pd.DataFrame({"DrivAge": age, "Area": np.array(list("ABC"))[area]}), y
+    # B's rate falls with age to a thirtieth of A's: the last ages hold no response.
+    rng = np.random.default_rng(9)
+    X, _ = held_level_book(cut=200.0)
+    fall = np.where(X["Area"] == "B", np.log(30.0) * (X["DrivAge"] - 18.0) / 72.0, 0.0)
+    yield X, rng.poisson(0.1 * np.exp(-fall)).astype(float)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_an_ordinary_book_names_no_driven_range(method):
+    """Pins that a sparse book, a thin range, and a level that is low everywhere or falls, are not
+    named as driven to almost nothing. Each holds ranges without a response to be wrong about."""
+    empty = 0
+    for X, y in ordinary_books():
+        model, messages = by_area_fit(X, y, method)
+        assert not any("driven" in message for message in messages)
+        counts = pd.Series(y).groupby([X["Area"], X["DrivAge"]]).sum()
+        empty += int((counts == 0).sum())
+    assert empty > 200
+
+
+def test_a_driven_range_of_a_stretched_interaction_is_in_its_summary_note():
+    """The note that names a held range names a driven one."""
+    from superglm import cat, interaction, s
+
+    X, y = emptied_book(80, 90)
+    age, area = s("DrivAge", kind="cr", k=10), cat("Area", base="A")
+    model = SuperGLM(family="poisson", terms=[age, area, interaction(age.above(40), area)])
+    _, (message,) = separation_warnings(model.fit_reml, X, y)
+    ((_, found),) = named_ranges(model)
+    told = f"driven to {found['driven_to']:.2g} of its value at DrivAge 79"
+    assert told in level_lines(message)[0]
+    note = f"Area 'B' has every response 0 on DrivAge 80 to 90, where its curve is {told}"
+    assert note in " ".join(str(model.summary()).replace("║", " ").split())
+
+
+def overdispersed_book(low, high):
+    """A negative binomial of size 2 with no response for B at ages ``low`` to ``high``."""
+    rng = np.random.default_rng(0)
+    X, _ = emptied_book(low, high, n=8000)
+    rate = np.exp(-0.3 + 0.6 * np.exp(-(X["DrivAge"] - 18.0) / 12.0))
+    y = rng.poisson(rate * rng.gamma(2.0, 0.5, size=len(X))).astype(float)
+    y[(X["Area"] == "B") & X["DrivAge"].between(low, high)] = 0.0
+    return X, y
+
+
+def lss_fit(X, y, family, on, *, discrete=False):
+    """A SuperLSS fit with the DrivAge curves by Area on the parameters ``on``, and its warnings."""
+    from superglm import SuperLSS, cat, s
+    from superglm.terms import interaction
+
+    def terms(name):
+        mains = [s("DrivAge", n_knots=10), cat("Area", base="A")]
+        curves = [interaction(SplineCategorical("DrivAge", "Area"))]
+        return mains + curves if name in on else mains if name in ("mean", "mu") else []
+
+    helpers = [n for n in ("mean", "theta", "mu", "phi", "p") if hasattr(family, n)]
+    predictors = [getattr(family, name)(*terms(name)) for name in helpers]
+    model = SuperLSS(family, *predictors, discrete=discrete)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        return separation_warnings(model.fit_reml, X, y)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize(
+    "parameter, ages, told",
+    [
+        ("mean", (80, 90), "driven to [0-9.e-]+ of its value at DrivAge 79"),
+        ("mean", (60, 90), "held at its value at DrivAge 59"),
+        ("theta", (85, 90), "driven to [0-9.e-]+ of its value at DrivAge 84"),
+    ],
+    ids=["mean-driven", "mean-held", "theta-driven"],
+)
+def test_superlss_names_the_parameter_of_each_range(parameter, ages, told, discrete):
+    """Once, with its parameter; a held range's message says nothing of a mean or a refusal."""
+    import re
+
+    from superglm.distributional import NegativeBinomialLS
+
+    X, y = overdispersed_book(*ages)
+    _, (message,) = lss_fit(X, y, NegativeBinomialLS(), (parameter,), discrete=discrete)
+    (line,) = level_lines(message)
+    assert line.startswith(
+        f"'{parameter}:DrivAge:Area', level 'B': DrivAge {ages[0]} to {ages[1]} ("
+    )
+    assert re.search(told, line)
+    assert "the mean is near" not in message and "refuses" not in message
+
+
+def test_superlss_names_both_parameters_of_a_range_they_hold():
+    from superglm.distributional import NegativeBinomialLS
+
+    X, y = overdispersed_book(60, 90)
+    _, (message,) = lss_fit(X, y, NegativeBinomialLS(), ("mean", "theta"))
+    terms = [line.split(",")[0] for line in level_lines(message)]
+    assert terms == ["'mean:DrivAge:Area'", "'theta:DrivAge:Area'"]
+
+
+def test_a_dispersion_driven_up_by_responses_of_0_is_named():
+    """Responses of 0 send a Tweedie's dispersion toward infinity, not toward 0."""
+    from superglm.distributional import TweedieLSS
+
+    X, counts = emptied_book(80, 90)
+    rng = np.random.default_rng(1)
+    y = np.array([rng.gamma(2.0, 0.5, int(k)).sum() for k in counts])
+    model, (message,) = lss_fit(X, y, TweedieLSS(), ("phi",))
+    (line,) = level_lines(message)
+    assert line.startswith("'dispersion:DrivAge:Area', level 'B': DrivAge 80 to 90 (")
+    grid = pd.DataFrame({"DrivAge": [79.0, 90.0], "Area": ["B", "B"]})
+    near, far = model.predict_parameters(grid)["dispersion"]
+    assert far / near > 100.0
+
+
+def level_responses(side, mean=0.4):
+    from superglm.diagnostics.separation import LevelResponses
+
+    value = np.arange(float(len(side)))
+    ones = np.ones(len(side), dtype=int)
+    return LevelResponses(value, value, value, ones, ones.astype(float), np.asarray(side), mean)
+
+
+def test_a_base_range_needs_every_level_with_a_response_on_it_to_make_up_for_it():
+    from superglm.diagnostics.separation import SeparatedRange
+    from superglm.features.interaction import _made_up_by_all
+
+    r = SeparatedRange(1.0, 3.0, 3, 3.0, "zero", driven_to=1e-6, beside=0.0)
+    seen, unseen = level_responses([0, 0, -1, 0, 0]), level_responses([0, -1, -1, -1, 0])
+    assert _made_up_by_all({"B": [r], "C": [r]}, {"B": seen, "C": seen}) == [r]
+    assert _made_up_by_all({"B": [r], "C": []}, {"B": seen, "C": unseen}) == [r]
+    assert _made_up_by_all({"B": [r], "C": []}, {"B": seen, "C": seen}) == []
+    assert _made_up_by_all({"B": [r]}, {"B": unseen}) == []
+    # With one binary response to a value, no value has both.
+    either = level_responses([1, -1, 1, -1, 1])
+    assert _made_up_by_all({"B": [r]}, {"B": either}) == [r]
+
+
+@pytest.mark.parametrize(
+    "link, toward",
+    [("log", -1), ("logit", -1), ("logit", 1), ("probit", -1), ("probit", 1)],
+)
+@pytest.mark.parametrize("past", [False, True], ids=["short", "past"])
+def test_a_range_is_driven_past_a_hundredth_of_the_prediction_beside_it(link, toward, past):
+    """The mean for a log link, the odds for a binomial's; from the lower of the two sides."""
+    from superglm.diagnostics.separation import driven_ranges
+    from superglm.links import LogitLink, ProbitLink
+
+    held = level_responses([0, 0, toward, toward, 0])
+    share = 0.01 * (0.99 if past else 1.01)
+    binomial = {"logit": LogitLink(), "probit": ProbitLink()}.get(link)
+    if binomial is None:
+        move = np.log(share)
+    else:
+        odds = held.mean / (1 - held.mean) * share**-toward
+        move = binomial.link(np.array(odds / (1 + odds))) - binomial.link(np.array(held.mean))
+    # The level's curve is 1 and 3 beside the range, and the range is read from the nearer side.
+    lower = 1.0 if toward < 0 else 3.0
+    curve = np.array([5.0, 1.0, lower, lower + move, 3.0])
+    found = driven_ranges(held, lambda x: curve[x.astype(int)], binomial)
+    assert len(found) == past
+    if past:
+        (r,) = found
+        assert (r.low, r.high, r.n_rows, r.boundary) == (2, 3, 2, "zero" if toward < 0 else "one")
+        assert r.beside == (1.0 if toward < 0 else 4.0)
+        np.testing.assert_allclose(r.driven_to, share**-toward, rtol=1e-9)
+
+
+def test_a_range_driven_to_a_mean_of_one_has_a_finite_multiple():
+    from superglm.diagnostics.separation import driven_ranges
+    from superglm.links import LogitLink
+
+    curve = np.array([0.0, 0.0, 40.0, 40.0, 0.0])
+    (found,) = driven_ranges(
+        level_responses([0, 0, 1, 1, 0]), lambda x: curve[x.astype(int)], LogitLink()
+    )
+    assert 1e15 < found.driven_to < np.inf
+
+
+def test_a_range_of_a_few_of_many_values_is_found():
+    from superglm.diagnostics.separation import driven_ranges
+
+    side, curve = np.zeros(1024, dtype=int), np.zeros(1024)
+    side[7], curve[6:9] = -1, [-1.5, -7.0, -1.5]
+    (found,) = driven_ranges(level_responses(side), lambda x: curve[x.astype(int)])
+    assert (found.low, found.high) == (7.0, 7.0)
+
+
+def test_a_range_is_found_under_a_link_that_reads_its_values_one_by_one():
+    from superglm.diagnostics.separation import driven_ranges
+    from superglm.links import LogitLink
+
+    class OneByOne(LogitLink):
+        def link(self, mu):
+            return np.array([np.log(m / (1.0 - m)) for m in mu])
+
+    curve = np.array([0.0, 0.0, -6.0, -6.0, 0.0])
+    (found,) = driven_ranges(
+        level_responses([0, 0, -1, -1, 0]), lambda x: curve[x.astype(int)], OneByOne()
+    )
+    np.testing.assert_allclose(found.driven_to, np.exp(-6.0), rtol=1e-9)
+
+
+# ── an exact binomial with one row to a value ───────────────────────────────
+
+
+def binomial_book(upper, ones, n=600):
+    """Level B has one outcome past x = 0.6 (below 0.4 when not ``upper``); x takes n values."""
+    rng = np.random.default_rng(5)
+    x = np.sort(rng.uniform(size=n))
+    f = rng.choice(["A", "B"], size=n)
+    p = 1.0 / (1.0 + np.exp(-(-0.4 + np.sin(5 * x) + 0.2 * (f == "B"))))
+    y = (rng.uniform(size=n) < p).astype(float)
+    y[(f == "B") & ((x >= 0.6) if upper else (x <= 0.4))] = float(ones)
+    return pd.DataFrame({"x": x, "f": f}), y
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("ones", [False, True], ids=["zeros", "ones"])
+@pytest.mark.parametrize("upper", [True, False], ids=["upper", "lower"])
+def test_a_binomial_level_is_held_when_no_value_has_both_outcomes(upper, ones, method):
+    """Held at its last value with the other outcome, as in the binned fit of the same rows."""
+    X, y = binomial_book(upper, ones)
+    b = (X["f"] == "B").to_numpy()
+    x = X["x"].to_numpy()
+    other = x[b & (y == (0.0 if ones else 1.0))]
+    edge = other.max() if upper else other.min()
+    clips = []
+    for discrete in (False, True):
+        model = SuperGLM(
+            family="binomial",
+            features={"x": Spline(n_knots=8), "f": Categorical(base="A")},
+            interactions=[("x", "f")],
+            discrete=discrete,
+        )
+        _, messages = separation_warnings(getattr(model, method), X, y)
+        assert len(messages) == 1 and "held at its value at x" in messages[0]
+        clips.append(np.array(model._interaction_specs["x:f"]._level_clip["B"]))
+        if not discrete:
+            exact = model
+    assert clips[0][int(upper)] == edge and np.isinf(clips[0][int(not upper)])
+    # A bin holds up to a few rows past the edge.
+    assert abs(clips[1][int(upper)] - edge) < 4.0 / 256
+
+    beyond = np.linspace(edge, 1.0 if upper else 0.0, 5)
+    odds = [
+        p / (1.0 - p)
+        for p in (exact.predict(pd.DataFrame({"x": beyond, "f": [level] * 5})) for level in "BA")
+    ]
+    # Both levels read O(1) terms of one basis row, so their odds keep one ratio.
+    contrast = np.log(odds[0] / odds[1])
+    np.testing.assert_allclose(contrast, contrast[0], rtol=0, atol=1e-9)

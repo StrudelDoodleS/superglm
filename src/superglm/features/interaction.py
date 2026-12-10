@@ -17,7 +17,7 @@ import copy
 import inspect
 import itertools
 import warnings
-from collections.abc import Hashable, Iterator, Mapping
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any, cast
@@ -387,6 +387,53 @@ def _separated_points(support: NDArray, scan_map: NDArray, flags: tuple, scan) -
     return None if result is None else (used[result[0]], result[1])
 
 
+def _anchors(separated: NDArray, flags: tuple) -> NDArray:
+    """The first and last support points a separated level's curve is held at, or none.
+
+    From the outermost separated point on each side: the outermost point that is not
+    separated and holds a response off that point's boundary. A count's is its outermost
+    positive response; a binomial's may hold the other outcome alone, as every point
+    does with one row per value.
+    """
+    lower, upper, inside = flags
+    pinned = lower | upper | inside
+    pinned[separated] = False
+
+    def off(point: int) -> NDArray:
+        return np.flatnonzero(pinned & (inside | (upper if lower[point] else lower)))
+
+    low, high = off(separated[0]), off(separated[-1])
+    both = low.size and high.size and low[0] <= high[-1]
+    return np.array([low[0], high[-1]] if both else [], dtype=np.intp)
+
+
+def _level_responses(
+    value: NDArray, flags: tuple, idx: NDArray, x: NDArray, weights: NDArray, y: NDArray
+) -> Any:
+    """A level's ``LevelResponses``: its rows' ``x``, ``weights`` and ``y`` at the points ``idx``.
+
+    ``value`` is every support point's covariate value and ``flags`` their rows' responses
+    (``_support_flags``).
+    """
+    from superglm.diagnostics.separation import LevelResponses
+
+    lower, upper, inside = flags
+    used = np.flatnonzero(lower | upper | inside)
+    live = weights > 0.0
+    low, high = np.full(len(value), np.inf), np.full(len(value), -np.inf)
+    np.minimum.at(low, idx[live], x[live])
+    np.maximum.at(high, idx[live], x[live])
+    return LevelResponses(
+        value=value[used],
+        low=low[used],
+        high=high[used],
+        rows=np.bincount(idx[live], minlength=len(value))[used],
+        weight=np.bincount(idx, weights=weights, minlength=len(value))[used],
+        side=np.where(inside[used], 0, upper[used].astype(int) - lower[used]),
+        mean=float(np.average(y, weights=weights)),
+    )
+
+
 def _outermost_claim(
     x: NDArray, idx: NDArray, kinds: tuple, flags: tuple, anchor: int, past: slice, pick: Any
 ) -> float:
@@ -468,6 +515,39 @@ def _separated_ranges(
 _CENTRING_BLOCK_ROWS = 8192
 
 
+def _made_up_by_all(moves: dict, responses: dict) -> list:
+    """The base's ranges that one level or more, and all with a response off them, make up for.
+
+    ``moves`` holds, by level, the base's ranges where that level's curve moves against the
+    main effect's, and ``responses`` each level's ``LevelResponses``.
+    """
+    lows = {level: {r.low for r in ranges} for level, ranges in moves.items()}
+    made_up = []
+    for r in {r.low: r for ranges in moves.values() for r in ranges}.values():
+        off = [level for level, held in responses.items() if held.off_boundary_of(r)]
+        if off and all(r.low in lows[level] for level in off):
+            made_up.append(r)
+    return made_up
+
+
+def driven_curves(
+    specs: Mapping[str, Any], groups: Sequence[GroupSlice], beta: NDArray, **options: Any
+) -> list:
+    """Every spline-by-factor curve a fit drove to a boundary (``_name_driven_ranges``).
+
+    ``beta`` is the predictor's coefficients without its intercept, ``options`` the
+    ``link`` and ``rises`` of ``separation.driven_ranges``.
+    """
+    return [
+        curve
+        for name, spec in specs.items()
+        if isinstance(spec, SplineCategorical) and getattr(spec, "_responses", None)
+        for curve in spec._name_driven_ranges(
+            np.concatenate([beta[g.sl] for g in groups if g.feature_name == name]), **options
+        )
+    ]
+
+
 class SplineCategorical:
     """Varying-coefficient interaction: spline curve per categorical level.
 
@@ -536,6 +616,9 @@ class SplineCategorical:
         # level -> the spline's raw basis averaged over the training rows at
         # their held values (``_held_basis_means``).
         self._held_means: dict = {}
+        # level -> its ``LevelResponses``, from the scan until the fit's curves are
+        # known (``_name_driven_ranges``).
+        self._responses: dict = {}
 
     def __setstate__(self, state: dict) -> None:
         _restore_parent_policy(state, "_cat", "_non_base", "_base_level")
@@ -782,7 +865,7 @@ class SplineCategorical:
             ),
         )
         self._separated_curves = ()
-        self._level_clip, self._held_means = {}, {}
+        self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
             return groups
         groups = self._hold_separated_levels(groups, x_cat, x_spline, separation, sample_weight)
@@ -851,7 +934,7 @@ class SplineCategorical:
             ),
         )
         self._separated_curves = ()
-        self._level_clip, self._held_means = {}, {}
+        self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
             return groups
         groups = self._hold_separated_levels(
@@ -952,16 +1035,21 @@ class SplineCategorical:
             flags = _support_flags(idx, rows, len(support), rows_by_kind)
             result = _separated_points(support, base_map, flags, separated_curve_support)
             separated = None if result is None else result[0]
-            return rows, support, idx, flags, separated
+            return rows, support, idx, flags, separated, values
 
         scans = {level: scan(level) for level in self._non_base}
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
+        scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
+        self._responses = {
+            level: _level_responses(values, flags, idx, x_spline[rows], weights[rows], y[rows])
+            for level, (rows, _, idx, flags, _, values) in scans.items()
+        }
         held_groups: list[GroupInfo] = []
         found: list[SeparatedCurve] = []
         term = f"{self.spline_name}:{self.cat_name}"
-        if scans.get(base) is not None and scans[base][4] is not None:
-            rows, support, idx, flags, separated = scans[base]
+        if base in scans and scans[base][4] is not None:
+            rows, support, idx, flags, separated, _ = scans[base]
             found.append(
                 SeparatedCurve(
                     term=term,
@@ -992,11 +1080,9 @@ class SplineCategorical:
                 held_groups.append(info)
                 continue
             rows, support, idx, flags, separated, values = scanned
-            anchors = np.flatnonzero(flags[2] | (flags[0] & flags[1]))
+            anchors = _anchors(separated, flags)
             unclipped = idx
-            first, last = (
-                (int(anchors[0]), int(anchors[-1])) if anchors.size else (len(support), -1)
-            )
+            first, last = map(int, anchors) if anchors.size else (len(support), -1)
             low = separated[separated < first] if anchors.size else separated[:0]
             high = separated[separated > last] if anchors.size else separated[:0]
             held = info
@@ -1091,6 +1177,57 @@ class SplineCategorical:
             )
         self._separated_curves = tuple(found)
         return held_groups
+
+    def _name_driven_ranges(self, beta: NDArray, **options: Any) -> tuple:
+        """Name the ranges where a fitted curve goes to a response boundary (``driven_ranges``).
+
+        The base's curve is the main effect's: a range of the base's is named where the curve
+        of every level with a response off the boundary on it makes up for the move. The ranges
+        join ``_separated_curves``, less any that overlaps one there, unless that one is held at
+        an interpolation, which can itself go to the boundary.
+        """
+        from superglm.diagnostics.separation import SeparatedCurve, driven_ranges
+
+        responses, self._responses = self._responses, {}
+        base = responses.pop(self._base_level, None)
+        raw = dict(self._level_raw_coefficients(beta))
+
+        def driven(held, level, sign):
+            clip = self._level_clip.get(level, (-np.inf, np.inf))
+
+            def read(x):
+                return sign * (self._held_rows(x, clip) @ raw[level])
+
+            return driven_ranges(held, read, **options)
+
+        by_level = {level: driven(held, level, 1.0) for level, held in responses.items()}
+        if base is not None:
+            moves = {level: driven(base, level, -1.0) for level in responses}
+            by_level[self._base_level] = _made_up_by_all(moves, responses)
+        found = []
+        for level, ranges in by_level.items():
+            named = [
+                r
+                for c in self._separated_curves
+                if c.level == level
+                for r in c.ranges
+                if not r.interpolated
+            ]
+            new = [r for r in ranges if not any(r.low <= n.high and n.low <= r.high for n in named)]
+            is_base = level == self._base_level
+            if new:
+                found.append(
+                    SeparatedCurve(
+                        term=f"{self.spline_name}:{self.cat_name}",
+                        covariate=str(self.spline_name),
+                        level=level,
+                        ranges=tuple(new),
+                        note="the factor's base, whose curve every level shares" if is_base else "",
+                        refusable=False,
+                    )
+                )
+        self._separated_curves += tuple(found)
+        return tuple(found)
 
     def _centred_as_scored(
         self,
