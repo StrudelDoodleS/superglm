@@ -907,8 +907,9 @@ def test_aitken_s_window_starts_again_where_the_retained_rank_changes(monkeypatc
             trial = loop._Trial(fit, index, {name: 1.0 + index}, {name: 0.1}, objective)
             round_ = loop._Round(index, None, 0.1, fit_indices=[index])
             round_.accept_as_proposed(trial, search.estimated_names)
+            before = search.state.fit
             search._adopt_round(round_, trial)
-            search._count_plateau(round_)
+            search._count_plateau(round_, before)
             search._stop_or_hand_off(round_)
         else:
             search.state = dataclasses.replace(search.state, fit=fit, objective=objective)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Literal
@@ -165,9 +166,14 @@ class _DenseObservedReuseOwner:
 
 
 class _DenseObservedReuseSession:
-    """Recognize certified observed results produced inside one fit session."""
+    """Recognize certified observed results produced inside one fit session.
 
-    def __init__(self) -> None:
+    ``owns_design`` says that nothing outside the session can change its layout's arrays, so a
+    result's predictions are still its coefficients' and reusing it forms none of them again.
+    """
+
+    def __init__(self, *, owns_design: bool = False) -> None:
+        self.owns_design = owns_design
         self._results: dict[
             int,
             tuple[
@@ -183,7 +189,7 @@ class _DenseObservedReuseSession:
             tuple[DistributionalFamily, FamilyLikelihoodPlan, _LikelihoodCache | None] | None
         ) = None
         self._pass_factors = PassFactors()
-        self._response: NDArray[np.float64] | None = None
+        self._response: tuple[tuple, NDArray[np.float64]] | None = None
         self._score_units: tuple[StackedLayout, ResolvedLikelihoodWeights, ScoreUnits] | None = None
 
     def score_units(
@@ -198,18 +204,25 @@ class _DenseObservedReuseSession:
             return units
         return held[2]
 
-    def canonical_response(self, response: NDArray[np.float64]) -> NDArray[np.float64]:
-        """The session's one copy of a response equal to ``response``.
+    def validated_response(
+        self, family: DistributionalFamily, plan: FamilyLikelihoodPlan, y: NDArray, n_rows: int
+    ) -> NDArray[np.float64]:
+        """The response that ``plan`` was bound to, validated once for each plan of the session.
 
-        Each coefficient fit validates its own immutable copy. Compiled rows retained in
-        ``PassFactors`` key on the response's identity and hold it, so contexts share
-        one array and the session keeps one, not one per coefficient fit. Owner: this
-        session; a response that differs replaces it and takes its own entries.
+        Owner: this session, for its fit. The coefficient fits of a search share their family,
+        plan and response, which nothing changes while it runs; any other is validated, and one
+        equal to the response held keeps that array, whose identity compiled rows key on.
         """
         held = self._response
-        if held is not None and np.array_equal(held, response):
-            return held
-        self._response = response
+        source = (family, plan, y)
+        if held is not None and all(map(operator.is_, held[0], source)) and len(held[1]) == n_rows:
+            return held[1]
+        _, response = chunking._validate_bound_likelihood(
+            family, plan, unvalidated_response(y, family=family, n_rows=n_rows)
+        )
+        if held is not None and np.array_equal(held[1], response):
+            response = held[1]
+        self._response = (source, response)
         return response
 
     def pass_factors(self) -> PassFactors:
@@ -437,12 +450,14 @@ def _validated_context(
             f"layout predictor order {actual_names} does not match family order {expected_names}"
         )
     n_observations = layout.predictors[0].design.n
-    response = unvalidated_response(y, family=family, n_rows=n_observations)
-    root_likelihood_plan, response = chunking._validate_bound_likelihood(
-        family,
-        likelihood_plan,
-        response,
-    )
+    if _reuse_session is None:
+        _, response = chunking._validate_bound_likelihood(
+            family,
+            likelihood_plan,
+            unvalidated_response(y, family=family, n_rows=n_observations),
+        )
+    else:
+        response = _reuse_session.validated_response(family, likelihood_plan, y, n_observations)
     penalty_matrix = validated_dense_penalty(penalty, layout.n_coefficients)
     try:
         require_semidefinite_gram(penalty_matrix)
@@ -454,7 +469,7 @@ def _validated_context(
     penalty_matrix = _readonly_finite(penalty_matrix, name="penalty")
     links = tuple(state.link for state in layout.predictors)
     resolved_chunk_size = chunking._resolve_fitting_chunk_size(
-        family, layout, root_likelihood_plan, chunk_size
+        family, layout, likelihood_plan, chunk_size
     )
     likelihood_cache = None
     pass_factors = None
@@ -464,11 +479,10 @@ def _validated_context(
             pass_factors = PassFactors()
         else:
             pass_factors = _reuse_session.pass_factors()
-            response = _reuse_session.canonical_response(response)
         likelihood_cache = (
-            build_likelihood_cache(family, root_likelihood_plan)
+            build_likelihood_cache(family, likelihood_plan)
             if _reuse_session is None
-            else _reuse_session.likelihood_cache(family, root_likelihood_plan)
+            else _reuse_session.likelihood_cache(family, likelihood_plan)
         )
     elif dense_matrices is None:
         dense_matrices = dense_predictor_matrices(layout)
@@ -482,14 +496,14 @@ def _validated_context(
         fisher_family=fisher_family,
         layout=layout,
         response=response,
-        likelihood_plan=root_likelihood_plan,
+        likelihood_plan=likelihood_plan,
         score_units=(
             ScoreUnits.from_layout(
-                layout, dense_matrices, resolved_chunk_size, root_likelihood_plan.weights, sizes
+                layout, dense_matrices, resolved_chunk_size, likelihood_plan.weights, sizes
             )
             if _reuse_session is None
             else _reuse_session.score_units(
-                layout, dense_matrices, resolved_chunk_size, root_likelihood_plan.weights, sizes
+                layout, dense_matrices, resolved_chunk_size, likelihood_plan.weights, sizes
             )
         ),
         predictor_sizes=sizes,
@@ -1244,9 +1258,12 @@ def _cap_predictor_step(
 ) -> tuple[NDArray[np.float64], float]:
     """The step, shortened to move no predictor further than ``maximum`` of its typical sizes."""
     if context.chunk_size is not None:
+        sized = step / context.score_units.size
+        if chunking.predictor_change_within(context.layout, sized, maximum, context.pass_factors):
+            return _readonly(step), 1.0
         maximum_change = chunking.maximum_chunked_predictor_change(
             context.layout,
-            step / context.score_units.size,
+            sized,
             chunk_size=context.chunk_size,
             pass_factors=context.pass_factors,
         )
@@ -1647,7 +1664,7 @@ def _reuse_observed_initial_result(
             or not np.array_equal(coefficients, record.coefficients)
         ):
             return None
-        if not chunking.predictions_are(
+        if not session.owns_design and not chunking.predictions_are(
             context.layout,
             coefficients,
             source.eta,

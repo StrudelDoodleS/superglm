@@ -620,6 +620,8 @@ def test_a_predictor_pass_reads_what_the_row_route_reads(monkeypatch, make, case
     assert len(seen) == 1 and seen[0] is not None
     assert through_tables[0] == pytest.approx(through_rows[0], rel=1e-11)
     assert through_tables[1] == through_rows[1]
+    plan = chunking._joint_plan(layout, held["pass_factors"])
+    assert through_tables[1] <= (1.0 + 1e-12) * plan.predictor_reach(coefficients)
     np.testing.assert_array_equal(through_tables[2], through_rows[2])
     np.testing.assert_array_equal(through_tables[3], through_rows[3])
 

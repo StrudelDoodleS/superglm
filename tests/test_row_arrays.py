@@ -182,6 +182,7 @@ def test_expected_information_is_formed_in_blocks_of_rows(monkeypatch):
     whole = kernel.negative_binomial_expected_information(mean, size, weight, "prior")
     blocks = lambda n: _row_arrays.row_blocks(n, 61)  # noqa: E731
     monkeypatch.setattr(kernel, "row_blocks", blocks)
+    monkeypatch.setattr(kernel, "even_rows", lambda *_args: 61)
     np.testing.assert_array_equal(
         kernel.negative_binomial_expected_information(mean, size, weight, "prior"), whole
     )

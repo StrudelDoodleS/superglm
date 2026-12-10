@@ -921,6 +921,7 @@ def test_split_headroom_leaves_the_fits_retained_tables_alone(monkeypatch, sub_o
     }
 
 
+@pytest.mark.pins_behaviour
 def test_estimator_threads_never_change_the_fit(monkeypatch):
     """``n_jobs`` and ``max_memory`` are constructor intent, applied inside the fit only."""
     for bad in (0, -1, True, 1.5, "many"):
@@ -949,9 +950,9 @@ def test_estimator_threads_never_change_the_fit(monkeypatch):
     seen: list[tuple[int, int]] = []
     original = execution.run_block_tasks
 
-    def recording(tasks, cache, profile):
+    def recording(*args, **options):
         seen.append((parallel.resolve_n_jobs(), parallel.resolve_max_memory()))
-        return original(tasks, cache, profile)
+        return original(*args, **options)
 
     monkeypatch.setattr(execution, "run_block_tasks", recording)
     fits = {}
@@ -970,6 +971,7 @@ def test_estimator_threads_never_change_the_fit(monkeypatch):
     assert (model()._n_jobs, model()._max_memory) == ("auto", "auto")
 
 
+@pytest.mark.pins_behaviour
 def test_estimator_limits_reach_refits_and_post_fit_inference(monkeypatch):
     """Every Gram build and data-rank factor a fitted estimator starts runs under its own limits.
 
@@ -994,9 +996,9 @@ def test_estimator_limits_reach_refits_and_post_fit_inference(monkeypatch):
         limits = (parallel.resolve_n_jobs(), parallel.resolve_max_memory())
         seen.setdefault(label[0], set()).add(limits)
 
-    def recording_tasks(tasks, cache, profile):
+    def recording_tasks(*args, **options):
         record()
-        return original_tasks(tasks, cache, profile)
+        return original_tasks(*args, **options)
 
     def recording_factor(*args, **kwargs):
         record()

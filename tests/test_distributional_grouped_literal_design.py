@@ -14,7 +14,7 @@ import superglm._group_matrix._block_queue as block_queue
 import superglm._group_matrix._group_matrix_algebra as algebra
 import superglm._parallel as parallel
 from superglm._frame import as_eager_frame
-from superglm._group_matrix import _group_matrix_core
+from superglm._group_matrix import _group_matrix_core, _group_matrix_execution
 from superglm._group_matrix._block_queue import block_queue_config
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.layout import build_stacked_layout
@@ -296,6 +296,22 @@ def test_pass_tables_charge_their_contraction_in_multiply_adds(monkeypatch):
     monkeypatch.setattr(chunks, "contraction_block_rows", lambda n, row_bytes, rows: 2 * rows)
     _assemble(monkeypatch, problem=_mixed_problem())
     assert set(seen) == {True, False}
+
+
+def test_a_predictors_gram_charges_its_dispatch_in_row_visits(monkeypatch):
+    """Its blocks pass over the rows. Mutation check: charged multiply-adds, a fit's starting
+    Gram stays on one core."""
+    seen = []
+    run = _group_matrix_execution.run_block_tasks
+
+    def spy(*args, row_visits=False):
+        seen.append(row_visits)
+        run(*args, row_visits=row_visits)
+
+    monkeypatch.setattr(_group_matrix_execution, "run_block_tasks", spy)
+    state = _mixed_problem()[0].predictors[0]
+    PredictorExecutionPlan(state.design, True).diagonal_moment(np.ones(state.design.n))
+    assert seen == [True]
 
 
 def test_pass_tables_contract_on_the_pool_with_the_serial_result(monkeypatch):
