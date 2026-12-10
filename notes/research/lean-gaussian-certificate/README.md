@@ -22,6 +22,9 @@ add `ShapeReach`, also in the default build: why the rows a fit builds for
 `.with_interactions` hold a term's rule together with its interactions, and where they are
 exact.
 
+[ShapeSlope.lean](ShapeSlope.lean), also in the default build, takes the rows of a slope limit
+(`max_step(up, down, per=)`) to the change it allows over any distance.
+
 ## Reading a proof
 
 This example is in [ProofTour.lean](ProofTour.lean):

@@ -45,7 +45,7 @@ from numpy.typing import NDArray
 
 from superglm._warn import warn_caller
 from superglm.features import _shape_rule_rows
-from superglm.features._spline_subclass_ops import _collection_pieces, has_natural_ends
+from superglm.features._spline_subclass_ops import has_natural_ends, placed_rules
 from superglm.features._stretch import stretch_words
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import CONSTRAINT_KINDS, reaches_interactions, rules_of
@@ -199,11 +199,9 @@ class _SplineRows:
         self.natural = has_natural_ends(spec)
         kind = spec.constraint_kind
         if kind in CONSTRAINT_KINDS:
-            self.pieces = [(kind, *self.domain)]
-        elif spec._shape_pieces is not None:
-            self.pieces = spec._shape_pieces
+            self.pieces, self.limits = [(kind, *self.domain)], []
         else:
-            self.pieces = _collection_pieces(spec, stacklevel=1)
+            self.pieces, self.limits = placed_rules(spec)
         rules = rules_of(spec)
         cap = next((rule for rule in rules if rule.kind == "cap"), None)
         self.cap = None if cap is None else cap.bounds
@@ -241,7 +239,7 @@ class _SplineRows:
         """Rows ``W @ c + sum_i W_i @ Gamma_i >= b`` for a slice with held corners ``holds``.
 
         Returns ``(W, [W_i], b)``; a corner that is not held takes ``W``.
-        Direction and curvature rows are stated stretch by stretch on the
+        Direction, curvature and slope rows are stated stretch by stretch on the
         corners that move there. On a stretch where a corner stands still the
         slice is the one with that corner absent, which that combination's own
         rows hold when the corner is ``alone`` at its partner's value (no
@@ -262,12 +260,18 @@ class _SplineRows:
                 for kind, a, b in self.pieces
                 if kind != "flat" and max(a, s) < min(b, e)
             ]
-            if not on_stretch:
+            limits = [
+                (max(a, s), min(b, e), least, most)
+                for a, b, least, most in self.limits
+                if max(a, s) < min(b, e)
+            ]
+            if not on_stretch and not limits:
                 continue
-            rows, _ = _shape_rule_rows.shape_rows(
+            rows = _shape_rule_rows.rule_rows(
                 self.knots,
                 self.degree,
                 on_stretch + flats,
+                limits,
                 domain=self.domain,
                 natural_ends=self.natural,
             )

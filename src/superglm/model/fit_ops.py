@@ -1646,7 +1646,7 @@ def _validate_rule_fit_conflicts(model) -> None:
     not. Reads every main-effect and interaction spec by its rule objects; a
     spec whose rows cannot hold a cap or step limit refuses it first, before
     the link: an ordered term with special levels (``_refuse_level_rules``)
-    and a spline term given a step limit (``refuse_max_step``).
+    and a spline term given a step limit with no distance (``refuse_max_step``).
     """
     from superglm._warn import feature_build_messages, warn_feature
     from superglm.features._spline_subclass_ops import refuse_max_step

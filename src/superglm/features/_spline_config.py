@@ -252,6 +252,12 @@ def initialize_spec(
             "degree>=1; for a constant stretch on a degree-0 spline, give explicit knots at "
             "the stretch ends or band the feature with OrderedCategorical"
         )
+    sloped = next((r for r in rules if r.per is not None), None)
+    if degree == 0 and sloped is not None:
+        raise ValueError(
+            f"{sloped.describe()} limits a slope, and a spline of degree 0 is made of steps; "
+            "raise the degree (degree=3 is a cubic)"
+        )
     if constraint_mode == "fit" and curvature and degree > 3:
         token = postfit_token(rules)
         advice = (

@@ -397,6 +397,64 @@ def test_stretch_reaches():
     assert _worst_step(reach, B_VALUES, hi=5.0) < -1e-4
 
 
+def _per_unit(model, fixed, **kw):
+    """The factor the prediction changes by over one unit of ``a``, in every slice."""
+    lo, hi, n = kw.get("lo", 0.0), kw.get("hi", 10.0), kw.get("n", 401)
+    return np.exp(np.diff(_slices(model, fixed, **kw), axis=1) * (n - 1) / (hi - lo))
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("kind", ["cr", "ps"])
+def test_a_reaching_slope_limit_holds_for_a_curve_per_level(kind, discrete):
+    """Every level's curve changes by at most 5% a unit; the plain limit leaves one steeper."""
+    df, y, _ = _curve_per_level_data()
+    limit = C.max_step(0.05, per=1)
+    plain = _per_unit(_by_level(kind, limit, discrete=discrete).fit(df, y), LEVELS)
+    assert plain.min() < 0.93 and plain.max() > 1.07
+    reach = _by_level(kind, limit.with_interactions, discrete=discrete).fit(df, y)
+    assert reach.result.converged
+    ratio = _per_unit(reach, LEVELS)
+    assert 0.95 * (1 - 1e-9) <= ratio.min() <= 0.95 * (1 + 1e-6)
+    assert 1.05 * (1 - 1e-6) <= ratio.max() <= 1.05 * (1 + 1e-9)
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("kind", ["cr", "ps"])
+def test_a_reaching_slope_limit_holds_across_a_tensor(kind, discrete):
+    """The same at every value of a spline partner, under estimated smoothing too."""
+    df, y, _ = _tensor_data()
+    limit = C.max_step(0.05, per=1)
+    for method in ("fit", "fit_reml"):
+        plain = _fit(_tensor(kind, limit, method, discrete=discrete), method, df, y)
+        ratio = _per_unit(plain, B_VALUES)
+        assert ratio.min() < 0.93 and ratio.max() > 1.07
+        reach = _tensor(kind, limit.with_interactions, method, discrete=discrete)
+        ratio = _per_unit(_fit(reach, method, df, y), B_VALUES)
+        assert ratio.min() >= 0.95 * (1 - 1e-9) and ratio.max() <= 1.05 * (1 + 1e-9)
+
+
+def test_a_reaching_slope_limit_holds_where_two_interactions_meet():
+    """Each interaction alone keeps the limit; the two together would break it."""
+    corners = [{"b": b, "r": level} for b in np.linspace(0.0, 5.0, 41) for level in ("N", "S", "E")]
+    limit = C.max_step(0.08, 0.02, per=1)
+    assert _per_unit(_two_interactions(limit), corners).min() < 0.975
+    ratio = _per_unit(_two_interactions(limit.with_interactions), corners)
+    assert ratio.min() >= 0.98 * (1 - 1e-9) and ratio.max() <= 1.08 * (1 + 1e-9)
+
+
+def test_a_reaching_slope_limit_on_a_stretch():
+    df, y, _ = _tensor_data()
+    limit = C.max_step(0.05, per=1).above(5.2)
+    for rule, worst in ((limit, None), (limit.with_interactions, 0.95)):
+        model = _tensor("ps", rule).fit(df, y)
+        inside, below = (_per_unit(model, B_VALUES, **end) for end in ({"lo": 5.2}, {"hi": 5.2}))
+        assert below.max() > 1.07
+        if worst is None:
+            assert inside.min() < 0.93
+        else:
+            assert inside.min() >= 0.95 * (1 - 1e-9) and inside.max() <= 1.05 * (1 + 1e-9)
+
+
 def _centred_on_training_rows(model, df, fixed, weight=None):
     """Each slice's log prediction less its mean over the training rows' ``a`` (positive weight)."""
     rows = df["a"].to_numpy() if weight is None else df["a"].to_numpy()[weight > 0.0]
@@ -758,6 +816,45 @@ def test_a_direction_rule_reaches_a_held_level(kind):
         assert _worst_step(linear, levels) >= -1e-9
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_reaching_slope_limit_holds_where_a_level_is_held(kind):
+    """The held level's slice stays inside the limit where its curve moves and where it stands."""
+
+    def truth(a, is_b):
+        return 0.5 + 0.04 * a - is_b * 0.2 * a
+
+    levels = [{"r": "A"}, {"r": "B"}]
+    limit = C.max_step(0.05, per=1)
+    plain, _ = _held_level(limit, truth, kind=kind)
+    assert _per_unit(plain, levels).min() < 0.93
+    degrees = (3, 1) if kind == "ps" else (3,)
+    for degree in degrees:
+        spline = {} if degree == 3 else {"degree": 1}
+        reach, _ = _held_level(limit.with_interactions, truth, kind=kind, **spline)
+        ratio = _per_unit(reach, levels)
+        assert 0.95 * (1 - 1e-9) <= ratio.min() <= 0.95 * (1 + 1e-6)
+        assert ratio.max() <= 1.05 * (1 + 1e-9)
+
+
+def test_a_held_levels_slope_rows_stop_where_its_curve_does():
+    """Past the hold the level's curve is constant, so no row there is on its coefficients.
+
+    Where the rest of the slice still moves by other interactions at that level
+    (``alone`` false), the rows past the hold are on the rest alone.
+    """
+    from superglm.features._reach import Hold, _SplineRows
+
+    rule = C.max_step(0.05, per=1).with_interactions
+    spec = sg.Spline(kind="ps", knots=[2.0, 4.0, 6.0, 8.0], boundary=(0.0, 10.0), constraint=rule)
+    spec.build(np.linspace(0.0, 10.0, 400))
+    past = spec._knots[: spec._n_basis] >= 6.0
+    for alone in (True, False):
+        own, (held,), bound = _SplineRows(spec).slice_rows([Hold(-np.inf, 6.0, None)], [alone])
+        assert np.all(held[:, past] == 0.0) and np.any(held[:, ~past] != 0.0)
+        assert np.any(own[:, past] != 0.0) == (not alone)
+        assert np.all(bound < 0.0)
+
+
 # ── Ordered levels ────────────────────────────────────────────────
 
 BANDS = [f"B{i}" for i in range(8)]
@@ -879,6 +976,25 @@ def test_ordered_step_limit_reaches():
     assert lo < against_base.min() and against_base.max() < hi
     reach = np.diff(steps(C.max_step(0.15).with_interactions), axis=1)
     assert reach.min() >= lo - 1e-9 and reach.max() <= hi + 1e-9
+
+
+def test_an_ordered_slope_limit_reaches_at_the_levels_own_distances():
+    """Every step stays inside the limit times its own distance, at each level of the partner."""
+    df, _, rng = _band_frame(20000)
+    zigzag = dict(zip(BANDS, [-0.12, 0.12, -0.12, 0.0, 0.12, -0.12, 0.12, -0.12], strict=True))
+    y = rng.poisson(np.exp(0.5 + (df["r"] == "S") * df["band"].map(zigzag))).astype(float)
+    apart = np.diff([POSITION[band] for band in BANDS])
+
+    def per_unit(rule):
+        model = _band_by_level(rule, k=8, spline_penalty=0.01).fit(df, y)
+        return np.diff(_levels(model, LEVELS), axis=1) / apart
+
+    limit = C.max_step(0.06, 0.05, per=2)
+    least, most = np.log(0.95) / 2, np.log(1.06) / 2
+    plain = per_unit(limit)
+    assert plain.min() < 2 * least and plain.max() > 2 * most
+    reach = per_unit(limit.with_interactions)
+    assert reach.min() >= least - 1e-9 and reach.max() <= most + 1e-9
 
 
 @pytest.mark.parametrize("kind", ["ps", "cr"])

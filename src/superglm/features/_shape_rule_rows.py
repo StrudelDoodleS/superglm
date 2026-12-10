@@ -16,6 +16,8 @@ those builders' rows, which exist at every degree.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
+
 import numpy as np
 import scipy.linalg
 from numpy.lib.stride_tricks import sliding_window_view
@@ -32,6 +34,8 @@ from superglm.features.constraint import ConstraintRules, ConstraintSpec
 from superglm.types import LinearConstraintSet
 
 ShapePiece = tuple[str, float, float]
+# Where a slope limit applies, and the least and the most the log curve's slope may be there.
+SlopeLimit = tuple[float, float, float, float]
 
 _SIGN = {"increasing": 1.0, "decreasing": -1.0, "convex": 1.0, "concave": -1.0}
 _DIRECTION = ("increasing", "decreasing")
@@ -115,6 +119,40 @@ def _outside(a: float, b: float, holes: list[tuple[float, float]]) -> list[tuple
     return [(s, e) for s, e in parts if s < e]
 
 
+def _placed(
+    rule: ConstraintSpec,
+    lo: float,
+    hi: float,
+    *,
+    feature: str | None,
+    warning_feature: str | None,
+    stacklevel: int,
+) -> tuple[float, float]:
+    """The stretch of ``rule`` inside [lo, hi], as :func:`shape_pieces` places it."""
+    where = "" if feature is None else f"feature {feature!r}: "
+    if isinstance(rule.lo, str) or isinstance(rule.hi, str):
+        raise ValueError(
+            f"{where}{rule.describe()} ends at a band label, which only an ordered categorical "
+            "feature can place; give the stretch in the feature's own values"
+        )
+    a = lo if rule.lo is None else float(rule.lo)
+    b = hi if rule.hi is None else float(rule.hi)
+    if not (a < hi and b > lo):
+        raise ValueError(
+            f"{where}{rule.describe()} lies outside the feature's range [{lo:g}, {hi:g}]; "
+            "move the stretch inside the range or drop the rule"
+        )
+    if a < lo or b > hi:
+        a, b = max(a, lo), min(b, hi)
+        warn_feature(
+            f"{where}{rule.describe()} reaches past the feature's range [{lo:g}, {hi:g}]; "
+            f"the rule applies on [{a:g}, {b:g}]",
+            warning_feature,
+            stacklevel=stacklevel + 1,
+        )
+    return a, b
+
+
 def shape_pieces(
     rules: ConstraintRules | ConstraintSpec,
     lo: float,
@@ -135,7 +173,6 @@ def shape_pieces(
     ``feature`` names the feature in messages; ``stacklevel`` counts frames
     above this function for the clipping warning, 1 being its caller.
     """
-    where = "" if feature is None else f"feature {feature!r}: "
     if isinstance(rules, ConstraintSpec):
         rules = ConstraintRules((rules,))
     rules.validate_stretches()
@@ -143,32 +180,46 @@ def shape_pieces(
     for rule in rules:
         if rule.kind not in _DIRECTION + _CURVATURE + ("flat",):
             continue
-        if isinstance(rule.lo, str) or isinstance(rule.hi, str):
-            raise ValueError(
-                f"{where}{rule.describe()} ends at a band label, which only an ordered categorical "
-                "feature can place; give the stretch in the feature's own values"
-            )
-        a = lo if rule.lo is None else float(rule.lo)
-        b = hi if rule.hi is None else float(rule.hi)
-        if not (a < hi and b > lo):
-            raise ValueError(
-                f"{where}{rule.describe()} lies outside the feature's range [{lo:g}, {hi:g}]; "
-                "move the stretch inside the range or drop the rule"
-            )
-        if a < lo or b > hi:
-            a, b = max(a, lo), min(b, hi)
-            warn_feature(
-                f"{where}{rule.describe()} reaches past the feature's range [{lo:g}, {hi:g}]; "
-                f"the rule applies on [{a:g}, {b:g}]",
-                warning_feature,
-                stacklevel=stacklevel + 1,
-            )
+        a, b = _placed(
+            rule,
+            lo,
+            hi,
+            feature=feature,
+            warning_feature=warning_feature,
+            stacklevel=stacklevel + 1,
+        )
         pieces.append((rule.kind, a, b))
     flats = [(a, b) for kind, a, b in pieces if kind == "flat"]
     split = [
         (kind, s, e) for kind, a, b in pieces if kind != "flat" for s, e in _outside(a, b, flats)
     ]
     return split + [("flat", a, b) for a, b in flats]
+
+
+def slope_limits(
+    rules: Iterable[ConstraintSpec],
+    lo: float,
+    hi: float,
+    *,
+    warning_feature: str | None = None,
+    stacklevel: int = 1,
+) -> list[SlopeLimit]:
+    """The step limits given a distance (``per=``), placed as :func:`shape_pieces` places rules."""
+    return [
+        (
+            *_placed(
+                rule,
+                lo,
+                hi,
+                feature=None,
+                warning_feature=warning_feature,
+                stacklevel=stacklevel + 1,
+            ),
+            *rule._slope,
+        )
+        for rule in rules
+        if rule.per is not None
+    ]
 
 
 def _zero_regions(knots: NDArray, flats: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -252,6 +303,16 @@ def _held_at_zero(lo: NDArray, hi: NDArray, zero: list[tuple[float, float]]) -> 
     return held
 
 
+def _slope_operator(knots: NDArray, degree: int) -> NDArray:
+    """Rows ``D`` with ``D @ c`` the curve's own first-derivative coefficients.
+
+    ``d_j = degree (c[j+1] - c[j]) / (t[j+degree+1] - t[j+1])``.
+    """
+    n_basis = len(knots) - degree - 1
+    spans = knots[degree + 1 : degree + n_basis] - knots[1:n_basis]
+    return degree * np.diff(np.eye(n_basis), axis=0) / spans[:, None]
+
+
 def _flat_rows(
     knots: NDArray, degree: int, zero: list[tuple[float, float]], natural_ends: bool
 ) -> NDArray:
@@ -259,23 +320,21 @@ def _flat_rows(
 
     Each region is a union of whole knot spans, and B-splines are linearly
     independent on every span, so ``f' = 0`` there exactly when every
-    first-derivative coefficient ``d_j = degree (c[j+1] - c[j]) / (t[j+degree+1]
-    - t[j+1])`` whose support meets a region is zero. Those rows are a subset of
-    a full-row-rank difference operator, so they are independent however the
-    regions sit. A natural spline's ``f''`` at an end of its clamped base
-    interval is a combination of the two derivative coefficients there, so a
-    region reaching that end drops the second.
+    first-derivative coefficient (:func:`_slope_operator`) whose support meets
+    a region is zero. Those rows are a subset of a full-row-rank difference
+    operator, so they are independent however the regions sit. A natural
+    spline's ``f''`` at an end of its clamped base interval is a combination of
+    the two derivative coefficients there, so a region reaching that end drops
+    the second.
     """
     n_basis = len(knots) - degree - 1
     if not zero:
         return np.zeros((0, n_basis))
-    spans = knots[degree + 1 : degree + n_basis] - knots[1:n_basis]
-    D = degree * np.diff(np.eye(n_basis), axis=0) / spans[:, None]
     held = _held_at_zero(knots[1:n_basis], knots[degree + 1 : degree + n_basis], zero)
     if natural_ends:
         held[1] &= not any(s == knots[degree] for s, _ in zero)
         held[-2] &= not any(e == knots[n_basis] for _, e in zero)
-    return D[held]
+    return _slope_operator(knots, degree)[held]
 
 
 def shape_rows(
@@ -364,6 +423,62 @@ def shape_rows(
     return LinearConstraintSet(A=A, b=np.zeros(A.shape[0])), E
 
 
+def slope_rows(
+    knots: NDArray,
+    degree: int,
+    limits: Sequence[SlopeLimit],
+    *,
+    held_zero: list[tuple[float, float]],
+) -> LinearConstraintSet:
+    """Rows ``A @ c >= b`` holding the curve's slope inside each of ``limits``.
+
+    The slope on [lo, hi] is a weighted average of its coefficients there
+    (:func:`refined_derivative_rows`), so bounds on those bound it at every
+    point, exactly up to degree 2 and on the safe side above. On degree 1 the
+    slope is constant on each knot span, and the rows are its value on every
+    span that meets [lo, hi]. A coefficient the curve's flat regions
+    ``held_zero`` hold at zero takes no row. Each row is scaled by its largest
+    entry, with its bound.
+    """
+    knots = np.asarray(knots, dtype=np.float64)
+    n_basis = len(knots) - degree - 1
+    blocks, bounds = [np.zeros((0, n_basis))], [np.zeros(0)]
+    for lo, hi, least, most in limits:
+        if degree == 1:
+            rows = _slope_operator(knots, 1)
+            starts, stops = knots[1:n_basis], knots[2 : n_basis + 1]
+            keep = (starts < hi) & (stops > lo) & ~_held_at_zero(starts, stops, held_zero)
+        else:
+            rows, t_ref = _refined(knots, degree, 1, lo, hi)
+            keep = ~_held_at_zero(t_ref[: len(rows)], t_ref[degree:], held_zero)
+        rows = rows[keep]
+        scale = np.max(np.abs(rows), axis=1)
+        scaled = rows / scale[:, None]
+        blocks += [scaled, -scaled]
+        bounds += [least / scale, -most / scale]
+    return LinearConstraintSet(A=np.vstack(blocks), b=np.concatenate(bounds))
+
+
+def rule_rows(
+    knots: NDArray,
+    degree: int,
+    pieces: list[ShapePiece],
+    limits: Sequence[SlopeLimit],
+    *,
+    domain: tuple[float, float],
+    natural_ends: bool,
+) -> LinearConstraintSet:
+    """The inequality rows of ``pieces`` (:func:`shape_rows`), then of ``limits``."""
+    shape, _ = shape_rows(knots, degree, pieces, domain=domain, natural_ends=natural_ends)
+    if not limits:
+        return shape
+    held = held_flat_regions(knots, degree, pieces, natural_ends=natural_ends)
+    slope = slope_rows(knots, degree, limits, held_zero=held)
+    return LinearConstraintSet(
+        A=np.vstack([shape.A, slope.A]), b=np.concatenate([shape.b, slope.b])
+    )
+
+
 def spline_cap_rows(
     knots: NDArray,
     degree: int,
@@ -403,13 +518,17 @@ def spline_cap_rows(
 
 __all__ = [
     "ShapePiece",
+    "SlopeLimit",
     "derivative_value_row",
     "flat_covers_curve",
     "flat_zero_regions",
     "full_range_rows",
     "held_flat_regions",
     "refined_derivative_rows",
+    "rule_rows",
     "shape_pieces",
     "shape_rows",
+    "slope_limits",
+    "slope_rows",
     "spline_cap_rows",
 ]
