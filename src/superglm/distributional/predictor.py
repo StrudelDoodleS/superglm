@@ -437,6 +437,15 @@ class CompiledPredictor:
     penalties: tuple[PenaltyComponent, ...]
 
 
+def terms_of(compiled: Sequence[CompiledPredictor]) -> dict[str, tuple[int, Any, Any]]:
+    """Every main effect, named ``"parameter:column"``: its predictor, its column and its spec."""
+    return {
+        f"{built.name}:{column}": (i, column, spec)
+        for i, built in enumerate(compiled)
+        for column, spec in built.compiled.specs.items()
+    }
+
+
 @dataclass(frozen=True)
 class _ParameterLinkDefaults:
     default_link: str | Link

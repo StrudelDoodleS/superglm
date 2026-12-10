@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from superglm.distributional.layout import StackedLayout, build_stacked_layout
-from superglm.distributional.predictor import CompiledPredictor
+from superglm.distributional.predictor import CompiledPredictor, terms_of
 from superglm.distributional.results.shape import ShapeFit
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.smoothing.penalty_face import build_penalty_face
@@ -48,15 +48,6 @@ class Ended(NamedTuple):
 
     result: DenseSolverResult
     shape: ShapeFit | None
-
-
-def terms_of(compiled: Sequence[CompiledPredictor]) -> dict[str, tuple[int, Any, Any]]:
-    """Every main effect, named ``"parameter:column"``: its predictor, its column and its spec."""
-    return {
-        f"{built.name}:{column}": (i, column, spec)
-        for i, built in enumerate(compiled)
-        for column, spec in built.compiled.specs.items()
-    }
 
 
 def search(
@@ -243,4 +234,4 @@ class _Refits:
         )
 
 
-__all__ = ["Ended", "search", "terms_of"]
+__all__ = ["Ended", "search"]

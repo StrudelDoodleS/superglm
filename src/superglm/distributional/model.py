@@ -63,6 +63,7 @@ from superglm.distributional.predictor import (
     Predictor,
     compile_predictors,
     resolve_predictor_links,
+    terms_of,
 )
 from superglm.distributional.response import (
     require_scalar_response,
@@ -88,7 +89,6 @@ from superglm.distributional.separation import (
     validate_separation_policy,
 )
 from superglm.distributional.smoothing.loop import fit_distributional_efs
-from superglm.distributional.solver import change_points
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.shape import refit_with_shape_rules, shape_rows
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
@@ -1122,7 +1122,7 @@ def _awaited_change_points(compiled: Sequence[CompiledPredictor]) -> Placements 
 
     Refuses those that no fit can place.
     """
-    terms = change_points.terms_of(compiled)
+    terms = terms_of(compiled)
     points = [point for _, _, spec in terms.values() for point in rules_of(spec).change_points]
     if not points:
         return None
@@ -1379,6 +1379,8 @@ def _fit_candidate(
             phase_recorder=phase_recorder,
         )
     if placements is not None:
+        from superglm.distributional.solver import change_points
+
         result, shape_fit = change_points.search(
             placements,
             layout,
