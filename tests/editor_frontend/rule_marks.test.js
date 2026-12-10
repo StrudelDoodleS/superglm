@@ -1,0 +1,98 @@
+// @ts-nocheck
+// Where a term's rules and places go on the chart, and what their popovers say.
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  BRACKET_ROW,
+  fittedLabel,
+  nearRuns,
+  ruleBrackets,
+  ruleHelp,
+  searchDepths,
+  spanRows,
+  stripHeight,
+  termPlaces,
+} from "../../src/superglm/editor/app/chart/rule_marks.js";
+
+const rule = (label, lo = null, hi = null) => ({ text: label, label, lo, hi });
+const marks = (rules, held = null, found = []) => ({ rules, held, found });
+const numeric = { x: [18, 40, 90], x_domain: [18, 90], displayToSourceIndices: [[0], [1], [2]] };
+const LEVELS = ["A", "B", "C", "D", "unknown"];
+const ordered = (rules, groups = []) => ({
+  levels: LEVELS, level_groups: groups, shape: { specials: ["unknown"] }, marks: marks(rules),
+});
+const slots = { x: [0, 1, 2, 3, 4], x_domain: [-0.5, 4.5], displayToSourceIndices: [[0], [1], [2], [3], [4]] };
+
+test("stretches that meet share a row, and a rule on the whole range goes above them", () => {
+  assert.deepEqual(spanRows([[18, 90], [18, 46], [46, 90]]), [1, 0, 0]);
+  assert.deepEqual(spanRows([[18, 50], [40, 90]]), [0, 1]);
+  const brackets = ruleBrackets({
+    marks: marks([rule("max_step(0.02, per=1)"), rule("decreasing", null, 46), rule("increasing", 46)]),
+  }, numeric);
+  assert.deepEqual(brackets.map(({ span, row }) => [span, row]), [[[18, 90], 1], [[18, 46], 0], [[46, 90], 0]]);
+  assert.equal(stripHeight(brackets), 2 * BRACKET_ROW);
+});
+
+test("a term without rules takes no room and has no places", () => {
+  assert.equal(stripHeight(ruleBrackets({}, numeric)), 0);
+  assert.deepEqual(termPlaces({}), []);
+});
+
+test("an ordered term's stretch ends at its levels, and an open one at the last on the curve", () => {
+  const spans = (term, view) => ruleBrackets(term, view).map(({ span }) => span);
+  const rules = [rule("flat", "B", "C"), rule("increasing", "C"), rule("cap(0.9, 1.1)")];
+  assert.deepEqual(spans(ordered(rules), slots), [[1, 2], [2, 3], [-0.5, 3]]);
+  // A group's label is its first level's slot where a stretch starts, and its last's where one ends.
+  const groups = [{ label: "B+C", indices: [1, 2] }];
+  assert.deepEqual(spans(ordered([rule("flat", "B+C"), rule("flat", null, "B+C")], groups), slots), [[1, 3], [-0.5, 2]]);
+  // Drawn collapsed, the group is one slot.
+  const collapsed = { x: [0, 1, 2, 3], x_domain: [-0.5, 3.5], displayToSourceIndices: [[0], [1, 2], [3], [4]] };
+  assert.deepEqual(spans(ordered([rule("increasing", "B+C")], groups), collapsed), [[1, 2]]);
+});
+
+test("a label that does not fit is shortened, and dropped where nothing fits", () => {
+  const measure = (label) => label.length;
+  assert.equal(fittedLabel("increasing", 10, measure), "increasing");
+  assert.equal(fittedLabel("increasing", 5, measure), "incr…");
+  assert.equal(fittedLabel("increasing", 1, measure), "");
+});
+
+test("a rule's popover says what it asks, and whether the fit holds the curve to it", () => {
+  const up = rule("increasing");
+  const says = (one, held, others = [], display = undefined) =>
+    ruleHelp(one, { marks: marks([one, ...others], held), display });
+  assert.equal(says(up, null), "The fit keeps the curve from falling here.");
+  assert.match(says(up, false), /here\. The curve does so without being held\.$/);
+  assert.match(says(up, true), /The rule holds the curve in places\.$/);
+  assert.match(says(up, true, [rule("flat", 1, 2)]), /This term's rules hold the curve in places\.$/);
+  assert.equal(says(rule("flat", 1, 2), true), "The fit keeps the curve level here.");
+  assert.match(says(rule("max_step(0.02, per=1)"), null), /changing faster/);
+  assert.match(says(rule("convex"), null), /downward here, on the log scale\.$/);
+  assert.match(says(rule("convex"), null, [], { kind: "additive" }), /downward here\.$/);
+});
+
+const position = (at, criterion) => ({
+  position: at, label: `${at}`, criterion, about_as_well: criterion !== null && criterion <= 4,
+});
+const search = { position: 46, label: "46", cutoff: 4, sentences: ["It landed at 46."] };
+
+test("a found jump is one place, and a found rule end another", () => {
+  const points = [{ kind: "jump", at: 31, title: "jump at 31", label: "jump ×1.2", sentence: "At 31, up." }];
+  const jump = { ...search, position: 31, label: "31", sentences: ["The search."] };
+  const places = termPlaces({ points, marks: marks([], null, [jump, search]) });
+  assert.deepEqual(places.map(({ at, title, label, body }) => [at, title, label, body]), [
+    [31, "jump at 31", "jump ×1.2", "At 31, up. The search."],
+    [46, "change point at 46", "", "It landed at 46."],
+  ]);
+  // A typed one differs by the search alone.
+  assert.equal(termPlaces({ points })[0].found, undefined);
+});
+
+test("the band covers each run of positions that fit about as well, and the strip stops at the cut-off's fourfold", () => {
+  const positions = [position(30, 2), position(34, 9), position(38, 1), position(42, 0), position(46, 99), position(50, null)];
+  assert.deepEqual(nearRuns(positions).map((run) => run.map((p) => p.position)), [[30, 30], [38, 42]]);
+  const { cutoff, tried } = searchDepths({ ...search, positions });
+  assert.equal(cutoff, 0.25);
+  assert.deepEqual(tried.map(({ depth }) => depth), [2 / 16, 9 / 16, 1 / 16, 0, 1]);
+});

@@ -266,6 +266,9 @@ const SVG_TEXT_ON_GROUND = {
   // --surface pills; a waiting range's tag on the waiting tint.
   "anchor-tag-label": ["--surface"],
   "shape-range-label": ["--surface"],
+  // A rule's tag and a place's, and the caption over a search.
+  "rule-label": ["--surface"],
+  "place-search-title": ["--surface"],
   "pending-range-label": ["--sig-weak-bg"],
   // A dragged or selected knot's dark tag, and the zone below the axis that
   // removes it, an 8% tint of --danger over --surface.

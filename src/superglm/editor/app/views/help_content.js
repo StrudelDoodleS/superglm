@@ -212,6 +212,20 @@ export const STRUCTURE_HELP = Object.freeze({
   }),
 });
 
+/**
+ * What each shape rule asks of the curve, for its bracket on the chart.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const RULE_HELP = Object.freeze({
+  increasing: "The fit keeps the curve from falling here.",
+  decreasing: "The fit keeps the curve from rising here.",
+  convex: "The fit keeps the curve from bending downward here, on the log scale.",
+  concave: "The fit keeps the curve from bending upward here, on the log scale.",
+  flat: "The fit keeps the curve level here.",
+  cap: "The fit keeps the relativity between these two values.",
+  max_step: "The fit keeps the relativity from changing faster than this.",
+});
+
 // Every check's Help ends with what orange means and which rows a check reads.
 const CHECKS_END = "Orange marks a check with something outside its band. Checks read the validation rows, "
   + "else the training rows. On validation rows the band allows for the uncertainty in the fitted parameters, "
