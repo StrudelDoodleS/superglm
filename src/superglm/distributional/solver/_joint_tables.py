@@ -612,7 +612,6 @@ class _FibrePass:
     __slots__ = (
         "channels",
         "columns",
-        "copy_bytes",
         "entries",
         "layout",
         "margins",
@@ -625,7 +624,7 @@ class _FibrePass:
         "width",
     )
 
-    def __init__(self, margins: _Margins, wanted, levels, n: int) -> None:
+    def __init__(self, margins: _Margins, wanted, levels) -> None:
         self.margins = margins
         self.products = math.prod(margins.widths)
         self.channels = sorted({channel for channel, _partner in wanted})
@@ -670,14 +669,20 @@ class _FibrePass:
             np.array(rows, dtype=np.intp).reshape(-1, 6),
             np.concatenate([*bases, np.zeros(0)]),
         )
-        # Each row's codes and its place in cell order.
-        self.copy_bytes = n * (4 + 2 * (len(self.columns) + 2 * len(self.partners)))
         self.pieces: tuple[tuple[int, int], ...] = ()
         self.rows: tuple[NDArray, ...] = ()
 
     @property
     def sums_bytes(self) -> int:
         return 8 * self.products * self.width
+
+    def copy_bytes(self, n: int, block_rows: int) -> int:
+        """What :meth:`sort_rows` keeps: per row its place and codes, per cell its bins and its
+        first row of each block."""
+        n_cells = len(self.margins.bins[0])
+        codes = len(self.columns) + 2 * len(self.partners)
+        blocks = math.ceil(n / block_rows)
+        return n * (4 + 2 * codes) + 8 * (blocks * (n_cells + 1) + 2 * n_cells)
 
     def sort_rows(self, index: NDArray, block_rows: int, n_pieces: int) -> None:
         """Put each block's rows in cell order, their codes beside them, and cut the cells in pieces.
@@ -840,10 +845,12 @@ class JointTablePlan:
 
         def cells_level(tensor: _Side, other: _Side) -> NDArray | None:
             """The level of ``other``'s column that each of the tensor's cells has, if one each."""
+            if tensor.margins is None:
+                return None
             at = (tensor.column, other.column)
-            if tensor.margins is not None and at not in in_cells:
+            if at not in in_cells:
                 in_cells[at] = _level_per_cell(self.index[at[0]], levels[at[0]], self.index[at[1]])
-            return in_cells.get(at)
+            return in_cells[at]
 
         for channel, (k, other) in enumerate(channels):
             for i, left in enumerate(sides[k]):
@@ -906,7 +913,7 @@ class JointTablePlan:
         )
         rows = self.index.shape[1]
         self.fibres = tuple(
-            _FibrePass(margins, passes[margins], levels, rows)
+            _FibrePass(margins, passes[margins], levels)
             for margins in sorted(passes, key=lambda margins: margins.number)
         )
         number_of = {fibre.margins: number for number, fibre in enumerate(self.fibres)}
@@ -931,7 +938,7 @@ class JointTablePlan:
         sums_bytes = sum(fibre.sums_bytes for fibre in self.fibres)
         self.n_pieces = max(1, min(math.ceil(rows / _PIECE_ROWS), share // max(1, sums_bytes)))
         self.fibre_bytes = 8 * len(self.held) * self.held_rows + self.n_pieces * sums_bytes
-        self.copy_bytes = sum(fibre.copy_bytes for fibre in self.fibres)
+        self.copy_bytes = sum(fibre.copy_bytes(rows, self.held_rows) for fibre in self.fibres)
         budget -= self.fibre_bytes
         widths = np.array([len(table.picks) for table in self.tables], dtype=np.intp)
         cells = np.array([table.cells for table in self.tables], dtype=np.intp)
@@ -1275,6 +1282,13 @@ def _side_sums(side: _Side, sums: NDArray) -> NDArray:
     return sums[: side.width] if side.support is None else side.support.T @ sums
 
 
+def _added_pieces(pieces: NDArray) -> NDArray:
+    """The pieces' sum, into the first."""
+    for piece in pieces[1:]:
+        pieces[0] += piece
+    return pieces[0]
+
+
 def _noop(_value) -> None:
     return None
 
@@ -1406,7 +1420,7 @@ class JointTables:
         if self._fibres:
             if self._held_block is not None:
                 self._add_held(self._held_block)
-            self._fibre_sums = pooled_for(lambda sums: np.sum(sums, axis=0), self._fibres, 1 << 12)
+            self._fibre_sums = pooled_for(_added_pieces, self._fibres, 1 << 12)
         if len(self._shards) == 1:
             self._merged, self._totals = self._shards[0], self._shard_totals[0]
             self._products = self._shard_products[0]

@@ -328,6 +328,37 @@ def test_a_tensor_reads_what_the_group_routes_form(monkeypatch, make, case):
     _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
 
 
+def test_a_curve_over_a_tensors_cells_reads_what_the_group_routes_form(monkeypatch):
+    """A curve on all of a tensor's cells but the first, whose rows no curve has: the tensor's
+    cells determine the main effects' levels, and the curve's 19 levels are not its 20 cells.
+    Mutation check: what a tensor's cells determine read for any group on its column."""
+    frame, _ = _frame()
+    held = frame.native.copy()
+    cell = np.arange(N) % 20
+    held["x"], held["z"] = cell // 5 + 0.0, cell % 5 + 0.0
+    held["u"], held["h"] = np.maximum(cell, 1) + 0.0, np.where(cell == 0, "p", "q")
+    monkeypatch.setitem(
+        globals(), "_frame", lambda: (as_eager_frame(held), np.random.default_rng(3))
+    )
+    surface = _surfaces({"x": _spline(2), "z": _spline(2)}, ("x", "z"))
+    curve = _curves({"u": _spline(5), "h": Categorical(base="p")}, ("u", "h"))
+    problem = _problem(GammaLS, (surface, curve))
+    sides = joint_table_plan(problem[1], BUDGET).sides
+    assert sides[0][-1].column == sides[1][-1].column
+    assert (sides[0][-1].n_levels, sides[1][-1].n_levels) == (20, 19)
+    _check_geometry(problem, monkeypatch, compiled=False)
+
+
+def test_a_tensors_sums_merge_into_its_first_pieces():
+    """Mutation check: a merge that holds the pieces and their sum at once."""
+    plan = joint_table_plan(_problem(GammaLS, TENSORS["sharing_none"])[1], BUDGET)
+    tables = _joint_tables.JointTables(plan)
+    pieces = tables._fibres
+    tables.merge()
+    assert len(pieces) == len(tables._fibre_sums) == 3
+    assert all(map(np.shares_memory, tables._fibre_sums, pieces))
+
+
 def test_a_tensors_pass_reads_the_partners_its_cells_do_not_settle():
     """Work, not wall time. Mutation checks: a main effect on a tensor's own margin in its pass, a
     pair of tensors in both passes, and tensors that share their cells in either's."""
@@ -438,6 +469,8 @@ def test_tensors_past_their_allowances_keep_the_group_routes():
     the tables' allowance. Mutation checks: either left out of the charge."""
     layout = _problem(GammaLS, TENSORS["sharing_none"])[1]
     plan = joint_table_plan(layout, BUDGET)
+    copies = [array for fibre in plan.fibres for array in fibre.rows]
+    assert plan.copy_bytes == sum(array.nbytes for array in copies)
     for spare in (0, -1):
         with parallel_config(max_memory=4 * (plan.copy_bytes + spare)):
             assert (joint_table_plan(layout, BUDGET) is None) == (spare < 0)
