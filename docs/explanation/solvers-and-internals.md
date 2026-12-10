@@ -1251,15 +1251,13 @@ So the design build scans for it before the solver runs
   rows is exact.
 - **Spline-by-factor levels.** In general finding those directions is a
   linear program (Konis 2007): find the rows some direction $\mathbf{a}$ with
-  $\mathbf{D}\mathbf{a} \ge 0$ moves strictly. Solving one program per row
-  costs one program per distinct row. Instead, one dual program first
-  certifies the rows that no such direction can move: by Stiemke's
-  alternative, a row is held exactly when some $\mathbf{y} \ge 0$ that is
-  positive on it has $\mathbf{D}^\top\mathbf{y} = 0$. Per-row programs then run
-  only on the rows that certificate leaves open. On one 3,000-row binomial
-  fit whose levels did not separate, the 3,008 per-row programs had taken
-  14.8 of its 19.8 seconds; the certificate decides those rows in one
-  program.
+  $\mathbf{D}\mathbf{a} \ge 0$ moves strictly. One program asks for the direction
+  that moves the rows furthest in all. The rows it moves are held, and the rest
+  are asked again without them, until none moves. Each program has one variable
+  per basis column and one constraint per distinct row, so only a few rows bind
+  it: it is solved on a sample of them, and again with the rows it breaks, until
+  it breaks none (Clarkson 1995). Two levels of 12,000 distinct values each
+  took five programs between them.
 
 What the fit does with a separated level (`separation="warn"`, `"error"` or
 `"ignore"`) is described in
