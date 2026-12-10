@@ -39,6 +39,11 @@ def _native(values: np.ndarray) -> np.ndarray:
     return view
 
 
+@njit(cache=True)
+def _uninitialised(size):  # pragma: no cover - compiled
+    return np.empty(size)
+
+
 @njit(cache=True, nogil=True)
 def _tensor_operand_in_reassociation_range(values):
     """Check the exponent interval without allocating absolute-value/mask arrays."""

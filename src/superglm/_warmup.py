@@ -63,6 +63,7 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
     ("small_b", "superglm.features.interaction", "_warmup_row_kron", ()),
     ("small_b", "superglm.features._basis_kernels", "_warmup_basis_kernels", ()),
     ("small_b", "superglm._group_matrix._lookup_tables", "_warmup_lookup_tables", ()),
+    ("small_b", "superglm._group_matrix._group_matrix_kernels", "_uninitialised", (0,)),
     ("small_a", "superglm.reml._leverage_rows", "_warmup_leverage_rows", ()),
     ("small_b", "superglm.distributional.kernels.gamma", "_warmup_gamma", ()),
     ("small_b", "superglm.evaluation._threshold_kernels", "_warmup_threshold_kernels", ()),

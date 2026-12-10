@@ -34,12 +34,15 @@ from numpy.typing import NDArray
 
 import superglm.distributional.kernels._curvature_direction as curvature_kernels
 from superglm._group_matrix._group_matrix_algebra import PassFactors
-from superglm._group_matrix._lookup_tables import (
-    _add_direction_forms,
-    _row_dots,
-    row_array,
+from superglm._group_matrix._lookup_tables import _add_direction_forms, _row_dots
+from superglm._parallel import (
+    parallel_config,
+    pooled_for,
+    pooled_row_blocks,
+    resolve_max_memory,
+    section_threads,
 )
-from superglm._parallel import parallel_config, pooled_for, resolve_max_memory, section_threads
+from superglm._row_arrays import row_array
 from superglm.distributional._row_design import (
     BoundedPredictorMatrix,
     PredictorMatrix,
@@ -257,6 +260,17 @@ def _validated_matrices(
     return matrices
 
 
+def _finite_rows(values: NDArray[np.float64]) -> bool:
+    """Whether every entry is finite, read a block of rows at a time on the fit's crew."""
+    return all(
+        pooled_row_blocks(
+            lambda start, stop: bool(np.all(np.isfinite(values[start:stop]))),
+            len(values),
+            _CONTRACTION_ROWS,
+        )
+    )
+
+
 def _stencil(
     rows: _PackedRows,
     eta: NDArray[np.float64],
@@ -301,9 +315,8 @@ def _first_derivatives(
         first.append(values)
         first_certificate.append(certificate)
         stencils.append(stencil)
-    for values in first:
-        if not np.all(np.isfinite(values)):
-            raise LamlDerivativeError("a derivative of the packed row curvature is not finite")
+    if not all(_finite_rows(values) for values in first):
+        raise LamlDerivativeError("a derivative of the packed row curvature is not finite")
     return first, first_certificate, stencils, evaluations
 
 
@@ -351,9 +364,8 @@ def _second_derivatives(
             second_certificate[(q, r)] = (
                 certificate * scale + second_certificate[(q, q)] + second_certificate[(r, r)]
             ) / 2.0
-    for values in second.values():
-        if not np.all(np.isfinite(values)):
-            raise LamlDerivativeError("a derivative of the packed row curvature is not finite")
+    if not all(_finite_rows(values) for values in second.values()):
+        raise LamlDerivativeError("a derivative of the packed row curvature is not finite")
     return second, second_certificate, evaluations
 
 
@@ -608,12 +620,12 @@ def _beside(
 def _absolute_contraction(
     tables: BinnedRows,
     directions: NDArray[np.float64],
-    row_weights: NDArray[np.float64],
+    row_weights: NDArray[np.float64] | None,
     slices: tuple[slice, ...],
     chunk: int,
 ) -> NDArray[np.float64]:
     """``sum_q |X_q directions|' row_weights[:, q]``; no row is read of a predictor whose weights
-    are all zero.
+    are all zero, nor any without weights.
 
     A predictor's span of whole row chunks is a task on the fit's crew, which forms each
     chunk's sum as one loop over the chunks forms it; the sums join the total in predictor
@@ -622,6 +634,8 @@ def _absolute_contraction(
     """
     width = directions.shape[1]
     total = np.zeros(width, dtype=np.float64)
+    if row_weights is None:
+        return total
     read = [q for q in range(len(slices)) if np.any(row_weights[:, q])]
     products = {q: tables.row_products(q, directions[slices[q]]) for q in read}
     span_rows = min(_CONTRACTION_ROWS, _HELD_ADDEND_BYTES // (8 * max(1, width)))
@@ -657,40 +671,36 @@ def _nonzero(values: NDArray[np.float64]) -> bool:
 def _row_contractions(
     leverages: NDArray[np.float64],
     weights: NDArray[np.float64],
-    diagonal: list[int],
     first: Sequence[NDArray[np.float64]],
     first_certificate: Sequence[NDArray[np.float64]] | None,
-) -> tuple[NDArray[np.float64], ...]:
-    """Each row's leverage terms, with ``G_i`` the row's packed leverage blocks.
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    """Each row's ``(<D1_q[i], G_i>_w, <C1_q[i], |G_i|>_w)`` in column ``q`` of two ``(n, K)``
+    arrays, ``G_i`` its packed leverage blocks; None for the second without ``first_certificate``.
 
-    ``(G_i w, |G_i w|, tr(G_i), <D1_q[i], G_i>_w, <C1_q[i], |G_i|>_w)``, the last zeros
-    without ``first_certificate``. Blocks of ``_CONTRACTION_ROWS`` rows are tasks on the
-    fit's crew, each writing only its rows; a row's terms read that row alone, so the
-    blocks give the bits one expression over every row gives.
+    Blocks of ``_CONTRACTION_ROWS`` rows are tasks on the fit's crew, each writing only its
+    rows; a row's terms read that row alone, so the blocks give the bits one expression over
+    every row gives. Each column is contiguous, as the sums over it read it.
     """
     n_observations, k_parameters = len(leverages), len(first)
-    weighted = np.empty_like(leverages, dtype=np.float64)
-    absolute = np.empty_like(weighted)
-    trace = np.empty(n_observations, dtype=np.float64)
-    first_leverage = np.empty((n_observations, k_parameters), dtype=np.float64)
-    certificate_leverage = np.zeros((n_observations, k_parameters), dtype=np.float64)
+    first_leverage = row_array(k_parameters, n_observations).T
+    certificate_leverage = (
+        None if first_certificate is None else row_array(k_parameters, n_observations).T
+    )
 
     def block(start: int) -> None:
         rows = slice(start, min(start + _CONTRACTION_ROWS, n_observations))
         local = leverages[rows] * weights
-        weighted[rows] = local
-        absolute[rows] = np.abs(local)
-        trace[rows] = np.sum(local[:, diagonal], axis=1)
         for q in range(k_parameters):
             first_leverage[rows, q] = np.sum(local * first[q][rows], axis=1)
-            if first_certificate is not None:
-                certificate_leverage[rows, q] = np.sum(
-                    absolute[rows] * first_certificate[q][rows], axis=1
-                )
+        if first_certificate is None or certificate_leverage is None:
+            return
+        np.abs(local, out=local)
+        for q in range(k_parameters):
+            certificate_leverage[rows, q] = np.sum(local * first_certificate[q][rows], axis=1)
 
     starts = list(range(0, n_observations, _CONTRACTION_ROWS))
     pooled_for(block, starts, 32 * _CONTRACTION_ROWS * leverages.shape[1])
-    return weighted, absolute, trace, first_leverage, certificate_leverage
+    return first_leverage, certificate_leverage
 
 
 def _second_contractions(
@@ -708,26 +718,33 @@ def _second_contractions(
     """
     n_observations, k_parameters = p.eta.shape
     pairs = packed_pairs(k_parameters)
+    diagonal = [channel for channel, (left, right) in enumerate(pairs) if left == right]
     second_rows = row_array(len(pairs), n_observations)
     second_certified = any(_nonzero(second_certificate[pair]) for pair in pairs)
     error_rows = row_array(len(pairs), n_observations) if second_certified else None
-    norm_rows = row_array(k_parameters, n_observations) if p.first_certified else None
-    shares = row_array(n_observations if p.first_certified else 0)
+    first_certified = p.certificate_leverage is not None
+    norm_rows = row_array(k_parameters, n_observations) if first_certified else None
+    shares = row_array(n_observations if first_certified else 0)
 
     def block(start: int) -> None:
         rows = slice(start, min(start + _CONTRACTION_ROWS, n_observations))
+        weighted = p.leverages[rows] * p.weights
         for at, pair in enumerate(pairs):
-            _row_dots(p.weighted_blocks[rows], second[pair][rows], second_rows[at, rows])
-            if error_rows is not None:
-                error = second_certificate[pair][rows]
-                _row_dots(p.absolute_weighted_blocks[rows], error, error_rows[at, rows])
+            _row_dots(weighted, second[pair][rows], second_rows[at, rows])
+        if error_rows is None and norm_rows is None:
+            return
+        trace = np.sum(weighted[:, diagonal], axis=1)
+        absolute = np.abs(weighted, out=weighted)
+        if error_rows is not None:
+            for at, pair in enumerate(pairs):
+                _row_dots(absolute, second_certificate[pair][rows], error_rows[at, rows])
         if norm_rows is None:
             return
         for q in range(k_parameters):
-            norm_rows[q, rows] = (p.first_certificate[q][rows] @ p.weights) * p.leverage_trace[rows]
+            norm_rows[q, rows] = (p.first_certificate[q][rows] @ p.weights) * trace
         size = np.sqrt(sum(p.first[q][rows] * p.first[q][rows] for q in range(k_parameters)))
-        _row_dots(p.absolute_weighted_blocks[rows], size, shares[rows])
-        shares[rows] *= np.sqrt(p.leverage_trace[rows])
+        _row_dots(absolute, size, shares[rows])
+        shares[rows] *= np.sqrt(trace)
 
     starts = list(range(0, n_observations, _CONTRACTION_ROWS))
     pooled_for(block, starts, 32 * _CONTRACTION_ROWS * len(pairs))
@@ -745,7 +762,7 @@ def _leverage_blocks(
     """
     k_parameters = len(matrices)
     pairs = packed_pairs(k_parameters)
-    blocks = np.empty((matrices[0].shape[0], len(pairs)), dtype=np.float64)
+    blocks = row_array(matrices[0].shape[0], len(pairs))
     chunk = matrix_row_chunk(matrices, _ROW_CHUNK)
     for start in range(0, len(blocks), chunk):
         rows = slice(start, min(start + chunk, len(blocks)))
@@ -855,13 +872,12 @@ def _compiled_first_derivative(
     """
     n_observations, k_parameters = eta.shape
     channels = k_parameters * (k_parameters + 1) // 2
-    values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
+    values = row_array(k_parameters, n_observations, channels)
     certificates = [_no_error(values[q]) for q in range(k_parameters)]
+    planes = row_array(channels, n_observations if rows.certified is not None else 0)
     error = None
     if rows.certified is not None:
-        # One plane a channel, so the planes no block writes stay untouched zero pages.
         axis, channel = rows.certified
-        planes = np.zeros((channels, n_observations), dtype=np.float64)
         certificates[axis], error = planes.T, planes[channel]
     try:
         evaluate = rows.blocks(eta, values, error)
@@ -873,8 +889,10 @@ def _compiled_first_derivative(
     def block(start: int) -> None:
         if declined[0]:
             return
+        stop = min(start + _THIRD_ROW_BLOCK, n_observations)
+        planes[:, start:stop] = 0.0
         try:
-            completed = evaluate(start, min(start + _THIRD_ROW_BLOCK, n_observations))
+            completed = evaluate(start, stop)
         except _REFUSALS:
             completed = False
         if not completed:
@@ -1013,7 +1031,7 @@ def _analytic_first_derivative(
         )
         return cast("_AnalyticFirst | None", _beside(family, work, section, links))
 
-    values = np.empty((k_parameters, n_observations, channels), dtype=np.float64)
+    values = row_array(k_parameters, n_observations, channels)
     starts = list(range(0, n_observations, chunk))
     units = axis_units(chunk)
     lock = threading.Lock()
@@ -1031,7 +1049,8 @@ def _analytic_first_derivative(
         if np.any(row_certificate):
             with lock:  # the first block with an error allocates the whole certificate
                 if "certificate" not in held:
-                    held["certificate"] = np.zeros_like(values)
+                    held["certificate"] = row_array(*values.shape)
+                    cast(NDArray[np.float64], held["certificate"])[:] = 0.0
             cast(NDArray[np.float64], held["certificate"])[:, start:stop] = row_certificate
 
     def finish() -> _AnalyticFirst:
@@ -1193,12 +1212,11 @@ def _substitute_rows(
 class _RowPass:
     """One pass over a fit's rows: its third derivatives, contracted with the row leverages.
 
-    With ``G_i`` the row leverage blocks and ``w`` the packed weights:
-    ``weighted_blocks`` is ``G_i w``, ``first_leverage[:, q]`` is ``P_q[i] = <D1_q[i], G_i>_w``,
-    ``certificate_leverage[:, q]`` is ``<C1_q[i], |G_i|>_w`` and ``leverage_trace[i]`` is
-    ``tr(G_i)``. Along a coefficient direction ``d`` the curvature's log-determinant changes
-    by ``sum_i sum_q (X_q d)[i] P_q[i]``, to within the same sum of ``|X_q d|`` and the
-    certificate leverage.
+    With ``G_i`` the row leverage blocks (``leverages``) and ``w`` the packed weights:
+    ``first_leverage[:, q]`` is ``P_q[i] = <D1_q[i], G_i>_w`` and ``certificate_leverage[:, q]``
+    is ``<C1_q[i], |G_i|>_w``, None where every row's is zero. Along a coefficient direction
+    ``d`` the curvature's log-determinant changes by ``sum_i sum_q (X_q d)[i] P_q[i]``, to
+    within the same sum of ``|X_q d|`` and the certificate leverage.
     """
 
     layout: StackedLayout
@@ -1221,19 +1239,14 @@ class _RowPass:
     # ``first`` as the planes of one C-ordered (K, n, c) array, where the family's row
     # blocks wrote them there (None otherwise).
     stacked_first: NDArray[np.float64] | None
-    # Whether any first-derivative certificate is nonzero on some row.
-    first_certified: bool
     weights: NDArray[np.float64]
-    weighted_blocks: NDArray[np.float64]
-    absolute_weighted_blocks: NDArray[np.float64]
-    leverage_trace: NDArray[np.float64]
+    leverages: NDArray[np.float64]
     first_leverage: NDArray[np.float64]
-    certificate_leverage: NDArray[np.float64]
+    certificate_leverage: NDArray[np.float64] | None
 
     def endpoint_rows(self) -> _EndpointRows:
         """What an endpoint derivative at this fit reads of the pass."""
-        certificate = self.certificate_leverage if self.first_certified else None
-        return _AxisRows(self.first_leverage, certificate)
+        return _AxisRows(self.first_leverage, self.certificate_leverage)
 
 
 @dataclass
@@ -1488,22 +1501,12 @@ def _row_pass(reading: _RowReading, step: float) -> _RowPass:
     )
 
     weights = _packed_weights(k_parameters)
-    diagonal_channels = [
-        channel for channel, (left, right) in enumerate(packed_pairs(k_parameters)) if left == right
-    ]
     # A certificate that is zero on every row (a closed form's) contracts to exact zeros
     # wherever the leverages are finite, and the callers refuse non-finite ones.
     first_certified = any(_nonzero(certificate) for certificate in first_certificate)
-    (
-        weighted_blocks,
-        absolute_weighted_blocks,
-        leverage_trace,
-        first_leverage,
-        certificate_leverage,
-    ) = _row_contractions(
+    first_leverage, certificate_leverage = _row_contractions(
         reading.leverages,
         weights,
-        diagonal_channels,
         first,
         first_certificate if first_certified else None,
     )
@@ -1524,11 +1527,8 @@ def _row_pass(reading: _RowReading, step: float) -> _RowPass:
         stencils=stencils,
         family_state=None if analytic_first is None else analytic_first.state,
         stacked_first=None if analytic_first is None else analytic_first.stacked,
-        first_certified=first_certified,
         weights=weights,
-        weighted_blocks=weighted_blocks,
-        absolute_weighted_blocks=absolute_weighted_blocks,
-        leverage_trace=leverage_trace,
+        leverages=reading.leverages,
         first_leverage=first_leverage,
         certificate_leverage=certificate_leverage,
     )
@@ -1693,8 +1693,9 @@ def _gradient_pass(
             for q in range(k_parameters):
                 matrix = matrices[q][rows]
                 third_vector[slices[q]] += matrix.T @ first_leverage[rows, q]
-                directions = matrix @ coefficient_directions[slices[q]]
-                gradient_certificate += np.abs(directions).T @ certificate_leverage[rows, q]
+                if certificate_leverage is not None:
+                    directions = matrix @ coefficient_directions[slices[q]]
+                    gradient_certificate += np.abs(directions).T @ certificate_leverage[rows, q]
     else:
         if not np.all(np.isfinite(first_leverage)):
             raise LamlDerivativeError("a row contraction of the third derivative is not finite")
@@ -1849,7 +1850,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     )
     beta_k, first = p.beta_k, p.first
     third_vector, certificate_leverage = p.third_vector, p.certificate_leverage
-    channels = p.weighted_blocks.shape[1]
+    channels = p.leverages.shape[1]
 
     # Predictor directions and derivative row weights depend on the number of smoothing
     # components. The dense route keeps both to a bounded row chunk; the binned route reads
@@ -1991,7 +1992,8 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         )
     else:
         third_certificate = np.zeros(len(pairs), dtype=np.float64)
-        for start in range(0, n_observations, chunk):
+    if p.tables is None and certificate_leverage is not None:
+        for start in starts:
             rows = slice(start, min(start + chunk, n_observations))
             for q in range(k_parameters):
                 third_certificate += (

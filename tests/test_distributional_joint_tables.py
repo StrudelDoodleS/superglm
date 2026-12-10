@@ -612,6 +612,25 @@ def test_one_set_of_tables_merges_without_a_copy():
     assert np.shares_memory(tables._merged, shard)
 
 
+@pytest.mark.parametrize("shard_rows", (2**15, 257), ids=("one set", "shards"))
+def test_a_fits_assemblies_fill_one_set_of_tables(shard_rows, monkeypatch):
+    """An assembly takes the last one's tables from the fit's factors and zeroes them. Mutation
+    checks: tables not zeroed, not given back, or left where a second assembly finds them."""
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", shard_rows)
+    problem, factors = _problem(GaussianLS(scale_floor=0.02)), PassFactors()
+    plan = joint_table_plan(problem[1], 1 << 26)
+    assert plan.one_table_set is (shard_rows > N)
+    first = _geometry(problem, factors=factors)
+    tables = factors.spare_tables
+    tables[:] = np.nan
+    again = _geometry(problem, factors=factors)
+    assert factors.spare_tables is tables
+    np.testing.assert_array_equal(again.data_curvature, first.data_curvature)
+    np.testing.assert_array_equal(again.score_data, first.score_data)
+    one, other = (_joint_tables.JointTables(plan, factors) for _ in range(2))
+    assert not np.shares_memory(one._shards, other._shards)
+
+
 def test_the_shards_tables_take_at_most_half_the_allowance(monkeypatch):
     """Mutation check: no floor on the shards, and a pool of workers shares two of them."""
     monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
@@ -1008,9 +1027,9 @@ def test_a_declined_pass_holds_no_tables_through_its_fallback(monkeypatch):
     live_at_creation: list[int] = []
     init = _joint_tables.JointTables.__init__
 
-    def recorded(self, joint):
+    def recorded(self, joint, factors):
         live_at_creation.append(sum(tables._shards.size for tables in created))
-        init(self, joint)
+        init(self, joint, factors)
         created.append(self)
 
     monkeypatch.setattr(_joint_tables.JointTables, "__init__", recorded)
@@ -1143,6 +1162,8 @@ def test_predictors_that_cancel_sum_as_the_row_route_and_prediction_do():
     """The groups first and then the intercept: a term of 1 next to 2**54 rounds away unless the
     intercept cancels first, so the order decides the published mean. Mutation check: start each
     predictor from its intercept, and the last two rows publish a mean of 1."""
+    from superglm._row_arrays import is_frozen
+
     family, layout, y, plan, coefficients = _cancelling_problem()
     assert chunking._joint_plan(layout, PassFactors()) is not None
     eta, theta = chunking.materialize_terminal_predictions(
@@ -1151,6 +1172,7 @@ def test_predictors_that_cancel_sum_as_the_row_route_and_prediction_do():
     reference_eta, reference_theta = chunking.materialize_terminal_predictions(
         layout, coefficients, chunk_size="auto"
     )
+    assert is_frozen(eta) and is_frozen(theta)  # the fit's result takes them as they are
     np.testing.assert_array_equal(eta, reference_eta)
     np.testing.assert_array_equal(theta, reference_theta)
     fitted = solver_api.fit_dense_fixed_lambda(

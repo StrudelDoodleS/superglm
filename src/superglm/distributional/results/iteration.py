@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._lambda_box import LAMBDA_CEILING, LAMBDA_FLOOR, relative_bounds
+from superglm._parallel import pooled_row_blocks
 from superglm.distributional._common import frozen_float_mapping
 from superglm.distributional._score import stop_scale
 from superglm.distributional.results.endpoint_evidence import (
@@ -25,6 +26,9 @@ from superglm.distributional.smoothing.acceleration import AccelerationRefusalRe
 from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.reml.convergence import free_score_bar
 
+# Rows of the fitted parameters compared at a time.
+_MOVEMENT_ROWS = 2**15
+
 
 def _maximum_relative_natural_parameter_change(
     source: NDArray | None,
@@ -37,11 +41,18 @@ def _maximum_relative_natural_parameter_change(
     candidate_array = np.asarray(candidate, dtype=np.float64)
     if source_array.shape != candidate_array.shape or source_array.ndim != 2:
         raise ValueError("natural-parameter states must have one matching two-dimensional shape")
-    difference = np.abs(candidate_array - source_array)
-    scale = 1.0 + np.maximum(np.abs(source_array), np.abs(candidate_array))
-    with np.errstate(over="ignore", invalid="ignore"):
-        relative = difference / scale
-    maximum = float(np.max(relative, initial=0.0))
+
+    def largest(start: int, stop: int) -> np.float64:
+        before, after = source_array[start:stop], candidate_array[start:stop]
+        difference = np.abs(after - before)
+        scale = 1.0 + np.maximum(np.abs(before), np.abs(after))
+        with np.errstate(over="ignore", invalid="ignore"):
+            relative = difference / scale
+        return np.max(relative, initial=0.0)
+
+    maximum = float(
+        np.max(pooled_row_blocks(largest, len(source_array), _MOVEMENT_ROWS), initial=0.0)
+    )
     if not math.isfinite(maximum):
         raise ValueError("natural-parameter movement must be finite")
     return maximum

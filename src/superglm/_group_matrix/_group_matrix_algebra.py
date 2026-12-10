@@ -315,9 +315,12 @@ class PassFactors:
     reads its design's factors without changing them.
     """
 
-    __slots__ = ("joint_plans", "projections", "ranges")
+    __slots__ = ("joint_plans", "projections", "ranges", "spare_tables")
 
     def __init__(self) -> None:
+        # The joint tables of the owner's last assembly, which its next one zeroes and fills: an
+        # assembly takes them away while it uses them, so no two share an array.
+        self.spare_tables: NDArray | None = None
         self.projections: dict[tuple[int, int], tuple[NDArray, NDArray, NDArray]] = {}
         self.ranges: dict[int, tuple[NDArray, tuple[int, int]]] = {}
         # Each set of designs' joint-table plan (``_joint_tables``), keyed by the identities of

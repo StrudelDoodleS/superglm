@@ -13,6 +13,7 @@ import superglm.distributional.solver.certificate as rank_certificate
 import superglm.distributional.solver.chunks as chunking
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._roundoff import gamma
+from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional._score import ScoreUnits
 from superglm.distributional.family import (
     DistributionalFamily,
@@ -766,14 +767,15 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
             )
             if plan.width == 0:
                 continue
-            target = np.asarray(
-                link.link(initialized.theta[:, parameter_index]),
-                dtype=np.float64,
-            )
-            target = target - state.offset
+            weighted_target = row_array(len(context.response))
+            for rows in row_blocks(len(weighted_target)):
+                start = np.asarray(
+                    link.link(initialized.theta[rows, parameter_index]), dtype=np.float64
+                )
+                weighted_target[rows] = weights[rows] * (start - state.offset[rows])
             block = context.penalty[state.coefficient_slice, state.coefficient_slice]
             gram = plan.diagonal_moment(weights) + block
-            rhs = plan.score(weights * target)
+            rhs = plan.score(weighted_target)
             coefficients[state.coefficient_slice] = decompose_gram(gram).solve(rhs)
         return _readonly(coefficients)
 

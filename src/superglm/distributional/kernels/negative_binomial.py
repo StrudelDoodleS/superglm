@@ -22,6 +22,7 @@ from superglm._parallel import pooled_row_blocks
 from superglm._roundoff import EPS as _EPS
 from superglm._roundoff import SMALLEST_SUBNORMAL as _SUBNORMAL
 from superglm._roundoff import gamma
+from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.kernels._common import (
     WeightSemantics,
     pooled_rows,
@@ -385,7 +386,11 @@ def poisson_limit_row_count(mean, theta, weights, semantics, counts) -> int:
     A lower bound on unidentified sizes: a size just short of the threshold is
     as flat but not counted.
     """
-    return int(np.count_nonzero(_domain(mean, theta, weights, semantics, counts)[-1]))
+    limited = 0
+    for rows in row_blocks(len(mean)):
+        block = _domain(mean[rows], theta[rows], weights[rows], semantics, counts[rows])
+        limited += int(np.count_nonzero(block[-1]))
+    return limited
 
 
 def has_resolved_poisson_boundary(
@@ -460,10 +465,10 @@ def initialize_negative_binomial(
         except ValueError as exc:
             last_error = exc
             continue
-        theta = np.column_stack(
-            (np.full(len(response_values), mean), np.full(len(response_values), candidate))
-        )
-        return readonly(theta, dtype=np.dtype(np.float64), shape=(len(response_values), 2))
+        theta = row_array(len(response_values), 2)
+        theta[:] = mean, candidate
+        theta.setflags(write=False)
+        return theta
     raise NegativeBinomialInitializationError(
         "NB2 initialization exhausted its candidates"
     ) from last_error
@@ -771,7 +776,9 @@ class NegativeBinomialPredictorRows:
     certified = (1, 2)
 
     def __init__(self, counts, weights, prior: bool, carrier: float) -> None:
-        self._counts = _compiled_operand(counts, np.int64)
+        whole = row_array(len(counts), dtype=np.int64)
+        whole[:] = counts
+        self._counts = _compiled_operand(whole, np.int64)
         self._weights = _compiled_operand(weights, _FLOAT)
         self._prior = prior
         self.carrier = carrier
@@ -823,7 +830,10 @@ def negative_binomial_predictor_rows(
         or semantics not in ("prior", "frequency")
         or not np.all(np.isfinite(count_values))
         or np.any(count_values < 0.0)
-        or np.any(count_values != np.floor(count_values))
+        or any(
+            np.any(count_values[rows] != np.floor(count_values[rows]))
+            for rows in row_blocks(len(count_values))
+        )
         or np.any(count_values > _MAX_EXACT_INTEGER)
         or float(np.sum(count_values)) > _MAX_RECURRENCE_CELLS
         or not np.all(np.isfinite(values) & (values > 0.0))
@@ -1265,6 +1275,26 @@ def negative_binomial_expected_information(
     mean_values, theta_values, weight_values = (
         np.asarray(values, dtype=_FLOAT) for values in (mean, theta, weights)
     )
+    information = row_array(len(mean_values), 3)
+    try:
+        for rows in row_blocks(len(information)):
+            information[rows] = _expected_information_rows(
+                mean_values[rows], theta_values[rows], weight_values[rows], semantics
+            )
+    except NegativeBinomialNumericalDomainError:
+        # Every row at once, whose refusal names its row among them all.
+        _expected_information_rows(mean_values, theta_values, weight_values, semantics)
+        raise
+    information.setflags(write=False)
+    return information
+
+
+def _expected_information_rows(
+    mean_values: NDArray[np.float64],
+    theta_values: NDArray[np.float64],
+    weight_values: NDArray[np.float64],
+    semantics: WeightSemantics,
+) -> NDArray[np.float64]:
     scale, multiplier, effective_mean, effective_theta, total, poisson = _domain(
         mean_values, theta_values, weight_values, semantics
     )
@@ -1295,7 +1325,7 @@ def negative_binomial_expected_information(
     information[poisson, 2] = 0.0
     if not np.all(np.isfinite(information)):
         raise NegativeBinomialNumericalDomainError("NB2 expected information is not representable")
-    return readonly(information, dtype=np.dtype(np.float64), shape=(len(mean_values), 3))
+    return information
 
 
 __all__ = [

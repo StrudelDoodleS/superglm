@@ -10,6 +10,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._roundoff import EPS, gamma
+from superglm._row_arrays import row_array
 from superglm.factor_smooth_geometry import (
     adjoint_sum_to_zero_blocks,
     expand_sum_to_zero_blocks,
@@ -147,8 +148,9 @@ class CategoricalGroupMatrix:
 
     def __init__(self, codes: NDArray, n_levels: int):
         # Remap -1 (base level) → n_levels so bincount/indexing is mask-free
-        c = np.asarray(codes, dtype=np.intp)
-        c = np.where(c == -1, n_levels, c)
+        c = row_array(len(codes), dtype=np.intp)
+        c[:] = codes
+        c[c == -1] = n_levels
         self.codes = c
         self.n_levels = n_levels
         self.shape = (len(codes), n_levels)

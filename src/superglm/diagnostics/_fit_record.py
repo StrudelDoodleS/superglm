@@ -311,6 +311,8 @@ def _gm_facts(gm, y_nonzero=None) -> dict:
     of one group matrix (``y_nonzero``: the training rows whose response is not zero)."""
     import numpy as np
 
+    from superglm._row_arrays import row_take
+
     n = gm.shape[0]
     out = {"type": type(gm).__name__, "width": int(gm.shape[1])}
     codes = getattr(gm, "codes", None)
@@ -327,7 +329,7 @@ def _gm_facts(gm, y_nonzero=None) -> dict:
             min_level_count=int(counts.min()),
         )
         if y_nonzero is not None and len(y_nonzero) == n:
-            hits = np.bincount(np.asarray(codes), weights=y_nonzero, minlength=k)[:k]
+            hits = np.bincount(np.asarray(codes)[y_nonzero], minlength=k)[:k]
             out["zero_response_cells"] = int(np.count_nonzero((counts > 0) & (hits == 0)))
         B, unique, bins = (
             getattr(gm, "B", None),
@@ -358,7 +360,7 @@ def _gm_facts(gm, y_nonzero=None) -> dict:
     if hasattr(gm, "B_unique") and hasattr(gm, "bin_idx"):
         per_bin = np.count_nonzero(gm.B_unique, axis=1)
         out.update(
-            cardinality=int(gm.n_bins), nnz_per_row=float(per_bin[np.asarray(gm.bin_idx)].mean())
+            cardinality=int(gm.n_bins), nnz_per_row=float(row_take(per_bin, gm.bin_idx).mean())
         )
         return out
     if hasattr(gm, "B1_unique_t") and hasattr(gm, "idx1"):

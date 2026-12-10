@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._roundoff import newton_step_within_noise
+from superglm._row_arrays import is_frozen
 from superglm.distributional._score import ScoreUnits
 from superglm.distributional.results.endpoint_evidence import (
     CoefficientCurvature,
@@ -322,6 +323,8 @@ def _readonly_finite(values: NDArray, *, name: str) -> NDArray[np.float64]:
     result = np.asarray(values, dtype=np.float64)
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
+    if is_frozen(result) and result.flags.c_contiguous:
+        return result
     return np.frombuffer(result.tobytes(order="C"), dtype=result.dtype).reshape(result.shape)
 
 

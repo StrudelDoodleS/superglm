@@ -7,6 +7,9 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._group_matrix._group_matrix_core import _bincount_levels
+from superglm._group_matrix._group_matrix_support import unique_inverse
+
 
 def build_identifiability_projection(
     *,
@@ -31,11 +34,7 @@ def build_identifiability_projection(
             raise ValueError("geometry_weight must be finite and non-negative")
         if not np.any(weights > 0.0):
             raise ValueError("geometry_weight must retain at least one spline row")
-        counts = np.bincount(
-            inverse,
-            weights=weights,
-            minlength=basis.shape[0],
-        )
+        counts = _bincount_levels(inverse, weights, basis.shape[0])
     constraint = counts @ basis
     if np.linalg.norm(constraint) < 1e-12:
         return constraint_projection
@@ -75,7 +74,7 @@ def build_identifiability_projection_for_spec(
 ) -> NDArray | None:
     """Compute the identifiability projection for a spline spec."""
     x = np.asarray(x, dtype=np.float64).ravel()
-    support, inverse = np.unique(x, return_inverse=True)
+    support, inverse = unique_inverse(x)
     basis = spec._basis_matrix(support).toarray()
     if constraint_projection is not None:
         basis = basis @ constraint_projection

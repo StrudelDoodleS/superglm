@@ -17,6 +17,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike
+from superglm._row_arrays import row_array
 
 
 def readonly(values: NDArray, dtype: type | np.dtype | None = None) -> NDArray:
@@ -34,9 +35,14 @@ def readonly_float(values: NDArray) -> NDArray[np.float64]:
 def readonly_finite(values: NDArray, *, name: str) -> NDArray[np.float64]:
     """Return a write-protected float64 copy of ``values``, refusing non-finite or non-numeric input."""
     try:
-        result = np.array(values, dtype=np.float64, copy=True)
+        source = np.asarray(values, dtype=np.float64)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{name} must contain finite numeric values") from exc
+    if source.flags.c_contiguous:
+        result = row_array(*source.shape)
+        result[...] = source
+    else:
+        result = np.array(source, copy=True)
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain finite numeric values")
     result.setflags(write=False)

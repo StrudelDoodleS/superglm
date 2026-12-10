@@ -12,6 +12,7 @@ from typing import Literal, Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._row_arrays import row_array
 from superglm.distributional.observation import ResponseBounds
 from superglm.distributional.response import ResponseSpec
 from superglm.distributional.weights import (
@@ -345,9 +346,14 @@ class InitialParameterState:
     coefficient_hints: tuple[NDArray | None, ...] | None = None
 
     def __post_init__(self) -> None:
-        theta = _readonly_float_array(self.theta, name="theta")
-        if theta.ndim != 2:
+        source = np.asarray(self.theta, dtype=np.float64)
+        if source.ndim != 2:
             raise ValueError("theta must be two-dimensional")
+        if not np.all(np.isfinite(source)):
+            raise ValueError("theta must contain only finite values")
+        theta = row_array(*source.shape)
+        theta[:] = source
+        theta.setflags(write=False)
         if theta.shape[1] < 1:
             raise ValueError("theta must contain at least one parameter")
         object.__setattr__(self, "theta", theta)

@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 
 import superglm.distributional.kernels._tweedie_numba as _compiled
 from superglm._parallel import pooled_row_blocks
+from superglm._row_arrays import row_array
 from superglm.distributional.kernels._common import (
     PARALLEL_BLOCK,
     WeightSemantics,
@@ -137,14 +138,10 @@ def initialize_tweedie(
         or not lower < power < upper
     ):
         raise ValueError("Tweedie initialization must be finite and interior")
-    theta = np.column_stack(
-        (
-            np.full(len(response_values), mean),
-            np.full(len(response_values), dispersion),
-            np.full(len(response_values), power),
-        )
-    )
-    return readonly(theta, dtype=np.dtype(np.float64), shape=(len(response_values), 3))
+    theta = row_array(len(response_values), 3)
+    theta[:] = mean, dispersion, power
+    theta.setflags(write=False)
+    return theta
 
 
 def _strict_float64_vector(values: object, *, name: str) -> NDArray[np.float64]:

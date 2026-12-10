@@ -1673,16 +1673,17 @@ def test_the_rows_of_the_second_contractions_are_their_formulas(monkeypatch) -> 
     second, error, _ = _second_derivatives(p.rows, p.eta, p.step, p.stencils)
     contractions = derivatives_module._second_contractions
     values, errors, norms, drift = contractions(p, second, error)
-    trace = p.leverage_trace
+    weighted = p.leverages * p.weights
+    trace = sum(p.leverages[:, channel] for channel, (q, r) in enumerate(packed_pairs(3)) if q == r)
     for at, pair in enumerate(packed_pairs(3)):
-        np.testing.assert_array_equal(values[at], np.sum(p.weighted_blocks * second[pair], axis=1))
-        expected = np.sum(np.abs(p.weighted_blocks) * error[pair], axis=1)
+        np.testing.assert_array_equal(values[at], np.sum(weighted * second[pair], axis=1))
+        expected = np.sum(np.abs(weighted) * error[pair], axis=1)
         np.testing.assert_array_equal(errors[at], expected)
     for q in range(3):
         expected = (p.first_certificate[q] @ p.weights) * trace
         np.testing.assert_allclose(norms[q], expected, rtol=1e-13)
     size = np.sqrt(sum(first * first for first in p.first))
-    expected = np.sum(np.sqrt(trace)[:, None] * np.abs(p.weighted_blocks) * size)
+    expected = np.sum(np.sqrt(trace)[:, None] * np.abs(weighted) * size)
     assert drift == pytest.approx(expected, rel=1e-12) and drift > 0.0
 
     whole = laml_derivatives(family, layout, y, plan, **common).hessian_certificate
@@ -1691,6 +1692,29 @@ def test_the_rows_of_the_second_contractions_are_their_formulas(monkeypatch) -> 
         monkeypatch.setattr(derivatives_module, "_second_contractions", lambda *_, part=part: part)
         less = laml_derivatives(family, layout, y, plan, **common).hessian_certificate
         assert np.all(less <= whole) and np.any(less < whole)
+
+
+def test_a_gradient_pass_keeps_only_what_a_hessian_pass_reads_of_the_rows() -> None:
+    """Of arrays as long as the rows, a closed form's gradient-only pass keeps the third
+    derivatives, the leverages and the two's contraction, a contiguous run for each predictor.
+    Mutation check: the weighted leverages, which a block of rows forms for itself."""
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing.derivatives import LamlDerivativeWorkspace
+
+    family, layout, y, plan, options = _binned_case("K3-lookup")
+    workspace = LamlDerivativeWorkspace()
+    matrices = bounded_predictor_matrices(layout)
+    common = dict(dense_matrices=matrices, reuse=workspace, **options)
+    laml_derivatives(family, layout, y, plan, want_hessian=False, **common)
+    held = {
+        name
+        for name, value in vars(workspace._pass).items()
+        for array in (value if isinstance(value, list) else [value])
+        if isinstance(array, np.ndarray) and len(y) in array.shape and any(array.strides)
+    }
+    kept = {"eta", "y", "first", "stacked_first", "leverages", "first_leverage"}
+    assert {"first", "leverages", "first_leverage"} <= held <= kept
+    assert all(column.flags.c_contiguous for column in workspace._pass.first_leverage.T)
 
 
 @pytest.mark.pins_behaviour

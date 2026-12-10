@@ -78,7 +78,7 @@ from numba import njit
 from numpy.typing import NDArray
 
 from superglm._group_matrix._block_queue import BlockTask
-from superglm._group_matrix._group_matrix_algebra import _MAX_DISC_DISC_HIST_CELLS
+from superglm._group_matrix._group_matrix_algebra import _MAX_DISC_DISC_HIST_CELLS, PassFactors
 from superglm._group_matrix._group_matrix_core import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
@@ -93,6 +93,7 @@ from superglm._group_matrix._group_matrix_discretized import (
 )
 from superglm._group_matrix._group_matrix_kernels import _native, _ssp_gram_needs_exact
 from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
+from superglm._row_arrays import row_array
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DesignMatrix
@@ -114,6 +115,8 @@ _MIN_SHARDS = 8
 # moving to the worker that next claims it.
 MORSEL_ROWS = 2**12
 TABLE_BLOCK_ROWS = 2**17
+# Entries of an assembly's tables that one pool item zeroes.
+_ZEROED = 2**16
 # Rows a piece of a fibre pass aims to hold, and the share of the allowance that the pieces'
 # sums may take and that the rows held for them may.
 _PIECE_ROWS = 2**16
@@ -773,11 +776,11 @@ class JointTablePlan:
         )
         # One narrow array of every distinct column, the rows' levels contiguous per column:
         # the row passes read two columns sequentially and need no wider index.
-        self.index = np.empty((len(indices), layout.predictors[0].design.n), dtype=np.uint16)
+        self.index = row_array(len(indices), layout.predictors[0].design.n, dtype=np.uint16)
         for position, index in enumerate(indices):
             self.index[position] = index
         self.index.setflags(write=False)
-        self.dense = np.empty((len(dense), self.index.shape[1]))
+        self.dense = row_array(len(dense), self.index.shape[1])
         for position, values in enumerate(dense):
             self.dense[position] = values
         self.dense.setflags(write=False)
@@ -1294,11 +1297,28 @@ def _noop(_value) -> None:
 
 
 class JointTables:
-    """One assembly's tables: rows add into their shard's, the shards merge, and blocks read once."""
+    """One assembly's tables: rows add into their shard's, the shards merge, and blocks read once.
 
-    def __init__(self, plan: JointTablePlan) -> None:
+    ``factors`` keep the tables between a fit's assemblies (``PassFactors.spare_tables``).
+    """
+
+    def __init__(self, plan: JointTablePlan, factors: PassFactors | None = None) -> None:
         self.plan = plan
-        self._shards = np.zeros((plan.n_shards, plan.table_bytes // 8))
+        self._factors = factors
+        shape = (plan.n_shards, plan.table_bytes // 8)
+        shards = None
+        if factors is not None:
+            shards, factors.spare_tables = factors.spare_tables, None
+        if shards is None or shards.shape != shape:
+            shards = row_array(*shape)
+        self._shards = shards
+        # Several shards are each zeroed by the first task to add to one, so that the pages are in
+        # its cache; the one set, which every task adds to, here.
+        self._zeroed = [plan.one_table_set] * plan.n_shards
+        if plan.one_table_set:
+            pooled_row_blocks(
+                lambda start, stop: shards[0, start:stop].fill(0.0), shards.shape[1], _ZEROED
+            )
         self._shard_totals = np.zeros((plan.n_shards, plan.stack_rows))
         self._shard_products = np.zeros((plan.n_shards, plan.stack_rows, len(plan.dense)))
         # The channels that a block's rows hold for the fibre passes, none for a row not added,
@@ -1316,6 +1336,9 @@ class JointTables:
     def add_block(self, shard, stack, first, last, row_start, checked) -> bool:
         """Columns ``first..last`` of ``stack`` into ``shard``; see :func:`_joint_rows`."""
         plan = self.plan
+        if not self._zeroed[shard]:
+            self._shards[shard].fill(0.0)
+            self._zeroed[shard] = True
         plain = _joint_rows(
             self._shards[shard], self._shard_totals[shard], *plan.table_layout,
             plan.index, stack, first, last, row_start, checked,
@@ -1421,6 +1444,9 @@ class JointTables:
             if self._held_block is not None:
                 self._add_held(self._held_block)
             self._fibre_sums = pooled_for(_added_pieces, self._fibres, 1 << 12)
+        for tables, zeroed in zip(self._shards, self._zeroed, strict=True):
+            if not zeroed:
+                tables.fill(0.0)
         if len(self._shards) == 1:
             self._merged, self._totals = self._shards[0], self._shard_totals[0]
             self._products = self._shard_products[0]
@@ -1428,12 +1454,16 @@ class JointTables:
             self._merged = np.sum(self._shards, axis=0)
             self._totals = np.sum(self._shard_totals, axis=0)
             self._products = np.sum(self._shard_products, axis=0)
-        self.release()
+        self._held = np.empty((0, 0))
+        self._fibres = []
 
     def release(self) -> None:
-        """Let the shards' tables go; a pass that declines holds none through its fallback."""
+        """Give the tables up, to the factors that keep them: once the blocks have read them, or
+        where a pass declines, which holds none through its fallback."""
+        if self._factors is not None:
+            self._factors.spare_tables, self._factors = self._shards, None
         self._shards = self._shard_totals = self._shard_products = np.empty((0, 0))
-        self._held = np.empty((0, 0))
+        self._merged, self._held = np.empty(0), np.empty((0, 0))
         self._fibres = []
 
     def _entries(self, table: int, slot: int) -> NDArray:

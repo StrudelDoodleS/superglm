@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._lambda_box import information_unit, relative_bounds
+from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
@@ -190,14 +191,17 @@ def prepare_distributional_initialization(
         assert context.dense_matrices is not None
         eta = _evaluate_predictors_from_matrices(layout, coefficients, context.dense_matrices)
     else:
-        eta = np.empty((len(context.response), len(layout.predictors)), dtype=np.float64)
+        eta = row_array(len(context.response), len(layout.predictors))
         for rows in iter_row_chunks(len(context.response), context.chunk_size):
             eta[rows.start : rows.stop] = _predictor_values(
                 layout, coefficients, rows, include_offsets=True
             )
-    theta = np.empty_like(eta)
+    theta = row_array(*eta.shape)
     for state in layout.predictors:
-        theta[:, state.parameter_index] = state.link.inverse(eta[:, state.parameter_index])
+        for rows in row_blocks(len(eta)):
+            theta[rows, state.parameter_index] = state.link.inverse(
+                eta[rows, state.parameter_index]
+            )
     information = transform_natural_information(
         provider.expected_information_natural(theta, context.likelihood_plan), eta, context.links
     )

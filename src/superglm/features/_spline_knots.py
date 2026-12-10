@@ -37,6 +37,8 @@ def knot_geometry_data(
     active = weights > 0.0
     if not np.any(active):
         raise ValueError("sample_weight must not be all zero")
+    if np.all(active):
+        return values, weights
     return values[active], weights[active]
 
 

@@ -53,9 +53,9 @@ from superglm._group_matrix._lookup_tables import (
     _row_cell_map,
     _same_partition,
     gather_jobs,
-    row_array,
 )
 from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
+from superglm._row_arrays import row_array
 from superglm.distributional.layout import PredictorState, StackedLayout
 from superglm.distributional.solver._joint_tables import curve_columns
 from superglm.distributional.solver.packing import packed_pairs
@@ -73,6 +73,8 @@ _GROUPS = (*_SUPPORTS, *_LEVELS, *ONE_HOT_CODE_TYPES, DenseGroupMatrix)
 _LEVERAGE_MAX_CELLS = 1 << 26
 # Rows of every predictor's products a block of :meth:`BinnedRows.direction_rows` forms.
 _PRODUCT_ROWS = 2048
+# Rows of every term's table rows a block of :meth:`BinnedRows._index` forms.
+_INDEX_ROWS = 1 << 15
 # The compiled kernel every leverage job and every cross job calls (``pooled_for``'s ``kernels``).
 LEVERAGE_KERNELS = (_gather_channels,)
 CROSS_KERNELS = (_cross_job,)
@@ -345,9 +347,13 @@ class BinnedRows:
         """Each term's table rows for every row, ``(T, n)`` int32: formed once per reader."""
         if self._codes is None:
             terms = self._flat_terms()
-            codes = np.empty((len(terms), self.n), dtype=np.int32)
-            for t, (_, term) in enumerate(terms):
-                codes[t] = _table_codes(term, 0, self.n)
+            codes = row_array(len(terms), self.n, dtype=np.int32)
+
+            def fill(start: int, stop: int) -> None:
+                for t, (_, term) in enumerate(terms):
+                    codes[t, start:stop] = _table_codes(term, start, stop)
+
+            pooled_row_blocks(fill, self.n, _INDEX_ROWS)
             self._codes = codes
         return self._codes
 
@@ -446,7 +452,7 @@ class BinnedRows:
             np.multiply(block, scale, out=tables[offset : offset + block.size].reshape(block.shape))
             pairs.append((channels[(q, r)], t, u, offset, second))
             offset += block.size
-        out = np.zeros((self.n, len(channels)), dtype=np.float64)
+        out = row_array(self.n, len(channels))
         lines = self._line_products(inverse, slices)
 
         def add_lines(start: int, stop: int) -> None:
