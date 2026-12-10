@@ -295,7 +295,8 @@ def test_gradient_certificate_carries_the_theta_third_bound() -> None:
 
 
 def test_axis_derivatives_are_evaluated_once(monkeypatch) -> None:
-    """K axis derivatives cost one stacked kernel call: the admission check is the pass itself."""
+    """On the natural route K axis derivatives cost one stacked kernel call: the admission check
+    is the pass itself."""
     from superglm.distributional.smoothing.derivatives import (
         _analytic_first_derivative,
         _first_derivatives,
@@ -312,6 +313,7 @@ def test_axis_derivatives_are_evaluated_once(monkeypatch) -> None:
         calls.append(np.shape(args[2]))
         return original(self, *args)
 
+    monkeypatch.setattr(NegativeBinomialLS, "predictor_third_rows", lambda *args: None)
     monkeypatch.setattr(
         NegativeBinomialLS, "certified_predictor_curvature_directional_derivative", counted
     )

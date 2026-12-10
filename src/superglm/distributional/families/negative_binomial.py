@@ -650,6 +650,12 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
             float(np.sum(candidate.parameter_independent_carrier, dtype=np.float64)),
         )
 
+    def predictor_third_rows(self, y: NDArray, plan: FamilyLikelihoodPlan, links: Sequence[Link]):
+        """Compiled third derivatives in predictor coordinates for a gradient pass: the same
+        rows, where :meth:`predictor_rows` gives any.
+        """
+        return self.predictor_rows(y, plan, links, shared_last=False)
+
     def predictor_curvature_directional_derivative(
         self,
         y: NDArray,

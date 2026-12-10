@@ -68,6 +68,7 @@ SERIES_RATIO = 1.0 / 16.0
 _REMAINDER_COEFFICIENTS = tuple(
     (-1.0) ** (order + 1) * (order - 1.0) / order for order in range(2, SERIES_ORDER + 1)
 )
+_GAMMA_4 = _gamma(4)
 _GAMMA_8 = _gamma(8)
 _GAMMA_SERIES = _gamma(2 * (2 * SERIES_ORDER + 2))
 
@@ -327,27 +328,21 @@ def _tail_moment_two(ratio: float, start: float) -> float:
 
 @njit(cache=True)
 def _log_third_row(
-    row: int,
-    counts: NDArray[np.int64],
-    mean: NDArray[np.float64],
-    theta: NDArray[np.float64],
-    remainder: NDArray[np.float64],
-    remainder_error: NDArray[np.float64],
-    remainder_scale: NDArray[np.float64],
+    count: int,
+    row_mean: float,
+    row_theta: float,
+    remainder: float,
+    remainder_error: float,
+    remainder_scale: float,
     series_ratio: float,
     series_order: int,
     exponents: NDArray[np.float64],
     bernoulli: NDArray[np.float64],
-    third: NDArray[np.float64],
-    error: NDArray[np.float64],
-    used_series: NDArray[np.bool_],
     sums: NDArray[np.float64],
     sum_errors: NDArray[np.float64],
     coefficients: NDArray[np.float64],
-) -> None:
-    count = counts[row]
-    row_mean = mean[row]
-    row_theta = theta[row]
+):
+    """One row's ``(l_aaa, l_aab, l_abb, l_bbb, l_bbb's error bound, whether the series took it)``."""
     total = row_mean + row_theta
     q = row_mean / total
     p = row_theta / total
@@ -355,9 +350,9 @@ def _log_third_row(
     s = q * p
     # Closed forms in (a, b) = (log mean, log theta); each is a product of
     # singly rounded quotients and differences of the exact inputs.
-    third[row, 0] = -(count + row_theta) * r * s
-    third[row, 1] = s * (count * r - 2.0 * row_mean * p)
-    third[row, 2] = -(count - row_mean) * r * s
+    l_aaa = -(count + row_theta) * r * s
+    l_aab = s * (count * r - 2.0 * row_mean * p)
+    l_abb = -(count - row_mean) * r * s
     shifted = count - 1 if count > 1 else 0
 
     # Recurrence: l_bbb = sum_j alpha_j (mu - j)/t [(q - alpha_j)^2 - alpha_j beta_j - p q]
@@ -365,11 +360,11 @@ def _log_third_row(
     # cheap a-priori scale uses alpha <= 1, alpha beta <= 1/4, |mu - j| <= mu + y - 1.
     bracket_scale = (1.0 + q) * (1.0 + q) + 0.25 + p * q
     recurrence_scale = count * ((row_mean + shifted) / total) * bracket_scale + row_theta * (
-        remainder_scale[row] + 2.0 * q * q * q
+        remainder_scale + 2.0 * q * q * q
     )
     recurrence_error = _gamma_bound(float(count + 32)) * recurrence_scale + (
         1.0 + _gamma_bound(4.0)
-    ) * (row_theta * remainder_error[row])
+    ) * (row_theta * remainder_error)
 
     candidate = max(row_mean, float(shifted)) / row_theta <= series_ratio
     series_value = 0.0
@@ -380,7 +375,8 @@ def _log_third_row(
         weighted = 0.0
         weighted_absolute = 0.0
         weighted_error = 0.0
-        _scaled_power_sums(count, bernoulli, sums, sum_errors, coefficients)
+        if count > 1:  # the power sums are read only for counts above one
+            _scaled_power_sums(count, bernoulli, sums, sum_errors, coefficients)
         count_scale = float(count) / scale if count > 1 else 0.0
         for order in range(series_order, 1, -1):
             if count > 1:
@@ -394,7 +390,7 @@ def _log_third_row(
             else:
                 offset = 0.0
                 offset_error = 0.0
-            power = math.pow(row_mean / scale, exponents[order - 1])
+            power = _unit_or_pow(row_mean / scale, exponents[order - 1])
             mean_term = power * (((order - 1.0) / order * row_mean - count) / scale)
             mean_scale = power * (((order - 1.0) / order * row_mean + count) / scale)
             sign = -1.0 if order % 2 == 0 else 1.0
@@ -421,10 +417,8 @@ def _log_third_row(
         )
 
     if series_error < recurrence_error:
-        third[row, 3] = series_value
-        error[row] = (1.0 + _gamma_bound(64.0)) * series_error
-        used_series[row] = True
-        return
+        bound = (1.0 + _gamma_bound(64.0)) * series_error
+        return l_aaa, l_aab, l_abb, series_value, bound, True
     value = 0.0
     for j in range(count):
         offset_value = float(j)
@@ -434,10 +428,8 @@ def _log_third_row(
         difference = q - alpha
         bracket = difference * difference - alpha * beta - p * q
         value += alpha * ((row_mean - offset_value) / total) * bracket
-    value += row_theta * (remainder[row] + 2.0 * q * q * q)
-    third[row, 3] = value
-    error[row] = (1.0 + _gamma_bound(64.0)) * recurrence_error
-    used_series[row] = False
+    value += row_theta * (remainder + 2.0 * q * q * q)
+    return l_aaa, l_aab, l_abb, value, (1.0 + _gamma_bound(64.0)) * recurrence_error, False
 
 
 @njit(cache=True, nogil=True)
@@ -463,25 +455,14 @@ def _log_third_rows(
     sum_errors = np.empty(series_order)
     coefficients = np.empty(series_order)
     for row in range(start, stop):
-        _log_third_row(
-            row,
-            counts,
-            mean,
-            theta,
-            remainder,
-            remainder_error,
-            remainder_scale,
-            series_ratio,
-            series_order,
-            exponents,
-            bernoulli,
-            third,
-            error,
-            used_series,
-            sums,
-            sum_errors,
-            coefficients,
-        )
+        (
+            third[row, 0], third[row, 1], third[row, 2], third[row, 3],
+            error[row], used_series[row],
+        ) = _log_third_row(
+            counts[row], mean[row], theta[row],
+            remainder[row], remainder_error[row], remainder_scale[row],
+            series_ratio, series_order, exponents, bernoulli, sums, sum_errors, coefficients,
+        )  # fmt: skip
 
 
 def log_third_derivatives(
@@ -905,6 +886,32 @@ def _returns_to(reconstructed: float, target: float, scale: float, bound: float,
     )
 
 
+@njit(cache=True, error_model="numpy")
+def _effective_row(row_mean: float, row_theta: float, weight: float, prior: bool, past_one: float):
+    """One row of ``_domain``: ``(served, effective mean, effective size, at its Poisson limit)``.
+
+    ``past_one`` is the row's ``max(count - 1, 0)``. A row is served where every effective
+    parameter lies in the domain; one past its Poisson limit takes its surrogate size.
+    """
+    if not (DOMAIN_MIN <= row_mean <= DOMAIN_MAX and DOMAIN_MIN <= weight <= DOMAIN_MAX):
+        return False, 0.0, 0.0, False
+    scale = weight if prior else 1.0
+    effective_mean = scale * row_mean
+    if not DOMAIN_MIN <= effective_mean <= DOMAIN_MAX:
+        return False, 0.0, 0.0, False
+    reach = max(effective_mean, past_one)
+    effective_theta = scale * row_theta
+    poisson = reach < POISSON_LIMIT_RATIO * effective_theta
+    if poisson:
+        effective_theta = min(math.ldexp(reach, POISSON_SURROGATE_EXPONENT), DOMAIN_MAX)
+        if reach >= POISSON_LIMIT_RATIO * effective_theta:
+            return False, 0.0, 0.0, False
+    elif not DOMAIN_MIN <= row_theta <= DOMAIN_MAX:
+        return False, 0.0, 0.0, False
+    served = DOMAIN_MIN <= effective_theta <= DOMAIN_MAX
+    return served, effective_mean, effective_theta, poisson
+
+
 @njit(cache=True)
 def _declined():
     """``_row``'s answer for a row it does not serve."""
@@ -935,24 +942,15 @@ def _row(
     """
     target_hessian_mean = target_hessian_cross = target_hessian_theta = 0.0
     c = float(count)
-    if not (DOMAIN_MIN <= row_mean <= DOMAIN_MAX and DOMAIN_MIN <= weight <= DOMAIN_MAX):
+    past_one = max(c - 1.0, 0.0)
+    served, effective_mean, effective_theta, poisson = _effective_row(
+        row_mean, row_theta, weight, prior, past_one
+    )
+    if not served:
         return _declined()
     scale = weight if prior else 1.0
     multiplier = 1.0 if prior else weight
-    effective_mean = scale * row_mean
-    if not DOMAIN_MIN <= effective_mean <= DOMAIN_MAX:
-        return _declined()
-    reach = max(effective_mean, max(c - 1.0, 0.0))
-    effective_theta = scale * row_theta
-    poisson = reach < POISSON_LIMIT_RATIO * effective_theta
-    if poisson:
-        effective_theta = min(math.ldexp(reach, POISSON_SURROGATE_EXPONENT), DOMAIN_MAX)
-        if reach >= POISSON_LIMIT_RATIO * effective_theta:
-            return _declined()
-    elif not DOMAIN_MIN <= row_theta <= DOMAIN_MAX:
-        return _declined()
-    if not DOMAIN_MIN <= effective_theta <= DOMAIN_MAX:
-        return _declined()
+    reach = max(effective_mean, past_one)
     total = effective_mean + effective_theta
 
     remainder = remainder_error = remainder_scale = 0.0
@@ -1200,24 +1198,12 @@ def _zero_count_row(row_mean: float, row_theta: float, weight: float, prior: boo
     ``_row`` at count 0 with its recurrence route's direct channels: its domain tests and
     Poisson limit, so the same value and the same declines. Channels are read at order two.
     """
-    if not (DOMAIN_MIN <= row_mean <= DOMAIN_MAX and DOMAIN_MIN <= weight <= DOMAIN_MAX):
+    served, effective_mean, effective_theta, poisson = _effective_row(
+        row_mean, row_theta, weight, prior, 0.0
+    )
+    if not served:
         return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    scale = weight if prior else 1.0
     multiplier = 1.0 if prior else weight
-    effective_mean = scale * row_mean
-    if not DOMAIN_MIN <= effective_mean <= DOMAIN_MAX:
-        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    # ``_row``'s reach, ``max(mean, count - 1)``, is the effective mean at count 0.
-    effective_theta = scale * row_theta
-    poisson = effective_mean < POISSON_LIMIT_RATIO * effective_theta
-    if poisson:
-        effective_theta = min(math.ldexp(effective_mean, POISSON_SURROGATE_EXPONENT), DOMAIN_MAX)
-        if effective_mean >= POISSON_LIMIT_RATIO * effective_theta:
-            return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    elif not DOMAIN_MIN <= row_theta <= DOMAIN_MAX:
-        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    if not DOMAIN_MIN <= effective_theta <= DOMAIN_MAX:
-        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     ratio = effective_mean / effective_theta
     logarithm = math.log1p(ratio)
     row_value = multiplier * (0.0 - effective_theta * logarithm)
@@ -1322,12 +1308,96 @@ def predictor_rows(
     return True, total + carry
 
 
+@njit(cache=True, nogil=True, error_model="numpy")
+def third_predictor_rows(
+    counts: NDArray[np.int64],
+    weights: NDArray[np.float64],
+    prior: bool,
+    eta: NDArray[np.float64],
+    first: int,
+    last: int,
+    exponents: NDArray[np.float64],
+    bernoulli: NDArray[np.float64],
+    values: NDArray[np.float64],
+    error: NDArray[np.float64],
+) -> bool:
+    """Rows ``first..last`` of ``eta`` ``(n, 2)`` into ``values`` ``(2, n, 3)``: completed.
+
+    ``values[q, i]`` is row ``i``'s packed predictor curvature (mean-mean, mean-size,
+    size-size) differentiated along predictor ``q``: ``_log_third_row``'s channels, at the
+    row's Poisson limit the mean's alone, times a frequency weight. ``error[i]`` bounds the
+    error of ``values[1, i, 2]``, the one entry not in closed form, as the natural route's
+    certificate does. Arrays whose row counts are not the predictors', or a row that route
+    refuses (a parameter outside the domain, an infinite size, a value or bound that is not
+    finite), leave ``completed`` False.
+    """
+    rows = eta.shape[0]
+    if not (
+        counts.shape[0] == rows
+        and weights.shape[0] == rows
+        and eta.shape[1] == 2
+        and values.shape[0] == 2
+        and values.shape[1] == rows
+        and values.shape[2] == 3
+        and error.shape[0] == rows
+        and 0 <= first <= last <= rows
+    ):
+        return False
+    sums = np.empty(SERIES_ORDER)
+    sum_errors = np.empty(SERIES_ORDER)
+    coefficients = np.empty(SERIES_ORDER)
+    for i in range(first, last):
+        count = counts[i]
+        weight = weights[i]
+        row_theta = math.exp(eta[i, 1])
+        if not row_theta < math.inf:
+            return False
+        served, effective_mean, effective_theta, poisson = _effective_row(
+            math.exp(eta[i, 0]), row_theta, weight, prior, max(float(count) - 1.0, 0.0)
+        )
+        if not served:
+            return False
+        remainder, remainder_error, remainder_scale = _ratio_remainder_row(
+            effective_mean / effective_theta
+        )
+        l_aaa, l_aab, l_abb, l_bbb, bound, _ = _log_third_row(
+            count, effective_mean, effective_theta, remainder, remainder_error, remainder_scale,
+            SERIES_RATIO, SERIES_ORDER, exponents, bernoulli, sums, sum_errors, coefficients,
+        )  # fmt: skip
+        if poisson:  # ``_poisson_limit_theta_channels``
+            bound = np.nextafter(bound + abs(l_bbb), math.inf)
+            l_aab = l_abb = l_bbb = 0.0
+        multiplier = 1.0 if prior else weight
+        l_aaa *= multiplier
+        l_aab *= multiplier
+        l_abb *= multiplier
+        l_bbb *= multiplier
+        bound = np.nextafter((1.0 + _GAMMA_4) * (bound * multiplier), math.inf)
+        if not (
+            math.isfinite(l_aaa)
+            and math.isfinite(l_aab)
+            and math.isfinite(l_abb)
+            and math.isfinite(l_bbb)
+            and math.isfinite(bound)
+        ):
+            return False
+        values[0, i, 0] = -l_aaa
+        values[0, i, 1] = -l_aab
+        values[0, i, 2] = -l_abb
+        values[1, i, 0] = -l_aab
+        values[1, i, 1] = -l_abb
+        values[1, i, 2] = -l_bbb
+        error[i] = bound
+    return True
+
+
 # The kernels the worker pool runs (``nogil``, never ``prange``), each writing
 # only its own rows' outputs.
 _POOLED_ROW_KERNELS = (
     theta_series_serial,
     evaluate_rows,
     predictor_rows,
+    third_predictor_rows,
     _log_third_rows,
     _log_fourth_rows,
     _size_information_rows,
@@ -1341,4 +1411,5 @@ __all__ = [
     "log_third_derivatives",
     "predictor_rows",
     "theta_series_serial",
+    "third_predictor_rows",
 ]
