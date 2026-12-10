@@ -137,6 +137,43 @@ def test_a_splice_is_offered_every_check_and_reads_its_pieces_inputs(kind):
     assert check_inputs(session.model, asked) == ["group", "age"]
 
 
+# --------------------------------------------------------------------------- a shape at 0
+
+
+def test_the_held_out_bands_flag_a_wrong_level_when_the_tail_shape_is_at_0():
+    """With a tail lighter than exponential the fitted shape sits at its lower wall, 0. The
+    replicates' shapes were drawn at 0 or 1, so Actual over expected and Mean reliability
+    flagged nothing, however wrong the level. Outcomes 1.3 times the model's leave most of
+    both bands, and outcomes from the model's own law leave neither."""
+
+    def light(n, seed):
+        X, y, _ = book(n, seed)
+        above = y > U
+        p = np.random.default_rng(seed).uniform(size=np.count_nonzero(above))
+        y[above] = U + stats.genpareto.ppf(p, -0.1, scale=7_000.0)
+        return X, y
+
+    splice = sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("group")])
+    X, y = light(3_000, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit(X, y)
+    assert splice.tail_.predict_parameters(X.iloc[:1])["shape"].iloc[0] < 1e-6
+    held_X, held_y = light(1_500, 2)
+
+    def flagged(scale):
+        held = EvaluationDataset("validation", "Validation", held_X, scale * held_y)
+        replicates = null_replicates(splice, held, inputs=["group"])
+        bodies = (
+            check_body(report, splice, held, inputs=["group"], replicates=replicates)
+            for report in ("check_ae", "check_mean")
+        )
+        return [body["outside"] / body["cells"] for body in bodies]
+
+    assert flagged(1.0) == [0.0, 0.0]
+    assert min(flagged(1.3)) > 0.5
+
+
 # --------------------------------------------------------------------------- A12
 
 

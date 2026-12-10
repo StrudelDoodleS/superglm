@@ -160,6 +160,14 @@ class BoundedPowerLink:
         probability = expit(np.asarray(eta, dtype=np.float64))
         return self.lower + (self.upper - self.lower) * probability
 
+    def delta_inverse(self, eta: NDArray, eta_hat: NDArray) -> NDArray[np.float64]:
+        """``inverse``'s tangent at ``eta_hat``, read at ``eta`` and clipped inside the walls."""
+        return np.clip(
+            self.inverse(eta_hat) + self.deriv_inverse(eta_hat) * (eta - eta_hat),
+            np.nextafter(self.lower, self.upper),
+            np.nextafter(self.upper, self.lower),
+        )
+
     def deriv(self, mu: NDArray) -> NDArray[np.float64]:
         values = self._interior_values(mu, name="derivative")
         return (self.upper - self.lower) / ((values - self.lower) * (self.upper - values))

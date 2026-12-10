@@ -822,7 +822,8 @@ class DenseDistributionalModel:
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
         """One parameter's inverse link of its predictors ``column``, and where it has no value.
 
-        The one place a SuperLSS turns a predictor into a parameter: a predictor
+        The one place a SuperLSS turns a predictor into a parameter, but for the posterior
+        draws of one its link keeps between two walls (``posterior_parameters``): a predictor
         outside the link's declared domain (``outside_domain``) is read at one
         inside it instead, since at its own the inverse can overflow, or a floor
         in it quote a value; the caller refuses those rows or sets them to NaN.

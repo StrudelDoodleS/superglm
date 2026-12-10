@@ -50,6 +50,9 @@ class Link(Protocol):
         protection (``stabilize_eta``; a band of plus or minus 20).
         multiplicative — the mean is ``exp(eta)``, so an effect on the predictor
         multiplies it (False).
+        delta_inverse — ``(eta, eta_hat) -> theta``, for a link that keeps a
+        parameter between two walls: what a posterior draw ``eta`` about the
+        fitted ``eta_hat`` becomes (none: the draw goes through ``inverse``).
     Each is read from the link's class (``_utils.declared``), so an object that
     forwards attribute reads to a shipped link takes the defaults.
 

@@ -520,6 +520,29 @@ def test_on_held_out_rows_the_level_is_barnards_over_posterior_replicates(book, 
     _clean(result)
 
 
+def test_held_out_excesses_twice_the_tails_leave_the_band_when_its_shape_is_at_0():
+    """With a tail lighter than exponential the fitted shape sits at its lower wall, 0. Its
+    replicates' shapes were drawn at 0 or 1, and no held-out excess could leave their band."""
+
+    def light(n, seed):
+        X, y = _book(n, seed)
+        above = y > THRESHOLD
+        p = np.random.default_rng(seed).uniform(size=np.count_nonzero(above))
+        y[above] = THRESHOLD + stats.genpareto.ppf(p, -0.1, scale=2000.0)
+        return X, y
+
+    X, y = light(3000, 1)
+    model = _quiet(Splice(GammaLS(), threshold=THRESHOLD, terms=[cat("g")]).fit, X, y)
+    assert model.tail_.predict_parameters(X.iloc[:1])["shape"].iloc[0] < 1e-6
+    held_X, held_y = light(1500, 2)
+    doubled = np.where(held_y > THRESHOLD, 2.0 * held_y - THRESHOLD, held_y)
+    right = sg.tail_qq(model, held_X, held_y, parameter_uncertainty=True)
+    wrong = sg.tail_qq(model, held_X, doubled, parameter_uncertainty=True)
+    assert right.level_source == wrong.level_source == "simulated"
+    assert not right.flagged
+    assert wrong.flagged
+
+
 @pytest.fixture(scope="module")
 def wide_tail():
     """A splice whose tail scale moves with an input ``x`` and whose shape is held near 0: far

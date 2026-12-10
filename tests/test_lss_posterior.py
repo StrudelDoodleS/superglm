@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +11,15 @@ import pandas as pd
 import pytest
 from scipy import linalg, special, stats
 
-from superglm import Categorical, Numeric, Spline
+from superglm import (
+    Categorical,
+    GeneralizedParetoLSS,
+    Numeric,
+    Spline,
+    SuperLSS,
+    TweedieLSS,
+    TwoPieceNormalLSS,
+)
 from superglm._frame import as_eager_frame
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional import Predictor
@@ -366,6 +375,101 @@ def test_chunking_never_changes_the_pushforward(fit_case) -> None:
         + 8.0 * n_eps / (1.0 - n_eps) * summary_scale
     )
     np.testing.assert_allclose(unchunked.to_numpy(), small.to_numpy(), rtol=0.0, atol=summary_bound)
+
+
+def _wall_case(parameter: str):
+    """``(family, its predictors, y)`` whose data press ``parameter`` against a wall: a tail
+    lighter than exponential, a power of 4/3 above its upper wall, a skew beyond its bound."""
+    u = (np.arange(300) + 0.5) / 300
+    if parameter == "shape":
+        family = GeneralizedParetoLSS()
+        return family, [family.scale(), family.shape()], 1000.0 * stats.genpareto.ppf(u, -0.1)
+    if parameter == "power":
+        family = TweedieLSS(power_lower=1.05, power_upper=1.2)
+        rng = np.random.default_rng(20261210)
+        y = np.array([rng.gamma(2.0, 100.0, k).sum() for k in rng.poisson(1.0, 300)])
+        return family, [family.mu(), family.phi(), family.p()], y
+    family = TwoPieceNormalLSS(skew_bound=0.5)
+    return family, [family.location(), family.scale(), family.skew()], stats.expon.ppf(u)
+
+
+def _fitted_alone(family, predictors, y) -> DenseDistributionalModel:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        X = pd.DataFrame(index=np.arange(len(y)))
+        return SuperLSS(family, *predictors).fit(X, y)._require_fitted()
+
+
+def _parameter_draws(family, predictors, y, parameter, n_draws) -> tuple[float, np.ndarray]:
+    """The fitted ``parameter`` of a model without covariates, and its posterior draws."""
+    fitted, row = _fitted_alone(family, predictors, y), pd.DataFrame(index=[0])
+    index = [spec.name for spec in family.parameters].index(parameter)
+    draws = posterior_draws(fitted, n_draws, seed=3)
+    _, theta = next(iter(posterior_parameters(fitted, row, draws)))
+    return float(fitted.predict_parameters(row)[0, index]), theta[:, 0, index]
+
+
+@pytest.mark.parametrize("parameter", ["shape", "power", "skew"])
+def test_draws_of_a_parameter_at_its_wall_stay_there(parameter) -> None:
+    """At a wall the bounded link is flat, so a draw taken through it landed on one wall or the
+    other (or, for a Tweedie power, on the wall itself, which is outside its support)."""
+    family, predictors, y = _wall_case(parameter)
+    support = next(spec.support for spec in family.parameters if spec.name == parameter)
+    estimate, drawn = _parameter_draws(family, predictors, y, parameter, 200)
+    margin = 0.01 * (support.upper - support.lower)
+    assert min(estimate - support.lower, support.upper - estimate) < margin
+    assert np.all(np.abs(drawn - estimate) < margin)
+
+
+def test_draws_of_a_tail_shape_near_its_wall_spread_as_the_shapes_own_law() -> None:
+    """Near 0 the shape's estimate has standard error ``(1 + shape) / sqrt(n)`` on its own scale
+    (Smith 1985), clipped at 0. Through the link the top twentieth of the draws passed 0.9."""
+    n = 300
+    family = GeneralizedParetoLSS()
+    y = 1000.0 * stats.genpareto.ppf((np.arange(n) + 0.5) / n, 0.02)
+    estimate, drawn = _parameter_draws(family, [family.scale(), family.shape()], y, "shape", 2000)
+    assert 0.0 < estimate < 0.03
+    p = [0.05, 0.5, 0.95]
+    law = np.maximum(estimate + stats.norm.ppf(p) * (1.0 + estimate) / np.sqrt(n), 0.0)
+    np.testing.assert_allclose(np.quantile(drawn, p), law, rtol=0.0, atol=0.015)
+
+
+@pytest.mark.pins_behaviour
+def test_a_draw_at_the_fit_is_the_prediction_of_a_parameter_between_walls() -> None:
+    """Pins that a draw equal to the fit reads the rows' predicted parameters, their offsets and
+    ``shift`` included, where the draws are taken about the fit: the shape's predictor is moved
+    by 2, across which its link is far from its tangent."""
+    family = GeneralizedParetoLSS()
+    y = 1000.0 * stats.genpareto.ppf((np.arange(300) + 0.5) / 300, 0.3)
+    fitted = _fitted_alone(family, [family.scale(), family.shape()], y)
+    draw = PosteriorDraws(
+        coefficients=np.asarray(fitted.coefficients)[None, :],
+        covariance_kind="fixed",
+        seed=0,
+        coefficient_names=tuple(fitted.layout.coefficient_names),
+    )
+    rows, offset = pd.DataFrame(index=range(3)), np.array([-2.0, 0.0, 2.0])
+    shift = np.column_stack([np.zeros(3), [0.0, 2.0, -2.0]])
+    blocks = posterior_parameters(fitted, rows, draw, offsets={"shape": offset}, shift=shift)
+    _, theta = next(iter(blocks))
+    expected = fitted.predict_parameters(rows, offsets={"shape": offset + shift[:, 1]})
+    np.testing.assert_allclose(theta[0], expected, rtol=1e-12)
+
+
+@pytest.mark.pins_behaviour
+def test_draws_of_an_unwalled_parameter_go_through_its_inverse_link(fit_case) -> None:
+    """Pins the push-forward of a family no parameter of which lies between two walls: each
+    draw's predictor through the fitted inverse link, bit for bit."""
+    fitted, X, _ = fit_case
+    head = X.iloc[:40]
+    drawn = posterior_draws(fitted, 32, seed=3)
+    _, theta = next(iter(posterior_parameters(fitted, head, drawn)))
+    design = build_joint_prediction_design(
+        as_eager_frame(head), fitted.compiled_predictors, fitted.layout
+    )
+    for index, state in enumerate(fitted.layout.predictors):
+        eta = drawn.coefficients[:, state.coefficient_slice] @ design.local[state.name].T
+        assert np.array_equal(theta[:, :, index], state.link.inverse(eta))
 
 
 def test_parameter_bounds_bracket_the_plug_in_estimate(fit_case) -> None:
