@@ -13,6 +13,7 @@ from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._group_matrix_core import DenseGroupMatrix
 from superglm._group_matrix._group_matrix_discretized import (
     DiscretizedSplineCategoricalGroupMatrix,
+    DiscretizedTensorGroupMatrix,
 )
 from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
@@ -34,6 +35,7 @@ from superglm.features import (
     Spline,
     SplineCategorical,
 )
+from superglm.features.interaction import TensorInteraction
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 
@@ -49,6 +51,9 @@ NAMES = ("negative_binomial", "tweedie", "gamma", "gaussian")
 
 def _frame(n=N):
     rng = np.random.default_rng(20261210)
+    # ``y`` is a step of ``t``, whose values are few enough for a bin each.
+    extra = np.random.default_rng(7)
+    t = extra.choice(np.linspace(-1, 1, 17), n)
     return as_eager_frame(
         pd.DataFrame(
             {
@@ -59,6 +64,9 @@ def _frame(n=N):
                 "r": rng.choice([f"r{level}" for level in range(9)], n),
                 "u": rng.normal(size=n),
                 "v": rng.uniform(-2, 2, n),
+                "t": t,
+                "y": np.floor(4 * t) / 4,
+                "w": extra.choice([f"w{level}" for level in range(300)], n),
             }
         )
     ), rng
@@ -123,6 +131,71 @@ CURVES = {
     "beside_dense_columns": (
         _curves({"u": Numeric(), "x": _spline(8), "g": Categorical()}, ("x", "g")),
         {"x": _spline(5), "u": Numeric(), "v": Polynomial(degree=2)},
+    ),
+}
+
+
+def _surfaces(features, *pairs, **options):
+    """``features`` and a tensor of each pair, its knots by margin from ``options``."""
+    knots = {"t": 4, "x": 4, "y": 3, "z": 5, "u": 4, "v": 3, **options}
+    return features, {
+        f"{a}:{b}": TensorInteraction(a, b, n_knots=(knots[a], knots[b])) for a, b in pairs
+    }
+
+
+_SPLINES = {"x": _spline(8), "z": _spline(6), "u": _spline(5), "v": _spline(5)}
+TENSORS = {
+    "beside_every_group": (
+        _surfaces(
+            {"x": _spline(8), "u": _spline(5), "g": Categorical(), "r": RandomEffect()}
+            | {"v": Numeric(), "z": _spline(6)},
+            ("x", "z"),
+        ),
+        {"x": _spline(5), "g": Categorical(), "v": Numeric()},
+    ),
+    "beside_intercepts": (_surfaces({"x": _spline(8), "z": _spline(6)}, ("x", "z")), {}),
+    "in_the_second_alone": (
+        {"x": _spline(8), "g": Categorical()},
+        _surfaces({"x": _spline(5), "u": _spline(5)}, ("x", "u")),
+    ),
+    "sharing_a_margin": (_surfaces(_SPLINES, ("x", "z"), ("u", "z")), {"x": _spline(5)}),
+    # One partner's rows are added over its first margin's bins, the other's over its second's.
+    "sharing_none": (
+        _surfaces(_SPLINES, ("x", "z"), ("u", "v"), u=8),
+        _surfaces(_SPLINES, ("x", "v"), v=9),
+    ),
+    # The second predictor's is over the first's cells with margins of its own, and the mean's
+    # second over cells that the first's determine.
+    "over_the_same_cells": (
+        _surfaces({"t": _spline(8), "y": _spline(4), "z": _spline(6)}, ("t", "z"), ("y", "z")),
+        _surfaces(
+            {"t": _spline(5), "z": _spline(4), "u": _spline(4), "g": Categorical()}, ("t", "z"), t=6
+        ),
+    ),
+    "the_finer_second": (
+        _surfaces({"t": _spline(8), "y": _spline(4), "z": _spline(6)}, ("y", "z")),
+        _surfaces({"t": _spline(5), "z": _spline(4)}, ("t", "z")),
+    ),
+    "decomposed": (
+        (
+            {"x": _spline(8), "z": _spline(6), "g": Categorical()},
+            {"x:z": TensorInteraction("x", "z", n_knots=(4, 5), decompose=True)},
+        ),
+        {"u": _spline(5)},
+    ),
+    "beside_curves": (
+        (
+            {"x": _spline(8), "z": _spline(6), "g": Categorical()},
+            {
+                "x:g": SplineCategorical("x", "g"),
+                "x:z": TensorInteraction("x", "z", n_knots=(4, 5)),
+            },
+        ),
+        _curves({"z": _spline(5), "g": Categorical()}, ("z", "g")),
+    ),
+    "few_rows_by_many_levels": (
+        _surfaces({"x": _spline(8), "u": _spline(6), "w": RandomEffect()}, ("x", "u")),
+        {"w": RandomEffect()},
     ),
 }
 
@@ -243,6 +316,136 @@ def test_a_curve_per_level_reads_what_the_group_routes_form(monkeypatch, make, c
     _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
 
 
+@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
+@pytest.mark.parametrize("case", TENSORS)
+def test_a_tensor_reads_what_the_group_routes_form(monkeypatch, make, case):
+    """Tensors beside every kind of group, in one predictor and in two, whose margins or cells other
+    terms share. Mutation checks: a fibre closed on the second margin's basis, or not cleared after
+    it; a partner tensor added over its other margin, or read with its margins transposed; a pair
+    of tensors, or a group that a tensor's cells determine, read the wrong way round; another
+    margins' pass for a tensor over the same cells; and a tensor's majorant over its cells."""
+    problem = _problem(make, TENSORS[case], offsets=case == "beside_every_group")
+    _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
+
+
+def test_a_tensors_pass_reads_the_partners_its_cells_do_not_settle():
+    """Work, not wall time. Mutation checks: a main effect on a tensor's own margin in its pass, a
+    pair of tensors in both passes, and tensors that share their cells in either's."""
+    layout = _problem(TweedieLSS, TENSORS["over_the_same_cells"])[1]
+    plan = joint_table_plan(layout, BUDGET)
+    _t, _y, _z, t_by_z, y_by_z, u, g = range(7)
+    passes = [(fibre.margins.column, fibre.channels, fibre.columns) for fibre in plan.fibres]
+    # A pass per set of margins, over both predictors' blocks.
+    assert passes == [(t_by_z, [1], [u, g]), (y_by_z, [0, 1], [0, u, g]), (t_by_z, [3], [u, g])]
+    assert not any(fibre.partners for fibre in plan.fibres)
+
+    layout = _problem(TweedieLSS, TENSORS["sharing_none"])[1]
+    plan = joint_table_plan(layout, BUDGET)
+    first, second, third = (fibre.margins for fibre in plan.fibres)
+    partners = [set(fibre.partners) for fibre in plan.fibres]
+    assert partners == [{second, third}, {third}, set()]
+    assert (second.at, third.at) == (0, 1)
+
+
+@pytest.mark.parametrize("sums_per_add", (1e-6, 1e9), ids=("each_row", "each_cell"))
+@pytest.mark.parametrize("case", ("sharing_none", "few_rows_by_many_levels"))
+def test_small_cells_and_large_read_the_same(monkeypatch, case, sums_per_add):
+    """Every cell's rows added to its fibre, and every cell's sums. Mutation check: a small cell's
+    rows added without its second margin's basis."""
+    monkeypatch.setattr(_joint_tables, "_SUMS_PER_ADD", sums_per_add)
+    problem = _problem(TweedieLSS, TENSORS[case])
+    few_rows = [fibre.layout[0] for fibre in joint_table_plan(problem[1], BUDGET).fibres]
+    assert all(rows == 0 for rows in few_rows) if sums_per_add > 1 else min(few_rows) > N / 2
+    _check_geometry(problem, monkeypatch, compiled=True)
+
+
+def _hold_in_blocks(monkeypatch, layout, rows):
+    """A plan of the layout that holds ``rows`` rows of its fibre passes' channels at a time."""
+    held = len(joint_table_plan(layout, BUDGET).held)
+    monkeypatch.setattr(_joint_tables, "MORSEL_ROWS", 31)
+    monkeypatch.setattr(_joint_tables, "_FIBRE_SHARE", BUDGET // (8 * held * rows))
+    assert joint_table_plan(layout, BUDGET).held_rows == rows
+
+
+@pytest.mark.parametrize("rows", ("held_at_once", "held_in_blocks"))
+@pytest.mark.parametrize("make", (TweedieLSS, GammaLS), ids=("compiled", "natural"))
+def test_a_tensors_pass_sums_every_block_and_piece(monkeypatch, make, rows):
+    """Rows held in one block or in several, and cells cut into pieces, the same bits at any worker
+    count. Mutation checks: a block's rows left out when the next begins, or added to it, a block's
+    order read as the first's, and a piece left out of the sum."""
+    problem = _problem(make, TENSORS["sharing_none"])
+    expected = _geometry(problem, monkeypatch, joint=False)
+    monkeypatch.setattr(chunking, "STACK_BLOCK_ROWS", 31)
+    monkeypatch.setattr(_joint_tables, "MORSEL_ROWS", 31)
+    monkeypatch.setattr(_joint_tables, "_SHARD_ROWS", 257)
+    monkeypatch.setattr(_joint_tables, "_PIECE_ROWS", 700)
+    if rows == "held_in_blocks":
+        _hold_in_blocks(monkeypatch, problem[1], 1001)
+    plan = joint_table_plan(problem[1], BUDGET)
+    assert plan.one_table_set == (rows == "held_in_blocks")
+    if rows == "held_at_once":
+        assert plan.held_rows == N and min(len(fibre.pieces) for fibre in plan.fibres) > 4
+    found = []
+    for n_jobs in (1, 4):
+        with parallel_config(n_jobs=n_jobs):
+            found.append(_geometry(problem, monkeypatch, chunk=900))
+    _assert_same_geometry(found[0], expected)
+    np.testing.assert_array_equal(found[0].data_curvature, found[1].data_curvature)
+    np.testing.assert_array_equal(found[0].score_data, found[1].score_data)
+    np.testing.assert_array_equal(found[0].formed().majorant, found[1].formed().majorant)
+
+
+@pytest.mark.parametrize("rows", ("held_at_once", "held_in_blocks"))
+def test_a_block_the_tables_decline_adds_nothing_to_a_tensors_pass(monkeypatch, rows):
+    """Rows of one chunk whose channels leave the plain range keep the group routes, and the others
+    the tables. Mutation check: rows that are not added and hold what the last block's did."""
+    family, layout, response, plan, coefficients = _problem(GammaLS, TENSORS["sharing_a_margin"])
+    values = plan.weights.values.copy()
+    values[2345] = 2.0**-200
+    plan = family.bind_likelihood(response, resolved_prior(values), COMPLETE_OBSERVATION)
+    problem = family, layout, response, plan, coefficients
+    expected = _geometry(problem, monkeypatch, joint=False)
+    monkeypatch.setattr(chunking, "contraction_block_rows", lambda _n, _bytes, chunk: chunk)
+    if rows == "held_in_blocks":
+        _hold_in_blocks(monkeypatch, layout, 1001)
+    seen = _row_passes(monkeypatch)
+    _assert_same_geometry(_geometry(problem, monkeypatch, chunk=1000), expected)
+    assert seen["natural"] == 5
+
+
+@pytest.mark.parametrize("held", ("cell", "bin", "factor", "transform"))
+def test_a_tensor_out_of_range_keeps_the_group_routes(held):
+    """Mutation checks: a tensor's cells, bins, margins or transform used as they come."""
+    layout = _problem(GammaLS, TENSORS["beside_intercepts"])[1]
+    tensor = layout.predictors[0].design.group_matrices[-1]
+    assert type(tensor) is DiscretizedTensorGroupMatrix
+    assert joint_table_plan(layout, BUDGET) is not None
+    if held == "cell":
+        # Two pairs of bins in one cell.
+        tensor.bin_idx = np.where(tensor.bin_idx == 1, 0, tensor.bin_idx)
+    elif held == "bin":
+        tensor.B1_unique_t = tensor.B1_unique_t[:-1]
+    elif held == "factor":
+        tensor.B1_unique_t = tensor.B1_unique_t * 2.0**200
+    else:
+        tensor.R_inv = tensor.R_inv[:-1]
+        tensor.B_unique = tensor.B_unique[:, :-1]
+    assert joint_table_plan(layout, BUDGET) is None
+
+
+def test_tensors_past_their_allowances_keep_the_group_routes():
+    """The rows in cell order are charged to ``max_memory``, and the passes' sums and held rows to
+    the tables' allowance. Mutation checks: either left out of the charge."""
+    layout = _problem(GammaLS, TENSORS["sharing_none"])[1]
+    plan = joint_table_plan(layout, BUDGET)
+    for spare in (0, -1):
+        with parallel_config(max_memory=4 * (plan.copy_bytes + spare)):
+            assert (joint_table_plan(layout, BUDGET) is None) == (spare < 0)
+    sums = sum(8 * fibre.products * fibre.width for fibre in plan.fibres)
+    assert joint_table_plan(layout, plan.table_bytes + sums) is None
+    assert joint_table_plan(layout, 4 * (plan.table_bytes + sums)) is not None
+
+
 def test_an_unbinned_curve_per_level_reads_what_the_group_routes_form(monkeypatch):
     """An exact spline's distinct rows, held as a support: the column counts them and not bins."""
     features = {"x": Spline(kind="cr", n_knots=8), "g": Categorical()}
@@ -317,6 +520,7 @@ BLOCKS = {
     "dense_alone": DENSE["dense_alone"],
     "curves": CURVES["in_two_predictors"],
     "both": CURVES["beside_dense_columns"],
+    "tensors": TENSORS["beside_every_group"],
 }
 
 
@@ -350,8 +554,8 @@ def test_a_blocks_rows_read_their_own_values(monkeypatch, make, shard_rows, case
 @pytest.mark.parametrize("make", COMPILED, ids=NAMES[:2])
 @pytest.mark.parametrize(
     "case",
-    (DENSE["beside_every_group"], CURVES["two_by_one_categorical"]),
-    ids=("dense", "curves"),
+    (DENSE["beside_every_group"], CURVES["two_by_one_categorical"], TENSORS["sharing_none"]),
+    ids=("dense", "curves", "tensors"),
 )
 def test_a_predictor_pass_reads_what_the_row_route_reads(monkeypatch, make, case):
     """The likelihood, the predictor change and the published predictors, the groups summed in the
@@ -511,6 +715,34 @@ def test_a_fit_with_a_curve_per_level_reads_the_same_numbers_through_the_tables(
     _assert_same_fit(monkeypatch, build, frame, y)
 
 
+def test_a_fit_with_a_tensor_reads_the_same_numbers_through_the_tables(monkeypatch):
+    """As above. Mutation check: a tensor's score or curvature left out of the tables."""
+    rng = np.random.default_rng(9)
+    frame = pd.DataFrame(
+        {
+            "x": rng.integers(0, 30, N).astype(float),
+            "z": rng.integers(0, 25, N).astype(float),
+            "g": rng.choice(["a", "b", "c"], N),
+        }
+    )
+    bend = np.sin(frame["x"] / 5) * np.cos(frame["z"] / 7) + frame["x"] / 30
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + 0.4 * np.exp(bend.to_numpy()))).astype(float)
+
+    def build():
+        family = NegativeBinomialLS()
+        mean = [
+            s("x", kind="cr", k=7),
+            s("z", kind="cr", k=7),
+            cat("g"),
+            ti("x", "z", n_knots=(4, 4)),
+        ]
+        return SuperLSS(
+            family, family.mean(*mean), family.theta(s("x", kind="cr", k=5)), discrete=True
+        )
+
+    _assert_same_fit(monkeypatch, build, frame, y)
+
+
 BANDS = [f"b{band}" for band in range(8)]
 _A, _B = s("a", k=8), s("b", k=6)
 _C, _D = cat("c"), cat("d")
@@ -542,14 +774,13 @@ TERMS = {
     "line_per_level": (True, [_U, _C, interaction(_U, _C)]),
     "polynomial_per_level": (True, [_P, _C, interaction(_P, _C)]),
     "line_by_line": (True, [_U, _V, interaction(_U, _V)]),
+    "tensor": (True, [_A, _B, ti("a", "b")]),
+    "decomposed_tensor": (True, [_A, _B, ti("a", "b", decompose=True)]),
+    "spline_by_spline": (True, [_A, _B, interaction(_A, _B)]),
+    "spline_by_spline_on_a_stretch": (True, [_A, _B, interaction(_A.below(30.0), _B)]),
     # An unbinned spline of many values has no index to a support, and a factor smooth has two.
     "unbinned_spline": (False, [s("u", k=8, discrete=False)]),
     "factor_smooth": (False, [interaction(FactorSmooth("a", group="c"))]),
-    # Tensors are not served yet.
-    "tensor": (False, [_A, _B, ti("a", "b")]),
-    "decomposed_tensor": (False, [_A, _B, ti("a", "b", decompose=True)]),
-    "spline_by_spline": (False, [_A, _B, interaction(_A, _B)]),
-    "spline_by_spline_on_a_stretch": (False, [_A, _B, interaction(_A.below(30.0), _B)]),
 }
 
 
