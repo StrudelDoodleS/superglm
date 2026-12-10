@@ -57,3 +57,29 @@ def test_a_warm_start_goes_on_from_the_rows_it_is_given():
     assert cold.converged and near.converged
     assert 10 * near.n_iter < cold.n_iter
     np.testing.assert_allclose(near.beta, _reference(H, 1.001 * g, A, b), rtol=0, atol=1e-9)
+
+
+def test_a_warm_start_from_the_wrong_rows_reaches_the_same_optimum():
+    H, g, A, b = _capped_surface(7, 20, 0.1)
+    opposite = qp.solve_constrained_qp(H, -g, A, b, max_iter=200).active_set
+    result = qp.solve_constrained_qp(H, g, A, b, opposite, max_iter=200)
+    assert result.converged
+    np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
+
+
+def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum():
+    """Two columns alike, read alike by every row: the fit and the rows know only their sum."""
+    H, g, A, b = _capped_surface(7, 20, 0.1)
+    twice = np.r_[np.arange(len(g)), 0]
+    result = qp.solve_constrained_qp(H[np.ix_(twice, twice)], g[twice], A[:, twice], b, None, 200)
+    assert result.converged and result.rank == len(g) < result.width
+    np.testing.assert_allclose(
+        A[:, twice] @ result.beta, A @ _reference(H, g, A, b), rtol=0, atol=1e-9
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_rows_that_no_point_meets_are_reported():
+    """Rows no point meets leave a solve without its certificate, and raise nothing."""
+    H, g, A, b = _capped_surface(7, 20, 0.1)
+    assert not qp.solve_constrained_qp(H, g, A, -b, max_iter=20).converged

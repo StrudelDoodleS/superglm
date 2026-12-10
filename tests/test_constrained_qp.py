@@ -2825,7 +2825,7 @@ class TestDegenerateVertex:
         self._assert_agrees_with_dual_oracle(H, g, A, b, result)
 
     @pytest.mark.parametrize("problem", ["designed", "captured"])
-    def test_every_blocking_row_raises_the_working_set_rank(self, problem):
+    def test_every_blocking_row_raises_the_working_set_rank(self, problem, monkeypatch):
         """Each row the ratio test adds lies off the span of the rows already working.
 
         Checked on every blocking decision with this test's own SVD. A
@@ -2835,6 +2835,8 @@ class TestDegenerateVertex:
         from both. Mutation: without the dependent-row test the captured
         problem's working set takes a row at rounding distance.
         """
+        # The primal loop's decisions, which the dual method would leave none of.
+        monkeypatch.setattr("superglm.solvers.constrained_qp._dual_active_set", lambda *args: None)
         unit_roundoff = np.finfo(np.float64).eps / 2
         if problem == "designed":
             H, g, A, b = self._degenerate_vertex_problem(seed=113)

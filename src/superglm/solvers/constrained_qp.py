@@ -1778,10 +1778,6 @@ def _solve_qp(
     # ``|A|`` is loop-invariant; only the ``|beta|`` matvec is per iteration.
     abs_A = structure.abs_entries
 
-    # --- The dual method ---
-    # Rows that outnumber the coefficients they move depend on one another, and many can meet
-    # at one point, where the primal loop takes steps of length zero. The dual method takes
-    # none, and needs no start that meets the rows.
     blocks = structure.blocks
     block_zero_face: dict[tuple[int, ...], bool] = {}
     # Zero meets a row exactly when ``b_i <= 0``. The exact zero face below is a jump, not a
@@ -1789,17 +1785,45 @@ def _solve_qp(
     zero_meets = np.ones(blocks.width.size, dtype=bool)
     if not conservative:
         zero_meets[blocks.row_label[(b > 0.0) & (blocks.row_label >= 0)]] = False
-    dual = None
-    if m > blocks.width.sum() and not conservative:
+
+    # --- The dual method ---
+    def by_dual(columns: NDArray) -> QPResult | None:
+        """The dual method's result, certified on ``columns``, or ``None`` where its point does
+        not meet the rows."""
         warm = [] if active_set_init is None else list(active_set_init)
         faces = (blocks, block_zero_face, zero_meets)
-        dual = _dual_active_set(decomposition, beta_unc, A, b, warm, tol, structure, faces)
-        if dual is not None and not _is_feasible(A, dual[0], b, tol, abs_A=abs_A):
-            dual = None
-    if dual is not None:
-        beta, active, used = dual
-        if _certifies_kkt_point(H_sym, g, beta, A, b, active, tol, abs_A, feasible=True)[0]:
-            return _result(beta, active, used)
+        found = _dual_active_set(decomposition, beta_unc, A, b, warm, tol, structure, faces)
+        if found is None or not _is_feasible(A, found[0], b, tol, abs_A=abs_A):
+            return None
+        beta, active, steps = found
+        certified, _ = _certifies_kkt_point(
+            H_sym[np.ix_(columns, columns)],
+            g[columns],
+            beta[columns],
+            A[:, columns],
+            b,
+            active,
+            tol,
+            abs_A[:, columns],
+            feasible=True,
+        )
+        return _result(beta, active, steps, certified)
+
+    # Rows that outnumber the coefficients they move depend on one another, and many can meet
+    # at one point, where the primal loop takes steps of length zero. The dual method takes
+    # none, and needs no start that meets the rows. It holds at zero what the rank rule drops
+    # from ``H``: where no row reads that, so does the solve, and elsewhere the loop goes first.
+    many = m > blocks.width.sum() and not conservative
+    kept = decomposition.active_columns
+    dual = None
+    if (
+        many
+        and kept.size == decomposition.rank
+        and (kept.size == p or all(map(decomposition.is_estimable, A)))
+    ):
+        dual = by_dual(kept)
+        if dual is not None and dual.converged:
+            return dual
 
     # --- Initialize active set ---
     # The working rows stay linearly independent in every solve; a warm set
@@ -2222,11 +2246,12 @@ def _solve_qp(
             conservative=conservative,
             departed=departed,
         )
-        if retry.converged or dual is None:
-            return replace(retry, n_iter=used + retry.n_iter)
+        return replace(retry, n_iter=used + retry.n_iter)
+    # The loop can drift where ``H`` is flat, to a point that meets the rows only by rounding.
+    if many and dual is None:
+        dual = by_dual(np.arange(p))
     if dual is not None:
-        # It meets the rows, where the loop can have left them along a direction ``H`` is flat in.
-        beta, active, _ = dual
+        return replace(dual, n_iter=used + dual.n_iter, _budget_hits=int(used == max_iter))
     result = _result(beta, active, used, converged=False)
     result._budget_hits = int(used == max_iter)
     return result
