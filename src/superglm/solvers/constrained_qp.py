@@ -1546,10 +1546,10 @@ def solve_constrained_qp(
     the complete certificate rather than establish it. An exhausted or
     uncertified candidate is not converged.
 
-    Where the rows outnumber the coefficients they move, the dual method
-    (_dual_active_set) goes first, and the primal loop, below, follows where
-    it does not reach the certificate. _dual_method=False leaves it out: the
-    mean-space steps do, whose rows zero always meets.
+    Where the rows outnumber the coefficients they move, or H is short of full
+    rank, the dual method (_dual_active_set) goes first, and the primal loop,
+    below, follows where it does not reach the certificate. _dual_method=False
+    leaves it out: the mean-space steps do, whose rows zero always meets.
 
     Each active-set attempt gets max_iter iterations, by default
     max(200, 4 * (number of constraint rows + number of coefficients)), which
@@ -1814,10 +1814,11 @@ def _solve_qp(
         return _result(beta, active, steps, certified)
 
     # Rows that outnumber the coefficients they move depend on one another, and many can meet
-    # at one point, where the primal loop takes steps of length zero. The dual method takes
-    # none, and needs no start that meets the rows. It holds at zero what the rank rule drops
+    # at one point, where the primal loop takes steps of length zero; where ``H`` is short of
+    # full rank the loop cannot tell that a face has no better point. The dual method does
+    # neither, and needs no start that meets the rows. It holds at zero what the rank rule drops
     # from ``H``: where no row reads that, so does the solve, and elsewhere the loop goes first.
-    many = dual_method and m > blocks.width.sum()
+    many = dual_method and (m > blocks.width.sum() or decomposition.rank < p)
     kept = decomposition.active_columns
     dual = None
     if (

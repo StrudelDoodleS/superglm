@@ -299,6 +299,7 @@ class TestRankDeficientHessian:
             np.zeros(1),
             beta_start=np.zeros(3),
             active_set_init=[0],
+            _dual_method=False,
         )
         assert result.converged and list(result.active_set) == [0]
         tolerance = 32 * 2.0**-53 * 2.0

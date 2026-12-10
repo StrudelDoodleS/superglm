@@ -23,7 +23,8 @@ def test_budget_hits_count_exhausted_loops_only(monkeypatch, force_zero_step_in_
 
     run = qp._solve_qp
 
-    def replay(*args, conservative, departed):
+    def replay(*args, conservative, departed, dual_method):
+        switches = dict(conservative=conservative, departed=departed, dual_method=dual_method)
         # Force a regular/conservative replay. A zero direction with a
         # failed certificate breaks on the first iteration of that attempt.
         if not conservative:
@@ -33,10 +34,8 @@ def test_budget_hits_count_exhausted_loops_only(monkeypatch, force_zero_step_in_
                 patch.setattr(
                     qp, "_stationarity_certificate", lambda *a, **k: (False, None, np.zeros(2))
                 )
-                return run(
-                    *args[:4], [0, 1], *args[5:], conservative=conservative, departed=departed
-                )
-        return run(*args, conservative=conservative, departed=departed)
+                return run(*args[:4], [0, 1], *args[5:], **switches)
+        return run(*args, **switches)
 
     monkeypatch.setattr(qp, "_solve_qp", replay)
     system = np.eye(2), -np.ones(2), np.eye(2), np.zeros(2)

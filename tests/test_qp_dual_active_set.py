@@ -92,6 +92,22 @@ def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum(apart):
     np.testing.assert_allclose(A @ result.beta, read, rtol=0, atol=1e-7 if apart else 1e-9)
 
 
+def test_a_coefficient_nothing_sees_leaves_the_rest_their_optimum():
+    """Two rising runs, whose rows are fewer than their coefficients, beside one coefficient
+    that neither the fit nor a row reads, as a level with no responses leaves."""
+    rng = np.random.default_rng(0)
+    steps = np.diff(np.eye(12), axis=0)
+    A = scipy.linalg.block_diag(steps, steps)
+    b = np.zeros(len(A))
+    for _ in range(8):
+        X = rng.normal(size=(100, 24))
+        H, g = X.T @ X, X.T @ rng.normal(size=100)
+        unseen = scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0], np.pad(A, ((0, 0), (0, 1)))
+        result = qp.solve_constrained_qp(*unseen, b, max_iter=200)
+        assert result.converged and not result._budget_hits
+        np.testing.assert_allclose(result.beta[:-1], _reference(H, g, A, b), rtol=0, atol=1e-9)
+
+
 def test_a_solve_that_does_not_converge_still_meets_its_rows():
     """The last coefficient moves every row and not the fit, which the dual method cannot use."""
     H, g, A, b = _capped_surface(8, 24, 0.02)
